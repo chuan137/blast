@@ -91,6 +91,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 表模板（每个角色一张，只含角色字段）放在 config 或项目配置里，换 workspace 或任务性质只需换模板。**每个带 `role` 的工作项强制带一张表**：创建者（planner、父 agent、CLI 或 flow）建项时可显式指定 `template`、`template_diff` 或自定义 `form`；未显式指定时，引擎自动按 `role` 绑定并固化对应的模板版本（如 `implementer@1`、`reviewer@1`），并在建项时校验创建者预填字段（如 `files`、`topic`）；若该 `role` 无对应模板且未提供自定义 `form`，直接拒写。仅无 `role` 的纯结构容器不挂表单（输出为 `returns`）。执行的 agent 只填表、不改表结构。
 
 - **4 种字段类型**：`text`、`choice`（带 `options` / `recommended`）、`number`、`ref`（`file` / `record` / `url` / `pr` / `commit`），支持 `multi`。
+- **联合类型**：`type` 也可以是变体列表 `[{base: {约束: 参数}}]`，如 `findings` 的 `[{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]`（显示为 `text(len_lt=200) | file(exists_in=refs)`）。`base` 为 `text`（值是字符串）或 `file`（值是 `{"type": "file", "value": "refs/<task>/<file>"}`）；值按形状匹配变体，且该变体的约束全部成立才接受，否则拒写并列出原因。约束是 harness 函数（`blast/core/forms.py` `CONSTRAINTS`）：`len_lt: n`（仅 `text`，长度 `< n`）、`exists_in: refs`（仅 `file`，文件须在项目的 `refs/` 中存在，由引擎在写入时检查）。定义中出现未知 base、未知约束、约束用错 base 或参数非法时，字段定义本身非法（`ValueError`）。CLI `--field NAME=@FILE` 照常复制到 `refs/<task>/<key>-<n>-<NAME>.md`；字段接受 `file` 时表单只存该 ref，否则存文件全文。界面对 file 值只显示链接，不展开内容。
 - **字段权限与约束**：`label`（提示语）、`required`（提交必填）、`fill`（`creator` / `agent` / `person`）、`locked`（锁定后不可改，`fill: creator` 默认锁定）。
 - **版本与校验**：
   - 每次 `report` 强制通过表单校验并产出该表的一个不可变快照；重试或追问后重跑，追加新版本，下游默认读取最新版。
@@ -122,9 +123,9 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 ### 角色模板
 
 - `planner`：无角色字段（`planner@1` 是零字段表单，report 只写 `summary`）。
-- `explorer`：`findings`（必填）、可选 `recommendation`（`choice`）。
+- `explorer`：`findings`（必填，`text(len_lt=200) | file(exists_in=refs)`）、可选 `recommendation`（`choice`）。
 - `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填），以及必填的 `tests`（最终代码的测试命令、计数、结果或未运行原因）和可选 `test_stats: text`（一行真实测试结果与观测计数）。
-- `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`），以及可选 `tests` / `test_stats`（已核实的上游测试证据与一行统计）。
+- `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（`text(len_lt=200) | file(exists_in=refs)`；通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`），以及可选 `tests` / `test_stats`（已核实的上游测试证据与一行统计）。
 - `test_stats` 不推断未知计数或把未运行检查记为通过；无测试运行时写明原因。不改写旧记录，不要求回填该可选字段；默认模板展开时包含新字段，自定义 `form.fields` 不自动添加。主线尾部优先显示 stats，旧报告则只展示 `tests` 首行预览，详细记录仍在 Output，见 [字段呈现合同](work-item-ui-unification.md#33-agent-表单字段与右栏-inputoutput)。
 - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
 - `human`：只含 `fill: person` 字段，统一渲染成问题卡（§3.4）；`human@1` 本身没有字段，纯提问就是零字段表单。

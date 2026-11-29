@@ -1395,6 +1395,16 @@ def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Op
     return None
 
 
+def report_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Optional[Tuple[Field, ...]]:
+    """The fields a REPORT of ``item`` fills: ``item_schema``, else its role's default template."""
+    schema = item_schema(item, templates)
+    if schema is None and item.role is not None:
+        base = default_template_for(item.role, templates)
+        if base is not None:
+            schema = base.fields
+    return schema
+
+
 def _check_new_reserved(item: Item) -> None:
     """Refuse record fields in a new item's form: custom ``form.fields``, ``template_diff.added`` and
     prefilled values."""

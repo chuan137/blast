@@ -90,6 +90,7 @@ from .items import (
     DIRECTOR_ROLES,
     WAKE,
     item_schema,
+    report_schema,
     next_targets,
     depth_of,
     item_changes,
@@ -104,7 +105,7 @@ from .items import (
 from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
 from .items import DONE as DONE_KEY, OPEN, RUNNING, STAGED
-from .forms import FormRejected, default_template_for, resolve_next_value, validate_form
+from .forms import FormRejected, resolve_next_value, validate_form
 
 log = logging.getLogger(__name__)
 
@@ -930,6 +931,13 @@ class BlackboardMixin:
         dirs = f.director_roles()
         return dirs[0] if dirs else "planner"
 
+    def _ref_file_exists(self, path: str) -> bool:
+        """Whether ``refs/<task>/<file>`` names a file of this project (a form's ``exists_in: refs``)."""
+        try:
+            return self.resolve_ref_path(path).is_file()
+        except ValueError:
+            return False
+
     def _fleet_templates(self, templates: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
         return templates if templates is not None else self.fleet().templates()
 
@@ -1474,7 +1482,8 @@ class BlackboardMixin:
             batch_ = list(batch)
             if enveloped:
                 formd, nxt, activates, batch_ = self._check_envelope(
-                    t, item, batch, form, next_, summary, resolved_templates, directs, declined=declined)
+                    t, item, batch, form, next_, summary, resolved_templates, directs, declined=declined,
+                    file_exists=self._ref_file_exists)
 
             eid = self._next_id(state, task, MSG)
             extra = before_write(eid) if before_write else []
@@ -1552,17 +1561,13 @@ class BlackboardMixin:
     @staticmethod
     def _check_envelope(t: Dict[str, Any], item: Item, batch: List[Item], form: Optional[Mapping[str, Any]],
                         explicit_next: Any, summary: Dict[str, Any], templates: Optional[Mapping[str, Any]],
-                        directs: bool, *, declined: bool = False
+                        directs: bool, *, declined: bool = False, file_exists: Optional[Callable[[str], bool]] = None
                         ) -> Tuple[Optional[Dict[str, Any]], Optional[List[str]], List[str], List[Item]]:
         """The form and ``next`` of a report (see ``report_item``): ``(completed form or None, resolved
         next or None, staged siblings to activate, the batch with its parent and staging set)``.
         ItemRejected when the form breaks its schema or ``next`` is not allowed."""
         key = item.key
-        schema = item_schema(item, templates)
-        if schema is None and item.role is not None:
-            base = default_template_for(item.role, templates)
-            if base is not None:
-                schema = base.fields
+        schema = report_schema(item, templates)
         formd: Optional[Dict[str, Any]] = None
         if schema is not None:
             if declined:
@@ -1571,7 +1576,7 @@ class BlackboardMixin:
                 filler = "person" if item.role == HUMAN_ROLE else "agent"
                 values = dict(form or {})
                 try:
-                    formd, _warnings = validate_form(schema, values, filler=filler)
+                    formd, _warnings = validate_form(schema, values, filler=filler, file_exists=file_exists)
                 except FormRejected as e:
                     raise ItemRejected(f"item {key!r}: form refused: {e}")
         elif item.role is not None or form:

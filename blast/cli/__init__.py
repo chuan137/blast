@@ -102,6 +102,7 @@ from ..core.common import (
     TITLE_MAX_CHARS, file_ref, parse_ref, split_summary, summary_of, summary_title, task_label,
     validate_constraints, validate_goal, validate_summary, validate_title,
 )
+from ..core.forms import accepts_file, file_value, type_label
 from ..core.runs import pair_runs
 from ..core.common import TASK_APPROVE_MODES
 from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING
@@ -125,6 +126,7 @@ from ..core.items import (
     item_state,
     item_result,
     item_schema,
+    report_schema,
     items_of,
     over_budget,
     run_cost,
@@ -1179,8 +1181,9 @@ def _field_lines(fields: List[Dict[str, Any]]) -> List[str]:
     out = []
     for f in fields:
         v = f["value"]
-        text = "(unset)" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-        head = f"  {f['name']} ({f['kind']}, {'required' if f['required'] else 'optional'}, {f['type']}): "
+        text = ("(unset)" if v is None else v if isinstance(v, str)
+                else v["value"] if isinstance(v, dict) and v.get("type") == "file" else json.dumps(v, ensure_ascii=False))
+        head = f"  {f['name']} ({f['kind']}, {'required' if f['required'] else 'optional'}, {type_label(f['type'])}): "
         out += style.wrap(text, "      ", head)
     return out
 
@@ -1653,22 +1656,43 @@ def _form_arg(args) -> Dict[str, Any]:
     return form
 
 
-def _save_field_files(eng: BlastEngine, tid: str, key: str, args) -> None:
+def _save_field_files(eng: BlastEngine, tid: str, key: str, args) -> Dict[str, str]:
     """Keep a copy of each ``--field NAME=@PATH`` file as ``refs/<task>/<key>-<n>-<NAME>.md`` (n = the
     item's run number, as in ``-<n>-prompt.md``), so a shared draft path another task overwrites loses
-    nothing. A retry is a new run, so it never overwrites an earlier attempt's copy."""
+    nothing. A retry is a new run, so it never overwrites an earlier attempt's copy. Returns
+    ``{NAME: refs path}``."""
     pairs = [(p.partition("=")[0].strip(), p.partition("=")[2]) for p in getattr(args, "field", None) or []]
     files = [(n, v) for n, v in pairs if n and v.startswith("@") and len(v) > 1]
     if not files:
-        return
+        return {}
     entries = eng.get_blackboard_state()["tasks"][tid]["entries"]
     n = max(1, sum(1 for e in entries if e.get("action") == "AGENT_STARTED" and e.get("item") == key))
     base = key.replace("/", "_")
+    saved: Dict[str, str] = {}
     for name, value in files:
         text = _text(value) or ""
-        path = eng.resolve_ref_path(f"refs/{tid}/{base}-{n}-{name.replace('/', '_')}.md")
+        rel = f"refs/{tid}/{base}-{n}-{name.replace('/', '_')}.md"
+        path = eng.resolve_ref_path(rel)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+        saved[name] = rel
+    return saved
+
+
+def _file_fields(eng: BlastEngine, tid: str, key: str, form: Dict[str, Any], saved: Mapping[str, str]) -> None:
+    """A ``--field NAME=@PATH`` whose field accepts a file (a union with a ``file`` variant) stores the
+    refs copy, not the content."""
+    if not saved:
+        return
+    item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
+    try:
+        schema = report_schema(item, eng.fleet().templates()) if item is not None else None
+    except ItemRejected:
+        schema = None
+    by_name = {f.name: f for f in schema or ()}
+    for name, rel in saved.items():
+        if name in by_name and accepts_file(by_name[name]):
+            form[name] = file_value(rel)
 
 
 def _next_arg(value: Optional[str]) -> Any:
@@ -1863,7 +1887,7 @@ def cmd_report(args, eng):
     if args.reason is not None:
         raise CliError("--reason goes with --blocked; a REPORT says what was done in --summary")
     form = _form_arg(args)
-    _save_field_files(eng, tid, key, args)
+    _file_fields(eng, tid, key, form, _save_field_files(eng, tid, key, args))
     text = _text(args.summary)
     if not (text or "").strip():
         raise CliError("blast bb report needs --summary TITLE (or --blocked --reason ... when the item cannot be met)")

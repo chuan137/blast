@@ -16,7 +16,7 @@ const ctx = { openItem() {}, openFile: p => files.push(p), fileModel: f => ({ ..
 const field = (name, type = 'text', extra = {}) => ({ name, type, fill: 'agent', ...extra });
 const cases = [
   ['reviewer', [field('verdict', 'choice'), field('findings')], { verdict: 'fail', findings: '### Evidence\n- **Problem**: hidden detail.' }, 'verdict', 'fail'],
-  ['explorer', [field('recommendation', 'choice'), field('findings')], { recommendation: 'proceed', findings: 'Inventory is complete.' }, 'recommendation', 'pass'],
+  ['explorer', [field('recommendation', 'choice'), field('scope'), field('findings')], { recommendation: 'proceed', scope: 'Inventory only', findings: 'Inventory is complete.' }, 'recommendation', 'pass'],
   ['discussant', [field('stance'), field('changed_mind', 'choice'), field('arguments')], { stance: 'Use the shared renderer.\nKeep this second line in the panel.', changed_mind: 'yes', arguments: 'The supporting argument.' }, 'changed_mind', 'warn'],
   ['chair', [field('topic', 'text', { fill: 'creator', value: 'Locked meeting topic' }), field('decision'), field('rationale'), field('dissent')],
     { topic: 'Locked meeting topic', decision: 'Proceed with the plan.', rationale: '### Rationale\nUse shared fields.', dissent: 'A minority concern.' }, null, null],
@@ -63,7 +63,7 @@ for (const [role, , values, chip, cls] of cases) {
   }
   const outNames = [...panel.querySelectorAll('.rt-out .rt-field')].map(n => n.dataset.field);
   const inNames = [...panel.querySelectorAll('.rt-ctx .rt-field')].map(n => n.dataset.field);
-  assert.deepEqual(outNames, L.fieldRows(L.itemByKey(task, keyOf(role))).filter(r => !L.isBodyField(r.f)).map(r => r.f.name));
+  assert.deepEqual(outNames, L.fieldRows(L.itemByKey(task, keyOf(role))).filter(r => !['findings', 'recommendation', 'scope'].includes(r.f.name)).map(r => r.f.name));
   assert.deepEqual(inNames, L.fieldRows(L.itemByKey(task, keyOf(role)), true).map(r => r.f.name));
 }
 for (const [role, name, value, cls] of [
@@ -156,9 +156,25 @@ implementer.form.values.tests = '';
 await draw('implementer');
 assert.equal(main.querySelector('[data-field="tests"]'), null, 'empty tests create no summary');
 implementer.form.values.tests = savedTests;
+const explorer = L.itemByKey(task, 'explorer'), savedFindings = explorer.form.values.findings;
+explorer.form.values.findings = { type: 'file', value: 'refs/tFields/findings.md' };
+await draw('explorer');
+for (const [view, root] of [['main timeline', main], ['subthread', thread]]) {
+  const link = root.querySelector('[data-field="findings"] .file-link');
+  assert.ok(link, `a findings file value is a file link in the ${view}`);
+  assert.equal(link.dataset.path, 'refs/tFields/findings.md');
+  assert.equal(root.querySelector('[data-field="findings"] .msg-text'), null, `the ${view} does not render the file as prose`);
+}
+main.querySelector('[data-field="findings"] .file-link').click();
+assert.equal(files.at(-1), 'refs/tFields/findings.md', 'the findings link opens the existing file panel');
+explorer.form.values.findings = 'refs/tFields/findings.md';
+await draw('explorer');
+assert.equal(main.querySelector('[data-field="findings"] .file-link'), null, 'a text value that names a path stays text');
+explorer.form.values.findings = savedFindings;
 const all = L.outputContext(task, '', artifacts).filter(r => r.kind === 'field');
 assert.ok(all.some(r => r.item === 'discussant' && r.name === 'arguments'), 'main-view Output retains every item detail with attribution');
 assert.ok(!all.some(r => r.name === 'findings'), 'task-wide Output also excludes findings');
+assert.ok(!all.some(r => ['recommendation', 'scope'].includes(r.name)), 'task-wide Output excludes recommendation and scope');
 ui.renderRightTimeline(panel, { taskId: task.id, openKey: '', rows: [], context: [], outputs: all, onOpenFile: ctx.openFile });
 await tick();
 assert.equal(panel.querySelector('.rt-field[data-item="reviewer"][data-field="verdict"] button').getAttribute('aria-expanded'), 'true');

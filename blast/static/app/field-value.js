@@ -1,9 +1,16 @@
 import { html } from './html.js';
 import { RefChip, RefChips } from './file-link.js';
-import { fieldKind, isBodyField, isCompactField, isEmpty, renderInline, renderRich, showVal, tone } from './lib/index.js';
+import { fieldKind, isBodyField, isCompactField, isEmpty, isFileValue, renderInline, renderRich, showVal, tone } from './lib/index.js';
 
 export function FieldValue({ f, value, mode = 'compact', ctx }) {
   if (isEmpty(value)) return null;
+  // a union field's file variant ({type: 'file', value: 'refs/...'}): the link, never the file's text
+  if (isFileValue(value)) {
+    const refs = [{ type: 'file', value: value.value }];
+    if (mode === 'full') return html`<${RefChips} refs=${refs} ctx=${ctx} />`;
+    if (!isCompactField(f)) return null;
+    return html`<span class="msg-chip is-pr msg-field-ref" data-field=${f.name} title=${f.name}><${RefChip} r=${refs[0]} ctx=${ctx} /></span>`;
+  }
   const kind = fieldKind(f), text = showVal(value);
   if (kind === 'status') {
     return (Array.isArray(value) ? value : [value]).map((v) => html`<span key=${showVal(v)}

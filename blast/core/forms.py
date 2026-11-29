@@ -10,9 +10,46 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, fields as dc_fields, replace
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 FIELD_TYPES = ("text", "choice", "number", "ref")
+# A field's ``type`` may instead be a union: a list of variants ``{base: {constraint: arg}}``, e.g.
+# ``[{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]``. A value matches the variant of its
+# shape (text: a string; file: ``{"type": "file", "value": path}``) whose constraints all hold.
+UNION_BASES = ("text", "file")
+FileExists = Callable[[str], bool]
+
+
+@dataclass(frozen=True)
+class Constraint:
+    """A check the harness runs on one union variant: ``bases`` it applies to, ``arg_ok`` the argument a
+    form definition may give it (``arg_doc`` says which), ``check(arg, value, file_exists)`` the problem
+    with ``value`` (None when it holds)."""
+    bases: Tuple[str, ...]
+    arg_ok: Callable[[Any], bool]
+    arg_doc: str
+    check: Callable[[Any, Any, Optional[FileExists]], Optional[str]]
+
+
+def _len_lt(n: int, v: str, _fe: Optional[FileExists]) -> Optional[str]:
+    return None if len(v) < n else f"{len(v)} chars, must be under {n}"
+
+
+def _exists_in(root: str, v: Mapping[str, Any], fe: Optional[FileExists]) -> Optional[str]:
+    path = v["value"]
+    if not path.startswith(root + "/"):
+        return f"{path!r} is not under {root}/"
+    if fe is None:
+        return f"{path!r}: no file store to check it in"
+    return None if fe(path) else f"{path!r} does not exist"
+
+
+# The constraints the harness knows; a form definition naming any other is invalid.
+CONSTRAINTS: Dict[str, Constraint] = {
+    "len_lt": Constraint(("text",), lambda a: isinstance(a, int) and not isinstance(a, bool) and a > 0,
+                         "a positive integer", _len_lt),
+    "exists_in": Constraint(("file",), lambda a: a in ("refs",), "refs", _exists_in),
+}
 REF_KINDS = ("file", "record", "url", "pr", "commit")
 FILLERS = ("creator", "agent", "person")
 RESERVED_FIELDS = ("title", "goal", "constraints", "summary", "refs")
@@ -54,7 +91,7 @@ class Field:
     """One field of a form. Every ``required`` field for a filler rejects the write when missing.
     ``value`` is what the creator prefilled."""
     name: str
-    type: str = "text"
+    type: Union[str, Tuple[Dict[str, Dict[str, Any]], ...]] = "text"  # a FIELD_TYPES name or a union
     label: str = ""
     multi: bool = False
     kind: Optional[str] = None  # ref fields: one of REF_KINDS
@@ -73,7 +110,9 @@ class Field:
     def __post_init__(self) -> None:
         if not re.match(r"^[a-z][a-z0-9_]*$", self.name or ""):
             raise ValueError(f"invalid field name {self.name!r}")
-        if self.type not in FIELD_TYPES:
+        if isinstance(self.type, (list, tuple)):
+            object.__setattr__(self, "type", _union_type(self.name, self.type))
+        elif self.type not in FIELD_TYPES:
             raise ValueError(f"field {self.name!r}: type must be one of {', '.join(FIELD_TYPES)}, got {self.type!r}")
         if self.fill not in FILLERS:
             raise ValueError(f"field {self.name!r}: fill must be one of {', '.join(FILLERS)}, got {self.fill!r}")
@@ -99,6 +138,10 @@ class Field:
             raise ValueError(f"field {self.name!r}: only ref fields have a kind")
 
     @property
+    def is_union(self) -> bool:
+        return isinstance(self.type, tuple)
+
+    @property
     def is_locked(self) -> bool:
         return self.fill == "creator" if self.locked is None else self.locked
 
@@ -116,12 +159,89 @@ class Field:
     def to_dict(self) -> Dict[str, Any]:
         """Only what differs from the defaults (plus name and type), so records stay small."""
         out: Dict[str, Any] = {"name": self.name, "type": self.type}
+        if self.is_union:
+            out["type"] = [{b: dict(c) for b, c in v.items()} for v in self.type]
         for f in dc_fields(self):
             v = getattr(self, f.name)
             if f.name in out or v == f.default:
                 continue
             out[f.name] = list(v) if isinstance(v, tuple) else v
         return out
+
+
+def _union_type(name: str, variants: Sequence[Any]) -> Tuple[Dict[str, Dict[str, Any]], ...]:
+    """A union ``type`` checked and normalised to ``({base: {constraint: arg}}, ...)``; a bare base name
+    is a variant without constraints. ValueError for an unknown base or a constraint the harness lacks."""
+    if not variants:
+        raise ValueError(f"field {name!r}: a union type needs at least one variant")
+    out: List[Dict[str, Dict[str, Any]]] = []
+    for v in variants:
+        if isinstance(v, str):
+            v = {v: {}}
+        if not isinstance(v, Mapping) or len(v) != 1:
+            raise ValueError(f"field {name!r}: a union variant is {{base: {{constraint: arg}}}}, got {v!r}")
+        (base, cons), = v.items()
+        if base not in UNION_BASES:
+            raise ValueError(f"field {name!r}: union base must be one of {', '.join(UNION_BASES)}, got {base!r}")
+        if any(base in o for o in out):
+            raise ValueError(f"field {name!r}: union base {base!r} appears twice")
+        if not isinstance(cons, Mapping):
+            raise ValueError(f"field {name!r}: {base} constraints must be an object, got {cons!r}")
+        for c, arg in cons.items():
+            known = CONSTRAINTS.get(c)
+            if known is None:
+                raise ValueError(f"field {name!r}: unknown constraint {c!r} (the harness has "
+                                 f"{', '.join(CONSTRAINTS)})")
+            if base not in known.bases:
+                raise ValueError(f"field {name!r}: constraint {c!r} applies to {', '.join(known.bases)}, not {base}")
+            if not known.arg_ok(arg):
+                raise ValueError(f"field {name!r}: {c} takes {known.arg_doc}, got {arg!r}")
+        out.append({base: dict(cons)})
+    return tuple(out)
+
+
+def type_label(t: Any) -> str:
+    """A field type as one line: ``text`` or ``text(len_lt=200) | file(exists_in=refs)``."""
+    if not isinstance(t, (list, tuple)):
+        return str(t)
+    parts = []
+    for v in t:
+        (base, cons), = v.items()
+        args = ", ".join(f"{c}={a}" for c, a in cons.items())
+        parts.append(f"{base}({args})" if args else base)
+    return " | ".join(parts)
+
+
+def file_value(path: str) -> Dict[str, str]:
+    """A union field's file variant value."""
+    return {"type": "file", "value": path}
+
+
+def accepts_file(f: Field) -> bool:
+    return f.is_union and any("file" in v for v in f.type)
+
+
+def _shape_of(v: Any) -> Optional[str]:
+    if isinstance(v, str):
+        return "text"
+    if (isinstance(v, Mapping) and set(v) == {"type", "value"} and v.get("type") == "file"
+            and isinstance(v.get("value"), str) and v["value"].strip()):
+        return "file"
+    return None
+
+
+def _check_union(f: Field, v: Any, errors: List[str], file_exists: Optional[FileExists]) -> None:
+    shape = _shape_of(v)
+    reasons: List[str] = []
+    for variant in f.type:
+        (base, cons), = variant.items()
+        if base != shape:
+            continue
+        reasons = [r for c, arg in cons.items() for r in [CONSTRAINTS[c].check(arg, v, file_exists)] if r]
+        if not reasons:
+            return
+    hint = f"; write it to a file and pass --field {f.name}=@FILE" if shape == "text" and accepts_file(f) else ""
+    errors.append(f"{f.name}: expected {type_label(f.type)}" + (f" ({'; '.join(reasons)}{hint})" if reasons else ""))
 
 
 @dataclass(frozen=True)
@@ -160,6 +280,7 @@ def _role(name: str, *extra: Field) -> Template:
 
 
 TESTS_FIELD = Field("tests", "text", "Tests run on the final code: commands, pass/fail counts, verdict; if none could run, say why.")
+FINDINGS_TYPE = ({"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}})
 TEST_STATS_FIELD = Field("test_stats", "text", "Summarize the tests evidence in one line: outcome and measured counts only; if none ran, state not run and why. NEVER infer counts or claim unrun tests passed.")
 
 
@@ -167,7 +288,7 @@ BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
     _role("planner"),
     _role("human"),
     _role("explorer",
-          Field("findings", "text", "Structured conclusions backed by checkable evidence (file:line, commands, measured numbers).", required=True),
+          Field("findings", FINDINGS_TYPE, "Structured conclusions backed by checkable evidence (file:line, commands, measured numbers): one short line, or the full analysis as a refs/ file (--field findings=@FILE).", required=True),
           Field("recommendation", "choice", "Direction to take: proceed, rework or stop.", options=("proceed", "rework", "stop"))),
     _role("implementer",
           Field("files", "ref", "Files to change.", multi=True, kind="file", fill="creator"),
@@ -176,7 +297,7 @@ BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
           TEST_STATS_FIELD),
     _role("reviewer",
           Field("verdict", "choice", "pass when every acceptance criterion is met and every claim holds; fail otherwise.", options=("pass", "fail"), required=True, core=True),
-          Field("findings", "text", "Per-criterion verification with evidence; out-of-scope notes go at the end."),
+          Field("findings", FINDINGS_TYPE, "Per-criterion verification with evidence; out-of-scope notes go at the end: one short line, or a refs/ file (--field findings=@FILE)."),
           TESTS_FIELD,
           TEST_STATS_FIELD),
     _role("chair",
@@ -285,22 +406,32 @@ def _empty(v: Any) -> bool:
     return v is None or v == "" or v == []
 
 
-def _check_scalar(f: Field, v: Any, errors: List[str], warnings: Optional[List[str]] = None) -> None:
-    if f.type == "text":
+def _text_warnings(f: Field, v: str, warnings: Optional[List[str]]) -> None:
+    s = v.strip()
+    if len(s) > PROSE_WALL_CHARS and not _STRUCTURED_TEXT_RE.search(s):
+        if warnings is not None:
+            warnings.append(
+                f"{f.name}: long prose wall ({len(s)} chars without bullets or headings); "
+                "prefer bold-lead bullets (`- **Point** — detail`) and nested sub-bullets")
+    elif len(s) < STUB_POINTER_CHARS and _STUB_POINTER_RE.search(s):
+        if warnings is not None:
+            warnings.append(
+                f"{f.name}: looks like a 'see attached' stub; put the full content in the field itself "
+                "(`--field NAME=@FILE`), not in --attach")
+
+
+def _check_scalar(f: Field, v: Any, errors: List[str], warnings: Optional[List[str]] = None,
+                  file_exists: Optional[FileExists] = None) -> None:
+    if f.is_union:
+        n = len(errors)
+        _check_union(f, v, errors, file_exists)
+        if len(errors) == n and isinstance(v, str):
+            _text_warnings(f, v, warnings)
+    elif f.type == "text":
         if not isinstance(v, str):
             errors.append(f"{f.name}: expected text")
         else:
-            s = v.strip()
-            if len(s) > PROSE_WALL_CHARS and not _STRUCTURED_TEXT_RE.search(s):
-                if warnings is not None:
-                    warnings.append(
-                        f"{f.name}: long prose wall ({len(s)} chars without bullets or headings); "
-                        "prefer bold-lead bullets (`- **Point** — detail`) and nested sub-bullets")
-            elif len(s) < STUB_POINTER_CHARS and _STUB_POINTER_RE.search(s):
-                if warnings is not None:
-                    warnings.append(
-                        f"{f.name}: looks like a 'see attached' stub; put the full content in the field itself "
-                        "(`--field NAME=@FILE`), not in --attach")
+            _text_warnings(f, v, warnings)
     elif f.type == "choice":
         if f.allow_other and isinstance(v, str) and v.strip():
             return  # Other: the free text is the answer
@@ -319,7 +450,8 @@ def _check_scalar(f: Field, v: Any, errors: List[str], warnings: Optional[List[s
 
 
 def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str, Any], *, filler: str,
-                  complete: bool = True) -> Tuple[Dict[str, Any], List[str]]:
+                  complete: bool = True, file_exists: Optional[FileExists] = None
+                  ) -> Tuple[Dict[str, Any], List[str]]:
     """Check ``values`` as written by ``filler`` against ``schema``; returns ``(form, warnings)`` where
     ``form`` is the schema's prefilled values overlaid with ``values``.
 
@@ -327,7 +459,8 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
     - a field the filler may not fill (``fill`` is another role; a creator may prefill any field) or a
       locked field changed from its prefilled value: error;
     - when ``complete`` (a report, not a creator's draft), every ``required`` field the filler is to
-      fill and nobody filled: error.
+      fill and nobody filled: error;
+    - a union field's value that no variant accepts (``file_exists`` checks ``exists_in``): error.
     Raises FormRejected listing every error."""
     if filler not in FILLERS:
         raise ValueError(f"filler must be one of {', '.join(FILLERS)}, got {filler!r}")
@@ -361,7 +494,7 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
             continue
         n_before = len(errors)
         for one in items:
-            _check_scalar(f, one, errors, warnings)
+            _check_scalar(f, one, errors, warnings, file_exists)
         if len(errors) == n_before:
             form[name] = v
             bad.discard(name)

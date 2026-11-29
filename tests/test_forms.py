@@ -1,11 +1,13 @@
 """Work-item forms: templates, diff, permissions, core / extension validation, next mapping
 (docs/design/work-item-forms.md section 4)."""
+import re
+
 import pytest
 
 from blast.core.common import expand_record
 from blast.core.forms import (
     BUILTIN_TEMPLATES, LANG_FIELD, Field, FormRejected, Template, apply_template_diff, diff_template, get_template,
-    RESERVED_FIELDS, check_reserved, load_templates, parse_template_id, resolve_next_value, validate_form,
+    RESERVED_FIELDS, check_reserved, load_templates, parse_template_id, resolve_next_value, type_label, validate_form,
 )
 from blast.core.items import Item
 
@@ -242,12 +244,12 @@ def test_an_item_declares_title_goal_constraints_and_refs_at_the_top_level():
 
 def test_long_prose_wall_emits_structure_warning_while_structured_lists_do_not():
     wall = "This is a dense unstructured prose paragraph without any bullet points or headings. " * 6
-    _, warnings = validate_form(reviewer(), {"verdict": "pass", "findings": wall}, filler="agent")
-    assert len(warnings) == 1 and "findings: long prose wall" in warnings[0]
+    _, warnings = validate_form(reviewer(), {"verdict": "pass", "tests": wall}, filler="agent")
+    assert len(warnings) == 1 and "tests: long prose wall" in warnings[0]
     structured = ("### Key Findings\n"
                   "- **[HIGH] Root cause** — concise explanation.\n"
                   "  - Evidence: `blast/core/forms.py:124`.\n") * 4
-    _, warnings = validate_form(reviewer(), {"verdict": "pass", "findings": structured}, filler="agent")
+    _, warnings = validate_form(reviewer(), {"verdict": "pass", "tests": structured}, filler="agent")
     assert warnings == []
 
 
@@ -289,3 +291,45 @@ def test_see_attached_stub_emits_warning_but_real_content_does_not():
         assert len(warnings) == 1 and "'see attached' stub" in warnings[0]
     _, warnings = validate_form(reviewer(), {"verdict": "pass", "findings": "- **Leak** — in `pool.py:3`."}, filler="agent")
     assert warnings == []
+
+
+# -- union types: harness constraints ---------------------------------------------------------
+
+UNION = [{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]
+
+
+@pytest.mark.parametrize("bad", [
+    [{"text": {"len_max": 200}}],          # a constraint the harness does not have
+    [{"file": {"len_lt": 200}}],           # a constraint on the wrong base
+    [{"text": {"len_lt": 0}}],             # an argument it refuses
+    [{"file": {"exists_in": "/tmp"}}],
+    [{"blob": {}}],                        # an unknown base
+    [],
+])
+def test_union_type_with_an_unknown_or_misused_constraint_is_an_invalid_definition(bad):
+    with pytest.raises(ValueError):
+        Field("findings", bad)
+
+
+def test_union_type_round_trips_and_labels():
+    f = Field.from_dict({"name": "findings", "type": UNION})
+    assert Field.from_dict(f.to_dict()) == f and f.to_dict()["type"] == UNION
+    assert type_label(f.type) == "text(len_lt=200) | file(exists_in=refs)"
+
+
+def test_union_value_matches_the_variant_of_its_shape():
+    f = Field("findings", UNION)
+    exists = {"refs/t1/a-1-findings.md"}.__contains__
+    ok = ["x" * 199, {"type": "file", "value": "refs/t1/a-1-findings.md"}]
+    for v in ok:
+        assert validate_form([f], {"findings": v}, filler="agent", file_exists=exists)[0]["findings"] == v
+    bad = {"x" * 200: "200 chars, must be under 200",
+           ("refs/t1/nope.md",): "does not exist",
+           ("docs/a.md",): "is not under refs/",
+           3: "expected text(len_lt=200) | file(exists_in=refs)"}
+    for v, why in bad.items():
+        v = {"type": "file", "value": v[0]} if isinstance(v, tuple) else v
+        with pytest.raises(FormRejected, match=re.escape(why)):
+            validate_form([f], {"findings": v}, filler="agent", file_exists=exists)
+    with pytest.raises(FormRejected, match="no file store"):   # nothing to check exists_in against
+        validate_form([f], {"findings": ok[1]}, filler="agent")

@@ -26,7 +26,7 @@ blast bb ref refs/<TASK_ID>/<KEY>.diff
 * **Blocked review**: Use `--blocked` only when review is impossible (missing prerequisites, unreadable/missing target files or refs).
 
 ```bash
-blast bb report --summary "Fail: <TAKEAWAY>" --point "<FINDING>" --field verdict=fail --field findings="<FINDINGS>"
+blast bb report --summary "Fail: <TAKEAWAY>" --point "<FINDING>" --field verdict=fail --field findings=@/tmp/$BLAST_TASK-$BLAST_ITEM-findings.md  # inline findings="..." only under 200 chars
 blast bb report --blocked --reason "<ONE_LINE_BLOCKER>"
 ```
 

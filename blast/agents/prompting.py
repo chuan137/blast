@@ -22,7 +22,7 @@ from ..core import headline
 from ..core.blackboard import _reply_refs
 from ..core.common import summary_points, summary_title, xml_section
 from ..core.config import DEFAULT_LANGUAGE
-from ..core.forms import LANG
+from ..core.forms import LANG, type_label
 from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
 from ..core.runs import item_gits
@@ -410,7 +410,7 @@ def form_lines(form: Any, nxt: Any) -> List[str]:
     if form:
         out.append("The form you fill (`--field NAME=VALUE` on `blast bb report`):")
         for f in form:
-            bits = [f.get("type", "text"), "required" if f.get("required") else "optional"]
+            bits = [type_label(f.get("type", "text")), "required" if f.get("required") else "optional"]
             if f.get("options"):
                 bits.append("one of " + "/".join(f["options"]))
             out.append(f"- `{f['name']}` ({', '.join(bits)}){': ' + f['label'] if f.get('label') else ''}")

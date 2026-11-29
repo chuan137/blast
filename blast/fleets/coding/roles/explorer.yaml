@@ -21,7 +21,9 @@ form:
   version: 1
   fields:
   - name: findings
-    type: text
+    type:
+    - text: {len_lt: 200}
+    - file: {exists_in: refs}
     label: Structured conclusions backed by checkable evidence (file:line, commands,
       measured numbers).
     required: true

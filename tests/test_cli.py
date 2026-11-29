@@ -1776,18 +1776,27 @@ def test_field_at_missing_file_errors(tmp_path):
         _form_arg(_field_args(f"findings=@{tmp_path}/nope.md"))
 
 
-def test_report_field_file_stores_content_and_a_per_attempt_copy(run, engine, tmp_path):
+def test_report_field_file_stores_a_ref_to_a_per_attempt_copy(run, engine, tmp_path):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
     f = tmp_path / "f.md"
     f.write_text("first `analysis` $HOME\n", encoding="utf-8")
     code, _, err = run("bb", "report", "--summary", "One.", "--field", f"findings=@{f}", item="a")
     assert code == 0, err
     rep = [e for e in _entries(engine) if e.get("action") == "REPORT"][-1]
-    assert rep["form"]["findings"] == "first `analysis` $HOME\n"  # content, not the path
+    # findings is text(len_lt=200) | file(exists_in=refs): the form keeps the ref, not the content
+    assert rep["form"]["findings"] == {"type": "file", "value": "refs/t1/a-1-findings.md"}
     copy = engine.resolve_ref_path("refs/t1/a-1-findings.md")
     assert copy.read_text(encoding="utf-8") == "first `analysis` $HOME\n"
     f.write_text("overwritten\n", encoding="utf-8")
     assert copy.read_text(encoding="utf-8") == "first `analysis` $HOME\n"
+
+
+def test_report_refuses_inline_findings_of_200_chars(run, engine):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=" + "x" * 200, item="a")
+    assert code == 3 and "200 chars, must be under 200" in err and "findings=@FILE" in err
+    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=" + "x" * 199, item="a")
+    assert code == 0, err
 
 
 def test_field_file_copy_of_a_retry_does_not_overwrite_the_earlier_attempt(engine, tmp_path, monkeypatch):

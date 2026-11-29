@@ -1,4 +1,5 @@
-export const showVal = (v) => Array.isArray(v) ? v.join(', ') : typeof v === 'object' && v ? JSON.stringify(v) : String(v);
+export const isFileValue = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && v.type === 'file' && typeof v.value === 'string';
+export const showVal = (v) => Array.isArray(v) ? v.map(showVal).join(', ') : isFileValue(v) ? v.value : typeof v === 'object' && v ? JSON.stringify(v) : String(v);
 export const isEmpty = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
 export const isLocked = (f) => f.locked !== undefined ? !!f.locked : f.fill === 'creator';
 export const isShort = (v, limit = 40) => showVal(v).length <= limit && !showVal(v).includes('\n');
@@ -48,6 +49,7 @@ export function isCompactField(f) {
 }
 
 export const isBodyField = (f) => f.name === 'findings';
+export const isOutputField = (f) => !isBodyField(f) && !['recommendation', 'scope'].includes(f.name);
 
 export function reportFieldRows(item, report) {
   return fieldRows({ form: { ...item.form, values: report && report.form || {} } });

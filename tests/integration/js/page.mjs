@@ -159,7 +159,17 @@ if (spec) {
 
 // 7. a listed file has no text until it is opened: the page asks /api/ref for it
 assert.ok(!asked.some(u => /api\/ref/.test(u)), 'the state load does not fetch ref text');
-w.openWorkspaceFile('refs/x.md'); await settle();
+{
+  const audit = state.tasks.find(t => t.id === 't_plan').items.find(it => it.key === 'audit');
+  const savedForm = audit.form;
+  audit.form = { fields: [], values: { findings: { type: 'file', value: 'refs/x.md' } } };
+  w.loadLiveState(); await settle();
+  const link = thread().querySelector('[data-eid="item:audit"] [data-field="findings"] .file-link');
+  assert.ok(link, 'the real stream context renders a findings file link');
+  assert.ok(!asked.some(u => /api\/ref/.test(u)), 'rendering findings links does not fetch or inline file text');
+  link.click(); await settle();
+  audit.form = savedForm;
+}
 assert.ok(asked.some(u => /api\/ref\?.*key=refs%2Fx\.md/.test(u)), 'asked for the ref: ' + asked.join(' '));
 assert.ok(w.document.getElementById('inspector-file-content').textContent.includes('Hello ref'), 'the ref is shown once it arrives');
 

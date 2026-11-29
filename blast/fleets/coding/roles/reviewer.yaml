@@ -32,7 +32,9 @@ form:
     halt_on:
     - fail
   - name: findings
-    type: text
+    type:
+    - text: {len_lt: 200}
+    - file: {exists_in: refs}
     label: Per-criterion verification with evidence; out-of-scope notes go at the
       end.
   - name: tests
