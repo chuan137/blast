@@ -105,20 +105,54 @@ def config_path(home: Path) -> Path:
     return Path(home) / CONFIG_FILE
 
 
-def defaults() -> Dict[str, Any]:
-    return {k: v.default for k, v in KEYS.items()}
+def _extra_role_keys(rdef: Any) -> List[Key]:
+    r = rdef.name
+    out: List[Key] = [
+        Key(f"roles.{r}.model", f"{r} model", "model", rdef.default_model, role=r),
+        Key(f"roles.{r}.effort", f"{r} effort", "effort", rdef.effort),
+        Key(f"roles.{r}.timeout", f"{r} timeout (s)", "float", float(rdef.timeout), 60, 7200),
+        Key(f"roles.{r}.max_running", f"{r} runs at a time", "int", int(rdef.max_running), 1, 8),
+    ]
+    if rdef.kind == "director":
+        out.append(Key(f"roles.{r}.resume_within", f"{r} resumes a session younger than (s)", "float",
+                       float(rdef.resume_within if rdef.resume_within is not None else 3600.0), 0, 86400))
+    return out
 
 
-def model_choices(role: str) -> Tuple[str, ...]:
+def keys_for(home: Optional[Path] = None) -> Dict[str, Key]:
+    """``KEYS`` plus per-role keys for any custom roles defined in ``home``'s fleets or projects."""
+    if home is None:
+        return KEYS
+    from .fleet import all_known_roles
+    out = dict(KEYS)
+    for rname, rdef in all_known_roles(home).items():
+        for k in _extra_role_keys(rdef):
+            out.setdefault(k.key, k)
+    return out
+
+
+def defaults(home: Optional[Path] = None) -> Dict[str, Any]:
+    return {k: v.default for k, v in keys_for(home).items()}
+
+
+def model_choices(role: str, home: Optional[Path] = None) -> Tuple[str, ...]:
     from .settings import model_roles  # late: the board's role table
-    return tuple(model_roles().get(role, ()))
+    found = model_roles().get(role)
+    if found is not None:
+        return tuple(found)
+    if home is not None:
+        from .fleet import all_known_roles
+        rdef = all_known_roles(home).get(role)
+        if rdef is not None:
+            return tuple(rdef.models)
+    return ()
 
 
 def _number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def _normalise(k: Key, v: Any, *, strict: bool) -> Any:
+def _normalise(k: Key, v: Any, *, strict: bool, home: Optional[Path] = None) -> Any:
     """``v`` as ``k``'s type, or ValueError. Not ``strict`` (reading a hand-edited file): no model list check."""
     if k.type == "language":
         from .projects import check_lang
@@ -131,8 +165,9 @@ def _normalise(k: Key, v: Any, *, strict: bool) -> Any:
         if not isinstance(v, str) or not v:
             raise ValueError(f"{k.key} must be a model name")
         from .items import model_allowed  # late: the board's role table (codex also admits codex:<model>)
-        if strict and not model_allowed(v, model_choices(k.role or "")):
-            raise ValueError(f"{k.key} must be one of {', '.join(model_choices(k.role or ''))}")
+        choices = model_choices(k.role or "", home)
+        if strict and not model_allowed(v, choices):
+            raise ValueError(f"{k.key} must be one of {', '.join(choices)}")
         return v
     if k.type == "int":
         if isinstance(v, bool) or not isinstance(v, int):
@@ -174,15 +209,16 @@ def nest(flat: Mapping[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def clean_config(raw: Any) -> Dict[str, Any]:
+def clean_config(raw: Any, home: Optional[Path] = None) -> Dict[str, Any]:
     """The valid known entries of ``raw`` as a nested dict; anything else (a hand edit gone wrong) is left out."""
+    keys = keys_for(home)
     flat: Dict[str, Any] = {}
     for dotted, v in flatten(raw).items():
-        k = KEYS.get(dotted)
+        k = keys.get(dotted)
         if k is None:
             continue
         try:
-            flat[dotted] = _normalise(k, v, strict=False)
+            flat[dotted] = _normalise(k, v, strict=False, home=home)
         except ValueError:
             pass
     return nest(dict(sorted(flat.items())))
@@ -192,7 +228,7 @@ def read_config(home: Path) -> Dict[str, Any]:
     """The nested contents of ``$BLAST_HOME/settings.json``; {} when it is absent or unreadable."""
     try:
         with open(config_path(home), "r", encoding="utf-8") as f:
-            return clean_config(json.load(f))
+            return clean_config(json.load(f), home)
     except (OSError, ValueError):
         return {}
 
@@ -200,6 +236,7 @@ def read_config(home: Path) -> Dict[str, Any]:
 def checked_config(home: Path) -> Dict[str, Any]:
     """Read the operator's file, rejecting malformed or unknown settings before startup."""
     path = config_path(home)
+    keys = keys_for(home)
 
     def validate(node: Any, prefix: str = "") -> None:
         if not isinstance(node, dict):
@@ -208,9 +245,9 @@ def checked_config(home: Path) -> Dict[str, Any]:
             key = prefix + name
             if "." in name:
                 raise ValueError(f"expected nested settings for {key!r}")
-            if key in KEYS:
-                _normalise(KEYS[key], value, strict=True)
-            elif any(k.startswith(key + ".") for k in KEYS):
+            if key in keys:
+                _normalise(keys[key], value, strict=True, home=home)
+            elif any(k.startswith(key + ".") for k in keys):
                 validate(value, key + ".")
             else:
                 raise ValueError(f"unknown setting {key!r}")
@@ -218,7 +255,7 @@ def checked_config(home: Path) -> Dict[str, Any]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         validate(raw)
-        return clean_config(raw)
+        return clean_config(raw, home)
     except FileNotFoundError:
         return {}
     except (ValueError, OSError) as error:
@@ -230,7 +267,7 @@ def write_config(home: Path, cfg: Mapping[str, Any]) -> None:
     path = config_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(CONFIG_FILE + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(clean_config(dict(cfg)), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(clean_config(dict(cfg), home), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -242,27 +279,28 @@ def file_mtime(home: Path) -> float:
         return 0.0
 
 
-def check_config_changes(changes: Any, pinned: Any = ()) -> Dict[str, Any]:
+def check_config_changes(changes: Any, pinned: Any = (), home: Optional[Path] = None) -> Dict[str, Any]:
     """``changes`` ({dotted key: value, None = back to the default}) checked and normalised, or ValueError
     saying what is wrong (PinnedError for a key a server flag pins). Everything is checked before any is used."""
     if not isinstance(changes, dict):
         raise ValueError("changes must be an object of key -> value")
     if not changes:
         raise ValueError("nothing to change")
+    keys = keys_for(home)
     out: Dict[str, Any] = {}
     for dotted, v in changes.items():
-        k = KEYS.get(dotted)
+        k = keys.get(dotted)
         if k is None:
             raise ValueError(f"unknown setting {dotted!r}")
-        out[dotted] = None if v is None else _normalise(k, v, strict=True)
+        out[dotted] = None if v is None else _normalise(k, v, strict=True, home=home)
     for dotted in out:
         if dotted in pinned:
-            flag = KEYS[dotted].flag or "a flag"
+            flag = keys[dotted].flag or "a flag"
             raise PinnedError(f"{dotted} is set by {flag} on the server; restart the server without it to change it here")
     return out
 
 
-def merge_config(cfg: Mapping[str, Any], changes: Mapping[str, Any]) -> Dict[str, Any]:
+def merge_config(cfg: Mapping[str, Any], changes: Mapping[str, Any], home: Optional[Path] = None) -> Dict[str, Any]:
     """``cfg`` with ``changes`` (already checked) applied; a None drops the key."""
     flat = flatten(cfg)
     for dotted, v in changes.items():
@@ -270,15 +308,16 @@ def merge_config(cfg: Mapping[str, Any], changes: Mapping[str, Any]) -> Dict[str
             flat.pop(dotted, None)
         else:
             flat[dotted] = v
-    return clean_config(nest(flat))
+    return clean_config(nest(flat), home)
 
 
-def resolve(cfg: Mapping[str, Any], pinned: Optional[Mapping[str, Any]] = None) -> Dict[str, Tuple[Any, str]]:
+def resolve(cfg: Mapping[str, Any], pinned: Optional[Mapping[str, Any]] = None,
+            home: Optional[Path] = None) -> Dict[str, Tuple[Any, str]]:
     """key -> (value, source): the default, over it the file, over it an explicit server flag (``pinned``)."""
     flat = flatten(cfg)
     pinned = pinned or {}
     out: Dict[str, Tuple[Any, str]] = {}
-    for dotted, k in KEYS.items():
+    for dotted, k in keys_for(home).items():
         if dotted in pinned:
             out[dotted] = (pinned[dotted], SOURCE_FLAG)
         elif dotted in flat:
@@ -295,8 +334,9 @@ def attempts_default(cfg: Mapping[str, Any], pinned: Optional[Mapping[str, Any]]
     return None if source == SOURCE_DEFAULT else value
 
 
-def values(cfg: Mapping[str, Any], pinned: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    return {k: v for k, (v, _) in resolve(cfg, pinned).items()}
+def values(cfg: Mapping[str, Any], pinned: Optional[Mapping[str, Any]] = None,
+           home: Optional[Path] = None) -> Dict[str, Any]:
+    return {k: v for k, (v, _) in resolve(cfg, pinned, home=home).items()}
 
 
 def default_language(home: Path) -> str:

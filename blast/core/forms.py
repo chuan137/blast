@@ -59,6 +59,7 @@ class Field:
     multi: bool = False
     kind: Optional[str] = None  # ref fields: one of REF_KINDS
     options: Tuple[str, ...] = ()  # choice fields
+    halt_on: Tuple[str, ...] = ()  # choice fields: values that halt downstream route & wake director
     recommended: Optional[str] = None
     background: str = ""  # choice fields: why it is asked, with evidence (file:line); Markdown
     option_notes: Optional[Dict[str, str]] = None  # choice fields: option -> its consequence, one line
@@ -81,11 +82,14 @@ class Field:
                 raise ValueError(f"choice field {self.name!r} needs options")
             if self.recommended is not None and self.recommended not in self.options:
                 raise ValueError(f"field {self.name!r}: recommended {self.recommended!r} is not an option")
+            if any(h not in self.options for h in self.halt_on):
+                bad = [h for h in self.halt_on if h not in self.options]
+                raise ValueError(f"field {self.name!r}: halt_on {bad!r} must be in options")
             notes = self.option_notes or {}
             if not isinstance(notes, Mapping) or any(k not in self.options or not isinstance(v, str) for k, v in notes.items()):
                 raise ValueError(f"field {self.name!r}: option_notes must map options to text")
-        elif self.options:
-            raise ValueError(f"field {self.name!r}: only choice fields have options")
+        elif self.options or self.halt_on:
+            raise ValueError(f"field {self.name!r}: only choice fields have options/halt_on")
         if self.type != "choice" and (self.background or self.option_notes or self.allow_other):
             raise ValueError(f"field {self.name!r}: background, option_notes and allow_other are for choice fields")
         if self.type == "ref":
@@ -106,6 +110,7 @@ class Field:
             raise ValueError(f"unknown field attributes: {', '.join(unknown)}")
         kw = dict(d)
         kw["options"] = tuple(kw.get("options") or ())
+        kw["halt_on"] = tuple(kw.get("halt_on") or ())
         return cls(**kw)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -270,7 +275,7 @@ def apply_template_diff(base: Template, diff: Mapping[str, Any]) -> Tuple[Field,
         if f.name in gone:
             continue
         if f.name in changed:
-            f = replace(f, **{a: (tuple(v[1]) if a == "options" else v[1]) for a, v in changed[f.name].items()})
+            f = replace(f, **{a: (tuple(v[1]) if a in ("options", "halt_on") else v[1]) for a, v in changed[f.name].items()})
         out.append(f)
     out.extend(Field.from_dict(d) for d in diff.get("added") or ())
     return tuple(out)

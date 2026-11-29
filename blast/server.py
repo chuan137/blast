@@ -268,6 +268,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/health": self._health,
             "/api/projects": self._projects,
             "/api/projects/config": self._project_config,
+            "/api/projects/fleet": self._project_fleet,
+            "/api/fleets": self._fleets,
             "/api/state": self._state,
             "/api/live": self._live,
             "/api/file": self._file,
@@ -387,6 +389,20 @@ class _Handler(BaseHTTPRequestHandler):
             out.append(p.to_dict() | {"open_tasks": sum(1 for t in tasks if t["run"] != "closed")})
         self._json(200, {"projects": out})
 
+    def _fleets(self) -> None:
+        from .core.fleet import list_fleets
+        self._json(200, {"fleets": [f.to_dict() for f in list_fleets(self.server.home)]})
+
+    def _project_fleet(self) -> None:
+        from .core.fleet import list_fleets, load_project_fleet
+        p = self.server.project(self._query("project"))
+        fleet = load_project_fleet(self.server.home, project=p)
+        self._json(200, {
+            "project": p.id,
+            "fleet": fleet.to_dict(),
+            "available_fleets": [f.name for f in list_fleets(self.server.home)],
+        })
+
     def _project_config(self) -> None:
         p = self.server.project(self._query("project"))
         self._project_config_response(p)
@@ -394,13 +410,14 @@ class _Handler(BaseHTTPRequestHandler):
     def _project_config_response(self, p: Project) -> None:
         self._json(200, {"project": p.id, "file": str(p.dir / PROJECT_FILE), "lang": p.lang,
                          "models": p.models, "efforts": p.efforts,
+                         **({"fleet": p.fleet} if p.fleet else {}),
                          **({"max_running": p.max_running} if p.max_running is not None else {})})
 
     def _project_config_change(self) -> None:
         p = self.server.project(self._query("project"))
         body = self._body()
-        if not isinstance(body, dict) or not body or body.keys() - {"lang", "models", "efforts", "max_running"}:
-            raise HTTPError(400, "expected lang, models, efforts or max_running")
+        if not isinstance(body, dict) or not body or body.keys() - {"lang", "models", "efforts", "max_running", "fleet"}:
+            raise HTTPError(400, "expected lang, models, efforts, max_running or fleet")
         if "models" in body and not isinstance(body["models"], dict):
             raise HTTPError(400, "expected lang or a models object")
         if "efforts" in body and not isinstance(body["efforts"], dict):
@@ -409,11 +426,15 @@ class _Handler(BaseHTTPRequestHandler):
             p = update_project_settings(self.server.home, p.id, lang=body.get("lang"),
                                         unset_lang="lang" in body and body["lang"] is None, models=body.get("models"),
                                         efforts=body.get("efforts"), max_running=body.get("max_running"),
-                                        unset_max_running="max_running" in body and body["max_running"] is None)
+                                        unset_max_running="max_running" in body and body["max_running"] is None,
+                                        fleet=body.get("fleet"),
+                                        unset_fleet="fleet" in body and body["fleet"] is None)
         except UnknownProjectError as e:
             raise HTTPError(404, str(e))
         except ValueError as e:
             raise HTTPError(400, str(e))
+        if self.server.scheduler is not None:
+            self.server.scheduler.poke()
         self._project_config_response(p)
 
     def _state(self) -> None:
@@ -426,7 +447,9 @@ class _Handler(BaseHTTPRequestHandler):
         # the file list without the files: a file's text is asked for when it is opened (/api/ref)
         files = dashboard.ref_listing(p, srv.home / "MEMORY.md", referenced)
         # what each role's "default" is on this server (the cached tasks are shared: copy, don't edit)
-        defaults = dashboard.model_defaults(getattr(srv.scheduler, "specs", None)) | p.models
+        sched = srv.scheduler
+        specs = sched._specs_for(p.id) if hasattr(sched, "_specs_for") else getattr(sched, "specs", None)
+        defaults = dashboard.model_defaults(specs) | p.models
         tasks = [{**t, "model_defaults": defaults} for t in tasks]
         for t in tasks:  # a run in flight: what the proxy has seen it spend so far
             run = t.get("active_run")
@@ -483,11 +506,12 @@ class _Handler(BaseHTTPRequestHandler):
         t = next((t for t in tasks if ident in (t["id"], t.get("label"))), None)
         if t is None:
             raise HTTPError(404, f"unknown task {ident!r}")
+        directors = set(t.get("director_roles") or DIRECTORS)
         items = [{"item": i["key"], "title": i["title"], "files": len(g.get("files") or []),
                   "added": g.get("added", 0), "deleted": g.get("deleted", 0), "diff_ref": g.get("diff_ref"),
                   "shared": bool(g.get("shared")), "stat": g.get("stat")}
                  for i in t.get("items") or [] for g in [i.get("git") or {}]
-                 if i.get("role") not in DIRECTORS and g.get("diff_ref") and (len(g.get("files") or []) > 0 or g.get("added") or g.get("deleted"))]
+                 if i.get("role") not in directors and g.get("diff_ref") and (len(g.get("files") or []) > 0 or g.get("added") or g.get("deleted"))]
         if key:
             it = next((i for i in items if i["item"] == key), None)
             if it is None:
@@ -746,6 +770,7 @@ class _Handler(BaseHTTPRequestHandler):
             return v
 
         eng = BlastEngine(str(self.server.home), project=p.id)
+        fleet_roles = eng.fleet().role_traits()
         tid = b["task"]
         try:
             if action == "reply":
@@ -762,7 +787,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if mode and "mode" in inspect.signature(eng.reply_task).parameters:
                     extra["mode"] = mode
                 eid = eng.reply_task(tid, text("summary", True), author=author, item=key,
-                                     fresh=bool(b.get("fresh")), roles=default_role_traits(), **extra)
+                                     fresh=bool(b.get("fresh")), roles=fleet_roles, **extra)
             elif action == "report":
                 # the one form submit: a person fills (or declines) the item's form (docs/design/work-item-forms.md §3.4)
                 declined = b.get("declined")
@@ -789,7 +814,7 @@ class _Handler(BaseHTTPRequestHandler):
                     if cur is not None and cur.role == HUMAN_ROLE and not cur.next:
                         nxt = guess_next(self.server.next_engine, summary_text(summary) if isinstance(summary, dict)
                                          else summary, candidates(task, key))
-                eid = eng.report_item(tid, key, summary, roles=default_role_traits(), author=author,
+                eid = eng.report_item(tid, key, summary, roles=fleet_roles, author=author,
                                       form=form or None, next_=nxt, declined=declined)
             elif action == "reject":
                 eid = eng.reply_task(tid, text("reason", True), author=author, item=key, reject=True)
@@ -802,7 +827,7 @@ class _Handler(BaseHTTPRequestHandler):
                         if action == "approve" and f.get("type") == "choice" and "yes" in (f.get("options") or ())}
                 note = text("note", False)
                 eid = eng.report_item(tid, key, note or ("approved" if action == "approve" else "resolved"),
-                                      roles=default_role_traits(), author=author, form=form or None)
+                                      roles=fleet_roles, author=author, form=form or None)
             elif action == "retry_comment":
                 retry = getattr(eng, "retry_comment_turn", None)
                 if retry is None:
@@ -901,40 +926,36 @@ def _with_roles_env(env: Any, roles: List[str], name: str) -> Any:
     return lambda ctx: {**env(ctx), name: ",".join(roles)}
 
 
-def agent_specs(args: argparse.Namespace, cfg: Optional[Dict[str, Any]] = None) -> List[Any]:
-    """The roles the server runs (explorer, reviewer, planner and implementer; --no-implementer
-    leaves out the implementer), unless --no-agents. A value is the default, over it ``cfg`` (the
-    settings.json contents), over it an explicit flag."""
+def agent_specs(args: argparse.Namespace, cfg: Optional[Dict[str, Any]] = None, *,
+                home: Optional[Path] = None, fleet: Any = None) -> List[Any]:
+    """The roles the server runs for ``fleet`` (default: built-in ``coding``; ``--no-implementer``
+    leaves out writing roles), unless ``--no-agents``. A value is the default, over it ``cfg``
+    (the settings.json contents), over it an explicit flag."""
     if args.no_agents:
         return []
-    from .agents.roles import chair_spec, discussant_spec, explorer_spec, implementer_spec, planner_spec
-    from .core.items import DEFAULT_STEP_ROLES
-    from .reviewer import reviewer_spec
+    from .agents.roles import specs_for_fleet
+    from .core.fleet import builtin_coding_fleet
 
-    v = config.values(cfg or {}, pinned_flags(args))
-    budget = v["comment_budget_usd"]
+    target_fleet = fleet if fleet is not None else builtin_coding_fleet()
+    return specs_for_fleet(
+        target_fleet,
+        cfg=cfg,
+        pinned=pinned_flags(args),
+        home=home,
+        exclude_writes=getattr(args, "no_implementer", False),
+    )
 
-    def role(name: str) -> Dict[str, Any]:
-        return {"model": v[f"roles.{name}.model"], "timeout": v[f"roles.{name}.timeout"]}
 
-    specs: List[Any] = [
-        explorer_spec(**role("explorer"), max_running=v["roles.explorer.max_running"], comment_budget=budget),
-        reviewer_spec(**role("reviewer"), comment_budget=budget),
-    ]
-    if not getattr(args, "no_implementer", False):  # on by default; it edits the project's working tree
-        specs.append(implementer_spec(**role("implementer"), max_running=v["roles.implementer.max_running"],
-                                      comment_budget=budget))
-    workers = [s.name for s in specs if s.name in DEFAULT_STEP_ROLES]
-    from dataclasses import replace
-    from .agents.traits import AVAILABLE_ROLES_ENV
+def project_spec_resolver(args: argparse.Namespace, home: Path) -> Callable[[str], Dict[str, Any]]:
+    """Resolve ``project_id -> {role: RoleSpec}`` from the project's fleet + latest settings.json."""
+    from .core.fleet import load_project_fleet
 
-    if len(workers) < len(DEFAULT_STEP_ROLES):  # --no-implementer: `bb yield`/`--add` check the subscribed roles
-        specs = [replace(sp, env=_with_roles_env(sp.env, workers, AVAILABLE_ROLES_ENV)) for sp in specs]
-    specs.append(planner_spec(**role("planner"), step_roles=workers, comment_budget=budget,
-                              resume_within=v["roles.planner.resume_within"]))
-    specs.append(chair_spec(**role("chair"), comment_budget=budget))
-    specs.append(discussant_spec(**role("discussant"), comment_budget=budget))
-    return [replace(spec, effort=v[f"roles.{spec.name}.effort"]) for spec in specs]
+    def resolve(project_id: str) -> Dict[str, Any]:
+        cfg = config.read_config(home)
+        fleet = load_project_fleet(home, project_id)
+        return {s.name: s for s in agent_specs(args, cfg, home=home, fleet=fleet)}
+
+    return resolve
 
 
 def read_only_rows(args: argparse.Namespace) -> List[Dict[str, Any]]:
@@ -1047,13 +1068,13 @@ def main(argv=None) -> None:
     home = server.home
     pinned = pinned_flags(args)
     server.pinned = pinned
-    specs = agent_specs(args, cfg)
+    specs = agent_specs(args, cfg, home=home)
     if specs:
         from .harness.flowspec import load_flow_modules
         from .harness.scheduler import Scheduler
 
         load_flow_modules()   # $BLAST_FLOWS: the modules that register the flows fixed tasks run
-        server.scheduler = Scheduler(home)
+        server.scheduler = Scheduler(home, spec_resolver=project_spec_resolver(args, home))
         for spec in specs:
             server.scheduler.subscribe(spec)
         seen = [config.file_mtime(home)]
@@ -1066,7 +1087,7 @@ def main(argv=None) -> None:
             except ValueError as error:
                 log.error("keeping previous settings: %s", error)
                 return
-            server.scheduler.respec(agent_specs(args, cfg), max_attempts=config.attempts_default(cfg, pinned))
+            server.scheduler.respec(agent_specs(args, cfg, home=home), max_attempts=config.attempts_default(cfg, pinned))
             log.info("settings: applied %s", config.config_path(home))
 
         def on_scan() -> None:

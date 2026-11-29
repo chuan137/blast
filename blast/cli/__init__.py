@@ -302,16 +302,20 @@ def _flag(t: Dict[str, Any]) -> str:
     return "blocked" if blocked_items(t) else t["run"]
 
 
-def _roles() -> Dict[str, RoleTraits]:
-    """The role -> traits mapping the engine validates items against: the built-in roles
-    (shared with the scheduler), limited to $BLAST_PLAN_ROLES in a planner run."""
+def _roles(eng: Optional[BlastEngine] = None) -> Dict[str, RoleTraits]:
+    """The role -> traits mapping the engine validates items against: the project's fleet roles
+    (shared with the scheduler), limited to $BLAST_PLAN_ROLES in a director run."""
     raw = os.environ.get(AVAILABLE_ROLES_ENV)
-    return default_role_traits(None if raw is None else [r.strip() for r in raw.split(",") if r.strip()])
+    avail = None if raw is None else [r.strip() for r in raw.split(",") if r.strip()]
+    if eng is not None:
+        return eng.fleet().role_traits(avail)
+    return default_role_traits(avail)
 
 
-def _directs(t: Dict[str, Any], key: str) -> bool:
+def _directs(t: Dict[str, Any], key: str, eng: Optional[BlastEngine] = None) -> bool:
     item = items_of(t["entries"]).get(key)
-    return item is not None and bool((default_role_traits().get(item.role) or RoleTraits()).directs)
+    traits = eng.fleet().role_traits() if eng is not None else default_role_traits()
+    return item is not None and bool((traits.get(item.role) or RoleTraits()).directs)
 
 
 def _item_next(t: Dict[str, Any], key: Optional[str]) -> str:
@@ -1055,11 +1059,13 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     if item is None:
         raise CliError(f"task {tid} has no item {key!r} (blast bb show {tid} lists the task)")
     lang = eng.project.lang if eng.project else None
-    work = item_work(item, t, running_keys(t["entries"]), project_lang=lang or default_language(eng.root))
+    templates = eng.fleet().templates()
+    work = item_work(item, t, running_keys(t["entries"]), project_lang=lang or default_language(eng.root),
+                     templates=templates)
     state = next(it["state"] for it in work["items"] if it["key"] == key)
-    directs = _directs(t, key)
+    directs = _directs(t, key, eng)
     nxt = next_step(t, None, key)
-    fields = _item_fields(t, item)
+    fields = _item_fields(t, item, templates=templates)
     records = [e for e in t["entries"]
                if e.get("action") in _ITEM_RECORDS | {"YIELD"} and key in _record_keys(e)]
     prompt_run, prompt_ref, prompt = _recorded_prompt(eng, t["entries"], key)
@@ -1146,12 +1152,12 @@ def _blocked_lines(t: Dict[str, Any], key: str) -> List[str]:
     return out
 
 
-def _item_fields(t: Dict[str, Any], item: Item) -> List[Dict[str, Any]]:
+def _item_fields(t: Dict[str, Any], item: Item, templates: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
     """Every field of the item's form (its template, with the creator's diff and prefill): ``name``,
     ``kind`` (``output`` when the item's run fills it, else ``input``), ``fill``, ``type``, ``required``
     and ``value`` (the creator's prefill, or the latest REPORT's value; None when unset)."""
     try:
-        schema = item_schema(item)
+        schema = item_schema(item, templates)
     except ItemRejected:
         return []
     reported = item_result(t, item.key)["form"]
@@ -1569,12 +1575,14 @@ def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> Li
     return items
 
 
-def _check_available(items: List[Dict[str, Any]], roles: Dict[str, RoleTraits]) -> None:
+def _check_available(items: List[Dict[str, Any]], roles: Dict[str, RoleTraits],
+                     eng: Optional[BlastEngine] = None) -> None:
     """A role the board knows but this server does not run ($BLAST_PLAN_ROLES): refuse it with
     the roles that do run, before the engine calls it unknown."""
+    known = eng.fleet().role_traits() if eng is not None else default_role_traits()
     for it in items:
         role = it.get("role")
-        if role not in roles and role in default_role_traits():
+        if role not in roles and role in known:
             raise ItemRejected(f"item {it.get('key')!r}: role {role!r} does not run on this server "
                                f"(roles: {', '.join(sorted(roles))})")
 
@@ -1697,9 +1705,9 @@ def cmd_yield(args, eng):
         raise CliError("blast bb yield needs --item KEY (an item run has it in $BLAST_ITEM)")
     if in_comment_turn():
         raise CliError("blast bb yield is refused in a comment turn: it writes nothing to the board", code=3)
-    roles = _roles()
+    roles = _roles(eng)
     items = _items_arg(args.items, FORM_ITEM_FIELDS, "--items")
-    _check_available(items, roles)
+    _check_available(items, roles, eng)
     keys = eng.yield_items(tid, key, items, roles=roles,
                            summary=_summary(_text(args.summary), args.point, required=False),
                            author=_author(args))
@@ -1767,7 +1775,7 @@ def _ask_person(args, eng, tid: str, key: str, question: str, fields: Optional[L
     if fields:
         child.pop("template")
         child["form"] = {"fields": fields}
-    keys = eng.yield_items(tid, key, [child], roles=_roles(), author=_author(args))
+    keys = eng.yield_items(tid, key, [child], roles=_roles(eng), author=_author(args))
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"asked a person: {keys[0]}; end the run now: you resume in this session with their answer."], item=key)
 
@@ -1847,14 +1855,14 @@ def cmd_report(args, eng):
     if learns and not args.close:
         raise CliError("--learning and --learnings go with --close")
     cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
-    roles = _roles()
+    roles = _roles(eng)
     if args.items is not None and args.add is not None:
         raise CliError("--items and --add are exclusive: --items is a director's, --add a worker's new siblings")
     items = _items_arg(args.items) if args.items is not None else None
     if args.add is not None:
         items = _items_arg(args.add, FORM_ITEM_FIELDS, "--add")
     if items:
-        _check_available(items, roles)
+        _check_available(items, roles, eng)
     _warn_duplicate(eng, tid, summary)
     close = {"outcome": args.close, "learnings": _learnings(args) or None} if args.close else None
     attach, copied = _attacher(eng, args, "handoff")
@@ -1960,7 +1968,7 @@ def cmd_reply(args, eng):
     key = _person_key(eng, tid, words[0] if words else None, "reply")
     author = _author(args, "human")
     eid = eng.reply_task(tid, summary, author=author, refs=_refs(eng, args.ref), item=key,
-                         fresh=args.fresh, roles=default_role_traits(), via=_via(args, author),
+                         fresh=args.fresh, roles=eng.fleet().role_traits(), via=_via(args, author),
                          open=False if getattr(args, "answer", False) else None,
                          mode=getattr(args, "mode", None))
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
@@ -1997,7 +2005,7 @@ def _person_report(args, eng, form: Optional[Dict[str, Any]], note: Optional[str
     author = _author(args, "human")
     default_summary = "Declined" if declined else ("approved" if cmd == "approve" else "resolved")
     eid = eng.report_item(tid, key, _summary(note or default_summary, what="--note"),
-                          roles=_roles(), author=author, form=None if declined else form, declined=declined)
+                          roles=_roles(eng), author=author, form=None if declined else form, declined=declined)
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
@@ -2083,8 +2091,8 @@ def cmd_add(args, eng):
     t = eng.get_blackboard_state()["tasks"][tid]
     key = args.key or _derive_key(title, items_of(t["entries"]))
     item = _add_item_dict(args, eng, key, title, after=_split_ids(args.after), under=_entry_id(tid, args.under))
-    roles = _roles()
-    _check_available([item], roles)
+    roles = _roles(eng)
+    _check_available([item], roles, eng)
     added = eng.add_items(tid, [item], roles=roles, author=_author(args, "human"))
     if not added:
         _emit(args, {"id": None, "task": tid, "added": []},
@@ -2102,11 +2110,11 @@ def _add_new(args, eng: BlastEngine) -> None:
     if args.after or args.under:
         raise CliError("--after and --under name things of the same task; a new task has none yet")
     author = _author(args, "human")
-    roles = _roles()
+    roles = _roles(eng)
     key = args.key or _derive_key(title, {})
     item = _add_item_dict(args, eng, key, title, after=[], under=None)
     item.setdefault("next", "done")  # a standalone chore ends where it finishes: no planner reads it
-    _check_available([item], roles)
+    _check_available([item], roles, eng)
     _check_worktree_arg(args, eng)
     try:
         validate_title(item["title"], "the item title")
@@ -2305,7 +2313,8 @@ def cmd_set(args, eng):
                   args.tag, args.untag, args.reason, args.author)
     project_scope = args.project_sub == "" or args.show_env
     project_write = (args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
-                     or args.max_running is not None or args.unset_max_running)
+                     or args.max_running is not None or args.unset_max_running
+                     or getattr(args, "fleet", None) is not None or getattr(args, "unset_fleet", False))
     project_only = project_scope or project_write
     task_only = task_scope or any(value is not None for value in task_flags)
     if task_only and project_only:
@@ -2337,6 +2346,8 @@ def cmd_set(args, eng):
                                     models=role_values(args.model, "--model", "MODEL"),
                                     efforts=role_values(args.effort, "--effort", "LEVEL"),
                                     max_running=args.max_running, unset_max_running=args.unset_max_running,
+                                    fleet=getattr(args, "fleet", None),
+                                    unset_fleet=bool(getattr(args, "unset_fleet", False)),
                                     unset_lang=args.unset_lang, env=env,
                                     unset_env_names=tuple(args.unset_env or ()))
     else:
@@ -2346,6 +2357,9 @@ def cmd_set(args, eng):
     language = p.lang or f"{default_language(eng.root)} (global default)"
     lines = [f"project settings for {p.id}:", f"  lang      {language}",
              f"  env       {', '.join(env_names) or '(none)'}"]
+    if p.fleet:
+        payload["fleet"] = p.fleet
+        lines.append(f"  fleet     {p.fleet}")
     if p.models:
         payload["models"] = dict(p.models)
         lines.extend(f"  {role} model  {model}" for role, model in sorted(p.models.items()))
@@ -2567,7 +2581,7 @@ def cmd_project_init(args) -> None:
     home = _home(args)
     roots = _resolve_roots(args)
     repos = _default_repos(args, roots)
-    p = init_project(home, args.id, roots=roots, name=args.name, repos=repos)
+    p = init_project(home, args.id, roots=roots, name=args.name, repos=repos, fleet=getattr(args, "fleet", None))
     lines = [f"project {p.id} registered at {p.dir}", _project_line(p)]
     _emit(args, {"project": p.to_dict(), "dir": str(p.dir)}, lines)
 
@@ -2962,6 +2976,8 @@ def build_parser() -> argparse.ArgumentParser:
             limit.add_argument("--unset-max-running", action="store_true", help="clear the project total limit")
             sp.add_argument("--lang", help="set the project's default language for agent output")
             sp.add_argument("--unset-lang", action="store_true", help="clear the project's default language")
+            sp.add_argument("--fleet", help="set the project's active fleet plugin")
+            sp.add_argument("--unset-fleet", action="store_true", help="reset the project's fleet to default (coding)")
             sp.add_argument("--env", action="append", metavar="NAME=VALUE",
                             help="set an environment variable inherited by project agents (repeatable)")
             sp.add_argument("--unset-env", action="append", metavar="NAME",
@@ -2970,8 +2986,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,draft}",
                         help="running: the scheduler runs it (a draft with no items wakes its director once); "
                              "paused: nothing new starts, running items finish; draft: not started")
-        sp.add_argument("--director", choices=["planner", "chair", "none"],
-                        help="the role that directs the task when it idles (none: a person does)")
+        sp.add_argument("--director",
+                        help="the role that directs the task when it idles (e.g. planner, chair, custom director, or none)")
         sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
         sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
         if project_settings:
@@ -3012,6 +3028,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--name")
     sp.add_argument("--repo", action="append",
                     help="LTM repo(s) for this project (repeatable or comma-separated; default: the root's dir name)")
+    sp.add_argument("--fleet", help="fleet plugin name for this project (default: coding)")
     sp.set_defaults(fn=cmd_project_init, no_engine=True)
     sp = proj.add_parser("ls", parents=[common], help="list projects (* = the current one)")
     sp.set_defaults(fn=cmd_project_ls, no_engine=True)

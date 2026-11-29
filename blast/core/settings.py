@@ -37,6 +37,7 @@ SETTINGS_FILE = "settings.json"
 DIRECTORS = ("planner", "chair", "none")
 SETTINGS_FIELDS = ("run", "outcome", "max_cost_usd", "max_attempts", "models", "director")
 _TASK_RE = re.compile(r"^t[1-9][0-9]*$")
+_DIRECTOR_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 
 
 def settings_path(project_dir: Path, task: str) -> Path:
@@ -50,7 +51,7 @@ def _number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def clean_settings(raw: Any) -> Dict[str, Any]:
+def clean_settings(raw: Any, *, director_roles: Optional[tuple] = None) -> Dict[str, Any]:
     """The valid known fields of ``raw``; anything else (a hand edit gone wrong) is left out."""
     out: Dict[str, Any] = {}
     if not isinstance(raw, dict):
@@ -65,7 +66,8 @@ def clean_settings(raw: Any) -> Dict[str, Any]:
     mx = raw.get("max_attempts")
     if isinstance(mx, int) and not isinstance(mx, bool) and mx >= 1:
         out["max_attempts"] = mx
-    if raw.get("director") in DIRECTORS:
+    allowed_directors = tuple(dict.fromkeys((*director_roles, "none"))) if director_roles else DIRECTORS
+    if raw.get("director") in allowed_directors:
         out["director"] = raw["director"]
     models = raw.get("models")
     if isinstance(models, dict):
@@ -73,35 +75,38 @@ def clean_settings(raw: Any) -> Dict[str, Any]:
     return out
 
 
-def read_settings(project_dir: Path, task: str) -> Dict[str, Any]:
+def read_settings(project_dir: Path, task: str, *, director_roles: Optional[tuple] = None) -> Dict[str, Any]:
     """The task's settings; {} when it has no file or the file cannot be read."""
     try:
         with open(settings_path(project_dir, task), "r", encoding="utf-8") as f:
-            return clean_settings(json.load(f))
+            return clean_settings(json.load(f), director_roles=director_roles)
     except (OSError, ValueError):
         return {}
 
 
-def write_settings(project_dir: Path, task: str, settings: Mapping[str, Any]) -> None:
+def write_settings(project_dir: Path, task: str, settings: Mapping[str, Any], *,
+                   director_roles: Optional[tuple] = None) -> None:
     """Replace the task's settings file in one rename: a reader sees the old file or the new."""
     path = settings_path(project_dir, task)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(SETTINGS_FILE + ".tmp")
-    tmp.write_text(json.dumps(clean_settings(dict(settings)), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(clean_settings(dict(settings), director_roles=director_roles), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 
 
-def model_roles() -> Dict[str, tuple]:
-    """role -> the models selectable for it: the harness roles' own lists, and the planner's."""
+def model_roles(fleet: Any = None) -> Dict[str, tuple]:
+    """role -> the models selectable for it: the fleet's roles, or the built-in roles."""
+    if fleet is not None:
+        return fleet.model_roles()
     from .items import DEFAULT_STEP_ROLES  # the board's role table; imported late, this module stands alone otherwise
     return {**{name: tuple(r.models) for name, r in DEFAULT_STEP_ROLES.items()}, "planner": ("haiku", "sonnet", "opus", "codex")}
 
 
-def check_role_models(models: Mapping[str, Any]) -> Dict[str, str]:
+def check_role_models(models: Mapping[str, Any], fleet: Any = None) -> Dict[str, str]:
     if not isinstance(models, dict):
         raise ValueError("models must be an object of role -> model")
     from .items import model_allowed  # late, as model_roles: this module stands alone otherwise
-    roles, clean = model_roles(), {}
+    roles, clean = model_roles(fleet), {}
     for role, model in models.items():
         if role not in roles:
             raise ValueError(f"unknown role {role!r} (roles: {', '.join(sorted(roles))})")
@@ -113,8 +118,9 @@ def check_role_models(models: Mapping[str, Any]) -> Dict[str, str]:
     return clean
 
 
-def check_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
+def check_changes(changes: Mapping[str, Any], *, director_roles: Optional[tuple] = None) -> Dict[str, Any]:
     """``changes`` checked and normalised, or ValueError saying what is wrong. ``max_attempts`` of None means "back to the default"."""
+    allowed_directors = tuple(dict.fromkeys((*director_roles, "none"))) if director_roles else DIRECTORS
     out: Dict[str, Any] = {}
     for k, v in changes.items():
         if k == "run":
@@ -126,8 +132,8 @@ def check_changes(changes: Mapping[str, Any]) -> Dict[str, Any]:
         elif k == "director":
             if v in (None, ""):
                 out[k] = None
-            elif v not in DIRECTORS:
-                raise ValueError(f"director must be one of {', '.join(DIRECTORS)}")
+            elif v not in allowed_directors:
+                raise ValueError(f"director must be one of {', '.join(allowed_directors)}")
             else:
                 out[k] = v
         elif k == "max_cost_usd":

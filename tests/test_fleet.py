@@ -1,0 +1,545 @@
+"""Phase 1 Fleet plugin tests: declarative roles, fleet inheritance, overlays, hot reload,
+project binding, generic RoleSpec factory, dynamic planner rules, Stop hooks, custom halt_on,
+custom directors, multi-project Scheduler resolution, and dashboard/CLI integration."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import textwrap
+import time
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+from blast.agents.prompting import item_work
+from blast.agents.roles import plan_rules, spec_from_role, specs_for_fleet
+from blast.agents.runner import RunContext
+from blast.core import BlastEngine, config
+from blast.core.fleet import (
+    FleetError,
+    all_known_roles,
+    builtin_coding_fleet,
+    clear_cache,
+    list_fleets,
+    load_fleet,
+    load_project_fleet,
+    parse_role_markdown,
+)
+from blast.core.forms import BUILTIN_TEMPLATES
+from blast.core.items import DEFAULT_STEP_ROLES, Item, ItemRejected, is_halted, ready
+from blast.core.projects import ProjectError, init_project, load_project, update_project_settings
+from blast.dashboard import fold_blackboard
+from blast.harness.hooks import hook_stop
+from blast.harness.scheduler import Scheduler
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(textwrap.dedent(text).lstrip("\n"), encoding="utf-8")
+    return path
+
+
+def _make_saas_fleet(home: Path) -> Path:
+    fdir = home / "fleets" / "my-saas"
+    _write(
+        fdir / "fleet.yaml",
+        """
+        name: my-saas
+        version: 1
+        description: Full-stack + security + compliance fleet
+        extends: coding
+        director: planner
+        roles:
+          include: [planner, explorer, implementer, reviewer, security-auditor, compliance]
+        routing_hints: |
+          Always schedule `security-auditor` after `implementer` for auth or payment changes.
+        """,
+    )
+    _write(
+        fdir / "roles" / "security-auditor.md",
+        """
+        ---
+        name: security-auditor
+        extends: reviewer
+        description: Audits diffs for OWASP vulnerabilities and secret leaks; never edits files.
+        default_model: sonnet
+        form:
+          version: 1
+          fields:
+            - name: verdict
+              type: choice
+              options: [pass, fail]
+              required: true
+              core: true
+              halt_on: [fail]
+            - name: findings
+              type: text
+              required: true
+              label: Security findings with file:line and severity.
+        ---
+        ## Scope and Permissions
+        - Audit diffs strictly for security flaws. Never modify files.
+        """,
+    )
+    _write(
+        fdir / "roles" / "compliance.md",
+        """
+        ---
+        name: compliance
+        kind: worker
+        description: Checks GDPR and licensing compliance; read-only.
+        capabilities: read-only
+        models: [haiku, sonnet, opus]
+        default_model: haiku
+        form:
+          fields:
+            - name: risk
+              type: choice
+              options: [low, medium, critical]
+              required: true
+              halt_on: [critical]
+            - name: notes
+              type: text
+              required: true
+        ---
+        ## Scope
+        - Verify license headers and PII handling.
+        """,
+    )
+    return fdir
+
+
+# -- 1. Built-in coding fleet parity ---------------------------------------------------------
+
+def test_builtin_coding_fleet_matches_legacy_defaults():
+    fleet = builtin_coding_fleet()
+    assert fleet.name == "coding"
+    assert fleet.director == "planner"
+    assert list(fleet.roles) == ["planner", "explorer", "implementer", "reviewer", "chair", "discussant"]
+    assert fleet.step_roles() == DEFAULT_STEP_ROLES
+    assert set(fleet.templates()) == set(BUILTIN_TEMPLATES)
+    assert fleet.director_roles() == ("planner", "chair")
+    assert fleet.halt_rules() == {"recommendation": ("rework", "stop"), "verdict": ("fail",)}
+    for name, rdef in fleet.roles.items():
+        assert rdef.prompt.strip(), f"built-in role {name} must carry a non-empty prompt body"
+        assert rdef.description.strip(), f"built-in role {name} must carry a description"
+
+
+# -- 2. Role Markdown parsing & validation ---------------------------------------------------
+
+def test_parse_role_markdown_defaults_and_errors():
+    role, ext, rep = parse_role_markdown(
+        """---
+name: writer
+description: Writes documentation.
+capabilities: workspace-write
+form:
+  - name: doc_path
+    type: ref
+    kind: file
+    required: true
+---
+Write concise Markdown docs.
+""",
+        source="writer.md",
+    )
+    assert role.name == "writer" and role.writes is True and ext is None and rep is False
+    assert role.models == ("sonnet", "opus") and role.default_model == "sonnet"
+    assert role.resume is False and role.timeout == 1800.0
+    assert role.to_template().field("doc_path").kind == "file"
+    assert role.prompt == "Write concise Markdown docs."
+
+    # Reserved role name rejected
+    with pytest.raises(FleetError, match="invalid role name"):
+        parse_role_markdown("---\nname: human\n---\nHi")
+
+    # Reserved form field rejected
+    with pytest.raises(FleetError, match="reserved"):
+        parse_role_markdown("---\nname: bad\nform:\n  - name: summary\n    type: text\n---\nHi")
+
+    # Invalid halt_on value rejected
+    with pytest.raises(FleetError, match="halt_on"):
+        parse_role_markdown(
+            "---\nname: bad\nform:\n  - name: status\n    type: choice\n    options: [ok, err]\n    halt_on: [boom]\n---\nHi"
+        )
+
+    # Unclosed frontmatter rejected
+    with pytest.raises(FleetError, match="unclosed"):
+        parse_role_markdown("---\nname: broken\nno closing fence")
+
+
+# -- 3. Fleet inheritance, role extends, filtering, cycles -----------------------------------
+
+def test_fleet_inheritance_role_extends_and_routing_hints(tmp_path):
+    clear_cache()
+    _make_saas_fleet(tmp_path)
+
+    fleets = {f.name: f for f in list_fleets(tmp_path)}
+    assert {"coding", "my-saas"} <= set(fleets)
+
+    f = load_fleet("my-saas", tmp_path)
+    assert list(f.roles) == ["planner", "explorer", "implementer", "reviewer", "security-auditor", "compliance"]
+    assert "chair" not in f.roles and "discussant" not in f.roles
+
+    # security-auditor inherited reviewer's capabilities/models/timeout via `extends: reviewer`
+    sec = f.roles["security-auditor"]
+    assert sec.capabilities == "reviewer"
+    assert sec.models == ("haiku", "sonnet", "opus", "codex", "copilot")
+    assert sec.default_model == "sonnet"
+    assert sec.timeout == 600.0
+    assert sec.writes is False
+    assert sec.halt_rules == {"verdict": ("fail",)}
+    assert f.halt_rules()["risk"] == ("critical",)
+    assert "security-auditor" in f.routing_hints
+
+
+def test_fleet_and_role_extends_cycle_detection(tmp_path):
+    clear_cache()
+    _write(tmp_path / "fleets" / "a" / "fleet.yaml", "name: a\nextends: b\n")
+    _write(tmp_path / "fleets" / "b" / "fleet.yaml", "name: b\nextends: a\n")
+    with pytest.raises(FleetError, match="extends cycle"):
+        load_fleet("a", tmp_path)
+
+    _write(tmp_path / "fleets" / "rcycle" / "fleet.yaml", "name: rcycle\n")
+    _write(tmp_path / "fleets" / "rcycle" / "roles" / "x.md", "---\nname: x\nextends: y\n---\nX\n")
+    _write(tmp_path / "fleets" / "rcycle" / "roles" / "y.md", "---\nname: y\nextends: x\n---\nY\n")
+    with pytest.raises(FleetError, match="extends cycle"):
+        load_fleet("rcycle", tmp_path)
+
+
+# -- 4. Repo-local .blast/ overlay & mtime hot-reload ----------------------------------------
+
+def test_repo_local_overlay_and_hot_reload(tmp_path):
+    clear_cache()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    init_project(tmp_path, "app", roots=[str(repo)])
+
+    # Initially uses built-in coding fleet
+    f1 = load_project_fleet(tmp_path, "app")
+    assert f1.roles["reviewer"].default_model == "opus"
+    assert "custom-check" not in f1.roles
+
+    # Add a repo-local partial override for reviewer + a new role under .blast/roles/
+    rev_override = _write(
+        repo / ".blast" / "roles" / "reviewer.md",
+        """
+        ---
+        default_model: codex
+        prompt_append: Always check SQL migrations for lock safety.
+        ---
+        """,
+    )
+    _write(
+        repo / ".blast" / "roles" / "custom-check.md",
+        """
+        ---
+        description: Runs custom lint checks.
+        ---
+        Check code style.
+        """,
+    )
+
+    f2 = load_project_fleet(tmp_path, "app")
+    assert f2.roles["reviewer"].default_model == "codex"
+    # Kept built-in reviewer form & base prompt, plus appended rule
+    assert f2.roles["reviewer"].to_template().field("verdict") is not None
+    assert "SQL migrations for lock safety" in f2.roles["reviewer"].prompt
+    assert "Declaration-bound judging" in f2.roles["reviewer"].prompt
+    assert "custom-check" in f2.roles
+
+    # Edit the file (bump mtime) and confirm hot reload without clear_cache()
+    time.sleep(0.01)
+    rev_override.write_text("---\ndefault_model: sonnet\nprompt_append: Updated rule.\n---\n", encoding="utf-8")
+    os.utime(rev_override, ns=(time.time_ns() + 1_000_000, time.time_ns() + 1_000_000))
+    f3 = load_project_fleet(tmp_path, "app")
+    assert f3.roles["reviewer"].default_model == "sonnet"
+    assert "Updated rule." in f3.roles["reviewer"].prompt
+
+
+# -- 5. Project binding & global config dynamic role keys ------------------------------------
+
+def test_project_fleet_binding_and_dynamic_config(tmp_path):
+    clear_cache()
+    _make_saas_fleet(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    with pytest.raises(ProjectError, match="unknown fleet"):
+        init_project(tmp_path, "bad", roots=[str(repo)], fleet="nonexistent")
+
+    p = init_project(tmp_path, "saas", roots=[str(repo)], fleet="my-saas")
+    assert p.fleet == "my-saas"
+    assert load_project(tmp_path, "saas").fleet == "my-saas"
+
+    # Project settings accept models and efforts for custom roles of the bound fleet
+    p = update_project_settings(
+        tmp_path, "saas",
+        models={"security-auditor": "opus", "compliance": "haiku"},
+        efforts={"security-auditor": "high"},
+    )
+    assert p.models["security-auditor"] == "opus"
+    assert p.efforts["security-auditor"] == "high"
+
+    # Excluded role (chair) is rejected on this fleet
+    with pytest.raises(ValueError, match="unknown role"):
+        update_project_settings(tmp_path, "saas", models={"chair": "opus"})
+
+    # Global config recognizes custom fleet roles
+    assert "security-auditor" in all_known_roles(tmp_path)
+    cfg_path = config.config_path(tmp_path)
+    cfg_path.write_text(json.dumps({
+        "roles": {"security-auditor": {"model": "codex", "timeout": 420, "effort": "medium"}}
+    }), encoding="utf-8")
+    checked = config.checked_config(tmp_path)
+    assert checked["roles"]["security-auditor"]["model"] == "codex"
+    vals = config.values(checked, home=tmp_path)
+    assert vals["roles.security-auditor.model"] == "codex"
+    assert vals["roles.security-auditor.timeout"] == 420.0
+
+
+# -- 6. Generic RoleSpec factory & dynamic planner rules -------------------------------------
+
+def test_spec_from_role_and_dynamic_plan_rules(tmp_path):
+    clear_cache()
+    _make_saas_fleet(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    init_project(tmp_path, "saas", roots=[str(repo)], fleet="my-saas")
+    fleet = load_project_fleet(tmp_path, "saas")
+
+    specs = {s.name: s for s in specs_for_fleet(fleet, home=tmp_path)}
+    assert set(specs) == {"planner", "explorer", "implementer", "reviewer", "security-auditor", "compliance"}
+
+    def flag_val(cmd: List[str], flag: str) -> str:
+        return cmd[cmd.index(flag) + 1]
+
+    # Planner system prompt dynamically includes custom roles + form notes + routing_hints
+    p_ctx = RunContext(
+        home=tmp_path, project="saas", task="t1", role="planner", author="claude-planner",
+        cwd=str(repo), work={"kind": "item", "item": "planner", "title": "Plan", "why": {"kind": "start"}},
+        session_id="s1", resume=False, item="planner",
+    )
+    p_sys = flag_val(specs["planner"].command(p_ctx), "--append-system-prompt")
+    assert "`security-auditor`" in p_sys
+    assert "verdict(pass/fail)*" in p_sys
+    assert "Fleet routing hints:" in p_sys
+    assert "auth or payment changes" in p_sys
+    assert "`chair`" not in p_sys
+
+    # Worker system prompt wraps custom role instructions + WORKER.md + PROTOCOL.md
+    s_ctx = RunContext(
+        home=tmp_path, project="saas", task="t1", role="security-auditor", author="claude-security-auditor",
+        cwd=str(repo), work={"kind": "item", "item": "sec1", "title": "Audit auth"},
+        session_id="s2", resume=False, item="sec1",
+    )
+    s_cmd = specs["security-auditor"].command(s_ctx)
+    s_sys = flag_val(s_cmd, "--append-system-prompt")
+    assert '<role_instructions role="security-auditor">' in s_sys
+    assert "Audit diffs strictly for security flaws." in s_sys
+    assert "<worker_protocol>" in s_sys and "<board_protocol>" in s_sys
+    assert "hook-stop security-auditor" in flag_val(s_cmd, "--settings")
+
+    # --no-implementer (exclude_writes=True) omits writing roles
+    ro_specs = {s.name: s for s in specs_for_fleet(fleet, home=tmp_path, exclude_writes=True)}
+    assert "implementer" not in ro_specs
+    assert "security-auditor" in ro_specs
+    assert "implementer" not in ro_specs["planner"].env(p_ctx)["BLAST_PLAN_ROLES"]
+
+
+# -- 7. End-to-end: Blackboard + Stop hook + Custom halt_on + Custom Director + Multi-Project Scheduler + Dashboard
+
+def test_end_to_end_custom_role_hook_halt_and_dashboard(tmp_path):
+    clear_cache()
+    _make_saas_fleet(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    p = init_project(tmp_path, "saas", roots=[str(repo)], fleet="my-saas")
+    eng = BlastEngine(str(tmp_path), project="saas")
+    fleet = eng.fleet()
+    roles = fleet.role_traits()
+
+    eng.declare_task("t1", "Ship billing", goal="Add Stripe webhook", run="running", director="none")
+    eng.add_items("t1", [
+        Item(key="comp", title="Compliance check", role="compliance"),
+        Item(key="sec", title="Security audit", role="security-auditor", after=("comp",)),
+    ], roles=roles)
+
+    state = eng.get_blackboard_state("t1")
+    # item_work exposes custom role's form fields
+    comp_item = Item.from_record(next(e for e in state["entries"] if e.get("key") == "comp"))
+    work = item_work(comp_item, state, templates=fleet.templates())
+    assert [f["name"] for f in work["form"]] == ["risk", "notes", "lang"]
+
+    # Stop hook enforces custom role's required fields
+    env = {"BLAST_HOME": str(tmp_path), "BLAST_PROJECT": "saas", "BLAST_TASK": "t1", "BLAST_ITEM": "comp"}
+    blocked_json = hook_stop("compliance", io.StringIO("{}"), env)
+    assert blocked_json is not None
+    reason = json.loads(blocked_json)["reason"]
+    assert "--field risk=low|medium|critical" in reason
+    assert "--field notes=" in reason
+
+    # Missing required field is rejected
+    with pytest.raises(ItemRejected, match="risk: required"):
+        eng.report_item("t1", "comp", "Checked", roles=roles, form={"notes": "ok"})
+
+    # Custom `halt_on: [critical]` halts downstream `after` dependant!
+    eng.report_item("t1", "comp", "Found critical GDPR issue", roles=roles,
+                    form={"risk": "critical", "notes": "Unencrypted PII export"})
+    state = eng.get_blackboard_state("t1")
+    from blast.core.items import folded
+    assert is_halted(folded(state)["comp"], fleet.halt_rules()) is True
+    assert ready(state, (), director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules()) == []
+
+    # Dashboard renders custom form, model_roles, and director_roles cleanly
+    tasks, _ = fold_blackboard(p)
+    assert len(tasks) == 1
+    t_view = tasks[0]
+    assert "security-auditor" in t_view["model_roles"]
+    comp_view = next(i for i in t_view["items"] if i["key"] == "comp")
+    assert comp_view["form"]["values"]["risk"] == "critical"
+
+    # Deleting the custom fleet later must NOT crash historical board replay!
+    import shutil
+    shutil.rmtree(tmp_path / "fleets" / "my-saas")
+    clear_cache()
+    # Point project back to coding so historical board has an unknown role `compliance`
+    update_project_settings(tmp_path, "saas", unset_fleet=True)
+    p2 = load_project(tmp_path, "saas")
+    tasks_after, _ = fold_blackboard(p2)
+    assert len(tasks_after) == 1
+    assert any(i["key"] == "comp" for i in tasks_after[0]["items"])
+
+
+def test_custom_director_and_multi_project_scheduler(tmp_path):
+    clear_cache()
+    # Custom fleet with a non-planner director role (`chief`) and custom worker (`scribe`)
+    fdir = tmp_path / "fleets" / "editorial"
+    _write(
+        fdir / "fleet.yaml",
+        """
+        name: editorial
+        director: chief
+        """,
+    )
+    _write(
+        fdir / "roles" / "chief.md",
+        """
+        ---
+        name: chief
+        kind: director
+        description: Editorial chief who assigns articles to scribes.
+        ---
+        Assign writing work to `scribe`.
+        """,
+    )
+    _write(
+        fdir / "roles" / "scribe.md",
+        """
+        ---
+        name: scribe
+        kind: worker
+        description: Drafts articles.
+        form:
+          fields:
+            - name: draft
+              type: text
+              required: true
+        ---
+        Write clear prose.
+        """,
+    )
+
+    repo_a = tmp_path / "repo_a"
+    repo_b = tmp_path / "repo_b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    init_project(tmp_path, "proj-code", roots=[str(repo_a)])  # default coding fleet
+    init_project(tmp_path, "proj-ed", roots=[str(repo_b)], fleet="editorial")
+
+    eng_a = BlastEngine(str(tmp_path), project="proj-code")
+    eng_b = BlastEngine(str(tmp_path), project="proj-ed")
+    eng_a.declare_task("t1", "Code task", goal="Explore repo", run="running")
+    eng_b.declare_task("t1", "Article task", goal="Write launch post", run="running")
+
+    launched: List[Dict[str, Any]] = []
+
+    def fake_runner(home, project, assignment, spec, **kw):
+        launched.append({"project": project, "task": assignment.task, "role": spec.name, "item": assignment.item})
+        eng = BlastEngine(str(home), project=project)
+        roles = eng.fleet().role_traits()
+        if spec.directs:
+            child_role = "scribe" if project == "proj-ed" else "explorer"
+            eng.report_item(
+                assignment.task, assignment.item, "Planned work", roles=roles,
+                items=[Item(key="step1", title="First step", role=child_role, next="done")],
+            )
+        else:
+            form = {"draft": "Launch post"} if spec.name == "scribe" else {"findings": "Explored"}
+            eng.report_item(assignment.task, assignment.item, "Done", roles=roles, form=form)
+        return {"project": project, "task": assignment.task, "role": spec.name, "ran": True, "ok": True,
+                "outcome": "ok", "cost_usd": 0.01}
+
+    def resolver(project_id: str):
+        fleet = load_project_fleet(tmp_path, project_id)
+        return {s.name: s for s in specs_for_fleet(fleet, home=tmp_path)}
+
+    sched = Scheduler(tmp_path, runner=fake_runner, spec_resolver=resolver)
+    try:
+        sched.scan()
+        deadline = time.monotonic() + 5.0
+        while len(launched) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        sched.scan()
+        deadline = time.monotonic() + 5.0
+        while len(launched) < 4 and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        sched.stop()
+
+    pairs = {(x["project"], x["role"]) for x in launched}
+    assert ("proj-code", "planner") in pairs
+    assert ("proj-code", "explorer") in pairs
+    assert ("proj-ed", "chief") in pairs
+    assert ("proj-ed", "scribe") in pairs
+
+
+def test_cli_project_fleet_and_custom_role_item(tmp_path, monkeypatch, capsys):
+    from blast.cli import main as cli_main
+
+    clear_cache()
+    _make_saas_fleet(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("BLAST_HOME", str(tmp_path))
+
+    def run(*argv: str):
+        capsys.readouterr()
+        try:
+            cli_main(list(argv))
+            code = 0
+        except SystemExit as e:
+            code = int(e.code) if isinstance(e.code, int) else 1
+        out, err = capsys.readouterr()
+        return code, out, err
+
+    code, out, err = run("project", "init", "saas", "--root", str(repo), "--fleet", "my-saas", "--json")
+    assert code == 0, err
+    assert json.loads(out)["project"]["fleet"] == "my-saas"
+
+    monkeypatch.setenv("BLAST_PROJECT", "saas")
+    code, out, err = run("set", "--project", "--json")
+    assert code == 0 and json.loads(out)["fleet"] == "my-saas"
+
+    code, out, err = run("bb", "add", "--new", "Audit checkout", "--role", "security-auditor", "--key", "sec1")
+    assert code == 0, err
+    code, out, err = run("bb", "show", "t1", "--item", "sec1", "--json")
+    assert code == 0, err
+    shown = json.loads(out)
+    assert [f["name"] for f in shown["fields"]] == ["verdict", "findings", "lang"]
+
+    code, out, err = run("set", "--project", "--unset-fleet", "--json")
+    assert code == 0 and "fleet" not in json.loads(out)
+

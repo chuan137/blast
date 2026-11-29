@@ -38,11 +38,11 @@ def _yielded(t: Dict[str, Any], key: str) -> bool:
     return any(v.get("parent") == key and stored_state(v) not in ("done", "dropped") for v in items.values())
 
 
-def _required_flags(item: Any) -> str:
+def _required_flags(item: Any, templates: Optional[Mapping[str, Any]] = None) -> str:
     """`` --field NAME=...`` for each required agent field of the item's form (from its resolved schema)."""
     from ..agents.prompting import field_flag
     try:
-        fields = item_schema(item) or ()
+        fields = item_schema(item, templates) or ()
     except ValueError:
         return ""
     return "".join(" " + field_flag(f.to_dict()) for f in fields
@@ -50,7 +50,8 @@ def _required_flags(item: Any) -> str:
 
 
 def item_owed(t: Dict[str, Any], task: str, key: str,
-              roles: Optional[Mapping[str, RoleTraits]] = None) -> Optional[str]:
+              roles: Optional[Mapping[str, RoleTraits]] = None,
+              templates: Optional[Mapping[str, Any]] = None) -> Optional[str]:
     """Why the run of item ``key`` on ``task`` may not stop yet, or None: the task is open and
     the item has neither a REPORT, a BLOCKED nor a YIELD (and was not dropped). A ``human`` item owes
     nothing: it only ever runs comment turns, which answer a person and change nothing on the board."""
@@ -68,7 +69,7 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
         ends = ("`blast bb report --summary \"TITLE\" [--point \"...\"]` with `--items '[...]'`, `--retry KEY` or "
                 "`--close STATUS` (or `blast bb report --blocked --reason \"...\"` if you cannot decide)")
     else:
-        ends = (f"`blast bb report --summary \"TITLE\" [--point \"...\"]{_required_flags(item)}` when its success criterion is met (the diff is recorded for you), or "
+        ends = (f"`blast bb report --summary \"TITLE\" [--point \"...\"]{_required_flags(item, templates)}` when its success criterion is met (the diff is recorded for you), or "
                 "`blast bb yield` (or `blast bb ask \"...\"` for a person) when the form needs other results first, or "
                 "`blast bb report --blocked --reason \"...\"` when it cannot be met")
     return f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}."
@@ -92,7 +93,8 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
         item = env.get("BLAST_ITEM")
         if in_comment_turn(env):  # a comment turn answers in its final message and owes the board nothing
             return None
-        owed = item_owed(t, task, item) if item else None
+        fleet = eng.fleet()
+        owed = item_owed(t, task, item, roles=fleet.role_traits(), templates=fleet.templates()) if item else None
         if not owed:
             return None
         return json.dumps({"decision": "block",

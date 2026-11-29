@@ -105,6 +105,7 @@ class Project:
     models: Dict[str, str] = field(default_factory=dict)
     lang: Optional[str] = None  # default language of agent output; an item's ``lang`` overrides it
     efforts: Dict[str, str] = field(default_factory=dict)
+    fleet: Optional[str] = None  # active fleet plugin name (default: "coding")
 
     max_running: Optional[int] = None
 
@@ -132,7 +133,8 @@ class Project:
                 "repo": self.repo, "repos": list(self.repos), "roots": list(self.roots), "created": self.created,
                 **({"max_running": self.max_running} if self.max_running is not None else {}),
                 "env": dict(self.env), **({"efforts": self.efforts.copy()} if self.efforts else {}),
-                **({"models": self.models.copy()} if self.models else {}), **({"lang": self.lang} if self.lang else {})}
+                **({"models": self.models.copy()} if self.models else {}), **({"lang": self.lang} if self.lang else {}),
+                **({"fleet": self.fleet} if self.fleet else {})}
 
     def ensure_files(self) -> None:
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
@@ -175,6 +177,7 @@ def _read_project(pdir: Path) -> Project:
         efforts=dict(data.get("efforts") or {}),
         max_running=check_max_running(data.get("max_running")),
         lang=data.get("lang") if isinstance(data.get("lang"), str) and data.get("lang").strip() else None,
+        fleet=data.get("fleet") if isinstance(data.get("fleet"), str) and data.get("fleet").strip() else None,
     )
 
 
@@ -210,10 +213,17 @@ def _norm_roots(roots: Optional[List[str]]) -> List[str]:
 
 
 def init_project(home: Path, pid: str, roots: Optional[List[str]] = None, name: Optional[str] = None,
-                 repo: Optional[Any] = None, repos: Optional[List[str]] = None) -> Project:
+                 repo: Optional[Any] = None, repos: Optional[List[str]] = None,
+                 fleet: Optional[str] = None) -> Project:
     """Register a project. A root may belong to one project only; nested roots are fine
     (the deepest one wins when resolving)."""
     validate_id(pid)
+    if fleet is not None:
+        from .fleet import FleetError, load_fleet
+        try:
+            load_fleet(fleet, home)
+        except FleetError as exc:
+            raise ProjectError(str(exc)) from exc
     roots = _norm_roots(roots)
     norm_repos = _norm_repos(repos, repo)
     with _registry_lock(home):
@@ -227,7 +237,7 @@ def init_project(home: Path, pid: str, roots: Optional[List[str]] = None, name: 
                 raise ProjectExistsError(f"{r} already belongs to project {owner.id!r}")
         pdir.mkdir(exist_ok=True)
         p = Project(id=pid, dir=pdir, name=name or pid, repos=norm_repos,
-                    roots=roots, created=time.time())
+                    roots=roots, created=time.time(), fleet=fleet)
         p.ensure_files()
         _write_project(p)
         return p
@@ -323,17 +333,31 @@ def update_project_settings(
     models: Optional[Mapping[str, Optional[str]]] = None,
     efforts: Optional[Mapping[str, Optional[str]]] = None,
     max_running: Optional[int] = None, unset_max_running: bool = False,
+    fleet: Optional[str] = None, unset_fleet: bool = False,
     env: Optional[Mapping[str, str]] = None, unset_env_names: Tuple[str, ...] = (),
 ) -> Project:
     """Validate and persist project settings together under the registry lock."""
     if unset_lang and lang is not None:
         raise ProjectError("pass --lang or --unset-lang, not both")
+    if unset_fleet and fleet is not None:
+        raise ProjectError("pass --fleet or --unset-fleet, not both")
     value = check_lang(lang) if lang is not None else None
     env_updates = {_check_env_name(name): str(val) for name, val in (env or {}).items()}
     if env_updates.keys() & set(unset_env_names):
         raise ProjectError("cannot set and unset the same environment variable")
     with _registry_lock(home):
         p = load_project(home, pid)
+        if unset_fleet:
+            p.fleet = None
+        elif fleet is not None:
+            from .fleet import FleetError, load_fleet
+            try:
+                load_fleet(fleet, home)
+            except FleetError as exc:
+                raise ProjectError(str(exc)) from exc
+            p.fleet = fleet
+        from .fleet import load_project_fleet
+        active_fleet = load_project_fleet(home, project=p)
         for name in dict.fromkeys(unset_env_names):
             if name not in p.env:
                 raise ProjectError(f"{name} is not set in project {pid!r}")
@@ -345,13 +369,14 @@ def update_project_settings(
             if not isinstance(models, dict):
                 raise ProjectError("models must map roles to model names")
             combined = {**p.models, **models}
-            p.models = check_role_models(combined)
+            p.models = check_role_models(combined, fleet=active_fleet)
         if efforts is not None:
-            from .config import EFFORTS, ROLES
+            from .config import EFFORTS
             if not isinstance(efforts, dict):
                 raise ProjectError("efforts must map roles to effort levels")
+            valid_roles = set(active_fleet.roles)
             for role, effort in efforts.items():
-                if role not in ROLES:
+                if role not in valid_roles:
                     raise ProjectError(f"unknown role {role!r}")
                 if effort is None:
                     p.efforts.pop(role, None)

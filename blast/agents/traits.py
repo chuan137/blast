@@ -10,8 +10,10 @@ exist, which write, which direct, and which models each allows:
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Dict, Iterable, Optional
 
+from ..core.fleet import FleetDef, load_project_fleet
 from ..core.items import DEFAULT_STEP_ROLES, HUMAN_ROLE, PLAN_ROLES_ENV, RoleTraits
 from . import PLANNER
 
@@ -30,4 +32,15 @@ def default_role_traits(available: Optional[Iterable[str]] = None) -> Dict[str, 
     return out
 
 
-__all__ = ["AVAILABLE_ROLES_ENV", "default_role_traits"]
+def fleet_role_traits(fleet: FleetDef, available: Optional[Iterable[str]] = None) -> Dict[str, RoleTraits]:
+    """Role -> ``RoleTraits`` from ``fleet``, optionally filtered to ``available`` worker roles."""
+    return fleet.role_traits(available)
+
+
+def project_role_traits(home: Optional[Path] = None, project_id: Optional[str] = None, *,
+                        available: Optional[Iterable[str]] = None) -> Dict[str, RoleTraits]:
+    """Role -> ``RoleTraits`` for ``project_id`` in ``home`` (default: built-in ``coding`` fleet)."""
+    return load_project_fleet(home, project_id).role_traits(available)
+
+
+__all__ = ["AVAILABLE_ROLES_ENV", "default_role_traits", "fleet_role_traits", "project_role_traits"]

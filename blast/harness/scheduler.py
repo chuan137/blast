@@ -53,6 +53,7 @@ from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks,
                           comment_responder, comment_work, comments_due, folded, held, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, ready_containers, why_idle)
 from ..core.config import default_language
+from ..core.fleet import FleetDef, builtin_coding_fleet, load_project_fleet
 from ..core.projects import list_projects, load_project
 from ..core.runs import pair_runs
 from .admit import (
@@ -215,10 +216,12 @@ class Scheduler:
                  throttle: Optional[Throttle] = None,
                  agent_roles: Optional[Iterable[str]] = None,
                  budget_usd: Optional[float] = None,
-                 on_idle: Optional[Callable[[Mapping[str, Any], Why], Result]] = None) -> None:
+                 on_idle: Optional[Callable[[Mapping[str, Any], Why], Result]] = None,
+                 spec_resolver: Optional[Callable[[str], Dict[str, RoleSpec]]] = None) -> None:
         """``agent_roles``: the roles that count as having an agent for the roles gate (default:
         the subscribed ones). ``on_idle``: what an idle task needs, ``(task, why) -> Result`` (default:
-        ``blast.harness.handlers.on_idle``)."""
+        ``blast.harness.handlers.on_idle``). ``spec_resolver``: optional ``project_id -> {role: RoleSpec}``
+        for per-project fleet resolution and hot-reloading."""
         if not callable(alive):
             raise TypeError("alive must be callable and accept a process ID")
         if not callable(runner):
@@ -229,10 +232,12 @@ class Scheduler:
         self.alive = alive
         self.live = LiveRuns()
         self.specs: Dict[str, RoleSpec] = {}
+        self._spec_resolver = spec_resolver
         # The server's default runs per item (settings.json ``max_attempts``; None: each item's own); a task's
         # own setting wins over it.
         self.max_attempts: Optional[int] = None
         self.handlers: Dict[str, Optional[Handler]] = {}
+        self._on_idle_custom = on_idle is not None
         self._on_idle_fn = on_idle or default_on_idle
         # (project, task, step) -> id of the task's last record when that step failed: the scan skips the
         # task until a newer record lands. In memory only; nothing is written to the board for it.
@@ -322,27 +327,48 @@ class Scheduler:
 
     # -- roles and gates ----------------------------------------------------------------------
 
-    def roles(self) -> Dict[str, RoleTraits]:
-        """Every role ``add`` accepts and the gates know: the built-in roles
-        (``default_role_traits``, which the agents' ``blast bb report`` also uses), overridden by
-        the subscribed specs (``writes``, ``directs``)."""
-        out = default_role_traits()
-        out.update(role_traits(self.specs))
+    def _fleet_for(self, project: Optional[str] = None) -> FleetDef:
+        if project:
+            return load_project_fleet(self.home, project)
+        return builtin_coding_fleet()
+
+    def _specs_for(self, project: Optional[str] = None) -> Dict[str, RoleSpec]:
+        if self._spec_resolver is not None and project:
+            return self._spec_resolver(project)
+        return self.specs
+
+    def roles(self, project: Optional[str] = None) -> Dict[str, RoleTraits]:
+        """Every role ``add`` accepts and the gates know: the project's fleet roles (or built-in
+        roles when unbound), overridden by the active specs (``writes``, ``directs``)."""
+        out = self._fleet_for(project).role_traits() if project else default_role_traits()
+        out.update(role_traits(self._specs_for(project)))
         return out
 
-    def _item_gates(self) -> Sequence[ItemGate]:
+    def _item_gates(self, project: Optional[str] = None) -> Sequence[ItemGate]:
         """The deterministic gates (deps, roles, retry, writer, session), re-run under the board lock."""
-        agents = self._agent_roles if self._agent_roles is not None else frozenset(self.specs)
-        return item_gates(self.roles(), agents, lambda: self.max_attempts, default_role=self._director_role())
+        specs = self._specs_for(project)
+        agents = self._agent_roles if self._agent_roles is not None else frozenset(specs)
+        fleet = self._fleet_for(project) if project else None
+        return item_gates(
+            self.roles(project), agents, lambda: self.max_attempts,
+            default_role=self._director_role(project),
+            director_roles=fleet.director_roles() if fleet else None,
+            halt_rules=fleet.halt_rules() if fleet else None,
+        )
 
-    def _director_role(self) -> Optional[str]:
-        """The subscribed role that directs (``RoleSpec.directs``; the first by name if several): it
-        answers a question no item asked, such as one a person added. None when no such role is
-        subscribed: those questions are then never due."""
-        return next((name for name in sorted(self.specs) if self.specs[name].directs), None)
+    def _director_role(self, project: Optional[str] = None) -> Optional[str]:
+        """The subscribed role that directs (``RoleSpec.directs``; prefers the project fleet's
+        configured director, else the first by name): it answers a question no item asked, such as
+        one a person added. None when no such role is subscribed."""
+        specs = self._specs_for(project)
+        if project:
+            preferred = self._fleet_for(project).director
+            if preferred in specs and specs[preferred].directs:
+                return preferred
+        return next((name for name in sorted(specs) if specs[name].directs), None)
 
-    def _gates(self) -> Tuple[ItemGate, ...]:
-        return (*self._item_gates(), *self._limit_gates)
+    def _gates(self, project: Optional[str] = None) -> Tuple[ItemGate, ...]:
+        return (*self._item_gates(project), *self._limit_gates)
 
     def _reserved(self, project: str, task: str, *, but: Optional[str] = None) -> Set[str]:
         """Item keys of ``task`` this scheduler has reserved or launched, minus ``but``."""
@@ -412,7 +438,7 @@ class Scheduler:
 
         Item runs go through the same gates, reservation and revalidation as ``scan``.
         """
-        if role not in self.specs:
+        if role not in self._specs_for(project):
             raise KeyError(f"no role {role!r} subscribed")
         self._ensure_scheduler_lock()
         with self._scan_lock:
@@ -491,7 +517,7 @@ class Scheduler:
                                  author=DEFAULT_HARNESS_AUTHOR)
                 _tlog(logging.INFO, project, task, "task handler closed it %s", checked.outcome)
                 return True
-            written = eng.add_items(task, checked, roles=self.roles(), author=DEFAULT_HARNESS_AUTHOR,
+            written = eng.add_items(task, checked, roles=self.roles(project), author=DEFAULT_HARNESS_AUTHOR,
                                     from_handler=True)
             if not written:
                 raise HandlerError("the result adds nothing new, so the task would stay idle")
@@ -539,7 +565,13 @@ class Scheduler:
         """Call the task's handler and apply its result; a missing or raising handler is a
         handler error."""
         try:
-            result = self._on_idle_fn(state, why_idle(state))
+            if self._on_idle_custom:
+                result = self._on_idle_fn(state, why_idle(state))
+            else:
+                fleet = self._fleet_for(project)
+                default_dir = fleet.director if fleet.director != "none" else (self._director_role(project) or PLANNER)
+                result = default_on_idle(state, why_idle(state), role=default_dir,
+                                         director_roles=fleet.director_roles())
         except Exception as exc:  # noqa: BLE001
             self._handler_error(BlastEngine(str(self.home), project=project), project, task,
                                 f"{type(exc).__name__}: {exc}")
@@ -588,7 +620,7 @@ class Scheduler:
         their ready items. Returns (project, task) per run started."""
         self._ensure_scheduler_lock()
         with self._scan_lock:
-            if not self.specs or self._stop.is_set():
+            if (not self.specs and self._spec_resolver is None) or self._stop.is_set():
                 return []
             candidates = self._reconcile(project_id=project_id, task_id=task_id, cwd_override=cwd_override)
             return [call.key[:2] for call in self._dispatch(candidates, once=once)]
@@ -641,8 +673,9 @@ class Scheduler:
                 if tended is None:
                     continue
                 state, running = tended
-                items = ready(state, running)
-                questions = comments_due(state, running, self._director_role())
+                fleet = self._fleet_for(project.id)
+                items = ready(state, running, director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules())
+                questions = comments_due(state, running, self._director_role(project.id))
                 if not items and not questions:
                     continue
                 where = self._task_cwd(project.id, task, state, cwd) if state.get("worktree") else cwd
@@ -679,16 +712,21 @@ class Scheduler:
             if state is None or state["run"] == "closed":
                 return None
         running = self._running(project, task, state["entries"])
-        if idle(state, running) and not self._handler_failed(project, task, state) and not self._is_waiting(project, task, state):
+        fleet = self._fleet_for(project)
+        d_roles = fleet.director_roles()
+        h_rules = fleet.halt_rules()
+        if idle(state, running, director_roles=d_roles, halt_rules=h_rules) and not self._handler_failed(project, task, state) and not self._is_waiting(project, task, state):
             self._on_idle(project, task, state)
             state = reload()
             if state is None or state["run"] == "closed":
                 return None
             running = self._running(project, task, state["entries"])
-        elif self._director_role() is not None and not idle(state, running) \
+        elif self._director_role(project) is not None and not idle(state, running, director_roles=d_roles, halt_rules=h_rules) \
                 and not self._handler_failed(project, task, state):
             # a branch stopped while others run: wake the director now, not when the task drains
-            wake = on_route_stop(state, sorted(running), role=PLANNER)
+            default_dir = fleet.director if fleet.director != "none" else (self._director_role(project) or PLANNER)
+            wake = on_route_stop(state, sorted(running), role=default_dir,
+                                 director_roles=d_roles, halt_rules=h_rules)
             if wake is not None and self.apply(project, task, wake):
                 state = reload()
                 if state is None or state["run"] == "closed":
@@ -728,7 +766,7 @@ class Scheduler:
                     fresh = board.get_blackboard_state()["tasks"][task]
                     rets = branch_returns(fresh, it.key)
                     board.report_item(task, it.key, _takeaway(fresh, it.key, rets),
-                                      roles=self.roles(), author=DEFAULT_HARNESS_AUTHOR, returns=rets)
+                                      roles=self.roles(project), author=DEFAULT_HARNESS_AUTHOR, returns=rets)
                     done_here += 1
                 except Exception as exc:  # noqa: BLE001 - a broken container must not stop the task's scan
                     _tlog(logging.WARNING, project, task, "cannot close container %s: %s", it.key, exc)
@@ -803,7 +841,7 @@ class Scheduler:
     def _start_item(self, project: str, state: Dict[str, Any], item: Item, running: Set[str],
                     cwd: str) -> Union[AgentCall, Refusal]:
         task = state["task"]
-        verdict = run_item_gates(self._gates(), item, state, frozenset(running))
+        verdict = run_item_gates(self._gates(project), item, state, frozenset(running))
         if verdict.kind == SKIP:
             return Refusal(SKIPPED, f"item {item.key}: {verdict.reason or 'not ready'}")
         if verdict.kind == DEFER:
@@ -812,7 +850,7 @@ class Scheduler:
         if verdict.kind == DENY:
             self._block(project, task, item, verdict.reason or "denied")
             return Refusal(DENIED, verdict.reason or "denied")
-        spec = self.specs.get(item.role)
+        spec = self._specs_for(project).get(item.role)
         if spec is None:
             return Refusal(SKIPPED, f"no subscribed agent runs {item.role}")
         live = self._comment_live(project, task, spec.name, state["entries"], but=item.key)
@@ -832,10 +870,12 @@ class Scheduler:
                 if t.get("run") == "closed" or not _same_item(items_of(t["entries"]).get(item.key), item):
                     return False
                 others = self._running(project, task, t["entries"], but=item.key)
-                return (run_item_gates(self._item_gates(), item, t, frozenset(others)).allowed
+                return (run_item_gates(self._item_gates(project), item, t, frozenset(others)).allowed
                         and self._comment_live(project, task, spec.name, t["entries"], but=item.key) is None)
 
-            work = item_work(item, state, project_lang=settings.lang or default_language(self.home))
+            fleet = self._fleet_for(project)
+            work = item_work(item, state, project_lang=settings.lang or default_language(self.home),
+                             templates=fleet.templates())
             assignment = RunAssignment(task=task, cwd=cwd, work=work, item=item.key,
                                        model=settings.models.get(spec.name), effort=settings.efforts.get(spec.name))
             call = self._launch(project, spec, assignment, key, validate_run)
@@ -883,13 +923,14 @@ class Scheduler:
                 return s.get("item")
         return None
 
-    def _comment_spec(self, entries: Sequence[Dict[str, Any]], key: str) -> Optional[RoleSpec]:
+    def _comment_spec(self, project: str, entries: Sequence[Dict[str, Any]], key: str) -> Optional[RoleSpec]:
         """The spec that answers comments on item ``key``: its role's (a ``human`` item: its asker's),
         else the directing role's (``_director_role``)."""
-        director = self._director_role()
+        specs = self._specs_for(project)
+        director = self._director_role(project)
         role = comment_responder(entries, key, director)
-        spec = self.specs.get(role) if role else None
-        return spec if spec is not None else self.specs.get(director) if director else None
+        spec = specs.get(role) if role else None
+        return spec if spec is not None else specs.get(director) if director else None
 
     def _start_comment(self, project: str, state: Dict[str, Any], root: Item, running: Set[str],
                        cwd: str) -> Union[AgentCall, Refusal]:
@@ -898,10 +939,10 @@ class Scheduler:
         keyed by the item in the answering role, and a claim that re-runs the deterministic checks
         under the board lock. Never denied: a comment turn that cannot run waits for a later scan."""
         task, entries = state["task"], state["entries"]
-        spec = self._comment_spec(entries, root.key)
+        spec = self._comment_spec(project, entries, root.key)
         if spec is None:
             return Refusal(SKIPPED, f"item {root.key}: no subscribed agent answers its comments")
-        gates = comment_gates(self._director_role())
+        gates = comment_gates(self._director_role(project))
         verdict = run_item_gates((*gates, *self._limit_gates), root, state, frozenset(running))
         if verdict.kind == SKIP:
             return Refusal(SKIPPED, f"item {root.key}: {verdict.reason or 'no comment turn due'}")
@@ -947,7 +988,7 @@ class Scheduler:
             if fresh is None:
                 return False
             others = self._running(project, task, t["entries"])
-            return run_item_gates(self._item_gates(), fresh, t, frozenset(others)).kind == DENY
+            return run_item_gates(self._item_gates(project), fresh, t, frozenset(others)).kind == DENY
 
         eng = BlastEngine(str(self.home), project=project)
         blocked_id = eng.block_item(task, item.key, reason, author=DEFAULT_HARNESS_AUTHOR,

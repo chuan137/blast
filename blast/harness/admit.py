@@ -134,6 +134,20 @@ def failed_item_reason(entries: Sequence[Mapping[str, Any]], key: str, attempts:
     return "Retries exhausted; no AGENT_FINISHED output was recorded."
 
 
+def deps_gate_for(director_roles: Any = None, halt_rules: Any = None) -> ItemGate:
+    """``deps_gate`` with fleet-specific director roles and halt rules."""
+    def gate(item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
+        kw: Dict[str, Any] = {}
+        if director_roles is not None:
+            kw["director_roles"] = director_roles
+        if halt_rules is not None:
+            kw["halt_rules"] = halt_rules
+        if any(it.key == item.key for it in ready(t, running, **kw)):
+            return ALLOWED
+        return skip("not ready")
+    return gate
+
+
 def deps_gate(item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
     """Skip an item that is not ready (waiting, blocked, done, held, over budget ...)."""
     if any(it.key == item.key for it in ready(t, running)):
@@ -281,12 +295,14 @@ def run_item_gates(gates: Sequence[ItemGate], item: Item, t: Task, running: Froz
 
 def item_gates(roles: Mapping[str, Any], agents: Any = None,
                default_attempts: Optional[Callable[[], Optional[int]]] = None,
-               default_role: Optional[str] = None) -> Sequence[ItemGate]:
+               default_role: Optional[str] = None, *,
+               director_roles: Any = None, halt_rules: Any = None) -> Sequence[ItemGate]:
     """The deterministic item gates in order: deps, roles, retry, writer, session. ``roles`` maps
     role to RoleSpec/RoleTraits (for ``writes``); ``agents`` is the roles that have an agent
     (default: the keys of ``roles``); ``default_attempts`` gives the server's attempt limit (None: each item's own); ``default_role``
     answers questions with no asking item (for the session gate). The scheduler appends throttle
     and budget."""
     gate = session_gate if default_role is None else session_gate_for(default_role)
-    return (deps_gate, item_roles_gate(roles if agents is None else agents),
+    dg = deps_gate if (director_roles is None and halt_rules is None) else deps_gate_for(director_roles, halt_rules)
+    return (dg, item_roles_gate(roles if agents is None else agents),
             item_retry_gate(default_attempts), writer_gate(roles), gate)

@@ -18,26 +18,27 @@ import os
 import sys
 from pathlib import Path
 
-from ..agents.roles import SPECS
+from ..agents.roles import SPECS, spec_from_role
 from ..core import BlastEngine
+from ..core.fleet import load_project_fleet
 from ..core.projects import resolve_project
 from .hooks import hook_stop
 from .scheduler import Scheduler, SchedulerAlreadyRunning
 
 
 def main(argv=None, *, prog: str = "python -m blast.harness") -> int:
-    p = argparse.ArgumentParser(prog=prog, description="planner and explorer runs")
+    p = argparse.ArgumentParser(prog=prog, description="agent role runs")
     p.add_argument("--home", help="blast home (default $BLAST_HOME, else ~/.blast)")
     sub = p.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("round", help="run one ready item of ROLE on an auto task")
-    sp.add_argument("role", choices=sorted(SPECS))
+    sp.add_argument("role")
     sp.add_argument("task")
     sp.add_argument("--project", help="project id (default $BLAST_PROJECT, else the project whose root holds cwd)")
     sp.add_argument("--cwd", help="working directory for the run (default: the project's first root)")
     sp.add_argument("--model")
     sp.add_argument("--timeout", type=float)
     sp = sub.add_parser("hook-stop", help="Claude Code Stop hook for ROLE's runs")
-    sp.add_argument("role", choices=sorted(SPECS))
+    sp.add_argument("role")
     a = p.parse_args(argv)
 
     if a.cmd == "hook-stop":
@@ -49,8 +50,14 @@ def main(argv=None, *, prog: str = "python -m blast.harness") -> int:
     home = Path(a.home or os.environ.get("BLAST_HOME") or Path.home() / ".blast")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     kw = {k: v for k, v in (("model", a.model), ("timeout", a.timeout)) if v is not None}
-    spec = SPECS[a.role](**kw)
     proj, _ = resolve_project(home, a.project, cwd=Path.cwd())
+    fleet = load_project_fleet(home, project=proj)
+    if a.role in fleet.roles:
+        spec = spec_from_role(fleet.roles[a.role], fleet=fleet, **kw)
+    elif a.role in SPECS:
+        spec = SPECS[a.role](**kw)
+    else:
+        p.error(f"unknown role {a.role!r} for fleet {fleet.name!r} (roles: {', '.join(sorted(fleet.roles))})")
     task = BlastEngine(str(home), project=proj.id).find_task(a.task)  # t12, 12, #12 or title words
     try:
         result = Scheduler(home).run_once(proj.id, task, spec, cwd=a.cwd)

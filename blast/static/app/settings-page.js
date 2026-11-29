@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { html } from './html.js';
 
-const ROLES = ['planner', 'explorer', 'implementer', 'reviewer', 'chair', 'discussant'];
+const DEFAULT_ROLES = ['planner', 'explorer', 'implementer', 'reviewer', 'chair', 'discussant'];
 const CODEX_MODELS = ['codex:gpt-6.2-sol', 'codex:gpt-6.2-astra'];
 const COPILOT_MODELS = ['copilot:auto', 'copilot:gpt-6.1-sol', 'copilot:gpt-5.6-sol', 'copilot:claude-opus-5.5', 'copilot:claude-sonnet-5.5'];
 const MODEL_GROUPS = [['Codex', 'codex'], ['Copilot', 'copilot']];
@@ -44,19 +44,24 @@ export function SettingsPage(props) {
 function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
   const [defaults, setDefaults] = useState(null);
   const [saved, setSaved] = useState(null);
+  const [fleetInfo, setFleetInfo] = useState(null);
   const [patch, setPatch] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(null);
   const url = '/api/projects/config?project=' + encodeURIComponent(project);
+  const fleetUrl = '/api/projects/fleet?project=' + encodeURIComponent(project);
   useEffect(() => {
     let active = true;
-    Promise.all([readSettings(fetcher, '/api/settings'), readSettings(fetcher, url)])
-      .then(([global, current]) => {
-        if (active) { setDefaults(global); setSaved(current); }
-      }).catch(e => { if (active) setError(e.message); });
+    Promise.all([
+      readSettings(fetcher, '/api/settings'),
+      readSettings(fetcher, url),
+      readSettings(fetcher, fleetUrl).catch(() => null),
+    ]).then(([global, current, fl]) => {
+      if (active) { setDefaults(global); setSaved(current); setFleetInfo(fl); }
+    }).catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
-  }, [fetcher, url]);
+  }, [fetcher, url, fleetUrl]);
 
   const changed = Object.keys(patch).length > 0;
   const save = () => {
@@ -68,9 +73,13 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
     }
     setBusy(true);
     setError('');
-    pending.current = readSettings(fetcher, url, patch).then(current => {
+    pending.current = readSettings(fetcher, url, patch).then(async current => {
       setSaved(current);
       setPatch({});
+      if (Object.hasOwn(patch, 'fleet')) {
+        const fl = await readSettings(fetcher, fleetUrl).catch(() => null);
+        if (fl) setFleetInfo(fl);
+      }
       return true;
     }).catch(e => {
       setError(e.message);
@@ -127,15 +136,32 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
     if (next.lang === saved.lang) delete next.lang;
     return next;
   });
+  const fleetRoles = fleetInfo?.fleet?.roles ? Object.keys(fleetInfo.fleet.roles) : [];
+  const roles = fleetRoles.length ? fleetRoles : DEFAULT_ROLES;
+  const availableFleets = Array.isArray(fleetInfo?.available_fleets) ? fleetInfo.available_fleets : [];
+  const fleetValue = Object.hasOwn(patch, 'fleet') ? (patch.fleet || '') : (saved.fleet || '');
+  const stageFleet = value => setPatch(previous => {
+    const next = { ...previous, fleet: value || null };
+    if ((next.fleet || '') === (saved.fleet || '')) delete next.fleet;
+    return next;
+  });
   return html`<form class="ts st" data-settings aria-label="Settings" onSubmit=${e => { e.preventDefault(); save(); }}>
     <h3 class="st-heading">Project settings · ${project}</h3>
     <p class="ts-hint"><code class="st-file">${saved.file}</code> overrides defaults from <code class="st-file">${defaults.file}</code>.</p>
+    ${availableFleets.length > 1 || saved.fleet ? html`<section class="st-group" aria-label="Project fleet">
+      <label class="ts-row"><span class="ts-info ts-label">Fleet plugin</span>
+        <select class="ts-input" aria-label="Project fleet" disabled=${busy} value=${fleetValue}
+          onChange=${e => stageFleet(e.currentTarget.value)}>
+          <option value="">Default (coding)</option>
+          ${availableFleets.map(name => html`<option key=${name} value=${name}>${name}</option>`)}
+        </select></label>
+    </section>` : null}
     <section class="st-section" aria-labelledby="st-roles">
       <h4 id="st-roles" class="st-title">Roles</h4>
       <div class="st-table-wrap" role="region" aria-labelledby="st-roles" tabindex="0">
         <table class="st-roles" aria-labelledby="st-roles">
           <thead><tr><th scope="col">Role</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
-          <tbody>${ROLES.map(role => html`<tr key=${role}><th scope="row">${role}</th>
+          <tbody>${roles.map(role => html`<tr key=${role}><th scope="row">${role}</th>
             <td>${roleSelect(role, 'models', rows['roles.' + role + '.model'])}</td>
             <td>${roleSelect(role, 'efforts', rows['roles.' + role + '.effort'])}</td></tr>`)}</tbody>
         </table>

@@ -34,7 +34,8 @@ COMMENT_KIND = "comment"  # ``work["kind"]`` of a comment turn on a question (a 
 
 
 def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
-              project_lang: Optional[str] = None) -> Dict[str, Any]:
+              project_lang: Optional[str] = None,
+              templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """What an item run is given for its first prompt: the item, the task it is on, the REPORTs
     (summary and refs) of the items it waits for, every item of the task with its state and a
     one-line result, the spend against the task budget, and ``reply``: the person's reply the run
@@ -69,7 +70,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
                if r.get("action") in (REPORT, BLOCKED) and r.get("item") and r.get("item") != item.key]
     note = retry_note(entries, item.key)
     items = []
-    inputs = _creator_inputs(item)
+    inputs = _creator_inputs(item, templates)
     for key, it in items_of(entries).items():
         state = item_state(task, key, running)
         git = gits.get(key) if state == "done" else None
@@ -86,7 +87,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             "items": items, "changed": list(dict.fromkeys(changed)), "retry_note": note, "reply": _reply(task, item.key, reports),
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
             "total": task_total(gits),
-            "yielded": yielded, "inputs": inputs, "form": _own_form(item), "next": item.next,
+            "yielded": yielded, "inputs": inputs, "form": _own_form(item, templates), "next": item.next,
             "lang": effective_lang(inputs.get(LANG), project_lang), "lang_locked": _is_text(inputs.get(LANG))}
 
 
@@ -176,19 +177,19 @@ def ref_text(ref: Any) -> str:
     return str(ref.get("value") or "") + (f" ({', '.join(bits)})" if bits else "")
 
 
-def _own_form(item: Item) -> List[Dict[str, Any]]:
+def _own_form(item: Item, templates: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
     """The fields this item's run fills (not the creator's or a person's), with what the creator prefilled."""
     try:
-        schema = item_schema(item)
+        schema = item_schema(item, templates)
     except ValueError:
         return []
     return [f.to_dict() for f in schema or () if f.fill == "agent"]
 
 
-def _creator_inputs(item: Item) -> Dict[str, Any]:
+def _creator_inputs(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Creator-prefilled fields of the item's form (e.g. ``files``, ``topic``)."""
     try:
-        schema = item_schema(item)
+        schema = item_schema(item, templates)
     except ValueError:
         return {}
     out: Dict[str, Any] = {}
@@ -256,7 +257,15 @@ def retry_lines(note: Any) -> List[str]:
 
 
 def read_prompt(*parts: str) -> str:
-    return (PROMPTS.joinpath(*parts)).read_text(encoding="utf-8").rstrip("\n")
+    p = PROMPTS.joinpath(*parts)
+    if p.is_file():
+        return p.read_text(encoding="utf-8").rstrip("\n")
+    if len(parts) == 2 and parts[1] == "ROLE.md":
+        from ..core.fleet import builtin_coding_fleet
+        rdef = builtin_coding_fleet().roles.get(parts[0])
+        if rdef is not None:
+            return rdef.prompt.rstrip("\n")
+    return p.read_text(encoding="utf-8").rstrip("\n")
 
 
 def worker_system(ctx: RunContext, role: str, role_instructions: Optional[str] = None) -> str:

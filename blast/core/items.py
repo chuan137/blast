@@ -230,11 +230,11 @@ def is_directed_task(t: Mapping[str, Any]) -> bool:
     return is_runnable_task(t) and not t.get("flow") and t.get("director") != "none"
 
 
-def is_director_item(item: Any) -> bool:
+def is_director_item(item: Any, director_roles: Iterable[str] = DIRECTOR_ROLES) -> bool:
     """Whether ``item`` (an ``Item`` or its dict) is the task's persistent director item: a director
     role whose key is the role itself (``planner``), not a per-wake planner step."""
     get = item.get if isinstance(item, Mapping) else lambda k: getattr(item, k, None)
-    return get("role") in DIRECTOR_ROLES and get("key") == get("role")
+    return get("role") in director_roles and get("key") == get("role")
 
 
 def _routes_done(task: Mapping[str, Any]) -> bool:
@@ -624,11 +624,12 @@ def route_targets(spec: Any) -> List[str]:
     return out
 
 
-def is_halted(it: Mapping[str, Any]) -> bool:
+def is_halted(it: Mapping[str, Any], halt_rules: Optional[Mapping[str, Iterable[str]]] = None) -> bool:
     """Whether an item halted its forward route (board.js ``isHaltedItem``): it is blocked, or done
-    with a failed review (``verdict == fail``), a ``rework`` / ``stop`` recommendation, or a prefilled
-    ``next`` the report left empty. Its ``after`` dependants are not ready
-    (docs/design/branch-routing-and-waterfall.md §3.3B); the branch its ``next`` chose still runs."""
+    with a failed review (``verdict == fail``), a ``rework`` / ``stop`` recommendation, a custom
+    role's ``halt_on`` choice match, or a prefilled ``next`` the report left empty. Its ``after``
+    dependants are not ready (docs/design/branch-routing-and-waterfall.md §3.3B); the branch its
+    ``next`` chose still runs."""
     st = stored_state(it)
     if st == BLOCKED_STATE:
         return True
@@ -638,6 +639,11 @@ def is_halted(it: Mapping[str, Any]) -> bool:
     if str(vals.get("verdict") or "").lower() == "fail" \
             or str(vals.get("recommendation") or "").lower() in ("rework", "stop"):
         return True
+    if halt_rules:
+        for fname, bad_vals in halt_rules.items():
+            v = vals.get(fname)
+            if v is not None and str(v).lower() in {str(b).lower() for b in bad_vals}:
+                return True
     return bool(route_targets(it.get("next"))) and not it.get("next_chosen")
 
 
@@ -821,7 +827,8 @@ def _number(v: Any) -> float:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
 
 
-def _refuse(item: Mapping[str, Any], event: Mapping[str, Any], state: str) -> None:
+def _refuse(item: Mapping[str, Any], event: Mapping[str, Any], state: str, *,
+            director_roles: Iterable[str] = DIRECTOR_ROLES) -> None:
     """ItemRejected when the transition table has no row for ``event`` on an item in ``state``:
     what the write paths' own guards refuse today."""
     key, act = item.get("key"), event.get("action")
@@ -854,14 +861,15 @@ def _refuse(item: Mapping[str, Any], event: Mapping[str, Any], state: str) -> No
     if act == AGENT_STARTED and state in (DONE, DROPPED, BLOCKED_STATE):
         raise ItemRejected(f"item {key!r} is {state}")
     if act == WAKE:
-        if item.get("role") not in DIRECTOR_ROLES:
+        if item.get("role") not in director_roles:
             raise ItemRejected(f"item {key!r} is no director item: only a director is woken")
         if state not in (OPEN, DONE):
             raise ItemRejected(f"item {key!r} is {state}: only an open or done director is woken")
 
 
 def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
-               started: Optional[Mapping[str, Any]] = None, *, guard: bool = True) -> Dict[str, Any]:
+               started: Optional[Mapping[str, Any]] = None, *, guard: bool = True,
+               director_roles: Iterable[str] = DIRECTOR_ROLES) -> Dict[str, Any]:
     """The transition table (docs/design/item-state.md, Transitions): what board record ``event``
     changes on ``item`` (its folded fields, ``fold``; None for the ITEM that adds it), as the
     ``changes`` of the ITEM_UPDATED to write: only the fields that change, ``None`` for one that
@@ -877,7 +885,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
         return {"state": stored_state(new), "attempts": 0, "turns": 0, "cost_usd": 0.0}
     cur: ItemFields = dict(item or {})
     if guard:
-        _refuse(cur, event, cur.get("state") or stored_state(cur))
+        _refuse(cur, event, cur.get("state") or stored_state(cur), director_roles=director_roles)
     new = dict(cur)
     human = cur.get("role") == HUMAN_ROLE
     if act == YIELD:
@@ -915,7 +923,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
                 new["result"] = None  # a follow-up reopens a done item
             if event.get("fresh"):
                 new["session"] = None
-            if cur.get("role") in DIRECTOR_ROLES and not cur.get("run"):
+            if cur.get("role") in director_roles and not cur.get("run"):
                 # a person's message starts a new director turn: its delegation budget and the
                 # last wake's reason go (interactive-planner.md §3.2)
                 new["yields"], new["wake"], new["final"] = None, None, None
@@ -953,7 +961,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
             new["comment_failed"] = None if event.get("outcome") == "ok" else rid
         else:
             if cur.get("run") == started.get("id"):
-                if cur.get("queued") and cur.get("role") in DIRECTOR_ROLES:
+                if cur.get("queued") and cur.get("role") in director_roles:
                     # a message queued behind this run starts its turn now: same reset as above
                     new["yields"], new["wake"], new["final"] = None, None, None
                 new["run"], new["queued"] = None, False
@@ -976,7 +984,8 @@ def _same(a: Any, b: Any) -> bool:
 
 
 def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
-                 started: Optional[Mapping[str, Any]] = None, *, guard: bool = True) -> Dict[str, Dict[str, Any]]:
+                 started: Optional[Mapping[str, Any]] = None, *, guard: bool = True,
+                 director_roles: Iterable[str] = DIRECTOR_ROLES) -> Dict[str, Dict[str, Any]]:
     """{key: changes} for every item board record ``rec`` changes, given the folded ``items``:
     ``next_state`` for the ITEM's key, each key of a DROP, a message's ``item``, a run's item
     (``started`` is an AGENT_FINISHED's AGENT_STARTED). An item without a stored ``state`` (no patch
@@ -989,7 +998,7 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
         new = isinstance(key, str) and not (items.get(key) or {}).get("state")
         if not new:
             return {}
-        out_ = {key: next_state(None, rec)}
+        out_ = {key: next_state(None, rec, director_roles=director_roles)}
         root = items.get(rec.get("parent")) if isinstance(rec.get("parent"), str) else None
         if root is not None and not root.get("role") and stored_state(root) == DONE \
                 and not rec.get("staged"):  # a follow-up step reopens its done thread root
@@ -1007,7 +1016,7 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
         item = items.get(key) if isinstance(key, str) else None
         if item is None or not item.get("state") or key in out:
             continue
-        changes = next_state(item, rec, started, guard=guard)
+        changes = next_state(item, rec, started, guard=guard, director_roles=director_roles)
         if changes:
             out[key] = changes
     for k, changes in activated.items():
@@ -1015,7 +1024,7 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
     return out
 
 
-def unpatched(entries: Entries) -> List[Tuple[Any, str, Dict[str, Any]]]:
+def unpatched(entries: Entries, *, director_roles: Iterable[str] = DIRECTOR_ROLES) -> List[Tuple[Any, str, Dict[str, Any]]]:
     """The records whose patch is missing (a batch torn by a crash: the message is on the board,
     its ITEM_UPDATED is not): ``(record, item key, changes)`` for each record that changes an item
     with a stored state while no ITEM_UPDATED of that item names it as ``cause``. An item
@@ -1031,7 +1040,8 @@ def unpatched(entries: Entries) -> List[Tuple[Any, str, Dict[str, Any]]]:
         elif act == AGENT_STARTED:
             starts[rec.get("id")] = rec
         if act not in (ITEM, ITEM_UPDATED):
-            for key, changes in item_changes(items, rec, starts.get(rec.get("started")), guard=False).items():
+            for key, changes in item_changes(items, rec, starts.get(rec.get("started")), guard=False,
+                                             director_roles=director_roles).items():
                 want[(rec.get("id"), key)] = (rec, key, changes)
         _fold_into(items, rec, causes)
     return list(want.values())
@@ -1044,10 +1054,11 @@ class Replay:
     ``fold`` would give had every record got its patch; ``patches`` are those patches (``cause``,
     ``item``, ``changes``)."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, director_roles: Iterable[str] = DIRECTOR_ROLES) -> None:
         self.items: Dict[str, ItemFields] = {}
         self.starts: Dict[Any, Mapping[str, Any]] = {}
         self.patches: List[Dict[str, Any]] = []
+        self.director_roles = tuple(director_roles)
 
     def feed(self, entries: Entries) -> "Replay":
         for rec in entries:
@@ -1061,7 +1072,8 @@ class Replay:
         if act == AGENT_STARTED:
             self.starts[rec.get("id")] = rec
         started = self.starts.get(rec.get("started")) if act == AGENT_FINISHED else None
-        for key, changes in item_changes(self.items, rec, started, guard=False).items():
+        for key, changes in item_changes(self.items, rec, started, guard=False,
+                                         director_roles=self.director_roles).items():
             self.patches.append({"cause": rec.get("id"), "item": key, "changes": changes})
             if key not in self.items:
                 self.items[key] = Item.from_record(rec).to_state()
@@ -1092,12 +1104,16 @@ class _Board:
     ``ready()`` over the folded fields (docs/design/item-state.md). The six-value ``ItemState``
     people see is ``stored_state`` plus the derived ready / waiting split."""
 
-    def __init__(self, task: Mapping[str, Any], running: Iterable[str]):
+    def __init__(self, task: Mapping[str, Any], running: Iterable[str], *,
+                 director_roles: Iterable[str] = DIRECTOR_ROLES,
+                 halt_rules: Optional[Mapping[str, Iterable[str]]] = None):
         self.task = task
         self.items = folded(task)
         self.running = set(running)
         self.held = held(task)
         self.over_budget = over_budget(task)
+        self.director_roles = tuple(director_roles)
+        self.halt_rules = halt_rules
         self.done = {k for k, it in self.items.items() if stored_state(it) == DONE}
 
     def state(self, key: str) -> ItemState:
@@ -1118,14 +1134,14 @@ class _Board:
     def _person_spoke(self, it: ItemFields) -> bool:
         """A director with a person's message no run has read yet answers now, not once its yielded
         children settle (an open approval card would otherwise swallow the message)."""
-        return (it.get("role") in DIRECTOR_ROLES and bool(it.get("reply"))
+        return (it.get("role") in self.director_roles and bool(it.get("reply"))
                 and pending_reply(self.task, it.get("key")) is not None)
 
     def _deps_done(self, it: ItemFields) -> bool:
         """Every ``after`` key is done and none halted its route (``is_halted``), unless the halted
         item's chosen ``next`` names this item (a failed review routed to its fix still opens the fix)."""
         key = it.get("key")
-        return all(a in self.done and (not is_halted(self.items[a])
+        return all(a in self.done and (not is_halted(self.items[a], self.halt_rules)
                                        or key in route_targets(self.items[a].get("next_chosen")))
                    for a in it.get("after") or ())
 
@@ -1162,11 +1178,13 @@ class _Board:
         return ends and not thread_stops(self.task, key, self.items)
 
 
-def board(task: Mapping[str, Any], running: Iterable[str] = ()) -> _Board:
+def board(task: Mapping[str, Any], running: Iterable[str] = (), *,
+          director_roles: Iterable[str] = DIRECTOR_ROLES,
+          halt_rules: Optional[Mapping[str, Iterable[str]]] = None) -> _Board:
     """One pass over a task, for callers that ask about many items: ``.state(key)`` and
     ``.on_person(key)`` are ``item_state`` and ``waits_on_person`` without re-reading the
     task for every item."""
-    return _Board(task, running)
+    return _Board(task, running, director_roles=director_roles, halt_rules=halt_rules)
 
 
 def item_state(task: Mapping[str, Any], key: str, running: Iterable[str] = ()) -> ItemState:
@@ -1280,21 +1298,27 @@ def yield_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
     return {**branch_returns(task, key), **person_drops(task, key)}
 
 
-def ready(task: Mapping[str, Any], running: Iterable[str] = ()) -> List[Item]:
+def ready(task: Mapping[str, Any], running: Iterable[str] = (), *,
+          director_roles: Iterable[str] = DIRECTOR_ROLES,
+          halt_rules: Optional[Mapping[str, Iterable[str]]] = None) -> List[Item]:
     """Items to start now, in board order. An over-budget task has only its ``final`` items."""
-    return _Board(task, running).ready()
+    return _Board(task, running, director_roles=director_roles, halt_rules=halt_rules).ready()
 
 
-def ready_containers(task: Mapping[str, Any], running: Iterable[str] = ()) -> List[Item]:
+def ready_containers(task: Mapping[str, Any], running: Iterable[str] = (), *,
+                     director_roles: Iterable[str] = DIRECTOR_ROLES,
+                     halt_rules: Optional[Mapping[str, Iterable[str]]] = None) -> List[Item]:
     """Role-less container items whose branch is complete: the harness closes them mechanically."""
-    return _Board(task, running).ready_containers()
+    return _Board(task, running, director_roles=director_roles, halt_rules=halt_rules).ready_containers()
 
 
-def idle(task: Mapping[str, Any], running: Iterable[str] = ()) -> bool:
+def idle(task: Mapping[str, Any], running: Iterable[str] = (), *,
+         director_roles: Iterable[str] = DIRECTOR_ROLES,
+         halt_rules: Optional[Mapping[str, Iterable[str]]] = None) -> bool:
     """No running items, no ready items, no items waiting on a person, and not held. An item in
     ``running`` counts even when its run already wrote its REPORT: until the run is finished its
     cost is not on the board, and the task's idle kind (drained or over budget) could be wrong."""
-    b = _Board(task, running)
+    b = _Board(task, running, director_roles=director_roles, halt_rules=halt_rules)
     if b.held:
         return False
     keys = list(b.items)

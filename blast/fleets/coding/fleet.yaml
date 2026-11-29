@@ -1,0 +1,12 @@
+name: coding
+version: 1
+description: Default software engineering fleet (planner, explorer, implementer, reviewer, chair, discussant).
+director: planner
+roles:
+  include:
+    - planner
+    - explorer
+    - implementer
+    - reviewer
+    - chair
+    - discussant

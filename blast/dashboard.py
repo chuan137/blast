@@ -10,7 +10,7 @@ import re
 import threading
 from importlib import resources
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .core import compact_record, entry_text, iter_board_records, summary_of, summary_points, summary_title, validate_summary, write_locked
 from .core.common import (
@@ -30,6 +30,7 @@ from .core.blackboard import apply_tag_change, normalize_tags
 from .core.errors import TaskClosedError
 from .core.settings import (RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
                             model_roles, read_settings, write_settings)
+from .core.fleet import FleetDef, load_project_fleet
 from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
 from .agents.prompting import task_total
 from .agents.runs import run_summary, running_keys, runs_summary
@@ -162,8 +163,16 @@ def replay_blackboard(project: Project, memory_md: Optional[Path] = None) -> Dic
     return {"tasks": tasks, "files": _load_ref_files(project, memory_md, referenced)}
 
 
+def _project_fleet(project: Project) -> FleetDef:
+    """Resolve ``project``'s active fleet from its ``$BLAST_HOME`` and roots."""
+    home = project.dir.parent.parent if project.dir.parent.name == "projects" else None
+    return load_project_fleet(home, project=project)
+
+
 def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
     """The tasks of ``replay_blackboard`` and the refs their entries cite (what files can be opened)."""
+    fleet = _project_fleet(project)
+    d_roles = fleet.director_roles()
     tasks: Dict[str, Dict[str, Any]] = {}  # insertion order = creation order
     referenced_files: set[str] = set()
 
@@ -201,7 +210,7 @@ def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
 
     tasks_list = []
     for t in tasks.values():
-        apply_settings(t, read_settings(project.dir, t["id"]))  # the file wins over the board
+        apply_settings(t, read_settings(project.dir, t["id"], director_roles=d_roles))  # the file wins over the board
         t["number"] = task_number(t["id"])
         t["label"] = task_label(t["id"])
         messages = t.pop("messages")
@@ -212,8 +221,9 @@ def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
         t["files"] = sorted(t["files"])
         t["runs"] = runs_summary(t["events"])
         t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
-        t.update(items_view(t.pop("records"), t, t["run"]))
-        t["model_roles"] = {role: list(ms) for role, ms in model_roles().items()}  # the choices for t["models"]
+        t.update(items_view(t.pop("records"), t, t["run"], fleet=fleet))
+        t["model_roles"] = {role: list(ms) for role, ms in fleet.model_roles().items()}  # the choices for t["models"]
+        t["director_roles"] = list(d_roles)
         tasks_list.append(t)
 
     # Links are stored on the task they start from; every task also shows the ones that point at it.
@@ -226,11 +236,11 @@ def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
     return tasks_list, referenced_files
 
 
-def _form_view(it: Any, fit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _form_view(it: Any, fit: Dict[str, Any], templates: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """The item's form for the card (docs/design/work-item-forms.md §4): its schema (``fields``, each as
     ``Field.to_dict``) and the latest REPORT's ``values``; None for an item without a form."""
     try:
-        schema = item_schema(it)
+        schema = item_schema(it, templates)
     except ValueError:
         return None
     if schema is None:
@@ -238,10 +248,12 @@ def _form_view(it: Any, fit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"fields": [f.to_dict() for f in schema], "values": dict(fit.get("form_values") or {})}
 
 
-def work_item_counts(items: List[Dict[str, Any]]) -> Dict[str, int]:
+def work_item_counts(items: List[Dict[str, Any]], director_roles: Optional[Sequence[str]] = None) -> Dict[str, int]:
     """``{"done", "total"}`` over the task's worker items: the director item (the planner) and dropped
     items are left out, so progress reads ``N/M done``."""
-    work = [i for i in items if not is_director_item(i) and i.get("state") != "dropped"]
+    work = [i for i in items
+            if not (is_director_item(i, director_roles) if director_roles is not None else is_director_item(i))
+            and i.get("state") != "dropped"]
     return {"done": sum(1 for i in work if i.get("state") == "done"), "total": len(work)}
 
 
@@ -275,7 +287,8 @@ def _roll_up_threads(items: List[Dict[str, Any]], entries: List[Dict[str, Any]],
         it["thread_verdict"] = verdict(verdicts[-1]) if verdicts else None
 
 
-def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optional[str] = None) -> Dict[str, Any]:
+def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optional[str] = None, *,
+               fleet: Optional[FleetDef] = None) -> Dict[str, Any]:
     """A task's work items for the dashboard (docs/design/work-items.md, Reading the board):
     ``items`` in board order, each with its ``state`` (core.items), ``waits_for`` ("answer"
     when it waits on a person, else None) and ``result`` (the REPORT or BLOCKED
@@ -291,11 +304,19 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     task = {"entries": entries, "patches": patches, "max_cost_usd": meta.get("max_cost_usd"), "run": run,
             "director": meta.get("director")}  # drained_waiting reads who directs the task
     items = items_of(entries)
+    d_roles = fleet.director_roles() if fleet is not None else None
+    h_rules = fleet.halt_rules() if fleet is not None else None
+    templates = fleet.templates() if fleet is not None else None
     if not items:
         return {"items": [], "waiting_on_person": [], "blocked": [], "held": None, "idle": None, "drained_waiting": False,
-                "work_item_counts": work_item_counts([])}
+                "work_item_counts": work_item_counts([], d_roles)}
     running = running_keys(entries)
-    with_runs, plain = board(task, running), board(task, ())  # one pass each, not one per item
+    bkw: Dict[str, Any] = {}
+    if d_roles is not None:
+        bkw["director_roles"] = d_roles
+    if h_rules is not None:
+        bkw["halt_rules"] = h_rules
+    with_runs, plain = board(task, running, **bkw), board(task, (), **bkw)  # one pass each, not one per item
     stored = folded(task)
     last: Dict[tuple, Dict[str, Any]] = {}
     added: Dict[str, Any] = {}  # when each item was planned (its first ITEM record)
@@ -327,14 +348,14 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
                     "resolved": fit.get("resolved"), **({"declined": True} if fit.get("declined") else {}),
                     "parent": it.parent, "next": it.next, "next_chosen": fit.get("next_chosen"),
                     "yields": int(fit.get("yields") or 0), "stored": stored_state(fit),
-                    "template": it.template, "form": _form_view(it, fit),
+                    "template": it.template, "form": _form_view(it, fit, templates),
                     "git": git.get(key)})
     _roll_up_threads(out, entries, stored)
     hold = next((r for r in reversed(entries)
                  if r.get("action") == TASK_UPDATED and (r.get("changes") or {}).get("run")), None)
-    is_idle = meta.get("run") != "closed" and idle(task, running)
+    is_idle = meta.get("run") != "closed" and idle(task, running, **bkw)
     return {"items": out, "drained_waiting": meta.get("run") != "closed" and drained_waiting(task, running),
-            "work_item_counts": work_item_counts(out), "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
+            "work_item_counts": work_item_counts(out, d_roles), "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
             "blocked": [i["key"] for i in out if i["state"] == "blocked"],  # each waits for a retry or a drop
             "held": (hold.get("reason") or "Paused") if held(task) and hold else None,
             "idle": why_idle(task).kind if is_idle else None}
@@ -468,16 +489,16 @@ def settings_view(home: Path, pinned: Optional[Mapping[str, Any]] = None) -> Dic
     info = server.pop("info")
     if pinned is None:
         pinned = info.get("pinned") or {}
-    resolved = config.resolve(config.read_config(home), pinned)
+    resolved = config.resolve(config.read_config(home), pinned, home=home)
     keys: List[Dict[str, Any]] = []
-    for dotted, k in config.KEYS.items():
+    for dotted, k in config.keys_for(home).items():
         value, source = resolved[dotted]
         row: Dict[str, Any] = {"key": dotted, "label": k.label, "value": value, "default": k.default,
                                "source": source, "editable": source != config.SOURCE_FLAG, "effect": k.effect}
         if source == config.SOURCE_FLAG:
             row["flag"] = k.flag
         if k.type == "model":
-            row["choices"] = list(config.model_choices(k.role or ""))
+            row["choices"] = list(config.model_choices(k.role or "", home=home))
         elif k.type == "effort":
             row["choices"] = list(config.EFFORTS)
         else:
@@ -491,9 +512,10 @@ _fold_cache: Dict[str, Tuple[Tuple[Any, ...], List[Dict[str, Any]], set[str]]] =
 
 
 def fold_signature(project: Project) -> Tuple[Any, ...]:
-    """What the fold depends on: each task board's modification time and size, in number order. A new
-    task directory changes it too, because the tuple grows."""
-    sig: List[Any] = []
+    """What the fold depends on: each task board's modification time and size, in number order, plus
+    the project's active fleet identity so fleet edits refresh the cache."""
+    fleet = _project_fleet(project)
+    sig: List[Any] = [("fleet", fleet.name, tuple((n, r.form_version, r.models, r.can_direct) for n, r in fleet.roles.items()))]
     for tid in task_ids(project):
         try:
             st = project.board_file(tid).stat()
@@ -710,7 +732,8 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
         raise ValueError("configure role models in project settings")
     if director is not ...:
         raw["director"] = director
-    changes = check_changes(raw)
+    d_roles = _project_fleet(project).director_roles()
+    changes = check_changes(raw, director_roles=d_roles)
     tags_add, tags_remove = [], []
     if add_tags or remove_tags:
         for name, given in (("add_tags", add_tags), ("remove_tags", remove_tags)):
@@ -742,7 +765,7 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
                 raise
     if changes or state is not None:
         def build_settings(meta, label, records):
-            current = read_settings(project.dir, task)
+            current = read_settings(project.dir, task, director_roles=d_roles)
             apply_settings(meta, current)
             now = {"run": meta["run"], "max_cost_usd": meta.get("max_cost_usd"),
                    "max_attempts": meta.get("max_attempts"), "models": meta.get("models") or {},
@@ -769,7 +792,7 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
             note = {"start": "Started: the planner runs it", "pause": "Paused", "resume": "Resumed"}.get(state)
             if note:
                 fields["reason"] = note
-            return EVENT, TASK_UPDATED, fields, lambda: write_settings(project.dir, task, merge_settings(current, diff))
+            return EVENT, TASK_UPDATED, fields, lambda: write_settings(project.dir, task, merge_settings(current, diff), director_roles=d_roles)
         last = _append_action(project, task, build_settings)
     return last
 
@@ -783,12 +806,14 @@ def resolve_task(project: Project, task: str, outcome: str = "RESOLVED",
         raise ValueError(f"outcome must be one of {', '.join(RESOLVE_STATUSES)}")
     text = _human_summary(summary, f"Task resolved as {outcome}")
 
+    d_roles = _project_fleet(project).director_roles()
+
     def build(meta, label, records):
-        current = read_settings(project.dir, task)
+        current = read_settings(project.dir, task, director_roles=d_roles)
         if current.get("run") == RUN_CLOSED:
             raise TaskClosedError(f"task {task!r} is already closed ({current.get('outcome')})")
         return (MSG, "RESOLVE_TASK", {"author": author, "outcome": outcome, "run": RUN_CLOSED, "summary": text},
-                lambda: write_settings(project.dir, task, merge_settings(current, {"run": RUN_CLOSED, "outcome": outcome})))
+                lambda: write_settings(project.dir, task, merge_settings(current, {"run": RUN_CLOSED, "outcome": outcome}), director_roles=d_roles))
     return _append_action(project, task, build)
 
 

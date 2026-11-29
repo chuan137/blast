@@ -469,7 +469,7 @@ class BlackboardMixin:
                 log.warning("%s: %s %s changed item %r but its %s is missing", f.name,
                             rec.get("action"), rec.get("id"), key, ITEM_UPDATED)
         for tid, t in tasks.items():
-            apply_settings(t, read_settings(self.project_dir, tid))  # the file wins over the board
+            apply_settings(t, read_settings(self.project_dir, tid, director_roles=self._director_roles()))  # the file wins over the board
             t["number"] = task_number(tid)
         return {
             "tasks": tasks,
@@ -603,7 +603,8 @@ class BlackboardMixin:
                     fields["director"] = director
                 entry = new_record(EVENT, TASK_CREATED, eid, task, **fields)
                 self._commit(f, state, entry)
-                write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task), start))
+                d_roles = self._director_roles()
+                write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task, director_roles=d_roles), start), director_roles=d_roles)
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -875,6 +876,24 @@ class BlackboardMixin:
 
         return self._write_items(task, build)[0]["id"]
 
+    def fleet(self) -> Any:
+        """The active ``FleetDef`` for this engine's project (built-in ``coding`` when unbound)."""
+        from .fleet import load_project_fleet
+        return load_project_fleet(getattr(self, "root", None), project=getattr(self, "project", None))
+
+    def _director_roles(self) -> Tuple[str, ...]:
+        return self.fleet().director_roles()
+
+    def _default_director(self) -> str:
+        f = self.fleet()
+        if f.director and f.director != "none":
+            return f.director
+        dirs = f.director_roles()
+        return dirs[0] if dirs else "planner"
+
+    def _fleet_templates(self, templates: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
+        return templates if templates is not None else self.fleet().templates()
+
     def _wake_for_thread(self, state: Dict[str, Any], task: str, t: Dict[str, Any], root: str,
                          reply: Dict[str, Any], author: str) -> List[Dict[str, Any]]:
         """A person spoke inside thread root ``root`` (docs/design/branch-routing-and-waterfall.md §3.3C):
@@ -883,7 +902,8 @@ class BlackboardMixin:
         none``) or the director is busy (running or blocked): then the reply is only the thread's comment."""
         if t.get("director") == "none" or self.run_state(t) == RUN_CLOSED:
             return []
-        role = t.get("director") if t.get("director") in DIRECTOR_ROLES else "planner"
+        d_roles = self._director_roles()
+        role = t.get("director") if t.get("director") in d_roles else self._default_director()
         mine = folded(t).get(role)
         if mine is not None and (stored_state(mine) not in (OPEN, DONE_KEY) or mine.get("run")):
             return []
@@ -898,15 +918,17 @@ class BlackboardMixin:
                          author: str) -> List[Dict[str, Any]]:
         """The ITEM of ``task``'s one director item (key and role ``role``) when it is not on the board
         yet (docs/design/interactive-planner.md §3.2), folded into ``state``; [] when it is."""
-        if role not in DIRECTOR_ROLES:
-            raise ItemRejected(f"director must be one of {', '.join(DIRECTOR_ROLES)}, got {role!r}")
+        d_roles = self._director_roles()
+        if role not in d_roles:
+            raise ItemRejected(f"director must be one of {', '.join(d_roles)}, got {role!r}")
         have = items_of(t["entries"]).get(role)
         if have is not None:
             if have.role != role:
                 raise ItemRejected(f"item {role!r} is a {have.role!r} item, not the task's {role}")
             return []
         it = Item(key=role, role=role, title=role.title())
-        new = validate_add(t, [it], roles={role: RoleTraits(directs="planned")}, from_handler=True)
+        new = validate_add(t, [it], roles={role: RoleTraits(directs="planned")}, from_handler=True,
+                           templates=self._fleet_templates(None))
         return [self._put_item(state, task, x, author) for x in new]
 
     def message_planner(self, task: str, summary: Summary, *, author: str = "human", fresh: bool = False,
@@ -937,7 +959,8 @@ class BlackboardMixin:
                                       else "Planner put on duty by a message")
                 self._apply(state, started)
                 writes.append(started)
-            who = role or (t.get("director") if t.get("director") in DIRECTOR_ROLES else None) or "planner"
+            d_roles = self._director_roles()
+            who = role or (t.get("director") if t.get("director") in d_roles else None) or self._default_director()
             writes += self._ensure_director(state, task, t, who, DEFAULT_HARNESS_AUTHOR)
             found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
                      if not r.startswith("@")]
@@ -1001,7 +1024,8 @@ class BlackboardMixin:
                     raise TaskClosedError(f"task {task!r} is closed ({t['outcome']})")
                 writes = build(state, t)
                 if writes:  # each message, then the item state it changes
-                    out = [e for w in writes for e in [w] + self._set_item(state, task, w)]
+                    d_roles = self._director_roles()
+                    out = [e for w in writes for e in [w] + self._set_item(state, task, w, director_roles=d_roles)]
                     out += self._drop_unreachable(state, task, writes)
                     self._commit_many(f, state, out)
                     for w in writes:  # a closing's copy is on the board; now the file says closed
@@ -1041,7 +1065,8 @@ class BlackboardMixin:
 
     @classmethod
     def _set_item(cls, state: Dict[str, Any], task: str, entry: Dict[str, Any],
-                  started: Optional[Dict[str, Any]] = None, *, guard: bool = True) -> List[Dict[str, Any]]:
+                  started: Optional[Dict[str, Any]] = None, *, guard: bool = True,
+                  director_roles: Iterable[str] = DIRECTOR_ROLES) -> List[Dict[str, Any]]:
         """The item state record ``entry`` changes (docs/design/item-state.md): one ITEM_UPDATED
         per item the transition table (``items.next_state``) moves, with ``entry`` as its ``cause``,
         to append right after ``entry`` in the same write. ``entry`` is already folded into
@@ -1051,7 +1076,8 @@ class BlackboardMixin:
         off (run events: ``start_run`` / ``finish_run`` check nothing, docs/design/item-state.md)."""
         t = state["tasks"][task]
         patches = []
-        for key, changes in item_changes(fold(t["entries"] + t["patches"]), entry, started, guard=guard).items():
+        for key, changes in item_changes(fold(t["entries"] + t["patches"]), entry, started, guard=guard,
+                                         director_roles=director_roles).items():
             patch = cls._event(state, task, ITEM_UPDATED, item=key, changes=changes, cause=entry["id"],
                                author=entry.get("author") or DEFAULT_HARNESS_AUTHOR,
                                timestamp=entry.get("timestamp"))
@@ -1061,12 +1087,13 @@ class BlackboardMixin:
 
     @classmethod
     def _commit_run(cls, f: IO[str], state: Dict[str, Any], task: str, entry: Dict[str, Any],
-                    started: Optional[Dict[str, Any]] = None) -> None:
+                    started: Optional[Dict[str, Any]] = None,
+                    director_roles: Iterable[str] = DIRECTOR_ROLES) -> None:
         """Append a run event and, for a run of an item, the item state it changes, in one write.
         A run event is applied from any state (``guard=False``): ``start_run`` and ``finish_run``
         check nothing (docs/design/item-state.md, Transitions)."""
         cls._apply(state, entry)
-        patches = cls._set_item(state, task, entry, started, guard=False)
+        patches = cls._set_item(state, task, entry, started, guard=False, director_roles=director_roles)
         if patches:
             cls._commit_many(f, state, [entry] + patches)
         else:
@@ -1120,10 +1147,11 @@ class BlackboardMixin:
         board is skipped, so adding twice writes nothing. ItemRejected, writing nothing, when
         the batch breaks a rule."""
         batch = self._as_items(items)
+        resolved_templates = self._fleet_templates(templates)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             new = validate_add(t, batch, roles=roles, from_handler=from_handler, limits=limits,
-                               templates=templates)
+                               templates=resolved_templates)
             return [self._put_item(state, task, it, author) for it in new]
 
         return [e["key"] for e in self._write_items(task, build)]
@@ -1237,7 +1265,8 @@ class BlackboardMixin:
 
         Starting a draft (docs/design/interactive-planner.md §3.1): ``run: running`` puts the task's
         director on duty (``on_idle`` wakes it); a ``director: none`` task is run by a person."""
-        changes = check_changes(changes)
+        d_roles = self._director_roles()
+        changes = check_changes(changes, director_roles=d_roles)
         with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -1245,7 +1274,7 @@ class BlackboardMixin:
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
                 t = state["tasks"][task]
-                current = read_settings(self.project_dir, task)
+                current = read_settings(self.project_dir, task, director_roles=d_roles)
                 now = {"run": self.run_state(t), "max_cost_usd": t.get("max_cost_usd"),
                        "max_attempts": t.get("max_attempts"), "models": t.get("models") or {},
                        "director": t.get("director")}
@@ -1259,20 +1288,22 @@ class BlackboardMixin:
                         fields["reason"] = note
                     entry = self._event(state, task, TASK_UPDATED, **fields)
                     self._commit(f, state, entry)
-                write_settings(self.project_dir, task, merge_settings(current, diff))
+                write_settings(self.project_dir, task, merge_settings(current, diff), director_roles=d_roles)
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
         return entry["id"] if entry else None
 
     def _settings_file(self, task: str, changes: Mapping[str, Any]) -> None:
         """Write the ``run`` / ``director`` of ``changes`` to the settings file (the caller holds the board's LOCK_EX)."""
+        d_roles = self._director_roles()
         diff = {k: v for k, v in changes.items() if k in ("run", "director")}
-        write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task), diff))
+        write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task, director_roles=d_roles), diff), director_roles=d_roles)
 
     def _close_file(self, task: str, outcome: str) -> None:
         """Write ``run: closed`` and ``outcome`` to the settings file (the caller holds the board's LOCK_EX)."""
-        write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task),
-                                                              {"run": RUN_CLOSED, "outcome": outcome}))
+        d_roles = self._director_roles()
+        write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task, director_roles=d_roles),
+                                                              {"run": RUN_CLOSED, "outcome": outcome}), director_roles=d_roles)
 
     @staticmethod
     def run_state(t: Dict[str, Any]) -> str:
@@ -1367,6 +1398,7 @@ class BlackboardMixin:
         drop_keys = self._keys(drop, "drop")
         retry_keys = self._keys(retry, "retry")
         closing = self._close_spec(close, summary)
+        resolved_templates = self._fleet_templates(templates)
         pushed: List[Dict[str, Any]] = []
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1403,7 +1435,7 @@ class BlackboardMixin:
             batch_ = list(batch)
             if enveloped:
                 formd, nxt, activates, batch_ = self._check_envelope(
-                    t, item, batch, form, next_, summary, templates, directs, declined=declined)
+                    t, item, batch, form, next_, summary, resolved_templates, directs, declined=declined)
 
             eid = self._next_id(state, task, MSG)
             extra = before_write(eid) if before_write else []
@@ -1451,7 +1483,7 @@ class BlackboardMixin:
                 # Against the board as it is after the DROP: an item may not wait on a key dropped here.
                 creator = item if enveloped and not directs else None
                 for it in validate_add(t, gated, roles=roles, from_handler=False, limits=limits,
-                                       creator=creator, templates=templates):
+                                       creator=creator, templates=resolved_templates):
                     writes.append(self._put_item(state, task, it, author))
             if closing:
                 # a task that closes drops the staged branch items nothing activated (work-item-forms.md §3.2)
@@ -1572,6 +1604,7 @@ class BlackboardMixin:
         batch = self._as_items(children)
         if not batch:
             raise ItemRejected("a yield needs at least one child item")
+        resolved_templates = self._fleet_templates(templates)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             item = self._item_of(t, key)
@@ -1590,7 +1623,7 @@ class BlackboardMixin:
                 kids.append(replace(it, parent=key, next=DONE_KEY if it.next is None else it.next,
                                     by=key))
             new = validate_add(t, kids, roles=roles, from_handler=False, limits=limits, creator=item,
-                               yielding=True, templates=templates)
+                               yielding=True, templates=resolved_templates)
             if not new:
                 raise ItemRejected(f"the children of {key!r} are all on the board already")
             writes = [self._put(state, task, YIELD, author=author, item=key,
@@ -1736,7 +1769,7 @@ class BlackboardMixin:
                     run_fields["item"] = item
                 run_fields["timestamp"] = time.time()
                 entry = self._event(state, task, AGENT_STARTED, **run_fields)
-                self._commit_run(f, state, task, entry)
+                self._commit_run(f, state, task, entry, director_roles=self._director_roles())
                 return entry
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -1784,7 +1817,7 @@ class BlackboardMixin:
                     run_fields["item"] = item
                 run_fields["timestamp"] = now
                 entry = self._event(state, task, AGENT_STARTED, **run_fields)
-                self._commit_run(f, state, task, entry)
+                self._commit_run(f, state, task, entry, director_roles=self._director_roles())
                 return entry
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -1832,7 +1865,7 @@ class BlackboardMixin:
                 if data:
                     fields["data"] = data
                 entry = self._event(state, task, AGENT_FINISHED, **fields)
-                self._commit_run(f, state, task, entry, s)
+                self._commit_run(f, state, task, entry, s, director_roles=self._director_roles())
                 return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)

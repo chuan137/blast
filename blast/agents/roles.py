@@ -25,9 +25,11 @@ from __future__ import annotations
 
 import shlex
 import sys
+from dataclasses import replace
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from ..core.fleet import FleetDef, RoleDef
 from ..core.forms import BUILTIN_TEMPLATES, LANG
 from ..core.config import default_language
 from ..core.projects import project_lang
@@ -58,6 +60,17 @@ EXPLORER_ALLOWED = ["Bash", "Read", "Grep", "Glob"]
 # The implementer changes the working tree: file tools and any command (tests, builds).
 IMPLEMENTER_TOOLS = "Bash,Read,Grep,Glob,Edit,Write"
 IMPLEMENTER_ALLOWED = ["Bash", "Read", "Grep", "Glob", "Edit", "Write"]
+
+REVIEWER_ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
+
+# Semantic capability presets translated into Claude tool flags (Codex uses its sandbox).
+CAPABILITY_TOOLS: Dict[str, Tuple[str, List[str]]] = {
+    "director": (PLANNER_TOOLS, list(PLANNER_ALLOWED)),
+    "reviewer": (READ_ONLY_TOOLS, list(REVIEWER_ALLOWED)),
+    "read-only": (EXPLORER_TOOLS, list(EXPLORER_ALLOWED)),
+    "workspace-write": (IMPLEMENTER_TOOLS, list(IMPLEMENTER_ALLOWED)),
+    "custom": (READ_ONLY_TOOLS, list(EXPLORER_ALLOWED)),
+}
 
 # A comment turn (a person's reply on a question) reads and answers once and never changes the
 # board: read-only board commands, no ``blast bb report``.
@@ -130,8 +143,8 @@ def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_
 
 # -- planner ----------------------------------------------------------------------------
 
-def _role_form_note(name: str) -> str:
-    t = BUILTIN_TEMPLATES.get(name)
+def _role_form_note(name: str, templates: Optional[Mapping[str, Any]] = None) -> str:
+    t = (templates if templates is not None else BUILTIN_TEMPLATES).get(name)
     if t is None:
         return ""
     extra = []
@@ -149,20 +162,26 @@ def _role_form_note(name: str) -> str:
     return f" Form `{t.id}`: {', '.join(extra)}." if extra else f" Form `{t.id}`."
 
 
-def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
+def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS, *, fleet: Optional[FleetDef] = None) -> str:
     """The rules the board enforces on the planner's REPORT, as its system prompt states them:
-    the worker roles that run here (``limits.roles``) and the item limits ``add`` enforces, so
-    it never writes a REPORT that is bound to be refused."""
+    the worker roles that run here (``limits.roles``), the item limits ``add`` enforces, and any
+    fleet-level ``routing_hints``, so it never writes a REPORT that is bound to be refused."""
+    notes = fleet.role_notes() if fleet is not None else ROLE_NOTES
+    templates = fleet.templates() if fleet is not None else BUILTIN_TEMPLATES
     roles = "\n".join(
         f"- `{name}` (models: {', '.join(spec.models)}; {'writes files' if spec.writes else 'read-only'}): "
-        f"{ROLE_NOTES.get(name, '')}{_role_form_note(name)}".rstrip()
+        f"{notes.get(name, ROLE_NOTES.get(name, ''))}{_role_form_note(name, templates)}".rstrip()
         for name, spec in limits.roles.items())
     if not roles:
         roles = ("- none: no worker role runs on this server, so an agent item would never start. "
                  "You can only close the task, or ask a person with `blast bb ask`.")
-    return (f"Item roles (* = required output field, [creator] = creator-prefilled input field):\n{roles}\n\n"
-            f"Limits: at most {ITEM_LIMITS.items} items per task and {ITEM_LIMITS.directors} planner items; "
-            f"one item with a writing role runs at a time.")
+    out = (f"Item roles (* = required output field, [creator] = creator-prefilled input field):\n{roles}\n\n"
+           f"Limits: at most {ITEM_LIMITS.items} items per task and {ITEM_LIMITS.directors} planner items; "
+           f"one item with a writing role runs at a time.")
+    hints = (fleet.routing_hints or "").strip() if fleet is not None else ""
+    if hints:
+        out += f"\n\nFleet routing hints:\n{hints}"
+    return out
 
 
 def lang_rule(project_lang: Optional[str]) -> str:
@@ -174,7 +193,23 @@ def lang_rule(project_lang: Optional[str]) -> str:
             "only when the item's output must be in another language; the agent then writes in it and cannot change it.")
 
 
-def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) -> str:
+def director_system(ctx: RunContext, role_def: RoleDef, limits: PlanLimits,
+                    fleet: Optional[FleetDef] = None) -> str:
+    """The system prompt of any director role (built-in ``planner`` or custom fleet director)."""
+    ident = (f"You are {ctx.author}, the {role_def.name} for blast task {ctx.task}. You run headless: nobody will "
+             f"answer questions except a person, through `blast bb ask \"...\"`. Never modify files.")
+    return "\n\n".join([
+        xml_section("identity", ident),
+        xml_section("role_instructions", role_def.prompt, role=role_def.name),
+        xml_section("board_protocol", read_prompt("PROTOCOL.md")),
+        xml_section("board_rules", "\n\n".join(
+            x for x in (plan_rules(limits, fleet=fleet),
+                        lang_rule(project_lang(Path(ctx.home), ctx.project) or default_language(ctx.home))) if x)),
+    ])
+
+
+def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS,
+                   fleet: Optional[FleetDef] = None) -> str:
     ident = (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
              f"answer questions except a person, through `blast bb ask \"...\"`. Never modify files.")
     return "\n\n".join([
@@ -182,7 +217,8 @@ def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS) ->
         xml_section("role_instructions", read_prompt("planner", "ROLE.md"), role="planner"),
         xml_section("board_protocol", read_prompt("PROTOCOL.md")),
         xml_section("board_rules", "\n\n".join(
-            x for x in (plan_rules(limits), lang_rule(project_lang(Path(ctx.home), ctx.project) or default_language(ctx.home))) if x)),
+            x for x in (plan_rules(limits, fleet=fleet),
+                        lang_rule(project_lang(Path(ctx.home), ctx.project) or default_language(ctx.home))) if x)),
     ])
 
 
@@ -308,9 +344,140 @@ def discussant_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = E
     return _meeting_spec(DISCUSSANT, model, timeout, claude_bin, comment_budget, **kw)
 
 
+def _tools_for_role(role_def: RoleDef) -> Tuple[str, List[str]]:
+    preset_tools, preset_allowed = CAPABILITY_TOOLS.get(role_def.capabilities, CAPABILITY_TOOLS["read-only"])
+    tools = ",".join(role_def.tools) if role_def.tools is not None else preset_tools
+    allowed = list(role_def.allowed) if role_def.allowed is not None else list(preset_allowed)
+    return tools, allowed
+
+
+def spec_from_role(
+    role_def: RoleDef,
+    *,
+    fleet: Optional[FleetDef] = None,
+    model: Optional[str] = None,
+    timeout: Optional[float] = None,
+    effort: Optional[str] = None,
+    max_running: Optional[int] = None,
+    max_per_cwd: Optional[int] = None,
+    resume: Optional[bool] = None,
+    resume_within: Any = ...,
+    claude_bin: str = "claude",
+    comment_budget: float = COMMENT_BUDGET_USD,
+    step_roles: Optional[Iterable[str]] = None,
+    limits: Optional[PlanLimits] = None,
+    **kw: Any,
+) -> RoleSpec:
+    """Build a ``RoleSpec`` for any declarative ``RoleDef`` (worker or director)."""
+    eff_model = role_def.default_model if model is None else model
+    eff_timeout = role_def.timeout if timeout is None else float(timeout)
+    eff_effort = role_def.effort if effort is None else effort
+    eff_max_running = role_def.max_running if max_running is None else int(max_running)
+    eff_max_per_cwd = role_def.max_per_cwd if max_per_cwd is None else int(max_per_cwd)
+    eff_resume = role_def.resume if resume is None else bool(resume)
+    eff_resume_within = role_def.resume_within if resume_within is ... else resume_within
+    tools, allowed = _tools_for_role(role_def)
+
+    if role_def.kind == "director":
+        base_limits = limits if limits is not None else (
+            PlanLimits(roles=fleet.step_roles()) if fleet is not None else DEFAULT_PLAN_LIMITS)
+        eff_limits = limits_for_roles(step_roles, base_limits)
+
+        def command(ctx: RunContext) -> List[str]:
+            if is_comment_turn(ctx):
+                return comment_command(ctx, role=role_def.name, model=ctx.model or eff_model,
+                                       claude_bin=claude_bin, budget=comment_budget)
+            return claude_command(ctx, role=role_def.name, prompt=director_prompt(ctx),
+                                  system=director_system(ctx, role_def, eff_limits, fleet=fleet),
+                                  tools=tools, allowed=allowed, model=ctx.model or eff_model,
+                                  claude_bin=claude_bin)
+
+        def env(ctx: RunContext) -> Dict[str, str]:
+            return {**role_env(ctx), AVAILABLE_ROLES_ENV: ",".join(eff_limits.roles)}
+
+        kw.setdefault("directs", role_def.directs or "planned")
+        return RoleSpec(
+            name=role_def.name, author=role_def.author, command=command, env=env,
+            timeout=eff_timeout, max_running=eff_max_running, max_per_cwd=eff_max_per_cwd,
+            resume=eff_resume, resume_within=eff_resume_within, model=eff_model,
+            writes=False, effort=eff_effort, **kw,
+        )
+
+    def worker_cmd(ctx: RunContext) -> List[str]:
+        if is_comment_turn(ctx):
+            return comment_command(ctx, role=role_def.name, model=ctx.model or eff_model,
+                                   claude_bin=claude_bin, budget=comment_budget)
+        if not is_item_run(ctx):
+            raise ValueError(f"the {role_def.name} runs work items only")
+        return claude_command(ctx, role=role_def.name, prompt=worker_prompt(ctx),
+                              system=worker_system(ctx, role_def.name, role_instructions=role_def.prompt),
+                              tools=tools, allowed=allowed, model=ctx.model or eff_model,
+                              claude_bin=claude_bin)
+
+    return RoleSpec(
+        name=role_def.name, author=role_def.author, command=worker_cmd, env=role_env,
+        timeout=eff_timeout, max_running=eff_max_running, max_per_cwd=eff_max_per_cwd,
+        resume=eff_resume, resume_within=eff_resume_within, model=eff_model,
+        writes=role_def.writes, effort=eff_effort, **kw,
+    )
+
+
+def _with_roles_env(env: Callable[[RunContext], Dict[str, str]], roles: List[str]) -> Callable[[RunContext], Dict[str, str]]:
+    return lambda ctx: {**env(ctx), AVAILABLE_ROLES_ENV: ",".join(roles)}
+
+
+def specs_for_fleet(
+    fleet: FleetDef,
+    *,
+    cfg: Optional[Mapping[str, Any]] = None,
+    pinned: Optional[Mapping[str, Any]] = None,
+    home: Optional[Path] = None,
+    exclude_writes: bool = False,
+    claude_bin: str = "claude",
+) -> List[RoleSpec]:
+    """Build every active ``RoleSpec`` of ``fleet``, applying global settings overrides from ``cfg`` / ``pinned``."""
+    from ..core import config as cfg_mod
+
+    v = cfg_mod.values(cfg or {}, pinned or {}, home=home)
+    budget = float(v.get("comment_budget_usd", COMMENT_BUDGET_USD))
+    all_workers = [r for r in fleet.roles.values() if r.kind == "worker"]
+    active_workers = [r for r in all_workers if not (exclude_writes and r.writes)]
+    worker_names = [r.name for r in active_workers]
+    plannable_names = [r.name for r in active_workers if r.plannable]
+    directors = [r for r in fleet.roles.values() if r.kind == "director"]
+
+    def role_overrides(rdef: RoleDef) -> Dict[str, Any]:
+        kw: Dict[str, Any] = {"comment_budget": budget, "claude_bin": claude_bin}
+        m = v.get(f"roles.{rdef.name}.model")
+        if m is not None:
+            kw["model"] = m
+        t = v.get(f"roles.{rdef.name}.timeout")
+        if t is not None:
+            kw["timeout"] = t
+        e = v.get(f"roles.{rdef.name}.effort")
+        if e is not None:
+            kw["effort"] = e
+        mr = v.get(f"roles.{rdef.name}.max_running")
+        if mr is not None:
+            kw["max_running"] = mr
+        rw = v.get(f"roles.{rdef.name}.resume_within")
+        if rw is not None:
+            kw["resume_within"] = rw
+        return kw
+
+    specs: List[RoleSpec] = [spec_from_role(r, fleet=fleet, **role_overrides(r)) for r in active_workers]
+    if len(active_workers) < len(all_workers):
+        specs = [replace(sp, env=_with_roles_env(sp.env, worker_names)) for sp in specs]
+    for d in directors:
+        specs.append(spec_from_role(d, fleet=fleet, step_roles=plannable_names, **role_overrides(d)))
+    return specs
+
+
 SPECS: Dict[str, Callable[..., RoleSpec]] = {CHAIR: chair_spec, DISCUSSANT: discussant_spec,
                                              PLANNER: planner_spec, EXPLORER: explorer_spec,
                                              IMPLEMENTER: implementer_spec}
 
-__all__ = ["COMMENT_ALLOWED", "COMMENT_BUDGET_USD", "comment_command", "EXPLORER_AUTHOR", "IMPLEMENTER_AUTHOR", "PLANNER_AUTHOR", "SPECS", "explorer_spec", "chair_spec", "discussant_spec",
-           "implementer_spec", "plan_rules", "planner_spec", "role_env"]
+__all__ = ["CAPABILITY_TOOLS", "COMMENT_ALLOWED", "COMMENT_BUDGET_USD", "comment_command", "director_system",
+           "EXPLORER_AUTHOR", "IMPLEMENTER_AUTHOR", "PLANNER_AUTHOR", "REVIEWER_ALLOWED", "SPECS",
+           "explorer_spec", "chair_spec", "discussant_spec", "implementer_spec", "plan_rules",
+           "planner_spec", "role_env", "spec_from_role", "specs_for_fleet"]

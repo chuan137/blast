@@ -137,18 +137,20 @@ def _as_list(v: Any) -> List[str]:
     return [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)]
 
 
-def director_role(task: Mapping[str, Any], default: str = PLANNER) -> str:
+def director_role(task: Mapping[str, Any], default: str = PLANNER, *,
+                  director_roles: Sequence[str] = DIRECTOR_ROLES) -> str:
     """The role of the task's director: its ``director`` setting, else ``chair`` when the task holds a
-    chair item and no planner item, else ``default``."""
-    if task.get("director") in ("planner", "chair"):
+    chair item and no default director item, else ``default``."""
+    if task.get("director") in director_roles:
         return task["director"]
     roles = {it.role for it in items_of(task.get("entries") or ()).values()}
-    return "chair" if "chair" in roles and "planner" not in roles else default
+    return "chair" if "chair" in roles and default not in roles and "chair" in director_roles else default
 
 
 def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = PLANNER,
             max_directors: int = DEFAULT_LIMITS.directors,
-            flows: Optional[Mapping[str, Flow]] = None) -> Result:
+            flows: Optional[Mapping[str, Flow]] = None,
+            director_roles: Sequence[str] = DIRECTOR_ROLES) -> Result:
     """What an idle ``task`` needs next (module doc: the table). ``why`` defaults to ``why_idle(task)``.
 
     A plain task waits for a person unless it is directed (``is_directed_task``); then it wakes its one
@@ -168,7 +170,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     if name:
         return _flow_idle(task, why, name, FLOWS if flows is None else flows)
     entries = task.get("entries") or ()
-    role = director_role(task, role)
+    role = director_role(task, role, director_roles=director_roles)
     directed = is_directed_task(task)
     failed = next((b for b in why.blocked if b.role == role), None)
     if failed is not None:  # waits for a person whatever the budget (docs/design/blocked-item-report.md)
@@ -227,7 +229,9 @@ def _holds(items: Mapping[str, Mapping[str, Any]], key: str) -> bool:
                for k, c in items.items())
 
 
-def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None) -> List[Dict[str, Any]]:
+def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
+                   director_roles: Sequence[str] = DIRECTOR_ROLES,
+                   halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> List[Dict[str, Any]]:
     """The route stops the director has not seen (docs/design/branch-routing-and-waterfall.md §3.3B):
     each worker item whose ``parent`` is None or an open role-less thread root and whose latest
     terminal REPORT / BLOCKED landed after the director's latest run started, when it is blocked, a
@@ -237,7 +241,7 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None) -> List[
     branches keep running. Each as ``{"key", "id", "kind"}`` (``kind``: ``blocked`` | ``challenged`` |
     ``dead_end`` | ``stopped`` | ``halted``), in board order of their records."""
     entries = list(task.get("entries") or ())
-    role = role or director_role(task)
+    role = role or director_role(task, director_roles=director_roles)
     since = _last_director_start(entries, role)
     items = folded(task)
     waits = waited_on(items)
@@ -246,7 +250,7 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None) -> List[
     at = {r.get("id"): i for i, r in enumerate(entries)}
     out: List[Dict[str, Any]] = []
     for k, it in items.items():
-        if not it.get("role") or it.get("role") in DIRECTOR_ROLES or it.get("role") == HUMAN_ROLE:
+        if not it.get("role") or it.get("role") in director_roles or it.get("role") == HUMAN_ROLE:
             continue
         parent = items.get(it.get("parent")) if it.get("parent") else None
         if it.get("parent") and (parent is None or parent.get("role") or stored_state(parent) != OPEN):
@@ -263,7 +267,7 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None) -> List[
             kind = "dead_end"
         elif unrouted(it, waits):
             kind = "stopped"
-        elif is_halted(it) and _holds(items, k):
+        elif is_halted(it, halt_rules) and _holds(items, k):
             kind = "halted"
         else:
             continue
@@ -272,20 +276,22 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None) -> List[
 
 
 def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role: str = PLANNER,
-                  max_directors: int = DEFAULT_LIMITS.directors) -> Optional[Wake]:
+                  max_directors: int = DEFAULT_LIMITS.directors,
+                  director_roles: Sequence[str] = DIRECTOR_ROLES,
+                  halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> Optional[Wake]:
     """Wake the director for a branch that stopped while other work still runs (spec §3.3B), or None.
     Only for a task that is not idle (``on_idle`` has the idle task), directed, not over budget, whose
     director is not running or open and was not woken ``max_directors`` times in a row. ``why.basis_id``
     is the latest unseen stop's record id, so a stop the director already saw never wakes it again."""
-    if task.get("flow") or not is_directed_task(task) or idle(task, running) or over_budget(task):
+    if task.get("flow") or not is_directed_task(task) or idle(task, running, director_roles=director_roles, halt_rules=halt_rules) or over_budget(task):
         return None
-    role = director_role(task, role)
+    role = director_role(task, role, director_roles=director_roles)
     mine = folded(task).get(role)
     if role in running or (mine is not None and stored_state(mine) != DONE):
         return None
     if consecutive_auto_wakes(task.get("entries") or (), role) >= max_directors:
         return None
-    stops = unrouted_stops(task, role)
+    stops = unrouted_stops(task, role, director_roles=director_roles, halt_rules=halt_rules)
     if not stops:
         return None
     entries = task.get("entries") or ()
