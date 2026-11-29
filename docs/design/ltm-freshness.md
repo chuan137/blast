@@ -23,7 +23,7 @@ find and retire. There is no new state, record type or engine.
 | **`payload.source`** | `{repo, commit, task?, item?}`: the git repo the turn actually worked in, the commit at the turn's end (or write time for manual learnings), and the blast task or item that produced the turn (if any). This is provenance only. |
 | **`blast mem stale`** | Lists `ACTIVE` memories whose named files changed in `source.repo` since `source.commit` (git diff, computed on demand). |
 | **`blast mem retire` / `mem replace`** | CLI over the existing `supersede_memory`: `DEPRECATED`, or superseded by a new text. |
-| **Dashboard memory list** | The project Settings view (`#<task>?view=settings`) lists the project's `ACTIVE` memories with the same stale check, and retires (one or many) or edits (replace) them. |
+| **Dashboard memory list** | The project Settings view (`#<task>?view=settings`), on its **Long-term memory** tab (beside **Project settings**), lists the project's `ACTIVE` memories with the same stale check, and retires (one or many) or edits (replace) them. |
 
 ```
 write (durable facts only, + source) ──► ACTIVE ──► mem stale / dashboard (lists it) ──► retire | replace | leave it
@@ -71,8 +71,9 @@ write (durable facts only, + source) ──► ACTIVE ──► mem stale / dash
   works through the `mem stale` list with these two commands. Both share
   `MemoryMixin.replace_memory` (`blast/core/memory.py`) for the replacement, which keeps the old
   memory's category, `repo`, `project_id`, `task_id` and tags.
-- **Dashboard** (`blast/static/app/memory-panel.js`, under the project settings form in
-  `settings-page.js`). It shows the memories of the project: `project_id` equal to the project, or no
+- **Dashboard** (`blast/static/app/memory-panel.js`, the **Long-term memory** tab of `SettingsTabs` in
+  `settings-page.js`; the **Project settings** tab stays mounted while hidden, so unsaved edits survive a
+  switch). It shows the memories of the project: `project_id` equal to the project, or no
   `project_id` and a `repo` in the project's `repos` (`records_for_project` in
   `blast/core/freshness.py`). Newest first; each row has summary, id, category, date, task, repo, tags
   and, when stale, "Possibly stale: <paths> changed". Filters: all / possibly stale. Selection: per row,

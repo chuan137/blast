@@ -51,7 +51,7 @@ export function MemoryPanel({ project, fetcher = request }) {
     setEditing(null);
   });
 
-  if (!memories) return html`<section class="st mem" aria-label="Long-term memory">
+  if (!memories) return html`<section class="ts st mem" aria-label="Long-term memory">
     <h3 class="st-heading">Long-term memory</h3>
     ${error ? html`<p class="ts-err" role="alert">${error}</p>` : html`<p class="ts-hint">Loading…</p>`}
   </section>`;
@@ -102,7 +102,7 @@ export function MemoryPanel({ project, fetcher = request }) {
     </li>`;
   };
 
-  return html`<section class="st mem" aria-label="Long-term memory">
+  return html`<section class="ts st mem" aria-label="Long-term memory">
     <h3 class="st-heading">Long-term memory · ${memories.length} active${stale.length ? html`, <span class="mem-stale-count">${stale.length} possibly stale</span>` : null}</h3>
     <p class="ts-hint">Edit writes a new memory that supersedes the old one; retire marks a memory as no longer true. Nothing is deleted from the log.</p>
     <div class="mem-bar">
