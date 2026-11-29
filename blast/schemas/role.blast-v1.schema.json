@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "role.blast/v1",
+  "type": "object",
+  "required": ["schema", "name"],
+  "properties": {
+    "schema": {"const": "role.blast/v1"},
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
+    "extends": {"type": "string", "minLength": 1},
+    "replace": {"type": "boolean"},
+    "kind": {"enum": ["worker", "director"]},
+    "can_direct": {"type": "boolean"},
+    "plannable": {"type": "boolean"},
+    "description": {"type": "string"},
+    "capabilities": {"enum": ["read-only", "workspace-write", "director", "reviewer", "custom"]},
+    "writes": {"type": "boolean"},
+    "tools": {
+      "anyOf": [
+        {"type": "string"},
+        {"type": "array", "items": {"type": "string", "minLength": 1}}
+      ]
+    },
+    "allowed": {
+      "anyOf": [
+        {"type": "string"},
+        {"type": "array", "items": {"type": "string", "minLength": 1}}
+      ]
+    },
+    "models": {
+      "anyOf": [
+        {"type": "string"},
+        {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      ]
+    },
+    "default_model": {"type": ["string", "null"]},
+    "effort": {"enum": ["low", "medium", "high"]},
+    "timeout": {"type": "number", "exclusiveMinimum": 0},
+    "max_running": {"type": "integer", "minimum": 1},
+    "max_per_cwd": {"type": "integer", "minimum": 1},
+    "resume": {"type": "boolean"},
+    "resume_within": {"type": "number", "minimum": 0},
+    "directs": {"type": ["string", "null"]},
+    "author": {"type": "string"},
+    "form": {
+      "anyOf": [
+        {"type": "array", "items": {"type": "object"}},
+        {
+          "type": "object",
+          "properties": {
+            "version": {"type": "integer", "minimum": 1},
+            "fields": {"type": "array", "items": {"type": "object"}}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "prompt": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

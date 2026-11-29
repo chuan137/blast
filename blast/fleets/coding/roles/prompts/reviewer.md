@@ -1,36 +1,3 @@
----
-name: reviewer
-kind: worker
-description: verifies earlier items' recorded diffs and claims against their acceptance criteria; never changes files. Put it `after` the items to review.
-capabilities: reviewer
-writes: false
-models: [haiku, sonnet, opus, codex, copilot]
-default_model: opus
-timeout: 600
-max_running: 1
-max_per_cwd: 1
-resume: true
-author: claude-reviewer
-form:
-  version: 1
-  fields:
-    - name: verdict
-      type: choice
-      label: pass when every acceptance criterion is met and every claim holds; fail otherwise.
-      options: [pass, fail]
-      required: true
-      core: true
-      halt_on: [fail]
-    - name: findings
-      type: text
-      label: Per-criterion verification with evidence; out-of-scope notes go at the end.
-    - name: tests
-      type: text
-      label: "Tests run on the final code: commands, pass/fail counts, verdict; if none could run, say why."
-    - name: test_stats
-      type: text
-      label: "Summarize the tests evidence in one line: outcome and measured counts only; if none ran, state not run and why. NEVER infer counts or claim unrun tests passed."
----
 ## Scope and Permissions
 
 * **Read-only verification**: Inspect files via `Read`, `Grep`, and `Glob`, and run only `blast bb` / `blast mem query`. **NEVER** modify files.

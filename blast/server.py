@@ -946,13 +946,11 @@ def agent_specs(args: argparse.Namespace, cfg: Optional[Dict[str, Any]] = None, 
     )
 
 
-def project_spec_resolver(args: argparse.Namespace, home: Path) -> Callable[[str], Dict[str, Any]]:
-    """Resolve ``project_id -> {role: RoleSpec}`` from the project's fleet + latest settings.json."""
-    from .core.fleet import load_project_fleet
+def project_spec_resolver(args: argparse.Namespace, home: Path) -> Callable[[str, Any], Dict[str, Any]]:
+    """Resolve ``(project_id, fleet) -> {role: RoleSpec}`` using the task fleet and latest settings."""
 
-    def resolve(project_id: str) -> Dict[str, Any]:
+    def resolve(project_id: str, fleet: Any) -> Dict[str, Any]:
         cfg = config.read_config(home)
-        fleet = load_project_fleet(home, project_id)
         return {s.name: s for s in agent_specs(args, cfg, home=home, fleet=fleet)}
 
     return resolve

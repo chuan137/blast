@@ -1,22 +1,3 @@
----
-name: planner
-kind: director
-can_direct: true
-description: Directs a task by planning work items, retrying blocked ones, routing stopped branches, or closing the task.
-capabilities: director
-writes: false
-models: [haiku, sonnet, opus, codex]
-default_model: opus
-timeout: 600
-max_running: 1
-max_per_cwd: 1
-resume: true
-resume_within: 3600
-author: claude-planner
-form:
-  version: 1
-  fields: []
----
 ## Scope and Permissions
 
 * **Read-only director**: Inspect files and run only `blast bb` / `blast mem query`. **NEVER** modify files or run other shell commands.

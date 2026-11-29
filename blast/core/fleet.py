@@ -1,15 +1,15 @@
 """Declarative Fleet and Role plugin definitions and four-layer loader.
 
-A **Role** is one Markdown file with YAML frontmatter (``roles/<name>.md``): metadata
-(kind, capabilities, writes, models, limits, structured form fields) plus the role's
-prompt instructions body. Blast wraps the body with ``<identity>``, ``WORKER.md``, and
-``PROTOCOL.md`` automatically, so authors never duplicate board protocol rules.
+A **Role** is a YAML definition with a referenced prompt file (``roles/<name>.yaml``),
+or a legacy Markdown file with YAML frontmatter and a prompt body (``roles/<name>.md``).
+Blast wraps role instructions with ``<identity>``, ``WORKER.md``, and ``PROTOCOL.md``
+automatically, so authors never duplicate board protocol rules.
 
-A **Fleet** is one directory bundling ``fleet.yaml`` and ``roles/*.md``:
+A **Fleet** is one directory bundling ``fleet.yaml`` and ``roles/*.yaml`` or ``roles/*.md``:
 
     blast/fleets/coding/                 built-in default fleet
     $BLAST_HOME/fleets/<name>/           user-installed global fleets
-    <project_root>/.blast/               repo-local fleet.yaml and/or roles/*.md overrides
+    <project_root>/.blast/               repo-local fleet.yaml and/or role overrides
 
 Resolution order for a project:
     1. Built-in fleets (``coding`` is the default when ``project.fleet`` is unset)
@@ -18,18 +18,22 @@ Resolution order for a project:
     4. Repo-local ``<root>/.blast/`` overlays (deepest root last)
 
 Loaded fleets are cached by file path + ``(st_mtime_ns, st_size)`` fingerprints so edits
-to ``fleet.yaml`` or ``roles/*.md`` take effect on the next run without restarting the server.
+to fleet, role, or referenced prompt files take effect on the next run without restarting the server.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import threading
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 import yaml
+from jsonschema import Draft202012Validator
 
 from .forms import Field, Template, check_reserved, with_lang
 from .items import HUMAN_ROLE, RoleTraits, StepRole, model_allowed
@@ -58,9 +62,14 @@ _KNOWN_ROLE_KEYS = frozenset({
     "form",
 })
 _KNOWN_FLEET_KEYS = frozenset({
-    "name", "version", "description", "extends", "director", "roles",
+    "schema", "name", "version", "description", "extends", "director", "roles",
     "routing_hints", "replace_routing_hints",
 })
+
+_SCHEMA_FILES = {
+    "fleet.blast/v1": "fleet.blast-v1.schema.json",
+    "role.blast/v1": "role.blast-v1.schema.json",
+}
 
 
 class FleetError(ValueError):
@@ -69,7 +78,7 @@ class FleetError(ValueError):
 
 @dataclass(frozen=True)
 class RoleDef:
-    """Declarative definition of one agent role, parsed from ``roles/<name>.md``."""
+    """Resolved definition of one agent role."""
     name: str
     kind: str = "worker"                      # "worker" | "director"
     can_direct: bool = False                  # True for directors and dual roles like chair
@@ -138,6 +147,11 @@ class RoleDef:
     def halt_rules(self) -> Dict[str, Tuple[str, ...]]:
         """``{field_name: (halt_val, ...)}`` collected from choice fields carrying ``halt_on``."""
         return {f.name: f.halt_on for f in self.form_fields if f.halt_on}
+
+    @property
+    def prompt_hash(self) -> str:
+        """SHA-256 of the fully resolved prompt text."""
+        return hashlib.sha256(self.prompt.encode("utf-8")).hexdigest()
 
     def to_template(self) -> Template:
         return Template(self.name, self.form_version, with_lang(self.form_fields))
@@ -266,6 +280,128 @@ class FleetDef:
         }
 
 
+TASK_FLEET_SNAPSHOT_SCHEMA = "task-fleet.blast/v1"
+
+
+def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
+    return {
+        "name": role.name,
+        "kind": role.kind,
+        "can_direct": role.can_direct,
+        "plannable": role.plannable,
+        "description": role.description,
+        "capabilities": role.capabilities,
+        "writes": role.writes,
+        "tools": list(role.tools) if role.tools is not None else None,
+        "allowed": list(role.allowed) if role.allowed is not None else None,
+        "models": list(role.models),
+        "default_model": role.default_model,
+        "effort": role.effort,
+        "timeout": role.timeout,
+        "max_running": role.max_running,
+        "max_per_cwd": role.max_per_cwd,
+        "resume": role.resume,
+        "resume_within": role.resume_within,
+        "directs": role.directs,
+        "author": role.author,
+        "form_version": role.form_version,
+        "form_fields": [field.to_dict() for field in role.form_fields],
+        "prompt": role.prompt,
+        "prompt_hash": role.prompt_hash,
+        "source": role.source,
+    }
+
+
+def make_fleet_snapshot(fleet: FleetDef) -> Dict[str, Any]:
+    """Return a JSON-serializable, self-verifying resolved snapshot of ``fleet``."""
+    data = {
+        "name": fleet.name,
+        "version": fleet.version,
+        "description": fleet.description,
+        "extends": fleet.extends,
+        "director": fleet.director,
+        "routing_hints": fleet.routing_hints,
+        "sources": list(fleet.sources),
+        "roles": {name: _snapshot_role(role) for name, role in fleet.roles.items()},
+    }
+    digest = make_fleet_snapshot_data_digest(data)
+    return {"schema": TASK_FLEET_SNAPSHOT_SCHEMA, "digest": digest, "fleet": data}
+
+
+def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
+    """Validate and restore a resolved fleet snapshot, returning its fleet and digest."""
+    if not isinstance(snapshot, Mapping):
+        raise FleetError("task fleet snapshot must be an object")
+    if snapshot.get("schema") != TASK_FLEET_SNAPSHOT_SCHEMA:
+        raise FleetError(f"unsupported task fleet snapshot schema {snapshot.get('schema')!r}")
+    raw = snapshot.get("fleet")
+    if not isinstance(raw, dict):
+        raise FleetError("task fleet snapshot must contain a fleet object")
+    expected = make_fleet_snapshot_data_digest(raw)
+    if snapshot.get("digest") != expected:
+        raise FleetError("task fleet snapshot digest does not match its contents")
+    raw_roles = raw.get("roles")
+    if not isinstance(raw_roles, dict):
+        raise FleetError("task fleet snapshot roles must be an object")
+    roles: Dict[str, RoleDef] = {}
+    for name, value in raw_roles.items():
+        if not isinstance(value, dict) or value.get("name") != name:
+            raise FleetError(f"task fleet snapshot has an invalid role {name!r}")
+        prompt = value.get("prompt")
+        if not isinstance(prompt, str) or value.get("prompt_hash") != hashlib.sha256(prompt.encode("utf-8")).hexdigest():
+            raise FleetError(f"task fleet snapshot role {name!r} has an invalid prompt hash")
+        form_fields = value.get("form_fields")
+        if not isinstance(form_fields, list):
+            raise FleetError(f"task fleet snapshot role {name!r} has invalid form fields")
+        try:
+            roles[name] = RoleDef(
+                name=name,
+                kind=value["kind"],
+                can_direct=value["can_direct"],
+                plannable=value["plannable"],
+                description=value["description"],
+                capabilities=value["capabilities"],
+                writes=value["writes"],
+                tools=tuple(value["tools"]) if value.get("tools") is not None else None,
+                allowed=tuple(value["allowed"]) if value.get("allowed") is not None else None,
+                models=tuple(value["models"]),
+                default_model=value.get("default_model"),
+                effort=value.get("effort"),
+                timeout=value["timeout"],
+                max_running=value["max_running"],
+                max_per_cwd=value["max_per_cwd"],
+                resume=value["resume"],
+                resume_within=value.get("resume_within"),
+                directs=value.get("directs"),
+                author=value["author"],
+                form_version=value["form_version"],
+                form_fields=tuple(Field.from_dict(field) for field in form_fields),
+                prompt=prompt,
+                source=value.get("source"),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise FleetError(f"task fleet snapshot role {name!r} is invalid: {exc}") from exc
+    try:
+        fleet = FleetDef(
+            name=raw["name"],
+            version=raw["version"],
+            description=raw["description"],
+            extends=raw.get("extends"),
+            director=raw["director"],
+            roles=roles,
+            routing_hints=raw["routing_hints"],
+            sources=tuple(raw["sources"]),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FleetError(f"task fleet snapshot is invalid: {exc}") from exc
+    return fleet, expected
+
+
+def make_fleet_snapshot_data_digest(data: Mapping[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 # -- parsing frontmatter and role/fleet files -------------------------------------------------
 
 _FM_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
@@ -340,6 +476,30 @@ def _parse_form(raw: Any, role_name: str, source: str) -> Tuple[int, Tuple[Field
     except (TypeError, ValueError) as exc:
         raise FleetError(f"{source}: role {role_name!r}: invalid form field: {exc}") from exc
     return version, fields
+
+
+@lru_cache(maxsize=None)
+def _schema_validator(schema_id: str) -> Draft202012Validator:
+    filename = _SCHEMA_FILES.get(schema_id)
+    if filename is None:
+        raise FleetError(f"unsupported schema {schema_id!r}")
+    path = Path(__file__).resolve().parent.parent / "schemas" / filename
+    try:
+        schema = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise FleetError(f"{path}: cannot load schema {schema_id!r}: {exc}") from exc
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema)
+
+
+def _validate_document_schema(raw: Mapping[str, Any], schema_id: str, source: Path) -> None:
+    if schema_id not in _SCHEMA_FILES:
+        raise FleetError(f"{source}: unsupported schema {schema_id!r}")
+    validator = _schema_validator(schema_id)
+    error = next(iter(validator.iter_errors(raw)), None)
+    if error is not None:
+        location = ".".join(str(part) for part in error.absolute_path) or "<document>"
+        raise FleetError(f"{source}: invalid {schema_id} at {location}: {error.message}")
 
 
 def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
@@ -499,9 +659,32 @@ def _read_fleet_yaml(path: Path) -> Dict[str, Any]:
         return {}
     if not isinstance(raw, dict):
         raise FleetError(f"{path}: fleet.yaml must be a mapping")
+    if "schema" in raw:
+        schema_id = raw.get("schema")
+        if not isinstance(schema_id, str):
+            raise FleetError(f"{path}: schema must be a string")
+        _validate_document_schema(raw, schema_id, path)
+        return raw
     unknown = sorted(set(raw) - _KNOWN_FLEET_KEYS)
     if unknown:
         raise FleetError(f"{path}: unknown fleet.yaml keys: {', '.join(unknown)}")
+    return raw
+
+
+def _read_role_yaml(path: Path, text: str) -> Dict[str, Any]:
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise FleetError(f"{path}: invalid role YAML: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise FleetError(f"{path}: role YAML must be a mapping")
+    schema_id = raw.get("schema")
+    if not isinstance(schema_id, str):
+        raise FleetError(f"{path}: schema must be a string")
+    _validate_document_schema(raw, schema_id, path)
+    name = raw["name"]
+    if name != path.stem:
+        raise FleetError(f"{path}: role name {name!r} must match its filename {path.stem!r}")
     return raw
 
 
@@ -510,11 +693,40 @@ def _read_role_files(directory: Path) -> Dict[str, Tuple[Path, str]]:
     if not rdir.is_dir():
         return {}
     out: Dict[str, Tuple[Path, str]] = {}
-    for p in sorted(rdir.glob("*.md")):
-        if not p.is_file():
-            continue
-        out[p.stem] = (p, p.read_text(encoding="utf-8"))
+    for suffix in (".md", ".yaml"):
+        for p in sorted(rdir.glob(f"*{suffix}")):
+            if not p.is_file():
+                continue
+            if p.stem in out:
+                previous = out[p.stem][0]
+                raise FleetError(f"{p}: role {p.stem!r} is defined in both {previous.name} and {p.name}")
+            out[p.stem] = (p, p.read_text(encoding="utf-8"))
     return out
+
+
+def _parse_role_yaml(path: Path, text: str, base: Optional[RoleDef]) -> Tuple[RoleDef, Optional[str], bool]:
+    raw = _read_role_yaml(path, text)
+    prompt_spec = raw.get("prompt")
+    if prompt_spec is None:
+        if base is None or not base.prompt.strip():
+            raise FleetError(f"{path}: role {raw['name']!r} requires prompt.path when no prompt is inherited")
+        prompt = ""
+    else:
+        prompt_path = Path(prompt_spec["path"])
+        if prompt_path.is_absolute():
+            raise FleetError(f"{path}: role {raw['name']!r}: prompt.path must be relative to the role file")
+        target = (path.parent / prompt_path).resolve()
+        try:
+            prompt = target.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise FleetError(f"{path}: role {raw['name']!r}: cannot read prompt {prompt_spec['path']!r}: {exc}") from exc
+        prompt = prompt.strip()
+        if not prompt:
+            raise FleetError(f"{path}: role {raw['name']!r}: prompt {prompt_spec['path']!r} is empty")
+    meta = {key: value for key, value in raw.items() if key not in {"schema", "prompt"}}
+    frontmatter = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True)
+    normalized = f"---\n{frontmatter}---\n{prompt}\n"
+    return parse_role_markdown(normalized, default_name=path.stem, source=str(path), base=base)
 
 
 def _apply_role_files(roles: Dict[str, RoleDef], role_files: Mapping[str, Tuple[Path, str]]) -> Dict[str, RoleDef]:
@@ -523,10 +735,13 @@ def _apply_role_files(roles: Dict[str, RoleDef], role_files: Mapping[str, Tuple[
     # First pass: inspect frontmatter for `name` and `extends` so we resolve dependencies in order.
     pending: Dict[str, Tuple[Path, str, Optional[str], bool]] = {}
     for stem, (path, text) in role_files.items():
-        meta, _ = split_frontmatter(text, source=str(path))
+        meta = split_frontmatter(text, source=str(path))[0] if path.suffix == ".md" else _read_role_yaml(path, text)
         name = str(meta.get("name") or stem)
         ext = meta.get("extends")
         do_replace = bool(meta.get("replace", False))
+        if name in pending:
+            previous = pending[name][0]
+            raise FleetError(f"{path}: role {name!r} is defined in both {previous.name} and {path.name}")
         pending[name] = (path, text, ext if isinstance(ext, str) and ext.strip() else None, do_replace)
 
     resolving: Set[str] = set()
@@ -549,7 +764,10 @@ def _apply_role_files(roles: Dict[str, RoleDef], role_files: Mapping[str, Tuple[
                     base = resolve_one(ext)
             elif name in roles:
                 base = roles[name]
-        role_def, _, _ = parse_role_markdown(text, default_name=path.stem, source=str(path), base=base)
+        if path.suffix == ".yaml":
+            role_def, _, _ = _parse_role_yaml(path, text, base)
+        else:
+            role_def, _, _ = parse_role_markdown(text, default_name=path.stem, source=str(path), base=base)
         resolving.remove(name)
         pending.pop(name, None)
         out[role_def.name] = role_def
@@ -586,10 +804,21 @@ def _fingerprint_dirs(dirs: Sequence[Path]) -> Tuple[Tuple[str, int, int], ...]:
             items.append((str(manifest), st.st_mtime_ns, st.st_size))
         rdir = d / ROLES_DIR_NAME
         if rdir.is_dir():
-            for p in sorted(rdir.glob("*.md")):
+            for p in sorted((*rdir.glob("*.md"), *rdir.glob("*.yaml"))):
                 if p.is_file():
                     st = p.stat()
                     items.append((str(p), st.st_mtime_ns, st.st_size))
+                    if p.suffix == ".yaml":
+                        try:
+                            raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+                            prompt = raw.get("prompt") if isinstance(raw, dict) else None
+                            prompt_path = prompt.get("path") if isinstance(prompt, dict) else None
+                            target = (p.parent / prompt_path).resolve() if isinstance(prompt_path, str) else None
+                            if target is not None and target.is_file():
+                                prompt_stat = target.stat()
+                                items.append((str(target), prompt_stat.st_mtime_ns, prompt_stat.st_size))
+                        except (OSError, yaml.YAMLError):
+                            continue
     return tuple(items)
 
 
@@ -809,13 +1038,17 @@ __all__ = [
     "ROLE_KINDS",
     "ROLE_NAME_RE",
     "RoleDef",
+    "TASK_FLEET_SNAPSHOT_SCHEMA",
     "all_known_roles",
     "builtin_coding_fleet",
     "clear_cache",
+    "fleet_from_snapshot",
     "fleet_dirs",
     "list_fleets",
     "load_fleet",
     "load_project_fleet",
+    "make_fleet_snapshot",
+    "make_fleet_snapshot_data_digest",
     "parse_role_markdown",
     "project_overlay_dirs",
     "split_frontmatter",

@@ -85,6 +85,9 @@ class RunAssignment:
     item: Optional[str] = None  # the work item key
     model: Optional[str] = None
     effort: Optional[str] = None
+    fleet_digest: Optional[str] = None
+    prompt_hash: Optional[str] = None
+    form_version: Optional[int] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "work", _freeze(self.work))
@@ -334,6 +337,20 @@ def _run(
     base = gitsnap.tree(cwd)
 
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+        snapshot = eng.task_fleet_snapshot(task)
+        if snapshot is None:
+            snapshot = eng.pin_task_fleet(task, eng.fleet())
+        fleet, fleet_digest = snapshot
+        role_def = fleet.roles.get(spec.name)
+        if role_def is None:
+            raise SpawnFailed(f"role {spec.name!r} is missing from the task's pinned fleet")
+        if assignment.fleet_digest is not None and assignment.fleet_digest != fleet_digest:
+            raise SpawnFailed("task fleet snapshot changed before the agent run could start")
+        if assignment.prompt_hash is not None and assignment.prompt_hash != role_def.prompt_hash:
+            raise SpawnFailed("task role prompt changed before the agent run could start")
+        if assignment.form_version is not None and assignment.form_version != role_def.form_version:
+            raise SpawnFailed("task role form changed before the agent run could start")
+
         reply = work.get("reply") if assignment.item else None
         comment = is_comment(work) and reply is not None
         turn = comment or bool(reply and reply.get("pending") and reply.get("ran"))
@@ -384,7 +401,8 @@ def _run(
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
                          item=assignment.item, effort=assignment.effort or spec.effort)
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
-                                  "work": {"kind": work.get("kind")}}
+                                  "work": {"kind": work.get("kind")}, "fleet_digest": fleet_digest,
+                                  "prompt_hash": role_def.prompt_hash, "form_version": role_def.form_version}
         if work.get("entry"):
             fields["work"]["id"] = work["entry"].get("id")
         if turn:

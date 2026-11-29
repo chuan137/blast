@@ -275,11 +275,16 @@ def test_scheduler_round_records_start_finish_and_resumes_session(tmp_path, engi
     acts = [e["action"] for e in t["entries"]]
     assert acts == ["TASK_CREATED", "ITEM", AGENT_STARTED, AGENT_FINISHED]
     assert t["entries"][2]["cwd"] == str(project_root.resolve()) and t["entries"][2]["item"] == "work"
+    fleet, digest = engine.task_fleet_snapshot(tid)
+    assert t["entries"][2]["fleet_digest"] == digest
+    assert t["entries"][2]["prompt_hash"] == fleet.roles[EXPLORER].prompt_hash
+    assert t["entries"][2]["form_version"] == fleet.roles[EXPLORER].form_version
 
     # A missing REPORT leaves the item retryable; the next run resumes its session.
     out2 = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, _spec(NO_PROGRESS_AGENT))
     assert out2["outcome"] == "ok" and out2["resumed"] is True
     assert out2["session_id"] == out["session_id"]
+    assert _state(engine, tid)["entries"][-2]["fleet_digest"] == digest
 
 
 def test_scheduler_round_skips_when_not_open(tmp_path, engine, project_root):

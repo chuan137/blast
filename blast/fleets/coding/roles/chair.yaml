@@ -1,0 +1,38 @@
+schema: role.blast/v1
+name: chair
+kind: worker
+can_direct: true
+plannable: false
+description: 'chairs a meeting: yields rounds of discussant items, reads their forms
+  and reports the decision; never changes files.'
+capabilities: read-only
+writes: false
+models:
+- sonnet
+- opus
+- codex
+default_model: opus
+timeout: 900
+max_running: 2
+max_per_cwd: 4
+resume: true
+author: claude-chair
+form:
+  version: 1
+  fields:
+  - name: topic
+    type: text
+    label: What the meeting decides.
+    fill: creator
+  - name: decision
+    type: text
+    label: The chosen option or action.
+    required: true
+  - name: rationale
+    type: text
+    label: Why it won, citing the strongest arguments and evidence.
+  - name: dissent
+    type: text
+    label: Minority positions or open risks that did not carry.
+prompt:
+  path: prompts/chair.md

@@ -82,14 +82,18 @@ def reviewer_prompt(ctx: RunContext) -> str:
     return worker_prompt(ctx)
 
 
-def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str = "claude") -> List[str]:
+def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str = "claude",
+                  role_prompt: Optional[str] = None) -> List[str]:
     model = ctx.model or model  # an item may name the reviewer's model
-    return runtime_for(model).build_command(ctx, prompt=reviewer_prompt(ctx), system=system_prompt(ctx), tools=TOOLS,
+    instructions = role_prompt if role_prompt is not None else ROLE_INSTRUCTIONS.read_text(encoding="utf-8").rstrip()
+    system = worker_system(ctx, REVIEWER, instructions)
+    return runtime_for(model).build_command(ctx, prompt=reviewer_prompt(ctx), system=system, tools=TOOLS,
                                             allowed=ALLOWED, hook=hook_settings(), model=model, bin=claude_bin)
 
 
 def reviewer_spec(*, model: Optional[str] = DEFAULT_MODEL, timeout: float = DEFAULT_TIMEOUT,
-                  claude_bin: str = "claude", comment_budget: float = 1.0, **limits) -> RoleSpec:
+                  claude_bin: str = "claude", comment_budget: float = 1.0,
+                  role_prompt: Optional[str] = None, author: str = REVIEWER_AUTHOR, **limits) -> RoleSpec:
     """The reviewer as a RoleSpec for the scheduler and agent runner."""
     model = model or DEFAULT_MODEL
     def command(ctx: RunContext) -> List[str]:
@@ -98,7 +102,9 @@ def reviewer_spec(*, model: Optional[str] = DEFAULT_MODEL, timeout: float = DEFA
 
             return comment_command(ctx, role=REVIEWER, model=ctx.model or model, claude_bin=claude_bin,
                                    budget=comment_budget)
-        return build_command(ctx, model, claude_bin)
+        if role_prompt is None:
+            return build_command(ctx, model, claude_bin)
+        return build_command(ctx, model, claude_bin, role_prompt)
 
-    return RoleSpec(name=REVIEWER, author=REVIEWER_AUTHOR, timeout=timeout, env=reviewer_env, model=model,
+    return RoleSpec(name=REVIEWER, author=author, timeout=timeout, env=reviewer_env, model=model,
                     command=command, **limits)

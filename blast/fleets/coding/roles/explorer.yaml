@@ -1,0 +1,39 @@
+schema: role.blast/v1
+name: explorer
+kind: worker
+description: investigates and runs experiments (reads code, runs commands, benchmarks);
+  never changes tracked files. Fills `findings` (and optional `recommendation`) with
+  checkable evidence.
+capabilities: read-only
+writes: false
+models:
+- haiku
+- sonnet
+- opus
+- codex
+default_model: sonnet
+timeout: 900
+max_running: 2
+max_per_cwd: 2
+resume: true
+author: claude-explorer
+form:
+  version: 1
+  fields:
+  - name: findings
+    type: text
+    label: Structured conclusions backed by checkable evidence (file:line, commands,
+      measured numbers).
+    required: true
+  - name: recommendation
+    type: choice
+    label: 'Direction to take: proceed, rework or stop.'
+    options:
+    - proceed
+    - rework
+    - stop
+    halt_on:
+    - rework
+    - stop
+prompt:
+  path: prompts/explorer.md

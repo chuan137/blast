@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fleet.blast/v1",
+  "type": "object",
+  "required": ["schema", "name"],
+  "properties": {
+    "schema": {"const": "fleet.blast/v1"},
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"},
+    "description": {"type": "string"},
+    "extends": {"type": "string", "minLength": 1},
+    "director": {"type": "string", "minLength": 1},
+    "roles": {
+      "type": "object",
+      "properties": {
+        "include": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "exclude": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      },
+      "additionalProperties": false
+    },
+    "routing_hints": {"type": "string"},
+    "replace_routing_hints": {"type": "boolean"}
+  },
+  "additionalProperties": false
+}

@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from ..harness.scheduler import Scheduler, SchedulerAlreadyRunning
+from ..core import BlastEngine
 from ..core.projects import resolve_project
 from .hook import hook_stop
 from .role import DEFAULT_TIMEOUT, reviewer_spec
@@ -49,17 +50,32 @@ def main(argv=None) -> int:
 
     home = Path(a.home or os.environ.get("BLAST_HOME") or Path.home() / ".blast")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    spec = reviewer_spec(model=a.model, timeout=a.timeout)
     if a.cmd == "round":
         proj, _ = resolve_project(home, a.project, cwd=Path.cwd())
+        board = BlastEngine(str(home), project=proj.id)
+        task = board.find_task(a.task)
+        snapshot = board.task_fleet_snapshot(task)
+        fleet = snapshot[0] if snapshot is not None else board.fleet()
+        role = fleet.roles.get("reviewer")
+        if role is None:
+            p.error(f"fleet {fleet.name!r} has no reviewer role")
+        spec = reviewer_spec(model=a.model, timeout=a.timeout, role_prompt=role.prompt, author=role.author)
         try:
-            result = Scheduler(home).run_once(proj.id, a.task, spec, cwd=a.cwd)
+            result = Scheduler(home).run_once(proj.id, task, spec, cwd=a.cwd)
         except SchedulerAlreadyRunning as exc:
             print(str(exc), file=sys.stderr)
             return 2
         print(json.dumps(result, indent=2))
         return 0
-    d = Scheduler(home, interval=a.interval).subscribe(spec)
+
+    def resolve_reviewer(project_id, fleet):
+        role = fleet.roles.get("reviewer")
+        if role is None:
+            return {}
+        return {"reviewer": reviewer_spec(model=a.model, timeout=a.timeout,
+                                          role_prompt=role.prompt, author=role.author)}
+
+    d = Scheduler(home, interval=a.interval, spec_resolver=resolve_reviewer)
     log.info("watching %s for reviews", home / "projects")
     try:
         d.run()

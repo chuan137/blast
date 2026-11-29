@@ -14,7 +14,7 @@ from blast.cli import main
 from blast.harness.scheduler import Scheduler
 from blast.core.projects import init_project
 from fakes import FakeEmbedder, bound_engine
-from test_scheduler import DEAD, FakeRunner, _actions, _spec, _wait
+from test_scheduler import FakeRunner, _actions, _spec, _wait
 
 ROLES = {EXPLORER: RoleTraits(), IMPLEMENTER: RoleTraits(writes=True), REVIEWER: RoleTraits(), CHAIR: RoleTraits(),
          DISCUSSANT: RoleTraits(), PLANNER: RoleTraits(directs="planned"), "human": RoleTraits()}
@@ -62,7 +62,7 @@ def bb(home, *argv, item=None, author="agent"):
 def run(home, eng, script, specs, done, timeout=8.0):
     runner = FakeRunner(before_run=lambda h, p, a, s: script(a, s))
     runner.release.set()
-    d = Scheduler(home, runner=runner, alive=DEAD)
+    d = Scheduler(home, runner=runner, alive=lambda pid: True)
     for s in specs:
         d.subscribe(s)
     try:
@@ -177,11 +177,14 @@ def test_scenario_3_a_stuck_item_asks_a_person_and_resumes_in_its_session_with_t
 
     runner = FakeRunner(before_run=lambda h, p, a, s: script(a, s))
     runner.release.set()
-    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(EXPLORER, max_running=1, max_per_cwd=1))
+    d = Scheduler(home, runner=runner, alive=lambda pid: True).subscribe(
+        _spec(EXPLORER, max_running=1, max_per_cwd=1)
+    )
     try:
         assert _wait(lambda: (d.scan() or True) and any(e.get("role") == "human" for e in
                                                         eng.get_blackboard_state("t1")["entries"]
-                                                        if e.get("action") == "ITEM"))
+                                                        if e.get("action") == "ITEM")
+                     and item_state(eng.get_blackboard_state("t1"), "work") == "waiting")
         t = eng.get_blackboard_state("t1")
         [q] = [k for k, v in folded(t).items() if v.get("role") == "human"]
         assert item_state(t, "work") == "waiting"

@@ -300,6 +300,45 @@ class BlackboardMixin:
     def refs_dir(self, task: str) -> Path:
         return self._bound().refs_dir(task)
 
+    def task_fleet_snapshot(self, task: str) -> Optional[Tuple[Any, str]]:
+        """The immutable resolved fleet for ``task``, or None before its first agent run."""
+        from .fleet import fleet_from_snapshot
+
+        path = self.task_dir(task) / "fleet.json"
+        if not path.exists():
+            return None
+        try:
+            snapshot = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"{path}: cannot read task fleet snapshot: {exc}") from exc
+        try:
+            return fleet_from_snapshot(snapshot)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{path}: invalid task fleet snapshot: {exc}") from exc
+
+    def pin_task_fleet(self, task: str, fleet: Any) -> Tuple[Any, str]:
+        """Persist the task's resolved fleet once, returning the pinned fleet and digest."""
+        from .fleet import fleet_from_snapshot, make_fleet_snapshot
+
+        task_dir = self.task_dir(task)
+        path = task_dir / "fleet.json"
+        lock_path = task_dir / "fleet.lock"
+        task_dir.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a+", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                existing = self.task_fleet_snapshot(task)
+                if existing is not None:
+                    return existing
+                snapshot = make_fleet_snapshot(fleet)
+                temporary = task_dir / "fleet.json.tmp"
+                temporary.write_text(json.dumps(snapshot, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                                     encoding="utf-8")
+                temporary.rename(path)
+                return fleet_from_snapshot(snapshot)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
     def _open_board(self, task: str) -> IO[str]:
         """``task``'s board opened for appending (the caller locks it). A writer opens exactly one
         task's board, so writes on two tasks never wait on each other. ValueError for a task whose

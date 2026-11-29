@@ -51,14 +51,16 @@ def main(argv=None, *, prog: str = "python -m blast.harness") -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     kw = {k: v for k, v in (("model", a.model), ("timeout", a.timeout)) if v is not None}
     proj, _ = resolve_project(home, a.project, cwd=Path.cwd())
-    fleet = load_project_fleet(home, project=proj)
+    eng = BlastEngine(str(home), project=proj.id)
+    task = eng.find_task(a.task)  # t12, 12, #12 or title words
+    snapshot = eng.task_fleet_snapshot(task)
+    fleet = snapshot[0] if snapshot is not None else load_project_fleet(home, project=proj.id)
     if a.role in fleet.roles:
         spec = spec_from_role(fleet.roles[a.role], fleet=fleet, **kw)
     elif a.role in SPECS:
         spec = SPECS[a.role](**kw)
     else:
         p.error(f"unknown role {a.role!r} for fleet {fleet.name!r} (roles: {', '.join(sorted(fleet.roles))})")
-    task = BlastEngine(str(home), project=proj.id).find_task(a.task)  # t12, 12, #12 or title words
     try:
         result = Scheduler(home).run_once(proj.id, task, spec, cwd=a.cwd)
     except SchedulerAlreadyRunning as exc:

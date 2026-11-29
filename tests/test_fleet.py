@@ -4,6 +4,7 @@ custom directors, multi-project Scheduler resolution, and dashboard/CLI integrat
 from __future__ import annotations
 
 import io
+import hashlib
 import json
 import os
 import textwrap
@@ -25,6 +26,8 @@ from blast.core.fleet import (
     list_fleets,
     load_fleet,
     load_project_fleet,
+    fleet_from_snapshot,
+    make_fleet_snapshot,
     parse_role_markdown,
 )
 from blast.core.forms import BUILTIN_TEMPLATES
@@ -111,7 +114,134 @@ def _make_saas_fleet(home: Path) -> Path:
     return fdir
 
 
+def _make_yaml_fleet(home: Path) -> Path:
+    fdir = home / "fleets" / "yaml"
+    _write(
+        fdir / "fleet.yaml",
+        """
+        schema: fleet.blast/v1
+        name: yaml
+        director: base
+        roles:
+          include: [base, inherited, override]
+        """,
+    )
+    _write(
+        fdir / "roles" / "base.yaml",
+        """
+        schema: role.blast/v1
+        name: base
+        kind: director
+        capabilities: director
+        prompt:
+          path: prompts/base.md
+        """,
+    )
+    _write(
+        fdir / "roles" / "inherited.yaml",
+        """
+        schema: role.blast/v1
+        name: inherited
+        extends: base
+        """,
+    )
+    _write(
+        fdir / "roles" / "override.yaml",
+        """
+        schema: role.blast/v1
+        name: override
+        extends: base
+        prompt:
+          path: prompts/override.md
+        """,
+    )
+    _write(fdir / "roles" / "prompts" / "base.md", "first prompt")
+    _write(fdir / "roles" / "prompts" / "override.md", "replacement prompt")
+    return fdir
+
+
 # -- 1. Built-in coding fleet parity ---------------------------------------------------------
+
+def test_versioned_yaml_roles_resolve_prompts_and_invalidate_cache(tmp_path):
+    clear_cache()
+    fdir = _make_yaml_fleet(tmp_path)
+
+    fleet = load_fleet("yaml", tmp_path)
+    inherited = fleet.roles["inherited"]
+    assert inherited.prompt == "first prompt"
+    assert inherited.prompt_hash == hashlib.sha256(b"first prompt").hexdigest()
+    assert fleet.roles["override"].prompt == "replacement prompt"
+
+    snapshot = make_fleet_snapshot(fleet)
+    restored, digest = fleet_from_snapshot(snapshot)
+    assert digest == snapshot["digest"]
+    assert restored.to_dict() == fleet.to_dict()
+    assert restored.roles["inherited"].prompt == inherited.prompt
+    assert restored.roles["inherited"].prompt_hash == inherited.prompt_hash
+
+    prompt_path = fdir / "roles" / "prompts" / "base.md"
+    prompt_path.write_text("other prompt", encoding="utf-8")
+    os.utime(prompt_path, ns=(time.time_ns() + 1_000_000, time.time_ns() + 1_000_000))
+    changed = load_fleet("yaml", tmp_path)
+    assert changed.roles["inherited"].prompt == "other prompt"
+    assert changed.roles["inherited"].prompt_hash != inherited.prompt_hash
+
+
+def test_task_fleet_snapshot_is_pinned_once_and_replayable(tmp_path):
+    clear_cache()
+    fdir = _make_yaml_fleet(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    init_project(tmp_path, "app", roots=[str(repo)])
+    engine = BlastEngine(str(tmp_path), project="app")
+    engine.declare_task("t1", "Snapshot fleet", goal="Pin the resolved fleet", run="running")
+
+    original = load_fleet("yaml", tmp_path)
+    pinned, digest = engine.pin_task_fleet("t1", original)
+    assert pinned.to_dict() == original.to_dict()
+    assert engine.task_fleet_snapshot("t1") == (pinned, digest)
+
+    prompt_path = fdir / "roles" / "prompts" / "base.md"
+    prompt_path.write_text("updated prompt", encoding="utf-8")
+    os.utime(prompt_path, ns=(time.time_ns() + 1_000_000, time.time_ns() + 1_000_000))
+    changed = load_fleet("yaml", tmp_path)
+    later, later_digest = engine.pin_task_fleet("t1", changed)
+    assert later_digest == digest
+    assert later.roles["base"].prompt == "first prompt"
+
+
+def test_versioned_yaml_rejects_invalid_schema_references_and_ambiguous_roles(tmp_path):
+    clear_cache()
+    fdir = _make_yaml_fleet(tmp_path)
+    fleet_file = fdir / "fleet.yaml"
+    fleet_file.write_text(fleet_file.read_text(encoding="utf-8").replace("fleet.blast/v1", "fleet.blast/v2"),
+                          encoding="utf-8")
+    with pytest.raises(FleetError, match=r"fleet\.yaml: unsupported schema"):
+        load_fleet("yaml", tmp_path)
+
+    clear_cache()
+    fdir = _make_yaml_fleet(tmp_path)
+    role_file = fdir / "roles" / "base.yaml"
+    role_file.write_text(role_file.read_text(encoding="utf-8").replace(
+        "capabilities: director", "capabilities: director\nunknown_option: true"), encoding="utf-8")
+    with pytest.raises(FleetError, match="unknown_option"):
+        load_fleet("yaml", tmp_path)
+
+    clear_cache()
+    fdir = _make_yaml_fleet(tmp_path)
+    _write(fdir / "roles" / "base.md", "---\nname: base\n---\nLegacy prompt.\n")
+    with pytest.raises(FleetError, match="defined in both"):
+        load_fleet("yaml", tmp_path)
+    (fdir / "roles" / "base.md").unlink()
+
+    clear_cache()
+    fdir = _make_yaml_fleet(tmp_path)
+    base_file = fdir / "roles" / "base.yaml"
+    base_file.write_text(base_file.read_text(encoding="utf-8").replace("prompts/base.md", "prompts/missing.md"),
+                         encoding="utf-8")
+    with pytest.raises(FleetError, match="cannot read prompt"):
+        load_fleet("yaml", tmp_path)
+
 
 def test_builtin_coding_fleet_matches_legacy_defaults():
     fleet = builtin_coding_fleet()
@@ -486,8 +616,7 @@ def test_custom_director_and_multi_project_scheduler(tmp_path):
         return {"project": project, "task": assignment.task, "role": spec.name, "ran": True, "ok": True,
                 "outcome": "ok", "cost_usd": 0.01}
 
-    def resolver(project_id: str):
-        fleet = load_project_fleet(tmp_path, project_id)
+    def resolver(project_id: str, fleet):
         return {s.name: s for s in specs_for_fleet(fleet, home=tmp_path)}
 
     sched = Scheduler(tmp_path, runner=fake_runner, spec_resolver=resolver)
@@ -508,6 +637,10 @@ def test_custom_director_and_multi_project_scheduler(tmp_path):
     assert ("proj-code", "explorer") in pairs
     assert ("proj-ed", "chief") in pairs
     assert ("proj-ed", "scribe") in pairs
+    for project, task in (("proj-code", "t1"), ("proj-ed", "t1")):
+        snapshot, digest = BlastEngine(str(tmp_path), project=project).task_fleet_snapshot(task)
+        assert digest
+        assert snapshot.name == ("coding" if project == "proj-code" else "editorial")
 
 
 def test_cli_project_fleet_and_custom_role_item(tmp_path, monkeypatch, capsys):

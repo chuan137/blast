@@ -1,37 +1,3 @@
----
-name: implementer
-kind: worker
-description: changes code in the working tree and runs tests/builds to verify; leaves changes uncommitted (the harness records the diff). One writing item runs at a time on a task.
-capabilities: workspace-write
-writes: true
-models: [sonnet, opus]
-default_model: sonnet
-timeout: 1800
-max_running: 1
-max_per_cwd: 1
-resume: false
-author: claude-implementer
-form:
-  version: 1
-  fields:
-    - name: files
-      type: ref
-      label: Files to change.
-      multi: true
-      kind: file
-      fill: creator
-    - name: pr
-      type: ref
-      label: The pull request, when the item delivers one.
-      kind: pr
-    - name: tests
-      type: text
-      label: "Tests run on the final code: commands, pass/fail counts, verdict; if none could run, say why."
-      required: true
-    - name: test_stats
-      type: text
-      label: "Summarize the tests evidence in one line: outcome and measured counts only; if none ran, state not run and why. NEVER infer counts or claim unrun tests passed."
----
 ## Scope and Permissions
 
 * **Working-tree write access**: Edit and create files (`Read`, `Grep`, `Glob`, `Edit`, `Write`) and run commands (`Bash`); you are the sole writing item active on this task.
