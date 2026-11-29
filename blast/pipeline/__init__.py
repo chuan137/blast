@@ -17,7 +17,7 @@ from typing import Any, Optional, Union
 
 from .engines import (AnthropicEngine, ClaudeCLIEngine, EngineError, FunctionEngine, LLMEngine, OpenAIEngine,
                       engine_from_spec, parse_json)
-from .runner import OUT_CHANNEL, SOURCE_CHANNEL, TURN_TYPE, Pipeline, PipelineThread
+from .runner import DEFAULT_EXTRACTORS, OUT_CHANNEL, SOURCE_CHANNEL, TURN_TYPE, Pipeline, PipelineThread
 from .stages import Gate, JsonlSink, Memory, MemorySink, Verdict, Writer, parse_memories, parse_verdict
 
 DEFAULT_GATE = "claude:haiku"
@@ -27,19 +27,19 @@ DEFAULT_WRITER = "claude:sonnet"
 def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Union[str, LLMEngine] = DEFAULT_GATE,
                    writer: Union[str, LLMEngine] = DEFAULT_WRITER, embedder: Any = None,
                    dry_run: Optional[Union[str, Path]] = None, gate_on_error: str = "drop",
-                   consumer: str = "pipeline", extractors: tuple = ("turns",)) -> Pipeline:
+                   consumer: str = "pipeline", extractors: tuple = DEFAULT_EXTRACTORS) -> Pipeline:
     """A pipeline on a home's bus (or ``bus``) writing to its long-term memory, or to the
     ``dry_run`` file instead. Engines are given as specs or objects."""
     from ..bus import LocalBus
     home = Path(home).expanduser()
     g = engine_from_spec(gate) if isinstance(gate, str) else gate
     w = engine_from_spec(writer) if isinstance(writer, str) else writer
-    sink = JsonlSink(dry_run) if dry_run else MemorySink(home, embedder=embedder)
+    sink = JsonlSink(dry_run, home=home, embedder=embedder) if dry_run else MemorySink(home, embedder=embedder)
     return Pipeline(bus or LocalBus(home), Gate(g, on_error=gate_on_error), Writer(w), sink, home=home,
                     consumer=consumer, extractors=extractors)
 
 
-__all__ = ["AnthropicEngine", "ClaudeCLIEngine", "DEFAULT_GATE", "DEFAULT_WRITER", "EngineError",
+__all__ = ["AnthropicEngine", "ClaudeCLIEngine", "DEFAULT_EXTRACTORS", "DEFAULT_GATE", "DEFAULT_WRITER", "EngineError",
            "FunctionEngine", "Gate", "JsonlSink", "LLMEngine", "Memory", "MemorySink", "OUT_CHANNEL",
            "OpenAIEngine", "Pipeline", "PipelineThread", "SOURCE_CHANNEL", "TURN_TYPE", "Verdict", "Writer",
            "build_pipeline", "engine_from_spec", "parse_json", "parse_memories", "parse_verdict"]

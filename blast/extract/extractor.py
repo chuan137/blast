@@ -7,11 +7,11 @@
 
 Events it publishes on its channel (default ``extract``):
 
-    session.started   {session_id, run_id, agent, cwd, project, proxy}
+    session.started   {session_id, run_id, agent, cwd, project, proxy, task?, item?}
     exchange.captured {session_id, run_id, provider, model, path, status, stop_reason, tools, usage, seconds,
                        kind: main | side_call | stale | no_tools}; a possible side call's is
                        published once the next request shows what it was
-    turn.extracted    a ``Turn`` (see turns.py) + {project, cwd, agent, run_id, extractor="turns"}: the pipeline's input;
+    turn.extracted    a ``Turn`` (see turns.py) + {project, cwd, agent, run_id, task?, item?, extractor="turns"}: the pipeline's input;
                       with ``textstream=True`` (Claude Code) also the text-stream extractor's turns at close, same
                       fields without ``steps``, extractor="textstream" 
     session.ended     {session_id, run_id, agent_session_ids, returncode}
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import tempfile
 import threading
 import time
 from collections import deque
@@ -66,15 +67,18 @@ def _token_count(raw: str) -> bool:
 class Extractor:
     def __init__(self, bus: Bus, *, channel: str = CHANNEL, session_id: str = "default",
                  project: Optional[str] = None, cwd: Optional[str] = None, agent: Optional[str] = None,
+                 task: Optional[str] = None, item: Optional[str] = None,
                  log_path: Optional[Union[str, Path]] = None,
                  event_log_path: Optional[Union[str, Path]] = None, require_tools: bool = True,
-                 idle_secs: float = IDLE_SECS, source: str = "extractor", textstream: bool = False):
+                 idle_secs: float = IDLE_SECS, source: str = "extractor", textstream: bool = True):
         self.bus = bus
         self.channel = channel
         self.session_id = session_id
         self.project = project
         self.cwd = cwd
         self.agent = agent
+        self.task = task
+        self.item = item
         self.log_path = Path(log_path) if log_path else None
         self.event_log_path = Path(event_log_path) if event_log_path else None
         self.idle_secs = idle_secs
@@ -87,6 +91,7 @@ class Extractor:
         # Claude Code only: also read the exchange log as a text stream (blast.extract.textstream) when the
         # extractor closes, and publish its turns beside the assembler's; the two are told apart by `extractor`.
         self.textstream = textstream and claude
+        self._capture_dir: Optional[tempfile.TemporaryDirectory] = None
         self.published_textstream = 0
         self._textstream_ids: set = set()
         self.agent_session_ids: List[str] = []  # the agent's session ids seen, in order
@@ -112,6 +117,7 @@ class Extractor:
     def _publish_turn(self, turn) -> None:
         data = turn.to_dict()
         data.update(extractor="turns", project=self.project, cwd=self.cwd, agent=self.agent, run_id=self.session_id)
+        data.update({key: value for key, value in (("task", self.task), ("item", self.item)) if value})
         self._publish("turn.extracted", data)
         self.published += 1
         log.debug("extract %s: turn %s published: steps=%s tools=%s incomplete=%s user=%s", self.channel,
@@ -120,7 +126,9 @@ class Extractor:
 
     def session_started(self, **extra: Any) -> None:
         self._publish("session.started", {"session_id": self.session_id, "run_id": self.session_id,
-                                          "agent": self.agent, "cwd": self.cwd, "project": self.project, **extra})
+                                          "agent": self.agent, "cwd": self.cwd, "project": self.project,
+                                          **{key: value for key, value in (("task", self.task), ("item", self.item))
+                                             if value}, **extra})
 
     def session_ended(self, **extra: Any) -> None:
         with self._lock:
@@ -133,15 +141,21 @@ class Extractor:
     def _log(self, payload: Dict[str, Any], session_id: str) -> None:
         """One ``exchange`` line per model call, request and reply together: replay never has to
         pair them up, so concurrent calls cannot cross."""
-        if self.log_path is None:
+        if self.log_path is None and not self.textstream:
             return
         line = json.dumps({"event": "exchange", "session_id": session_id, "data": payload}) + "\n"
         try:
-            self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with self._log_lock, open(self.log_path, "a", encoding="utf-8") as f:
-                f.write(line)
+            with self._log_lock:
+                path = self.log_path
+                if path is None:
+                    if self._capture_dir is None:
+                        self._capture_dir = tempfile.TemporaryDirectory(prefix="blast-textstream-")
+                    path = Path(self._capture_dir.name) / "capture.jsonl"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(line)
         except OSError as e:
-            log.warning("extract: cannot write %s: %s", self.log_path, e)
+            log.warning("extract: cannot write capture log: %s", e)
 
     def capture(self, *, method: str, path: str, status: int, request: bytes, response: bytes,
                 session_id: Optional[str] = None, started: Optional[float] = None,
@@ -212,7 +226,16 @@ class Extractor:
 
     def close(self) -> int:
         n = self._close_turns()
-        self._publish_textstream(self.log_path)
+        with self._log_lock:
+            path = self.log_path
+            if path is None and self._capture_dir is not None:
+                path = Path(self._capture_dir.name) / "capture.jsonl"
+            try:
+                self._publish_textstream(path)
+            finally:
+                if self._capture_dir is not None:
+                    self._capture_dir.cleanup()
+                    self._capture_dir = None
         return n
 
     def _close_turns(self) -> int:
@@ -233,7 +256,9 @@ class Extractor:
         for t in turns:
             if t["turn_id"] not in self._textstream_ids:
                 self._textstream_ids.add(t["turn_id"])
-                self._publish("turn.extracted", {**t, "run_id": self.session_id})
+                self._publish("turn.extracted", {**t, "run_id": self.session_id,
+                                                 **{key: value for key, value in (("task", self.task),
+                                                                                 ("item", self.item)) if value}})
                 self.published_textstream += 1
 
     # -- replay ---------------------------------------------------------------------------

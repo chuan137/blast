@@ -26,6 +26,45 @@ def test_cli_module_entry_point(tmp_path):
     assert "agent" not in result.stdout and "copilot" not in result.stdout
 
 
+def test_mem_stale_replace_and_retire(run, engine, tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+    git("init", "-q")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+    (repo / "x.py").write_text("value = 1\n")
+    git("add", ".")
+    git("commit", "-m", "initial")
+    anchor = git("rev-parse", "HEAD").stdout.strip()
+    (repo / "x.py").write_text("value = 2\n")
+    git("add", ".")
+    git("commit", "-m", "change")
+    monkeypatch.chdir(repo)
+    old = engine.push_memory(
+        "The behavior is documented in x.py.",
+        repo="repo",
+        category="observation",
+        payload={"source": {"repo": str(repo), "commit": anchor, "task": "t7"}},
+    )
+
+    code, out, _ = run("mem", "stale", "--json")
+    assert code == 0
+    assert json.loads(out)[0]["id"] == old
+    assert json.loads(out)[0]["changed_paths"] == ["x.py"]
+
+    code, out, _ = run("mem", "replace", old, "The corrected durable rule.")
+    assert code == 0 and "replaced" in out
+    replacement = engine._get_fold_cache()["memories"][old]
+    assert replacement["status"] == "SUPERSEDED"
+
+    to_retire = engine.push_memory("Obsolete preference.", repo="repo", category="constraint")
+    code, out, _ = run("mem", "retire", to_retire, "--reason", "No longer applicable")
+    assert code == 0 and "retired" in out
+    assert engine._get_fold_cache()["memories"][to_retire]["status"] == "DEPRECATED"
+
+
 @pytest.fixture(autouse=True)
 def healthy_server(monkeypatch):
     """Most tests are about the board, not the server: pretend a healthy one runs."""
@@ -413,6 +452,9 @@ def test_director_report_round_trip(run, engine, tmp_path):
     res = _entries(engine)[-1]
     assert res["action"] == "RESOLVE_TASK" and res["outcome"] == "RESOLVED" and res["summary"]["title"] == "LRU fits in 12 MB."
     assert res["learnings"][0]["summary"] == "LRU fits 10k entries in 12 MB"
+    [stored] = [m for m in engine._get_fold_cache()["active_memories"] if m["summary"] == "LRU fits 10k entries in 12 MB"]
+    assert stored["payload"]["source"]["task"] == "t1"
+    assert stored["payload"]["source"]["item"] == "planner@t1.20"
 
 
 @pytest.mark.parametrize("args,code,message", [

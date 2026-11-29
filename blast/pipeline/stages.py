@@ -25,6 +25,7 @@ from ..core.memory import (
     Memory,
     format_memory_bullets as _related_block,
 )
+from ..core.freshness import memory_source
 from ..extract.turns import clip
 from .engines import EngineError, LLMEngine, parse_json, timed
 
@@ -218,14 +219,18 @@ class MemorySink:
               ref: Optional[int] = None) -> List[Dict[str, Any]]:
         from ..core import BlastEngine, SupersedeError
         eng = self.engine(turn.get("project"))
-        repo = eng.project.repo if eng.project else None
+        source = memory_source(turn.get("cwd"), observed_at=turn.get("ended"),
+                               task=turn.get("task"), item=turn.get("item"))
+        repo = Path(source["repo"]).name if source.get("repo") else (
+            eng.project.repo if eng.project else None)
         out = []
         for i, m in enumerate(memories):
             eid = BlastEngine.deterministic_learning_id(f"pipeline:{turn['turn_id']}", i)
             kwargs = dict(category=m.category, author=self.author, repo=repo, project_id=eng.project_id,
                           session_id=turn.get("session_id"), event_id=eid, exist_ok=True, tags=m.tags,
                           payload={"origin": "curator", "via": "pipeline", "turn_id": turn["turn_id"],
-                                   "gate": verdict.reason if verdict else None, "bus_ref": ref})
+                                   "gate": verdict.reason if verdict else None, "bus_ref": ref,
+                                   **({"source": source} if source else {})})
             try:
                 got = eng.push_memory(m.summary, supersedes=m.supersedes or None, **kwargs)
             except SupersedeError as e:  # the target was retired meanwhile: keep the memory, drop the link
@@ -236,25 +241,49 @@ class MemorySink:
 
 
 class JsonlSink:
-    """Appends what would have been written to a file; finds no related memories."""
+    """Appends what would have been written to a file; queries the real store for context."""
 
     name = "jsonl"
 
-    def __init__(self, path: Union[str, Path]):
+    def __init__(self, path: Union[str, Path], home: Optional[Union[str, Path]] = None,
+                 embedder: Any = None):
         self.path = Path(path)
+        self.home = Path(home).expanduser() if home is not None else None
+        self.embedder = embedder
+        self._engines: Dict[str, Any] = {}
 
     def related(self, turn: Dict[str, Any], k: int = 5) -> List[Dict[str, Any]]:
-        return []
+        if self.home is None:
+            return []
+        from ..core import BlastEngine
+        project = turn.get("project") or ""
+        if project not in self._engines:
+            try:
+                eng = BlastEngine(str(self.home), embedder=self.embedder, project=project)
+            except ValueError:
+                log.warning("pipeline dry-run: project %r is not registered in %s; querying unscoped",
+                            project, self.home)
+                eng = BlastEngine(str(self.home), embedder=self.embedder, project="")
+            self._engines[project] = eng
+        eng = self._engines[project]
+        query = "\n".join(x for x in ((turn.get("user") or "")[:1500], (turn.get("transcript") or "")[-1500:]) if x)
+        if not query.strip():
+            return []
+        repos = eng.project.repos if eng.project else None
+        return eng.query_memories(query, top_k=k, filter_repo=repos or None)
 
     def write(self, turn: Dict[str, Any], memories: Sequence[Memory], verdict: Optional[Verdict] = None,
               ref: Optional[int] = None) -> List[Dict[str, Any]]:
         from ..core import BlastEngine
+        source = memory_source(turn.get("cwd"), observed_at=turn.get("ended"),
+                               task=turn.get("task"), item=turn.get("item"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         out = []
         with open(self.path, "a", encoding="utf-8") as f:
             for i, m in enumerate(memories):
                 rec = {"id": BlastEngine.deterministic_learning_id(f"pipeline:{turn['turn_id']}", i),
-                       "turn_id": turn["turn_id"], "project": turn.get("project"), **m.to_dict()}
+                       "turn_id": turn["turn_id"], "project": turn.get("project"),
+                       **({"source": source} if source else {}), **m.to_dict()}
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 out.append({**rec, "created": True})
         return out

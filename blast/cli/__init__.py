@@ -30,6 +30,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
     blast bb ref      t12 | t12.3 | t12#2 | e_... | refs/<task>/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
+    blast mem stale | retire ID | replace ID TEXT
     blast project init ID [--root DIR] [--repo R ...]
     blast set --project [--lang LANG | --unset-lang] [--env NAME=VALUE | --unset-env NAME | --show-env]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...]
@@ -1473,6 +1474,20 @@ def _learnings(args) -> List[Dict[str, Any]]:
     return items
 
 
+def _learning_source(learnings: List[Dict[str, Any]], task: str, item: Optional[str] = None) -> None:
+    from ..core.freshness import memory_source
+
+    source = memory_source(os.getcwd(), task=task, item=item)
+    if not source:
+        return
+    for learning in learnings:
+        payload = dict(learning.get("payload") or {})
+        payload["source"] = source
+        learning["payload"] = payload
+        if not learning.get("repo") and source.get("repo"):
+            learning["repo"] = Path(source["repo"]).name
+
+
 def _attacher(eng: BlastEngine, args, suffix: str = "note") -> tuple:
     """(before_write callback, list of copied refs to remove if the write is refused).
 
@@ -1498,6 +1513,7 @@ def _new_tasks(eng: BlastEngine, before: set) -> List[Dict[str, Any]]:
 def cmd_resolve(args, eng):
     tid = _resolve_task(eng, args.task)
     learnings = _learnings(args)
+    _learning_source(learnings, tid, os.environ.get("BLAST_ITEM"))
     attach, copied = _attacher(eng, args, "handoff")
     try:
         eid = eng.resolve_task(
@@ -1864,7 +1880,10 @@ def cmd_report(args, eng):
     if items:
         _check_available(items, roles, eng)
     _warn_duplicate(eng, tid, summary)
-    close = {"outcome": args.close, "learnings": _learnings(args) or None} if args.close else None
+    close_learnings = _learnings(args) if args.close else []
+    if close_learnings:
+        _learning_source(close_learnings, tid, key or os.environ.get("BLAST_ITEM"))
+    close = {"outcome": args.close, "learnings": close_learnings or None} if args.close else None
     attach, copied = _attacher(eng, args, "handoff")
     try:
         eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
@@ -2457,6 +2476,68 @@ def cmd_mem_query(args, eng):
         print(f"{s}{r.get('id')} [{r.get('category')}] {repo}: {r.get('summary')}")
 
 
+def cmd_mem_stale(args, eng):
+    from ..core.freshness import find_stale_memories, records_for_repo
+
+    scope = _ltm_scope(eng, args.scope, args.repo)
+    records = records_for_repo(eng.active_memory_records(), scope)
+    stale = find_stale_memories(records, eng.project)
+    now = time.time()
+    for memory in stale:
+        memory["age_days"] = max(0, int((now - float(memory["timestamp"])) / 86400)) \
+            if memory.get("timestamp") else 0
+    if args.json:
+        print(json.dumps(stale, indent=2, default=str))
+        return
+    if not stale:
+        print("no stale memories")
+        return
+    for memory in stale:
+        task = f" task={memory['task']}" if memory.get("task") else ""
+        print(f"{memory['id']} ({memory['age_days']}d){task} changed={','.join(memory['changed_paths'])}: "
+              f"{memory['summary']}")
+
+
+def cmd_mem_retire(args, eng):
+    try:
+        eid = eng.supersede_memory(args.id, reason=_text(args.reason) or "", author=_author(args, "human"))
+    except ValueError as e:
+        raise CliError(str(e))
+    print(f"retired {args.id} ({eid})")
+
+
+def cmd_mem_replace(args, eng):
+    from ..core.freshness import memory_source
+
+    summary = _text(args.summary) or ""
+    if not summary.strip():
+        raise CliError("blast mem replace needs non-empty replacement text")
+    cache = eng._get_fold_cache()
+    old = cache["memories"].get(args.id)
+    if old is None:
+        raise CliError(f"memory {args.id!r} not found")
+    source = memory_source(os.getcwd(), task=os.environ.get("BLAST_TASK"),
+                           item=os.environ.get("BLAST_ITEM"))
+    payload = {"origin": "manual-replace", "replaces": args.id}
+    if source:
+        payload["source"] = source
+    try:
+        eid = eng.push_memory(
+            summary,
+            category=old.get("category", "observation"),
+            author=_author(args, "human"),
+            repo=old.get("repo"),
+            project_id=old.get("project_id"),
+            task_id=old.get("task_id"),
+            tags=old.get("tags"),
+            payload=payload,
+            supersedes=[args.id],
+        )
+    except ValueError as e:
+        raise CliError(str(e))
+    print(f"replaced {args.id} with {eid}")
+
+
 # --------------------------------------------------------------------------- hooks
 
 def _hook_debug(message: str, **fields: Any) -> None:
@@ -3017,6 +3098,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo")
     sp.add_argument("--category")
     sp.set_defaults(fn=cmd_mem_query, project_mode="optional")
+
+    sp = mem.add_parser("stale", parents=[common], help="list active memories whose referenced files changed")
+    sp.add_argument("--scope", choices=["project", "all"], default="project")
+    sp.add_argument("--repo")
+    sp.set_defaults(fn=cmd_mem_stale, project_mode="optional")
+    sp = mem.add_parser("retire", parents=[common], help="deprecate a memory")
+    sp.add_argument("id")
+    sp.add_argument("--reason", help="why this memory is no longer useful or true")
+    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
+    sp.set_defaults(fn=cmd_mem_retire, project_mode="optional")
+    sp = mem.add_parser("replace", parents=[common], help="replace a memory with corrected text")
+    sp.add_argument("id")
+    sp.add_argument("summary", help="replacement memory text")
+    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
+    sp.set_defaults(fn=cmd_mem_replace, project_mode="optional")
 
     proj = sub.add_parser("project", help="projects: one blackboard each, shared LTM").add_subparsers(
         dest="cmd", required=True)

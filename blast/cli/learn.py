@@ -3,7 +3,9 @@
     blast learn proxy [--port 9787] [--upstream URL]   standalone capture proxy
     blast learn replay FILE...                         feed proxy/logger_proxy.py logs through
     blast learn audit [--from-start | --since ID | --since-time T] [--json]
-    blast learn run [--gate claude:haiku] [--writer claude:sonnet] [--from-start] [--once] [--dry-run FILE]
+    blast learn run [--gate claude:haiku] [--writer claude:sonnet] [--from-start] [--once] [--limit N] [--until ID]
+                    [--dry-run FILE]
+    blast learn status [--consumer NAME] [--json]      cursor position: turns done / pending
     blast bus ls
     blast bus tail CHANNEL [-f] [--from-start | --since ID] [--types a,b] [--json]
     blast bus publish CHANNEL TYPE [JSON] [--source NAME]
@@ -52,12 +54,14 @@ def _logging(level: int, path: Optional[Path] = None) -> None:
     logging.basicConfig(level=level, format=fmt, filename=path, encoding="utf-8")
 
 
-def _extractor(args, session_id: str, agent: Optional[str] = None):
+def _extractor(args, session_id: str, agent: Optional[str] = None, task: Optional[str] = None,
+               item: Optional[str] = None):
     from ..extract import Extractor
     home = _home(args)
     cwd = os.getcwd()
     return Extractor(_bus(args), channel=args.channel, session_id=session_id, project=_project(args, home, cwd),
-                     cwd=cwd, agent=agent, log_path=args.log,
+                     cwd=cwd, agent=agent, task=task, item=item,
+                     log_path=args.log,
                      event_log_path=getattr(args, "event_log", None),
                      require_tools=not args.all_requests, textstream=True)
 
@@ -75,7 +79,8 @@ def cmd_extract_proxy(args) -> None:
     from ..extract import new_session_id, serve
     from ..extract.proxy import ANTHROPIC_URL
     _logging(logging.INFO)
-    ex = _extractor(args, args.session or new_session_id(), agent=args.agent_name)
+    ex = _extractor(args, args.session or new_session_id(), agent=args.agent_name,
+                    task=os.environ.get("BLAST_TASK"), item=os.environ.get("BLAST_ITEM"))
     _announce(ex)
     serve(ex, args.upstream or ANTHROPIC_URL, host=args.host, port=args.port)
 
@@ -86,6 +91,8 @@ def cmd_extract_replay(args) -> None:
     for f in args.files:
         ex = _extractor(args, args.session or Path(f).stem, agent=args.agent_name)
         n = ex.replay(f)
+        if ex.textstream:
+            n = ex.published_textstream
         total += n
         print(f"{f}: {n} turn(s) -> bus channel {ex.channel}")
     if len(args.files) > 1:
@@ -126,15 +133,38 @@ def cmd_pipeline_run(args) -> None:
                           extractors=(args.gate_extractor,))
     since = 0 if args.from_start else args.since
     stop = threading.Event()
+    bounded = args.once or args.limit is not None or args.until is not None
     print(f"[blast] pipeline: {pipe.bus} channel {pipe.source} -> gate {pipe.gate.engine.name}, writer "
           f"{pipe.writer.engine.name} -> {args.dry_run or 'long-term memory'}", file=sys.stderr)
     try:
-        pipe.run(stop=stop, since=since, timeout=args.idle if args.once else None)
+        pipe.run(stop=stop, since=since, timeout=args.idle if bounded else None, limit=args.limit,
+                 until=args.until)
     except KeyboardInterrupt:
         stop.set()
     s = pipe.stats
     print(f"[blast] turns {s['turns']}, kept {s['kept']}, memories written {s['written']}, failed {s['failed']}",
           file=sys.stderr)
+    if bounded:
+        b = pipe.backlog()
+        print(f"[blast] cursor {b['cursor']}: {b['done']}/{b['total']} turns done, {b['pending']} pending",
+              file=sys.stderr)
+
+
+def cmd_pipeline_status(args) -> None:
+    from ..pipeline import Pipeline
+    pipe = Pipeline(_bus(args), None, None, None, home=_home(args), consumer=args.consumer,
+                    extractors=(args.gate_extractor,))
+    b = pipe.backlog()
+    if args.json:
+        print(json.dumps(b, indent=2))
+        return
+    print(f"consumer {args.consumer} on channel {pipe.source}: cursor {b['cursor'] if b['cursor'] is not None else 'none'}"
+          f" (channel head {b['head']})")
+    print(f"  {b['done']}/{b['total']} turns done, {b['pending']} pending"
+          + (f"; next event {b['next']}" if b["next"] is not None else ""))
+    if b["cursor"] is None and b["total"]:
+        print("  no cursor yet: `blast learn run` without --from-start starts at the channel head and "
+              "skips these; use --from-start (or --since ID) for the first batch")
 
 
 # -- bus -------------------------------------------------------------------------------------
@@ -210,6 +240,7 @@ def extract_opts(sp, *, log_help: Optional[str] = None, log_enable: bool = False
 
 
 def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
+    from ..pipeline import DEFAULT_EXTRACTORS
     learn = sub.add_parser("learn", help="capture agent traffic, gate it, write long-term memory").add_subparsers(
         dest="cmd", required=True)
     sp = learn.add_parser("proxy", parents=[common], help="standalone capture proxy (foreground)")
@@ -246,7 +277,7 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp.add_argument("--gate-on-error", choices=["drop", "keep"], default="drop",
                     help="what a failed gate call means (default drop)")
     sp.add_argument("--dry-run", metavar="FILE", help="append memories to FILE instead of long-term memory")
-    sp.add_argument("--gate-extractor", choices=["turns", "textstream"], default="textstream",
+    sp.add_argument("--gate-extractor", choices=["turns", "textstream"], default=DEFAULT_EXTRACTORS[0],
                     help="which extractor's turns the gate reads for Claude Code (default textstream: reply text with "
                          "[CALL FAILED] context; turns is the old step-log transcript, still published for scoring). "
                          "Other agents always use turns")
@@ -255,8 +286,18 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     g.add_argument("--from-start", action="store_true", help="process the channel from its first event")
     g.add_argument("--since", type=int, help="process events after this id")
     sp.add_argument("--once", action="store_true", help="exit once caught up (after --idle quiet seconds)")
+    sp.add_argument("--limit", type=int, metavar="N",
+                    help="stop after N turns (resumes from the saved cursor next run); implies --once")
+    sp.add_argument("--until", type=int, metavar="ID", help="stop before the first event after this id; implies --once")
     sp.add_argument("--idle", type=float, default=3.0, help="quiet seconds that end --once (default 3)")
     sp.set_defaults(fn=cmd_pipeline_run, no_engine=True)
+
+    sp = learn.add_parser("status", parents=[common], help="the pipeline cursor: turns done and pending")
+    bus_opt(sp)
+    sp.add_argument("--consumer", default="pipeline", help="cursor name (default pipeline)")
+    sp.add_argument("--gate-extractor", choices=["turns", "textstream"], default=DEFAULT_EXTRACTORS[0],
+                    help="count the turns this extractor feeds the gate (as in `learn run`)")
+    sp.set_defaults(fn=cmd_pipeline_status, no_engine=True)
 
     bus = sub.add_parser("bus", help="the event bus between extractor and pipeline").add_subparsers(
         dest="cmd", required=True)

@@ -35,13 +35,14 @@ def _snip(text: Any, n: int = 160) -> str:
 SOURCE_CHANNEL = "extract"
 OUT_CHANNEL = "pipeline"
 TURN_TYPE = "turn.extracted"
+DEFAULT_EXTRACTORS = ("textstream",)
 
 
 class Pipeline:
     def __init__(self, bus: Bus, gate: Gate, writer: Writer, sink: Any, *,
                  home: Optional[Union[str, Path]] = None, source: str = SOURCE_CHANNEL,
                  out: str = OUT_CHANNEL, consumer: str = "pipeline", related_k: int = 5,
-                 extractors: Tuple[str, ...] = ("turns",)):
+                 extractors: Tuple[str, ...] = DEFAULT_EXTRACTORS):
         self.bus = bus
         self.gate = gate
         self.writer = writer
@@ -123,13 +124,18 @@ class Pipeline:
                                           and data.get("agent") not in (None, "claude"))
 
     def run(self, stop: Optional[threading.Event] = None, since: Optional[int] = None,
-            timeout: Optional[float] = None) -> int:
+            timeout: Optional[float] = None, limit: Optional[int] = None,
+            until: Optional[int] = None) -> int:
         """Follow the source channel, from ``since``, else the saved cursor, else from now.
-        Returns the number of turns handled, when ``stop`` is set or after ``timeout``
-        quiet seconds."""
+        Returns the number of turns handled, when ``stop`` is set, after ``timeout`` quiet
+        seconds, after ``limit`` gated turns, or at the first event past id ``until``."""
         start = since if since is not None else (self.cursor.load() if self.cursor else None)
         n = 0
+        if limit is not None and limit <= 0:
+            return n
         for ev in self.bus.subscribe(self.source, since=start, types=[TURN_TYPE], stop=stop, timeout=timeout):
+            if until is not None and ev.id > until:
+                break
             if not self.wants(ev.data or {}):
                 if self.cursor is not None:
                     self.cursor.save(ev.id)
@@ -144,7 +150,19 @@ class Pipeline:
             if self.cursor is not None:
                 self.cursor.save(ev.id)
             n += 1
+            if limit is not None and n >= limit:
+                break
         return n
+
+    def backlog(self) -> Dict[str, Any]:
+        """Where the cursor stands on the source channel: gated turns done and still pending."""
+        cur = self.cursor.load() if self.cursor else None
+        events, head = self.bus.read(self.source, 0, [TURN_TYPE])
+        wanted = [ev for ev in events if self.wants(ev.data or {})]
+        done = sum(1 for ev in wanted if cur is not None and ev.id <= cur)
+        pending = [ev for ev in wanted if cur is None or ev.id > cur]
+        return {"cursor": cur, "head": head, "total": len(wanted), "done": done, "pending": len(pending),
+                "next": pending[0].id if pending else None}
 
 
 class PipelineThread:
@@ -172,4 +190,4 @@ class PipelineThread:
         self.thread.join(timeout)
 
 
-__all__ = ["OUT_CHANNEL", "Pipeline", "PipelineThread", "SOURCE_CHANNEL", "TURN_TYPE"]
+__all__ = ["DEFAULT_EXTRACTORS", "OUT_CHANNEL", "Pipeline", "PipelineThread", "SOURCE_CHANNEL", "TURN_TYPE"]

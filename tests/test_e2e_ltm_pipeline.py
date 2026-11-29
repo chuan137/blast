@@ -224,6 +224,10 @@ def events(bus, channel, type_=None):
     return [e for e in evs if type_ is None or e.type == type_]
 
 
+def textstream_turns(bus):
+    return [e for e in events(bus, "extract", "turn.extracted") if e.data["extractor"] == "textstream"]
+
+
 def wait_for(pred, timeout=10.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -243,11 +247,13 @@ def assert_session_turns(turns):
     assert len(turns) == 2
     fix, rename = turns[0].data, turns[1].data
     assert fix["user"] == FIX_REQUEST and fix["project"] == PROJECT
-    assert fix["steps"] == 3 and fix["tools"] == {"Bash": 2} and fix["tool_errors"] == 1
+    assert "steps" not in fix and fix["extractor"] == "textstream"
+    assert fix["tools"] == {"Bash": 2} and fix["tool_errors"] == 1
+    assert "[CALL FAILED]" in fix["transcript"]
     assert not fix["incomplete"]
     assert "nginx" in fix["transcript"] and "9443" in fix["transcript"]
     assert "system-reminder" not in fix["transcript"] and "Do not mention" not in fix["transcript"]
-    assert "# Environment" not in fix["transcript"] and fix["context_chars"] > 100
+    assert "# Environment" not in fix["transcript"] and fix["context_chars"] > 0
     assert rename["user"] == RENAME_REQUEST and FIX_REQUEST not in rename["transcript"]
     return fix, rename
 
@@ -293,9 +299,7 @@ def test_live_session_is_captured_gated_and_remembered(home, models):
     proxy = start_proxy(ex, models.url)
     try:
         agent, answers = run_session(proxy.url)
-        # The last turn waits for a next request that could reopen it (a Stop hook); the agent then
-        # goes quiet, so the proxy's idle flush publishes it.
-        ex.flush_idle(now=time.time() + ex.idle_secs)
+        ex.close()
         wait_for(lambda: len(events(bus, "pipeline", "gate.decided")) == 2
                  and events(bus, "pipeline", "memory.written"))
     finally:
@@ -315,7 +319,7 @@ def test_live_session_is_captured_gated_and_remembered(home, models):
     extract = events(bus, "extract")
     kinds = [e.data["kind"] for e in extract if e.type == "exchange.captured"]
     assert sorted(kinds) == ["main"] * 4 + ["no_tools", "side_call", "side_call"]
-    turns = [e for e in extract if e.type == "turn.extracted"]
+    turns = textstream_turns(bus)
     fix, _ = assert_session_turns(turns)
     assert fix["session_id"] == SESSION  # from Claude Code's session header, not the extractor's default
     assert fix["agent"] == "claude" and fix["cwd"] == str(home)
@@ -344,11 +348,11 @@ def test_replayed_capture_log_reaches_memory_once(tmp_path, home, models):
         proxy.shutdown()
         proxy.server_close()
     capture.close()  # the session ended: its last turn, held for a next request, is published
-    live_ids = [e.data["turn_id"] for e in events(live, "extract", "turn.extracted")]
+    live_ids = [e.data["turn_id"] for e in textstream_turns(live)]
 
     bus = LocalBus(home)
     assert Extractor(bus, project=PROJECT).replay(log) == 2
-    turns = events(bus, "extract", "turn.extracted")
+    turns = textstream_turns(bus)
     assert [t.data["turn_id"] for t in turns] == live_ids  # turn ids are stable across capture and replay
     assert_session_turns(turns)
     assert make_pipeline(home, models).run(since=0, timeout=0.5) == 2
@@ -382,7 +386,7 @@ def test_server_pipeline_handles_turns_published_over_http(home, models, start_s
     proxy = start_proxy(ex, models.url)
     try:
         run_session(proxy.url)
-        ex.flush_idle(now=time.time() + ex.idle_secs)  # the last turn is held until the agent goes quiet
+        ex.close()
         wait_for(lambda: len(events(remote, "pipeline", "gate.decided")) == 2)
     finally:
         proxy.shutdown()
@@ -390,8 +394,8 @@ def test_server_pipeline_handles_turns_published_over_http(home, models, start_s
         pipe_thread.stop()
 
     local = LocalBus(home)  # what was posted over HTTP is in the server's home
-    turns = events(local, "extract", "turn.extracted")
-    assert [t.id for t in turns] == [t.id for t in events(remote, "extract", "turn.extracted")]
+    turns = textstream_turns(local)
+    assert [t.id for t in turns] == [t.id for t in textstream_turns(remote)]
     assert_session_turns(turns)
     mem = assert_pipeline_outcome(remote, turns, models)
     assert_in_ltm(home, mem, turns[0], SESSION)
@@ -401,7 +405,9 @@ def test_server_pipeline_handles_turns_published_over_http(home, models, start_s
 
 # -- 4. the CLI, with the agent as a real subprocess -------------------------------------------
 
-def test_cli_wrap_then_pipeline_run_then_mem_query(tmp_path, home, models, start_server, monkeypatch, capsys):
+@pytest.mark.parametrize("retain_log", [False, True])
+def test_cli_wrap_then_pipeline_run_then_mem_query(tmp_path, home, models, start_server, monkeypatch, capsys,
+                                                  retain_log):
     srv = start_server(FakeEmbedder(), home=home)  # embeddings for the CLI's memory writes and queries
     monkeypatch.setenv("BLAST_EMBED_URL", srv.url)
     for var in ("BLAST_BUS_URL", "BLAST_PROJECT", "BLAST_HOME"):
@@ -411,24 +417,28 @@ def test_cli_wrap_then_pipeline_run_then_mem_query(tmp_path, home, models, start
     env["NO_PROXY"] = env["no_proxy"] = ",".join(filter(None, [env.get("NO_PROXY"), "127.0.0.1", "localhost"]))
 
     log = tmp_path / "wrap.jsonl"
+    claude = tmp_path / "claude"
+    claude.symlink_to(sys.executable)
+    log_args = ["--log-file", str(log)] if retain_log else []
     proc = subprocess.run(
         [sys.executable, "-m", "blast.cli", "--home", str(home), "--project", PROJECT, "wrap",
-         "--upstream", models.url, "--log-file", str(log), "--",
-         sys.executable, str(FAKE_AGENT), FIX_REQUEST, RENAME_REQUEST],
+         "--upstream", models.url, *log_args, "--",
+         str(claude), str(FAKE_AGENT), FIX_REQUEST, RENAME_REQUEST],
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert FIX_ANSWER in proc.stdout and RENAME_ANSWER in proc.stdout
     assert "2 turn(s) published to bus channel extract" in proc.stderr
-    assert log.exists()
+    assert log.exists() == retain_log
+    assert not list((home / "bus" / "sessions").rglob("capture.jsonl"))
 
     bus = LocalBus(home)
     extract = events(bus, "extract")
     assert extract[0].type == "session.started" and extract[-1].type == "session.ended"
     assert extract[-1].data["returncode"] == 0
     session_id = extract[0].data["session_id"]
-    turns = [e for e in extract if e.type == "turn.extracted"]
+    turns = textstream_turns(bus)
     fix, _ = assert_session_turns(turns)
-    assert fix["session_id"] == session_id and fix["agent"] == Path(sys.executable).name
+    assert fix["session_id"] == session_id and fix["agent"] == "claude"
     assert fix["run_id"] == session_id and extract[-1].data["agent_session_ids"] == [session_id]
 
     capsys.readouterr()

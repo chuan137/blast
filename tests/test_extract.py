@@ -444,7 +444,7 @@ def test_proxy_passes_bytes_through_and_publishes_turns(tmp_path, api):
     events, _ = bus.read("extract")
     types = [e.type for e in events]
     assert types.count("exchange.captured") == 2  # count_tokens is not a model call
-    turns = [e.data for e in events if e.type == "turn.extracted"]
+    turns = [e.data for e in events if e.type == "turn.extracted" and e.data["extractor"] == "turns"]
     assert len(turns) == 2 and turns[1]["incomplete"]
     t = turns[0]
     assert t["session_id"] == "s1" and t["project"] == "blast" and t["agent"] == "claude" and t["cwd"] == "/w"
@@ -515,7 +515,8 @@ def test_replay_of_logger_proxy_logs(tmp_path):
     log.write_text("".join(json.dumps(r) + "\n" for r in recs) + "not json\n")
     bus = LocalBus(tmp_path)
     assert Extractor(bus).replay(log) == 1
-    [t] = [e.data for e in bus.read("extract")[0] if e.type == "turn.extracted"]
+    [t] = [e.data for e in bus.read("extract")[0]
+           if e.type == "turn.extracted" and e.data["extractor"] == "turns"]
     assert t["session_id"] == "session_1" and t["transcript"].count("always run tests") == 1
 
 
@@ -558,10 +559,12 @@ def test_session_events_join_the_turns_of_the_run(tmp_path, api):
     ex.session_ended(returncode=0)
     events, _ = bus.read("extract")
     started, ended = events[0].data, events[-1].data
-    [turn] = [e.data for e in events if e.type == "turn.extracted"]
+    turns = [e.data for e in events if e.type == "turn.extracted"]
     [exch] = [e.data for e in events if e.type == "exchange.captured"]
-    assert turn["session_id"] == "cc-uuid-1" and exch["session_id"] == "cc-uuid-1"
-    assert started["run_id"] == ended["run_id"] == turn["run_id"] == exch["run_id"] == "session_1_abcd"
+    assert {turn["extractor"] for turn in turns} == {"turns", "textstream"}
+    assert all(turn["session_id"] == "cc-uuid-1" for turn in turns) and exch["session_id"] == "cc-uuid-1"
+    assert all(turn["run_id"] == "session_1_abcd" for turn in turns)
+    assert started["run_id"] == ended["run_id"] == exch["run_id"] == "session_1_abcd"
     assert ended["agent_session_ids"] == ["cc-uuid-1"]
 
 

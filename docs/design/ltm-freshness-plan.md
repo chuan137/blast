@@ -1,0 +1,33 @@
+# Long-term memory freshness: implementation plan
+
+Design: [ltm-freshness.md](./ltm-freshness.md).
+
+## Phase 1: write less, record the source
+
+- `blast/prompts/pipeline/writer.md`: add the "no current-code snapshots, no machine-specific facts"
+  rule to Decision Criteria.
+- `blast/pipeline/stages.py`:
+  - `MemorySink.write` sets `payload.source = {repo, commit, task, item}` from the turn (git calls
+    with a timeout; commit is selected at the turn's `ended` time for backlog replay), and sets
+    record `repo` to the basename of `source.repo`.
+  - `JsonlSink.related` queries the home read-only (`build_pipeline` passes `home`).
+- `blast/extract/extractor.py`: copy `$BLAST_TASK` / `$BLAST_ITEM` onto `session.started` and
+  `turn.extracted` (`task`, `item`).
+- `blast/cli/__init__.py`: `bb resolve` learnings get `payload.source` from the caller's cwd and the
+  task being resolved.
+- Tests (`tests/test_pipeline.py`):
+  - A turn whose cwd is in a temp git repo yields `source.repo`/`source.commit` for that repo.
+  - In a two-repo project, the record `repo` is the second repo when the turn ran there.
+  - `task`/`item` from the turn are carried into `source`.
+  - A dry-run writer is shown existing memories.
+
+## Phase 2: `mem stale`, `mem retire`, `mem replace`
+
+- `blast/core/freshness.py`: `find_stale_memories(records, project)` uses the git logic from the
+  design; the CLI supplies the active, repo-scoped records.
+- `blast/cli/__init__.py`: add `mem stale [--json]`, `mem retire ID [--reason]` and
+  `mem replace ID TEXT` next to `mem query`.
+- Tests (`tests/test_cli.py`) use a temp repo with commits A and B, where B edits `x.py`:
+  - A memory naming `x.py` at A is listed; one naming `y.py` is not; one naming no file is not.
+  - `retire` makes the memory `DEPRECATED`; `replace` supersedes it.
+- Verify: `uv run pytest -q tests/test_pipeline.py tests/test_cli.py -k "mem or pipeline"`.

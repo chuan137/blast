@@ -9,6 +9,7 @@
   * **Non-obvious** — not plain from code, `README`, or git history (`"we added feature X"` fails).
   * **Verified** — directly observed (passing test, concrete error output, user directive), **NEVER** guessed.
   * **Stable** — remains true next month; **NEVER** store branch names, transient debug states, or reverted experiments.
+  * **Not a code snapshot** — **NEVER** restate current code behaviour (signatures, return values, field names, labels, or file layout); code is the source of truth. **NEVER** store machine-specific setup facts (PATH, installed tools, local ports) unless the user states them as a durable rule.
 * **Categories (`constraint / decision / postmortem / observation`)**:
   * `constraint` — rule or boundary that **MUST NOT** be violated (includes user preferences and directives).
   * `decision` — architectural choice plus concrete rationale.

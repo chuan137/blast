@@ -67,9 +67,20 @@ flowchart LR
   (Claude Code's header) in `session_id` and the wrapper's in `run_id`, which joins them with
   `session.started` / `session.ended` (the latter lists `agent_session_ids`). It closes
   turns idle for 5 minutes as `incomplete`, and replays logger_proxy logs (`--log` writes the same format).
+- Claude Code uses `textstream` by default: at session close, `textstream.py` extracts user requests,
+  reply text, and failed-call context from the exchange log. It publishes `extractor="textstream"`
+  alongside the legacy `extractor="turns"` events, which remain available for comparison.
+  Without `--log`, captures use a temporary log removed after extraction; `--log` / `--log-file`
+  retain the raw log. Other agents use the legacy extractor.
 
 ## Pipeline (`blast/pipeline`)
 
+- CLI, library, and `blast-server --learn` default to consuming `textstream` for Claude Code;
+  other agents' legacy turns are still consumed. To process old Claude-only history with no
+  textstream events, use `blast learn run --consumer legacy-turns --gate-extractor turns` explicitly.
+  Use an independent consumer for old history: the default pipeline advances past skipped legacy
+  events. Without an existing legacy cursor, add `--from-start` on the first batch; `--limit N`
+  bounds each batch. Existing events are not converted automatically.
 - `Gate` (prompt `blast/prompts/pipeline/gate.md`): the four-point rubric, "most turns are a no", JSON `{"keep", "reason"}`;
   a bare yes/no is accepted too. Empty turns are dropped without a call. A failed call drops the
   turn by default (`--gate-on-error keep` flips it).
@@ -78,6 +89,8 @@ flowchart LR
   memories; `supersedes` is kept only for ids it was shown (no blind supersession).
 - `MemorySink`: `push_event(author="curator", payload.origin="curator", event_id=deterministic_learning_id("pipeline:<turn_id>", i), exist_ok=True)`,
   scoped by the turn's project. `JsonlSink` for dry runs.
+- Freshness: the writer keeps durable facts only and records `payload.source` (actual repo, commit at turn time, task); `blast mem stale`
+  lists memories whose files changed since, for `mem retire` / `mem replace`. See [ltm-freshness.md](./ltm-freshness.md).
 - Engines: `claude:<model>` (`claude -p`, no tools/MCP/hooks/settings, empty cwd, `BLAST_RUNNER=server`,
   loopback `ANTHROPIC_BASE_URL` dropped so the pipeline never captures itself), `anthropic:<model>`,
   `openai:<model>[@base_url]` (Ollama by default, for a local gate).

@@ -1,6 +1,7 @@
 """Both extractors run side by side: the old one's turns carry extractor=turns, the text-stream one's
 extractor=textstream and no `steps`; the pipeline reads either."""
 import json
+from pathlib import Path
 
 from blast.bus import LocalBus
 from blast.extract import Extractor
@@ -26,19 +27,45 @@ def _log(tmp_path):
 def test_replay_publishes_both_kinds_of_turn(tmp_path):
     log = _log(tmp_path)
     bus = LocalBus(tmp_path / "bus")
-    ex = Extractor(bus, session_id="run", project="p", cwd="/w", agent="claude", textstream=True)
+    ex = Extractor(bus, session_id="run", project="p", cwd="/w", agent="claude", task="t7", item="fix")
     ex.replay(log.path)
     by = {t["extractor"]: t for t in _turns(bus)}
     assert set(by) == {"turns", "textstream"}
     assert "steps" in by["turns"] and "steps" not in by["textstream"]
     assert by["textstream"]["user"] == "fix the bug" and by["textstream"]["run_id"] == "run"
     assert (by["textstream"]["project"], by["textstream"]["cwd"], by["textstream"]["agent"]) == ("p", "/w", "claude")
+    assert (by["turns"]["task"], by["turns"]["item"]) == ("t7", "fix")
+    assert (by["textstream"]["task"], by["textstream"]["item"]) == ("t7", "fix")
 
 
-def test_textstream_is_off_by_default_and_for_other_agents(tmp_path):
+def test_default_capture_publishes_textstream_without_retaining_raw_log(tmp_path):
     log = _log(tmp_path)
-    for kw in ({}, {"agent": "codex", "textstream": True}):
-        bus = LocalBus(tmp_path / f"bus{len(kw)}")
+    bus = LocalBus(tmp_path / "bus")
+    ex = Extractor(bus, session_id="run", agent="claude")
+    for line in log.path.read_text().splitlines():
+        data = json.loads(line)["data"]
+        ex.capture(method="POST", path=data["path"], status=data["status"],
+                   request=json.dumps(data["request"]).encode(), response=data["raw_sse"].encode(),
+                   started=data.get("started"), ended=data.get("ended"))
+    assert ex.log_path is None
+    assert ex._capture_dir is not None
+    capture_dir = Path(ex._capture_dir.name)
+    assert (capture_dir / "capture.jsonl").is_file()
+
+    ex.close()
+    ex.close()
+
+    by = {t["extractor"]: t for t in _turns(bus)}
+    assert set(by) == {"turns", "textstream"}
+    assert by["textstream"]["user"] == "fix the bug" and by["textstream"]["transcript"].endswith("fixed")
+    assert ex.published_textstream == 1
+    assert not capture_dir.exists()
+
+
+def test_textstream_can_be_disabled_and_is_off_for_other_agents(tmp_path):
+    log = _log(tmp_path)
+    for i, kw in enumerate(({"textstream": False}, {"agent": "codex"})):
+        bus = LocalBus(tmp_path / f"bus{i}")
         Extractor(bus, session_id="run", **{"agent": "claude", **kw}).replay(log.path)
         assert {t["extractor"] for t in _turns(bus)} == {"turns"}
 
@@ -50,6 +77,7 @@ def test_closing_twice_does_not_publish_the_new_turns_twice(tmp_path):
     ex.close()
     ex.close()
     assert [t["extractor"] for t in _turns(bus)] == ["textstream"]
+    assert log.path.is_file()
 
 
 def test_render_turn_reads_new_and_old_turns_alike(tmp_path):
@@ -82,12 +110,13 @@ def _gated(tmp_path, **kw):
 
 def test_gate_sees_each_prompt_once_when_both_extractors_replay(tmp_path):
     seen, pipe = _gated(tmp_path)
-    assert pipe.stats["turns"] == 1 and len(seen) == 1 and "fix the bug" in seen[0] and "TOOL_CALL" in seen[0]
+    assert pipe.stats["turns"] == 1 and len(seen) == 1 and "fix the bug" in seen[0]
+    assert "TOOL_CALL" not in seen[0] and seen[0].endswith("fixed\n</transcript>")
 
 
-def test_gate_can_be_switched_to_the_textstream_turns(tmp_path):
-    seen, pipe = _gated(tmp_path, extractors=("textstream",))
-    assert pipe.stats["turns"] == 1 and seen[0].endswith("fixed\n</transcript>")
+def test_gate_can_be_switched_to_the_legacy_turns(tmp_path):
+    seen, pipe = _gated(tmp_path, extractors=("turns",))
+    assert pipe.stats["turns"] == 1 and "TOOL_CALL" in seen[0]
 
 
 def test_render_turn_says_a_subagent_request_was_written_by_the_parent():

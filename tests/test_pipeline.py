@@ -13,6 +13,7 @@ from fakes import FakeEmbedder, bound_engine
 
 def turn(tid="x_1", user="Remember: redis runs on port 6380 in this repo", project="test", **kw):
     return {"turn_id": tid, "session_id": "s1", "project": project, "agent": "claude", "cwd": "/w",
+            "extractor": "textstream",
             "user": user, "transcript": f"USER: {user}\nASSISTANT: Noted.", "tools": {}, "tool_errors": 0,
             "incomplete": False, **kw}
 
@@ -135,6 +136,39 @@ def test_pipeline_gates_writes_and_reports(home):
         == [True, False]
 
 
+def test_memory_sink_records_actual_turn_repo_and_task(tmp_path):
+    repo = tmp_path / "subrepo"
+    repo.mkdir()
+    import subprocess
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    (repo / "src.py").write_text("value = 1\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    eng = bound_engine(tmp_path, FakeEmbedder())
+    sink = MemorySink(tmp_path, embedder=FakeEmbedder())
+    sink.write({**turn("x_repo"), "cwd": str(repo), "task": "t7", "item": "fix"},
+               [parse_memories(memories_json({"summary": "Keep the retry bound.", "category": "constraint"}), [], 1)[0]])
+
+    [record] = memory_lines(tmp_path)
+    assert record["repo"] == "subrepo"
+    assert record["payload"]["source"] == {"repo": str(repo), "commit": head, "task": "t7", "item": "fix"}
+    assert record["project_id"] == eng.project_id
+
+
+def test_jsonl_sink_related_reads_existing_home_memories(home, tmp_path):
+    eng = bound_engine(home, FakeEmbedder())
+    eng.push_memory("Redis listens on port 6380.", repo="test", category="observation")
+    sink = JsonlSink(tmp_path / "dry.jsonl", home=home, embedder=FakeEmbedder())
+
+    related = sink.related({**turn(), "user": "Redis port"}, k=5)
+
+    assert related and related[0]["summary"] == "Redis listens on port 6380."
+
+
 def test_cursor_resumes_where_it_stopped(home):
     bus = LocalBus(home)
     gate = answer('{"keep": false}')
@@ -148,6 +182,25 @@ def test_cursor_resumes_where_it_stopped(home):
     bus.publish("extract", "turn.extracted", turn("x_2"))
     assert make().run(timeout=0.3) == 1
     assert len(gate.calls) == 2
+
+
+def test_run_in_batches_with_limit_and_until(home):
+    bus = LocalBus(home)
+    gate = answer('{"keep": false}')
+
+    def make():
+        return Pipeline(bus, Gate(gate), Writer(answer("[]")), JsonlSink(home / "dry.jsonl"), home=home)
+
+    ids = [bus.publish("extract", "turn.extracted", turn(f"x_{i}")).id for i in range(5)]
+    assert make().backlog() == {"cursor": None, "head": ids[-1], "total": 5, "done": 0, "pending": 5,
+                                "next": ids[0]}
+    assert make().run(since=0, timeout=5, limit=2) == 2  # returns at once, not after the idle timeout
+    assert make().backlog()["done"] == 2
+    assert make().run(timeout=5, until=ids[3]) == 2  # x_2, x_3
+    b = make().backlog()
+    assert (b["cursor"], b["pending"], b["next"]) == (ids[3], 1, ids[4])
+    assert make().run(timeout=0.2, limit=10) == 1
+    assert len(gate.calls) == 5
 
 
 def test_writer_failures_are_reported_and_skipped(home):

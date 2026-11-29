@@ -188,6 +188,18 @@ class MemoryMixin:
                     memories[old_id]["superseded_by"] = new_id
         return memories
 
+    def active_memory_records(self) -> List[Dict[str, Any]]:
+        """Read active records without loading the embedder or building retrieval indexes."""
+        if not self.events_file.exists():
+            return []
+        with open(self.events_file, "r", encoding="utf-8", errors="replace") as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
+            try:
+                memories = self._load_memories(f)
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+        return [memory for memory in memories.values() if memory.get("status") == "ACTIVE"]
+
     def _resolve_vector(
         self,
         record: Dict[str, Any],

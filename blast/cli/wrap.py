@@ -116,9 +116,10 @@ def cmd_wrap(args) -> None:
         _logging(logging.WARNING, sdir / "proxy.log")
         args.event_log = sdir / "events.jsonl"
     else:
-        _logging(logging.CRITICAL, Path(os.devnull))
+        _logging(logging.WARNING)
         args.event_log = None
-    ex = _extractor(args, session_id, agent=Path(cmd[0]).name)
+    ex = _extractor(args, session_id, agent=Path(cmd[0]).name,
+                    task=os.environ.get("BLAST_TASK"), item=os.environ.get("BLAST_ITEM"))
     env: Dict[str, str] = dict(os.environ)  # BLAST_HOME / BLAST_PROJECT pass through as set
     if args.bus:
         env["BLAST_BUS_URL"] = args.bus
@@ -128,7 +129,10 @@ def cmd_wrap(args) -> None:
     with tempfile.TemporaryDirectory(prefix="blast-wrap-") as tmp:
         rc = wrap(cmd, ex, upstream=args.upstream, port=args.port, env=env,
                   forward_dir=Path(tmp) / "certs" if forward else None)
-    print(f"[blast] session {ex.session_id}: {ex.published} turn(s) published to bus channel {ex.channel}",
+    count = ex.published_textstream if ex.textstream else ex.published
+    mode = "textstream" if ex.textstream else "turns"
+    print(f"[blast] session {ex.session_id}: {count} turn(s) published to bus channel {ex.channel} "
+          f"(extractor={mode})",
           file=sys.stderr)
     sys.exit(rc)
 
@@ -138,6 +142,7 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
                         description="Run AGENT through a capture proxy on a free port (HTTPS_PROXY with a per-run CA "
                                     "for claude, OPENAI_BASE_URL for codex, ANTHROPIC_BASE_URL otherwise) "
                                     "and publish its turns to the bus for LTM extraction and learning; "
+                                    "Claude Code uses textstream by default; --log retains the raw capture log. "
                                     "--bus is passed on as BLAST_BUS_URL.")
     extract_opts(sp, log_help="enable raw capture logging at this path", log_enable=True)
     sp.add_argument("--port", type=int, default=0, help="proxy port (default: any free port)")
