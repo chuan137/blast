@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Blast: 多智能体工作流平台</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .slide-container {
+            width: 100%;
+            max-width: 1000px;
+            aspect-ratio: 16 / 9;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .slide {
+            flex: 1;
+            display: none;
+            padding: 60px;
+            overflow-y: auto;
+            animation: fadeIn 0.5s ease-in;
+        }
+
+        .slide.active {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+
+        /* Slide backgrounds */
+        .slide.title-slide {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+
+        .slide.section-slide {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+
+        .slide.content-slide {
+            background: white;
+            color: #333;
+        }
+
+        /* Typography */
+        h1 {
+            font-size: 3.5rem;
+            font-weight: bold;
+            margin-bottom: 20px;
+        }
+
+        .slide.title-slide h1 {
+            color: white;
+        }
+
+        h2 {
+            font-size: 2.5rem;
+            font-weight: bold;
+            margin-bottom: 40px;
+            color: #667eea;
+        }
+
+        .slide.section-slide h2 {
+            color: white;
+        }
+
+        h3 {
+            font-size: 1.8rem;
+            font-weight: 600;
+            margin-top: 20px;
+            margin-bottom: 15px;
+            color: #667eea;
+        }
+
+        .slide.section-slide h3 {
+            color: rgba(255, 255, 255, 0.95);
+        }
+
+        p {
+            font-size: 1.3rem;
+            line-height: 1.8;
+            margin-bottom: 15px;
+            color: #555;
+        }
+
+        .slide.title-slide p,
+        .slide.section-slide p {
+            color: rgba(255, 255, 255, 0.9);
+        }
+
+        .subtitle {
+            font-size: 1.5rem;
+            opacity: 0.9;
+            margin-bottom: 60px;
+        }
+
+        /* Content structures */
+        .two-column {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 40px;
+            align-items: start;
+        }
+
+        .column {
+            flex: 1;
+        }
+
+        .role-box {
+            background: #f5f5f5;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 15px 0;
+            border-left: 4px solid #667eea;
+        }
+
+        .role-box h4 {
+            font-size: 1.3rem;
+            font-weight: 600;
+            margin-bottom: 10px;
+            color: #667eea;
+        }
+
+        .role-box p {
+            font-size: 1.1rem;
+            color: #333;
+        }
+
+        ul {
+            font-size: 1.2rem;
+            line-height: 1.8;
+            margin-left: 30px;
+            margin-top: 15px;
+        }
+
+        li {
+            margin-bottom: 12px;
+            color: #555;
+        }
+
+        .slide.section-slide li,
+        .slide.section-slide p {
+            color: rgba(255, 255, 255, 0.9);
+        }
+
+        code {
+            background: #f5f5f5;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-family: 'Monaco', 'Menlo', monospace;
+            font-size: 0.95em;
+            color: #d63384;
+        }
+
+        .slide.section-slide code {
+            background: rgba(0, 0, 0, 0.1);
+            color: #fff;
+        }
+
+        .code-block {
+            background: #f5f5f5;
+            padding: 20px;
+            border-radius: 8px;
+            font-family: 'Monaco', 'Menlo', monospace;
+            font-size: 1rem;
+            overflow-x: auto;
+            margin: 20px 0;
+            line-height: 1.5;
+            color: #333;
+        }
+
+        .ascii-art {
+            font-family: 'Monaco', 'Menlo', monospace;
+            font-size: 0.95rem;
+            line-height: 1.4;
+            margin: 20px 0;
+            background: #f5f5f5;
+            padding: 20px;
+            border-radius: 8px;
+            overflow-x: auto;
+            color: #333;
+        }
+
+        .comparison-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 1.1rem;
+            margin: 20px 0;
+        }
+
+        .comparison-table th {
+            background: #667eea;
+            color: white;
+            padding: 15px;
+            text-align: left;
+            font-weight: 600;
+        }
+
+        .comparison-table td {
+            padding: 12px 15px;
+            border-bottom: 1px solid #ddd;
+        }
+
+        .comparison-table tr:nth-child(even) {
+            background: #f9f9f9;
+        }
+
+        .comparison-table .check {
+            color: #28a745;
+            font-weight: bold;
+            font-size: 1.3em;
+        }
+
+        .pipeline {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 20px 0;
+            font-size: 1.1rem;
+            flex-wrap: wrap;
+        }
+
+        .pipeline-step {
+            background: #f5f5f5;
+            padding: 15px 20px;
+            border-radius: 6px;
+            white-space: nowrap;
+        }
+
+        .pipeline-arrow {
+            font-size: 1.5rem;
+            color: #667eea;
+        }
+
+        /* Navigation */
+        .navigation {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px 40px;
+            background: #f9f9f9;
+            border-top: 1px solid #eee;
+        }
+
+        button {
+            background: #667eea;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            font-size: 1rem;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: background 0.3s;
+        }
+
+        button:hover {
+            background: #764ba2;
+        }
+
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+
+        .slide-counter {
+            font-size: 1.1rem;
+            color: #666;
+            font-weight: 600;
+        }
+
+        .keyboard-hint {
+            font-size: 0.9rem;
+            color: #999;
+        }
+
+        /* Emoji styling */
+        .emoji {
+            font-size: 1.3em;
+            margin-right: 10px;
+        }
+
+        .highlight {
+            color: #667eea;
+            font-weight: 600;
+        }
+
+        .slide.section-slide .highlight {
+            color: #fff;
+        }
+    </style>
+</head>
+<body>
+    <div class="slide-container">
+        <!-- Slide 1: Title -->
+        <div class="slide title-slide active">
+            <div>
+                <h1>⚡ Blast</h1>
+                <p class="subtitle">多智能体工作流平台</p>
+                <p style="font-size: 1.3rem; margin-top: 60px;">让 AI 代理像人类团队一样协作<br>完成复杂任务</p>
+                <p style="margin-top: 60px; opacity: 0.8;">使用 Claude、GPT、Copilot 等多种 LLM</p>
+            </div>
+        </div>
+
+        <!-- Slide 2: Problem -->
+        <div class="slide section-slide">
+            <h2>❓ 问题</h2>
+            <div style="margin-top: 40px;">
+                <h3>现有多代理系统的困境</h3>
+                <ul>
+                    <li>❌ 代理容易偏离目标（行为漂移）</li>
+                    <li>❌ 记忆要么没有，要么手动维护</li>
+                    <li>❌ 多个项目的知识无法复用</li>
+                    <li>❌ 任务追踪依赖数据库，难以同步</li>
+                    <li>❌ 代理的决策过程不透明</li>
+                </ul>
+            </div>
+        </div>
+
+        <!-- Slide 3: Core Idea -->
+        <div class="slide section-slide">
+            <h2>💡 核心理念</h2>
+            <div style="margin-top: 40px;">
+                <p><span class="highlight">看板即真相源</span></p>
+                <p style="margin-top: 30px; font-size: 1.2rem;">所有状态都是追加式日志（append-only）</p>
+                <div class="ascii-art">┌─────────────────────────────────┐
+│ 1. 黑板（Blackboard）          │
+│    每个项目的工作记忆           │
+│    任务 → 工作项 → 决策 → 运行 │
+└──────────────┬──────────────────┘
+               │ (Consolidation)
+               ▼
+┌─────────────────────────────────┐
+│ 2. 长期记忆（LTM）             │
+│    跨项目共享的语义知识          │
+│    自动学习 ← 自动检索           │
+└─────────────────────────────────┘</div>
+            </div>
+        </div>
+
+        <!-- Slide 4: Blackboard & LTM -->
+        <div class="slide content-slide">
+            <h2>📋 两个关键组件</h2>
+            <div class="two-column" style="margin-top: 30px;">
+                <div class="column">
+                    <h3>黑板（Blackboard）</h3>
+                    <ul style="font-size: 1.1rem;">
+                        <li>项目隔离工作记忆</li>
+                        <li>任务 / 工作项 / 决策</li>
+                        <li>代理运行生命周期</li>
+                        <li>追加式日志（无删除）</li>
+                        <li>文件锁保证并发</li>
+                    </ul>
+                </div>
+                <div class="column">
+                    <h3>长期记忆（LTM）</h3>
+                    <ul style="font-size: 1.1rem;">
+                        <li>跨项目共享知识</li>
+                        <li>自动从任务提炼</li>
+                        <li>向量 + BM25 混合搜索</li>
+                        <li>按仓库作用域隔离</li>
+                        <li>二进制向量侧柜（高效）</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <!-- Slide 5: Multi-Role Workflow -->
+        <div class="slide section-slide">
+            <h2>👥 多角色工作流</h2>
+            <div style="margin-top: 40px;">
+                <div class="role-box">
+                    <h4>🎬 导演（Director / Planner）</h4>
+                    <p>分析需求 → 拆解工作项 → 制定计划 → 最终审查</p>
+                </div>
+                <div class="role-box">
+                    <h4>🔨 工作者（Worker Roles）</h4>
+                    <p><span class="highlight">编码</span> (default) | <span class="highlight">审查</span> | <span class="highlight">研究</span> | <span class="highlight">自定义...</span></p>
+                </div>
+                <div class="role-box">
+                    <h4>💬 交互与反馈</h4>
+                    <p>实时看板 UI | CLI 驱动 | 人类标注</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Slide 6: Work Item as Form -->
+        <div class="slide content-slide">
+            <h2>📝 工作项是表单</h2>
+            <p style="margin-top: 30px; color: #666; font-size: 1.2rem;">防止代理行为漂移的结构化方式</p>
+            <div class="code-block" style="margin-top: 30px;">
+<span style="color: #0066cc;">📋 Input:</span>        明确的输入条件
+<span style="color: #0066cc;">✅ Output:</span>       预期的输出
+<span style="color: #0066cc;">🔑 Key Fields:</span>   必填字段
+<span style="color: #0066cc;">📝 Optional:</span>     可选字段
+            </div>
+            <p style="margin-top: 30px; font-size: 1.1rem;">代理必须完整填写表单 → 任务聚焦 → 易于审查</p>
+        </div>
+
+        <!-- Slide 7: Flexible Runtime -->
+        <div class="slide section-slide">
+            <h2>🚀 灵活的运行时</h2>
+            <div style="margin-top: 40px;">
+                <h3 style="color: white;">支持多种 LLM 后端</h3>
+                <ul style="margin-top: 20px;">
+                    <li><span class="highlight" style="color: #fff;">Claude</span> (Anthropic) - 默认，支持扩展思考</li>
+                    <li><span class="highlight" style="color: #fff;">GPT Codex</span> (OpenAI) - 编码优化</li>
+                    <li><span class="highlight" style="color: #fff;">Copilot</span> (Microsoft) - VS Code 集成</li>
+                    <li><span class="highlight" style="color: #fff;">自定义</span> - 可插拔的 LLM 接口</li>
+                </ul>
+                <div class="code-block" style="background: rgba(0,0,0,0.1); color: white; margin-top: 30px;">
+$ blast bb show t12
+$ blast bb resolve t12 --learning "..."
+                </div>
+            </div>
+        </div>
+
+        <!-- Slide 8: LTM Pipeline -->
+        <div class="slide content-slide">
+            <h2>🧠 长期记忆管道</h2>
+            <p style="margin-top: 30px; color: #666;">关键创新：记忆不靠代理自觉写，而是自动收集</p>
+            <div style="margin-top: 30px;">
+                <div class="pipeline">
+                    <div class="pipeline-step">Agent Calls</div>
+                    <div class="pipeline-arrow">→</div>
+                    <div class="pipeline-step">Proxy Capture</div>
+                    <div class="pipeline-arrow">→</div>
+                    <div class="pipeline-step">Small Model Filter</div>
+                </div>
+                <div class="pipeline">
+                    <div style="flex: 1;"></div>
+                    <div class="pipeline-arrow">↓</div>
+                </div>
+                <div class="pipeline">
+                    <div class="pipeline-step">Big Model Synthesis</div>
+                    <div class="pipeline-arrow">→</div>
+                    <div class="pipeline-step">LTM Store</div>
+                    <div class="pipeline-arrow">→</div>
+                    <div class="pipeline-step">Hybrid Search</div>
+                </div>
+            </div>
+            <p style="margin-top: 30px; font-size: 1rem; color: #666;">📊 性能：36.8–37.5ms (冷启) / 3.2–4.0ms (热)</p>
+        </div>
+
+        <!-- Slide 9: Why Blast is Different -->
+        <div class="slide content-slide">
+            <h2>✨ 为什么 Blast 不同？</h2>
+            <table class="comparison-table" style="margin-top: 30px;">
+                <thead>
+                    <tr>
+                        <th>特性</th>
+                        <th style="width: 35%;">Blast</th>
+                        <th>其他方案</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><strong>内存收集</strong></td>
+                        <td><span class="check">✓</span> 自动捕获+过滤</td>
+                        <td>手动记录</td>
+                    </tr>
+                    <tr>
+                        <td><strong>存储方案</strong></td>
+                        <td><span class="check">✓</span> 纯文件 (flock)</td>
+                        <td>SQLite / 重型</td>
+                    </tr>
+                    <tr>
+                        <td><strong>检索</strong></td>
+                        <td><span class="check">✓</span> 向量 + BM25</td>
+                        <td>只用向量</td>
+                    </tr>
+                    <tr>
+                        <td><strong>记忆共享</strong></td>
+                        <td><span class="check">✓</span> 跨项目，作用域隔离</td>
+                        <td>各自独立</td>
+                    </tr>
+                    <tr>
+                        <td><strong>成本上限</strong></td>
+                        <td><span class="check">✓</span> Token & $ 预算</td>
+                        <td>无限制</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Slide 10: Future Directions -->
+        <div class="slide section-slide">
+            <h2>🔮 未来方向</h2>
+            <div style="margin-top: 50px;">
+                <div class="role-box" style="border: 2px solid rgba(255,255,255,0.5); background: rgba(255,255,255,0.1);">
+                    <h4>📊 流程挖掘（Process Mining）</h4>
+                    <p>用户行为 → 自动分析工作流瓶颈 → 优化建议</p>
+                </div>
+                <div class="role-box" style="border: 2px solid rgba(255,255,255,0.5); background: rgba(255,255,255,0.1);">
+                    <h4>🤖 代理强化学习</h4>
+                    <p>运行记录 → 训练更聪明的决策和检索策略</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Slide 11: Quick Start -->
+        <div class="slide content-slide">
+            <h2>🎯 快速开始</h2>
+            <div class="code-block" style="margin-top: 30px; font-size: 1rem;">
+./setup.sh                              # 下载依赖和嵌入模型
+blast project init blast                # 注册项目
+blast setup claude                      # 配置 Claude API
+make install                            # 启动仪表板服务
+
+# 然后就可以：
+blast bb ls                             # 列出任务
+blast bb show t1                        # 查看任务详情
+            </div>
+            <p style="margin-top: 30px; color: #667eea; font-size: 1.2rem; font-weight: 600;">
+                📖 更多信息：<br>
+                docs/agent-cli.md | ARCHITECTURE.md | docs/design/projects.md
+            </p>
+        </div>
+
+        <!-- Slide 12: Thanks -->
+        <div class="slide title-slide">
+            <div>
+                <h1>谢谢！</h1>
+                <p class="subtitle" style="margin-top: 60px;">Questions?</p>
+                <p style="margin-top: 60px; font-size: 1.3rem;">
+                    🌐 https://github.com/chuan137/blast<br>
+                    💬 Discussions | 📧 Issues
+                </p>
+            </div>
+        </div>
+
+        <!-- Navigation -->
+        <div class="navigation">
+            <button id="prevBtn" onclick="changeSlide(-1)">← 上一页</button>
+            <span class="slide-counter">
+                <span id="currentSlide">1</span> / <span id="totalSlides">12</span>
+                <span class="keyboard-hint" style="margin-left: 20px;">← → 切换 | 空格确认</span>
+            </span>
+            <button id="nextBtn" onclick="changeSlide(1)">下一页 →</button>
+        </div>
+    </div>
+
+    <script>
+        let currentSlide = 0;
+        const slides = document.querySelectorAll('.slide');
+        const totalSlides = slides.length;
+
+        document.getElementById('totalSlides').textContent = totalSlides;
+
+        function showSlide(n) {
+            slides[currentSlide].classList.remove('active');
+            currentSlide = (n + totalSlides) % totalSlides;
+            slides[currentSlide].classList.add('active');
+            
+            document.getElementById('currentSlide').textContent = currentSlide + 1;
+            document.getElementById('prevBtn').disabled = currentSlide === 0;
+            document.getElementById('nextBtn').disabled = currentSlide === totalSlides - 1;
+        }
+
+        function changeSlide(n) {
+            showSlide(currentSlide + n);
+        }
+
+        // Keyboard navigation
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowLeft') changeSlide(-1);
+            else if (e.key === 'ArrowRight') changeSlide(1);
+            else if (e.key === ' ') {
+                e.preventDefault();
+                changeSlide(1);
+            }
+        });
+
+        // Initialize
+        showSlide(0);
+    </script>
+</body>
+</html>
