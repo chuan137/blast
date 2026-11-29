@@ -454,3 +454,75 @@ def test_api_items_report_accepts_declined_on_multi_question_human_card(tmp_path
     state = json.loads(embeddings._DIRECT.open(srv.url + "/api/state?project=p", timeout=5).read())
     ask_it = next(i for i in state["tasks"][0]["items"] if i["key"] == "ask-multi")
     assert ask_it["state"] == "done" and ask_it.get("declined") is True and ask_it["form"]["values"] == {}
+
+
+def _get(srv, path):
+    try:
+        with embeddings._DIRECT.open(srv.url + path, timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def _memory_server(start_server, tmp_path, embedder=FakeEmbedder("served-model")):
+    from fakes import TEST_PROJECT, bound_engine
+    from blast.core.projects import init_project
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    mine = [eng.push_memory(f"Rule {n}: keep the cache warm {n}.", category="decision", project_id=TEST_PROJECT,
+                            tags=["cache"]) for n in range(2)]
+    init_project(tmp_path, "other")
+    theirs = eng.push_memory("Other project rule.", project_id="other")
+    return start_server(embedder), TEST_PROJECT, mine, theirs
+
+
+def test_memories_lists_only_the_projects_active_memories(start_server, tmp_path):
+    srv, pid, mine, theirs = _memory_server(start_server, tmp_path)
+    code, res = _get(srv, f"/api/memories?project={pid}")
+    assert code == 200
+    assert sorted(m["id"] for m in res["memories"]) == sorted(mine)
+    assert res["memories"][0]["category"] == "decision" and res["memories"][0]["tags"] == ["cache"]
+    assert res["memories"][0]["stale"] is None
+
+
+def test_memories_retire_in_bulk_refuses_other_projects_ids(start_server, tmp_path):
+    srv, pid, mine, theirs = _memory_server(start_server, tmp_path)
+    code, res = _api(srv, f"/api/memories/retire?project={pid}", {"ids": [*mine, theirs], "reason": "outdated"})
+    assert code == 200 and res["retired"] == mine and list(res["errors"]) == [theirs]
+    assert _get(srv, f"/api/memories?project={pid}")[1]["memories"] == []
+    assert [m["id"] for m in _get(srv, "/api/memories?project=other")[1]["memories"]] == [theirs]
+
+
+def test_memories_replace_keeps_the_scope(start_server, tmp_path):
+    srv, pid, mine, theirs = _memory_server(start_server, tmp_path)
+    code, res = _api(srv, f"/api/memories/replace?project={pid}", {"id": mine[0], "summary": "Keep the cache cold."})
+    assert code == 200 and res["replaced"] == mine[0]
+    listed = {m["id"]: m for m in _get(srv, f"/api/memories?project={pid}")[1]["memories"]}
+    assert set(listed) == {res["id"], mine[1]}
+    assert listed[res["id"]]["summary"] == "Keep the cache cold." and listed[res["id"]]["tags"] == ["cache"]
+    assert _api(srv, f"/api/memories/replace?project={pid}", {"id": theirs, "summary": "x"})[0] == 404
+
+
+def test_memories_replace_needs_the_model(start_server, tmp_path):
+    srv, pid, mine, _ = _memory_server(start_server, tmp_path, embedder=None)
+    code, res = _api(srv, f"/api/memories/replace?project={pid}", {"id": mine[0], "summary": "x"})
+    assert code == 503 and "--no-embed" in res["error"]
+
+
+def test_memories_replace_anchors_the_new_memory_to_the_old_ones_repo_at_head(start_server, tmp_path):
+    import subprocess
+    from fakes import TEST_PROJECT, bound_engine
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (["init", "-q"], ["-c", "user.email=t@e", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "i"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    old = eng.push_memory("Old rule.", project_id=TEST_PROJECT,
+                          payload={"source": {"repo": str(repo / ".worktrees" / "t3"), "commit": head, "task": "t3"}})
+    srv = start_server(FakeEmbedder("served-model"))
+
+    code, res = _api(srv, f"/api/memories/replace?project={TEST_PROJECT}", {"id": old, "summary": "New rule."})
+
+    assert code == 200
+    new = eng._get_fold_cache()["memories"][res["id"]]
+    assert new["payload"]["source"] == {"repo": str(repo), "commit": head, "task": "t3"}

@@ -54,3 +54,27 @@ def test_stale_memories_only_reports_named_files_changed_since_anchor(tmp_path):
     assert [memory["id"] for memory in stale] == ["e_changed"]
     assert stale[0]["changed_paths"] == ["x.py"]
     assert stale[0]["task"] == "t7"
+
+
+def test_memory_source_in_a_worktree_names_the_main_repo(tmp_path):
+    repo = tmp_path / "blast"
+    _repo(repo)
+    worktree = repo / ".worktrees" / "t7"
+    _git(repo, "worktree", "add", "-q", "-b", "t7", str(worktree))
+    (worktree / "z.py").write_text("value = 3\n")
+    _git(worktree, "add", "z.py")
+    _git(worktree, "commit", "-q", "-m", "worktree change")
+
+    source = memory_source(str(worktree), task="t7")
+
+    assert source["repo"] == str(repo.resolve())
+    assert source["commit"] == _git(worktree, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_stale_lookup_maps_a_removed_worktree_to_its_repo(tmp_path):
+    repo = tmp_path / "repo"
+    initial, timestamp = _repo(repo)
+    records = [{"id": "e_wt", "summary": "The value is in `x.py`.", "timestamp": timestamp + 5,
+                "payload": {"source": {"repo": str(repo / ".worktrees" / "t9"), "commit": initial}}}]
+
+    assert [memory["id"] for memory in find_stale_memories(records)] == ["e_wt"]

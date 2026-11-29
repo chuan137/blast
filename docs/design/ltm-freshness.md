@@ -23,9 +23,10 @@ find and retire. There is no new state, record type or engine.
 | **`payload.source`** | `{repo, commit, task?, item?}`: the git repo the turn actually worked in, the commit at the turn's end (or write time for manual learnings), and the blast task or item that produced the turn (if any). This is provenance only. |
 | **`blast mem stale`** | Lists `ACTIVE` memories whose named files changed in `source.repo` since `source.commit` (git diff, computed on demand). |
 | **`blast mem retire` / `mem replace`** | CLI over the existing `supersede_memory`: `DEPRECATED`, or superseded by a new text. |
+| **Dashboard memory list** | The project Settings view (`#<task>?view=settings`) lists the project's `ACTIVE` memories with the same stale check, and retires (one or many) or edits (replace) them. |
 
 ```
-write (durable facts only, + source) ──► ACTIVE ──► mem stale (lists it) ──► mem retire | mem replace | leave it
+write (durable facts only, + source) ──► ACTIVE ──► mem stale / dashboard (lists it) ──► retire | replace | leave it
 ```
 
 ## Mechanics
@@ -35,10 +36,14 @@ write (durable facts only, + source) ──► ACTIVE ──► mem stale (lists
   of truth". Also drop machine-specific facts (PATH, installed tools, local ports) unless the user
   stated them as a rule. Keep the reason behind a choice, never the choice's current spelling.
 - **Source on write.** `MemorySink.write` and `bb resolve` learnings fill `payload.source`:
-  - `repo`: the absolute path from `git -C <cwd> rev-parse --show-toplevel`. In a multi-repo project
-    the turn's `cwd` may be in a sub-repo or sibling repo, not the project root.
-  - `commit`: for captured turns, `git rev-list -1 --before=@<ended> HEAD`; for manual learnings,
-    current HEAD. This keeps backlog replay anchored to the code at the time of the turn.
+  - `repo`: the absolute path of the main working tree of the repo containing `cwd`
+    (`git rev-parse --show-toplevel`; for a linked worktree such as `<repo>/.worktrees/t7`, the
+    parent of `--git-common-dir`). In a multi-repo project the turn's `cwd` may be in a sub-repo or
+    sibling repo, not the project root. Worktrees are removed after merge; their commits stay in
+    the main repo.
+  - `commit`: taken in the turn's own working tree: for captured turns,
+    `git rev-list -1 --before=@<ended> HEAD`; for manual learnings, current HEAD. This keeps backlog
+    replay anchored to the code at the time of the turn.
   - `task` and `item`: `$BLAST_TASK` / `$BLAST_ITEM` of the captured agent. `blast wrap` copies them
     onto `session.started` and each `turn.extracted`. Interactive sessions have none.
   - The record's existing `repo` name is set to the basename of `source.repo`, instead of always
@@ -51,17 +56,37 @@ write (durable facts only, + source) ──► ACTIVE ──► mem stale (lists
   whether the code has moved since, because the code keeps changing after the task closes, and
   interactive turns have no task. Staleness therefore uses `repo` + `commit`.
 - **`blast mem stale [--json]`**:
-  - Each `ACTIVE` memory gets a base: `source.repo` + `source.commit`. For older memories without a
-    source, it uses the project root whose git-root basename matches the memory's `repo` and
-    `git rev-list -1 --before=@<timestamp> HEAD`.
-  - Its paths are the tokens in its summary that name files existing in that repo.
-  - It is listed when `git -C <repo> diff --name-only <commit> HEAD -- <paths>` is non-empty:
-    id, age, task, changed paths, summary (`age_days` in JSON).
+  - Each `ACTIVE` memory gets a base: `source.repo` + `source.commit`. A `source.repo` of the form
+    `<repo>/.worktrees/<task>` (written before worktrees mapped to their main repo) resolves to
+    `<repo>`. For older memories without a source, it uses the project root whose git-root basename
+    matches the memory's `repo` and `git rev-list -1 --before=@<timestamp> HEAD`.
+  - Its paths are the tokens in its summary that name files in that repo at the base commit.
+  - It is listed when one of those paths is in `git -C <repo> diff --name-only <commit> HEAD`:
+    id, age, task, changed paths, summary (`age_days` in JSON). The file list and the diff are read
+    once per (repo, commit) and shared by the memories anchored there.
   - Memories that name no file, or whose repo is gone, are not listed. This is read-only and makes
     no LLM call.
 - **`blast mem retire ID [--reason]`** maps to `supersede_memory(ID, None, reason)`.
   **`blast mem replace ID TEXT`** maps to `push_memory(TEXT, supersedes=[ID])`. A person or an agent
-  works through the `mem stale` list with these two commands.
+  works through the `mem stale` list with these two commands. Both share
+  `MemoryMixin.replace_memory` (`blast/core/memory.py`) for the replacement, which keeps the old
+  memory's category, `repo`, `project_id`, `task_id` and tags.
+- **Dashboard** (`blast/static/app/memory-panel.js`, under the project settings form in
+  `settings-page.js`). It shows the memories of the project: `project_id` equal to the project, or no
+  `project_id` and a `repo` in the project's `repos` (`records_for_project` in
+  `blast/core/freshness.py`). Newest first; each row has summary, id, category, date, task, repo, tags
+  and, when stale, "Possibly stale: <paths> changed". Filters: all / possibly stale. Selection: per row,
+  all shown, or all stale. Actions: **Edit** (inline text, Save = replace), **Retire** (confirm click),
+  **Retire selected** (optional reason, confirm click). Nothing is deleted from `events.jsonl`.
+
+  | API | Body | Response |
+  |---|---|---|
+  | `GET /api/memories?project=P` | | `{project, memories: [{id, summary, category, tags, timestamp, author, repo, task, commit, stale: {changed_paths, commit} \| null}]}` |
+  | `POST /api/memories/retire?project=P` | `{ids: [..], reason?}` | `{retired: [..], errors: {id: message}}`; an id not active in P is an error, the rest are retired |
+  | `POST /api/memories/replace?project=P` | `{id, summary}` | `{id: new, replaced: old}`; 404 if `id` is not active in P, 503 without an embedding model (`--no-embed`) |
+
+  A replacement made in the dashboard gets `payload.source` = the old memory's repo at its current HEAD
+  and the old task, so it is anchored to the code the person just checked.
 - **Dry runs see the real store.** `JsonlSink.related` queries the home's memories read-only, so a
   dry run deduplicates and supersedes the same way a real run would.
 
@@ -73,7 +98,9 @@ write (durable facts only, + source) ──► ACTIVE ──► mem stale (lists
 | `e_a0fb775bb557` (old) | `mem stale` lists it with `blast/cli/__init__.py`, `blast/cli/style.py`; `mem retire e_a0fb775bb557` |
 | `e_5cd8bb8760b9` | Not written under the new rule (machine-specific). If it is already stored, `mem stale` lists it via `tests/test_cli.py`; `mem replace` keeps only "use `uv run pytest`" |
 | A user preference naming no file | Never listed; only a later write or `mem retire` ends it |
-| No stale memories | `mem stale` prints `no stale memories` |
+| No stale memories | `mem stale` prints `no stale memories`; the dashboard's "Possibly stale (0)" filter says `No possibly stale memories.` |
+| A project with no memories | The dashboard list says `No memories for this project yet.` |
+| Bulk retire of 2 memories, one already retired elsewhere | `retired` has one id, `errors` the other; the list reloads |
 
 ## Simplifications
 

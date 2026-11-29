@@ -1,5 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { html } from './html.js';
+import { MemoryPanel } from './memory-panel.js';
 
 const DEFAULT_ROLES = ['planner', 'explorer', 'implementer', 'reviewer', 'chair', 'discussant'];
 const CODEX_MODELS = ['codex:gpt-6.2-sol', 'codex:gpt-6.2-astra'];
@@ -38,7 +39,8 @@ async function readSettings(fetcher, url, payload) {
 
 export function SettingsPage(props) {
   if (!props.project) return html`<p class="ts-hint">Select a project to view its settings.</p>`;
-  return html`<${ProjectSettings} key=${props.project} ...${props} />`;
+  return html`<${ProjectSettings} key=${props.project} ...${props} />
+    <${MemoryPanel} key=${'mem:' + props.project} project=${props.project} fetcher=${props.fetcher} />`;
 }
 
 function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {

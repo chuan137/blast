@@ -787,6 +787,29 @@ class MemoryMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
+    def replace_memory(self, old_id: str, summary: str, *, author: str = "human",
+                       source: Optional[Dict[str, Any]] = None) -> str:
+        """Write ``summary`` as a new memory superseding ``old_id``; it keeps the old category, scope and tags."""
+        if not summary.strip():
+            raise ValueError("replacement text is empty")
+        old = self._get_fold_cache()["memories"].get(old_id)
+        if old is None:
+            raise ValueError(f"memory {old_id!r} not found")
+        payload: Dict[str, Any] = {"origin": "manual-replace", "replaces": old_id}
+        if source:
+            payload["source"] = source
+        return self.push_memory(
+            summary,
+            category=old.get("category", "observation"),
+            author=author,
+            repo=old.get("repo"),
+            project_id=old.get("project_id"),
+            task_id=old.get("task_id"),
+            tags=old.get("tags"),
+            payload=payload,
+            supersedes=[old_id],
+        )
+
     def find_similar_memories(
         self,
         text: str,

@@ -32,9 +32,25 @@ def git_root(path: Optional[str]) -> Optional[str]:
     return _git(path, "rev-parse", "--show-toplevel")
 
 
+def main_root(root: str) -> str:
+    """The main working tree of a linked worktree (``.worktrees/t7`` -> the repo); ``root`` otherwise.
+    Worktrees are removed after merge, and their commits live in the main repository."""
+    common = _git(root, "rev-parse", "--git-common-dir")
+    if not common:
+        return root
+    path = Path(common)
+    if not path.is_absolute():
+        path = Path(root) / path
+    path = path.resolve()
+    if path.name != ".git" or path.parent == Path(root).resolve():
+        return root
+    return str(path.parent)
+
+
 def memory_source(path: Optional[str], *, observed_at: Any = None, task: Optional[str] = None,
                   item: Optional[str] = None) -> Dict[str, str]:
-    """Return available repo provenance; historical turns anchor to their timestamp, not today's HEAD."""
+    """Return available repo provenance; historical turns anchor to their timestamp, not today's HEAD.
+    ``repo`` is the main repository even for a turn in a linked worktree; the commit is the worktree's."""
     source = {}
     if task:
         source["task"] = task
@@ -51,7 +67,7 @@ def memory_source(path: Optional[str], *, observed_at: Any = None, task: Optiona
         except (TypeError, ValueError):
             timestamp = None
         commit = _git(root, "rev-list", "-1", f"--before=@{timestamp}", "HEAD") if timestamp is not None else None
-    source["repo"] = root
+    source["repo"] = main_root(root)
     if commit:
         source["commit"] = commit
     return source
@@ -84,26 +100,49 @@ def _legacy_root(record: Dict[str, Any], project: Any) -> Optional[str]:
     return None
 
 
+def existing_root(repo: Optional[str]) -> Optional[str]:
+    """``repo`` if it still exists; an older record's removed ``<repo>/.worktrees/<task>`` maps to ``<repo>``."""
+    if not repo:
+        return None
+    path = Path(repo)
+    if path.is_dir():
+        return main_root(repo)
+    if path.parent.name == ".worktrees" and path.parent.parent.is_dir():
+        return str(path.parent.parent)
+    return None
+
+
 def find_stale_memories(records: Iterable[Dict[str, Any]], project: Any = None) -> List[Dict[str, Any]]:
     """List active memories whose named files changed after their recorded commit."""
     out = []
+    roots: Dict[Optional[str], Optional[str]] = {}
+    # (root, commit) -> (files at commit, files changed since): one git call each, shared by the records
+    trees: Dict[tuple, set] = {}
+    changes: Dict[tuple, set] = {}
+
+    def lines(root: str, *args: str) -> set:
+        return set((_git(root, *args) or "").splitlines())
+
     for record in records:
         payload = record.get("payload") or {}
         source = payload.get("source") or {}
-        root = source.get("repo") or _legacy_root(record, project)
+        repo = source.get("repo")
+        if repo not in roots:
+            roots[repo] = existing_root(repo)
+        root = roots[repo] or _legacy_root(record, project)
         if not root:
+            continue
+        paths = _paths_in(str(record.get("summary") or ""))
+        if not paths:
             continue
         commit = _base_commit(record, root)
         if not commit:
             continue
-        paths = []
-        for path in _paths_in(str(record.get("summary") or "")):
-            if _git(root, "cat-file", "-e", f"{commit}:{path}") is not None:
-                paths.append(path)
-        if not paths:
-            continue
-        changed = _git(root, "diff", "--name-only", commit, "HEAD", "--", *paths)
-        changed_paths = [line for line in (changed or "").splitlines() if line]
+        key = (root, commit)
+        if key not in trees:
+            trees[key] = lines(root, "ls-tree", "-r", "--name-only", commit)
+            changes[key] = lines(root, "diff", "--name-only", commit, "HEAD")
+        changed_paths = [path for path in paths if path in trees[key] and path in changes[key]]
         if changed_paths:
             out.append({
                 "id": record.get("id"),
@@ -115,6 +154,14 @@ def find_stale_memories(records: Iterable[Dict[str, Any]], project: Any = None) 
                 "summary": record.get("summary", ""),
             })
     return out
+
+
+def records_for_project(records: Sequence[Dict[str, Any]], project: Any) -> List[Dict[str, Any]]:
+    """A project's memories: those it wrote, plus legacy records without a project in one of its repos."""
+    repos = set(getattr(project, "repos", None) or [])
+    return [record for record in records
+            if record.get("project_id") == project.id
+            or (not record.get("project_id") and record.get("repo") in repos)]
 
 
 def records_for_repo(records: Sequence[Dict[str, Any]], filter_repo: Any) -> List[Dict[str, Any]]:

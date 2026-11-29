@@ -2512,27 +2512,10 @@ def cmd_mem_replace(args, eng):
     summary = _text(args.summary) or ""
     if not summary.strip():
         raise CliError("blast mem replace needs non-empty replacement text")
-    cache = eng._get_fold_cache()
-    old = cache["memories"].get(args.id)
-    if old is None:
-        raise CliError(f"memory {args.id!r} not found")
     source = memory_source(os.getcwd(), task=os.environ.get("BLAST_TASK"),
                            item=os.environ.get("BLAST_ITEM"))
-    payload = {"origin": "manual-replace", "replaces": args.id}
-    if source:
-        payload["source"] = source
     try:
-        eid = eng.push_memory(
-            summary,
-            category=old.get("category", "observation"),
-            author=_author(args, "human"),
-            repo=old.get("repo"),
-            project_id=old.get("project_id"),
-            task_id=old.get("task_id"),
-            tags=old.get("tags"),
-            payload=payload,
-            supersedes=[args.id],
-        )
+        eid = eng.replace_memory(args.id, summary, author=_author(args, "human"), source=source)
     except ValueError as e:
         raise CliError(str(e))
     print(f"replaced {args.id} with {eid}")

@@ -85,7 +85,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import dashboard
@@ -277,6 +277,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/settings": self._settings,
             "/api/git": self._git,
             "/api/diff": self._diff,
+            "/api/memories": self._memories,
             "/api/bus": self._bus_channels,
             "/api/bus/*": self._bus_stream,
             "/static/*": self._static,
@@ -299,6 +300,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/items/retry": lambda: self._item_action("retry"),
             "/api/items/retry-comment": lambda: self._item_action("retry_comment"),
             "/api/items/drop": lambda: self._item_action("drop"),
+            "/api/memories/retire": self._memories_retire,
+            "/api/memories/replace": self._memories_replace,
             "/api/bus/*": self._bus_publish,
         })
 
@@ -436,6 +439,84 @@ class _Handler(BaseHTTPRequestHandler):
         if self.server.scheduler is not None:
             self.server.scheduler.poke()
         self._project_config_response(p)
+
+    # -- long-term memory (docs/design/ltm-freshness.md) ----------------------
+
+    def _memory_records(self, p: Project, eng: Any) -> Dict[str, Dict[str, Any]]:
+        from .core.freshness import records_for_project
+        return {r["id"]: r for r in records_for_project(eng.active_memory_records(), p)}
+
+    def _memories(self) -> None:
+        from .core import BlastEngine
+        from .core.freshness import find_stale_memories
+        p = self.server.project(self._query("project"))
+        eng = BlastEngine(str(self.server.home), project=p.id)
+        records = self._memory_records(p, eng)
+        stale = {m["id"]: m for m in find_stale_memories(records.values(), p)}
+        out = []
+        for r in sorted(records.values(), key=lambda r: r.get("timestamp") or 0, reverse=True):
+            source = (r.get("payload") or {}).get("source") or {}
+            hit = stale.get(r["id"])
+            out.append({
+                "id": r["id"], "summary": r.get("summary", ""), "category": r.get("category"),
+                "tags": r.get("tags") or [], "timestamp": r.get("timestamp"), "author": r.get("author"),
+                "repo": r.get("repo"), "task": source.get("task") or r.get("task_id"),
+                "commit": source.get("commit"),
+                "stale": {"changed_paths": hit["changed_paths"], "commit": hit["commit"]} if hit else None,
+            })
+        self._json(200, {"project": p.id, "memories": out})
+
+    def _memory_body(self) -> Tuple[Project, Dict[str, Any]]:
+        p = self.server.project(self._query("project"))
+        body = self._body()
+        if not isinstance(body, dict):
+            raise HTTPError(400, "expected a JSON object")
+        return p, body
+
+    def _memories_retire(self) -> None:
+        from .core import BlastEngine
+        p, body = self._memory_body()
+        ids, reason = body.get("ids"), body.get("reason") or ""
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids) \
+                or not isinstance(reason, str):
+            raise HTTPError(400, 'expected {"ids": [string, ...], "reason": string}')
+        eng = BlastEngine(str(self.server.home), project=p.id)
+        records = self._memory_records(p, eng)
+        retired, errors = [], {}
+        for mid in dict.fromkeys(ids):
+            if mid not in records:
+                errors[mid] = f"no active memory {mid!r} in project {p.id!r}"
+                continue
+            try:
+                eng.supersede_memory(mid, reason=reason, author="human")
+                retired.append(mid)
+            except ValueError as e:
+                errors[mid] = str(e)
+        self._json(200, {"retired": retired, "errors": errors})
+
+    def _memories_replace(self) -> None:
+        from .core import BlastEngine
+        from .core.freshness import existing_root, memory_source
+        p, body = self._memory_body()
+        mid, summary = body.get("id"), body.get("summary")
+        if not isinstance(mid, str) or not isinstance(summary, str) or not summary.strip():
+            raise HTTPError(400, 'expected {"id": string, "summary": non-empty string}')
+        if self.server.embedder is None:
+            raise HTTPError(503, "editing a memory needs the embedding model: server runs with --no-embed")
+        eng = BlastEngine(str(self.server.home), embedder=_SharedEmbedder(self.server), project=p.id)
+        old = self._memory_records(p, eng).get(mid)
+        if old is None:
+            raise HTTPError(404, f"no active memory {mid!r} in project {p.id!r}")
+        old_source = (old.get("payload") or {}).get("source") or {}
+        root = existing_root(old_source.get("repo"))
+        source = memory_source(root, task=old_source.get("task") or old.get("task_id")) if root else None
+        try:
+            new_id = eng.replace_memory(mid, summary.strip(), author="human", source=source)
+        except EmbeddingUnavailable as e:
+            raise HTTPError(503, str(e))
+        except ValueError as e:
+            raise HTTPError(409, str(e))
+        self._json(200, {"id": new_id, "replaced": mid})
 
     def _state(self) -> None:
         srv = self.server
