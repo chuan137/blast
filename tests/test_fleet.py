@@ -169,6 +169,10 @@ Write concise Markdown docs.
     with pytest.raises(FleetError, match="unclosed"):
         parse_role_markdown("---\nname: broken\nno closing fence")
 
+    # Removed prompt_append metadata is rejected rather than silently ignored.
+    with pytest.raises(FleetError, match="unknown role metadata keys: prompt_append"):
+        parse_role_markdown("---\nname: old\nprompt_append: Extra rule.\n---\n")
+
 
 # -- 3. Fleet inheritance, role extends, filtering, cycles -----------------------------------
 
@@ -222,14 +226,14 @@ def test_repo_local_overlay_and_hot_reload(tmp_path):
     assert f1.roles["reviewer"].default_model == "opus"
     assert "custom-check" not in f1.roles
 
-    # Add a repo-local partial override for reviewer + a new role under .blast/roles/
+    # Add a repo-local full prompt override for reviewer + a new role under .blast/roles/
     rev_override = _write(
         repo / ".blast" / "roles" / "reviewer.md",
         """
         ---
         default_model: codex
-        prompt_append: Always check SQL migrations for lock safety.
         ---
+        Always check SQL migrations for lock safety.
         """,
     )
     _write(
@@ -244,19 +248,19 @@ def test_repo_local_overlay_and_hot_reload(tmp_path):
 
     f2 = load_project_fleet(tmp_path, "app")
     assert f2.roles["reviewer"].default_model == "codex"
-    # Kept built-in reviewer form & base prompt, plus appended rule
+    # Keep the built-in reviewer form while replacing its prompt.
     assert f2.roles["reviewer"].to_template().field("verdict") is not None
-    assert "SQL migrations for lock safety" in f2.roles["reviewer"].prompt
-    assert "Declaration-bound judging" in f2.roles["reviewer"].prompt
+    assert f2.roles["reviewer"].prompt == "Always check SQL migrations for lock safety."
+    assert "Declaration-bound judging" not in f2.roles["reviewer"].prompt
     assert "custom-check" in f2.roles
 
     # Edit the file (bump mtime) and confirm hot reload without clear_cache()
     time.sleep(0.01)
-    rev_override.write_text("---\ndefault_model: sonnet\nprompt_append: Updated rule.\n---\n", encoding="utf-8")
+    rev_override.write_text("---\ndefault_model: sonnet\n---\nUpdated rule.\n", encoding="utf-8")
     os.utime(rev_override, ns=(time.time_ns() + 1_000_000, time.time_ns() + 1_000_000))
     f3 = load_project_fleet(tmp_path, "app")
     assert f3.roles["reviewer"].default_model == "sonnet"
-    assert "Updated rule." in f3.roles["reviewer"].prompt
+    assert f3.roles["reviewer"].prompt == "Updated rule."
 
 
 # -- 5. Project binding & global config dynamic role keys ------------------------------------

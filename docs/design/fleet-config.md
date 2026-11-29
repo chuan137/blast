@@ -1,0 +1,80 @@
+# Declarative Fleet Configuration
+
+## Problem
+
+The fleet manifest currently selects role names, while each role's capabilities, model limits, form, and prompt are split between YAML frontmatter and a Markdown body in `blast/fleets/<fleet>/roles/*.md`. The role parser and loader live in `blast/core/fleet.py`; changing those files affects later runs, so one long-lived task can otherwise see different role behavior across runs.
+
+Fleet configuration should make executable behavior explicit, schema-addressable, and inspectable as data while keeping fleet composition compact. Prompt prose remains Markdown, referenced from the role's YAML definition.
+
+## Core Model
+
+```text
+fleet.yaml
+  schema
+  name + director + routing hints
+  role IDs ───────────────┐
+                          v
+roles/<role>.yaml       prompt file
+  schema                  referenced Markdown
+  capabilities            content hash (computed)
+  models + limits
+  form + form version
+```
+
+`schema` selects the document format as `<document>.blast/v<N>` (`fleet.blast/v1`, `role.blast/v1`): the document type leads, so it reads first when scanning files. Fleet and role documents carry no content version of their own: Git history and the task snapshot's digest identify a revision. `form.version` identifies the persisted form contract. The loader computes a hash of the fully resolved prompt text to identify the exact instructions; it is not a manually maintained version.
+
+The fleet remains an index of active roles:
+
+```yaml
+schema: fleet.blast/v1
+name: coding
+director: planner
+roles:
+  include: [planner, explorer, implementer, reviewer]
+```
+
+Each included ID resolves to `roles/<id>.yaml`. A role document owns its behavior and references its prompt:
+
+```yaml
+schema: role.blast/v1
+name: reviewer
+kind: worker
+capabilities: reviewer
+models: [haiku, sonnet, opus]
+prompt:
+  path: prompts/reviewer.md
+form:
+  version: 1
+  fields:
+    - name: verdict
+      type: choice
+      options: [pass, fail]
+      required: true
+      halt_on: [fail]
+```
+
+There is one active source definition per fleet and role. Older source revisions remain in Git history; parallel version directories are not required. A task pins the fully resolved fleet and referenced prompt contents when it first starts. Later runs on that task use the pinned snapshot; new tasks use the current project configuration. A task without a snapshot (including a pre-existing task) is pinned on its first agent run.
+
+## Mechanics
+
+- Validate each YAML document against the schema named by its `schema` field and reject unknown keys, unsupported schema versions, invalid references, and invalid field values with the source path in the error.
+- Resolve included role IDs, role inheritance, fleet inheritance, and project overlays into one `FleetDef`. Cache fingerprints include all referenced fleet, role, and prompt files.
+- Resolve a role's prompt against its base role: an omitted `prompt` (or an empty legacy Markdown body) inherits the base's effective text; `prompt.path` (or a non-empty legacy body) replaces it completely. Prompt composition is not supported. A role with `replace: true` has no base prompt to inherit. The snapshot stores the final effective text and its hash.
+- Keep form versioning independent of prompt identity. Compute the prompt hash from the final resolved text and retain that text in the task snapshot so the snapshot is replayable, not merely identifiable.
+- Store the task snapshot and its digest as task-owned configuration provenance. Record the digest, the role's prompt hash, and form version on every `AGENT_STARTED` event.
+- Preserve the existing role-Markdown reader as a compatibility path. If both a YAML role and a legacy Markdown role define the same ID in one layer, reject the ambiguity rather than silently choosing one.
+- Continue exposing the resolved role form through existing `FleetDef.to_dict()` consumers. No dashboard-specific or duplicate form representation is introduced.
+
+## Scenarios
+
+1. A new task snapshots the project's resolved fleet. Updating a role or prompt afterward does not change that task's subsequent runs; a newly created task receives the updated definition.
+2. A legacy task with no snapshot is resolved and pinned before its first agent run. Human-only tasks need no snapshot until an agent run is requested.
+3. A custom role inherits a base role, overrides its YAML fields, and references a prompt. The resolved snapshot includes the effective values and exact prompt content.
+4. An invalid schema version, missing prompt, duplicate legacy/YAML role, or invalid form fails before an agent process is launched.
+
+## Simplifications
+
+- Remove role configuration from Markdown frontmatter after built-in roles are migrated; Markdown files contain prompt prose only.
+- Remove `prompt_append` from role metadata without a compatibility path: no built-in or known user role uses it, and a legacy role that still sets it fails with an unknown-key error.
+- Do not add a second runtime role/form schema or require users to keep parallel role versions in the repository.
+- Do not change work-item form storage or form version semantics as part of this migration.

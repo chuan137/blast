@@ -55,7 +55,7 @@ _KNOWN_ROLE_KEYS = frozenset({
     "name", "extends", "replace", "kind", "can_direct", "plannable", "description", "capabilities",
     "writes", "tools", "allowed", "models", "default_model", "effort", "timeout",
     "max_running", "max_per_cwd", "resume", "resume_within", "directs", "author",
-    "form", "prompt_append",
+    "form",
 })
 _KNOWN_FLEET_KEYS = frozenset({
     "name", "version", "description", "extends", "director", "roles",
@@ -453,15 +453,12 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     else:
         form_version, form_fields = 1, ()
 
-    prompt_append = str(meta.get("prompt_append") or "").strip()
     if body:
         prompt = body
     elif inherit is not None:
         prompt = inherit.prompt
     else:
         prompt = ""
-    if prompt_append:
-        prompt = f"{prompt}\n\n{prompt_append}".strip() if prompt else prompt_append
 
     role_def = RoleDef(
         name=name,
