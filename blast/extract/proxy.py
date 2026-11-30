@@ -143,6 +143,11 @@ class CaptureProxy(ThreadingHTTPServer):
         super().server_close()
 
 
+# Agent hung up on the proxy's side of the connection (a TLS peer that closes without
+# close_notify raises SSLEOFError). Only for wfile writes; never swallow ssl.SSLError wholesale.
+_CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError, ssl.SSLZeroReturnError)
+
+
 class _ProxyHandler(BaseHTTPRequestHandler):
     server: CaptureProxy
     protocol_version = "HTTP/1.1"
@@ -233,14 +238,19 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             read = getattr(resp, "read1", None) or resp.read
             while True:
-                chunk = read(65536)
+                try:
+                    chunk = read(65536)
+                except (OSError, http.client.HTTPException) as e:  # upstream dropped mid-stream (IncompleteRead on a cut chunk)
+                    log.warning("upstream read broke on %s %s: %s", self.command, self.path, e)
+                    client_gone = True
+                    break
                 if not chunk:
                     break
                 chunks.append(chunk)
                 try:
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
+                except _CLIENT_GONE:
                     client_gone = True  # agent hung up (interrupt): stop reading upstream too
                     break
             if not client_gone:
@@ -250,10 +260,10 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 captured = True
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+        except _CLIENT_GONE:
             client_gone = True
-        except (OSError, http.client.HTTPException) as e:  # upstream dropped mid-stream (IncompleteRead on a cut chunk)
-            log.warning("upstream stream broke on %s %s: %s", self.command, self.path, e)
+        except (OSError, http.client.HTTPException) as e:  # header/trailer write or other unexpected failure
+            log.warning("stream broke on %s %s: %s", self.command, self.path, e)
             client_gone = True
         finally:
             resp.close()

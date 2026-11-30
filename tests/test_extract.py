@@ -497,9 +497,9 @@ def test_proxy_survives_upstream_cutting_a_chunked_stream(tmp_path, caplog):
         proxy.server_close()
         srv.close()
     deadline = time.time() + 5  # the proxy logs on its handler thread, after the client already saw the cut
-    while time.time() < deadline and not any("upstream stream broke" in r.getMessage() for r in caplog.records):
+    while time.time() < deadline and not any("upstream read broke" in r.getMessage() for r in caplog.records):
         time.sleep(0.02)
-    assert any("upstream stream broke" in r.getMessage() for r in caplog.records)
+    assert any("upstream read broke" in r.getMessage() for r in caplog.records)
     assert not [r for r in caplog.records if r.levelname == "ERROR"]
 
 

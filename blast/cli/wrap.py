@@ -116,7 +116,8 @@ def cmd_wrap(args) -> None:
         _logging(logging.WARNING, sdir / "proxy.log")
         args.event_log = sdir / "events.jsonl"
     else:
-        _logging(logging.WARNING)
+        # The terminal belongs to the agent: keep proxy diagnostics off stderr.
+        _logging(logging.WARNING, _wrap_session_dir(args, session_id) / "proxy.log")
         args.event_log = None
     ex = _extractor(args, session_id, agent=Path(cmd[0]).name,
                     task=os.environ.get("BLAST_TASK"), item=os.environ.get("BLAST_ITEM"))
