@@ -784,6 +784,47 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
+    def progress_run(
+        self,
+        task: str,
+        started: str,
+        summary: Summary,
+        author: str = "agent",
+        item: Optional[str] = None,
+        lock_timeout: float = 2.0,
+    ) -> Optional[str]:
+        """Append a PROGRESS note of the run ``started`` while it is still running; None (nothing written)
+        when the run has finished or is unknown. A PROGRESS is not an ITEM action and not a CHECKPOINT: it
+        changes no item state and no attempts or turns, and drops nothing from a turn's context. The
+        run check and the write share one LOCK_EX, so none lands after AGENT_FINISHED."""
+        summary = _require_summary(summary)
+        with self._open_board(task) as f:
+            deadline = time.monotonic() + lock_timeout
+            while True:  # bounded wait: a busy board skips this note rather than stalling the sidecar
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        return None
+                    time.sleep(0.05)
+            try:
+                state = self._load_for_write(f, task)
+                t = state["tasks"].get(task)
+                if t is None:
+                    return None
+                run = next((r for r in pair_runs(t["entries"]) if r["started"].get("id") == started), None)
+                if run is None or run["finished"] is not None:
+                    return None
+                fields: Dict[str, Any] = {"author": author, "summary": summary, "started": started}
+                if item:
+                    fields["item"] = item
+                entry = self._msg(state, task, "PROGRESS", **fields)
+                self._commit(f, state, entry)
+                return entry["id"]
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
     def resolve_task(
         self,
         task: str,

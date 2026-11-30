@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 from ..core import BlastEngine, config
 from ..core.items import COMMENT, ItemRejected
 from ..core.runs import AGENT_STARTED, item_gits, pair_runs
-from . import gitsnap, proxycost
+from . import gitsnap, progress, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_comment_session, last_session
 from .runtimes import ClaudeRuntime, runtime_for
@@ -417,6 +417,11 @@ def _run(
         if cannot_resume is not None:  # fails fast: the turn lands in the thread as a failed run
             box.update(ctx=ctx, spawn_error=SpawnFailed(cannot_resume), subtype="resume_failed")
             return fields
+        if rt.proxy_capture and not is_comment(work):  # before the process can write to its transcript
+            try:
+                box["progress_offset"] = progress.start_offset(cwd, sid, resume)
+            except Exception:  # any probe failure only disables this run's progress notes
+                log.exception("run: progress offset probe failed; progress notes disabled for this run")
         try:
             cmd = spec.command(ctx)
             proc = _spawn(ctx, spec, popen, cmd=cmd)
@@ -467,7 +472,8 @@ def _run(
         live.own(key)
     try:
         return _execute(eng, box["ctx"], box["proc"], started, spec, live=live, base=base, tok=_tok,
-                        prev_git=box.get("prev_git"), turn_no=box.get("turn_no", 1))
+                        prev_git=box.get("prev_git"), turn_no=box.get("turn_no", 1),
+                        progress_offset=box.get("progress_offset"))
     finally:
         if live is not None:
             live.release(key)
@@ -485,11 +491,13 @@ def _execute(
     tok: int = 0,
     prev_git: Optional[Dict[str, Any]] = None,
     turn_no: int = 1,
+    progress_offset: Optional[int] = None,
 ) -> Dict[str, Any]:
     project, task = ctx.project, ctx.task
     rt = runtime_for(ctx.model or spec.model)
     t0 = time.monotonic()
     key = (project, task, started["id"])
+    sidecar = None
     stopped: Optional[str] = None
     log.info("run %s: started pid=%s", started["id"], started.get("pid"),
              extra={"role": _who(spec.name, started.get("model")), "topic": f"{project}:{task}"})
@@ -498,9 +506,18 @@ def _execute(
             live.add(key, proc)
             if live.abandoning.is_set():
                 kill_group(proc, signal.SIGKILL)
+        sidecar = None
+        if rt.proxy_capture and ctx.session_id and not is_comment(ctx.work) and progress_offset is not None:
+            try:  # a note every ~10 minutes (Claude only); a failure here never touches the run
+                sidecar = progress.Sidecar(eng, task, started["id"], author=ctx.author, item=ctx.item, cwd=ctx.cwd,
+                                           sid=ctx.session_id, interval=progress.interval_from_env(),
+                                           offset=progress_offset).start()
+            except Exception:
+                log.exception("run %s: progress sidecar not started", started["id"])
         try:
             res, timed_out = _wait(proc, spec.timeout, rt.parse_result)
         except BaseException as e:
+            _stop_sidecar(sidecar)
             log.exception("run %s: waiting failed", started["id"])
             eng.finish_run(task, started["id"], "error", session_id=ctx.session_id,
                            data={"subtype": "wait_failed", "result": str(e),
@@ -508,6 +525,7 @@ def _execute(
                                  "seconds": round(time.monotonic() - t0, 1)})
             raise
     finally:
+        _stop_sidecar(sidecar)
         if live is not None:
             stopped = live.stopped(key)
             live.discard(key)
@@ -588,6 +606,16 @@ def _execute(
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
             "usage": usage, "models": models, "result": res.get("result"),
             "billing_error": billing}
+
+
+def _stop_sidecar(sidecar: Any) -> None:
+    """Stop and join the progress sidecar before the run is finished; never raises."""
+    if sidecar is None:
+        return
+    try:
+        sidecar.stop()
+    except Exception:
+        log.exception("progress sidecar did not stop cleanly")
 
 
 def _rate_overrides(eng: Any) -> Dict[str, float]:
