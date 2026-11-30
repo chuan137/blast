@@ -1013,14 +1013,14 @@ def test_people_commands_work_outside_an_item_run(run, engine):
     assert code == 0, err
 
 
-def test_add_new_files_a_one_item_task_with_no_director_and_runs_it_with_running(run, engine):
+def test_add_new_files_a_one_item_task_with_the_planner_on_duty_and_runs_it_with_running(run, engine):
     code, out, err = run("bb", "add", "--new", "Fix typo in README", "--role", "implementer", "--auto")
     assert code == 0, err
     t = engine.get_blackboard_state("t1")
     assert t["run"] == "running" and "auto" not in t["tags"] and t["title"] == "Fix typo in README" and t["goal"] == ""
-    assert t["director"] == "none"  # no planner on a standalone chore
+    assert t["director"] != "none"  # the planner is on duty by default
     [item] = [i for i in items_of(t["entries"]).values()]
-    assert item.next == "done" and item.role == "implementer"
+    assert item.next != "done" and item.role == "implementer"
     assert run("bb", "add", "--new", "Via running", "--role", "explorer", "--running")[0] == 0
     assert engine.get_blackboard_state("t2")["run"] == "running"
     assert "task t1: Fix typo in README" in out and "added item fix-typo-in-readme" in out

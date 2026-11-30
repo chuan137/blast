@@ -2156,7 +2156,6 @@ def _add_new(args, eng: BlastEngine) -> None:
     roles = _roles(eng)
     key = args.key or _derive_key(title, {})
     item = _add_item_dict(args, eng, key, title, after=[], under=None)
-    item.setdefault("next", "done")  # a standalone chore ends where it finishes: no planner reads it
     _check_available([item], roles, eng)
     _check_worktree_arg(args, eng)
     try:
@@ -2164,7 +2163,7 @@ def _add_new(args, eng: BlastEngine) -> None:
         validate_goal(item.get("goal", ""))
         validate_constraints(item.get("constraints"))
         eid = eng.declare_task(None, title=title, goal=_text(args.task_goal) or "", author=author,
-                               tags=_tags(args.tag), run="running" if (args.auto or args.running) else None, director="none",
+                               tags=_tags(args.tag), run="running" if (args.auto or args.running) else None,
                                max_cost_usd=args.max_cost, approve=args.approve, worktree=args.worktree,
                                via=_via(args, author))
     except (TaskExistsError, ValueError) as e:
