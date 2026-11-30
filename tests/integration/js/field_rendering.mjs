@@ -157,7 +157,11 @@ await draw('implementer');
 assert.equal(main.querySelector('[data-field="tests"]'), null, 'empty tests create no summary');
 implementer.form.values.tests = savedTests;
 const explorer = L.itemByKey(task, 'explorer'), savedFindings = explorer.form.values.findings;
+const union = [{ text: { len_lt: 200 } }, { file: { exists_in: 'refs' } }];  // FINDINGS_TYPE as the server serves it
+explorer.form.fields.find(f => f.name === 'findings').type = union;
 explorer.form.values.findings = { type: 'file', value: 'refs/tFields/findings.md' };
+const explorerReport = task.turns[0].entries.find(e => e.action === 'REPORT' && e.item === 'explorer');
+explorerReport.form = { ...explorer.form.values };   // the REPORT record carries the form too
 await draw('explorer');
 for (const [view, root] of [['main timeline', main], ['subthread', thread]]) {
   const link = root.querySelector('[data-field="findings"] .file-link');
@@ -167,10 +171,32 @@ for (const [view, root] of [['main timeline', main], ['subthread', thread]]) {
 }
 main.querySelector('[data-field="findings"] .file-link').click();
 assert.equal(files.at(-1), 'refs/tFields/findings.md', 'the findings link opens the existing file panel');
-explorer.form.values.findings = 'refs/tFields/findings.md';
+explorer.form.values.findings = explorerReport.form.findings = 'refs/tFields/findings.md';
 await draw('explorer');
 assert.equal(main.querySelector('[data-field="findings"] .file-link'), null, 'a text value that names a path stays text');
+delete explorerReport.form;
 explorer.form.values.findings = savedFindings;
+// right column: a file-typed value is a RefChip when collapsed (task Output, item Output, item Input), never JSON
+const fileRow = { kind: 'field', item: 'explorer', name: 'findings', value: { type: 'file', value: 'refs/tFields/findings.md' }, field: { name: 'findings' } };
+for (const [scope, openKey] of [['task Output', ''], ['item Output', 'explorer']]) {
+  ui.renderRightTimeline(panel, { taskId: task.id, openKey, rows: [], context: [{ ...fileRow, locked: true }], outputs: [fileRow], onOpenFile: ctx.openFile });
+  await tick();
+  for (const sel of ['.rt-out', '.rt-ctx']) {
+    const f = panel.querySelector(sel + ' .rt-field[data-field="findings"]');
+    assert.ok(f, `${scope} ${sel} lists findings`);
+    const chip = f.querySelector('.rt-field-chip .ref-chip.is-file .file-link');
+    assert.ok(chip, `${scope} ${sel}: collapsed file value is a RefChip`);
+    assert.equal(chip.dataset.path, 'refs/tFields/findings.md');
+    assert.doesNotMatch(f.textContent, /\{|"type"/, `${scope} ${sel}: no JSON`);
+    chip.click();
+    assert.equal(files.at(-1), 'refs/tFields/findings.md', `${scope} ${sel}: chip opens the file`);
+    f.querySelector('button.rt-field-head').click();
+    await tick();
+    assert.ok(panel.querySelector(sel + ' .rt-field[data-field="findings"] .rt-field-body .file-link'), `${scope} ${sel}: expanded still a file link`);
+    panel.querySelector(sel + ' .rt-field[data-field="findings"] button.rt-field-head').click();
+    await tick();
+  }
+}
 const all = L.outputContext(task, '', artifacts).filter(r => r.kind === 'field');
 assert.ok(all.some(r => r.item === 'discussant' && r.name === 'arguments'), 'main-view Output retains every item detail with attribution');
 assert.ok(!all.some(r => r.name === 'findings'), 'task-wide Output also excludes findings');
