@@ -151,6 +151,8 @@ def step_output_lines(out: Any, indent: str = "    ") -> List[str]:
     if d:
         lines.append(indent + d)
     for name, value in (out.get("form") or {}).items():  # the latest snapshot of its form
+        if isinstance(value, Mapping) and value.get("type") == "file" and isinstance(value.get("value"), str):
+            value = value["value"]  # a union field's file variant: the refs/ path, not its JSON
         lines.append(_indent(f"{name}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}", indent))
     refs = [r for r in out.get("refs") or [] if isinstance(r, Mapping) and r.get("value") != out.get("report")]
     files = [r for r in refs if r.get("type") == "file"]   # attached docs (refs/<task>/<file>)

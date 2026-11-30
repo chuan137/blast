@@ -199,3 +199,9 @@ def test_item_gits_latest_cumulative_run_wins_and_a_legacy_empty_turn_keeps_the_
     reverted = {"files": [], "added": 0, "deleted": 0, "turn_files": 1}
     assert item_gits(run(1, "x", a) + run(2, "x", legacy_empty))["x"] == a
     assert item_gits(run(1, "x", a) + run(2, "x", reverted))["x"] == reverted
+
+
+def test_a_file_typed_form_value_shows_its_path_not_json():
+    text = "\n".join(after_lines([{"key": "map", "summary": {"title": "done"}, "refs": [],
+                                   "form": {"findings": {"type": "file", "value": "refs/t1/map-1-findings.md"}, "scope": "x"}}]))
+    assert "findings: refs/t1/map-1-findings.md" in text and '"type"' not in text

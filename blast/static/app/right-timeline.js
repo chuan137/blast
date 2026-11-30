@@ -8,7 +8,8 @@ import { html } from './html.js';
 import { Icon } from './icons.js';
 import { expand } from './store.js';
 import { FieldValue } from './field-value.js';
-import { showVal } from './lib/fields.js';
+import { RefChip } from './file-link.js';
+import { isFileValue, showVal } from './lib/fields.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 
@@ -84,16 +85,18 @@ function FieldRow({ row, taskId, openKey, onOpenFile }) {
   const id = 'rt-' + encodeURIComponent(key);
   const text = showVal(row.value);
   const ctx = { openFile: onOpenFile, fileModel: (f) => ({ ...f, key: f.path, interactive: !!onOpenFile }) };
-  return html`<div class=${cx('rt-field', row.locked && 'is-locked')} data-field=${row.name} data-item=${row.item || openKey} data-locked=${String(!!row.locked)}>
-    <button type="button" class="rt-art rt-field-head" aria-expanded=${String(open)} aria-controls=${id}
+  const isFile = isFileValue(row.value);   // a union field's file variant: a RefChip, never its JSON or bare text
+  const head = html`<button type="button" class="rt-art rt-field-head" aria-expanded=${String(open)} aria-controls=${id}
       title=${row.name + (row.locked ? ' · locked input' : '') + (row.note ? ' · ' + row.note : '')}
       onClick=${() => expand.set(key, !open)}>
       <span class="rt-io-ic" aria-hidden="true">${open ? '▾' : '▸'}</span>
       <span class="rt-field-name">${row.name}</span>
-      <span class="rt-field-preview">${text.split(/\r?\n/)[0]}</span>
+      ${isFile ? html`<span class="rt-field-preview"></span>` : html`<span class="rt-field-preview">${text.split(/\r?\n/)[0]}</span>`}
       ${row.locked ? html`<span class="rt-field-lock">locked</span>` : null}
       ${row.note ? html`<span class="rt-art-from">${row.note}</span>` : null}
-    </button>
+    </button>`;
+  return html`<div class=${cx('rt-field', row.locked && 'is-locked')} data-field=${row.name} data-item=${row.item || openKey} data-locked=${String(!!row.locked)}>
+    ${isFile && !open ? html`<div class="rt-field-line">${head}<span class="rt-field-chip"><${RefChip} r=${{ type: 'file', value: row.value.value }} ctx=${ctx} /></span></div>` : head}
     ${open ? html`<div class="rt-field-body" id=${id}><${FieldValue} f=${row.field || { name: row.name }} value=${row.value} mode="full" ctx=${ctx} /></div>` : null}
   </div>`;
 }
