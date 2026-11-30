@@ -174,7 +174,8 @@ Agent models and timeouts: `--planner-model` (default `opus`),
 ### Putting work in auto mode
 
 ```bash
-# A quick item: one worker, no planner
+# A quick item: one worker; the planner stays on duty and wakes when items drain
+# (opt out with: blast set t15 --director none)
 blast bb add --new "Fix typo in README" --role implementer --auto
 
 # A task the planner breaks down (budget in USD, optional approvals)

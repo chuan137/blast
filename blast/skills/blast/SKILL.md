@@ -28,10 +28,11 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 <planning_and_worktrees>
 * **Multi-step filing**: Chains and parallel DAGs may be filed upfront (`next`, `staged: true`, `after`). Gate stages with conditional `next` — reviewer `{pass: X, fail: null}`, explorer `{proceed: X, rework: null, stop: null}` — so a failed branch halts only its own downstream; unreachable staged items are auto-dropped.
 * **Director modes**:
-  * **Person**: Declare, add steps, then set `--director none` and `--run running`. Planner never wakes.
+  * **Default**: Every task, including `add --new`, has the planner on duty; it wakes when items drain.
+  * **Person (explicit opt-out)**: Declare, add steps, then set `--director none` and `--run running`. Planner never wakes.
   * **Interactive planner**: Run `blast bb msg` (`@<KEY>` cites reports). Planner adds steps, answers discussions, and **NEVER** closes unless asked.
   * **Autonomous planner**: Run with `--running`. Harness wakes planner on start, drain, and route stops; planner asks via `blast bb ask` before closing.
-  * **Quick 1-item**: Run `blast bb add --new` with `--running` (`director: none`; `--auto` aliases `--running`).
+  * **Quick 1-item**: Run `blast bb add --new` with `--running` (planner on duty by default; `--auto` aliases `--running`; add `blast set --director none` to opt out).
 * **Field bounds**:
   * Cap `--goal` at `1500 chars` (paragraphs or `- ` bullets `≤ 400 chars`; move long specs to `--ref`).
   * Cap `--constraint` at `240 chars` per single-line entry (`1500 chars` total); use `--attach` for overflow.
