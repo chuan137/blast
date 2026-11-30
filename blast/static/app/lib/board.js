@@ -634,6 +634,7 @@ export function entryKind(entry) {
   var a = entry.action || '';
   if (a === 'REPORT') return { label: 'report', tick: 'var(--accent-green)' };
   if (a === 'BLOCKED') return { label: '✕ blocked', tick: 'var(--accent-amber)' };
+  if (a === 'PROGRESS') return { label: 'progress', tick: 'var(--accent-blue)' };
   if (a === 'HUMAN_REPLY') return { label: 'reply', tick: 'var(--accent-blue)' };
   if (a === 'RESOLVE_TASK') {
     var st = entry.outcome || 'RESOLVED';

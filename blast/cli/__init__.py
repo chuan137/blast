@@ -1321,10 +1321,10 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
 
 
 # records about one item, shown under it in `blast bb show`
-_ITEM_RECORDS = {"REPORT", "BLOCKED", "RETRY", "DROP", "HUMAN_REPLY", "REJECT"}
+_ITEM_RECORDS = {"REPORT", "BLOCKED", "RETRY", "DROP", "HUMAN_REPLY", "REJECT", "PROGRESS"}
 # the label a record gets in the role column; a REPORT has none (its text is cyan)
 _EVENT_LABEL = {"REPORT": "", "BLOCKED": "blocked", "RETRY": "retry",
-                "DROP": "dropped", "HUMAN_REPLY": "answer", "REJECT": "rejected", "RESOLVE_TASK": "closed"}
+                "DROP": "dropped", "PROGRESS": "progress", "HUMAN_REPLY": "answer", "REJECT": "rejected", "RESOLVE_TASK": "closed"}
 
 
 def _record_keys(e: Dict[str, Any]) -> List[str]:

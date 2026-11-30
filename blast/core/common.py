@@ -88,7 +88,7 @@ ITEM_UPDATED = "ITEM_UPDATED"  # where a work item is now: a patch of its stored
 EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINISHED, ITEM_UPDATED})
 MESSAGE_ACTIONS = frozenset({
     "CHECKPOINT", "REPORT", "YIELD", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
-    "ITEM", "DROP", "RETRY", "WAKE",
+    "ITEM", "DROP", "RETRY", "WAKE", "PROGRESS",
 })
 ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
 # Required fields per kind, beyond what new_record always sets (id, task, kind, action, timestamp).
@@ -100,7 +100,7 @@ MESSAGE_FIELDS = {"WAKE": ("item", "why")}
 # The messages that say something carry a structured ``summary`` {"title", "points"} (work-item-forms.md §4).
 # An ITEM declares (``title``, ``goal``, ``constraints``) instead and has no summary.
 SUMMARY_ACTIONS = frozenset({"REPORT", "RESOLVE_TASK", "BLOCKED", "HUMAN_REPLY", "DROP", "CHECKPOINT", "YIELD",
-                             "RETRY", "WAKE"})
+                             "RETRY", "WAKE", "PROGRESS"})
 SUMMARY_TITLE_MAX_CHARS = 160
 SUMMARY_POINT_MAX_CHARS = 300
 SUMMARY_MAX_CHARS = 1500  # title and points together
