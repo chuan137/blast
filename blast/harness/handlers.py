@@ -116,8 +116,25 @@ def dead_ends(task: Mapping[str, Any]) -> List[str]:
     """Keys of the done items whose route stops without a successor: the creator prefilled a ``next``
     and the report's came out empty (a ``fail`` of ``{pass: merge, fail: null}``, or left empty on
     purpose). A done item that never had a ``next`` (an older item, a flow's) is not one."""
+    entries = list(task.get("entries") or ())
+    at = {r.get("id"): i for i, r in enumerate(entries)}
+
+    def answered(it: Mapping[str, Any]) -> bool:
+        # a dead end is answered once a director REPORT / BLOCKED or a person's reply lands after it
+        i = at.get(it.get("result"))
+        if i is None:
+            return False
+        for r in entries[i + 1:]:
+            act = r.get("action")
+            if act == "HUMAN_REPLY" and not r.get("agent"):
+                return True
+            if act in ("REPORT", "BLOCKED") and r.get("item") in DIRECTOR_ROLES:
+                return True
+        return False
+
     return [k for k, it in folded(task).items()
-            if stored_state(it) == DONE and it.get("next") not in (None, "", [], {}) and not _next_of(it)]
+            if stored_state(it) == DONE and it.get("next") not in (None, "", [], {}) and not _next_of(it)
+            and not answered(it)]
 
 
 def routes_done(task: Mapping[str, Any]) -> bool:
@@ -165,6 +182,8 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     if not 1 <= max_directors <= DEFAULT_LIMITS.directors:
         raise ValueError(f"max_directors must be between 1 and {DEFAULT_LIMITS.directors} "
                          f"(ItemLimits.directors), got {max_directors}")
+    if task.get("run") == "closed":
+        return Wait("The task is closed.")
     why = why or why_idle(task)
     name = task.get("flow")
     if name:

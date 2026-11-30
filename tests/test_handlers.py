@@ -393,3 +393,35 @@ def test_halted_after_a_passing_report_with_a_waiter_is_no_stop():
     b.add("REPORT", item="ex", summary={"title": "ok", "points": []}, form={"recommendation": "proceed"},
           next="fix")
     assert unrouted_stops(b.task) == [] and item_state(b.task, "merge") == "ready"
+
+
+def _dead_end_board():
+    b = auto().planned().item("review", role="reviewer", next={"pass": "merge", "fail": None})
+    b.item("merge", staged=True).add("REPORT", item="review", summary="fails", next=None, form={"verdict": "fail"})
+    return b
+
+
+def test_answered_dead_end_by_planner_report_does_not_wake_stuck():  # t82
+    b = _dead_end_board().wake("planner", "stuck").report("planner")
+    res = fire(b)
+    assert not (isinstance(res, Wake) and res.why.get("dead_ends"))
+
+
+def test_answered_dead_end_by_human_reply_does_not_list_it():
+    b = _dead_end_board().add("HUMAN_REPLY", item="planner", summary="skip it", reject=False)
+    res = fire(b)
+    assert not (isinstance(res, Wake) and res.why.get("dead_ends"))
+
+
+def test_new_dead_end_after_the_answer_still_wakes():
+    b = _dead_end_board().wake("planner", "stuck").report("planner")
+    b.item("review2", role="reviewer", next={"pass": "merge", "fail": None})
+    b.add("REPORT", item="review2", summary="fails", next=None, form={"verdict": "fail"})
+    res = fire(b)
+    assert isinstance(res, Wake) and res.why["dead_ends"] == ["review2"]
+
+
+def test_closed_task_on_idle_does_not_wake():
+    b = auto().planned().item("a").report("a")
+    task = {"entries": b.entries, "director": b.director, "run": "closed"}
+    assert isinstance(on_idle(task, role="planner"), Wait)
