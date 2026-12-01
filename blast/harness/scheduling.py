@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
 
 RunKey = Tuple[str, str, Optional[str]]
 BILLING_BACKOFF_INITIAL = 300.0
-BILLING_BACKOFF_MAX = 3600.0
+BILLING_BACKOFF_MAX = 900.0
 
 
 @dataclass(frozen=True)
@@ -89,6 +89,14 @@ class Throttle:
                 self.next_delay = self.initial
                 self.until = 0.0
         return None
+
+    def reset(self) -> bool:
+        """Drop the pause and restart the backoff at ``initial``; True when a pause was in effect."""
+        with self._lock:
+            was_open = self.until > time.monotonic()
+            self.next_delay = self.initial
+            self.until = 0.0
+            return was_open
 
     def snapshot(self) -> Tuple[float, float]:
         with self._lock:

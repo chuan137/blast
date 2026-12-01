@@ -649,6 +649,81 @@ def _money(value: Any) -> str:
     return f"${float(value):.2f}" if isinstance(value, (int, float)) and not isinstance(value, bool) else "-"
 
 
+def board_summary_lines(items: Iterable[Mapping[str, Any]], limit: int = 20) -> List[str]:
+    """Summary of the task's current items (from work['items']): state counts, ready items, and
+    blocked items with reasons. Limited to ``limit`` items for token budget; older completed items are omitted."""
+    items = list(items) or []
+    if not items:
+        return ["No items on the task yet."]
+    
+    # Count states
+    states = {}
+    for it in items:
+        state = it.get("state")
+        if state:
+            states[state] = states.get(state, 0) + 1
+    
+    out = [f"Board state: {', '.join(f'{k}={v}' for k, v in sorted(states.items()))}"]
+    
+    # List ready items (can be started now)
+    ready = [it for it in items if it.get("state") == "ready"]
+    if ready:
+        out.append("Ready items (waiting for a start):")
+        for it in ready[:limit]:
+            role = it.get("role", "")
+            after = f", after {', '.join(it['after'])}" if it.get("after") else ""
+            out.append(f"  - `{it.get('key')}` {role}{after}: {it.get('title', '(no title)')}")
+        if len(ready) > limit:
+            out.append(f"  ({len(ready) - limit} more ready items)")
+    
+    # List blocked items (blocked_by constraint not met)
+    blocked = [it for it in items if it.get("state") == "blocked"]
+    if blocked:
+        out.append("Blocked items (waiting for unblock):")
+        for it in blocked[:limit]:
+            result = it.get("result", "(no reason given)")
+            out.append(f"  - `{it.get('key')}`: {result}")
+        if len(blocked) > limit:
+            out.append(f"  ({len(blocked) - limit} more blocked items)")
+    
+    return out
+
+
+def latest_report_lines(items: Iterable[Mapping[str, Any]], limit: int = 5) -> List[str]:
+    """Latest N completed items and their one-line results, most recent first. Used in director's
+    prompt to show recent progress without requiring separate reads."""
+    items = list(items) or []
+    done = [it for it in items if it.get("state") == "done"]
+    if not done:
+        return []
+    
+    out = ["Latest completed items:"]
+    for it in done[-limit:]:  # most recent
+        result = it.get("result", "(no summary)")
+        out.append(f"  - `{it.get('key')}`: {result}")
+    return out
+
+
+def recent_diffs_lines(items: Iterable[Mapping[str, Any]], limit: int = 3) -> List[str]:
+    """Recent items with git diffs (files changed), most recent first. Helps the director see
+    what code has been modified without reading individual diff refs."""
+    items = list(items) or []
+    with_diffs = [it for it in items if it.get("git", {}).get("diff_ref")]
+    if not with_diffs:
+        return []
+    
+    out = ["Recent diffs (file changes):"]
+    for it in with_diffs[-limit:]:  # most recent
+        git = it.get("git", {})
+        files = git.get("files", [])
+        n = len(files)
+        added = git.get("added", 0)
+        deleted = git.get("deleted", 0)
+        file_desc = f"{n} file{'' if n == 1 else 's'}, +{added}/-{deleted}"
+        out.append(f"  - `{it.get('key')}` {git.get('diff_ref')}: {file_desc}")
+    return out
+
+
 def item_line(it: Mapping[str, Any]) -> str:
     after = f", after {', '.join(it['after'])}" if it.get("after") else ""
     line = f"- `{it.get('key')}` {it.get('role')}, {it.get('state')}{after}: {it.get('title')}"

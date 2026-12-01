@@ -277,6 +277,7 @@ class Scheduler:
         self._leases: Dict[RunKey, Lease] = {}
         self._comments: Set[RunKey] = set()  # the reserved runs that are comment turns (guarded by _lock)
         self._project_cursor: Optional[str] = None
+        self._run_seen: Dict[Key, str] = {}  # last seen ``run`` per task: a paused -> running flip clears the throttle
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -666,6 +667,7 @@ class Scheduler:
                 continue
 
             for task, state in tasks.items():
+                self._note_run_state(project.id, task, state)
                 if task_id is not None and task != task_id:
                     continue
                 if self.is_owned(project.id, task):
@@ -694,6 +696,14 @@ class Scheduler:
                 candidates.extend(Candidate(project.id, task, where, q, state, running, comment=True)
                                   for q in questions)
         return candidates
+
+    def _note_run_state(self, project: str, task: str, state: Dict[str, Any]) -> None:
+        """A person resuming a paused task (paused -> running) retries now: clear the billing backoff."""
+        now = state.get("run")
+        before = self._run_seen.get((project, task))
+        self._run_seen[(project, task)] = now
+        if before == "paused" and now == "running" and self.throttle.reset():
+            _tlog(logging.INFO, project, task, "resumed: billing backoff cleared")
 
     def _runner_holds(self, project: str, task: str) -> Callable[[Dict[str, Any]], bool]:
         """Whether a run of ``task`` is still held by this server's runner (it will finish it)."""

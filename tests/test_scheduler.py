@@ -953,6 +953,25 @@ def test_billing_backoff_caps_delay_and_does_not_parse_reset_text(home):
         d.stop()
 
 
+def test_resume_clears_billing_backoff(home):
+    eng = _eng(home, "alpha")
+    _item_task(eng, "t14")
+    throttle = Throttle(initial=600)
+    d = Scheduler(home, runner=lambda *a, **k: {"outcome": "ok"}, alive=DEAD, throttle=throttle).subscribe(_spec())
+    eng.set_task_settings("t14", {"run": "paused"}, note="hold")
+    d.scan()
+    throttle.observe(billing_error=True, outcome="error")
+    assert not throttle.is_open()
+    d.scan()  # still paused: the backoff stands
+    assert not throttle.is_open()
+    eng.set_task_settings("t14", {"run": "running"}, note="resume")
+    try:
+        assert d.scan() == [("alpha", "t14")]  # cleared by the resume, dispatched in the same scan
+        assert throttle.snapshot()[0] == throttle.initial
+    finally:
+        d.stop()
+
+
 def test_stop_waits_for_completion_handler_and_then_releases_lock(home):
     _item_task(_eng(home, "alpha"), "t14")
     entered, release = threading.Event(), threading.Event()
