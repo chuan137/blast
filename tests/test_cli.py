@@ -1069,6 +1069,36 @@ def test_worktree_flag_needs_a_git_root_and_shows_its_path(run, engine, tmp_path
     assert code == 2 and "goes with --new" in err
 
 
+def test_worktree_is_the_default_with_opt_out_and_non_git_fallback(run, engine, tmp_path, capsys):
+    from blast.core.projects import init_project
+    plain = tmp_path / "plain2"
+    plain.mkdir()
+    init_project(engine.root, "wt2", roots=[str(plain)])
+    eng = bound_engine(str(engine.root), embedder=FakeEmbedder(), project="wt2")
+
+    def cli(*argv):
+        code = main(list(argv), engine=eng)
+        out = capsys.readouterr()
+        return code, out.out, out.err
+
+    code, _, err = cli("bb", "declare", "A", "--goal", "y")          # non-git, no flag: falls back
+    assert code == 0, err
+    assert eng.get_blackboard_state("t1")["worktree"] is False
+    _git_root(plain)
+    code, _, err = cli("bb", "declare", "B", "--goal", "y")          # git, no flag: on
+    assert code == 0, err
+    assert eng.get_blackboard_state("t2")["worktree"] is True
+    code, _, err = cli("bb", "declare", "C", "--goal", "y", "--no-worktree")
+    assert code == 0, err
+    assert eng.get_blackboard_state("t3")["worktree"] is False
+    code, _, err = cli("bb", "add", "--new", "D", "--role", "implementer")
+    assert code == 0, err
+    assert eng.get_blackboard_state("t4")["worktree"] is True
+    code, _, err = cli("bb", "add", "--new", "E", "--role", "implementer", "--no-worktree")
+    assert code == 0, err
+    assert eng.get_blackboard_state("t5")["worktree"] is False
+
+
 def test_reply_is_accepted_on_any_open_item_and_takes_fresh(run, engine):
     _items_task(engine, Item("a", "A", "explorer"), Item("b", "B", "explorer", after=("a",)),
                 Item("c", "C", "explorer"))

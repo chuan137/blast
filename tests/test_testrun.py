@@ -49,7 +49,7 @@ def env(tmp_path, capsys, monkeypatch):
         o = capsys.readouterr()
         return code, o.out, o.err
 
-    code, out, err = cli("bb", "declare", "T", "--goal", "g", "--json")
+    code, out, err = cli("bb", "declare", "T", "--goal", "g", "--no-worktree", "--json")
     assert code == 0, err
     code, _, err = cli("bb", "add", "t1", "Impl", "--role", "implementer")
     assert code == 0, err

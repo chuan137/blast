@@ -1393,15 +1393,27 @@ def _check_flow_arg(args) -> None:
 
 
 def _check_worktree_arg(args, eng: BlastEngine) -> None:
-    """``--worktree`` needs the project root to be a git work tree: refuse it when filing."""
-    if not getattr(args, "worktree", False):
+    """Resolve ``args.worktree`` (None = flag not given, default on) to a bool.
+
+    An explicit ``--worktree`` needs the project root to be a git work tree: refuse it when filing.
+    The default (no flag) quietly falls back to no worktree when the project has no git root."""
+    wt = getattr(args, "worktree", None)
+    if wt is False:
         return
     from ..harness.worktree import is_git_worktree
+    explicit = wt is True
     roots = list(eng.project.roots) if eng.project is not None else []
     if not roots:
-        raise CliError("--worktree needs a project with a root directory (blast project add-root)")
+        if explicit:
+            raise CliError("--worktree needs a project with a root directory (blast project add-root)")
+        args.worktree = False
+        return
     if not is_git_worktree(roots[0]):
-        raise CliError(f"--worktree: {roots[0]} is not a git work tree")
+        if explicit:
+            raise CliError(f"--worktree: {roots[0]} is not a git work tree")
+        args.worktree = False
+        return
+    args.worktree = True
 
 
 def _real_total_line(eng: BlastEngine, t: Dict[str, Any]) -> Optional[str]:
@@ -2157,7 +2169,7 @@ def cmd_add(args, eng):
     if args.new:
         return _add_new(args, eng)
     for flag, value in (("--auto", args.auto), ("--running", args.running), ("--task-goal", args.task_goal), ("--max-cost", args.max_cost),
-                        ("--worktree", args.worktree)):
+                        ("--worktree", args.worktree is True)):
         if value:
             raise CliError(f"{flag} goes with --new: it creates a new task for this item")
     tid, words = _item_target(args, eng, args.words, need=1, split=False)
@@ -2901,9 +2913,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="which items a director (the planner) emits wait for a person's approval: "
                          "none (default), writes (items with a writing role), all")
-    sp.add_argument("--worktree", action="store_true",
+    sp.add_argument("--worktree", action="store_const", const=True, dest="worktree", default=None,
                     help="run the task's items in their own git worktree, .worktrees/<task> on branch "
-                         "blast/<task>, instead of the project checkout")
+                         "blast/<task> (the default for a git project; kept for compatibility)")
+    sp.add_argument("--no-worktree", action="store_const", const=False, dest="worktree",
+                    help="opt out: run the task's items in the project checkout instead of a worktree")
     write_opts(sp, task=False, summary_required=False)
     sp.set_defaults(fn=cmd_declare)
 
@@ -3057,7 +3071,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = bb.add_parser("add", parents=[common], formatter_class=item_cmds,
                        usage="blast bb add [TASK] TITLE --role R [--key K] [--goal TEXT] [--constraint TEXT] [--ref REF] [--template T] "
                              "[--field K=V] [--form-json JSON] [--after K,..] [--next NEXT] [--staged]\n"
-                             "       blast bb add --new TITLE --role R [--running] [--worktree]",
+                             "       blast bb add --new TITLE --role R [--running] [--no-worktree]",
                        help="add a form work item (a person's; not gated by the task's approve setting)",
                        description="Add a form work item; the scheduler starts it through the gates like any item. "
                                    "The role's default template is bound automatically unless --template or "
@@ -3093,8 +3107,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="with --new: the task's approve setting")
     sp.add_argument("--tag", action="append", help="with --new: task tag (repeatable or comma-separated)")
-    sp.add_argument("--worktree", action="store_true",
-                    help="with --new: run it in its own git worktree (.worktrees/<task>, branch blast/<task>)")
+    sp.add_argument("--worktree", action="store_const", const=True, dest="worktree", default=None,
+                    help="with --new: run it in its own git worktree (.worktrees/<task>, branch blast/<task>); "
+                         "the default for a git project")
+    sp.add_argument("--no-worktree", action="store_const", const=False, dest="worktree",
+                    help="with --new: opt out of the worktree; run in the project checkout")
     sp.set_defaults(fn=cmd_add)
 
     sp = bb.add_parser("drop", parents=[common], formatter_class=item_cmds,

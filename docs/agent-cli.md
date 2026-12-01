@@ -188,9 +188,10 @@ blast bb add t15 "Add parser" --role implementer --key parser --after map
 blast set t15 --run running
 ```
 
-Add `--worktree` to `declare` or `add --new` so the task's items run in
-`.worktrees/<task>` on branch `blast/<task>`, not in your checkout. Use it when
-you keep editing the checkout or when several writing tasks are open.
+`declare` and `add --new` run the task's items in `.worktrees/<task>` on branch
+`blast/<task>` by default (`--worktree` is kept as a no-op). Pass `--no-worktree` to
+work in your checkout instead, e.g. for read-only tasks or small fixes. A project
+whose root is not a git work tree falls back to the checkout.
 
 From Claude Code, `/blast new ...` chooses these flags for you.
 

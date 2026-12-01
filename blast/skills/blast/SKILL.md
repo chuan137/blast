@@ -22,7 +22,7 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 * **`<TASK>/<KEY>` / `work <TASK>/<KEY>`**: Run `blast bb show --item` and read cited refs via `blast bb ref`.
   * If `worktree:` appears, `cd` there before editing (run `git worktree add` if missing).
   * If waiting on a person, ask their decision and settle/approve (`reply` only discusses). Otherwise do the work and run `report`, `ask`, or `--blocked`.
-* **`new [TITLE]` / `declare ...`**: Pick shape (1-item, phased, or planner) and `--worktree` upfront. Ask one `AskUserQuestion` if goal, shape, or worktree is unclear.
+* **`new [TITLE]` / `declare ...`**: Pick shape (1-item, phased, or planner) and whether to opt out with `--no-worktree` upfront (worktree is the default). Ask one `AskUserQuestion` if goal, shape, or worktree is unclear.
 </slash_command_dispatch>
 
 <planning_and_worktrees>
@@ -38,8 +38,8 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
   * Cap `--constraint` at `240 chars` per single-line entry (`1500 chars` total); use `--attach` for overflow.
 * **Ref formats**: Use `t12` (task), `t12.3` / `t12#3` (record), `e_...` (memory), URL, file path, `pr:128` / `commit:<SHA>`, `spec:<PATH>` / `follow-up:t46`, or `<PROJECT>:t12`.
 * **Worktree policy**:
-  * Pass `--worktree` at `declare` whenever background writes may occur — including planner tasks starting with `explorer` or repos hosting live services (`blast-server`). Planner **NEVER** sets `--worktree`.
-  * Omit `--worktree` only for strictly read-only tasks (`--director none`) or explicit small checkout fixes.
+  * **Default on**: `declare` and `add --new` run items in `.worktrees/<TASK>` on `blast/<TASK>` without any flag (`--worktree` is an accepted no-op). A project without a git root silently falls back to the checkout.
+  * Pass `--no-worktree` only for strictly read-only tasks (`--director none`) or explicit small checkout fixes. Planner **NEVER** sets worktree flags.
   * Review, commit, merge `blast/<TASK>`, and remove `.worktrees/<TASK>` manually; nothing auto-merges or cleans up.
 * **Approval gating**: Pass `--approve writes` / `all` on `declare` to gate items before execution.
 </planning_and_worktrees>
@@ -55,8 +55,8 @@ blast bb ref t12.3|e_...|refs/<TASK>/<FILE>
 blast mem query "<QUERY>" [--scope all]
 
 # Declare, add, and configure
-blast bb declare "<TITLE>" [--goal "<TEXT>"] [--constraint "<TEXT>"]... [--ref <REF>]... [--worktree] [--running] [--max-cost <USD>] [--approve none|writes|all]
-blast bb add --new "<TITLE>" --role <ROLE> [--running] [--worktree]
+blast bb declare "<TITLE>" [--goal "<TEXT>"] [--constraint "<TEXT>"]... [--ref <REF>]... [--no-worktree] [--running] [--max-cost <USD>] [--approve none|writes|all]
+blast bb add --new "<TITLE>" --role <ROLE> [--running] [--no-worktree]
 blast bb add <TASK> "<TITLE>" --role <ROLE> [--key <KEY>] [--after <K1,K2>] [--goal "<TEXT>"] [--constraint "<TEXT>"]... [--ref <REF>]...
 blast set --project --max-running 4         # project-wide simultaneous runs; --unset-max-running clears
 blast set --project --effort <ROLE>=high    # low, medium or high; ROLE= restores inheritance
