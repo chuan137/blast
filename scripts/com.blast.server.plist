@@ -21,7 +21,10 @@
   </array>
   <key>WorkingDirectory</key><string>/Users/D067954/Claude/blast</string>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>/Users/D067954/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <dict>
+    <key>PATH</key><string>/Users/D067954/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>BLAST_PROGRESS_INTERVAL</key><string>180</string>
+  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>/tmp/blast-server.log</string>
