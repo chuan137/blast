@@ -15,6 +15,7 @@ view. Templates: blast/prompts/step_task.md (workers) and blast/prompts/planner/
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
@@ -138,6 +139,20 @@ def diff_line(git: Any) -> Optional[str]:
     return f"diff: {git['diff_ref']} ({n} file{'' if n == 1 else 's'}, +{git.get('added') or 0}/-{git.get('deleted') or 0})"
 
 
+_TESTS_REF = re.compile(r"tests: (refs/\S+\.tests\.json)")
+
+
+def tests_line(form: Any) -> Optional[str]:
+    """``tests: refs/<task>/<key>.tests.json (N passed, ...)`` when the step's ``tests`` field cites a
+    tests ref (``blast bb test run``), with its ``test_stats`` counts; None otherwise."""
+    form = thaw(form) or {}
+    m = _TESTS_REF.search(form.get("tests") if isinstance(form.get("tests"), str) else "")
+    if not m:
+        return None
+    stats = form.get("test_stats")
+    return f"tests: {m.group(1)}" + (f" ({stats})" if isinstance(stats, str) and stats.strip() else "")
+
+
 def step_output_lines(out: Any, indent: str = "    ") -> List[str]:
     """One step's output, the commit way (docs/design/step-outputs-and-diff.md, Agent context): the
     summary (the why), ``diff:`` (the change, recorded by the harness; omitted when it changed
@@ -150,6 +165,9 @@ def step_output_lines(out: Any, indent: str = "    ") -> List[str]:
     d = diff_line(out.get("git"))
     if d:
         lines.append(indent + d)
+    t = tests_line(out.get("form"))
+    if t:
+        lines.append(indent + t)
     for name, value in (out.get("form") or {}).items():  # the latest snapshot of its form
         if isinstance(value, Mapping) and value.get("type") == "file" and isinstance(value.get("value"), str):
             value = value["value"]  # a union field's file variant: the refs/ path, not its JSON

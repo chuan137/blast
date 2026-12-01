@@ -6,6 +6,7 @@ import pytest
 from blast.agents import EXPLORER, PLANNER
 from blast.agents.prompting import (after_lines, diff_line, expanded_lines, item_line, item_work, step_gits,
                                     step_output_lines, task_total, total_line)
+from blast.agents.prompting import tests_line as _tests_line
 from blast.core.items import Item, RoleTraits, items_of
 from fakes import FakeEmbedder, bound_engine
 
@@ -205,3 +206,15 @@ def test_a_file_typed_form_value_shows_its_path_not_json():
     text = "\n".join(after_lines([{"key": "map", "summary": {"title": "done"}, "refs": [],
                                    "form": {"findings": {"type": "file", "value": "refs/t1/map-1-findings.md"}, "scope": "x"}}]))
     assert "findings: refs/t1/map-1-findings.md" in text and '"type"' not in text
+
+
+def test_tests_line_sits_beside_diff_and_needs_a_tests_ref():
+    form = {"tests": "pytest -q: 3 passed\ntests: refs/t1/impl.tests.json", "test_stats": "3 passed, 0 failed"}
+    assert _tests_line(form) == "tests: refs/t1/impl.tests.json (3 passed, 0 failed)"
+    assert _tests_line({"tests": "tests: refs/t1/impl.tests.json"}) == "tests: refs/t1/impl.tests.json"
+    assert _tests_line({"tests": "8 passed by hand", "test_stats": "8 passed"}) is None
+    assert _tests_line(None) is None
+    out = {"summary": {"title": "s", "points": []}, "form": form,
+           "git": {"files": ["a"], "added": 1, "deleted": 0, "diff_ref": "refs/t1/impl.diff"}}
+    lines = step_output_lines(out)
+    assert lines[1].startswith("    diff: ") and lines[2] == "    tests: refs/t1/impl.tests.json (3 passed, 0 failed)"

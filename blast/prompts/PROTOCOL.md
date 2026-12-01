@@ -13,6 +13,7 @@
 blast bb show --full                    # item, form, upstream reports, task change total
 blast bb ref <RECORD_ID>                # board record in full (e.g. earlier REPORT)
 blast bb ref refs/<TASK_ID>/<KEY>.diff  # step recorded diff
+blast bb ref refs/<TASK_ID>/<KEY>.tests.json  # step test run (blast bb test run)
 blast bb ref refs/<TASK_ID>/<FILE>      # attached log or doc
 blast mem query "<QUERY>"               # long-term memory
 ```

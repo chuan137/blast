@@ -1840,6 +1840,38 @@ def cmd_ask(args, eng):
     _ask_person(args, eng, tid, key, question, fields)
 
 
+def _fill_tests_from_ref(eng: BlastEngine, tid: str, key: str, form: Dict[str, Any]) -> None:
+    """Fill ``tests`` / ``test_stats`` from this item's tests ref (``blast bb test run``) when the form
+    has them, the caller left them out, and the ref was run on the tree now in the checkout. Values
+    given explicitly win; no matching ref changes nothing."""
+    want = [n for n in ("tests", "test_stats") if n not in form]
+    if not want:
+        return
+    try:
+        from ..agents import gitsnap, testrun
+        from ..harness.worktree import task_cwd
+        item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
+        schema = report_schema(item, eng.fleet().templates()) if item is not None else None
+        names = {f.name for f in schema or ()}
+        want = [n for n in want if n in names]
+        rel = f"refs/{tid}/{key.replace('/', '_')}.tests.json"
+        path = eng.resolve_ref_path(rel)
+        roots = list(eng.project.roots) if eng.project is not None else []
+        if not want or not roots or not path.exists():
+            return
+        res = json.loads(path.read_text(encoding="utf-8"))
+        cwd = task_cwd(roots[0], tid, eng.get_blackboard_state()["tasks"][tid])
+        if not res.get("tree") or res["tree"] != gitsnap.tree(cwd):
+            return
+        line = testrun.summary_line(res)
+    except Exception:
+        return
+    if "test_stats" in want:
+        form["test_stats"] = line
+    if "tests" in want:
+        form["tests"] = f"{res.get('cmd')}: {line}\ntests: {rel}"
+
+
 def cmd_report(args, eng):
     """End a work item: a REPORT (its success criterion was met), or with --blocked a BLOCKED
     (it cannot be met). A director's REPORT may add items, retry or drop blocked ones, or close
@@ -1888,6 +1920,7 @@ def cmd_report(args, eng):
         raise CliError("--reason goes with --blocked; a REPORT says what was done in --summary")
     form = _form_arg(args)
     _file_fields(eng, tid, key, form, _save_field_files(eng, tid, key, args))
+    _fill_tests_from_ref(eng, tid, key, form)
     text = _text(args.summary)
     if not (text or "").strip():
         raise CliError("blast bb report needs --summary TITLE (or --blocked --reason ... when the item cannot be met)")
@@ -2356,7 +2389,8 @@ def cmd_set(args, eng):
     project_scope = args.project_sub == "" or args.show_env
     project_write = (args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
                      or args.max_running is not None or args.unset_max_running
-                     or getattr(args, "fleet", None) is not None or getattr(args, "unset_fleet", False))
+                     or getattr(args, "fleet", None) is not None or getattr(args, "unset_fleet", False)
+                     or getattr(args, "test_cmd", None) is not None or getattr(args, "unset_test_cmd", False))
     project_only = project_scope or project_write
     task_only = task_scope or any(value is not None for value in task_flags)
     if task_only and project_only:
@@ -2391,6 +2425,8 @@ def cmd_set(args, eng):
                                     fleet=getattr(args, "fleet", None),
                                     unset_fleet=bool(getattr(args, "unset_fleet", False)),
                                     unset_lang=args.unset_lang, env=env,
+                                    test_cmd=getattr(args, "test_cmd", None),
+                                    unset_test_cmd=bool(getattr(args, "unset_test_cmd", False)),
                                     unset_env_names=tuple(args.unset_env or ()))
     else:
         p = load_project(eng.root, pid)
@@ -2399,6 +2435,9 @@ def cmd_set(args, eng):
     language = p.lang or f"{default_language(eng.root)} (global default)"
     lines = [f"project settings for {p.id}:", f"  lang      {language}",
              f"  env       {', '.join(env_names) or '(none)'}"]
+    if p.test_cmd:
+        payload["test_cmd"] = p.test_cmd
+        lines.append(f"  test-cmd  {p.test_cmd}")
     if p.fleet:
         payload["fleet"] = p.fleet
         lines.append(f"  fleet     {p.fleet}")
@@ -2481,6 +2520,72 @@ def cmd_ref(args, eng):
         rec = dict(res.get("record") or res)
         rec.pop("embedding", None)
         print(json.dumps(rec, indent=2, default=str))
+
+
+def _check_may_run_tests(eng, tid: str, key: Optional[str]) -> None:
+    """Only a run of a workspace-write item (or a person, no $BLAST_ITEM) may execute tests. The role
+    comes from the item on the board, never from an environment variable an agent could change."""
+    if not key:
+        return
+    t = eng.get_blackboard_state()["tasks"][tid]
+    item = items_of(t["entries"]).get(key)
+    role = item.role if item else None
+    try:
+        caps = eng.fleet().roles[role].capabilities if role else None
+    except (KeyError, AttributeError):
+        caps = None
+    if caps != "workspace-write":
+        raise CliError(f"blast bb test run is for implementers: item {key!r} (role {role or 'unknown'}) "
+                       f"only reads the tests ref (blast bb ref refs/{tid}/<KEY>.tests.json)", code=3)
+
+
+def cmd_test_run(args, eng):
+    """blast bb test run: execute the test command once per (checkout, tree, command); reuse the result."""
+    from ..agents import gitsnap, testrun
+    from ..harness.worktree import task_cwd
+    tid = _resolve_task(eng, None)
+    key = os.environ.get("BLAST_ITEM") or None
+    _check_may_run_tests(eng, tid, key)
+    configured = load_project(eng.root, eng.project.id).test_cmd if eng.project else None
+    cmd = (args.cmd or configured or "").strip()
+    if not cmd:
+        raise CliError("no test command: pass --cmd or set one (blast set --test-cmd CMD)")
+    roots = list(eng.project.roots) if eng.project is not None else []
+    if not roots:
+        raise CliError("blast bb test run needs a project with a root directory")
+    t = eng.get_blackboard_state()["tasks"][tid]
+    try:
+        cwd = task_cwd(roots[0], tid, t)
+    except Exception as e:
+        raise CliError(str(e))
+    tree = gitsnap.tree(cwd)
+    if not tree:
+        raise CliError(f"{cwd} is not a git work tree: cannot key the result by content")
+    ck = testrun.cache_key(cwd, tree, cmd)
+    cache = eng.resolve_ref_path(f"refs/{tid}/tests/{ck}.json")
+    cached = False
+    res = None
+    if cache.exists() and not args.force:
+        try:
+            res = json.loads(cache.read_text(encoding="utf-8"))
+            cached = True
+        except ValueError:
+            res = None
+    if res is None:
+        res = {"cmd": cmd, "cwd": cwd, "tree": tree, **testrun.run_tests(cmd, cwd, timeout=args.timeout)}
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+    name = (key or "manual").replace("/", "_")
+    rel = f"refs/{tid}/{name}.tests.json"
+    copy = eng.resolve_ref_path(rel)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
+    if args.json:
+        print(json.dumps({**res, "ref": rel, "cached": cached}, indent=2))
+    else:
+        print(f"tests: {rel} ({'cached' if cached else 'ran'}) {testrun.summary_line(res)}")
+    if res.get("exit_code") != 0:
+        raise CliError(f"tests failed: {testrun.summary_line(res)}", code=1)
 
 
 def cmd_mem_query(args, eng):
@@ -3063,6 +3168,8 @@ def build_parser() -> argparse.ArgumentParser:
             limit.add_argument("--unset-max-running", action="store_true", help="clear the project total limit")
             sp.add_argument("--lang", help="set the project's default language for agent output")
             sp.add_argument("--unset-lang", action="store_true", help="clear the project's default language")
+            sp.add_argument("--test-cmd", help="set the project's test command (run by blast bb test run)")
+            sp.add_argument("--unset-test-cmd", action="store_true", help="clear the project's test command")
             sp.add_argument("--fleet", help="set the project's active fleet plugin")
             sp.add_argument("--unset-fleet", action="store_true", help="reset the project's fleet to default (coding)")
             sp.add_argument("--env", action="append", metavar="NAME=VALUE",
@@ -3089,6 +3196,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_set(bb)
     add_set(sub, project_settings=True)
+
+    sp = bb.add_parser("test", parents=[common], help="run the project's tests once per content; keep a structured ref")
+    sp.add_argument("action", choices=["run"])
+    sp.add_argument("--cmd", help="test command (default: the project's test_cmd, blast set --test-cmd)")
+    sp.add_argument("--force", action="store_true", help="run again even when this tree and command have a result")
+    sp.add_argument("--timeout", type=float, default=1800.0, help="seconds before the run is killed")
+    sp.set_defaults(fn=cmd_test_run)
 
     sp = bb.add_parser("ref", parents=[common], help="resolve board ids (t12.3, t12#2), e_ ids, refs/ files, or <project>:<ref>")
     sp.add_argument("ref")

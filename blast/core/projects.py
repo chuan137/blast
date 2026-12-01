@@ -106,6 +106,7 @@ class Project:
     lang: Optional[str] = None  # default language of agent output; an item's ``lang`` overrides it
     efforts: Dict[str, str] = field(default_factory=dict)
     fleet: Optional[str] = None  # active fleet plugin name (default: "coding")
+    test_cmd: Optional[str] = None  # shell command ``blast bb test run`` executes (optional)
 
     max_running: Optional[int] = None
 
@@ -134,7 +135,8 @@ class Project:
                 **({"max_running": self.max_running} if self.max_running is not None else {}),
                 "env": dict(self.env), **({"efforts": self.efforts.copy()} if self.efforts else {}),
                 **({"models": self.models.copy()} if self.models else {}), **({"lang": self.lang} if self.lang else {}),
-                **({"fleet": self.fleet} if self.fleet else {})}
+                **({"fleet": self.fleet} if self.fleet else {}),
+                **({"test_cmd": self.test_cmd} if self.test_cmd else {})}
 
     def ensure_files(self) -> None:
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
@@ -178,6 +180,7 @@ def _read_project(pdir: Path) -> Project:
         max_running=check_max_running(data.get("max_running")),
         lang=data.get("lang") if isinstance(data.get("lang"), str) and data.get("lang").strip() else None,
         fleet=data.get("fleet") if isinstance(data.get("fleet"), str) and data.get("fleet").strip() else None,
+        test_cmd=data.get("test_cmd") if isinstance(data.get("test_cmd"), str) and data.get("test_cmd").strip() else None,
     )
 
 
@@ -335,12 +338,17 @@ def update_project_settings(
     max_running: Optional[int] = None, unset_max_running: bool = False,
     fleet: Optional[str] = None, unset_fleet: bool = False,
     env: Optional[Mapping[str, str]] = None, unset_env_names: Tuple[str, ...] = (),
+    test_cmd: Optional[str] = None, unset_test_cmd: bool = False,
 ) -> Project:
     """Validate and persist project settings together under the registry lock."""
     if unset_lang and lang is not None:
         raise ProjectError("pass --lang or --unset-lang, not both")
     if unset_fleet and fleet is not None:
         raise ProjectError("pass --fleet or --unset-fleet, not both")
+    if unset_test_cmd and test_cmd is not None:
+        raise ProjectError("pass --test-cmd or --unset-test-cmd, not both")
+    if test_cmd is not None and not test_cmd.strip():
+        raise ProjectError("--test-cmd must not be empty (use --unset-test-cmd)")
     value = check_lang(lang) if lang is not None else None
     env_updates = {_check_env_name(name): str(val) for name, val in (env or {}).items()}
     if env_updates.keys() & set(unset_env_names):
@@ -387,6 +395,10 @@ def update_project_settings(
         p.env.update(env_updates)
         if unset_lang or lang is not None:
             p.lang = value
+        if unset_test_cmd:
+            p.test_cmd = None
+        elif test_cmd is not None:
+            p.test_cmd = test_cmd.strip()
         _write_project(p)
         return p
 
