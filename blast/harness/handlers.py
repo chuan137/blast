@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from ..agents import PLANNER
 from ..core.common import TITLE_MAX_CHARS, summary_title
+from ..core.runs import pair_runs
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DIRECTOR_ROLES, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
                           blocked_items, consecutive_auto_wakes, folded, idle, is_comment_run, is_directed_task,
                           is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
@@ -207,6 +208,9 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     mine = folded(task).get(role)
     if mine is not None and stored_state(mine) != DONE:
         return Wait(f"Director {role} is {stored_state(mine)}; waiting for it to finish its turn.")
+    if kind in ("drained", "stuck") and not has_unobserved_input(task, role, director_roles=director_roles):
+        # same board the planner already answered (e.g. it dropped the items itself): not a new turn
+        return Wait(f"No new worker report since the {role}'s last turn; message it or add the next step.")
     if consecutive_auto_wakes(entries, role) >= max_directors:
         if kind == "over_budget":
             return Close(BUDGET_LIMITED, f"The task is over budget and its {role} was woken "
@@ -229,6 +233,45 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     if len(title) > TITLE_MAX_CHARS:
         title = title[:TITLE_MAX_CHARS - 1].rsplit(",", 1)[0] + "…"
     return Wake(role=role, why=reason, final=kind == "over_budget", summary=title)
+
+
+def _observed_cursor(entries: Sequence[Mapping[str, Any]], role: str) -> int:
+    """Board index of the latest non-comment run of ``role`` that finished ``ok``; -1 if none. A start whose
+    run failed, timed out or was abandoned (or never reached its prompt) observed nothing, so it is not a
+    cursor; a run still open is not idle's concern. Inputs after the cursor are the unseen ones."""
+    for run in reversed(pair_runs(list(entries), item=role)):
+        if is_comment_run(run["started"]):
+            continue
+        fin = run["finished"]
+        if fin is not None and fin.get("outcome") == "ok":
+            return run["start_idx"]
+    return -1
+
+
+def has_unobserved_input(task: Mapping[str, Any], role: str, *,
+                         director_roles: Sequence[str] = DIRECTOR_ROLES) -> bool:
+    """Whether a worker REPORT / BLOCKED landed after ``role``'s observation cursor (the start of its last
+    ``ok`` non-comment run). True when the director never ran. Human input is delivered by the
+    HUMAN_REPLY / yield_return paths, not here; but a top-level human item's REPORT (an approval answered
+    ``no``) reaches the director through no other path, so it counts."""
+    entries = list(task.get("entries") or ())
+    cursor = _observed_cursor(entries, role)
+    if cursor < 0:
+        return True
+    items = folded(task)
+    for r in entries[cursor + 1:]:
+        if r.get("action") not in ("REPORT", "BLOCKED"):
+            continue
+        it = items.get(r.get("item")) or {}
+        role_ = it.get("role")
+        if not role_ or role_ in director_roles:
+            continue
+        if role_ != HUMAN_ROLE:
+            return True
+        parent = items.get(it.get("parent")) if it.get("parent") else None
+        if not (parent and parent.get("role") in director_roles):
+            return True  # a top-level human item (e.g. approve-<key>) is not returned via yield_return
+    return False
 
 
 def _last_director_start(entries: Sequence[Mapping[str, Any]], role: str) -> int:

@@ -629,14 +629,14 @@ _REPORT = {
               "if there is nothing to do."),
     "drained": ("Judge the reports against the task's goal. End with one REPORT: `--close RESOLVED` when the "
                 "goal is met, `--items` for the work still needed, or `--close ABANDONED` when it cannot "
-                "be met."),
+                "be met." + " If nothing new is needed, post a summary-only REPORT that says what the task waits for (nothing is blocked here, so nothing is dropped)."),
     "stuck": ("End with one REPORT that settles the stopped route: `--retry KEY[,KEY]` runs a blocked item "
               "again as it is (it keeps its key and its dependants). Every blocked item you do not retry is "
               "dropped, with its dependants, when the REPORT is written: add replacement or fix items with "
-              "`--items`. Or `--close` the task."),
+              "`--items`. Or `--close` the task. A summary-only REPORT also ends your turn and still drops every blocked item you do not retry, with its dependants; it does not keep blocked work for a person."),
     "route_stop": ("Route only the stopped thread: add its next steps with `--items` under the same `parent`, "
-                   "`--retry KEY` a blocked item, or post a summary-only REPORT that holds it while the other "
-                   "items run. Every blocked item you do not retry is dropped with its dependants."),
+                   "`--retry KEY` a blocked item, or post a summary-only REPORT that ends your turn while the other "
+                   "items run. That REPORT does not hold a blocked item: every one you do not retry is dropped with its dependants."),
     "thread_reply": ("Answer the person in the thread: a summary-only REPORT is valid. Steps you add for it take "
                      "`parent` = the thread's key, so they stay in that thread. Do not `--close` unless asked."),
 }

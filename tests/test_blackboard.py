@@ -1028,8 +1028,15 @@ def test_a_text_only_director_report_answers_a_message_but_not_a_wake(engine):
     wid = engine.wake_director(tid, "planner", {"kind": "drained", "blocked": [], "basis_id": "x"})
     t = engine.get_blackboard_state(tid)
     assert t["entries"][-1]["id"] == wid and item_state(t, "planner") == "ready"
-    with pytest.raises(ItemRejected, match="text-only report answers a person's message only"):
-        engine.report_item(tid, "planner", "Nothing to add.", roles=ITEM_ROLES, author="claude-planner")
+    # a drained wake may wait (text-only): the task stays running, RESOLVED stays refused
+    with pytest.raises(ItemRejected, match="may not close"):
+        engine.report_item(tid, "planner", "Done.", roles=ITEM_ROLES, author="claude-planner", close="RESOLVED")
+    engine.report_item(tid, "planner", "Nothing new; waiting for the person.", roles=ITEM_ROLES,
+                       author="claude-planner")
+    t = engine.get_blackboard_state(tid)
+    assert item_state(t, "planner") == "done" and not t.get("closed")
+    # a drained wake that reopens: a real step still passes
+    engine.wake_director(tid, "planner", {"kind": "drained", "blocked": [], "basis_id": "y"})
     engine.report_item(tid, "planner", "Explore first.", roles=ITEM_ROLES, author="claude-planner",
                        items=[_it("explore")])
     assert item_state(engine.get_blackboard_state(tid), "planner") == "done"

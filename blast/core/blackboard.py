@@ -1760,11 +1760,14 @@ class BlackboardMixin:
         # a woken turn may hold (a summary-only REPORT) while other work still runs, or answer a
         # person's reply in a thread (docs/design/branch-routing-and-waterfall.md §3.3B, §3.3C)
         wake = cur.get("wake") or {}
-        holding = bool(wake) and (wake.get("kind") == "thread_reply" or BlackboardMixin._siblings_active(t, key))
+        # a drained / stuck wake may also end waiting: a text-only REPORT with nothing new to add; the task
+        # stays running and the planner is not woken again until new input arrives (t94)
+        holding = bool(wake) and (wake.get("kind") in ("thread_reply", "drained", "stuck")
+                                  or BlackboardMixin._siblings_active(t, key))
         if not (batch or retry or closing or answering or holding):
             raise ItemRejected(f"the report of director item {key!r} must carry items, retry or close "
                                f"(a text-only report answers a person's message only, or holds while "
-                               f"other items still run)")
+                               f"other items still run, or waits after a drained / stuck wake)")
         if (closing and closing[0] == "RESOLVED" and cur.get("wake") and not answering
                 and not BlackboardMixin._asked_since_wake(t, key)):
             raise ItemRejected(

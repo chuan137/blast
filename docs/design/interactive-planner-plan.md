@@ -86,3 +86,10 @@ uv run pytest tests/test_cli.py tests/test_server.py tests/test_dashboard.py
 uv run pytest tests/test_dashboard_js.py
 ```
 Plus end-to-end verification in an isolated sandbox using the `verify-blast` skill (CLI `bb show` + Dashboard Main Timeline + Right Timeline paired snapshot check across `N=0` empty task, drained interactive task, pure-discussion planner turn, and `auto=true` toggle).
+
+## t94: Observation cursor in `on_idle`
+
+| File | Change |
+|---|---|
+| `blast/harness/handlers.py` | `on_idle` wakes a `drained` / `stuck` task only if `has_unobserved_input`: a worker `REPORT` / `BLOCKED` newer than the director's last `ok` non-comment run start (`_observed_cursor`). A failed / timed-out / unfinished run does not advance the cursor; no prior run wakes as before. Branch `on_route_stop` / `unrouted_stops` still use `_last_director_start` (any outcome); the two cursors are not unified. A summary-only `REPORT` on a stuck wake ends the turn and still drops un-retried blocked items (existing implicit drop); it is not a hold. `start`, `over_budget`, `routes_done`, director-blocked and flow rows are unchanged; `HUMAN_REPLY` / `yield_return` keep their ready/resume path. |
+| `tests/test_handlers.py` | Scenario 6 replay (own drop → repeated scans `Wait`), new worker evidence wakes, failed run keeps input pending, mid-run report stays pending, over-budget still wakes. |

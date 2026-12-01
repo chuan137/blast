@@ -425,3 +425,138 @@ def test_closed_task_on_idle_does_not_wake():
     b = auto().planned().item("a").report("a")
     task = {"entries": b.entries, "director": b.director, "run": "closed"}
     assert isinstance(on_idle(task, role="planner"), Wait)
+
+
+# -- t94: observation cursor — no new worker input, no planner wake ----------------------------
+
+def _start(board, outcome="ok", key="planner"):
+    n = sum(1 for e in board.entries if e["kind"] == "event") + 1
+    sid = f"t1#{n}"
+    board.entries.append({"id": sid, "kind": "event", "action": "AGENT_STARTED", "item": key, "work": {}})
+    if outcome:
+        board.entries.append({"id": f"t1#{n + 1}", "kind": "event", "action": AGENT_FINISHED, "started": sid,
+                              "outcome": outcome, "cost_usd": 0.0})
+    return board
+
+
+
+
+def test_t94_drained_by_the_planners_own_drop_does_not_wake_again():
+    b = auto().item("planner", role="planner").item("impl", role="implementer").item("review", after=["impl"])
+    _start(b).report("planner")
+    b.add("DROP", keys=["impl", "review"], reason="not yet")
+    assert why_idle(b.task).kind == "drained"
+    for _ in range(3):  # repeated scans: still no wake
+        assert isinstance(fire(b), Wait)
+
+
+def test_t94_a_new_worker_report_or_block_wakes_after_the_planners_turn():
+    b = auto().planned().item("a")
+    _start(b).report("planner").report("a")
+    assert isinstance(fire(b), Wake)
+    b2 = auto().planned().item("a")
+    _start(b2).report("planner").blocked("a")
+    assert isinstance(fire(b2), Wake)
+
+
+def test_t94_a_report_before_the_planners_turn_is_observed():
+    b = auto().planned().item("a").report("a")
+    _start(b).report("planner")
+    assert isinstance(fire(b), Wait)
+
+
+def test_t94_a_failed_planner_run_does_not_consume_the_input():
+    b = auto().planned().item("a").report("a")
+    _start(b, outcome="error")
+    assert isinstance(fire(b), Wake)
+    b = auto().planned().item("a").report("a")
+    _start(b, outcome=None)  # started, never finished
+    assert isinstance(fire(b), Wake)
+
+
+def test_t94_a_report_landing_during_the_planners_run_stays_pending():
+    b = auto().planned().item("a")
+    _start(b, outcome=None)
+    b.report("a")
+    n = sum(1 for e in b.entries if e["kind"] == "event")
+    b.entries.append({"id": f"t1#{n + 1}", "kind": "event", "action": AGENT_FINISHED, "started": f"t1#{n}",
+                      "outcome": "ok", "cost_usd": 0.0})
+    b.report("planner")
+    assert isinstance(fire(b), Wake)
+
+
+def test_t94_over_budget_still_wakes_a_final_turn_without_new_input():
+    b = Board(max_cost_usd=1.0, auto=True).planned().item("a").report("a")
+    _start(b).report("planner").cost(2.0)
+    res = fire(b)
+    assert isinstance(res, Wake) and res.final
+
+
+def _approval(b, answer_next):
+    """approve-a: a top-level human item (mount_approval) answered; ``answer_next`` None is a ``no``."""
+    b.item("a", staged=True).item("approve-a", role="human", next={"yes": "a", "no": None})
+    return b.add("REPORT", item="approve-a", summary={"title": "no", "points": []}, next=answer_next,
+                 form={"approved": "no"})
+
+
+def test_t94_a_single_approval_answered_no_wakes_the_planner_exactly_once():
+    b = auto().planned()
+    _start(b)  # planner's last ok run, then the person answers
+    _approval(b, None)
+    res = fire(b)
+    assert isinstance(res, Wake) and res.why["kind"] == "stuck"
+    _start(b).report("planner")  # the planner took the turn
+    for _ in range(3):
+        assert isinstance(fire(b), Wait)
+
+
+def test_t94_a_yielded_human_child_does_not_wake_on_idle():
+    b = auto().item("planner", role="planner")
+    _start(b)
+    b.item("q", role="human", parent="planner").report("q")
+    b.report("planner")
+    for _ in range(3):
+        assert isinstance(fire(b), Wait)
+
+
+def test_t94_a_report_after_the_prompt_snapshot_is_left_for_the_next_turn():
+    b = auto().planned().item("a").item("b")
+    b.report("a")
+    _start(b).report("planner")   # snapshot boundary = this start; "a" was before it
+    assert isinstance(fire(b), Wait)
+    b.report("b")                 # appended after the snapshot
+    assert isinstance(fire(b), Wake)
+    _start(b).report("planner")   # the next turn takes it exactly once
+    for _ in range(3):
+        assert isinstance(fire(b), Wait)
+
+
+def test_t94_failed_start_then_retry_wakes_until_one_ok_turn_consumes_it():
+    b = auto().planned().item("a").report("a")
+    _start(b, outcome="timeout")
+    assert isinstance(fire(b), Wake)
+    _start(b, outcome="error")
+    assert isinstance(fire(b), Wake)   # nothing swallowed by the failures
+    _start(b).report("planner")
+    assert isinstance(fire(b), Wait)
+
+
+def test_t94_a_yield_return_arriving_during_the_run_does_not_add_a_wake():
+    b = auto().item("planner", role="planner")
+    _start(b, outcome=None)
+    sid = next(e["id"] for e in b.entries if e.get("action") == "AGENT_STARTED")
+    b.item("q", role="human", parent="planner").report("q")  # returned via yield_return
+    n = sum(1 for e in b.entries if e["kind"] == "event")
+    b.entries.append({"id": f"t1#{n + 1}", "kind": "event", "action": AGENT_FINISHED, "started": sid,
+                      "outcome": "ok", "cost_usd": 0.0})
+    b.report("planner")
+    for _ in range(3):
+        assert isinstance(fire(b), Wait)
+
+
+def test_t94_a_waiting_report_after_a_drained_wake_does_not_wake_again():
+    b = auto().planned().item("a").report("a")
+    assert isinstance(fire(b), Wake)
+    _start(b).report("planner")  # the planner's text-only waiting REPORT
+    for _ in range(5):
+        assert isinstance(fire(b), Wait)

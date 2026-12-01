@@ -1,6 +1,6 @@
 # Interactive Planner & Task Drive Mode
 
-Status: implemented on `main` (`t59`, `t64`). Unifies task-level conversation, interactive step-by-step planning, and autonomous driving into one model. Updates [work-item-forms.md](work-item-forms.md) §6.3, [board-messages-events.md](board-messages-events.md), and [item-threads.md](item-threads.md). Implementation plan: [interactive-planner-plan.md](interactive-planner-plan.md). Single-axis `run` (the `auto` setting is deleted), thread-root close/reopen rules, and branch-level `on_route_stop` from [branch-routing-and-waterfall.md](branch-routing-and-waterfall.md) (`t66`) are folded in below.
+Status: Core model implemented on `main` (`t59`, `t64`); §3.3 defines the board-derived event contract for Planner wakeups. Unifies task-level conversation, interactive step-by-step planning, and autonomous driving into one model. Updates [work-item-forms.md](work-item-forms.md) §6.3, [board-messages-events.md](board-messages-events.md), and [item-threads.md](item-threads.md). Implementation plan: [interactive-planner-plan.md](interactive-planner-plan.md). Single-axis `run` (the `auto` setting is deleted), thread-root close/reopen rules, and branch-level `on_route_stop` from [branch-routing-and-waterfall.md](branch-routing-and-waterfall.md) (`t66`) are folded in below.
 
 ---
 
@@ -31,8 +31,8 @@ There is no separate `auto` boolean (deleted in `t66`; a legacy `auto` on disk i
                │                                                 │
    director = none (Person-directed)                  director = planner (Directed, default)
    - Workers execute ready items and next chains      - Workers execute ready items
-   - On drain / block: Wait (never auto-close,        - On start / drain (non-done) / stuck:
-     never auto-replan; ask person what's next)         on_idle wakes the SAME planner
+   - On drain / block: Wait (never auto-close,        - On start, unseen worker result / stop,
+     never auto-replan; ask person what's next)         or over-budget: wake the SAME planner
    - A person's message puts the planner on duty      - On a branch stop while other threads
      (director none -> planner) and starts a turn       run: on_route_stop wakes it at once
    - Person can still bb add / bb resolve directly    - On routes_done, Wait for person to
@@ -80,7 +80,7 @@ Instead of minting `planner@init`, `planner@replan-2`, `planner@unblock-3`, a ta
      - **Dispatch and hand back**: `REPORT` with `--items` (a single step, or a fixed `next`+`staged` chain such as `impl → review`), `--retry`, or `--drop`. Workers execute under `run = running`; when they finish, `on_idle` returns `Wait` so the task stays open.
      - **Drive an adaptive multi-step loop without closing**: `blast bb yield --items '[...]'` (Blast's existing coroutine primitive). Yielded child items (`parent = planner`) execute under `run = running`; when they settle, the scheduler automatically resumes `planner` with `yield_return` **even when a person directs the task (`director: none`)**. The Planner can inspect results (e.g. a failed review), yield a fix + re-review round (bounded by per-turn `max_yields`), and when satisfied finish with a text-only `REPORT` (no `--close`) summarizing the result → `on_idle` returns `Wait` and the task stays open for the person to review, merge, or close.
      - **Ask or close**: `blast bb ask` for a structured decision card, or `REPORT --close` **only when the person asked to close the task** (or the task goal explicitly requested unattended closing).
-   - **Answering an autonomous `WAKE` (`why` turn)**: must carry `--items`, `--retry`, `--close`, or `yield` / `blast bb ask`, so an autonomous planner cannot spin without advancing the task. Exception: on a `route_stop` wake while sibling threads still run, a summary-only hold `REPORT` is accepted (the stop is seen, so it does not loop).
+   - **Answering an autonomous `WAKE` (`why` turn)**: a `drained` / `stuck` wake may end with a summary-only `REPORT` (no new work, no question, no close) stating what the task waits for (`blackboard.py:1765`). A `route_stop` wake may do so only when another worker item (non-director) is running, ready or waiting (`_siblings_active`, `blackboard.py:1766`); otherwise it must advance. The wake is then observed (§3.3 cursor), so the turn does not loop, and the task stays `running` until new input arrives. Advancing means `--items`, `--retry` or `--close` (`blackboard.py:1767`); `--drop` alone is not enough and only counts alongside one of them. A turn may also `yield` / `blast bb ask`. A summary-only `REPORT` only ends the turn; it is not a hold: on `stuck` / `route_stop`, blocked items not retried are still dropped with their dependants by the existing implicit rule (`blackboard.py:1803-1804`), so do not use the text to pretend to keep blocked work for a person. A woken turn still cannot `--close RESOLVED` on its own (next bullet); the final `over_budget` wake must close (below).
    - **Human-confirmed closing (engine rule)**: on a bare `WAKE` turn, `_check_director_report` refuses `REPORT --close RESOLVED` with an `ItemRejected` hint: yield a `blast bb ask` card so the person confirms, or add the next step (a task whose routes all reach `done` parks at `Wait` by itself). `--close RESOLVED` is accepted only when the turn answers a person's `HUMAN_REPLY`, or when a `human` ask card the planner yielded since its last `WAKE` was settled by the person. `BUDGET_LIMITED` and `ABANDONED` stay allowed on a woken turn.
    - **Per-turn `yields` counter**: because `planner` persists across the life of a task, its `yields` count resets on each new `HUMAN_REPLY` or `WAKE` turn so `max_yields` (default 5) bounds one turn's delegation loop rather than permanently capping a long-lived task.
    - **Final wake (`over_budget`)**: must close; on a bare final wake that is `--close BUDGET_LIMITED` (`RESOLVED` needs the person's confirmation, as above).
@@ -88,23 +88,33 @@ Instead of minting `planner@init`, `planner@replan-2`, `planner@unblock-3`, a ta
    - The `planner` item resumes its latest Claude session across both human messages and autonomous wakes while within `PLANNER_RESUME_WITHIN` (3600s), unless `fresh: true` was requested or the last run failed.
    - A person's message does **not** count toward `max_attempts` or the autonomous wake cap (`DEFAULT_LIMITS.directors = 10` applies only to consecutive `WAKE`s without an intervening human message).
 
-### 3.3 Unified `on_idle` Table (`harness/handlers.py`)
+### 3.3 Scheduler and Planner Coordination (`harness/scheduler.py`, `harness/handlers.py`)
 
-`on_idle` handles all tasks in one table; `_human_idle` is deleted.
+The scheduler is a **level-triggered reconciler for worker items** and an **event-triggered mailbox dispatcher for the Planner**. The Planner is not a resident process: it is one persistent board item and resumable session, run for one bounded turn when it has new input. The board remains the source of truth; the mailbox is derived from its append-only records, not held in scheduler memory.
 
-| `why.kind` | `flow` task | Person-directed (`director: none`) | Directed (`is_directed_task`) |
-|---|---|---|---|
-| `over_budget` | `Close(BUDGET_LIMITED)` | `Wait("Task reached cost cap; raise budget or close.")` | `Wake(role, over_budget, final=True)` (or `Close(BUDGET_LIMITED)` at wake cap) |
-| director `blocked` | — | `Wait("Director blocked; reply, retry, or drop.")` | `Wait("Director blocked; reply, retry, or drop.")` |
-| `stuck` (blocked worker or `dead_ends` or standing `challenges`) | `Wait` | `Wait("Blocked / needs decision; message planner or retry/drop.")` | `Wake(role, stuck)` |
-| `drained` and `routes_done` (explicit `next: "done"`, no `dead_ends`/`challenges`) | next flow step or `Close(RESOLVED)` | `Wait("All items done; review changes and close or add next step.")` | `Wait("All routes finished; review changes and close or add next step.")` |
-| `drained` (items done/dropped, no explicit `done`) | next flow step or `Close(RESOLVED)` | `Wait("All items done; message planner for next step or close.")` | `Wake(role, drained)` |
-| `start` (no items yet) | first flow items | `Wait("Ready; add an item or message planner to start.")` | `Wake(role, start)` |
+Two cursors exist and are not unified. The `on_idle` path (drained / stuck) uses `_observed_cursor`: the `AGENT_STARTED` index of the director's latest non-comment run that finished `outcome=ok`; a failed, timed-out or unfinished run does not advance it. A worker `REPORT` / `BLOCKED` after that cursor is new input. The branch path (`on_route_stop` / `unrouted_stops`) still uses `_last_director_start`, the latest non-comment director `AGENT_STARTED` regardless of outcome. Human input after the cursor is new input. A start wake has no prior cursor; an over-budget wake is a finalization exception. On a turn start, the Planner receives the board state through that point. Inputs appended while it runs remain pending for a subsequent turn; they are not lost or treated as already observed.
+
+| Input / condition | Delivery | Result |
+|---|---|---|
+| Person sends a task-level message to the Planner | `HUMAN_REPLY` makes the director item ready; if it is already running, the reply queues and runs after the active turn | One reply turn; no additional `WAKE` for the same reply |
+| Person answers a yielded `human` item | `ready()` resumes the yielding Planner with `yield_return` | One continuation turn; no additional `WAKE` for the same answer |
+| New worker `REPORT` / `BLOCKED` makes the task drained or stuck | `on_idle` emits `WAKE` only if the relevant terminal record is newer than the Planner's observation cursor | Planner processes unseen worker evidence |
+| New branch stop while other items are still running | `on_route_stop` emits `WAKE` for the unseen stop, keyed by its `basis_id` | Planner routes that branch without waiting for whole-task drain |
+| No new input; same drained / stuck state remains | No planner wake | Task waits for a person or for new worker evidence |
+| Directed task starts with no work | `on_idle` emits `WAKE(start)` | Planner plans the first step |
+| Task exceeds its budget | `on_idle` emits the bounded final `WAKE(over_budget)` | Planner closes with the budget outcome, subject to the existing wake cap |
+| All routes explicitly reach `done` | `on_idle` returns `Wait` | Person reviews changes and decides whether to close |
+| Director item is blocked | `on_idle` returns `Wait` | Person replies, retries, or drops it |
+| Flow task | Existing deterministic `_flow_idle` behavior | Flow progression is unchanged |
 
 Key invariants:
+- **A planner turn must be justified by an input not yet observed.** Repeated scans of an unchanged board do not create turns. In particular, a `drained` state caused by the Planner dropping an item is not new worker evidence and must not trigger another planning turn.
+- **Every human input has one delivery path.** A task message and a yielded-question answer use their existing ready/resume paths; the idle reconciler must not manufacture a duplicate wake for them. If a message arrives during a live planner turn, it remains queued for the next turn.
+- **Wake scope follows input scope.** Dropping one worker item does not pause or hold the whole task; a summary-only `REPORT` while the task waits ends the planner turn and does not keep blocked items (they are dropped unless retried). `run` stays `running`; if there is no new planner input and no runnable work, the task waits for the person.
+- **Worker readiness stays level-triggered.** Ready items are still derived from the board on each scan, so crash recovery and dependency scheduling do not depend on an in-memory queue.
 - **No task silently auto-closes `RESOLVED` on `routes_done`.** Worktree branches are never merged automatically, so closing is always an explicit decision: a person clicking Close / running `bb resolve`, a `planner --close` requested by the person, or a deterministic `flow`.
-- **A person-directed task never wakes the planner on `on_idle`**, yet still supports multi-step driving on demand: a fixed `next` chain runs via the harness and parks at `Wait`, and an adaptive loop runs via `planner` calling `blast bb yield` after a person's message.
-- **A directed task wakes the planner on `start`, non-done `drained`, `stuck`, and `over_budget`**, and parks at `Wait` once `routes_done` is reached (zero extra Opus cost just to ask "are we done?").
+- **Person-directed tasks do not get unsolicited planner turns.** A fixed `next` chain runs via the harness and parks at `Wait`; an adaptive loop runs after a person's message via `blast bb yield`.
+- **Duplicate notifications are idempotent.** Branch notifications use the terminal record as `basis_id`; each Planner turn's start record defines the board snapshot it is responsible for observing.
 
 #### Branch-level wake (`on_route_stop`, `handlers.unrouted_stops`)
 
@@ -203,6 +213,12 @@ Docked at #item-dock — Running, directed (`run: running`):
 ### Scenario 5: Pure manual CLI task (`N = 0` planner turns)
 - User runs `blast bb add --new "Fix README" --role implementer --running` (`director: none`), worker finishes (`Wait`), user runs `blast bb resolve t61 --summary "Fixed"`.
 - `planner` item is never created; `$0.00` planner spend; Right Timeline shows `1/1 done`.
+
+### Scenario 6: Stop one work item and wait for direction
+- The Planner receives *"Don't implement yet"* and drops `impl`; a dependent `review` is also dropped because it cannot run without `impl`.
+- The task is now drained, but there is no worker result newer than the Planner turn that made this change. Repeated scheduler scans return `Wait`; they do not wake the Planner just because the board remains drained.
+- `run` stays `running`; this is not a task-level pause or hold. The user can message the Planner with the next instruction, and that reply starts a turn through the normal `HUMAN_REPLY` path.
+- If another worker later reports new evidence, that new record can wake the Planner even though the task was already drained.
 
 ---
 
