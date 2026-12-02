@@ -31,6 +31,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb ref      t12 | t12.3 | t12#2 | e_... | refs/<task>/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast mem stale | retire ID | replace ID TEXT
+    blast code log|show|blame|diff|grep ...      read-only git (every argument checked)
     blast project init ID [--root DIR] [--repo R ...]
     blast set --project [--lang LANG | --unset-lang] [--env NAME=VALUE | --unset-env NAME | --show-env]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...]
@@ -90,7 +91,7 @@ from ..core import (
     headline,
     normalize_tags,
 )
-from . import style
+from . import code, style
 from ..agents.prompting import (
     after_lines, declaration_lines, item_line, item_work, ref_text, retry_lines,
     diff_line, step_gits, summary_lines, task_total, total_line,
@@ -3354,6 +3355,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_status.add_argument("--blast-home", help="BLAST_HOME to check against")
     sp_status.set_defaults(fn=cmd_setup_claude, no_engine=True, status=True, off=False, skill=False, pin_project=None)
 
+    sub.add_parser("code", help="read-only git: log|show|blame|diff|grep (arguments checked one by one)")
+
     from .learn import add_parsers as add_learn_parsers
     add_learn_parsers(sub, common)
     from .wrap import add_parsers as add_wrap_parsers
@@ -3424,6 +3427,9 @@ def _refuse_in_item_run(args) -> None:
 def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None) -> int:
     global _stdin_used
     _stdin_used = False
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["code"]:  # its own allow list reads every argument; argparse would eat some
+        return code.main(argv[1:])
     args = build_parser().parse_args(argv)
     if getattr(args, "is_hook", False):
         # Hooks must never break the agent session: fail open, silently.

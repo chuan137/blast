@@ -16,9 +16,19 @@ from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, PLANNER, REVI
 from blast.agents import roles, runner
 from blast.agents.runner import RunContext, _wait
 from blast.agents.runtimes import CLAUDE, CLAUDE_MODELS, ISOLATION, ClaudeRuntime, runtime_for
+from blast.agents.skills import role_plugin, skill_settings
 from blast.reviewer import role as reviewer_role
 
-LEGACY_ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
+LEGACY_ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]
+
+
+def _skill_args(ctx: RunContext, hook: Dict[str, object], tools: str):
+    """The role-skill arguments added since: (--plugin-dir.., settings, tools)."""
+    plugin = role_plugin(ctx.home, ctx.project, ctx.task, ctx.role)
+    settings = json.dumps({**hook, **skill_settings(ctx.cwd)})
+    if plugin is None:
+        return [], settings, tools
+    return ["--plugin-dir", str(plugin)], settings, f"{tools},Skill"
 
 
 # -- the pre-adapter code ---------------------------------------------------------------
@@ -33,11 +43,13 @@ def _legacy_claude_command(ctx: RunContext, *, role: str, prompt: str, system: s
                            allowed: List[str], model: Optional[str], claude_bin: str = "claude",
                            hook: Optional[Dict[str, object]] = None,
                            max_budget_usd: Optional[float] = None) -> List[str]:
+    plugin_args, settings, tools = _skill_args(ctx, hook or _legacy_hook_settings(role), tools)
     cmd = [
         claude_bin, "-p", prompt,
         "--output-format", "json",
         *LEGACY_ISOLATION,
-        "--settings", json.dumps(hook or _legacy_hook_settings(role)),
+        *plugin_args,
+        "--settings", settings,
         "--tools", tools,
         "--allowed-tools", *allowed,
         "--permission-mode", "dontAsk",
@@ -59,12 +71,14 @@ def _legacy_reviewer_hook() -> Dict[str, object]:
 
 def _legacy_reviewer_build_command(ctx: RunContext, model: Optional[str] = None,
                                    claude_bin: str = "claude") -> List[str]:
+    plugin_args, settings, tools = _skill_args(ctx, _legacy_reviewer_hook(), reviewer_role.TOOLS)
     cmd = [
         claude_bin, "-p", reviewer_role.reviewer_prompt(ctx),
         "--output-format", "json",
         *LEGACY_ISOLATION,
-        "--settings", json.dumps(_legacy_reviewer_hook()),
-        "--tools", reviewer_role.TOOLS,
+        *plugin_args,
+        "--settings", settings,
+        "--tools", tools,
         "--allowed-tools", *reviewer_role.ALLOWED,
         "--permission-mode", "dontAsk",
         "--append-system-prompt", reviewer_role.system_prompt(ctx),
@@ -157,8 +171,10 @@ def test_claude_command_golden():
     ctx = _ctx(PLANNER, _item_work(PLANNER), resume=False)
     cmd = roles.claude_command(ctx, role=PLANNER, prompt="P", system="S", tools="Bash,Read", allowed=["Read"],
                                model="opus", hook={"h": 1}, max_budget_usd=0.5)
-    assert cmd == ["claude", "-p", "P", "--output-format", "json", *LEGACY_ISOLATION, "--settings", '{"h": 1}',
-                   "--tools", "Bash,Read", "--allowed-tools", "Read", "--permission-mode", "dontAsk",
+    plugin_args, settings, tools = _skill_args(ctx, {"h": 1}, "Bash,Read")
+    assert plugin_args and tools == "Bash,Read,Skill"
+    assert cmd == ["claude", "-p", "P", "--output-format", "json", *LEGACY_ISOLATION, *plugin_args,
+                   "--settings", settings, "--tools", tools, "--allowed-tools", "Read", "--permission-mode", "dontAsk",
                    "--append-system-prompt", "S", "--session-id", "sid", "--model", "opus",
                    "--max-budget-usd", "0.5"]
 

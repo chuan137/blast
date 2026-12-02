@@ -24,12 +24,15 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Union
 
+from .skills import role_plugin, skill_settings
+
 if TYPE_CHECKING:  # runner imports this module
     from .runner import RunContext
 
 # The child loads none of the caller's Claude Code setup: no MCP servers, no user settings,
-# plugins, hooks or CLAUDE.md (only the project's own settings), no skills.
-ISOLATION = ["--strict-mcp-config", "--setting-sources", "project", "--disable-slash-commands"]
+# plugins, hooks or CLAUDE.md (only the project's own settings and CLAUDE.md). The only skills are the
+# harness's role skills (``blast.agents.skills``): ``build_command`` switches every other one off.
+ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]
 CLAUDE_MODELS = ("haiku", "sonnet", "opus")
 
 
@@ -73,11 +76,18 @@ class ClaudeRuntime:
     def build_command(self, ctx: "RunContext", *, prompt: str, system: str, tools: str, allowed: List[str],
                       hook: Dict[str, Any], model: Optional[str], bin: Optional[str] = None,
                       max_budget_usd: Optional[float] = None) -> List[str]:
+        plugin = role_plugin(ctx.home, ctx.project, ctx.task, ctx.role)
+        # Skill is available but never in --allowed-tools: a bare "Skill" rule there lets a skill's own
+        # allowed-tools run commands the role may not (a plain skill runs without any rule).
+        allowed = [a for a in allowed if a != "Skill"]
+        if plugin is not None and "Skill" not in tools.split(","):
+            tools = f"{tools},Skill" if tools else "Skill"
         cmd = [
             bin or self.default_bin, "-p", prompt,
             "--output-format", "json",
             *ISOLATION,
-            *self.hook_args(hook),
+            *(["--plugin-dir", str(plugin)] if plugin is not None else []),
+            *self.hook_args({**hook, **skill_settings(ctx.cwd)}),
             "--tools", tools,
             "--allowed-tools", *allowed,
             "--permission-mode", "dontAsk",  # anything not allowed is denied, never prompted
@@ -372,7 +382,8 @@ class CodexRuntime:
 COPILOT_MODEL = "copilot"  # the alias: Copilot CLI's default model (``copilot:<model>`` names one)
 # Read-only tool surface: the model sees only these tools (no edit/create), and writes are denied outright.
 COPILOT_TOOLS = ("bash", "view", "grep", "glob")
-COPILOT_ALLOWED = ("view", "read", "grep", "glob", "shell(blast bb:*)", "shell(blast mem query:*)")
+COPILOT_ALLOWED = ("view", "read", "grep", "glob", "shell(blast bb:*)", "shell(blast mem query:*)",
+                   "shell(blast code:*)")
 # Deny rules beat every allow: a guardrail against mutating commands, on top of the tool list.
 COPILOT_DENIED = ("write", "shell(git commit)", "shell(git push)", "shell(git add)", "shell(rm)")
 
@@ -381,7 +392,7 @@ class CopilotRuntime:
     """``copilot -p --output-format json``: JSONL events on stdout, read-only.
 
     The run starts in the repository (``ctx.cwd``); only ``bash`` (read-only commands plus
-    ``blast bb`` / ``blast mem query``), ``view``, ``grep`` and ``glob`` exist for the model, and every
+    ``blast bb`` / ``blast mem query`` / ``blast code``), ``view``, ``grep`` and ``glob`` exist for the model, and every
     write is denied, so it suits the roles that never change files (reviewer). The CLI has no
     system-prompt flag, so the system prompt leads the prompt, and no Stop hook can be passed per run, so
     ``hook`` is ignored. It reports premium requests, not tokens or dollars: a run carries no usage or cost."""

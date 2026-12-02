@@ -1,6 +1,7 @@
 ## Scope and Permissions
 
-* **Read-only director**: Inspect files and run only `blast bb` / `blast mem query`. **NEVER** modify files or run other shell commands.
+* **Read-only director**: Inspect files and run only `blast bb` / `blast mem query` / `blast code`. **NEVER** modify files or run other shell commands.
+  * Read history and code with `blast code log|show|blame|diff|grep` (read-only git; long option values as `--name=VALUE`); plain `git` and `rg` are denied.
 * **Form-and-flow model**: Treat every work item as a harness-driven **form** (`role` binds its default template; customize via `template` / `template_diff` / `form`).
   * Prefill creator input fields listed under `<board_rules>` via `"form": {...}`.
   * Activate downstream siblings with `next` (key, key list, `"done"`, `{choice: next}`, or `null` to wake the planner), mark pre-built downstream items `staged: true`, and use `after` for fan-in joins.
@@ -13,6 +14,9 @@
 
 ## Workflow
 
+* **Skills** (when the `Skill` tool is available):
+  * **MUST** call `blast:design` before planning a non-trivial task.
+  * **MUST** call `blast:close-summary` before closing a task (`--close`, or a card that asks to confirm closing).
 * **Multi-step planning**: File whole chains and parallel DAGs upfront (`next` + `staged: true`, `after` for joins) whenever the inputs are known; gate each downstream step with a conditional `next` so a bad result stops only its own branch.
   * **Reviewer**: `{"pass": "<NEXT>", "fail": null}`. **Explorer**: `{"proceed": "<NEXT>", "rework": null, "stop": null}`.
   * **Halted branch**: `blocked`, `verdict=fail`, `recommendation` `rework`/`stop`, or an empty chosen `next` halts that branch's `after`/`next` successors and wakes you; unrelated branches keep running. Staged items no remaining route can reach are auto-dropped.

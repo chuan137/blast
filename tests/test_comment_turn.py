@@ -38,7 +38,8 @@ def test_comment_command_is_read_only_capped_and_never_reports(spec):
     cmd = spec().command(comment_ctx())
     assert cmd[:2] == ["claude", "-p"] and flag(cmd, "--output-format") == "json"
     assert all(a in cmd for a in ISOLATION)
-    assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob" and flag(cmd, "--permission-mode") == "dontAsk"
+    tools = "Bash,Read,Grep,Glob" + (",Skill" if "--plugin-dir" in cmd else "")  # only the planner has skills
+    assert flag(cmd, "--tools") == tools and flag(cmd, "--permission-mode") == "dontAsk"
     i = cmd.index("--allowed-tools")
     allowed = cmd[i + 1:i + 1 + len(COMMENT_ALLOWED)]
     assert allowed == COMMENT_ALLOWED and not any("report" in a for a in allowed)
