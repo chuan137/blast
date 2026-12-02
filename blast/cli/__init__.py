@@ -9,8 +9,8 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb link [TASK] [--blocks T] [--part-of T] [--relates T] [--unlink TYPE=T]   typed task links
     blast bb declare TITLE [--goal ...] [--constraint ...] [--ref REF] [--tag ...] [--running [--max-cost 5]]
                      [--flow NAME] [--approve none|writes|all]
-    blast bb resolve  [TASK] --summary TITLE [--point ...] --learning ... [--outcome RESOLVED] [--attach TEXT|@FILE]
-    blast bb report   [TASK] [--item KEY] --summary TITLE [--point ...] [--ref REF] [--attach TEXT|@FILE]  end a work item (REPORT)
+    blast bb resolve  [TASK] --summary TITLE [--point ...] --learning ... [--outcome RESOLVED] [--attach TEXT|@FILE|-]
+    blast bb report   [TASK] [--item KEY] --summary TITLE [--point ...] [--ref REF] [--attach TEXT|@FILE|-]  end a work item (REPORT)
     blast bb report   [TASK] [--item KEY] --blocked --reason TEXT         it cannot be met (BLOCKED)
     blast bb report   [TASK] [--item KEY] --ask TEXT                      a person's answer would unblock it (yields a human item)
     blast bb report   [TASK] [--item KEY] --summary TITLE [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
@@ -52,11 +52,14 @@ command needs follow it; every other word is a KEY. Without KEY, reply/approve/r
 the task's only item waiting on a person. Messages are
 numbered per task (t12.3); events (task updates, runs) separately (t12#2).
 --summary is a message's title (one line, max 160 chars), shown in bounded reads; each --point
-adds one bullet (max 300 chars, 1500 in all). A multi-line --summary (or @file) splits: line 1 is the
-title, every other non-empty line a point. Longer material goes in --attach.
+adds one bullet (max 300 chars, 1500 in all). An agent item's REPORT is held to 300 chars in all
+(title and points). A multi-line --summary (or @file) splits: line 1 is the title, every other
+non-empty line a point. Long content goes in a form field or --attach, never through /tmp.
 --ref takes shorthand, typed at the write: t12 (task), t12.3 (record), e_... (memory), https://...
 (url), a path (file), pr:128, commit:SHA; a relation prefix such as follow-up:t46 or spec:docs/x.md.
-Text options accept a literal, "-" for stdin, or "@path" to read a file.
+Text options accept a literal, "-" for stdin (one argument per call), or "@path" to read a file;
+--attach - and --field NAME=- read stdin too. A long --field text for a field that takes a file is
+saved as refs/<task>/<key>-<n>-<NAME>.md by itself.
 Author defaults to $BLAST_AUTHOR (else "agent"): the agent that decides or resolves signs it.
 A running task (--running, alias --auto) runs work items (docs/design/work-items.md):
 records on the task (ITEM, REPORT, BLOCKED, ...) that the scheduler starts when they are ready.
@@ -102,7 +105,7 @@ from ..core.common import (
     TITLE_MAX_CHARS, file_ref, parse_ref, split_summary, summary_of, summary_title, task_label,
     validate_constraints, validate_goal, validate_summary, validate_title,
 )
-from ..core.forms import accepts_file, file_value, type_label
+from ..core.forms import accepts_file, file_value, text_too_long, type_label
 from ..core.runs import pair_runs
 from ..core.common import TASK_APPROVE_MODES
 from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, TIERS
@@ -160,12 +163,27 @@ class CliError(Exception):
 
 # --------------------------------------------------------------------------- helpers
 
+_stdin_used = False  # reset by main(): one argument of a call may read stdin
+
+
+def _read_stdin() -> str:
+    global _stdin_used
+    if _stdin_used:
+        raise CliError("only one argument of a call may read stdin (-): pass the others inline or as @FILE")
+    _stdin_used = True
+    return sys.stdin.read()
+
+
+class _Inline(str):
+    """An ``--attach`` value read from stdin: always text, never a path."""
+
+
 def _text(value: Optional[str]) -> Optional[str]:
     """Literal text, '-' for stdin, or '@path' for a file."""
     if value is None:
         return None
     if value == "-":
-        return sys.stdin.read()
+        return _read_stdin()
     if value.startswith("@") and len(value) > 1:
         p = Path(value[1:]).expanduser()
         try:
@@ -588,7 +606,9 @@ def _is_attach_file(item: str) -> tuple[bool, Optional[Path]]:
     """Classify a ``--attach`` value:
     - ``@<path>``: always a file path (missing file raises CliError).
     - bare existing file path (legacy compatibility): treated as a file path.
-    - otherwise: inline text saved as ``refs/<task>/<entry>-handoff.md``."""
+    - otherwise (and ``-``, read from stdin): inline text saved as ``refs/<task>/<entry>-handoff.md``."""
+    if isinstance(item, _Inline):
+        return False, None
     if item.startswith("@"):
         return True, Path(item[1:]).expanduser().resolve()
     if "\n" not in item and len(item) <= 512:
@@ -1510,6 +1530,11 @@ def _attacher(eng: BlastEngine, args, suffix: str = "note") -> tuple:
     (saved as ``refs/<task>/<entry id>-<suffix>.md``)."""
     copied_rels: List[str] = []
     items = list(args.attach or [])
+    for i, raw in enumerate(items):
+        if raw == "-":  # read now, before the board lock
+            items[i] = _Inline(_read_stdin())
+            if not items[i].strip():
+                raise CliError("--attach -: stdin is empty")
 
     def attach(msg_id: str) -> List[Dict[str, str]]:  # under the board lock, once the id is assigned
         rels, copied = _attach(eng, msg_id, items, suffix=suffix)
@@ -1656,8 +1681,10 @@ def _form_arg(args) -> Dict[str, Any]:
         if not eq or not name.strip():
             raise CliError(f"--field {pair!r}: write NAME=VALUE")
         v: Any = value
-        if value.startswith("@") and len(value) > 1:
-            form[name.strip()] = _text(value)  # file content verbatim, never JSON-parsed
+        if value == "-" or (value.startswith("@") and len(value) > 1):
+            form[name.strip()] = _text(value)  # stdin or file content verbatim, never JSON-parsed
+            if value == "-" and not form[name.strip()].strip():
+                raise CliError(f"--field {name.strip()}=-: stdin is empty")
             continue
         if value.startswith(("[", "{")) or re.fullmatch(r"-?\d+(\.\d+)?", value):
             try:
@@ -1668,42 +1695,57 @@ def _form_arg(args) -> Dict[str, Any]:
     return form
 
 
-def _save_field_files(eng: BlastEngine, tid: str, key: str, args) -> Dict[str, str]:
-    """Keep a copy of each ``--field NAME=@PATH`` file as ``refs/<task>/<key>-<n>-<NAME>.md`` (n = the
-    item's run number, as in ``-<n>-prompt.md``), so a shared draft path another task overwrites loses
-    nothing. A retry is a new run, so it never overwrites an earlier attempt's copy. Returns
-    ``{NAME: refs path}``."""
-    pairs = [(p.partition("=")[0].strip(), p.partition("=")[2]) for p in getattr(args, "field", None) or []]
-    files = [(n, v) for n, v in pairs if n and v.startswith("@") and len(v) > 1]
-    if not files:
-        return {}
-    entries = eng.get_blackboard_state()["tasks"][tid]["entries"]
-    n = max(1, sum(1 for e in entries if e.get("action") == "AGENT_STARTED" and e.get("item") == key))
-    base = key.replace("/", "_")
-    saved: Dict[str, str] = {}
-    for name, value in files:
-        text = _text(value) or ""
-        rel = f"refs/{tid}/{base}-{n}-{name.replace('/', '_')}.md"
-        path = eng.resolve_ref_path(rel)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        saved[name] = rel
-    return saved
-
-
-def _file_fields(eng: BlastEngine, tid: str, key: str, form: Dict[str, Any], saved: Mapping[str, str]) -> None:
-    """A ``--field NAME=@PATH`` whose field accepts a file (a union with a ``file`` variant) stores the
-    refs copy, not the content."""
-    if not saved:
-        return
+def _report_fields(eng: BlastEngine, tid: str, key: str) -> Dict[str, Field]:
+    """The fields of the item's report form by name ({} when it has none)."""
     item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     try:
         schema = report_schema(item, eng.fleet().templates()) if item is not None else None
     except ItemRejected:
         schema = None
-    by_name = {f.name: f for f in schema or ()}
+    return {f.name: f for f in schema or ()}
+
+
+def _save_field_files(eng: BlastEngine, tid: str, key: str, args, form: Mapping[str, Any],
+                      fields: Mapping[str, Field], created: List[str]) -> Dict[str, str]:
+    """Keep as ``refs/<task>/<key>-<n>-<NAME>.md`` (n = the item's run number, as in ``-<n>-prompt.md``)
+    each ``--field`` read from ``@PATH`` or stdin (``-``), and each inline text too long for a field that
+    accepts a file; a shared draft path another task overwrites then loses nothing. A retry is a new run,
+    so it never overwrites an earlier attempt's copy. Returns ``{NAME: refs path}``; ``created`` gets the
+    paths that did not exist before."""
+    wanted: Dict[str, str] = {}
+    for pair in getattr(args, "field", None) or []:
+        name, _, value = pair.partition("=")
+        name = name.strip()
+        text = form.get(name)
+        if not name or not isinstance(text, str):
+            continue
+        read = value == "-" or (value.startswith("@") and len(value) > 1)
+        if read or (name in fields and text_too_long(fields[name], text)):
+            wanted[name] = text
+        else:
+            wanted.pop(name, None)  # a later --field of the same name wins
+    if not wanted:
+        return {}
+    entries = eng.get_blackboard_state()["tasks"][tid]["entries"]
+    n = max(1, sum(1 for e in entries if e.get("action") == "AGENT_STARTED" and e.get("item") == key))
+    base = key.replace("/", "_")
+    saved: Dict[str, str] = {}
+    for name, text in wanted.items():
+        rel = f"refs/{tid}/{base}-{n}-{name.replace('/', '_')}.md"
+        path = eng.resolve_ref_path(rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            created.append(rel)
+        path.write_text(text, encoding="utf-8")
+        saved[name] = rel
+    return saved
+
+
+def _file_fields(form: Dict[str, Any], fields: Mapping[str, Field], saved: Mapping[str, str]) -> None:
+    """A saved value whose field accepts a file (a union with a ``file`` variant) stores the refs copy,
+    not the content."""
     for name, rel in saved.items():
-        if name in by_name and accepts_file(by_name[name]):
+        if name in fields and accepts_file(fields[name]):
             form[name] = file_value(rel)
 
 
@@ -1931,8 +1973,6 @@ def cmd_report(args, eng):
     if args.reason is not None:
         raise CliError("--reason goes with --blocked; a REPORT says what was done in --summary")
     form = _form_arg(args)
-    _file_fields(eng, tid, key, form, _save_field_files(eng, tid, key, args))
-    _fill_tests_from_ref(eng, tid, key, form)
     text = _text(args.summary)
     if not (text or "").strip():
         raise CliError("blast bb report needs --summary TITLE (or --blocked --reason ... when the item cannot be met)")
@@ -1954,6 +1994,10 @@ def cmd_report(args, eng):
         _learning_source(close_learnings, tid, key or os.environ.get("BLAST_ITEM"))
     close = {"outcome": args.close, "learnings": close_learnings or None} if args.close else None
     attach, copied = _attacher(eng, args, "handoff")
+    # saved last, after every argument that can refuse the call was read
+    fields = _report_fields(eng, tid, key)
+    _file_fields(form, fields, _save_field_files(eng, tid, key, args, form, fields, copied))
+    _fill_tests_from_ref(eng, tid, key, form)
     try:
         eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
                               retry=_split_ids(args.retry), close=close, refs=_refs(eng, args.ref),
@@ -2856,14 +2900,15 @@ def build_parser() -> argparse.ArgumentParser:
                         help="the summary's title: one line, max 160 chars (text, -, or @file; a multi-line "
                              "text splits: line 1 the title, the other lines points)")
         sp.add_argument("--point", action="append", metavar="TEXT",
-                        help="one point of the summary (repeatable; max 300 chars each, 1500 with the title)")
+                        help="one point of the summary (repeatable; max 300 chars each, 1500 with the title; "
+                             "an agent item's REPORT: 300 with the title)")
         sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
 
     def record_opts(sp):
         write_opts(sp)
-        sp.add_argument("--attach", action="append", metavar="TEXT|@FILE",
-                        help="attach inline markdown text (saved as refs/<task>/<entry>-handoff.md) or a file via @<path> (repeatable)")
+        sp.add_argument("--attach", action="append", metavar="TEXT|@FILE|-",
+                        help="attach markdown text, inline or - for stdin (saved as refs/<task>/<entry>-handoff.md), or a file via @<path> (repeatable)")
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
 
@@ -2940,14 +2985,14 @@ def build_parser() -> argparse.ArgumentParser:
                        help="end a work item: submit its filled form as a REPORT, or --blocked")
     write_opts(sp, summary_required=False)
     sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
-    sp.add_argument("--attach", action="append", metavar="TEXT|@FILE",
-                    help="attach inline markdown text (saved as refs/<task>/<entry>-handoff.md) or a file via @<path> (repeatable)")
+    sp.add_argument("--attach", action="append", metavar="TEXT|@FILE|-",
+                    help="attach markdown text, inline or - for stdin (saved as refs/<task>/<entry>-handoff.md), or a file via @<path> (repeatable)")
     sp.add_argument("--blocked", action="store_true",
                     help="the goal cannot be met: write BLOCKED with --reason instead of a REPORT")
     sp.add_argument("--reason", help="with --blocked: why, the summary's title (text, -, or @file); --point adds details")
-    sp.add_argument("--field", action="append", metavar="NAME=VALUE|@FILE",
-                    help="fill a field of the item's form (repeatable); NAME=@FILE reads the file verbatim "
-                         "(long markdown, no shell escaping); summary, refs and the role's fields")
+    sp.add_argument("--field", action="append", metavar="NAME=VALUE|@FILE|-",
+                    help="fill a field of the item's form (repeatable); NAME=- reads stdin, NAME=@FILE a file, both "
+                         "verbatim; long text for a field that takes a file is saved under refs/ by itself")
     sp.add_argument("--form-json", metavar="JSON|@FILE|-", help="the form as a JSON object {field: value}")
     sp.add_argument("--next", help="which sibling runs next: a key, keys separated by commas, `done`, or '' for nobody "
                                    "(default: the creator's prefilled next)")
@@ -3377,6 +3422,8 @@ def _refuse_in_item_run(args) -> None:
 
 
 def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None) -> int:
+    global _stdin_used
+    _stdin_used = False
     args = build_parser().parse_args(argv)
     if getattr(args, "is_hook", False):
         # Hooks must never break the agent session: fail open, silently.

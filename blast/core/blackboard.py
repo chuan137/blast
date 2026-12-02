@@ -28,6 +28,7 @@ from .common import (
     TASK_PREFIX,
     TASK_UPDATED,
     LINK_TYPES,
+    REPORT_SUMMARY_MAX_CHARS,
     SUMMARY_MAX_CHARS,
     apply_task_changes,
     file_ref,
@@ -1509,6 +1510,13 @@ class BlackboardMixin:
             traits = roles.get(item.role) if item.role else RoleTraits()
             if traits is None:
                 raise ItemRejected(f"item {key!r} has unknown role {item.role!r}")
+            if item.role not in (None, HUMAN_ROLE):  # an agent's REPORT: a short summary, never cut for it
+                try:
+                    validate_summary(summary, max_total=REPORT_SUMMARY_MAX_CHARS)
+                except ValueError as e:
+                    raise ItemRejected(f"item {key!r}: an agent REPORT's title and points together are at most "
+                                       f"{REPORT_SUMMARY_MAX_CHARS} chars: {e}. Move long content to --attach - "
+                                       f"or --field NAME=-")
             directs = bool(traits.directs)
             has_next = next_ is not None or item.next is not None
             enveloped = (item.role is not None or has_next or form is not None

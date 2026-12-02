@@ -2,7 +2,8 @@
 
 * **Preset environment**: Omit task, item, and `--author` flags on `blast bb` commands; `BLAST_TASK`, `BLAST_AUTHOR`, `BLAST_ITEM`, and `BLAST_HOME` are preset.
 * **Standalone writes**: End each turn with one standalone `blast bb` write command.
-  * **NEVER** chain write commands with `;`, `&&`, `|`, heredocs, or trailing `echo` (chaining fails permission checks).
+  * **NEVER** chain write commands with `;`, `&&`, `|`, or trailing `echo` (chaining fails permission checks).
+  * A quoted heredoc (`<<'EOF'`) feeding that one command's `-` argument is not chaining and is allowed.
   * **NEVER** write progress entries.
 
 ## Read Context
@@ -53,7 +54,11 @@ blast bb ask "<QUESTION>"
 
 ## Output Contract
 
-* **Summary (`--summary` / `--point`)**: Pass required one-line `--summary "<TITLE>"` (`max 160 chars`, direct takeaway) and repeatable `--point "<TEXT>"` (one detail: why, evidence, remaining work).
+* **Short summary, long content elsewhere**: A `REPORT` summary (title plus all points) is at most `300 chars`; long content goes in a form field or `--attach`, never through `/tmp`.
+  * An over-long summary is refused, never cut. `checkpoint`, `resolve`, `reply`, `drop` and `--blocked --reason` allow `1500 chars`.
+  * Pass long text quoted inline, or on stdin with `--field <NAME>=-` / `--attach -` (one `-` per call); the board saves it under `refs/`.
+
+* **Summary (`--summary` / `--point`)**: Pass required one-line `--summary "<TITLE>"` (`max 160 chars`, direct takeaway) and repeatable `--point "<TEXT>"` (one detail: why, evidence, remaining work; each `max 300 chars`).
   * **NEVER** repeat item title, role, state, record id, or author in `--summary`.
   * **NEVER** put lists in `--summary`; move list items into `--point`.
 * **Language (`lang`)**: Every form has an optional `lang` field; write `--summary`, `--point` and text fields in the stated language, and **NEVER** change a `lang` the creator set.

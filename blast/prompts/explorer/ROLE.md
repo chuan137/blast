@@ -15,6 +15,13 @@
 ## Output Contract
 
 * **Explorer form**: Submit `blast bb report` with required `findings` (checkable evidence) and optional `recommendation`.
-* **Full analysis in `findings`**: Write the complete structured analysis to a draft of your own, `/tmp/$BLAST_TASK-$BLAST_ITEM-findings.md` (never a shared short name: another task may overwrite it), and pass `--field findings=@/tmp/$BLAST_TASK-$BLAST_ITEM-findings.md` (verbatim, no shell escaping of backticks or `$`). It is copied to `refs/<task>/<key>-<n>-findings.md` and the form stores that ref; inline `findings` text must be under 200 chars.
+* **Full analysis in `findings`**: Pass the complete structured analysis straight to the field, with no draft file: `--field findings=-` reads stdin verbatim. It is saved as `refs/<task>/<key>-<n>-findings.md` and the form stores that ref.
+
+```bash
+blast bb report --summary "<TAKEAWAY>" --field findings=- <<'EOF'
+<FULL_ANALYSIS>
+EOF
+```
+
   * **NEVER** stub `findings` with "See attached..." or point to `--attach`/`--point` for the real content.
-* **Keep the rest brief**: `--summary` is one takeaway line; `--point` gives 2-4 highlights without repeating `findings`; reserve `--attach` for raw logs/overflow.
+* **Keep the rest brief**: Summary (title plus points) `≤ 300 chars`, never repeating `findings`; long content goes in a field or `--attach` (raw logs/overflow), never through `/tmp`.

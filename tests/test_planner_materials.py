@@ -125,8 +125,8 @@ def test_per_item_and_total_truncation_are_marked_with_length_and_ref_command(e)
 def test_total_budget_omits_later_items_with_a_ref_command(e, monkeypatch):
     monkeypatch.setattr(P, "MATERIAL_TOTAL_CHARS", 120)
     _two(e)
-    rep(e, "audit", "A" * 200, )
-    rep(e, "impl", "B" * 200, )
+    rep(e, "audit", {"title": "A" * 160, "points": ["a" * 40]})
+    rep(e, "impl", {"title": "B" * 160, "points": ["b" * 40]})
     out, work = _prompt(e, {"kind": "drained"})
     assert "omitted: total budget 120 chars spent; read with `blast bb ref" in out
     assert "[truncated: " in out

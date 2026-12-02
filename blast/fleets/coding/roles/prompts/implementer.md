@@ -16,11 +16,13 @@
 
 ## Output Contract
 
-* **Implementer report**: Submit `blast bb report` with verification evidence in `--point` and required form fields; use `--attach` only for overflow evidence (e.g., full test output or open items).
+* **Implementer report**: Submit `blast bb report` with verification evidence in required form fields; use `--attach` only for overflow evidence (e.g., full test output or open items).
 * **Test Evidence**: Run the final verification with `blast bb test run` (cached per git tree; add `--force` to re-run) instead of typing counts by hand; `blast bb report` then fills `tests` / `test_stats` from the ref `refs/<TASK_ID>/<KEY>.tests.json` when you pass neither.
   * The old way still works: values passed with `--field tests=...` / `test_stats=...` win; fill them from final verification output according to their field descriptions.
-* **Long Test Output**: Pass long `tests` content from your own draft file; NEVER use a shared filename.
+* **Short summary**: Title plus points `≤ 300 chars`; long content goes in a field or `--attach`, never through `/tmp`.
 
 ```bash
-blast bb report --summary "<TAKEAWAY>" --field tests=@/tmp/$BLAST_TASK-$BLAST_ITEM-tests.md
+blast bb report --summary "<TAKEAWAY>" --field tests=- <<'EOF'
+<LONG_TEST_EVIDENCE>
+EOF
 ```
