@@ -48,7 +48,7 @@ Restart Claude Code after setup so it loads the skill and settings.
 | `/blast` (or `/blast status`, `/blast ls`) | Shows the project and open tasks, then asks which task to open or whether to create one |
 | `/blast t12` or `/blast show t12` | Summarizes the task's items and lets you pick one to work on, reply to, approve or retry |
 | `/blast t12/audit` | Does item `audit` in this session and ends it with `blast bb report` |
-| `/blast new Fix the flaky test` | Files work on the board: a quick item, a hand-made plan, or a planner task |
+| `/blast Fix the flaky test` | Any other text files a new task from the description: a quick item, a hand-made plan, or a planner task |
 
 Claude also uses the skill without the slash command when you ask about the
 board ("what's open on the board?", "file this as a task").
@@ -57,10 +57,11 @@ board ("what's open on the board?", "file this as a task").
 
 - Type `/bl` and Claude Code suggests `/blast`. Press Tab to complete it.
 - After `/blast `, the input shows the argument hint
-  `[show <task> | <task>/<item> | new <title> | status]`, which comes from
+  `[show <task> | <task>/<item> | status | <what to do>]`, which comes from
   `argument-hint` in `SKILL.md`.
 - Task ids can be written loosely: `t12`, `12`, `#12`, or words from the title
-  (`/blast show flaky test`).
+  after `show` (`/blast show flaky test`). Bare `/blast flaky test` files a new
+  task instead.
 
 If `/blast` doesn't appear in the list, run `blast setup status`. Then restart
 Claude Code, or check that you started it inside the repo (for a project-level
@@ -193,7 +194,7 @@ blast set t15 --run running
 work in your checkout instead, e.g. for read-only tasks or small fixes. A project
 whose root is not a git work tree falls back to the checkout.
 
-From Claude Code, `/blast new ...` chooses these flags for you.
+From Claude Code, `/blast <what to do>` chooses these flags for you.
 
 ### Steering a running task
 

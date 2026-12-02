@@ -1,7 +1,7 @@
 ---
 name: blast
-description: Plan and run work on the Blast board — list open tasks, inspect a task (`show`), pick an item to work on or reply to, file a quick item, break a feature into work items with dependencies that background agents run, or take a deliberation turn. Invoke with `/blast`, `/blast show <task>`, `/blast <task>/<item>`, or `/blast new ...`.
-argument-hint: "[show <task> | <task>/<item> | new <title> | status]"
+description: Plan and run work on the Blast board — list open tasks, inspect a task (`show`), pick an item to work on or reply to, file a quick item, break a feature into work items with dependencies that background agents run, or take a deliberation turn. Invoke with `/blast`, `/blast show <task>`, `/blast <task>/<item>`, or `/blast <what to do>` to file a new task.
+argument-hint: "[show <task> | <task>/<item> | status | <what to do>]"
 allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bash(blast project:*), Bash(blast setup:*), Bash(uv run blast:*)
 ---
 
@@ -16,13 +16,14 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 </scope_and_rules>
 
 <slash_command_dispatch>
+* **Parse order**: Match the argument against the bullets below top to bottom; the first match wins. The only keywords are `ls`, `status`, and `show`.
 * **Empty / `ls` / `status`**: Run `blast project show` and `blast bb ls`, and check `$BLAST_SESSION_ID` for LTM capture. List open tasks (blocked/waiting first), then call `AskUserQuestion` (up to 3 tasks or create new).
-* **`<TASK>` / `show <TASK>`**: Run `blast bb show` and summarize goal, status, and item states. If actionable, call `AskUserQuestion`:
+* **`show <TASK>`, or a bare explicit ID (`t12` / `12` / `#12`)**: Run `blast bb show` and summarize goal, status, and item states. Title words resolve only after `show`. If actionable, call `AskUserQuestion`:
   * Pick a ready item, discuss/answer a `human` card, approve/refuse an approval card, retry/drop a blocked item, or reply to an item.
-* **`<TASK>/<KEY>` / `work <TASK>/<KEY>`**: Run `blast bb show --item` and read cited refs via `blast bb ref`.
+* **`<TASK>/<KEY>`**: Run `blast bb show --item` and read cited refs via `blast bb ref`.
   * If `worktree:` appears, `cd` there before editing (run `git worktree add` if missing).
   * If waiting on a person, ask their decision and settle/approve (`reply` only discusses). Otherwise do the work and run `report`, `ask`, or `--blocked`.
-* **`new [TITLE]` / `declare ...`**: Pick shape (1-item, phased, or planner) and whether to opt out with `--no-worktree` upfront (worktree is the default). Ask one `AskUserQuestion` if goal, shape, or worktree is unclear.
+* **Anything else — new task**: Treat the whole text as what to do. Derive title and goal, pick shape (1-item, phased, or planner) and whether to opt out with `--no-worktree` (worktree is the default), then run `declare` or `add --new`. Ask one `AskUserQuestion` only if goal, shape, or worktree is unclear.
 </slash_command_dispatch>
 
 <planning_and_worktrees>
