@@ -74,8 +74,8 @@ def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     assert "Goal:\n  verify the RSS claim\nConstraints:\n- a verdict per claim" in prompt
     assert f"`lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in prompt and "    refs: t1.1 (record)" in prompt
     assert cmd[cmd.index("--session-id") + 1] == "sid-1"
-    for flag in ("--strict-mcp-config", "--disable-slash-commands"):
-        assert flag in cmd
+    assert "--strict-mcp-config" in cmd and "--plugin-dir" not in cmd
+    assert json.loads(cmd[cmd.index("--settings") + 1])["disableBundledSkills"] is True
     assert cmd[cmd.index("--setting-sources") + 1] == "project" and "Skill" not in cmd[cmd.index("--tools") + 1]
     hook = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["Stop"][0]["hooks"][0]["command"]
     assert hook.endswith("-m blast.reviewer hook-stop") and sys.executable in hook

@@ -3,7 +3,7 @@
 The child loads none of the caller's Claude Code setup: no MCP servers
 (``--strict-mcp-config``), no user settings, plugins, hooks or CLAUDE.md
 (``--setting-sources project``: only the reviewed project's own), and no skills
-(``--disable-slash-commands``). The task prompt and review procedure are in
+but the harness's reviewer skills (``blast.agents.skills``). The task prompt and review procedure are in
 ``blast/prompts/reviewer/``; the procedure is appended to the system prompt and
 the Stop hook is passed with ``--settings``.
 """

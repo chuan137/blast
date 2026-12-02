@@ -1,7 +1,7 @@
 """The planner and explorer roles: one isolated ``claude -p`` per run, like the reviewer.
 
 Every child loads none of the caller's Claude Code setup (``ISOLATION``: no MCP servers,
-user settings, plugins, hooks or skills), gets an explicit tool list, runs with
+user settings, plugins or hooks; its only skills are the role's, ``skills``), gets an explicit tool list, runs with
 ``--permission-mode dontAsk`` (anything not allowed is denied, never prompted), and
 carries a Stop hook (``python -m blast.agents hook-stop ROLE``) that sends it back once
 if it owes the board a write.
@@ -9,7 +9,7 @@ if it owes the board a write.
     planner   the director of an auto task (docs/design/work-items.md): runs as an item the
               task handler adds when the task is idle, and ends with one REPORT that adds
               items, retries blocked ones, or closes the task. Read-only tools plus
-              ``blast bb`` and ``blast mem query``. opus.
+              ``blast bb``, ``blast mem query`` and ``blast code`` (read-only git). opus.
     implementer  does one work item that changes the working tree (Edit, Write, any command) and
               ends it with a REPORT, ``--ask`` or ``--blocked``; one per working tree at a time. Item runs
               only; it does not commit. sonnet.
@@ -54,7 +54,7 @@ PLANNER_TOOLS = EXPLORER_TOOLS = READ_ONLY_TOOLS
 PLANNER_ALLOWED = ["Bash(blast bb report:*)", "Bash(blast bb ask:*)", "Bash(blast bb yield:*)",
                    "Bash(blast bb show:*)", "Bash(blast bb ref:*)",
                    "Bash(blast bb ls:*)", "Bash(blast bb commit:*)", "Bash(blast bb merge:*)",
-                   "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
+                   "Bash(blast mem query:*)", "Bash(blast code:*)", "Read", "Grep", "Glob"]
 EXPLORER_ALLOWED = ["Bash", "Read", "Grep", "Glob"]
 
 # The implementer changes the working tree: file tools and any command (tests, builds).
