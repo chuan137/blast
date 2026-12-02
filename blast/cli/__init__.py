@@ -24,7 +24,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..] [--group G]
     blast bb drop     [TASK] KEY.. --summary TITLE [--point ..]  cancel items and their dependants
     blast bb retry    [TASK] KEY                           run a blocked item again
-    blast set         [TASK] [--run running|paused|draft] [--director planner|chair|none] [--max-cost USD] [--max-attempts N]
+    blast set         [TASK] [--run running|paused|draft] [--director planner|chair|none] [--tier trivial|standard|complex] [--max-cost USD] [--max-attempts N]
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
     blast bb checkpoint [TASK] --summary TITLE [--point ...]
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
@@ -105,7 +105,7 @@ from ..core.common import (
 from ..core.forms import accepts_file, file_value, type_label
 from ..core.runs import pair_runs
 from ..core.common import TASK_APPROVE_MODES
-from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING
+from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, TIERS
 from ..core.items import (
     in_comment_turn,
     is_directed_task,
@@ -1448,7 +1448,7 @@ def cmd_declare(args, eng: BlastEngine) -> None:
             tags=_tags(args.tag),
             run="running" if (args.auto or args.running) else None, max_cost_usd=args.max_cost,
             approve=args.approve, flow=args.flow, worktree=args.worktree,
-            via=_via(args, author),
+            via=_via(args, author), tier=args.tier,
         )
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
@@ -2165,7 +2165,7 @@ def _add_new(args, eng: BlastEngine) -> None:
         eid = eng.declare_task(None, title=title, goal=_text(args.task_goal) or "", author=author,
                                tags=_tags(args.tag), run="running" if (args.auto or args.running) else None,
                                max_cost_usd=args.max_cost, approve=args.approve, worktree=args.worktree,
-                               via=_via(args, author))
+                               via=_via(args, author), tier=args.tier)
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
     tid = re.split(r"[.#]", eid, maxsplit=1)[0]
@@ -2351,7 +2351,7 @@ def cmd_set(args, eng):
             raise CliError("pass the task ID once")
         task = args.task_scope or task
     task_scope = bool(task) or args.task_scope is not None
-    task_flags = (args.run, args.director, args.max_cost, args.max_attempts,
+    task_flags = (args.run, args.director, args.tier, args.max_cost, args.max_attempts,
                   args.tag, args.untag, args.reason, args.author)
     project_scope = args.project_sub == "" or args.show_env
     project_write = (args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
@@ -2436,6 +2436,8 @@ def cmd_task_set(args, eng):
         changes["run"] = _RUN_WORDS[args.run]
     if args.director:
         changes["director"] = args.director
+    if args.tier:
+        changes["tier"] = args.tier
     if args.max_cost is not None:
         changes["max_cost_usd"] = args.max_cost
     if args.max_attempts is not None:
@@ -2796,6 +2798,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="which items a director (the planner) emits wait for a person's approval: "
                          "none (default), writes (items with a writing role), all")
+    sp.add_argument("--tier", choices=list(TIERS), help="cost tier: expands into director and models (trivial: no planner, implementer on sonnet; standard: today's defaults; complex: explorer on opus)")
     sp.add_argument("--worktree", action="store_true",
                     help="run the task's items in their own git worktree, .worktrees/<task> on branch "
                          "blast/<task>, instead of the project checkout")
@@ -2988,6 +2991,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="with --new: the task's approve setting")
     sp.add_argument("--tag", action="append", help="with --new: task tag (repeatable or comma-separated)")
+    sp.add_argument("--tier", choices=list(TIERS), help="with --new: cost tier: expands into director and models (trivial: no planner, implementer on sonnet; standard: today's defaults; complex: explorer on opus)")
     sp.add_argument("--worktree", action="store_true",
                     help="with --new: run it in its own git worktree (.worktrees/<task>, branch blast/<task>)")
     sp.set_defaults(fn=cmd_add)
@@ -3075,6 +3079,9 @@ def build_parser() -> argparse.ArgumentParser:
                              "paused: nothing new starts, running items finish; draft: not started")
         sp.add_argument("--director",
                         help="the role that directs the task when it idles (e.g. planner, chair, custom director, or none)")
+        sp.add_argument("--tier", choices=list(TIERS),
+                        help="cost tier, sugar for --director and role models: trivial (no planner, implementer on sonnet), "
+                             "standard (planner, default models), complex (planner, explorer on opus)")
         sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
         sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
         if project_settings:

@@ -1815,3 +1815,74 @@ def test_field_file_copy_of_a_retry_does_not_overwrite_the_earlier_attempt(engin
     _save_field_files(engine, "t1", "a", args)
     assert engine.resolve_ref_path("refs/t1/a-1-findings.md").read_text(encoding="utf-8") == "attempt one\n"
     assert engine.resolve_ref_path("refs/t1/a-2-findings.md").read_text(encoding="utf-8") == "attempt two\n"
+
+
+# --- --tier: sugar over director + models, expanded at write time -------------------------------
+
+def _expected(tier):
+    from blast.core.settings import TIER_PRESETS
+    return TIER_PRESETS[tier]["director"], TIER_PRESETS[tier]["models"]
+
+
+@pytest.mark.parametrize("tier", ["trivial", "standard", "complex"])
+def test_declare_tier_expands_into_director_and_models(run, engine, tier):
+    code, out, err = run("bb", "declare", "Tiered", "--tier", tier, "--json")
+    assert code == 0, err
+    state = engine.get_blackboard_state(json.loads(out)["task"])
+    director, models = _expected(tier)
+    assert state["director"] == director and state["models"] == models
+    assert "tier" not in state  # sugar: never stored
+
+
+@pytest.mark.parametrize("tier", ["trivial", "standard", "complex"])
+def test_add_new_tier_expands_into_director_and_models(run, engine, tier):
+    code, out, err = run("bb", "add", "--new", "Tiered item", "--role", "implementer", "--tier", tier, "--json")
+    assert code == 0, err
+    tid = json.loads(out)["task"]
+    state = engine.get_blackboard_state(tid)
+    director, models = _expected(tier)
+    assert state["director"] == director and state["models"] == models
+
+
+@pytest.mark.parametrize("tier", ["trivial", "standard", "complex"])
+def test_set_tier_expands_into_director_and_models(run, engine, tier):
+    tid = _declare(run)
+    code, out, err = run("set", tid, "--tier", tier)
+    assert code == 0, err
+    state = engine.get_blackboard_state(tid)
+    director, models = _expected(tier)
+    assert state["director"] == director
+    assert all(state["models"].get(r) == m for r, m in models.items())
+
+
+@pytest.mark.parametrize("argv", [
+    ("bb", "declare", "Bad", "--tier", "huge"),
+    ("bb", "add", "--new", "Bad", "--role", "implementer", "--tier", "huge"),
+    ("set", "t1", "--tier", "huge"),
+])
+def test_unknown_tier_is_rejected_with_a_clear_error(run, capsys, argv):
+    with pytest.raises(SystemExit) as e:
+        run(*argv)
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert "--tier" in err and "huge" in err and "trivial" in err and "complex" in err
+
+
+def test_no_tier_leaves_settings_as_before(run, engine):
+    tid = _declare(run)
+    state = engine.get_blackboard_state(tid)
+    assert state["director"] is None and state["models"] == {}
+    code, _, err = run("set", tid, "--max-cost", "5")
+    assert code == 0, err
+    state = engine.get_blackboard_state(tid)
+    assert state["director"] is None and state["models"] == {}
+
+
+def test_cli_help_runs_without_name_error(tmp_path):
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    for args in (["--help"], ["set", "--help"], ["bb", "declare", "--help"], ["bb", "add", "--help"]):
+        result = subprocess.run([sys.executable, "-m", "blast.cli", *args], cwd=tmp_path, env=env,
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+        assert "NameError" not in result.stderr
+    assert "--tier" in result.stdout

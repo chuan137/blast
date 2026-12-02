@@ -35,6 +35,13 @@ PERSON_RUN_STATES = (RUN_DRAFT, RUN_RUNNING, RUN_PAUSED)  # what a person may se
 SETTINGS_DIR = "tasks"
 SETTINGS_FILE = "settings.json"
 DIRECTORS = ("planner", "chair", "none")
+TIERS = ("trivial", "standard", "complex")
+# A tier is sugar: it expands at write time into ``director`` and ``models``; it is never stored.
+TIER_PRESETS = {
+    "trivial": {"director": "none", "models": {"implementer": "sonnet"}},
+    "standard": {"director": "planner", "models": {}},
+    "complex": {"director": "planner", "models": {"explorer": "opus"}},
+}
 SETTINGS_FIELDS = ("run", "outcome", "max_cost_usd", "max_attempts", "models", "director")
 _TASK_RE = re.compile(r"^t[1-9][0-9]*$")
 _DIRECTOR_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
@@ -118,6 +125,17 @@ def check_role_models(models: Mapping[str, Any], fleet: Any = None) -> Dict[str,
     return clean
 
 
+def expand_tier(tier: Any, *, director_roles: Optional[tuple] = None, fleet: Any = None) -> Dict[str, Any]:
+    """``{"director", "models"}`` that ``tier`` stands for, or ValueError for an unknown tier."""
+    if tier not in TIERS:
+        raise ValueError(f"tier must be one of {', '.join(TIERS)}")
+    allowed = tuple(dict.fromkeys((*director_roles, "none"))) if director_roles else DIRECTORS
+    preset = TIER_PRESETS[tier]
+    if preset["director"] not in allowed:
+        raise ValueError(f"tier {tier} needs director {preset['director']!r}, but directors are {', '.join(allowed)}")
+    return {"director": preset["director"], "models": check_role_models(preset["models"], fleet)}
+
+
 def check_changes(changes: Mapping[str, Any], *, director_roles: Optional[tuple] = None) -> Dict[str, Any]:
     """``changes`` checked and normalised, or ValueError saying what is wrong. ``max_attempts`` of None means "back to the default"."""
     allowed_directors = tuple(dict.fromkeys((*director_roles, "none"))) if director_roles else DIRECTORS
@@ -147,6 +165,8 @@ def check_changes(changes: Mapping[str, Any], *, director_roles: Optional[tuple]
             if v is not None and (isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 20):
                 raise ValueError("max_attempts must be a whole number from 1 to 20 (or none for each item's own)")
             out[k] = v
+        elif k == "tier":
+            out.update(expand_tier(v, director_roles=director_roles))
         elif k == "models":
             raise ValueError("configure role models in project settings")
         else:
@@ -199,5 +219,5 @@ def describe(diff: Mapping[str, Any]) -> str:
     return "; ".join(parts)
 
 
-__all__ = ["DIRECTORS", "OUTCOMES", "PERSON_RUN_STATES", "RUN_CLOSED", "RUN_DRAFT", "RUN_PAUSED", "RUN_RUNNING", "RUN_STATES", "SETTINGS_FIELDS", "apply_settings",
+__all__ = ["DIRECTORS", "TIERS", "TIER_PRESETS", "expand_tier", "OUTCOMES", "PERSON_RUN_STATES", "RUN_CLOSED", "RUN_DRAFT", "RUN_PAUSED", "RUN_RUNNING", "RUN_STATES", "SETTINGS_FIELDS", "apply_settings",
            "check_changes", "clean_settings", "describe", "model_roles", "merge_settings", "read_settings", "settings_path", "write_settings"]
