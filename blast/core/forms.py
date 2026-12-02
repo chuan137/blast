@@ -230,6 +230,14 @@ def _shape_of(v: Any) -> Optional[str]:
     return None
 
 
+def text_too_long(f: Field, v: str) -> bool:
+    """Whether a file-accepting field's text variant refuses ``v``, so it must go to a file."""
+    errors: List[str] = []
+    if accepts_file(f):
+        _check_union(f, v, errors, None)
+    return bool(errors)
+
+
 def _check_union(f: Field, v: Any, errors: List[str], file_exists: Optional[FileExists]) -> None:
     shape = _shape_of(v)
     reasons: List[str] = []
@@ -240,7 +248,7 @@ def _check_union(f: Field, v: Any, errors: List[str], file_exists: Optional[File
         reasons = [r for c, arg in cons.items() for r in [CONSTRAINTS[c].check(arg, v, file_exists)] if r]
         if not reasons:
             return
-    hint = f"; write it to a file and pass --field {f.name}=@FILE" if shape == "text" and accepts_file(f) else ""
+    hint = f"; pass it as --field {f.name}=- (stdin) and it is saved as a file" if shape == "text" and accepts_file(f) else ""
     errors.append(f"{f.name}: expected {type_label(f.type)}" + (f" ({'; '.join(reasons)}{hint})" if reasons else ""))
 
 
@@ -288,7 +296,7 @@ BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
     _role("planner"),
     _role("human"),
     _role("explorer",
-          Field("findings", FINDINGS_TYPE, "Structured conclusions backed by checkable evidence (file:line, commands, measured numbers): one short line, or the full analysis as a refs/ file (--field findings=@FILE).", required=True),
+          Field("findings", FINDINGS_TYPE, "Structured conclusions backed by checkable evidence (file:line, commands, measured numbers): one short line, or the full analysis (long text or --field findings=- is saved as a refs/ file).", required=True),
           Field("recommendation", "choice", "Direction to take: proceed, rework or stop.", options=("proceed", "rework", "stop"))),
     _role("implementer",
           Field("files", "ref", "Files to change.", multi=True, kind="file", fill="creator"),
@@ -297,7 +305,7 @@ BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
           TEST_STATS_FIELD),
     _role("reviewer",
           Field("verdict", "choice", "pass when every acceptance criterion is met and every claim holds; fail otherwise.", options=("pass", "fail"), required=True, core=True),
-          Field("findings", FINDINGS_TYPE, "Per-criterion verification with evidence; out-of-scope notes go at the end: one short line, or a refs/ file (--field findings=@FILE)."),
+          Field("findings", FINDINGS_TYPE, "Per-criterion verification with evidence; out-of-scope notes go at the end: one short line, or the full text (long text or --field findings=- is saved as a refs/ file)."),
           TESTS_FIELD,
           TEST_STATS_FIELD),
     _role("chair",

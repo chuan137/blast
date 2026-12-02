@@ -100,7 +100,7 @@ git -C .worktrees/<TASK> diff && git worktree remove .worktrees/<TASK>
 </failure_handling>
 
 <writing_standards>
-* **Summary limits**: Keep title `≤ 160 chars` and total summary `≤ 1500 chars`. Move overflow to `--attach` or `refs/<TASK>/<FILE>` — **NEVER** abbreviate or drop articles.
+* **Summary limits**: Keep title `≤ 160 chars`; total summary `≤ 300 chars` on an agent item's `REPORT`, `≤ 1500 chars` elsewhere. Move long content to a form field or `--attach` (`-` reads stdin), never through `/tmp` — **NEVER** abbreviate or drop articles.
 * **Empirical tone**: Lead with the finding, verdict, or blocker; cut praise and preamble. Tag claims *Measured:* or *Hypothesis:* — **NEVER** blur them.
 * **Structured bodies**: Use `### Heading`, `- **[<TAG>] <TAKEAWAY>** — <EXPLANATION>`, 2-space evidence sub-bullets, and compact tables.
 * **Cold-read checkpoints**: Include status headline, scope counts, `Measured | Target` table, severity-ordered findings, and `Next for @<ROLE>` with the exact command.

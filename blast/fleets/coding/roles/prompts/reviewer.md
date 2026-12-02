@@ -30,7 +30,9 @@ blast bb ref refs/<TASK_ID>/<KEY>.tests.json
 * **Blocked review**: Use `--blocked` only when review is impossible (missing prerequisites, unreadable/missing target files or refs).
 
 ```bash
-blast bb report --summary "Fail: <TAKEAWAY>" --point "<FINDING>" --field verdict=fail --field findings=@/tmp/$BLAST_TASK-$BLAST_ITEM-findings.md  # inline findings="..." only under 200 chars
+blast bb report --summary "Fail: <TAKEAWAY>" --point "<FINDING>" --field verdict=fail --field findings=- <<'EOF'
+<PER_CRITERION_EVIDENCE>
+EOF
 blast bb report --blocked --reason "<ONE_LINE_BLOCKER>"
 ```
 
@@ -38,5 +40,6 @@ blast bb report --blocked --reason "<ONE_LINE_BLOCKER>"
 
 * **Verdict criteria (`verdict`: `pass / fail`)**: Set `verdict=pass` only when every acceptance criterion is met and every claim holds; otherwise set `verdict=fail`.
 * **Summary format**: Prefix `--summary` with `Pass: <TEXT>` / `Fail: <TEXT>`; **NEVER** prefix with `Review`.
-* **Point per finding**: Pass one `--point` per checked criterion or finding, and populate required form fields (`verdict`, plus `findings` when applicable).
+* **Short summary**: Title plus points `≤ 300 chars`; per-criterion evidence goes in `findings` or `--attach`, never through `/tmp`.
+  * Use `--point` only for the findings that decide the verdict, and populate required form fields (`verdict`, plus `findings` when applicable).
 * **Test Evidence**: Fill `tests` and `test_stats` when exposed; record only evidence from the upstream `tests:` ref (never re-run tests) according to their field descriptions.

@@ -1821,12 +1821,17 @@ def test_report_field_file_stores_a_ref_to_a_per_attempt_copy(run, engine, tmp_p
     assert copy.read_text(encoding="utf-8") == "first `analysis` $HOME\n"
 
 
-def test_report_refuses_inline_findings_of_200_chars(run, engine):
+def test_form_json_still_refuses_findings_of_200_chars(run, engine):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
-    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=" + "x" * 200, item="a")
-    assert code == 3 and "200 chars, must be under 200" in err and "findings=@FILE" in err
+    code, _, err = run("bb", "report", "--summary", "One.", "--form-json", json.dumps({"findings": "x" * 200}), item="a")
+    assert code == 3 and "200 chars, must be under 200" in err and "findings=-" in err
+
+
+def test_report_keeps_199_chars_of_findings_inline(run, engine):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
     code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=" + "x" * 199, item="a")
     assert code == 0, err
+    assert _last_report(engine)["form"]["findings"] == "x" * 199
 
 
 def test_field_file_copy_of_a_retry_does_not_overwrite_the_earlier_attempt(engine, tmp_path, monkeypatch):
@@ -1835,16 +1840,88 @@ def test_field_file_copy_of_a_retry_does_not_overwrite_the_earlier_attempt(engin
     f = tmp_path / "f.md"
     args = _field_args(f"findings=@{f}")
     f.write_text("attempt one\n", encoding="utf-8")
-    _save_field_files(engine, "t1", "a", args)
+    from blast.cli import _form_arg
+    _save_field_files(engine, "t1", "a", args, _form_arg(args), {}, [])
     entries = engine.get_blackboard_state()["tasks"]["t1"]["entries"]
     real = engine.get_blackboard_state()
     starts = [{"action": "AGENT_STARTED", "item": "a"}] * 2
     monkeypatch.setattr(engine, "get_blackboard_state",
                         lambda: {"tasks": {"t1": {"entries": entries + starts}}, **{k: v for k, v in real.items() if k != "tasks"}})
     f.write_text("attempt two\n", encoding="utf-8")
-    _save_field_files(engine, "t1", "a", args)
+    _save_field_files(engine, "t1", "a", args, _form_arg(args), {}, [])
     assert engine.resolve_ref_path("refs/t1/a-1-findings.md").read_text(encoding="utf-8") == "attempt one\n"
     assert engine.resolve_ref_path("refs/t1/a-2-findings.md").read_text(encoding="utf-8") == "attempt two\n"
+
+
+# --- long content: auto-saved fields, stdin, the 300-char agent REPORT summary ------------------
+
+def _last_report(engine):
+    return [e for e in _entries(engine) if e.get("action") == "REPORT"][-1]
+
+
+_LONG = "## Findings\n- `x.py:1` costs $5\n" + "y" * 300 + "\n"
+
+
+@pytest.mark.parametrize("via", ["inline", "stdin"])
+def test_report_saves_long_findings_as_a_ref(run, engine, monkeypatch, via):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    monkeypatch.setattr("sys.stdin", io.StringIO(_LONG))
+    value = "-" if via == "stdin" else _LONG
+    code, _, err = run("bb", "report", "--summary", "One.", "--field", f"findings={value}", item="a")
+    assert code == 0, err
+    assert _last_report(engine)["form"]["findings"] == {"type": "file", "value": "refs/t1/a-1-findings.md"}
+    assert engine.resolve_ref_path("refs/t1/a-1-findings.md").read_text(encoding="utf-8") == _LONG
+    code, out, err = run("bb", "show", "t1", "--item", "a")
+    assert code == 0 and "refs/t1/a-1-findings.md" in out, err
+
+
+def test_report_attach_stdin_is_a_handoff_ref(run, engine, monkeypatch):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    monkeypatch.setattr("sys.stdin", io.StringIO("pyproject.toml"))  # an existing path is still text
+    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=ok", "--attach", "-", item="a")
+    assert code == 0, err
+    rep = _last_report(engine)
+    rel = f"refs/t1/{rep['id']}-handoff.md"
+    assert [r["value"] for r in rep["refs"]] == [rel]
+    assert engine.resolve_ref_path(rel).read_text(encoding="utf-8") == "pyproject.toml\n"
+
+
+@pytest.mark.parametrize("args", [
+    ("--field", "findings=-", "--attach", "-"),
+    ("--attach", "-", "--attach", "-"),
+    ("--field", "findings=-", "--field", "recommendation=-"),
+])
+def test_report_refuses_a_second_stdin_argument(run, engine, monkeypatch, args):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    monkeypatch.setattr("sys.stdin", io.StringIO(_LONG))
+    code, _, err = run("bb", "report", "--summary", "One.", *args, item="a")
+    assert code == 2 and "only one argument" in err
+    assert not [e for e in _entries(engine) if e.get("action") == "REPORT"]
+    assert not engine.resolve_ref_path("refs/t1/a-1-findings.md").exists()
+
+
+def test_agent_report_summary_is_at_most_300_chars(run, engine):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    points = ["--point", "p" * 150, "--point", "q" * 147]  # with "One." 301 chars
+    code, _, err = run("bb", "report", "--summary", "One.", *points, "--field", "findings=" + _LONG,
+                       "--attach", "notes", item="a")
+    assert code == 3 and "301 chars (max 300)" in err and "--attach -" in err and "--field NAME=-" in err
+    assert not [e for e in _entries(engine) if e.get("action") == "REPORT"]
+    assert not list(engine.refs_dir("t1").glob("*.md"))  # a refused report leaves no copies
+    code, _, err = run("bb", "checkpoint", "t1", "--summary", "One.", *points)
+    assert code == 0, err
+    code, _, err = run("bb", "report", "--summary", "One.", "--point", "p" * 150, "--point", "q" * 146,
+                       "--field", "findings=ok", item="a")
+    assert code == 0, err
+    code, _, err = run("bb", "resolve", "t1", "--summary", "One.", *points)
+    assert code == 0, err
+
+
+def test_a_persons_card_answer_may_exceed_300_chars(run, engine):
+    _items_task(engine, Item("q", "Which port?", "human"))
+    code, _, err = run("bb", "report", "t1", "--item", "q", "--summary", "One.", "--point", "p" * 300,
+                       "--point", "q" * 300)
+    assert code == 0, err
 
 
 # --- --tier: sugar over director + models, expanded at write time -------------------------------

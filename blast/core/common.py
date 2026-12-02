@@ -104,6 +104,7 @@ SUMMARY_ACTIONS = frozenset({"REPORT", "RESOLVE_TASK", "BLOCKED", "HUMAN_REPLY",
 SUMMARY_TITLE_MAX_CHARS = 160
 SUMMARY_POINT_MAX_CHARS = 300
 SUMMARY_MAX_CHARS = 1500  # title and points together
+REPORT_SUMMARY_MAX_CHARS = 300  # the same total for an agent item's REPORT
 TITLE_MAX_CHARS = 120  # a task's or an item's title
 GOAL_MAX_CHARS = 1500  # a task's or an item's goal in all
 GOAL_PARAGRAPH_MAX_CHARS = 400  # one prose paragraph or list item in a goal
@@ -155,9 +156,9 @@ def split_summary(text: Any, points: Optional[Iterable[Any]] = None) -> Dict[str
     return {"title": title, "points": [p for p in pts if p]}
 
 
-def validate_summary(summary: Any) -> Dict[str, Any]:
+def validate_summary(summary: Any, max_total: int = SUMMARY_MAX_CHARS) -> Dict[str, Any]:
     """``summary`` checked and copied: a ``{"title", "points"}`` object with a one-line title of at most
-    SUMMARY_TITLE_MAX_CHARS, points of at most SUMMARY_POINT_MAX_CHARS each and SUMMARY_MAX_CHARS
+    SUMMARY_TITLE_MAX_CHARS, points of at most SUMMARY_POINT_MAX_CHARS each and ``max_total``
     in all. ValueError otherwise."""
     if not isinstance(summary, Mapping):
         raise ValueError('summary must be an object {"title": str, "points": [str, ...]}')
@@ -182,8 +183,8 @@ def validate_summary(summary: Any) -> Dict[str, Any]:
         raise ValueError(f"summary point {long[0]} is over {SUMMARY_POINT_MAX_CHARS} chars; "
                          f"split it, or put the details in an attached refs/ file")
     total = len(title) + sum(len(p) for p in points)
-    if total > SUMMARY_MAX_CHARS:
-        raise ValueError(f"summary is {total} chars (max {SUMMARY_MAX_CHARS}); "
+    if total > max_total:
+        raise ValueError(f"summary is {total} chars (max {max_total}); "
                          f"keep the gist here and put the details in an attached refs/ file")
     return {"title": title, "points": points}
 
