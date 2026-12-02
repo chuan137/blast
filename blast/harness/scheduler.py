@@ -906,7 +906,7 @@ class Scheduler:
                              templates=fleet.templates(), task_id=task,
                              read_ref=lambda ref: eng_.resolve_ref_path(ref).read_text(encoding="utf-8"))
             assignment = RunAssignment(task=task, cwd=cwd, work=work, item=item.key,
-                                       model=settings.models.get(spec.name), effort=settings.efforts.get(spec.name),
+                                       model=((state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)), effort=settings.efforts.get(spec.name),
                                        fleet_digest=digest, prompt_hash=role_def.prompt_hash,
                                        form_version=role_def.form_version)
             call = self._launch(project, spec, assignment, key, validate_run)
@@ -1011,7 +1011,7 @@ class Scheduler:
                 return Refusal("error", f"role {role_def.name!r} has no runner in the task's pinned fleet")
             assignment = RunAssignment(task=task, cwd=cwd, work=work,
                                        item=root.key,
-                                       model=settings.models.get(spec.name), effort=settings.efforts.get(spec.name),
+                                       model=((state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)), effort=settings.efforts.get(spec.name),
                                        fleet_digest=digest, prompt_hash=role_def.prompt_hash,
                                        form_version=role_def.form_version)
             call = self._launch(project, spec, assignment, key, validate_run)
