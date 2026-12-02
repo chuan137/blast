@@ -971,6 +971,16 @@ export function threadArtifacts(it, thread) {
   return out;
 }
 
+// The turn a Planner card points at: a record belongs to the turn that wrote it, a person's reply to the
+// next turn (the one whose prompt carries it). null when no turn holds it (still pending, an agent's comment).
+export function turnOfEntry(task, key, e) {
+  if (!e || isAgentReply(e)) return null;
+  const t = itemThread(task, key).turns.find(e.action === 'HUMAN_REPLY'
+    ? function(x) { return x.start.seq > e.seq; }
+    : function(x) { return x.records.some(function(r) { return r.id === e.id; }); });
+  return t ? t.n : null;
+}
+
 // Input context handed to an item (or task): recorded prompt snapshots, declared source file refs
 // (item refs, locked creator file inputs, task refs), and upstream `after` items.
 // [{ kind: 'prompt'|'ref'|'after'|'field', path?, key?, label, note, field?, value?, locked? }]
@@ -990,9 +1000,12 @@ export function inputContext(task, openKey) {
     const prompts = eventsOf(task).filter(function(e) {
       return e.action === 'AGENT_STARTED' && e.item === openKey && e.prompt_ref;
     });
-    prompts.slice().reverse().forEach(function(e, idx) {
-      const n = prompts.length - idx;
-      addFile('prompt', e.prompt_ref, prompts.length > 1 ? 'prompt #' + n : 'prompt');
+    // each is named like its turn in the thread; a comment turn is not numbered there
+    const turnOf = {};
+    itemThread(task, openKey).turns.forEach(function(t) { turnOf[t.id] = t.n; });
+    prompts.slice().reverse().forEach(function(e) {
+      const name = isCommentStart(e) ? 'comment' : 'turn ' + turnOf[e.id];
+      addFile('prompt', e.prompt_ref, [name, fmtClock(e.timestamp)].filter(Boolean).join(' · '));
     });
     // Upstream `after` items and active `next` activators (so staged steps show which step unlocks them)
     (it.after || []).forEach(function(depKey) {

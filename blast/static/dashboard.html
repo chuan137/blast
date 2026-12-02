@@ -2314,6 +2314,10 @@
           key = it.e.id;
           out = renderMessage(it.e, false, null, { model: entryModel(task, it.e) });
           out.model.plannerKind = it.kind;
+          // a click opens the planner's thread at the turn that read this message, or wrote this reply
+          out.model.onOpen = (function(k, e) {
+            return function() { openItem(k, { turn: turnOfEntry(task, k, e) }); };
+          })(it.it.key, it.e);
           out.model.spawned = it.spawned || [];
           if (it.logic) out.model.cls = (out.model.cls ? out.model.cls + ' ' : '') + 'is-logic';
         } else {
@@ -2407,10 +2411,12 @@
     }
 
     var focusComposerOnce = false;  // the next item view puts the cursor in its composer
+    var focusTurnOnce = null;       // { id: '<task>/<item>', n }: the next view of that item shows this turn
     function openItem(key, opts) {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
       focusComposerOnce = !!(opts && opts.focus);
+      focusTurnOnce = opts && opts.turn ? { id: task.id + '/' + key, n: opts.turn } : null;
       var h = routeFor(task.id, key);
       if (window.location.hash === h) applyItemRoute();
       else window.location.hash = h;  // hashchange applies it, and Back returns here
@@ -2663,6 +2669,11 @@
       var grew = thread.blocks.length > itemViewState.blocks;
 
       var header = itemHeader(task, it, thread);
+      var turn = focusTurnOnce && focusTurnOnce.id === id ? focusTurnOnce.n : null;
+      if (turn) {  // unfold it before the draw
+        focusTurnOnce = null;
+        ['turn:', 'prior:'].forEach(function(p) { window.blastUI.store.expand.set(p + task.id + ':' + it.key + ':' + turn, true); });
+      }
       window.blastUI.renderItemView(document.getElementById('view-item'), {
         task: task, item: it, thread: thread, composerReason: comp.visible ? '' : comp.reason, ctx: ITEM_CTX });
       var dock = document.getElementById('item-dock');
@@ -2688,7 +2699,8 @@
 
       itemViewState.key = id;
       itemViewState.blocks = thread.blocks.length;
-      if (switched) requestAnimationFrame(function() { scroller.scrollTop = scroller.scrollHeight; });
+      if (turn) requestAnimationFrame(function() { flashElement(document.querySelector('#view-item [data-turn="' + turn + '"]')); });
+      else if (switched) requestAnimationFrame(function() { scroller.scrollTop = scroller.scrollHeight; });
       else if (grew && nearBottom) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
     }
 
@@ -2999,7 +3011,10 @@
 
     function jumpToEntry(eid) {
       if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
-      const el = document.getElementById('entry-' + eid);
+      flashElement(document.getElementById('entry-' + eid));
+    }
+
+    function flashElement(el) {
       if (!el) return;
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       el.classList.remove('flash');

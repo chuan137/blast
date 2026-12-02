@@ -164,6 +164,12 @@ The planner's first prompt carries what the wake rests on, so it does not spend 
 | **CLI `blast bb show <task>`** | Worker item table + inline chronological stream. | Planner messages (`HUMAN_REPLY` / `WAKE` / `REPORT`) print in chronological order; `next:` line tells the user how to message the planner (`blast bb msg`), switch `--director none|planner`, or `bb resolve`; it says the planner runs next only when `is_directed_task`. Items order topologically, `parent` children indented (`  ↳ `) under their root. |
 | **CLI `blast bb ls`** | Lists blocked / `human`-ask items first. | Person-directed tasks (`director: none`) with drained items (at least 1 done worker item, 0 open) show a `waiting on you` hint (`all items done — next step or close`) so finished interactive tasks never vanish silently. |
 
+**Planner turns and their prompts.**
+
+- A Planner card on the Main Timeline opens `#<task>/<planner key>` at its turn: that turn is scrolled to, unfolded and flashed. A reply card (`REPORT`) points at the turn that wrote it; a person's message (`HUMAN_REPLY`) at the next turn. When no such turn is drawn (the message still waits for one), the thread just opens.
+- In an item thread (planner and worker items alike), every turn that recorded a `prompt_ref` has a `prompt` link that opens that snapshot in the file panel.
+- The right panel's `Input` names each prompt snapshot `turn N · HH:MM`, numbered as in the thread; a comment turn's prompt is `comment · HH:MM`.
+
 ### 3.6 Docked Task Composer & Play/Pause Drive Control (`#item-dock`, `composer.js`)
 
 The scrolling `PlannerBox` card inside `#view-thread` is **deleted**. Instead, the Main Timeline reuses `#item-dock` — the exact same docked bottom slot that `#view-item` already uses — so **Center = Conversation + Action** (always reachable without scrolling) and **Right (`#right-inspector`) = Read-only Context & Evidence** (`Timeline`, `Files`, `Changes`).

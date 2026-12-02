@@ -64,6 +64,14 @@ function outcomeOf(summary) {
   return { title, titleHtml: title ? renderInline(title) : '', bodyHtml: body };
 }
 
+// Opens the prompt this turn received, in the file panel
+function PromptLink({ t, ctx }) {
+  const ref = t && t.start && t.start.prompt_ref;
+  if (!ref) return null;
+  return html`<button type="button" class="msg-sys-btn msg-prompt" data-prompt=${ref} title=${'Open the prompt of turn ' + t.n + ': ' + ref}
+    onClick=${(e) => { e.stopPropagation(); ctx.openFile(ref); }} onKeyDown=${(e) => e.stopPropagation()}>prompt</button>`;
+}
+
 function Turn({ t, folded, item, itemKey, taskId, ctx }) {
   const key = 'turn:' + taskId + ':' + itemKey + ':' + t.n;
   const stored = expand.get(key);
@@ -73,7 +81,7 @@ function Turn({ t, folded, item, itemKey, taskId, ctx }) {
   const kindTag = t.kind === 'reply' ? 'reply turn' : t.kind === 'restart' ? 'restart' : '';
   if (!open) {
     const model = { speaker: sp, compact: true, cls: 'is-folded', time: fmtClock(t.ts), chips: [{ label: 'turn ' + t.n + ' · ' + word }],
-      headExtra: html`<span class="msg-fold-pv">${turnHeadline(t)}</span>`,
+      headExtra: html`<span class="msg-fold-pv">${turnHeadline(t)}</span><${PromptLink} t=${t} ctx=${ctx} />`,
       attrs: { 'data-turn': t.n, role: 'button', tabindex: 0, title: 'Show this turn', onClick: () => expand.set(key, true),
         onKeyDown: (e) => { if (e.key === 'Enter') expand.set(key, true); } } };
     return html`<${Message} model=${model} ctx=${ctx} />`;
@@ -88,7 +96,7 @@ function Turn({ t, folded, item, itemKey, taskId, ctx }) {
     attrs: { 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
     chips: [{ label: 'turn ' + t.n + (kindTag ? ' · ' + kindTag : '') }],
     badge: t.outcome === 'running' ? { label: html`<${Icon} name="dots" /> working`, cls: 'is-running' } : null,
-    headExtra: folded ? html`<button type="button" class="msg-fold-btn" title="Fold this turn" onClick=${() => expand.set(key, false)}>▾</button>` : null,
+    headExtra: html`<${PromptLink} t=${t} ctx=${ctx} />${folded ? html`<button type="button" class="msg-fold-btn" title="Fold this turn" onClick=${() => expand.set(key, false)}>▾</button>` : null}`,
     title: out && out.title ? { html: out.titleHtml } : null,
     bodyHtml: out ? out.bodyHtml : '',
     body: html`${t.blocked ? html`<div class="msg-text is-full msg-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(summaryText(t.blocked.summary)))}></span></div>` : null}
@@ -239,12 +247,12 @@ function HumanAnswers({ fields, noteText }) {
   </div>`;
 }
 
-function PriorAttempt({ t, itemKey, taskId }) {
+function PriorAttempt({ t, itemKey, taskId, ctx }) {
   const key = 'prior:' + taskId + ':' + itemKey + ':' + t.n;
   const open = !!expand.get(key);
   const word = t.failure && t.outcome === t.failure.outcome ? t.failure.outcome : OUTCOME_WORD[t.outcome] || t.outcome;
   const e = t.report || t.blocked;
-  return html`<div class=${cx('th-prior', open && 'is-open')} data-prior=${t.n}>
+  return html`<div class=${cx('th-prior', open && 'is-open')} data-prior=${t.n} data-turn=${t.n}>
     <div class="th-fold" role="button" tabindex="0" title=${open ? 'Fold this attempt' : 'Show this attempt'} onClick=${() => expand.set(key, !open)}
       onKeyDown=${(ev) => { if (ev.key === 'Enter') expand.set(key, !open); }}>
       <span class="th-chev">${open ? '▾' : '▸'}</span>
@@ -252,6 +260,7 @@ function PriorAttempt({ t, itemKey, taskId }) {
       ${turnHeadline(t) ? html`<span class="th-fold-pv">— ${turnHeadline(t)}</span>` : null}
     </div>
     ${open ? html`<div class="th-prior-body">
+      <${PromptLink} t=${t} ctx=${ctx} />
       ${e ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(summaryText(e.summary)))}></div>` : null}
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${!e && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}
@@ -345,7 +354,8 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
       chips: chips || null,
       time: finishTs ? fmtClock(finishTs) : '', timeTitle: finishTs ? fmtFull(finishTs) : '',
       stats: stats || null,
-      headExtra: headTags, body: inner,
+      attrs: pt ? { 'data-turn': pt.n } : null,
+      headExtra: html`${headTags}<${PromptLink} t=${pt} ctx=${ctx} />`, body: inner,
       tools: sid ? [{ icon: 'copy', title: 'Copy session: ' + sid, act: 'session', onClick: () => ctx.copyText(sid) }] : null };
     return html`<${Message} model=${model} ctx=${ctx} />`;
   };
@@ -449,7 +459,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
     body: html`<${Nest} task=${task} item=${item} />
       ${inp.body || inp.constraints.length || (inp.refs || []).some((r) => r && r.type !== 'file') || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
       ${root ? html`<${ThreadOutcome} task=${task} item=${item} st=${st} ctx=${ctx} />` : null}
-      ${!root && includeOutput && (card.priorAttempts || []).length ? html`<div class="msg-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
+      ${!root && includeOutput && (card.priorAttempts || []).length ? html`<div class="msg-priors">${card.priorAttempts.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`)}</div>` : null}
       ${!root && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
       ${onShowCard ? html`<div class="msg-out is-discussing"><span class="msg-muted">Discussing in thread…</span> <button type="button" class="msg-sys-btn" data-act="show-card" onClick=${onShowCard}>Show question card</button></div>` : null}`,
   };
@@ -466,6 +476,7 @@ function RunningOut({ t, item, ctx, inStream, sp }) {
   if (!inStream) return html`<div class="msg-out is-running">${inner}</div>`;
   const stats = statParts([t && t.model, t ? 'turn ' + t.n : '']);
   const model = { speaker: sp, cls: 'is-output is-running', time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
+    attrs: t ? { 'data-turn': t.n } : null, headExtra: html`<${PromptLink} t=${t} ctx=${ctx} />`,
     tools: t && t.sid ? [{ icon: 'copy', title: 'Copy session: ' + t.sid, act: 'session', onClick: () => ctx.copyText(t.sid) }] : null };
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
@@ -513,7 +524,7 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
       .sort((a, b) => (key(a) - key(b)) || (rank(a) - rank(b)) || (a._ti - b._ti));
   }
   const deliverable = hasDeliverable && !hasPreOutputBlocks ? html`<div class="th-deliverable">
-      ${priors.length ? html`<div class="msg-priors">${priors.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} />`)}</div>` : null}
+      ${priors.length ? html`<div class="msg-priors">${priors.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />`)}</div>` : null}
       <${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${true} />
     </div>` : null;
   return html`<div class="th-view" key=${task.id + '/' + item.key}>
@@ -523,7 +534,7 @@ export function ItemView({ task, item, thread, composerReason, ctx }) {
     <div class="th-convo">
       ${n > 0 ? html`<${ReplyCount} n=${n} />` : null}
       ${timeline.map((b, bi) => html`<${Fragment} key=${b.kind + ':' + (b.kind === 'child' ? b.item.key : b.kind === 'output' ? 'out' : b.kind === 'prior' ? 'p' + b.turn.n : b.e ? b.e.id : b.turn ? b.turn.n : b.c ? b.c.id : bi)}>${(() => {
-        if (b.kind === 'prior') return html`<div class="msg-priors"><${PriorAttempt} t=${b.turn} itemKey=${item.key} taskId=${task.id} /></div>`;
+        if (b.kind === 'prior') return html`<div class="msg-priors"><${PriorAttempt} t=${b.turn} itemKey=${item.key} taskId=${task.id} ctx=${ctx} /></div>`;
         if (b.kind === 'output') return html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${true} />`;
         if (b.kind === 'child') {
           const blk = story && story.byKey[b.item.key];

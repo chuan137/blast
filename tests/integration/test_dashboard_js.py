@@ -1867,3 +1867,27 @@ console.log(JSON.stringify([rowVerdict(it({ recommendation: 'rework' })), rowVer
     assert res[0] == {"k": "recommendation", "v": "rework", "tone": "warn", "icon": "!"}
     assert res[1]["tone"] == "pass" and res[2]["k"] == "verdict" and res[2]["tone"] == "fail"
     assert res[3] is None and res[4]["v"] == "pass"
+
+
+def test_planner_cards_and_input_labels_number_turns_like_the_thread():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    script = PRELUDE + """
+const ev = (seq, action, x) => ({ id: 't1#' + seq, seq, kind: 'event', action, item: 'planner', timestamp: 1000 + seq * 60, ...x });
+const msg = (seq, action, x) => ({ id: 't1.' + seq, seq, kind: 'msg', action, item: 'planner', timestamp: 1000 + seq * 60, ...x });
+const said = msg(1, 'HUMAN_REPLY'), report = msg(3, 'REPORT'), next = msg(7, 'HUMAN_REPLY'), later = msg(11, 'HUMAN_REPLY');
+const task = { id: 't1', items: [{ key: 'planner', role: 'planner' }], turns: [{ entries: [said, report, next, later] }], events: [
+  ev(2, 'AGENT_STARTED', { prompt_ref: 'refs/t1/p-1.md' }), ev(4, 'AGENT_FINISHED', { started: 't1#2', outcome: 'ok' }),
+  ev(5, 'AGENT_STARTED', { prompt_ref: 'refs/t1/c-1.md', work: { kind: 'comment' } }), ev(6, 'AGENT_FINISHED', { started: 't1#5' }),
+  ev(8, 'AGENT_STARTED', { prompt_ref: 'refs/t1/p-2.md' }) ] };
+console.log(JSON.stringify({
+  turns: [said, report, next, later].map(e => turnOfEntry(task, 'planner', e)),
+  notes: inputContext(task, 'planner').filter(c => c.kind === 'prompt').map(c => c.note),
+}));
+"""
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
+                                    capture_output=True, text=True, check=True).stdout)
+    assert res["turns"] == [1, 1, 2, None]
+    assert [n.split(" · ")[0] for n in res["notes"]] == ["turn 2", "comment", "turn 1"]
+    assert all(re.search(r"\d:\d\d", n) for n in res["notes"])
