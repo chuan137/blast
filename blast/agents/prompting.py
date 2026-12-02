@@ -17,14 +17,14 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 from ..core import headline
 from ..core.blackboard import _reply_refs
 from ..core.common import summary_points, summary_title, xml_section
 from ..core.config import DEFAULT_LANGUAGE
 from ..core.forms import LANG, type_label
-from ..core.items import (BLOCKED, REPORT, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
+from ..core.items import (BLOCKED, REPORT, observed_cursor, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
 from ..core.runs import item_gits
 from .runner import RunContext
@@ -36,7 +36,8 @@ COMMENT_KIND = "comment"  # ``work["kind"]`` of a comment turn on a question (a 
 
 def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
               project_lang: Optional[str] = None,
-              templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+              templates: Optional[Mapping[str, Any]] = None,
+              read_ref: Optional[Callable[[str], str]] = None, task_id: Optional[str] = None) -> Dict[str, Any]:
     """What an item run is given for its first prompt: the item, the task it is on, the REPORTs
     (summary and refs) of the items it waits for, every item of the task with its state and a
     one-line result, the spend against the task budget, and ``reply``: the person's reply the run
@@ -44,7 +45,9 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     item was started; a director starts only when nothing else runs, so its states are current.
     ``running``: the running item keys, for the states (``blast bb show`` passes them).
     ``lang``: the language the run writes in, the item's prefilled ``lang`` over ``project_lang``
-    (the resolved default), then English (``effective_lang``)."""
+    (the resolved default), then English (``effective_lang``).
+    ``read_ref``: reads ``refs/<task>/<file>`` text (raises when it cannot); given, a woken director also
+    gets ``materials`` (``decision_materials``): the decision's REPORTs in full, never a read outside ``task_id``."""
     entries = task.get("entries") or []
     reports = {r.get("item"): r for r in entries if r.get("action") == REPORT}
     blocks = {r.get("item"): r for r in entries if r.get("action") == BLOCKED}
@@ -65,8 +68,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     woken = folded(task).get(item.key) or {}  # a director the harness woke: why (WAKE), over the ITEM's own
     wake = woken.get("wake") or item.why
     yielded = yield_return(task, item.key)  # {child: form} when the item resumes after a yield, else None
-    last_start = max((i for i, r in enumerate(entries) if r.get("action") == "AGENT_STARTED" and r.get("item") == item.key),
-                     default=-1)
+    last_start = observed_cursor(entries, item.key)  # t94 cursor: the last ok non-comment run, not any start
     changed = [r.get("item") for r in entries[last_start + 1:]
                if r.get("action") in (REPORT, BLOCKED) and r.get("item") and r.get("item") != item.key]
     note = retry_note(entries, item.key)
@@ -77,6 +79,15 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         git = gits.get(key) if state == "done" else None
         items.append({"key": key, "title": it.title, "role": it.role, "after": list(it.after),
                       "state": state, "result": line(key, state), **({"git": git} if git else {})})
+    reply = _reply(task, item.key, reports)
+    materials: List[Dict[str, Any]] = []
+    if read_ref is not None and (wake or item.why or (reply or {}).get("pending")):
+        wk = thaw(wake) or {}
+        keys = [s_.get("key") for s_ in wk.get("stops") or []] + [b.get("key") for b in wk.get("blocked") or []] \
+            + list(wk.get("dead_ends") or []) + [c.get("item") for c in wk.get("challenged") or []] \
+            + [k for k in changed if k not in (wk.get("dead_ends") or [])]
+        keys = [k for k in dict.fromkeys(keys) if isinstance(k, str) and k != item.key]
+        materials = decision_materials(task, keys[-MATERIAL_ITEMS:], gits, read_ref, task_id or task.get("id"))
     return {"kind": "item", "entry": None, "item": item.key, "title": item.title, "goal": item.goal,
             "constraints": list(item.constraints), "refs": [dict(r) for r in item.refs],
             "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,
@@ -85,7 +96,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             "task": {"title": task.get("title"), "goal": task.get("goal"),
                      "constraints": list(task.get("constraints") or []),
                      "refs": list(task.get("refs") or []), "summary": task.get("summary")},
-            "items": items, "changed": list(dict.fromkeys(changed)), "retry_note": note, "reply": _reply(task, item.key, reports),
+            "items": items, "materials": materials, "changed": list(dict.fromkeys(changed)), "retry_note": note, "reply": reply,
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
             "total": task_total(gits),
             "yielded": yielded, "inputs": inputs, "form": _own_form(item, templates), "next": item.next,
@@ -649,78 +660,127 @@ def _money(value: Any) -> str:
     return f"${float(value):.2f}" if isinstance(value, (int, float)) and not isinstance(value, bool) else "-"
 
 
-def board_summary_lines(items: Iterable[Mapping[str, Any]], limit: int = 20) -> List[str]:
-    """Summary of the task's current items (from work['items']): state counts, ready items, and
-    blocked items with reasons. Limited to ``limit`` items for token budget; older completed items are omitted."""
-    items = list(items) or []
-    if not items:
-        return ["No items on the task yet."]
-    
-    # Count states
-    states = {}
-    for it in items:
-        state = it.get("state")
-        if state:
-            states[state] = states.get(state, 0) + 1
-    
-    out = [f"Board state: {', '.join(f'{k}={v}' for k, v in sorted(states.items()))}"]
-    
-    # List ready items (can be started now)
-    ready = [it for it in items if it.get("state") == "ready"]
-    if ready:
-        out.append("Ready items (waiting for a start):")
-        for it in ready[:limit]:
-            role = it.get("role", "")
-            after = f", after {', '.join(it['after'])}" if it.get("after") else ""
-            out.append(f"  - `{it.get('key')}` {role}{after}: {it.get('title', '(no title)')}")
-        if len(ready) > limit:
-            out.append(f"  ({len(ready) - limit} more ready items)")
-    
-    # List blocked items (blocked_by constraint not met)
-    blocked = [it for it in items if it.get("state") == "blocked"]
-    if blocked:
-        out.append("Blocked items (waiting for unblock):")
-        for it in blocked[:limit]:
-            result = it.get("result", "(no reason given)")
-            out.append(f"  - `{it.get('key')}`: {result}")
-        if len(blocked) > limit:
-            out.append(f"  ({len(blocked) - limit} more blocked items)")
-    
+# -- decision materials (the planner's wake, preloaded) ----------------------------------------
+# Budgets are characters of prompt text. Measured/target figures: docs/design/interactive-planner.md.
+MATERIAL_ITEMS = 6        # most recent related items shown in full
+MATERIAL_ITEM_CHARS = 3000   # one item's REPORT text + form + attached files
+MATERIAL_TOTAL_CHARS = 12000  # all materials of one prompt
+MATERIAL_FILE_CHARS = 1500   # one attached file
+
+
+def _cut(text: str, limit: int, ref: str) -> str:
+    """``text`` cut to ``limit`` chars; a cut says the original length and the ``blast bb ref`` that reads it all."""
+    if len(text) <= limit:
+        return text
+    return f"{text[:max(limit, 0)].rstrip()}\n[truncated: {limit} of {len(text)} chars; full text: `blast bb ref {ref}`]"
+
+
+def _read_file(ref: str, task_id: Optional[str], read_ref: Callable[[str], str]) -> Dict[str, Any]:
+    """One attached ``refs/<task>/<file>`` read for a prompt: ``{"ref", "text"}`` or ``{"ref", "note"}``.
+    Never raises; a ref of another task, a malformed one or an unreadable one is named, not read."""
+    parts = ref.split("/") if isinstance(ref, str) else []
+    if not (len(parts) >= 3 and parts[0] == "refs" and task_id and parts[1] == task_id and ".." not in parts
+            and all(parts[2:])):
+        return {"ref": str(ref), "note": f"not read: outside this task's refs (`refs/{task_id}/<file>`) or malformed"}
+    if ref.endswith(".diff"):
+        return {"ref": ref, "note": "diff body not inlined; read with `blast bb ref`"}
+    try:
+        return {"ref": ref, "text": read_ref(ref)}
+    except Exception as exc:  # missing, binary, unreadable: say so
+        return {"ref": ref, "note": f"not read: {type(exc).__name__}: file missing or unreadable"}
+
+
+def decision_materials(task: Mapping[str, Any], keys: Iterable[str], gits: Mapping[str, Mapping[str, Any]],
+                       read_ref: Callable[[str], str], task_id: Optional[str]) -> List[Dict[str, Any]]:
+    """The latest REPORT of each of ``keys`` for a planner's wake: summary, form fields, attached files
+    (file text read through ``read_ref``, this task only), the diff index (ref and stats). Each item is
+    cut to ``MATERIAL_ITEM_CHARS`` and the whole to ``MATERIAL_TOTAL_CHARS``; items past the total are
+    listed with their ``blast bb ref`` only. Order: ``keys`` order. Plain data (``material_lines`` renders)."""
+    out: List[Dict[str, Any]] = []
+    used = 0
+    for key in keys:
+        res = item_result(task, key)
+        report_id = next((r.get("id") for r in reversed(list(task.get("entries") or []))
+                          if r.get("action") in (REPORT, BLOCKED) and r.get("item") == key), None)
+        if res["summary"] is None and report_id is None:
+            continue
+        mat: Dict[str, Any] = {"item": key, "report": report_id}
+        left = MATERIAL_TOTAL_CHARS - used
+        if left <= 0:
+            mat["omitted"] = f"total budget {MATERIAL_TOTAL_CHARS} chars spent; read with `blast bb ref {report_id}`"
+            out.append(mat)
+            continue
+        budget = min(MATERIAL_ITEM_CHARS, left)
+        fb = f"{report_id}" if report_id else key
+        body = "\n".join(summary_lines(res["summary"]))
+        mat["summary"] = _cut(body, budget, fb)
+        used_here = len(mat["summary"])
+        form: Dict[str, str] = {}
+        files: List[Dict[str, Any]] = []
+        seen = set()
+        for name, value in (res["form"] or {}).items():
+            if isinstance(value, Mapping) and value.get("type") == "file" and isinstance(value.get("value"), str):
+                value = value["value"]
+            text = value if isinstance(value, str) else json.dumps(thaw(value), ensure_ascii=False)
+            if re.fullmatch(r"refs/\S+", text.strip()) and "\n" not in text:   # a file-typed field: its text
+                f = _read_file(text.strip(), task_id, read_ref)
+                f["field"] = name
+                files.append(f)
+                seen.add(f["ref"])
+            else:
+                form[name] = text
+        for r in res["refs"]:
+            if isinstance(r, Mapping) and r.get("type") == "file" and r.get("value") not in seen:
+                files.append(_read_file(str(r.get("value")), task_id, read_ref))
+                seen.add(r.get("value"))
+        for k, v in list(form.items()):
+            room = max(budget - used_here, 0)
+            form[k] = _cut(v, min(room, MATERIAL_FILE_CHARS) if room else 0, f"{fb}") if room else \
+                f"[omitted: item budget spent; `blast bb ref {fb}`]"
+            used_here += len(form[k])
+        for f in files:
+            if "text" in f:
+                room = max(min(budget - used_here, MATERIAL_FILE_CHARS), 0)
+                full = f["text"]
+                f["text"] = _cut(full, room, f["ref"]) if room else f"[omitted: item budget spent; `blast bb ref {f['ref']}`]"
+                used_here += len(f["text"])
+        mat["form"], mat["files"] = form, files
+        git = gits.get(key) or {}
+        d = diff_line(git)
+        if d:
+            mat["diff"] = d
+        t = tests_line(res["form"])
+        if t:
+            mat["tests"] = t
+        used += used_here
+        out.append(mat)
     return out
 
 
-def latest_report_lines(items: Iterable[Mapping[str, Any]], limit: int = 5) -> List[str]:
-    """Latest N completed items and their one-line results, most recent first. Used in director's
-    prompt to show recent progress without requiring separate reads."""
-    items = list(items) or []
-    done = [it for it in items if it.get("state") == "done"]
-    if not done:
+def material_lines(materials: Any) -> List[str]:
+    """``decision_materials`` as prompt lines ([] for none)."""
+    mats = thaw(materials) or []
+    if not mats:
         return []
-    
-    out = ["Latest completed items:"]
-    for it in done[-limit:]:  # most recent
-        result = it.get("result", "(no summary)")
-        out.append(f"  - `{it.get('key')}`: {result}")
-    return out
-
-
-def recent_diffs_lines(items: Iterable[Mapping[str, Any]], limit: int = 3) -> List[str]:
-    """Recent items with git diffs (files changed), most recent first. Helps the director see
-    what code has been modified without reading individual diff refs."""
-    items = list(items) or []
-    with_diffs = [it for it in items if it.get("git", {}).get("diff_ref")]
-    if not with_diffs:
-        return []
-    
-    out = ["Recent diffs (file changes):"]
-    for it in with_diffs[-limit:]:  # most recent
-        git = it.get("git", {})
-        files = git.get("files", [])
-        n = len(files)
-        added = git.get("added", 0)
-        deleted = git.get("deleted", 0)
-        file_desc = f"{n} file{'' if n == 1 else 's'}, +{added}/-{deleted}"
-        out.append(f"  - `{it.get('key')}` {git.get('diff_ref')}: {file_desc}")
+    out = ["The latest REPORT of each item this decision rests on, in full (cut where marked; `blast bb ref` reads the rest):"]
+    for m in mats:
+        out.append(f"- `{m['item']}` (REPORT {m.get('report')}):")
+        if m.get("omitted"):
+            out.append(f"    omitted: {m['omitted']}")
+            continue
+        out += [_indent(l, "    ") for l in (m.get("summary") or "(no summary)").splitlines()]
+        for name, text in (m.get("form") or {}).items():
+            out += [f"    {name}: {text}".split("\n")[0]] + [_indent(l, "      ") for l in text.split("\n")[1:]]
+        for f in m.get("files") or []:
+            head = f"    file {f['ref']}" + (f" (field {f['field']})" if f.get("field") else "")
+            if "text" in f:
+                out.append(head + ":")
+                out += [_indent(l, "      ") for l in f["text"].splitlines()] or ["      (empty)"]
+            else:
+                out.append(f"{head}: {f['note']}")
+        for k in ("diff", "tests"):
+            if m.get(k):
+                out.append(f"    {m[k]}")
     return out
 
 
@@ -773,6 +833,9 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
             if tl:
                 delta_lines.append(tl)
             blocks.append(xml_section("changed_items", delta_lines, untrusted=True))
+        ml = material_lines(work.get("materials"))
+        if ml:
+            blocks.append(xml_section("decision_materials", ml, untrusted=True))
         blocks.append(xml_section("turn_requirement", _ANSWER))
         return "\n\n".join(blocks)
     spend = work.get("spend") or {}
@@ -789,6 +852,9 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
         xml_section("task_items", item_lines, untrusted=True),
         xml_section("person_reply", reply_lines(reply, False), untrusted=True),
     ]
+    ml = material_lines(work.get("materials"))
+    if ml:
+        blocks.append(xml_section("decision_materials", ml, untrusted=True))
     lang = lang_lines(work.get("lang"), bool(work.get("lang_locked")))
     if lang:
         blocks.append(xml_section("language", lang, untrusted=True))
@@ -842,6 +908,9 @@ def director_prompt(ctx: RunContext) -> str:
         xml_section("wake_reason", wake_lines, untrusted=True, kind=kind),
         xml_section("task_items", item_lines, untrusted=True),
     ]
+    ml = material_lines(work.get("materials"))
+    if ml:
+        blocks.append(xml_section("decision_materials", ml, untrusted=True))
     lang = lang_lines(work.get("lang"), bool(work.get("lang_locked")))
     if lang:
         blocks.append(xml_section("language", lang, untrusted=True))
@@ -851,7 +920,7 @@ def director_prompt(ctx: RunContext) -> str:
 
 
 __all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_lines",
-           "declaration_lines", "effective_lang", "input_lines", "lang_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
+           "declaration_lines", "decision_materials", "material_lines", "effective_lang", "input_lines", "lang_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
            "summary_lines",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",
            "task_lines", "task_total", "thaw", "total_line", "worker_prompt", "worker_system", "xml_section"]

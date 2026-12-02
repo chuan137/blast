@@ -140,6 +140,20 @@ Both the headless Planner and interactive agents using `/blast` follow one rule:
 - **Park cleanly on terminal review; ask only on real design choices.** On a final phase's terminal `reviewer`, the Planner sets `"next": {"pass": "done", "fail": null}` so passing parks at `Wait` (`routes_done`) and surfaces the `ChangesCard` (`Review` / `Commit` / `Merge` / `Close`) without an extra Planner turn. `blast bb ask` is reserved for genuine design/product decisions—never `"done? merge? commit?"`. Closing `RESOLVED` remains human-confirmed: the engine refuses `--close RESOLVED` on a bare `WAKE` turn (§3.2), while `blast bb commit` / `blast bb merge` run only when explicitly requested by the user.
 - **Sync `/blast` skill CLI syntax.** Update `.claude/skills/blast/SKILL.md` and `blast/skills/blast/SKILL.md` to drop removed flags (`--handoff`, `--payload`, `--target`, `--kind manual`, `bb hold|release`) and document `--goal`, `--constraint`, `--ref`, `--attach`, `blast bb msg`, single-axis `run` (`declare --running`, `bb add --new ... --running`), and `blast set --director none|planner`.
 
+### 3.4a Decision materials in the planner prompt (`agents/prompting.py: decision_materials`)
+
+The planner's first prompt carries what the wake rests on, so it does not spend turns on `blast bb show` / `blast bb ref`. Chain: `Scheduler._start_item` → `item_work(read_ref=, task_id=)` → `work["materials"]` → `director_prompt` / `_director_reply_prompt` → an untrusted `<decision_materials>` section.
+
+- **Which items:** the items the wake names (stopped, blocked, dead-end, failed-review) plus the items that REPORTed or were BLOCKED since the planner's observation cursor (`changed`; the t94 cursor `core.items.observed_cursor`: start of the last non-comment run that finished `ok` — a failed, timed-out or open run and comment turns do not advance it), newest `MATERIAL_ITEMS = 6`. Resume therefore adds only what is new since the last turn; nothing is repeated.
+- **What per item:** the latest REPORT in full (a retried item shows its newest REPORT), form fields, the text of file-typed fields and attached `file` refs, the diff index (`diff: refs/<task>/<key>.diff (N files, +a/-b)`, never the diff body) and the tests line.
+- **Bounds (chars):** item `3000`, one file `1500`, total `12000`. A cut says `[truncated: N of M chars; full text: \`blast bb ref <ref>\`]`; items past the total are listed with their `blast bb ref`.
+- **Safety:** read-only and this task only. A ref outside `refs/<this task>/`, a `..` path, a missing or unreadable file is named in the prompt and never read or raised. No new permission, tool or write path; the read tools in the prompt stay as the fallback.
+
+| Figure | Value | Status |
+|---|---|---|
+| Prompt size, drained wake, 1 REPORT + 1000-char attached file | 1139 → 3579 chars (without → with materials) | **Measured** (`tests/test_planner_materials.py::test_prompt_size_before_after_is_recorded`) |
+| Fewer planner turns / tool calls and lower cost per wake | not measured | **Target** (needs a real-model run; none was made) |
+
 ### 3.5 Cross-View Consistency (Main Timeline, Subthread, Right Timeline, CLI)
 
 | Surface | Worker items (`explore`, `impl`, `review`, `human`) | Persistent `planner` item |

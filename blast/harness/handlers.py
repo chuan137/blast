@@ -35,7 +35,7 @@ from ..agents import PLANNER
 from ..core.common import TITLE_MAX_CHARS, summary_title
 from ..core.runs import pair_runs
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DIRECTOR_ROLES, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
-                          blocked_items, consecutive_auto_wakes, folded, idle, is_comment_run, is_directed_task,
+                          blocked_items, consecutive_auto_wakes, folded, idle, is_comment_run, is_directed_task, observed_cursor,
                           is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
                           why_idle)
 from .flowspec import FLOWS, Flow, next_items
@@ -235,17 +235,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     return Wake(role=role, why=reason, final=kind == "over_budget", summary=title)
 
 
-def _observed_cursor(entries: Sequence[Mapping[str, Any]], role: str) -> int:
-    """Board index of the latest non-comment run of ``role`` that finished ``ok``; -1 if none. A start whose
-    run failed, timed out or was abandoned (or never reached its prompt) observed nothing, so it is not a
-    cursor; a run still open is not idle's concern. Inputs after the cursor are the unseen ones."""
-    for run in reversed(pair_runs(list(entries), item=role)):
-        if is_comment_run(run["started"]):
-            continue
-        fin = run["finished"]
-        if fin is not None and fin.get("outcome") == "ok":
-            return run["start_idx"]
-    return -1
+_observed_cursor = observed_cursor  # shared with agents.prompting (core.items)
 
 
 def has_unobserved_input(task: Mapping[str, Any], role: str, *,

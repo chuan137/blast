@@ -513,6 +513,20 @@ def is_comment_run(started: Mapping[str, Any]) -> bool:
     return (started.get("work") or {}).get("kind") == COMMENT
 
 
+def observed_cursor(entries: Sequence[Mapping[str, Any]], role: str) -> int:
+    """Board index of the latest non-comment run of ``role`` that finished ``ok``; -1 if none. A start whose
+    run failed, timed out or was abandoned (or never reached its prompt) observed nothing, so it is not a
+    cursor; a run still open is not idle's concern. Inputs after the cursor are the unseen ones."""
+    from .runs import pair_runs
+    for run in reversed(pair_runs(list(entries), item=role)):
+        if is_comment_run(run["started"]):
+            continue
+        fin = run["finished"]
+        if fin is not None and fin.get("outcome") == "ok":
+            return run["start_idx"]
+    return -1
+
+
 def root_kind(task: Mapping[str, Any], key: str) -> Optional[str]:
     """How item ``key`` waits for a person, if it does: ``"question"`` (a ``human`` item that
     is not done); None otherwise. A dropped or blocked item is no root. From the stored fields (``waits_how``)."""
