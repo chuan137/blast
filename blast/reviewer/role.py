@@ -21,6 +21,7 @@ from ..agents.prompting import is_comment_turn, is_item_run, read_prompt, worker
 from ..agents.runner import RoleSpec, RunContext
 from ..agents.runtimes import ISOLATION, ClaudeRuntime, runtime_for  # noqa: F401 (ISOLATION re-exported)
 from ..core.projects import project_env
+from ..core.runs import RUN_ID_ENV
 from ..core.items import COMMENT, TURN_ENV
 
 TOOLS = "Bash,Read,Grep,Glob"
@@ -30,7 +31,7 @@ PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
 # Set per run, never inherited: a run started from inside another run gets its own item (or none).
 # The second name is a retired variable, stripped only so a stale one in the caller's environment
 # is never passed on to a child.
-RUN_ENV = ("BLAST_ITEM", "BLAST_STEP", TURN_ENV)
+RUN_ENV = ("BLAST_ITEM", "BLAST_STEP", TURN_ENV, RUN_ID_ENV)
 DEFAULT_TIMEOUT = 600.0
 DEFAULT_MODEL = "opus"
 

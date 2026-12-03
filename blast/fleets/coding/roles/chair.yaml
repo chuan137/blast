@@ -17,6 +17,9 @@ max_running: 2
 max_per_cwd: 4
 resume: true
 author: claude-chair
+yields_to:
+- discussant
+- human
 form:
   version: 1
   fields:

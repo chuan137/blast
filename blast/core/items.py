@@ -45,6 +45,7 @@ DROP = "DROP"
 RETRY = "RETRY"
 REPORT = "REPORT"
 BLOCKED = "BLOCKED"
+DELEGATE = "DELEGATE"  # the harness opens (or reopens) the delegate of a role field (form-role-fields.md §3.3)
 YIELD = "YIELD"  # a running item hands sub-items to the harness and waits for them (work-item-forms.md §3.3)
 HUMAN_REPLY = "HUMAN_REPLY"
 WAKE = "WAKE"  # the harness wakes a task's director item (docs/design/interactive-planner.md §3.2)
@@ -236,9 +237,54 @@ def is_director_item(item: Any, director_roles: Iterable[str] = DIRECTOR_ROLES) 
     return get("role") in director_roles and get("key") == get("role")
 
 
+def is_planned_item(items: Mapping[str, Any], item: Any,
+                    director_roles: Iterable[str] = DIRECTOR_ROLES) -> bool:
+    """Whether ``item`` (an ``Item`` or its dict) is a step of the route: added by a person or a flow
+    (no ``by``) or by a director. A worker's report sibling on an older board (``by`` a worker, with
+    the ``under`` of its REPORT) was a route step too."""
+    get = (lambda i, k: i.get(k)) if isinstance(item, Mapping) else (lambda i, k: getattr(i, k, None))
+    by = get(item, "by")
+    if not by or get(item, "under"):
+        return True
+    author = items.get(by)
+    if author is None:
+        return True
+    role = author.get("role") if isinstance(author, Mapping) else author.role
+    return role in director_roles
+
+
+def is_sub_item(items: Mapping[str, Any], key: str,
+                director_roles: Iterable[str] = DIRECTOR_ROLES) -> bool:
+    """Whether item ``key`` is on a side branch (docs/design/form-role-fields.md §3.4): a worker
+    delegated it (``yield`` / ``ask``), or an ancestor was delegated or is a worker's item. What
+    happens there returns to the parent: it never routes the task or wakes the director."""
+    seen: Set[str] = set()
+    it = items.get(key)
+    child = False
+    while it is not None and key not in seen:
+        seen.add(key)
+        get = it.get if isinstance(it, Mapping) else lambda k, it=it: getattr(it, k, None)
+        if not is_planned_item(items, it, director_roles):
+            return True
+        role = get("role")
+        if child and role and role not in director_roles:
+            return True
+        child, key = True, get("parent")
+        it = items.get(key) if key else None
+    return False
+
+
+def report_origin(entries: Entries, rid: Optional[str]) -> Optional[str]:
+    """The REPORT that first completed the route ``rid`` ends: a follow-up turn's REPORT names it
+    (``followup``), so a route already answered is not new again."""
+    rec = next((r for r in entries if r.get("id") == rid), None) if rid else None
+    return (rec or {}).get("followup") or rid
+
+
 def _routes_done(task: Mapping[str, Any]) -> bool:
     """Every activated top-level route has reached ``next = done`` with no dead ends or active items."""
-    items = folded(task)
+    every = folded(task)
+    items = {k: it for k, it in every.items() if not is_sub_item(every, k)}
     dead = [k for k, it in items.items()
             if stored_state(it) == DONE and it.get("next") not in (None, "", [], {}) and not it.get("next_chosen")]
     if dead:
@@ -316,6 +362,7 @@ class RoleTraits:
     directs: Optional[str] = None  # the task kind the role directs; set means a director role
     writes: bool = False
     models: Optional[FrozenSet[str]] = None  # None: any model
+    yields_to: Optional[Tuple[str, ...]] = None  # roles its yield children may have; None: any
 
 
 @dataclass(frozen=True)
@@ -773,10 +820,11 @@ STORED_STATES = (STAGED, OPEN, RUNNING, DONE, BLOCKED_STATE, DROPPED)
 # The stored fields of an item (ItemFields has them next to the ITEM's own).
 STATE_FIELDS = ("state", "attempts", "turns", "cost_usd", "session", "run", "reply", "queued",
                 "result", "declined", "block", "resolved", "comment", "comment_seen", "comment_run",
-                "comment_failed", "staged", "yields", "form_values", "next_chosen", "wake", "final", "yielding")
+                "comment_failed", "staged", "yields", "form_values", "next_chosen", "wake", "final", "yielding", "delegating",
+                "delegated_for", "handoff", "rounds")
 # the records that can change an item
 ITEM_ACTIONS = frozenset({ITEM, REPORT, YIELD, BLOCKED, HUMAN_REPLY, RETRY, DROP, AGENT_STARTED, AGENT_FINISHED,
-                          WAKE})
+                          WAKE, DELEGATE})
 
 
 def _merge(item: ItemFields, changes: Mapping[str, Any]) -> None:
@@ -868,7 +916,7 @@ def _is_reply_turn(started: Mapping[str, Any]) -> bool:
     """An AGENT_STARTED of a reply turn (``work.reply``) or of the
     resume of an item that yielded (``work.yielded``, even with nothing to return): no attempt."""
     work = started.get("work") or {}
-    return bool(work.get("reply")) or work.get("yielded") is not None
+    return bool(work.get("reply")) or work.get("yielded") is not None or work.get("handoff") is not None
 
 
 def _number(v: Any) -> float:
@@ -939,7 +987,22 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
     if act == YIELD:
         new["yields"] = int(cur.get("yields") or 0) + 1
         new["yielding"] = rid  # the item waits on its children; its next run resumes with their return
+    elif act == REPORT and event.get("delegating") and not cur.get("queued"):
+        # a role field is pending: the item is not done, it waits for the delegate
+        new["delegating"], new["form_values"] = rid, event.get("form")
+        new["result"] = new["handoff"] = new["reply"] = new["yielding"] = None
+        new["comment"] = new["comment_seen"] = None
+        if event.get("passes"):  # a container's step: its next was activated at once
+            new["next_chosen"] = event.get("next")
     elif act == REPORT:
+        if event.get("delegating"):
+            return {}  # queued: the next turn dispatches
+        if not cur.get("queued"):
+            new["delegating"] = new["handoff"] = None
+        if event.get("verdict"):  # a delegate's report settled the field it served
+            new["delegated_for"] = None
+            if event["verdict"] != "fail":
+                new["rounds"] = None
         if human or not cur.get("queued"):
             new["result"] = rid
             new["declined"] = True if event.get("declined") else None
@@ -955,6 +1018,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
     elif act == BLOCKED:
         if not cur.get("queued"):
             new["block"], new["reply"], new["yielding"] = rid, None, None
+            new["delegating"] = new["handoff"] = None
     elif act == HUMAN_REPLY and not event.get("reject"):
         if event.get("agent"):  # an agent's comment-turn answer: a record of the thread, no state
             return {}
@@ -981,6 +1045,11 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
         new["yielding"] = None
         new["wake"] = dict(event.get("why") or {})
         new["final"] = bool(event.get("final"))
+    elif act == DELEGATE:
+        if event.get("delegated_for"):  # one without it only settles others
+            new["result"] = new["block"] = new["reply"] = None
+            new["delegated_for"] = dict(event["delegated_for"])
+            new["rounds"], new["handoff"] = event.get("rounds"), event.get("handoff")
     elif act == RETRY:
         if event.get("comment"):  # the failed comment turn is due again; nothing else moves
             new["comment_failed"] = new["comment_seen"] = None
@@ -998,6 +1067,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
         else:
             new["run"], new["session"] = rid, event.get("session_id")
             new["yielding"] = None  # this run is the resume: it consumes the yield's return
+            new["delegating"] = new["handoff"] = None
             if not _is_reply_turn(event):
                 new["attempts"] = int(cur.get("attempts") or 0) + 1
     elif act == AGENT_FINISHED:
@@ -1053,8 +1123,9 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
             out_[root["key"]] = {"result": None, "state": OPEN}
         return out_
     activated: Dict[str, Dict[str, Any]] = {}
-    if act == REPORT:  # write-time activation: the staged siblings its ``next`` points at open
-        for k in rec.get("activates") or ():
+    settles = [s for s in rec.get("settle") or () if isinstance(s, Mapping)]
+    if act in (REPORT, DELEGATE):  # write-time activation: the staged siblings its ``next`` points at open
+        for k in [*(rec.get("activates") or ()), *(k for s in settles for k in s.get("activates") or ())]:
             it = items.get(k)
             if it is not None and it.get("staged") and it.get("state") != DROPPED:
                 activated[k] = {"staged": None, "state": stored_state({**it, "staged": None})}
@@ -1069,7 +1140,31 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
             out[key] = changes
     for k, changes in activated.items():
         out.setdefault(k, changes)
+    for s in settles:
+        item = items.get(s.get("item"))
+        if item is not None and item.get("delegating"):
+            changes = _settle(item, s)
+            if changes:
+                out.setdefault(s["item"], changes)
     return out
+
+
+def _settle(cur: Mapping[str, Any], s: Mapping[str, Any]) -> Dict[str, Any]:
+    """What one ``settle`` entry changes on an item waiting on a delegate: ``handoff`` hands a halting
+    verdict back to it; else its ``form`` is backfilled, and with ``result`` it is done."""
+    new = dict(cur)
+    if s.get("handoff"):
+        new["delegating"], new["handoff"] = None, s["handoff"]
+    else:
+        if "form" in s:
+            new["form_values"] = s["form"]
+        if s.get("result"):
+            new["result"], new["next_chosen"] = s["result"], s.get("next")
+            new["delegating"] = new["handoff"] = new["comment"] = new["comment_seen"] = None
+        elif s.get("release"):  # nothing pending is left, a person's message is: its turn runs
+            new["delegating"] = None
+    new["state"] = stored_state(new)
+    return {k: new.get(k) for k in STATE_FIELDS if not _same(new.get(k), cur.get(k))}
 
 
 def unpatched(entries: Entries, *, director_roles: Iterable[str] = DIRECTOR_ROLES) -> List[Tuple[Any, str, Dict[str, Any]]]:
@@ -1176,6 +1271,11 @@ class _Board:
         return "waiting"
 
     def _ready(self, it: ItemFields) -> bool:
+        served = (it.get("delegated_for") or {}).get("item")
+        if served and (self.items.get(served) or {}).get("run"):
+            return False  # the delegate waits for the run it serves to end (its diff is recorded then)
+        if it.get("delegating") and not blocked_delegates(self.items, it.get("key")):
+            return False
         return ((self._deps_done(it) and it.get("role") != HUMAN_ROLE and not self.held)
                 and (self._children_settled(it) or self._person_spoke(it)))
 
@@ -1189,15 +1289,26 @@ class _Board:
         """Every ``after`` key is done and none halted its route (``is_halted``), unless the halted
         item's chosen ``next`` names this item (a failed review routed to its fix still opens the fix)."""
         key = it.get("key")
-        return all(a in self.done and (not is_halted(self.items[a], self.halt_rules)
-                                       or key in route_targets(self.items[a].get("next_chosen")))
-                   for a in it.get("after") or ())
+        return all(self._passed(a, it) or (
+            a in self.done and (not is_halted(self.items[a], self.halt_rules)
+                                or key in route_targets(self.items[a].get("next_chosen"))))
+            for a in it.get("after") or ())
+
+    def _passed(self, a: str, it: ItemFields) -> bool:
+        """``a`` is an earlier step of the same role-less container that reported and only waits for
+        the container's delegate (form-role-fields.md §3.3): the next step goes on."""
+        dep = self.items.get(a) or {}
+        parent = it.get("parent")
+        return bool(dep.get("delegating") and parent and dep.get("parent") == parent
+                    and not (self.items.get(parent) or {}).get("role"))
 
     def _children_settled(self, it: ItemFields) -> bool:
         """Every activated item under ``it`` (``parent`` is its key, not ``staged``) is done or dropped
         (docs/design/work-item-forms.md §3.2): a parent that yielded waits here, and is ready again, with
-        no state change, once the last of them settles."""
-        return all(stored_state(c) in (DONE, DROPPED) for c in self.items.values()
+        no state change, once the last of them settles. For a parent with a role a blocked child is
+        settled too: it is handed back to the parent (form-role-fields.md §3.4)."""
+        settled = (DONE, DROPPED, BLOCKED_STATE) if it.get("role") else (DONE, DROPPED)
+        return all(stored_state(c) in settled for c in self.items.values()
                    if c.get("parent") == it.get("key") and stored_state(c) != STAGED)
 
     def on_person(self, key: str) -> bool:
@@ -1296,6 +1407,20 @@ def person_drops(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
     return out
 
 
+def blocked_children(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
+    """``{child_key: {"blocked": True, "reason"}}`` for the children of ``key``'s last YIELD that are
+    blocked: they are settled for it (``_Board._children_settled``)."""
+    entries = _entries(task)
+    at = _last_index(entries, YIELD, key)
+    if at < 0:
+        return {}
+    items = folded(task)
+    by_id = {r.get("id"): r for r in entries}
+    return {k: {"blocked": True, "reason": _block_reason(by_id.get(items[k].get("block")))}
+            for k in entries[at].get("children") or ()
+            if k in items and stored_state(items[k]) == BLOCKED_STATE}
+
+
 def _as_keys(v: Any) -> List[str]:
     """A chosen ``next`` (a key, a list or nothing) as a list of keys."""
     if not v:
@@ -1324,18 +1449,49 @@ def thread_stops(task: Mapping[str, Any], key: str,
     items = folded(task) if items is None else items
     entries = _entries(task)
     at = {r.get("id"): i for i, r in enumerate(entries)}
-    last_add = max((i for i, r in enumerate(entries) if r.get("action") == ITEM and r.get("parent") == key),
-                   default=-1)
+    last_add = max((i for i, r in enumerate(entries) if r.get("action") == ITEM and r.get("parent") == key
+                    and not is_sub_item(items, r.get("key"))), default=-1)
     waits = waited_on(items)
-    return [k for k, c in items.items() if c.get("parent") == key and unrouted(c, waits)
-            and at.get(c.get("result"), -1) > last_add]
+    return [k for k, c in items.items() if c.get("parent") == key and not is_sub_item(items, k)
+            and unrouted(c, waits) and at.get(report_origin(entries, c.get("result")), -1) > last_add]
+
+
+def blocked_delegates(items: Mapping[str, Mapping[str, Any]], key: str) -> List[str]:
+    """The delegates serving item ``key`` when every one of them is blocked (the item takes them
+    back), else []."""
+    mine = [(k, c) for k, c in items.items() if (c.get("delegated_for") or {}).get("item") == key
+            and stored_state(c) not in (DONE, DROPPED)]
+    return [k for k, _ in mine] if mine and all(stored_state(c) == BLOCKED_STATE for _, c in mine) else []
+
+
+def handoff_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
+    """What item ``key``'s next run is handed by a delegation, or None when it is no such turn:
+    ``{other key: {summary, refs, form}}`` of the REPORT in its stored ``handoff`` (a delegate's
+    halting verdict, or the new report that reopened a delegate), or ``{delegate: {blocked,
+    reason}}`` for an item whose delegates blocked. Such a start is no attempt."""
+    items = folded(task)
+    it = items.get(key) or {}
+    if it.get("run"):
+        return None
+    by_id = {r.get("id"): r for r in _entries(task)}
+    rec = by_id.get(it["handoff"]) if it.get("handoff") else None
+    if rec is not None:
+        return {rec.get("item"): {"summary": rec.get("summary"), "refs": list(rec.get("refs") or []),
+                                  "form": dict(rec.get("form") or {})}}
+    if it.get("delegating"):
+        stuck = blocked_delegates(items, key)
+        if stuck:
+            return {k: {"blocked": True, "reason": _block_reason(by_id.get(items[k].get("block")))}
+                    for k in stuck}
+    return None
 
 
 def yield_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
     """The ``yield`` return handed to item ``key`` when it resumes, or None when it is not a resume:
     its stored ``yielding`` is set (a YIELD no run has resumed from yet) and no run of it is open.
     ``{}`` is a resume with nothing to return (every child was dropped, or none ended the branch); a child
-    a person dropped is returned as ``{"dropped": True, "summary"}`` (``person_drops``).
+    a person dropped is returned as ``{"dropped": True, "summary"}`` (``person_drops``), a blocked one as
+    ``{"blocked": True, "reason"}`` (``blocked_children``).
     Such a start is no attempt (``next_state``, ``item_retry_gate``)."""
     it = folded(task).get(key) or {}
     if not it.get("yielding") or it.get("run"):
@@ -1343,7 +1499,7 @@ def yield_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
     b = _Board(task, ())
     if b._person_spoke(it) and not b._children_settled(it):
         return None  # woken by a person's message before its children settled: a reply turn, no return yet
-    return {**branch_returns(task, key), **person_drops(task, key)}
+    return {**branch_returns(task, key), **person_drops(task, key), **blocked_children(task, key)}
 
 
 def ready(task: Mapping[str, Any], running: Iterable[str] = (), *,
@@ -1377,13 +1533,13 @@ def idle(task: Mapping[str, Any], running: Iterable[str] = (), *,
 
 def why_idle(task: Mapping[str, Any]) -> Why:
     """Why an idle task is idle; the first matching row wins. ``blocked`` is filled for every
-    kind. A task that is not idle and matches no row (items still waiting, nothing blocked)
+    kind. Side-branch items (``is_sub_item``) are left out: their parent answers for them. A task that is not idle and matches no row (items still waiting, nothing blocked)
     reads as ``stuck``."""
     b = _Board(task, ())
     entries = _entries(task)
     by_id = {r.get("id"): r for r in entries}
     blocked = tuple(Blocked(k, _block_reason(by_id.get(it.get("block"))), it.get("role"))
-                    for k, it in b.items.items() if b.state(k) == "blocked")
+                    for k, it in b.items.items() if b.state(k) == "blocked" and not is_sub_item(b.items, k))
     # a patch says nothing new: the basis is the record that caused it
     last = next((r.get("id") for r in reversed(entries) if r.get("action") != ITEM_UPDATED), None)
     if b.over_budget:
@@ -1392,7 +1548,7 @@ def why_idle(task: Mapping[str, Any]) -> Why:
         kind = "stuck"
     elif not b.items:
         kind = "start"
-    elif all(b.state(k) in ("done", "dropped", "staged") for k in b.items):
+    elif all(b.state(k) in ("done", "dropped", "staged") for k in b.items if not is_sub_item(b.items, k)):
         kind = "drained"
     else:
         kind = "stuck"
@@ -1736,9 +1892,9 @@ __all__ = [
     "DEFAULT_STEP_ROLES", "DROP", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "REPORT", "RETRY",
     "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "halts", "is_halted", "route_targets", "unreachable_staged", "held", "idle", "is_runnable_task", "is_directed_task",
-    "consecutive_auto_wakes", "drained_waiting", "is_director_item", "DIRECTOR_ROLES", "WAKE", "blocked_by_tasks",
+    "consecutive_auto_wakes", "drained_waiting", "is_planned_item", "is_sub_item", "report_origin", "is_director_item", "DIRECTOR_ROLES", "WAKE", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
     "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",
     "blocked_items", "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",
-    "branch_returns", "item_result", "yield_return", "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay",
+    "branch_returns", "item_result", "yield_return", "DELEGATE", "blocked_delegates", "handoff_return", "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay",
 ]

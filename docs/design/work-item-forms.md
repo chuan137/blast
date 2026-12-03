@@ -36,10 +36,10 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 - **`next` 负责激活（往前走）**：取值是同级工作项的 key（可多个，表示并行）、`done` 或空。
   - **严格同级**：`after` 和 `next` 只能指向同一任务、同一 `parent` 下的兄弟项（或 `done`），不得跨容器或跨任务引用。（跨任务依赖继续走任务级的 `links: blocks`。）
-  - **预填默认 `next`**：创建者建项时预填默认 `next`——可以是单个目标（如 `implement` 预填 `review`，单步项和 `yield` 子项默认 `done`），也可以是按表单 `choice` 字段查表的映射（如 `review` 预填 `{pass: merge, fail: null}`，审批卡预填 `{yes: done, no: null}`）。提交 `report` 时未显式改写就按预填值或映射生效；agent 也可以改指同级尚未跑过的 `staged` 项、顺手新建的同级项（可多个，表示并行），或留空。
-  - **受控的 `done` 权**：只有创建者预填的 `next`（单值或映射的某个值）包含 `done` 时，才允许填 `done`；中间项及其顺手新建的后续项不能私自填 `done` 提前结项。
+  - **预填默认 `next`**：创建者建项时预填默认 `next`——可以是单个目标（如 `implement` 预填 `review`，单步项和 `yield` 子项默认 `done`），也可以是按表单 `choice` 字段查表的映射（如 `review` 预填 `{pass: merge, fail: null}`，审批卡预填 `{yes: done, no: null}`）。提交 `report` 时未显式改写就按预填值或映射生效；只有 director 能改写路线或新建同级项；worker 的 `report` 不带 `--next` / `--add`，路线完全由创建者预填决定。
+  - **受控的 `done` 权**：只有创建者预填的 `next`（单值或映射的某个值）包含 `done` 时，才允许填 `done`；中间项不能私自填 `done` 提前结项。
   - **分支级停止（halted）**：`blocked`、`verdict=fail`、`recommendation` 为 `rework`/`stop`，或预填 `next` 下 `next_chosen` 为空，都视为 halted；其 `after`/`next` 下游保持未就绪（除非所选 `next` 明确指向），并唤醒 planner，而互不相干的并行分支继续运行。只选 `done` 不算 halted。可预先铺设多步链并用条件 `next` 设闸：reviewer `{pass: X, fail: null}`，explorer `{proceed: X, rework: null, stop: null}`。
-  - **只往前指**：不能指回已经跑过的项；要再来一轮就新建一个步骤（如 `review-2`）。
+  - **只往前指**：`next` 不能指回已经跑过的项；`role` 字段的复审轮次不走 `next`（§3.5），其他返工由 director 新建步骤（如 `impl-2`）。
   - **空表示需要兜底**：普通任务唤醒 planner，flow 任务停下等人。人只在卡片上输入了文字、没选 `next` 时，用 Haiku 判断一次，判断不了就当空。
 - **`after` 负责汇合（等多项完成）**：一个工作项真正开始跑，必须同时满足三个条件：**已被激活** + **`after` 全部 `done`** + **名下已激活的子项全部 `done` 或 `dropped`**。
 
@@ -84,13 +84,27 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 - **子线程讨论与单飞约束（Comment Turn）**：人如果还没想好、点击 `[Discuss]` 在子线程里发评论（`REPLY, mode: comment`），`human` 项保持 `open`；讨论回合进行中（刚点 `[Discuss]` 待发首评、评论排队待答或评论回合运行中）界面收起待填卡片，避免遮挡对话；评论回合结束后若项仍未结项，同一张卡片移至子线程讨论时间线最下方（与 `REPORT` 交付卡同级的 `.msg.is-output` 抬升卡片样式，左侧 3px 色条取发起项角色色 `--hue`）。因为评论回合与父项恢复共用同一个 session，调度器保证**同一 session 同一时刻只跑一个（single-flight）**，避免两者撞车。
 - **一个角色只填自己的表**：子项不替父项填表，评论回合的 agent 也绝不替人填 `fill: person` 的表。评论回合可以输出 `<resolution>...</resolution>` 作为建议预填到卡片的说明框，但必须由人点确认才真正提交。评论回合也不再承诺“resolve 后 planner 会补项”，只说明结果会交给 harness。
 
+### 3.5 `role` 字段与三条流转规则
+
+完整设计见 [`form-role-fields.md`](form-role-fields.md)。
+
+1. **只填自己的表，未决 `role` 字段即委派**：`report` 时若有生效且未决的 `type: "role"` 字段 `F`，该项记 `delegating`（保持 `waiting`，不引入新状态），harness 创建或重开固定子项 `<scope>/<F>`（`scope` 为无 `role` 的容器，否则为提交项本身）。
+   - 子项未触发 `halt_on`：原子回填 `F`，无其他未决字段则直接 `done`，不唤醒提交项。
+   - 子项触发 `halt_on`：未达 `max_rounds` 时 `--resume` 提交项老 session；达到上限则提交项 `blocked`。
+   - 同一容器内的多个规划步骤全部交卷后只拉起一次委派项。
+2. **主线与支线同构**：Task 根、无 `role` 线程根、有 `role` 父项都是容器，本层结果只交给直接上一层。非 director worker 派生的项（`yield` / `ask` / 委派项）是支线，不唤醒 director。
+3. **流程回合与追问回合**：首次结项执行预填 `next`；已结项的项因人工追问重开后再结项，保留原 `next_chosen`，停在支线。追问中改了代码（git tree 变化）时，旧 `role` 值失效并重新复审。
+
+防伪造：agent 不能直接填 `role` 字段；运行中的写操作只能针对 `BLAST_RUN_ID` 绑定的项；工作树 tree 由 runner 独立采集。写项在等待非 `human` 子项期间继续持有 `cwd` 写锁。
+
 ---
 
 ## 4. 表单设计
 
 表模板（每个角色一张：角色字段，agent 角色另加 fleet 的 `shared_fields`）放在 config 或项目配置里，换 workspace 或任务性质只需换模板。**每个带 `role` 的工作项强制带一张表**：创建者（planner、父 agent、CLI 或 flow）建项时可显式指定 `template`、`template_diff` 或自定义 `form`；未显式指定时，引擎自动按 `role` 绑定并固化对应的模板版本（如 `implementer@1`、`reviewer@1`），并在建项时校验创建者预填字段（如 `files`、`topic`）；若该 `role` 无对应模板且未提供自定义 `form`，直接拒写。仅无 `role` 的纯结构容器不挂表单（输出为 `returns`）。执行的 agent 只填表、不改表结构。
 
-- **5 种字段类型**：`text`、`choice`（带 `options` / `recommended`）、`number`、`ref`（`file` / `record` / `url` / `pr` / `commit`）、`boolean`（只收布尔值；CLI `--field` 仅对 `boolean` 字段把 `true` / `false` 解析为布尔），支持 `multi`。
+- **6 种字段类型**：`text`、`choice`（带 `options` / `recommended`）、`number`、`ref`（`file` / `record` / `url` / `pr` / `commit`）、`boolean`（只收布尔值；CLI `--field` 仅对 `boolean` 字段把 `true` / `false` 解析为布尔）、`role`（见下条）；支持 `multi`。
+- **`role` 字段**：声明 `role`（目标角色，必填，不得为 director）、`when`（可选，`has_diff`：本项改动了工作树才生效）、`max_rounds`（默认 5）。agent 不能填；创建者可预填 `null` 免审，或 `{"role": "<other>"}` 换角色。未决值为 `{"role": R}`，已决值为 `{role, item, report, tree, <子项的 core 字段>}`，由 harness 回填（§3.5）。
 - **联合类型**：`type` 也可以是变体列表 `[{base: {约束: 参数}}]`，如 `findings` 的 `[{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]`（显示为 `text(len_lt=200) | file(exists_in=refs)`）。`base` 为 `text`（值是字符串）或 `file`（值是 `{"type": "file", "value": "refs/<task>/<file>"}`）；值按形状匹配变体，且该变体的约束全部成立才接受，否则拒写并列出原因。约束是 harness 函数（`blast/core/forms.py` `CONSTRAINTS`）：`len_lt: n`（仅 `text`，长度 `< n`）、`exists_in: refs`（仅 `file`，文件须在项目的 `refs/` 中存在，由引擎在写入时检查）。定义中出现未知 base、未知约束、约束用错 base 或参数非法时，字段定义本身非法（`ValueError`）。CLI `--field NAME=@FILE` 照常复制到 `refs/<task>/<key>-<n>-<NAME>.md`；字段接受 `file` 时表单只存该 ref，否则存文件全文。界面对 file 值只显示链接，不展开内容。
 - **字段权限与约束**：`label`（提示语）、`required`（提交必填）、`fill`（`creator` / `agent` / `person`）、`locked`（锁定后不可改，`fill: creator` 默认锁定）。
 - **值校验**：交卷时 `matches: <字段名>` 要求值等于同一表单中另一字段的非空值（目标为空则跳过），`equals: <值>` 要求值等于定值。`matches` 指向自身或不存在的字段，定义非法。
@@ -128,7 +142,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 - `planner`：无角色字段（`planner@1` 只有 `shared_fields`）。
 - `explorer`：`findings`（必填，`text(len_lt=200) | file(exists_in=refs)`）、可选 `recommendation`（`choice`）。
-- `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填），以及必填的 `tests`（最终代码的测试命令、计数、结果或未运行原因）和可选 `test_stats: text`（一行真实测试结果与观测计数）。
+- `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填），必填的 `tests`（最终代码的测试命令、计数、结果或未运行原因）、可选 `test_stats: text`（一行真实测试结果与观测计数），以及 `review`（`type: role`，`role: reviewer`，`when: has_diff`，`max_rounds: 5`）。角色的 `yields_to` 为 `[explorer, human]`。
 - `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（`text(len_lt=200) | file(exists_in=refs)`；通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`），以及可选 `tests` / `test_stats`（已核实的上游测试证据与一行统计）。
 - `test_stats` 不推断未知计数或把未运行检查记为通过；无测试运行时写明原因。不改写旧记录，不要求回填该可选字段；默认模板展开时包含新字段，自定义 `form.fields` 不自动添加（`shared_fields` 同样不添加）。主线尾部优先显示 stats，旧报告则只展示 `tests` 首行预览，详细记录仍在 Output，见 [字段呈现合同](work-item-ui-unification.md#33-agent-表单字段与右栏-inputoutput)。
 - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
@@ -140,12 +154,11 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 这四个场景共享同一套「表单 + `yield` / `next`」规则，没有任何特例状态。
 
-**1. 线性流水线与返工（`explore → implement → review`）**
-- `explore`（预填 `next=implement`） $\to$ `implement`（预填 `next=review`） $\to$ `review`（预填 `next={pass: merge, fail: null}`）。
-- `review` 发现漏了并发，有两种自然走法：
-  - *(不走 `yield`：`explorer` / `reviewer` 从不跨角色 `yield` `implementer` 子项；返工由 director 路由。)*
-  - **走 `next`（同级往后）**：`review` 在 `report` 时填 `verdict=fail`，并顺手新建同级 `fix`（预填 `next=review-2`）和 `review-2`（预填 `next={pass: merge, fail: null}`），覆盖 `next=fix`。预建的 `merge` 一直处于 `staged`，等 `review-2` 通过后激活。
-  - **交回 planner**：`review` 只填 `verdict=fail` 不改 `next`，映射自动得出 `next=null`，交由 harness 唤醒 planner 处理。
+**1. 线性流水线与返工（`explore → implement`）**
+- `explore`（预填 `next={proceed: implement, rework: null, stop: null}`） $\to$ `implement`（预填 `next=done` 或下一个目标）。
+- `implement` 改了代码，`report` 后 harness 自动派发 `implement/review`；`verdict=pass` 回填 `review` 并结项。
+- `verdict=fail` 时 `--resume` `implement` 老 session 按 `findings` 修复重交，同一个 `implement/review` 重开复审，不唤醒 planner；达到 `max_rounds` 仍未过才 `blocked` 并交给 planner。
+- 跨容器的集成审查仍可建顶层 `reviewer`（预填 `next={pass: merge, fail: null}`）。
 
 **2. 交付 PR 与外部人工操作**
 - `implement` 表单里有必填的 `pr` 字段，预填 `next=merge-pr`。

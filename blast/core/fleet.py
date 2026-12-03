@@ -59,7 +59,7 @@ _KNOWN_ROLE_KEYS = frozenset({
     "name", "extends", "replace", "kind", "can_direct", "plannable", "description", "capabilities",
     "writes", "tools", "allowed", "models", "default_model", "effort", "timeout",
     "max_running", "max_per_cwd", "resume", "resume_within", "directs", "author",
-    "form",
+    "form", "yields_to",
 })
 _KNOWN_FLEET_KEYS = frozenset({
     "schema", "name", "version", "description", "extends", "director", "roles",
@@ -102,6 +102,10 @@ class RoleDef:
     form_fields: Tuple[Field, ...] = ()
     prompt: str = ""
     source: Optional[str] = None
+
+    # roles its ``yield`` children may have; parsing defaults it to (itself, human). None only for a
+    # snapshot pinned before the field: any role, as then
+    yields_to: Optional[Tuple[str, ...]] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not ROLE_NAME_RE.match(self.name) or self.name in RESERVED_ROLE_NAMES:
@@ -164,6 +168,7 @@ class RoleDef:
             directs=self.directs,
             writes=self.writes,
             models=frozenset(self.models) if self.kind == "worker" else None,
+            yields_to=self.yields_to,
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -183,6 +188,7 @@ class RoleDef:
             "resume": self.resume,
             "resume_within": self.resume_within,
             "author": self.author,
+            "yields_to": list(self.yields_to) if self.yields_to is not None else None,
             "form": {
                 "id": self.to_template().id,
                 "version": self.form_version,
@@ -243,9 +249,9 @@ class FleetDef:
         out: Dict[str, RoleTraits] = {}
         for name, r in self.roles.items():
             if r.kind == "director":
-                out[name] = RoleTraits(directs=r.directs or "planned")
+                out[name] = RoleTraits(directs=r.directs or "planned", yields_to=r.yields_to)
             elif keep is None or name in keep:
-                out[name] = RoleTraits(writes=r.writes, models=frozenset(r.models))
+                out[name] = RoleTraits(writes=r.writes, models=frozenset(r.models), yields_to=r.yields_to)
         out[HUMAN_ROLE] = RoleTraits()
         return out
 
@@ -293,7 +299,7 @@ TASK_FLEET_SNAPSHOT_SCHEMA = "task-fleet.blast/v1"
 
 
 def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
-    return {
+    out = {
         "name": role.name,
         "kind": role.kind,
         "can_direct": role.can_direct,
@@ -319,6 +325,9 @@ def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
         "prompt_hash": role.prompt_hash,
         "source": role.source,
     }
+    if role.yields_to is not None:  # absent keeps an older snapshot's digest
+        out["yields_to"] = list(role.yields_to)
+    return out
 
 
 def make_fleet_snapshot(fleet: FleetDef) -> Dict[str, Any]:
@@ -382,6 +391,7 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
                 max_per_cwd=value["max_per_cwd"],
                 resume=value["resume"],
                 resume_within=value.get("resume_within"),
+                yields_to=tuple(value["yields_to"]) if value.get("yields_to") is not None else None,
                 directs=value.get("directs"),
                 author=value["author"],
                 form_version=value["form_version"],
@@ -636,6 +646,13 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     author = str(meta["author"]).strip() if "author" in meta and meta["author"] else (
         inherit.author if (inherit is not None and inherit.name == name) else f"claude-{name}")
 
+    if "yields_to" in meta:
+        yields_to = _parse_str_tuple(meta["yields_to"], f"{source}: yields_to") or ()
+    elif inherit is not None and inherit.yields_to not in (None, (inherit.name, HUMAN_ROLE)):
+        yields_to = inherit.yields_to
+    else:
+        yields_to = (name, HUMAN_ROLE)
+
     if "form" in meta:
         form_version, form_fields = _parse_form(meta["form"], name, source)
     elif inherit is not None:
@@ -668,6 +685,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         max_per_cwd=max_per_cwd,
         resume=resume,
         resume_within=resume_within,
+        yields_to=yields_to,
         directs=directs,
         author=author,
         form_version=form_version,

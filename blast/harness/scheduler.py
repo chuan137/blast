@@ -49,6 +49,8 @@ from ..agents.runs import HOST, Alive, pid_alive, reconcile_runs, run_is_active,
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.common import MSG
+from ..core.delegation import run_start
+from ..core.worktree_lock import write_holds
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
                           comment_responder, comment_work, comments_due, folded, held, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, ready_containers, why_idle)
@@ -347,7 +349,9 @@ class Scheduler:
         """Every role ``add`` accepts and the gates know: the project's fleet roles (or built-in
         roles when unbound), overridden by the active specs (``writes``, ``directs``)."""
         out = self._fleet_for(project, task).role_traits() if project else default_role_traits()
-        out.update(role_traits(self._specs_for(project, task)))
+        for name, traits in role_traits(self._specs_for(project, task)).items():
+            # a spec says nothing about yields_to: the fleet's stays
+            out[name] = replace(traits, yields_to=out[name].yields_to if name in out else None)
         return out
 
     def _item_gates(self, project: Optional[str] = None, task: Optional[str] = None) -> Sequence[ItemGate]:
@@ -882,6 +886,11 @@ class Scheduler:
         running.add(item.key)
         submitted = False
         try:
+            # after the reservation: a writer that reported has then either left its slot or is on the board
+            if spec.writes:
+                why = self._tree_held(project, task, cwd)
+                if why is not None:
+                    return self._defer(project, task, item.key, why)
             # The runner calls this under the board lock when it claims the run, before it
             # creates the child process: the item must still be ready, and pass the
             # deterministic gates, given what runs then (excluding its own reservation).
@@ -916,6 +925,29 @@ class Scheduler:
             if not submitted:
                 running.discard(item.key)
                 self._release_reservation(key)
+
+    def _tree_held(self, project: str, task: str, cwd: str) -> Optional[str]:
+        """Why another task keeps writers off ``cwd``: a writing item of it that ran there still waits
+        for its delegate or yield children (docs/design/form-role-fields.md §3.5). A task that is
+        closed, draft or paused holds nothing. The task's own holds are ``writer_gate``'s."""
+        for other in list_projects(self.home):
+            try:
+                tasks = BlastEngine(str(self.home), project=other.id).get_blackboard_state()["tasks"]
+                for tid, state in tasks.items():
+                    if (other.id, tid) == (project, task) or not is_runnable_task(state) or held(state):
+                        continue
+                    items = folded(state)
+                    if not any(it.get("delegating") or it.get("yielding") for it in items.values()):
+                        continue
+                    roles = self.roles(other.id, tid)
+                    for holder, _ in write_holds(items, lambda r: bool(getattr(roles.get(r), "writes", False)),
+                                                 self._fleet_for(other.id, tid).halt_rules()):
+                        where = (run_start(state["entries"], holder)[1] or {}).get("cwd")
+                        if where and str(Path(where).resolve()) == cwd:
+                            return f"writer {holder} of {other.id}/{tid} holds the working tree while it waits"
+            except Exception as exc:  # noqa: BLE001 - one broken board must not stop the others
+                log.warning("cannot read board: %s", exc, extra={"role": "harness", "topic": other.id})
+        return None
 
     # Single flight per session: a comment turn resumes a session that other runs of its role on the
     # task may resume too (the planner's is shared by the task's planner items, and a root's is the

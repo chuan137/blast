@@ -21,8 +21,10 @@ from typing import Any, Callable, Dict, FrozenSet, Mapping, Optional, Sequence
 from ..agents.limits import DEFAULT_MAX_ATTEMPTS
 from ..agents.runner import RUN_RESULT_MAX_CHARS
 from ..core.items import (HUMAN_ROLE, Item, RoleTraits, comment_due, comment_responder, folded, held, items_of,
-                          over_budget, pending_reply, ready, yield_return)
+                          over_budget, pending_reply, ready, yield_return,
+                          handoff_return)
 from ..core.common import error_title
+from ..core.worktree_lock import held_by, write_holds
 from ..core.runs import pair_runs
 from .scheduling import Throttle
 
@@ -155,8 +157,9 @@ def deps_gate(item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
     return skip("not ready")
 
 
-def writer_gate(roles: Mapping[str, Any]) -> ItemGate:
-    """Defer a writing item while another writing item is running. ``roles`` maps role to
+def writer_gate(roles: Mapping[str, Any], halt_rules: Any = None) -> ItemGate:
+    """Defer a writing item while another writing item is running, or keeps the tree while it
+    waits for its delegate or yield children (``core.worktree_lock``). ``roles`` maps role to
     RoleTraits or RoleSpec (anything with ``writes``)."""
     def writes(role: Optional[str]) -> bool:
         return bool(getattr(roles.get(role), "writes", False))
@@ -169,6 +172,10 @@ def writer_gate(roles: Mapping[str, Any]) -> ItemGate:
             other = items.get(key)
             if key != item.key and other is not None and writes(other.role):
                 return defer(f"writer {key} is running")
+        state = folded(t)
+        holder = held_by(state, write_holds(state, writes, halt_rules), item.key)
+        if holder is not None:
+            return defer(f"writer {holder} holds the working tree while it waits")
         return ALLOWED
 
     return gate
@@ -252,7 +259,8 @@ def item_retry_gate(default_attempts: Optional[Callable[[], Optional[int]]] = No
         # run of the item has started since (``pending_reply``: the stored ``reply`` with no run after it)
         # a resume after a yield is no attempt either (``yield_return``)
         attempts = int(fit.get("attempts") or 0)
-        if attempts >= limit and pending_reply(t, item.key) is None and yield_return(t, item.key) is None:
+        if (attempts >= limit and pending_reply(t, item.key) is None and yield_return(t, item.key) is None
+                and handoff_return(t, item.key) is None):
             return deny(failed_item_reason(entries, item.key, attempts))
         return ALLOWED
 
@@ -305,4 +313,4 @@ def item_gates(roles: Mapping[str, Any], agents: Any = None,
     gate = session_gate if default_role is None else session_gate_for(default_role)
     dg = deps_gate if (director_roles is None and halt_rules is None) else deps_gate_for(director_roles, halt_rules)
     return (dg, item_roles_gate(roles if agents is None else agents),
-            item_retry_gate(default_attempts), writer_gate(roles), gate)
+            item_retry_gate(default_attempts), writer_gate(roles, halt_rules), gate)

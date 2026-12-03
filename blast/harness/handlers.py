@@ -37,7 +37,7 @@ from ..core.runs import pair_runs
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DIRECTOR_ROLES, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
                           blocked_items, consecutive_auto_wakes, folded, idle, is_comment_run, is_directed_task, observed_cursor,
                           halts, is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
-                          why_idle)
+                          why_idle, is_sub_item, report_origin)
 from .flowspec import FLOWS, Flow, next_items
 
 RESOLVED, ABANDONED, BUDGET_LIMITED = "RESOLVED", "ABANDONED", "BUDGET_LIMITED"
@@ -81,28 +81,29 @@ _TITLES = {
 }
 
 
-def challenges(entries: Sequence[Mapping[str, Any]],
+def challenges(task: Mapping[str, Any],
                halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> List[Dict[str, str]]:
     """The halting reports still standing (failed reviews, ...), each as ``{"item", "summary"}`` (the
     summary's title): a REPORT whose form hits ``halt_rules`` (``items.halts``). One is answered by a
-    later ITEM (fix work was added), by a RETRY of the item that made it, or by that item's next
-    REPORT (a re-review that passes replaces it)."""
+    later ITEM under the same ``parent`` (fix work was added), by a RETRY of the item that made it, or
+    by that item's next REPORT (a re-review that passes replaces it). Side-branch items and their
+    reports are not looked at (``is_sub_item``); a follow-up turn's REPORT raises no new one."""
+    items = folded(task)
     standing: Dict[str, Mapping[str, Any]] = {}
-    for e in entries:
+    for e in task.get("entries") or ():
         action, key = e.get("action"), str(e.get("item"))
         if action == "ITEM":
-            standing.clear()
+            if not is_sub_item(items, e.get("key")):
+                for k in [k for k in standing if (items.get(k) or {}).get("parent") == e.get("parent")]:
+                    del standing[k]
         elif action == "RETRY":
             standing.pop(key, None)
-        elif action == "REPORT":
-            if halts(e.get("form") or {}, halt_rules):
-                standing[key] = e
-            else:
+        elif action == "REPORT" and not is_sub_item(items, key):
+            if not halts(e.get("form") or {}, halt_rules):
                 standing.pop(key, None)
-    out: List[Dict[str, str]] = []
-    for key, e in standing.items():
-        out.append({"item": key, "summary": summary_title(e.get("summary"))})
-    return out
+            elif not e.get("followup"):
+                standing[key] = e
+    return [{"item": key, "summary": summary_title(e.get("summary"))} for key, e in standing.items()]
 
 
 def _blocked_line(why: Why) -> str:
@@ -122,7 +123,7 @@ def dead_ends(task: Mapping[str, Any]) -> List[str]:
 
     def answered(it: Mapping[str, Any]) -> bool:
         # a dead end is answered once a director REPORT / BLOCKED or a person's reply lands after it
-        i = at.get(it.get("result"))
+        i = at.get(report_origin(entries, it.get("result")))
         if i is None:
             return False
         for r in entries[i + 1:]:
@@ -133,8 +134,9 @@ def dead_ends(task: Mapping[str, Any]) -> List[str]:
                 return True
         return False
 
-    return [k for k, it in folded(task).items()
-            if stored_state(it) == DONE and it.get("next") not in (None, "", [], {}) and not _next_of(it)
+    items = folded(task)
+    return [k for k, it in items.items()
+            if not is_sub_item(items, k) and stored_state(it) == DONE and it.get("next") not in (None, "", [], {}) and not _next_of(it)
             and not answered(it)]
 
 
@@ -142,7 +144,8 @@ def routes_done(task: Mapping[str, Any]) -> bool:
     """Every activated top-level route has reached ``next = done``: some top-level item is done with
     ``done`` among its chosen next, nothing is a dead end, and no top-level item is left but done,
     dropped or staged (``why_idle`` says ``drained``)."""
-    items = folded(task)
+    every = folded(task)
+    items = {k: it for k, it in every.items() if not is_sub_item(every, k)}
     top = [it for it in items.values() if not it.get("parent")]
     ends = [it for it in top if stored_state(it) == DONE and "done" in _as_list(_next_of(it))]
     return bool(ends) and not dead_ends(task) and all(
@@ -199,7 +202,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
         return Wait(f"Director blocked; reply, retry, or drop. {failed.key} ({role}): {reason}.")
     kind = why.kind
     ends = dead_ends(task)
-    challenged = challenges(entries, halt_rules)
+    challenged = challenges(task, halt_rules)
     if kind == "drained" and (ends or challenged):
         kind = "stuck"  # the route stopped without a successor, or a review failed: a decision is needed
     if not directed:
@@ -251,7 +254,9 @@ def has_unobserved_input(task: Mapping[str, Any], role: str, *,
         return True
     items = folded(task)
     for r in entries[cursor + 1:]:
-        if r.get("action") not in ("REPORT", "BLOCKED"):
+        if any(s.get("result") and not is_sub_item(items, s.get("item")) for s in r.get("settle") or ()):
+            return True  # a delegate's report completed a step that waited on it
+        if r.get("action") not in ("REPORT", "BLOCKED") or r.get("followup") or is_sub_item(items, r.get("item")):
             continue
         it = items.get(r.get("item")) or {}
         role_ = it.get("role")
@@ -298,19 +303,22 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
     since = _last_director_start(entries, role)
     items = folded(task)
     waits = waited_on(items)
-    failed = {c["item"] for c in challenges(entries, halt_rules)}
+    failed = {c["item"] for c in challenges(task, halt_rules)}
     ends = set(dead_ends(task))
     at = {r.get("id"): i for i, r in enumerate(entries)}
+    # a step a delegate completed stopped when the delegate reported, not when it did
+    settled = {s["result"]: i for i, r in enumerate(entries) for s in r.get("settle") or () if s.get("result")}
     out: List[Dict[str, Any]] = []
     for k, it in items.items():
-        if not it.get("role") or it.get("role") in director_roles or it.get("role") == HUMAN_ROLE:
+        if (not it.get("role") or it.get("role") in director_roles or it.get("role") == HUMAN_ROLE
+                or is_sub_item(items, k)):
             continue
         parent = items.get(it.get("parent")) if it.get("parent") else None
         if it.get("parent") and (parent is None or parent.get("role") or stored_state(parent) != OPEN):
             continue  # a yield's child (its parent resumes) or a step of a closed thread
         st = stored_state(it)
-        rid = it.get("block") if st == BLOCKED_STATE else it.get("result") if st == DONE else None
-        if rid is None or at.get(rid, -1) <= since:
+        rid = it.get("block") if st == BLOCKED_STATE else report_origin(entries, it.get("result")) if st == DONE else None
+        if rid is None or max(at.get(rid, -1), settled.get(rid, -1)) <= since:
             continue
         if st == BLOCKED_STATE:
             kind = "blocked"
@@ -354,7 +362,7 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
     ends = [s["key"] for s in stops if s["kind"] == "dead_end"]
     if ends:
         why["dead_ends"] = ends
-    challenged = [c for c in challenges(entries, halt_rules) if c["item"] in {s["key"] for s in stops}]
+    challenged = [c for c in challenges(task, halt_rules) if c["item"] in {s["key"] for s in stops}]
     if challenged:
         why["challenged"] = challenged
     title = "Route the stopped step: " + ", ".join(s["key"] for s in stops)

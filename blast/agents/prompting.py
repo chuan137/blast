@@ -22,9 +22,10 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 from ..core import headline
 from ..core.blackboard import _reply_refs
 from ..core.common import summary_points, summary_title, xml_section
-from ..core.forms import apply_form_defaults, locked_inputs, type_label
+from ..core.forms import ROLE, apply_form_defaults, locked_inputs, type_label
 from ..core.items import (BLOCKED, REPORT, observed_cursor, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
-                          run_cost, yield_return)
+                          run_cost, yield_return, handoff_return, is_planned_item)
+from ..core.delegation import container_of
 from ..core.runs import item_gits
 from .runner import RunContext
 
@@ -57,8 +58,10 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         rep = reports.get(key) or {}
         res = item_result(task, key)
         git = gits.get(key)
+        form = res["form"] or dict(rep.get("form") or {})  # not done yet (a delegate reads it): the report's own
         return {"item": key, "report": rep.get("id"), "summary": res["summary"] or rep.get("summary"),
-                "refs": res["refs"], **({"git": git} if git else {}), **({"form": res["form"]} if res["form"] else {})}
+                "refs": res["refs"] or list(rep.get("refs") or []), **({"git": git} if git else {}),
+                **({"form": form} if form else {})}
 
     def line(key: str, state: str) -> Optional[str]:
         rec = reports.get(key) if state == "done" else blocks.get(key) if state == "blocked" else None
@@ -72,6 +75,9 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     changed = [r.get("item") for r in entries[last_start + 1:]
                if r.get("action") in (REPORT, BLOCKED) and r.get("item") and r.get("item") != item.key]
     note = retry_note(entries, item.key)
+    handoff = handoff_return(task, item.key)
+    served = (woken.get("delegated_for") or {}).get("item")
+    upstream = _served_items(task, served, reports) if served else list(item.after)
     items = []
     for key, it in items_of(entries).items():
         state = item_state(task, key, running)
@@ -91,7 +97,8 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             "constraints": list(item.constraints), "refs": [dict(r) for r in item.refs],
             "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,
             **({"why": dict(wake)} if wake else {}),
-            "after": [report(k) for k in item.after],
+            "after": [report(k) for k in upstream],
+            "handoff": handoff, "delegated": served,
             "task": {"title": task.get("title"), "goal": task.get("goal"),
                      "constraints": list(task.get("constraints") or []),
                      "refs": list(task.get("refs") or []), "summary": task.get("summary")},
@@ -100,6 +107,26 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             "total": task_total(gits),
             "yielded": yielded, "form_inputs": _form_inputs(item, templates, form_defaults),
             "form_outputs": _form_outputs(item, templates), "next": item.next}
+
+
+def _served_items(task: Mapping[str, Any], served: str, reports: Mapping[str, Any]) -> List[str]:
+    """What a delegate of item ``served`` reads, in order: every reported planned step of its
+    container, else ``served`` and everything it waits for through ``after``."""
+    items = folded(task)
+    scope = container_of(items, served)
+    if scope:
+        return [k for k, it in items.items()
+                if it.get("parent") == scope and k in reports and is_planned_item(items, it)]
+    seen: Dict[str, None] = {}
+
+    def visit(key: str) -> None:
+        if key not in seen and key in items:
+            for a in items[key].get("after") or ():
+                visit(a)
+            seen[key] = None
+
+    visit(served)
+    return [k for k in seen if k in reports]
 
 
 def step_gits(entries: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -212,7 +239,8 @@ def _form_outputs(item: Item, templates: Optional[Mapping[str, Any]] = None) -> 
     except ValueError:
         return []
     given = {f["name"] for f in locked_inputs(schema)}
-    return [f.to_dict() for f in schema if f.fill == "agent" and not (f.is_locked and f.name in given)]
+    return [f.to_dict() for f in schema if f.fill == "agent" and not (f.is_locked and f.name in given)
+            and not (f.type == ROLE and isinstance(f.value, Mapping) and not f.value.get("role"))]
 
 
 def _reply(task: Mapping[str, Any], key: str,
@@ -423,7 +451,10 @@ def form_output_lines(form: Any, nxt: Any) -> List[str]:
     """The fields this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4)."""
     form, out = thaw(form) or [], []
     if form:
-        out.append("Form outputs (`--field NAME=VALUE` on `blast bb report`):")
+        delegated = [f for f in form if f.get("type") == ROLE]
+        form = [f for f in form if f.get("type") != ROLE]
+        if form:
+            out.append("Form outputs (`--field NAME=VALUE` on `blast bb report`):")
         for f in form:
             bits = [type_label(f.get("type", "text")), "required" if f.get("required") else "optional"]
             if f.get("options"):
@@ -434,9 +465,12 @@ def form_output_lines(form: Any, nxt: Any) -> List[str]:
             if want is not None:
                 bits.append(f"must be {want if isinstance(want, str) else json.dumps(want)}")
             out.append(f"- `{f['name']}` ({', '.join(bits)}){': ' + f['label'] if f.get('label') else ''}")
+        for f in delegated:
+            role = (f.get("value") or {}).get("role") or f.get("role")
+            out.append(f"The harness delegates `{f['name']}` to {role} after you report: never pass it.")
     if nxt not in (None, "", {}):
-        out.append(f"The creator prefilled next = {json.dumps(thaw(nxt), ensure_ascii=False)}: it applies unless "
-                   f"you pass `--next` (a sibling that has not run yet; `done` only where the prefill has it).")
+        out.append(f"The creator prefilled next = {json.dumps(thaw(nxt), ensure_ascii=False)}: it applies when "
+                   f"you report; you do not choose it.")
     return out
 
 
@@ -518,6 +552,9 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
     if has_declined:
         out += ["Items marked \"declined\": true were explicitly declined by the person — do NOT re-ask those questions. "
                 "Proceed using your best judgment and recommended defaults (honoring any note in summary), or report/park clearly if you cannot continue.", ""]
+    if any(isinstance(v, Mapping) and v.get("blocked") for v in (yielded or {}).values()):
+        out += ["Items marked \"blocked\": true could not be completed (reason = why): do that work yourself within "
+                "your role, or report `--blocked`.", ""]
     if any(isinstance(v, Mapping) and v.get("dropped") for v in (yielded or {}).values()):
         out += ["Items marked \"dropped\": true were dropped by the person (summary = their reason): they do not want that "
                 "decision made or that work done now. Do NOT proceed with it, re-ask it or use the recommended default: "
@@ -561,12 +598,32 @@ def _strip_end_turn(lines: List[str]) -> List[str]:
     return lines[:-1] if lines and lines[-1] == END_TURN else lines
 
 
-def _continuation_blocks(yielded: Any, reply: Any, *, include_end: bool = True) -> List[str]:
+def handoff_lines(handoff: Any, after: Any, delegated: Any) -> List[str]:
+    """What a delegation hands the run (``core.items.handoff_return``): for the item served, its
+    delegate's halting verdict (or that the delegate blocked); for a delegate, the new report and
+    what its upstream reports now say."""
+    handoff = thaw(handoff)
+    if delegated:
+        return [f"`{delegated}` reported again. Judge the work as it is now:", "", *after_lines(after)]
+    out = ["Your report was not accepted yet. What came back, as {item: {summary, refs, form}}:", "",
+           json.dumps(handoff, indent=2, ensure_ascii=False), ""]
+    if any(isinstance(v, Mapping) and v.get("blocked") for v in (handoff or {}).values()):
+        out.append("Items marked \"blocked\": true could not be completed (reason = why): report again to have it "
+                   "run once more, or report `--blocked`.")
+    else:
+        out.append("Fix what it found within your item, verify again, then report.")
+    return out
+
+
+def _continuation_blocks(yielded: Any, reply: Any, *, include_end: bool = True,
+                         handoff: Optional[List[str]] = None) -> List[str]:
     """XML-wrapped blocks for a resumed continuation turn: ``<yield_return>``, ``<person_reply>``,
     and (when ``include_end``) ``<turn_action>``."""
     yielded = thaw(yielded)
     reply = thaw(reply)
     blocks: List[str] = []
+    if handoff:
+        blocks.append(xml_section("handoff_return", handoff, untrusted=True))
     if yielded is not None:
         blocks.append(xml_section("yield_return", _strip_end_turn(yield_lines(yielded, True)), untrusted=True))
     if reply and reply.get("pending") and reply.get("ran"):
@@ -585,8 +642,10 @@ def worker_prompt(ctx: RunContext) -> str:
     work = ctx.work or {}
     reply = work.get("reply")
     yielded = thaw(work.get("yielded"))
+    handoff = (handoff_lines(work.get("handoff"), work.get("after"), work.get("delegated"))
+               if work.get("handoff") is not None else None)
     if ctx.resume:
-        cont = _continuation_blocks(yielded, reply)
+        cont = _continuation_blocks(yielded, reply, handoff=handoff)
         if cont:
             return "\n\n".join(cont)
     blocks = [xml_section("task_context", task_lines(ctx.task, work.get("task") or {}), untrusted=True)]
@@ -600,6 +659,8 @@ def worker_prompt(ctx: RunContext) -> str:
     guidance = retry_lines(work.get("retry_note"))
     if guidance:
         blocks.append(xml_section("retry_guidance", guidance, untrusted=True))
+    if handoff and not work.get("delegated"):  # a delegate's fresh run has it all in upstream_reports
+        blocks.append(xml_section("handoff_return", handoff, untrusted=True))
     given = reply_lines(reply, False)
     if given:
         blocks.append(xml_section("person_reply", given, untrusted=True))

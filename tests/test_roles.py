@@ -243,7 +243,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
         sys_prompt = flag(spec.command(c), "--append-system-prompt")
         for tag in ("<identity>", f'<role_instructions role="{role}">', "<worker_protocol>", "<board_protocol>", "## Environment and Rules"):
             assert tag in sys_prompt, (role, tag)
-        for flag_name in ("--summary", "--field", "--form-json", "--next", "--attach", "blast bb yield",
+        for flag_name in ("--summary", "--field", "--form-json", "--attach", "blast bb yield",
                           "blast bb ask", "--blocked"):
             assert flag_name in sys_prompt, (role, flag_name)
         for other in all_workers - allowed_mentions[role]:

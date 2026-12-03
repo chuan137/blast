@@ -18,7 +18,7 @@ from ..agents import EXPLORER, PLANNER
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.forms import RESERVED_FIELDS
-from ..core.items import HUMAN_ROLE, RoleTraits, folded, in_comment_turn, item_schema, items_of, stored_state, waits_how
+from ..core.items import HUMAN_ROLE, RoleTraits, blocked_delegates, folded, in_comment_turn, item_schema, items_of, stored_state, waits_how
 
 
 def _input(stdin) -> Dict[str, Any]:
@@ -61,6 +61,8 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
     fit = folded(t).get(key) or {}
     if item is not None and _yielded(t, key):
         return None  # yielded: it waits for its children and resumes with their forms
+    if fit.get("delegating") and not blocked_delegates(folded(t), key):
+        return None  # reported: a role field waits for its delegate
     if (item is None or item.role == HUMAN_ROLE or stored_state(fit) in ("done", "blocked", "dropped")
             ):
         return None  # done, blocked or dropped

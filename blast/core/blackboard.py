@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import (IO, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
                     TypedDict, Union)
 
+from . import delegation, gittree
 from .projects import Project, project_form_defaults
-from .runs import OUTCOMES, pair_runs
+from .runs import OUTCOMES, item_base_tree, pair_runs
 from .common import (
     AGENT_FINISHED,
     AGENT_STARTED,
@@ -30,6 +31,7 @@ from .common import (
     LINK_TYPES,
     REPORT_SUMMARY_MAX_CHARS,
     SUMMARY_MAX_CHARS,
+    TITLE_MAX_CHARS,
     apply_task_changes,
     file_ref,
     merge_refs,
@@ -68,6 +70,11 @@ from .items import (
     AUTO_TAG,
     BLOCKED,
     CLOSED,
+    DELEGATE,
+    bind_form,
+    halts,
+    is_planned_item,
+    pending_reply,
     DEFAULT_HARNESS_AUTHOR,
     DROP,
     HUMAN_REPLY,
@@ -97,6 +104,7 @@ from .items import (
     item_state,
     items_of,
     is_director_item,
+    report_origin,
     is_directed_task,
     stored_state,
     unpatched,
@@ -105,7 +113,7 @@ from .items import (
 from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
 from .items import DONE as DONE_KEY, OPEN, RUNNING, STAGED
-from .forms import FormRejected, resolve_next_value, validate_form
+from .forms import ROLE, FormRejected, core_values, resolve_next_value, validate_form
 
 log = logging.getLogger(__name__)
 
@@ -283,6 +291,13 @@ def mount_approval(it: Item) -> List[Item]:
                    {"name": "approved", "type": "choice", "label": f"Run {it.key}?", "options": ["yes", "no"],
                     "required": True, "fill": "person", "core": True}]})
     return [replace(it, staged=True), ask]
+
+
+def _as_next(chosen: Any) -> Optional[List[str]]:
+    """A stored ``next_chosen`` as a REPORT writes it."""
+    if not chosen:
+        return None
+    return [chosen] if isinstance(chosen, str) else list(chosen)
 
 
 class BlackboardMixin:
@@ -1128,6 +1143,7 @@ class BlackboardMixin:
                     d_roles = self._director_roles()
                     out = [e for w in writes for e in [w] + self._set_item(state, task, w, director_roles=d_roles)]
                     out += self._drop_unreachable(state, task, writes)
+                    out += self._delegate(state, task, writes)
                     self._commit_many(f, state, out)
                     for w in writes:  # a closing's copy is on the board; now the file says closed
                         if w.get("action") == "RESOLVE_TASK":
@@ -1155,6 +1171,109 @@ class BlackboardMixin:
         drop = cls._put(state, task, DROP, author=DEFAULT_HARNESS_AUTHOR, keys=left,
                         summary=summary_of("never activated: no route reaches it"))
         return [drop] + cls._set_item(state, task, drop)
+
+    def _delegate(self, state: Dict[str, Any], task: str,
+                  writes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """After a REPORT or DROP: create or reopen the delegates now due (``delegation.due``), each an
+        ITEM (new ones) and a DELEGATE with their patches, and settle the items a dropped delegate
+        served."""
+        t = state["tasks"][task]
+        if t["run"] == RUN_CLOSED or not any(w.get("action") in (REPORT, DROP) for w in writes):
+            return []
+        d_roles = self._director_roles()
+        out: List[Dict[str, Any]] = []
+
+        def put(entry: Dict[str, Any]) -> None:
+            out.extend([entry] + self._set_item(state, task, entry, director_roles=d_roles))
+
+        for w in [w for w in writes if w.get("action") == DROP]:
+            for helper, settle in delegation.waived(folded(t), w.get("keys") or ()):
+                for s in settle:
+                    if not delegation.pending_fields(s["form"]):
+                        s.update(self._completion(t, s["item"]))
+                put(self._put(state, task, DELEGATE, author=DEFAULT_HARNESS_AUTHOR, item=helper, settle=settle,
+                              summary=summary_of(f"{helper} dropped: its field is waived")))
+        for key, served, name in delegation.due(folded(t), t["entries"]):
+            items = folded(t)
+            helper = items.get(key)
+            report = items[served]["delegating"]
+            if helper is None:
+                source = items_of(t["entries"])[served]
+                schema = report_schema(source, self._fleet_templates(None), self.form_defaults()) or ()
+                f = next(x for x in schema if x.name == name)
+                title = f"{name}: {source.title}"
+                new = bind_form(Item(key=key, title=title[:TITLE_MAX_CHARS], role=items[served]["form_values"][name]["role"],
+                                     parent=key[: -len(name) - 1], by=served, goal=f.label),
+                                self._fleet_templates(None), self.form_defaults())
+                put(self._put_item(state, task, new, DEFAULT_HARNESS_AUTHOR))
+                rounds, handoff = 1, None
+            else:
+                rounds = int(helper.get("rounds") or 0)
+                rounds = rounds or 1 if stored_state(helper) == "blocked" else rounds + 1
+                handoff = report
+            put(self._put(state, task, DELEGATE, author=DEFAULT_HARNESS_AUTHOR, item=key,
+                          delegated_for={"item": served, "field": name}, rounds=rounds, handoff=handoff,
+                          summary=summary_of(f"delegate {name} of {served} to {key}")))
+        return out
+
+    @staticmethod
+    def _completion(t: Mapping[str, Any], key: str) -> Dict[str, Any]:
+        """How item ``key``, waiting on a delegate with nothing pending left, completes: the settle
+        entry's ``result`` / ``next`` / ``activates`` from the REPORT it waits with; ``release`` when
+        a person's message it has not read is to be answered first."""
+        items = folded(t)
+        cur = items[key]
+        if pending_reply(t, key) is not None:
+            return {"release": True}
+        rec = next(r for r in t["entries"] if r.get("id") == cur["delegating"])
+        nxt = rec.get("next")
+        activates = [] if rec.get("followup") else [
+            k for k in nxt or () if k in items and stored_state(items[k]) == STAGED]
+        return {"result": cur["delegating"], "next": nxt, **({"activates": activates} if activates else {})}
+
+    def _settlement(self, t: Dict[str, Any], key: str, report_id: str, form: Mapping[str, Any],
+                    templates: Mapping[str, Any], defaults: Mapping[str, Any]
+                    ) -> Tuple[Optional[str], List[Dict[str, Any]], Optional[Tuple[str, str]]]:
+        """What the REPORT of delegate ``key`` settles: ``(verdict, settle entries, (item, reason) to
+        block)``; ``(None, [], None)`` when it serves nobody who still waits. Only the delegate's
+        ``halt_on`` decides: a halting verdict goes back to the item it serves (at the field's
+        ``max_rounds`` it blocks); any other backfills the field of every item the run covered."""
+        items = folded(t)
+        want = (items.get(key) or {}).get("delegated_for")
+        if not want:
+            return None, [], None
+        served, name = want["item"], want["field"]
+        covered = delegation.covered(items, t["entries"], key, name)
+        schema = report_schema(items_of(t["entries"])[key], templates, defaults) or ()
+        if halts(form, {f.name: f.halt_on for f in schema if f.halt_on}):
+            if served not in covered:
+                return "fail", [], None
+            source = report_schema(items_of(t["entries"])[served], templates, defaults) or ()
+            limit = next((f.max_rounds for f in source if f.name == name), 1)
+            rounds = int(items[key].get("rounds") or 1)
+            if rounds >= limit:
+                core = ", ".join(f"{k}={v}" for k, v in core_values(schema, form).items())
+                return "max", [], (served, f"{name}: still halted after {rounds} rounds; {key} reported {core}"[:SUMMARY_MAX_CHARS])
+            return "fail", [{"item": served, "handoff": report_id}], None
+        _, started = delegation.run_start(t["entries"], key)
+        tree = (started or {}).get("base_tree") or self._tree_of(t, served)
+        value = {**core_values(schema, form), "role": items[key].get("role"), "item": key, "report": report_id,
+                 "tree": tree}
+        settle = []
+        for k in covered:
+            filled = {**(items[k].get("form_values") or {}), name: value}
+            entry: Dict[str, Any] = {"item": k, "form": filled}
+            if not delegation.pending_fields(filled):
+                entry.update(self._completion(t, k))
+            settle.append(entry)
+        return "pass", settle, None
+
+    @staticmethod
+    def _tree_of(t: Mapping[str, Any], key: str) -> Optional[str]:
+        """The working tree item ``key`` runs in now, read by the engine (lock 3), or None."""
+        _, started = delegation.run_start(t["entries"], key)
+        cwd = (started or {}).get("cwd")
+        return gittree.tree(cwd) if cwd and os.path.isdir(cwd) else None
 
     @classmethod
     def _put(cls, state: Dict[str, Any], task: str, action: str, **fields: Any) -> Dict[str, Any]:
@@ -1287,6 +1406,7 @@ class BlackboardMixin:
         """``keys`` and their dependants that are neither done nor dropped yet, in board order."""
         named = set(keys)
         named |= dependants(t, named)
+        named |= {k for k, it in folded(t).items() if (it.get("delegated_for") or {}).get("item") in named}
         return [k for k in items_of(t["entries"])
                 if k in named and item_state(t, k) not in ("done", "dropped")]
 
@@ -1420,6 +1540,7 @@ class BlackboardMixin:
         *,
         author: str = "agent",
         validate: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        agent_run: Optional[Mapping[str, Optional[str]]] = None,
     ) -> Optional[str]:
         """BLOCKED for item ``key``: a denying gate, or a run ending with ``report --blocked``.
 
@@ -1429,11 +1550,30 @@ class BlackboardMixin:
         reason = _require_summary(reason)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            self._check_run(t, key, agent_run)
             self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses an already-ended one
             return [self._put(state, task, BLOCKED, author=author, item=key, summary=reason)]
 
         writes = self._write_items(task, build, validate=validate)
         return writes[0]["id"] if writes else None
+
+    @staticmethod
+    def _check_run(t: Mapping[str, Any], key: str, agent_run: Optional[Mapping[str, Optional[str]]]) -> None:
+        """An agent's write (``agent_run``: its ``run_id`` and ``item`` from the environment; None
+        for a person or the harness) may only touch the item of its own unfinished run
+        (docs/design/form-role-fields.md §3.2, lock 2). Without a ``run_id``, ``item`` must be
+        ``key`` and ``key`` must have an unfinished run."""
+        if agent_run is None:
+            return
+        run_id = agent_run.get("run_id")
+        live = [r["started"] for r in pair_runs(t["entries"], item=key) if r["finished"] is None]
+        if run_id:
+            ok = any(s.get("id") == run_id for s in live)
+        else:
+            ok = agent_run.get("item") == key and bool(live)
+        if not ok:
+            raise ItemRejected(f"item {key!r} is not the item of your active run: an agent run writes "
+                               f"only for its own item ($BLAST_ITEM)")
 
     @staticmethod
     def _close_spec(close: Union[None, str, Mapping[str, Any]],
@@ -1471,6 +1611,7 @@ class BlackboardMixin:
         limits: ItemLimits = DEFAULT_ITEM_LIMITS,
         returns: Optional[Mapping[str, Any]] = None,
         declined: bool = False,
+        agent_run: Optional[Mapping[str, Optional[str]]] = None,
     ) -> str:
         """End item ``key`` with a REPORT: its form is complete.
 
@@ -1479,13 +1620,18 @@ class BlackboardMixin:
 
         Every item with a role carries a form (docs/design/work-item-forms.md §3, §4): ``form``
         (field -> value) is validated against the item's schema (every required field missing is
-        refused) and the REPORT keeps the completed form; ``next_`` (a key, a list or ``done``;
-        empty on purpose is ``""``) overrides the creator's prefilled ``next``, which may be a
-        {choice: next} mapping read against the form. The resolved ``next`` may name only siblings
-        that were not run yet (or new ones, from ``items``), and ``done`` only when the creator's
-        ``next`` has it. In the same append every ``staged`` sibling it names becomes ``open``
-        (write-time activation) and ``items`` may be new siblings of any role, staged until some
-        ``next`` names them.
+        refused) and the REPORT keeps the completed form. The route is the creator's prefilled
+        ``next``, which may be a {choice: next} mapping read against the form; only a director (or a
+        person on a ``human`` item) may override it with ``next_`` (a key, a list or ``done``; empty
+        on purpose is ``""``), and only a director may pass ``items``. The resolved ``next`` may name
+        only siblings that were not run yet (or new ones, from ``items``), and ``done`` only when the
+        creator's ``next`` has it. In the same append every ``staged`` sibling it names becomes
+        ``open`` (write-time activation).
+
+        A worker's REPORT while a person's message is queued behind the run routes nothing: the next
+        turn does. A follow-up turn (the item was done before, a person's reply reopened it) keeps
+        the ``next`` it chose then and activates nothing; its REPORT names that first one
+        (``followup``).
 
         A director's REPORT (its role has ``directs`` set) must carry ``items``, ``retry`` or
         ``close``, and in the same append the engine writes: a DROP of ``drop`` and of every blocked
@@ -1505,6 +1651,7 @@ class BlackboardMixin:
         pushed: List[Dict[str, Any]] = []
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            self._check_run(t, key, agent_run)
             item = self._item_of(t, key)
             st = item_state(t, key)
             if st in ("done", "dropped"):
@@ -1527,7 +1674,11 @@ class BlackboardMixin:
                          or bool(item.template) or bool(item.form))
             drop_names: List[str] = []
             if not directs:
-                if drop_keys or retry_keys or closing or (batch and not has_next):
+                if next_ is not None and item.role != HUMAN_ROLE:
+                    raise ItemRejected(
+                        f"item {key!r} has role {item.role!r}, which does not direct: its report may not "
+                        f"choose next; the route is the creator's prefilled next")
+                if drop_keys or retry_keys or closing or batch:
                     raise ItemRejected(
                         f"item {key!r} has role {item.role!r}, which does not direct: its report may not "
                         f"carry items, drop, retry or close")
@@ -1539,15 +1690,38 @@ class BlackboardMixin:
             if declined and form:
                 raise ItemRejected(f"item {key!r}: a declined report takes no form values")
 
+            cur = folded(t).get(key) or {}
+            worker = not directs and item.role != HUMAN_ROLE
+            queued = worker and bool(cur.get("queued"))
+            followup = None
+            if worker and not queued:  # the REPORT that last completed it: this is a follow-up turn
+                first = next((p["changes"]["result"] for p in reversed(t.get("patches") or ())
+                              if p.get("item") == key and (p.get("changes") or {}).get("result")), None)
+                followup = report_origin(t["entries"], first)
+
             formd: Optional[Dict[str, Any]] = None
             nxt: Optional[List[str]] = None
             activates: List[str] = []
-            batch_ = list(batch)
+            passed = worker and not queued and not followup and cur.get("next_chosen")  # routed already
             if enveloped:
-                formd, nxt, activates, batch_ = self._check_envelope(
-                    t, item, batch, form, next_, summary, resolved_templates, directs, declined=declined,
+                formd, nxt, activates = self._check_envelope(
+                    t, item, batch, form, next_, summary, resolved_templates, declined=declined,
+                    route=not (queued or followup or passed),
                     file_exists=self._ref_file_exists,
                     form_defaults=defaults)
+
+            if passed:
+                nxt = _as_next(cur.get("next_chosen"))
+            pending: List[str] = []
+            if worker and not queued and not declined and formd is not None:
+                schema = report_schema(item, resolved_templates, defaults) or ()
+                if any(f.type == ROLE for f in schema):
+                    base = item_base_tree(t["entries"], key)
+                    values = delegation.role_values(schema, cur.get("form_values") or {}, folded(t), key,
+                                                    self._tree_of(t, key), base)
+                    formd = {**formd, **values}
+                    pending = delegation.pending_fields(values)
+                    self._check_delegates(t, key, pending, values, roles)
 
             eid = self._next_id(state, task, MSG)
             extra = before_write(eid) if before_write else []
@@ -1557,6 +1731,9 @@ class BlackboardMixin:
             }
             if declined:
                 fields["declined"] = True
+            if followup:
+                fields["followup"] = followup
+                nxt = _as_next(cur.get("next_chosen"))
             if returns is not None:
                 fields["returns"] = dict(returns)
             if batch:
@@ -1574,8 +1751,24 @@ class BlackboardMixin:
                     fields["form"] = formd
                 if activates:
                     fields["activates"] = activates
+            if pending:
+                fields["delegating"] = True
+                if delegation.container_of(folded(t), key):
+                    fields["passes"] = True
+                else:  # activated when the fields resolve
+                    fields.pop("activates", None)
+            blocked = None
+            if worker and not queued:
+                verdict, settle, blocked = self._settlement(t, key, eid, formd or {}, resolved_templates, defaults)
+                if verdict:
+                    fields["verdict"] = verdict
+                if settle:
+                    fields["settle"] = settle
             report = self._put(state, task, REPORT, **fields)
             writes = [report]
+            if blocked:
+                writes.append(self._put(state, task, BLOCKED, author=DEFAULT_HARNESS_AUTHOR, item=blocked[0],
+                                        summary=summary_of(blocked[1])))
             if drop_names:
                 reason = summary_of(f"dropped by the report of {key}")
                 writes.append(self._put(state, task, DROP, author=author, keys=drop_names,
@@ -1585,7 +1778,7 @@ class BlackboardMixin:
             if batch:
                 mode = t.get("approve") or "none"
                 gated = []
-                for it in batch_:
+                for it in batch:
                     it = replace(it, by=key, under=report["id"])
                     if it.role != HUMAN_ROLE and (mode == "all" or (
                             mode == "writes" and roles.get(it.role, RoleTraits()).writes)):
@@ -1593,9 +1786,8 @@ class BlackboardMixin:
                     else:
                         gated.append(it)
                 # Against the board as it is after the DROP: an item may not wait on a key dropped here.
-                creator = item if enveloped and not directs else None
                 for it in validate_add(t, gated, roles=roles, from_handler=False, limits=limits,
-                                       creator=creator, templates=resolved_templates, form_defaults=defaults):
+                                        templates=resolved_templates, form_defaults=defaults):
                     writes.append(self._put_item(state, task, it, author))
             if closing:
                 # a task that closes drops the staged branch items nothing activated (work-item-forms.md §3.2)
@@ -1623,14 +1815,30 @@ class BlackboardMixin:
         return eid
 
     @staticmethod
+    def _check_delegates(t: Mapping[str, Any], key: str, pending: Sequence[str], values: Mapping[str, Any],
+                         roles: Mapping[str, RoleTraits]) -> None:
+        """ItemRejected when a pending role field cannot be delegated: its role is unknown or directs,
+        or the delegate's key is already another item."""
+        items = folded(t)
+        for name in pending:
+            role = values[name]["role"]
+            traits = roles.get(role)
+            if traits is None or traits.directs or role == HUMAN_ROLE:
+                raise ItemRejected(f"item {key!r}: field {name!r} cannot be delegated to role {role!r}")
+            helper = delegation.delegate_key(items, key, name)
+            have = items.get(helper)
+            if have is not None and (have.get("role") != role or is_planned_item(items, have)):
+                raise ItemRejected(f"item {key!r}: field {name!r} needs item {helper!r}, which is taken")
+
+    @staticmethod
     def _check_envelope(t: Dict[str, Any], item: Item, batch: List[Item], form: Optional[Mapping[str, Any]],
                         explicit_next: Any, summary: Dict[str, Any], templates: Optional[Mapping[str, Any]],
-                        directs: bool, *, declined: bool = False, file_exists: Optional[Callable[[str], bool]] = None,
+                        *, declined: bool = False, route: bool = True, file_exists: Optional[Callable[[str], bool]] = None,
                         form_defaults: Optional[Mapping[str, Any]] = None
-                        ) -> Tuple[Optional[Dict[str, Any]], Optional[List[str]], List[str], List[Item]]:
+                        ) -> Tuple[Optional[Dict[str, Any]], Optional[List[str]], List[str]]:
         """The form and ``next`` of a report (see ``report_item``): ``(completed form or None, resolved
-        next or None, staged siblings to activate, the batch with its parent and staging set)``.
-        ItemRejected when the form breaks its schema or ``next`` is not allowed."""
+        next or None, staged siblings to activate)``. ``route`` off: only the form is checked, no
+        ``next`` is read. ItemRejected when the form breaks its schema or ``next`` is not allowed."""
         key = item.key
         schema = report_schema(item, templates, form_defaults)
         formd: Optional[Dict[str, Any]] = None
@@ -1646,6 +1854,8 @@ class BlackboardMixin:
                     raise ItemRejected(f"item {key!r}: form refused: {e}")
         elif item.role is not None or form:
             raise ItemRejected(f"item {key!r} has no form to fill")
+        if not route:
+            return formd, None, []
         try:
             resolved = resolve_next_value(item.next, formd or dict(form or {}), explicit_next)
         except ValueError as e:
@@ -1653,17 +1863,7 @@ class BlackboardMixin:
         nxt = list(resolved) if resolved else None
         board = items_of(t["entries"])
         states = {k: stored_state(v) for k, v in folded(t).items()}
-        if directs:
-            out = list(batch)
-        else:
-            # new siblings of the report: they live in the reporter's container
-            out = []
-            for it in batch:
-                if it.parent not in (None, item.parent):
-                    raise ItemRejected(f"item {it.key!r} must be a sibling of {key!r} (parent {item.parent!r}), "
-                                       f"not under {it.parent!r}")
-                out.append(replace(it, parent=item.parent))
-        batch_keys = {it.key for it in out}
+        batch_keys = {it.key for it in batch}
         activates: List[str] = []
         may_done = DONE_KEY in next_targets(item.next)
         for tgt in nxt or ():
@@ -1686,9 +1886,7 @@ class BlackboardMixin:
                 activates.append(tgt)
             elif states.get(tgt) != OPEN:
                 raise ItemRejected(f"item {key!r}: next {tgt!r} is already {states.get(tgt)}: next only points forward")
-        if not directs:  # new siblings wait staged until some next names them
-            out = [replace(it, staged=it.key not in (nxt or ())) for it in out]
-        return formd, nxt, activates, out
+        return formd, nxt, activates
 
     def yield_items(
         self,
@@ -1701,6 +1899,7 @@ class BlackboardMixin:
         author: str = "agent",
         limits: ItemLimits = DEFAULT_ITEM_LIMITS,
         templates: Optional[Mapping[str, Any]] = None,
+        agent_run: Optional[Mapping[str, Optional[str]]] = None,
     ) -> List[str]:
         """Item ``key`` hands ``children`` to the harness and waits for them (docs/design/work-item-forms.md
         §3.3). One append: a YIELD of ``key`` (``yields`` + 1), then the children as ITEMs under ``key``,
@@ -1717,6 +1916,7 @@ class BlackboardMixin:
         defaults = self.form_defaults()
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            self._check_run(t, key, agent_run)
             item = self._item_of(t, key)
             cur = folded(t)[key]
             st = stored_state(cur)
@@ -1726,8 +1926,13 @@ class BlackboardMixin:
                 raise ItemRejected(f"item {key!r} already yielded {limits.yields} times (max_yields)")
             if len(batch) > limits.yield_children:
                 raise ItemRejected(f"one yield creates at most {limits.yield_children} items")
+            traits = roles.get(item.role) if item.role else None
+            allowed = traits.yields_to if traits is not None else None
             kids: List[Item] = []
             for it in batch:
+                if allowed is not None and it.role is not None and it.role not in allowed:
+                    raise ItemRejected(f"item {it.key!r}: a {item.role} may yield only to "
+                                       f"{', '.join(allowed) or 'nobody'} (yields_to), not {it.role!r}")
                 if it.parent not in (None, key):
                     raise ItemRejected(f"item {it.key!r}: the children of a yield are under {key!r}, not {it.parent!r}")
                 kids.append(replace(it, parent=key, next=DONE_KEY if it.next is None else it.next,
@@ -1873,7 +2078,8 @@ class BlackboardMixin:
                     st = item_state(t, self._item_of(t, item).key)
                     if st in ("done", "dropped", "blocked"):
                         raise ItemRejected(f"item {item!r} is {st}")
-                fields = launch(t, {task: t})
+                # the id the AGENT_STARTED below will get (the lock is held): the process is told it
+                fields = launch({**t, "run_id": self._next_id(state, task, EVENT)}, {task: t})
                 if fields is None:
                     return None
                 run_fields: Dict[str, Any] = {"role": role, "author": author, "cwd": cwd,
@@ -1921,7 +2127,8 @@ class BlackboardMixin:
                     raise ValueError(f"unknown task {task!r}")
                 now = time.time() if now is None else now
 
-                fields = launch(t, {task: t})
+                # the id the AGENT_STARTED below will get (the lock is held): the process is told it
+                fields = launch({**t, "run_id": self._next_id(state, task, EVENT)}, {task: t})
                 if fields is None:
                     return None
                 run_fields: Dict[str, Any] = {"role": role, "author": author, "cwd": cwd,

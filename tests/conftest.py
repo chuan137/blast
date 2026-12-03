@@ -10,7 +10,7 @@ from fakes import FakeAPI, FakeEmbedder, bound_engine
 
 
 AGENT_RUN_ENV = ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP", "BLAST_TURN",
-                 "BLAST_SESSION_ID", "CLAUDECODE")
+                 "BLAST_SESSION_ID", "BLAST_RUN_ID", "CLAUDECODE")
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +46,24 @@ def fill_output_lang(request, monkeypatch):
         return real(self, task, key, summary, **kw)
 
     monkeypatch.setattr(BlastEngine, "report_item", report_item)
+
+
+@pytest.fixture(autouse=True)
+def unrun_agent_writes(request, monkeypatch):
+    """Many tests act as an item's agent by setting only $BLAST_ITEM, with no run on the board; the
+    active-run lock would refuse every such write. Let those through (no $BLAST_RUN_ID and no run at
+    all on the task). Tests of the lock opt out with ``@pytest.mark.real_run_lock``."""
+    if request.node.get_closest_marker("real_run_lock"):
+        return
+    real = BlastEngine._check_run
+
+    def check(t, key, agent_run):
+        if agent_run and not agent_run.get("run_id") and not any(
+                e.get("action") == "AGENT_STARTED" for e in t["entries"]):
+            return
+        real(t, key, agent_run)
+
+    monkeypatch.setattr(BlastEngine, "_check_run", staticmethod(check))
 
 
 @pytest.fixture(autouse=True)

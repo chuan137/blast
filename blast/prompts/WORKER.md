@@ -21,14 +21,10 @@ blast bb report \
   [--field <NAME>=<VALUE|-|@PATH> ...] \
   [--form-json '{"<NAME>": "<VALUE>"}'] \
   [--attach "<MARKDOWN>" | --attach - | --attach @<PATH>] \
-  [--ref <REF> ...] \
-  [--add '[{"key": "<KEY>", "role": "<ROLE>", "title": "<TITLE>", "goal": "<GOAL>", "constraints": ["<CONSTRAINT>"]}]'] \
-  [--next <KEY|KEY1,KEY2|done|"">]
+  [--ref <REF> ...]
 ```
 
-* **Route next steps (`--next` / `--add`)**: Omit `--next` to follow the creator's prefilled `next` (key, key list, `"done"`, or `{choice: next}`).
-  * Pass `--next <KEY>` to steer to an unrun sibling, `--add '<JSON>' --next <KEY>` to append and jump, or `--next ""` to hand back to the director.
-  * Pass `--next done` only when the creator's prefill includes `"done"`.
+* **Routing is the creator's**: The creator's prefilled `next` applies when you report; you do not choose or add next steps. Put needed follow-up work in your form fields or `--point`.
 
 Long content for one argument goes on stdin, with no draft file:
 
@@ -40,7 +36,7 @@ EOF
 
 ## Failure Handling
 
-* **Delegate or ask first**: Use `blast bb yield` for missing sub-work of your own role and `blast bb ask` when a person's decision or input is needed to complete your own form; prefer `ask` over `--blocked`.
+* **Delegate or ask first**: Use `blast bb yield` for missing sub-work of a role you may yield to (your own by default; a fleet's `yields_to` may differ) and `blast bb ask` when a person's decision or input is needed to complete your own form; prefer `ask` over `--blocked`.
   * **NEVER** cross-role `yield` code-writing items when your role only reads, measures, or reviews; report your findings (or a failing verdict) and let the director route the fix.
 * **Report blocked (`report --blocked`)**: Run `--blocked` only when missing prerequisites, broken environments, or evidence prove the goal cannot be met and neither `yield` nor `ask` resolves it.
 
