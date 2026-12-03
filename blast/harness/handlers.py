@@ -36,7 +36,7 @@ from ..core.common import TITLE_MAX_CHARS, summary_title
 from ..core.runs import pair_runs
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DIRECTOR_ROLES, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
                           blocked_items, consecutive_auto_wakes, folded, idle, is_comment_run, is_directed_task, observed_cursor,
-                          is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
+                          halts, is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
                           why_idle)
 from .flowspec import FLOWS, Flow, next_items
 
@@ -81,11 +81,12 @@ _TITLES = {
 }
 
 
-def challenges(entries: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
-    """The failed reviews still standing, each as ``{"item", "summary"}`` (the summary's
-    title): a REPORT whose form has ``verdict == "fail"``. A failed review is answered by a later ITEM (fix work was added),
-    by a RETRY of the item that made it, or by that item's next REPORT (a re-review that passes
-    replaces it)."""
+def challenges(entries: Sequence[Mapping[str, Any]],
+               halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> List[Dict[str, str]]:
+    """The halting reports still standing (failed reviews, ...), each as ``{"item", "summary"}`` (the
+    summary's title): a REPORT whose form hits ``halt_rules`` (``items.halts``). One is answered by a
+    later ITEM (fix work was added), by a RETRY of the item that made it, or by that item's next
+    REPORT (a re-review that passes replaces it)."""
     standing: Dict[str, Mapping[str, Any]] = {}
     for e in entries:
         action, key = e.get("action"), str(e.get("item"))
@@ -94,8 +95,7 @@ def challenges(entries: Sequence[Mapping[str, Any]]) -> List[Dict[str, str]]:
         elif action == "RETRY":
             standing.pop(key, None)
         elif action == "REPORT":
-            form_verdict = str((e.get("form") or {}).get("verdict") or "").lower()
-            if form_verdict == "fail":
+            if halts(e.get("form") or {}, halt_rules):
                 standing[key] = e
             else:
                 standing.pop(key, None)
@@ -168,7 +168,8 @@ def director_role(task: Mapping[str, Any], default: str = PLANNER, *,
 def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = PLANNER,
             max_directors: int = DEFAULT_LIMITS.directors,
             flows: Optional[Mapping[str, Flow]] = None,
-            director_roles: Sequence[str] = DIRECTOR_ROLES) -> Result:
+            director_roles: Sequence[str] = DIRECTOR_ROLES,
+            halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> Result:
     """What an idle ``task`` needs next (module doc: the table). ``why`` defaults to ``why_idle(task)``.
 
     A plain task waits for a person unless it is directed (``is_directed_task``); then it wakes its one
@@ -198,7 +199,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
         return Wait(f"Director blocked; reply, retry, or drop. {failed.key} ({role}): {reason}.")
     kind = why.kind
     ends = dead_ends(task)
-    challenged = challenges(entries)
+    challenged = challenges(entries, halt_rules)
     if kind == "drained" and (ends or challenged):
         kind = "stuck"  # the route stopped without a successor, or a review failed: a decision is needed
     if not directed:
@@ -288,7 +289,7 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
     each worker item whose ``parent`` is None or an open role-less thread root and whose latest
     terminal REPORT / BLOCKED landed after the director's latest run started, when it is blocked, a
     failed review or dead end, done with no chosen ``next`` and no sibling waiting for it, or halted
-    (``is_halted``: a failed review, ``rework`` / ``stop``) while ``after`` dependants its chosen
+    (``is_halted``: a form value in ``halt_on``) while ``after`` dependants its chosen
     ``next`` does not name wait on it: they stay held, and only this branch stops; unrelated
     branches keep running. Each as ``{"key", "id", "kind"}`` (``kind``: ``blocked`` | ``challenged`` |
     ``dead_end`` | ``stopped`` | ``halted``), in board order of their records."""
@@ -297,7 +298,7 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
     since = _last_director_start(entries, role)
     items = folded(task)
     waits = waited_on(items)
-    failed = {c["item"] for c in challenges(entries)}
+    failed = {c["item"] for c in challenges(entries, halt_rules)}
     ends = set(dead_ends(task))
     at = {r.get("id"): i for i, r in enumerate(entries)}
     out: List[Dict[str, Any]] = []
@@ -353,7 +354,7 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
     ends = [s["key"] for s in stops if s["kind"] == "dead_end"]
     if ends:
         why["dead_ends"] = ends
-    challenged = [c for c in challenges(entries) if c["item"] in {s["key"] for s in stops}]
+    challenged = [c for c in challenges(entries, halt_rules) if c["item"] in {s["key"] for s in stops}]
     if challenged:
         why["challenged"] = challenged
     title = "Route the stopped step: " + ", ".join(s["key"] for s in stops)

@@ -213,7 +213,7 @@ def test_item_runs_carry_blast_item_and_not_blast_step(monkeypatch):
 def test_no_agent_prompt_points_at_the_plan_protocol():
     import re
     from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, REVIEWER
-    from blast.agents.prompting import PROMPTS
+    from blast.agents.prompting import read_prompt
     from blast.agents.roles import SPECS
     from blast.reviewer import reviewer_spec
 
@@ -222,7 +222,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
                  "chair/ROLE.md", "discussant/ROLE.md",
                  "planner/plan_task.md", "planner/ROLE.md",
                  "pipeline/gate.md", "pipeline/writer.md"):
-        text = (PROMPTS / name).read_text()
+        text = read_prompt(*name.split("/"))
         for old in ("bb plan", "--step", "BLAST_STEP", "STEP_START", "bb block"):
             assert old not in text, (name, old)
         assert not re.search(r"\bstage\b", text), (name, "stage")
@@ -651,6 +651,7 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
     from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, REVIEWER
     from blast.agents.prompting import PROMPTS, comment_prompt, comment_system, director_prompt
     from blast.agents.roles import SPECS
+    from blast.core.fleet import builtin_coding_fleet
     from blast.pipeline.stages import render_turn
     from blast.reviewer import reviewer_spec
 
@@ -673,6 +674,8 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
         pure = p.name not in ("step_task.md", "plan_task.md")
         assert_xml(p.relative_to(PROMPTS).as_posix(), p.read_text(encoding="utf-8"),
                    max_depth=0 if pure else 1, min_depth=0 if pure else 1)
+    for name, rdef in builtin_coding_fleet().roles.items():  # role prompts are pure Markdown too
+        assert_xml(f"{name}:role", rdef.prompt, max_depth=0, min_depth=0)
 
     for role, spec in {**{r: SPECS[r]() for r in (EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)},
                        REVIEWER: reviewer_spec()}.items():

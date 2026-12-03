@@ -726,7 +726,7 @@ if step == "reply-report":  # a person replies while the run is going
 if step == "report":
     n = sum(1 for e in eng.get_blackboard_state(task)["entries"] if e["action"] == "REPORT")
     eng.report_item(task, item, f"report {n + 1}", roles={"explorer": RoleTraits()}, author="claude-explorer",
-                    form={"findings": f"finding {n + 1}"})
+                    form={"findings": f"finding {n + 1}", "output_lang": "en"})
 elif step == "blocked":
     eng.block_item(task, item, "which database?", author="claude-explorer")
 print(json.dumps({"session_id": sid, "total_cost_usd": 0.01}))

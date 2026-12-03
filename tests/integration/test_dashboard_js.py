@@ -1544,7 +1544,7 @@ def test_staged_items_sink_to_planned_and_fix_detours_nest_logically_before_late
             {"key": "phase1", "title": "Phase 1", "role": "implementer", "state": "done", "after": [], "next": "review1", "next_chosen": "review1"},
             {"key": "review1", "title": "Review 1", "role": "reviewer", "state": "done", "after": ["phase1"],
              "next": {"pass": "phase2", "fail": None}, "next_chosen": None,
-             "form": {"fields": [{"name": "verdict", "fill": "agent"}], "values": {"verdict": "fail"}}},
+             "form": {"fields": [{"name": "verdict", "fill": "agent", "halt_on": ["fail"]}], "values": {"verdict": "fail"}}},
             {"key": "phase2", "title": "Phase 2", "role": "implementer", "state": "staged", "stored": "staged", "after": [], "next": "review2"},
             {"key": "review2", "title": "Review 2", "role": "reviewer", "state": "staged", "stored": "staged", "after": ["phase2"], "next": "done"},
             {"key": "review1/run-tests", "title": "Run tests", "role": "implementer", "state": "done", "parent": "review1", "after": []},
@@ -1581,7 +1581,7 @@ const tEnd = {{
   turns: [{{ entries: [{{ id: 'tEnd.1', seq: 1, timestamp: 2, kind: 'msg', action: 'REPORT', item: 'r', summary: {{ title: 'Fail', points: [] }} }}] }}],
   items: [
     {{ key: 'r', title: 'Final review', role: 'reviewer', state: 'done', after: [], next: 'done', next_chosen: null,
-       form: {{ fields: [{{ name: 'verdict', fill: 'agent' }}], values: {{ verdict: 'fail' }} }} }},
+       form: {{ fields: [{{ name: 'verdict', fill: 'agent', halt_on: ['fail'] }}], values: {{ verdict: 'fail' }} }} }},
     {{ key: 'f', title: 'Final fix', role: 'implementer', state: 'running', after: [], refs: [{{ type: 'record', value: 'tEnd.1' }}] }},
     {{ key: 'ok1', title: 'Explore', role: 'explorer', state: 'done', after: [], next: 'done', next_chosen: 'done' }},
     {{ key: 'ok2', title: 'Implement next', role: 'implementer', state: 'ready', after: [], added_at: 10 }},
@@ -1906,3 +1906,14 @@ console.log(JSON.stringify([
 ]));
 """)
     assert res == ["Reply"] * 5 + ["Comment"] * 2
+
+
+def test_halted_item_reads_the_schemas_halt_on():
+    res = _run_node("""
+const it = (fields, values) => ({ key: 'k', state: 'done', form: { fields, values } });
+const risk = [{ name: 'risk', type: 'choice', halt_on: ['critical'] }, { name: 'verdict', type: 'text' }];
+console.log(JSON.stringify([isHaltedItem(it(risk, { risk: 'Critical' })), isHaltedItem(it(risk, { risk: 'low' })),
+  isHaltedItem(it(risk, { verdict: 'fail' })), isHaltedItem(it([], { verdict: 'fail' })),
+  isHaltedItem(it([], { recommendation: 'stop' })), isHaltedItem({ key: 'k', state: 'done' })]));
+""")
+    assert res == [True, False, False, True, True, False]

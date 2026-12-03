@@ -180,13 +180,25 @@ export function itemNextTargets(spec) {
   return out;
 }
 
-// Whether an item halted its forward route (blocked, failed review verdict, or ended without activating its declared `next`).
+// Whether a done item's form values halt its route: its schema fields' `halt_on` (compared ignoring case).
+// A historical record without a schema keeps the built-in verdict / recommendation values.
+function formHalts(form) {
+  var vals = (form && form.values) || {}, fields = (form && form.fields) || [];
+  if (!fields.length) return vals.verdict === 'fail' || vals.recommendation === 'rework' || vals.recommendation === 'stop';
+  return fields.some(function(f) {
+    var v = vals[f.name];
+    if (v === undefined || v === null) return false;
+    var got = String(v).toLowerCase();
+    return (f.halt_on || []).some(function(b) { return String(b).toLowerCase() === got; });
+  });
+}
+
+// Whether an item halted its forward route (blocked, a form value in `halt_on`, or ended without activating its declared `next`).
 export function isHaltedItem(it) {
   if (!it) return false;
   if (it.state === 'blocked') return true;
   if (it.state !== 'done') return false;
-  var vals = (it.form && it.form.values) || {};
-  if (vals.verdict === 'fail' || vals.recommendation === 'rework' || vals.recommendation === 'stop') return true;
+  if (formHalts(it.form)) return true;
   if (itemNextTargets(it.next).length === 0) return false;
   // next_chosen === 'done' is a deliberate stop, not a halt (items.py is_halted: any non-empty next_chosen)
   var ch = it.next_chosen;

@@ -68,7 +68,6 @@ from .items import (
     AUTO_TAG,
     BLOCKED,
     CLOSED,
-    REVIEW_VERDICTS,
     DEFAULT_HARNESS_AUTHOR,
     DROP,
     HUMAN_REPLY,
