@@ -4,7 +4,7 @@
 // records that carry the item key.
 
 import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost,
-  isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder } from './board.js';
+  isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder, personDrop } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
 import { formShowVal, formTone, fieldRows, isOutputField } from './fields.js';
@@ -264,7 +264,7 @@ export function itemThread(task, key) {
     if (c.state === 'dropped') {
       const ran = ((task && task.runs) || []).some(function(r) { return r && r.item === c.key; });
       const blk = allEntries.some(function(e) { return e.item === c.key && e.action === 'BLOCKED'; });
-      if (!ran && !blk) return false;
+      if (!ran && !blk && !personDrop(task, c.key)) return false;  // a question a person dropped stays
     }
     return true;
   });

@@ -249,4 +249,19 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
   const before = sb(); key('['); assert.equal(before, false); assert.equal(sb(), true, '[ folds the sidebar away');
   const ins = () => w.eval('rightInspectorOpen'); const b2 = ins(); key(']'); assert.equal(b2, true); assert.equal(ins(), false, '] closes the file panel');
 }
+{
+  // 11. a question in a thread is an icon on the root card; clicking it opens the parent's thread and flashes the card
+  const tPlan = state.tasks.find(t => t.id === 't_plan');
+  tPlan.items.push({ key: 'audit/ask', title: 'Which port?', role: 'human', state: 'waiting', stored: 'open', waits_for: 'answer', parent: 'audit', by: 'audit', after: [] });
+  w.loadLiveState(); await settle();
+  w.selectTask('t_plan'); await settle();
+  const icon = thread().querySelector('[data-eid="item:audit"] [data-ask="audit/ask"].is-open');
+  assert.ok(icon, 'the root card shows the open question');
+  icon.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  await new Promise(r => setTimeout(r, 60));  // the hash change, then the next frame
+  assert.equal(w.location.hash.split('?')[0], '#t_plan/audit');
+  assert.ok(w.document.querySelector('#view-item [data-child="audit/ask"]').classList.contains('flash'), 'the question card is flashed');
+  w.closeItem(); await settle();
+  tPlan.items.pop();
+}
 console.log('PAGE OK'); process.exit(0);

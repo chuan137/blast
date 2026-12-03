@@ -484,6 +484,13 @@
     .msg-asks b { font-weight: 600; }
     .msg-embedded { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--border-subtle); }
     .msg-embedded > .msg { margin-left: 0; margin-right: 0; }
+    .msg-ask-refs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .msg-ask-ref { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 6px;
+      border: 1px solid var(--border-subtle); font-size: var(--fs-meta); color: var(--text-faint); cursor: pointer; }
+    .msg-ask-ref i { font-style: normal; font-weight: 700; }
+    .msg-ask-ref:hover { border-color: var(--text-faint); color: var(--text-main); }
+    .msg-ask-ref.is-open { border-color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 14%, transparent); color: #b45309; font-weight: 600; }
+    html.dark .msg-ask-ref.is-open { color: var(--accent-amber); }
     .msg-card .qc { margin: 2px 0 0; }
     .msg-thread-preview { margin-top: 6px; padding: 2px 0 2px 12px; border-left: 2px solid var(--border-medium); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
     .msg-thread-preview > .msg-text { margin-top: 0; font-size: 13px; line-height: 1.55; color: var(--text-sub); }
@@ -2275,10 +2282,8 @@
       var blocks = newStreamBlocks(), fresh = 0;
       // what waits for you is flagged in the task list and on its row in the right timeline, not repeated here
       var story = storyItems(task), placed = {};
-      // The Result card (lib/models.js resultParts): its numbers come from the Changes total once loaded
-      var ch = CHANGES[task.id], ropts = { total: ch && ch.total && !ch.total.error ? ch.total : null };
-      var resolve = closingResolve(task), resultOut = null, closes = {};
-      entriesOf(task).forEach(function(e) { if (e.action === 'REPORT' && e.close) closes[e.id] = 1; });
+      // the Result and changes cards read their numbers from the Changes total once loaded
+      var ch = CHANGES[task.id], total = ch && ch.total && !ch.total.error ? ch.total : null;
       var mark = function(out, key) {
         if (seen && !seen[key]) { fresh++; out = markNew(out); }
         nextSeen[key] = 1;
@@ -2298,13 +2303,18 @@
         var out, key;
         if (it.kind === 'entry' && it.e.kind === 'event' && it.e.id && !(it.e.reason || '').trim()) { pend.push(it.e); return; }
         flush();
-        if (it.kind === 'entry' && it.e.action === 'RESOLVE_TASK' && (it.e === resolve || Object.keys(closes).some(function(id) { return hasRef(it.e.refs, id); }))) {
-          return;   // the close is the Result card at the bottom (or the planner's Result block already says it)
-        }
+        // the questions a message or item raised, drawn where it is even when another card covers it
+        var drawNested = function(under) {
+          if (!under || !story.nested[under]) return;
+          placed[under] = 1;
+          story.nested[under].forEach(function(qb) {
+            blocks.add('q:' + qb.it.key, mark(renderStoryBlock(task, qb), 'item:' + qb.it.key));
+          });
+        };
+        var under = it.kind === 'block' ? 'item:' + it.it.key : (it.kind === 'planner-reply' || it.kind === 'entry') ? 'msg:' + it.e.id : '';
+        if (it.covered) { drawNested(under); return; }
         if (it.kind === 'block') {
-          out = renderStoryBlock(task, it, ropts); key = 'item:' + it.it.key;
-          // a resolved task ends with its Result
-          if (out.model.result && task.run === 'closed') { resultOut = { key: key, out: out }; return; }
+          out = renderStoryBlock(task, it); key = 'item:' + it.it.key;
         } else if (it.kind === 'quiet') {
           out = renderQuietRow(task, it.e); key = it.e.id;
         } else if (it.kind === 'planner-running') {
@@ -2329,30 +2339,26 @@
         blocks.add(key ? 'p:' + key : 'x', key ? mark(out, key) : out);
         // the questions this message (or the director item's folded report) raised: story blocks like any item,
         // right after it, each opening its thread
-        var under = it.kind === 'block' ? 'item:' + it.it.key : (it.kind === 'planner-reply' || it.kind === 'entry') ? 'msg:' + it.e.id : '';
-        if (under && story.nested[under]) {
-          placed[under] = 1;
-          story.nested[under].forEach(function(qb) {
-            blocks.add('q:' + qb.it.key, mark(renderStoryBlock(task, qb, ropts), 'item:' + qb.it.key));
-          });
-        }
+        drawNested(under);
       });
       flush();
-      if (!resultOut && resolve) resultOut = { key: 'result:' + resolve.id, out: renderResolveResult(task, resolve, ropts) };
-      if (resultOut) blocks.add('p:' + resultOut.key, mark(resultOut.out, resultOut.key));
+      var result = renderResultCard(task, story, total);
+      if (result) blocks.add('p:' + result.key, mark(result.out, result.key));
       // a question whose message is not drawn here stays a block of its own
       Object.keys(story.nested).forEach(function(k) { if (!placed[k]) story.future = story.future.concat(story.nested[k]); });
       if (story.future.length) {  // what waits for a person, then what the plan does next, below the present
-        var needsAttention = function(b) { return storyState(b.it) === 'you' || !!(b.embedded && b.embedded.length); };
-        var waiting = story.future.filter(needsAttention);
-        var planned = story.future.filter(function(b) { return !needsAttention(b); });
+        var needsAttention = function(b) { return storyState(b.it) === 'you' || !!(b.embedded && b.embedded.length)
+          || (b.asks || []).some(function(a) { return a.state === 'open'; }); };
+        var future = story.future.filter(function(b) { return !b.covered; });
+        var waiting = future.filter(needsAttention);
+        var planned = future.filter(function(b) { return !needsAttention(b); });
         waiting.concat(planned).forEach(function(b, i) {
           if (planned.length && i === waiting.length) blocks.add('planned-sep', { kind: 'sep', model: { label: 'Planned', cls: 'is-plan' } });
-          blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b, ropts), 'item:' + b.it.key));
+          blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b), 'item:' + b.it.key));
         });
       }
-      if (showChangesCard(task, ropts.total)) {
-        var cm = changesCardModel(task, ropts.total);
+      if (showChangesCard(task, total)) {
+        var cm = changesCardModel(task, total);
         blocks.add('changes-card', { kind: 'changes', model: Object.assign({}, cm, {
           canCommit: isServerMode && cm.canCommit,
           canMerge: isServerMode && cm.canMerge,
@@ -2412,11 +2418,13 @@
 
     var focusComposerOnce = false;  // the next item view puts the cursor in its composer
     var focusTurnOnce = null;       // { id: '<task>/<item>', n }: the next view of that item shows this turn
+    var focusChildOnce = null;      // { id: '<task>/<item>', child }: the next view of that item shows this child card
     function openItem(key, opts) {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
       focusComposerOnce = !!(opts && opts.focus);
       focusTurnOnce = opts && opts.turn ? { id: task.id + '/' + key, n: opts.turn } : null;
+      focusChildOnce = opts && opts.child ? { id: task.id + '/' + key, child: opts.child } : null;
       var h = routeFor(task.id, key);
       if (window.location.hash === h) applyItemRoute();
       else window.location.hash = h;  // hashchange applies it, and Back returns here
@@ -2674,6 +2682,8 @@
         focusTurnOnce = null;
         ['turn:', 'prior:'].forEach(function(p) { window.blastUI.store.expand.set(p + task.id + ':' + it.key + ':' + turn, true); });
       }
+      var child = focusChildOnce && focusChildOnce.id === id ? focusChildOnce.child : null;
+      if (child) focusChildOnce = null;
       window.blastUI.renderItemView(document.getElementById('view-item'), {
         task: task, item: it, thread: thread, composerReason: comp.visible ? '' : comp.reason, ctx: ITEM_CTX });
       var dock = document.getElementById('item-dock');
@@ -2700,6 +2710,9 @@
       itemViewState.key = id;
       itemViewState.blocks = thread.blocks.length;
       if (turn) requestAnimationFrame(function() { flashElement(document.querySelector('#view-item [data-turn="' + turn + '"]')); });
+      else if (child) requestAnimationFrame(function() {
+        flashElement(Array.from(document.querySelectorAll('#view-item [data-child]')).find(function(el) { return el.getAttribute('data-child') === child; }));
+      });
       else if (switched) requestAnimationFrame(function() { scroller.scrollTop = scroller.scrollHeight; });
       else if (grew && nearBottom) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
     }
