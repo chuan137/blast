@@ -5,16 +5,19 @@ import pytest
 from blast.core import config
 
 
-def test_defaults_match_the_roles_constants():
+def test_builtin_role_defaults_match_the_coding_fleet():
     from blast.agents import roles
-    from blast.reviewer import role as reviewer
+    from blast.core.fleet import builtin_coding_fleet
+
+    fleet = builtin_coding_fleet()
     d = config.defaults()
-    assert d["roles.planner.model"] == roles.PLANNER_MODEL and d["roles.planner.timeout"] == roles.PLANNER_TIMEOUT
-    assert d["roles.planner.resume_within"] == roles.PLANNER_RESUME_WITHIN
-    assert d["roles.explorer.model"] == roles.EXPLORER_MODEL and d["roles.explorer.timeout"] == roles.EXPLORER_TIMEOUT
-    assert d["roles.implementer.model"] == roles.IMPLEMENTER_MODEL
-    assert d["roles.implementer.timeout"] == roles.IMPLEMENTER_TIMEOUT
-    assert d["roles.reviewer.model"] == reviewer.DEFAULT_MODEL and d["roles.reviewer.timeout"] == reviewer.DEFAULT_TIMEOUT
+    for name, role in fleet.roles.items():
+        assert d[f"roles.{name}.model"] == role.default_model
+        assert d[f"roles.{name}.timeout"] == role.timeout
+        assert d[f"roles.{name}.effort"] == role.effort
+    assert d["roles.planner.resume_within"] == fleet.roles["planner"].resume_within
+    assert d["roles.explorer.max_running"] == fleet.roles["explorer"].max_running
+    assert d["roles.implementer.max_running"] == fleet.roles["implementer"].max_running
     assert d["comment_budget_usd"] == roles.COMMENT_BUDGET_USD
     from blast.core.items import DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_COST_USD
     assert d["max_attempts"] == DEFAULT_MAX_ATTEMPTS and d["new_task.max_cost_usd"] == DEFAULT_MAX_COST_USD

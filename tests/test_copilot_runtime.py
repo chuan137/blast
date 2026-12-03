@@ -6,7 +6,7 @@ from blast.agents.runner import RunContext
 from blast.agents.runtimes import CLAUDE, CODEX, COPILOT, COPILOT_TOOLS, CopilotRuntime, is_copilot, runtime_for
 from blast.core.items import DEFAULT_STEP_ROLES, model_allowed
 from blast.core.settings import model_roles
-from blast.reviewer import role as reviewer_role
+from fakes import reviewer_spec
 
 
 def _ctx(resume=False, model="copilot:gpt-5"):
@@ -43,9 +43,10 @@ def test_command_restricts_tools_to_reading():
 
 
 def test_reviewer_builds_a_copilot_command_for_a_copilot_model(monkeypatch):
-    monkeypatch.setattr(reviewer_role, "reviewer_prompt", lambda ctx: "P")
-    monkeypatch.setattr(reviewer_role, "system_prompt", lambda ctx: "S")
-    cmd = reviewer_role.build_command(_ctx(), claude_bin="claude")
+    from blast.agents import roles
+    monkeypatch.setattr(roles, "worker_prompt", lambda ctx: "P")
+    monkeypatch.setattr(roles, "worker_system", lambda ctx, role, role_instructions=None: "S")
+    cmd = reviewer_spec().command(_ctx())
     assert cmd[0] == "copilot" and "--available-tools" in cmd
 
 

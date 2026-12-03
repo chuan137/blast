@@ -121,7 +121,7 @@ Every old form still works and prints `deprecated: use <new>` on stderr. No stdo
 Rewrite each caller to the new forms:
 
 1. Prompts and generated text: `blast/agents/prompting.py:436-447`, `blast/harness/hooks.py:59`, `blast/prompts/planner/plan_turn.md:133-137`, `blast/prompts/{step_task,comment_turn}.md`, `blast/prompts/{chair,discussant,explorer,implementer,reviewer}/*.md`, `blast/agents/runner.py`, `blast/agents/roles.py:165,173`.
-2. Hint strings in the CLI: `blast/cli/__init__.py:377-449`; also strings in `blast/core/items.py`, `blast/harness/scheduler.py`, `blast/harness/flowspec.py`, `blast/harness/gitstate.py`, `blast/flows/__init__.py`, `blast/reviewer/{__init__,role}.py`.
+2. Hint strings in the CLI: `blast/cli/__init__.py:377-449`; also strings in `blast/core/items.py`, `blast/harness/scheduler.py`, `blast/harness/flowspec.py`, `blast/harness/gitstate.py`, `blast/flows/__init__.py`.
 3. Allowlists: `blast/agents/roles.py:50,60`: replace `Bash(blast bb ref:*)` with `show` (alias stays for in-flight sessions); add `Bash(blast task:*)` for directors. `blast/cli/setup_claude.py` and `blast/agents/traits.py`: check permission strings.
 4. The /blast skill: `blast/skills/blast/SKILL.md` (lines 31-39 become one `answer` entry), and `docs/agent-cli.md`, `README.md`.
 5. Dashboard: `blast/static/dashboard.html` command strings, `blast/static/app/lib/{board,models,thread}.js`, `blast/server.py:48`.

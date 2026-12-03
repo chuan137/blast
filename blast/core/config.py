@@ -52,23 +52,24 @@ class Key:
 
 
 def _role_keys() -> List[Key]:
-    models = {"planner": "opus", "explorer": "sonnet", "implementer": "sonnet", "reviewer": "opus",
-              "chair": "opus", "discussant": "sonnet"}
-    timeouts = {"planner": 600.0, "explorer": 900.0, "implementer": 1800.0, "reviewer": 600.0,
-                "chair": 900.0, "discussant": 900.0}
+    from .fleet import builtin_coding_fleet
+
+    roles = builtin_coding_fleet().roles
     flagged = {"planner", "explorer", "implementer", "reviewer"}
     out: List[Key] = []
     for r in ROLES:
-        out.append(Key(f"roles.{r}.model", f"{r} model", "model", models[r], role=r,
+        role = roles[r]
+        out.append(Key(f"roles.{r}.model", f"{r} model", "model", role.default_model, role=r,
                        flag=f"--{r}-model" if r in flagged else None))
-        out.append(Key(f"roles.{r}.effort", f"{r} effort", "effort", None))
-        out.append(Key(f"roles.{r}.timeout", f"{r} timeout (s)", "float", timeouts[r], 60, 7200,
+        out.append(Key(f"roles.{r}.effort", f"{r} effort", "effort", role.effort))
+        out.append(Key(f"roles.{r}.timeout", f"{r} timeout (s)", "float", float(role.timeout), 60, 7200,
                        flag=f"--{r}-timeout" if r in flagged else None))
         if r in ("explorer", "implementer"):
-            out.append(Key(f"roles.{r}.max_running", f"{r} runs at a time", "int", 2, 1, 8, flag=f"--{r}-max"))
-        if r == "planner":
-            out.append(Key("roles.planner.resume_within", "planner resumes a session younger than (s)", "float",
-                           3600.0, 0, 86400))
+            out.append(Key(f"roles.{r}.max_running", f"{r} runs at a time", "int", int(role.max_running), 1, 8,
+                           flag=f"--{r}-max"))
+        if role.kind == "director":
+            out.append(Key(f"roles.{r}.resume_within", f"{r} resumes a session younger than (s)", "float",
+                           float(role.resume_within if role.resume_within is not None else 3600.0), 0, 86400))
     return out
 
 

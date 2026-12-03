@@ -5,6 +5,7 @@ inline, tokens-only cost, ``codex-reviewer`` as author, and resume only within o
 import json
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -22,8 +23,7 @@ from blast.core.items import (DEFAULT_STEP_ROLES, Item, ItemRejected, model_allo
                              validate_add)
 from blast.core.projects import add_root
 from blast.core.settings import check_role_models, model_roles
-from blast.reviewer import role as reviewer_role
-from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec, role_spec
 
 
 def _ctx(home: Path, *, resume=False, model="codex", work=None, role=REVIEWER) -> RunContext:
@@ -113,9 +113,9 @@ def _comment_work():
             "reply": {"reply": "t1.9", "text": "Why?", "author": "human", "fresh": False, "refs": [], "earlier": []}}
 
 
-@pytest.mark.parametrize("spec,role", [(roles.planner_spec, "planner"), (roles.explorer_spec, EXPLORER),
-                                       (roles.chair_spec, "chair"), (roles.discussant_spec, "discussant"),
-                                       (reviewer_role.reviewer_spec, REVIEWER)])
+@pytest.mark.parametrize("spec,role", [(partial(role_spec, "planner"), "planner"), (partial(role_spec, EXPLORER), EXPLORER),
+                                       (partial(role_spec, "chair"), "chair"), (partial(role_spec, "discussant"), "discussant"),
+                                       (reviewer_spec, REVIEWER)])
 @pytest.mark.parametrize("resume", [True, False])
 def test_comment_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role, resume):
     cmd = spec(model="codex").command(_ctx(tmp_path, resume=resume, model=None, work=_comment_work(), role=role))
@@ -126,8 +126,8 @@ def test_comment_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role, res
     assert f"sandbox_workspace_write.writable_roots=[{json.dumps(str(tmp_path.resolve()))}]" in joined
 
 
-@pytest.mark.parametrize("spec,role", [(roles.chair_spec, "chair"), (roles.discussant_spec, "discussant"),
-                                       (roles.explorer_spec, EXPLORER)])
+@pytest.mark.parametrize("spec,role", [(partial(role_spec, "chair"), "chair"), (partial(role_spec, "discussant"), "discussant"),
+                                       (partial(role_spec, EXPLORER), EXPLORER)])
 def test_item_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role):
     work = {"kind": "item", "item": "e", "title": "E", "role": role, "payload": {}, "items": [], "task": {},
             "after": [], "final": False, "retry_note": None, "reply": None, "entry": None}
@@ -141,7 +141,7 @@ def test_item_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role):
 
 def test_fresh_reviewer_command(tmp_path):
     ctx = _ctx(tmp_path)
-    cmd = reviewer_role.reviewer_spec().command(ctx)
+    cmd = reviewer_spec().command(ctx)
     home = str(tmp_path.resolve())
     run_dir = str(tmp_path.resolve() / "runs" / "p" / "t1" / REVIEWER)
     assert cmd[:2] == ["codex", "exec"]
@@ -155,7 +155,7 @@ def test_fresh_reviewer_command(tmp_path):
     assert any(a.startswith("developer_instructions=") for a in cmd)
     assert "--dangerously-bypass-hook-trust" in cmd
     hook = next(a for a in cmd if a.startswith("hooks.Stop="))
-    assert "blast.reviewer hook-stop" in hook and "timeout = 30" in hook
+    assert "blast.agents hook-stop reviewer" in hook and "timeout = 30" in hook
     assert "-m" not in cmd and "resume" not in cmd
     assert "--allowed-tools" not in cmd and "-p" not in cmd  # no Claude flags
     assert cmd[-1].startswith("The repository is at /repo") and "th-1" not in cmd
@@ -163,7 +163,7 @@ def test_fresh_reviewer_command(tmp_path):
 
 
 def test_resume_command_names_the_thread_and_the_model(tmp_path):
-    cmd = reviewer_role.reviewer_spec().command(_ctx(tmp_path, resume=True, model="codex:gpt-5"))
+    cmd = reviewer_spec().command(_ctx(tmp_path, resume=True, model="codex:gpt-5"))
     assert cmd[:3] == ["codex", "exec", "resume"]
     assert "-C" not in cmd and "sandbox_mode=workspace-write" in cmd
     assert cmd[cmd.index("-m") + 1] == "gpt-5"
@@ -175,25 +175,25 @@ def test_resume_command_names_the_thread_and_the_model(tmp_path):
 def test_comment_turn_runs_on_codex_too(tmp_path):
     work = {"kind": "comment", "item": "ask1", "question": "Q?", "by": "r",
             "reply": {"reply": "t1.9", "text": "Why?", "author": "human", "fresh": False, "refs": [], "earlier": []}}
-    cmd = reviewer_role.reviewer_spec().command(_ctx(tmp_path, resume=True, work=work))
+    cmd = reviewer_spec().command(_ctx(tmp_path, resume=True, work=work))
     assert cmd[:3] == ["codex", "exec", "resume"] and "--max-budget-usd" not in cmd
 
 
 def test_claude_bin_is_not_used_as_the_codex_binary(tmp_path):
-    assert reviewer_role.reviewer_spec(claude_bin="/bin/claude-x").command(_ctx(tmp_path))[0] == "codex"
-    assert reviewer_role.reviewer_spec(claude_bin="/x/codex-dev").command(_ctx(tmp_path))[0] == "/x/codex-dev"
+    assert reviewer_spec(claude_bin="/bin/claude-x").command(_ctx(tmp_path))[0] == "codex"
+    assert reviewer_spec(claude_bin="/x/codex-dev").command(_ctx(tmp_path))[0] == "/x/codex-dev"
 
 
 def test_claude_reviewer_command_is_unchanged_by_codex(tmp_path):
-    cmd = reviewer_role.reviewer_spec().command(_ctx(tmp_path, model="opus"))
+    cmd = reviewer_spec().command(_ctx(tmp_path, model="opus"))
     assert cmd[:2] == ["claude", "-p"] and cmd[cmd.index("--model") + 1] == "opus"
 
 
 def test_hook_args_inline_toml():
-    hook = ClaudeRuntime.stop_hook('/py -m blast.reviewer hook-stop "x"')
+    hook = ClaudeRuntime.stop_hook('/py -m blast.agents hook-stop reviewer "x"')
     assert CodexRuntime.hook_args(hook) == [
         "--dangerously-bypass-hook-trust", "-c",
-        'hooks.Stop=[{hooks = [{type = "command", command = "/py -m blast.reviewer hook-stop \\"x\\"", timeout = 30}]}]']
+        'hooks.Stop=[{hooks = [{type = "command", command = "/py -m blast.agents hook-stop reviewer \\"x\\"", timeout = 30}]}]']
     assert CodexRuntime.hook_args({}) == []
 
 
@@ -320,7 +320,7 @@ def test_codex_reviewer_run_end_to_end(tmp_path, engine, monkeypatch):
                 "BLAST_AUTHOR": ctx.author, "OUT": str(out), "CODEX_HOME": str(user)}
 
     def command(ctx):
-        built = CODEX.build_command(ctx, prompt="Review.", system="S", hook=reviewer_role.hook_settings(),
+        built = CODEX.build_command(ctx, prompt="Review.", system="S", hook=roles.hook_settings(REVIEWER),
                                     model=ctx.model or "codex")
         return [sys.executable, "-c", FAKE_CODEX, *built[1:]]  # the real argv, run by a fake codex
 
@@ -360,7 +360,7 @@ def test_codex_reviewer_run_end_to_end(tmp_path, engine, monkeypatch):
 
 def test_non_codex_roles_still_build_claude(tmp_path):
     ctx = _ctx(tmp_path, model="opus", role=EXPLORER, work={"kind": "item", "item": "e", "title": "E"})
-    assert roles.explorer_spec().command(ctx)[:2] == ["claude", "-p"]
+    assert role_spec(EXPLORER).command(ctx)[:2] == ["claude", "-p"]
 
 
 # -- estimated cost -----------------------------------------------------------------------
@@ -413,7 +413,7 @@ def test_codex_spend_trips_max_cost_usd(tmp_path, engine, monkeypatch):
                 "BLAST_AUTHOR": ctx.author, "OUT": str(out), "CODEX_HOME": str(user)}
 
     def command(ctx):
-        built = CODEX.build_command(ctx, prompt="Review.", system="S", hook=reviewer_role.hook_settings(),
+        built = CODEX.build_command(ctx, prompt="Review.", system="S", hook=roles.hook_settings(REVIEWER),
                                     model=ctx.model)
         return [sys.executable, "-c", FAKE_CODEX, *built[1:]]
 

@@ -74,31 +74,24 @@ class Item:
     """One unit of work on a task, as stored in an ITEM message."""
     key: str
     title: str
-    role: Optional[str]  # None: a pure structure container (no agent runs it; the harness closes it)
+    role: Optional[str]  # None: structure container (closed by the harness)
     model: Optional[str] = None
     after: Tuple[str, ...] = ()
     max_attempts: int = DEFAULT_MAX_ATTEMPTS
     final: bool = False
     group: Optional[str] = None  # display only
-    by: Optional[str] = None  # the director item whose REPORT proposed it (set by the engine)
-    under: Optional[str] = None  # the message it is a subthread of: a question hangs under the proposal that raised it
-    # The control-flow envelope (docs/design/work-item-forms.md §3, §4): the container it sits in,
-    # the creator's prefilled ``next`` (a key, a list of keys, ``done`` or a {choice: next} mapping),
-    # the form (``template`` id + ``template_diff``, or a whole ``form`` schema {"fields": [...]}),
-    # and ``staged``: a prebuilt branch item no ``next`` activated yet.
+    by: Optional[str] = None  # proposing/asking item key
+    under: Optional[str] = None  # parent message id for subthreads
     parent: Optional[str] = None
     next: Any = None
     template: Optional[str] = None
     template_diff: Optional[Dict[str, Any]] = None
     form: Optional[Dict[str, Any]] = None
     staged: bool = False
-    # The declaration a task carries too (docs/design/work-item-forms.md §4): ``title`` (above, one line),
-    # ``goal`` (the body, may be empty), ``constraints`` (acceptance criteria) and typed source ``refs``.
     goal: str = ""
     constraints: Tuple[str, ...] = ()
     refs: Tuple[Dict[str, str], ...] = field(default=(), compare=False)
-    # Why the harness started a director item (``kind``, ``blocked``, ``basis_id``, ...); None on other items.
-    why: Optional[Dict[str, Any]] = field(default=None, compare=False)
+    why: Optional[Dict[str, Any]] = field(default=None, compare=False)  # director wake reason
 
     @classmethod
     def from_record(cls, rec: Mapping[str, Any]) -> "Item":

@@ -94,7 +94,7 @@ the header reads "· reviewer running". Run records never appear as cards.
 Server running **without** `--reviewer`:
 
 ```bash
-uv run python -m blast.reviewer --home .e2e/home round t_e2e_review --project e2e
+uv run python -m blast.harness --home .e2e/home round reviewer t_e2e_review --project e2e
 e2e status
 ```
 
@@ -118,7 +118,7 @@ Expect:
 Add an author turn, wait for `status` to show `ACTIVE: reviewer pid ...`, then right away:
 
 ```bash
-uv run python -m blast.reviewer --home .e2e/home round t_e2e_review --project e2e
+uv run python -m blast.harness --home .e2e/home round reviewer t_e2e_review --project e2e
 ```
 
 Expect: `"ran": false, "skipped": "reviewer run b_... (pid N) is already active on task ..."`.

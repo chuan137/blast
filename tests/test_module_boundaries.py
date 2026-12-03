@@ -45,7 +45,7 @@ def test_retired_plan_machinery_is_not_mentioned_in_blast():
     hits = []
     for path in (ROOT / "blast").rglob("*.py"):
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if line.startswith("RUN_ENV = (") and path.name == "role.py":
+            if line.startswith("RUN_ENV = (") and path.name == "roles.py":
                 continue
             hits += [f"{path.relative_to(ROOT)}:{n}: {name}" for name in RETIRED if name in line]
     assert not hits, "\n".join(hits)

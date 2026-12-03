@@ -1,12 +1,13 @@
 """The runtime adapter (blast/agents/runtimes.py): moving the ``claude -p`` command and its result
 parsing behind ``ClaudeRuntime`` changes no argv and no parsed outcome.
 
-The ``_legacy_*`` functions are the pre-adapter code, copied verbatim from roles.py,
-reviewer/role.py and runner._wait; every role (and its comment turn) must build the same argv
+The ``_legacy_*`` functions are the pre-adapter code, copied verbatim from roles.py
+and runner._wait; every role (and its comment turn) must build the same argv
 through the adapter as through them, and ``parse_result`` must read output as ``_wait`` did."""
 import json
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -17,7 +18,7 @@ from blast.agents import roles, runner
 from blast.agents.runner import RunContext, _wait
 from blast.agents.runtimes import CLAUDE, CLAUDE_MODELS, ISOLATION, ClaudeRuntime, runtime_for
 from blast.agents.skills import role_plugin, skill_settings
-from blast.reviewer import role as reviewer_role
+from fakes import reviewer_spec, role_spec
 
 LEGACY_ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]
 
@@ -63,33 +64,6 @@ def _legacy_claude_command(ctx: RunContext, *, role: str, prompt: str, system: s
     return cmd
 
 
-def _legacy_reviewer_hook() -> Dict[str, object]:
-    import shlex
-    cmd = f"{shlex.quote(sys.executable)} -m blast.reviewer hook-stop"
-    return {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 30}]}]}}
-
-
-def _legacy_reviewer_build_command(ctx: RunContext, model: Optional[str] = None,
-                                   claude_bin: str = "claude") -> List[str]:
-    plugin_args, settings, tools = _skill_args(ctx, _legacy_reviewer_hook(), reviewer_role.TOOLS)
-    cmd = [
-        claude_bin, "-p", reviewer_role.reviewer_prompt(ctx),
-        "--output-format", "json",
-        *LEGACY_ISOLATION,
-        *plugin_args,
-        "--settings", settings,
-        "--tools", tools,
-        "--allowed-tools", *reviewer_role.ALLOWED,
-        "--permission-mode", "dontAsk",
-        "--append-system-prompt", reviewer_role.system_prompt(ctx),
-    ]
-    cmd += ["--resume", ctx.session_id] if ctx.resume else ["--session-id", ctx.session_id]
-    model = ctx.model or model
-    if model:
-        cmd += ["--model", model]
-    return cmd
-
-
 def _legacy_parse(stdout, stderr, returncode):
     try:
         res = json.loads(stdout or "")
@@ -124,8 +98,8 @@ def _ctx(role: str, work: dict, *, resume: bool, model: Optional[str] = None) ->
                       work=work, session_id="sid", resume=resume, model=model, item="step")
 
 
-SPECS = {PLANNER: roles.planner_spec, EXPLORER: roles.explorer_spec, IMPLEMENTER: roles.implementer_spec,
-         CHAIR: roles.chair_spec, DISCUSSANT: roles.discussant_spec, REVIEWER: reviewer_role.reviewer_spec}
+SPECS = {**{r: partial(role_spec, r) for r in (PLANNER, EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)},
+         REVIEWER: reviewer_spec}
 
 
 def _cases():
@@ -143,7 +117,6 @@ def test_argv_is_unchanged_for_every_role_and_comment_turn(monkeypatch, role, ki
     new = spec.command(ctx)
     # The same spec with the pre-adapter builders swapped in (looked up at call time).
     monkeypatch.setattr(roles, "claude_command", _legacy_claude_command)
-    monkeypatch.setattr(reviewer_role, "build_command", _legacy_reviewer_build_command)
     old = spec.command(ctx)
     assert new == old
     assert new[0] == "/bin/claude-x"
@@ -154,16 +127,14 @@ def test_spec_default_models_are_unchanged(monkeypatch):
         ctx = _ctx(role, _item_work(role), resume=False)
         new = make().command(ctx)
         monkeypatch.setattr(roles, "claude_command", _legacy_claude_command)
-        monkeypatch.setattr(reviewer_role, "build_command", _legacy_reviewer_build_command)
         assert make().command(ctx) == new
         monkeypatch.undo()
 
 
 def test_hook_settings_and_isolation_are_unchanged():
-    assert ISOLATION == LEGACY_ISOLATION == reviewer_role.ISOLATION
-    for role in (PLANNER, EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT):
+    assert ISOLATION == LEGACY_ISOLATION
+    for role in (PLANNER, EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT, REVIEWER):
         assert roles.hook_settings(role) == _legacy_hook_settings(role)
-    assert reviewer_role.hook_settings() == _legacy_reviewer_hook()
     assert ClaudeRuntime.hook_args({"a": 1}) == ["--settings", json.dumps({"a": 1})]
 
 

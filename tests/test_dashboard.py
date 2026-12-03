@@ -82,8 +82,8 @@ def task(srv):
 
 def test_state_names_each_roles_default_model(server):
     assert task(server)["model_defaults"] == {}  # no agents run in this server
-    from blast.agents.roles import explorer_spec
-    server.scheduler = type("S", (), {"specs": {"explorer": explorer_spec(model="sonnet")}})()
+    from fakes import role_spec
+    server.scheduler = type("S", (), {"specs": {"explorer": role_spec("explorer", model="sonnet")}})()
     assert task(server)["model_defaults"] == {"explorer": "sonnet"}
 
 
