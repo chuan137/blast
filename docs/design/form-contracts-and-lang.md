@@ -1,7 +1,7 @@
 # Form 通用输入输出契约与 `lang` 去硬编码
 
 状态：设计稿，待开工（2026-12-03，对照 `400e70b`）。  
-相关：[work-item-forms.md](work-item-forms.md)（§2、§4）、[cross-role-yield.md](cross-role-yield.md)（§2、§3.5）、[fleet-config.md](fleet-config.md)。
+相关：[work-item-forms.md](work-item-forms.md)（§2、§4）、[form-role-fields.md](form-role-fields.md)（§2、§3.1）、[fleet-config.md](fleet-config.md)。
 
 ---
 
