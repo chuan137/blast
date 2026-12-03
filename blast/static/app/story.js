@@ -64,10 +64,23 @@ function ReplyBar({ th }) {
   </div>`;
 }
 
+// The questions raised in this item's thread: one icon each, which jumps to the card in its direct parent's thread.
+const ASK_MARK = { open: ['!', 'Waiting for your answer'], answered: ['✓', 'Answered'], closed: ['✕', 'Dropped'] };
+
+function AskRefs({ asks, ctx }) {
+  return html`<div class="msg-ask-refs">${asks.map((a) => {
+    const [mark, label] = ASK_MARK[a.state];
+    const tip = label + ': ' + a.title;
+    return html`<button key=${a.key} type="button" class=${'msg-ask-ref is-' + a.state} data-ask=${a.key} title=${tip} aria-label=${tip}
+      onClick=${() => ctx.openItem(a.parent, { child: a.key })}><i aria-hidden="true">${mark}</i>${a.state === 'open' ? html`<span>asks you</span>` : null}</button>`;
+  })}</div>`;
+}
+
 // One work item of the main thread: the unified Message row (blocks.js) with the item's state as its badge
 // and its outcome, attachments and replies grouped in a thread preview under the title.
 export function StoryBlock({ model: m, ctx }) {
   const embedded = m.embedded || [];
+  const asks = m.asks || [];
   const speaker = m.ask ? { person: false, name: m.ask.name || 'agent', hue: m.ask.hue, title: m.model || m.ask.name || 'agent' }
     : { person: false, name: m.role || 'result', hue: m.hue, title: m.model || m.role || 'result' };
   const chips = [];
@@ -110,6 +123,7 @@ export function StoryBlock({ model: m, ctx }) {
     bodyHtml: m.result ? m.bodyHtml : '', body, attach, tools,
     children: html`${!m.result && hasReplyBar ? html`<${ReplyBar} th=${th} />` : null}
       ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
+      ${asks.length ? html`<${AskRefs} asks=${asks} ctx=${ctx} />` : null}
       ${embedded.length ? html`<div class="msg-embedded">${embedded.map((em) => html`<${StoryBlock} key=${em.key} model=${em} ctx=${ctx} />`)}</div>` : null}`,
   };
   return html`<${Message} model=${model} ctx=${ctx} />`;

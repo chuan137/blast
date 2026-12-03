@@ -97,8 +97,15 @@ function prependOutcome(html, out) {
     : badge + html;
 }
 
-// opts: { total } the task's Changes total (/api/diff, null while it loads) for the Result card
-export function renderStoryBlock(task, b, opts) {
+// The icons of a block's branch questions
+function askRefs(b) {
+  return (b.asks || []).map(function(a) {
+    return { key: a.it.key, parent: a.it.parent, state: a.state, title: a.it.title || a.it.key };
+  });
+}
+
+// A work item's block. The task's Result is not one of these: renderResultCard draws it.
+export function renderStoryBlock(task, b) {
   // a role-less thread root (docs/design/branch-routing-and-waterfall.md §2, stage C) speaks for its creator
   // (the planner), reads as its thread's state and shows the thread's latest takeaway, rolled-up diff and replies
   var root = B.isThreadRoot(b.it);
@@ -108,8 +115,8 @@ export function renderStoryBlock(task, b, opts) {
   // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
   // keep it as 'blocked' so the story shows what it hit instead of striking it through.
   if (st === 'dropped' && blk) st = 'blocked';
-  var isResult = st === 'done' && !!((rep && rep.close) || it.final);
-  var isLogic = role === 'planner' && st === 'done' && !isResult;
+  // a planner turn that closed the task (a reopened task still shows it) is not routing
+  var isLogic = role === 'planner' && st === 'done' && !((rep && rep.close) || it.final);
   var isReady = st === 'planned' && it.state === 'ready';
   var isStaged = st === 'planned' && it.state === 'staged';
   var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
@@ -117,7 +124,7 @@ export function renderStoryBlock(task, b, opts) {
   var plannedTag = isReady ? 'ready' : isStaged ? 'staged' : 'waiting';   // whether it can start now
   var tag = { blocked: 'blocked', dropped: 'dropped', running: '', done: '',
     planned: plannedTag }[st];   // running shows its live indicator in the reply preview area; an item that waits for a person says so with its ! marker alone
-  var stateTip = { planned: isReady ? 'Ready' : isStaged ? 'Staged' : 'Planned', running: 'Working', done: isResult ? 'Result' : 'Done',
+  var stateTip = { planned: isReady ? 'Ready' : isStaged ? 'Staged' : 'Planned', running: 'Working', done: 'Done',
     blocked: 'Blocked', dropped: 'Dropped',
     you: 'Needs your answer' }[st] || st;
 
@@ -132,7 +139,7 @@ export function renderStoryBlock(task, b, opts) {
   var head = function(s) { return text(splitSummary(noTitle(s)).head); };
   // a record's summary {title, points}: the compact line is its title (the points are in the thread)
   var titleOf = function(summary) { return text(noTitle(summaryTitle(summary))); };
-  var body = '', files = [], answer = null, resultTitle = '';
+  var body = '', files = [], answer = null;
   var qThread = question ? itemThread(task, it.key) : null;
   var commentBusy = !!(question && cardOpen(it) && qThread && qThread.commentInFlight);
   var card = question && cardOpen(it) && !commentBusy;   // an open question with a form: drawn unless a comment turn is in flight
@@ -147,10 +154,8 @@ export function renderStoryBlock(task, b, opts) {
   } else if (st === 'planned' && rep && !isLogic) {
     body = titleOf(rep.summary); files = entryFiles(rep);   // reopened to ready/waiting after a reply: the prior report stays
   } else if (st === 'done' && rep) {
-    // the Result's headline is its title, its points the body; its files are the handoff, drawn last (resultParts)
-    if (isResult) { resultTitle = cleanLead(summaryTitle(rep.summary)); body = resultTitle ? pointsHtml(rep.summary) : text(summaryText(rep.summary)); }
-    else if (!isLogic) files = entryFiles(rep);   // a step that wrote a file (a ref .md, say) shows its icon
-    if (!isResult) body = isLogic ? escapeHtml(noTitle(summaryTitle(rep.summary))) : titleOf(rep.summary);
+    if (!isLogic) files = entryFiles(rep);   // a step that wrote a file (a ref .md, say) shows its icon
+    body = isLogic ? escapeHtml(noTitle(summaryTitle(rep.summary))) : titleOf(rep.summary);
   } else if (st === 'blocked' && blk) {
     body = titleOf(blk.summary);
   } else if (root && st !== 'dropped') {
@@ -195,21 +200,21 @@ export function renderStoryBlock(task, b, opts) {
   var tip = [stateTip, it.key, (it.after || []).length ? 'after ' + it.after.join(', ') : '',
     run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
   // the rail marker's glyph; its shape and colour come from the state (CSS)
-  var mark = isResult || st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '!', dropped: '–' }[st] || '';
+  var mark = st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '!', dropped: '–' }[st] || '';
 
   // The main timeline shows what happened, not what to do: no buttons here. An item that waits for a person
   // or is blocked has one way in, its thread link ("Reply" before anyone wrote, then "N replies"); the
   // thread's composer holds Reply, Resolve, Reject and Drop.
   var actionsModel = null;
   var needsYou = st === 'you' || st === 'blocked';
-  var link = isResult ? null : threadLink(task, it);
+  var link = threadLink(task, it);
   if (!link && needsYou && itemActions(it).length) link = { key: it.key, label: '', people: [], lastTs: 0, note: '', last: null };
   if (link && needsYou && !card) link.reply = true;
   if (link && !link.label && !link.note && !link.reply) link = null;
 
   // Worker fields use compact chips; human answers and thread rollups keep their existing outcome icon.
-  var outcome = st === 'done' && !isResult && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
-  var compact = !question && !root && !isResult;
+  var outcome = st === 'done' && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
+  var compact = !question && !root;
   var outputRows = rep && rep.form ? reportFieldRows(it, rep) : fieldRows(it);
   var fields = compact && (st === 'done' || rep) ? outputRows.filter(function(r) { return isCompactField(r.f); }) : [];
   var bodyFields = !question && (st === 'done' || rep) ? outputRows.filter(function(r) { return isBodyField(r.f); }) : [];
@@ -218,24 +223,24 @@ export function renderStoryBlock(task, b, opts) {
   var dropDrop = question && it.state === 'dropped' ? B.personDrop(task, it.key) : null;
   var dropped = dropDrop ? { reason: String(summaryTitle(dropDrop.summary) || '').trim() } : null;
   var processing = commentBusy ? ((asker && asker.role) || 'agent') + ' replying…' : '';
-  var res = isResult ? resultParts(task, (opts || {}).total, entryFiles(rep), task.outcome) : null;
   return { kind: 'story', model: {
-    st: st, ready: isReady, staged: isStaged, result: isResult, res: res, logic: isLogic, hue: ROLE_HUE[speaker] || 'var(--text-faint)',
+    st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: ROLE_HUE[speaker] || 'var(--text-faint)',
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
     running: st === 'running', mark: mark, stateTip: stateTip,
-    title: isResult ? resultTitle || (role === 'planner' ? 'Result' : 'Result · ' + (it.title || it.key)) : (it.title || it.key),
+    title: it.title || it.key,
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
     role: question ? '' : speaker, model: run ? runModelName(run) : '',
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
       verb: st === 'done' || dropped ? 'asked' : 'asks you' } : null,
-    tag: question ? '' : isResult && resultTitle ? 'result' : tag || '', bad: bad ? run.outcome : '',
+    tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: qa && qa.autoSummary ? '' : body, answer: answer,
     qaAnswers: qa ? qa.answers : null, declined: !!(qa && qa.declined), dropped: dropped, processing: processing,
     actions: actionsModel,
-    diff: !isResult && root ? threadDiff(it) : !isResult && it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
+    diff: root ? threadDiff(it) : it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
     files: compact ? [] : files.map(fileModel), fields: compact ? fields : null, bodyFields: bodyFields, thread: link, outcome: outcome,
-    embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb, opts).model; }),
+    embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb).model; }),
+    asks: askRefs(b),
     card: card ? { task: task, item: it, thread: qThread } : null,
     // the hover actions: reply in the item's thread (where its composer takes one) and copy the session's
     // resume command; a block that already shows its own buttons (it needs you) gets none
@@ -260,7 +265,7 @@ export function renderPlannerRunning(task, b) {
     title: '', role: role, model: model, ask: null, tag: '', bad: '',
     meta: ts ? fmtClock(ts) : '', stats: model, bodyHtml: '', answer: null,
     qaAnswers: null, processing: '', actions: null, diff: null, files: [], thread: null, outcome: null,
-    embedded: [], card: null, acts: null,
+    embedded: [], asks: [], card: null, acts: null,
   } };
 }
 
@@ -281,8 +286,7 @@ export function threadOutcome(it) {
 }
 
 // ---- The Result card (docs/design/step-outputs-and-diff.md, Result card) -------------------------
-// One commit-style card for every resolved task: the planner's --close REPORT (it.final) and a RESOLVE_TASK
-// (a person's resolve, or an auto-resolved task) alike: header (RESULT, status chips, time), summary (the why),
+// One commit-style card for every closed task (renderResultCard), whatever closed it: header (RESULT, status chips, time), summary (the why),
 // one compact footer (diff stat + Review changes, file links). Its numbers come from the Changes total (/api/diff, fetched for
 // the task in view) or, while that loads, from the steps' git summaries: /api/state runs no git.
 
@@ -306,8 +310,10 @@ export function resultDiff(task, total) {
   var uncommitted = hasTotal ? (total.uncommitted || 0) : 0;
   var ahead = hasTotal ? (total.ahead || 0) : 0;
   var head = (hasTotal && total.head) || '';
-  var base = (hasTotal && total.base) || (task.merge && task.merge.base) || 'main';
   var live = hasTotal && total.source === 'worktree';  // a second round: the live diff beats an old merge record
+  // total.base is the main checkout's current branch: unless a live diff, a merge says where it went
+  var recorded = (task.merge && task.merge.base) || '';
+  var base = (!live && recorded) || (hasTotal && total.base) || recorded || 'main';
   var mergedCommit = live ? '' : (task.merge && task.merge.commit) || (hasTotal && total.source === 'commit' && total.commit) || '';
   if (hasTotal && Array.isArray(total.files) && (!total.source || total.source !== 'none')) {
     var files = total.files.map(function(f) {
@@ -392,16 +398,11 @@ export function resultParts(task, total, own, status) {
   };
 }
 
-// A task closed by RESOLVE_TASK with no planner --close REPORT of its own (a person resolved it, or an
-// auto-resolved task): the same Result card, its summary the resolve text.
-// The harness's auto-close lines (blast/harness/handlers.py): no takeaway of their own
 // A summary's points as a list ('' for none): the headline is drawn as the card's title
 function pointsHtml(summary) {
   var pts = summaryPoints(summary);
   return pts.length ? renderRich(pts.map(function(p) { return p.charAt(0) === '>' ? p : '- ' + p; }).join('\n')) : '';
 }
-var GENERIC_CLOSE = /^(every route reached done\.?|every item is done or dropped\.?|closed from the dashboard\.?)$/i;
-
 // Structured person-filled answers (or declined status) on a settled `role: human` card, plus whether `rep.summary` was auto-built.
 export function humanAnswerParts(it, rep) {
   if (!it || it.role !== 'human') return null;
@@ -430,16 +431,19 @@ export function humanAnswerParts(it, rep) {
   return { answers: answers, autoSummary: autoSummary };
 }
 
-// Whether the changes card shows: a drained task waiting on the person (not closed), or a live worktree
-// (dirty or unmerged commits, with files) while nothing runs: a closed or merged task edited again, a paused task.
+// Whether the changes card shows: a drained task waiting on the person (not closed); else, while nothing runs,
+// a live worktree (dirty or unmerged commits, with files: a closed or merged task edited again, a paused task),
+// or without one the merge / commit the task ended in (kept for good, closed or not).
 export function showChangesCard(task, total) {
   if (!task) return false;
   if (task.run !== 'closed' && task.drained_waiting) return true;
   if (task.active_run) return false;
   var items = Array.isArray(task.items) ? task.items : [];
   if (items.some(function(it) { return it && it.state === 'running'; })) return false;
-  if (!total || total.source !== 'worktree' || !Array.isArray(total.files) || !total.files.length) return false;
-  return !!total.dirty || (total.ahead || 0) > 0;
+  if (total && total.source === 'worktree') {
+    return Array.isArray(total.files) && !!total.files.length && (!!total.dirty || (total.ahead || 0) > 0);
+  }
+  return !!resultDiff(task, total).commit;
 }
 
 // Model for the Review / Commit / Merge / Close card when a task is drained and waiting on the person.
@@ -489,52 +493,35 @@ export function changesCardModel(task, total) {
     canReview: n > 0, canCommit: canCommit, canMerge: canMerge, primaryAct: primaryAct,
   };
 }
-export function isGenericClose(summary) {
-  var first = summaryTitle(summary);
-  return !first || GENERIC_CLOSE.test(first);
-}
-
-// The latest REPORT summary ({title, points}) of a done step that is not routing logic (nor the planner or a
-// person), null when none
-export function lastStepSummary(task) {
-  var best = null;
-  entriesOf(task).forEach(function(e) {
-    if (e.action !== 'REPORT' || !e.item) return;
-    var it = itemByKey(task, e.item);
-    if (!it || it.state !== 'done' || it.role === 'logic' || it.role === 'planner' || it.role === 'human') return;
-    if (summaryTitle(e.summary)) best = e.summary;
-  });
-  return best;
-}
-
-export function renderResolveResult(task, entry, opts) {
-  var status = entry.outcome || 'RESOLVED';
-  var own = entryFiles(entry);
-  var said = entry.summary;
-  // an auto-closed task: its takeaway is the last step's report, not the harness's boilerplate
-  if (isGenericClose(said)) said = lastStepSummary(task) || said;
+// The one Result card of a closed task, whatever closed it (data: storyItems(task).closing, board.js):
+// { key, out: the stream block }, null while the task is open. total: the Changes total (null while it loads).
+export function renderResultCard(task, story, total) {
+  var c = story.closing;
+  if (!c) return null;
+  var rep = c.report, res = c.resolve, b = c.block;
+  var status = (res && res.outcome) || task.outcome || 'RESOLVED';
+  var said = rep ? rep.summary : res && !B.isGenericClose(res.summary) ? res.summary : null;
+  var from = rep || res || {};
   var headline = cleanLead(summaryTitle(said));
-  var text = headline ? '' : cleanLead(summaryText(said));
-  return { kind: 'story', model: {
+  var parts = resultParts(task, total, entryFiles(from), status);
+  if (!said && status === 'RESOLVED') parts.chips.push({ kind: 'status', label: statusLabel(status).toLowerCase(), cls: 'is-pass' });
+  var stamp = (res || from).timestamp;
+  var it = rep && rep.item ? itemByKey(task, rep.item) : null;
+  var fields = !it ? [] : (rep.form ? reportFieldRows(it, rep) : fieldRows(it)).filter(function(r) { return isBodyField(r.f); });
+  // a card that takes a block's place keeps its anchors, its thread and what hangs on it
+  var key = b ? 'item:' + b.it.key : 'result:' + (from.id || task.id);
+  var model = {
     st: 'done', ready: false, result: true, logic: false, hue: 'var(--accent-green)',
-    key: '', eid: entry.id || '', tip: 'Result · ' + statusLabel(status) + (entry.author ? ' · ' + entry.author : ''),
-    anchors: [entry.id || ''], running: false, mark: '✓', stateTip: 'Result', title: headline || 'Result', role: '', model: '',
-    ask: null, tag: headline ? 'result' : '', bad: '', meta: entry.timestamp ? fmtClock(entry.timestamp) : '', metaTip: entry.author || '',
-    bodyHtml: headline ? pointsHtml(said) : text ? renderLead(text) : '', answer: null, actions: null, diff: null, files: [], thread: null,
-    card: null, acts: null, res: resultParts(task, (opts || {}).total, own, status),
-  } };
-}
-
-// The RESOLVE_TASK that closes a task with no planner Result of its own: the last one, unless it closes a
-// planner --close REPORT (its refs name the report) or the task was reopened since. null otherwise.
-export function closingResolve(task) {
-  if (isOpen(task)) return null;
-  var ents = entriesOf(task), res = lastOf(ents, 'RESOLVE_TASK');
-  if (!res) return null;
-  var reports = {};
-  ents.forEach(function(e) { if (e.action === 'REPORT' && e.close) reports[e.id] = 1; });
-  if (Object.keys(reports).some(function(id) { return hasRef(res.refs, id); })) return null;
-  return res;
+    key: (it && it.key) || '', eid: b ? key : from.id || '',
+    tip: 'Result · ' + statusLabel(status) + (from.author ? ' · ' + from.author : ''),
+    anchors: b ? (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }) : [from.id || ''],
+    running: false, mark: '✓', stateTip: 'Result', title: headline || 'Result', role: '', model: '',
+    ask: null, tag: headline ? 'result' : '', bad: '', meta: stamp ? fmtClock(stamp) : '', metaTip: from.author || '',
+    bodyHtml: headline ? pointsHtml(said) : '', bodyFields: fields, answer: null, actions: null, diff: null, files: [], thread: null,
+    embedded: b ? (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb).model; }) : [],
+    asks: b ? askRefs(b) : [], card: null, acts: null, res: parts,
+  };
+  return { key: key, out: { kind: 'story', model: model } };
 }
 
 // The agent behind a question item: the director item whose report proposed it (``by``), its role,

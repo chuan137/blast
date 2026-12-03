@@ -2,7 +2,7 @@
 // story, and the facts the thread shows about them. Pure functions of the data the server sends.
 
 import { statusLabel } from './format.js';
-import { escapeHtml } from './text.js';
+import { escapeHtml, hasRef, summaryTitle } from './text.js';
 
 // The search box finds tasks the way `blast bb show` does (match_task in
 // blast/core/common.py): an id (t12 or hand-written), a number (12, #12, t12), else every word of the query in the title. A filter
@@ -424,9 +424,9 @@ export function personDrop(task, key) {
 }
 
 export function storyItems(task) {
-  var byKey = {}, used = {}, past = [], future = [], nested = {}, embedded = {}, directors = [], n = 0;
+  var byKey = {}, used = {}, past = [], future = [], nested = {}, embedded = {}, asks = {}, directors = [], n = 0;
   // turns: the item's comment turns; they own the entries they write but are no attempt and date nothing
-  itemsOf(task).forEach(function(it) { byKey[it.key] = { kind: 'block', it: it, runs: [], turns: [], entries: [], embedded: [] }; });
+  itemsOf(task).forEach(function(it) { byKey[it.key] = { kind: 'block', it: it, runs: [], turns: [], entries: [], embedded: [], asks: [] }; });
   var runs = (task.runs || []).slice().sort(function(a, b) { return (a.started_at || 0) - (b.started_at || 0); });
   var within = function(r, e) {
     var ts = e.timestamp || 0;
@@ -505,15 +505,16 @@ export function storyItems(task) {
       var said = b.entries.filter(function(e) { return e.action === 'REPORT' || e.action === 'BLOCKED'; })[0];
       b.ts = (said || b.entries[b.entries.length - 1]).timestamp || 0;
     }
-    // A yielded child item belongs to its parent's subthread (not the top-level main stream). If it currently
-    // needs human attention (open human question/approval or active blocked child), or was just answered while
-    // its top-level worker ancestor is still processing the answer, keep it visible inside that ancestor's card.
+    // A yielded child item belongs to its parent's subthread (not the top-level main stream). The top-level
+    // ancestor's card only points at a question there (open, answered, or dropped by a person); an agent step
+    // that needs a person (blocked) is embedded in that card.
     var rootKey = topAncestor(k);
     if (rootKey) {
-      var rootBlk = byKey[rootKey], rootSt = rootBlk ? storyState(rootBlk.it) : 'done';
-      var rootActive = rootSt !== 'done' && rootBlk && rootBlk.it.state !== 'dropped';
-      if (st === 'you' || (st === 'blocked' && b.it.state !== 'dropped') || (b.it.role === 'human' && st === 'done' && rootActive)
-          || (b.it.role === 'human' && b.it.state === 'dropped' && personDrop(task, k))) {
+      var dropped = b.it.state === 'dropped';
+      if (b.it.role === 'human') {
+        var ask = dropped ? (personDrop(task, k) && 'closed') : st === 'done' ? 'answered' : (st === 'you' || st === 'blocked') && 'open';
+        if (ask) (asks[rootKey] = asks[rootKey] || []).push({ it: b.it, state: ask });
+      } else if (st === 'you' || (st === 'blocked' && !dropped)) {
         (embedded[rootKey] = embedded[rootKey] || []).push(b);
       }
       return;
@@ -531,6 +532,7 @@ export function storyItems(task) {
     past.push(b);
   });
   Object.keys(embedded).forEach(function(k) { if (byKey[k]) byKey[k].embedded = embedded[k]; });
+  Object.keys(asks).forEach(function(k) { if (byKey[k]) byKey[k].asks = asks[k]; });
   // The director's turns, chronological: what a person said (planner-msg) and what it answered
   // (planner-reply, with the items it planned since the last reply). Harness WAKEs stay in the log,
   // not in the main chat stream; a planner-reply not answering a person's message is marked `logic`
@@ -581,7 +583,57 @@ export function storyItems(task) {
     logicalItemOrder(task, future.map(function(b) { return b.it; })).forEach(function(it, i) { fOrder[it.key] = i; });
     future.sort(function(a, b) { return (fOrder[a.it.key] || 0) - (fOrder[b.it.key] || 0); });
   }
-  return { past: past, future: future, nested: nested, byKey: byKey };  // future follows logical route order
+  var story = { past: past, future: future, nested: nested, byKey: byKey, closing: null };  // future follows logical route order
+  story.closing = taskClosing(task, story);
+  markCovered(task, story);
+  return story;
+}
+
+// The harness's auto-close lines (blast/harness/handlers.py, dashboard.py): no takeaway of their own
+var GENERIC_CLOSE = /^(every route reached done\.?|every item is done or dropped\.?|closed from the dashboard\.?|task resolved as \w+\.?)$/i;
+
+export function isGenericClose(summary) {
+  var first = summaryTitle(summary);
+  return !first || GENERIC_CLOSE.test(first);
+}
+
+// How a closed task ended, the data of its one Result card (null while it is open):
+// { resolve: the last RESOLVE_TASK or null, report: the REPORT it shows or null, block: the story block that
+// report is the latest of (the card takes its place) or null }.
+// report: the close REPORT the resolve names (any role, level or state); else, unless the resolve text says
+// something itself, the latest substantive REPORT: not a person's, not routing (a logic item, a planner turn
+// that only dispatched).
+function taskClosing(task, story) {
+  if (task.run !== 'closed') return null;
+  var ents = entriesOf(task), resolve = lastOf(ents, 'RESOLVE_TASK');
+  var reports = ents.filter(function(e) { return e.action === 'REPORT'; });
+  var report = reports.filter(function(e) { return e.close && (!resolve || hasRef(resolve.refs, e.id)); }).pop();
+  if (!report && (!resolve || isGenericClose(resolve.summary))) {
+    var chat = {};   // the persistent director's replies: whether each is routing only
+    story.past.forEach(function(x) { if (x.kind === 'planner-reply') chat[x.e.id] = x.logic; });
+    report = reports.filter(function(e) {
+      var it = e.item && itemByKey(task, e.item);
+      if (!it || it.role === 'human' || it.role === 'logic' || isGenericClose(e.summary)) return false;
+      if (e.id in chat) return !chat[e.id];
+      return it.role !== 'planner' || !!(e.close || it.final);
+    }).pop();
+  }
+  var b = report && report.item ? story.byKey[report.item] : null;
+  if (b && (isDirectorItem(b.it) || (lastOf(b.entries, 'REPORT') || {}).id !== report.id)) b = null;
+  return { resolve: resolve, report: report || null, block: b };
+}
+
+// `covered`: a block or line another card already says, so the stream does not draw it again (the questions
+// hanging under it still show): what the Result card shows, and a RESOLVE_TASK that only closes a close REPORT.
+function markCovered(task, story) {
+  var c = story.closing, closes = entriesOf(task).filter(function(e) { return e.action === 'REPORT' && e.close; });
+  if (c && c.block) c.block.covered = true;
+  story.past.forEach(function(x) {
+    var e = x.e;
+    if (!e) return;
+    if ((c && (e === c.resolve || e === c.report))
+        || (x.kind === 'entry' && e.action === 'RESOLVE_TASK' && closes.some(function(r) { return hasRef(e.refs, r.id); }))) x.covered = true;
+  });
 }
 
 // The item's BLOCKED that still holds: the last one, unless a RETRY or an accepting reply came after it

@@ -37,7 +37,7 @@ Nov 21, 2026
    - **已结项（`done`：已提交答案或 `declined`）**：与普通 Agent 工作项统一——主页主楼为 `<asker> asked <title>`，下方 `.msg-thread-preview` 展示紧凑已选答案胶囊（`.msg-qa-chip`）或 `Declined` 标记及用户补充说明；子页在原输出位（无前置讨论时位于 `.th-deliverable`，有前置讨论时按 `outputSeq` 留在讨论流下方）渲染 `.msg.is-output.is-done`：正常回答时 `HumanAnswers` **仅展示已选中的选项**（含对应说明与 `other` 自定义输入，不再罗列未选中的干扰项）与用户补充说明；`declined` 时展示 `Declined` 状态与可选说明。
 3. **跨视图计数绝对一致（单一事实源 `itemThread`）**：
    - `turnModel` 识别 `YIELD` 与 `resumed`：只有真正的失败重试折叠为 `priorAttempts`（不计入 `messageCount`）；正常 `yield` 挂起不当作失败重试。
-   - 带 `parent` 的 `yield` 子项不作为平级顶层卡片出现在主时间线，而是与人类回复、Agent 评论统一以**扁平 `.msg` 消息**按 `seq` 时间顺序排在 Subthread 流中；**若后代子项正等待人类处理（`open` `role: human` 或活跃 `blocked`），则原地嵌入其顶层父项卡片内（`.msg-embedded`），处理完毕后自动退回父项 Subthread**；**右侧 Timeline 面板保持缩进树形（`is-nested`）作为全局大纲**。
+   - 带 `parent` 的 `yield` 子项不作为平级顶层卡片出现在主时间线，而是与人类回复、Agent 评论统一以**扁平 `.msg` 消息**按 `seq` 时间顺序排在 Subthread 流中；**后代问题卡（`role: human`）本体只在其直接父项的 Subthread，顶层父项卡片仅放可点击图标（`.msg-ask-ref`）；活跃 `blocked` 的 Agent 后代仍嵌入顶层父项卡片内（`.msg-embedded`），处理完毕后退回 Subthread**；**右侧 Timeline 面板保持缩进树形（`is-nested`）作为全局大纲**。
    - 主页底栏 `<n> messages` 与子页分割线 `── <n> messages ──` 严格取自 `itemThread(task, key).messageCount`（`otherMsg = discussionBlocks.filter(isMessageBlock).length`；`otherMsg === 0` 时为 `0`，否则 `otherMsg + (已结算 Deliverable ? 1 : 0)`），保证主页数字与子页分割线下已结算的 `.msg` 行数 1:1 严格一致。
 
 ---
@@ -46,7 +46,8 @@ Nov 21, 2026
 
 主页面保持单列流，**仅渲染顶层工作项（`!parent`；含顶层普通项、顶层 `role: human` 项，以及挂在某条消息下（`under`）的 `story.nested` 项），统一走 `StoryBlock`**。带 `parent` 的 `yield` 子项不单独占顶层行：
 - **进行中 / 已完成**：归属父项 Subthread，通过父项消息条 `<n> messages` 进入（若有后代子项正在执行，回复条实时提示 `<role> working…`）。
-- **待人工处理（未回答 `role: human` 或活跃 `blocked` 后代）**：嵌入渲染在对应顶层父项卡片的 `.msg-embedded` 区域内（复用同一 `StoryBlock` / `<HumanCard />`），解决后自动收起回到父项 Subthread。
+- **问题卡（`role: human` 后代）**：顶层父项卡片上每张卡一个按钮（`button.msg-ask-ref.is-<state>[data-ask]`）：`open` 高亮（“asks you”，该父项排在 Planned 分隔线之上）、`answered` 与 `closed`（人工 drop）为低调图标并长期保留；尚未开放或 director 自己 drop 的卡不出现。点击进入**直接父项**的 Subthread，滚动到 `[data-child]` 并闪烁。
+- **活跃 `blocked` 的 Agent 后代**：嵌入渲染在对应顶层父项卡片的 `.msg-embedded` 区域内，解决后收起回到父项 Subthread。
 
 ### 3.1 普通 Agent 工作项（`role != 'human'`）
 ```text
@@ -60,11 +61,11 @@ Nov 21, 2026
 - **回复预览块（`.msg-thread-preview`，两行布局，左侧柔和竖线归组）**：
   - **结论与总结**：已完成（或重开后仍保留已提交产出）的 Agent 工作项先显示 `summary.title` 和 findings 正文，再在尾部用 `CompactFields` 淡显 choice、`stance`/`decision` 首行与 PR。`running` 时保留最新进度 note 与动态 `••• working…` 标记（`.msg-wait`）。文件与其他详细字段不进入主线；Diff 显示在同一尾部区域，也可通过悬停工具和右栏 Changes 打开。
   - **第 2 行（回复条 `.msg-replies`）**：当 `messageCount > 0` 或存在实时状态时展示——参与者迷你头像（最多 4 个）+ 蓝色 `<n> messages`（`1 message` / `N messages`）链接 + 最新回复时间 + 实时状态胶囊（如 `explorer working…` / `1 reply queued`）+ 悬停右箭头 `›`。`planned` 或 `0 messages` 且无进度 note 时不渲染空回复块。
-- **内嵌待处理子项（`.msg-embedded`）**：若有未回答 `role: human` 或活跃 `blocked` 后代，渲染在回复预览块下方。
+- **问题图标与内嵌子项**：回复预览块下方先是问题图标（`.msg-ask-refs`），再是活跃 `blocked` 的 Agent 后代（`.msg-embedded`）。
 
 ### 3.2 互动工作项（`role: human`，提问 / 审批 / 手工确认）
 
-统一使用 `StoryBlock` 外壳（顶层独立渲染，带 `parent` 且未回答时嵌入其顶层父项的 `.msg-embedded` 中），顶行左侧显示发起角色（`askerOf`，按 `it.by || it.parent` 解析：`implementer asks you` / 已完成时 `implementer asked`）+ 标题（`goal` 首行）：
+统一使用 `StoryBlock` 外壳（顶层独立渲染，带 `parent` 的卡在其直接父项的 Subthread 中，顶层父项只放图标），顶行左侧显示发起角色（`askerOf`，按 `it.by || it.parent` 解析：`implementer asks you` / 已完成时 `implementer asked`）+ 标题（`goal` 首行）：
 
 #### 状态 A1：未回答（`open`）且带表单（`hasCard(item)`）—— 内联渲染 `HumanCard`
 ```text
@@ -77,7 +78,7 @@ Nov 21, 2026
     [You][I]  2 messages · 10:06 PM ›
 ```
 - 无进行中评论回合（`!commentInFlight`）时，在 `StoryBlock` 的输出位置直接渲染 `<HumanCard inThread=${false} hideGoal=${true} />`（采用与 `.msg.is-output` 相同的抬升底色 + 左侧 3px 发起者角色色条 `--hue`；支持 `choice` / `text` / `number` / `ref`，若子线程已有 `<resolution>` 建议值则自动预填）。若有讨论则紧接卡片下方显示 `.msg-replies`；评论回合等待/运行期间（`commentInFlight`）收起表单卡，展示讨论动态。
-- **`[Submit]`**：调用共享的 `ctx.submitForm(item.key, body)` 直接写 `REPORT`，完成后原地切为状态 B（若是带 `parent` 的子项，在父项处理完毕后退出父项 `.msg-embedded`、归位至父项 Subthread）。
+- **`[Submit]`**：调用共享的 `ctx.submitForm(item.key, body)` 直接写 `REPORT`，完成后原地切为状态 B（若是带 `parent` 的子项，顶层父项上的图标随之转为 `answered`）。
 - **`[Drop]`**：“先不做”。点开后卡下方展开一行原因输入框（可空）加 `[Confirm drop]`（Enter 确认、Esc 收起），调用 `ctx.dropItem(item.key, reason)`，即 `POST /api/items/drop`。卡变 `dropped`；发起提问的 planner 被唤醒，`yield_return` 里该子项为 `{dropped: true, summary: 原因}`（只在 `author: human` 的 DROP 时；director 自己 drop 旧卡不算），prompt 指示它**不得**再问、也不得按推荐值继续，而是汇报已停下并等人的下一条消息。主线保留一行 `✕ Dropped: 原因`（`board.js personDrop`）。想让 Agent 自己定，直接 `[Submit]`（推荐值已预选）。旧的 `declined` 记录仍显示为 `✕ Declined`，后端字段不变。
 - **`[Discuss]`**：调用 `ctx.openItem(item.key, { focus: true, discuss: true })`，跳转至 `#<task>/<item>`、收起顶部卡片并聚焦底部评论框。
 

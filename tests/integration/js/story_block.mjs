@@ -145,7 +145,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   sb = await draw(t2, 'p');
   assert.equal(sb.querySelector('.msg-verdict'), null, 'N=0: no outcome icon when no semantic field');
 }
-// yielded child items live in their parent's subthread (not top-level); open human / blocked descendants embed inside the parent
+// yielded child items live in their parent's subthread (not top-level); a question shows as an icon on the top ancestor, a blocked step embeds in it
 {
   const ytask = {
     id: 't44', run: 'running', files: [], events: [],
@@ -171,33 +171,63 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const rev = await draw(ytask, 'review');
   assert.match(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 message/);
   assert.equal(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer working…');
-  const emb = rev.querySelector('.msg-embedded');
-  assert.ok(emb && emb.querySelector('.qc[data-card="review/verify/ask"]'), 'open human descendant embeds inside top-level ancestor');
-  assert.match(emb.querySelector('.msg-head').textContent, /explorer.*asks you/);
-  // while ancestor worker is still running after human child is answered, the answered child stays visible with its result
+  const askIcon = (el) => el.querySelector('[data-ask="review/verify/ask"]');
+  assert.equal(rev.querySelector('.msg-embedded'), null, 'a question card is not embedded in the top-level ancestor');
+  assert.equal(rev.querySelector('.qc'), null);
+  assert.ok(askIcon(rev).classList.contains('is-open'));
+  assert.match(askIcon(rev).textContent, /asks you/);
+  calls.length = 0;
+  click(askIcon(rev));
+  assert.deepEqual(calls, [['open', 'review/verify', { child: 'review/verify/ask' }]], 'the icon jumps to the direct parent thread');
+  // answered: a quiet icon
   const yproc = JSON.parse(JSON.stringify(ytask));
   delete yproc._threadCounts;
   const procAsk = yproc.items.find(i => i.key === 'review/verify/ask');
   procAsk.state = 'done'; procAsk.stored = 'done'; procAsk.waits_for = null; procAsk.form.values = { port: '8080', answer: 'yes' };
   yproc.turns[0].entries.push({ id: 't44.5', seq: 5, timestamp: 1045, kind: 'msg', action: 'REPORT', author: 'human', item: 'review/verify/ask', summary: { title: 'answer: yes', points: [] } });
   const revProc = await draw(yproc, 'review');
-  const procEmb = revProc.querySelector('.msg-embedded');
-  assert.ok(procEmb && procEmb.querySelector('[data-qa="answer"]'), 'answered question stays visible with structured answer while ancestor worker runs');
-  assert.equal(procEmb.querySelector('[data-processing]'), null, 'settled human card does not duplicate the running worker status');
+  assert.ok(askIcon(revProc).classList.contains('is-answered'));
+  assert.equal(revProc.querySelector('.msg-embedded'), null);
   assert.equal(revProc.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer working…');
-  // a card the person dropped ("not now") stays on the main stream with their reason; a director's own DROP of a stale card does not
+  // a card the person dropped ("not now") is a closed icon and stays in its subthread; a director's own DROP of a stale card leaves neither
   const ydrop = JSON.parse(JSON.stringify(ytask));
   delete ydrop._threadCounts;
   const dropAsk = ydrop.items.find(i => i.key === 'review/verify/ask');
   dropAsk.state = 'dropped'; dropAsk.stored = 'dropped'; dropAsk.waits_for = null;
   ydrop.turns[0].entries.push({ id: 't44.6', seq: 6, timestamp: 1045, kind: 'msg', action: 'DROP', author: 'human', keys: ['review/verify/ask'], summary: { title: 'not now', points: [] } });
-  const revDrop = await draw(ydrop, 'review');
-  const dropEmb = revDrop.querySelector('.msg-embedded');
-  assert.ok(dropEmb && dropEmb.querySelector('[data-dropped="1"]'), 'a card the person dropped leaves a Dropped line');
-  assert.match(dropEmb.textContent, /Dropped/); assert.match(dropEmb.textContent, /not now/);
-  assert.equal(dropEmb.querySelector('.qc'), null);
+  assert.ok(askIcon(await draw(ydrop, 'review')).classList.contains('is-closed'));
+  const inThread = (t) => L.itemThread(t, 'review/verify').discussionBlocks.filter(b => b.kind === 'child').map(b => b.item.key);
+  assert.deepEqual(inThread(ydrop), ['review/verify/ask']);
+  const dc = document.createElement('div'); document.body.appendChild(dc);
+  ui.renderItemView(dc, { task: ydrop, item: ydrop.items[1], thread: L.itemThread(ydrop, 'review/verify'), composerReason: '', ctx });
+  await tick();
+  const dropCard = dc.querySelector('[data-child="review/verify/ask"]');
+  assert.ok(dropCard.querySelector('[data-dropped="1"]'));
+  assert.match(dropCard.textContent, /not now/);
+  ui.clear(dc); dc.remove();
   ydrop.turns[0].entries.find(e => e.action === 'DROP').author = 'claude-planner';
-  assert.equal((await draw(ydrop, 'review')).querySelector('.msg-embedded'), null, 'a stale card the director dropped just goes');
+  delete ydrop._threadCounts;
+  assert.equal(askIcon(await draw(ydrop, 'review')), null, 'a stale card the director dropped just goes');
+  assert.deepEqual(inThread(ydrop), []);
+  // a blocked agent step in the thread still embeds in the top-level ancestor
+  const yblk = JSON.parse(JSON.stringify(ytask));
+  delete yblk._threadCounts;
+  yblk.items = yblk.items.slice(0, 2);
+  yblk.turns[0].entries.pop();
+  yblk.items[1].state = 'blocked'; yblk.items[1].stored = 'blocked';
+  Object.assign(yblk.runs[1], { active: false, finished_at: 1050, outcome: 'blocked' });
+  const revBlk = await draw(yblk, 'review');
+  assert.match(revBlk.querySelector('.msg-embedded').textContent, /Rerun tests/);
+  assert.equal(revBlk.querySelector('[data-ask]'), null);
+  // top-level questions (no parent, or asked under the planner) keep their whole card and get no icon
+  for (const parent of [null, 'planner']) {
+    const ask = { ...JSON.parse(JSON.stringify(ytask.items[2])), parent, by: 'planner' };
+    const top = { id: 't45', run: 'running', files: [], events: [], runs: [],
+      turns: [{ entries: [JSON.parse(JSON.stringify(ytask.turns[0].entries[3]))] }],
+      items: [{ key: 'planner', title: 'Plan', role: 'planner', state: 'waiting', after: [] }, ask] };
+    assert.deepEqual(model(top, ask.key).asks, []);
+    assert.ok((await draw(top, ask.key)).querySelector('.qc[data-card="review/verify/ask"]'), 'top-level question keeps its card');
+  }
   // inside the parent worker's subthread, a settled/declined human child also shows no duplicate processing line above RunningOut
   const vTask = {
     id: 't44v', run: 'running', files: [],
@@ -223,7 +253,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(ic.querySelectorAll('.msg-wait').length, 1, 'only the parent item RunningOut renders working…');
   assert.match(ic.querySelector('.is-output.is-running .msg-wait').textContent, /working…/);
   ui.clear(ic);
-  // once ancestor worker finishes, embedded card folds cleanly into its subthread
+  // once the ancestors finish, the answered icon stays and the card is read in the subthread
   const ydone = JSON.parse(JSON.stringify(ytask));
   delete ydone._threadCounts;
   const askIt = ydone.items.find(i => i.key === 'review/verify/ask');
@@ -231,7 +261,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   ydone.items.find(i => i.key === 'review/verify').state = 'done';
   ydone.items.find(i => i.key === 'review').state = 'done';
   const revDone = await draw(ydone, 'review');
-  assert.equal(revDone.querySelector('.msg-embedded'), null, 'answered descendant is no longer embedded');
+  assert.ok(askIcon(revDone).classList.contains('is-answered'), 'the answered icon outlives its ancestors');
   assert.equal(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note'), null, 'no working note once child is done');
   // Gmail-style: once the reviewer settles, its own output joins its one child as a message (child + Output = 2)
   assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /2 messages/);

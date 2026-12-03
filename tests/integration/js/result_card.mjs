@@ -126,4 +126,22 @@ function result(w, id) {
   assert.match(text(card.querySelector('.msg-main')), /Already done upstream/);
   assert.equal(card.querySelectorAll('[class^="sr-"]').length, 0, 'N=0 and nothing to link: no footer, no chips');
 }
+// ---- 4. closed after a merge: the merge card stays, read-only, after the Result ----------------------------
+{
+  const t = state.tasks.find(x => x.id === 't_close');
+  t.merge = { commit: 'abcdef1234567', branch: 'blast/t_close', base: 'main' };
+  const live = { ...TOTAL };
+  Object.assign(TOTAL, { source: 'commit', state: 'merged', commit: 'abcdef1234567', base: 'dev' });
+  const w = await open('#t_close');
+  const stream = w.document.querySelector('#view-thread .stream');
+  assert.equal(stream.querySelectorAll('.msg.is-result').length, 1);
+  const card = stream.querySelector('[data-changes-card="t_close"]');
+  assert.ok(card, 'the merge card stays on a closed task');
+  assert.match(text(card), /Merged into main/);
+  assert.match(text(card), /abcdef1/);
+  assert.ok(card.querySelector('[data-act="review"]'));
+  for (const act of ['close', 'commit', 'merge']) assert.equal(card.querySelector(`[data-act="${act}"]`), null, 'read-only: no ' + act);
+  assert.ok(stream.querySelector('.msg.is-result').compareDocumentPosition(card) & w.Node.DOCUMENT_POSITION_FOLLOWING, 'Result first');
+  delete t.merge; Object.assign(TOTAL, live); delete TOTAL.base;
+}
 console.log('RESULT OK'); process.exit(0);

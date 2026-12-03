@@ -1201,7 +1201,7 @@ def test_zero_change_diffs_merge_events_and_auto_close_result_summary():
     res = _run_node(f"""
 const t = {json.dumps(task)};
 const arts = k => threadArtifacts(itemByKey(t, k), itemThread(t, k)).filter(a => a.diff).map(a => a.path);
-const lead = (summary) => {{ const e = {{ ...t.turns[0].entries[3], summary }}; const m = renderResolveResult(t, e, {{}}).model; return m.title + ' ' + m.bodyHtml; }};   // the headline is the title, its points the body
+const lead = (summary) => {{ const es = t.turns[0].entries; const c = {{ ...t, turns: [{{ entries: [...es.slice(0, 3), {{ ...es[3], summary }}] }}] }}; const m = renderResultCard(c, storyItems(c), null).out.model; return m.title + ' ' + m.bodyHtml; }};   // the headline is the title, its points the body
 console.log(JSON.stringify({{
   audit: arts('audit'), doc: arts('doc'),
   merge: changeText({{ changes: {{ merge: {{ commit: '2172036abcdef', branch: 'blast/t34' }} }} }}),
@@ -1693,7 +1693,7 @@ console.log(JSON.stringify({
 
 def test_changes_card_model_and_dashboard_close_summary():
     """changesCardModel accurately distinguishes dirty worktree, clean unmerged worktree, merged worktree,
-    and non-worktree step diffs; closing from dashboard preserves lastStepSummary instead of boilerplate."""
+    and non-worktree step diffs; closing from dashboard shows the last step's summary instead of boilerplate."""
     res = _node_json(r"""
 const baseTask = {
   id: 't64', label: 't64', title: 'Draft tasks', run: 'running', worktree: true,
@@ -1716,9 +1716,14 @@ const nonWtClean = changesCardModel({ ...baseTask, worktree: false },
   { source: 'none', dirty: false, uncommitted: 0, branch: 'main', head: '11223344', files: [] });
 const nonWtDirty = changesCardModel({ ...baseTask, worktree: false },
   { source: 'none', dirty: true, uncommitted: 1, branch: 'main', head: '11223344', files: [] });
-const closedRes = renderResolveResult({ ...baseTask, run: 'closed', outcome: 'RESOLVED' },
-  { id: 't64.9', action: 'RESOLVE_TASK', outcome: 'RESOLVED', summary: { title: 'Closed from the dashboard', points: [] } }, {}).model;
-console.log(JSON.stringify({ dirtyWt, cleanWt, mergedWt, nonWtClean, nonWtDirty, closedTitle: closedRes.title }));
+const closedTask = { ...baseTask, run: 'closed', outcome: 'RESOLVED', turns: [{ entries: [...baseTask.turns[0].entries,
+  { id: 't64.9', seq: 9, action: 'RESOLVE_TASK', outcome: 'RESOLVED', summary: { title: 'Closed from the dashboard', points: [] } }] }] };
+const closedRes = renderResultCard(closedTask, storyItems(closedTask), null).out.model;
+const rec = { ...baseTask, merge: { commit: '9876543210', branch: 'blast/t64', base: 'main' } };
+const recordedBase = changesCardModel(rec, { source: 'commit', commit: '9876543210', base: 'dev', files: [{ path: 'a.py', added: 1, deleted: 0 }] });
+const again = changesCardModel(rec, { source: 'worktree', state: 'active', branch: 'blast/t64', base: 'main', dirty: true, uncommitted: 1,
+  files: [{ path: 'a.py', added: 1, deleted: 0 }] });
+console.log(JSON.stringify({ dirtyWt, cleanWt, mergedWt, nonWtClean, nonWtDirty, closedTitle: closedRes.title, recordedBase, again }));
 """)
     assert res["dirtyWt"]["canCommit"] is True and res["dirtyWt"]["canMerge"] is True and res["dirtyWt"]["primaryAct"] == "merge"
     assert res["dirtyWt"]["review"]["label"] == "review: pass"
@@ -1727,10 +1732,13 @@ console.log(JSON.stringify({ dirtyWt, cleanWt, mergedWt, nonWtClean, nonWtDirty,
     assert res["nonWtClean"]["filesCount"] == "1 file" and res["nonWtClean"]["canCommit"] is False and res["nonWtClean"]["primaryAct"] == "close"
     assert res["nonWtDirty"]["filesCount"] == "1 file" and res["nonWtDirty"]["canCommit"] is True and res["nonWtDirty"]["primaryAct"] == "commit"
     assert res["closedTitle"] == "Default declare to draft."
+    assert res["recordedBase"]["headline"] == "Merged into main" and res["recordedBase"]["base"] == "main"
+    assert res["again"]["merged"] is False and res["again"]["canMerge"] is True
 
 
 def test_show_changes_card_on_live_worktree_when_nothing_runs():
-    """The card shows for a drained task, and for any task (closed, paused) whose worktree is live while nothing runs."""
+    """The card shows for a drained task, for any task (closed, paused) whose worktree is live while nothing runs,
+    and for good once the task ended in a merge or commit."""
     res = _node_json(r"""
 const live = { source: 'worktree', dirty: true, ahead: 0, files: [{ path: 'a.py', added: 1, deleted: 0 }] };
 const ahead = { ...live, dirty: false, ahead: 2 };
@@ -1744,15 +1752,57 @@ console.log(JSON.stringify({
   plannerRunning: showChangesCard(t({ active_run: { role: 'planner' } }), live),
   cleanNonDrained: showChangesCard(t({}), clean),
   noFiles: showChangesCard(t({}), { ...live, files: [] }),
-  commitSource: showChangesCard(t({ run: 'closed' }), { source: 'commit', dirty: false, files: live.files }),
+  commitSource: showChangesCard(t({ run: 'closed' }), { source: 'commit', commit: 'abc1234', dirty: false, files: live.files }),
   noTotal: showChangesCard(t({}), null),
+  closedMerged: showChangesCard(t({ run: 'closed', merge: { commit: 'abc1234' } }), null),
+  runningMerged: showChangesCard(t({ run: 'running', merge: { commit: 'abc1234' }, items: [{ key: 'a', state: 'running' }] }), null),
+  closedNone: showChangesCard(t({ run: 'closed' }), { source: 'none', files: [] }),
   drained: showChangesCard(t({ run: 'running', drained_waiting: true }), clean),
   closedDrained: showChangesCard(t({ run: 'closed', drained_waiting: true }), clean),
 }));
 """)
     assert res["closedLive"] and res["pausedAhead"] and res["runningLive"] and res["drained"]
+    assert res["commitSource"] and res["closedMerged"]
+    assert not (res["runningMerged"] or res["closedNone"])
     assert not (res["itemRunning"] or res["plannerRunning"] or res["cleanNonDrained"] or res["noFiles"]
-                or res["commitSource"] or res["noTotal"] or res["closedDrained"])
+                or res["noTotal"] or res["closedDrained"])
+
+
+def test_closing_result_gives_every_closed_task_exactly_one_card():
+    """The closing record of a story (storyItems().closing) and its card: the close REPORT the resolve names, else the resolve's own words, else the latest substantive
+    REPORT, else a bare "Result" with its status; the REPORT it shows is named so the stream draws it once."""
+    res = _node_json(r"""
+const e = (seq, action, o) => ({ id: 't1.' + seq, seq, timestamp: seq, kind: 'msg', action, ...o });
+const S = title => ({ title, points: [] });
+const planner = { key: 'planner', role: 'planner', state: 'done' };
+const impl = { key: 'impl', role: 'implementer', state: 'done' };
+const task = (entries, items = [planner, impl]) => ({ id: 't1', run: 'closed', outcome: 'RESOLVED', items, turns: [{ entries }], events: [], runs: [] });
+const resolve = (seq, title, refs = []) => e(seq, 'RESOLVE_TASK', { outcome: 'RESOLVED', summary: S(title), refs: refs.map(value => ({ type: 'record', value })) });
+const pick = t => { const s = storyItems(t), c = s.closing, m = renderResultCard(t, s, null).out.model;
+  return { title: m.title, report: c.report ? c.report.id : '', block: c.block ? c.block.it.key : '', chips: m.res.chips.map(c => c.label),
+    twice: s.past.filter(x => !x.covered && x.e && c.report && x.e.id === c.report.id).length }; };
+const work = e(1, 'REPORT', { item: 'impl', summary: S('Step done.') });
+console.log(JSON.stringify({
+  persistent: pick(task([work, e(2, 'REPORT', { item: 'planner', close: true, summary: S('All shipped.') }), resolve(3, 'All shipped.', ['t1.2'])])),
+  dashboard: pick(task([work, e(2, 'HUMAN_REPLY', { item: 'planner', summary: S('status?') }),
+    e(3, 'REPORT', { item: 'planner', summary: S('Planner conclusion.') }),
+    e(4, 'REPORT', { item: 'planner', summary: S('Dispatched more.') }), e(5, 'DROP', { author: undefined, keys: [] }),
+    resolve(6, 'Closed from the dashboard')], [planner, impl, { key: 'w', role: 'implementer', state: 'dropped', by: 'planner', added_at: 4 }])),
+  child: pick(task([e(1, 'REPORT', { item: 'impl/sub', close: true, summary: S('From the branch.') }), resolve(2, 'From the branch.', ['t1.1'])],
+    [impl, { key: 'impl/sub', role: 'planner', state: 'done', parent: 'impl' }])),
+  fallback: pick(task([work, resolve(2, 'Task resolved as RESOLVED')])),
+  words: pick(task([work, resolve(2, 'Done by hand.')])),
+  bare: pick(task([resolve(1, 'Closed from the dashboard')], [])),
+  open: storyItems({ ...task([work]), run: 'running' }).closing,
+}));
+""")
+    assert res["persistent"] == {"title": "All shipped.", "report": "t1.2", "block": "", "chips": [], "twice": 0}
+    assert res["dashboard"]["title"] == "Planner conclusion." and res["dashboard"]["report"] == "t1.3", "routing replies are skipped"
+    assert res["child"]["title"] == "From the branch." and res["child"]["report"] == "t1.1"
+    assert res["fallback"]["title"] == "Step done." and res["fallback"]["block"] == "impl"
+    assert res["words"]["title"] == "Done by hand." and res["words"]["report"] == ""
+    assert res["bare"] == {"title": "Result", "report": "", "block": "", "chips": ["resolved"], "twice": 0}
+    assert res["open"] is None
 
 
 # ---- docs/design/branch-routing-and-waterfall.md, Phase 2: one thread continuum, signal-only planner turns ----
