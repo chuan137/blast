@@ -18,7 +18,11 @@
       "additionalProperties": false
     },
     "routing_hints": {"type": "string"},
-    "replace_routing_hints": {"type": "boolean"}
+    "replace_routing_hints": {"type": "boolean"},
+    "shared_fields": {
+      "type": "array",
+      "items": {"type": "object", "required": ["name"]}
+    }
   },
   "additionalProperties": false
 }

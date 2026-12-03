@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass, field, fields as dc_fields, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-FIELD_TYPES = ("text", "choice", "number", "ref")
+FIELD_TYPES = ("text", "choice", "number", "ref", "boolean")
 # A field's ``type`` may instead be a union: a list of variants ``{base: {constraint: arg}}``, e.g.
 # ``[{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]``. A value matches the variant of its
 # shape (text: a string; file: ``{"type": "file", "value": path}``) whose constraints all hold.
@@ -89,7 +89,8 @@ class FormRejected(ValueError):
 @dataclass(frozen=True)
 class Field:
     """One field of a form. Every ``required`` field for a filler rejects the write when missing.
-    ``value`` is what the creator prefilled."""
+    ``value`` is what the creator prefilled. A complete report also checks a filled value against
+    another field's (``matches``) and against a fixed one (``equals``)."""
     name: str
     type: Union[str, Tuple[Dict[str, Dict[str, Any]], ...]] = "text"  # a FIELD_TYPES name or a union
     label: str = ""
@@ -106,10 +107,17 @@ class Field:
     locked: Optional[bool] = None  # None: locked when ``fill`` is creator
     core: bool = False
     value: Any = None
+    matches: Optional[str] = None  # the field of the same form whose non-empty value this one repeats
+    equals: Any = None  # the only value a report accepts
 
     def __post_init__(self) -> None:
         if not re.match(r"^[a-z][a-z0-9_]*$", self.name or ""):
             raise ValueError(f"invalid field name {self.name!r}")
+        if self.matches is not None:
+            if not isinstance(self.matches, str) or not re.match(r"^[a-z][a-z0-9_]*$", self.matches):
+                raise ValueError(f"field {self.name!r}: matches must be a field name, got {self.matches!r}")
+            if self.matches == self.name:
+                raise ValueError(f"field {self.name!r}: matches cannot point at itself")
         if isinstance(self.type, (list, tuple)):
             object.__setattr__(self, "type", _union_type(self.name, self.type))
         elif self.type not in FIELD_TYPES:
@@ -267,24 +275,31 @@ class Template:
         return next((f for f in self.fields if f.name == name), None)
 
 
-LANG = "lang"
-# Every form's shared language field: a creator may prefill it (the agent writes its report and form
-# values in that language, and cannot change it); left empty, the agent fills in the language it used.
-LANG_FIELD = Field(LANG, "text", "Language of the report and form values: the creator's prefill binds the agent; "
-                   "left empty, the agent names the language it wrote in.", fill="agent", locked=True)
+def _unknown_matches(fields: Sequence[Field]) -> List[str]:
+    """One problem per field whose ``matches`` names no field of ``fields``."""
+    names = {f.name for f in fields}
+    return [f"{f.name}: matches unknown field {f.matches!r}"
+            for f in fields if f.matches is not None and f.matches not in names]
 
 
-def with_lang(fields: Sequence[Field]) -> Tuple[Field, ...]:
-    """``fields`` with LANG_FIELD appended, unless one is already named ``lang``: a creator's own wins,
-    locked so that a value it prefilled cannot be changed by the agent."""
+def merge_shared_fields(fields: Sequence[Field], shared: Sequence[Field]) -> Tuple[Field, ...]:
+    """``fields`` followed by each ``shared`` field whose name they do not define themselves."""
     flds = tuple(fields)
-    if not any(f.name == LANG for f in flds):
-        return flds + (LANG_FIELD,)
-    return tuple(replace(f, locked=True) if f.name == LANG and not f.is_locked else f for f in flds)
+    names = {f.name for f in flds}
+    return flds + tuple(f for f in shared if f.name not in names)
+
+
+# The ``coding`` fleet's ``shared_fields`` (fleets/coding/fleet.yaml), repeated for use without a fleet.
+SHARED_FIELDS: Tuple[Field, ...] = (
+    Field("lang", fill="creator", label="Required language for summary, points, attachments, and text fields "
+                                        "(keep code, paths, identifiers, and choice values unchanged)."),
+    Field("output_lang", required=True, matches="lang",
+          label="Actual language used in your summary, points, attachments, and text fields."),
+)
 
 
 def _role(name: str, *extra: Field) -> Template:
-    return Template(name, 1, with_lang(extra))
+    return Template(name, 1, merge_shared_fields(extra, SHARED_FIELDS))
 
 
 TESTS_FIELD = Field("tests", "text", "Tests run on the final code: commands, pass/fail counts, verdict; if none could run, say why.")
@@ -294,7 +309,7 @@ TEST_STATS_FIELD = Field("test_stats", "text", "Summarize the tests evidence in 
 
 BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
     _role("planner"),
-    _role("human"),
+    Template("human", 1, ()),  # a person's card: no shared fields
     _role("explorer",
           Field("findings", FINDINGS_TYPE, "Structured conclusions backed by checkable evidence (file:line, commands, measured numbers): one short line, or the full analysis (long text or --field findings=- is saved as a refs/ file).", required=True),
           Field("recommendation", "choice", "Direction to take: proceed, rework or stop.", options=("proceed", "rework", "stop"))),
@@ -341,7 +356,7 @@ def load_templates(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Temp
     ``config`` maps a template name to ``{"version": int, "fields": [field, ...]}``; a field of an
     existing name replaces it, a new one is added, ``{"name": x, "remove": true}`` drops one. Without
     ``version`` the override bumps the built-in one by one. A name not built in defines a new template
-    with no fields of its own. Every template keeps the shared ``lang`` field (LANG_FIELD)."""
+    with no fields of its own. Every template but ``human`` keeps the shared fields (SHARED_FIELDS), last."""
     out = dict(BUILTIN_TEMPLATES)
     for name, spec in (config or {}).items():
         base = out.get(name) or Template(name, 0, ())
@@ -356,7 +371,14 @@ def load_templates(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Temp
         version = spec.get("version", base.version + 1)
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
             raise ValueError(f"template {name!r}: version must be a positive integer")
-        out[name] = Template(name, version, with_lang(tuple(f for f in by_name.values() if f != LANG_FIELD)))  # lang last
+        shared = () if name == "human" else SHARED_FIELDS
+        own = tuple(f for f in by_name.values() if f not in SHARED_FIELDS)
+        removed = {raw.get("name") for raw in spec.get("fields") or () if raw.get("remove")}
+        fields = merge_shared_fields(own, tuple(f for f in shared if f.name not in removed))
+        problems = _unknown_matches(fields)
+        if problems:
+            raise ValueError(f"template {name!r}: {'; '.join(problems)}")
+        out[name] = Template(name, version, fields)
     return out
 
 
@@ -383,7 +405,7 @@ def diff_template(base: Template, custom_fields: Sequence[Union[Field, Mapping[s
     mine = {f.name: f for f in base.fields}
     out: Dict[str, Any] = {}
     added = [f.to_dict() for n, f in custom.items() if n not in mine]
-    removed = [n for n in mine if n not in custom and n != LANG]  # lang is always re-added (with_lang)
+    removed = [n for n in mine if n not in custom]
     changed: Dict[str, Dict[str, List[Any]]] = {}
     for n, f in custom.items():
         if n in mine and f != mine[n]:
@@ -448,6 +470,9 @@ def _check_scalar(f: Field, v: Any, errors: List[str], warnings: Optional[List[s
     elif f.type == "number":
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             errors.append(f"{f.name}: expected a number")
+    elif f.type == "boolean":
+        if not isinstance(v, bool):
+            errors.append(f"{f.name}: expected a boolean")
     elif f.type == "ref":
         if not isinstance(v, str) or not v.strip():
             errors.append(f"{f.name}: expected a {f.kind or 'reference'} as text")
@@ -468,13 +493,16 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
       locked field changed from its prefilled value: error;
     - when ``complete`` (a report, not a creator's draft), every ``required`` field the filler is to
       fill and nobody filled: error;
-    - a union field's value that no variant accepts (``file_exists`` checks ``exists_in``): error.
+    - a union field's value that no variant accepts (``file_exists`` checks ``exists_in``): error;
+    - a ``matches`` naming no field of the schema: error;
+    - when ``complete``, a filled value of the filler's that differs from the non-empty value of its
+      ``matches`` field, or from its ``equals``: error.
     Raises FormRejected listing every error."""
     if filler not in FILLERS:
         raise ValueError(f"filler must be one of {', '.join(FILLERS)}, got {filler!r}")
     flds = schema.fields if isinstance(schema, Template) else tuple(schema)
     by_name = {f.name: f for f in flds}
-    errors: List[str] = []
+    errors: List[str] = _unknown_matches(flds)
     warnings: List[str] = []
     form: Dict[str, Any] = {f.name: f.value for f in flds if f.value is not None}
     bad: set = set()
@@ -508,8 +536,26 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
             bad.discard(name)
     if complete:
         for f in flds:
-            if f.required and f.fill == filler and f.name not in bad and _empty(form.get(f.name)):
-                errors.append(f"{f.name}: required, missing")
+            if f.fill != filler or f.name in bad:
+                continue
+            v = form.get(f.name)
+            # an empty or unknown target is nothing to compare with
+            target = form.get(f.matches) if f.matches in by_name else None
+            if _empty(v):
+                if not f.required:
+                    continue
+                if not _empty(target):
+                    hint = f" (must match {f.matches}={target!r})"
+                elif f.equals is not None:
+                    hint = f" (must be {f.equals!r})"
+                else:
+                    hint = ""
+                errors.append(f"{f.name}: required, missing{hint}")
+                continue
+            if not _empty(target) and v != target:
+                errors.append(f"{f.name}: {v!r} does not match {f.matches} ({target!r})")
+            if f.equals is not None and v != f.equals:
+                errors.append(f"{f.name}: must be {f.equals!r}, got {v!r}")
     if errors:
         raise FormRejected(errors)
     return form, warnings
@@ -522,6 +568,23 @@ def prefill_schema(schema: Union[Template, Sequence[Field]], values: Mapping[str
         return flds
     filled, _ = validate_form(flds, values, filler="creator", complete=False)
     return tuple(replace(f, value=filled[f.name]) if f.name in filled else f for f in flds)
+
+
+def apply_form_defaults(fields: Sequence[Field], defaults: Optional[Mapping[str, Any]]) -> Tuple[Field, ...]:
+    """``fields`` with ``defaults`` bound onto the creator fields that have no value yet. A key that
+    names no such field, or an empty default, is ignored."""
+    flds = tuple(fields)
+    given = defaults or {}
+    values = {f.name: given[f.name] for f in flds
+              if f.fill == "creator" and _empty(f.value) and not _empty(given.get(f.name))}
+    # a prefilled "" or [] is no value: clear it, or prefill_schema reads it as locked
+    flds = tuple(replace(f, value=None) if f.name in values else f for f in flds)
+    return prefill_schema(flds, values)
+
+
+def locked_inputs(fields: Sequence[Field]) -> List[Dict[str, Any]]:
+    """The input half of a form: every creator or agent field that already has a value, as ``to_dict()``."""
+    return [f.to_dict() for f in fields if f.fill != "person" and not _empty(f.value)]
 
 
 Next = Union[None, str, List[str]]

@@ -541,7 +541,7 @@ def test_show_a_worker_item(run, engine):
     assert "role explorer, state ready, template explorer@1, after a, max_attempts 3" in out
     assert "Goal:\n  compare with A\nConstraints:\n- a table\nRefs" in out and "- t2 (task, follow-up)" in out
     assert f"- `a` (REPORT {rep['id']}):\n" in out
-    assert "    A uses 12 MB.\n    - Measured with bench/rss.py.\n    findings: 12 MB\n" in out
+    assert "    A uses 12 MB.\n    - Measured with bench/rss.py.\n    lang: en\n    findings: 12 MB\n    output_lang: en\n" in out
     assert f"    handoff: refs/t1/{rep['id']}-handoff.md\n" in out
     assert "    diff:" not in out   # the step changed no file: no diff line
     assert "next: end item b: blast bb report --summary" in out
@@ -1427,7 +1427,7 @@ def test_add_and_director_items_enforce_forms_and_accept_form_fields(run, engine
     code, _, err = run("bb", "report", "--summary", "Implement then review.", "--items", batch, item=PLANNER_KEY)
     assert code == 0, err
     by_key = items_of(_entries(engine))
-    assert by_key["impl"].template == "implementer@1" and by_key["impl"].form == {"files": ["blast/cache.py"]}
+    assert by_key["impl"].template == "implementer@1" and by_key["impl"].form == {"files": ["blast/cache.py"], "lang": "en"}
     assert by_key["rev"].template == "reviewer@1" and by_key["rev"].staged is True
     assert _state(engine, "impl") == "ready" and _state(engine, "rev") == "staged"
     # blast bb add supports --goal, --field, --next, --staged and auto-pins template
@@ -1530,7 +1530,7 @@ def test_report_refuses_record_fields_in_the_form(run, engine):
     code, _, err = run("bb", "report", "--summary", "Done.", "--field", "findings=f", item="a")
     assert code == 0, err
     rep = next(e for e in _entries(engine) if e["action"] == "REPORT")
-    assert rep["summary"]["title"] == "Done." and rep["form"] == {"findings": "f"}
+    assert rep["summary"]["title"] == "Done." and rep["form"] == {"lang": "en", "output_lang": "en", "findings": "f"}
     code, _, err = run("bb", "report", "--form-json", '{"findings": "f"}', item="a")
     assert code != 0 and "--summary" in err
 
@@ -1620,7 +1620,7 @@ def test_show_explorer_item_fields(run, engine):
     assert f["kind"] == "output" and isinstance(f["required"], bool) and f["value"] is None
     run("bb", "report", "--summary", "Done.", "--point", "Measured 12 MB.", "--field", "findings=12 MB", item="a")
     _, out, _ = run("bb", "show", "t1/a")
-    assert "Report skeleton" not in out and "The form you fill" not in out
+    assert "Report skeleton" not in out and "Form outputs" not in out
     assert "prompt (" not in out and "\nprompt:\n" not in out
     assert "fields:\n  findings (output, " in out and "12 MB" in out
     assert "activity:\n" in out and "REPORT" in out and "Done." in out and "- Measured 12 MB." in out
@@ -1993,3 +1993,26 @@ def test_cli_help_runs_without_name_error(tmp_path):
         assert result.returncode == 0, result.stderr
         assert "NameError" not in result.stderr
     assert "--tier" in result.stdout
+
+
+def test_field_true_false_is_a_bool_only_for_boolean_fields(run, engine):
+    from blast.cli import _form_arg
+    assert _form_arg(_field_args("flag=true")) == {"flag": "true"}  # no known type: text
+    schema = {"fields": [{"name": "flag", "type": "boolean", "required": True, "equals": True},
+                         {"name": "note", "type": "text"}]}
+    _form_task(engine, Item("a", "Work", "explorer", next="done", form=schema))
+    code, _, err = run("bb", "report", "--summary", "No.", "--field", "flag=FALSE", item="a")
+    assert code == 3 and "flag: must be True, got False" in err
+    code, _, err = run("bb", "report", "--summary", "Yes.", "--field", "flag=True", "--field", "note=true", item="a")
+    assert code == 0, err
+    report = next(e for e in _entries(engine) if e.get("action") == "REPORT")
+    assert report["form"]["flag"] is True and report["form"]["note"] == "true"
+
+
+def test_add_field_prefills_a_boolean(run, engine):
+    _form_task(engine, Item("a", "Work", "explorer", next="done"))
+    form = json.dumps({"fields": [{"name": "flag", "type": "boolean", "fill": "creator"}]})
+    code, _, err = run("bb", "add", "t1", "Gate", "--role", "explorer", "--key", "gate",
+                       "--form-json", form, "--field", "flag=false")
+    assert code == 0, err
+    assert items_of(_entries(engine))["gate"].form["flag"] is False

@@ -89,7 +89,7 @@ def test_item_work_attaches_each_upstream_items_git_summary(e):
     lines = after_lines(work["after"])
     text = "\n".join(lines)
     assert f"- `impl` (REPORT {rep}):\n    Swap to LRU: it fits the 16 MB cap.\n    diff: refs/t1/impl.diff (2 files, +42/-7)" in text
-    assert "    findings: config is fine\n    handoff: refs/audit.md" in text
+    assert "    findings: config is fine\n    output_lang: en\n    handoff: refs/audit.md" in text
     assert text.count("diff:") == 1   # the audit changed nothing: no diff line
     # the director's item list routes on summaries and stats
     impl_row = next(it for it in work["items"] if it["key"] == "impl")
@@ -109,19 +109,19 @@ def test_reply_expansions_use_the_same_formatter(e):
                                    "    Swap to LRU: it fits the 16 MB cap.", "    diff: refs/t1/impl.diff (2 files, +42/-7)"]
 
 
-def test_form_lines_render_fields_and_prefilled_next_without_report_skeleton():
-    from blast.agents.prompting import form_lines
+def test_form_output_lines_render_fields_and_prefilled_next_without_report_skeleton():
+    from blast.agents.prompting import form_output_lines
     form = [{"name": "verdict", "type": "choice", "required": True, "options": ["pass", "fail"], "label": "Does it pass?"},
             {"name": "findings", "type": "text", "label": "What you found."}]
-    text = "\n".join(form_lines(form, "done"))
-    assert "The form you fill" in text and "prefilled next =" in text
+    text = "\n".join(form_output_lines(form, "done"))
+    assert "Form outputs" in text and "prefilled next =" in text
     assert "`verdict` (choice, required, one of pass/fail)" in text and "`findings` (text, optional)" in text
     assert "Report skeleton" not in text and "leave them out of the summary" not in text
 
 
 def test_a_zero_field_form_with_no_next_renders_no_form_lines():
-    from blast.agents.prompting import form_lines
-    assert form_lines([], None) == []
+    from blast.agents.prompting import form_output_lines
+    assert form_output_lines([], None) == []
 
 
 def test_upstream_results_and_yield_returns_share_one_shape():

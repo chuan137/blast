@@ -6,7 +6,8 @@ import pytest
 
 from blast.core.common import expand_record
 from blast.core.forms import (
-    BUILTIN_TEMPLATES, LANG_FIELD, Field, FormRejected, Template, apply_template_diff, diff_template, get_template,
+    BUILTIN_TEMPLATES, SHARED_FIELDS, Field, FormRejected, Template, apply_form_defaults, apply_template_diff,
+    diff_template, get_template,
     RESERVED_FIELDS, check_reserved, load_templates, parse_template_id, resolve_next_value, type_label, validate_form,
 )
 from blast.core.items import Item
@@ -44,7 +45,7 @@ def test_builtin_templates_hold_role_fields_only():
     assert set(BUILTIN_TEMPLATES) == {"planner", "explorer", "implementer", "reviewer", "chair", "discussant", "human"}
     for t in BUILTIN_TEMPLATES.values():
         assert t.version == 1 and not set(RESERVED_FIELDS) & {f.name for f in t.fields}
-    assert BUILTIN_TEMPLATES["planner"].fields == (LANG_FIELD,) and BUILTIN_TEMPLATES["human"].fields == (LANG_FIELD,)
+    assert BUILTIN_TEMPLATES["planner"].fields == SHARED_FIELDS and BUILTIN_TEMPLATES["human"].fields == ()
     assert BUILTIN_TEMPLATES["reviewer"].id == "reviewer@1"
     assert BUILTIN_TEMPLATES["reviewer"].field("verdict").options == ("pass", "fail")
     assert BUILTIN_TEMPLATES["explorer"].field("findings").required
@@ -73,8 +74,8 @@ def test_config_overrides_fields_adds_removes_and_bumps_the_version():
     r = ts["reviewer"]
     assert r.id == "reviewer@2" and r.field("verdict").options == ("pass", "fail", "partial")
     assert r.field("score").type == "number" and r.field("findings") is None
-    assert ts["triage"].id == "triage@4" and [f.name for f in ts["triage"].fields] == ["severity", "lang"]
-    assert [f.name for f in r.fields][-1] == "lang"  # the shared field stays last after an override
+    assert ts["triage"].id == "triage@4" and [f.name for f in ts["triage"].fields] == ["severity", "lang", "output_lang"]
+    assert [f.name for f in r.fields][-2:] == ["lang", "output_lang"]  # the shared fields stay last after an override
     assert BUILTIN_TEMPLATES["reviewer"].version == 1  # the built-ins are untouched
     assert load_templates(None) == BUILTIN_TEMPLATES
     with pytest.raises(ValueError):
@@ -122,7 +123,13 @@ def test_reserved_record_fields_are_refused_with_a_hint():
 # -- validation ------------------------------------------------------------------------------
 
 def reviewer():
-    return BUILTIN_TEMPLATES["reviewer"]
+    return _own_fields("reviewer")
+
+
+def _own_fields(role):
+    """A built-in template without the shared fields."""
+    t = BUILTIN_TEMPLATES[role]
+    return Template(t.name, t.version, tuple(f for f in t.fields if f not in SHARED_FIELDS))
 
 
 def test_a_complete_agent_form_validates():
@@ -179,7 +186,7 @@ def test_every_missing_required_field_rejects():
     with pytest.raises(FormRejected, match="verdict: required, missing") as e:
         validate_form(reviewer(), {}, filler="agent")
     assert e.value.errors == ["verdict: required, missing"]
-    t = BUILTIN_TEMPLATES["explorer"]
+    t = _own_fields("explorer")
     with pytest.raises(FormRejected, match="findings: required, missing") as e:
         validate_form(t, {}, filler="agent")
     assert e.value.errors == ["findings: required, missing"]
@@ -333,3 +340,66 @@ def test_union_value_matches_the_variant_of_its_shape():
             validate_form([f], {"findings": v}, filler="agent", file_exists=exists)
     with pytest.raises(FormRejected, match="no file store"):   # nothing to check exists_in against
         validate_form([f], {"findings": ok[1]}, filler="agent")
+
+
+# -- generic self-checks: boolean, matches, equals, defaults ----------------------------------
+
+def _errors(schema, values, **kw):
+    with pytest.raises(FormRejected) as e:
+        validate_form(schema, values, filler="agent", **kw)
+    return e.value.errors
+
+
+def test_boolean_takes_only_bools():
+    t = [Field("ok", "boolean", required=True)]
+    for v in (True, False):
+        assert validate_form(t, {"ok": v}, filler="agent")[0] == {"ok": v}
+    for bad in ("true", 1, 0):
+        assert _errors(t, {"ok": bad}) == ["ok: expected a boolean"]
+
+
+def test_matches_compares_with_a_filled_target():
+    t = [Field("lang", fill="creator", value="zh"), Field("out", required=True, matches="lang")]
+    assert validate_form(t, {"out": "zh"}, filler="agent")[0] == {"lang": "zh", "out": "zh"}
+    assert _errors(t, {"out": "en"}) == ["out: 'en' does not match lang ('zh')"]
+    assert _errors(t, {}) == ["out: required, missing (must match lang='zh')"]
+    assert validate_form(t, {"out": "en"}, filler="agent", complete=False)[0]["out"] == "en"
+    assert Field.from_dict(t[1].to_dict()) == t[1]
+
+
+def test_matches_is_skipped_when_the_target_or_an_optional_value_is_empty():
+    t = [Field("lang", fill="creator"), Field("out", required=True, matches="lang")]
+    assert validate_form(t, {"out": "en"}, filler="agent")[0] == {"out": "en"}
+    assert _errors(t, {}) == ["out: required, missing"]
+    optional = [Field("lang", fill="creator", value="zh"), Field("out", matches="lang")]
+    assert validate_form(optional, {}, filler="agent")[0] == {"lang": "zh"}
+
+
+def test_equals_gates_a_report():
+    t = [Field("checked", "boolean", required=True, equals=True)]
+    assert validate_form(t, {"checked": True}, filler="agent")[0] == {"checked": True}
+    assert _errors(t, {"checked": False}) == ["checked: must be True, got False"]
+    assert _errors(t, {}) == ["checked: required, missing (must be True)"]
+    choice = [Field("c", "choice", options=("yes", "no"), equals="yes")]
+    assert _errors(choice, {"c": "no"}) == ["c: must be 'yes', got 'no'"]
+    assert validate_form(choice, {}, filler="agent")[0] == {}
+    off = Field("off", "boolean", equals=False)
+    assert Field.from_dict(off.to_dict()) == off and off.to_dict()["equals"] is False
+
+
+def test_invalid_matches_is_refused():
+    for bad in ("out", "Bad Name", "", 3):
+        with pytest.raises(ValueError, match="matches"):
+            Field("out", matches=bad)
+    with pytest.raises(ValueError, match="matches unknown field 'nope'"):
+        load_templates({"reviewer": {"fields": [{"name": "out", "matches": "nope"}]}})
+    assert load_templates({"reviewer": {"fields": [{"name": "out", "matches": "lang"}]}})
+    assert _errors([Field("out", matches="nope")], {}, complete=False) == ["out: matches unknown field 'nope'"]
+
+
+def test_form_defaults_fill_only_unset_creator_fields():
+    t = (Field("a", fill="creator"), Field("b", fill="creator", value="mine"), Field("c"),
+         Field("d", fill="creator", value=""), Field("e", fill="creator"))
+    out = apply_form_defaults(t, {"a": "x", "b": "x", "c": "x", "d": "x", "e": "", "zzz": "x"})
+    assert [f.value for f in out] == ["x", "mine", None, "x", None]
+    assert apply_form_defaults(t, None) == t and apply_form_defaults(t, {}) == t

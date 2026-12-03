@@ -84,7 +84,7 @@ assert.ok(groups(reviewer)[1][1].every(v => v.startsWith('copilot:')) && groups(
 assert.ok(![...reviewer.options].some(o => o.value === 'codex' || o.value === 'copilot'));
 assert.equal(reviewer.querySelector('option[value="copilot:auto"]').text, 'auto');
 assert.deepEqual(groups(select(model)).map(([label]) => label), ['Codex']);
-assert.ok(c.querySelector('button').disabled);
+assert.ok(c.querySelector('button[type=submit]').disabled);
 edit(model, 'codex:gpt-6.2-sol');
 edit(effort, 'high');
 edit(language, 'zh');
@@ -93,7 +93,7 @@ select('Maximum concurrent runs').dispatchEvent(new Event('input', {bubbles: tru
 await tick();
 assert.equal(writes.length, 0);
 fail = true;
-c.querySelector('button').click();
+c.querySelector('button[type=submit]').click();
 await tick();
 assert.equal(c.querySelector('[role=alert]').textContent, 'Failed to save');
 assert.equal(select(effort).value, 'high');

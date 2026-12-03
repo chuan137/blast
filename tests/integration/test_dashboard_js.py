@@ -1891,3 +1891,18 @@ console.log(JSON.stringify({
     assert res["turns"] == [1, 1, 2, None]
     assert [n.split(" · ")[0] for n in res["notes"]] == ["turn 2", "comment", "turn 1"]
     assert all(re.search(r"\d:\d\d", n) for n in res["notes"])
+
+
+def test_only_a_field_a_person_fills_makes_a_human_item_a_form_card():
+    res = _run_node(f"""
+const t = {json.dumps(_card_task())};
+const it = itemByKey(t, 'q'), th = itemThread(t, 'q');
+const label = (fields) => composerModel(t, {{ ...it, form: fields && {{ fields }} }}, th).buttons.slice(-1)[0].label;
+console.log(JSON.stringify([
+  label(null), label([]),
+  label([{{ name: 'lang' }}]), label([{{ name: 'lang', fill: 'creator', value: 'zh' }}]),
+  label([{{ name: 'topic', fill: 'creator', value: 'x' }}]),
+  label([{{ name: 'port', fill: 'person' }}]), label([{{ name: 'lang' }}, {{ name: 'a' }}]),
+]));
+""")
+    assert res == ["Reply"] * 5 + ["Comment"] * 2

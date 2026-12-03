@@ -151,7 +151,7 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e):
     assert '<role_instructions role="reviewer">' in system and "blast bb report --blocked --reason" in system
     c = _item_ctx(e, "lru", EXPLORER)
     p = explorer_spec().command(c)[2]
-    assert "Do item `lru`" in p and "The form you fill" in p and "It waits for no other item." in p
+    assert "Do item `lru`" in p and "Form outputs" in p and "It waits for no other item." in p
 
 
 def test_worker_prompt_appends_the_retry_note_after_the_goal_and_reports(e):
@@ -530,7 +530,7 @@ def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
         {"ref": "refs/t1/bench.md"}, {"ref": "not a ref"}]
     c = _item_ctx(e, "check", EXPLORER)
     p = worker_prompt(c)  # never ran: the first run reads the reply with the brief
-    assert "The form you fill" in p and "A person added to the item's brief (human):" in p
+    assert "Form outputs" in p and "A person added to the item's brief (human):" in p
     assert f"- `@lru`: the latest REPORT of `lru` ({rep}):\n    LRU fits: 11.8 MB RSS.\n" in p
     assert "    handoff: refs/t1/lru.md" in p and "diff:" not in p
     assert "- `refs/t1/bench.md`: read it with `blast bb ref refs/t1/bench.md`." in p and "`not a ref`" not in p
@@ -541,7 +541,7 @@ def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
     e.reply_task("t1", "Go on.", item="check")
     p = worker_prompt(replace(_item_ctx(e, "check", EXPLORER), resume=True))
     assert p.startswith("<person_reply>\nA person replied on this item (human):") and "Go on." in p
-    assert "The form you fill" not in p and "blast bb report" in p
+    assert "Form outputs" not in p and "blast bb report" in p
 
 
 def test_stop_hook_lets_an_item_that_yielded_stop_while_its_children_run():
@@ -603,7 +603,7 @@ def test_worker_prompt_renders_the_goal_and_creator_inputs_and_director_renders_
     ], roles=roles)
     p = worker_prompt(_item_ctx(e, "impl", "implementer"))
     assert "This item:\nGoal:\n  Enforce a 10k entry cap and add unit tests." in p
-    assert "Form inputs (locked by creator):\n- files: blast/cache.py, tests/test_cache.py" in p
+    assert "Form inputs (locked):\n- files: blast/cache.py, tests/test_cache.py — Files to change." in p
     assert 'prefilled next = "done"' in p
     why = {"kind": "stuck", "blocked": [], "dead_ends": ["rev"],
            "challenged": [{"item": "rev", "summary": "missing lock"}], "basis_id": "t1.3"}

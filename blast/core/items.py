@@ -36,8 +36,8 @@ from .common import (
     validate_refs, validate_title,
 )
 from .forms import (
-    Field, FormRejected, apply_template_diff, check_reserved, default_template_for, get_template,
-    prefill_schema, with_lang,
+    Field, FormRejected, apply_form_defaults, apply_template_diff, check_reserved, default_template_for,
+    get_template, locked_inputs, prefill_schema,
 )
 
 ITEM = "ITEM"
@@ -589,13 +589,17 @@ def open_comment(entries: Entries, key: str) -> Optional[Dict[str, Any]]:
     return out
 
 
-def comment_work(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
+def comment_work(task: Mapping[str, Any], key: str, templates: Optional[Mapping[str, Any]] = None,
+                 shared_fields: Sequence[Field] = (),
+                 form_defaults: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """What a comment turn on root ``key`` is given (``RunContext.work``): ``kind``, ``item`` (the
     root's key), ``root`` (``root_kind``), ``title`` (the item's), ``question`` (the item's title), ``by`` (a ``human`` item's asking item; None otherwise, or
     when it names none), ``under`` (the message the item hangs under, or None), ``under_refs`` (the
     refs attached to that message), ``report`` / ``report_refs`` (the id of the item's last REPORT and
     the refs attached to it, or None / empty) and ``reply`` (``open_comment``: the comment it answers
-    and the earlier ones since the last turn)."""
+    and the earlier ones since the last turn). ``form_inputs``: the locked form inputs the turn works
+    under, by name: the item's own, over those of the item ``by``, over the ``form_defaults`` of the
+    creator ``shared_fields``."""
     entries = _entries(task)
     items = items_of(entries)
     it = items[key]
@@ -608,7 +612,33 @@ def comment_work(task: Mapping[str, Any], key: str) -> Dict[str, Any]:
             "kind": COMMENT, "item": key, "root": root_kind(task, key), "title": it.title,
             "question": it.title, "by": by,
             "under": it.under, "under_refs": list(under.get("refs") or ()),
-            "reply": reply}
+            "reply": reply,
+            "form_inputs": _comment_inputs((it, items.get(by) if by else None), templates, shared_fields,
+                                           form_defaults)}
+
+
+def _comment_inputs(sources: Sequence[Optional["Item"]], templates: Optional[Mapping[str, Any]],
+                    shared_fields: Sequence[Field], defaults: Optional[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """``comment_work``'s ``form_inputs``; ``sources`` in order of precedence."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for item in sources:
+        if item is None:
+            continue
+        try:
+            schema = item_schema(item, templates) or ()
+            if item.role != HUMAN_ROLE:  # an asking item stored without its defaults
+                schema = with_form_defaults(item.key, schema, defaults)
+        except ValueError:
+            continue
+        for f in locked_inputs(schema):
+            out.setdefault(f["name"], f)
+    creator = [f for f in shared_fields if f.fill == "creator"]
+    try:
+        for f in locked_inputs(apply_form_defaults(creator, defaults)):
+            out.setdefault(f["name"], f)
+    except ValueError:
+        pass  # a default its field does not accept: add refuses it, a comment only goes without it
+    return list(out.values())
 
 
 def held(task: Mapping[str, Any]) -> bool:
@@ -1393,11 +1423,11 @@ def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Op
             fields = tuple(Field.from_dict(f) for f in raw)
         except (TypeError, ValueError) as e:
             raise ItemRejected(f"item {item.key!r}: invalid form field: {e}")
-        return with_lang(fields)
+        return fields
     if item.template:
         try:
             base = get_template(item.template, templates)
-            fields = with_lang(apply_template_diff(base, item.template_diff or {}))
+            fields = apply_template_diff(base, item.template_diff or {})
         except (TypeError, ValueError) as e:
             raise ItemRejected(f"item {item.key!r}: {e}")
         if isinstance(item.form, Mapping) and item.form:
@@ -1409,14 +1439,54 @@ def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Op
     return None
 
 
-def report_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Optional[Tuple[Field, ...]]:
-    """The fields a REPORT of ``item`` fills: ``item_schema``, else its role's default template."""
+def report_schema(item: Item, templates: Optional[Mapping[str, Any]] = None,
+                  form_defaults: Optional[Mapping[str, Any]] = None) -> Optional[Tuple[Field, ...]]:
+    """The fields a REPORT of ``item`` fills: ``item_schema``, else its role's default template.
+    ``form_defaults`` fills the creator fields an item added before they were stored lacks."""
     schema = item_schema(item, templates)
     if schema is None and item.role is not None:
         base = default_template_for(item.role, templates)
         if base is not None:
             schema = base.fields
+    if schema is not None:
+        schema = with_form_defaults(item.key, schema, form_defaults)
     return schema
+
+
+def with_form_defaults(key: str, schema: Sequence[Field], defaults: Optional[Mapping[str, Any]]) -> Tuple[Field, ...]:
+    """``apply_form_defaults``, refusing as ItemRejected a default that its field does not accept."""
+    try:
+        return apply_form_defaults(schema, defaults)
+    except (FormRejected, ValueError) as e:
+        raise ItemRejected(f"item {key!r}: invalid form default: {e}")
+
+
+def _store_defaults(item: Item, templates: Optional[Mapping[str, Any]],
+                    defaults: Optional[Mapping[str, Any]]) -> Item:
+    """``item`` with the defaults its creator fields take written into its ``form``."""
+    if not defaults:
+        return item
+    schema = item_schema(item, templates)
+    if schema is None:
+        return item
+    taken = {f.name: f.value for old, f in zip(schema, with_form_defaults(item.key, schema, defaults))
+             if f.value != old.value}
+    if not taken:
+        return item
+    form = dict(item.form or {})
+    if "fields" in form:
+        form["fields"] = [{**f, "value": taken[f["name"]]} if f["name"] in taken else f for f in form["fields"]]
+    else:
+        form.update(taken)
+    return replace(item, form=form)
+
+
+def form_values(item: Item) -> Dict[str, Any]:
+    """The values prefilled on ``item``'s stored form, by field name."""
+    form = item.form or {}
+    if "fields" in form:
+        return {f["name"]: f["value"] for f in form["fields"] if f.get("value") is not None}
+    return dict(form)
 
 
 def _check_new_reserved(item: Item) -> None:
@@ -1432,7 +1502,8 @@ def _check_new_reserved(item: Item) -> None:
         raise ItemRejected(f"item {item.key!r}: {e}")
 
 
-def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Item:
+def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None,
+              form_defaults: Optional[Mapping[str, Any]] = None) -> Item:
     """Ensure every item with a role carries a valid form (docs/design/work-item-forms.md §4).
 
     An item with an explicit ``form: {"fields": [...]}`` schema is validated as-is. Otherwise, an
@@ -1440,7 +1511,8 @@ def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Item
     pins the versioned template id (``implementer@1``), and validates ``template_diff`` and any
     creator-prefilled values in ``form``. A role without a default template and without an explicit
     ``template`` or ``form`` is rejected. Role-less containers (``role=None``) carry no form unless
-    one is explicitly given."""
+    one is explicitly given. ``form_defaults`` are stored on the creator fields the creator left
+    empty."""
     if item.form is not None and not isinstance(item.form, Mapping):
         raise ItemRejected(f"item {item.key!r}: form must be an object, got {type(item.form).__name__}")
     _check_new_reserved(item)
@@ -1450,7 +1522,7 @@ def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Item
         return item
     if isinstance(item.form, Mapping) and "fields" in item.form:
         item_schema(item, templates)
-        return item
+        return _store_defaults(item, templates, form_defaults)
     if item.template:
         try:
             base = get_template(item.template, templates)
@@ -1463,7 +1535,7 @@ def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Item
                 f"item {item.key!r}: role {item.role!r} has no default form template; pass template or form")
     bound = replace(item, template=base.id)
     item_schema(bound, templates)
-    return bound
+    return _store_defaults(bound, templates, form_defaults)
 
 
 def next_targets(nxt: Any) -> List[str]:
@@ -1494,7 +1566,8 @@ def depth_of(parents: Mapping[str, Optional[str]], key: str) -> int:
 def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mapping[str, RoleTraits],
                  from_handler: bool = False, limits: ItemLimits = DEFAULT_LIMITS,
                  creator: Optional[Item] = None, yielding: bool = False,
-                 templates: Optional[Mapping[str, Any]] = None) -> List[Item]:
+                 templates: Optional[Mapping[str, Any]] = None,
+                 form_defaults: Optional[Mapping[str, Any]] = None) -> List[Item]:
     """The items of a batch that are new, or ItemRejected: the schema check of every write that
     creates items (docs/design/work-item-forms.md §3, §4).
 
@@ -1525,9 +1598,11 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
     new: Dict[str, Item] = {}
     for it in items:
         _check_item(it, roles, from_handler)
-        if board.get(it.key) == it:
-            continue
-        it = bind_form(it, templates)
+        old = board.get(it.key)
+        if old is not None and (old == it or old == bind_form(it, templates)
+                                or old == bind_form(it, templates, form_values(old))):
+            continue  # added before, whatever the defaults were then
+        it = bind_form(it, templates, form_defaults)
         have = board.get(it.key) or new.get(it.key)
         if have is not None:
             if have != it:

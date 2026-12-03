@@ -344,7 +344,7 @@ def test_report_next_comes_from_a_choice_mapping_and_form_is_stored(engine):
                        form={"verdict": "pass", "findings": "clean"})
     s = t(engine)
     rep = [e for e in s["entries"] if e["action"] == "REPORT" and e["item"] == "review"][0]
-    assert rep["next"] == ["merge"] and rep["form"] == {"verdict": "pass", "findings": "clean"} and rep["summary"] == {"title": "reviewed", "points": []}
+    assert rep["next"] == ["merge"] and rep["form"] == {"lang": "en", "output_lang": "en", "verdict": "pass", "findings": "clean"} and rep["summary"] == {"title": "reviewed", "points": []}
     f = fold(s["entries"] + s["patches"])
     assert f["review"]["form_values"]["verdict"] == "pass" and f["review"]["next_chosen"] == ["merge"]
     assert f["merge"]["state"] == "open"
@@ -591,7 +591,8 @@ def test_an_implementer_report_without_tests_is_refused_and_with_tests_is_stored
         validate_form(tpl, {}, filler="agent")
     with pytest.raises(FormRejected, match="tests"):
         validate_form(tpl, {"files": []}, filler="agent")
-    assert validate_form(tpl, {"tests": "uv run pytest -q: 10 passed"}, filler="agent")[0]["tests"].startswith("uv run")
+    assert validate_form(tpl, {"tests": "uv run pytest -q: 10 passed", "output_lang": "en"},
+                         filler="agent")[0]["tests"].startswith("uv run")
 
     raw = bound_engine(str(tmp_path), embedder=FakeEmbedder())
     raw.declare_task(None, title="Envelope")

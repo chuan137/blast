@@ -61,7 +61,7 @@ blast bb ask "<QUESTION>"
 * **Summary (`--summary` / `--point`)**: Pass required one-line `--summary "<TITLE>"` (`max 160 chars`, direct takeaway) and repeatable `--point "<TEXT>"` (one detail: why, evidence, remaining work; each `max 300 chars`).
   * **NEVER** repeat item title, role, state, record id, or author in `--summary`.
   * **NEVER** put lists in `--summary`; move list items into `--point`.
-* **Language (`lang`)**: Every form has an optional `lang` field; write `--summary`, `--point` and text fields in the stated language, and **NEVER** change a `lang` the creator set.
+* **Forms (`<form_inputs>` / `<form_outputs>`)**: Honor every locked input in `<form_inputs>` and **NEVER** change one; fill every required field of `<form_outputs>` (`--field NAME=VALUE`) before `blast bb report`.
 * **Refs (`--ref`)**: Pass repeatable `--ref <REF>` to cite tasks (`t46`), records (`t46.2`), memories (`e_...`), URLs, file paths, or prefixed relations (`pr:128`, `commit:c053ee5`, `follow-up:t46`).
 * **Attachments (`--attach`)**: Pass repeatable `--attach "<MARKDOWN>" / --attach @<PATH>` only for overflow logs, raw outputs, or analysis outside `--summary` and form fields.
   * **NEVER** paste diffs or changed file lists; the harness records diffs automatically.

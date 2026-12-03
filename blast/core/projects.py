@@ -411,6 +411,12 @@ def project_lang(home: Path, pid: str) -> Optional[str]:
         return None
 
 
+def project_form_defaults(home: Path, project: Optional[str]) -> Dict[str, Any]:
+    """The configured values new forms start from: the one place settings become ``form_defaults``."""
+    from .config import default_language
+    return {"lang": (project_lang(home, project) if project else None) or default_language(home)}
+
+
 def project_for_path(home: Path, path: Any) -> Optional[Project]:
     """The project whose deepest root contains path."""
     target = Path(_norm(path))

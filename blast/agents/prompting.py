@@ -17,13 +17,12 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from ..core import headline
 from ..core.blackboard import _reply_refs
 from ..core.common import summary_points, summary_title, xml_section
-from ..core.config import DEFAULT_LANGUAGE
-from ..core.forms import LANG, type_label
+from ..core.forms import apply_form_defaults, locked_inputs, type_label
 from ..core.items import (BLOCKED, REPORT, observed_cursor, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return)
 from ..core.runs import item_gits
@@ -35,7 +34,7 @@ COMMENT_KIND = "comment"  # ``work["kind"]`` of a comment turn on a question (a 
 
 
 def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
-              project_lang: Optional[str] = None,
+              form_defaults: Optional[Mapping[str, Any]] = None,
               templates: Optional[Mapping[str, Any]] = None,
               read_ref: Optional[Callable[[str], str]] = None, task_id: Optional[str] = None) -> Dict[str, Any]:
     """What an item run is given for its first prompt: the item, the task it is on, the REPORTs
@@ -44,8 +43,9 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     answers (``_reply``), or None. The task is read as it was when the
     item was started; a director starts only when nothing else runs, so its states are current.
     ``running``: the running item keys, for the states (``blast bb show`` passes them).
-    ``lang``: the language the run writes in, the item's prefilled ``lang`` over ``project_lang``
-    (the resolved default), then English (``effective_lang``).
+    ``form_defaults`` fill the creator fields an item added before they were stored lacks.
+    ``form_inputs`` / ``form_outputs``: the item's form in two halves, what is already set and locked and
+    what the run fills, each a list of ``Field.to_dict()``.
     ``read_ref``: reads ``refs/<task>/<file>`` text (raises when it cannot); given, a woken director also
     gets ``materials`` (``decision_materials``): the decision's REPORTs in full, never a read outside ``task_id``."""
     entries = task.get("entries") or []
@@ -73,7 +73,6 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
                if r.get("action") in (REPORT, BLOCKED) and r.get("item") and r.get("item") != item.key]
     note = retry_note(entries, item.key)
     items = []
-    inputs = _creator_inputs(item, templates)
     for key, it in items_of(entries).items():
         state = item_state(task, key, running)
         git = gits.get(key) if state == "done" else None
@@ -99,20 +98,8 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             "items": items, "materials": materials, "changed": list(dict.fromkeys(changed)), "retry_note": note, "reply": reply,
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
             "total": task_total(gits),
-            "yielded": yielded, "inputs": inputs, "form": _own_form(item, templates), "next": item.next,
-            "lang": effective_lang(inputs.get(LANG), project_lang), "lang_locked": _is_text(inputs.get(LANG))}
-
-
-def _is_text(v: Any) -> bool:
-    return isinstance(v, str) and bool(v.strip())
-
-
-def effective_lang(item_lang: Any, project_lang: Any) -> str:
-    """The language a run writes in: the item's prefilled ``lang``, else the resolved project default, else English."""
-    for v in (item_lang, project_lang):
-        if _is_text(v):
-            return v.strip()
-    return DEFAULT_LANGUAGE
+            "yielded": yielded, "form_inputs": _form_inputs(item, templates, form_defaults),
+            "form_outputs": _form_outputs(item, templates), "next": item.next}
 
 
 def step_gits(entries: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -208,28 +195,24 @@ def ref_text(ref: Any) -> str:
     return str(ref.get("value") or "") + (f" ({', '.join(bits)})" if bits else "")
 
 
-def _own_form(item: Item, templates: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
-    """The fields this item's run fills (not the creator's or a person's), with what the creator prefilled."""
+def _form_inputs(item: Item, templates: Optional[Mapping[str, Any]] = None,
+                 form_defaults: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+    """The set, locked half of the item's form (``core.forms.locked_inputs``)."""
     try:
-        schema = item_schema(item, templates)
+        schema = apply_form_defaults(item_schema(item, templates) or (), form_defaults)
     except ValueError:
         return []
-    return [f.to_dict() for f in schema or () if f.fill == "agent"]
+    return locked_inputs(schema)
 
 
-def _creator_inputs(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """Creator-prefilled fields of the item's form (e.g. ``files``, ``topic``)."""
+def _form_outputs(item: Item, templates: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
+    """The fields this item's run fills; a locked one that already has a value is an input only."""
     try:
-        schema = item_schema(item, templates)
+        schema = item_schema(item, templates) or ()
     except ValueError:
-        return {}
-    out: Dict[str, Any] = {}
-    for f in schema or ():
-        if f.fill == "person":
-            continue
-        if f.value not in (None, "", []):
-            out[f.name] = f.value
-    return out
+        return []
+    given = {f["name"] for f in locked_inputs(schema)}
+    return [f.to_dict() for f in schema if f.fill == "agent" and not (f.is_locked and f.name in given)]
 
 
 def _reply(task: Mapping[str, Any], key: str,
@@ -360,8 +343,9 @@ def comment_prompt(ctx: RunContext) -> str:
             ctx_lines += [f"Attached to it: `{r['value']}`, read it with `blast bb ref {r['value']}`."
                           for r in work.get("under_refs") or () if isinstance(r, Mapping) and r.get("value")]
         blocks.append(xml_section("thread_context", ctx_lines, untrusted=True, item=key))
-    if work.get("lang"):
-        blocks.append(xml_section("language", f"Write your reply in {work['lang']}.", untrusted=True))
+    inputs = [] if ctx.resume else form_input_lines(work.get("form_inputs"))
+    if inputs:
+        blocks.append(xml_section("form_inputs", inputs, untrusted=True))
     unanswered = list(reply.get("earlier") or []) + [reply]
     comment_lines: List[str] = ["New comment:" if len(unanswered) == 1 else "New comments, oldest first:"]
     for c in unanswered:
@@ -435,15 +419,20 @@ def field_flag(f: Mapping[str, Any]) -> str:
     return f"--field {f['name']}=" + ("|".join(opts) if opts else '"<...>"')
 
 
-def form_lines(form: Any, nxt: Any) -> List[str]:
-    """The form this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4)."""
+def form_output_lines(form: Any, nxt: Any) -> List[str]:
+    """The fields this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4)."""
     form, out = thaw(form) or [], []
     if form:
-        out.append("The form you fill (`--field NAME=VALUE` on `blast bb report`):")
+        out.append("Form outputs (`--field NAME=VALUE` on `blast bb report`):")
         for f in form:
             bits = [type_label(f.get("type", "text")), "required" if f.get("required") else "optional"]
             if f.get("options"):
                 bits.append("one of " + "/".join(f["options"]))
+            if f.get("matches"):
+                bits.append(f"matches `{f['matches']}`")
+            want = f.get("equals")
+            if want is not None:
+                bits.append(f"must be {want if isinstance(want, str) else json.dumps(want)}")
             out.append(f"- `{f['name']}` ({', '.join(bits)}){': ' + f['label'] if f.get('label') else ''}")
     if nxt not in (None, "", {}):
         out.append(f"The creator prefilled next = {json.dumps(thaw(nxt), ensure_ascii=False)}: it applies unless "
@@ -537,32 +526,35 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
     return out
 
 
-def lang_lines(lang: Any, locked: bool) -> List[str]:
-    """The language the run writes in (``item_work``'s ``lang``); [] when none is set."""
-    if not _is_text(lang):
-        return []
-    out = [f"Write in {lang.strip()}: the report summary, points, attachments and every text form value. Keep code, "
-           "commands, file paths, identifiers and choice values (such as `pass`, `proceed`) as they are."]
-    out.append("The creator set the `lang` field; leave it as it is." if locked else
-               f"The `lang` field is empty: fill it with the language you wrote in (`--field lang={lang.strip()}`).")
-    return out
-
-
-def input_lines(inputs: Any) -> List[str]:
-    """Creator-prefilled form fields (``files``, ``topic``, ...)."""
-    inputs = thaw(inputs) or {}
+def form_input_lines(inputs: Any) -> List[str]:
+    """The set, locked form fields: ``- name: value — label``; [] when there is none."""
+    inputs = thaw(inputs) or []
     if not inputs:
         return []
-    out = ["Form inputs (locked by creator):"]
-    for k, v in inputs.items():
+    out = ["Form inputs (locked):"]
+    for f in inputs:
+        v = f.get("value")
         if isinstance(v, list):
             text = ", ".join(str(x) for x in v)
         elif isinstance(v, str):
             text = v
         else:
             text = json.dumps(v, ensure_ascii=False)
-        out.append(f"- {k}: {text}" if "\n" not in text else f"- {k}:\n{_indent(text, '    ')}")
+        first, sep, rest = text.partition("\n")
+        label = f" — {f['label']}" if f.get("label") else ""
+        if sep:  # a multi-line value goes under its name and label, indented
+            out.append(f"- {f['name']}:{label}\n{_indent(text, '    ')}")
+        else:
+            out.append(f"- {f['name']}: {first}{label}")
     return out
+
+
+def _form_blocks(work: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+    """``<form_inputs>`` and ``<form_outputs>`` of a run's first prompt, each [] when empty."""
+    inputs = form_input_lines(work.get("form_inputs"))
+    outputs = form_output_lines(work.get("form_outputs"), work.get("next"))
+    return ([xml_section("form_inputs", inputs, untrusted=True)] if inputs else [],
+            [xml_section("form_outputs", outputs)] if outputs else [])
 
 
 def _strip_end_turn(lines: List[str]) -> List[str]:
@@ -601,16 +593,10 @@ def worker_prompt(ctx: RunContext) -> str:
     decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
     if decl:
         blocks.append(xml_section("item_declaration", ["This item:"] + decl, untrusted=True))
-    inps = input_lines(work.get("inputs"))
-    if inps:
-        blocks.append(xml_section("form_inputs", inps, untrusted=True))
-    lang = lang_lines(work.get("lang"), bool(work.get("lang_locked")))
-    if lang:
-        blocks.append(xml_section("language", lang, untrusted=True))
+    inputs, outputs = _form_blocks(work)
+    blocks += inputs
     blocks.append(xml_section("upstream_reports", after_lines(work.get("after")), untrusted=True))
-    mine = form_lines(work.get("form"), work.get("next"))
-    if mine:
-        blocks.append(xml_section("own_form", mine))
+    blocks += outputs
     guidance = retry_lines(work.get("retry_note"))
     if guidance:
         blocks.append(xml_section("retry_guidance", guidance, untrusted=True))
@@ -855,9 +841,8 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
     ml = material_lines(work.get("materials"))
     if ml:
         blocks.append(xml_section("decision_materials", ml, untrusted=True))
-    lang = lang_lines(work.get("lang"), bool(work.get("lang_locked")))
-    if lang:
-        blocks.append(xml_section("language", lang, untrusted=True))
+    inputs, outputs = _form_blocks(work)
+    blocks += inputs + outputs
     if yielded is not None:
         blocks.append(xml_section("yield_return", yield_lines(yielded, False), untrusted=True))
     return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, kind="message",
@@ -911,16 +896,15 @@ def director_prompt(ctx: RunContext) -> str:
     ml = material_lines(work.get("materials"))
     if ml:
         blocks.append(xml_section("decision_materials", ml, untrusted=True))
-    lang = lang_lines(work.get("lang"), bool(work.get("lang_locked")))
-    if lang:
-        blocks.append(xml_section("language", lang, untrusted=True))
+    inputs, outputs = _form_blocks(work)
+    blocks += inputs + outputs
     required = _FINAL if final else _REPORT.get(kind, _REPORT["drained"])
     return read_prompt("planner", "plan_task.md").format(
         task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n\n".join(blocks), required=required)
 
 
-__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_lines",
-           "declaration_lines", "decision_materials", "material_lines", "effective_lang", "input_lines", "lang_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
+__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_input_lines", "form_output_lines",
+           "declaration_lines", "decision_materials", "material_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
            "summary_lines",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",
            "task_lines", "task_total", "thaw", "total_line", "worker_prompt", "worker_system", "xml_section"]

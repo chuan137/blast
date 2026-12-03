@@ -30,9 +30,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from ..core.fleet import FleetDef, RoleDef
-from ..core.forms import BUILTIN_TEMPLATES, LANG
-from ..core.config import default_language
-from ..core.projects import project_lang
+from ..core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS, Field, apply_form_defaults
+from ..core.projects import project_form_defaults
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits,
                           limits_for_roles)
@@ -143,34 +142,45 @@ def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_
 
 # -- planner ----------------------------------------------------------------------------
 
-def _role_form_note(name: str, templates: Optional[Mapping[str, Any]] = None) -> str:
+def _field_tag(f: Field) -> str:
+    tag = f.name
+    if f.options:
+        tag += f"({'/'.join(f.options)})"
+    if f.fill == "creator":
+        tag += "[creator]"
+    elif f.required:
+        tag += "*"
+    return tag
+
+
+def _role_form_note(name: str, templates: Optional[Mapping[str, Any]] = None,
+                    shared: Iterable[Field] = SHARED_FIELDS) -> str:
     t = (templates if templates is not None else BUILTIN_TEMPLATES).get(name)
     if t is None:
         return ""
-    extra = []
-    for f in t.fields:
-        if f.name == LANG:  # every form has it: stated once (PROTOCOL.md, lang_rule)
-            continue
-        tag = f.name
-        if f.options:
-            tag += f"({'/'.join(f.options)})"
-        if f.fill == "creator":
-            tag += "[creator]"
-        elif f.required:
-            tag += "*"
-        extra.append(tag)
+    common = tuple(shared)  # listed once for all roles; a role's own redefinition stays
+    extra = [_field_tag(f) for f in t.fields if f not in common]
     return f" Form `{t.id}`: {', '.join(extra)}." if extra else f" Form `{t.id}`."
 
 
-def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS, *, fleet: Optional[FleetDef] = None) -> str:
+def _shared_summary(shared: Iterable[Field], defaults: Optional[Mapping[str, Any]]) -> str:
+    """``Shared form fields (all roles): name[creator] (default: v), name*``; "" without shared fields."""
+    fields = apply_form_defaults(tuple(shared), defaults)
+    tags = [_field_tag(f) + (f" (default: {f.value})" if f.value not in (None, "", []) else "") for f in fields]
+    return f"Shared form fields (all roles): {', '.join(tags)}" if tags else ""
+
+
+def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS, *, fleet: Optional[FleetDef] = None,
+               form_defaults: Optional[Mapping[str, Any]] = None) -> str:
     """The rules the board enforces on the planner's REPORT, as its system prompt states them:
     the worker roles that run here (``limits.roles``), the item limits ``add`` enforces, and any
     fleet-level ``routing_hints``, so it never writes a REPORT that is bound to be refused."""
     notes = fleet.role_notes() if fleet is not None else ROLE_NOTES
     templates = fleet.templates() if fleet is not None else BUILTIN_TEMPLATES
+    shared = fleet.shared_fields if fleet is not None else SHARED_FIELDS
     roles = "\n".join(
         f"- `{name}` (models: {', '.join(spec.models)}; {'writes files' if spec.writes else 'read-only'}): "
-        f"{notes.get(name, ROLE_NOTES.get(name, ''))}{_role_form_note(name, templates)}".rstrip()
+        f"{notes.get(name, ROLE_NOTES.get(name, ''))}{_role_form_note(name, templates, shared)}".rstrip()
         for name, spec in limits.roles.items())
     if not roles:
         roles = ("- none: no worker role runs on this server, so an agent item would never start. "
@@ -178,19 +188,13 @@ def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS, *, fleet: Optional[Flee
     out = (f"Item roles (* = required output field, [creator] = creator-prefilled input field):\n{roles}\n\n"
            f"Limits: at most {ITEM_LIMITS.items} items per task and {ITEM_LIMITS.directors} planner items; "
            f"one item with a writing role runs at a time.")
+    common = _shared_summary(shared, form_defaults)
+    if common:
+        out += f"\n\n{common}"
     hints = (fleet.routing_hints or "").strip() if fleet is not None else ""
     if hints:
         out += f"\n\nFleet routing hints:\n{hints}"
     return out
-
-
-def lang_rule(project_lang: Optional[str]) -> str:
-    """One sentence on the shared ``lang`` input of every form, with the project's default language;
-    "" when the project sets none, so the planner's rules stay as they were without a language."""
-    if not (isinstance(project_lang, str) and project_lang.strip()):
-        return ""
-    return (f"Every item's form has an optional `lang` input (the project default, {project_lang.strip()}): prefill it (`\"form\": {{\"lang\": \"...\"}}`) "
-            "only when the item's output must be in another language; the agent then writes in it and cannot change it.")
 
 
 def director_system(ctx: RunContext, role_def: RoleDef, limits: PlanLimits,
@@ -202,9 +206,8 @@ def director_system(ctx: RunContext, role_def: RoleDef, limits: PlanLimits,
         xml_section("identity", ident),
         xml_section("role_instructions", role_def.prompt, role=role_def.name),
         xml_section("board_protocol", read_prompt("PROTOCOL.md")),
-        xml_section("board_rules", "\n\n".join(
-            x for x in (plan_rules(limits, fleet=fleet),
-                        lang_rule(project_lang(Path(ctx.home), ctx.project) or default_language(ctx.home))) if x)),
+        xml_section("board_rules", plan_rules(limits, fleet=fleet,
+                                              form_defaults=project_form_defaults(Path(ctx.home), ctx.project))),
     ])
 
 
@@ -216,9 +219,8 @@ def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS,
         xml_section("identity", ident),
         xml_section("role_instructions", read_prompt("planner", "ROLE.md"), role="planner"),
         xml_section("board_protocol", read_prompt("PROTOCOL.md")),
-        xml_section("board_rules", "\n\n".join(
-            x for x in (plan_rules(limits, fleet=fleet),
-                        lang_rule(project_lang(Path(ctx.home), ctx.project) or default_language(ctx.home))) if x)),
+        xml_section("board_rules", plan_rules(limits, fleet=fleet,
+                                              form_defaults=project_form_defaults(Path(ctx.home), ctx.project))),
     ])
 
 

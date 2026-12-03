@@ -4,6 +4,7 @@ import pytest
 
 import shadow
 from blast import BlastEngine
+from blast.core.items import items_of, report_schema
 from blast.server import make_server
 from fakes import FakeAPI, FakeEmbedder, bound_engine
 
@@ -19,6 +20,32 @@ def no_agent_run_env(monkeypatch):
     and sets the ones it needs."""
     for name in AGENT_RUN_ENV:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def fill_output_lang(request, monkeypatch):
+    """The coding fleet makes every agent report repeat its ``lang`` input as ``output_lang``. Tests
+    about other things do not spell it out: fill it as a compliant agent would. A test of that gate
+    opts out with ``@pytest.mark.no_auto_output_lang``."""
+    if request.node.get_closest_marker("no_auto_output_lang"):
+        return
+    real = BlastEngine.report_item
+
+    def report_item(self, task, key, summary, **kw):
+        form = dict(kw.get("form") or {})
+        if "output_lang" not in form and not kw.get("declined"):
+            try:
+                item = items_of(self.get_blackboard_state()["tasks"][task]["entries"])[key]
+                templates = kw.get("templates") or self.fleet().templates()
+                schema = report_schema(item, templates, self.form_defaults()) or ()
+            except (KeyError, ValueError):
+                schema = ()  # the real call reports what is wrong
+            fields = {f.name: f for f in schema}
+            if "output_lang" in fields and item.role != "human":
+                kw["form"] = {**form, "output_lang": fields["lang"].value}
+        return real(self, task, key, summary, **kw)
+
+    monkeypatch.setattr(BlastEngine, "report_item", report_item)
 
 
 @pytest.fixture(autouse=True)

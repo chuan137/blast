@@ -106,7 +106,7 @@ from ..core.common import (
     TITLE_MAX_CHARS, file_ref, parse_ref, split_summary, summary_of, summary_title, task_label,
     validate_constraints, validate_goal, validate_summary, validate_title,
 )
-from ..core.forms import accepts_file, file_value, text_too_long, type_label
+from ..core.forms import accepts_file, default_template_for, file_value, get_template, text_too_long, type_label
 from ..core.runs import pair_runs
 from ..core.common import TASK_APPROVE_MODES
 from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, TIERS
@@ -1082,9 +1082,8 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     item = items_of(t["entries"]).get(key)
     if item is None:
         raise CliError(f"task {tid} has no item {key!r} (blast bb show {tid} lists the task)")
-    lang = eng.project.lang if eng.project else None
     templates = eng.fleet().templates()
-    work = item_work(item, t, running_keys(t["entries"]), project_lang=lang or default_language(eng.root),
+    work = item_work(item, t, running_keys(t["entries"]), form_defaults=eng.form_defaults(),
                      templates=templates)
     state = next(it["state"] for it in work["items"] if it["key"] == key)
     directs = _directs(t, key, eng)
@@ -1696,6 +1695,34 @@ def _form_arg(args) -> Dict[str, Any]:
     return form
 
 
+def _parse_booleans(args, form: Dict[str, Any], fields: Mapping[str, Field]) -> None:
+    """``--field NAME=true|false`` (any case) as a bool where the field NAME is boolean; every other
+    field keeps its text, and --form-json brings JSON booleans of its own."""
+    for pair in getattr(args, "field", None) or []:
+        name = pair.partition("=")[0].strip()
+        value = form.get(name)
+        if name in fields and fields[name].type == "boolean" and isinstance(value, str):
+            word = value.strip().lower()
+            if word in ("true", "false"):
+                form[name] = word == "true"
+
+
+def _new_item_fields(eng: BlastEngine, item: Mapping[str, Any], form: Mapping[str, Any]) -> Dict[str, Field]:
+    """The fields of an item being added, by name: its custom schema, else its template's ({} when
+    neither reads; adding the item then reports why)."""
+    try:
+        if "fields" in form:
+            flds = [Field.from_dict(f) for f in form["fields"]]
+        else:
+            templates = eng.fleet().templates()
+            base = (get_template(item["template"], templates) if item.get("template")
+                    else default_template_for(item.get("role"), templates))
+            flds = list(base.fields) if base is not None else []
+    except (TypeError, ValueError):
+        return {}
+    return {f.name: f for f in flds}
+
+
 def _report_fields(eng: BlastEngine, tid: str, key: str) -> Dict[str, Field]:
     """The fields of the item's report form by name ({} when it has none)."""
     item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
@@ -1997,6 +2024,7 @@ def cmd_report(args, eng):
     attach, copied = _attacher(eng, args, "handoff")
     # saved last, after every argument that can refuse the call was read
     fields = _report_fields(eng, tid, key)
+    _parse_booleans(args, form, fields)
     _file_fields(form, fields, _save_field_files(eng, tid, key, args, form, fields, copied))
     _fill_tests_from_ref(eng, tid, key, form)
     try:
@@ -2198,6 +2226,7 @@ def _add_item_dict(args, eng: BlastEngine, key: str, title: str, *, after: List[
         item["template"] = args.template
     form = _form_arg(args)
     if form:
+        _parse_booleans(args, form, _new_item_fields(eng, item, form))
         item["form"] = form
     nxt = _add_next_arg(getattr(args, "next", None))
     if nxt is not None:

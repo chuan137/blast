@@ -35,7 +35,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 import yaml
 from jsonschema import Draft202012Validator
 
-from .forms import Field, Template, check_reserved, with_lang
+from .forms import Field, Template, check_reserved, merge_shared_fields
 from .items import HUMAN_ROLE, RoleTraits, StepRole, model_allowed
 
 DEFAULT_FLEET = "coding"
@@ -63,7 +63,7 @@ _KNOWN_ROLE_KEYS = frozenset({
 })
 _KNOWN_FLEET_KEYS = frozenset({
     "schema", "name", "version", "description", "extends", "director", "roles",
-    "routing_hints", "replace_routing_hints",
+    "routing_hints", "replace_routing_hints", "shared_fields",
 })
 
 _SCHEMA_FILES = {
@@ -154,7 +154,7 @@ class RoleDef:
         return hashlib.sha256(self.prompt.encode("utf-8")).hexdigest()
 
     def to_template(self) -> Template:
-        return Template(self.name, self.form_version, with_lang(self.form_fields))
+        return Template(self.name, self.form_version, self.form_fields)
 
     def to_step_role(self) -> StepRole:
         return StepRole(models=self.models, writes=self.writes)
@@ -204,6 +204,7 @@ class FleetDef:
     roles: Mapping[str, RoleDef] = ()  # type: ignore[assignment]
     routing_hints: str = ""
     sources: Tuple[str, ...] = ()
+    shared_fields: Tuple[Field, ...] = ()     # appended to every agent role's form, never to ``human``'s
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not FLEET_NAME_RE.match(self.name):
@@ -213,6 +214,12 @@ class FleetDef:
             raise FleetError(f"fleet {self.name!r}: version must be a positive integer")
         if not isinstance(self.roles, dict):
             object.__setattr__(self, "roles", dict(self.roles))
+        for name, template in self.templates().items():
+            names = {f.name for f in template.fields}
+            for f in template.fields:
+                if f.matches is not None and f.matches not in names:
+                    raise FleetError(f"fleet {self.name!r}: role {name!r}: field {f.name!r} matches "
+                                     f"unknown field {f.matches!r}")
 
     def director_roles(self) -> Tuple[str, ...]:
         """Role names that may direct a task (``kind == 'director'`` or ``can_direct == True``)."""
@@ -244,8 +251,9 @@ class FleetDef:
 
     def templates(self) -> Dict[str, Template]:
         """Form templates for every role in the fleet plus ``human``."""
-        out = {name: r.to_template() for name, r in self.roles.items()}
-        out[HUMAN_ROLE] = Template(HUMAN_ROLE, 1, with_lang(()))
+        out = {name: Template(name, r.form_version, merge_shared_fields(r.form_fields, self.shared_fields))
+               for name, r in self.roles.items()}
+        out[HUMAN_ROLE] = Template(HUMAN_ROLE, 1, ())
         return out
 
     def model_roles(self) -> Dict[str, Tuple[str, ...]]:
@@ -277,6 +285,7 @@ class FleetDef:
             "routing_hints": self.routing_hints,
             "roles": {name: r.to_dict() for name, r in self.roles.items()},
             "sources": list(self.sources),
+            "shared_fields": [f.to_dict() for f in self.shared_fields],
         }
 
 
@@ -322,6 +331,7 @@ def make_fleet_snapshot(fleet: FleetDef) -> Dict[str, Any]:
         "director": fleet.director,
         "routing_hints": fleet.routing_hints,
         "sources": list(fleet.sources),
+        "shared_fields": [f.to_dict() for f in fleet.shared_fields],
         "roles": {name: _snapshot_role(role) for name, role in fleet.roles.items()},
     }
     digest = make_fleet_snapshot_data_digest(data)
@@ -382,7 +392,11 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
         except (KeyError, TypeError, ValueError) as exc:
             raise FleetError(f"task fleet snapshot role {name!r} is invalid: {exc}") from exc
     try:
+        # a snapshot pinned before shared_fields existed: its items may still carry a prefilled ``lang``
+        shared = (tuple(Field.from_dict(f) for f in raw["shared_fields"]) if "shared_fields" in raw
+                  else (Field("lang", fill="creator"),))
         fleet = FleetDef(
+            shared_fields=shared,
             name=raw["name"],
             version=raw["version"],
             description=raw["description"],
@@ -476,6 +490,22 @@ def _parse_form(raw: Any, role_name: str, source: str) -> Tuple[int, Tuple[Field
     except (TypeError, ValueError) as exc:
         raise FleetError(f"{source}: role {role_name!r}: invalid form field: {exc}") from exc
     return version, fields
+
+
+def _merge_fleet_shared(base: Tuple[Field, ...], raw: Any, source: Path) -> Tuple[Field, ...]:
+    """``base``'s shared fields with a manifest's ``shared_fields`` laid over them by name."""
+    if raw is None:
+        return base
+    if not isinstance(raw, list) or not all(isinstance(f, dict) for f in raw):
+        raise FleetError(f"{source}: shared_fields must be a list of fields")
+    try:
+        check_reserved(raw)
+        own = [Field.from_dict(f) for f in raw]
+    except (TypeError, ValueError) as exc:
+        raise FleetError(f"{source}: invalid shared field: {exc}") from exc
+    by_name = {f.name: f for f in base}
+    by_name.update((f.name, f) for f in own)
+    return tuple(by_name.values())
 
 
 @lru_cache(maxsize=None)
@@ -898,6 +928,8 @@ def _apply_manifest_and_dir(base: Optional[FleetDef], directory: Path, *,
         roles=roles,
         routing_hints=routing_hints,
         sources=sources,
+        shared_fields=_merge_fleet_shared(base.shared_fields if base else (), manifest.get("shared_fields"),
+                                          directory / FLEET_MANIFEST),
     )
 
 

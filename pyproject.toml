@@ -35,4 +35,5 @@ addopts = "-m 'not integration'"
 markers = [
     "integration: requires external setup such as cached models, Node.js, or OpenSSL",
     "model: needs the real sentence-transformers model in the local cache",
+    "no_auto_output_lang: the test fills output_lang itself (tests/conftest.py)",
 ]

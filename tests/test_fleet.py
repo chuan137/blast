@@ -28,9 +28,10 @@ from blast.core.fleet import (
     load_project_fleet,
     fleet_from_snapshot,
     make_fleet_snapshot,
+    make_fleet_snapshot_data_digest,
     parse_role_markdown,
 )
-from blast.core.forms import BUILTIN_TEMPLATES
+from blast.core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS
 from blast.core.items import DEFAULT_STEP_ROLES, Item, ItemRejected, is_halted, ready
 from blast.core.projects import ProjectError, init_project, load_project, update_project_settings
 from blast.dashboard import fold_blackboard
@@ -505,7 +506,7 @@ def test_end_to_end_custom_role_hook_halt_and_dashboard(tmp_path):
     # item_work exposes custom role's form fields
     comp_item = Item.from_record(next(e for e in state["entries"] if e.get("key") == "comp"))
     work = item_work(comp_item, state, templates=fleet.templates())
-    assert [f["name"] for f in work["form"]] == ["risk", "notes", "lang"]
+    assert [f["name"] for f in work["form_outputs"]] == ["risk", "notes", "output_lang"]  # ``lang`` is a creator input
 
     # Stop hook enforces custom role's required fields
     env = {"BLAST_HOME": str(tmp_path), "BLAST_PROJECT": "saas", "BLAST_TASK": "t1", "BLAST_ITEM": "comp"}
@@ -675,8 +676,42 @@ def test_cli_project_fleet_and_custom_role_item(tmp_path, monkeypatch, capsys):
     code, out, err = run("bb", "show", "t1", "--item", "sec1", "--json")
     assert code == 0, err
     shown = json.loads(out)
-    assert [f["name"] for f in shown["fields"]] == ["verdict", "findings", "lang"]
+    assert [f["name"] for f in shown["fields"]] == ["verdict", "findings", "lang", "output_lang"]
 
     code, out, err = run("set", "--project", "--unset-fleet", "--json")
     assert code == 0 and "fleet" not in json.loads(out)
 
+
+
+def test_shared_fields_reach_every_agent_role_and_never_human():
+    fleet = builtin_coding_fleet()
+    assert fleet.shared_fields == SHARED_FIELDS
+    templates = fleet.templates()
+    for name in fleet.roles:
+        assert templates[name].fields[-2:] == SHARED_FIELDS, name
+    assert templates["human"].fields == ()
+    assert set(templates) == set(BUILTIN_TEMPLATES)
+
+
+def test_shared_fields_inherit_override_by_role_and_survive_a_snapshot(tmp_path):
+    d = tmp_path / "fleets" / "child"
+    (d / "roles").mkdir(parents=True)
+    (d / "fleet.yaml").write_text("schema: fleet.blast/v1\nname: child\nextends: coding\n"
+                                  "shared_fields:\n- {name: checked, type: boolean, required: true, equals: true}\n")
+    (d / "roles" / "own.md").write_text("---\nform:\n  fields:\n  - {name: lang, fill: creator, label: mine}\n"
+                                        "---\nDo it.")
+    fleet = load_fleet("child", tmp_path)
+    assert [f.name for f in fleet.shared_fields] == ["lang", "output_lang", "checked"]
+    own = fleet.templates()["own"]
+    assert [f.name for f in own.fields] == ["lang", "output_lang", "checked"] and own.field("lang").label == "mine"
+    snapshot = make_fleet_snapshot(fleet)
+    restored, digest = fleet_from_snapshot(snapshot)
+    assert restored.shared_fields == fleet.shared_fields and restored.templates() == fleet.templates()
+    assert digest == snapshot["digest"]
+    legacy = {k: v for k, v in snapshot["fleet"].items() if k != "shared_fields"}
+    old, _ = fleet_from_snapshot({**snapshot, "fleet": legacy, "digest": make_fleet_snapshot_data_digest(legacy)})
+    assert [f.name for f in old.templates()["explorer"].fields][-1] == "lang"
+    (d / "fleet.yaml").write_text("schema: fleet.blast/v1\nname: child\nextends: coding\n"
+                                  "shared_fields:\n- {name: x, matches: nope}\n")
+    with pytest.raises(FleetError, match="unknown field"):
+        load_fleet("child", tmp_path)

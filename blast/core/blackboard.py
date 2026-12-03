@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import (IO, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
                     TypedDict, Union)
 
-from .projects import Project
+from .projects import Project, project_form_defaults
 from .runs import OUTCOMES, pair_runs
 from .common import (
     AGENT_FINISHED,
@@ -993,6 +993,9 @@ class BlackboardMixin:
     def _fleet_templates(self, templates: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
         return templates if templates is not None else self.fleet().templates()
 
+    def form_defaults(self) -> Dict[str, Any]:
+        return project_form_defaults(self.root, self.project_id)
+
     def _wake_for_thread(self, state: Dict[str, Any], task: str, t: Dict[str, Any], root: str,
                          reply: Dict[str, Any], author: str) -> List[Dict[str, Any]]:
         """A person spoke inside thread root ``root`` (docs/design/branch-routing-and-waterfall.md §3.3C):
@@ -1027,7 +1030,7 @@ class BlackboardMixin:
             return []
         it = Item(key=role, role=role, title=role.title())
         new = validate_add(t, [it], roles={role: RoleTraits(directs="planned")}, from_handler=True,
-                           templates=self._fleet_templates(None))
+                           templates=self._fleet_templates(None), form_defaults=self.form_defaults())
         return [self._put_item(state, task, x, author) for x in new]
 
     def message_planner(self, task: str, summary: Summary, *, author: str = "human", fresh: bool = False,
@@ -1247,10 +1250,11 @@ class BlackboardMixin:
         the batch breaks a rule."""
         batch = self._as_items(items)
         resolved_templates = self._fleet_templates(templates)
+        defaults = self.form_defaults()
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             new = validate_add(t, batch, roles=roles, from_handler=from_handler, limits=limits,
-                               templates=resolved_templates)
+                               templates=resolved_templates, form_defaults=defaults)
             return [self._put_item(state, task, it, author) for it in new]
 
         return [e["key"] for e in self._write_items(task, build)]
@@ -1498,6 +1502,7 @@ class BlackboardMixin:
         retry_keys = self._keys(retry, "retry")
         closing = self._close_spec(close, summary)
         resolved_templates = self._fleet_templates(templates)
+        defaults = self.form_defaults()
         pushed: List[Dict[str, Any]] = []
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1542,7 +1547,8 @@ class BlackboardMixin:
             if enveloped:
                 formd, nxt, activates, batch_ = self._check_envelope(
                     t, item, batch, form, next_, summary, resolved_templates, directs, declined=declined,
-                    file_exists=self._ref_file_exists)
+                    file_exists=self._ref_file_exists,
+                    form_defaults=defaults)
 
             eid = self._next_id(state, task, MSG)
             extra = before_write(eid) if before_write else []
@@ -1590,7 +1596,7 @@ class BlackboardMixin:
                 # Against the board as it is after the DROP: an item may not wait on a key dropped here.
                 creator = item if enveloped and not directs else None
                 for it in validate_add(t, gated, roles=roles, from_handler=False, limits=limits,
-                                       creator=creator, templates=resolved_templates):
+                                       creator=creator, templates=resolved_templates, form_defaults=defaults):
                     writes.append(self._put_item(state, task, it, author))
             if closing:
                 # a task that closes drops the staged branch items nothing activated (work-item-forms.md §3.2)
@@ -1620,13 +1626,14 @@ class BlackboardMixin:
     @staticmethod
     def _check_envelope(t: Dict[str, Any], item: Item, batch: List[Item], form: Optional[Mapping[str, Any]],
                         explicit_next: Any, summary: Dict[str, Any], templates: Optional[Mapping[str, Any]],
-                        directs: bool, *, declined: bool = False, file_exists: Optional[Callable[[str], bool]] = None
+                        directs: bool, *, declined: bool = False, file_exists: Optional[Callable[[str], bool]] = None,
+                        form_defaults: Optional[Mapping[str, Any]] = None
                         ) -> Tuple[Optional[Dict[str, Any]], Optional[List[str]], List[str], List[Item]]:
         """The form and ``next`` of a report (see ``report_item``): ``(completed form or None, resolved
         next or None, staged siblings to activate, the batch with its parent and staging set)``.
         ItemRejected when the form breaks its schema or ``next`` is not allowed."""
         key = item.key
-        schema = report_schema(item, templates)
+        schema = report_schema(item, templates, form_defaults)
         formd: Optional[Dict[str, Any]] = None
         if schema is not None:
             if declined:
@@ -1708,6 +1715,7 @@ class BlackboardMixin:
         if not batch:
             raise ItemRejected("a yield needs at least one child item")
         resolved_templates = self._fleet_templates(templates)
+        defaults = self.form_defaults()
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             item = self._item_of(t, key)
@@ -1726,7 +1734,7 @@ class BlackboardMixin:
                 kids.append(replace(it, parent=key, next=DONE_KEY if it.next is None else it.next,
                                     by=key))
             new = validate_add(t, kids, roles=roles, from_handler=False, limits=limits, creator=item,
-                               yielding=True, templates=resolved_templates)
+                               yielding=True, templates=resolved_templates, form_defaults=defaults)
             if not new:
                 raise ItemRejected(f"the children of {key!r} are all on the board already")
             writes = [self._put(state, task, YIELD, author=author, item=key,

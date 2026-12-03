@@ -52,9 +52,8 @@ from ..core.common import MSG
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
                           comment_responder, comment_work, comments_due, folded, held, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, ready_containers, why_idle)
-from ..core.config import default_language
 from ..core.fleet import FleetDef, builtin_coding_fleet, load_project_fleet
-from ..core.projects import list_projects, load_project
+from ..core.projects import list_projects, load_project, project_form_defaults
 from ..core.runs import pair_runs
 from .admit import (
     DEFER,
@@ -902,7 +901,7 @@ class Scheduler:
             if spec is None:
                 return Refusal("error", f"role {item.role!r} has no runner in the task's pinned fleet")
             eng_ = BlastEngine(str(self.home), project=project)
-            work = item_work(item, state, project_lang=settings.lang or default_language(self.home),
+            work = item_work(item, state, form_defaults=project_form_defaults(self.home, project),
                              templates=fleet.templates(), task_id=task,
                              read_ref=lambda ref: eng_.resolve_ref_path(ref).read_text(encoding="utf-8"))
             assignment = RunAssignment(task=task, cwd=cwd, work=work, item=item.key,
@@ -999,8 +998,6 @@ class Scheduler:
                 return (run_item_gates(gates, root, t, frozenset(others)).allowed
                         and self._role_live(project, task, spec.name, t["entries"], but=root.key) is None)
 
-            work = comment_work(state, root.key)
-            work["lang"] = settings.lang or default_language(self.home)
             fleet = self._fleet_for(project, task)
             fleet, digest = BlastEngine(str(self.home), project=project).pin_task_fleet(task, fleet)
             role_def = fleet.roles.get(spec.name)
@@ -1009,6 +1006,8 @@ class Scheduler:
             spec = self._specs_for(project, task).get(spec.name)
             if spec is None:
                 return Refusal("error", f"role {role_def.name!r} has no runner in the task's pinned fleet")
+            work = comment_work(state, root.key, templates=fleet.templates(), shared_fields=fleet.shared_fields,
+                                form_defaults=project_form_defaults(self.home, project))
             assignment = RunAssignment(task=task, cwd=cwd, work=work,
                                        item=root.key,
                                        model=((state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)), effort=settings.efforts.get(spec.name),

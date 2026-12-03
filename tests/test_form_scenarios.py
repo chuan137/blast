@@ -90,6 +90,7 @@ def test_test_statistics_and_details_round_trip_without_becoming_required(home, 
     args = [arg for name, value in values.items() for arg in ("--field", f"{name}={value}")]
     bb(home, "report", "--summary", "Final code checked.", *args, item="checked")
     t = eng.get_blackboard_state("t1")
+    values = {"lang": "en", "output_lang": "en", **values}
     assert folded(t)["checked"]["form_values"] == values
     report = next(e for e in t["entries"] if e["action"] == "REPORT")
     assert report["form"] == values
@@ -97,7 +98,7 @@ def test_test_statistics_and_details_round_trip_without_becoming_required(home, 
     legacy = {**required, "tests": "Not run: environment unavailable."} if role == IMPLEMENTER else required
     args = [arg for name, value in legacy.items() for arg in ("--field", f"{name}={value}")]
     bb(home, "report", "--summary", "Recorded available evidence.", *args, item="legacy")
-    assert folded(eng.get_blackboard_state("t1"))["legacy"]["form_values"] == legacy
+    assert folded(eng.get_blackboard_state("t1"))["legacy"]["form_values"] == {"lang": "en", "output_lang": "en", **legacy}
 
 
 def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_merge(home, eng):
@@ -127,7 +128,7 @@ def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_m
         lambda: item_state(eng.get_blackboard_state("t1"), "merge") == "done")
     assert list(seen[0]) == ["fix"]
     fix = seen[0]["fix"]
-    assert (dict(fix["summary"])["title"], list(fix["refs"]), dict(fix["form"])) == ("Locked the cache.", [], {"tests": "pytest: 1 passed"})
+    assert (dict(fix["summary"])["title"], list(fix["refs"]), dict(fix["form"])) == ("Locked the cache.", [], {"lang": "en", "output_lang": "en", "tests": "pytest: 1 passed"})
     t = eng.get_blackboard_state("t1")
     assert [folded(t)["review"][f] for f in ("attempts", "yields")] == [1, 1]  # the resume cost no attempt
     assert folded(t)["review"]["form_values"]["verdict"] == "pass"
@@ -220,6 +221,6 @@ def test_scenario_4_a_chair_runs_a_round_of_discussants_and_reports_the_decision
         timeout=10)
     assert sorted(seen[0]) == ["meet-files", "meet-sqlite"]
     assert seen[0]["meet-files"]["summary"]["title"] == "meet-files argued."
-    assert seen[0]["meet-files"]["form"] == {"stance": "meet-files", "changed_mind": "no"}
+    assert seen[0]["meet-files"]["form"] == {"lang": "en", "output_lang": "en", "stance": "meet-files", "changed_mind": "no"}
     f = folded(eng.get_blackboard_state("t1"))["meet"]
     assert f["form_values"]["decision"] == "files" and f["attempts"] == 1
