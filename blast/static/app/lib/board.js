@@ -155,7 +155,7 @@ export function planItems(task) {
 }
 
 // A YIELD folds too: it belongs to its item (a run's delegation, or one written outside a run)
-export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, RETRY: 1, YIELD: 1 };
+export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, RETRY: 1, YIELD: 1, DELEGATE: 1 };
 
 export const QUIET = { DROP: 1 };
 
@@ -544,7 +544,7 @@ export function storyItems(task) {
     d.entries.forEach(function(e) {
       var ts = e.timestamp || 0;
       if (e.action === 'WAKE') { lastTrigger = 'WAKE'; return; }
-      if (e.action === 'YIELD') return;
+      if (e.action === 'YIELD' || e.action === 'DELEGATE') return;
       if (e.action === 'HUMAN_REPLY') { lastTrigger = 'HUMAN_REPLY'; past.push({ kind: 'planner-msg', ts: ts, e: e, it: d.it }); }
       else if (e.action === 'REPORT') {
         var mine = spawned.filter(function(w) {

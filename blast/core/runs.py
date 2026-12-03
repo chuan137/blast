@@ -11,6 +11,8 @@ from .common import AGENT_FINISHED, AGENT_STARTED
 
 OUTCOMES = ("ok", "error", "timeout", "abandoned", "dropped")  # dropped: its work item was dropped while it ran
 Run = Dict[str, Any]  # {"started", "finished", "start_idx", "finish_idx"}
+# Set by the runner in a run's environment: the id of its AGENT_STARTED.
+RUN_ID_ENV = "BLAST_RUN_ID"
 
 
 def pair_runs(entries: Sequence[Dict[str, Any]], *, item: Optional[str] = None) -> List[Run]:
@@ -52,3 +54,14 @@ def item_gits(entries: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         if isinstance(key, str) and isinstance(g, dict) and (g.get("diff_ref") or "turn_files" in g or key not in out):
             out[key] = g
     return out
+
+
+def item_base_tree(entries: Sequence[Dict[str, Any]], key: str) -> Optional[str]:
+    """The working tree item ``key`` really started from: the cumulative git summary's
+    ``base_tree`` (``item_gits``, a multi-turn item), else the ``base_tree`` of its unfinished
+    run (the first turn). None outside git and on boards written before the field."""
+    base = (item_gits(entries).get(key) or {}).get("base_tree")
+    if base:
+        return base
+    return next((r["started"].get("base_tree") for r in reversed(pair_runs(entries, item=key))
+                 if r["finished"] is None and (r["started"].get("work") or {}).get("kind") != "comment"), None)

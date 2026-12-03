@@ -30,7 +30,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from ..core import BlastEngine, config
 from ..core.items import COMMENT, ItemRejected
-from ..core.runs import AGENT_STARTED, item_gits, pair_runs
+from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs
 from . import gitsnap, progress, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_comment_session, last_session
@@ -74,6 +74,7 @@ class RunContext:
     model: Optional[str] = None  # the work item's model, if the item names one
     item: Optional[str] = None   # the work item key (``BLAST_ITEM``)
     effort: Optional[str] = None
+    run_id: Optional[str] = None  # this run's AGENT_STARTED id (``BLAST_RUN_ID``)
 
 
 @dataclass(frozen=True)
@@ -290,6 +291,8 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
     try:
         rt = runtime_for(ctx.model or spec.model)
         env = rt.prepare_env(ctx, spec.env(ctx))
+        if ctx.run_id:  # binds the process's board writes to this run (BlastEngine._check_run)
+            env[RUN_ID_ENV] = ctx.run_id
         built = spec.command(ctx) if cmd is None else cmd
         return popen(captured(built, env), cwd=rt.spawn_cwd(ctx), env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -355,6 +358,7 @@ def _run(
         comment = is_comment(work) and reply is not None
         turn = comment or bool(reply and reply.get("pending") and reply.get("ran"))
         yielded = work.get("yielded") is not None and not comment
+        handoff = work.get("handoff") is not None and not comment
         cannot_resume = None
         by = work.get("by")
         if comment and not by:  # a root (or a question no item asked): the item's own latest session,
@@ -377,7 +381,7 @@ def _run(
                                       max_age=spec.resume_within, runtime=rt.name,
                                       model=(assignment.model or spec.model) if spec.resume_within is not None else None))
             resume = sess is not None
-        elif turn or yielded:  # a continuation (a reply turn, a resume after a yield, or both): the item's
+        elif turn or yielded or handoff:  # a continuation (a reply turn, a resume after a yield or a delegation): the item's
             # latest session whatever its outcome, unless the reply asks for a fresh one
             fresh = bool(turn and reply.get("fresh"))
             sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
@@ -399,16 +403,21 @@ def _run(
                                      if r["finished"] is not None and (r["started"].get("work") or {}).get("kind") != COMMENT)
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
-                         item=assignment.item, effort=assignment.effort or spec.effort)
+                         item=assignment.item, effort=assignment.effort or spec.effort,
+                         run_id=t.get("run_id"))
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}, "fleet_digest": fleet_digest,
                                   "prompt_hash": role_def.prompt_hash, "form_version": role_def.form_version}
+        if base:  # the tree before the process started, taken by the runner (never by the agent)
+            fields["base_tree"] = base
         if work.get("entry"):
             fields["work"]["id"] = work["entry"].get("id")
         if turn:
             fields["work"]["reply"] = reply.get("reply")
         if work.get("yielded") is not None:
             fields["work"]["yielded"] = sorted(work["yielded"])
+        if handoff:
+            fields["work"]["handoff"] = sorted(work["handoff"])
         if work.get("failed"):
             fields["work"]["failed"] = list(work["failed"])
         model = assignment.model or spec.model

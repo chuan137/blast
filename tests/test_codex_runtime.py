@@ -5,6 +5,7 @@ inline, tokens-only cost, ``codex-reviewer`` as author, and resume only within o
 import json
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,7 @@ from blast.core.items import (DEFAULT_STEP_ROLES, Item, ItemRejected, model_allo
                              validate_add)
 from blast.core.projects import add_root
 from blast.core.settings import check_role_models, model_roles
-from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec, role_spec
 
 
 def _ctx(home: Path, *, resume=False, model="codex", work=None, role=REVIEWER) -> RunContext:
@@ -112,8 +113,8 @@ def _comment_work():
             "reply": {"reply": "t1.9", "text": "Why?", "author": "human", "fresh": False, "refs": [], "earlier": []}}
 
 
-@pytest.mark.parametrize("spec,role", [(roles.planner_spec, "planner"), (roles.explorer_spec, EXPLORER),
-                                       (roles.chair_spec, "chair"), (roles.discussant_spec, "discussant"),
+@pytest.mark.parametrize("spec,role", [(partial(role_spec, "planner"), "planner"), (partial(role_spec, EXPLORER), EXPLORER),
+                                       (partial(role_spec, "chair"), "chair"), (partial(role_spec, "discussant"), "discussant"),
                                        (reviewer_spec, REVIEWER)])
 @pytest.mark.parametrize("resume", [True, False])
 def test_comment_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role, resume):
@@ -125,8 +126,8 @@ def test_comment_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role, res
     assert f"sandbox_workspace_write.writable_roots=[{json.dumps(str(tmp_path.resolve()))}]" in joined
 
 
-@pytest.mark.parametrize("spec,role", [(roles.chair_spec, "chair"), (roles.discussant_spec, "discussant"),
-                                       (roles.explorer_spec, EXPLORER)])
+@pytest.mark.parametrize("spec,role", [(partial(role_spec, "chair"), "chair"), (partial(role_spec, "discussant"), "discussant"),
+                                       (partial(role_spec, EXPLORER), EXPLORER)])
 def test_item_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role):
     work = {"kind": "item", "item": "e", "title": "E", "role": role, "payload": {}, "items": [], "task": {},
             "after": [], "final": False, "retry_note": None, "reply": None, "entry": None}
@@ -359,7 +360,7 @@ def test_codex_reviewer_run_end_to_end(tmp_path, engine, monkeypatch):
 
 def test_non_codex_roles_still_build_claude(tmp_path):
     ctx = _ctx(tmp_path, model="opus", role=EXPLORER, work={"kind": "item", "item": "e", "title": "E"})
-    assert roles.explorer_spec().command(ctx)[:2] == ["claude", "-p"]
+    assert role_spec(EXPLORER).command(ctx)[:2] == ["claude", "-p"]
 
 
 # -- estimated cost -----------------------------------------------------------------------

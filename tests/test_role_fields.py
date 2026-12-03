@@ -1,0 +1,259 @@
+"""``type: role`` form fields (docs/design/form-role-fields.md §3.1-§3.3; §6 cases 1-4, 5, 9)."""
+import subprocess
+
+import pytest
+
+from blast.agents import runner as agent_runner
+from blast.agents.prompting import form_output_lines, item_work, worker_prompt
+from blast.agents.runner import RoleSpec, RunAssignment
+from blast.core import gittree
+from blast.core.forms import Field, FormRejected, validate_form
+from blast.core.items import (
+    Item, ItemRejected, RoleTraits, fold, handoff_return, idle, item_state, items_of, replay,
+    why_idle,
+)
+from blast.harness.handlers import Wake, on_idle, on_route_stop
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+
+ROLES = {"implementer": RoleTraits(writes=True), "reviewer": RoleTraits(), "human": RoleTraits(),
+         "planner": RoleTraits(directs="planned")}
+REVIEW = {"name": "review", "type": "role", "role": "reviewer", "when": "has_diff", "max_rounds": 3}
+IMPL = {"fields": [{"name": "tests", "required": True}, REVIEW]}
+FAIL = {"verdict": "fail", "findings": "bug"}
+PASS = {"verdict": "pass", "findings": "ok"}
+
+
+@pytest.fixture
+def engine(tmp_path):
+    e = bound_engine(str(tmp_path / "home"), embedder=FakeEmbedder())
+    e.declare_task(None, title="Roles", auto=True)
+    return e
+
+
+@pytest.fixture
+def repo(tmp_path):
+    d = tmp_path / "repo"
+    d.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=d, check=True)
+    (d / "a.txt").write_text("0\n")
+    return d
+
+
+def impl(key, **kw):
+    return Item(key=key, title=f"do {key}", role="implementer", form=dict(IMPL), **kw)
+
+
+def t(e):
+    return e.get_blackboard_state("t1")
+
+
+def fit(e, key):
+    return fold(t(e)["entries"] + t(e)["patches"])[key]
+
+
+def wakes(e):
+    """Whether the harness would wake the planner now, as the scheduler asks."""
+    if idle(t(e)):
+        return isinstance(on_idle(t(e)), Wake)
+    return on_route_stop(t(e)) is not None
+
+
+def add(e, *items):
+    e.add_items("t1", list(items), roles=ROLES)
+
+
+class Run:
+    """One agent run of an item: started with the tree as the runner records it, then reported."""
+
+    def __init__(self, e, key, cwd):
+        self.e, self.key = e, key
+        role = items_of(t(e)["entries"])[key].role
+        work = {"kind": "item"}
+        if handoff_return(t(e), key) is not None:
+            work["handoff"] = sorted(handoff_return(t(e), key))
+        base = gittree.tree(str(cwd))
+        self.run = e.start_run("t1", role, lambda *_: {"session_id": f"s-{key}", "work": work,
+                                                       **({"base_tree": base} if base else {})},
+                               timeout=60, item=key, cwd=str(cwd))
+
+    def report(self, form):
+        eid = self.e.report_item("t1", self.key, f"{self.key} done", roles=ROLES, form=form)
+        self.e.finish_run("t1", self.run["id"], "ok")
+        return eid
+
+
+def change(e, key, repo, text):
+    run = Run(e, key, repo)
+    (repo / "a.txt").write_text(text)
+    return run.report({"tests": "ok"})
+
+
+def review(e, key, repo, form):
+    return Run(e, key, repo).report(dict(form))
+
+
+def test_a_pass_backfills_the_field_and_routes_in_one_run(engine, repo):
+    add(engine, impl("impl", next="down"), impl("down", staged=True, next="done"))
+    change(engine, "impl", repo, "1\n")
+    assert item_state(t(engine), "impl") == "waiting" and fit(engine, "down")["state"] == "staged"
+    helper = items_of(t(engine)["entries"])["impl/review"]
+    assert (helper.role, helper.parent, helper.by) == ("reviewer", "impl", "impl")
+    assert item_state(t(engine), "impl/review") == "ready"
+    work = item_work(helper, t(engine))
+    assert [a["item"] for a in work["after"]] == ["impl"] and work["after"][0]["form"]["tests"] == "ok"
+    rid = review(engine, "impl/review", repo, PASS)
+    done = fit(engine, "impl")
+    assert item_state(t(engine), "impl") == "done" and done["attempts"] == 1 and done["turns"] == 1
+    assert done["form_values"]["review"] == {"role": "reviewer", "item": "impl/review", "report": rid,
+                                             "tree": gittree.tree(str(repo)), "verdict": "pass"}
+    assert fit(engine, "down")["state"] == "open" and done["next_chosen"] == ["down"]
+
+
+def test_a_fail_resumes_both_sides_without_waking_the_planner(engine, repo):
+    add(engine, impl("impl", next="done"))
+    change(engine, "impl", repo, "1\n")
+    first = review(engine, "impl/review", repo, FAIL)
+    assert item_state(t(engine), "impl") == "ready" and fit(engine, "impl")["handoff"] == first
+    assert handoff_return(t(engine), "impl")["impl/review"]["form"]["findings"] == "bug"
+    assert not wakes(engine)
+    second = change(engine, "impl", repo, "2\n")
+    helper = fit(engine, "impl/review")
+    assert helper["rounds"] == 2 and helper["handoff"] == second and item_state(t(engine), "impl/review") == "ready"
+    assert fit(engine, "impl")["attempts"] == 1
+    review(engine, "impl/review", repo, PASS)
+    assert item_state(t(engine), "impl") == "done" and fit(engine, "impl/review")["attempts"] == 1
+    assert [k for k in items_of(t(engine)["entries"])] == ["impl", "impl/review"]
+    assert not wakes(engine)
+
+
+def test_max_rounds_blocks_the_item_and_wakes_the_planner(engine, repo):
+    add(engine, impl("impl", next="done"))
+    for n in range(3):
+        change(engine, "impl", repo, f"{n + 1}\n")
+        review(engine, "impl/review", repo, FAIL)
+    assert item_state(t(engine), "impl") == "blocked"
+    assert [b.key for b in why_idle(t(engine)).blocked] == ["impl"]
+    woke = on_idle(t(engine))
+    assert isinstance(woke, Wake) and woke.why["kind"] == "stuck"
+
+
+@pytest.mark.parametrize("git", [True, False])
+def test_no_diff_or_no_git_completes_at_once(engine, repo, tmp_path, git):
+    cwd = repo
+    if not git:
+        cwd = tmp_path / "plain"
+        cwd.mkdir()
+    add(engine, impl("impl", next="done"))
+    Run(engine, "impl", cwd).report({"tests": "ok"})
+    assert item_state(t(engine), "impl") == "done" and fit(engine, "impl")["form_values"]["review"] is None
+    assert "impl/review" not in items_of(t(engine)["entries"])
+
+
+def test_an_agent_cannot_fill_a_role_field_and_a_creator_may_switch_it_off(engine, repo):
+    schema = (Field.from_dict(REVIEW),)
+    for value in ("pass", None, ""):
+        with pytest.raises(FormRejected, match="resolved by role 'reviewer', not filled directly"):
+            validate_form(schema, {"review": value}, filler="agent")
+    with pytest.raises(ValueError):
+        Field(name="x", role="reviewer")
+    add(engine, impl("impl", next="done"))
+    run = Run(engine, "impl", repo)
+    with pytest.raises(ItemRejected, match="not filled directly"):
+        run.report({"tests": "ok", "review": "pass"})
+    off = Item(key="off", title="off", role="implementer", next="done",
+               form={"fields": [{"name": "tests"}, {**REVIEW, "value": {"role": None}}]})
+    add(engine, off)
+    change(engine, "off", repo, "9\n")
+    assert item_state(t(engine), "off") == "done"
+    assert form_output_lines([REVIEW], None) == ["The harness delegates `review` to reviewer after you report: never pass it."]
+
+
+def test_a_change_after_the_pass_expires_the_resolved_tree(engine, repo):
+    add(engine, impl("impl", next="down"), impl("down", staged=True, next="done"))
+    change(engine, "impl", repo, "1\n")
+    review(engine, "impl/review", repo, PASS)
+    engine.reply_task("t1", "why?", author="human", item="impl")
+    Run(engine, "impl", repo).report({"tests": "ok"})  # a text-only answer keeps the verdict
+    assert item_state(t(engine), "impl") == "done" and item_state(t(engine), "impl/review") == "done"
+    engine.reply_task("t1", "tweak it", author="human", item="impl")
+    change(engine, "impl", repo, "2\n")
+    assert fit(engine, "impl")["form_values"]["review"] == {"role": "reviewer"}
+    assert item_state(t(engine), "impl/review") == "ready"
+    review(engine, "impl/review", repo, PASS)
+    assert item_state(t(engine), "impl") == "done" and fit(engine, "impl")["next_chosen"] == ["down"]
+    assert not wakes(engine)
+
+
+def test_a_container_reviews_once_after_every_step(engine, repo):
+    add(engine, Item(key="feat", title="feature", role=None, next="after"),
+        impl("after", staged=True, next="done"))
+    add(engine, impl("impl-1", parent="feat", next="impl-2"),
+        impl("impl-2", parent="feat", staged=True, after=("impl-1",), next="done"))
+    change(engine, "impl-1", repo, "1\n")
+    assert "feat/review" not in items_of(t(engine)["entries"])
+    assert item_state(t(engine), "impl-2") == "ready" and item_state(t(engine), "feat") != "done"
+    change(engine, "impl-2", repo, "2\n")
+    helper = items_of(t(engine)["entries"])["feat/review"]
+    assert helper.parent == "feat" and fit(engine, "feat/review")["delegated_for"]["item"] == "impl-2"
+    assert [a["item"] for a in item_work(helper, t(engine))["after"]] == ["impl-1", "impl-2"]
+    assert item_state(t(engine), "impl-1") == "waiting" and fit(engine, "after")["state"] == "staged"
+    review(engine, "feat/review", repo, FAIL)
+    assert item_state(t(engine), "impl-2") == "ready"
+    change(engine, "impl-2", repo, "3\n")
+    review(engine, "feat/review", repo, PASS)
+    assert item_state(t(engine), "impl-1") == item_state(t(engine), "impl-2") == "done"
+    from blast.core.items import ready_containers
+    assert [c.key for c in ready_containers(t(engine))] == ["feat"]
+    engine.report_item("t1", "feat", "closed", roles=ROLES, returns={})
+    assert fit(engine, "after")["state"] == "open"
+
+
+def test_a_blocked_delegate_returns_to_the_item_and_a_dropped_one_waives(engine, repo):
+    add(engine, impl("impl", next="done"))
+    change(engine, "impl", repo, "1\n")
+    engine.block_item("t1", "impl/review", "API down")
+    assert item_state(t(engine), "impl") == "ready"
+    assert handoff_return(t(engine), "impl") == {"impl/review": {"blocked": True, "reason": "API down"}}
+    engine.retry_item("t1", "impl/review")
+    assert item_state(t(engine), "impl") == "waiting" and item_state(t(engine), "impl/review") == "ready"
+    engine.drop_items("t1", ["impl/review"], "not needed", author="human")
+    assert item_state(t(engine), "impl") == "done"
+
+
+def test_both_sides_resume_their_own_session_through_the_runner(tmp_path, repo):
+    """§6.2 through the real runner: a bounced item and a reopened delegate continue their sessions."""
+    e = bound_engine(str(tmp_path / "h"), embedder=FakeEmbedder())
+    e.declare_task(None, title="Roles", auto=True)
+    add(e, impl("impl", next="done"))
+    seen = []
+
+    def run(key, form, edit=None):
+        role = items_of(t(e)["entries"])[key].role
+        work = item_work(items_of(t(e)["entries"])[key], t(e))
+        def command(ctx):
+            seen.append((key, ctx.resume, ctx.session_id, worker_prompt(ctx)))
+            if edit:
+                (repo / "a.txt").write_text(edit)
+            return ["true"]
+
+        spec = RoleSpec(name=role, author=f"claude-{role}", command=command, timeout=60)
+        out = agent_runner.run(tmp_path / "h", TEST_PROJECT,
+                               RunAssignment(task="t1", cwd=str(repo), work=work, item=key), spec,
+                               popen=lambda *a, **kw: subprocess.Popen(["echo", "{}"], **kw))
+        assert out["outcome"] == "ok", out
+        started = [r for r in t(e)["entries"] if r.get("action") == "AGENT_STARTED"][-1]
+        e.report_item("t1", key, "done", roles=ROLES, form=dict(form))
+        return started
+
+    run("impl", {"tests": "ok"}, edit="1\n")
+    run("impl/review", FAIL)
+    third = run("impl", {"tests": "ok"}, edit="2\n")
+    fourth = run("impl/review", PASS)
+    assert [(k, resumed) for k, resumed, _, _ in seen] == [
+        ("impl", False), ("impl/review", False), ("impl", True), ("impl/review", True)]
+    assert seen[2][2] == seen[0][2] and seen[3][2] == seen[1][2]
+    assert "<handoff_return>" in seen[2][3] and '"findings": "bug"' in seen[2][3]
+    assert "<handoff_return>" in seen[3][3] and "reported again" in seen[3][3]
+    assert third["work"]["handoff"] == ["impl/review"] and fourth["work"]["handoff"] == ["impl"]
+    assert item_state(t(e), "impl") == "done" and fit(e, "impl")["attempts"] == 1
+    assert replay(t(e)["entries"]) == fold(t(e)["entries"] + t(e)["patches"])

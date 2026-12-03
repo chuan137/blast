@@ -12,7 +12,10 @@ import re
 from dataclasses import dataclass, field, fields as dc_fields, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-FIELD_TYPES = ("text", "choice", "number", "ref", "boolean")
+FIELD_TYPES = ("text", "choice", "number", "ref", "boolean", "role")
+# ``role``: a field another role resolves; the harness delegates it (docs/design/form-role-fields.md)
+ROLE = "role"
+ROLE_WHEN = (None, "has_diff")
 # A field's ``type`` may instead be a union: a list of variants ``{base: {constraint: arg}}``, e.g.
 # ``[{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]``. A value matches the variant of its
 # shape (text: a string; file: ``{"type": "file", "value": path}``) whose constraints all hold.
@@ -109,6 +112,9 @@ class Field:
     value: Any = None
     matches: Optional[str] = None  # the field of the same form whose non-empty value this one repeats
     equals: Any = None  # the only value a report accepts
+    role: Optional[str] = None  # role fields: the role that resolves it
+    when: Optional[str] = None  # role fields: None (always) or "has_diff"
+    max_rounds: int = 5  # role fields: halting verdicts before the item blocks
 
     def __post_init__(self) -> None:
         if not re.match(r"^[a-z][a-z0-9_]*$", self.name or ""):
@@ -124,6 +130,17 @@ class Field:
             raise ValueError(f"field {self.name!r}: type must be one of {', '.join(FIELD_TYPES)}, got {self.type!r}")
         if self.fill not in FILLERS:
             raise ValueError(f"field {self.name!r}: fill must be one of {', '.join(FILLERS)}, got {self.fill!r}")
+        if self.type == ROLE:
+            if not isinstance(self.role, str) or not self.role or self.role == "none":
+                raise ValueError(f"role field {self.name!r} needs a role")
+            if self.when not in ROLE_WHEN:
+                raise ValueError(f"field {self.name!r}: when must be has_diff, got {self.when!r}")
+            if isinstance(self.max_rounds, bool) or not isinstance(self.max_rounds, int) or self.max_rounds < 1:
+                raise ValueError(f"field {self.name!r}: max_rounds must be a positive integer")
+            if self.required or self.multi or self.fill != "agent":
+                raise ValueError(f"role field {self.name!r} takes no required, multi or fill")
+        elif self.role is not None or self.when is not None or self.max_rounds != 5:
+            raise ValueError(f"field {self.name!r}: only role fields have role/when/max_rounds")
         if self.type == "choice":
             if not self.options:
                 raise ValueError(f"choice field {self.name!r} needs options")
@@ -491,7 +508,8 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
     by_name = {f.name: f for f in flds}
     errors: List[str] = _unknown_matches(flds)
     warnings: List[str] = []
-    form: Dict[str, Any] = {f.name: f.value for f in flds if f.value is not None}
+    form: Dict[str, Any] = {f.name: f.value for f in flds
+                            if f.value is not None and (f.type != ROLE or filler == "creator")}
     bad: set = set()
     for name, v in values.items():
         f = by_name.get(name)
@@ -501,6 +519,17 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
             continue
         if f is None:
             errors.append(f"{name}: not a field of this form")
+            continue
+        if f.type == ROLE:
+            if filler != "creator":
+                errors.append(f"field {name!r} is resolved by role {f.role!r}, not filled directly")
+            elif v is None:
+                form[name] = {ROLE: None}  # switched off for this item
+            elif (isinstance(v, Mapping) and set(v) == {ROLE}
+                  and (v[ROLE] is None or (isinstance(v[ROLE], str) and v[ROLE] not in ("", "none")))):
+                form[name] = dict(v)
+            else:
+                errors.append(f'{name}: a creator prefills null or {{"role": "<role>"}}, got {v!r}')
             continue
         if _empty(v):
             bad.discard(name)
@@ -571,7 +600,7 @@ def apply_form_defaults(fields: Sequence[Field], defaults: Optional[Mapping[str,
 
 def locked_inputs(fields: Sequence[Field]) -> List[Dict[str, Any]]:
     """The input half of a form: every creator or agent field that already has a value, as ``to_dict()``."""
-    return [f.to_dict() for f in fields if f.fill != "person" and not _empty(f.value)]
+    return [f.to_dict() for f in fields if f.fill != "person" and f.type != ROLE and not _empty(f.value)]
 
 
 Next = Union[None, str, List[str]]

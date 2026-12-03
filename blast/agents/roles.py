@@ -38,6 +38,7 @@ from ..core.projects import project_env, project_form_defaults
 from ..core.items import COMMENT, TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.items import DEFAULT_PLAN_LIMITS, PlanLimits, limits_for_roles
+from ..core.runs import RUN_ID_ENV
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
@@ -92,7 +93,7 @@ PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
 # Set per run, never inherited: a run started from inside another run gets its own item (or none).
 # The second name is a retired variable, stripped only so a stale one in the caller's environment
 # is never passed on to a child.
-RUN_ENV = ("BLAST_ITEM", "BLAST_STEP", TURN_ENV)
+RUN_ENV = ("BLAST_ITEM", "BLAST_STEP", TURN_ENV, RUN_ID_ENV)
 
 
 def _blast_bin_dir() -> Optional[str]:

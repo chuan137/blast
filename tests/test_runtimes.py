@@ -7,6 +7,7 @@ through the adapter as through them, and ``parse_result`` must read output as ``
 import json
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -17,7 +18,7 @@ from blast.agents import roles, runner
 from blast.agents.runner import RunContext, _wait
 from blast.agents.runtimes import CLAUDE, CLAUDE_MODELS, ISOLATION, ClaudeRuntime, runtime_for
 from blast.agents.skills import role_plugin, skill_settings
-from fakes import reviewer_spec
+from fakes import reviewer_spec, role_spec
 
 LEGACY_ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]
 
@@ -97,8 +98,8 @@ def _ctx(role: str, work: dict, *, resume: bool, model: Optional[str] = None) ->
                       work=work, session_id="sid", resume=resume, model=model, item="step")
 
 
-SPECS = {PLANNER: roles.planner_spec, EXPLORER: roles.explorer_spec, IMPLEMENTER: roles.implementer_spec,
-         CHAIR: roles.chair_spec, DISCUSSANT: roles.discussant_spec, REVIEWER: reviewer_spec}
+SPECS = {**{r: partial(role_spec, r) for r in (PLANNER, EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)},
+         REVIEWER: reviewer_spec}
 
 
 def _cases():

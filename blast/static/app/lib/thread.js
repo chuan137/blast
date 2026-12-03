@@ -211,7 +211,7 @@ export function itemThread(task, key) {
       const label = e.action === 'RETRY' ? who + (commentRetry ? " retried the agent's answer" : ' retried the item')
         : e.action === 'DROP' ? who + ' dropped the item' : who + ' ' + String(e.action).toLowerCase();
       blocks.push({ kind: 'event', seq: e.seq, e: e, label: label, text: String(e.prompt || summaryText(e.summary)).trim() });
-    } else if (e.action !== 'YIELD') {   // YIELD is shown via its child items
+    } else if (e.action !== 'YIELD' && e.action !== 'DELEGATE') {   // YIELD is shown via its child items
       blocks.push({ kind: 'record', seq: e.seq, e: e });
     }
   });
@@ -271,9 +271,12 @@ export function itemThread(task, key) {
   childItems.forEach(function(c) {
     const rec = allEntries.find(function(e) { return e.action === 'ITEM' && e.key === c.key; });
     const startEv = !rec ? allEvents.find(function(e) { return e.action === 'AGENT_STARTED' && e.item === c.key; }) : null;
-    const seq = rec && typeof rec.seq === 'number' ? rec.seq
+    // a delegate reruns under one key: its card sits at the latest round that (re)opened it
+    const round = allEntries.filter(function(e) { return e.action === 'DELEGATE' && e.item === c.key && e.delegated_for; }).pop();
+    const seq = round && typeof round.seq === 'number' ? round.seq
+      : rec && typeof rec.seq === 'number' ? rec.seq
       : startEv && typeof startEv.seq === 'number' ? startEv.seq : Number.MAX_SAFE_INTEGER;
-    const ts = (rec && rec.timestamp) || (startEv && startEv.timestamp) || c.added_at || 0;
+    const ts = (round && round.timestamp) || (rec && rec.timestamp) || (startEv && startEv.timestamp) || c.added_at || 0;
     discussionBlocks.push({ kind: 'child', seq: seq, ts: ts, item: c });
   });
   if (childItems.length) {

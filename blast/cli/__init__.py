@@ -108,7 +108,7 @@ from ..core.common import (
     validate_constraints, validate_goal, validate_summary, validate_title,
 )
 from ..core.forms import FormSpec, accepts_file, default_template_for, file_value, text_too_long, type_label
-from ..core.runs import pair_runs
+from ..core.runs import RUN_ID_ENV, pair_runs
 from ..core.common import TASK_APPROVE_MODES
 from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, TIERS
 from ..core.items import (
@@ -324,6 +324,13 @@ def _flag(t: Dict[str, Any]) -> str:
     if t["run"] == "closed":
         return t["outcome"] or "closed"
     return "blocked" if blocked_items(t) else t["run"]
+
+
+def _agent_run() -> Optional[Dict[str, Optional[str]]]:
+    """The agent run this process belongs to (None for a person): what the engine's report, block
+    and yield check their target item against."""
+    run_id, item = os.environ.get(RUN_ID_ENV), os.environ.get("BLAST_ITEM")
+    return {"run_id": run_id, "item": item} if run_id or item else None
 
 
 def _roles(eng: Optional[BlastEngine] = None) -> Dict[str, RoleTraits]:
@@ -1092,7 +1099,7 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     nxt = next_step(t, None, key)
     fields = _item_fields(t, item, templates=templates)
     records = [e for e in t["entries"]
-               if e.get("action") in _ITEM_RECORDS | {"YIELD"} and key in _record_keys(e)]
+               if e.get("action") in _ITEM_RECORDS | {"YIELD", "DELEGATE"} and key in _record_keys(e)]
     prompt_run, prompt_ref, prompt = _recorded_prompt(eng, t["entries"], key)
     if args.json:
         print(json.dumps({"task": tid, "item": key, "state": state, "directs": directs, "work": work,
@@ -1577,7 +1584,7 @@ FORM_ITEM_FIELDS = ITEM_FIELDS
 
 
 def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> List[Dict[str, Any]]:
-    """--items (or --add, --child): a JSON array of item objects, inline, from a file (a path or @path), or "-" for
+    """--items (or --child): a JSON array of item objects, inline, from a file (a path or @path), or "-" for
     stdin. Only the fields allowed by ``fields`` are accepted."""
     if value == "-" or value.startswith("@") or value.lstrip().startswith(("[", "{")):
         raw = _text(value)
@@ -1835,7 +1842,7 @@ def cmd_yield(args, eng):
     _check_available(items, roles, eng)
     keys = eng.yield_items(tid, key, items, roles=roles,
                            summary=_summary(_text(args.summary), args.point, required=False),
-                           author=_author(args))
+                           author=_author(args), agent_run=_agent_run())
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"yielded: {', '.join(keys)}; end the run now: you resume in this session with their forms."], item=key)
 
@@ -1900,7 +1907,7 @@ def _ask_person(args, eng, tid: str, key: str, question: str, fields: Optional[L
     if fields:
         child.pop("template")
         child["form"] = FormSpec.custom_wire(fields)
-    keys = eng.yield_items(tid, key, [child], roles=_roles(eng), author=_author(args))
+    keys = eng.yield_items(tid, key, [child], roles=_roles(eng), author=_author(args), agent_run=_agent_run())
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"asked a person: {keys[0]}; end the run now: you resume in this session with their answer."], item=key)
 
@@ -1998,7 +2005,8 @@ def cmd_report(args, eng):
         reason = _text(args.reason) or ""
         if not reason.strip():
             raise CliError("--blocked needs --reason: why the item's success criterion cannot be met")
-        eid = eng.block_item(tid, key, _summary(reason, args.point, what="--reason"), author=_author(args))
+        eid = eng.block_item(tid, key, _summary(reason, args.point, what="--reason"), author=_author(args),
+                             agent_run=_agent_run())
         _wrote(args, eng, tid, eid, item=key)
         return
     if args.reason is not None:
@@ -2012,11 +2020,7 @@ def cmd_report(args, eng):
         raise CliError("--learning and --learnings go with --close")
     cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     roles = _roles(eng)
-    if args.items is not None and args.add is not None:
-        raise CliError("--items and --add are exclusive: --items is a director's, --add a worker's new siblings")
     items = _items_arg(args.items) if args.items is not None else None
-    if args.add is not None:
-        items = _items_arg(args.add, FORM_ITEM_FIELDS, "--add")
     if items:
         _check_available(items, roles, eng)
     _warn_duplicate(eng, tid, summary)
@@ -2035,7 +2039,7 @@ def cmd_report(args, eng):
                               retry=_split_ids(args.retry), close=close, refs=_refs(eng, args.ref),
                               author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
                               else _author(args), before_write=attach,
-                              form=form or None, next_=_next_arg(args.next))
+                              form=form or None, next_=_next_arg(args.next), agent_run=_agent_run())
     except BaseException:
         _unattach(eng, copied)
         raise
@@ -3025,11 +3029,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="fill a field of the item's form (repeatable); NAME=- reads stdin, NAME=@FILE a file, both "
                          "verbatim; long text for a field that takes a file is saved under refs/ by itself")
     sp.add_argument("--form-json", metavar="JSON|@FILE|-", help="the form as a JSON object {field: value}")
-    sp.add_argument("--next", help="which sibling runs next: a key, keys separated by commas, `done`, or '' for nobody "
-                                   "(default: the creator's prefilled next)")
-    sp.add_argument("--add", metavar="JSON|FILE|-",
-                    help="new sibling items for the route (a JSON array: key, title, goal, constraints, refs, role, after, next, "
-                         "template, form, staged, ...); they stay staged until a next names them")
+    sp.add_argument("--next", help="director only (or a person on a human item): which sibling runs next: a key, "
+                                   "keys separated by commas, `done`, or '' for nobody (default: the creator's prefilled next)")
     sp.add_argument("--ask", metavar="QUESTION",
                     help="(older; prefer `blast bb ask`) a person's decision would unblock the item: yield a human item with this question; "
                          "the person answers it with a REPORT and this item runs again resuming this session (text, -, or @file)")

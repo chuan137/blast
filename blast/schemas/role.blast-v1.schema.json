@@ -41,6 +41,7 @@
     "resume_within": {"type": "number", "minimum": 0},
     "directs": {"type": ["string", "null"]},
     "author": {"type": "string"},
+    "yields_to": {"type": "array", "items": {"type": "string", "minLength": 1}},
     "form": {
       "anyOf": [
         {"type": "array", "items": {"type": "object"}},

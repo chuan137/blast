@@ -2,19 +2,23 @@
 `claude -p` of the asking role, read-only, and a Stop hook that owes nothing for a `human` item."""
 import io
 import json
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from blast.agents import EXPLORER, PLANNER
-from blast.agents.roles import (COMMENT_ALLOWED, COMMENT_BUDGET_USD, explorer_spec, implementer_spec,
-                                planner_spec)
+from blast.agents.roles import COMMENT_ALLOWED, COMMENT_BUDGET_USD
 from blast.agents.runner import RunContext
 from blast.core.items import HUMAN_ROLE, Item, RoleTraits
 from blast.core.projects import add_root
 from blast.harness.hooks import hook_stop, item_owed
 from blast.agents.runtimes import ISOLATION
-from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec, role_spec
+
+planner_spec = partial(role_spec, PLANNER)
+explorer_spec = partial(role_spec, EXPLORER)
+implementer_spec = partial(role_spec, "implementer")
 
 ROLES = {EXPLORER: RoleTraits(), PLANNER: RoleTraits(directs="planned"), HUMAN_ROLE: RoleTraits()}
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from blast.agents import EXPLORER, PLANNER
+from blast.agents import EXPLORER, IMPLEMENTER, PLANNER
 from blast.agents import runner as agent_runner
 from blast.agents.roles import (
     EXPLORER_ALLOWED,
@@ -206,6 +206,8 @@ def test_item_runs_carry_blast_item_and_not_blast_step(monkeypatch):
     assert env["BLAST_ITEM"] == "a" and env["BLAST_TASK"] == "t3"
     assert "BLAST_STEP" not in env and "BLAST_STEP" not in planner_spec().env(c)
     assert "BLAST_ITEM" not in role_env(ctx(EXPLORER, "t3", {"kind": "comment"}))
+    monkeypatch.setenv("BLAST_RUN_ID", "t1#1")  # the parent run's id: the runner sets the child's own
+    assert "BLAST_RUN_ID" not in role_env(c)
 
 
 def test_no_agent_prompt_points_at_the_plan_protocol():
@@ -238,7 +240,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
         sys_prompt = flag(spec.command(c), "--append-system-prompt")
         for tag in ("<identity>", f'<role_instructions role="{role}">', "<worker_protocol>", "<board_protocol>", "## Environment and Rules"):
             assert tag in sys_prompt, (role, tag)
-        for flag_name in ("--summary", "--field", "--form-json", "--next", "--attach", "blast bb yield",
+        for flag_name in ("--summary", "--field", "--form-json", "--attach", "blast bb yield",
                           "blast bb ask", "--blocked"):
             assert flag_name in sys_prompt, (role, flag_name)
         for other in all_workers - allowed_mentions[role]:

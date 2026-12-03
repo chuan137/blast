@@ -302,15 +302,15 @@ def test_a_retried_review_answers_its_challenge():
     board = (Board().item("a").item("review", role="reviewer", after=["a"]).report("a")
              .verdict("review", "CHALLENGE", "criterion not met"))
     board.add("RETRY", item="review", summary="retry review")
-    assert challenges(board.entries) == []  # the retry answers it: a re-review is pending
+    assert challenges(board.task) == []  # the retry answers it: a re-review is pending
 
 
 def test_challenges_follow_custom_halt_rules():
     from blast.harness.handlers import challenges
     board = Board().item("audit")
     board.add("REPORT", item="audit", summary={"title": "leak", "points": []}, form={"risk": "critical"})
-    assert challenges(board.entries, {"risk": ("critical",)}) == [{"item": "audit", "summary": "leak"}]
-    assert challenges(board.entries) == []
+    assert challenges(board.task, {"risk": ("critical",)}) == [{"item": "audit", "summary": "leak"}]
+    assert challenges(board.task) == []
 
 
 # -- branch-level wake: unrouted_stops / on_route_stop (branch-routing-and-waterfall.md §3.3B) -------

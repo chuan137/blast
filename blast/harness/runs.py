@@ -31,7 +31,7 @@ def is_reply_turn(started: Dict[str, Any]) -> bool:
     """An AGENT_STARTED of a reply turn: ``work.reply`` (the HUMAN_REPLY id); or ``work.yielded``, the resume of an item after its
     yield (docs/design/work-item-forms.md §3.3): no attempt either."""
     work = started.get("work") or {}
-    return bool(work.get("reply")) or work.get("yielded") is not None
+    return bool(work.get("reply")) or work.get("yielded") is not None or work.get("handoff") is not None
 
 
 def _count_non_billing_starts(entries: Sequence[Dict[str, Any]],

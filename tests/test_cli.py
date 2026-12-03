@@ -368,7 +368,7 @@ def test_report_takes_item_from_flag_and_needs_one(run, engine):
     assert code == 2 and "pass --item KEY" in err and "$BLAST_ITEM" in err
     with pytest.raises(SystemExit):  # --step (and $BLAST_STEP) are gone
         run("bb", "report", "--step", "a", "--summary", "Done.")
-    code, _, err = run("bb", "report", "--item", "b", "--summary", "B done.", "--field", "findings=B ok", item="a")
+    code, _, err = run("bb", "report", "--item", "b", "--summary", "B done.", "--field", "findings=B ok")
     assert code == 0, err
     assert _state(engine, "b") == "done" and _state(engine, "a") == "ready"
     code, _, err = run("bb", "report", "--item", "zz", "--summary", "x")
@@ -1377,7 +1377,7 @@ def test_next_step_on_a_resolved_worktree_task_depends_on_the_merge_record():
     assert "uncommitted" not in hint and "commit there" not in hint
 
 
-# -- forms: report --field/--next/--add, yield, ask, reply --mode (docs/design/work-item-forms.md) ---------
+# -- forms: report --field, yield, ask, reply --mode (docs/design/work-item-forms.md) ---------
 
 def _form_task(engine, *items):
     engine.declare_task(None, title="Forms", auto=True)
@@ -1396,15 +1396,15 @@ def test_report_fills_the_form_with_fields_and_json_and_takes_next(run, engine):
     assert rep["form"]["verdict"] == "pass" and rep["form"]["findings"] == "none"
 
 
-def test_report_next_overrides_and_add_creates_staged_siblings(run, engine):
+def test_a_worker_report_takes_no_next_and_no_add(run, engine):
     _form_task(engine, Item("rev", "Review", "reviewer", template="reviewer", next={"pass": "merge", "fail": None}),
                Item("merge", "Merge", "explorer", staged=True, next="done"))
-    # the fix routes back to merge, so merge stays reachable (staged), not auto-dropped
-    add = json.dumps([{"key": "fix", "title": "Fix the lock", "role": "explorer", "next": "merge"}])
-    code, _, err = run("bb", "report", "--summary", "Needs a fix.", "--field", "verdict=fail", "--add", add,
-                       "--next", "fix", item="rev")
-    assert code == 0, err
-    assert _state(engine, "fix") == "ready" and _state(engine, "merge") == "staged"
+    argv = ("bb", "report", "--summary", "Needs a fix.", "--field", "verdict=fail")
+    code, _, err = run(*argv, "--next", "merge", item="rev")
+    assert code == 3 and "does not direct" in err, err
+    with pytest.raises(SystemExit):
+        run(*argv, "--add", "[]", item="rev")
+    assert _state(engine, "rev") == "ready"
 
 
 def test_report_warns_when_the_summary_repeats_the_title(run, engine):
@@ -1509,7 +1509,7 @@ def test_show_prints_each_steps_diff_and_the_task_total(run, engine):
     sid = engine.start_run("t1", "explorer", lambda started, active: {"pid": 0}, timeout=60, item="a")["id"]
     engine.finish_run("t1", sid, "ok", data={"git": {"files": [{"path": "a.py", "status": "modified", "added": 5, "deleted": 2}],
                                                     "added": 5, "deleted": 2, "diff_ref": "refs/t1/a.diff"}})
-    run("bb", "report", "--summary", "A is faster.", "--field", "findings=2x", item="a")
+    run("bb", "report", "--item", "a", "--summary", "A is faster.", "--field", "findings=2x")
     code, out, err = run("bb", "show", item="b")
     assert code == 0, err
     assert "    A is faster.\n    diff: refs/t1/a.diff (1 file, +5/-2)\n" in out

@@ -1,6 +1,6 @@
 # Form `role` 字段驱动与统一流转规则
 
-状态：设计稿，待开工（2026-12-03，对照 `400e70b`）。  
+状态：已实现（t101，2026-12-03；设计对照 `400e70b`）。  
 相关：[work-item-forms.md](work-item-forms.md)（§2–§4）、[form-contracts-and-lang.md](form-contracts-and-lang.md)、[turn-continuations.md](turn-continuations.md)、[branch-routing-and-waterfall.md](branch-routing-and-waterfall.md)、[interactive-planner.md](interactive-planner.md)、[fleet-config.md](fleet-config.md)。
 
 ---
@@ -174,8 +174,8 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
 
 ### 3.6 Prompts 精简同步
 
-- **`implementer`**（同步 `blast/fleets/coding/roles/prompts/implementer.md` 与 `blast/prompts/implementer/ROLE.md`）：无需新增复杂自审 Skill；仅说明正常跑 `blast bb test run` 并 `report` 即可（Harness 自动送审 `review` 字段），若因审查未过被 `--resume` 唤醒，按 `<handoff_return>` 中的 `findings` 修复后重新测试并 `report`。
-- **`planner`**（同步 `blast/fleets/coding/roles/prompts/planner.md` 与 `blast/prompts/planner/ROLE.md`）：
+- **`implementer`**（`blast/fleets/coding/roles/prompts/implementer.md`，唯一一份）：无需新增复杂自审 Skill；仅说明正常跑 `blast bb test run` 并 `report` 即可（Harness 自动送审 `review` 字段），若因审查未过被 `--resume` 唤醒，按 `<handoff_return>` 中的 `findings` 修复后重新测试并 `report`。
+- **`planner`**（`blast/fleets/coding/roles/prompts/planner.md`，唯一一份）：
   - **一步一审**：独立目标直接建顶层 `implementer`（`next: "done"` 或下一个目标，自带 `impl/review`，全 `done` 才走下一条）；
   - **多步连发合并尾审（如 `impl-1 -> impl-2`）**：放进同一个 `role: null` container（`feat`），无需手写 `review: null`——容器内规划步骤全部交卷后自动统一拉起一次 `feat/review`，全 `done` 后容器收尾放行下一条；
   - 仅在需显式免审或替换审查角色时，使用 `"form": {"review": null}` / `{"review": {"role": "..."}}`；保留跨 container 的顶层集成 `reviewer`。

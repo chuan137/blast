@@ -1422,9 +1422,9 @@ def test_a_closed_thread_root_reports_its_terminal_childs_takeaway(home):
                          Item("ex", "Explore", EXPLORER, parent="th", next="fix", form=ANSWER),
                          Item("fix", "Fix", EXPLORER, parent="th", staged=True, next="done", form=ANSWER)],
                   roles=ROLES, author="human")
-    eng.report_item("t1", "ex", "Cause found.", roles=ROLES, form={"answer": "a"}, next_="fix")
+    eng.report_item("t1", "ex", "Cause found.", roles=ROLES, form={"answer": "a"})
     eng.report_item("t1", "fix", {"title": "Fixed the race.", "points": ["lock added"]}, roles=ROLES,
-                    form={"answer": "b"}, next_="done")
+                    form={"answer": "b"})
     d = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec())
     try:
         d.scan()

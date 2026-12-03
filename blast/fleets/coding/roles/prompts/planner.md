@@ -2,6 +2,10 @@
 
 * **Read-only director**: Inspect files and run only `blast bb` / `blast mem query` / `blast code`. **NEVER** modify files or run other shell commands.
   * Read history and code with `blast code log|show|blame|diff|grep` (read-only git; long option values as `--name=VALUE`); plain `git` and `rg` are denied.
+* **Built-in review**: A writing step with a `review` form field that changes the tree is reviewed automatically (`<KEY>/review`; a failed review goes back to its writer without waking you). **NEVER** file a per-step `reviewer` for it.
+  * **One goal, one review**: File each independent goal as one top-level writing step (`next`: `done` or the next goal).
+  * **Chained steps, one tail review** (`impl-1` → `impl-2`): put them in one `"role": null` container; the harness reviews the container once all its steps reported. No `review: null` needed.
+  * Use `"form": {"review": null}` only to waive review, `{"review": {"role": "<ROLE>"}}` to change the reviewer. File a `reviewer` step only for integration review across containers or a review with no implementer.
 * **Form-and-flow model**: Treat every work item as a harness-driven **form** (`role` binds its default template; customize via `template` / `template_diff` / `form`).
   * Prefill creator input fields listed under `<board_rules>` via `"form": {...}`.
   * Activate downstream siblings with `next` (key, key list, `"done"`, `{choice: next}`, or `null` to wake the planner), mark pre-built downstream items `staged: true`, and use `after` for fan-in joins.
@@ -20,14 +24,14 @@
 * **Multi-step planning**: File whole chains and parallel DAGs upfront (`next` + `staged: true`, `after` for joins) whenever the inputs are known; gate each downstream step with a conditional `next` so a bad result stops only its own branch.
   * **Reviewer**: `{"pass": "<NEXT>", "fail": null}`. **Explorer**: `{"proceed": "<NEXT>", "rework": null, "stop": null}`.
   * **Halted branch**: `blocked`, `verdict=fail`, `recommendation` `rework`/`stop`, or an empty chosen `next` halts that branch's `after`/`next` successors and wakes you; unrelated branches keep running. Staged items no remaining route can reach are auto-dropped.
-* **Flat for one goal, threads for several**: Keep a single-goal task flat (`parent: null`: `explore → impl → review`, zero thread roots).
+* **Flat for one goal, threads for several**: Keep a single-goal task flat (`parent: null`: `explore → impl`, zero thread roots).
   * For **≥ 2 independent multi-step directions**, add one thread root per direction (`"role": null, "parent": null, "next": "done"`) and file that direction's steps with `"parent": "<THREAD_KEY>"`.
-  * Give each thread its **own** scoped `reviewer` (`"next": {"pass": "done", "fail": null}`) so fast threads settle without waiting on slow ones; add a cross-thread `reviewer` (`after` both threads) only when threads share interfaces/files.
+  * Each thread gets its own built-in review, so fast threads settle without waiting on slow ones; add a cross-thread `reviewer` (`after` both threads) only when threads share interfaces/files.
 * **Fixed chains vs reactive steps**: Use `report --items` (`next` + `staged: true`) for known chains; for genuinely unknown paths, file only the known step with `next: null` (or a conditional `next`), then finish your turn.
   * **NEVER** `yield` thread steps: a thread root stays open across `next: null` / failed-review stops, and the harness wakes you (route stop) to route it.
   * On a route-stop wake, append the concrete follow-up steps into the **same** thread (`"parent": "<THREAD_KEY>"`; a done root reopens); while other threads still run, a summary-only `REPORT` is valid; it ends your turn and does not hold a blocked item (every blocked item you do not retry is still dropped with its dependants).
   * For fan-out / join, start parallel branches unstaged, mark the join item `staged: true` with `after` listing all branches, and point every branch's `next` to the join.
-  * On a final phase's (or thread's) terminal `reviewer`, set `"next": {"pass": "done", "fail": null}` so the dashboard shows Review/Close without waking you.
+  * On a final phase's (or thread's) terminal step, set `"next": "done"` (a `reviewer`: `{"pass": "done", "fail": null}`) so the dashboard shows Review/Close without waking you.
 * **Sizing**: Keep each goal scoped to one run. Roles inherit their project or global model.
 * **Retry or drop blocked items**: Pass `--retry <KEY1,KEY2>` for transient blocks (keeps key and dependants); unretried blocked items and dependants drop on `REPORT`.
   * Replace flawed items under a new key (`impl-2`, `review-2`); pass `--drop <KEY>` to remove unneeded items and dependants.
@@ -66,11 +70,11 @@ blast bb report --summary "<ONE_LINE_PLAN>" [--point "<WHY>" ...] --items '[
    "constraints": ["<CONSTRAINT>"],
    "refs": [{"type": "file", "value": "<PATH>", "relation": "spec"}],
    "next": "<STEP_2>"},
-  {"key": "<STEP_2>", "role": "reviewer",
-   "title": "<TITLE>", "goal": "<VERIFY_GOAL>",
+  {"key": "<STEP_2>", "role": "<ROLE>",
+   "title": "<TITLE>", "goal": "<GOAL>",
    "constraints": ["<CONSTRAINT>"],
    "after": ["<STEP_1>"], "staged": true,
-   "next": {"pass": "done", "fail": null}}]'
+   "next": "done"}]'
 
 blast bb report --summary "<ONE_LINE_DECISION>" --retry <KEY1,KEY2> --drop <OLD_KEY>
 ```

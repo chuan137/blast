@@ -1,5 +1,10 @@
 export const isFileValue = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && v.type === 'file' && typeof v.value === 'string';
-export const showVal = (v) => Array.isArray(v) ? v.map(showVal).join(', ') : isFileValue(v) ? v.value : typeof v === 'object' && v ? JSON.stringify(v) : String(v);
+// A `type: role` field's value: pending {role}, or resolved {role, item, report, tree, ...the delegate's core fields}.
+const isRoleValue = (v) => !!v && typeof v === 'object' && typeof v.role === 'string'
+  && (Object.keys(v).length === 1 || (typeof v.item === 'string' && typeof v.report === 'string'));
+const showRole = (v) => !v.item ? v.role + ' (pending)'
+  : [v.item].concat(Object.keys(v).filter((k) => !['role', 'item', 'report', 'tree'].includes(k)).map((k) => showVal(v[k]))).join(' · ');
+export const showVal = (v) => Array.isArray(v) ? v.map(showVal).join(', ') : isFileValue(v) ? v.value : isRoleValue(v) ? showRole(v) : typeof v === 'object' && v ? JSON.stringify(v) : String(v);
 export const isEmpty = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
 export const isLocked = (f) => f.locked !== undefined ? !!f.locked : f.fill === 'creator';
 export const isShort = (v, limit = 40) => showVal(v).length <= limit && !showVal(v).includes('\n');

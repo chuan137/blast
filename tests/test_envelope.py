@@ -120,7 +120,7 @@ def test_a_dropped_child_does_not_hold_the_parent(engine):
 def test_a_role_less_container_is_ready_for_the_harness_not_an_agent(engine):
     task(engine, it("grp", role=None), it("c", parent="grp", next="done"))
     assert keys_ready(engine) == ["c"] and ready_containers(t(engine)) == []
-    engine.report_item("t1", "c", "ok", roles=ROLES, next_="done")
+    engine.report_item("t1", "c", "ok", roles=ROLES)
     assert keys_ready(engine) == []
     assert [i.key for i in ready_containers(t(engine))] == ["grp"]
     assert not board(t(engine)).on_person("grp")
@@ -137,7 +137,7 @@ def test_a_thread_root_stays_open_across_a_reactive_stop_until_a_follow_up_ends_
     engine.add_items("t1", [it("fix", parent="th", next="done")], roles=ROLES)
     assert thread_stops(t(engine), "th") == []                                    # the follow-up routes it
     assert ready_containers(t(engine)) == []                                      # fix still runs
-    engine.report_item("t1", "fix", "fixed", roles=ROLES, next_="done")
+    engine.report_item("t1", "fix", "fixed", roles=ROLES)
     assert [i.key for i in ready_containers(t(engine))] == ["th"]
 
 
@@ -149,14 +149,14 @@ def test_a_thread_root_stays_open_after_a_failed_review(engine):
     engine.add_items("t1", [it("fix", parent="th", next="rv2"),
                             it("rv2", role="reviewer", parent="th", staged=True,
                                next={"pass": "done", "fail": None})], roles=ROLES)
-    engine.report_item("t1", "fix", "fixed", roles=ROLES, next_="rv2")
+    engine.report_item("t1", "fix", "fixed", roles=ROLES)
     engine.report_item("t1", "rv2", "clean", roles=ROLES, form={"verdict": "pass", "findings": "x"})
     assert [i.key for i in ready_containers(t(engine))] == ["th"]
 
 
 def test_a_thread_root_with_a_blocked_step_does_not_close(engine):
     task(engine, it("th", role=None), it("a", parent="th", next="done"), it("b", parent="th", next="done"))
-    engine.report_item("t1", "a", "ok", roles=ROLES, next_="done")
+    engine.report_item("t1", "a", "ok", roles=ROLES)
     engine.block_item("t1", "b", "stuck")
     assert ready_containers(t(engine)) == []
 
@@ -165,14 +165,14 @@ def test_a_step_under_a_thread_root_may_say_done_and_reopens_a_done_root(engine)
     task(engine, it("th", role=None), it("x", parent="th", next="done"))
     creator = Item(key="x", title="x", role="explorer", next=None)          # no done in its prefill
     assert [i.key for i in check(engine, it("y", parent="th", next="done"), creator=creator)] == ["y"]
-    engine.report_item("t1", "x", "ok", roles=ROLES, next_="done")
+    engine.report_item("t1", "x", "ok", roles=ROLES)
     engine.report_item("t1", "th", "closed", roles=ROLES)                   # what the harness does
     assert state(engine, "th") == "done"
     engine.add_items("t1", [it("more", parent="th", next="done")], roles=ROLES)
     assert state(engine, "th") != "done" and stored_state(fold(
         t(engine)["entries"] + t(engine)["patches"])["th"]) == "open"
     assert ready_containers(t(engine)) == []                                # until the new chain is done
-    engine.report_item("t1", "more", "ok", roles=ROLES, next_="done")
+    engine.report_item("t1", "more", "ok", roles=ROLES)
     assert [i.key for i in ready_containers(t(engine))] == ["th"]
 
 
@@ -392,20 +392,20 @@ def test_a_template_diff_changes_the_schema(engine):
         engine.report_item("t1", "a", "x", roles=ROLES, form={"findings": "f", "refs": ["a"]})
 
 
-def test_explicit_next_overrides_the_prefill_and_may_clear_it(engine):
-    task(engine, it("a", next="b"), it("b", staged=True), it("c", staged=True))
+def test_a_persons_next_overrides_the_prefill_and_may_clear_it(engine):
+    task(engine, it("a", "human", next="b"), it("b", staged=True), it("c", staged=True))
     engine.report_item("t1", "a", "ok", roles=ROLES, next_="c")
     f = fold(t(engine)["entries"] + t(engine)["patches"])
     assert (f["b"]["state"], f["c"]["state"]) == ("dropped", "open")  # the branch not taken is dropped
     engine.declare_task(None, title="Second")
-    engine.add_items("t2", [it("a", next="b"), it("b", staged=True)], roles=ROLES)
+    engine.add_items("t2", [it("a", "human", next="b"), it("b", staged=True)], roles=ROLES)
     engine.report_item("t2", "a", "ok", roles=ROLES, next_="")
     f2 = fold(engine.get_blackboard_state("t2")["entries"] + engine.get_blackboard_state("t2")["patches"])
     assert f2["a"].get("next_chosen") is None and f2["b"]["state"] == "dropped"
 
 
 def test_report_next_must_be_a_forward_sibling(engine):
-    task(engine, it("g", role=None), it("a", parent="g", next="b"), it("b", parent="g", staged=True),
+    task(engine, it("g", role=None), it("a", "human", parent="g", next="b"), it("b", parent="g", staged=True),
          it("top"), it("done1"))
     engine.report_item("t1", "done1", "ok", roles=ROLES)
     for bad, match in (("top", "not a sibling"), ("ghost", "no item"), ("a", "itself"), ("done1", "not a sibling")):
@@ -422,12 +422,12 @@ def test_report_may_not_point_next_at_a_sibling_that_already_ran(engine):
 
 
 def test_done_right_a_middle_item_cannot_end_the_route(engine):
-    task(engine, it("mid", next="last"), it("last", staged=True, next="done"))
+    task(engine, it("mid", "human", next="last"), it("last", staged=True, next="done"))
     with pytest.raises(ItemRejected, match="done"):
         engine.report_item("t1", "mid", "x", roles=ROLES, next_="done")
     n = len(t(engine)["entries"])
     engine.report_item("t1", "mid", "ok", roles=ROLES)
-    engine.report_item("t1", "last", "ok", roles=ROLES, next_="done")  # prefilled with done: allowed
+    engine.report_item("t1", "last", "ok", roles=ROLES)  # prefilled with done: allowed
     assert len(t(engine)["entries"]) > n
 
 
@@ -438,36 +438,6 @@ def test_a_mapping_with_done_lets_the_item_choose_done(engine):
     engine.report_item("t1", "approve", "go", roles=ROLES, next_="done")
     f = fold(t(engine)["entries"] + t(engine)["patches"])
     assert f["approve"]["next_chosen"] == ["done"]
-
-
-def test_new_siblings_from_a_report_are_staged_unless_next_names_them(engine):
-    task(engine, it("review", "reviewer", next="merge"), it("merge", staged=True))
-    engine.report_item("t1", "review", "found a race", roles=ROLES, form={"verdict": "fail"}, next_="fix",
-                       items=[it("fix", "implementer", next="review-2"),
-                              it("review-2", "reviewer", next="merge", after=("fix",))])
-    f = fold(t(engine)["entries"] + t(engine)["patches"])
-    assert f["fix"]["state"] == "open" and f["review-2"]["state"] == "staged"
-    assert "parent" not in f["fix"]
-    engine.report_item("t1", "fix", "fixed", roles=ROLES)
-    f = fold(t(engine)["entries"] + t(engine)["patches"])
-    assert f["review-2"]["state"] == "open" and f["merge"]["state"] == "staged"
-    assert keys_ready(engine) == ["review-2"]
-
-
-def test_new_siblings_of_a_report_live_in_the_reporters_container(engine):
-    task(engine, it("g", role=None), it("a", parent="g", next="b"), it("b", parent="g", staged=True))
-    with pytest.raises(ItemRejected, match="sibling"):
-        engine.report_item("t1", "a", "x", roles=ROLES, items=[it("n", parent="b")])
-    engine.report_item("t1", "a", "x", roles=ROLES, items=[it("n", "reviewer", next="b")])
-    rec = next(e for e in t(engine)["entries"] if e.get("key") == "n")
-    assert rec["parent"] == "g"
-
-
-def test_a_workers_new_siblings_may_not_end_the_route_on_their_own(engine):
-    task(engine, it("a", next="b"), it("b", staged=True))
-    with pytest.raises(ItemRejected, match="done"):
-        engine.report_item("t1", "a", "x", roles=ROLES, items=[it("n", next="done")])
-    assert state(engine, "a") == "ready"
 
 
 def test_a_worker_without_an_envelope_still_may_not_add_items(engine):
@@ -481,12 +451,6 @@ def test_parallel_children_activate_independently(engine):
     engine.report_item("t1", "b", "ok", roles=ROLES)
     engine.report_item("t1", "a", "ok", roles=ROLES)
     assert keys_ready(engine) == ["p"]
-
-
-def test_the_item_limit_applies_to_report_siblings(engine):
-    task(engine, it("a", next="b"), it("b", staged=True))
-    with pytest.raises(ItemRejected, match="at most 3 items"):
-        engine.report_item("t1", "a", "x", roles=ROLES, items=[it("n"), it("m")], limits=ItemLimits(items=3))
 
 
 # -- the transition table ----------------------------------------------------------------------

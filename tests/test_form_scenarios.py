@@ -1,5 +1,5 @@
 """The four scenarios of docs/design/work-item-forms.md section 5, end to end: a scheduler runs scripted
-fake agents that talk to the board only through the `blast bb` CLI (yield, ask, report --field/--next/--add)."""
+fake agents that talk to the board only through the `blast bb` CLI (yield, ask, report --field)."""
 import io
 import json
 import os
@@ -90,7 +90,9 @@ def test_test_statistics_and_details_round_trip_without_becoming_required(home, 
     args = [arg for name, value in values.items() for arg in ("--field", f"{name}={value}")]
     bb(home, "report", "--summary", "Final code checked.", *args, item="checked")
     t = eng.get_blackboard_state("t1")
-    values = {"lang": "en", "output_lang": "en", **values}
+    # the implementer's `review` role field settles to None here: nothing changed the tree
+    waived = {"review": None} if role == IMPLEMENTER else {}
+    values = {"lang": "en", "output_lang": "en", **waived, **values}
     assert folded(t)["checked"]["form_values"] == values
     report = next(e for e in t["entries"] if e["action"] == "REPORT")
     assert report["form"] == values
@@ -98,10 +100,10 @@ def test_test_statistics_and_details_round_trip_without_becoming_required(home, 
     legacy = {**required, "tests": "Not run: environment unavailable."} if role == IMPLEMENTER else required
     args = [arg for name, value in legacy.items() for arg in ("--field", f"{name}={value}")]
     bb(home, "report", "--summary", "Recorded available evidence.", *args, item="legacy")
-    assert folded(eng.get_blackboard_state("t1"))["legacy"]["form_values"] == {"lang": "en", "output_lang": "en", **legacy}
+    assert folded(eng.get_blackboard_state("t1"))["legacy"]["form_values"] == {"lang": "en", "output_lang": "en", **waived, **legacy}
 
 
-def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_merge(home, eng):
+def test_scenario_1_a_review_yields_a_recheck_and_passes_on_resume_which_activates_merge(home, eng):
     eng.add_items("t1", [
         Item("implement", "Implement", IMPLEMENTER, next="review", template="implementer"),
         Item("review", "Review", REVIEWER, template="reviewer", staged=True,
@@ -114,21 +116,21 @@ def test_scenario_1_a_review_yields_a_fix_and_passes_on_resume_which_activates_m
         if k == "implement":
             bb(home, "report", "--summary", "Built it.", "--field", "tests=pytest: 1 passed", item=k)
         elif k == "review" and a.work.get("yielded") is None:
-            bb(home, "yield", "--items", json.dumps([{"key": "fix", "title": "Fix the race", "role": IMPLEMENTER,
-                                                     "template": "implementer"}]), item=k)
+            bb(home, "yield", "--items", json.dumps([{"key": "recheck", "title": "Check the race", "role": REVIEWER,
+                                                     "template": "reviewer"}]), item=k)
         elif k == "review":
             seen.append(dict(a.work["yielded"]))
             bb(home, "report", "--summary", "Fixed and rechecked.", "--field", "verdict=pass", item=k)
-        elif k == "fix":
-            bb(home, "report", "--summary", "Locked the cache.", "--field", "tests=pytest: 1 passed", item=k)
+        elif k == "recheck":
+            bb(home, "report", "--summary", "Cache is locked.", "--field", "verdict=pass", item=k)
         elif k == "merge":
             bb(home, "report", "--summary", "Merged.", "--field", "findings=merged cleanly", item=k)
 
     run(home, eng, script, _specs(IMPLEMENTER, REVIEWER, EXPLORER),
         lambda: item_state(eng.get_blackboard_state("t1"), "merge") == "done")
-    assert list(seen[0]) == ["fix"]
-    fix = seen[0]["fix"]
-    assert (dict(fix["summary"])["title"], list(fix["refs"]), dict(fix["form"])) == ("Locked the cache.", [], {"lang": "en", "output_lang": "en", "tests": "pytest: 1 passed"})
+    assert list(seen[0]) == ["recheck"]
+    got = seen[0]["recheck"]
+    assert (dict(got["summary"])["title"], list(got["refs"]), dict(got["form"])) == ("Cache is locked.", [], {"lang": "en", "output_lang": "en", "verdict": "pass"})
     t = eng.get_blackboard_state("t1")
     assert [folded(t)["review"][f] for f in ("attempts", "yields")] == [1, 1]  # the resume cost no attempt
     assert folded(t)["review"]["form_values"]["verdict"] == "pass"

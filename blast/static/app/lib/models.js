@@ -352,7 +352,11 @@ function formValue(it, name) {
 
 // The latest reviewer's verdict: { label: 'review: pass', cls } or null
 function reviewChip(task) {
-  var rv = workItemsOf(task).filter(function(it) { return it.role === 'reviewer' && it.state === 'done' && formValue(it, 'verdict'); }).pop();
+  // by when each verdict was reported: a review item reruns under one key, so item order is not report order
+  var at = {};
+  (task.entries || []).forEach(function(e) { if (e.action === 'REPORT') at[e.item] = e.seq || 0; });
+  var rv = workItemsOf(task).filter(function(it) { return it.role === 'reviewer' && it.state === 'done' && formValue(it, 'verdict'); })
+    .sort(function(a, b) { return (at[a.key] || 0) - (at[b.key] || 0); }).pop();
   if (!rv) return null;
   var v = formValue(rv, 'verdict');
   return { kind: 'review', label: 'review: ' + v, cls: v === 'pass' ? 'is-pass' : v === 'fail' ? 'is-fail' : '', tip: rv.title || rv.key };

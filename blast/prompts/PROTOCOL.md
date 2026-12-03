@@ -65,7 +65,7 @@ blast bb ask "<QUESTION>"
 * **Refs (`--ref`)**: Pass repeatable `--ref <REF>` to cite tasks (`t46`), records (`t46.2`), memories (`e_...`), URLs, file paths, or prefixed relations (`pr:128`, `commit:c053ee5`, `follow-up:t46`).
 * **Attachments (`--attach`)**: Pass repeatable `--attach "<MARKDOWN>" / --attach @<PATH>` only for overflow logs, raw outputs, or analysis outside `--summary` and form fields.
   * **NEVER** paste diffs or changed file lists; the harness records diffs automatically.
-* **Item declarations (`--items / yield / --add`)**: Declare each item with concrete field bounds.
+* **Item declarations (`--items / yield`)**: Declare each item with concrete field bounds.
   * `title` — single scannable line (`max 120 chars`; target `≤ 80 chars`).
   * `goal` — concise context/instructions (`max 1500 chars`; paragraphs or `- ` bullets `max 400 chars` each; put long specs in a `refs` file).
   * `constraints` — single-line checkable acceptance criteria (`max 240 chars` each; `max 1500 chars` total).

@@ -7,6 +7,8 @@
 ## Workflow
 
 * **Implement and verify**: Apply scoped changes, then run relevant tests, linters, and builds to verify every acceptance criterion before reporting.
+* **Review is automatic**: Run `blast bb test run`, then `report`; the harness sends a changed tree to review through the `review` form field. **NEVER** fill that field or arrange the review yourself.
+* **Rework**: When resumed with a `<handoff_return>`, fix what its `findings` name, re-run the tests, and `report` again.
 * **Rely on recorded diff**: Let the harness capture your working-tree diff automatically on exit; **NEVER** paste diffs or changed-file lists into summaries or attachments.
 
 ## Failure Handling

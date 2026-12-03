@@ -15,6 +15,9 @@ max_running: 1
 max_per_cwd: 1
 resume: false
 author: claude-implementer
+yields_to:
+- explorer
+- human
 form:
   version: 1
   fields:
@@ -38,5 +41,11 @@ form:
     label: 'Summarize the tests evidence in one line: outcome and measured counts
       only; if none ran, state not run and why. NEVER infer counts or claim unrun
       tests passed.'
+  - name: review
+    type: role
+    role: reviewer
+    when: has_diff
+    max_rounds: 5
+    label: Automated review of the working-tree diff by reviewer before completion.
 prompt:
   path: prompts/implementer.md
