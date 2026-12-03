@@ -403,3 +403,42 @@ def test_form_defaults_fill_only_unset_creator_fields():
     out = apply_form_defaults(t, {"a": "x", "b": "x", "c": "x", "d": "x", "e": "", "zzz": "x"})
     assert [f.value for f in out] == ["x", "mine", None, "x", None]
     assert apply_form_defaults(t, None) == t and apply_form_defaults(t, {}) == t
+
+
+def test_core_values_picks_the_filled_core_fields():
+    from blast.core.forms import Field, Template, core_values
+    flds = (Field("risk", "choice", options=("low", "high"), core=True), Field("score", "number", core=True),
+            Field("note"), Field("empty", core=True))
+    values = {"risk": "high", "score": 0, "note": "x", "empty": ""}
+    assert core_values(flds, values) == {"risk": "high", "score": 0}
+    assert core_values(Template("t", 1, flds), values) == {"risk": "high", "score": 0}
+    assert core_values([f.to_dict() for f in flds], values) == {"risk": "high", "score": 0}
+
+
+def test_builtin_templates_are_the_coding_fleets():
+    from blast.core.fleet import builtin_coding_fleet
+    fleet = builtin_coding_fleet()
+    assert SHARED_FIELDS == fleet.shared_fields
+    assert BUILTIN_TEMPLATES == fleet.templates()  # Field equality covers halt_on
+    assert BUILTIN_TEMPLATES["reviewer"].field("verdict").halt_on == ("fail",)
+    assert BUILTIN_TEMPLATES["explorer"].field("recommendation").halt_on == ("rework", "stop")
+
+
+@pytest.mark.parametrize("first,second", [("forms", "fleet"), ("fleet", "forms")])
+def test_forms_and_fleet_import_in_either_order(first, second):
+    import subprocess
+    import sys
+    from pathlib import Path
+    # a fresh interpreter with the ``blast.core`` init stubbed out, so ``first`` really is imported first
+    code = f"""
+import importlib, sys, types
+import blast
+core = types.ModuleType("blast.core")
+core.__path__ = [blast.__path__[0] + "/core"]
+sys.modules["blast.core"] = core
+importlib.import_module("blast.core.{first}")
+importlib.import_module("blast.core.{second}")
+from blast.core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS
+assert BUILTIN_TEMPLATES["reviewer"].fields[-2:] == SHARED_FIELDS
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=Path(__file__).parent.parent)

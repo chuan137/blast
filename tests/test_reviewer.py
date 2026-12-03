@@ -2,7 +2,6 @@
 import io
 import json
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -112,10 +111,10 @@ def test_reviewer_verdict_is_a_required_form_field_and_out_of_scope_notes_do_not
 
 
 def test_reviewer_prompts_judge_only_against_the_target():
-    for name in ("ROLE.md",):
-        text = (Path(__file__).parent.parent / "blast" / "prompts" / "reviewer" / name).read_text()
-        assert "strictly against" in text and "**NEVER** let out-of-scope notes change `verdict`" in text
-        assert "verdict=pass" in text and "verdict=fail" in text and ("out-of-scope" in text or "out of scope" in text)
+    from blast.agents.prompting import read_prompt
+    text = read_prompt("reviewer", "ROLE.md")
+    assert "strictly against" in text and "**NEVER** let out-of-scope notes change `verdict`" in text
+    assert "verdict=pass" in text and "verdict=fail" in text and ("out-of-scope" in text or "out of scope" in text)
 
 
 def test_stop_hook_names_the_required_fields_and_reviewer_hook_delegates(engine, tmp_path):

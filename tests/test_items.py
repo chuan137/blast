@@ -620,3 +620,15 @@ def test_staged_autodrop_finds_the_unreachable_tail_as_a_fixpoint():
     # merge: its only activator settled without choosing it; deploy and note follow; free has no
     # activator (a later report may still choose it); keep's activator has not run
     assert unreachable_staged(folded(b.task)) == ["merge", "deploy", "note"]
+
+
+def test_is_halted_reads_only_halt_rules_and_defaults_to_the_coding_fleet():
+    def done(**form):
+        return {"result": "t1.1", "form_values": form}
+
+    rules = {"risk": ("critical",)}
+    assert is_halted(done(risk="Critical"), rules) and not is_halted(done(risk="low"), rules)
+    assert not is_halted(done(verdict="fail"), rules) and not is_halted(done(verdict="fail"), {})
+    # a historical record without a schema or rules
+    assert is_halted(done(verdict="fail")) and is_halted(done(recommendation="stop"))
+    assert not is_halted(done(risk="critical"))

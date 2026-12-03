@@ -3,8 +3,8 @@
 The child loads none of the caller's Claude Code setup: no MCP servers
 (``--strict-mcp-config``), no user settings, plugins, hooks or CLAUDE.md
 (``--setting-sources project``: only the reviewed project's own), and no skills
-but the harness's reviewer skills (``blast.agents.skills``). The task prompt and review procedure are in
-``blast/prompts/reviewer/``; the procedure is appended to the system prompt and
+but the harness's reviewer skills (``blast.agents.skills``). The review procedure is the
+reviewer role prompt of the ``coding`` fleet (``blast/fleets/coding/roles/prompts/reviewer.md``); the procedure is appended to the system prompt and
 the Stop hook is passed with ``--settings``.
 """
 from __future__ import annotations
@@ -17,13 +17,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..agents import REVIEWER, REVIEWER_AUTHOR
-from ..agents.prompting import is_comment_turn, is_item_run, worker_prompt, worker_system
+from ..agents.prompting import is_comment_turn, is_item_run, read_prompt, worker_prompt, worker_system
 from ..agents.runner import RoleSpec, RunContext
 from ..agents.runtimes import ISOLATION, ClaudeRuntime, runtime_for  # noqa: F401 (ISOLATION re-exported)
 from ..core.projects import project_env
 from ..core.items import COMMENT, TURN_ENV
 
-ROLE_INSTRUCTIONS = Path(__file__).resolve().parent.parent / "prompts" / "reviewer" / "ROLE.md"
 TOOLS = "Bash,Read,Grep,Glob"
 ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 # Set when the caller is itself a Claude Code session; the child must not inherit them.
@@ -72,7 +71,7 @@ def hook_settings() -> Dict[str, Any]:
 
 def system_prompt(ctx: RunContext) -> str:
     """The review procedure: review the items the item waits for, then report."""
-    return worker_system(ctx, REVIEWER, ROLE_INSTRUCTIONS.read_text(encoding="utf-8").rstrip())
+    return worker_system(ctx, REVIEWER)
 
 
 def reviewer_prompt(ctx: RunContext) -> str:
@@ -85,7 +84,7 @@ def reviewer_prompt(ctx: RunContext) -> str:
 def build_command(ctx: RunContext, model: Optional[str] = None, claude_bin: str = "claude",
                   role_prompt: Optional[str] = None) -> List[str]:
     model = ctx.model or model  # an item may name the reviewer's model
-    instructions = role_prompt if role_prompt is not None else ROLE_INSTRUCTIONS.read_text(encoding="utf-8").rstrip()
+    instructions = role_prompt if role_prompt is not None else read_prompt(REVIEWER, "ROLE.md")
     system = worker_system(ctx, REVIEWER, instructions)
     return runtime_for(model).build_command(ctx, prompt=reviewer_prompt(ctx), system=system, tools=TOOLS,
                                             allowed=ALLOWED, hook=hook_settings(), model=model, bin=claude_bin)

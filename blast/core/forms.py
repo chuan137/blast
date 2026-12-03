@@ -289,57 +289,36 @@ def merge_shared_fields(fields: Sequence[Field], shared: Sequence[Field]) -> Tup
     return flds + tuple(f for f in shared if f.name not in names)
 
 
-# The ``coding`` fleet's ``shared_fields`` (fleets/coding/fleet.yaml), repeated for use without a fleet.
-SHARED_FIELDS: Tuple[Field, ...] = (
-    Field("lang", fill="creator", label="Required language for summary, points, attachments, and text fields "
-                                        "(keep code, paths, identifiers, and choice values unchanged)."),
-    Field("output_lang", required=True, matches="lang",
-          label="Actual language used in your summary, points, attachments, and text fields."),
-)
+# ``BUILTIN_TEMPLATES`` and ``SHARED_FIELDS`` are the built-in ``coding`` fleet's (blast/fleets/coding/),
+# for use without a fleet. They are loaded on first access: ``fleet`` imports this module.
+BUILTIN_TEMPLATES: Dict[str, Template]
+SHARED_FIELDS: Tuple[Field, ...]
+_FLEET_DERIVED = ("BUILTIN_TEMPLATES", "SHARED_FIELDS")
 
 
-def _role(name: str, *extra: Field) -> Template:
-    return Template(name, 1, merge_shared_fields(extra, SHARED_FIELDS))
+def _load_builtins() -> Tuple[Dict[str, Template], Tuple[Field, ...]]:
+    """``(BUILTIN_TEMPLATES, SHARED_FIELDS)``, read from the fleet once and kept as module globals."""
+    g = globals()
+    if any(name not in g for name in _FLEET_DERIVED):
+        from .fleet import builtin_coding_fleet
+        fleet = builtin_coding_fleet()
+        g.setdefault("BUILTIN_TEMPLATES", fleet.templates())
+        g.setdefault("SHARED_FIELDS", fleet.shared_fields)
+    return g["BUILTIN_TEMPLATES"], g["SHARED_FIELDS"]
 
 
-TESTS_FIELD = Field("tests", "text", "Tests run on the final code: commands, pass/fail counts, verdict; if none could run, say why.")
-FINDINGS_TYPE = ({"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}})
-TEST_STATS_FIELD = Field("test_stats", "text", "Summarize the tests evidence in one line: outcome and measured counts only; if none ran, state not run and why. NEVER infer counts or claim unrun tests passed.")
-
-
-BUILTIN_TEMPLATES: Dict[str, Template] = {t.name: t for t in (
-    _role("planner"),
-    Template("human", 1, ()),  # a person's card: no shared fields
-    _role("explorer",
-          Field("findings", FINDINGS_TYPE, "Structured conclusions backed by checkable evidence (file:line, commands, measured numbers): one short line, or the full analysis (long text or --field findings=- is saved as a refs/ file).", required=True),
-          Field("recommendation", "choice", "Direction to take: proceed, rework or stop.", options=("proceed", "rework", "stop"))),
-    _role("implementer",
-          Field("files", "ref", "Files to change.", multi=True, kind="file", fill="creator"),
-          Field("pr", "ref", "The pull request, when the item delivers one.", kind="pr"),
-          replace(TESTS_FIELD, required=True),
-          TEST_STATS_FIELD),
-    _role("reviewer",
-          Field("verdict", "choice", "pass when every acceptance criterion is met and every claim holds; fail otherwise.", options=("pass", "fail"), required=True, core=True),
-          Field("findings", FINDINGS_TYPE, "Per-criterion verification with evidence; out-of-scope notes go at the end: one short line, or the full text (long text or --field findings=- is saved as a refs/ file)."),
-          TESTS_FIELD,
-          TEST_STATS_FIELD),
-    _role("chair",
-          Field("topic", "text", "What the meeting decides.", fill="creator"),
-          Field("decision", "text", "The chosen option or action.", required=True),
-          Field("rationale", "text", "Why it won, citing the strongest arguments and evidence."),
-          Field("dissent", "text", "Minority positions or open risks that did not carry.")),
-    _role("discussant",
-          Field("stance", "text", "The clear position you advocate, in 1-2 sentences.", required=True),
-          Field("arguments", "text", "Structured reasons and evidence (file:line, trade-offs) backing your stance."),
-          Field("changed_mind", "choice", "yes only when an earlier round's argument moved your stance.", options=("yes", "no"))),
-)}
+def __getattr__(name: str) -> Any:
+    if name in _FLEET_DERIVED:
+        _load_builtins()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def default_template_for(role: Optional[str], templates: Optional[Mapping[str, Template]] = None) -> Optional[Template]:
     """The default form template for ``role``, or None when ``role`` has none."""
     if not isinstance(role, str) or not role:
         return None
-    return (templates or BUILTIN_TEMPLATES).get(role)
+    return (templates or _load_builtins()[0]).get(role)
 
 
 def parse_template_id(ref: str) -> Tuple[str, Optional[int]]:
@@ -357,7 +336,8 @@ def load_templates(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Temp
     existing name replaces it, a new one is added, ``{"name": x, "remove": true}`` drops one. Without
     ``version`` the override bumps the built-in one by one. A name not built in defines a new template
     with no fields of its own. Every template but ``human`` keeps the shared fields (SHARED_FIELDS), last."""
-    out = dict(BUILTIN_TEMPLATES)
+    builtins, shared_fields = _load_builtins()
+    out = dict(builtins)
     for name, spec in (config or {}).items():
         base = out.get(name) or Template(name, 0, ())
         by_name = {f.name: f for f in base.fields}
@@ -371,8 +351,8 @@ def load_templates(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Temp
         version = spec.get("version", base.version + 1)
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
             raise ValueError(f"template {name!r}: version must be a positive integer")
-        shared = () if name == "human" else SHARED_FIELDS
-        own = tuple(f for f in by_name.values() if f not in SHARED_FIELDS)
+        shared = () if name == "human" else shared_fields
+        own = tuple(f for f in by_name.values() if f not in shared_fields)
         removed = {raw.get("name") for raw in spec.get("fields") or () if raw.get("remove")}
         fields = merge_shared_fields(own, tuple(f for f in shared if f.name not in removed))
         problems = _unknown_matches(fields)
@@ -386,7 +366,7 @@ def get_template(ref: str, templates: Optional[Mapping[str, Template]] = None) -
     """The template ``ref`` names. A version other than the loaded one is an error: old versions
     are not kept, the item's recorded ``template_diff`` and ``template`` id say what it used."""
     name, ver = parse_template_id(ref)
-    t = (templates or BUILTIN_TEMPLATES).get(name)
+    t = (templates or _load_builtins()[0]).get(name)
     if t is None:
         raise ValueError(f"unknown template {name!r}")
     if ver is not None and ver != t.version:
@@ -434,6 +414,13 @@ def apply_template_diff(base: Template, diff: Mapping[str, Any]) -> Tuple[Field,
 
 def _empty(v: Any) -> bool:
     return v is None or v == "" or v == []
+
+
+def core_values(schema: Union[Template, Sequence[Union[Field, Mapping[str, Any]]]],
+                values: Mapping[str, Any]) -> Dict[str, Any]:
+    """``{name: value}`` of the schema's ``core`` fields that ``values`` fills, in schema order."""
+    flds = schema.fields if isinstance(schema, Template) else map(_as_field, schema)
+    return {f.name: values[f.name] for f in flds if f.core and not _empty(values.get(f.name))}
 
 
 def _text_warnings(f: Field, v: str, warnings: Optional[List[str]]) -> None:

@@ -55,7 +55,6 @@ DEFAULT_MAX_ATTEMPTS = 3
 
 AUTO_TAG = "auto"  # a retired tag: never a task tag (``blast bb declare --auto`` aliases ``--running``)
 CLOSED = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")  # the statuses that close a task
-REVIEW_VERDICTS = ("ENDORSE", "CHALLENGE")  # a reviewer item's verdict on the work it reviewed
 DEFAULT_PLANNER_AUTHOR = "claude-planner"
 DEFAULT_HARNESS_AUTHOR = "blast"
 DEFAULT_MAX_COST_USD = 5.0  # a task's spend cap unless it is declared with another
@@ -668,26 +667,31 @@ def route_targets(spec: Any) -> List[str]:
     return out
 
 
+def halts(values: Mapping[str, Any], halt_rules: Optional[Mapping[str, Iterable[str]]] = None) -> bool:
+    """Whether form ``values`` hit a ``halt_on`` value of ``halt_rules`` (``{field: values}``, compared
+    ignoring case); None takes the built-in ``coding`` fleet's rules."""
+    if halt_rules is None:
+        from .fleet import builtin_coding_fleet  # fleet imports this module
+        halt_rules = builtin_coding_fleet().halt_rules()
+    for name, bad in halt_rules.items():
+        v = values.get(name)
+        if v is not None and str(v).lower() in {str(b).lower() for b in bad}:
+            return True
+    return False
+
+
 def is_halted(it: Mapping[str, Any], halt_rules: Optional[Mapping[str, Iterable[str]]] = None) -> bool:
     """Whether an item halted its forward route (board.js ``isHaltedItem``): it is blocked, or done
-    with a failed review (``verdict == fail``), a ``rework`` / ``stop`` recommendation, a custom
-    role's ``halt_on`` choice match, or a prefilled ``next`` the report left empty. Its ``after``
-    dependants are not ready (docs/design/branch-routing-and-waterfall.md §3.3B); the branch its
-    ``next`` chose still runs."""
+    with a form value in ``halt_rules`` (``halts``: the fields' ``halt_on``), or with a prefilled
+    ``next`` the report left empty. Its ``after`` dependants are not ready
+    (docs/design/branch-routing-and-waterfall.md §3.3B); the branch its ``next`` chose still runs."""
     st = stored_state(it)
     if st == BLOCKED_STATE:
         return True
     if st != DONE:
         return False
-    vals = it.get("form_values") or {}
-    if str(vals.get("verdict") or "").lower() == "fail" \
-            or str(vals.get("recommendation") or "").lower() in ("rework", "stop"):
+    if halts(it.get("form_values") or {}, halt_rules):
         return True
-    if halt_rules:
-        for fname, bad_vals in halt_rules.items():
-            v = vals.get(fname)
-            if v is not None and str(v).lower() in {str(b).lower() for b in bad_vals}:
-                return True
     return bool(route_targets(it.get("next"))) and not it.get("next_chosen")
 
 
@@ -1731,7 +1735,7 @@ __all__ = [
     "DEFAULT_MAX_ATTEMPTS", "DEFAULT_MAX_COST_USD", "DEFAULT_PLANNER_AUTHOR", "DEFAULT_PLAN_LIMITS",
     "DEFAULT_STEP_ROLES", "DROP", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "REPORT", "RETRY",
-    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "is_halted", "route_targets", "unreachable_staged", "held", "idle", "is_runnable_task", "is_directed_task",
+    "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "halts", "is_halted", "route_targets", "unreachable_staged", "held", "idle", "is_runnable_task", "is_directed_task",
     "consecutive_auto_wakes", "drained_waiting", "is_director_item", "DIRECTOR_ROLES", "WAKE", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
     "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",

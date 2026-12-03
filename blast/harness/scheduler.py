@@ -580,7 +580,7 @@ class Scheduler:
                 fleet = self._fleet_for(project, task)
                 default_dir = fleet.director if fleet.director != "none" else (self._director_role(project, task) or PLANNER)
                 result = default_on_idle(state, why_idle(state), role=default_dir,
-                                         director_roles=fleet.director_roles())
+                                         director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules())
         except Exception as exc:  # noqa: BLE001
             self._handler_error(BlastEngine(str(self.home), project=project), project, task,
                                 f"{type(exc).__name__}: {exc}")
