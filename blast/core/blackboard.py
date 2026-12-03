@@ -105,7 +105,7 @@ from .items import (
 from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
 from .items import DONE as DONE_KEY, OPEN, RUNNING, STAGED
-from .forms import FormRejected, resolve_next_value, validate_form
+from .forms import FormRejected, FormSpec, resolve_next_value, validate_form
 
 log = logging.getLogger(__name__)
 
@@ -279,9 +279,9 @@ def mount_approval(it: Item) -> List[Item]:
     ask = Item(key=f"approve-{it.key}", title=f"Approve {it.key}: {it.title}", role=HUMAN_ROLE,
                after=it.after, parent=it.parent, by=it.by, under=it.under, group=it.group,
                next={"yes": it.key, "no": None},
-               form={"fields": [
+               form=FormSpec.custom_wire([
                    {"name": "approved", "type": "choice", "label": f"Run {it.key}?", "options": ["yes", "no"],
-                    "required": True, "fill": "person", "core": True}]})
+                    "required": True, "fill": "person", "core": True}]))
     return [replace(it, staged=True), ask]
 
 

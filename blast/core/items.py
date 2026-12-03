@@ -36,8 +36,8 @@ from .common import (
     validate_refs, validate_title,
 )
 from .forms import (
-    Field, FormRejected, apply_form_defaults, apply_template_diff, check_reserved, default_template_for,
-    get_template, locked_inputs, prefill_schema,
+    Field, FormRejected, FormSpec, apply_form_defaults, check_reserved, default_template_for,
+    get_template, locked_inputs,
 )
 
 ITEM = "ITEM"
@@ -1415,32 +1415,28 @@ def _block_reason(rec: Optional[Mapping[str, Any]]) -> str:
 
 # -- validation of ``add`` ------------------------------------------------------------------
 
+def _spec(item: Item) -> FormSpec:
+    return FormSpec.parse(item.template, item.template_diff, item.form)
+
+
 def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Optional[Tuple[Field, ...]]:
-    """The form an item carries as its fields: its own ``form`` schema (``{"fields": [...]}``), or its
+    """The form an item carries as its fields (``FormSpec.schema``): its own custom schema, or its
     ``template`` with the creator's ``template_diff`` and prefilled creator values applied; None for a
     container without a form."""
-    if isinstance(item.form, Mapping) and "fields" in item.form:
-        raw = item.form.get("fields")
-        if not isinstance(raw, list) or not raw:
-            raise ItemRejected(f"item {item.key!r}: form.fields must be a non-empty list of fields")
-        try:
-            fields = tuple(Field.from_dict(f) for f in raw)
-        except (TypeError, ValueError) as e:
-            raise ItemRejected(f"item {item.key!r}: invalid form field: {e}")
-        return fields
-    if item.template:
-        try:
-            base = get_template(item.template, templates)
-            fields = apply_template_diff(base, item.template_diff or {})
-        except (TypeError, ValueError) as e:
-            raise ItemRejected(f"item {item.key!r}: {e}")
-        if isinstance(item.form, Mapping) and item.form:
-            try:
-                fields = prefill_schema(fields, item.form)
-            except (FormRejected, ValueError) as e:
-                raise ItemRejected(f"item {item.key!r}: invalid prefilled form values: {e}")
-        return fields
-    return None
+    try:
+        return _spec(item).schema(templates)
+    except ValueError as e:
+        raise ItemRejected(f"item {item.key!r}: {e}")
+
+
+def approval_values(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """What ``approve`` fills on a ``human`` item: ``yes`` on its first choice field that offers it;
+    None when it has no such field or its form does not read."""
+    try:
+        schema = item_schema(item, templates) or ()
+    except ItemRejected:
+        return None
+    return next(({f.name: "yes"} for f in schema if f.type == "choice" and "yes" in f.options), None)
 
 
 def report_schema(item: Item, templates: Optional[Mapping[str, Any]] = None,
@@ -1477,31 +1473,19 @@ def _store_defaults(item: Item, templates: Optional[Mapping[str, Any]],
              if f.value != old.value}
     if not taken:
         return item
-    form = dict(item.form or {})
-    if "fields" in form:
-        form["fields"] = [{**f, "value": taken[f["name"]]} if f["name"] in taken else f for f in form["fields"]]
-    else:
-        form.update(taken)
-    return replace(item, form=form)
+    return replace(item, form=_spec(item).with_values(taken))
 
 
 def form_values(item: Item) -> Dict[str, Any]:
     """The values prefilled on ``item``'s stored form, by field name."""
-    form = item.form or {}
-    if "fields" in form:
-        return {f["name"]: f["value"] for f in form["fields"] if f.get("value") is not None}
-    return dict(form)
+    return _spec(item).prefilled()
 
 
 def _check_new_reserved(item: Item) -> None:
     """Refuse record fields in a new item's form: custom ``form.fields``, ``template_diff.added`` and
     prefilled values."""
     try:
-        if isinstance(item.form, Mapping):
-            check_reserved(item.form.get("fields") or ())
-            check_reserved([k for k in item.form if k != "fields"])
-        if isinstance(item.template_diff, Mapping):
-            check_reserved(item.template_diff.get("added") or ())
+        check_reserved(_spec(item).reserved_names())
     except ValueError as e:
         raise ItemRejected(f"item {item.key!r}: {e}")
 
@@ -1515,16 +1499,20 @@ def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None,
     pins the versioned template id (``implementer@1``), and validates ``template_diff`` and any
     creator-prefilled values in ``form``. A role without a default template and without an explicit
     ``template`` or ``form`` is rejected. Role-less containers (``role=None``) carry no form unless
-    one is explicitly given. ``form_defaults`` are stored on the creator fields the creator left
+    one is explicitly given. A custom schema beside ``template`` / ``template_diff`` is rejected
+    (stored records that carry both still read). ``form_defaults`` are stored on the creator fields the creator left
     empty."""
     if item.form is not None and not isinstance(item.form, Mapping):
         raise ItemRejected(f"item {item.key!r}: form must be an object, got {type(item.form).__name__}")
     _check_new_reserved(item)
+    spec = _spec(item)
+    if spec.conflicts:
+        raise ItemRejected(f"item {item.key!r}: form.fields is a whole schema; it takes no template or template_diff")
     if item.role is None:
         if item.template or item.form:
             item_schema(item, templates)
         return item
-    if isinstance(item.form, Mapping) and "fields" in item.form:
+    if spec.is_custom:
         item_schema(item, templates)
         return _store_defaults(item, templates, form_defaults)
     if item.template:
@@ -1738,7 +1726,7 @@ __all__ = [
     "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "halts", "is_halted", "route_targets", "unreachable_staged", "held", "idle", "is_runnable_task", "is_directed_task",
     "consecutive_auto_wakes", "drained_waiting", "is_director_item", "DIRECTOR_ROLES", "WAKE", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
-    "open_reply", "bind_form", "item_schema", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",
+    "open_reply", "bind_form", "item_schema", "approval_values", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",
     "blocked_items", "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",
     "branch_returns", "item_result", "yield_return", "stored_state", "unpatched", "waits_how", "Replay", "folded", "replay",
 ]

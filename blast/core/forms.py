@@ -604,3 +604,80 @@ def resolve_next_value(default_next: Any, form_values: Mapping[str, Any], explic
                 return _norm_next(default_next[v])
         return None
     return _norm_next(default_next)
+
+
+@dataclass(frozen=True)
+class FormSpec:
+    """The three form keys of an item (``template``, ``template_diff``, ``form``) read as one thing.
+
+    The stored ``form`` is either a whole custom schema ``{"fields": [...]}`` or the creator's prefilled
+    values for ``template``; ``parse`` is the only place that tells them apart. ``parse`` refuses nothing,
+    so any stored record reads; ``schema`` reports what is wrong."""
+    template: Optional[str]
+    diff: Optional[Mapping[str, Any]]
+    form: Any  # the stored value, as is
+    is_custom: bool
+
+    @classmethod
+    def parse(cls, template: Optional[str], template_diff: Optional[Mapping[str, Any]], form: Any) -> "FormSpec":
+        return cls(template, template_diff, form, isinstance(form, Mapping) and "fields" in form)
+
+    @staticmethod
+    def custom_wire(fields: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+        """The stored ``form`` of a custom schema; the field dicts are kept as given."""
+        return {"fields": list(fields)}
+
+    @property
+    def conflicts(self) -> bool:
+        """A custom schema beside a ``template`` / ``template_diff``, which it would silently override."""
+        return self.is_custom and bool(self.template or self.diff)
+
+    def schema(self, templates: Optional[Mapping[str, Template]] = None) -> Optional[Tuple[Field, ...]]:
+        """The custom fields, else the template's with the diff and prefilled values applied; None when
+        there is neither. ValueError says what does not read."""
+        if self.is_custom:
+            raw = self.form.get("fields")
+            if not isinstance(raw, list) or not raw:
+                raise ValueError("form.fields must be a non-empty list of fields")
+            try:
+                return tuple(Field.from_dict(f) for f in raw)
+            except (TypeError, ValueError) as e:
+                raise ValueError(f"invalid form field: {e}")
+        if not self.template:
+            return None
+        try:
+            fields = apply_template_diff(get_template(self.template, templates), self.diff or {})
+        except TypeError as e:
+            raise ValueError(str(e))
+        if isinstance(self.form, Mapping) and self.form:
+            try:
+                fields = prefill_schema(fields, self.form)
+            except ValueError as e:
+                raise ValueError(f"invalid prefilled form values: {e}")
+        return fields
+
+    def prefilled(self) -> Dict[str, Any]:
+        """The values prefilled on the stored form, by field name."""
+        if self.is_custom:
+            return {f["name"]: f["value"] for f in self.form.get("fields") or () if f.get("value") is not None}
+        return dict(self.form or {})
+
+    def with_values(self, taken: Mapping[str, Any]) -> Dict[str, Any]:
+        """The stored ``form`` with ``taken`` ({field: value}) written into it, in its own shape."""
+        form = dict(self.form or {})
+        if self.is_custom:
+            form["fields"] = [{**f, "value": taken[f["name"]]} if f["name"] in taken else f for f in form["fields"]]
+        else:
+            form.update(taken)
+        return form
+
+    def reserved_names(self) -> List[Any]:
+        """Every field name a creator introduces: custom fields, prefilled keys, ``template_diff.added``."""
+        names: List[Any] = []
+        if isinstance(self.form, Mapping):
+            if self.is_custom:
+                names += list(self.form.get("fields") or ())
+            names += [k for k in self.form if not (self.is_custom and k == "fields")]
+        if isinstance(self.diff, Mapping):
+            names += list(self.diff.get("added") or ())
+        return [f.get("name") if isinstance(f, Mapping) else f for f in names]

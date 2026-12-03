@@ -830,7 +830,7 @@ class _Handler(BaseHTTPRequestHandler):
         from .cli import _item_hint, next_step
         from .core import BlastEngine, TaskClosedError
         from .core.common import summary_text
-        from .core.items import HUMAN_ROLE, ItemRejected, items_of
+        from .core.items import HUMAN_ROLE, ItemRejected, approval_values, items_of
         b, p = self._task_body()
         key = b.get("item")
         if not isinstance(key, str) or not key:
@@ -904,11 +904,10 @@ class _Handler(BaseHTTPRequestHandler):
                 it = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
                 if it is None or it.role != HUMAN_ROLE:
                     raise HTTPError(409, f"item {key!r} is no question for a person: nothing to {action}")
-                form = {f["name"]: "yes" for f in ((it.form or {}).get("fields") or ())
-                        if action == "approve" and f.get("type") == "choice" and "yes" in (f.get("options") or ())}
+                form = approval_values(it, eng.fleet().templates()) if action == "approve" else None
                 note = text("note", False)
                 eid = eng.report_item(tid, key, note or ("approved" if action == "approve" else "resolved"),
-                                      roles=fleet_roles, author=author, form=form or None)
+                                      roles=fleet_roles, author=author, form=form)
             elif action == "retry_comment":
                 retry = getattr(eng, "retry_comment_turn", None)
                 if retry is None:

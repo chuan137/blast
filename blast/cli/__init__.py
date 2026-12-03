@@ -79,6 +79,7 @@ import re
 import shutil
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from blast.core.forms import Field
@@ -106,7 +107,7 @@ from ..core.common import (
     TITLE_MAX_CHARS, file_ref, parse_ref, split_summary, summary_of, summary_title, task_label,
     validate_constraints, validate_goal, validate_summary, validate_title,
 )
-from ..core.forms import accepts_file, default_template_for, file_value, get_template, text_too_long, type_label
+from ..core.forms import FormSpec, accepts_file, default_template_for, file_value, text_too_long, type_label
 from ..core.runs import pair_runs
 from ..core.common import TASK_APPROVE_MODES
 from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, TIERS
@@ -130,6 +131,7 @@ from ..core.items import (
     item_state,
     item_result,
     item_schema,
+    approval_values,
     report_schema,
     items_of,
     over_budget,
@@ -1711,14 +1713,15 @@ def _new_item_fields(eng: BlastEngine, item: Mapping[str, Any], form: Mapping[st
     """The fields of an item being added, by name: its custom schema, else its template's ({} when
     neither reads; adding the item then reports why)."""
     try:
-        if "fields" in form:
-            flds = [Field.from_dict(f) for f in form["fields"]]
-        else:
-            templates = eng.fleet().templates()
-            base = (get_template(item["template"], templates) if item.get("template")
-                    else default_template_for(item.get("role"), templates))
-            flds = list(base.fields) if base is not None else []
-    except (TypeError, ValueError):
+        # the schema alone: the values in ``form`` are still raw text, so only a custom schema is read from it
+        custom = FormSpec.parse(None, None, form).is_custom
+        new = Item.from_record({**item, "form": form if custom else None})
+        templates = None if custom else eng.fleet().templates()
+        if not custom and not new.template:
+            base = default_template_for(new.role, templates)
+            new = replace(new, template=base.id if base is not None else None)
+        flds = item_schema(new, templates) or ()
+    except (TypeError, ValueError):  # ItemRejected is a ValueError
         return {}
     return {f.name: f for f in flds}
 
@@ -1896,7 +1899,7 @@ def _ask_person(args, eng, tid: str, key: str, question: str, fields: Optional[L
              "template": "human", "next": "done", **({"goal": goal} if goal else {})}
     if fields:
         child.pop("template")
-        child["form"] = {"fields": fields}
+        child["form"] = FormSpec.custom_wire(fields)
     keys = eng.yield_items(tid, key, [child], roles=_roles(eng), author=_author(args))
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"asked a person: {keys[0]}; end the run now: you resume in this session with their answer."], item=key)
@@ -2160,9 +2163,7 @@ def _person_report(args, eng, form: Optional[Dict[str, Any]], note: Optional[str
     if it is None or it.role != HUMAN_ROLE:
         raise CliError(f"item {key!r} is no question for a person: only a {HUMAN_ROLE!r} item is closed this way")
     if form is not None and not declined:  # approve: the item's yes/no choice field
-        names = [f["name"] for f in ((it.form or {}).get("fields") or ()) if f.get("type") == "choice"
-                 and "yes" in (f.get("options") or ())]
-        form = {names[0]: "yes"} if names else None
+        form = approval_values(it, eng.fleet().templates())
     author = _author(args, "human")
     default_summary = "Declined" if declined else ("approved" if cmd == "approve" else "resolved")
     eid = eng.report_item(tid, key, _summary(note or default_summary, what="--note"),
