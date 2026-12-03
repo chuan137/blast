@@ -1,4 +1,4 @@
-"""The planner and explorer roles: one isolated ``claude -p`` per run, like the reviewer.
+"""The agent roles: one isolated ``claude -p`` per run.
 
 Every child loads none of the caller's Claude Code setup (``ISOLATION``: no MCP servers,
 user settings, plugins or hooks; its only skills are the role's, ``skills``), gets an explicit tool list, runs with
@@ -19,11 +19,14 @@ if it owes the board a write.
               prevented, not to change tracked files (the implementer writes code).
 
 An item run's first prompt is built from the item (``blast.agents.prompting``).
-The reviewer lives in ``blast.reviewer``. Prompts: blast/prompts/<role>/.
+All roles are built from their fleet ``RoleDef`` by ``spec_from_role``.
+Built-in role settings and instructions: blast/fleets/coding/roles/.
 """
 from __future__ import annotations
 
+import os
 import shlex
+import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -31,21 +34,15 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from ..core.fleet import FleetDef, RoleDef
 from ..core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS, Field, apply_form_defaults
-from ..core.projects import project_form_defaults
+from ..core.projects import project_env, project_form_defaults
+from ..core.items import COMMENT, TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
-from ..core.items import (DEFAULT_PLAN_LIMITS, DEFAULT_PLANNER_AUTHOR, PlanLimits,
-                          limits_for_roles)
-from ..reviewer.role import reviewer_env
-from . import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, PLANNER
+from ..core.items import DEFAULT_PLAN_LIMITS, PlanLimits, limits_for_roles
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
 from .runtimes import ClaudeRuntime, runtime_for
 from .traits import AVAILABLE_ROLES_ENV
-
-EXPLORER_AUTHOR = "claude-explorer"
-IMPLEMENTER_AUTHOR = "claude-implementer"
-PLANNER_AUTHOR = DEFAULT_PLANNER_AUTHOR
 
 READ_ONLY_TOOLS = "Bash,Read,Grep,Glob"
 PLANNER_TOOLS = EXPLORER_TOOLS = READ_ONLY_TOOLS
@@ -77,17 +74,6 @@ COMMENT_ALLOWED = ["Bash(blast bb show:*)", "Bash(blast bb ref:*)", "Bash(blast 
                    "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 COMMENT_BUDGET_USD = 1.00
 
-PLANNER_TIMEOUT = 600.0
-# The planner resumes its last session on a task only while the prompt cache is likely warm; an older
-# session starts fresh and re-reads the board. The CLI's cache lives 1 hour (measured on the proxy's
-# exchanges: reads stay high across 5-60 minute gaps and fall to the shared prefix beyond 60).
-PLANNER_RESUME_WITHIN = 3600.0
-EXPLORER_TIMEOUT = 900.0
-PLANNER_MODEL = "opus"
-EXPLORER_MODEL = "sonnet"
-IMPLEMENTER_TIMEOUT = 1800.0
-IMPLEMENTER_MODEL = "sonnet"
-
 ROLE_NOTES = {
     "explorer": "investigates and runs experiments (reads code, runs commands, benchmarks); never changes "
                 "tracked files. Fills `findings` (and optional `recommendation`) with checkable evidence.",
@@ -101,11 +87,44 @@ ROLE_NOTES = {
 }
 
 
+# Set when the caller is itself a Claude Code session; the child must not inherit them.
+PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT")
+# Set per run, never inherited: a run started from inside another run gets its own item (or none).
+# The second name is a retired variable, stripped only so a stale one in the caller's environment
+# is never passed on to a child.
+RUN_ENV = ("BLAST_ITEM", "BLAST_STEP", TURN_ENV)
+
+
+def _blast_bin_dir() -> Optional[str]:
+    """Directory holding the `blast` script, so the child's Bash finds the same install."""
+    here = Path(sys.executable).parent
+    if (here / "blast").exists():
+        return str(here)
+    found = shutil.which("blast")
+    return str(Path(found).resolve().parent) if found else None
+
+
 def role_env(ctx: RunContext) -> Dict[str, str]:
     """The child's environment: the caller's minus Claude Code's own session variables,
     plus BLAST_HOME / BLAST_PROJECT / BLAST_TASK / BLAST_AUTHOR (and BLAST_ITEM for an item run)
     and the blast bin dir."""
-    return reviewer_env(ctx)
+    # one merge point: os.environ, then the project's env, then the BLAST_* system variables last
+    env = {k: v for k, v in os.environ.items() if k not in PARENT_ENV and k not in RUN_ENV}
+    env.update(project_env(Path(ctx.home), ctx.project))
+    env.update(
+        BLAST_HOME=str(Path(ctx.home).resolve()),
+        BLAST_PROJECT=ctx.project,
+        BLAST_TASK=ctx.task,
+        BLAST_AUTHOR=ctx.author,
+    )
+    if ctx.item:
+        env["BLAST_ITEM"] = ctx.item
+    if (ctx.work or {}).get("kind") == COMMENT:
+        env[TURN_ENV] = COMMENT  # a comment turn: the CLI refuses writes, the Stop hook owes nothing
+    bindir = _blast_bin_dir()
+    if bindir:
+        env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
+    return env
 
 
 def hook_settings(role: str) -> Dict[str, object]:
@@ -228,122 +247,6 @@ def planner_prompt(ctx: RunContext) -> str:
     """The planner item's first prompt: why it was started, the task's items, the spend, and
     what its REPORT must contain (``blast.agents.prompting.director_prompt``)."""
     return director_prompt(ctx)
-
-
-def planner_spec(*, model: Optional[str] = PLANNER_MODEL, timeout: float = PLANNER_TIMEOUT,
-                 claude_bin: str = "claude", limits: PlanLimits = DEFAULT_PLAN_LIMITS,
-                 step_roles: Optional[Iterable[str]] = None, comment_budget: float = COMMENT_BUDGET_USD,
-                 **kw) -> RoleSpec:
-    """``step_roles``: the worker roles that will actually run (the server passes the ones
-    it subscribed). The planner is told only about those, and its ``blast bb report`` refuses
-    items of any other (``$BLAST_PLAN_ROLES``), so it never adds an item nobody picks up."""
-    limits = limits_for_roles(step_roles, limits)
-
-    def command(ctx: RunContext) -> List[str]:
-        if is_comment_turn(ctx):
-            return comment_command(ctx, role=PLANNER, model=ctx.model or model, claude_bin=claude_bin,
-                                   budget=comment_budget)
-        return claude_command(ctx, role=PLANNER, prompt=planner_prompt(ctx), system=planner_system(ctx, limits),
-                              tools=PLANNER_TOOLS, allowed=PLANNER_ALLOWED, model=ctx.model or model,
-                              claude_bin=claude_bin)
-
-    def env(ctx: RunContext) -> Dict[str, str]:
-        return {**role_env(ctx), AVAILABLE_ROLES_ENV: ",".join(limits.roles)}
-
-    kw.setdefault("resume", True)
-    kw.setdefault("resume_within", PLANNER_RESUME_WITHIN)
-    kw.setdefault("directs", "planned")
-    return RoleSpec(name=PLANNER, author=PLANNER_AUTHOR, command=command, env=env, timeout=timeout,
-                    model=model, **kw)
-
-
-def _item_prompt(ctx: RunContext, role: str) -> str:
-    if not is_item_run(ctx):
-        raise ValueError(f"the {role} runs work items only")
-    return worker_prompt(ctx)
-
-
-# -- explorer ---------------------------------------------------------------------------
-
-def explorer_system(ctx: RunContext) -> str:
-    return worker_system(ctx, EXPLORER)
-
-
-def explorer_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,
-                  claude_bin: str = "claude", comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
-    """``model`` is the default; the project can override it for this role."""
-    def command(ctx: RunContext) -> List[str]:
-        if is_comment_turn(ctx):
-            return comment_command(ctx, role=EXPLORER, model=ctx.model or model, claude_bin=claude_bin,
-                                   budget=comment_budget)
-        return claude_command(ctx, role=EXPLORER, prompt=_item_prompt(ctx, EXPLORER), system=explorer_system(ctx),
-                              tools=EXPLORER_TOOLS, allowed=EXPLORER_ALLOWED, model=ctx.model or model,
-                              claude_bin=claude_bin)
-    kw.setdefault("max_running", 2)
-    kw.setdefault("max_per_cwd", 2)
-    return RoleSpec(name=EXPLORER, author=EXPLORER_AUTHOR, command=command, env=role_env, timeout=timeout,
-                    model=model, **kw)
-
-
-# -- implementer ------------------------------------------------------------------------
-
-def implementer_system(ctx: RunContext) -> str:
-    return worker_system(ctx, IMPLEMENTER)
-
-
-def implementer_spec(*, model: Optional[str] = IMPLEMENTER_MODEL, timeout: float = IMPLEMENTER_TIMEOUT,
-                     claude_bin: str = "claude", comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
-    """Does one work item that changes the working tree, and ends it with a REPORT or
-    ``--blocked``. Item runs only. ``writes``: the scheduler runs one writing item per task at a
-    time, and (``max_per_cwd``) one implementer per working tree."""
-    def command(ctx: RunContext) -> List[str]:
-        if is_comment_turn(ctx):
-            return comment_command(ctx, role=IMPLEMENTER, model=ctx.model or model, claude_bin=claude_bin,
-                                   budget=comment_budget)
-        if not is_item_run(ctx):
-            raise ValueError("the implementer runs work items only")
-        return claude_command(ctx, role=IMPLEMENTER, prompt=worker_prompt(ctx), system=implementer_system(ctx),
-                              tools=IMPLEMENTER_TOOLS, allowed=IMPLEMENTER_ALLOWED, model=ctx.model or model,
-                              claude_bin=claude_bin)
-    kw.setdefault("max_running", 1)
-    kw.setdefault("max_per_cwd", 1)
-    kw.setdefault("resume", False)
-    return RoleSpec(name=IMPLEMENTER, author=IMPLEMENTER_AUTHOR, command=command, env=role_env, timeout=timeout,
-                    model=model, writes=True, **kw)
-
-
-# -- chair and discussant ---------------------------------------------------------------
-
-def _meeting_spec(role: str, model: Optional[str], timeout: float, claude_bin: str,
-                  comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
-    def system(ctx: RunContext) -> str:
-        return worker_system(ctx, role)
-
-    def command(ctx: RunContext) -> List[str]:
-        if is_comment_turn(ctx):
-            return comment_command(ctx, role=role, model=ctx.model or model, claude_bin=claude_bin,
-                                   budget=comment_budget)
-        if not is_item_run(ctx):
-            raise ValueError(f"the {role} runs work items only")
-        return claude_command(ctx, role=role, prompt=worker_prompt(ctx), system=system(ctx),
-                              tools=EXPLORER_TOOLS, allowed=EXPLORER_ALLOWED, model=ctx.model or model,
-                              claude_bin=claude_bin)
-    kw.setdefault("max_running", 2)
-    kw.setdefault("max_per_cwd", 4)
-    return RoleSpec(name=role, author=f"claude-{role}", command=command, env=role_env, timeout=timeout,
-                    model=model, **kw)
-
-
-def chair_spec(*, model: Optional[str] = "opus", timeout: float = EXPLORER_TIMEOUT,
-               claude_bin: str = "claude", comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
-    """Chairs a meeting: yields rounds of ``discussant`` items and resumes with their forms."""
-    return _meeting_spec(CHAIR, model, timeout, claude_bin, comment_budget, **kw)
-
-
-def discussant_spec(*, model: Optional[str] = EXPLORER_MODEL, timeout: float = EXPLORER_TIMEOUT,
-                    claude_bin: str = "claude", comment_budget: float = COMMENT_BUDGET_USD, **kw) -> RoleSpec:
-    """Takes part in one round of a meeting and fills a stance form."""
-    return _meeting_spec(DISCUSSANT, model, timeout, claude_bin, comment_budget, **kw)
 
 
 def _tools_for_role(role_def: RoleDef) -> Tuple[str, List[str]]:
@@ -475,11 +378,6 @@ def specs_for_fleet(
     return specs
 
 
-SPECS: Dict[str, Callable[..., RoleSpec]] = {CHAIR: chair_spec, DISCUSSANT: discussant_spec,
-                                             PLANNER: planner_spec, EXPLORER: explorer_spec,
-                                             IMPLEMENTER: implementer_spec}
-
 __all__ = ["CAPABILITY_TOOLS", "COMMENT_ALLOWED", "COMMENT_BUDGET_USD", "comment_command", "director_system",
-           "EXPLORER_AUTHOR", "IMPLEMENTER_AUTHOR", "PLANNER_AUTHOR", "REVIEWER_ALLOWED", "SPECS",
-           "explorer_spec", "chair_spec", "discussant_spec", "implementer_spec", "plan_rules",
-           "planner_spec", "role_env", "spec_from_role", "specs_for_fleet"]
+           "REVIEWER_ALLOWED", "plan_rules", "planner_prompt", "planner_system", "role_env", "spec_from_role",
+           "specs_for_fleet"]

@@ -1,4 +1,5 @@
-"""The reviewer role on blast.agents: due policy, isolated claude command, Stop hook."""
+"""The reviewer: the coding fleet's declarative role (``reviewer.yaml``) built by ``spec_from_role``:
+isolated claude command, verdict form, Stop hook."""
 import io
 import json
 import sys
@@ -8,15 +9,19 @@ import pytest
 from blast.agents import REVIEWER, REVIEWER_AUTHOR
 from blast.agents.prompting import item_work
 from blast.agents.runner import RunAssignment, RunContext
-from blast.reviewer import build_command, reviewer_env, reviewer_spec
 from blast.core.items import Item, ItemRejected, RoleTraits, items_of
-from blast.reviewer.hook import hook_stop
-from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+from blast.agents.roles import role_env
+from blast.harness.hooks import hook_stop as shared_hook
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec
 
 
 @pytest.fixture
 def engine(tmp_path):
     return bound_engine(str(tmp_path), embedder=FakeEmbedder())
+
+
+def hook_stop(stdin=None, env=None):
+    return shared_hook(REVIEWER, stdin, env)
 
 
 def state(engine, tid):
@@ -27,7 +32,7 @@ def test_a_run_without_an_item_is_refused(tmp_path):
     ctx = RunContext(home=tmp_path, project=TEST_PROJECT, task="t11", role=REVIEWER, author=REVIEWER_AUTHOR,
                      cwd=str(tmp_path), work={"kind": "turn", "entry": None}, session_id="sid-1", resume=False)
     with pytest.raises(ValueError, match="work items only"):
-        build_command(ctx)
+        reviewer_spec().command(ctx)
 
 
 def _hook(tmp_path, tid, **data):
@@ -67,7 +72,7 @@ def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     rep = _item_task(engine)
     monkeypatch.setenv("BLAST_STEP", "stale")
     ctx = _item_ctx(engine, tmp_path)
-    cmd = build_command(ctx)
+    cmd = reviewer_spec().command(ctx)
     prompt, system = cmd[2], cmd[cmd.index("--append-system-prompt") + 1]
     assert prompt.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer: Check the LRU numbers')
     assert "Goal:\n  verify the RSS claim\nConstraints:\n- a verdict per claim" in prompt
@@ -77,9 +82,9 @@ def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     assert json.loads(cmd[cmd.index("--settings") + 1])["disableBundledSkills"] is True
     assert cmd[cmd.index("--setting-sources") + 1] == "project" and "Skill" not in cmd[cmd.index("--tools") + 1]
     hook = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["Stop"][0]["hooks"][0]["command"]
-    assert hook.endswith("-m blast.reviewer hook-stop") and sys.executable in hook
+    assert hook.endswith("-m blast.agents hook-stop reviewer") and sys.executable in hook
     assert '<role_instructions role="reviewer">' in system and "blast bb record" not in system and "--step" not in system
-    env = reviewer_env(ctx)
+    env = role_env(ctx)
     assert env["BLAST_ITEM"] == "check" and "BLAST_STEP" not in env
 
 
@@ -118,9 +123,9 @@ def test_reviewer_prompts_judge_only_against_the_target():
 
 
 def test_stop_hook_names_the_required_fields_and_reviewer_hook_delegates(engine, tmp_path):
-    from blast.reviewer.hook import hook_stop as reviewer_hook
     _item_task(engine)
     env = {"BLAST_TASK": "t1", "BLAST_ITEM": "check", "BLAST_HOME": str(tmp_path), "BLAST_PROJECT": TEST_PROJECT}
-    out = json.loads(reviewer_hook(io.StringIO("{}"), env))
+    out = json.loads(hook_stop(io.StringIO("{}"), env))
     assert "--field verdict=pass|fail" in out["reason"] and out["reason"].startswith("blast reviewer:")
-    assert reviewer_hook(io.StringIO('{"stop_hook_active": true}'), env) is None
+    assert hook_stop(io.StringIO('{"stop_hook_active": true}'), env) is None
+

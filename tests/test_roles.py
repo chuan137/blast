@@ -1,8 +1,9 @@
-"""The planner and explorer roles: commands, prompts, model choice, fresh sessions, stop hooks."""
+"""The agent roles: commands, prompts, model choice, fresh sessions, stop hooks."""
 import io
 import json
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -12,12 +13,9 @@ from blast.agents import runner as agent_runner
 from blast.agents.roles import (
     EXPLORER_ALLOWED,
     IMPLEMENTER_ALLOWED,
-    implementer_spec,
     PLANNER_ALLOWED,
-    explorer_spec,
     plan_rules,
     planner_prompt,
-    planner_spec,
 )
 from blast.agents.runner import RunContext
 from blast.agents.prompting import item_work, worker_prompt
@@ -26,8 +24,12 @@ from blast.core.items import Item, PlanLimits, RoleTraits, StepRole, items_of
 from blast.core.projects import add_root
 from blast.harness.hooks import hook_stop
 from blast.harness.scheduler import Scheduler
-from blast.reviewer.role import ISOLATION
-from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+from blast.agents.runtimes import ISOLATION
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec, role_spec
+
+planner_spec = partial(role_spec, PLANNER)
+explorer_spec = partial(role_spec, EXPLORER)
+implementer_spec = partial(role_spec, "implementer")
 
 DEAD = lambda pid: False  # noqa: E731
 ITEM_ROLES = {EXPLORER: RoleTraits(), PLANNER: RoleTraits(directs="planned")}
@@ -137,8 +139,6 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e):
     (e.refs_dir("t1") / "lru.md").write_text("RSS 11.8 MB")
     rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=[{"type": "file", "value": "refs/t1/lru.md"}], roles=ITEM_ROLES,
                         form={"findings": "11.8 MB RSS"})
-    from blast.reviewer import reviewer_spec
-
     c = _item_ctx(e, "check", "reviewer")
     cmd = reviewer_spec().command(c)
     p = cmd[2]
@@ -185,8 +185,6 @@ def test_planner_uses_form_and_next_model():
 
 
 def test_item_runs_get_the_item_procedure():
-    from blast.reviewer import reviewer_spec
-
     cmd = explorer_spec().command(ctx(EXPLORER, "t3", {"kind": "item", "item": "a", "title": "A"}, item="a"))
     assert "Do item `a`" in cmd[2] and "explorer" in cmd[2] and '<role_instructions role="explorer">' in flag(cmd, "--append-system-prompt")
     cmd = reviewer_spec().command(ctx("reviewer", "t4", {"kind": "item", "item": "r", "title": "R"}, model="haiku",
@@ -214,9 +212,6 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
     import re
     from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, REVIEWER
     from blast.agents.prompting import read_prompt
-    from blast.agents.roles import SPECS
-    from blast.reviewer import reviewer_spec
-
     for name in ("step_task.md", "PROTOCOL.md", "WORKER.md", "comment_turn.md",
                  "explorer/ROLE.md", "implementer/ROLE.md", "reviewer/ROLE.md",
                  "chair/ROLE.md", "discussant/ROLE.md",
@@ -237,7 +232,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
         CHAIR: {CHAIR, DISCUSSANT},
         DISCUSSANT: {DISCUSSANT},
     }
-    specs = {**{r: SPECS[r]() for r in (EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)}, REVIEWER: reviewer_spec()}
+    specs = {**{r: role_spec(r) for r in (EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)}, REVIEWER: reviewer_spec()}
     for role, spec in specs.items():
         c = ctx(role, "t1", {"kind": "item", "item": "x", "title": "X"}, item="x")
         sys_prompt = flag(spec.command(c), "--append-system-prompt")
@@ -379,22 +374,20 @@ def _items_task(e):
 
 
 def test_item_hook_blocks_until_the_item_has_a_report(tmp_path, e, capsys):
-    from blast.reviewer import hook_stop as reviewer_hook
-
     _items_task(e)
     env = {**_env(tmp_path, "t1"), "BLAST_ITEM": "a"}
     for role in (EXPLORER, "implementer"):
         out = json.loads(hook_stop(role, io.StringIO("{}"), env))
         assert out["decision"] == "block" and f"blast {role}: end item a before stopping." in out["reason"]
         assert "has no REPORT, no BLOCKED" in out["reason"] and "blast bb report --blocked --reason" in out["reason"]
-    out = json.loads(reviewer_hook(io.StringIO("{}"), env))
+    out = json.loads(hook_stop("reviewer", io.StringIO("{}"), env))
     assert "item 'a' has no REPORT, no BLOCKED" in out["reason"]
     assert hook_stop(EXPLORER, io.StringIO('{"stop_hook_active": true}'), env) is None  # blocks once
     assert main(["bb", "report", "t1", "--item", "a", "--summary", "Answered.", "--field", "findings=the finding",
                  "--attach", "the finding"], engine=e) == 0
     capsys.readouterr()
     assert hook_stop(EXPLORER, io.StringIO("{}"), env) is None
-    assert reviewer_hook(io.StringIO("{}"), env) is None
+    assert hook_stop("reviewer", io.StringIO("{}"), env) is None
 
 
 def test_item_hook_lets_a_blocked_or_dropped_item_stop(tmp_path, e, capsys):
@@ -622,7 +615,7 @@ def test_worker_system_prompt_demands_structured_questions():
 
 def test_project_env_is_merged_between_os_environ_and_blast_vars(monkeypatch, tmp_path):
     import pytest
-    from blast.agents.roles import SPECS, role_env
+    from blast.agents.roles import role_env
     from blast.core.projects import ProjectError, init_project, set_env, unset_env, load_project
 
     init_project(tmp_path, "p", roots=[])
@@ -638,7 +631,8 @@ def test_project_env_is_merged_between_os_environ_and_blast_vars(monkeypatch, tm
     monkeypatch.setenv("ONLY_OS", "os")
     c = ctx(EXPLORER, "t3", {"kind": "item", "entry": None, "item": "a"}, item="a")
     c.home = tmp_path
-    for spec in (planner_spec(), *(f() for f in [SPECS[r] for r in SPECS])):
+    for spec in (planner_spec(), *(role_spec(r) for r in
+                                   (EXPLORER, IMPLEMENTER, "reviewer", "chair", "discussant"))):
         env = spec.env(c)
         assert env["FOO"] == "project" and env["FROM_OS"] == "project" and env["ONLY_OS"] == "os"
         assert env["BLAST_TASK"] == "t3"
@@ -650,11 +644,8 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
     import re
     from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, REVIEWER
     from blast.agents.prompting import PROMPTS, comment_prompt, comment_system, director_prompt
-    from blast.agents.roles import SPECS
     from blast.core.fleet import builtin_coding_fleet
     from blast.pipeline.stages import render_turn
-    from blast.reviewer import reviewer_spec
-
     def assert_xml(label, text, max_depth, min_depth=1):
         cleaned = re.sub(r"```.*?```", "", text, flags=re.S)
         cleaned = re.sub(r"`[^`\n]+`", "", cleaned)
@@ -677,7 +668,7 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
     for name, rdef in builtin_coding_fleet().roles.items():  # role prompts are pure Markdown too
         assert_xml(f"{name}:role", rdef.prompt, max_depth=0, min_depth=0)
 
-    for role, spec in {**{r: SPECS[r]() for r in (EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)},
+    for role, spec in {**{r: role_spec(r) for r in (EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)},
                        REVIEWER: reviewer_spec()}.items():
         c = ctx(role, "t1", {"kind": "item", "item": "x", "title": "X"}, item="x")
         cmd = spec.command(c)

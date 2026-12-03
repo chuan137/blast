@@ -13,9 +13,8 @@ from blast.agents.runner import RunContext
 from blast.core.items import HUMAN_ROLE, Item, RoleTraits
 from blast.core.projects import add_root
 from blast.harness.hooks import hook_stop, item_owed
-from blast.reviewer.hook import hook_stop as reviewer_hook
-from blast.reviewer.role import ISOLATION
-from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+from blast.agents.runtimes import ISOLATION
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec
 
 ROLES = {EXPLORER: RoleTraits(), PLANNER: RoleTraits(directs="planned"), HUMAN_ROLE: RoleTraits()}
 
@@ -115,7 +114,7 @@ def test_hook_owes_nothing_for_a_human_item_but_a_report_for_a_normal_one(tmp_pa
     assert "no REPORT" in item_owed(t, "t1", "a")
     env = {"BLAST_HOME": str(tmp_path), "BLAST_PROJECT": TEST_PROJECT, "BLAST_TASK": "t1", "BLAST_ITEM": "ask"}
     assert hook_stop(PLANNER, io.StringIO("{}"), env) is None
-    assert reviewer_hook(io.StringIO("{}"), env) is None
+    assert hook_stop("reviewer", io.StringIO("{}"), env) is None
     out = json.loads(hook_stop(PLANNER, io.StringIO("{}"), {**env, "BLAST_ITEM": "a"}))
     assert out["decision"] == "block"
 
@@ -129,14 +128,13 @@ def test_a_comment_turns_environment_marks_it_and_the_stop_hook_then_owes_nothin
     hook_env = {"BLAST_HOME": str(tmp_path), "BLAST_PROJECT": TEST_PROJECT, "BLAST_TASK": "t1", "BLAST_ITEM": "a"}
     assert hook_stop(EXPLORER, io.StringIO("{}"), hook_env) is not None             # a's run owes a REPORT
     assert hook_stop(EXPLORER, io.StringIO("{}"), {**hook_env, "BLAST_TURN": "comment"}) is None
-    assert reviewer_hook(io.StringIO("{}"), {**hook_env, "BLAST_TURN": "comment"}) is None
+    assert hook_stop("reviewer", io.StringIO("{}"), {**hook_env, "BLAST_TURN": "comment"}) is None
 
 
 
 
 def test_reviewer_comment_turn_uses_the_shared_comment_command():
     from blast.agents import REVIEWER
-    from blast.reviewer.role import reviewer_spec
     cmd = reviewer_spec(comment_budget=0.25).command(comment_ctx(role=REVIEWER))
     assert flag(cmd, "--max-budget-usd") == "0.25" and "<resolution>" in flag(cmd, "--append-system-prompt")
     assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob"

@@ -18,9 +18,9 @@ import os
 import sys
 from pathlib import Path
 
-from ..agents.roles import SPECS, spec_from_role
+from ..agents.roles import spec_from_role
 from ..core import BlastEngine
-from ..core.fleet import load_project_fleet
+from ..core.fleet import builtin_coding_fleet, load_project_fleet
 from ..core.projects import resolve_project
 from .hooks import hook_stop
 from .scheduler import Scheduler, SchedulerAlreadyRunning
@@ -57,10 +57,12 @@ def main(argv=None, *, prog: str = "python -m blast.harness") -> int:
     fleet = snapshot[0] if snapshot is not None else load_project_fleet(home, project=proj.id)
     if a.role in fleet.roles:
         spec = spec_from_role(fleet.roles[a.role], fleet=fleet, **kw)
-    elif a.role in SPECS:
-        spec = SPECS[a.role](**kw)
     else:
-        p.error(f"unknown role {a.role!r} for fleet {fleet.name!r} (roles: {', '.join(sorted(fleet.roles))})")
+        builtin = builtin_coding_fleet()
+        if a.role in builtin.roles:
+            spec = spec_from_role(builtin.roles[a.role], fleet=builtin, **kw)
+        else:
+            p.error(f"unknown role {a.role!r} for fleet {fleet.name!r} (roles: {', '.join(sorted(fleet.roles))})")
     try:
         result = Scheduler(home).run_once(proj.id, task, spec, cwd=a.cwd)
     except SchedulerAlreadyRunning as exc:

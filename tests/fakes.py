@@ -175,6 +175,19 @@ def reopen_task(engine, task):
     return engine.set_task_settings(task, {"run": "running"}, author="human", note="reopened")
 
 
+def role_spec(role, **kw):
+    """A built-in coding fleet role's RoleSpec, as the server builds it."""
+    from blast.agents.roles import spec_from_role
+    from blast.core.fleet import builtin_coding_fleet
+
+    fleet = builtin_coding_fleet()
+    return spec_from_role(fleet.roles[role], fleet=fleet, **kw)
+
+
+def reviewer_spec(**kw):
+    return role_spec("reviewer", **kw)
+
+
 def patches_for(entries):
     """The ITEM_UPDATED events the write paths would have stored for hand-written ``entries``: the
     patches of the transition table (``items.Replay``). A task dict built by hand needs them next to

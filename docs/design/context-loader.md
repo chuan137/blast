@@ -121,4 +121,4 @@ When the persistent `planner` item resumes its Claude session (`ctx.resume == Tr
 - **Delete the `< 50` unfiltered `memory_md_scope` dump** in `blast/core/engine.py:153-156` (`get_task_turn_context`) — replaced everywhere by bounded, gated `relevant_memories(..., top_k=5)`.
 - **Delete the `"It waits for no other item."` filler line** in `blast/agents/prompting.py:339` (`after_lines`) — return `[]` when `after` is empty (`N = 0` clean).
 - **Unify `bb show` and `item_work` context formatting** — one shared formatter family in `blast/agents/prompting.py` (`task_map_lines`, `decision_lines`, `ltm_lines`) feeds `worker_prompt`, `director_prompt`, and `cli/__init__.py` (`_show_item` / `cmd_show`).
-- **Keep domain skills orthogonal (`t60`)**: per-project `skills` loading stays in `projects.py` + `roles.py` / `reviewer/role.py` and composes cleanly on top of this context envelope without coupling to `prompting.py`.
+- **Keep domain skills orthogonal (`t60`)**: per-project `skills` loading stays in `projects.py` + `roles.py` and composes cleanly on top of this context envelope without coupling to `prompting.py`.
