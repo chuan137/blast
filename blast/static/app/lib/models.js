@@ -104,13 +104,21 @@ function askRefs(b) {
   });
 }
 
+// The head of a role-less thread root's card: a branch mark and its title, plus the step it is on (or last settled)
+export function containerSpeaker(task, it, st) {
+  var step = B.containerStep(task, it);
+  return { person: false, container: true, name: it.title || it.key, hue: 'var(--text-sub)', title: 'Branch ' + it.key,
+    step: step ? { text: step.role + ' · ' + step.key, active: step.active, tip: step.active ? 'Current step' : 'Last settled step' }
+      : st === 'done' ? { text: 'done', active: false, tip: 'All steps are done' } : null };
+}
+
 // A work item's block. The task's Result is not one of these: renderResultCard draws it.
 export function renderStoryBlock(task, b) {
-  // a role-less thread root (docs/design/branch-routing-and-waterfall.md §2, stage C) speaks for its creator
-  // (the planner), reads as its thread's state and shows the thread's latest takeaway, rolled-up diff and replies
+  // a role-less thread root (docs/design/work-item-ui-unification.md §4.6) is headed as a container, not as an
+  // agent; it reads as its thread's state and shows the thread's latest takeaway, rolled-up diff and replies
   var root = B.isThreadRoot(b.it);
   var it = b.it, st = b.st || (root ? B.threadStoryState(task, it) : storyState(it)), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
-  var speaker = root ? B.threadRootRole(task, it) : role;
+  var speaker = root ? '' : role;
   var rep = lastOf(b.entries, 'REPORT'), blk = currentBlock(b.entries), reply = lastOf(b.entries.filter(function(e) { return !e.agent; }), 'HUMAN_REPLY');
   // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
   // keep it as 'blocked' so the story shows what it hit instead of striking it through.
@@ -224,7 +232,8 @@ export function renderStoryBlock(task, b) {
   var dropped = dropDrop ? { reason: String(summaryTitle(dropDrop.summary) || '').trim() } : null;
   var processing = commentBusy ? ((asker && asker.role) || 'agent') + ' replying…' : '';
   return { kind: 'story', model: {
-    st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: ROLE_HUE[speaker] || 'var(--text-faint)',
+    st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: root ? 'var(--text-sub)' : ROLE_HUE[speaker] || 'var(--text-faint)',
+    container: root ? containerSpeaker(task, it, st) : null,
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
     running: st === 'running', mark: mark, stateTip: stateTip,
     title: it.title || it.key,

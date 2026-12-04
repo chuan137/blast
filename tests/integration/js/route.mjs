@@ -271,4 +271,41 @@ if (turn) {
   assert.ok(w.document.getElementById('right-tabs').classList.contains('hidden'));
   assert.ok(sub.querySelector('#file-tabs') && sub.querySelector('#inspector-picker'), 'Files chrome in Tier 2');
 }
+// a step below a root has no page: its URL is replaced by the root's (query kept) and its last card flashes
+{
+  const plan = state.tasks.find(t => t.id === 't_plan');
+  const saved = { items: plan.items.slice(), entries: plan.turns[0].entries.slice() };
+  const child = 'audit/review';
+  plan.items.push({ key: child, title: 'Review the audit', role: 'reviewer', state: 'done', stored: 'done', parent: 'audit', by: 'audit', after: [] });
+  for (const [n, word] of [[901, 'first'], [902, 'second']]) {
+    plan.turns[0].entries.push({ id: 't1.' + n, seq: n, timestamp: 1760000900 + n, kind: 'msg', action: 'REPORT', author: 'r', item: child, summary: { title: word + ' pass', points: [] } });
+  }
+  const wait = () => new Promise(r => setTimeout(r, 60));
+  const flashed = win => [...win.document.querySelectorAll('#view-item .flash')];
+  const checkRedirected = (win, what) => {
+    assert.equal(win.eval('currentItemKey'), 'audit', what + ': the root page');
+    assert.equal(win.location.hash, '#t_plan/audit?tab=files', what + ': the URL names the root, query kept');
+    const cards = [...win.document.querySelectorAll('#view-item [data-child="' + child + '"]')];
+    assert.equal(cards.length, 2);
+    assert.deepEqual(flashed(win), [cards[1]], what + ': the last card of the step flashes');
+  };
+  // on first load
+  let v = await open('#t_plan/audit%2Freview?tab=files'); await wait();
+  checkRedirected(v, 'load');
+  // from a hash change: Back goes to where we were, without bouncing
+  v = await open('#t_plan'); await wait();
+  const depth = v.history.length;
+  v.location.hash = '#t_plan/audit%2Freview?tab=files'; await settle(); await wait();
+  checkRedirected(v, 'hashchange');
+  assert.equal(v.history.length, depth + 1, 'the redirect adds no history entry');
+  v.history.back(); await wait(); await settle();
+  assert.equal(v.location.hash, '#t_plan');
+  assert.equal(v.eval('currentItemKey'), null);
+  // openItem writes the root's route at once
+  v.openItem(child); await settle(); await wait();
+  assert.equal(v.location.hash.split('?')[0], '#t_plan/audit');
+  assert.match(flashed(v)[0].textContent, /second pass/i);
+  assert.equal(v.document.querySelector('#item-dock [data-target]'), null, 'opening a step does not retarget the composer');
+  plan.items = saved.items; plan.turns[0].entries = saved.entries;
+}
 console.log('ROUTE OK'); process.exit(0);

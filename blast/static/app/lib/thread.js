@@ -4,10 +4,12 @@
 // records that carry the item key.
 
 import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost,
-  isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder, personDrop } from './board.js';
+  isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder, personDrop,
+  branchRoot, descendantsOf } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
-import { formShowVal, formTone, fieldRows, isOutputField } from './fields.js';
+import { formShowVal, formTone, fieldRows, reportFieldRows, isOutputField } from './fields.js';
+import { hasCard } from './cards.js';
 export { formShowVal, formTone } from './fields.js';
 
 // Roles whose items direct the task: they take no replies (core refuses them).
@@ -260,13 +262,7 @@ export function itemThread(task, key) {
   // interleaved chronologically alongside human replies and agent comments.
   const allEntries = entriesOf(task), allEvents = eventsOf(task);
   const childItems = itemsOf(task).filter(function(c) {
-    if (!c || c.parent !== key || c.key === key) return false;
-    if (c.state === 'dropped') {
-      const ran = ((task && task.runs) || []).some(function(r) { return r && r.item === c.key; });
-      const blk = allEntries.some(function(e) { return e.item === c.key && e.action === 'BLOCKED'; });
-      if (!ran && !blk && !personDrop(task, c.key)) return false;  // a question a person dropped stays
-    }
-    return true;
+    return !!c && c.parent === key && c.key !== key && inThreadItem(task, c);
   });
   childItems.forEach(function(c) {
     const rec = allEntries.find(function(e) { return e.action === 'ITEM' && e.key === c.key; });
@@ -339,6 +335,121 @@ export function itemThread(task, key) {
     proposal: okComments.length ? okComments[okComments.length - 1].resolution : '' };
 }
 
+function inThreadItem(task, c) {
+  if (c.state !== 'dropped') return true;
+  const ran = ((task && task.runs) || []).some(function(r) { return r && r.item === c.key; })
+    || eventsOf(task).some(function(e) { return e.action === 'AGENT_STARTED' && e.item === c.key; });
+  const blk = entriesOf(task).some(function(e) { return e.item === c.key && e.action === 'BLOCKED'; });
+  return ran || blk || !!personDrop(task, c.key);   // a question a person dropped stays
+}
+
+const END = Number.MAX_SAFE_INTEGER;
+
+// The whole branch under `root` flattened into sibling cards in board order (work-item-ui-unification.md §4):
+// { root, items, cards, messageCount }. Each card is { id, kind, seq, ts, itemKey, item, counted } plus:
+//   turn      turn, priors (the failed attempts before it), latest (the item's last run)
+//   reply     r (the itemThread reply block)       comment  c
+//   question  thread (the human item's itemThread), discussed
+//   record    e       event  b       exhausted  e       status (a step with nothing to show yet)
+// A yield turn without a report has no card: the items it yielded are its content. A director's thread holds
+// only its own records. `threads` caches itemThread results across calls.
+export function branchThread(task, root, threads) {
+  const cache = threads || {};
+  const threadOf = function(k) { return cache[k] || (cache[k] = itemThread(task, k)); };
+  const rootItem = itemByKey(task, root);
+  const director = !!rootItem && (rootItem.role === 'planner' || rootItem.role === 'chair');
+  const under = director ? [] : descendantsOf(task, root).filter(function(d) {
+    // a director below the root keeps its own children
+    for (let p = itemByKey(task, d.parent), n = 0; p && p.key !== root && n < 50; p = itemByKey(task, p.parent), n++) {
+      if (p.role === 'planner' || p.role === 'chair') return false;
+    }
+    return d.key !== root && inThreadItem(task, d);
+  });
+  const items = (rootItem ? [rootItem] : []).concat(under);
+  const cards = [];
+  items.forEach(function(item) {
+    const key = item.key, own = key === root, th = threadOf(key), human = item.role === 'human';
+    const mine = [];
+    const add = function(card) {
+      const c = Object.assign({ itemKey: key, item: item, rank: 0, counted: false }, card);
+      mine.push(c);
+      return c;
+    };
+    let blocks = human ? th.discussionBlocks : th.blocks;
+    if (!human && !item.role) {   // a role-less root has no output of its own: its close note is no message
+      const first = th.replies.filter(function(r) { return !r.e.agent; })[0];
+      blocks = blocks.filter(function(b) {
+        return !(b.kind === 'record' && (b.e.action === 'REPORT' || b.e.action === 'BLOCKED') && (!first || b.seq < first.seq));
+      });
+    }
+    let failed = [];
+    const last = th.turns[th.turns.length - 1] || null;
+    const turnCard = function(t, priors) {
+      const running = !t.finish && !t.report && !t.blocked;
+      const end = t.report || t.blocked || t.finish;
+      add({ id: key + ':' + t.n, kind: 'turn', turn: t, priors: priors, latest: t === last,
+        seq: running ? END : end && typeof end.seq === 'number' ? end.seq : t.start.seq,
+        ts: (end && end.timestamp) || t.ts, counted: !!(t.report || t.blocked) });
+    };
+    th.turns.forEach(function(t) {
+      const settled = !!(t.report || t.blocked), running = !settled && !t.finish && t === last;
+      if (t.yieldRec && !settled && !running) return;
+      if (settled || running) { turnCard(t, failed); failed = []; }
+      else failed.push(t);
+    });
+    if (failed.length) turnCard(failed[failed.length - 1], failed.slice(0, -1));
+    blocks.forEach(function(b) {
+      if (b.kind === 'reply') {
+        add({ id: key + ':' + b.e.id, kind: 'reply', r: b, seq: b.seq, ts: b.e.timestamp || 0, counted: true });
+      } else if (b.kind === 'comment') {
+        add({ id: key + ':' + b.c.id, kind: 'comment', c: b.c, seq: b.seq, ts: b.c.ts, counted: !b.c.running && !b.c.failure });
+      } else if (b.kind === 'record') {
+        add({ id: key + ':' + b.e.id, kind: 'record', e: b.e, seq: b.seq, ts: b.e.timestamp || 0, counted: true });
+      } else if (b.kind === 'exhausted') {
+        add({ id: key + ':' + b.e.id, kind: 'exhausted', e: b.e, seq: b.seq, ts: b.e.timestamp || 0 });
+      } else if (b.kind === 'event') {
+        if (human && b.e.action === 'DROP') return;   // the question card says it
+        add({ id: key + ':' + b.e.id, kind: 'event', b: b, seq: b.seq, ts: b.e.timestamp || 0 });
+      }
+    });
+    // a reply queued on a run stays below that run's card
+    const lastRunSeq = mine.reduce(function(m, c) { return c.kind === 'turn' ? Math.max(m, c.seq) : m; }, 0);
+    mine.forEach(function(c) {
+      if (c.kind === 'reply' && c.r.queued && lastRunSeq) { c.seq = Math.max(c.seq, lastRunSeq); c.rank = 2; }
+    });
+    if (human) {
+      const open = item.state !== 'done' && item.state !== 'dropped';
+      // the root's own question shows once there is something on it; a yielded one is always its card
+      if (!own || th.hasOwnOutput || (open && hasCard(item))) {
+        const rec = entriesOf(task).find(function(e) { return e.action === 'ITEM' && e.key === key; });
+        const round = entriesOf(task).filter(function(e) { return e.action === 'DELEGATE' && e.item === key && e.delegated_for; }).pop();
+        const at = round || rec;
+        const said = mine.filter(function(c) { return c.kind === 'reply' || c.kind === 'comment'; });
+        let seq = at && typeof at.seq === 'number' ? at.seq : END, rank = 0;
+        if (own) { seq = open ? END : th.card.outputSeq; rank = 1; }
+        else if (open && said.length) { seq = said.reduce(function(m, c) { return Math.max(m, c.seq); }, seq); rank = 3; }
+        add({ id: key + ':' + ((rec && rec.id) || 'ask'), kind: 'question', thread: th, discussed: said.length > 0,
+          seq: seq, rank: rank, ts: (own && th.card.outputTs) || (at && at.timestamp) || item.added_at || 0,
+          counted: !own || !!th.hasOwnOutput });
+      }
+    } else if (!own && !mine.length) {
+      const rec = entriesOf(task).find(function(e) { return e.action === 'ITEM' && e.key === key; });
+      add({ id: key + ':status', kind: 'status', seq: rec && typeof rec.seq === 'number' ? rec.seq : END,
+        ts: (rec && rec.timestamp) || item.added_at || 0 });
+    }
+    cards.push.apply(cards, mine);
+  });
+  cards.forEach(function(c, i) { c.order = i; });
+  cards.sort(function(a, b) { return (a.seq - b.seq) || (a.rank - b.rank) || (a.order - b.order); });
+  const counted = cards.filter(function(c) { return c.counted; });
+  // nothing besides the root's own latest output is no conversation (single-pass: 0)
+  const only = counted.length === 1 ? counted[0] : null;
+  const rootThread = rootItem ? threadOf(root) : null;
+  const single = !!only && only.itemKey === root && (only.kind === 'turn' ? only.latest
+    : only.kind === 'question' || (only.kind === 'record' && only.e === (rootThread.card.output || {}).e));
+  return { root: root, items: items, cards: cards, messageCount: single ? 0 : counted.length };
+}
+
 // The messages of a thread, as its blocks show them: a run's report (or block), the agent's answers, the
 // people's replies and yielded child items. A comment still running or failed is no message yet.
 export function isMessageBlock(b) {
@@ -409,17 +520,34 @@ export function threadCounts(task) {
       c.pending++;
       if (last[r.item] && !finished[last[r.item].id]) c.queued++;
     });
+  const threads = {};
   Object.keys(out).forEach(function(k) {
     if (last[k] && finished[last[k].id]) out[k].queued = 0;  // that run ended: nothing waits on it any more
     const c = out[k];
     // the count is the thread's own: discussion messages plus yielded child items (itemThread is the single source)
-    const th = itemThread(task, k);
+    const th = threads[k] || (threads[k] = itemThread(task, k));
     c.count = th.messageCount;
     c.outputInThread = th.outputInThread;
     c.outputAuthor = th.card.outputAuthor;
     c.discussionCount = th.discussionCount;
     c.children = th.discussionBlocks.filter(function(b) { return b.kind === 'child'; }).map(function(b) { return b.item; });
     th.discussionBlocks.forEach(function(b) { if (b.kind === 'child' && b.ts) c.lastTs = Math.max(c.lastTs, b.ts); });
+    if (branchRoot(task, k) !== k) return;
+    // a top-level thread is the whole branch: one message per counted card
+    const br = branchThread(task, k, threads);
+    c.count = br.messageCount;
+    c.outputInThread = br.messageCount > 0 && br.cards.some(function(x) {
+      return x.counted && x.itemKey === k && (x.kind === 'turn' || x.kind === 'question' || x.kind === 'record');
+    });
+    c.children = [];
+    br.cards.forEach(function(x) {
+      if (!x.counted) return;
+      c.lastTs = Math.max(c.lastTs, x.ts || 0);
+      if (x.kind === 'reply') {
+        const who = x.r.e.author || 'human';
+        if (c.people.indexOf(who) === -1) c.people.push(who);
+      } else if (x.itemKey !== k && c.children.indexOf(x.item) === -1) c.children.push(x.item);
+    });
   });
   // propagate active running child role up the parent chain so top-level cards show live progress in their footer
   const parentOf = {};
@@ -988,7 +1116,9 @@ export function turnOfEntry(task, key, e) {
 // Input context handed to an item (or task): recorded prompt snapshots, declared source file refs
 // (item refs, locked creator file inputs, task refs), and upstream `after` items.
 // [{ kind: 'prompt'|'ref'|'after'|'field', path?, key?, label, note, field?, value?, locked? }]
-export function inputContext(task, openKey) {
+// sel ({ turn, card }, a card picked on the thread): only that round's prompt (a reply, question or record has
+// none). Upstreams, refs and locked fields are the item's current ones; no per-round snapshot is recorded.
+export function inputContext(task, openKey, sel) {
   if (!task) return [];
   const out = [], seenPath = {}, seenKey = {};
   const addFile = function(kind, path, note) {
@@ -1007,7 +1137,10 @@ export function inputContext(task, openKey) {
     // each is named like its turn in the thread; a comment turn is not numbered there
     const turnOf = {};
     itemThread(task, openKey).turns.forEach(function(t) { turnOf[t.id] = t.n; });
-    prompts.slice().reverse().forEach(function(e) {
+    const card = (sel && sel.card) || null;
+    const only = !sel ? null : sel.turn ? Object.keys(turnOf).find(function(id) { return turnOf[id] === sel.turn; })
+      : card && card.kind === 'comment' ? card.c.id : '';
+    prompts.filter(function(e) { return !sel || e.id === only; }).reverse().forEach(function(e) {
       const name = isCommentStart(e) ? 'comment' : 'turn ' + turnOf[e.id];
       addFile('prompt', e.prompt_ref, [name, fmtClock(e.timestamp)].filter(Boolean).join(' · '));
     });
@@ -1050,7 +1183,9 @@ export function inputContext(task, openKey) {
 // artifacts. Does not include other items' artifacts when an item is selected.
 // [{ kind: 'diff', item, files, added, deleted } | { kind: 'file', path, label, note, fileKind }
 //  | { kind: 'field', item, name, field, value, locked }]
-export function outputContext(task, openKey, artifacts) {
+// sel ({ turn, card }): that round's own output only, see roundOutput.
+export function outputContext(task, openKey, artifacts, sel) {
+  if (sel) return roundOutput(task, openKey, sel);
   const out = [];
   const arts = (artifacts || []).filter(function(a) { return !a.diff; });
   if (openKey) {
@@ -1106,6 +1241,51 @@ export function outputContext(task, openKey, artifacts) {
     fieldRows(it).filter(function(r) { return isOutputField(r.f); }).forEach(function(r) {
       out.push({ kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: false, note: it.title || it.key });
     });
+  });
+  return out;
+}
+
+// What one picked round produced, from its own records (never the latest round's values). A run: its report's
+// fields and files, and its diff: `turn_diff_ref` when this run wrote one, else the item's diff marked
+// `cumulative`. A question: its answer fields. A reply or record: what its record carries. No diff for those.
+function roundOutput(task, key, sel) {
+  const it = task ? itemByKey(task, key) : null;
+  if (!it) return [];
+  const out = [], seen = {}, card = sel.card || {};
+  const turn = sel.turn ? itemThread(task, key).turns.find(function(t) { return t.n === sel.turn; }) || null : null;
+  let records = [], rows = [];
+  if (turn) {
+    const g = turn.git, total = it.git;
+    // a run that changed nothing carries the previous run's turn_diff_ref along (turn_files: 0)
+    if (g && g.turn_diff_ref && g.turn_files !== 0) {
+      out.push({ kind: 'diff', item: it.key, path: g.turn_diff_ref, turn: turn.n,
+        files: g.turn_files ? plural(g.turn_files, 'file') : 'Files' });
+    } else if (total && total.diff_ref && ((total.files || []).length || total.added || total.deleted)) {
+      out.push({ kind: 'diff', item: it.key, cumulative: true, files: plural((total.files || []).length, 'file'),
+        added: total.added || 0, deleted: total.deleted || 0 });
+    }
+    records = [turn.report, turn.blocked].filter(Boolean);
+    rows = reportFieldRows(it, turn.report).filter(function(r) { return isOutputField(r.f); });
+  } else if (card.kind === 'question') {
+    const answer = ((card.thread || {}).card || {}).output;
+    const e = (answer && answer.e) || null;
+    records = e ? [e] : [];
+    rows = e && e.form ? reportFieldRows(it, e) : fieldRows(it);
+  } else if (card.kind === 'reply' || card.kind === 'record') {
+    const e = card.kind === 'reply' ? card.r.e : card.e;
+    records = [e];
+    rows = reportFieldRows(it, e);
+  }
+  records.forEach(function(e) {
+    entryFiles(e).forEach(function(f) {
+      if (f.modified || seen[f.path]) return;
+      seen[f.path] = 1;
+      out.push({ kind: 'file', path: f.path, label: f.path.split('/').pop(), note: '',
+        fileKind: /\.log$/.test(f.path) ? 'log' : /handoff/.test(f.path) || /\.md$/.test(f.path) ? 'doc' : 'file' });
+    });
+  });
+  rows.forEach(function(r) {
+    out.push({ kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: false });
   });
   return out;
 }

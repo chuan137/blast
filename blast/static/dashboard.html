@@ -335,6 +335,7 @@
     .msg-avatar { display: grid; place-items: center; flex: none; width: var(--gutter); height: var(--gutter); border-radius: 8px; background: color-mix(in srgb, var(--hue) 16%, transparent);
       color: var(--hue); font-size: var(--fs-body); font-weight: 700; line-height: 1; user-select: none; }
     .msg-avatar svg { width: 58%; height: 58%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .th-view [data-selected] { outline: 2px solid var(--accent-blue); outline-offset: -2px; border-radius: 10px; }
     .msg.is-compact { --gutter: 20px; --gap: 8px; padding-top: 4px; padding-bottom: 4px; }
     .msg.is-compact .msg-avatar { border-radius: 5px; font-size: var(--fs-small); }
     .msg.st-planned .msg-avatar { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 45%, transparent); opacity: .7; }
@@ -355,6 +356,10 @@
     .msg-main { min-width: 0; }
     .msg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; line-height: 20px; }
     .msg-name { min-width: 0; font-weight: 700; color: var(--hue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* a container's head: its title as the name, then the step it is on */
+    .msg-head > .msg-name.msg-title { display: inline; color: var(--text-main); white-space: nowrap; text-decoration: none; }
+    .msg-step { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
+    .msg-step.is-active { color: var(--accent-blue); }
     .msg-via, .msg-kind, .msg-time, .msg-decl { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
     .msg-time, .msg-stats { font-variant-numeric: tabular-nums; }
     /* an item's operation data (model, duration, cost): in the head beside the time; shrinks to stay on one line, never wraps on hover */
@@ -982,6 +987,10 @@
     html.dark .th-form-field b { color: var(--accent-amber); }
     .th-form-field i { font-style: normal; color: var(--text-faint); }
     .th-convo { padding: 8px 0 12px; }
+    .msg-card-of { color: var(--text-sub); font-size: 12px; font-weight: 600; margin-right: 8px; }
+    .msg-card-reply { margin-right: 8px; }
+    .cmp-target { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: var(--text-sub); background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 2px 8px; max-width: 100%; }
+    .cmp-target b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .th-fold { display: flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; height: 28px; cursor: pointer; min-width: 0; }
     .th-fold:hover .th-fold-pv, .th-fold:hover .th-chev { color: var(--text-sub); }
     .th-fold-pv { color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
@@ -1091,9 +1100,6 @@
     .th-qa-ans-v.msg-text { margin-top: 0; font-weight: 400; }
     .th-qa-note { padding-top: 10px; border-top: 1px solid var(--border-subtle); }
     .th-qa-note-l { font-size: var(--fs-small); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 2px; }
-    .th-nest { margin: 0 0 4px; font-size: 12px; color: var(--text-faint); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
-    .th-nest-i { color: var(--text-sub); text-decoration: none; margin-right: 8px; }
-    .th-nest-i.is-done::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-green); margin-right: 5px; vertical-align: 1px; }
     /* Slack's "N replies" line under the thread's first message: the count, then a rule */
     .cmp-err { font-size: 12px; color: var(--accent-amber); }
     /* the docked composer & delivery card (Review / Commit / Merge / Close) */
@@ -2413,21 +2419,72 @@
       if (!r) { if (currentItemKey) { currentItemKey = null; renderActiveView(); } return; }
       var task = findTaskByRef(r.task);
       if (!task) return;  // not loaded yet: the first load reads the route itself
-      currentItemKey = r.item && itemByKey(task, r.item) ? r.item : null;
+      currentItemKey = r.item && itemByKey(task, r.item) ? toBranchRoot(task, r.item) : null;
       if (task.id !== currentTaskId) selectTask(task.id, true);
       else renderActiveView();
     }
 
     var focusComposerOnce = false;  // the next item view puts the cursor in its composer
-    var focusTurnOnce = null;       // { id: '<task>/<item>', n }: the next view of that item shows this turn
-    var focusChildOnce = null;      // { id: '<task>/<item>', child }: the next view of that item shows this child card
+    var focusTurnOnce = null;       // { id: '<task>/<root>', item, n }: the next view of that thread shows this turn
+    var focusChildOnce = null;      // { id: '<task>/<root>', child }: the next view of that thread shows this step's last card
+    var replyTargets = {};          // '<task>/<root>' -> the step below the root the composer replies to (default: the root)
+
+    var selectedCards = {};         // '<task>/<root>' -> { itemKey, turn, id }: the card the right panel shows
+    // Pick a card of the open thread; picking it again returns the panel to the root
+    function selectCard(sel) {
+      if (!currentItemKey) return;
+      var id = currentTaskId + '/' + currentItemKey;
+      if (selectedCards[id] && selectedCards[id].id === sel.id) delete selectedCards[id];
+      else selectedCards[id] = sel;
+      renderActiveView();
+    }
+    // The picked card with its branch card; null once the card is gone from the thread
+    function selectionOf(task, root) {
+      var sel = selectedCards[task.id + '/' + root];
+      var card = sel && branchThread(task, root).cards.find(function(c) { return c.id === sel.id; });
+      return card ? { itemKey: sel.itemKey, turn: sel.turn, id: sel.id, card: card } : null;
+    }
+
+    // Only a branch root has a page: a URL naming a step below it is replaced (no history entry, the query kept)
+    // by the root's, and the next view flashes that step.
+    function toBranchRoot(task, key) {
+      var root = branchRoot(task, key);
+      if (root === key) return key;
+      focusChildOnce = { id: task.id + '/' + root, child: key };
+      var h = window.location.hash, q = h.indexOf('?');
+      writeRoute(itemRoute(task.id, root) + (q === -1 ? '' : h.slice(q)), true);
+      return root;
+    }
+
+    // The item the docked composer of the root's page writes to.
+    function replyTargetOf(task, root) {
+      var id = task.id + '/' + root, k = replyTargets[id], it = k && itemByKey(task, k);
+      if (it && branchRoot(task, k) === root && composerModel(task, it, null).visible) return k;
+      delete replyTargets[id];
+      return root;
+    }
+    function setReplyTarget(taskId, root, key) {
+      if (key && key !== root) replyTargets[taskId + '/' + root] = key;
+      else delete replyTargets[taskId + '/' + root];
+    }
+    // A card's Reply: point the composer at that step and put the cursor in it
+    function replyTo(key) {
+      if (!currentItemKey) return;
+      setReplyTarget(currentTaskId, currentItemKey, key);
+      focusComposerOnce = true;
+      renderActiveView();
+    }
+
     function openItem(key, opts) {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
       focusComposerOnce = !!(opts && opts.focus);
-      focusTurnOnce = opts && opts.turn ? { id: task.id + '/' + key, n: opts.turn } : null;
-      focusChildOnce = opts && opts.child ? { id: task.id + '/' + key, child: opts.child } : null;
-      var h = routeFor(task.id, key);
+      var root = branchRoot(task, key), id = task.id + '/' + root;
+      var child = (opts && opts.child) || (root !== key && !(opts && opts.turn) ? key : null);
+      focusTurnOnce = opts && opts.turn ? { id: id, item: key, n: opts.turn } : null;
+      focusChildOnce = child ? { id: id, child: child } : null;
+      if (focusComposerOnce) setReplyTarget(task.id, root, key);   // [Discuss] / Reply in thread: the reply goes to that step
+      var h = routeFor(task.id, root);
       if (window.location.hash === h) applyItemRoute();
       else window.location.hash = h;  // hashchange applies it, and Back returns here
     }
@@ -2555,7 +2612,9 @@
       submitItemAction: function(t, k, a) { submitItemAction(t, k, a); },
       fileModel: function(f) { return fileModel(f); },
       copyText: function(t) { copyText(t); },
-      retryComment: function() { return itemComposerAction(currentTaskId, currentItemKey, 'retry_comment', ''); },
+      retryComment: function(k) { return itemComposerAction(currentTaskId, k || currentItemKey, 'retry_comment', ''); },
+      replyTo: replyTo,
+      selectCard: selectCard,
       focusComposer: function() { var box = document.querySelector('#item-dock textarea'); if (box) box.focus(); },
       submitForm: submitForm,
       dropItem: dropItem,
@@ -2614,7 +2673,7 @@
     }
 
     // The right panel's tab row and Timeline tab: the same on the main thread (openKey null) and on an item's thread.
-    function renderRightPanel(task, openKey, thread) {
+    function renderRightPanel(task, openKey, thread, sel) {
       var tabs = document.getElementById('right-tabs');
       if (!task || !isPlanTask(task)) return;
       var ch = hasChanges(task) ? changesOf(task.id) : null;
@@ -2633,10 +2692,10 @@
         changesCount: ch ? (ch.total && ch.total.files ? ch.total.files.length : 0) : null,
         onPick: function(tab) { rightTab = tab; syncRoute(); renderActiveView(); } });
       if (rightTab === 'timeline') {
-        var it = openKey ? itemByKey(task, openKey) : null;
-        var arts = taskArtifacts(task, openKey);
+        var shown = sel ? sel.itemKey : openKey;   // a picked card: its step and that round
+        var arts = taskArtifacts(task, shown);
         window.blastUI.renderRightTimeline(document.getElementById('right-timeline'), {
-          needs: needsYouModel(task), rows: compactTimeline(task, openKey), taskId: task.id, artifacts: arts, context: inputContext(task, openKey), outputs: outputContext(task, openKey, arts), openKey: openKey || '',
+          needs: needsYouModel(task), rows: compactTimeline(task, shown), taskId: task.id, artifacts: arts, context: inputContext(task, shown, sel), outputs: outputContext(task, shown, arts, sel), openKey: shown || '',
           onOpen: inspectTimelineItem, onOpenFile: openWorkspaceFile, onOpenDiff: openDiff });
       } else {
         window.blastUI.clear(document.getElementById('right-timeline'));
@@ -2671,31 +2730,45 @@
     function renderItemView(task) {
       var it = itemByKey(task, currentItemKey);
       var thread = itemThread(task, it.key);
-      var comp = composerModel(task, it, thread);
+      var target = replyTargetOf(task, it.key);
+      var to = itemByKey(task, target), toThread = target === it.key ? thread : itemThread(task, target);
+      var comp = composerModel(task, to, toThread);
       var scroller = document.getElementById('center-scroll');
       var id = task.id + '/' + it.key;
       var switched = itemViewState.key !== id;
       var nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
-      var grew = thread.blocks.length > itemViewState.blocks;
+      var cardCount = branchThread(task, it.key).cards.length;
+      var grew = cardCount > itemViewState.blocks;
 
       var header = itemHeader(task, it, thread);
       var turn = focusTurnOnce && focusTurnOnce.id === id ? focusTurnOnce.n : null;
+      var turnItem = turn ? focusTurnOnce.item : null;
       if (turn) {  // unfold it before the draw
         focusTurnOnce = null;
-        ['turn:', 'prior:'].forEach(function(p) { window.blastUI.store.expand.set(p + task.id + ':' + it.key + ':' + turn, true); });
+        window.blastUI.store.expand.set('prior:' + task.id + ':' + turnItem + ':' + turn, true);
       }
       var child = focusChildOnce && focusChildOnce.id === id ? focusChildOnce.child : null;
       if (child) focusChildOnce = null;
+      var sel = selectionOf(task, it.key);
       window.blastUI.renderItemView(document.getElementById('view-item'), {
-        task: task, item: it, thread: thread, composerReason: comp.visible ? '' : comp.reason, ctx: ITEM_CTX });
+        task: task, item: it, thread: thread, composerReason: comp.visible ? '' : comp.reason, selected: sel ? sel.id : '', ctx: ITEM_CTX });
       var dock = document.getElementById('item-dock');
       dock.classList.toggle('hidden', !comp.visible);
       if (comp.visible) {
         window.blastUI.renderComposer(dock, {
-          draftKey: task.id + ':' + it.key, buttons: comp.buttons, placeholder: comp.placeholder, autoFocus: focusComposerOnce,
-          status: composerStatus(it, thread, task),
+          draftKey: task.id + ':' + target, buttons: comp.buttons, placeholder: comp.placeholder, autoFocus: focusComposerOnce,
+          status: composerStatus(to, toThread, task),
+          target: target === it.key ? null : { key: target, label: to.title || target,
+            onClear: function() { replyTo(it.key); } },
           candidates: function(trigger, query) { return completionCandidates(task, FILES_DATA, trigger, query); },
-          onAction: function(act, text) { return itemComposerAction(task.id, it.key, act, text, comp); },
+          onAction: function(act, text) {
+            var sent = itemComposerAction(task.id, target, act, text, comp);
+            if (target === it.key || !sent || !sent.then) return sent;
+            return sent.then(function(ok) {   // sent: the composer goes back to the root
+              if (ok && replyTargets[id] === target) { delete replyTargets[id]; renderActiveView(); }
+              return ok;
+            });
+          },
         });
       } else {
         window.blastUI.clear(dock);
@@ -2706,14 +2779,20 @@
         if (box) box.focus();  // the composer was already drawn (same draft): focus it here
       }
       window.blastUI.renderItemCrumb(document.getElementById('item-crumb'), { title: header.title, onBack: closeItem });
-      renderRightPanel(task, it.key, thread);
+      renderRightPanel(task, it.key, thread, sel);
       document.title = header.title + ' · ' + task.title + ' · BLAST';
 
       itemViewState.key = id;
-      itemViewState.blocks = thread.blocks.length;
-      if (turn) requestAnimationFrame(function() { flashElement(document.querySelector('#view-item [data-turn="' + turn + '"]')); });
+      itemViewState.blocks = cardCount;
+      // turn numbers repeat across the branch's items: a card is found by item and turn
+      var byAttr = function(name, value) {
+        return Array.from(document.querySelectorAll('#view-item [' + name + ']')).filter(function(el) { return el.getAttribute(name) === value; });
+      };
+      if (turn) requestAnimationFrame(function() { flashElement(byAttr('data-card', turnItem + ':' + turn)[0]); });
       else if (child) requestAnimationFrame(function() {
-        flashElement(Array.from(document.querySelectorAll('#view-item [data-child]')).find(function(el) { return el.getAttribute('data-child') === child; }));
+        var el = byAttr('data-child', child).pop();
+        if (el) flashElement(el);
+        else if (switched) scroller.scrollTop = scroller.scrollHeight;   // a step with no card of its own
       });
       else if (switched) requestAnimationFrame(function() { scroller.scrollTop = scroller.scrollHeight; });
       else if (grew && nearBottom) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' });
@@ -2856,7 +2935,9 @@
       pop.addEventListener('mousedown', function(e) { e.preventDefault(); });  // keep the selection
       pop.addEventListener('click', function() {
         if (!pendingQuote || !currentItemKey) return;
-        var draftKey = currentTaskId + ':' + currentItemKey;
+        var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+        if (!task) return;
+        var draftKey = currentTaskId + ':' + replyTargetOf(task, currentItemKey);
         window.blastUI.store.quotes.set(draftKey, { source: pendingQuote.source, lines: pendingQuote.lines, text: pendingQuote.text });
         window.getSelection().removeAllRanges();
         hideQuotePop();
@@ -3760,8 +3841,9 @@
             restoreTaskFilter();
             currentTaskId = topTaskId() || defaultTaskId();
             var route = parseItemRoute(window.location.hash); bootViewMode = readRouteView(); var rtask = route && findTaskByRef(route.task);
-            if (rtask) { currentTaskId = rtask.id; currentItemKey = route.item && itemByKey(rtask, route.item) ? route.item : null; }
-            if (currentTaskId) writeRoute(routeFor(currentTaskId, currentItemKey), true);  // an unknown or missing task: the URL names the one shown
+            if (rtask) { currentTaskId = rtask.id; currentItemKey = route.item && itemByKey(rtask, route.item) ? toBranchRoot(rtask, route.item) : null; }
+            // a step's URL was already replaced by its root's, query and all
+            if (currentTaskId && !(route && currentItemKey && route.item !== currentItemKey)) writeRoute(routeFor(currentTaskId, currentItemKey), true);  // an unknown or missing task: the URL names the one shown
           } else if (!TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
             currentTaskId = topTaskId() || defaultTaskId();
           }

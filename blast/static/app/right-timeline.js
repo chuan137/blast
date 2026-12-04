@@ -122,12 +122,14 @@ function outputRows(list, onOpenFile, onOpenDiff, scope) {
   return html`<div class="rt-sec"><span>Output</span><span>${list.length}</span></div>
     <div class="rt-arts rt-out">${list.map((o) => {
       if (o.kind === 'field') return html`<${FieldRow} key=${'field:' + o.item + ':' + o.name} row=${o} ...${scope} onOpenFile=${onOpenFile} />`;
-      if (o.kind === 'diff') {
-        return html`<button type="button" key=${'diff:' + (o.item || 'task')} class="rt-art is-diff" title="Open diff in Changes tab"
-          onClick=${() => onOpenDiff && onOpenDiff(o.item || '')}>
+      if (o.kind === 'diff') {   // path: one run's own diff file; else the item's (or task's) diff in Changes
+        return html`<button type="button" key=${'diff:' + (o.item || 'task')} class="rt-art is-diff"
+          title=${o.path ? 'Open the diff of turn ' + o.turn + ': ' + o.path : o.cumulative ? 'Cumulative: every turn of this item, not only the picked one' : 'Open diff in Changes tab'}
+          onClick=${() => (o.path ? onOpenFile && onOpenFile(o.path) : onOpenDiff && onOpenDiff(o.item || ''))}>
           <span class="rt-io-ic" aria-hidden="true">±</span>
-          <span class="rt-art-label">${o.files} changed</span>
-          <span class="rt-art-from rt-io-stat"><span class="dv-a">+${o.added}</span> <span class="dv-d">-${o.deleted}</span><span class="rt-io-chev">›</span></span></button>`;
+          <span class="rt-art-label">${o.files} changed${o.path ? ' · turn ' + o.turn : ''}</span>
+          ${o.cumulative ? html`<span class="rt-art-from rt-io-cum">cumulative</span>` : null}
+          <span class="rt-art-from rt-io-stat">${o.path ? null : html`<span class="dv-a">+${o.added}</span> <span class="dv-d">-${o.deleted}</span>`}<span class="rt-io-chev">›</span></span></button>`;
       }
       return html`<button type="button" key=${o.path} class=${cx('rt-art', o.fileKind ? 'is-' + o.fileKind : 'is-file')}
         title=${o.path + (o.note ? ' · ' + o.note : '')} onClick=${() => onOpenFile && onOpenFile(o.path)}>

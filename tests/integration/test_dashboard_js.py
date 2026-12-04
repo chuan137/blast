@@ -1299,7 +1299,8 @@ def test_yielded_parent_time_matches_in_story_and_right_timeline():
 const it = (key, parent) => ({key, title: key, role: 'reviewer', state: 'done', after: [], parent: parent || null,
   waits_for: null, result: 'ok', attempts: 0, turns: 0, cost_usd: 0});
 const run = (item, a, b) => ({item, role: 'reviewer', author: 'x', started: item, started_at: a, finished_at: b, outcome: 'ok', active: false});
-const task = {id: 't1', run: 'running', events: [], turns: [{entries: []}],
+const rep = (seq, item) => ({id: 'e' + seq, seq, timestamp: 3600 * 9 + 700, action: 'REPORT', author: 'reviewer', item, summary: {title: 'ok', points: []}});
+const task = {id: 't1', run: 'running', events: [], turns: [{entries: [rep(1, 'review-2/suite'), rep(2, 'review-2')]}],
   items: [it('review-2'), it('review-2/suite', 'review-2')],
   runs: [run('review-2', 3600 * 9 + 480, 3600 * 9 + 500), run('review-2/suite', 3600 * 9 + 600, 3600 * 9 + 700),
          run('review-2', 3600 * 9 + 720, 3600 * 9 + 800)]};
@@ -1859,25 +1860,28 @@ def _thread_root_task(child_state="running", root_state="ready", close=False):
     return {"id": "t1", "run": "running", "files": [], "events": [], "runs": runs, "turns": [{"entries": entries}], "items": items}
 
 
-def test_a_thread_root_sits_at_its_first_step_and_speaks_for_the_planner():
-    """Stage C: a role-less root is one card at its thread's first run, running while a step runs, attributed to
-    the planner with the latest takeaway, the rolled-up diff and its steps as replies; no output of its own."""
+def test_a_thread_root_sits_at_its_first_step_and_is_headed_as_a_container():
+    """Stage C: a role-less root is one card at its thread's first run, running while a step runs, headed as a
+    container (not the planner) with the latest takeaway, the rolled-up diff and its steps as replies; no output of its own."""
     live, done = _thread_root_task(), _thread_root_task("done", "done", close=True)
     res = _run_node(f"""
 const out = t => {{
   const s = storyItems(t), b = s.byKey.th, m = renderStoryBlock(t, b).model, th = itemThread(t, 'th');
   return {{ past: s.past.filter(x => x.kind === 'block').map(x => x.it.key), future: s.future.map(x => x.it.key),
     ts: b.ts, st: m.st, role: m.role, body: m.bodyHtml, diff: m.diff, outcome: m.outcome && m.outcome.v,
-    label: m.thread && m.thread.label, n: th.messageCount }};
+    label: m.thread && m.thread.label, n: th.messageCount, container: m.container }};
 }};
 console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dumps(done)}) }}));
 """)
     live, done = res["live"], res["done"]
     assert live["past"] == ["th"] and live["future"] == [], "an active thread is in the story, not under Planned"
-    assert live["ts"] == 10 and live["st"] == "running" and live["role"] == "planner"
+    assert live["ts"] == 10 and live["st"] == "running" and live["role"] == ""
+    assert live["container"]["name"] == "Fix the pipeline" and "planner" not in json.dumps(live["container"])
+    assert live["container"]["step"]["text"] == "implementer · im" and live["container"]["step"]["active"]
+    assert done["container"]["step"]["active"] is False
     assert "the cache key" in live["body"]  # the explorer's takeaway, rendered as a lead
     assert live["diff"] == {"item": "", "files": "2 files", "added": 7, "deleted": 2}
-    assert live["label"] == "2 messages" and live["n"] == 2
+    assert live["label"] == "1 message" and live["n"] == 2   # the timeline counts the branch's cards: the explorer's report
     assert done["st"] == "done" and "Cache key fixed" in done["body"] and done["outcome"] == "pass"
     assert done["n"] == 2, "the close REPORT is no synthetic extra message"
 
@@ -1934,12 +1938,14 @@ const task = { id: 't1', items: [{ key: 'planner', role: 'planner' }], turns: [{
 console.log(JSON.stringify({
   turns: [said, report, next, later].map(e => turnOfEntry(task, 'planner', e)),
   notes: inputContext(task, 'planner').filter(c => c.kind === 'prompt').map(c => c.note),
+  picked: [1, 2].map(turn => inputContext(task, 'planner', { turn }).filter(c => c.kind === 'prompt').map(c => c.path)),
 }));
 """
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
                                     capture_output=True, text=True, check=True).stdout)
     assert res["turns"] == [1, 1, 2, None]
     assert [n.split(" · ")[0] for n in res["notes"]] == ["turn 2", "comment", "turn 1"]
+    assert res["picked"] == [["refs/t1/p-1.md"], ["refs/t1/p-2.md"]]
     assert all(re.search(r"\d:\d\d", n) for n in res["notes"])
 
 

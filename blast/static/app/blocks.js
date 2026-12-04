@@ -20,12 +20,19 @@ export function DaySep({ model }) {
 // shows their initials, or a figure for "You". speaker: lib/models.js speakerModel. size: 'sm' for a compact row.
 export function SpeakerMark({ speaker: sp, badge }) {
   const hue = sp.person ? 'var(--person)' : sp.hue;
-  const face = sp.person ? (sp.initials || html`<${Icon} name="person" />`) : String(sp.name || '?').charAt(0).toUpperCase();
+  const face = sp.container ? html`<${Icon} name="branch" />` : sp.person ? (sp.initials || html`<${Icon} name="person" />`) : String(sp.name || '?').charAt(0).toUpperCase();
   return html`<span class="msg-avatar" style=${'--hue: ' + hue} title=${sp.title} aria-hidden="true">${face}</span>`;
 }
 
 // Who, on the head line: the speaker's name in their colour (and who typed it for a person)
-export function SpeakerName({ speaker: sp }) {
+// A container (a role-less thread root) is named by its title, followed by the step it is on.
+export function SpeakerName({ speaker: sp, onOpen = null }) {
+  if (sp.container) {
+    const name = onOpen
+      ? html`<a class="msg-name msg-title is-link" href="#" title="Open this item's thread" onClick=${(e) => { e.preventDefault(); onOpen(e); }}>${sp.name}</a>`
+      : html`<span class="msg-name msg-title" title=${sp.title}>${sp.name}</span>`;
+    return html`${name}${sp.step ? html`<span class=${cx('msg-step', sp.step.active && 'is-active')} title=${sp.step.tip}>${sp.step.text}</span>` : null}`;
+  }
   const hue = sp.person ? 'var(--person)' : sp.hue;
   return html`<span class="msg-name" style=${'--hue: ' + hue} title=${sp.title}>${sp.name}</span>${sp.via ? html`<span class="msg-via">via ${sp.via}</span>` : null}`;
 }
@@ -97,7 +104,7 @@ export function Message({ model: m, ctx }) {
     <div class="msg-gutter">${m.cont ? (timeEl ? html`<span class="msg-time is-hover" title=${m.timeTitle || null}>${m.time}</span>` : null) : html`<${SpeakerMark} speaker=${sp} />`}</div>
     <div class="msg-main">
       <header class="msg-head">
-        ${m.cont ? null : html`<${SpeakerName} speaker=${sp} />`}
+        ${m.cont ? null : html`<${SpeakerName} speaker=${sp} onOpen=${sp.container && t && t.onOpen} />`}
         ${m.kind ? html`<span class="msg-kind">${m.kind.label}</span>` : null}
         ${m.model ? html`<span class="msg-model" title="Model that wrote this">${m.model}</span>` : null}
         ${m.cont ? null : timeEl}
@@ -107,7 +114,7 @@ export function Message({ model: m, ctx }) {
         ${m.headExtra || null}
         ${m.eid && m.copyId ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(m.eid)} title="Copy entry id">${m.eid}</button>` : null}
       </header>
-      ${t ? (t.href || t.onOpen
+      ${t && !sp.container ? (t.href || t.onOpen
         ? html`<a class="msg-title is-link" href=${t.href || null} onClick=${t.onOpen ? (e) => { e.preventDefault(); t.onOpen(e); } : null} title=${t.tip || "Open this item's thread"}
             dangerouslySetInnerHTML=${raw(t.html || escapeText(t.text))}></a>`
         : html`<div class="msg-title" title=${t.tip || null} dangerouslySetInnerHTML=${raw(t.html || escapeText(t.text))}></div>`) : null}

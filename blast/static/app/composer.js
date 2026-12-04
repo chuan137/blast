@@ -10,6 +10,7 @@
 //   onAction      (act, text) => Promise<boolean> | boolean: text is the quote block plus what was
 //                 typed (lib/thread.js composeText); true clears the draft and the quote
 //   candidates    (trigger, query) => [{ value, label, hint }], or null for no completion
+//   target        { key, label, onClear } when the reply goes to a step below the thread's root: a chip above the box
 //   status        { tone, text }: a line above the box (a question's state); Start fresh and Open session
 //                 sit on its right as icon buttons whose label shows on hover
 //   lead          nodes in the footer row before the buttons (the Task Composer's play/pause drive control)
@@ -27,7 +28,7 @@ const TRIGGER_TIP = { '@': 'Mention an item', '#': 'Cite a record', '[[': 'Cite 
 // Session tools sit above the box on the right, as icons; the label slides out on hover / focus
 const TOOL_ACTS = { fresh: true, session: true };
 
-export function Composer({ lead, status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
+export function Composer({ lead, target, status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
   const value = drafts.get(draftKey);
   const quote = quotes.get(draftKey);
   const [popState, setPop] = useState(null);   // { key, token, list, sel }: a list for another draft is not shown
@@ -116,7 +117,10 @@ export function Composer({ lead, status, draftKey, buttons, onAction, candidates
       <span class="cmp-tool-l">${b.act === 'session' ? b.label + ' · copy command' : b.label}</span></button>`)}
   </div>` : null;
 
-  return html`${top}<div class=${cx('cmp', compact && 'is-compact', disabled && 'is-disabled')} data-draft=${draftKey}>
+  const to = target ? html`<div class="cmp-target" data-target=${target.key} title=${target.key}>Reply to <b>${target.label}</b>
+    <button type="button" class="cmp-x" aria-label="Reply to the thread instead" onClick=${target.onClear}>×</button></div>` : null;
+
+  return html`${to}${top}<div class=${cx('cmp', compact && 'is-compact', disabled && 'is-disabled')} data-draft=${draftKey}>
     ${pop ? html`<div class="cmp-pop" role="listbox">${pop.list.map((c, i) => html`
       <div key=${c.value} role="option" aria-selected=${String(i === pop.sel)} class=${cx('cmp-opt', i === pop.sel && 'is-sel')}
         onMouseDown=${(e) => { e.preventDefault(); pick(c); }}>

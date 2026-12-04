@@ -398,10 +398,16 @@ export function descendantsOf(task, key) {
   return out;
 }
 
-// Who speaks for a thread root: the role of the director item that filed it, else the planner
-export function threadRootRole(task, it) {
-  var by = it && it.by && itemByKey(task, it.by);
-  return (by && by.role) || 'planner';
+// The step a role-less thread root's card names (its container speaks for no agent): the first running step
+// under it, else the first ready one, else the one whose REPORT / BLOCKED is the newest (null: none yet).
+export function containerStep(task, it) {
+  var steps = descendantsOf(task, it.key).filter(function(d) { return d.role && d.role !== 'human'; });
+  var live = steps.filter(function(d) { return d.state === 'running'; })[0] || steps.filter(function(d) { return d.state === 'ready'; })[0];
+  if (live) return { key: live.key, role: live.role, active: true };
+  var byKey = {};
+  steps.forEach(function(d) { byKey[d.key] = d; });
+  var last = lastOf(entriesOf(task).filter(function(e) { return (e.action === 'REPORT' || e.action === 'BLOCKED') && byKey[e.item]; }));
+  return last ? { key: last.item, role: byKey[last.item].role, active: false } : null;
 }
 
 // A thread root reads as its thread: running while a step under it runs or is ready; else its own state
@@ -421,6 +427,20 @@ export function threadTakeaway(task, it) {
 // A card a person dropped ("not now"): the DROP entry they wrote for it (not the director's own DROP of a stale card)
 export function personDrop(task, key) {
   return lastOf(entriesOf(task).filter(function(e) { return e.action === 'DROP' && e.author === 'human' && (e.keys || []).indexOf(key) >= 0; })) || null;
+}
+
+// The thread a key belongs to: its top ancestor (itself when it has none). A director never swallows its children.
+export function branchRoot(task, key) {
+  var byKey = {};
+  itemsOf(task).forEach(function(it) { byKey[it.key] = it; });
+  var cur = byKey[key], root = key, steps = 0;
+  while (cur && cur.parent && byKey[cur.parent] && cur.parent !== cur.key && steps++ < 50) {
+    var p = byKey[cur.parent];
+    if (p.role === 'planner' || p.role === 'chair') break;   // director (persistent or per-wake) never swallows yielded cards
+    root = p.key;
+    cur = p;
+  }
+  return root;
 }
 
 export function storyItems(task) {
@@ -447,16 +467,6 @@ export function storyItems(task) {
     });
     if (owner) { owner.entries.push(e); used[e.id] = 1; return; }
   });
-  var topAncestor = function(key) {
-    var cur = byKey[key] && byKey[key].it, anc = null, steps = 0;
-    while (cur && cur.parent && byKey[cur.parent] && cur.parent !== cur.key && steps++ < 50) {
-      var pIt = byKey[cur.parent].it;
-      if (pIt && (pIt.role === 'planner' || pIt.role === 'chair')) break;   // director (persistent or per-wake) never swallows yielded cards
-      anc = cur.parent;
-      cur = byKey[anc].it;
-    }
-    return anc;
-  };
   Object.keys(byKey).forEach(function(k) {
     var b = byKey[k], st = threadStoryState(task, b.it);
     if (isDirectorItem(b.it)) { directors.push(b); return; }
@@ -508,8 +518,8 @@ export function storyItems(task) {
     // A yielded child item belongs to its parent's subthread (not the top-level main stream). The top-level
     // ancestor's card only points at a question there (open, answered, or dropped by a person); an agent step
     // that needs a person (blocked) is embedded in that card.
-    var rootKey = topAncestor(k);
-    if (rootKey) {
+    var rootKey = branchRoot(task, k);
+    if (rootKey !== k) {
       var dropped = b.it.state === 'dropped';
       if (b.it.role === 'human') {
         var ask = dropped ? (personDrop(task, k) && 'closed') : st === 'done' ? 'answered' : (st === 'you' || st === 'blocked') && 'open';

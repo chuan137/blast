@@ -13,7 +13,7 @@ const task = JSON.parse(process.env.TASK);
 const tick = () => new Promise(r => setTimeout(r, 0));
 const c = document.getElementById('c');
 const calls = [];
-const ctx = { openFile() {}, fileModel: f => f, copyText() {}, retryComment: () => calls.push('retry'), focusComposer: () => calls.push('focus') };
+const ctx = { openFile() {}, fileModel: f => f, copyText() {}, retryComment: k => calls.push('retry:' + k), focusComposer: () => calls.push('focus') };
 const draw = async () => {
   const it = L.itemByKey(task, 'q'), thread = L.itemThread(task, 'q');
   ui.renderItemView(c, { task, item: it, thread, ctx });
@@ -45,7 +45,27 @@ await draw();
 const retry = c.querySelector('.msg-sys [data-act="retry_comment"]');
 assert.ok(retry && retry.textContent === 'Retry');
 retry.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-assert.deepEqual(calls, ['focus', 'retry']);
+assert.deepEqual(calls, ['focus', 'retry:q']);
+
+// on the root's page a step's cards retry, reply to and discuss that step
+{
+  const nested = JSON.parse(JSON.stringify(task));
+  delete nested._threadCounts;
+  nested.items.find(i => i.key === 'q').parent = 'root';
+  nested.items.push({ key: 'root', title: 'Root', role: 'implementer', state: 'waiting', stored: 'open', after: [], parent: null });
+  const to = [];
+  const rc = document.createElement('div'); document.body.appendChild(rc);
+  ui.renderItemView(rc, { task: nested, item: L.itemByKey(nested, 'root'), thread: L.itemThread(nested, 'root'), ctx: { ...ctx, replyTo: k => to.push(k) } });
+  await tick();
+  const press = el => el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  calls.length = 0;
+  press(rc.querySelector('[data-act="retry_comment"]'));
+  assert.deepEqual(calls, ['retry:q']);
+  press(rc.querySelector('[data-child="q"] [data-act="reply-to"]'));
+  assert.deepEqual(to, ['q']);
+  ui.clear(rc); rc.remove();
+  calls.length = 0; calls.push('focus', 'retry:q');
+}
 
 // a turn in flight: one quiet line with a counter, no typing animation
 const s = task.events[2], f = task.events[3];

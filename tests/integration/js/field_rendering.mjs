@@ -210,4 +210,51 @@ assert.equal(panel.querySelector('.rt-field[data-item="implementer"][data-field=
 ui.renderRightTimeline(panel, { taskId: 'empty', rows: [], context: [], outputs: [] });
 await tick();
 assert.equal(panel.querySelector('.rt-io-card'), null);
+// a picked round: its own prompt, report fields, files and diff; never another round's
+{
+  const ev = (seq, action, x) => ({ id: 'tR#' + seq, seq, kind: 'event', action, item: 'impl', timestamp: 2000 + seq, ...x });
+  const msg = (seq, action, x) => ({ id: 'tR.' + seq, seq, kind: 'msg', action, item: 'impl', timestamp: 2000 + seq, author: 'implementer', summary: { title: action + ' ' + seq, points: [] }, ...x });
+  const git = (extra) => ({ diff_ref: 'refs/tR/impl.diff', files: [{ path: 'a.py' }], added: 5, deleted: 1, turn_files: 1, ...extra });
+  const rounds = { id: 'tR', run: 'paused', refs: [], items: [{ key: 'impl', title: 'Impl', role: 'implementer', state: 'done', after: [], git: git(),
+    form: { fields: [field('tests')], values: { tests: 'round three' } } }],
+    turns: [{ entries: [
+      msg(2, 'REPORT', { form: { tests: 'round one' }, refs: [{ type: 'file', value: 'refs/tR/one.md' }] }),
+      msg(5, 'HUMAN_REPLY', { author: 'human' }),
+      msg(8, 'REPORT', { form: { tests: 'round two' } }),
+      msg(12, 'REPORT', { form: { tests: 'round three' }, refs: [{ type: 'file', value: 'refs/tR/three.md' }] }),
+    ] }],
+    events: [
+      ev(1, 'AGENT_STARTED', { prompt_ref: 'refs/tR/p-1.md' }), ev(3, 'AGENT_FINISHED', { started: 'tR#1', outcome: 'ok', data: { git: git() } }),
+      ev(6, 'AGENT_STARTED', { prompt_ref: 'refs/tR/p-2.md' }), ev(9, 'AGENT_FINISHED', { started: 'tR#6', outcome: 'ok', data: { git: git({ turn_diff_ref: 'refs/tR/impl.turn-2.diff' }) } }),
+      ev(10, 'AGENT_STARTED', { prompt_ref: 'refs/tR/p-3.md' }), ev(13, 'AGENT_FINISHED', { started: 'tR#10', outcome: 'ok', data: { git: git({ turn_diff_ref: 'refs/tR/impl.turn-2.diff', turn_files: 0 }) } }),
+    ] };
+  const cards = L.branchThread(rounds, 'impl').cards;
+  const pick = n => { const card = cards.find(c => c.id === 'impl:' + n); return { turn: n, card }; };
+  const io = sel => ({ input: L.inputContext(rounds, 'impl', sel), out: L.outputContext(rounds, 'impl', [], sel) });
+  for (const [n, value, files] of [[1, 'round one', ['refs/tR/one.md']], [2, 'round two', []], [3, 'round three', ['refs/tR/three.md']]]) {
+    const { input, out } = io(pick(n));
+    assert.deepEqual(input.filter(c => c.kind === 'prompt').map(c => c.path), ['refs/tR/p-' + n + '.md']);
+    assert.deepEqual(out.filter(o => o.kind === 'field').map(o => o.value), [value]);
+    assert.deepEqual(out.filter(o => o.kind === 'file').map(o => o.path), files);
+  }
+  const diff = n => io(pick(n)).out.find(o => o.kind === 'diff');
+  assert.equal(diff(1).cumulative, true);
+  assert.equal(diff(2).path, 'refs/tR/impl.turn-2.diff');
+  assert.equal(diff(3).cumulative, true, 'a run that changed nothing does not claim the earlier turn diff');
+  const reply = cards.find(c => c.kind === 'reply');
+  assert.deepEqual(io({ turn: null, card: reply }), { input: [], out: [] }, 'a reply has no prompt and no diff');
+  assert.equal(L.inputContext(rounds, 'impl').filter(c => c.kind === 'prompt').length, 3, 'nothing picked: every prompt');
+  const opened = [];
+  const draw = async n => {
+    ui.renderRightTimeline(panel, { taskId: 'tR', openKey: 'impl', rows: [], context: io(pick(n)).input, outputs: io(pick(n)).out,
+      onOpenFile: p => opened.push(p), onOpenDiff: k => opened.push('item:' + k) });
+    await tick();
+    panel.querySelector('.rt-out .is-diff').click();
+    return panel.querySelector('.rt-out .is-diff').textContent;
+  };
+  assert.match(await draw(1), /cumulative/);
+  assert.equal(opened.at(-1), 'item:impl');
+  assert.doesNotMatch(await draw(2), /cumulative/);
+  assert.equal(opened.at(-1), 'refs/tR/impl.turn-2.diff');
+}
 console.log('FIELD RENDERING OK');

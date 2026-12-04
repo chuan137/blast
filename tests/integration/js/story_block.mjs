@@ -13,7 +13,7 @@ const task = JSON.parse(process.env.TASK);
 const tick = () => new Promise(r => setTimeout(r, 0));
 const c = document.getElementById('c');
 const calls = [];
-const ctx = { openFile() {}, copyText() {}, openDiff: (k, p) => calls.push(['diff', k, p]), submitItemAction() {},
+const ctx = { openFile() {}, copyText() {}, fileModel: f => f, openDiff: (k, p) => calls.push(['diff', k, p]), submitItemAction() {},
   openItem: (k, o) => calls.push(['open', k, o]), submitForm: (k, b) => { calls.push(['submit', k, b]); return Promise.resolve(true); } };
 const model = (t, key) => {
   const it = L.itemByKey(t, key);
@@ -263,8 +263,8 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const revDone = await draw(ydone, 'review');
   assert.ok(askIcon(revDone).classList.contains('is-answered'), 'the answered icon outlives its ancestors');
   assert.equal(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note'), null, 'no working note once child is done');
-  // Gmail-style: once the reviewer settles, its own output joins its one child as a message (child + Output = 2)
-  assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /2 messages/);
+  // the count is the branch's cards: the answered question (neither step wrote a report in this fixture)
+  assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 message/);
 }
 // ChangesCard lifecycle: Attention Needed -> inline commit message -> Processing -> Result
 {
@@ -338,5 +338,36 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(el.querySelector('.msg-title'), null, 'no redundant Planner title under planner speaker');
   assert.match(el.querySelector('.msg-wait').textContent, /thinking…/);
   assert.match(el.querySelector('.msg-stats').textContent, /opus-4-6/);
+}
+// a role-less container on the main timeline: branch icon + title + its step, never the planner; the planner's
+// own report keeps the planner's mark
+{
+  const ct = { id: 'tc', run: 'running', events: [], runs: [], items: [
+      { key: 'planner', role: 'planner', title: 'Planner', state: 'done', after: [] },
+      { key: 'th', role: null, title: 'Fix the pipeline', state: 'ready', after: [], parent: null, by: 'planner' },
+      { key: 's1', role: 'explorer', title: 'One', state: 'running', after: [], parent: 'th' },
+      { key: 's2', role: 'implementer', title: 'Two', state: 'waiting', after: ['s1'], parent: 'th' },
+    ], turns: [{ entries: [
+      { id: 'tc.1', seq: 1, timestamp: 1, kind: 'msg', action: 'REPORT', author: 'claude-planner', item: 'planner', summary: { title: 'Planned two steps.', points: [] } },
+    ] }] };
+  const drawRoot = async () => {
+    const m = L.renderStoryBlock(ct, { it: ct.items[1], entries: [], runs: [] }).model;
+    ui.renderStream(c, { taskId: 'tc', blocks: [{ key: 'th', kind: 'story', model: m }], emptyHtml: '', ctx }); await tick();
+    const el = c.querySelector('.msg.is-item');
+    assert.equal(el.querySelector('.msg-name').textContent, 'Fix the pipeline');
+    assert.ok(el.querySelector('.msg-avatar svg'), 'branch icon');
+    assert.doesNotMatch(el.querySelector('.msg-head').textContent + el.querySelector('.msg-avatar').title, /planner/);
+    assert.equal(el.querySelectorAll('.msg-title').length, 1);
+    return el.querySelector('.msg-step');
+  };
+  assert.equal((await drawRoot()).textContent, 'explorer · s1');
+  ct.items[2].state = 'done'; ct.items[3].state = 'running';
+  assert.equal((await drawRoot()).textContent, 'implementer · s2', 'the label follows the active step');
+  ct.items[3].state = 'done'; ct.items[1].state = 'done';
+  const done = await drawRoot();
+  assert.equal(done.textContent, 'done', 'all done, no step record');
+  const reply = L.storyItems(ct).past.find((x) => x.kind === 'planner-reply');
+  const out = L.renderMessage(reply.e, false);
+  assert.equal(out.model ? out.model.speaker.name : out.speaker.name, 'planner', "the planner's own report keeps its mark");
 }
 console.log('STORY OK');

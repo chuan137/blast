@@ -264,4 +264,84 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
   w.closeItem(); await settle();
   tPlan.items.pop();
 }
+{
+  // 12. the composer of a root's page replies to the root; a step card's Reply retargets it until sent or ×
+  const tPlan = state.tasks.find(t => t.id === 't_plan');
+  tPlan.items.push({ key: 'audit/review', title: 'Review the audit', role: 'reviewer', state: 'waiting', stored: 'open', parent: 'audit', by: 'audit', after: [] });
+  tPlan.items.push({ key: 'audit/port', title: 'Which port?', role: 'human', state: 'waiting', stored: 'open', waits_for: 'answer', parent: 'audit', by: 'audit', after: [],
+    form: { fields: [{ name: 'answer', type: 'choice', options: ['yes', 'no'], fill: 'person', required: true }], values: {} } });
+  const posted = [];
+  const realFetch = w.fetch;
+  w.fetch = (url, opts) => /api\/items\/(reply|retry-comment)/.test(url) ? (posted.push(JSON.parse(opts.body)), json({ ok: true })) : realFetch(url, opts);
+  w.loadLiveState(); await settle();
+  w.selectTask('t_plan'); await settle();
+  w.openItem('audit'); await settle(); await new Promise(r => setTimeout(r, 60));
+  const dock = () => w.document.getElementById('item-dock');
+  const target = () => dock().querySelector('[data-target]');
+  const press = async el => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle(); };
+  const send = async text => {
+    const box = dock().querySelector('textarea');
+    box.value = text; box.dispatchEvent(new w.Event('input', { bubbles: true })); await settle();
+    await press(dock().querySelector('[data-act="reply"]'));
+  };
+  const cardReply = k => w.document.querySelector('#view-item [data-child="' + k + '"] [data-act="reply-to"]');
+  assert.equal(target(), null);
+  await send('to the root');
+  assert.equal(posted.at(-1).item, 'audit');
+  await press(cardReply('audit/review'));
+  assert.equal(target().dataset.target, 'audit/review');
+  assert.match(target().textContent, /Reply to Review the audit/);
+  assert.equal(dock().querySelector('.cmp').dataset.draft, 't_plan:audit/review');
+  assert.equal(w.document.activeElement, dock().querySelector('textarea'));
+  await send('to the step');
+  assert.equal(posted.at(-1).item, 'audit/review');
+  assert.equal(target(), null, 'sent: back to the root');
+  assert.equal(dock().querySelector('.cmp').dataset.draft, 't_plan:audit');
+  assert.equal(dock().querySelector('textarea').value, '');
+  await press(cardReply('audit/review'));
+  await press(target().querySelector('.cmp-x'));
+  assert.equal(target(), null, '× restores the root');
+  // [Discuss] on a step's question card folds that card and targets it
+  await press(w.document.querySelector('#view-item [data-child="audit/port"] .qc-discuss'));
+  assert.equal(target().dataset.target, 'audit/port');
+  assert.equal(w.document.querySelector('#view-item [data-child="audit/port"] .qc'), null);
+  await send('why that port?');
+  assert.equal(posted.at(-1).item, 'audit/port');
+  await w.eval('ITEM_CTX').retryComment('audit/port'); await settle();
+  assert.equal(posted.at(-1).item, 'audit/port', 'retry goes to the card\'s item');
+  w.blastUI.store.expand.delete('discuss:t_plan:audit/port');
+  // Reply in thread from the timeline (focus) targets the step it names
+  w.closeItem(); await settle();
+  w.openItem('audit/review', { focus: true }); await settle();
+  assert.equal(w.location.hash.split('?')[0], '#t_plan/audit');
+  assert.equal(target().dataset.target, 'audit/review');
+  w.openItem('audit', { focus: true }); await settle();
+  assert.equal(target(), null);
+  w.fetch = realFetch;
+  w.closeItem(); await settle();
+  tPlan.items.splice(-2);
+}
+{
+  // 13. clicking a card picks it for the right panel; a control inside it does not; clicking again returns to the root
+  const tPlan = state.tasks.find(t => t.id === 't_plan');
+  tPlan.items.push({ key: 'audit/ask', title: 'Which port?', role: 'human', state: 'done', stored: 'done', parent: 'audit', by: 'audit', after: [] });
+  w.loadLiveState(); await settle();
+  w.selectTask('t_plan'); await settle();
+  w.openItem('audit'); await settle(); await new Promise(r => setTimeout(r, 60));
+  const card = () => w.document.querySelector('#view-item [data-child="audit/ask"]');
+  const press = async el => { el.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle(); };
+  const row = () => w.document.querySelector('#right-timeline .rt-row.is-open')?.dataset.key;
+  w.eval("rightTab = 'timeline'; renderActiveView()"); await settle();
+  assert.equal(row(), 'audit');
+  await press(card().querySelector('[data-act="reply-to"]') || w.document.querySelector('#item-dock textarea'));
+  assert.equal(card().dataset.selected, undefined);
+  await press(card().querySelector('.msg-head'));
+  assert.equal(card().dataset.selected, 'true');
+  assert.equal(row(), 'audit/ask', 'the timeline highlights the picked step');
+  await press(card().querySelector('.msg-head'));
+  assert.equal(card().dataset.selected, undefined);
+  assert.equal(row(), 'audit');
+  w.closeItem(); await settle();
+  tPlan.items.pop();
+}
 console.log('PAGE OK'); process.exit(0);

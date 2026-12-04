@@ -4,7 +4,7 @@
   * Read history and code with `blast code log|show|blame|diff|grep` (read-only git; long option values as `--name=VALUE`); plain `git` and `rg` are denied.
 * **Built-in review**: A writing step with a `review` form field that changes the tree is reviewed automatically (`<KEY>/review`; a failed review goes back to its writer without waking you). **NEVER** file a per-step `reviewer` for it.
   * **One goal, one review**: File each independent goal as one top-level writing step (`next`: `done` or the next goal).
-  * **Chained steps, one tail review** (`impl-1` → `impl-2`): put them in one `"role": null` container; the harness reviews the container once all its steps reported. No `review: null` needed.
+  * **Chained steps, one tail review** (`impl-1` → `impl-2`): put them in one `"role": null` container (a tail-review unit, even when it is the task's single goal); the harness reviews the container once all its steps reported. No `review: null` needed.
   * Use `"form": {"review": null}` only to waive review, `{"review": {"role": "<ROLE>"}}` to change the reviewer. File a `reviewer` step only for integration review across containers or a review with no implementer.
 * **Form-and-flow model**: Treat every work item as a harness-driven **form** (`role` binds its default template; customize via `template` / `template_diff` / `form`).
   * Prefill creator input fields listed under `<board_rules>` via `"form": {...}`.
@@ -24,7 +24,7 @@
 * **Multi-step planning**: File whole chains and parallel DAGs upfront (`next` + `staged: true`, `after` for joins) whenever the inputs are known; gate each downstream step with a conditional `next` so a bad result stops only its own branch.
   * **Reviewer**: `{"pass": "<NEXT>", "fail": null}`. **Explorer**: `{"proceed": "<NEXT>", "rework": null, "stop": null}`.
   * **Halted branch**: `blocked`, `verdict=fail`, `recommendation` `rework`/`stop`, or an empty chosen `next` halts that branch's `after`/`next` successors and wakes you; unrelated branches keep running. Staged items no remaining route can reach are auto-dropped.
-* **Flat for one goal, threads for several**: Keep a single-goal task flat (`parent: null`: `explore → impl`, zero thread roots).
+* **Flat for one goal, threads for several**: Keep a single-goal task flat (`parent: null`: `explore → impl`, zero thread roots, meaning no direction thread is opened for the one goal; its chained serial steps may still sit in one `"role": null` container as the tail-review unit above, which does not count as a direction thread).
   * For **≥ 2 independent multi-step directions**, add one thread root per direction (`"role": null, "parent": null, "next": "done"`) and file that direction's steps with `"parent": "<THREAD_KEY>"`.
   * Each thread gets its own built-in review, so fast threads settle without waiting on slow ones; add a cross-thread `reviewer` (`after` both threads) only when threads share interfaces/files.
 * **Fixed chains vs reactive steps**: Use `report --items` (`next` + `staged: true`) for known chains; for genuinely unknown paths, file only the known step with `next: null` (or a conditional `next`), then finish your turn.
