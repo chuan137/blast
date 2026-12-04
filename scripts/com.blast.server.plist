@@ -16,7 +16,7 @@
     <string>--with</string><string>watchfiles</string>
     <string>watchfiles</string>
     <string>--filter</string><string>python</string>
-    <string>blast-server --host 0.0.0.0 --port 8765</string>
+    <string>blast-server --host 0.0.0.0 --port 8765 --learn</string>
     <string>blast</string>
   </array>
   <key>WorkingDirectory</key><string>/Users/D067954/Claude/blast</string>
