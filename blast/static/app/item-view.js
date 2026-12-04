@@ -400,6 +400,12 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     return html`<${RunningOut} t=${run} item=${item} ctx=${ctx} inStream=${inStream} sp=${sp} attrs=${attrs} />`;
   }
   if (open && hasForm) {
+    // in the stream an open question is a card of its own (like the changes card): no avatar, name or chips, just
+    // the question and its options; once answered it becomes an ordinary message (the `done` branch below)
+    if (inStream) {
+      return html`<div class="qc-solo" ...${{ ...attrs, ...(pt ? { 'data-turn': pt.n } : null) }}>
+        <${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${!discussable} hideGoal=${false} /></div>`;
+    }
     return wrap('is-open', null, html`<${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${!discussable} hideGoal=${true} />`, null, [{ label: 'asks you', cls: 'is-ask' }]);
   }
   if (open || item.waits_for) {

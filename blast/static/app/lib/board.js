@@ -522,8 +522,9 @@ export function storyItems(task) {
     if (rootKey !== k) {
       var dropped = b.it.state === 'dropped';
       if (b.it.role === 'human') {
-        var ask = dropped ? (personDrop(task, k) && 'closed') : st === 'done' ? 'answered' : (st === 'you' || st === 'blocked') && 'open';
-        if (ask) (asks[rootKey] = asks[rootKey] || []).push({ it: b.it, state: ask });
+        // the question's card lives only in its subthread; the main line keeps a hint while it waits for a person
+        // and drops it once it is answered or dropped (the answer is then an ordinary card in the subthread)
+        if (!dropped && st !== 'done' && (st === 'you' || st === 'blocked')) (asks[rootKey] = asks[rootKey] || []).push({ it: b.it, state: 'open' });
       } else if (st === 'you' || (st === 'blocked' && !dropped)) {
         (embedded[rootKey] = embedded[rootKey] || []).push(b);
       }

@@ -64,7 +64,8 @@ function ReplyBar({ th }) {
   </div>`;
 }
 
-// The questions raised in this item's thread: one icon each, which jumps to the card in its direct parent's thread.
+// The open questions raised in this item's thread: one hint each, which jumps to the card in its direct parent's thread.
+// Gone once the question is answered or dropped.
 const ASK_MARK = { open: ['!', 'Waiting for your answer'], answered: ['✓', 'Answered'], closed: ['✕', 'Dropped'] };
 
 function AskRefs({ asks, ctx }) {
@@ -79,6 +80,11 @@ function AskRefs({ asks, ctx }) {
 // One work item of the main thread: the unified Message row (blocks.js) with the item's state as its badge
 // and its main line (the conclusion, else the title), then the body, attachments and replies.
 export function StoryBlock({ model: m, ctx }) {
+  // an open question is a card of its own: no avatar, name or chips, just the question and its options
+  if (m.card) {
+    return html`<div class="qc-solo" data-eid=${m.eid}>
+      <${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${false} /></div>`;
+  }
   const embedded = m.embedded || [];
   const asks = m.asks || [];
   const speaker = m.container ? m.container : m.ask ? { person: false, name: m.ask.name || 'agent', hue: m.ask.hue, title: m.model || m.ask.name || 'agent' }
