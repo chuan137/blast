@@ -290,7 +290,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.match(dlv.querySelector('.dlv-title').textContent, /Uncommitted changes/);
   assert.ok(dlv.querySelector('[data-act="commit"]') && dlv.querySelector('[data-act="merge"]'));
   click(dlv.querySelector('[data-act="commit"]')); await tick();
-  const msgIn = dlv.querySelector('input[name="commit_message"]');
+  const msgIn = dlv.querySelector('textarea[name="commit_message"]');
   assert.ok(msgIn && msgIn.value === 't64: Draft tasks', 'prefills task commit message');
   click(dlv.querySelector('.dlv-drawer [data-act="confirm"]')); await tick();
   assert.equal(commitCalls[0], 't64: Draft tasks');
@@ -299,6 +299,69 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   await tick(); await tick();
   assert.equal(dlv.querySelector('[data-dlv-processing]'), null);
   assert.match(dlv.querySelector('[data-dlv-result="commit"]').textContent, /Committed abc1234 on blast\/t64/);
+}
+// ChangesCard draft: loading, fill, keep what the person typed, Redraft, fallback, keys, no draft for a clean merge
+{
+  const drafts = [];
+  const commits = [];
+  const draw = async (taskId, extra = {}) => {
+    ui.renderStream(c, { taskId, blocks: [{ key: 'changes-card', kind: 'changes', model: {
+      taskId, dirty: true, canCommit: true, canMerge: true, files: [], defaultMessage: 'fallback title',
+      onDraft: () => new Promise(r => { drafts.push(r); }),
+      onCommit: (msg) => { commits.push(msg); return Promise.resolve({ ok: true, commit: 'abc1234', message: msg }); }, ...extra,
+    } }], emptyHtml: '', ctx });
+    await tick();
+    return c.querySelector('.dlv-card');
+  };
+  const field = (d) => d.querySelector('textarea[name="commit_message"]');
+  const type = (el, v) => { el.value = v; el.dispatchEvent(new el.ownerDocument.defaultView.Event('input', { bubbles: true })); };
+  const key = (el, k, extra = {}) => el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+  let d = await draw('t70');
+  click(d.querySelector('[data-act="commit"]')); await tick();
+  assert.ok(d.querySelector('[data-dlv-draft="loading"]'));
+  drafts[0]({ ok: true, message: 't70: subject\n\nbody line' }); await tick(); await tick();
+  assert.equal(field(d).value, 't70: subject\n\nbody line');
+  click(d.querySelector('[data-act="redraft"]')); await tick();
+  type(field(d), 'typed by hand'); await tick();
+  drafts[1]({ ok: true, message: 'late draft' }); await tick(); await tick();
+  assert.equal(field(d).value, 'typed by hand', 'a late draft does not overwrite an edit');
+  click(d.querySelector('[data-act="redraft"]')); await tick();
+  drafts[2]({ ok: false, error: 'boom' }); await tick(); await tick();
+  assert.equal(field(d).value, 'fallback title');
+  assert.match(d.querySelector('[data-dlv-draft="error"]').textContent, /boom/);
+  type(field(d), 'subject only\n\nmore'); await tick();
+  key(field(d), 'Enter'); await tick();
+  assert.equal(commits.length, 0, 'plain Enter is a newline');
+  key(field(d), 'Enter', { metaKey: true }); await tick(); await tick();
+  assert.equal(commits[0], 'subject only\n\nmore');
+  assert.doesNotMatch(d.querySelector('[data-dlv-result="commit"]').textContent, /more/);
+  const n = drafts.length;
+  d = await draw('t71', { dirty: false });
+  click(d.querySelector('[data-act="merge"]')); await tick();
+  assert.equal(field(d), null);
+  assert.equal(drafts.length, n, 'a clean merge asks for no draft');
+}
+// ChangesCard while the planner writes the closing summary: status, no Close, Close without summary
+{
+  let direct = 0, asked = 0;
+  const draw = async (closePending) => {
+    ui.renderStream(c, { taskId: 't72', blocks: [{ key: 'changes-card', kind: 'changes', model: {
+      taskId: 't72', files: [], closeMode: 'planner', closePending,
+      onClose: () => { asked++; return Promise.resolve({ ok: true }); },
+      onCloseDirect: () => { direct++; return Promise.resolve({ ok: true }); },
+    } }], emptyHtml: '', ctx });
+    await tick();
+    return c.querySelector('.dlv-card');
+  };
+  let d = await draw(false);
+  assert.equal(d.querySelector('[data-act="close-direct"]'), null);
+  click(d.querySelector('[data-act="close"]')); await tick(); await tick();
+  assert.equal(asked, 1, 'Close asks right away, with no confirmation');
+  d = await draw(true);
+  assert.match(d.querySelector('[data-dlv-closing]').textContent, /Planner is writing the closing summary…/);
+  assert.equal(d.querySelector('[data-act="close"]'), null);
+  click(d.querySelector('[data-act="close-direct"]')); await tick(); await tick();
+  assert.deepEqual([asked, direct], [1, 1]);
 }
 // a done item with a REPORT keeps its headline and files when a reply reopens it (ready, then running)
 {

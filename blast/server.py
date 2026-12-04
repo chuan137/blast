@@ -50,6 +50,8 @@ Dashboard (one server serves every project of the home):
                                     "note"? (retry, resolve), "open"? (reply: a comment on a thread root), "author"?}  -> same core calls and refusals as
                                    blast bb reply|approve|reject|retry|drop; a refusal is a 409 with "next"
     POST /api/tasks/resolve        {"project", "task", "outcome"?, "summary"? ({"title", "points"} or a note), "author"?}
+    POST /api/tasks/commit-draft   {"project", "task"}: {"message", "source": "llm"|"template", "error"?};
+                                   read-only, never commits
     POST /api/tasks/message        {"project", "task", "text" ({"title", "points"} or a note), "fresh"?, "refs"?,
                                     "author"?}  -> a person's message to the task's planner (made on the first one)
     POST /api/tasks/config         {"project", "task", "state"? ("start"|"pause"|"resume"), "max_cost_usd"?,
@@ -100,6 +102,8 @@ from .core.common import parse_ref
 
 log = logging.getLogger("blast.server")
 
+COMMIT_DRAFT_TIMEOUT = 30.0
+
 DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 4 * 1024 * 1024
 MAX_TEXTS = 512
@@ -138,6 +142,7 @@ class BlastServer(ThreadingHTTPServer):
         self.scheduler: Optional[Any] = None  # blast.harness.scheduler.Scheduler, poked after our writes
         self.pinned: Dict[str, Any] = {}  # settings keys an explicit flag pins (in-process scheduler only)
         self.bus = LocalBus(home)
+        self.draft_engine: Optional[Any] = None  # drafts commit messages (None: claude:haiku per request)
         self.next_engine: Optional[Any] = None  # light model that guesses a card's ``next`` from free text
         self.pipeline: Optional[Any] = None  # blast.pipeline.PipelineThread when run with --learn
         self._load_started = False
@@ -287,6 +292,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._dispatch({
             "/embed": self._embed,
             "/api/tasks/resolve": self._resolve,
+            "/api/tasks/commit-draft": self._task_commit_draft,
             "/api/tasks/commit": self._task_commit,
             "/api/tasks/merge": self._task_merge,
             "/api/tasks/config": self._task_config,
@@ -531,7 +537,8 @@ class _Handler(BaseHTTPRequestHandler):
         sched = srv.scheduler
         specs = sched._specs_for(p.id) if hasattr(sched, "_specs_for") else getattr(sched, "specs", None)
         defaults = dashboard.model_defaults(specs) | p.models
-        tasks = [{**t, "model_defaults": defaults} for t in tasks]
+        # scheduler: whether this server runs agents (Close asks the planner only then)
+        tasks = [{**t, "model_defaults": defaults, "scheduler": sched is not None} for t in tasks]
         for t in tasks:  # a run in flight: what the proxy has seen it spend so far
             run = t.get("active_run")
             lv = proxycost.live(srv.home, run) if run else None
@@ -798,6 +805,21 @@ class _Handler(BaseHTTPRequestHandler):
             outcome=b.get("outcome", "RESOLVED"),
             summary=b.get("summary"), author=str(b.get("author", "human")),
         )
+
+    def _task_commit_draft(self) -> None:
+        """Draft a commit message for the commit drawer; read-only (the cost only goes to the log)."""
+        b, p = self._task_body()
+        engine = self.server.draft_engine
+        if engine is None:  # one per request: last_cost is per engine
+            from .pipeline.engines import ClaudeCLIEngine
+            engine = ClaudeCLIEngine(model="haiku", timeout=COMMIT_DRAFT_TIMEOUT)
+        try:
+            res = dashboard.commit_draft_action(p, b["task"], engine=engine)
+        except ValueError as e:
+            raise HTTPError(400, str(e))
+        log.info("commit draft %s:%s source=%s cost=$%.5f%s", p.id, b["task"], res["source"],
+                 getattr(engine, "last_cost", 0.0), f" error: {res['error']}" if res.get("error") else "")
+        self._json(200, {"status": "ok", "project": p.id, **res})
 
     def _task_commit(self) -> None:
         b, p = self._task_body()

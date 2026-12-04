@@ -101,6 +101,7 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "director": None,  # "planner" | "chair" | "none" (settings file): the role that directs the task (none: a person)
         "models": {},  # the file's: role -> the model its items run on unless they name one
         "title": r.get("title", r["task"]),
+        "flow": r.get("flow"),  # a flow task: its director is never woken
         "goal": r.get("goal") or "",
         "constraints": list(r.get("constraints") or []),
         "refs": list(r.get("refs") or []),  # typed source refs (projects.md §4.8)
@@ -815,6 +816,81 @@ def resolve_task(project: Project, task: str, outcome: str = "RESOLVED",
         return (MSG, "RESOLVE_TASK", {"author": author, "outcome": outcome, "run": RUN_CLOSED, "summary": text},
                 lambda: write_settings(project.dir, task, merge_settings(current, {"run": RUN_CLOSED, "outcome": outcome}), director_roles=d_roles))
     return _append_action(project, task, build)
+
+
+DRAFT_MATERIAL_MAX_CHARS = 5000
+DRAFT_SUBJECT_MAX_CHARS = 72
+DRAFT_SYSTEM = (
+    "You write a git commit message. Use only the facts given in the input; never infer or add anything else. "
+    "Do not state line counts or diff statistics. Format: a subject line of at most 72 characters starting with "
+    "the task prefix given, then a blank line, then a short body. Output the message only, with no code fences "
+    "or commentary."
+)
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _draft_message(text: str, task: str) -> str:
+    """A model's answer as a commit message: no code fence, a ``tNNN:`` subject of at most 72
+    characters, a blank line, the body. "" when there is nothing usable."""
+    lines = [ln.rstrip() for ln in (text or "").strip().split("\n") if not ln.startswith("```")]
+    while lines and not lines[0]:
+        lines.pop(0)
+    if not lines:
+        return ""
+    subject = lines[0].strip()
+    if not subject.startswith(f"{task}:"):
+        subject = f"{task}: {subject}"
+    body = "\n".join(lines[1:]).strip()
+    return _clip(subject, DRAFT_SUBJECT_MAX_CHARS) + (f"\n\n{body}" if body else "")
+
+
+def commit_draft_action(project: Project, task: str, *, engine: Any) -> Dict[str, Any]:
+    """A drafted commit message for ``task``: ``{"message", "source": "llm"|"template", "error"?}``.
+    The template (subject plus one line per done item's report title) answers when the task has no
+    director, or the engine fails. Read-only: nothing is written or committed."""
+    from .harness.gitstate import task_git_state
+    if not task:
+        raise ValueError("missing task")
+    t = next((x for x in fold_blackboard(project)[0] if x["id"] == task), None)
+    if t is None:
+        raise ValueError(f"unknown task {task!r}")
+    directors = set(t.get("director_roles") or ())
+    items = [i for i in t.get("items") or [] if not is_director_item(i, directors)]
+    title = " ".join(str(t.get("title") or "changes").split())
+    subject = _clip(f"{task}: {title}", DRAFT_SUBJECT_MAX_CHARS)
+    body = "\n".join(f"- {i['result']}" for i in items if i.get("state") == "done" and i.get("result"))
+    template = {"message": subject + (f"\n\n{body}" if body else ""), "source": "template"}
+    if t.get("director") == "none":
+        return template
+    try:
+        worktree = bool(t.get("worktree"))
+        st = task_git_state(list(project.roots), task, worktree)
+        paths: List[str] = []
+        if worktree:
+            from .harness.gitstate import task_diff
+            paths = [f["path"] for f in task_diff(list(project.roots), task, t.get("merge"))["files"]]
+        else:  # no task branch: what is uncommitted is what a commit would take
+            paths = [f["path"] for f in st["files"]]
+        goal = str(t.get("goal") or "").strip().split("\n\n")[0]
+        parts = [f"Task prefix: {task}:", f"Task title: {title}"]
+        if goal:
+            parts.append(f"Goal: {_clip(goal, 800)}")
+        if paths:
+            parts.append(_clip("Changed files:\n" + "\n".join(paths), 1500))
+        reports = [f"- {i['result']}" + "".join(f"\n  - {p}" for p in i.get("result_points") or [])
+                   for i in items if i.get("state") == "done" and i.get("result")]
+        if reports:
+            parts.append("Step reports:\n" + "\n".join(reports))
+        answer = engine.complete(DRAFT_SYSTEM, _clip("\n\n".join(parts), DRAFT_MATERIAL_MAX_CHARS))
+        message = _draft_message(answer, task)
+        if not message:
+            raise ValueError("the model returned an empty draft")
+    except Exception as e:  # a draft is a convenience: any failure falls back to the template
+        return {**template, "error": str(e)}
+    return {"message": message, "source": "llm"}
 
 
 def commit_task_action(project: Project, task: str, *, message: str = "", author: str = "human") -> Dict[str, Any]:

@@ -471,6 +471,45 @@ export function showChangesCard(task, total) {
   return !!resultDiff(task, total).commit;
 }
 
+// The message the UI's Close sends the planner; its title also marks the request on the board (closePending).
+export var CLOSE_REQUEST = {
+  title: 'Close this task as RESOLVED',
+  points: ['Summarize the whole task end to end, every step and not only the last one, as blast:close-summary says, then close it.',
+    'Do not add items, and do not commit or merge.',
+    'If the task cannot be closed, say why instead of closing it.'],
+};
+
+// How Close closes an open task: 'planner' (it writes the whole-task summary and closes) only when a turn of it
+// can run now; else 'direct' (a message would put a director: none task back on duty, a paused one refuses it,
+// a spent budget never runs it, a flow task or a server without a scheduler has nobody to answer).
+export function closeMode(task) {
+  var cap = task.max_cost_usd;
+  var spent = cap != null && planCost(task) >= Number(cap);
+  return task.run === 'running' && task.director !== 'none' && !task.held && !task.flow && !!task.scheduler && !spent
+    ? 'planner' : 'direct';
+}
+
+// The POST a Close makes; ``direct`` forces the plain close (Close without summary, always so in 'direct' mode).
+export function closeRequest(task, project, direct) {
+  if (!direct && closeMode(task) === 'planner') {
+    return { mode: 'planner', url: '/api/tasks/message', body: { project: project, task: task.id, text: CLOSE_REQUEST, author: 'human' } };
+  }
+  return { mode: 'direct', url: '/api/tasks/resolve',
+    body: { project: project, task: task.id, outcome: 'RESOLVED', summary: 'Closed from the dashboard', author: 'human' } };
+}
+
+// Whether the planner still owes the close a person asked for: their latest message to it is the close request,
+// it has not reported or blocked since, and nothing waits on the person.
+export function closePending(task) {
+  if (!task || closeMode(task) !== 'planner') return false;
+  if (itemsOf(task).some(function(it) { return it.waits_for; })) return false;
+  var director = task.director || 'planner';
+  var mine = entriesOf(task).filter(function(e) { return e.item === director; });
+  var asked = mine.filter(function(e) { return e.action === 'HUMAN_REPLY'; }).pop();
+  if (!asked || summaryTitle(asked.summary) !== CLOSE_REQUEST.title) return false;
+  return !mine.slice(mine.indexOf(asked) + 1).some(function(e) { return e.action === 'REPORT' || e.action === 'BLOCKED'; });
+}
+
 // Model for the Review / Commit / Merge / Close card when a task is drained and waiting on the person.
 export function changesCardModel(task, total) {
   var d = resultDiff(task, total);
@@ -514,7 +553,7 @@ export function changesCardModel(task, total) {
     branch: d.branch || (wt ? 'blast/' + task.id : ''), base: d.base || 'main',
     dirty: !!d.dirty, uncommitted: d.uncommitted || 0, ahead: d.ahead || 0,
     head: d.head || '', commit: d.commit || '', merged: isMerged, loading: !!d.loading,
-    review: rv, defaultMessage: defaultMsg,
+    review: rv, defaultMessage: defaultMsg, closeMode: closeMode(task),
     canReview: n > 0, canCommit: canCommit, canMerge: canMerge, primaryAct: primaryAct,
   };
 }

@@ -1974,3 +1974,72 @@ console.log(JSON.stringify([isHaltedItem(it(risk, { risk: 'Critical' })), isHalt
   isHaltedItem(it([], { recommendation: 'stop' })), isHaltedItem({ key: 'k', state: 'done' })]));
 """)
     assert res == [True, False, False, True, True, False]
+
+
+def test_close_asks_the_planner_only_when_one_can_answer():
+    """The page's resolveTaskFromDock: a running directed task messages the planner; every other one (and
+    Close without summary) resolves directly and never messages, which would put a planner back on duty."""
+    html = ui_html().decode()
+    start = html.index("    function resolveTaskFromDock(")
+    fn = html[start:html.index("    // A composer button:", start)]
+    res = _node_json(fn + r"""
+const base = { id: 't1', run: 'running', director: null, scheduler: true, max_cost_usd: 5, items: [], turns: [], events: [], runs: [] };
+const cases = { planner: {}, noCap: { max_cost_usd: null }, none: { director: 'none' }, paused: { run: 'paused' },
+  draft: { run: 'draft' }, spent: { runs: [{ cost_usd: 3 }, { cost_usd: 2 }] }, flow: { flow: 'f' }, noScheduler: { scheduler: false } };
+globalThis.currentProjectId = 'p';
+globalThis.loadLiveState = () => {};
+const out = {}, toasts = [];
+globalThis.showToast = (m) => toasts.push(m);
+let calls = [];
+globalThis.fetch = (url, o) => { calls.push([url, JSON.parse(o.body)]); return Promise.resolve({ ok: true, json: () => Promise.resolve({}) }); };
+for (const [name, over] of Object.entries(cases)) {
+  globalThis.TASKS_DATA = [{ ...base, ...over }];
+  calls = [];
+  await resolveTaskFromDock('t1');
+  out[name] = calls;
+}
+globalThis.TASKS_DATA = [base];
+calls = [];
+await resolveTaskFromDock('t1', true);
+out.forced = calls;
+console.log(JSON.stringify({ out, toasts }));
+""")
+    out = res["out"]
+    for name in ("planner", "noCap"):
+        [(url, body)] = out[name]
+        assert url == "/api/tasks/message"
+        assert body["text"]["title"] == "Close this task as RESOLVED"
+        assert "blast:close-summary" in " ".join(body["text"]["points"])
+        assert all(len(p) <= 300 for p in body["text"]["points"])
+    for name in ("none", "paused", "draft", "spent", "flow", "noScheduler", "forced"):
+        [(url, body)] = out[name]
+        assert url == "/api/tasks/resolve" and body["summary"] == "Closed from the dashboard", name
+    assert "without a whole-task summary" in res["toasts"][-1]
+
+
+def test_close_pending_until_the_planner_answers_and_the_result_shows_its_close_report():
+    res = _node_json(r"""
+const e = (seq, action, o) => ({ id: 't1.' + seq, seq, timestamp: seq, kind: 'msg', action, ...o });
+const S = title => ({ title, points: [] });
+const items = [{ key: 'planner', role: 'planner', state: 'done' }, { key: 'impl', role: 'implementer', state: 'done' }];
+const work = e(1, 'REPORT', { item: 'impl', summary: S('Last step only.') });
+const asked = e(2, 'HUMAN_REPLY', { item: 'planner', summary: CLOSE_REQUEST });
+const task = (entries, o) => ({ id: 't1', run: 'running', scheduler: true, items, turns: [{ entries }], events: [], runs: [], ...o });
+const reply = e(3, 'REPORT', { item: 'planner', summary: S('Cannot close: tests fail.') });
+const close = e(3, 'REPORT', { item: 'planner', close: true, summary: S('Whole task shipped.') });
+const closed = task([work, asked, close, e(4, 'RESOLVE_TASK', { outcome: 'RESOLVED', summary: S('Whole task shipped.'),
+  refs: [{ type: 'record', value: 't1.3' }] })], { run: 'closed', outcome: 'RESOLVED' });
+console.log(JSON.stringify({
+  before: closePending(task([work])),
+  asked: closePending(task([work, asked])),
+  declined: closePending(task([work, asked, reply])),
+  otherMessage: closePending(task([work, asked, e(3, 'HUMAN_REPLY', { item: 'planner', summary: S('wait') })])),
+  paused: closePending(task([work, asked], { run: 'paused' })),
+  waiting: closePending(task([work, asked], { items: [...items, { key: 'q', role: 'human', state: 'ready', waits_for: 'answer' }] })),
+  closed: closePending(closed),
+  title: renderResultCard(closed, storyItems(closed), null).out.model.title,
+}));
+""")
+    assert res["asked"] is True
+    assert not any(res[k] for k in ("before", "declined", "otherMessage", "paused", "waiting", "closed"))
+    assert res["title"] == "Whole task shipped."

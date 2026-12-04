@@ -1126,8 +1126,9 @@
     .dlv-form { display: flex; flex-direction: column; gap: 6px; width: 100%; }
     .dlv-drawer-l { font-size: 12px; color: var(--text-sub); }
     .dlv-form-row, .dlv-confirm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
-    .dlv-msg-in { flex: 1 1 220px; min-width: 0; height: 28px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border-medium);
-      background: var(--bg-surface); color: var(--text-main); font-size: 12.5px; outline: none; }
+    .dlv-msg-in { flex: 1 1 220px; min-width: 0; min-height: 96px; padding: 6px 9px; border-radius: 6px; border: 1px solid var(--border-medium);
+      background: var(--bg-surface); color: var(--text-main); font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; outline: none; }
+    .dlv-draft, .dlv-hint { font-size: 11.5px; color: var(--text-faint); }
     .dlv-msg-in:focus { border-color: var(--accent-blue); }
     .cmp-strip-chev { width: 12px; text-align: center; color: var(--text-faint); font-size: 11px; flex-shrink: 0; }
     .cmp-strip-t { font-weight: 600; color: var(--text-main); }
@@ -2349,15 +2350,19 @@
           blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b), 'item:' + b.it.key));
         });
       }
-      if (showChangesCard(task, total)) {
+      var closing = isServerMode && closePending(task);   // the card stays while the planner writes the summary
+      if (closing || showChangesCard(task, total)) {
         var cm = changesCardModel(task, total);
         blocks.add('changes-card', { kind: 'changes', model: Object.assign({}, cm, {
-          canCommit: isServerMode && cm.canCommit,
-          canMerge: isServerMode && cm.canMerge,
+          canCommit: isServerMode && !closing && cm.canCommit,
+          canMerge: isServerMode && !closing && cm.canMerge,
+          closePending: closing,
           onReview: function() { openDiff(''); },
+          onDraft: isServerMode ? function() { return draftCommitMessage(task.id); } : null,
           onCommit: isServerMode ? function(msg) { return taskGitAction(task.id, 'commit', msg); } : null,
           onMerge: isServerMode ? function(msg) { return taskGitAction(task.id, 'merge', msg); } : null,
           onClose: isServerMode && task.run !== 'closed' ? function() { return resolveTaskFromDock(task.id); } : null,
+          onCloseDirect: isServerMode && task.run !== 'closed' ? function() { return resolveTaskFromDock(task.id, true); } : null,
           onOpenFile: function(path) { openDiff('', path); },
         }) });
       }
@@ -2820,6 +2825,19 @@
       }).catch(function(e) { return { ok: false, error: String((e && e.message) || e) }; });
     }
 
+    // POST /api/tasks/commit-draft: a drafted message for the commit drawer (read-only).
+    function draftCommitMessage(taskId) {
+      return fetch('/api/tasks/commit-draft', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project: currentProjectId, task: taskId }),
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; }).then(function(b) {
+          if (res.ok) return { ok: true, message: b.message, source: b.source, error: b.error };
+          return { ok: false, error: b.error || 'Failed to draft' };
+        });
+      }).catch(function(e) { return { ok: false, error: String((e && e.message) || e) }; });
+    }
+
     // POST /api/tasks/message: Send, or Start fresh (the planner begins a new session). True when the server took it.
     function sendPlannerMessage(taskId, act, text) {
       if (!String(text || '').trim()) { showToast('Write a message first'); return false; }
@@ -2835,13 +2853,17 @@
       }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
     }
 
-    function resolveTaskFromDock(taskId) {
-      return fetch('/api/tasks/resolve', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project: currentProjectId, task: taskId, outcome: 'RESOLVED', summary: 'Closed from the dashboard', author: 'human' }),
+    // Close: ask the planner for the whole-task summary and close, else (or with ``direct``) close right away.
+    function resolveTaskFromDock(taskId, direct) {
+      var task = TASKS_DATA.find(function(t) { return t.id === taskId; });
+      if (!task) return Promise.resolve({ ok: false, error: 'Unknown task ' + taskId });
+      var req = closeRequest(task, currentProjectId, direct);
+      return fetch(req.url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req.body),
       }).then(function(res) { return res.json().catch(function() { return {}; }).then(function(b) {
         if (res.ok) {
-          showToast('✓ closed ' + taskId);
+          showToast(req.mode === 'planner' ? '✓ asked the planner to close ' + taskId
+            : '✓ closed ' + taskId + ' without a whole-task summary');
           return Promise.resolve(loadLiveState()).then(function() { return { ok: true }; });
         }
         return { ok: false, error: b.error || 'Failed to close task' };

@@ -22,7 +22,11 @@ export function ChangesCard({ model: m }) {
   const [open, setOpen] = useState(false);
   const [armed, setArmed] = useState(null);   // 'commit' | 'merge' | null
   const [msg, setMsg] = useState(m.defaultMessage || '');
-  const [busyAct, setBusyAct] = useState(''); // '' | 'commit' | 'merge' | 'close'
+  const [drafting, setDrafting] = useState(false);
+  const [draftNote, setDraftNote] = useState('');
+  const edited = useRef(false);   // the person typed: a late draft must not overwrite it
+  const draftSeq = useRef(0);     // only the newest request may answer
+  const [busyAct, setBusyAct] = useState(''); // '' | 'commit' | 'merge' | 'close' | 'close-direct'
   const [lastResult, setLastResult] = useState(null);
   const [err, setErr] = useState('');
   const prevTask = useRef(m.taskId);
@@ -31,6 +35,10 @@ export function ChangesCard({ model: m }) {
     if (prevTask.current === m.taskId) return;
     prevTask.current = m.taskId;
     setMsg(m.defaultMessage || '');
+    edited.current = false;
+    draftSeq.current += 1;
+    setDrafting(false);
+    setDraftNote('');
     setArmed(null);
     setBusyAct('');
     setLastResult(null);
@@ -42,17 +50,37 @@ export function ChangesCard({ model: m }) {
   const busy = !!busyAct;
   const needsMessage = armed === 'commit' || (armed === 'merge' && m.dirty);
 
+  // Ask for a drafted message; ``force`` (Redraft) replaces what the person typed before the click.
+  const requestDraft = async (force) => {
+    if (!m.onDraft) return;
+    if (force) edited.current = false;
+    const seq = ++draftSeq.current;
+    setDrafting(true);
+    setDraftNote('');
+    let res = null;
+    try { res = await m.onDraft(); } catch (e) { res = { ok: false, error: String((e && e.message) || e) }; }
+    if (seq !== draftSeq.current) return;
+    setDrafting(false);
+    const ok = !!(res && res.ok !== false && res.message);
+    if (!edited.current) setMsg(ok ? res.message : m.defaultMessage || '');
+    const why = (res && res.error) || '';
+    setDraftNote(!ok || why ? 'Drafting failed, using a basic message' + (why ? ': ' + why : '') : '');
+  };
+
   const runAction = async (act, commitMsg) => {
     if (busy) return;
     setErr('');
     setBusyAct(act);
     try {
-      const fn = act === 'commit' ? m.onCommit : act === 'merge' ? m.onMerge : m.onClose;
+      const fn = act === 'commit' ? m.onCommit : act === 'merge' ? m.onMerge : act === 'close-direct' ? m.onCloseDirect : m.onClose;
       const res = fn ? await fn(commitMsg) : null;
       if (res && res.ok === false) {
         setErr(res.error || ('Failed to ' + act));
       } else {
         setArmed(null);
+        edited.current = false;   // the text was used: the next drawer drafts afresh
+        draftSeq.current += 1;
+        setDrafting(false);
         if (act === 'commit') {
           setLastResult({ kind: 'commit', commit: (res && res.commit) || '', branch: (res && res.branch) || m.branch, message: (res && res.message) || commitMsg || '' });
         } else if (act === 'merge') {
@@ -71,7 +99,12 @@ export function ChangesCard({ model: m }) {
     setErr('');
     if (act === 'review') { m.onReview && m.onReview(); return; }
     if (act === 'close') { runAction('close', ''); return; }
-    setArmed((cur) => (cur === act ? null : act));
+    const next = armed === act ? null : act;
+    setArmed(next);
+    // switching between Commit and Merge keeps the draft already there
+    if (next && (next === 'commit' || m.dirty) && !needsMessage && !edited.current) {
+      requestDraft(false);
+    }
   };
 
   const confirmArm = () => {
@@ -83,7 +116,8 @@ export function ChangesCard({ model: m }) {
 
   const processingText = busyAct === 'commit' ? 'Committing changes' + (m.branch ? ' on ' + m.branch : '') + '…'
     : busyAct === 'merge' ? 'Merging ' + (m.branch || 'branch') + ' into ' + (m.base || 'main') + '…'
-    : busyAct === 'close' ? 'Closing task…' : '';
+    : busyAct === 'close' && m.closeMode === 'planner' ? 'Asking the planner to close the task…'
+    : busyAct === 'close' || busyAct === 'close-direct' ? 'Closing task…' : '';
 
   const showCommitResult = !busy && !m.merged && lastResult && lastResult.kind === 'commit';
   const showMergeResult = !busy && (m.merged || (lastResult && lastResult.kind === 'merge'));
@@ -113,7 +147,7 @@ export function ChangesCard({ model: m }) {
           class=${cx('cmp-btn', m.primaryAct === 'commit' && 'is-primary', armed === 'commit' && 'is-active')} onClick=${() => onArm('commit')}>Commit</button>` : null}
         ${m.canMerge ? html`<button type="button" data-act="merge" disabled=${busy}
           class=${cx('cmp-btn', m.primaryAct === 'merge' && 'is-primary', armed === 'merge' && 'is-active')} onClick=${() => onArm('merge')}>Merge</button>` : null}
-        ${m.onClose ? html`<button type="button" data-act="close" disabled=${busy}
+        ${m.onClose && !m.closePending ? html`<button type="button" data-act="close" disabled=${busy}
           class=${cx('cmp-btn', m.primaryAct === 'close' ? 'is-primary' : 'is-ghost')} onClick=${() => onArm('close')}>Close</button>` : null}
       </div>
     </div>
@@ -121,6 +155,14 @@ export function ChangesCard({ model: m }) {
     ${busy ? html`<div class="dlv-status is-processing" data-dlv-processing=${busyAct} role="status">
       <${Icon} name="dots" />
       <span>${processingText}</span>
+    </div>` : null}
+
+    ${!busy && m.closePending ? html`<div class="dlv-status is-processing" data-dlv-closing role="status">
+      <${Icon} name="dots" />
+      <span>Planner is writing the closing summary…</span>
+      <span class="cmp-gap"></span>
+      ${m.onCloseDirect ? html`<button type="button" data-act="close-direct" class="cmp-btn is-ghost"
+        onClick=${() => runAction('close-direct', '')}>Close without summary</button>` : null}
     </div>` : null}
 
     ${!busy && err ? html`<div class="dlv-status is-error" role="alert">
@@ -131,7 +173,7 @@ export function ChangesCard({ model: m }) {
 
     ${showCommitResult ? html`<div class="dlv-status is-result" data-dlv-result="commit">
       <span class="dlv-ok-ic" aria-hidden="true">✓</span>
-      <span>Committed ${lastResult.commit ? html`<code>${String(lastResult.commit).slice(0, 7)}</code>` : null}${lastResult.branch ? ' on ' + lastResult.branch : ''}${lastResult.message ? ' — ' + lastResult.message : ''}</span>
+      <span>Committed ${lastResult.commit ? html`<code>${String(lastResult.commit).slice(0, 7)}</code>` : null}${lastResult.branch ? ' on ' + lastResult.branch : ''}${lastResult.message ? ' — ' + String(lastResult.message).split('\n')[0] : ''}</span>
     </div>` : null}
 
     ${showMergeResult ? html`<div class="dlv-status is-result" data-dlv-result="merge">
@@ -145,12 +187,19 @@ export function ChangesCard({ model: m }) {
           ? 'Stage uncommitted changes, commit, and merge ' + (m.branch || 'branch') + ' into ' + (m.base || 'main') + ':'
           : 'Stage and commit all changes' + (m.branch ? ' on ' + m.branch : '') + ':'}</label>
         <div class="dlv-form-row">
-          <input type="text" class="dlv-msg-in" name="commit_message" value=${msg} placeholder="Commit message…"
-            onInput=${(e) => setMsg(e.target.value)}
-            onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); confirmArm(); } else if (e.key === 'Escape') { e.preventDefault(); setArmed(null); } }} />
+          <textarea class="dlv-msg-in" name="commit_message" rows="5" value=${msg} placeholder=${drafting ? 'Drafting commit message…' : 'Commit message…'}
+            onInput=${(e) => { edited.current = true; setMsg(e.target.value); }}
+            onKeyDown=${(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); confirmArm(); } else if (e.key === 'Escape') { e.preventDefault(); setArmed(null); } }}></textarea>
+        </div>
+        ${drafting ? html`<div class="dlv-draft" data-dlv-draft="loading" role="status"><${Icon} name="dots" /> Drafting commit message…</div>`
+          : draftNote ? html`<div class="dlv-draft" data-dlv-draft="error">${draftNote}</div>` : null}
+        <div class="dlv-form-row">
           <button type="button" data-act="confirm" class="cmp-btn is-primary" disabled=${!String(msg || '').trim()} onClick=${confirmArm}>
             ${armed === 'merge' ? 'Commit & Merge' : 'Commit'}</button>
           <button type="button" data-act="cancel" class="cmp-btn is-ghost" onClick=${() => setArmed(null)}>Cancel</button>
+          ${m.onDraft ? html`<button type="button" data-act="redraft" class="cmp-btn is-ghost" disabled=${drafting} onClick=${() => requestDraft(true)}>Redraft</button>` : null}
+          <span class="cmp-gap"></span>
+          <span class="dlv-hint">⌘/Ctrl+Enter to confirm · Esc to cancel</span>
         </div>
       </div>` : html`<div class="dlv-confirm-row">
         <span>Merge <code>${m.branch || 'branch'}</code> into <code>${m.base || 'main'}</code> and remove worktree?</span>

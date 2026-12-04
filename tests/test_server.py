@@ -322,10 +322,21 @@ def test_state_shows_a_blocked_planner_task_as_open_with_its_error(start_server,
     assert it["result"] == "API Error: 502 blast learn proxy: upstream: <urlopen error [Errno 61] Connection refused>"
     assert it["result_points"][0] == "Retries exhausted after 3 attempts"
     assert T5_ERROR in " ".join(it["result_points"])  # the run output, whole
+@pytest.mark.parametrize("scheduler", [False, True])
+def test_state_says_whether_agents_run_and_whether_a_task_is_a_flow(start_server, tmp_path, scheduler):
+    from types import SimpleNamespace
+    srv, _ = _task_server(start_server, tmp_path)
+    if scheduler:
+        srv.scheduler = SimpleNamespace(specs={}, poke=lambda: None)
+    with embeddings._DIRECT.open(srv.url + "/api/state", timeout=5) as r:
+        [t] = json.loads(r.read())["tasks"]
+    assert t["scheduler"] is scheduler and t["flow"] is None
+
+
 def _task_server(start_server, tmp_path, **declare):
     from fakes import bound_engine
     eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
-    eng.declare_task(None, title="Pick a cache", goal="land one", **declare)
+    eng.declare_task(None, **{"title": "Pick a cache", "goal": "land one", **declare})
     return start_server(FakeEmbedder("served-model")), eng
 
 
@@ -378,6 +389,41 @@ def test_post_tasks_config_sets_the_director_and_ignores_auto(start_server, tmp_
     assert _api(srv, "/api/tasks/config", {"task": "t1", "director": "boss"})[0] == 400
     assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": True})[0] == 400  # gone: nothing to change
     assert "auto" not in eng.get_blackboard_state()["tasks"]["t1"]
+
+
+@pytest.mark.parametrize("fail", [None, "no answer within 30s"])
+def test_post_tasks_commit_draft(start_server, tmp_path, fail):
+    from blast.pipeline.engines import EngineError, FunctionEngine
+
+    def answer(system, prompt):
+        if fail:
+            raise EngineError(fail)
+        return "```\nDraft subject\n\nWhat changed.\n```"
+
+    srv, eng = _task_server(start_server, tmp_path, goal="First paragraph.\n\nSecond paragraph.")
+    srv.draft_engine = FunctionEngine(answer)
+    before = len(eng.get_blackboard_state()["tasks"]["t1"]["entries"])
+    code, res = _api(srv, "/api/tasks/commit-draft", {"task": "t1"})
+    assert code == 200, res
+    prompt = srv.draft_engine.calls[0]["prompt"]
+    assert "First paragraph." in prompt and "Second paragraph." not in prompt
+    if fail:
+        assert res["source"] == "template" and res["error"] == fail and res["message"].startswith("t1: ")
+    else:
+        assert res["source"] == "llm" and "error" not in res
+        assert res["message"] == "t1: Draft subject\n\nWhat changed."
+    assert len(eng.get_blackboard_state()["tasks"]["t1"]["entries"]) == before
+
+
+def test_post_tasks_commit_draft_without_a_director_uses_the_template(start_server, tmp_path):
+    from blast.pipeline.engines import FunctionEngine
+    srv, eng = _task_server(start_server, tmp_path)
+    eng.set_task_settings("t1", {"director": "none"})
+    srv.draft_engine = FunctionEngine(lambda system, prompt: "unused")
+    code, res = _api(srv, "/api/tasks/commit-draft", {"task": "t1"})
+    assert code == 200 and res["source"] == "template" and res["message"].startswith("t1: "), res
+    assert not srv.draft_engine.calls
+    assert _api(srv, "/api/tasks/commit-draft", {"task": "t9"})[0] in (400, 404)
 
 
 def test_post_tasks_commit_and_merge_worktree_end_to_end(start_server, tmp_path):
