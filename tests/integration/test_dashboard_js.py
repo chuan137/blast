@@ -128,12 +128,13 @@ console.log(JSON.stringify({{
     assert res["past"] == ["planner@init", "audit", "entry:COMMENT", "quiet:DROP", "fix"]
     assert res["future"] == ["check", "ok"] and "old" not in res["blocks"]
     b = res["blocks"]
-    assert b["planner@init"]["st"] == "done" and "Explorer audits calc.py" in b["planner@init"]["bodyHtml"]
-    assert "why" not in b["planner@init"]["bodyHtml"]
-    assert b["audit"]["st"] == "done" and "subtracts &lt;b&gt;" in b["audit"]["bodyHtml"]
+    # a done step's main line is its report's title; the item's title steps back to the head label
+    assert b["planner@init"]["st"] == "done" and b["planner@init"]["title"] == "Explorer audits calc.py"
+    assert "why" in b["planner@init"]["bodyHtml"] and "Explorer audits" not in b["planner@init"]["bodyHtml"]
+    assert b["audit"]["st"] == "done" and "subtracts &lt;b&gt;" in b["audit"]["titleHtml"]
     assert b["audit"]["files"] == []  # step file references live in the right panel Output card
-    assert b["audit"]["meta"] == "12:00 AM" and b["audit"]["stats"] == "10s · $0.020" and b["audit"]["title"] == "Audit calc.py"
-    assert b["fix"]["st"] == "running" and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
+    assert b["audit"]["meta"] == "12:00 AM" and b["audit"]["stats"] == "10s · $0.020" and b["audit"]["label"]["text"] == "Audit calc.py"
+    assert b["fix"]["st"] == "running" and b["fix"]["title"] == "Fix add()" and b["fix"]["label"] is None and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
     assert b["fix"]["tag"] == "" and b["fix"]["running"] is True
     assert b["check"]["st"] == "planned" and b["check"]["meta"] == ""
     assert "spec" not in b["check"]   # its brief heads its thread
@@ -1868,7 +1869,7 @@ def test_a_thread_root_sits_at_its_first_step_and_is_headed_as_a_container():
 const out = t => {{
   const s = storyItems(t), b = s.byKey.th, m = renderStoryBlock(t, b).model, th = itemThread(t, 'th');
   return {{ past: s.past.filter(x => x.kind === 'block').map(x => x.it.key), future: s.future.map(x => x.it.key),
-    ts: b.ts, st: m.st, role: m.role, body: m.bodyHtml, diff: m.diff, outcome: m.outcome && m.outcome.v,
+    ts: b.ts, st: m.st, role: m.role, title: m.title, body: m.bodyHtml, diff: m.diff, outcome: m.outcome && m.outcome.v,
     label: m.thread && m.thread.label, n: th.messageCount, container: m.container }};
 }};
 console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dumps(done)}) }}));
@@ -1876,13 +1877,13 @@ console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dum
     live, done = res["live"], res["done"]
     assert live["past"] == ["th"] and live["future"] == [], "an active thread is in the story, not under Planned"
     assert live["ts"] == 10 and live["st"] == "running" and live["role"] == ""
-    assert live["container"]["name"] == "Fix the pipeline" and "planner" not in json.dumps(live["container"])
+    assert live["container"]["name"] == "th" and "planner" not in json.dumps(live["container"])
     assert live["container"]["step"]["text"] == "implementer · im" and live["container"]["step"]["active"]
     assert done["container"]["step"]["active"] is False
-    assert "the cache key" in live["body"]  # the explorer's takeaway, rendered as a lead
+    assert "the cache key" in live["title"].lower()  # the explorer's takeaway, rendered as a lead
     assert live["diff"] == {"item": "", "files": "2 files", "added": 7, "deleted": 2}
     assert live["label"] == "1 message" and live["n"] == 2   # the timeline counts the branch's cards: the explorer's report
-    assert done["st"] == "done" and "Cache key fixed" in done["body"] and done["outcome"] == "pass"
+    assert done["st"] == "done" and "Cache key fixed" in done["title"] and done["outcome"] == "pass"
     assert done["n"] == 2, "the close REPORT is no synthetic extra message"
 
 

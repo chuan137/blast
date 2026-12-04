@@ -257,6 +257,19 @@ export function summaryTitle(s) { return s && typeof s === 'object' ? String(s.t
 export function summaryPoints(s) {
   return s && typeof s === 'object' && Array.isArray(s.points) ? s.points.map(function(p) { return String(p).trim(); }).filter(Boolean) : [];
 }
+// A verdict word alone says nothing as a card's main line
+var GENERIC_TITLE = /^(pass(ed)?|done|ok(ay)?|success|completed?|通过|完成|已完成|成功)[\s.!。！]*$/i;
+export function isGenericTitle(t) { return GENERIC_TITLE.test(String(t || '').trim()); }
+// A record's summary as a card draws it: { title: the main line, points: the rest }. A first point that repeats
+// the title is dropped; a generic title ("Pass", "Done") gives way to the first point.
+export function headline(summary) {
+  var title = cleanLead(summaryTitle(summary)), points = summaryPoints(summary);
+  var norm = function(s) { return String(s || '').toLowerCase().replace(/[\s*_`:.–—…-]+/g, ' ').trim(); };
+  var nt = norm(title);
+  if (points.length && nt && (norm(points[0]).startsWith(nt) || nt.startsWith(norm(points[0])))) points = points.slice(1);
+  if (points.length && isGenericTitle(title) && points[0].charAt(0) !== '>') { title = cleanLead(points[0]); points = points.slice(1); }
+  return { title: title, points: points };
+}
 // The summary as Markdown: the title, then one "- point" line per point ('' for none). A quote line
 // ("> ...", a reply quoting a file) stays one, so the quote reads back as written (core.common.summary_text).
 export function summaryText(s) {

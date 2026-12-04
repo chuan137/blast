@@ -306,11 +306,20 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const mk = (state, entries) => L.renderStoryBlock(task, { it: { key: 'rx', role: 'implementer', title: 'Rx', state, after: [] },
     entries, runs: [{ started_at: 1, finished_at: state === 'running' ? null : 2, outcome: 'ok' }] }).model;
   const done = mk('done', [rep]);
-  assert.match(done.bodyHtml, /Prior report headline/);
+  assert.equal(done.title, 'Prior report headline', 'a done step leads with its conclusion');
+  assert.equal(done.label.text, 'Rx');
+  assert.equal(done.bodyHtml, '', 'the conclusion is not repeated in the body');
+  // a verdict word alone gives way to the first point; with none it stays
+  const generic = (points) => mk('done', [{ ...rep, summary: { title: 'Pass.', points } }]);
+  assert.equal(generic(['All 12 checks green.', 'No diff.']).title, 'All 12 checks green.');
+  assert.doesNotMatch(generic(['All 12 checks green.', 'No diff.']).bodyHtml, /12 checks/);
+  assert.equal(generic([]).title, 'Pass.');
   for (const st of ['ready', 'waiting']) {
     const m = mk(st, [rep]);
     assert.equal(m.st, 'planned');
     assert.match(m.bodyHtml, /Prior report headline/, st + ' keeps the report headline');
+    assert.equal(m.title, 'Rx', st + ': the task title is the main line');
+    assert.equal(m.label, null);
     assert.deepEqual(m.files.length, done.files.length, st + ' keeps the files');
   }
   const run = mk('running', [rep]);
@@ -354,7 +363,8 @@ assert.equal(sb.querySelector('.msg-diff'), null);
     const m = L.renderStoryBlock(ct, { it: ct.items[1], entries: [], runs: [] }).model;
     ui.renderStream(c, { taskId: 'tc', blocks: [{ key: 'th', kind: 'story', model: m }], emptyHtml: '', ctx }); await tick();
     const el = c.querySelector('.msg.is-item');
-    assert.equal(el.querySelector('.msg-name').textContent, 'Fix the pipeline');
+    assert.equal(el.querySelector('.msg-name').textContent, 'th');
+    assert.equal(el.querySelector('.msg-main > .msg-title').textContent, 'Fix the pipeline', 'no takeaway: the title is the main line');
     assert.ok(el.querySelector('.msg-avatar svg'), 'branch icon');
     assert.doesNotMatch(el.querySelector('.msg-head').textContent + el.querySelector('.msg-avatar').title, /planner/);
     assert.equal(el.querySelectorAll('.msg-title').length, 1);

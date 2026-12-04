@@ -68,7 +68,7 @@ assert.match(q('.th-deliverable > .msg.is-output.is-done').textContent, /Second 
 // Brief; a status with no output yet (waiting, dropped, not started) stays on the card
 await draw(base, 'blk');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.th-deliverable > .msg.is-output.is-blocked').textContent, /Blocked · no benchmark/);
+assert.match(q('.th-deliverable > .msg.is-output.is-blocked').textContent, /No benchmark.*Blocked/i);
 await draw(base, 'wait');
 assert.equal(q('.msg-divider'), null);
 assert.match(q('.msg.is-root .msg-out').textContent, /Waiting for dependencies…/);
@@ -248,7 +248,7 @@ assert.equal(q('.qc'), null);
   assert.equal(q('.msg-divider').textContent.trim(), '3 messages');
   const childEl = q('.th-convo > .msg[data-child="review/verify"]');
   assert.ok(childEl && childEl.querySelector('.msg-gutter'), 'the child\'s report is a card of its own');
-  assert.match(childEl.querySelector('.msg-card-of').textContent, /Rerun t44 tests/);
+  assert.match(childEl.querySelector('.msg-context').textContent, /Rerun t44 tests/);
   assert.match(childEl.textContent, /1357 pytest passed/);
   // chronological order: yielded child (seq 5) → resumed reviewer Output (seq 9) → human reply (seq 10)
   const outEl = q('.th-convo > .msg.is-output.is-done');
@@ -286,12 +286,14 @@ assert.equal(q('.qc'), null);
   assert.equal(q('.th-deliverable'), null, 'a thread root has no Deliverable');
   const head = () => q('.msg.is-root');
   const noPlanner = (why) => {
-    assert.equal(head().querySelector('.msg-name').textContent, 'Fix the pipeline', why + ': the container is named by its title');
+    assert.equal(head().querySelector('.msg-name').textContent, 'th', why + ': the container is marked by its branch key');
     assert.ok(head().querySelector('.msg-avatar svg'), why + ': branch icon, not a role initial');
     assert.doesNotMatch(head().querySelector('.msg-head').textContent + head().querySelector('.msg-avatar').title, /planner/, why);
   };
   noPlanner('ready step');
-  assert.equal(head().querySelectorAll('.msg-title').length, 1, 'the title is not repeated');
+  assert.equal(head().querySelectorAll('.msg-title').length, 1, 'one main line');
+  assert.match(head().querySelector('.msg-main > .msg-title').textContent, /cache key is stale/, 'the takeaway is the main line');
+  assert.equal(head().querySelector('.msg-head .msg-context').textContent, 'Fix the pipeline', 'the title is the head label');
   assert.equal(head().querySelector('.msg-step.is-active').textContent, 'implementer · im');
   const im = t.items.find((i) => i.key === 'im'), ex = t.items.find((i) => i.key === 'ex');
   im.state = 'waiting'; ex.state = 'running';
@@ -304,12 +306,14 @@ assert.equal(q('.qc'), null);
   noPlanner('settled step');
   im.state = 'ready';
   await draw(t, 'th');
-  assert.match(q('.msg.is-root .msg-out.is-thread').textContent, /cache key is stale/);
   assert.match(q('.msg.is-root .msg-out.is-thread .msg-diff').textContent, /1 file.*\+3.*−1/);
   assert.equal(c.querySelectorAll('.msg.is-output').length, 0, 'no synthetic output row');
   assert.equal(q('.msg-divider').textContent.trim(), '1 message');
   assert.equal(L.threadLink(t, L.itemByKey(t, 'th')).label, '1 message');
-  assert.match(q('.th-convo > [data-status][data-child="im"]').textContent, /Implement.*ready/);
+  const st = q('.th-convo > .msg.is-status[data-status="ready"][data-child="im"][data-card]');
+  assert.ok(st.querySelector('.msg-avatar'), 'an unstarted step is a two-line card with an avatar');
+  assert.match(st.querySelector('.msg-head').textContent, /implementer.*ready/);
+  assert.equal(st.querySelector('.msg-title').textContent, 'Implement');
 }
 // a running item that yielded a child: compact card, the live output at the bottom of .th-convo; a reply queued
 // during the run sorts below the output
@@ -400,8 +404,8 @@ assert.equal(q('.qc'), null);
   assert.deepEqual(cards.map(x => x.getAttribute('data-card')),
     ['impl:1', 'impl/review:2', 'impl:say30', 'impl:2', 'impl/review:3', 'impl:say60', 'impl:3', 'impl/review:4']);
   assert.deepEqual(cards.map(x => x.getAttribute('data-child')).filter(Boolean), ['impl/review', 'impl/review', 'impl/review']);
-  assert.match(cards[1].querySelector('.msg-card-of').textContent, /Review/);
-  assert.equal(cards[0].querySelector('.msg-card-of'), null, 'the root\'s own cards carry no step label');
+  assert.match(cards[1].querySelector('.msg-context').textContent, /Review/);
+  assert.equal(cards[0].querySelector('.msg-context'), null, 'the root\'s own cards carry no step label');
   assert.equal(c.querySelector('.is-folded, .is-child, .th-nest, .th-deliverable'), null);
   assert.equal(cards[1].querySelectorAll('.th-prior').length, 1);
   assert.equal(c.querySelectorAll('.th-prior').length, 1);

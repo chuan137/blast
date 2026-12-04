@@ -77,7 +77,7 @@ function AskRefs({ asks, ctx }) {
 }
 
 // One work item of the main thread: the unified Message row (blocks.js) with the item's state as its badge
-// and its outcome, attachments and replies grouped in a thread preview under the title.
+// and its main line (the conclusion, else the title), then the body, attachments and replies.
 export function StoryBlock({ model: m, ctx }) {
   const embedded = m.embedded || [];
   const asks = m.asks || [];
@@ -118,7 +118,8 @@ export function StoryBlock({ model: m, ctx }) {
     speaker, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
     cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.result && 'is-result', m.logic && 'is-logic', m.cls),
     attrs: { title: m.tip, ...(m.attrs || {}) }, badge, chips,
-    title: m.title ? { text: m.title, onOpen: () => ctx.openItem(m.key) } : null,
+    label: m.label,
+    title: m.title ? { text: m.title, html: m.titleHtml || null, onOpen: () => ctx.openItem(m.key) } : null,
     onOpen: () => (th && (th.label || th.reply) ? ctx.openItem(th.key, th.reply ? { focus: !th.label } : undefined) : ctx.openItem(m.key)),
     bodyHtml: m.result ? m.bodyHtml : '', body, attach, tools,
     children: html`${!m.result && hasReplyBar ? html`<${ReplyBar} th=${th} />` : null}

@@ -17,8 +17,8 @@ import { BodyFields, CompactFields, StoredFile } from './field-value.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline, branchThread, personDrop,
-  speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
-  messages as messageLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
+  headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
+  messages as messageLabel, summaryText, summaryTitle, entriesOf, lastOf,
   composerModel, containerSpeaker, isThreadRoot, threadStoryState, threadTakeaway,
   showVal, isEmpty, isFileValue, isShort, fieldRows, reportFieldRows, isCompactField,
 } from './lib/index.js';
@@ -52,16 +52,17 @@ function turnMeta(t) {
   return m.join(' · ');
 }
 
-const normText = (s) => String(s || '').toLowerCase().replace(/[\s*_`:.\u2013\u2014\u2026-]+/g, ' ').trim();
-// A record's summary as a headline and a body, the headline never said twice: a first point that repeats it is dropped.
+// A record's summary as a main line and a body, the main line never said twice (lib/text.js `headline`).
 function outcomeOf(summary) {
-  const title = cleanLead(summaryTitle(summary));
-  let pts = summaryPoints(summary);
-  const nt = normText(title);
-  if (pts.length && nt && (normText(pts[0]).startsWith(nt) || nt.startsWith(normText(pts[0])))) pts = pts.slice(1);
-  const md = pts.map((p) => (p.charAt(0) === '>' ? p : '- ' + p)).join('\n');
+  const { title, points } = headline(summary);
+  const md = points.map((p) => (p.charAt(0) === '>' ? p : '- ' + p)).join('\n');
   const body = md ? renderRich(md) : '';
   return { title, titleHtml: title ? renderInline(title) : '', bodyHtml: body };
+}
+const mainLine = (out) => (out && out.title ? { html: out.titleHtml } : null);
+// The Blocked line of a card whose main line is the reason's title: the rest of the reason, if any
+function BlockedNote({ html: body }) {
+  return html`<div class="msg-text is-full msg-blocked"><b>Blocked</b>${body ? html` · <span dangerouslySetInnerHTML=${raw(body)}></span>` : null}</div>`;
 }
 
 // Opens the prompt this turn received, in the file panel
@@ -79,6 +80,7 @@ function Turn({ card, taskId, of, attrs, ctx }) {
   const kindTag = t.kind === 'reply' ? 'reply turn' : t.kind === 'restart' ? 'restart' : '';
   const rep = t.report, files = rep ? entryFiles(rep).map(ctx.fileModel) : [];
   const out = rep ? outcomeOf(rep.summary) : null;
+  const stop = t.blocked ? outcomeOf(t.blocked.summary) : null;
   const outputRows = reportFieldRows(item, rep);
   const git = t.git || (card.latest ? item.git : null);
   const hasAttach = outputRows.some(({ f }) => isCompactField(f)) || files.length || (git && (git.files || []).length);
@@ -87,10 +89,10 @@ function Turn({ card, taskId, of, attrs, ctx }) {
     attrs: { ...attrs, 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
     chips: [{ label: 'turn ' + t.n + (kindTag ? ' · ' + kindTag : '') }],
     headExtra: html`${of}<${PromptLink} t=${t} ctx=${ctx} />`,
-    title: out && out.title ? { html: out.titleHtml } : null,
+    title: mainLine(stop || out),
     bodyHtml: out ? out.bodyHtml : '',
     body: html`<${Priors} turns=${card.priors} itemKey=${itemKey} taskId=${taskId} ctx=${ctx} />
-      ${t.blocked ? html`<div class="msg-text is-full msg-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(summaryText(t.blocked.summary)))}></span></div>` : null}
+      ${stop ? html`<${BlockedNote} html=${stop.bodyHtml} />` : null}
       <${BodyFields} rows=${outputRows} ctx=${ctx} />
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${t.outcome === 'ran' && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}`,
@@ -151,8 +153,9 @@ function ReplyCount({ n }) {
 
 function Record({ e, item, of, attrs, ctx }) {
   const sp = speakerModel(e);
+  const out = outcomeOf(e.summary);
   const model = { speaker: sp, time: fmtClock(e.timestamp), timeTitle: fmtFull(e.timestamp), chips: [{ label: String(e.action || '').toLowerCase() }], attrs, headExtra: of,
-    bodyHtml: lead(summaryText(e.summary)) };
+    cls: e.action === 'BLOCKED' ? 'is-blocked' : '', title: mainLine(out), bodyHtml: out.bodyHtml };
   const rows = e.form ? reportFieldRows(item, e) : [], files = entryFiles(e).map(ctx.fileModel);
   if (rows.length) model.body = html`<${BodyFields} rows=${rows} ctx=${ctx} />`;
   if (files.length || rows.some(({ f }) => isCompactField(f))) {
@@ -303,7 +306,7 @@ function Brief({ inp, itemKey, taskId, done, ctx }) {
 // renders as its own `.msg.is-output` row — right below the Brief when nothing else is in the thread, or at its
 // `outputSeq` place in `.th-convo`, styled with the item's `--hue` bar. It binds the latest turn (`card.primaryTurn`),
 // so a rework turn's headline and form values come together; once settled it is one of the thread's N messages.
-function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null, discussable = false }) {
+function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null, discussable = false, question = null }) {
   const human = item.role === 'human';
   const card = thread.card || {}, pt = card.primaryTurn, out = card.output;
   // the latest turn's own outcome wins over the item's state: a reply reopens the item (ready/running) without
@@ -331,16 +334,19 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     : human
     ? { person: true, name: out && out.author && !/^human$/i.test(out.author) ? out.author : 'You', title: (out && out.author) || 'human' }
     : { person: false, name: item.role || 'agent', hue: ROLE_HUE[item.role] || 'var(--text-faint)', title: model || item.role || 'agent' };
-  const wrap = (stCls, headTags, inner, stats, chips) => {
+  // `question`: a yielded question's own title, the main line of its card in the stream
+  const wrap = (stCls, headTags, inner, stats, chips, title) => {
     if (!inStream) {
       return html`<div class=${cx('msg-out', stCls)}>
         ${headTags ? html`<div class="msg-out-head">${headTags}</div>` : null}
+        ${title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(title.html)}></div>` : null}
         ${inner}
       </div>`;
     }
     const model = { speaker: sp.person ? { ...sp, name: sp.name } : sp, cls: cx('is-output', stCls),
       style: human ? '--out-hue: ' + askerHue : '',
       chips: chips || null,
+      title: question ? { text: question } : title || null,
       time: finishTs ? fmtClock(finishTs) : '', timeTitle: finishTs ? fmtFull(finishTs) : '',
       stats: stats || null,
       attrs: { ...attrs, ...(pt ? { 'data-turn': pt.n } : null) },
@@ -349,7 +355,8 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     return html`<${Message} model=${model} ctx=${ctx} />`;
   };
   if (st === 'done') {
-    const sum = out && out.kind === 'turn' && out.turn.report ? out.turn.report.summary : null;
+    const sum = out && out.kind === 'turn' && out.turn.report ? out.turn.report.summary
+      : !human && out && out.e && summaryTitle(out.e.summary) ? out.e.summary : null;
     const oc = sum ? outcomeOf(sum) : null;
     const text = oc ? '' : out ? (out.kind === 'turn' ? '' : out.text) : item.result;
     const stats = statParts(human
@@ -372,20 +379,21 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
         <${HumanAnswers} fields=${cm.fields} noteText=${noteText} ctx=${ctx} />${files_}`, stats);
     }
     return wrap('is-done', null, html`
-      ${oc && oc.title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(oc.titleHtml)}></div>` : null}
+      ${question && oc && oc.title ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(oc.title))}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
       ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
-      ${!human ? html`<${BodyFields} rows=${outputRows} ctx=${ctx} /><${CompactFields} rows=${outputRows} ctx=${ctx} />` : null}${files_}`, stats);
+      ${!human ? html`<${BodyFields} rows=${outputRows} ctx=${ctx} /><${CompactFields} rows=${outputRows} ctx=${ctx} />` : null}${files_}`, stats, null, mainLine(oc));
   }
   if (st === 'blocked') {
     // the BLOCKED of this turn, else the item's last BLOCKED (the harness writes it outside a run turn
     // when retries ran out), else the title alone
     const b = (pt && pt.blocked) || lastOf(entriesOf(task).filter((e) => e.item === item.key), 'BLOCKED');
-    const reason = (b && summaryText(b.summary)) || item.result || '';
+    const stop = b && summaryTitle(b.summary) ? outcomeOf(b.summary) : null;
+    const reason = stop ? stop.bodyHtml : renderRich(String((b && summaryText(b.summary)) || item.result || ''));
     const stats = statParts([model, pt && pt.secs !== null ? pt.secs + 's' : '', cost, turns > 1 ? plural(turns, 'turn') : '']);
     return wrap('is-blocked', null, html`
-      <div class="msg-text is-full msg-blocked"><b>Blocked</b> · <span dangerouslySetInnerHTML=${raw(renderRich(String(reason)))}></span></div>
-      ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}`, stats);
+      <${BlockedNote} html=${reason} />
+      ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}`, stats, null, mainLine(stop));
   }
   if (st === 'running') {
     const run = pt || null;
@@ -408,18 +416,24 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
 
 // The thread root (docs/design/work-item-ui-unification.md §4.1): header + goal matching the main timeline's
 // visual language (no boxed BRIEF chrome); when there is no subthread (`includeOutput`), output sits right below.
-// A thread root's own line under its card: the latest settled takeaway of its steps (or the close note), its
-// rolled-up diff — never a synthetic output of its own; its steps are its thread.
-function ThreadOutcome({ task, item, st, ctx }) {
+// A role-less thread root's takeaway: the close note once done, else its steps' latest settled one.
+function takeawayOf(task, item, st) {
   const close = st === 'done' ? lastOf(entriesOf(task).filter((e) => e.item === item.key), 'REPORT') : null;
   const take = close || threadTakeaway(task, item);
-  const title = take ? cleanLead(summaryTitle(take.summary)) : '';
+  const out = take ? outcomeOf(take.summary) : null;
+  return out && out.title ? out : null;
+}
+
+// Under a root's card: the takeaway's points and the thread's rolled-up diff — never a synthetic output of its
+// own; its steps are its thread.
+function ThreadOutcome({ item, take, st, ctx }) {
   const g = item.thread_git;
   const diff = g && (g.files || []).length ? html`<button type="button" class="msg-diff" title="Open the task diff in the Changes tab"
     onClick=${() => ctx.openDiff('')}>± ${plural(g.files.length, 'file')} · <span class="dv-a">+${g.added || 0}</span> <span class="dv-d">−${g.deleted || 0}</span></button>` : null;
-  if (!title && !diff) return null;
+  const body = take ? take.bodyHtml : '';
+  if (!body && !diff) return null;
   return html`<div class=${cx('msg-out', 'is-thread', st === 'done' ? 'is-done' : '')}>
-    ${title ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(title))}></div>` : null}
+    ${body ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(body)}></div>` : null}
     ${diff ? html`<div class="msg-attach">${diff}</div>` : null}
   </div>`;
 }
@@ -443,13 +457,14 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
   const chips = [];
   if (human) chips.push({ label: item.state === 'done' ? 'asked' : 'asks you', cls: 'is-ask' });
   if (item.group) chips.push({ label: item.group, tip: 'Feature group' });
+  const take = root ? takeawayOf(task, item, st) : null;
   const model = {
-    speaker, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
+    speaker, label: take ? { text: inp.first, tip: inp.first } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
     timeTitle: item.added_at ? fmtFull(item.added_at) : '', badge, chips,
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
-    title: { text: inp.first },
+    title: take ? { html: take.titleHtml } : { text: inp.first },
     body: html`${inp.body || inp.constraints.length || (inp.refs || []).some((r) => r && r.type !== 'file') || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
-      ${root ? html`<${ThreadOutcome} task=${task} item=${item} st=${st} ctx=${ctx} />` : null}
+      ${root ? html`<${ThreadOutcome} item=${item} take=${take} st=${st} ctx=${ctx} />` : null}
       ${!root && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
       ${onShowCard ? html`<div class="msg-out is-discussing"><span class="msg-muted">Discussing in thread…</span> <button type="button" class="msg-sys-btn" data-act="show-card" onClick=${onShowCard}>Show question card</button></div>` : null}`,
   };
@@ -466,7 +481,7 @@ function RunningOut({ t, item, ctx, inStream, sp, of = null, attrs = null, prior
     ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}`;
   if (!inStream) return html`<div class="msg-out is-running">${inner}</div>`;
   const stats = statParts([t && t.model, t ? 'turn ' + t.n : '']);
-  const model = { speaker: sp, cls: 'is-output is-running', time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
+  const model = { speaker: sp, cls: 'is-output is-running', title: { text: item.title || item.key }, time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
     attrs: { ...attrs, ...(t ? { 'data-turn': t.n } : null) }, headExtra: html`${of}<${PromptLink} t=${t} ctx=${ctx} />`,
     tools: t && t.sid ? [{ icon: 'copy', title: 'Copy session: ' + t.sid, act: 'session', onClick: () => ctx.copyText(t.sid) }] : null };
   return html`<${Message} model=${model} ctx=${ctx} />`;
@@ -478,15 +493,17 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
   const child = itemKey !== root;
   const label = item.title || itemKey;
   const canReply = child && ctx.replyTo && composerModel(task, item, null).visible;
-  const of = child ? html`<span class="msg-card-of" title=${itemKey}>${label}</span>${canReply ? html`<button type="button" class="msg-sys-btn msg-card-reply"
-    data-act="reply-to" title=${'Reply to ' + itemKey} onClick=${(e) => { e.stopPropagation(); ctx.replyTo(itemKey); }}>Reply</button>` : null}` : null;
+  const reply = canReply ? html`<button type="button" class="msg-sys-btn msg-card-reply"
+    data-act="reply-to" title=${'Reply to ' + itemKey} onClick=${(e) => { e.stopPropagation(); ctx.replyTo(itemKey); }}>Reply</button>` : null;
+  // `of`: the step label and its Reply; a card whose main line is already the step's title takes `reply` alone
+  const of = child ? html`<span class="msg-context" title=${label}>${label}</span>${reply}` : null;
   const attrs = { 'data-card': card.id, ...(child ? { 'data-child': itemKey } : null), ...(selected ? { 'data-selected': 'true' } : null) };
   if (card.kind === 'turn') {
     const t = card.turn;
     if (t.report || t.blocked || t.finish) return html`<${Turn} card=${card} taskId=${task.id} of=${of} attrs=${attrs} ctx=${ctx} />`;
     const role = item.role || t.role || 'agent';
     const sp = { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: t.model || role };
-    return html`<${RunningOut} t=${t} item=${item} ctx=${ctx} inStream=${true} sp=${sp} of=${of} attrs=${attrs}
+    return html`<${RunningOut} t=${t} item=${item} ctx=${ctx} inStream=${true} sp=${sp} of=${reply} attrs=${attrs}
       priors=${html`<${Priors} turns=${card.priors} itemKey=${itemKey} taskId=${task.id} ctx=${ctx} />`} />`;
   }
   if (card.kind === 'question') {
@@ -500,7 +517,8 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
           ${draft ? html`<button type="button" class="msg-sys-btn" data-act="show-card" onClick=${() => expand.delete(discussKey)}>Show question card</button>` : null}` };
       return html`<${Message} model=${model} ctx=${ctx} />`;
     }
-    return html`<${ItemOutput} task=${task} item=${item} thread=${th} ctx=${ctx} inStream=${true} of=${of} attrs=${attrs} discussable=${child} />`;
+    return html`<${ItemOutput} task=${task} item=${item} thread=${th} ctx=${ctx} inStream=${true} of=${child ? reply : null} attrs=${attrs}
+      discussable=${child} question=${child ? label : null} />`;
   }
   if (card.kind === 'reply') return html`<${Reply} r=${card.r} item=${item} keys=${keys} of=${of} attrs=${attrs} ctx=${ctx} />`;
   if (card.kind === 'comment') return html`<${Comment} c=${card.c} itemKey=${itemKey} keys=${keys} of=${of} attrs=${attrs} ctx=${ctx} />`;
@@ -512,7 +530,13 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
     const b = card.b;
     return html`<div class="msg-divider" ...${attrs}>${of}<span>${b.label}${b.text ? ' · ' + b.text.split('\n')[0] : ''}</span></div>`;
   }
-  return html`<div class="msg-sys" ...${attrs} data-status=${item.state}>${of}<span class="msg-sys-why">${item.role || 'step'} · ${item.state}</span></div>`;
+  // not started: the same two lines (who and how it stands, then the step's title); no message, never picked
+  const role = item.role || 'step';
+  const model = { speaker: { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: role },
+    cls: cx('is-status', item.state === 'dropped' ? 'st-dropped' : 'st-planned', item.state === 'staged' && 'is-staged'),
+    attrs: { ...attrs, 'data-status': item.state }, chips: [{ label: item.state, cls: 'is-tag' }], headExtra: reply,
+    title: { text: label } };
+  return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
 // The cards that stand for a round or an answer: picking one shows its Input / Output in the right panel

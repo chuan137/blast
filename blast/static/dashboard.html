@@ -319,14 +319,13 @@
     .msg.is-cont { margin-top: 0; padding-top: 1px; padding-bottom: 1px; }
     .msg:hover { background: var(--bg-elevated); }
     .msg.is-inspected { background: color-mix(in srgb, var(--accent-blue) 7%, var(--bg-surface)); }
-    .msg.is-root, .brief.msg { background: var(--bg-elevated); padding-top: 10px; padding-bottom: 10px; border-radius: 10px; }
+    .brief.msg { background: var(--bg-elevated); padding-top: 10px; padding-bottom: 10px; border-radius: 10px; }
     .msg.st-you:not(:has(.qc)), .msg.st-blocked { background: color-mix(in srgb, var(--accent-amber) 7%, transparent); }
     .msg.st-you:not(.is-root):not(:has(.qc)):hover, .msg.st-blocked:not(.is-root):hover { background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }
     .msg.st-you:has(.qc):hover { background: transparent; }
-    /* The Deliverable pairs with the Brief card above it: same surface, no outline or edge bar; an open or blocked outcome tints the surface amber */
-    .msg.is-output, .msg.is-output:hover { background: var(--bg-elevated); border-radius: 10px; padding-top: 10px; padding-bottom: 10px; box-shadow: none; }
-    .msg.is-output.is-open, .msg.is-output.is-open:hover { background: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-elevated)); }
-    .msg.is-output.is-blocked, .msg.is-output.is-blocked:hover { background: color-mix(in srgb, var(--accent-amber) 9%, var(--bg-elevated)); }
+    /* Every card is the same box-less row; only an open question or a blocked outcome tints it amber */
+    .msg.is-output.is-open, .msg.is-output.is-open:hover { background: color-mix(in srgb, var(--accent-amber) 5%, transparent); }
+    .msg.is-blocked, .msg.is-blocked:hover { background: color-mix(in srgb, var(--accent-amber) 9%, transparent); }
     .th-deliverable { padding-top: 8px; }
     .th-deliverable > .msg-priors { margin-left: var(--text-x); }
     .stream .msg, .stream .evt { position: relative; }
@@ -356,8 +355,8 @@
     .msg-main { min-width: 0; }
     .msg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; line-height: 20px; }
     .msg-name { min-width: 0; font-weight: 700; color: var(--hue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    /* a container's head: its title as the name, then the step it is on */
-    .msg-head > .msg-name.msg-title { display: inline; color: var(--text-main); white-space: nowrap; text-decoration: none; }
+    /* the task or step a card belongs to: a light tag, cut off, its full name on hover */
+    .msg-context { min-width: 0; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--text-faint); }
     .msg-step { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
     .msg-step.is-active { color: var(--accent-blue); }
     .msg-via, .msg-kind, .msg-time, .msg-decl { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
@@ -499,13 +498,9 @@
     .msg-ask-ref.is-open { border-color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 14%, transparent); color: #b45309; font-weight: 600; }
     html.dark .msg-ask-ref.is-open { color: var(--accent-amber); }
     .msg-card .qc { margin: 2px 0 0; }
-    .msg-thread-preview { margin-top: 6px; padding: 2px 0 2px 12px; border-left: 2px solid var(--border-medium); display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-    .msg-thread-preview > .msg-text { margin-top: 0; font-size: 13px; line-height: 1.55; color: var(--text-sub); }
-    .msg-thread-preview > .msg-text .rich > p:first-child { color: inherit; }
-    .msg-thread-preview > .msg-text .rich .hl-lead,
-    .msg-thread-preview > .msg-text .rich strong { font-weight: 500; color: inherit; }
-    .msg-thread-preview > .msg-text .rich code { color: inherit; background: transparent; border-color: var(--border-subtle); font-weight: 400; }
-    .msg-thread-preview > .msg-text .rich .hl-loc { color: var(--text-sub); font-weight: 400; }
+    .msg-thread-preview { margin-top: 4px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .msg-thread-preview:empty { display: none; }
+    .msg-thread-preview > .msg-text { margin-top: 0; }
     .msg-replies { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: var(--fs-meta); line-height: 18px; color: var(--text-faint); }
     .msg-reply-avatars { display: inline-flex; align-items: center; gap: 3px; }
     .msg-reply-av { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; background: color-mix(in srgb, var(--hue) 16%, transparent); color: var(--hue); font-size: 9px; font-weight: 700; line-height: 1; user-select: none; }
@@ -554,7 +549,7 @@
     .msg.st-planned .msg-title { color: var(--text-sub); }
     .msg.is-staged { opacity: .72; }
     .msg.is-staged:hover { opacity: 1; }
-    .msg.is-staged .msg-av { background: transparent; color: var(--text-faint); border: 1px dashed var(--border-main); }
+    .msg.is-staged .msg-avatar { background: transparent; color: var(--text-faint); border: 1px dashed var(--border-main); }
     .msg.is-staged .msg-name, .msg.is-staged .msg-title { color: var(--text-faint); font-weight: 400; }
     .msg.is-staged .msg-badge.is-planned { background: transparent; border: 1px dashed var(--border-main); }
     body:not(.show-logic) .stream:has(.msg:not(.is-logic)) .msg.is-logic:not(.is-inspected), body.hide-logic .msg.is-logic:not(.is-inspected), body.hide-logic .stream .evt { display: none; }
@@ -945,18 +940,8 @@
     .th-view { max-width: 760px; margin: 0 auto; user-select: text; }
     /* thread view: more air between messages */
     .th-view .msg + .msg { margin-top: 18px; }
-    /* the deliverable answers the brief card above it: set it under the brief's text column as a quote,
-       the same rule-and-indent the timeline uses between an item's title and its result */
-    .th-view .th-deliverable > .msg.is-output, .th-view .th-deliverable > .msg.is-output:hover {
-      margin-left: var(--text-x); margin-right: 0; padding-left: 12px; border-radius: 0; background: transparent; box-shadow: inset 2px 0 0 0 var(--border-medium); }
-    .th-view .th-deliverable > .msg.is-output.is-open { background: color-mix(in srgb, var(--accent-amber) 5%, transparent); }
-    .th-view .th-deliverable > .msg.is-output.is-blocked { background: color-mix(in srgb, var(--accent-amber) 9%, transparent); }
-    /* quoted text runs a step smaller than the brief: conclusion at body size, points at 13px */
-    .th-view .th-deliverable > .msg.is-output > .msg-main > .msg-title { font-size: var(--fs-body); margin-bottom: 6px; }
-    .th-view .th-deliverable > .msg.is-output > .msg-main > .msg-text,
-    .th-view .th-deliverable > .msg.is-output .th-card-v { font-size: 13px; line-height: 1.6; }
-    /* the report's first line is its conclusion: a step larger, full ink; the points below sit a shade lighter */
-    .th-view :is(.msg.is-output, .msg.is-turn) > .msg-main > .msg-title { margin: 2px 0 8px; font-size: 15.5px; line-height: 1.5; color: var(--text-main); }
+    /* a card's main line (its conclusion, else the task's title), then its points a shade lighter */
+    .th-view .msg > .msg-main > .msg-title { margin: 0 0 6px; }
     .th-view :is(.msg.is-output, .msg.is-turn) > .msg-main > .msg-text { color: color-mix(in srgb, var(--text-sub) 45%, var(--text-main)); }
     .th-view .msg-text.is-full .rich > * + * { margin-top: 10px; }
     .th-view .msg-text.is-full .rich li + li { margin-top: 8px; }
@@ -987,7 +972,6 @@
     html.dark .th-form-field b { color: var(--accent-amber); }
     .th-form-field i { font-style: normal; color: var(--text-faint); }
     .th-convo { padding: 8px 0 12px; }
-    .msg-card-of { color: var(--text-sub); font-size: 12px; font-weight: 600; margin-right: 8px; }
     .msg-card-reply { margin-right: 8px; }
     .cmp-target { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; color: var(--text-sub); background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 2px 8px; max-width: 100%; }
     .cmp-target b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

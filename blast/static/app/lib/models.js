@@ -8,7 +8,7 @@ import { OUTCOME_ICON, fmtSpan, threadCounts, itemThread, threadArtifacts, compo
 import { formShowVal, formTone, isEmpty, isFileValue, isLocked, isShort, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
 import { hasCard, cardOpen } from './cards.js';
 const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
-const { cleanLead, escapeHtml, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryPoints, summaryText, summaryTitle } = T;
+const { cleanLead, escapeHtml, headline, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryPoints, summaryText, summaryTitle } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel, isOpen } = F;
 
 let fileModel = (f) => f;
@@ -104,10 +104,10 @@ function askRefs(b) {
   });
 }
 
-// The head of a role-less thread root's card: a branch mark and its title, plus the step it is on (or last settled)
+// The head line of a role-less thread root's card: a branch mark and its key, plus the step it is on (or last settled)
 export function containerSpeaker(task, it, st) {
   var step = B.containerStep(task, it);
-  return { person: false, container: true, name: it.title || it.key, hue: 'var(--text-sub)', title: 'Branch ' + it.key,
+  return { person: false, container: true, name: it.key, hue: 'var(--text-sub)', title: 'Branch ' + it.key,
     step: step ? { text: step.role + ' · ' + step.key, active: step.active, tip: step.active ? 'Current step' : 'Last settled step' }
       : st === 'done' ? { text: 'done', active: false, tip: 'All steps are done' } : null };
 }
@@ -223,10 +223,27 @@ export function renderStoryBlock(task, b) {
   // Worker fields use compact chips; human answers and thread rollups keep their existing outcome icon.
   var outcome = st === 'done' && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
   var compact = !question && !root;
+  // what the card has to say: once there is a conclusion it is the main line, and the task's title steps back
+  // to a light label in the head (docs/design/work-item-ui-unification.md §3.1). A question keeps its own title.
+  var said = null;
+  if (root) {
+    var closed = st === 'done' && rep ? rep : st === 'blocked' && blk ? blk : st !== 'dropped' ? B.threadTakeaway(task, it) : null;
+    said = closed && closed.summary;
+  } else if (!question) {
+    said = st === 'done' && rep ? rep.summary : st === 'blocked' && blk ? blk.summary : null;
+  }
+  var name = it.title || it.key, label = null, titleHtml = '', mainLine = name;
+  var concl = said ? headline(said) : null;
+  if (concl && concl.title) {
+    mainLine = concl.title;
+    titleHtml = prependOutcome(renderInline(concl.title), outcome);
+    label = { text: name, tip: name };
+    body = pointsHtml(concl.points);
+  }
   var outputRows = rep && rep.form ? reportFieldRows(it, rep) : fieldRows(it);
   var fields = compact && (st === 'done' || rep) ? outputRows.filter(function(r) { return isCompactField(r.f); }) : [];
   var bodyFields = !question && (st === 'done' || rep) ? outputRows.filter(function(r) { return isBodyField(r.f); }) : [];
-  if (outcome && body && !compact) body = prependOutcome(body, outcome);
+  if (outcome && body && !compact && !titleHtml) body = prependOutcome(body, outcome);
   var qa = question && st === 'done' ? humanAnswerParts(it, rep) : null;
   var dropDrop = question && it.state === 'dropped' ? B.personDrop(task, it.key) : null;
   var dropped = dropDrop ? { reason: String(summaryTitle(dropDrop.summary) || '').trim() } : null;
@@ -236,7 +253,7 @@ export function renderStoryBlock(task, b) {
     container: root ? containerSpeaker(task, it, st) : null,
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
     running: st === 'running', mark: mark, stateTip: stateTip,
-    title: it.title || it.key,
+    title: mainLine, titleHtml: titleHtml, label: label,
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
     role: question ? '' : speaker, model: run ? runModelName(run) : '',
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
@@ -408,8 +425,7 @@ export function resultParts(task, total, own, status) {
 }
 
 // A summary's points as a list ('' for none): the headline is drawn as the card's title
-function pointsHtml(summary) {
-  var pts = summaryPoints(summary);
+function pointsHtml(pts) {
   return pts.length ? renderRich(pts.map(function(p) { return p.charAt(0) === '>' ? p : '- ' + p; }).join('\n')) : '';
 }
 // Structured person-filled answers (or declined status) on a settled `role: human` card, plus whether `rep.summary` was auto-built.
@@ -511,7 +527,7 @@ export function renderResultCard(task, story, total) {
   var status = (res && res.outcome) || task.outcome || 'RESOLVED';
   var said = rep ? rep.summary : res && !B.isGenericClose(res.summary) ? res.summary : null;
   var from = rep || res || {};
-  var headline = cleanLead(summaryTitle(said));
+  var head = cleanLead(summaryTitle(said));
   var parts = resultParts(task, total, entryFiles(from), status);
   if (!said && status === 'RESOLVED') parts.chips.push({ kind: 'status', label: statusLabel(status).toLowerCase(), cls: 'is-pass' });
   var stamp = (res || from).timestamp;
@@ -524,9 +540,9 @@ export function renderResultCard(task, story, total) {
     key: (it && it.key) || '', eid: b ? key : from.id || '',
     tip: 'Result · ' + statusLabel(status) + (from.author ? ' · ' + from.author : ''),
     anchors: b ? (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }) : [from.id || ''],
-    running: false, mark: '✓', stateTip: 'Result', title: headline || 'Result', role: '', model: '',
-    ask: null, tag: headline ? 'result' : '', bad: '', meta: stamp ? fmtClock(stamp) : '', metaTip: from.author || '',
-    bodyHtml: headline ? pointsHtml(said) : '', bodyFields: fields, answer: null, actions: null, diff: null, files: [], thread: null,
+    running: false, mark: '✓', stateTip: 'Result', title: head || 'Result', role: '', model: '',
+    ask: null, tag: head ? 'result' : '', bad: '', meta: stamp ? fmtClock(stamp) : '', metaTip: from.author || '',
+    bodyHtml: head ? pointsHtml(summaryPoints(said)) : '', bodyFields: fields, answer: null, actions: null, diff: null, files: [], thread: null,
     embedded: b ? (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb).model; }) : [],
     asks: b ? askRefs(b) : [], card: null, acts: null, res: parts,
   };
