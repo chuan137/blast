@@ -5,7 +5,7 @@ import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
 import { OUTCOME_ICON, fmtSpan, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
-import { formShowVal, formTone, isEmpty, isLocked, isShort, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
+import { formShowVal, formTone, isEmpty, isFileValue, isLocked, isShort, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
 import { hasCard, cardOpen } from './cards.js';
 const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryPoints, summaryText, summaryTitle } = T;
@@ -418,7 +418,7 @@ export function humanAnswerParts(it, rep) {
     if (f.fill !== 'person') return;
     var v = vals[f.name];
     if (isEmpty(v)) return;
-    answers.push({ name: f.name, label: f.label || f.name, value: formShowVal(v) });
+    answers.push({ name: f.name, label: f.label || f.name, value: formShowVal(v), ...(isFileValue(v) ? { file: v } : {}) });
   });
   if (!answers.length) return null;
   var rawTitle = rep ? String(summaryTitle(rep.summary) || '').trim() : '';

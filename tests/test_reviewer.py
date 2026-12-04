@@ -126,6 +126,6 @@ def test_stop_hook_names_the_required_fields_and_reviewer_hook_delegates(engine,
     _item_task(engine)
     env = {"BLAST_TASK": "t1", "BLAST_ITEM": "check", "BLAST_HOME": str(tmp_path), "BLAST_PROJECT": TEST_PROJECT}
     out = json.loads(hook_stop(io.StringIO("{}"), env))
-    assert "--field verdict=pass|fail" in out["reason"] and out["reason"].startswith("blast reviewer:")
+    assert "<verdict>\npass|fail\n</verdict>" in out["reason"] and out["reason"].startswith("blast reviewer:")
     assert hook_stop(io.StringIO('{"stop_hook_active": true}'), env) is None
 

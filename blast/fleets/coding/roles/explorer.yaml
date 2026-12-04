@@ -21,9 +21,7 @@ form:
   version: 1
   fields:
   - name: findings
-    type:
-    - text: {len_lt: 200}
-    - file: {exists_in: refs}
+    type: text
     label: Structured conclusions backed by checkable evidence (file:line, commands,
       measured numbers).
     required: true
@@ -37,5 +35,8 @@ form:
     halt_on:
     - rework
     - stop
+  - name: notes
+    type: text
+    label: Optional long-form details that fit no other field.
 prompt:
   path: prompts/explorer.md

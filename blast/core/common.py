@@ -181,11 +181,11 @@ def validate_summary(summary: Any, max_total: int = SUMMARY_MAX_CHARS) -> Dict[s
     long = [i + 1 for i, p in enumerate(points) if len(p) > SUMMARY_POINT_MAX_CHARS]
     if long:
         raise ValueError(f"summary point {long[0]} is over {SUMMARY_POINT_MAX_CHARS} chars; "
-                         f"split it, or put the details in an attached refs/ file")
+                         f"split it, or put the details in a form field")
     total = len(title) + sum(len(p) for p in points)
     if total > max_total:
         raise ValueError(f"summary is {total} chars (max {max_total}); "
-                         f"keep the gist here and put the details in an attached refs/ file")
+                         f"keep the gist here and put the details in a form field")
     return {"title": title, "points": points}
 
 

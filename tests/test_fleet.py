@@ -513,8 +513,8 @@ def test_end_to_end_custom_role_hook_halt_and_dashboard(tmp_path):
     blocked_json = hook_stop("compliance", io.StringIO("{}"), env)
     assert blocked_json is not None
     reason = json.loads(blocked_json)["reason"]
-    assert "--field risk=low|medium|critical" in reason
-    assert "--field notes=" in reason
+    assert "<risk>\nlow|medium|critical\n</risk>" in reason
+    assert "<notes>" in reason
 
     # Missing required field is rejected
     with pytest.raises(ItemRejected, match="risk: required"):

@@ -9,8 +9,9 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb link [TASK] [--blocks T] [--part-of T] [--relates T] [--unlink TYPE=T]   typed task links
     blast bb declare TITLE [--goal ...] [--constraint ...] [--ref REF] [--tag ...] [--running [--max-cost 5]]
                      [--flow NAME] [--approve none|writes|all]
-    blast bb resolve  [TASK] --summary TITLE [--point ...] --learning ... [--outcome RESOLVED] [--attach TEXT|@FILE|-]
-    blast bb report   [TASK] [--item KEY] --summary TITLE [--point ...] [--ref REF] [--attach TEXT|@FILE|-]  end a work item (REPORT)
+    blast bb resolve  [TASK] --summary TITLE [--point ...] --learning ... [--outcome RESOLVED] [--form -]
+    blast bb report   [TASK] [--item KEY] --form -                        end a work item (REPORT): the form document on stdin
+    blast bb report   [TASK] [--item KEY] --summary TITLE [--point ...] [--field NAME=VALUE] [--ref REF]   the same, short values
     blast bb report   [TASK] [--item KEY] --blocked --reason TEXT         it cannot be met (BLOCKED)
     blast bb report   [TASK] [--item KEY] --ask TEXT                      a person's answer would unblock it (yields a human item)
     blast bb report   [TASK] [--item KEY] --summary TITLE [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
@@ -55,12 +56,14 @@ numbered per task (t12.3); events (task updates, runs) separately (t12#2).
 --summary is a message's title (one line, max 160 chars), shown in bounded reads; each --point
 adds one bullet (max 300 chars, 1500 in all). An agent item's REPORT is held to 300 chars in all
 (title and points). A multi-line --summary (or @file) splits: line 1 is the title, every other
-non-empty line a point. Long content goes in a form field or --attach, never through /tmp.
+non-empty line a point. Long content goes in a form field, never through /tmp.
+--form - reads one document from stdin (use a quoted heredoc): a <NAME> ... </NAME> section per form field,
+<summary> included, each tag on its own line and the text between taken as it is. --form-json, then --field
+and --summary override it. `bb resolve --form -` takes <summary> and <notes>.
 --ref takes shorthand, typed at the write: t12 (task), t12.3 (record), e_... (memory), https://...
 (url), a path (file), pr:128, commit:SHA; a relation prefix such as follow-up:t46 or spec:docs/x.md.
 Text options accept a literal, "-" for stdin (one argument per call), or "@path" to read a file;
---attach - and --field NAME=- read stdin too. A long --field text for a field that takes a file is
-saved as refs/<task>/<key>-<n>-<NAME>.md by itself.
+A form text over 300 chars is saved as refs/<task>/<key>-<n>-<NAME>.md by itself.
 Author defaults to $BLAST_AUTHOR (else "agent"): the agent that decides or resolves signs it.
 A running task (--running, alias --auto) runs work items (docs/design/work-items.md):
 records on the task (ITEM, REPORT, BLOCKED, ...) that the scheduler starts when they are ready.
@@ -76,7 +79,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import sys
 import time
 from dataclasses import replace
@@ -95,7 +97,7 @@ from ..core import (
 from . import code, style
 from ..agents.prompting import (
     after_lines, declaration_lines, item_line, item_work, ref_text, retry_lines,
-    diff_line, step_gits, summary_lines, task_total, total_line,
+    diff_line, step_gits, summary_lines, task_total, total_line, value_text,
 )
 from ..harness import gitstate
 from ..agents import proxycost
@@ -107,7 +109,7 @@ from ..core.common import (
     TITLE_MAX_CHARS, file_ref, parse_ref, split_summary, summary_of, summary_title, task_label,
     validate_constraints, validate_goal, validate_summary, validate_title,
 )
-from ..core.forms import FormSpec, accepts_file, default_template_for, file_value, text_too_long, type_label
+from ..core.forms import FormSpec, default_template_for, parse_form_doc, type_label
 from ..core.runs import RUN_ID_ENV, pair_runs
 from ..core.common import TASK_APPROVE_MODES
 from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, TIERS
@@ -172,13 +174,10 @@ _stdin_used = False  # reset by main(): one argument of a call may read stdin
 def _read_stdin() -> str:
     global _stdin_used
     if _stdin_used:
-        raise CliError("only one argument of a call may read stdin (-): pass the others inline or as @FILE")
+        raise CliError("only one argument of a call may read stdin (-): pass the others inline, or write long text "
+                       "as sections of --form -")
     _stdin_used = True
     return sys.stdin.read()
-
-
-class _Inline(str):
-    """An ``--attach`` value read from stdin: always text, never a path."""
 
 
 def _text(value: Optional[str]) -> Optional[str]:
@@ -610,79 +609,6 @@ def _entry_body(e: Dict[str, Any]) -> List[str]:
     if e.get("action") == "TASK_CREATED" and e.get("tags"):
         out.append(f"    tags: {', '.join(e['tags'])}")
     return out
-
-
-def _is_attach_file(item: str) -> tuple[bool, Optional[Path]]:
-    """Classify a ``--attach`` value:
-    - ``@<path>``: always a file path (missing file raises CliError).
-    - bare existing file path (legacy compatibility): treated as a file path.
-    - otherwise (and ``-``, read from stdin): inline text saved as ``refs/<task>/<entry>-handoff.md``."""
-    if isinstance(item, _Inline):
-        return False, None
-    if item.startswith("@"):
-        return True, Path(item[1:]).expanduser().resolve()
-    if "\n" not in item and len(item) <= 512:
-        try:
-            p = Path(item).expanduser().resolve()
-            if p.is_file():
-                return True, p
-        except OSError:
-            pass
-    return False, None
-
-
-def _check_attachments(items: Optional[List[str]]) -> None:
-    for raw in items or []:
-        if raw.startswith("@"):
-            src = Path(raw[1:]).expanduser().resolve()
-            if not src.is_file():
-                raise CliError(f"--attach: no such file {src}")
-
-
-def _attach(eng: BlastEngine, eid: str, items: Optional[List[str]], suffix: str = "handoff") -> tuple[List[str], List[str]]:
-    """Attach files (``@<path>`` or existing file path) into the task's ``refs/`` and write inline
-    text attachments as ``<eid>-<suffix>.md`` (``-2.md``, ... if multiple). The task is the one in
-    the message id ``eid`` (t12 for t12.3); each ref comes back as ``refs/<task>/<name>``. A file
-    already inside the task's ``refs/`` is cited in place."""
-    task = re.split(r"[.#]", eid, maxsplit=1)[0]
-    rels: List[str] = []
-    copied: List[tuple[Path, str]] = []
-    inline_texts: List[str] = []
-    file_idx = 0
-    for raw in items or []:
-        is_file, src = _is_attach_file(raw)
-        if is_file and src is not None:
-            if not src.is_file():
-                raise CliError(f"--attach: no such file {src}")
-            try:
-                rel = f"refs/{task}/{src.relative_to(eng.refs_dir(task).resolve()).as_posix()}"
-            except ValueError:
-                name = f"{eid}{src.suffix or '.md'}" if file_idx == 0 else f"{eid}_{src.stem}{src.suffix}"
-                rel = f"refs/{task}/{name}"
-                copied.append((src, rel))
-            file_idx += 1
-            rels.append(rel)
-        elif raw and raw.strip():
-            inline_texts.append(raw)
-    if copied or inline_texts:
-        eng.refs_dir(task).mkdir(parents=True, exist_ok=True)
-    for src, rel in copied:
-        shutil.copyfile(src, eng.resolve_ref_path(rel))
-    created = [rel for _, rel in copied]
-    for idx, txt in enumerate(inline_texts):
-        rel = f"refs/{task}/{eid}-{suffix}.md" if idx == 0 else f"refs/{task}/{eid}-{suffix}-{idx + 1}.md"
-        eng.resolve_ref_path(rel).write_text(txt.rstrip("\n") + "\n", encoding="utf-8")
-        created.append(rel)
-        rels.append(rel)
-    return rels, created
-
-
-def _unattach(eng: BlastEngine, rels: List[str]) -> None:
-    for rel in rels:
-        try:
-            eng.resolve_ref_path(rel).unlink()
-        except OSError:
-            pass
 
 
 def _ltm_scope(eng: BlastEngine, scope: Optional[str], repo: Optional[str]) -> Any:
@@ -1210,10 +1136,12 @@ def _field_lines(fields: List[Dict[str, Any]]) -> List[str]:
     out = []
     for f in fields:
         v = f["value"]
-        text = ("(unset)" if v is None else v if isinstance(v, str)
-                else v["value"] if isinstance(v, dict) and v.get("type") == "file" else json.dumps(v, ensure_ascii=False))
+        text = "(unset)" if v is None else value_text(v)  # a stored file: its path, size and preview
         head = f"  {f['name']} ({f['kind']}, {'required' if f['required'] else 'optional'}, {type_label(f['type'])}): "
-        out += style.wrap(text, "      ", head)
+        first, *rest = text.split("\n")
+        out += style.wrap(first, "      ", head)
+        for line in rest:
+            out += style.wrap(line.strip(), "      ", "      ")
     return out
 
 
@@ -1532,47 +1460,22 @@ def _learning_source(learnings: List[Dict[str, Any]], task: str, item: Optional[
             learning["repo"] = Path(source["repo"]).name
 
 
-def _attacher(eng: BlastEngine, args, suffix: str = "note") -> tuple:
-    """(before_write callback, list of copied refs to remove if the write is refused).
-
-    ``--attach`` accepts ``@<path>`` (a file copied into ``refs/``) or inline markdown text
-    (saved as ``refs/<task>/<entry id>-<suffix>.md``)."""
-    copied_rels: List[str] = []
-    items = list(args.attach or [])
-    for i, raw in enumerate(items):
-        if raw == "-":  # read now, before the board lock
-            items[i] = _Inline(_read_stdin())
-            if not items[i].strip():
-                raise CliError("--attach -: stdin is empty")
-
-    def attach(msg_id: str) -> List[Dict[str, str]]:  # under the board lock, once the id is assigned
-        rels, copied = _attach(eng, msg_id, items, suffix=suffix)
-        copied_rels.extend(copied)
-        return [file_ref(r) for r in rels]
-
-    _check_attachments(args.attach)
-    return attach, copied_rels
-
-
 def _new_tasks(eng: BlastEngine, before: set) -> List[Dict[str, Any]]:
     tasks = eng.get_blackboard_state()["tasks"]
     return [t for k, t in tasks.items() if k not in before]
 
 
 def cmd_resolve(args, eng):
+    _refuse_attach(args, "resolve")
     tid = _resolve_task(eng, args.task)
     learnings = _learnings(args)
     _learning_source(learnings, tid, os.environ.get("BLAST_ITEM"))
-    attach, copied = _attacher(eng, args, "handoff")
-    try:
-        eid = eng.resolve_task(
-            tid, _summary(_text(args.summary), args.point), chosen_idea_id=args.chosen, outcome=args.outcome.upper(),
-            learnings=learnings or None,
-            refs=_refs(eng, args.ref), author=_author(args), before_write=attach,
-        )
-    except BaseException:
-        _unattach(eng, copied)
-        raise
+    doc = _doc_arg(args, ["summary", "notes"])
+    text = _text(args.summary) if args.summary is not None else doc.get("summary")
+    eid = eng.resolve_task(
+        tid, _summary(text, args.point), chosen_idea_id=args.chosen, outcome=args.outcome.upper(),
+        learnings=learnings or None, refs=_refs(eng, args.ref), author=_author(args), notes=doc.get("notes"),
+    )
     extra = [f"learnings -> long-term memory: {len(learnings)}"] if learnings else []
     _wrote(args, eng, tid, eid, extra)
 
@@ -1673,9 +1576,61 @@ def _report_effects(eng: BlastEngine, tid: str, eid: str) -> List[str]:
     return out
 
 
-def _form_arg(args) -> Dict[str, Any]:
-    """The form a report fills: ``--form-json`` (an object, inline, @file or -) then ``--field k=v``
-    (repeatable; the value is text, or JSON when it parses to a list or number)."""
+def _doc_example(command: str, field: str = "notes") -> str:
+    """A complete ``blast bb <command> --form -`` call, for the hints about removed arguments."""
+    return "\n".join([f"blast bb {command} --form - <<'EOF'", "<summary>", "<TITLE>", "- <POINT>", "</summary>",
+                      f"<{field}>", "<TEXT>", f"</{field}>", "EOF"])
+
+
+def _refuse_attach(args, command: str) -> None:
+    if args.attach is not None:
+        raise CliError("--attach is gone: put long text in a field of the form (<notes> where it has one), and "
+                       "cite a file already under refs/ with --ref PATH. Write:\n" + _doc_example(command))
+
+
+def _doc_arg(args, names: List[str]) -> Dict[str, str]:
+    """``--form -``: the sections of the form document on stdin ({} without --form)."""
+    if args.form is None:
+        return {}
+    if args.form != "-":
+        raise CliError("--form reads the document from stdin: pass --form - (with a quoted heredoc)")
+    try:
+        return parse_form_doc(_read_stdin(), names)
+    except ValueError as e:
+        raise CliError(f"--form: {e} (nothing was written)")
+
+
+def _doc_value(f: Field, text: str) -> Any:
+    """A document section as the field's value, by its type: a number or a boolean when it reads as one
+    (else the text, which validation refuses), a multi field one value per line, anything else the text."""
+    def one(v: str) -> Any:
+        if f.type == "number" and re.fullmatch(r"-?(0|[1-9]\d*)(\.\d+)?", v):
+            return json.loads(v)
+        if f.type == "boolean" and v.lower() in ("true", "false"):
+            return v.lower() == "true"
+        return v
+
+    if f.multi:
+        return [one(x.strip()) for x in text.split("\n") if x.strip()]
+    return text if f.is_union or f.type == "text" else one(text.strip())
+
+
+def _report_doc(args, eng: BlastEngine, tid: str, key: str) -> Dict[str, Any]:
+    """The report's form document: ``summary`` and the item's fields, typed by its schema."""
+    if args.form is None:
+        return {}
+    item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
+    if item is None:
+        raise CliError(f"no item {key!r} on task {tid}")
+    fields = {f.name: f for f in report_schema(item, eng.fleet().templates(), eng.form_defaults()) or ()}
+    doc = _doc_arg(args, ["summary", *fields])
+    return {name: text if name == "summary" else _doc_value(fields[name], text) for name, text in doc.items()}
+
+
+def _form_arg(args, command: Optional[str] = "report") -> Dict[str, Any]:
+    """The form given as arguments: ``--form-json`` (an object, inline, @file or -) then ``--field k=v``
+    (repeatable; the value is text, or JSON when it parses to a list or number). ``command`` takes
+    --form - (None: ``bb add``, which does not): the hint for a removed ``NAME=-`` / ``NAME=@FILE``."""
     form: Dict[str, Any] = {}
     if getattr(args, "form_json", None):
         try:
@@ -1687,20 +1642,24 @@ def _form_arg(args) -> Dict[str, Any]:
         form.update(data)
     for pair in getattr(args, "field", None) or []:
         name, eq, value = pair.partition("=")
-        if not eq or not name.strip():
+        name = name.strip()
+        if not eq or not name:
             raise CliError(f"--field {pair!r}: write NAME=VALUE")
         v: Any = value
         if value == "-" or (value.startswith("@") and len(value) > 1):
-            form[name.strip()] = _text(value)  # stdin or file content verbatim, never JSON-parsed
-            if value == "-" and not form[name.strip()].strip():
-                raise CliError(f"--field {name.strip()}=-: stdin is empty")
-            continue
+            old = "NAME=-" if value == "-" else "NAME=@FILE"
+            if command is None:
+                hint = (f"pass --field {name}=TEXT, or the whole object:\n"
+                        f"blast bb add TITLE --role ROLE --form-json - <<'EOF'\n{{\"{name}\": \"<TEXT>\"}}\nEOF")
+            else:
+                hint = f"write the text as a <{name}> section:\n{_doc_example(command, name)}"
+            raise CliError(f"--field {name}={value}: --field {old} is gone; {hint}")
         if value.startswith(("[", "{")) or re.fullmatch(r"-?\d+(\.\d+)?", value):
             try:
                 v = json.loads(value)
             except json.JSONDecodeError:
                 v = value
-        form[name.strip()] = v
+        form[name] = v
     return form
 
 
@@ -1737,54 +1696,10 @@ def _report_fields(eng: BlastEngine, tid: str, key: str) -> Dict[str, Field]:
     """The fields of the item's report form by name ({} when it has none)."""
     item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     try:
-        schema = report_schema(item, eng.fleet().templates()) if item is not None else None
+        schema = report_schema(item, eng.fleet().templates(), eng.form_defaults()) if item is not None else None
     except ItemRejected:
         schema = None
     return {f.name: f for f in schema or ()}
-
-
-def _save_field_files(eng: BlastEngine, tid: str, key: str, args, form: Mapping[str, Any],
-                      fields: Mapping[str, Field], created: List[str]) -> Dict[str, str]:
-    """Keep as ``refs/<task>/<key>-<n>-<NAME>.md`` (n = the item's run number, as in ``-<n>-prompt.md``)
-    each ``--field`` read from ``@PATH`` or stdin (``-``), and each inline text too long for a field that
-    accepts a file; a shared draft path another task overwrites then loses nothing. A retry is a new run,
-    so it never overwrites an earlier attempt's copy. Returns ``{NAME: refs path}``; ``created`` gets the
-    paths that did not exist before."""
-    wanted: Dict[str, str] = {}
-    for pair in getattr(args, "field", None) or []:
-        name, _, value = pair.partition("=")
-        name = name.strip()
-        text = form.get(name)
-        if not name or not isinstance(text, str):
-            continue
-        read = value == "-" or (value.startswith("@") and len(value) > 1)
-        if read or (name in fields and text_too_long(fields[name], text)):
-            wanted[name] = text
-        else:
-            wanted.pop(name, None)  # a later --field of the same name wins
-    if not wanted:
-        return {}
-    entries = eng.get_blackboard_state()["tasks"][tid]["entries"]
-    n = max(1, sum(1 for e in entries if e.get("action") == "AGENT_STARTED" and e.get("item") == key))
-    base = key.replace("/", "_")
-    saved: Dict[str, str] = {}
-    for name, text in wanted.items():
-        rel = f"refs/{tid}/{base}-{n}-{name.replace('/', '_')}.md"
-        path = eng.resolve_ref_path(rel)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            created.append(rel)
-        path.write_text(text, encoding="utf-8")
-        saved[name] = rel
-    return saved
-
-
-def _file_fields(form: Dict[str, Any], fields: Mapping[str, Field], saved: Mapping[str, str]) -> None:
-    """A saved value whose field accepts a file (a union with a ``file`` variant) stores the refs copy,
-    not the content."""
-    for name, rel in saved.items():
-        if name in fields and accepts_file(fields[name]):
-            form[name] = file_value(rel)
 
 
 def _next_arg(value: Optional[str]) -> Any:
@@ -1967,7 +1882,9 @@ def _fill_tests_from_ref(eng: BlastEngine, tid: str, key: str, form: Dict[str, A
 def cmd_report(args, eng):
     """End a work item: a REPORT (its success criterion was met), or with --blocked a BLOCKED
     (it cannot be met). A director's REPORT may add items, retry or drop blocked ones, or close
-    the task; the engine validates it and writes it in one append, or writes nothing."""
+    the task; the engine validates it and writes it in one append, or writes nothing.
+    The form is the ``--form -`` document, then ``--form-json``, then ``--field``; later ones win."""
+    _refuse_attach(args, "report")
     tid = _resolve_task(eng, args.task)
     key = args.item or _env_item(eng, tid, args.task)
     if in_comment_turn():
@@ -1988,7 +1905,7 @@ def cmd_report(args, eng):
             raise CliError("--ask and --blocked are exclusive: ask when a person's answer unblocks the item, "
                            "block when it cannot be met")
         others = directing + [f for f, v in (("--summary", args.summary), ("--point", args.point),
-                                             ("--attach", args.attach), ("--reason", args.reason),
+                                             ("--form", args.form), ("--reason", args.reason),
                                              ("--learning", learns)) if v]
         if others:
             raise CliError(f"--ask takes only the question, not {', '.join(others)}")
@@ -1999,7 +1916,7 @@ def cmd_report(args, eng):
         return
     if args.blocked:
         others = directing + [f for f, v in (("--summary", args.summary),
-                                             ("--attach", args.attach), ("--learning", learns)) if v]
+                                             ("--form", args.form), ("--learning", learns)) if v]
         if others:
             raise CliError(f"--blocked takes only --reason (and --point), not {', '.join(others)}")
         reason = _text(args.reason) or ""
@@ -2011,10 +1928,13 @@ def cmd_report(args, eng):
         return
     if args.reason is not None:
         raise CliError("--reason goes with --blocked; a REPORT says what was done in --summary")
-    form = _form_arg(args)
-    text = _text(args.summary)
+    given = _form_arg(args)
+    doc = _report_doc(args, eng, tid, key)
+    doc_summary = doc.pop("summary", None)
+    form = {**doc, **given}
+    text = _text(args.summary) if args.summary is not None else doc_summary
     if not (text or "").strip():
-        raise CliError("blast bb report needs --summary TITLE (or --blocked --reason ... when the item cannot be met)")
+        raise CliError("blast bb report needs --summary TITLE or a <summary> section of --form - (or --blocked --reason ... when the item cannot be met)")
     summary = _summary(text, args.point)
     if learns and not args.close:
         raise CliError("--learning and --learnings go with --close")
@@ -2028,21 +1948,13 @@ def cmd_report(args, eng):
     if close_learnings:
         _learning_source(close_learnings, tid, key or os.environ.get("BLAST_ITEM"))
     close = {"outcome": args.close, "learnings": close_learnings or None} if args.close else None
-    attach, copied = _attacher(eng, args, "handoff")
-    # saved last, after every argument that can refuse the call was read
-    fields = _report_fields(eng, tid, key)
-    _parse_booleans(args, form, fields)
-    _file_fields(form, fields, _save_field_files(eng, tid, key, args, form, fields, copied))
+    _parse_booleans(args, form, _report_fields(eng, tid, key))
     _fill_tests_from_ref(eng, tid, key, form)
-    try:
-        eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
-                              retry=_split_ids(args.retry), close=close, refs=_refs(eng, args.ref),
-                              author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
-                              else _author(args), before_write=attach,
-                              form=form or None, next_=_next_arg(args.next), agent_run=_agent_run())
-    except BaseException:
-        _unattach(eng, copied)
-        raise
+    eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
+                          retry=_split_ids(args.retry), close=close, refs=_refs(eng, args.ref),
+                          author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
+                          else _author(args), form=form or None, next_=_next_arg(args.next),
+                          agent_run=_agent_run())
     extra = _report_effects(eng, tid, eid) if directing else []
     if cur is not None and cur.role == HUMAN_ROLE:  # a person closes it: what happens next, not an agent's stop
         _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key), extra)
@@ -2229,7 +2141,7 @@ def _add_item_dict(args, eng: BlastEngine, key: str, title: str, *, after: List[
         item["parent"] = args.parent
     if getattr(args, "template", None):
         item["template"] = args.template
-    form = _form_arg(args)
+    form = _form_arg(args, command=None)
     if form:
         _parse_booleans(args, form, _new_item_fields(eng, item, form))
         item["form"] = form
@@ -2940,11 +2852,6 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
         sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
 
-    def record_opts(sp):
-        write_opts(sp)
-        sp.add_argument("--attach", action="append", metavar="TEXT|@FILE|-",
-                        help="attach markdown text, inline or - for stdin (saved as refs/<task>/<entry>-handoff.md), or a file via @<path> (repeatable)")
-
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
 
     sp = bb.add_parser("ls", parents=[common], help="list tasks")
@@ -3005,7 +2912,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_declare)
 
     sp = bb.add_parser("resolve", parents=[common], help="close a task, pushing learnings to LTM")
-    record_opts(sp)
+    write_opts(sp, summary_required=False)
+    sp.add_argument("--form", metavar="-",
+                    help="read a document from stdin: <summary> (line 1 the title, the other lines points; max 1500 "
+                         "chars) and an optional <notes>, each tag on its own line; notes over 300 chars are saved "
+                         "under refs/")
+    sp.add_argument("--attach", nargs="?", const="", help=argparse.SUPPRESS)  # gone: refused with a hint
     sp.add_argument("--outcome", default="RESOLVED", type=str.upper,
                     choices=["RESOLVED", "ABANDONED", "BUDGET_LIMITED"])
     sp.add_argument("--chosen", help="winning idea message id (t12.3)")
@@ -3020,14 +2932,17 @@ def build_parser() -> argparse.ArgumentParser:
                        help="end a work item: submit its filled form as a REPORT, or --blocked")
     write_opts(sp, summary_required=False)
     sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
-    sp.add_argument("--attach", action="append", metavar="TEXT|@FILE|-",
-                    help="attach markdown text, inline or - for stdin (saved as refs/<task>/<entry>-handoff.md), or a file via @<path> (repeatable)")
+    sp.add_argument("--form", metavar="-",
+                    help="read the whole form from stdin (use a quoted heredoc): one <NAME> ... </NAME> section per "
+                         "field, <summary> included, each tag on its own line and the text between taken as it is; "
+                         "--form-json, then --field and --summary override it")
+    sp.add_argument("--attach", nargs="?", const="", help=argparse.SUPPRESS)  # gone: refused with a hint
     sp.add_argument("--blocked", action="store_true",
                     help="the goal cannot be met: write BLOCKED with --reason instead of a REPORT")
     sp.add_argument("--reason", help="with --blocked: why, the summary's title (text, -, or @file); --point adds details")
-    sp.add_argument("--field", action="append", metavar="NAME=VALUE|@FILE|-",
-                    help="fill a field of the item's form (repeatable); NAME=- reads stdin, NAME=@FILE a file, both "
-                         "verbatim; long text for a field that takes a file is saved under refs/ by itself")
+    sp.add_argument("--field", action="append", metavar="NAME=VALUE",
+                    help="fill one short field of the item's form (repeatable); text over 300 chars is saved under "
+                         "refs/ by itself")
     sp.add_argument("--form-json", metavar="JSON|@FILE|-", help="the form as a JSON object {field: value}")
     sp.add_argument("--next", help="director only (or a person on a human item): which sibling runs next: a key, "
                                    "keys separated by commas, `done`, or '' for nobody (default: the creator's prefilled next)")
@@ -3168,7 +3083,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--template", help="form template id (default: the role's built-in template, e.g. reviewer@1)")
     sp.add_argument("--form-json", metavar="JSON|@FILE|-",
                     help="creator-prefilled form values ({field: value}) or a custom schema ({fields: [...]})")
-    sp.add_argument("--field", action="append", metavar="NAME=VALUE|@FILE",
+    sp.add_argument("--field", action="append", metavar="NAME=VALUE",
                     help="prefill a creator field of the item's form (repeatable, e.g. files='[\"a.py\"]')")
     sp.add_argument("--next", help="default next sibling: a key, comma-separated keys, `done`, or a JSON choice mapping")
     sp.add_argument("--staged", action="store_true",

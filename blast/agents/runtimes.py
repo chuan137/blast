@@ -243,7 +243,8 @@ class CodexRuntime:
     def prepare_env(cls, ctx: "RunContext", env: Dict[str, str],
                     auth: Optional[Path] = None) -> Dict[str, str]:
         """Create the run dir and its CODEX_HOME (rules file, ``auth.json`` symlink) and point
-        ``CODEX_HOME`` at it."""
+        ``CODEX_HOME`` at it. ``TMPPREFIX`` moves zsh's here-document files into the run dir: the sandbox
+        does not let a run write /tmp."""
         home = cls.codex_home(ctx)
         (home / "rules").mkdir(parents=True, exist_ok=True)
         rules = home / "rules" / CODEX_RULES_FILE
@@ -258,7 +259,7 @@ class CodexRuntime:
         link = home / "auth.json"
         if Path(auth).resolve() != link.resolve() and not link.is_symlink() and not link.exists():
             link.symlink_to(Path(auth).expanduser().resolve())
-        return {**env, "CODEX_HOME": str(home)}
+        return {**env, "CODEX_HOME": str(home), "TMPPREFIX": str(cls.run_dir(ctx) / "zsh")}
 
     @staticmethod
     def hook_args(hook: Dict[str, Any]) -> List[str]:

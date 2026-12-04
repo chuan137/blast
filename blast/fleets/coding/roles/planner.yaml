@@ -20,6 +20,9 @@ resume_within: 3600
 author: claude-planner
 form:
   version: 1
-  fields: []
+  fields:
+  - name: notes
+    type: text
+    label: Optional long-form details that fit no other field.
 prompt:
   path: prompts/planner.md

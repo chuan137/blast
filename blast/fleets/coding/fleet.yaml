@@ -15,10 +15,10 @@ shared_fields:
 - name: lang
   type: text
   fill: creator
-  label: Required language for summary, points, attachments, and text fields (keep code, paths, identifiers, and choice values unchanged).
+  label: Required language for summary, points, and text fields (keep code, paths, identifiers, and choice values unchanged).
 - name: output_lang
   type: text
   fill: agent
   required: true
   matches: lang
-  label: Actual language used in your summary, points, attachments, and text fields.
+  label: Actual language used in your summary, points, and text fields.

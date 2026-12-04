@@ -113,7 +113,8 @@ from .items import (
 from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
 from .items import DONE as DONE_KEY, OPEN, RUNNING, STAGED
-from .forms import ROLE, FormRejected, FormSpec, core_values, resolve_next_value, validate_form
+from .forms import (LONG_TEXT_CHARS, ROLE, Field, FormRejected, FormSpec, core_values, file_value, resolve_next_value,
+                    text_too_long, validate_form)
 
 log = logging.getLogger(__name__)
 
@@ -860,13 +861,16 @@ class BlackboardMixin:
         refs: Optional[List[Mapping[str, str]]] = None,
         author: str = "agent",
         before_write: Optional[Callable[[str], List[Mapping[str, str]]]] = None,
+        notes: Optional[str] = None,
     ) -> str:
         """Resolve a task, complete-first: RESOLVE_TASK is committed under the board's
         LOCK_EX with the learnings embedded and their ids keyed on its message id, then the
         learnings are pushed idempotently. A losing resolver raises TaskClosedError having
         written nothing; a crash after the commit is repaired by recover_learnings().
 
-        ``before_write(id)`` works as in record_turn (attachments)."""
+        ``before_write(id)`` works as in record_turn (attachments). ``notes`` is optional long-form
+        text: kept on the record, or over LONG_TEXT_CHARS saved as ``refs/<task>/<id>-notes.md``
+        and cited in its refs."""
         st = outcome.upper()
         if st not in CLOSED:
             raise ValueError(f"outcome must be one of {CLOSED}, got {outcome!r}")
@@ -900,7 +904,17 @@ class BlackboardMixin:
                 }
                 if plan:
                     fields["learnings"] = plan
-                self._commit(f, state, new_record(MSG, "RESOLVE_TASK", eid, task, **fields))
+                spilled: List[str] = []
+                try:
+                    if notes and len(notes) > LONG_TEXT_CHARS:
+                        saved = self._save_text(f"refs/{task}/{eid}-notes", notes, spilled)
+                        fields["refs"] = merge_refs(all_refs, [file_ref(saved)])
+                    elif notes:
+                        fields["notes"] = notes
+                    self._commit(f, state, new_record(MSG, "RESOLVE_TASK", eid, task, **fields))
+                except BaseException:
+                    self._remove_refs(spilled)
+                    raise
                 self._close_file(task, st)
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -1122,11 +1136,13 @@ class BlackboardMixin:
         build: Callable[[Dict[str, Any], Dict[str, Any]], List[Dict[str, Any]]],
         *,
         validate: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        committed: Optional[Callable[[], None]] = None,
     ) -> List[Dict[str, Any]]:
         """Load under LOCK_EX, check the task is open, append what ``build(state, task_state)``
         returns (records made with ``_put``) in one write, each followed by the ITEM_UPDATED it
         causes (``_set_item``). Nothing is written when ``build`` raises, returns nothing, or
-        ``validate(task_state)`` is False. Returns the records ``build`` made."""
+        ``validate(task_state)`` is False. ``committed`` is called once the records are on the board.
+        Returns the records ``build`` made."""
         with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -1145,6 +1161,8 @@ class BlackboardMixin:
                     out += self._drop_unreachable(state, task, writes)
                     out += self._delegate(state, task, writes)
                     self._commit_many(f, state, out)
+                    if committed is not None:
+                        committed()
                     for w in writes:  # a closing's copy is on the board; now the file says closed
                         if w.get("action") == "RESOLVE_TASK":
                             self._close_file(task, w["outcome"])
@@ -1640,8 +1658,15 @@ class BlackboardMixin:
         ``close`` (an outcome, or ``{"outcome", "summary", "learnings"}``). Learnings are pushed to
         memory after the append, as resolve_task does. ItemRejected, writing nothing, when any rule
         is broken. ``before_write(id)`` may attach files: it gets the REPORT id and returns refs.
+        A ``summary`` the rules refuse is reported together with the form's problems. A text value of
+        ``form`` over LONG_TEXT_CHARS is saved as ``refs/<task>/<key>-<n>-<NAME>.md`` (removed again when
+        the write fails) and the REPORT keeps its file value.
         Returns the REPORT id."""
-        summary = _require_summary(summary)
+        bad_summary: Optional[str] = None
+        try:
+            summary = _require_summary(summary)
+        except ValueError as e:  # nothing is written: build() raises it with the form's problems
+            bad_summary, summary = str(e), {"title": "", "points": []}
         batch = self._as_items(items)
         drop_keys = self._keys(drop, "drop")
         retry_keys = self._keys(retry, "retry")
@@ -1649,6 +1674,7 @@ class BlackboardMixin:
         resolved_templates = self._fleet_templates(templates)
         defaults = self.form_defaults()
         pushed: List[Dict[str, Any]] = []
+        spilled: List[str] = []
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             self._check_run(t, key, agent_run)
@@ -1661,13 +1687,14 @@ class BlackboardMixin:
             traits = roles.get(item.role) if item.role else RoleTraits()
             if traits is None:
                 raise ItemRejected(f"item {key!r} has unknown role {item.role!r}")
-            if item.role not in (None, HUMAN_ROLE):  # an agent's REPORT: a short summary, never cut for it
-                try:
+            summary_errors: List[str] = [f"summary: {bad_summary}"] if bad_summary else []
+            if not bad_summary and item.role not in (None, HUMAN_ROLE):
+                try:  # an agent's REPORT: a short summary, never cut for it
                     validate_summary(summary, max_total=REPORT_SUMMARY_MAX_CHARS)
                 except ValueError as e:
-                    raise ItemRejected(f"item {key!r}: an agent REPORT's title and points together are at most "
-                                       f"{REPORT_SUMMARY_MAX_CHARS} chars: {e}. Move long content to --attach - "
-                                       f"or --field NAME=-")
+                    summary_errors.append(f"summary: an agent REPORT's title and points together are at most "
+                                          f"{REPORT_SUMMARY_MAX_CHARS} chars: {e}. Move long content to a form field "
+                                          f"(a <NAME> section of --form -)")
             directs = bool(traits.directs)
             has_next = next_ is not None or item.next is not None
             enveloped = (item.role is not None or has_next or form is not None
@@ -1708,7 +1735,12 @@ class BlackboardMixin:
                     t, item, batch, form, next_, summary, resolved_templates, declined=declined,
                     route=not (queued or followup or passed),
                     file_exists=self._ref_file_exists,
-                    form_defaults=defaults)
+                    form_defaults=defaults, summary_errors=summary_errors)
+            elif summary_errors:
+                raise ItemRejected(f"item {key!r}: {'; '.join(summary_errors)}")
+            if formd and form:  # before role_values / _settlement, which copy values off the form
+                self._spill_long_values(t, task, key, report_schema(item, resolved_templates, defaults) or (),
+                                        formd, list(form), spilled)
 
             if passed:
                 nxt = _as_next(cur.get("next_chosen"))
@@ -1810,9 +1842,56 @@ class BlackboardMixin:
                 writes.append(res)
             return writes
 
-        eid = self._write_items(task, build)[0]["id"]
+        try:
+            eid = self._write_items(task, build, committed=spilled.clear)[0]["id"]
+        except BaseException:
+            self._remove_refs(spilled)
+            raise
         self._push_planned_learnings(pushed, task_id=task)
         return eid
+
+    def _save_text(self, stem: str, text: str, created: List[str]) -> str:
+        """``text`` as ``<stem>.md`` under refs/; a different file already there is kept and the copy
+        numbered. ``created`` gets the path when it is new. Returns the path."""
+        rel, i = f"{stem}.md", 1
+        data = text.encode("utf-8")
+        while True:
+            path = self.resolve_ref_path(rel)
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                created.append(rel)
+                path.write_bytes(data)
+                return rel
+            if path.read_bytes() == data:
+                return rel
+            i += 1
+            rel = f"{stem}-{i}.md"
+
+    def _remove_refs(self, rels: Sequence[str]) -> None:
+        for rel in rels:
+            self.resolve_ref_path(rel).unlink(missing_ok=True)
+
+    def _spill_long_values(self, t: Dict[str, Any], task: str, key: str, schema: Sequence[Field],
+                           formd: Dict[str, Any], written: Sequence[str], created: List[str]) -> None:
+        """Replace each ``text_too_long`` value this report ``written`` into ``formd`` by the file value
+        of a copy ``refs/<task>/<key>-<n>-<NAME>.md`` (n = the item's run number, as in
+        ``-<n>-prompt.md``). A creator's prefill stays as it is."""
+        n = max(1, sum(1 for e in t["entries"] if e.get("action") == "AGENT_STARTED" and e.get("item") == key))
+        stem = f"refs/{task}/{key.replace('/', '_')}-{n}-"
+
+        def keep(f: Field, v: Any, name: str) -> Any:
+            if not isinstance(v, str) or not text_too_long(f, v):
+                return v
+            return file_value(self._save_text(stem + name, v, created), v)
+
+        for f in schema:
+            v = formd.get(f.name)
+            if f.name not in written or v is None or v == f.value:
+                continue
+            if f.multi:
+                formd[f.name] = [keep(f, x, f"{f.name}-{i}") for i, x in enumerate(v, 1)]
+            else:
+                formd[f.name] = keep(f, v, f.name)
 
     @staticmethod
     def _check_delegates(t: Mapping[str, Any], key: str, pending: Sequence[str], values: Mapping[str, Any],
@@ -1834,11 +1913,12 @@ class BlackboardMixin:
     def _check_envelope(t: Dict[str, Any], item: Item, batch: List[Item], form: Optional[Mapping[str, Any]],
                         explicit_next: Any, summary: Dict[str, Any], templates: Optional[Mapping[str, Any]],
                         *, declined: bool = False, route: bool = True, file_exists: Optional[Callable[[str], bool]] = None,
-                        form_defaults: Optional[Mapping[str, Any]] = None
+                        form_defaults: Optional[Mapping[str, Any]] = None, summary_errors: Sequence[str] = ()
                         ) -> Tuple[Optional[Dict[str, Any]], Optional[List[str]], List[str]]:
         """The form and ``next`` of a report (see ``report_item``): ``(completed form or None, resolved
         next or None, staged siblings to activate)``. ``route`` off: only the form is checked, no
-        ``next`` is read. ItemRejected when the form breaks its schema or ``next`` is not allowed."""
+        ``next`` is read. ItemRejected when the form breaks its schema or ``next`` is not allowed;
+        ``summary_errors`` are refused in the same list as the form's."""
         key = item.key
         schema = report_schema(item, templates, form_defaults)
         formd: Optional[Dict[str, Any]] = None
@@ -1849,11 +1929,14 @@ class BlackboardMixin:
                 filler = "person" if item.role == HUMAN_ROLE else "agent"
                 values = dict(form or {})
                 try:
-                    formd, _warnings = validate_form(schema, values, filler=filler, file_exists=file_exists)
+                    formd, _warnings = validate_form(schema, values, filler=filler, file_exists=file_exists,
+                                                     spill=True)
                 except FormRejected as e:
-                    raise ItemRejected(f"item {key!r}: form refused: {e}")
+                    raise ItemRejected(f"item {key!r}: form refused: {FormRejected([*summary_errors, *e.errors])}")
         elif item.role is not None or form:
             raise ItemRejected(f"item {key!r} has no form to fill")
+        if summary_errors:
+            raise ItemRejected(f"item {key!r}: form refused: {FormRejected(summary_errors)}")
         if not route:
             return formd, None, []
         try:

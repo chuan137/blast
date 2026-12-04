@@ -16,6 +16,12 @@ FIELD_TYPES = ("text", "choice", "number", "ref", "boolean", "role")
 # ``role``: a field another role resolves; the harness delegates it (docs/design/form-role-fields.md)
 ROLE = "role"
 ROLE_WHEN = (None, "has_diff")
+# A ``text`` field takes a string of any length or a stored file ``{"type": "file", "value": path,
+# "preview": ..., "chars": n}``; a string over LONG_TEXT_CHARS is saved under refs/ when it is reported.
+LONG_TEXT_CHARS = 300
+PREVIEW_CHARS = 200
+TESTS_REF_RE = re.compile(r"tests: (refs/\S+\.tests\.json)")
+INLINE_FIELDS = ("lang", "output_lang")  # compared with each other (``matches``), never stored as a file
 # A field's ``type`` may instead be a union: a list of variants ``{base: {constraint: arg}}``, e.g.
 # ``[{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]``. A value matches the variant of its
 # shape (text: a string; file: ``{"type": "file", "value": path}``) whose constraints all hold.
@@ -77,7 +83,7 @@ def check_reserved(fields: Sequence[Any]) -> None:
 
 def _reserved_msg(name: str) -> str:
     use = {"title": "the item title", "goal": "the item goal (--goal)", "constraints": "--constraint",
-           "summary": "--summary / --point", "refs": "--attach / --ref"}[name]
+           "summary": "--summary / --point", "refs": "--ref"}[name]
     return f"{name}: reserved record field, not a form field; use {use}"
 
 
@@ -237,28 +243,89 @@ def type_label(t: Any) -> str:
     return " | ".join(parts)
 
 
-def file_value(path: str) -> Dict[str, str]:
-    """A union field's file variant value."""
-    return {"type": "file", "value": path}
+def preview_of(text: str) -> str:
+    """The first paragraph of ``text``, at most PREVIEW_CHARS; a ``tests: refs/....tests.json`` citation
+    that this cuts off is kept on a line of its own, so it can still be read from the value."""
+    head = re.split(r"\n\s*\n", text.strip(), maxsplit=1)[0]
+    head = head if len(head) <= PREVIEW_CHARS else head[:PREVIEW_CHARS - 1] + "…"
+    m = TESTS_REF_RE.search(text)
+    return head if not m or m.group(0) in head else f"{head}\n{m.group(0)}"
+
+
+def file_value(path: str, text: Optional[str] = None) -> Dict[str, Any]:
+    """A stored file as a field value; ``text``, the file's content, adds its ``preview`` and ``chars``."""
+    out: Dict[str, Any] = {"type": "file", "value": path}
+    if text is not None:
+        out.update(preview=preview_of(text), chars=len(text))
+    return out
+
+
+_DOC_TAG_RE = re.compile(r"^</?[^\s<>/]+>$")
+
+
+def parse_form_doc(text: str, names: Sequence[str]) -> Dict[str, str]:
+    """A form document as ``{name: text}``: one ``<name>`` ... ``</name>`` section per field, each tag
+    alone on its line. Only the tags of ``names`` count; between them the lines are taken as they are
+    (nothing is escaped or decoded), without the blank lines around them; an empty section is left out.
+    This is not XML. ValueError on text outside a section (a misspelled opening tag included), a missing
+    closing tag, a field written twice, or a document with no section."""
+    known = ", ".join(f"<{n}>" for n in names)
+    found: Dict[str, str] = {}
+    current: Optional[str] = None
+    opened = 0
+    body: List[str] = []
+    for no, line in enumerate(text.split("\n"), 1):
+        tag = line.rstrip()
+        if current is not None:
+            if tag != f"</{current}>":
+                body.append(line)
+                continue
+            while body and not body[0].strip():
+                body.pop(0)
+            while body and not body[-1].strip():
+                body.pop()
+            found[current] = "\n".join(body)
+            current, body = None, []
+        elif tag:
+            name = tag[1:-1] if tag.startswith("<") and tag.endswith(">") else None
+            if name not in names:
+                what = f"unknown tag {tag}" if _DOC_TAG_RE.match(tag) else "text outside a field section"
+                raise ValueError(f"line {no}: {what}; the fields of this form are {known}")
+            if name in found:
+                raise ValueError(f"line {no}: <{name}> is written twice")
+            current, opened = name, no
+    if current is not None:
+        raise ValueError(f"<{current}> (line {opened}) has no closing </{current}> on a line of its own")
+    if not found:
+        raise ValueError(f"the document has no field section; write {known}, each tag on its own line")
+    return {k: v for k, v in found.items() if v}
 
 
 def accepts_file(f: Field) -> bool:
-    return f.is_union and any("file" in v for v in f.type)
+    if f.is_union:
+        return any("file" in v for v in f.type)
+    return f.type == "text" and f.name not in INLINE_FIELDS
 
 
 def _shape_of(v: Any) -> Optional[str]:
     if isinstance(v, str):
         return "text"
-    if (isinstance(v, Mapping) and set(v) == {"type", "value"} and v.get("type") == "file"
-            and isinstance(v.get("value"), str) and v["value"].strip()):
+    if (isinstance(v, Mapping) and {"type", "value"} <= set(v) <= {"type", "value", "preview", "chars"}
+            and v.get("type") == "file" and isinstance(v.get("value"), str) and v["value"].strip()
+            and isinstance(v.get("preview", ""), str) and isinstance(v.get("chars", 0), int)):
         return "file"
     return None
 
 
 def text_too_long(f: Field, v: str) -> bool:
-    """Whether a file-accepting field's text variant refuses ``v``, so it must go to a file."""
+    """Whether ``v`` must go to a file: the field accepts one and ``v`` is over LONG_TEXT_CHARS or a
+    union's text variant refuses it."""
+    if not accepts_file(f):
+        return False
+    if len(v) > LONG_TEXT_CHARS:
+        return True
     errors: List[str] = []
-    if accepts_file(f):
+    if f.is_union:
         _check_union(f, v, errors, None)
     return bool(errors)
 
@@ -273,8 +340,7 @@ def _check_union(f: Field, v: Any, errors: List[str], file_exists: Optional[File
         reasons = [r for c, arg in cons.items() for r in [CONSTRAINTS[c].check(arg, v, file_exists)] if r]
         if not reasons:
             return
-    hint = f"; pass it as --field {f.name}=- (stdin) and it is saved as a file" if shape == "text" and accepts_file(f) else ""
-    errors.append(f"{f.name}: expected {type_label(f.type)}" + (f" ({'; '.join(reasons)}{hint})" if reasons else ""))
+    errors.append(f"{f.name}: expected {type_label(f.type)}" + (f" ({'; '.join(reasons)})" if reasons else ""))
 
 
 @dataclass(frozen=True)
@@ -451,21 +517,27 @@ def _text_warnings(f: Field, v: str, warnings: Optional[List[str]]) -> None:
         if warnings is not None:
             warnings.append(
                 f"{f.name}: looks like a 'see attached' stub; put the full content in the field itself "
-                "(`--field NAME=@FILE`), not in --attach")
+                "(a <NAME> section of `--form -`)")
 
 
 def _check_scalar(f: Field, v: Any, errors: List[str], warnings: Optional[List[str]] = None,
-                  file_exists: Optional[FileExists] = None) -> None:
-    if f.is_union:
+                  file_exists: Optional[FileExists] = None, spill: bool = False) -> None:
+    if spill and f.is_union and isinstance(v, str) and text_too_long(f, v):
+        _text_warnings(f, v, warnings)  # the caller stores it as a file, which the union accepts
+    elif f.is_union:
         n = len(errors)
         _check_union(f, v, errors, file_exists)
         if len(errors) == n and isinstance(v, str):
             _text_warnings(f, v, warnings)
     elif f.type == "text":
-        if not isinstance(v, str):
+        if isinstance(v, str):
+            _text_warnings(f, v, warnings)
+        elif _shape_of(v) != "file":
             errors.append(f"{f.name}: expected text")
         else:
-            _text_warnings(f, v, warnings)
+            why = _exists_in("refs", v, file_exists)
+            if why:
+                errors.append(f"{f.name}: {why}")
     elif f.type == "choice":
         if f.allow_other and isinstance(v, str) and v.strip():
             return  # Other: the free text is the answer
@@ -487,7 +559,7 @@ def _check_scalar(f: Field, v: Any, errors: List[str], warnings: Optional[List[s
 
 
 def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str, Any], *, filler: str,
-                  complete: bool = True, file_exists: Optional[FileExists] = None
+                  complete: bool = True, file_exists: Optional[FileExists] = None, spill: bool = False
                   ) -> Tuple[Dict[str, Any], List[str]]:
     """Check ``values`` as written by ``filler`` against ``schema``; returns ``(form, warnings)`` where
     ``form`` is the schema's prefilled values overlaid with ``values``.
@@ -497,7 +569,9 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
       locked field changed from its prefilled value: error;
     - when ``complete`` (a report, not a creator's draft), every ``required`` field the filler is to
       fill and nobody filled: error;
-    - a union field's value that no variant accepts (``file_exists`` checks ``exists_in``): error;
+    - a text field's file value, or a union field's value that no variant accepts (``file_exists`` checks
+      ``exists_in``): error. ``spill``: the caller saves each ``text_too_long`` string as a file, so a
+      union field's long text is not refused;
     - a ``matches`` naming no field of the schema: error;
     - when ``complete``, a filled value of the filler's that differs from the non-empty value of its
       ``matches`` field, or from its ``equals``: error.
@@ -546,7 +620,7 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
             continue
         n_before = len(errors)
         for one in items:
-            _check_scalar(f, one, errors, warnings, file_exists)
+            _check_scalar(f, one, errors, warnings, file_exists, spill)
         if len(errors) == n_before:
             form[name] = v
             bad.discard(name)

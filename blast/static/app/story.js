@@ -7,7 +7,7 @@ import { expand } from './store.js';
 import { Icon } from './icons.js';
 import { Message, SpeakerName } from './blocks.js';
 import { fmtClock } from './lib/index.js';
-import { FileLinks } from './file-link.js';
+import { FileLinks, RefChip } from './file-link.js';
 import { HumanCard } from './question-card.js';
 import { BodyFields, CompactFields } from './field-value.js';
 
@@ -90,7 +90,7 @@ export function StoryBlock({ model: m, ctx }) {
     : usePreview ? html`<div class="msg-thread-preview">
       ${m.dropped ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Dropped</b>${m.dropped.reason ? html`<span class="msg-qa-k">: ${m.dropped.reason}</span>` : null}</span></div>`
         : m.declined ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-declined="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Declined</b></span></div>`
-        : hasQa ? html`<div class="msg-text is-full msg-qa-list">${m.qaAnswers.map((a) => html`<span key=${a.name} class="msg-qa-chip" data-qa=${a.name}><i class="msg-qa-ok" aria-hidden="true">✓</i><span class="msg-qa-k">${a.name}:</span> <b class="msg-qa-v">${a.value}</b></span>`)}</div>` : null}
+        : hasQa ? html`<div class="msg-text is-full msg-qa-list">${m.qaAnswers.map((a) => html`<span key=${a.name} class="msg-qa-chip" data-qa=${a.name}><i class="msg-qa-ok" aria-hidden="true">✓</i><span class="msg-qa-k">${a.name}:</span> ${a.file ? html`<b class="msg-qa-v">${String(a.file.preview || '').split('\n')[0]}</b> <${RefChip} r=${{ type: 'file', value: a.file.value }} ctx=${ctx} />` : html`<b class="msg-qa-v">${a.value}</b>`}</span>`)}</div>` : null}
       ${m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
       <${BodyFields} rows=${m.bodyFields} ctx=${ctx} />
       ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}

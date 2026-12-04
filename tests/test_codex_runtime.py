@@ -207,6 +207,7 @@ def test_prepare_env_builds_codex_home_with_rules_and_auth(tmp_path):
     env = CodexRuntime.prepare_env(ctx, {"CODEX_HOME": str(user), "KEEP": "1"})
     home = CodexRuntime.codex_home(ctx)
     assert env["CODEX_HOME"] == str(home) and env["KEEP"] == "1"
+    assert env["TMPPREFIX"] == str(home.parent / "zsh")
     assert (home / "rules" / "blast.rules").read_text() == codex_rules()
     assert (home / "auth.json").is_symlink() and (home / "auth.json").resolve() == (user / "auth.json").resolve()
     assert CodexRuntime.spawn_cwd(ctx) == str(CodexRuntime.run_dir(ctx)) and Path(CodexRuntime.spawn_cwd(ctx)).is_dir()

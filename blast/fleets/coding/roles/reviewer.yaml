@@ -32,9 +32,7 @@ form:
     halt_on:
     - fail
   - name: findings
-    type:
-    - text: {len_lt: 200}
-    - file: {exists_in: refs}
+    type: text
     label: Per-criterion verification with evidence; out-of-scope notes go at the
       end.
   - name: tests
@@ -46,5 +44,8 @@ form:
     label: 'Summarize the tests evidence in one line: outcome and measured counts
       only; if none ran, state not run and why. NEVER infer counts or claim unrun
       tests passed.'
+  - name: notes
+    type: text
+    label: Optional long-form details that fit no other field.
 prompt:
   path: prompts/reviewer.md

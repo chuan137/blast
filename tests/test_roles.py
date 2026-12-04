@@ -240,7 +240,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
         sys_prompt = flag(spec.command(c), "--append-system-prompt")
         for tag in ("<identity>", f'<role_instructions role="{role}">', "<worker_protocol>", "<board_protocol>", "## Environment and Rules"):
             assert tag in sys_prompt, (role, tag)
-        for flag_name in ("--summary", "--field", "--form-json", "--attach", "blast bb yield",
+        for flag_name in ("--form -", "<summary>", "--field", "--form-json", "blast bb yield",
                           "blast bb ask", "--blocked"):
             assert flag_name in sys_prompt, (role, flag_name)
         for other in all_workers - allowed_mentions[role]:
@@ -250,7 +250,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
     for tag in ("<identity>", '<role_instructions role="planner">', "<board_protocol>", "<board_rules>"):
         assert tag in planner_sys, ("planner", tag)
     assert "<worker_protocol>" not in planner_sys
-    for flag_name in ("--summary", "--attach", "blast bb yield", "blast bb ask"):
+    for flag_name in ("--summary", "--field notes", "blast bb yield", "blast bb ask"):
         assert flag_name in planner_sys, ("planner", flag_name)
 
 
@@ -386,7 +386,7 @@ def test_item_hook_blocks_until_the_item_has_a_report(tmp_path, e, capsys):
     assert "item 'a' has no REPORT, no BLOCKED" in out["reason"]
     assert hook_stop(EXPLORER, io.StringIO('{"stop_hook_active": true}'), env) is None  # blocks once
     assert main(["bb", "report", "t1", "--item", "a", "--summary", "Answered.", "--field", "findings=the finding",
-                 "--attach", "the finding"], engine=e) == 0
+                 "--field", "notes=the finding"], engine=e) == 0
     capsys.readouterr()
     assert hook_stop(EXPLORER, io.StringIO("{}"), env) is None
     assert hook_stop("reviewer", io.StringIO("{}"), env) is None

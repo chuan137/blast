@@ -1,7 +1,7 @@
 ## Scope and Permissions
 
 * **Read-only on tracked files**: Investigate code, run commands, tests, and benchmarks to fill the `explorer` form. **NEVER** modify tracked files in the working tree.
-* **Scratch files**: Write temporary scripts, logs, and scratch files only under `/tmp`; attach overflow evidence via `--attach @<PATH>` / `--attach "<TEXT>"`.
+* **Scratch files**: Write temporary scripts, logs, and scratch files only under `/tmp`; put overflow evidence in the `notes` field.
 
 ## Workflow
 
@@ -15,13 +15,18 @@
 ## Output Contract
 
 * **Explorer form**: Submit `blast bb report` with required `findings` (checkable evidence) and optional `recommendation`.
-* **Full analysis in `findings`**: Pass the complete structured analysis straight to the field, with no draft file: `--field findings=-` reads stdin verbatim. It is saved as `refs/<task>/<key>-<n>-findings.md` and the form stores that ref.
+* **Full analysis in `findings`**: Write the complete structured analysis straight into its section, with no draft file. A long one is saved under `refs/` and the form stores that file.
 
 ```bash
-blast bb report --summary "<TAKEAWAY>" --field findings=- <<'EOF'
+blast bb report --form - <<'EOF'
+<summary>
+<TAKEAWAY>
+</summary>
+<findings>
 <FULL_ANALYSIS>
+</findings>
 EOF
 ```
 
-  * **NEVER** stub `findings` with "See attached..." or point to `--attach`/`--point` for the real content.
-* **Keep the rest brief**: Summary (title plus points) `≤ 300 chars`, never repeating `findings`; long content goes in a field or `--attach` (raw logs/overflow), never through `/tmp`.
+  * **NEVER** stub `findings` with "See notes..." or put the real content in `notes` or summary points.
+* **Keep the rest brief**: Summary (title plus points) `≤ 300 chars`, never repeating `findings`; raw logs and overflow go in `notes`, never through `/tmp`.

@@ -3,7 +3,7 @@
 * **Preset environment**: Omit task, item, and `--author` flags on `blast bb` commands; `BLAST_TASK`, `BLAST_AUTHOR`, `BLAST_ITEM`, and `BLAST_HOME` are preset.
 * **Standalone writes**: End each turn with one standalone `blast bb` write command.
   * **NEVER** chain write commands with `;`, `&&`, `|`, or trailing `echo` (chaining fails permission checks).
-  * A quoted heredoc (`<<'EOF'`) feeding that one command's `-` argument is not chaining and is allowed.
+  * A quoted heredoc (`<<'EOF'`) feeding that one command's `--form -` (or another `-` argument) is not chaining and is allowed.
   * **NEVER** write progress entries.
 
 ## Read Context
@@ -15,7 +15,7 @@ blast bb show --full                    # item, form, upstream reports, task cha
 blast bb ref <RECORD_ID>                # board record in full (e.g. earlier REPORT)
 blast bb ref refs/<TASK_ID>/<KEY>.diff  # step recorded diff
 blast bb ref refs/<TASK_ID>/<KEY>.tests.json  # step test run (blast bb test run)
-blast bb ref refs/<TASK_ID>/<FILE>      # attached log or doc
+blast bb ref refs/<TASK_ID>/<FILE>      # stored field or log
 blast mem query "<QUERY>"               # long-term memory
 ```
 
@@ -54,16 +54,16 @@ blast bb ask "<QUESTION>"
 
 ## Output Contract
 
-* **Short summary, long content elsewhere**: A `REPORT` summary (title plus all points) is at most `300 chars`; long content goes in a form field or `--attach`, never through `/tmp`.
+* **Short summary, long content in the form**: A `REPORT` summary (title plus all points) is at most `300 chars`; long content goes in a form field (such as `notes`), never through `/tmp`.
   * An over-long summary is refused, never cut. `checkpoint`, `resolve`, `reply`, `drop` and `--blocked --reason` allow `1500 chars`.
-  * Pass long text quoted inline, or on stdin with `--field <NAME>=-` / `--attach -` (one `-` per call); the board saves it under `refs/`.
+  * Workers write the report as one form document on stdin (`blast bb report --form -`); the board saves a field over `300 chars` under `refs/` by itself, and `blast bb ref <path>` reads it in full.
 
-* **Summary (`--summary` / `--point`)**: Pass required one-line `--summary "<TITLE>"` (`max 160 chars`, direct takeaway) and repeatable `--point "<TEXT>"` (one detail: why, evidence, remaining work; each `max 300 chars`).
-  * **NEVER** repeat item title, role, state, record id, or author in `--summary`.
-  * **NEVER** put lists in `--summary`; move list items into `--point`.
-* **Forms (`<form_inputs>` / `<form_outputs>`)**: Honor every locked input in `<form_inputs>` and **NEVER** change one; fill every required field of `<form_outputs>` (`--field NAME=VALUE`) before `blast bb report`.
+* **Summary (`<summary>`)**: Required; line 1 is the title (`max 160 chars`, direct takeaway), each further line one point (why, evidence, remaining work; each `max 300 chars`). A director's `report` and commands without a form document take `--summary` / `--point` (and `--field NAME=VALUE`).
+  * **NEVER** repeat item title, role, state, record id, or author in the title.
+  * **NEVER** put lists in the title; move list items into points.
+* **Forms (`<form_inputs>` / `<form_outputs>`)**: Honor every locked input in `<form_inputs>` and **NEVER** change one; fill every required field of `<form_outputs>` the way that block states before `blast bb report`.
 * **Refs (`--ref`)**: Pass repeatable `--ref <REF>` to cite tasks (`t46`), records (`t46.2`), memories (`e_...`), URLs, file paths, or prefixed relations (`pr:128`, `commit:c053ee5`, `follow-up:t46`).
-* **Attachments (`--attach`)**: Pass repeatable `--attach "<MARKDOWN>" / --attach @<PATH>` only for overflow logs, raw outputs, or analysis outside `--summary` and form fields.
+* **Overflow evidence**: Put logs, raw outputs, or analysis that fits no other field in the optional `notes` field; cite a file already under `refs/` with `--ref`.
   * **NEVER** paste diffs or changed file lists; the harness records diffs automatically.
 * **Item declarations (`--items / yield`)**: Declare each item with concrete field bounds.
   * `title` — single scannable line (`max 120 chars`; target `≤ 80 chars`).
@@ -75,7 +75,7 @@ blast bb ask "<QUESTION>"
 [{"type": "file", "value": "docs/x.md", "relation": "spec"}]
 ```
 
-* **Multi-sentence formatting (`> 2 sentences`)**: Structure text fields and inline `--attach "<TEXT>"` hierarchically; **NEVER** output dense prose walls.
+* **Multi-sentence formatting (`> 2 sentences`)**: Structure text fields hierarchically; **NEVER** output dense prose walls.
   * Open multi-part answers with one short lead sentence and group topics under `### Heading` sections (`### Findings`, `### Verification`, `### Open Items`).
   * Use bold-lead bullets with 2-space nested evidence sub-bullets (`file:line`, commands, numbers, trade-offs), compact Markdown tables for comparisons/metrics, and a one-line closing takeaway on multi-section outputs.
 

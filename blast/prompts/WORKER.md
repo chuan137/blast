@@ -8,31 +8,26 @@
 ## Workflow
 
 * **End-of-turn check**: Confirm whether every required field under `Form outputs` is ready, then run one standalone `blast bb` write command (`report` / `yield` / `ask` / `report --blocked`).
-* **Submit completed form (`report`)**: Pass all required output fields via `--field <NAME>=<VALUE|-|@PATH>` (`-` reads stdin, `@PATH` an existing file, both verbatim and copied to `refs/`; a field typed `... | file(...)` stores that ref, also for long inline text; any other field stores the content; a typed field rejects a value its type does not accept) / `--form-json '<JSON>'`; the harness records working-tree diffs automatically.
+* **Submit completed form (`report`)**: Send the whole form as one document on stdin of `blast bb report --form -`: a `<summary>` section and one `<NAME>` section per field, each tag alone on its line, the text between taken as it is. A field over `300 chars` is saved under `refs/` by itself; the harness records working-tree diffs automatically.
   * **NEVER** report a goal as met when any constraint is unmet.
-  * The summary (title plus all points) is at most `300 chars`: long content goes in a form field or `--attach`, never through `/tmp`.
-  * `--point` carries brief highlights only; **NEVER** duplicate form-field content there or stub a field with "see attached".
+  * The summary (title plus all points) is at most `300 chars`: long content goes in a form field, never through `/tmp`.
+  * Points carry brief highlights only; **NEVER** duplicate form-field content there or stub a field with "see notes".
+  * `--field <NAME>=<VALUE>` (or `--form-json`) is shorthand for short values and overrides the document.
   * On follow-up replies, submit a new `blast bb report` to supersede your earlier form snapshot.
 
 ```bash
-blast bb report \
-  --summary "<TITLE>" \
-  [--point "<DETAIL>" ...] \
-  [--field <NAME>=<VALUE|-|@PATH> ...] \
-  [--form-json '{"<NAME>": "<VALUE>"}'] \
-  [--attach "<MARKDOWN>" | --attach - | --attach @<PATH>] \
-  [--ref <REF> ...]
-```
-
-* **Routing is the creator's**: The creator's prefilled `next` applies when you report; you do not choose or add next steps. Put needed follow-up work in your form fields or `--point`.
-
-Long content for one argument goes on stdin, with no draft file:
-
-```bash
-blast bb report --summary "<TITLE>" --field <NAME>=- <<'EOF'
-<LONG_MARKDOWN>
+blast bb report --form - [--ref <REF> ...] <<'EOF'
+<summary>
+<TITLE>
+- <POINT>
+</summary>
+<NAME>
+<VALUE>
+</NAME>
 EOF
 ```
+
+* **Routing is the creator's**: The creator's prefilled `next` applies when you report; you do not choose or add next steps. Put needed follow-up work in your form fields or summary points.
 
 ## Failure Handling
 

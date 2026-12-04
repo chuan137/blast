@@ -13,14 +13,14 @@ import { Constraints } from './chrome.js';
 import { HumanCard } from './question-card.js';
 import { Message } from './blocks.js';
 import { StoryBlock } from './story.js';
-import { BodyFields, CompactFields } from './field-value.js';
+import { BodyFields, CompactFields, StoredFile } from './field-value.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline,
   speakerModel, isMessageBlock, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
   storyItems, renderStoryBlock, messages as messageLabel, summaryText, summaryTitle, summaryPoints, entriesOf, lastOf,
   isThreadRoot, threadRootRole, threadStoryState, threadTakeaway,
-  showVal, isEmpty, isShort, fieldRows, reportFieldRows, isCompactField,
+  showVal, isEmpty, isFileValue, isShort, fieldRows, reportFieldRows, isCompactField,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -188,7 +188,7 @@ function inputOf(item) {
 // Read-only settled Q&A for a `role: human` form item in its subthread: renders each question's prompt, background,
 // and ONLY the selected option(s) (with option note / recommended badge, or custom `other` text) or non-choice answer,
 // plus any explicit user note.
-function HumanAnswers({ fields, noteText }) {
+function HumanAnswers({ fields, noteText, ctx }) {
   if (!fields || !fields.length) return null;
   const multiQ = fields.length > 1;
   const renderAnswer = (f) => {
@@ -222,6 +222,12 @@ function HumanAnswers({ fields, noteText }) {
       </div>`;
     }
     if (isEmpty(f.value)) return html`<div class="msg-muted">No answer</div>`;
+    if (isFileValue(f.value)) {
+      return html`<div class="th-qa-ans">
+        <span class="th-qa-mark is-picked" aria-hidden="true">✓</span>
+        <div class="th-qa-ans-v"><${StoredFile} value=${f.value} ctx=${ctx} /></div>
+      </div>`;
+    }
     const val = showVal(f.value);
     const isLong = f.type === 'text' && (val.length > 40 || val.indexOf('\n') >= 0);
     return html`<div class="th-qa-ans">
@@ -291,6 +297,7 @@ function Brief({ inp, itemKey, taskId, done, ctx }) {
       <ol class="goal-constraints"><${Constraints} list=${inp.constraints} /></ol></div>` : null}
     ${inlineRefs.length ? html`<div class="th-card-refs"><span class="th-card-k">Refs</span><${RefChips} refs=${inlineRefs} ctx=${ctx} /></div>` : null}
     ${inp.locked.map((f) => {
+      if (isFileValue(f.value)) return html`<div key=${f.name} class="th-card-sec"><div class="th-card-k">${f.name}</div><${StoredFile} value=${f.value} ctx=${ctx} /></div>`;
       const v = showVal(f.value);
       return isShort(v, 60)
         ? html`<div key=${f.name} class="th-card-kv"><span class="th-card-k">${f.name}</span><span class="th-card-v" dangerouslySetInnerHTML=${raw(renderInline(v))}></span></div>`
@@ -380,7 +387,7 @@ function ItemOutput({ task, item, thread, ctx, inStream }) {
     if (cm && cm.fields.length) {
       const noteText = qa && qa.autoSummary ? '' : String(text || '').trim();
       return wrap('is-done', null, html`
-        <${HumanAnswers} fields=${cm.fields} noteText=${noteText} />${files_}`, stats);
+        <${HumanAnswers} fields=${cm.fields} noteText=${noteText} ctx=${ctx} />${files_}`, stats);
     }
     return wrap('is-done', null, html`
       ${oc && oc.title ? html`<div class="msg-title" dangerouslySetInnerHTML=${raw(oc.titleHtml)}></div>` : null}

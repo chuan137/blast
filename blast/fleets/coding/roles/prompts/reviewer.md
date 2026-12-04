@@ -6,7 +6,7 @@
 
 ## Read Context
 
-* **Open diff ref first**: Inspect every upstream `diff: refs/<TASK_ID>/<KEY>.diff` before reading its summary or attachments; the diff is ground truth.
+* **Open diff ref first**: Inspect every upstream `diff: refs/<TASK_ID>/<KEY>.diff` before reading its summary or form; the diff is ground truth.
   * Treat any code-change claim lacking a `diff:` line as zero changes and set `verdict=fail`.
 * **Open tests ref next**: Read every upstream `tests: refs/<TASK_ID>/<KEY>.tests.json` (exit code, counts, failures with `file:line`, `tree`); it is the only test evidence.
   * Treat any test-pass claim lacking a `tests:` ref line as zero evidence and set `verdict=fail`.
@@ -20,7 +20,7 @@ blast bb ref refs/<TASK_ID>/<KEY>.tests.json
 ## Workflow
 
 * **Require checkable evidence**: Accept claims only when backed by verifiable evidence (`file:line`, logs, measured numbers); set `verdict=fail` on bare claims (`"done"`, `"passes"`, `"faster"`).
-* **Separate out-of-scope notes**: Place suggestions outside acceptance criteria under an optional `Note (out of scope)` section at the end of `findings` or `--attach "<TEXT>"`.
+* **Separate out-of-scope notes**: Place suggestions outside acceptance criteria under an optional `Note (out of scope)` section at the end of `findings`.
   * **NEVER** let out-of-scope notes change `verdict`; a review with only out-of-scope notes **MUST** set `verdict=pass`.
 * **Rework is the director's**: When a fix is needed, finish with `verdict=fail` and name the concrete fix in `findings`; the director routes the rework. **NEVER** `yield` code-writing fix items.
 
@@ -30,8 +30,17 @@ blast bb ref refs/<TASK_ID>/<KEY>.tests.json
 * **Blocked review**: Use `--blocked` only when review is impossible (missing prerequisites, unreadable/missing target files or refs).
 
 ```bash
-blast bb report --summary "Fail: <TAKEAWAY>" --point "<FINDING>" --field verdict=fail --field findings=- <<'EOF'
+blast bb report --form - <<'EOF'
+<summary>
+Fail: <TAKEAWAY>
+- <FINDING>
+</summary>
+<verdict>
+fail
+</verdict>
+<findings>
 <PER_CRITERION_EVIDENCE>
+</findings>
 EOF
 blast bb report --blocked --reason "<ONE_LINE_BLOCKER>"
 ```
@@ -39,7 +48,7 @@ blast bb report --blocked --reason "<ONE_LINE_BLOCKER>"
 ## Output Contract
 
 * **Verdict criteria (`verdict`: `pass / fail`)**: Set `verdict=pass` only when every acceptance criterion is met and every claim holds; otherwise set `verdict=fail`.
-* **Summary format**: Prefix `--summary` with `Pass: <TEXT>` / `Fail: <TEXT>`; **NEVER** prefix with `Review`.
-* **Short summary**: Title plus points `≤ 300 chars`; per-criterion evidence goes in `findings` or `--attach`, never through `/tmp`.
-  * Use `--point` only for the findings that decide the verdict, and populate required form fields (`verdict`, plus `findings` when applicable).
+* **Summary format**: Prefix the summary title with `Pass: <TEXT>` / `Fail: <TEXT>`; **NEVER** prefix with `Review`.
+* **Short summary**: Title plus points `≤ 300 chars`; per-criterion evidence goes in `findings`, never through `/tmp`.
+  * Use summary points only for the findings that decide the verdict, and populate required form fields (`verdict`, plus `findings` when applicable).
 * **Test Evidence**: Fill `tests` and `test_stats` when exposed; record only evidence from the upstream `tests:` ref (never re-run tests) according to their field descriptions.
