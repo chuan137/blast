@@ -435,6 +435,8 @@
     .msg-field-name { flex-shrink: 0; color: var(--text-sub); }
     .msg-field-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .msg-field-ref { max-width: 100%; overflow: hidden; }
+    .msg-field-line.is-stored .msg-field-ref { flex-shrink: 0; max-width: 45%; }
+    .msg-stored { min-width: 0; overflow-wrap: anywhere; }
     .msg-field-ref .ref-chip { padding: 0; border: 0; background: none; color: inherit; font-size: inherit; }
     .msg-outcomes { margin-top: 6px; max-width: 100%; }
     .msg-outcomes .msg-tags { margin-top: 0; gap: 10px; }
@@ -1380,8 +1382,8 @@
     .rt-art-from { margin-left: auto; color: var(--text-faint); font-size: 11px; white-space: nowrap; flex-shrink: 0; }
     .rt-field-name { flex-shrink: 0; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-main); }
     .rt-field-line { display: flex; align-items: center; min-width: 0; }
-    .rt-field-line > .rt-field-head { flex: 0 1 auto; }
-    .rt-field-chip { flex: 1; min-width: 0; overflow: hidden; }
+    .rt-field-line > .rt-field-head { flex: 1 1 auto; min-width: 0; }
+    .rt-field-chip { flex: 0 1 45%; min-width: 0; overflow: hidden; }
     .rt-field-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .rt-field-lock { flex-shrink: 0; font-size: 10px; color: var(--text-faint); }
     .rt-field-head .rt-art-from { max-width: 70px; overflow: hidden; text-overflow: ellipsis; }

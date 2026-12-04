@@ -85,13 +85,13 @@ function FieldRow({ row, taskId, openKey, onOpenFile }) {
   const id = 'rt-' + encodeURIComponent(key);
   const text = showVal(row.value);
   const ctx = { openFile: onOpenFile, fileModel: (f) => ({ ...f, key: f.path, interactive: !!onOpenFile }) };
-  const isFile = isFileValue(row.value);   // a union field's file variant: a RefChip, never its JSON or bare text
+  const isFile = isFileValue(row.value);   // saved under refs/: its preview and a RefChip, never its JSON
   const head = html`<button type="button" class="rt-art rt-field-head" aria-expanded=${String(open)} aria-controls=${id}
       title=${row.name + (row.locked ? ' · locked input' : '') + (row.note ? ' · ' + row.note : '')}
       onClick=${() => expand.set(key, !open)}>
       <span class="rt-io-ic" aria-hidden="true">${open ? '▾' : '▸'}</span>
       <span class="rt-field-name">${row.name}</span>
-      ${isFile ? html`<span class="rt-field-preview"></span>` : html`<span class="rt-field-preview">${text.split(/\r?\n/)[0]}</span>`}
+      <span class="rt-field-preview">${String(isFile ? row.value.preview || '' : text).split(/\r?\n/)[0]}</span>
       ${row.locked ? html`<span class="rt-field-lock">locked</span>` : null}
       ${row.note ? html`<span class="rt-art-from">${row.note}</span>` : null}
     </button>`;

@@ -4,9 +4,10 @@ import subprocess
 import pytest
 
 from blast.agents import runner as agent_runner
-from blast.agents.prompting import form_output_lines, item_work, worker_prompt
+from blast.agents.prompting import _yield_info, form_output_lines, item_work, worker_prompt
 from blast.agents.runner import RoleSpec, RunAssignment
 from blast.core import gittree
+from blast.core.errors import TaskClosedError
 from blast.core.forms import Field, FormRejected, validate_form
 from blast.core.items import (
     Item, ItemRejected, RoleTraits, fold, handoff_return, idle, item_state, items_of, replay,
@@ -116,6 +117,9 @@ def test_a_fail_resumes_both_sides_without_waking_the_planner(engine, repo):
     assert item_state(t(engine), "impl") == "ready" and fit(engine, "impl")["handoff"] == first
     assert handoff_return(t(engine), "impl")["impl/review"]["form"]["findings"] == "bug"
     assert not wakes(engine)
+    served = item_work(items_of(t(engine)["entries"])["impl"], t(engine))
+    assert served["reported"]  # the REPORT under review counts: a new one supersedes it
+    assert _yield_info(t(engine), "impl", {})["omitted"] is False  # a delegate is no omitted sub-item
     second = change(engine, "impl", repo, "2\n")
     helper = fit(engine, "impl/review")
     assert helper["rounds"] == 2 and helper["handoff"] == second and item_state(t(engine), "impl/review") == "ready"
@@ -165,7 +169,9 @@ def test_an_agent_cannot_fill_a_role_field_and_a_creator_may_switch_it_off(engin
     add(engine, off)
     change(engine, "off", repo, "9\n")
     assert item_state(t(engine), "off") == "done"
-    assert form_output_lines([REVIEW], None) == ["The harness delegates `review` to reviewer after you report: never pass it."]
+    lines = form_output_lines([REVIEW], None)
+    assert "The harness delegates `review` to reviewer after you report: never pass it." in lines
+    assert "<review>" not in lines
 
 
 def test_a_change_after_the_pass_expires_the_resolved_tree(engine, repo):
@@ -257,3 +263,45 @@ def test_both_sides_resume_their_own_session_through_the_runner(tmp_path, repo):
     assert third["work"]["handoff"] == ["impl/review"] and fourth["work"]["handoff"] == ["impl"]
     assert item_state(t(e), "impl") == "done" and fit(e, "impl")["attempts"] == 1
     assert replay(t(e)["entries"]) == fold(t(e)["entries"] + t(e)["patches"])
+
+
+def test_long_findings_travel_by_reference_through_the_delegation(engine, repo):
+    add(engine, impl("impl", next="done"))
+    change(engine, "impl", repo, "1\n")
+    long = "bug: " + "x" * 400
+    first = review(engine, "impl/review", repo, {"verdict": "fail", "findings": long})
+    back = handoff_return(t(engine), "impl")["impl/review"]["form"]["findings"]
+    assert back["value"] == "refs/t1/impl_review-1-findings.md" and back["chars"] == len(long)
+    rec = next(r for r in t(engine)["entries"] if r.get("id") == first)
+    assert long not in str(rec)
+    change(engine, "impl", repo, "2\n")
+    review(engine, "impl/review", repo, {"verdict": "pass", "findings": long + "!"})
+    assert fit(engine, "impl")["form_values"]["review"]["verdict"] == "pass"
+    assert long not in str(t(engine)["entries"])
+    assert engine.resolve_ref_path(back["value"]).read_text() == long
+
+
+def test_a_refused_write_leaves_no_files(engine):
+    add(engine, Item(key="a", title="do a", role="implementer", form=dict(IMPL), next="done"))
+    form = {"tests": "x" * 400}
+
+    def boom(_):
+        raise RuntimeError("attach failed")
+
+    with pytest.raises(RuntimeError):
+        engine.report_item("t1", "a", "done", roles=ROLES, form=form, before_write=boom)
+    with pytest.raises(ItemRejected, match="summary: .*; nope"):
+        engine.report_item("t1", "a", "", roles=ROLES, form={**form, "nope": "1"})
+    assert not list(engine.refs_dir("t1").glob("*.md"))
+    engine.resolve_task("t1", "stop", outcome="ABANDONED", notes="n" * 301)
+    with pytest.raises(TaskClosedError):
+        engine.report_item("t1", "a", "done", roles=ROLES, form=form)
+    [saved] = engine.refs_dir("t1").glob("*.md")
+    assert saved.read_text() == "n" * 301
+    assert t(engine)["entries"][-1]["refs"][-1]["value"] == f"refs/t1/{saved.name}"
+
+
+def test_a_persons_long_answer_is_saved_too(engine):
+    add(engine, Item(key="q", title="Which port?", role="human", form={"fields": [{"name": "why", "fill": "person"}]}))
+    engine.report_item("t1", "q", "answered", roles=ROLES, form={"why": "w" * 301}, author="human")
+    assert fit(engine, "q")["form_values"]["why"]["value"] == "refs/t1/q-1-why.md"

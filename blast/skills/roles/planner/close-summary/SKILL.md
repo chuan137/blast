@@ -16,6 +16,6 @@ description: >-
 ## Format
 
 * Put one fact in each `--point` (max 300 chars).
-* Put longer detail in `--attach "<TEXT>"` inline; you cannot write files, so do not use `--attach @<PATH>` for new text.
+* Put longer detail in `--field notes="<MARKDOWN>"` inline; you cannot write files.
 * Read the item reports (`blast bb show`, `blast bb ref`) for the facts; do not write them from memory.
 * Whether closing is allowed at all is decided by your role instructions and the board, not by this skill.

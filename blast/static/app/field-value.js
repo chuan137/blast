@@ -2,14 +2,26 @@ import { html } from './html.js';
 import { RefChip, RefChips } from './file-link.js';
 import { fieldKind, isBodyField, isCompactField, isEmpty, isFileValue, renderInline, renderRich, showVal, tone } from './lib/index.js';
 
+const fieldLabel = (f) => f.name === 'test_stats' ? 'tests' : f.name;
+
+// A field saved under refs/ ({type: 'file', value, preview, chars}): its preview, then the link to the full text.
+export function StoredFile({ value, ctx }) {
+  return html`<div class="msg-stored">
+    ${value.preview ? html`<div class="msg-stored-preview" dangerouslySetInnerHTML=${{ __html: renderRich(value.preview) }}></div>` : null}
+    <${RefChips} refs=${[{ type: 'file', value: value.value }]} ctx=${ctx} />
+  </div>`;
+}
+
 export function FieldValue({ f, value, mode = 'compact', ctx }) {
   if (isEmpty(value)) return null;
-  // a union field's file variant ({type: 'file', value: 'refs/...'}): the link, never the file's text
   if (isFileValue(value)) {
-    const refs = [{ type: 'file', value: value.value }];
-    if (mode === 'full') return html`<${RefChips} refs=${refs} ctx=${ctx} />`;
+    if (mode === 'full') return html`<${StoredFile} value=${value} ctx=${ctx} />`;
     if (!isCompactField(f)) return null;
-    return html`<span class="msg-chip is-pr msg-field-ref" data-field=${f.name} title=${f.name}><${RefChip} r=${refs[0]} ctx=${ctx} /></span>`;
+    return html`<div class="msg-field-line is-stored" data-field=${f.name} title=${value.preview || value.value}>
+      <span class="msg-field-name">${fieldLabel(f)}:</span>
+      <span class="msg-field-preview" dangerouslySetInnerHTML=${{ __html: renderInline(String(value.preview || '').split(/\r?\n/)[0]) }}></span>
+      <span class="msg-field-ref"><${RefChip} r=${{ type: 'file', value: value.value }} ctx=${ctx} /></span>
+    </div>`;
   }
   const kind = fieldKind(f), text = showVal(value);
   if (kind === 'status') {
@@ -26,7 +38,7 @@ export function FieldValue({ f, value, mode = 'compact', ctx }) {
   if (mode === 'full') return html`<div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: renderRich(text) }}></div>`;
   if (!isCompactField(f)) return null;
   return html`<div class="msg-field-line" data-field=${f.name} title=${text}>
-    <span class="msg-field-name">${f.name === 'test_stats' ? 'tests' : f.name}:</span>
+    <span class="msg-field-name">${fieldLabel(f)}:</span>
     <span class="msg-field-preview" dangerouslySetInnerHTML=${{ __html: renderInline(text.split(/\r?\n/)[0]) }}></span>
   </div>`;
 }

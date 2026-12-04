@@ -159,7 +159,7 @@ implementer.form.values.tests = savedTests;
 const explorer = L.itemByKey(task, 'explorer'), savedFindings = explorer.form.values.findings;
 const union = [{ text: { len_lt: 200 } }, { file: { exists_in: 'refs' } }];  // FINDINGS_TYPE as the server serves it
 explorer.form.fields.find(f => f.name === 'findings').type = union;
-explorer.form.values.findings = { type: 'file', value: 'refs/tFields/findings.md' };
+explorer.form.values.findings = { type: 'file', value: 'refs/tFields/findings.md', preview: 'Stored findings preview.', chars: 900 };
 const explorerReport = task.turns[0].entries.find(e => e.action === 'REPORT' && e.item === 'explorer');
 explorerReport.form = { ...explorer.form.values };   // the REPORT record carries the form too
 await draw('explorer');
@@ -167,6 +167,7 @@ for (const [view, root] of [['main timeline', main], ['subthread', thread]]) {
   const link = root.querySelector('[data-field="findings"] .file-link');
   assert.ok(link, `a findings file value is a file link in the ${view}`);
   assert.equal(link.dataset.path, 'refs/tFields/findings.md');
+  assert.match(root.querySelector('[data-field="findings"]').textContent, /Stored findings preview\./, `the ${view} shows the preview`);
   assert.equal(root.querySelector('[data-field="findings"] .msg-text'), null, `the ${view} does not render the file as prose`);
 }
 main.querySelector('[data-field="findings"] .file-link').click();
@@ -177,7 +178,7 @@ assert.equal(main.querySelector('[data-field="findings"] .file-link'), null, 'a 
 delete explorerReport.form;
 explorer.form.values.findings = savedFindings;
 // right column: a file-typed value is a RefChip when collapsed (task Output, item Output, item Input), never JSON
-const fileRow = { kind: 'field', item: 'explorer', name: 'findings', value: { type: 'file', value: 'refs/tFields/findings.md' }, field: { name: 'findings' } };
+const fileRow = { kind: 'field', item: 'explorer', name: 'findings', value: { type: 'file', value: 'refs/tFields/findings.md', preview: 'Stored findings preview.' }, field: { name: 'findings' } };
 for (const [scope, openKey] of [['task Output', ''], ['item Output', 'explorer']]) {
   ui.renderRightTimeline(panel, { taskId: task.id, openKey, rows: [], context: [{ ...fileRow, locked: true }], outputs: [fileRow], onOpenFile: ctx.openFile });
   await tick();
@@ -188,6 +189,7 @@ for (const [scope, openKey] of [['task Output', ''], ['item Output', 'explorer']
     assert.ok(chip, `${scope} ${sel}: collapsed file value is a RefChip`);
     assert.equal(chip.dataset.path, 'refs/tFields/findings.md');
     assert.doesNotMatch(f.textContent, /\{|"type"/, `${scope} ${sel}: no JSON`);
+    assert.equal(f.querySelector('.rt-field-preview').textContent, 'Stored findings preview.', `${scope} ${sel}: preview`);
     chip.click();
     assert.equal(files.at(-1), 'refs/tFields/findings.md', `${scope} ${sel}: chip opens the file`);
     f.querySelector('button.rt-field-head').click();

@@ -21,9 +21,9 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from ..core import headline
 from ..core.blackboard import _reply_refs
-from ..core.common import summary_points, summary_title, xml_section
+from ..core.common import REPORT_SUMMARY_MAX_CHARS, summary_points, summary_title, xml_section
 from ..core.forms import ROLE, apply_form_defaults, locked_inputs, type_label
-from ..core.items import (BLOCKED, REPORT, observed_cursor, RETRY, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
+from ..core.items import (BLOCKED, DELEGATE, REPORT, observed_cursor, RETRY, YIELD, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return, handoff_return, is_planned_item)
 from ..core.delegation import container_of
 from ..core.runs import item_gits
@@ -105,8 +105,35 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             "items": items, "materials": materials, "changed": list(dict.fromkeys(changed)), "retry_note": note, "reply": reply,
             "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
             "total": task_total(gits),
-            "yielded": yielded, "form_inputs": _form_inputs(item, templates, form_defaults),
+            "yielded": yielded, **({"yield_info": _yield_info(task, item.key, yielded)} if yielded is not None else {}),
+            "reported": item.key in reports, "form_inputs": _form_inputs(item, templates, form_defaults),
             "form_outputs": _form_outputs(item, templates), "next": item.next}
+
+
+def _yield_info(task: Mapping[str, Any], key: str, yielded: Mapping[str, Any]) -> Dict[str, Any]:
+    """What a yield's return says about itself (``yield_lines``): the YIELD's ``id``; ``children``,
+    ``{child_key: {title, goal, choices}}`` of the returned children (``choices``: ``{field: options}``
+    of its choice fields); ``omitted``, whether some item under ``key`` has no result in the return
+    (a delegate of ``key`` is no sub-item it asked for; its ``delegated_for`` field is cleared once it
+    settles, so it is told by its DELEGATE record)."""
+    rec = next((r for r in reversed(list(task.get("entries") or []))
+                if r.get("action") == YIELD and r.get("item") == key), None) or {}
+    items = items_of(task.get("entries") or [])
+    delegates = {r.get("item") for r in task.get("entries") or []
+                 if r.get("action") == DELEGATE and r.get("delegated_for")}
+    children: Dict[str, Any] = {}
+    for k in yielded:
+        it = items.get(k)
+        if it is None:
+            continue
+        try:
+            schema = item_schema(it) or ()
+        except ValueError:
+            schema = ()
+        children[k] = {"title": it.title, "goal": it.goal,
+                       "choices": {f.name: list(f.options) for f in schema if f.options}}
+    omitted = any(it.parent == key and k not in yielded and k not in delegates for k, it in items.items())
+    return {"id": rec.get("id"), "children": children, "omitted": omitted}
 
 
 def _served_items(task: Mapping[str, Any], served: str, reports: Mapping[str, Any]) -> List[str]:
@@ -171,11 +198,34 @@ def tests_line(form: Any) -> Optional[str]:
     """``tests: refs/<task>/<key>.tests.json (N passed, ...)`` when the step's ``tests`` field cites a
     tests ref (``blast bb test run``), with its ``test_stats`` counts; None otherwise."""
     form = thaw(form) or {}
-    m = _TESTS_REF.search(form.get("tests") if isinstance(form.get("tests"), str) else "")
+    m = _TESTS_REF.search(_inline_text(form.get("tests")))
     if not m:
         return None
-    stats = form.get("test_stats")
-    return f"tests: {m.group(1)}" + (f" ({stats})" if isinstance(stats, str) and stats.strip() else "")
+    stats = _inline_text(form.get("test_stats"))
+    return f"tests: {m.group(1)}" + (f" ({stats})" if stats.strip() else "")
+
+
+def _is_file(value: Any) -> bool:
+    return isinstance(value, Mapping) and value.get("type") == "file" and isinstance(value.get("value"), str)
+
+
+def _inline_text(value: Any) -> str:
+    """A text field's value as the record holds it: the string, or a stored file's preview."""
+    if _is_file(value):
+        value = value.get("preview")
+    return value if isinstance(value, str) else ""
+
+
+def value_text(value: Any) -> str:
+    """A form value for a prompt: a stored file is its refs/ path (with its size and preview when it
+    has them), never its JSON."""
+    if _is_file(value):
+        if not value.get("preview"):
+            return value["value"]
+        return f"{value['value']} ({value.get('chars')} chars)\n{_indent(value['preview'], '  ')}"
+    if isinstance(value, list) and any(_is_file(x) for x in value):
+        return "\n".join(value_text(x) for x in value)
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
 
 def step_output_lines(out: Any, indent: str = "    ") -> List[str]:
@@ -194,9 +244,7 @@ def step_output_lines(out: Any, indent: str = "    ") -> List[str]:
     if t:
         lines.append(indent + t)
     for name, value in (out.get("form") or {}).items():  # the latest snapshot of its form
-        if isinstance(value, Mapping) and value.get("type") == "file" and isinstance(value.get("value"), str):
-            value = value["value"]  # a union field's file variant: the refs/ path, not its JSON
-        lines.append(_indent(f"{name}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}", indent))
+        lines.append(_indent(f"{name}: {value_text(value)}", indent))
     refs = [r for r in out.get("refs") or [] if isinstance(r, Mapping) and r.get("value") != out.get("report")]
     files = [r for r in refs if r.get("type") == "file"]   # attached docs (refs/<task>/<file>)
     if files:
@@ -441,21 +489,38 @@ def after_lines(after: Any) -> List[str]:
     return out
 
 
-def field_flag(f: Mapping[str, Any]) -> str:
-    """``--field NAME=<...>`` for one form field (choice: ``NAME=a|b``)."""
-    opts = f.get("options")
-    return f"--field {f['name']}=" + ("|".join(opts) if opts else '"<...>"')
+# The summary of an agent's REPORT, shown first among the fields of its form.
+SUMMARY_LINE = (f"- `summary` (text, required, at most {REPORT_SUMMARY_MAX_CHARS} chars): line 1 the title, "
+                "each further line one point.")
 
 
-def form_output_lines(form: Any, nxt: Any) -> List[str]:
-    """The fields this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4)."""
+def doc_example(form: Any) -> List[str]:
+    """The ``blast bb report --form -`` command for ``form``: a ``<summary>`` section, then one section per
+    required field (a choice shows its options as ``a|b``, a boolean ``true|false``). Delegated (role)
+    fields are the harness's."""
+    out = ["blast bb report --form - <<'EOF'", "<summary>", "<TITLE>", "- <POINT>", "</summary>"]
+    for f in thaw(form) or []:
+        if not f.get("required") or f.get("type") == ROLE:
+            continue
+        options = f.get("options") or (("true", "false") if f.get("type") == "boolean" else ())
+        out += [f"<{f['name']}>", "|".join(options) if options else "...", f"</{f['name']}>"]
+    return out + ["EOF"]
+
+
+def form_output_lines(form: Any, nxt: Any, document: bool = True) -> List[str]:
+    """The fields this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4).
+    ``document``: the run reports with ``--form -``; a director (False) passes its fields as arguments."""
     form, out = thaw(form) or [], []
+    delegated: List[Any] = []
+    fields: List[Any] = []
     if form:
         delegated = [f for f in form if f.get("type") == ROLE]
-        form = [f for f in form if f.get("type") != ROLE]
-        if form:
+        fields = [f for f in form if f.get("type") != ROLE]
+        if document:
+            out += ["Form outputs (one document on stdin of `blast bb report --form -`):", SUMMARY_LINE]
+        elif fields:
             out.append("Form outputs (`--field NAME=VALUE` on `blast bb report`):")
-        for f in form:
+        for f in fields:
             bits = [type_label(f.get("type", "text")), "required" if f.get("required") else "optional"]
             if f.get("options"):
                 bits.append("one of " + "/".join(f["options"]))
@@ -468,14 +533,20 @@ def form_output_lines(form: Any, nxt: Any) -> List[str]:
         for f in delegated:
             role = (f.get("value") or {}).get("role") or f.get("role")
             out.append(f"The harness delegates `{f['name']}` to {role} after you report: never pass it.")
+        if document:
+            out += ["Write one `<NAME>` ... `</NAME>` section per field, each tag alone on its line; the text between "
+                    "is taken as it is, and an optional field may be left out:", "```bash", *doc_example(fields), "```"]
     if nxt not in (None, "", {}):
         out.append(f"The creator prefilled next = {json.dumps(thaw(nxt), ensure_ascii=False)}: it applies when "
                    f"you report; you do not choose it.")
     return out
 
 
-END_TURN = ("End this turn as before: `blast bb report` (a new REPORT supersedes your earlier one), "
-            "`blast bb yield` for more children (`blast bb ask` for a person), or `blast bb report --blocked`.")
+def end_turn(reported: Any) -> str:
+    """The one sentence that closes a resumed worker's continuation turn; a superseding REPORT is
+    mentioned only when the item already filed one."""
+    return ("Finish with `blast bb report`" + (" (a new REPORT supersedes your earlier one)" if reported else "")
+            + ", `blast bb yield` for more sub-items, `blast bb ask` for a person, or `blast bb report --blocked`.")
 
 
 def expanded_lines(expanded: Any) -> List[str]:
@@ -498,8 +569,7 @@ def expanded_lines(expanded: Any) -> List[str]:
 def reply_lines(reply: Any, resumed: bool) -> List[str]:
     """A person's reply on the item, for the run that answers it (``item_work``'s ``reply``):
     replies written before it since the item's last run, the reply, what its tokens point at.
-    Resumed, the session knows the item and its question: only the reply and how to end the
-    turn. Fresh, a section of the worker prompt, with the question the reply answers."""
+    Resumed, the session knows the item and its question: only the reply. Fresh, a section of the worker prompt, with the question the reply answers."""
     reply = thaw(reply)
     if not reply or not reply.get("text"):
         return []
@@ -531,35 +601,49 @@ def reply_lines(reply: Any, resumed: bool) -> List[str]:
         out.append(f"A person replied on this item after its earlier runs{who} (this is a new session):")
     else:
         out.append(f"A person added to the item's brief{who}:")
-    out += ["", str(reply["text"]), ""]
+    out += ["", str(reply["text"])]
     points = expanded_lines(reply.get("expanded"))
     if points:
-        out += points + [""]
-    out.append(END_TURN if resumed else "Take this into account in the item's work.")
+        out += [""] + points
+    if not resumed:
+        out += ["", "Take this into account in the item's work."]
     return out
 
 
-def yield_lines(yielded: Mapping[str, Any], resumed: bool) -> List[str]:
-    """The return of a ``yield`` (``core.items.yield_return``): the results of the children that
-    ended the branch, ``{child_key: {summary, refs, form}}``, for the item that yielded them. Resumed, the session knows
-    the item and what it asked for; fresh, it is told it yielded earlier."""
-    has_declined = any(isinstance(v, Mapping) and v.get("declined") for v in (yielded or {}).values())
-    out = ["The items you yielded are finished." if resumed else
-           "You yielded sub-items earlier in this item and they are finished; you have not worked on it in this session.",
-           "What the branch returned, as {child key: {summary, refs, form}} (only the children that ended the branch; "
-           "its intermediate and dropped items are left out):", "",
-           json.dumps(yielded, indent=2, ensure_ascii=False) if yielded else "(nothing: no child ended the branch)", ""]
-    if has_declined:
-        out += ["Items marked \"declined\": true were explicitly declined by the person — do NOT re-ask those questions. "
-                "Proceed using your best judgment and recommended defaults (honoring any note in summary), or report/park clearly if you cannot continue.", ""]
-    if any(isinstance(v, Mapping) and v.get("blocked") for v in (yielded or {}).values()):
-        out += ["Items marked \"blocked\": true could not be completed (reason = why): do that work yourself within "
-                "your role, or report `--blocked`.", ""]
-    if any(isinstance(v, Mapping) and v.get("dropped") for v in (yielded or {}).values()):
-        out += ["Items marked \"dropped\": true were dropped by the person (summary = their reason): they do not want that "
+def yield_lines(yielded: Mapping[str, Any], resumed: bool,
+                info: Optional[Mapping[str, Any]] = None) -> List[str]:
+    """The return of a ``yield`` (``core.items.yield_return``), for the item that yielded: by child key,
+    each result ``{summary, refs, form}`` under the child's title (``info``: ``_yield_info``). Resumed,
+    the session knows what it asked for; fresh, it is told it yielded earlier and each child also
+    carries its goal and its choice fields' options."""
+    yielded, info = thaw(yielded) or {}, thaw(info) or {}
+    children = info.get("children") or {}
+    shown: Dict[str, Any] = {}
+    for key, result in yielded.items():
+        child = children.get(key) or {}
+        head = {"title": child["title"]} if child.get("title") else {}
+        if not resumed:
+            head.update({k: child[k] for k in ("goal", "choices") if child.get(k)})
+        shown[key] = {**head, **result}
+    yid = f" ({info['id']})" if info.get("id") else ""
+    out = [f"Your yield{yid} is done. Results by child key:" if resumed else
+           f"Earlier in this item, in a session you do not have, you yielded sub-items{yid}. They are done. "
+           "Results by child key:", "",
+           json.dumps(shown, indent=2, ensure_ascii=False) if shown else "(none: no sub-item returned a result)"]
+    if info.get("omitted"):
+        out += ["", "Not listed: intermediate steps of a sub-item's chain, and sub-items dropped other than by a person."]
+    if any(isinstance(v, Mapping) and v.get("declined") for v in yielded.values()):
+        out += ["", "Items marked \"declined\": true were explicitly declined by the person — do NOT re-ask those questions. "
+                "Proceed using your best judgment and recommended defaults (honoring any note in summary), or report/park clearly if you cannot continue."]
+    if any(isinstance(v, Mapping) and v.get("blocked") for v in yielded.values()):
+        out += ["", "Items marked \"blocked\": true could not be completed (reason = why): do that work yourself within "
+                "your role, or report `--blocked`."]
+    if any(isinstance(v, Mapping) and v.get("dropped") for v in yielded.values()):
+        out += ["", "Items marked \"dropped\": true were dropped by the person (summary = their reason): they do not want that "
                 "decision made or that work done now. Do NOT proceed with it, re-ask it or use the recommended default: "
-                "report that you stopped, and wait for the person's next message.", ""]
-    out.append(END_TURN if resumed else "Take this into account in the item's work.")
+                "report that you stopped, and wait for the person's next message."]
+    if not resumed:
+        out += ["", "Take this into account in the item's work."]
     return out
 
 
@@ -571,12 +655,10 @@ def form_input_lines(inputs: Any) -> List[str]:
     out = ["Form inputs (locked):"]
     for f in inputs:
         v = f.get("value")
-        if isinstance(v, list):
+        if isinstance(v, list) and not any(_is_file(x) for x in v):
             text = ", ".join(str(x) for x in v)
-        elif isinstance(v, str):
-            text = v
         else:
-            text = json.dumps(v, ensure_ascii=False)
+            text = value_text(v)  # a stored file: its path, size and preview
         first, sep, rest = text.partition("\n")
         label = f" — {f['label']}" if f.get("label") else ""
         if sep:  # a multi-line value goes under its name and label, indented
@@ -586,16 +668,12 @@ def form_input_lines(inputs: Any) -> List[str]:
     return out
 
 
-def _form_blocks(work: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[str], List[str]]:
     """``<form_inputs>`` and ``<form_outputs>`` of a run's first prompt, each [] when empty."""
     inputs = form_input_lines(work.get("form_inputs"))
-    outputs = form_output_lines(work.get("form_outputs"), work.get("next"))
+    outputs = form_output_lines(work.get("form_outputs"), work.get("next"), document)
     return ([xml_section("form_inputs", inputs, untrusted=True)] if inputs else [],
             [xml_section("form_outputs", outputs)] if outputs else [])
-
-
-def _strip_end_turn(lines: List[str]) -> List[str]:
-    return lines[:-1] if lines and lines[-1] == END_TURN else lines
 
 
 def handoff_lines(handoff: Any, after: Any, delegated: Any) -> List[str]:
@@ -615,24 +693,24 @@ def handoff_lines(handoff: Any, after: Any, delegated: Any) -> List[str]:
     return out
 
 
-def _continuation_blocks(yielded: Any, reply: Any, *, include_end: bool = True,
-                         handoff: Optional[List[str]] = None) -> List[str]:
-    """XML-wrapped blocks for a resumed continuation turn: ``<yield_return>``, ``<person_reply>``,
-    and (when ``include_end``) ``<turn_action>``."""
-    yielded = thaw(yielded)
-    reply = thaw(reply)
-    blocks: List[str] = []
+def _continuation_blocks(work: Mapping[str, Any], *, handoff: Optional[List[str]] = None,
+                         closing: Optional[str] = None) -> List[str]:
+    """XML-wrapped blocks for a resumed continuation turn: ``<handoff_return>``, ``<yield_return>`` and
+    ``<person_reply>``, each when present; ``closing`` is the last line of the last block."""
+    yielded = thaw(work.get("yielded"))
+    reply = thaw(work.get("reply"))
+    parts: List[Tuple[str, List[str]]] = []
     if handoff:
-        blocks.append(xml_section("handoff_return", handoff, untrusted=True))
+        parts.append(("handoff_return", list(handoff)))
     if yielded is not None:
-        blocks.append(xml_section("yield_return", _strip_end_turn(yield_lines(yielded, True)), untrusted=True))
+        parts.append(("yield_return", yield_lines(yielded, True, work.get("yield_info"))))
     if reply and reply.get("pending") and reply.get("ran"):
         given = reply_lines(reply, True)
         if given:
-            blocks.append(xml_section("person_reply", _strip_end_turn(given), untrusted=True))
-    if blocks and include_end:
-        blocks.append(xml_section("turn_action", END_TURN))
-    return blocks
+            parts.append(("person_reply", given))
+    if parts and closing:
+        parts[-1][1].extend(["", closing])
+    return [xml_section(tag, lines, untrusted=True) for tag, lines in parts]
 
 
 def worker_prompt(ctx: RunContext) -> str:
@@ -645,7 +723,7 @@ def worker_prompt(ctx: RunContext) -> str:
     handoff = (handoff_lines(work.get("handoff"), work.get("after"), work.get("delegated"))
                if work.get("handoff") is not None else None)
     if ctx.resume:
-        cont = _continuation_blocks(yielded, reply, handoff=handoff)
+        cont = _continuation_blocks(work, handoff=handoff, closing=end_turn(work.get("reported")))
         if cont:
             return "\n\n".join(cont)
     blocks = [xml_section("task_context", task_lines(ctx.task, work.get("task") or {}), untrusted=True)]
@@ -665,7 +743,7 @@ def worker_prompt(ctx: RunContext) -> str:
     if given:
         blocks.append(xml_section("person_reply", given, untrusted=True))
     if yielded is not None:
-        blocks.append(xml_section("yield_return", yield_lines(yielded, False), untrusted=True))
+        blocks.append(xml_section("yield_return", yield_lines(yielded, False, work.get("yield_info")), untrusted=True))
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
                                               title=work.get("title") or "", details="\n\n".join(blocks))
 
@@ -868,9 +946,9 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
     resumed = bool(ctx.resume and reply.get("ran"))
     yielded = thaw(work.get("yielded"))
     if resumed:
-        blocks = _continuation_blocks(yielded, reply, include_end=False)
+        blocks = _continuation_blocks(work)
         if not blocks:
-            blocks = [xml_section("person_reply", _strip_end_turn(reply_lines(reply, True)), untrusted=True)]
+            blocks = [xml_section("person_reply", reply_lines(reply, True), untrusted=True)]
         changed = [k for k in thaw(work.get("changed") or [])]
         by_key = {it.get("key"): it for it in items}
         delta = [by_key[k] for k in changed if k in by_key]
@@ -902,10 +980,10 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
     ml = material_lines(work.get("materials"))
     if ml:
         blocks.append(xml_section("decision_materials", ml, untrusted=True))
-    inputs, outputs = _form_blocks(work)
+    inputs, outputs = _form_blocks(work, document=False)
     blocks += inputs + outputs
     if yielded is not None:
-        blocks.append(xml_section("yield_return", yield_lines(yielded, False), untrusted=True))
+        blocks.append(xml_section("yield_return", yield_lines(yielded, False, work.get("yield_info")), untrusted=True))
     return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, kind="message",
                                                          details="\n\n".join(blocks), required=_ANSWER)
 
@@ -957,15 +1035,15 @@ def director_prompt(ctx: RunContext) -> str:
     ml = material_lines(work.get("materials"))
     if ml:
         blocks.append(xml_section("decision_materials", ml, untrusted=True))
-    inputs, outputs = _form_blocks(work)
+    inputs, outputs = _form_blocks(work, document=False)
     blocks += inputs + outputs
     required = _FINAL if final else _REPORT.get(kind, _REPORT["drained"])
     return read_prompt("planner", "plan_task.md").format(
         task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n\n".join(blocks), required=required)
 
 
-__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "field_flag", "form_input_lines", "form_output_lines",
+__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "form_input_lines", "form_output_lines",
            "declaration_lines", "decision_materials", "material_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
-           "summary_lines",
+           "summary_lines", "doc_example", "value_text",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",
            "task_lines", "task_total", "thaw", "total_line", "worker_prompt", "worker_system", "xml_section"]

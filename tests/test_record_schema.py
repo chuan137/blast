@@ -161,13 +161,12 @@ def test_declare_and_report_write_the_declaration_points_and_typed_refs(run, eng
     note.write_text("11.8 MB\n")
     code, _, err = run("bb", "report", "t1", "--summary", "LRU fits: 11.8 MB RSS", "--point", "measured on the trace",
                        "--point", "ARC is 2 MB more", "--ref", "commit:c053ee5", "--ref", "follow-up:t46",
-                       "--attach", f"@{note}", "--field", "findings=11.8 MB", "--item", "rss")
+                       "--ref", str(note), "--field", "findings=11.8 MB", "--item", "rss")
     assert code == 0, err
     rep = _last(engine, "REPORT")
     assert rep["summary"] == {"title": "LRU fits: 11.8 MB RSS", "points": ["measured on the trace", "ARC is 2 MB more"]}
     assert rep["refs"][:2] == [{"type": "commit", "value": "c053ee5"}, {"type": "task", "value": "t46", "relation": "follow-up"}]
-    assert rep["refs"][2]["type"] == "file" and rep["refs"][2]["value"].startswith("refs/t1/")
-    assert (engine.refs_dir("t1") / rep["refs"][2]["value"].split("/", 2)[2]).read_text() == "11.8 MB\n"
+    assert rep["refs"][2] == {"type": "file", "value": str(note)}
 
 
 def test_a_multi_line_summary_splits_and_a_long_title_is_refused(run, engine):

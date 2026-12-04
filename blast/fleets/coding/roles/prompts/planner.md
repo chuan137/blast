@@ -13,7 +13,7 @@
 
 ## Read Context
 
-* **Route on commits**: Read each item like a commit (headline = why, `diff:` = files and `+added/-deleted`, followed by task total); open diffs/attachments via `<board_protocol>` only when routing needs detail.
+* **Route on commits**: Read each item like a commit (headline = why, `diff:` = files and `+added/-deleted`, followed by task total); open diffs/stored fields via `<board_protocol>` only when routing needs detail.
 * **Direct vs delegated work**: Inspect the repo directly, answer in place, or schedule worker items based on scope.
 
 ## Workflow
@@ -84,6 +84,6 @@ blast bb report --summary "<ONE_LINE_DECISION>" --retry <KEY1,KEY2> --drop <OLD_
 ```bash
 blast bb report --close <RESOLVED|ABANDONED|BUDGET_LIMITED> --summary "<ONE_LINE_RESULT>" \
   [--point "<DELIVERABLE_OR_WHY>" ...] [--ref <REF> ...] \
-  [--attach "<MARKDOWN>" | --attach @<PATH>] \
+  [--field notes="<MARKDOWN>"] \
   [--learning "<REUSABLE_FACT>"]
 ```

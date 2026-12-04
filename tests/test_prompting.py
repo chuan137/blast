@@ -117,6 +117,9 @@ def test_form_output_lines_render_fields_and_prefilled_next_without_report_skele
     assert "Form outputs" in text and "prefilled next =" in text
     assert "`verdict` (choice, required, one of pass/fail)" in text and "`findings` (text, optional)" in text
     assert "Report skeleton" not in text and "leave them out of the summary" not in text
+    assert text.index("`summary` (text, required, at most 300 chars)") < text.index("`verdict`")
+    assert "blast bb report --form - <<'EOF'\n<summary>" in text and "<verdict>\npass|fail\n</verdict>" in text
+    assert "<findings>" not in text  # the example holds the required fields only
 
 
 def test_a_zero_field_form_with_no_next_renders_no_form_lines():
@@ -138,7 +141,7 @@ def test_upstream_results_and_yield_returns_share_one_shape():
     shape = {"summary": {"title": "Found.", "points": []}, "refs": [{"type": "record", "value": "t1.1"}],
              "form": {"findings": "f"}}
     assert item_result(t, "a") == shape and branch_returns(t, "c") == {"a": shape}
-    assert "{child key: {summary, refs, form}}" in "\n".join(yield_lines(branch_returns(t, "c"), True))
+    assert "Results by child key:" in "\n".join(yield_lines(branch_returns(t, "c"), True))
 
 
 # -- planner reply turns (docs/design/interactive-planner.md §4) -------------------------------------
@@ -218,3 +221,83 @@ def test_tests_line_sits_beside_diff_and_needs_a_tests_ref():
            "git": {"files": ["a"], "added": 1, "deleted": 0, "diff_ref": "refs/t1/impl.diff"}}
     lines = step_output_lines(out)
     assert lines[1].startswith("    diff: ") and lines[2] == "    tests: refs/t1/impl.tests.json (3 passed, 0 failed)"
+
+
+def test_stored_file_values_show_their_preview_and_keep_the_tests_line():
+    form = {"tests": {"type": "file", "value": "refs/t1/a-1-tests.md", "chars": 400,
+                      "preview": "ran it\ntests: refs/t1/impl.tests.json"},
+            "test_stats": "3 passed"}
+    assert _tests_line(form) == "tests: refs/t1/impl.tests.json (3 passed)"
+    out = "\n".join(step_output_lines({"summary": {"title": "s", "points": []}, "form": form}))
+    assert "tests: refs/t1/a-1-tests.md (400 chars)" in out and "      ran it" in out
+
+
+def test_a_stored_field_shows_its_path_and_preview():
+    value = {"type": "file", "value": "refs/t1/a-1-findings.md", "preview": "First paragraph.", "chars": 900}
+    lines = step_output_lines({"summary": {"title": "s", "points": []}, "form": {"findings": value}})
+    assert "\n".join(lines) == "    s\n    findings: refs/t1/a-1-findings.md (900 chars)\n      First paragraph."
+
+
+# -- resumed and fresh continuation turns ----------------------------------------------------
+
+def _continuing(e, resume, reported, handoff):
+    """The prompt of an implementer item that yielded ``impl/try`` and was replied to; ``handoff``:
+    it is also handed a delegate's verdict."""
+    from pathlib import Path
+
+    from blast.agents.prompting import worker_prompt
+    from blast.agents.runner import RunContext
+    e.declare_task(None, title="Pick a cache")
+    e.add_items("t1", [Item("impl", "Swap the cache", "implementer")], roles=ROLES)
+    work = item_work(items_of(e.get_blackboard_state()["tasks"]["t1"]["entries"])["impl"],
+                     e.get_blackboard_state()["tasks"]["t1"])
+    work.update(
+        reported=reported,
+        yielded={"impl/try": {"summary": {"title": "Tried.", "points": []}, "refs": [], "form": {}}},
+        yield_info={"id": "t1.9", "omitted": False, "children": {
+            "impl/try": {"title": "Try LRU", "goal": "Measure it.", "choices": {"verdict": ["pass", "fail"]}}}},
+        reply={"text": "Keep going.", "pending": True, "ran": True},
+        handoff={"impl/review": {"form": {"findings": "bug"}}} if handoff else None)
+    return worker_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="implementer", author="a",
+                                    cwd="/c", work=work, session_id="sid", resume=resume, item="impl"))
+
+
+@pytest.mark.parametrize("resume", [True, False])
+@pytest.mark.parametrize("reported", [True, False])
+@pytest.mark.parametrize("handoff", [True, False])
+def test_continuation_prompts(e, resume, reported, handoff):
+    out = _continuing(e, resume, reported, handoff)
+    assert "<turn_action>" not in out and '"title": "Try LRU"' in out and "Keep going." in out
+    assert ("<handoff_return>" in out) == handoff
+    assert ("Measure it." in out) == (not resume) and ('"choices"' in out) == (not resume)
+    assert ("Your yield (t1.9) is done." in out) == resume
+    assert out.count("Finish with `blast bb report`") == int(resume)
+    assert ("a new REPORT supersedes" in out) == (resume and reported)
+    assert ("Pick a cache" in out) == (not resume)
+    if resume:  # the closing sentence is the last line of the last block
+        assert out.splitlines()[-2].startswith("Finish with") and out.endswith("</person_reply>")
+
+
+def test_a_resumed_handoff_alone_ends_with_the_closing_sentence():
+    from blast.agents.prompting import _continuation_blocks, end_turn
+    (block,) = _continuation_blocks({}, handoff=["Fix it."], closing=end_turn(True))
+    assert block.splitlines()[0].startswith("<handoff_return") and block.splitlines()[-2] == end_turn(True)
+
+
+def test_yield_lines_keeps_the_declined_blocked_and_dropped_paragraphs():
+    from blast.agents.prompting import yield_lines
+    text = "\n".join(yield_lines({"a": {"declined": True}, "b": {"blocked": True}, "c": {"dropped": True}}, True,
+                                 {"omitted": True}))
+    assert all(s in text for s in ('"declined": true', '"blocked": true', '"dropped": true', "Not listed:"))
+
+
+def test_yield_info_names_the_returned_children_and_does_not_count_a_delegate_as_omitted():
+    from blast.agents.prompting import _yield_info
+    from fakes import patches_for
+    entries = [{"id": "t1.1", "action": "ITEM", "key": "c", "title": "c", "role": None},
+               {"id": "t1.2", "action": "ITEM", "key": "a", "title": "Try it", "role": "explorer", "parent": "c",
+                "goal": "Measure."}]
+    t = {"entries": entries, "patches": patches_for(entries)}
+    info = _yield_info(t, "c", {"a": {}})
+    assert info["children"]["a"]["title"] == "Try it" and info["children"]["a"]["goal"] == "Measure."
+    assert info["omitted"] is False and _yield_info(t, "c", {})["omitted"] is True

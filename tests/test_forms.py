@@ -5,10 +5,12 @@ import re
 import pytest
 
 from blast.core.common import expand_record
-from blast.core.forms import (
+from blast.core.forms import (parse_form_doc,
+    
     BUILTIN_TEMPLATES, SHARED_FIELDS, Field, FormRejected, Template, apply_form_defaults, apply_template_diff,
     diff_template, get_template,
     RESERVED_FIELDS, check_reserved, load_templates, parse_template_id, resolve_next_value, type_label, validate_form,
+    file_value, preview_of, text_too_long,
 )
 from blast.core.items import Item
 
@@ -45,7 +47,8 @@ def test_builtin_templates_hold_role_fields_only():
     assert set(BUILTIN_TEMPLATES) == {"planner", "explorer", "implementer", "reviewer", "chair", "discussant", "human"}
     for t in BUILTIN_TEMPLATES.values():
         assert t.version == 1 and not set(RESERVED_FIELDS) & {f.name for f in t.fields}
-    assert BUILTIN_TEMPLATES["planner"].fields == SHARED_FIELDS and BUILTIN_TEMPLATES["human"].fields == ()
+    assert BUILTIN_TEMPLATES["planner"].fields[1:] == SHARED_FIELDS and BUILTIN_TEMPLATES["human"].fields == ()
+    assert BUILTIN_TEMPLATES["planner"].fields[0].name == "notes"
     assert BUILTIN_TEMPLATES["reviewer"].id == "reviewer@1"
     assert BUILTIN_TEMPLATES["reviewer"].field("verdict").options == ("pass", "fail")
     assert BUILTIN_TEMPLATES["explorer"].field("findings").required
@@ -107,8 +110,29 @@ def test_diff_accepts_plain_dicts_and_tracks_options():
         "pass", "fail", "partial")
 
 
+def test_form_doc_takes_each_section_as_written():
+    body = "## Title\n\n- a < b && c &lt; d\n- List<str>, refs/<task>/x\n```\n  <notes>\n</summary>\n```"
+    doc = f"\n<findings>\n\n{body}\n\n</findings>  \n\n<notes>\n</notes>\n<summary>\nOne.\n</summary>"
+    assert parse_form_doc(doc, ["summary", "findings", "notes"]) == {"findings": body, "summary": "One."}
+
+
+@pytest.mark.parametrize("doc, message", [
+    ("<findigns>\nx\n</findigns>", "unknown tag <findigns>"),
+    ("<findings>\nx\n</findings>\n<note>\ny\n</note>", "line 4: unknown tag <note>"),
+    ("hello\n<findings>\nx\n</findings>", "line 1: text outside"),
+    ("<findings>x</findings>", "unknown tag|text outside"),
+    ("<findings>\nx\n</finding>", "no closing </findings>"),
+    ("<findings>\nx\n</findings>\n<findings>\ny\n</findings>", "written twice"),
+    ("<findings>\nx\n</findings>\ny\n</findings>", "line 4: text outside"),
+    ("\n", "no field section"),
+])
+def test_form_doc_refuses_what_it_would_have_to_guess(doc, message):
+    with pytest.raises(ValueError, match=message):
+        parse_form_doc(doc, ["findings", "notes"])
+
+
 def test_reserved_record_fields_are_refused_with_a_hint():
-    for name, hint in (("goal", "item goal"), ("summary", "--summary"), ("refs", "--attach")):
+    for name, hint in (("goal", "item goal"), ("summary", "--summary"), ("refs", "--ref")):
         with pytest.raises(ValueError, match=hint):
             check_reserved([Field("ok"), {"name": name}])
         with pytest.raises(ValueError, match=name):
@@ -442,3 +466,27 @@ from blast.core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS
 assert BUILTIN_TEMPLATES["reviewer"].fields[-2:] == SHARED_FIELDS
 """
     subprocess.run([sys.executable, "-c", code], check=True, cwd=Path(__file__).parent.parent)
+
+
+def test_text_takes_a_stored_file_that_exists():
+    schema = [Field("body")]
+    value = file_value("refs/t1/a.md", "x" * 400)
+    assert value["chars"] == 400 and len(value["preview"]) == 200
+    assert validate_form(schema, {"body": value}, filler="agent", file_exists=lambda p: True)[0]["body"] == value
+    for bad, exists in ((value, False), (file_value("docs/a.md"), True)):
+        with pytest.raises(FormRejected):
+            validate_form(schema, {"body": bad}, filler="agent", file_exists=lambda p: exists)
+
+
+def test_preview_is_the_first_paragraph_and_keeps_a_cut_tests_ref():
+    cite = "tests: refs/t1/impl.tests.json"
+    assert preview_of("one\n\ntwo") == "one"
+    assert preview_of("y" * 300 + "\n" + cite).endswith("\n" + cite)
+
+
+def test_only_text_that_may_be_a_file_is_stored_as_one():
+    union = Field.from_dict({"name": "f", "type": [{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]})
+    assert text_too_long(union, "x" * 200) and not text_too_long(union, "x" * 199)
+    assert text_too_long(Field("f"), "x" * 301) and not text_too_long(Field("f"), "x" * 300)
+    assert not text_too_long(Field("lang"), "x" * 301) and not text_too_long(Field("f", "ref"), "x" * 301)
+    assert validate_form([union], {"f": "x" * 250}, filler="agent", spill=True)[0]["f"] == "x" * 250

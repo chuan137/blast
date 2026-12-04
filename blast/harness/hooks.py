@@ -38,15 +38,16 @@ def _yielded(t: Dict[str, Any], key: str) -> bool:
     return any(v.get("parent") == key and stored_state(v) not in ("done", "dropped") for v in items.values())
 
 
-def _required_flags(item: Any, templates: Optional[Mapping[str, Any]] = None) -> str:
-    """`` --field NAME=...`` for each required agent field of the item's form (from its resolved schema)."""
-    from ..agents.prompting import field_flag
+def _report_command(item: Any, templates: Optional[Mapping[str, Any]] = None) -> str:
+    """The ``blast bb report --form -`` document the item owes, with its required agent fields (from its
+    resolved schema)."""
+    from ..agents.prompting import doc_example
     try:
         fields = item_schema(item, templates) or ()
     except ValueError:
-        return ""
-    return "".join(" " + field_flag(f.to_dict()) for f in fields
-                   if f.fill == "agent" and f.required and f.name not in RESERVED_FIELDS)
+        fields = ()
+    return "\n".join(doc_example([f.to_dict() for f in fields
+                                  if f.fill == "agent" and f.required and f.name not in RESERVED_FIELDS]))
 
 
 def item_owed(t: Dict[str, Any], task: str, key: str,
@@ -71,9 +72,10 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
         ends = ("`blast bb report --summary \"TITLE\" [--point \"...\"]` with `--items '[...]'`, `--retry KEY` or "
                 "`--close STATUS` (or `blast bb report --blocked --reason \"...\"` if you cannot decide)")
     else:
-        ends = (f"`blast bb report --summary \"TITLE\" [--point \"...\"]{_required_flags(item, templates)}` when its success criterion is met (the diff is recorded for you), or "
+        ends = ("the report below when its success criterion is met (the diff is recorded for you), or "
                 "`blast bb yield` (or `blast bb ask \"...\"` for a person) when the form needs other results first, or "
-                "`blast bb report --blocked --reason \"...\"` when it cannot be met")
+                "`blast bb report --blocked --reason \"...\"` when it cannot be met.\n" + _report_command(item, templates))
+        return f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}"
     return f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}."
 
 

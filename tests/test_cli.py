@@ -342,13 +342,12 @@ def _plan(engine, *keys):
 def test_worker_report_ends_its_item(run, engine):
     _items_task(engine, Item("a", "Measure A", "explorer"), Item("b", "Use A", "explorer", after=("a",)))
     code, out, err = run("bb", "report", "--summary", "A uses 12 MB.", "--field", "findings=12 MB RSS",
-                         "--attach", "the numbers", item="a")
+                         "--field", "notes=the numbers", item="a")
     assert code == 0, err
     rep = _entries(engine)[-1]
     assert rep["action"] == "REPORT" and rep["item"] == "a" and "step" not in rep and "plan" not in rep
     assert rep["form"]["findings"] == "12 MB RSS"
-    assert rep["refs"] == [{"type": "file", "value": f"refs/t1/{rep['id']}-handoff.md"}]
-    assert engine.resolve_ref_path(rep["refs"][0]["value"]).read_text() == "the numbers\n"
+    assert rep["form"]["notes"] == "the numbers" and not rep["refs"]
     assert f"recorded {rep['id']}" in out and "next: item a is done: its run is over" in out
     assert _state(engine, "a") == "done" and _state(engine, "b") == "ready"  # the dependant starts at once
     code, _, err = run("bb", "report", "--summary", "Again.", "--field", "findings=again", item="a")
@@ -497,9 +496,9 @@ def test_director_report_validation_errors_write_nothing(run, engine, args, code
     assert not list(engine.refs_dir("t1").glob("*")) if engine.refs_dir("t1").exists() else True
 
 
-def test_director_report_attachment_is_removed_when_refused(run, engine):
+def test_director_report_long_notes_are_removed_when_refused(run, engine):
     _items_task(engine)
-    code, _, err = run("bb", "report", "--summary", "Plan.", "--attach", "my analysis",
+    code, _, err = run("bb", "report", "--summary", "Plan.", "--field", "notes=" + "n" * 301,
                        "--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["x"]}]', item=PLANNER_KEY)
     assert code == 3 and "unknown item 'x'" in err
     assert not engine.refs_dir("t1").exists() or not list(engine.refs_dir("t1").glob("*"))
@@ -533,7 +532,7 @@ def test_show_a_worker_item(run, engine):
                      goal="compare with A", constraints=("a table",),
                      refs=({"type": "task", "value": "t2", "relation": "follow-up"},)))
     run("bb", "report", "--summary", "A uses 12 MB.\n\nMeasured with bench/rss.py.",
-        "--field", "findings=12 MB", "--attach", "log", item="a")
+        "--field", "findings=12 MB", "--ref", "docs/log.md", item="a")
     rep = next(e for e in _entries(engine) if e["action"] == "REPORT")
     code, out, err = run("bb", "show", item="b")
     assert code == 0, err
@@ -542,7 +541,7 @@ def test_show_a_worker_item(run, engine):
     assert "Goal:\n  compare with A\nConstraints:\n- a table\nRefs" in out and "- t2 (task, follow-up)" in out
     assert f"- `a` (REPORT {rep['id']}):\n" in out
     assert "    A uses 12 MB.\n    - Measured with bench/rss.py.\n    lang: en\n    findings: 12 MB\n    output_lang: en\n" in out
-    assert f"    handoff: refs/t1/{rep['id']}-handoff.md\n" in out
+    assert "docs/log.md" in out
     assert "    diff:" not in out   # the step changed no file: no diff line
     assert "next: end item b: blast bb report --summary" in out
     assert "why:" not in out and "PLAN" not in out
@@ -1113,7 +1112,7 @@ def test_reply_is_accepted_on_any_open_item_and_takes_fresh(run, engine):
     run("bb", "report", "--blocked", "--reason", "x", item="c")
     assert run("bb", "reply", "t1/c", "--summary", "Try again.")[0] == 0   # blocked
     assert _state(engine, "c") == "ready"
-    run("bb", "report", "--summary", "ok", "--attach", "h", item="c")
+    run("bb", "report", "--summary", "ok", "--field", "findings=h", item="c")
     assert run("bb", "reply", "t1/c", "--summary", "One more thing.")[0] == 0   # done
     assert _state(engine, "c") == "ready"
     engine.drop_items("t1", ["b"], "no")
@@ -1443,25 +1442,6 @@ def test_add_and_director_items_enforce_forms_and_accept_form_fields(run, engine
         run("bb", "report", "--summary", "Ok.", "--verdict", "ENDORSE", item="rev")
 
 
-def test_attach_accepts_inline_text_and_at_prefixed_files(run, engine, tmp_path):
-    _form_task(engine, Item("a", "Work", "explorer", next="done"))
-    log = tmp_path / "bench.log"
-    log.write_text("ok 10ms\n", encoding="utf-8")
-    # missing @file is rejected before writing
-    code, _, err = run("bb", "report", "--summary", "Done.", "--field", "findings=ok",
-                       "--attach", f"@{tmp_path / 'missing.log'}", item="a")
-    assert code != 0 and "no such file" in err
-    # @file attaches the file and plain string attaches inline markdown
-    code, _, err = run("bb", "report", "--summary", "Done.", "--field", "findings=ok",
-                       "--attach", f"@{log}", "--attach", "### Notes\n- **Checked** — all good.", item="a")
-    assert code == 0, err
-    rep = [e for e in _entries(engine) if e.get("action") == "REPORT"][-1]
-    assert len(rep["refs"]) == 2
-    assert all(r["type"] == "file" for r in rep["refs"]) and any(r["value"].endswith(".log") for r in rep["refs"])
-    md_ref = next(r["value"] for r in rep["refs"] if r["value"].endswith("-handoff.md"))
-    assert "### Notes" in engine.resolve_ref_path(md_ref).read_text(encoding="utf-8")
-
-
 def test_yield_hands_children_to_the_harness_and_ask_is_a_human_child(run, engine):
     _form_task(engine, Item("w", "Work", "explorer", next="done"))
     code, out, err = run("bb", "yield", "--items", json.dumps([{"key": "c", "title": "Try B", "role": "explorer"}]), item="w")
@@ -1486,18 +1466,17 @@ def test_reply_mode_comment_discusses_and_reject_blocks(run, engine):
     assert _state(engine, "q") == "blocked"
 
 
-def test_report_has_no_handoff_flag_and_attach_is_the_one_attachment_path(run, engine):
+def test_report_has_no_handoff_flag_and_an_old_handoff_ref_still_shows(run, engine):
     """--handoff is gone (docs/design/step-outputs-and-diff.md): argparse refuses it and writes nothing;
-    --attach saves inline text as the REPORT's handoff ref, and an old record's handoff ref still shows."""
+    an old record's handoff ref still shows."""
     _items_task(engine, Item("a", "Measure A", "explorer"), Item("b", "Use A", "explorer", after=("a",)))
     before = engine.board_file("t1").read_bytes()
     with pytest.raises(SystemExit):
         run("bb", "report", "--summary", "A.", "--field", "findings=x", "--handoff", "notes", item="a")
     assert engine.board_file("t1").read_bytes() == before
-    code, _, err = run("bb", "report", "--summary", "A.", "--field", "findings=x", "--attach", "notes", item="a")
-    assert code == 0, err
+    engine.report_item("t1", "a", "A.", roles=ROLES, form={"findings": "x", "lang": "en", "output_lang": "en"},
+                       before_write=lambda eid: [{"type": "file", "value": f"refs/t1/{eid}-handoff.md"}])
     rep = _entries(engine)[-1]
-    assert rep["refs"] == [{"type": "file", "value": f"refs/t1/{rep['id']}-handoff.md"}]
     code, out, err = run("bb", "show", item="b")
     assert code == 0 and f"    handoff: refs/t1/{rep['id']}-handoff.md" in out, err
 
@@ -1784,73 +1763,53 @@ def _field_args(*pairs):
     return build_parser().parse_args(["bb", "report", "--summary", "s", *[a for p in pairs for a in ("--field", p)]])
 
 
-def test_field_at_file_reads_verbatim(tmp_path):
+def test_field_values_are_text_or_json():
     from blast.cli import _form_arg
-    md = "## Findings\n- `code` costs $5 and $HOME\n```\n[1, 2]\n```\n"
-    f = tmp_path / "f.md"
-    f.write_text(md, encoding="utf-8")
-    form = _form_arg(_field_args(f"findings=@{f}", "n=3", "xs=[1, 2]", "t=plain"))
-    assert form == {"findings": md, "n": 3, "xs": [1, 2], "t": "plain"}
+    assert _form_arg(_field_args("n=3", "xs=[1, 2]", "t=plain", "at=@")) == {"n": 3, "xs": [1, 2], "t": "plain",
+                                                                           "at": "@"}
 
 
-def test_field_at_file_json_content_stays_text(tmp_path):
-    from blast.cli import _form_arg
-    f = tmp_path / "f.json"
-    f.write_text("[1, 2]", encoding="utf-8")
-    assert _form_arg(_field_args(f"findings=@{f}")) == {"findings": "[1, 2]"}
-
-
-def test_field_at_missing_file_errors(tmp_path):
+@pytest.mark.parametrize("value, old", [("-", "NAME=-"), ("@/tmp/f.md", "NAME=@FILE")])
+def test_field_stdin_and_file_values_explain_the_document(value, old):
     from blast.cli import CliError, _form_arg
-    with pytest.raises(CliError, match="cannot read"):
-        _form_arg(_field_args(f"findings=@{tmp_path}/nope.md"))
+    with pytest.raises(CliError) as e:
+        _form_arg(_field_args(f"findings={value}"))
+    message = str(e.value)
+    assert f"--field {old} is gone" in message
+    assert "blast bb report --form - <<'EOF'\n<summary>" in message and "<findings>\n<TEXT>\n</findings>\nEOF" in message
 
 
-def test_report_field_file_stores_a_ref_to_a_per_attempt_copy(run, engine, tmp_path):
+def test_add_refuses_a_file_value_with_a_form_json_example(run, engine):
+    _declare(run)
+    code, _, err = run("bb", "add", "t1", "A", "--role", "explorer", "--field", "notes=@/tmp/f.md")
+    assert code == 2 and "--field NAME=@FILE is gone" in err and "--form-json - <<'EOF'" in err, err
+
+
+@pytest.mark.parametrize("flag", ["--form-json", "--field"])
+def test_report_saves_text_over_300_chars_from_any_flag(run, engine, flag):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
-    f = tmp_path / "f.md"
-    f.write_text("first `analysis` $HOME\n", encoding="utf-8")
-    code, _, err = run("bb", "report", "--summary", "One.", "--field", f"findings=@{f}", item="a")
+    arg = json.dumps({"findings": "x" * 301}) if flag == "--form-json" else "findings=" + "x" * 301
+    code, _, err = run("bb", "report", "--summary", "One.", flag, arg, item="a")
     assert code == 0, err
-    rep = [e for e in _entries(engine) if e.get("action") == "REPORT"][-1]
-    # findings is text(len_lt=200) | file(exists_in=refs): the form keeps the ref, not the content
-    assert rep["form"]["findings"] == {"type": "file", "value": "refs/t1/a-1-findings.md"}
-    copy = engine.resolve_ref_path("refs/t1/a-1-findings.md")
-    assert copy.read_text(encoding="utf-8") == "first `analysis` $HOME\n"
-    f.write_text("overwritten\n", encoding="utf-8")
-    assert copy.read_text(encoding="utf-8") == "first `analysis` $HOME\n"
+    assert _last_report(engine)["form"]["findings"]["chars"] == 301
 
 
-def test_form_json_still_refuses_findings_of_200_chars(run, engine):
+def test_report_keeps_300_chars_of_findings_inline(run, engine):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
-    code, _, err = run("bb", "report", "--summary", "One.", "--form-json", json.dumps({"findings": "x" * 200}), item="a")
-    assert code == 3 and "200 chars, must be under 200" in err and "findings=-" in err
-
-
-def test_report_keeps_199_chars_of_findings_inline(run, engine):
-    _items_task(engine, Item("a", "Measure the cache", "explorer"))
-    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=" + "x" * 199, item="a")
+    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=" + "x" * 300, item="a")
     assert code == 0, err
-    assert _last_report(engine)["form"]["findings"] == "x" * 199
+    assert _last_report(engine)["form"]["findings"] == "x" * 300
 
 
-def test_field_file_copy_of_a_retry_does_not_overwrite_the_earlier_attempt(engine, tmp_path, monkeypatch):
-    from blast.cli import _save_field_files
+def test_a_long_value_never_overwrites_a_different_copy(run, engine):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
-    f = tmp_path / "f.md"
-    args = _field_args(f"findings=@{f}")
-    f.write_text("attempt one\n", encoding="utf-8")
-    from blast.cli import _form_arg
-    _save_field_files(engine, "t1", "a", args, _form_arg(args), {}, [])
-    entries = engine.get_blackboard_state()["tasks"]["t1"]["entries"]
-    real = engine.get_blackboard_state()
-    starts = [{"action": "AGENT_STARTED", "item": "a"}] * 2
-    monkeypatch.setattr(engine, "get_blackboard_state",
-                        lambda: {"tasks": {"t1": {"entries": entries + starts}}, **{k: v for k, v in real.items() if k != "tasks"}})
-    f.write_text("attempt two\n", encoding="utf-8")
-    _save_field_files(engine, "t1", "a", args, _form_arg(args), {}, [])
-    assert engine.resolve_ref_path("refs/t1/a-1-findings.md").read_text(encoding="utf-8") == "attempt one\n"
-    assert engine.resolve_ref_path("refs/t1/a-2-findings.md").read_text(encoding="utf-8") == "attempt two\n"
+    earlier = engine.resolve_ref_path("refs/t1/a-1-findings.md")
+    earlier.parent.mkdir(parents=True, exist_ok=True)
+    earlier.write_text("attempt one\n", encoding="utf-8")
+    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=" + _LONG, item="a")
+    assert code == 0, err
+    assert _last_report(engine)["form"]["findings"]["value"] == "refs/t1/a-1-findings-2.md"
+    assert earlier.read_text(encoding="utf-8") == "attempt one\n"
 
 
 # --- long content: auto-saved fields, stdin, the 300-char agent REPORT summary ------------------
@@ -1862,50 +1821,159 @@ def _last_report(engine):
 _LONG = "## Findings\n- `x.py:1` costs $5\n" + "y" * 300 + "\n"
 
 
-@pytest.mark.parametrize("via", ["inline", "stdin"])
+@pytest.mark.parametrize("via", ["inline", "document"])
 def test_report_saves_long_findings_as_a_ref(run, engine, monkeypatch, via):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
     monkeypatch.setattr("sys.stdin", io.StringIO(_LONG))
-    value = "-" if via == "stdin" else _LONG
-    code, _, err = run("bb", "report", "--summary", "One.", "--field", f"findings={value}", item="a")
+    args = ("--field", f"findings={_LONG}")
+    if via == "document":
+        monkeypatch.setattr("sys.stdin", io.StringIO(_doc(findings=_LONG.rstrip("\n"))))
+        args = ("--form", "-")
+    code, _, err = run("bb", "report", "--summary", "One.", *args, item="a")
     assert code == 0, err
-    assert _last_report(engine)["form"]["findings"] == {"type": "file", "value": "refs/t1/a-1-findings.md"}
-    assert engine.resolve_ref_path("refs/t1/a-1-findings.md").read_text(encoding="utf-8") == _LONG
+    long = _LONG if via == "inline" else _LONG.rstrip("\n")
+    value = _last_report(engine)["form"]["findings"]
+    assert (value["value"], value["chars"]) == ("refs/t1/a-1-findings.md", len(long))
+    assert engine.resolve_ref_path(value["value"]).read_text(encoding="utf-8") == long
     code, out, err = run("bb", "show", "t1", "--item", "a")
     assert code == 0 and "refs/t1/a-1-findings.md" in out, err
+    assert f"({len(long)} chars)" in out and "## Findings" in out  # the preview, beside the path
 
 
-def test_report_attach_stdin_is_a_handoff_ref(run, engine, monkeypatch):
+def _doc(**sections):
+    return "".join(f"<{k}>\n{v}\n</{k}>\n" for k, v in sections.items())
+
+
+def test_report_takes_a_document_as_written(run, engine):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
-    monkeypatch.setattr("sys.stdin", io.StringIO("pyproject.toml"))  # an existing path is still text
-    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=ok", "--attach", "-", item="a")
+    body = "## Findings\n\n- a < b && c &lt; d\n- List<str>, $HOME\n[1, 2]"
+    code, _, err = run("bb", "report", "--form", "-", item="a",
+                       stdin=_doc(summary="One.\ntwo", findings=body, recommendation="proceed"))
     assert code == 0, err
     rep = _last_report(engine)
-    rel = f"refs/t1/{rep['id']}-handoff.md"
-    assert [r["value"] for r in rep["refs"]] == [rel]
-    assert engine.resolve_ref_path(rel).read_text(encoding="utf-8") == "pyproject.toml\n"
+    assert rep["summary"] == {"title": "One.", "points": ["two"]}
+    assert rep["form"]["findings"] == body and rep["form"]["recommendation"] == "proceed"
 
 
-@pytest.mark.parametrize("args", [
-    ("--field", "findings=-", "--attach", "-"),
-    ("--attach", "-", "--attach", "-"),
-    ("--field", "findings=-", "--field", "recommendation=-"),
-])
-def test_report_refuses_a_second_stdin_argument(run, engine, monkeypatch, args):
+def test_document_then_form_json_then_field_and_summary_flag(run, engine):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
-    monkeypatch.setattr("sys.stdin", io.StringIO(_LONG))
-    code, _, err = run("bb", "report", "--summary", "One.", *args, item="a")
-    assert code == 2 and "only one argument" in err
+    code, _, err = run("bb", "report", "--form", "-", "--form-json", '{"findings": "json", "notes": "json"}',
+                       "--field", "notes=field", "--summary", "Flag.", item="a",
+                       stdin=_doc(summary="Doc.", findings="doc", notes="doc", recommendation=" stop "))
+    assert code == 0, err
+    rep = _last_report(engine)
+    assert rep["summary"]["title"] == "Flag."
+    assert (rep["form"]["findings"], rep["form"]["notes"], rep["form"]["recommendation"]) == ("json", "field", "stop")
+
+
+def test_document_sections_take_the_field_type(run, engine):
+    schema = {"fields": [{"name": "n", "type": "number"}, {"name": "ok", "type": "boolean"},
+                         {"name": "xs", "type": "text", "multi": True}, {"name": "ns", "type": "number", "multi": True},
+                         {"name": "t", "type": "text"}]}
+    _form_task(engine, Item("a", "Work", "explorer", form=schema, next="done"))
+    code, _, err = run("bb", "report", "--form", "-", item="a", stdin=_doc(summary="One.", n="many", ok="yes"))
+    assert code == 3 and "n: expected a number" in err and "ok: expected a boolean" in err, err
+    code, _, err = run("bb", "report", "--form", "-", item="a",
+                       stdin=_doc(summary="One.", n=" 2.5 ", ok="False", xs="a b\n\nc", ns="1\n2", t="true"))
+    assert code == 0, err
+    form = _last_report(engine)["form"]
+    assert {k: form[k] for k in ("n", "ok", "xs", "ns", "t")} == {
+        "n": 2.5, "ok": False, "xs": ["a b", "c"], "ns": [1, 2], "t": "true"}
+
+
+def test_a_planner_writes_long_text_as_the_notes_field(run, engine):
+    engine.declare_task(None, title="Pick a cache", goal="land one", run="running")
+    engine.message_planner("t1", {"title": "Plan it", "points": []})
+    code, _, err = run("bb", "report", "--summary", "Planned.", "--field", "notes=" + _LONG, item="planner")
+    assert code == 0, err
+    assert _last_report(engine)["form"]["notes"]["value"] == "refs/t1/planner-1-notes.md"
+
+
+@pytest.mark.parametrize("doc, message", [
+    ("<summary>\nOne.\n</summary>\n<note>\nx\n</note>\n", "unknown tag <note>"),
+    ("<summary>\nOne.\n</summary>\n<findings>\nx\n", "no closing </findings>"),
+    ("<findings>\nx\n</findings>\n<findings>\ny\n</findings>\n", "written twice"),
+    ("", "no field section"),
+])
+def test_report_refuses_a_bad_document(run, engine, doc, message):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    code, _, err = run("bb", "report", "--form", "-", item="a", stdin=doc)
+    assert code == 2 and message in err, err
     assert not [e for e in _entries(engine) if e.get("action") == "REPORT"]
-    assert not engine.resolve_ref_path("refs/t1/a-1-findings.md").exists()
+
+
+@pytest.mark.parametrize("args, message", [
+    (("--attach", "-"), "--attach is gone"),
+    (("--attach", "@/tmp/x.log"), "--attach is gone"),
+    (("--attach",), "--attach is gone"),
+    (("--field", "notes=-"), "--field NAME=- is gone"),
+    (("--field", "notes=@/tmp/x.md"), "--field NAME=@FILE is gone"),
+    (("--form", "x.md"), "pass --form -"),
+])
+def test_report_explains_the_removed_arguments(run, engine, args, message):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=ok", *args, item="a")
+    assert code == 2 and message in err, err
+    if message != "pass --form -":
+        assert "blast bb report --form - <<'EOF'" in err
+    assert not [e for e in _entries(engine) if e.get("action") == "REPORT"]
+
+
+def test_report_reads_stdin_once_and_not_at_all_without_a_dash(run, engine, monkeypatch):
+    class Stdin(io.StringIO):
+        reads = 0
+
+        def read(self, *a):
+            self.reads += 1
+            return super().read(*a)
+
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    stdin = Stdin(_doc(summary="One.", findings="x"))
+    monkeypatch.setattr("sys.stdin", stdin)
+    code, _, err = run("bb", "report", "--form", "-", "--summary", "-", item="a")
+    assert code == 2 and "only one argument" in err and stdin.reads == 1
+    stdin = Stdin("unread")
+    monkeypatch.setattr("sys.stdin", stdin)
+    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=ok", item="a")
+    assert code == 0 and stdin.reads == 0, err
+
+
+@pytest.mark.parametrize("n", [300, 301])
+def test_resolve_takes_a_document(run, engine, n):
+    _declare(run)
+    code, _, err = run("bb", "resolve", "t1", "--form", "-",
+                       stdin=_doc(summary="Done.\n" + "p" * 300 + "\n" + "q" * 300, notes="n" * n))
+    assert code == 0, err
+    res = [e for e in _entries(engine) if e.get("action") == "RESOLVE_TASK"][-1]
+    assert res["summary"]["title"] == "Done." and len(res["summary"]["points"]) == 2
+    if n == 300:
+        assert res["notes"] == "n" * n and not res["refs"]
+    else:
+        rel = f"refs/t1/{res['id']}-notes.md"
+        assert "notes" not in res and res["refs"] == [{"type": "file", "value": rel}]
+        assert engine.resolve_ref_path(rel).read_text(encoding="utf-8") == "n" * n
+
+
+def test_resolve_refuses_attach_an_unknown_section_and_a_long_summary(run, engine):
+    _declare(run)
+    code, _, err = run("bb", "resolve", "t1", "--summary", "Done.", "--attach", "x")
+    assert code == 2 and "--attach is gone" in err and "blast bb resolve --form - <<'EOF'" in err
+    code, _, err = run("bb", "resolve", "t1", "--form", "-", stdin=_doc(summary="Done.", findings="x"))
+    assert code == 2 and "unknown tag <findings>" in err
+    long = "Done.\n" + "\n".join(["p" * 300] * 5)
+    code, _, err = run("bb", "resolve", "t1", "--form", "-", stdin=_doc(summary=long))
+    assert code == 2 and "1500" in err, err
+    assert not [e for e in _entries(engine) if e.get("action") == "RESOLVE_TASK"]
 
 
 def test_agent_report_summary_is_at_most_300_chars(run, engine):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
     points = ["--point", "p" * 150, "--point", "q" * 147]  # with "One." 301 chars
     code, _, err = run("bb", "report", "--summary", "One.", *points, "--field", "findings=" + _LONG,
-                       "--attach", "notes", item="a")
-    assert code == 3 and "301 chars (max 300)" in err and "--attach -" in err and "--field NAME=-" in err
+                       item="a")
+    assert code == 3 and "301 chars (max 300)" in err and "--form -" in err
+    code, _, both = run("bb", "report", "--summary", "One.", *points, "--field", "recommendation=maybe", item="a")
+    assert code == 3 and "301 chars (max 300)" in both and "findings: required" in both and "recommendation:" in both
     assert not [e for e in _entries(engine) if e.get("action") == "REPORT"]
     assert not list(engine.refs_dir("t1").glob("*.md"))  # a refused report leaves no copies
     code, _, err = run("bb", "checkpoint", "t1", "--summary", "One.", *points)
