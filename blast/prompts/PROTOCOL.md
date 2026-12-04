@@ -75,6 +75,11 @@ blast bb ask "<QUESTION>"
 [{"type": "file", "value": "docs/x.md", "relation": "spec"}]
 ```
 
+* **Plain language and short sentences**: Write for fast human scanning; **NEVER** bury conclusions in jargon or process narration.
+  * Lead each point with observable behavior, impact, or decision; put `file:line`, symbols, flags, and SHAs in parentheses or `Evidence:` sub-bullets.
+  * Keep sentences short (one idea per bullet); split multi-clause explanations into separate bullets.
+  * **NEVER** narrate tool-call order ("First I read... then I grepped...") or use AI filler (`robust`, `comprehensive`, `seamless`, vague praise).
+  * Write `ask` option notes as concrete consequences for the reader, not internal implementation names.
 * **Multi-sentence formatting (`> 2 sentences`)**: Structure text fields hierarchically; **NEVER** output dense prose walls.
   * Open multi-part answers with one short lead sentence and group topics under `### Heading` sections (`### Findings`, `### Verification`, `### Open Items`).
   * Use bold-lead bullets with 2-space nested evidence sub-bullets (`file:line`, commands, numbers, trade-offs), compact Markdown tables for comparisons/metrics, and a one-line closing takeaway on multi-section outputs.
