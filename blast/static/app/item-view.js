@@ -12,7 +12,7 @@ import { Icon } from './icons.js';
 import { FileLinks, RefChips } from './file-link.js';
 import { Constraints } from './chrome.js';
 import { HumanCard } from './question-card.js';
-import { Message, sessionCopyTool } from './blocks.js';
+import { Message, runTools } from './blocks.js';
 import { BodyFields, CompactFields, StoredFile, hasAttachFields, statusChips } from './field-value.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
@@ -73,14 +73,14 @@ function PromptLink({ t, ctx }) {
     onClick=${(e) => { e.stopPropagation(); ctx.openFile(ref); }} onKeyDown=${(e) => e.stopPropagation()}>prompt</button>`;
 }
 
-// Hover toolbar actions for a turn card: open prompt + shared copy-session tool
+// Hover toolbar actions for a turn card: shared runTools (open prompt + copy session resume command)
 function turnTools(t, sid, ctx) {
-  const tools = [];
   const ref = t && t.start && t.start.prompt_ref;
-  if (ref) tools.push({ icon: 'file', label: 'Prompt', title: 'Open the prompt of turn ' + t.n + ': ' + ref, act: 'prompt', onClick: () => ctx.openFile(ref) });
-  const copy = sessionCopyTool(runResumeCommand({ session_id: sid, cwd: t && t.cwd }), ctx);
-  if (copy) tools.push(copy);
-  return tools.length ? tools : null;
+  return runTools({
+    promptRef: ref,
+    promptTitle: ref ? 'Open the prompt of turn ' + t.n + ': ' + ref : '',
+    sessionCmd: runResumeCommand({ session_id: sid, cwd: t && t.cwd }),
+  }, ctx);
 }
 
 // One settled (or failed) run as its own card; the failed attempts before it stay light, on top of it

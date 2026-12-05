@@ -242,6 +242,14 @@ export function renderStoryBlock(task, b) {
   var dropDrop = question && it.state === 'dropped' ? B.personDrop(task, it.key) : null;
   var dropped = dropDrop ? { reason: String(summaryTitle(dropDrop.summary) || '').trim() } : null;
   var processing = commentBusy ? ((asker && asker.role) || 'agent') + ' replying…' : '';
+  var promptRef = '';
+  if (!root && !question) {
+    var evs = task.events || [];
+    for (var pi = evs.length - 1; pi >= 0; pi--) {
+      var pe = evs[pi];
+      if (pe && pe.action === 'AGENT_STARTED' && pe.item === it.key && pe.prompt_ref) { promptRef = pe.prompt_ref; break; }
+    }
+  }
   return { kind: 'story', model: {
     st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: root ? 'var(--text-sub)' : ROLE_HUE[speaker] || 'var(--text-faint)',
     container: root ? containerSpeaker(task, it, st) : null,
@@ -266,6 +274,7 @@ export function renderStoryBlock(task, b) {
     // resume command; a block that already shows its own buttons (it needs you) gets none
     acts: isLogic || needsYou ? null : {
       reply: false,   // replying happens in the thread, through its link
+      prompt: promptRef,
       session: question ? asker.session : st !== 'running' ? runResumeCommand(run) : '',
     },
   } };

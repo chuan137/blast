@@ -5,7 +5,7 @@
 import { html } from './html.js';
 import { expand } from './store.js';
 import { Icon } from './icons.js';
-import { Message, SpeakerName, sessionCopyTool } from './blocks.js';
+import { Message, SpeakerName, runTools } from './blocks.js';
 import { fmtClock } from './lib/index.js';
 import { FileLinks, RefChip } from './file-link.js';
 import { HumanCard } from './question-card.js';
@@ -117,11 +117,10 @@ export function StoryBlock({ model: m, ctx }) {
       ${m.running ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || 'working…'}</span></div>` : null}
     </div>`
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
-  const tools = [];
-  if (m.acts && m.acts.reply) tools.push({ icon: 'reply', label: 'Reply in thread', act: 'reply', onClick: () => ctx.openItem(m.thread ? m.thread.key : m.key, { focus: true }) });
-  const sessionTool = m.acts && m.acts.session ? sessionCopyTool(m.acts.session, ctx) : null;
-  if (sessionTool) tools.push(sessionTool);
-  if (m.diff) tools.push({ icon: 'file', title: 'Open this diff in the Changes tab', act: 'diff', onClick: () => ctx.openDiff(m.diff.item) });
+  const extra = [];
+  if (m.acts && m.acts.reply) extra.push({ icon: 'reply', label: 'Reply in thread', act: 'reply', onClick: () => ctx.openItem(m.thread ? m.thread.key : m.key, { focus: true }) });
+  if (m.diff) extra.push({ icon: 'file', title: 'Open this diff in the Changes tab', act: 'diff', onClick: () => ctx.openDiff(m.diff.item) });
+  const tools = runTools({ promptRef: m.acts && m.acts.prompt, sessionCmd: m.acts && m.acts.session, extra }, ctx);
   const model = {
     speaker, statKey: m.key, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
     cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.result && 'is-result', m.logic && 'is-logic', m.cls),

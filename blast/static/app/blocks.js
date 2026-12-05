@@ -11,9 +11,13 @@ const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const escapeText = (t) => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-// Shared hover-toolbar action for copying a session's resume command (`cd <cwd> && claude --resume <sid>`).
-export function sessionCopyTool(cmd, ctx) {
-  return cmd ? { icon: 'copy', title: 'Copy session: ' + cmd, act: 'session', onClick: () => ctx.copyText(cmd) } : null;
+// Shared hover-toolbar actions for any run/turn card: open prompt + copy session resume command.
+export function runTools({ promptRef, promptTitle, sessionCmd, extra }, ctx) {
+  const tools = [];
+  if (promptRef) tools.push({ icon: 'file', label: 'Prompt', title: promptTitle || ('Open prompt: ' + promptRef), act: 'prompt', onClick: () => ctx.openFile(promptRef) });
+  if (sessionCmd) tools.push({ icon: 'copy', title: 'Copy session: ' + sessionCmd, act: 'session', onClick: () => ctx.copyText(sessionCmd) });
+  if (extra && extra.length) tools.push(...extra);
+  return tools.length ? tools : null;
 }
 
 // A day, or "Planned" above the work not started yet (cls: 'is-plan')
