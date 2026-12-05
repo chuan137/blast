@@ -1241,6 +1241,44 @@
     .cmp-btn.is-ghost { background: transparent; border-color: transparent; color: var(--text-faint); }
     .cmp-btn.is-ghost:hover:not(:disabled) { background: var(--bg-elevated); border-color: transparent; color: var(--text-main); }
     .cmp-btn:disabled { opacity: .5; cursor: default; }
+    /* Close task modal: self-contained styles matching the dashboard tokens (no reliance on purged Tailwind utilities) */
+    .cm-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px;
+      background: rgba(0, 0, 0, .42); backdrop-filter: blur(3px); }
+    .cm-backdrop.hidden { display: none; }
+    .cm-card { width: 100%; max-width: 440px; padding: 20px 22px 18px; border-radius: 14px;
+      background: var(--bg-surface); border: 1px solid var(--border-medium); box-shadow: 0 18px 48px rgba(0, 0, 0, .22);
+      display: flex; flex-direction: column; gap: 16px; }
+    .cm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .cm-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+    .cm-title h3 { margin: 0; font-size: 14.5px; font-weight: 650; color: var(--text-main); }
+    .cm-tid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--text-faint); }
+    .cm-close { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--text-faint); font-size: 13px; }
+    .cm-close:hover { background: var(--bg-elevated); color: var(--text-main); }
+    .cm-field { display: flex; flex-direction: column; gap: 6px; }
+    .cm-label { font-size: 11.5px; font-weight: 500; color: var(--text-sub); }
+    .cm-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding: 3px;
+      border-radius: 9px; background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
+    .cm-seg-btn { height: 28px; padding: 0 8px; border-radius: 6px; font-size: 11.5px; font-weight: 550;
+      color: var(--text-sub); background: transparent; border: 1px solid transparent; transition: background-color .15s, color .15s, border-color .15s; }
+    .cm-seg-btn:hover { color: var(--text-main); }
+    .cm-seg-btn.is-active { background: var(--bg-surface); color: var(--text-main); border-color: var(--border-medium); box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
+    .cm-seg-btn.is-active.is-resolved { color: var(--accent-green); border-color: color-mix(in srgb, var(--accent-green) 35%, transparent); }
+    .cm-seg-btn.is-active.is-abandoned { color: var(--text-main); }
+    .cm-seg-btn.is-active.is-budget { color: var(--accent-amber); border-color: color-mix(in srgb, var(--accent-amber) 35%, transparent); }
+    .cm-check { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px;
+      background: var(--bg-elevated); border: 1px solid var(--border-subtle); font-size: 12.5px; color: var(--text-sub); cursor: pointer; user-select: none; }
+    .cm-check.hidden { display: none; }
+    .cm-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent-green); cursor: pointer; }
+    .cm-check:hover { color: var(--text-main); border-color: var(--border-medium); }
+    .cm-input { width: 100%; min-height: 76px; padding: 9px 11px; border-radius: 9px; resize: vertical;
+      background: var(--bg-canvas); border: 1px solid var(--border-medium); color: var(--text-main);
+      font: inherit; font-size: 13px; line-height: 1.5; outline: none; transition: border-color .15s; }
+    .cm-input::placeholder { color: var(--text-faint); }
+    .cm-input:focus { border-color: var(--accent-blue); }
+    .cm-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+    .cm-foot .cmp-btn { height: 30px; padding: 0 14px; font-size: 12.5px; border-radius: 7px; }
+    .cm-foot .cmp-btn.is-submit { background: var(--accent-green); border-color: var(--accent-green); color: #fff; font-weight: 550; }
+    .cm-foot .cmp-btn.is-submit:hover { filter: brightness(1.06); color: #fff; }
     .cmp-confirm { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-sub); }
     .cmp-confirm-t { flex: 1; min-width: 0; }
     .cmp-confirm-t b { color: var(--text-main); font-weight: 600; }
@@ -1640,44 +1678,39 @@
   </div>
 
 <!-- MODAL: CLOSE / RESOLVE TASK -->
-  <div id="modal-resolve-task" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-    <div class="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl w-full p-5 space-y-4" style="max-width: 440px">
-      <div class="flex items-center justify-between">
-        <h3 class="font-semibold text-sm text-[var(--text-main)]">Close task</h3>
-        <button onclick="closeModals()" class="text-[var(--text-faint)] hover:text-[var(--text-main)] text-xs p-1">✕</button>
+  <div id="modal-resolve-task" class="cm-backdrop hidden" onclick="if (event.target === this) closeModals()">
+    <div class="cm-card" role="dialog" aria-modal="true" aria-labelledby="modal-resolve-heading">
+      <div class="cm-head">
+        <div class="cm-title">
+          <h3 id="modal-resolve-heading">Close task</h3>
+          <span id="modal-resolve-tid" class="cm-tid">-</span>
+        </div>
+        <button type="button" class="cm-close" onclick="closeModals()" aria-label="Close">✕</button>
       </div>
 
-      <div class="text-xs text-[var(--text-sub)]">
-        Task <span id="modal-resolve-tid" class="font-mono font-medium text-[var(--text-main)]">-</span>
-      </div>
-
-      <div class="space-y-1.5">
-        <label class="meta">Resolution</label>
-        <div class="grid grid-cols-3 gap-2 text-xs">
-          <button type="button" onclick="setResolveStatus('RESOLVED')" id="btn-status-resolved" class="status-chip py-1.5 px-2 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 font-medium">RESOLVED</button>
-          <button type="button" onclick="setResolveStatus('ABANDONED')" id="btn-status-abandoned" class="status-chip py-1.5 px-2 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] font-medium">ABANDONED</button>
-          <button type="button" onclick="setResolveStatus('BUDGET_LIMITED')" id="btn-status-budget-limited" class="status-chip py-1.5 px-2 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] font-medium">BUDGET_LTD</button>
+      <div class="cm-field">
+        <span class="cm-label">Resolution</span>
+        <div class="cm-seg">
+          <button type="button" onclick="setResolveStatus('RESOLVED')" id="btn-status-resolved" class="cm-seg-btn is-resolved is-active">Resolved</button>
+          <button type="button" onclick="setResolveStatus('ABANDONED')" id="btn-status-abandoned" class="cm-seg-btn is-abandoned">Abandoned</button>
+          <button type="button" onclick="setResolveStatus('BUDGET_LIMITED')" id="btn-status-budget-limited" class="cm-seg-btn is-budget">Budget</button>
         </div>
       </div>
 
-      <label id="modal-resolve-planner-row" class="hidden flex items-center gap-2 text-xs text-[var(--text-sub)] cursor-pointer select-none">
-        <input id="modal-resolve-planner" type="checkbox" onchange="syncResolveModalMode()" class="rounded border-[var(--border-medium)] accent-emerald-500">
+      <label id="modal-resolve-planner-row" class="cm-check hidden">
+        <input id="modal-resolve-planner" type="checkbox" onchange="syncResolveModalMode()">
         <span>Ask planner to write closing summary</span>
       </label>
 
-      <div id="modal-resolve-conclusion-wrap" class="space-y-1.5">
-        <label class="meta">Conclusion</label>
-        <textarea 
-          id="modal-resolve-conclusion" 
-          rows="3" 
-          placeholder="Record final findings or decision on closing task..." 
-          class="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] placeholder-[var(--text-faint)] focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-y"
-        ></textarea>
+      <div id="modal-resolve-conclusion-wrap" class="cm-field">
+        <label id="modal-resolve-conclusion-label" for="modal-resolve-conclusion" class="cm-label">Conclusion</label>
+        <textarea id="modal-resolve-conclusion" class="cm-input" rows="3"
+          placeholder="Record final findings or decision on closing task…"></textarea>
       </div>
 
-      <div class="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--border-subtle)]">
-        <button onclick="closeModals()" class="px-3 py-1.5 rounded-lg text-xs text-[var(--text-faint)] hover:text-[var(--text-main)]">Cancel</button>
-        <button onclick="submitResolveTask()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium shadow-sm transition-colors">Close task</button>
+      <div class="cm-foot">
+        <button type="button" class="cmp-btn is-ghost" onclick="closeModals()">Cancel</button>
+        <button type="button" id="modal-resolve-submit" class="cmp-btn is-submit" onclick="submitResolveTask()">Close task</button>
       </div>
     </div>
   </div>
@@ -3043,10 +3076,15 @@
     }
 
     // Close: ask the planner for the whole-task summary and close, else (or with ``direct``) close right away.
-    function resolveTaskFromDock(taskId, direct) {
+    function resolveTaskFromDock(taskId, direct, note) {
       var task = TASKS_DATA.find(function(t) { return t.id === taskId; });
       if (!task) return Promise.resolve({ ok: false, error: 'Unknown task ' + taskId });
       var req = closeRequest(task, currentProjectId, direct);
+      if (req.mode === 'planner' && note && String(note).trim()) {
+        req.body = Object.assign({}, req.body, {
+          text: Object.assign({}, req.body.text, { points: (req.body.text.points || []).concat(['Note: ' + String(note).trim()]) })
+        });
+      }
       return fetch(req.url, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req.body),
       }).then(function(res) { return res.json().catch(function() { return {}; }).then(function(b) {
@@ -3863,11 +3901,16 @@
       const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       const row = document.getElementById('modal-resolve-planner-row');
       const cb = document.getElementById('modal-resolve-planner');
-      const wrap = document.getElementById('modal-resolve-conclusion-wrap');
+      const lbl = document.getElementById('modal-resolve-conclusion-label');
+      const inp = document.getElementById('modal-resolve-conclusion');
       const canPlanner = !!(task && isServerMode && closeMode(task) === 'planner' && chosenResolveStatus === 'RESOLVED');
       row.classList.toggle('hidden', !canPlanner);
       if (!canPlanner) cb.checked = false;
-      wrap.classList.toggle('hidden', canPlanner && cb.checked);
+      const plannerMode = canPlanner && cb.checked;
+      lbl.textContent = plannerMode ? 'Note for planner (optional)' : 'Conclusion';
+      inp.placeholder = plannerMode
+        ? 'Optional note or focus for the closing summary…'
+        : 'Record final findings or decision on closing task…';
     }
 
     function openResolveModal() {
@@ -3880,6 +3923,7 @@
       setResolveStatus('RESOLVED');
 
       document.getElementById('modal-resolve-task').classList.remove('hidden');
+      setTimeout(function() { document.getElementById('modal-resolve-conclusion').focus(); }, 0);
     }
 
     function closeModals() {
@@ -3888,15 +3932,13 @@
 
     function setResolveStatus(status) {
       chosenResolveStatus = status;
-      ['resolved', 'abandoned', 'budget-limited'].forEach(function(s) {
-        const btn = document.getElementById('btn-status-' + s);
-        const stUpper = s.toUpperCase().replace('-', '_');
-        if (stUpper === status) {
-          const activeBorder = status === 'RESOLVED' ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30' : (status === 'ABANDONED' ? 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' : 'bg-amber-500/10 text-amber-500 border-amber-500/30');
-          btn.className = 'status-chip py-1.5 px-2 rounded border font-medium ' + activeBorder;
-        } else {
-          btn.className = 'status-chip py-1.5 px-2 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] font-medium';
-        }
+      [
+        ['resolved', 'RESOLVED', 'is-resolved'],
+        ['abandoned', 'ABANDONED', 'is-abandoned'],
+        ['budget-limited', 'BUDGET_LIMITED', 'is-budget'],
+      ].forEach(function(pair) {
+        const btn = document.getElementById('btn-status-' + pair[0]);
+        btn.className = 'cm-seg-btn ' + pair[2] + (pair[1] === status ? ' is-active' : '');
       });
       syncResolveModalMode();
     }
@@ -3907,11 +3949,12 @@
 
       const askPlanner = !!(isServerMode && chosenResolveStatus === 'RESOLVED' && closeMode(task) === 'planner'
         && document.getElementById('modal-resolve-planner').checked);
-      const conclusion = document.getElementById('modal-resolve-conclusion').value || ('Task marked as ' + chosenResolveStatus);
+      const rawNote = document.getElementById('modal-resolve-conclusion').value.trim();
+      const conclusion = rawNote || ('Task marked as ' + chosenResolveStatus);
       closeModals();
 
       if (askPlanner) {
-        resolveTaskFromDock(task.id, false);
+        resolveTaskFromDock(task.id, false, rawNote);
         return;
       }
 
