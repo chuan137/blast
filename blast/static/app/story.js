@@ -120,7 +120,7 @@ export function StoryBlock({ model: m, ctx }) {
   const extra = [];
   if (m.acts && m.acts.reply) extra.push({ icon: 'reply', label: 'Reply in thread', act: 'reply', onClick: () => ctx.openItem(m.thread ? m.thread.key : m.key, { focus: true }) });
   if (m.diff) extra.push({ icon: 'file', title: 'Open this diff in the Changes tab', act: 'diff', onClick: () => ctx.openDiff(m.diff.item) });
-  const tools = runTools({ mentionKey: m.mentionKey, promptRef: m.acts && m.acts.prompt, sessionCmd: m.acts && m.acts.session, extra }, ctx);
+  const tools = runTools({ quoteKey: m.mentionKey, promptRef: m.acts && m.acts.prompt, sessionCmd: m.acts && m.acts.session, extra }, ctx);
   const model = {
     speaker, statKey: m.key, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
     cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.result && 'is-result', m.logic && 'is-logic', m.cls),

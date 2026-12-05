@@ -270,8 +270,8 @@ export function renderStoryBlock(task, b) {
     embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb).model; }),
     asks: askRefs(b),
     card: card ? { task: task, item: it, thread: qThread } : null,
-    // the hover actions: mention @key in composer, open prompt, and copy the session's resume command
-    mentionKey: isOpen(task) ? it.key : '',
+    // the hover actions: quote as context, open prompt, and copy the session's resume command
+    mentionKey: isOpen(task) && !root ? it.key : '',
     acts: isLogic || needsYou ? null : {
       reply: false,   // replying happens in the thread, through its link
       prompt: promptRef,

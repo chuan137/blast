@@ -11,11 +11,14 @@ const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const escapeText = (t) => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-// Shared hover-toolbar actions for any run/turn card: mention @key in composer + open prompt + copy session.
-export function runTools({ mentionKey, promptRef, promptTitle, sessionCmd, extra }, ctx) {
+// Shared hover-toolbar actions: quote (“) as context on main timeline, @ reply-to in threads, >_ prompt, copy session.
+export function runTools({ quoteKey, replyKey, promptRef, promptTitle, sessionCmd, extra }, ctx) {
   const tools = [];
-  if (mentionKey && ctx && ctx.mentionItem) {
-    tools.push({ icon: 'at', title: 'Add @' + mentionKey + ' to context', act: 'mention', onClick: () => ctx.mentionItem(mentionKey) });
+  if (quoteKey && ctx && ctx.mentionItem) {
+    tools.push({ icon: 'quote', title: 'Quote @' + quoteKey + ' as context', act: 'quote', onClick: () => ctx.mentionItem(quoteKey) });
+  }
+  if (replyKey && ctx && ctx.replyTo) {
+    tools.push({ icon: 'at', title: 'Reply to @' + replyKey, act: 'reply-to', onClick: () => ctx.replyTo(replyKey) });
   }
   if (promptRef) tools.push({ icon: 'prompt', title: promptTitle || ('Open prompt: ' + promptRef), act: 'prompt', onClick: () => ctx.openFile(promptRef) });
   if (sessionCmd) tools.push({ icon: 'copy', title: 'Copy session: ' + sessionCmd, act: 'session', onClick: () => ctx.copyText(sessionCmd) });

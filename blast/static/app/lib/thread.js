@@ -727,7 +727,6 @@ export function composerModel(task, it, thread) {
   if (human && !card) b.push({ act: 'reject', label: 'Reject', kind: '', confirm: does.reject, title: 'Block the item with the text as the reason' });
   const sessionLost = root && !!(thread && thread.commentFailed && thread.commentFailed.resumeFailed);
   if ((ran && !root) || sessionLost) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });
-  if (command && it.state !== 'running' && it.state !== 'ready') b.push({ act: 'session', label: 'Open session', kind: '', title: 'Copy: ' + command, command: command });
   if (resolveBtn) b.push(resolveBtn);
   b.push({ act: 'reply', label: card ? 'Comment' : 'Reply', kind: 'primary',
     title: root ? 'Send a comment: the agent answers with a comment' : it.state === 'running' ? 'Queued: runs after this turn' : ran ? 'Resume the session with this reply' : 'The first run reads it' });
@@ -956,7 +955,7 @@ export function taskDockModel(task) {
     return { state: 'draft', status: 'Draft · not started', placeholder: 'Message planner… (a message starts the task)', input: true, buttons: send, drained: false,
       drive: [{ act: 'start', label: '▶ Start', change: { state: 'start' }, kind: 'primary' }] };
   }
-  return { state: 'running', status: person ? 'Running · you direct it' : 'Planner · on duty',
+  return { state: 'running', status: person ? 'Running · you direct it' : '',
     placeholder: person ? 'Message planner… (@item, [[ref]])' : 'Message planner… (queues after current turn)', input: true, buttons: send,
     drained: !!(task && task.drained_waiting), drive: [{ act: 'pause', label: '⏸ Pause', change: { state: 'pause' }, kind: '' }] };
 }

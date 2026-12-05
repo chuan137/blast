@@ -976,7 +976,7 @@
     .th-back:hover { color: var(--text-main); }
     .th-back .kbd, .item-crumb .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; border: 1px solid var(--border-medium); border-radius: 4px; padding: 0 4px; }
     body.item-open #task-status-pill { display: none; }
-    .th-view { max-width: 760px; margin: 0 auto; user-select: text; }
+    .th-view { max-width: 848px; margin: 0 auto; user-select: text; }
     /* thread view: more air between messages */
     .th-view .msg + .msg { margin-top: 18px; }
     /* a card's main line (its conclusion, else the task's title), then its points a shade lighter */
@@ -1126,9 +1126,9 @@
     /* Slack's "N replies" line under the thread's first message: the count, then a rule */
     .cmp-err { font-size: 12px; color: var(--accent-amber); }
     /* the docked composer & delivery card (Review / Commit / Merge / Close) */
-    .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 24px 14px; }
+    .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 16px 14px; }
     .cmp-strip { border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); margin-bottom: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, .04); }
-    .cmp-strip.is-in-stream { margin: 14px 0 8px; }
+    .cmp-strip.is-in-stream { margin: 14px -8px 8px; }
     .dlv-card.is-attention { border-left: 3px solid var(--accent-amber); }
     .dlv-card.is-processing { border-left: 3px solid var(--accent-blue); }
     .dlv-card.is-merged, .dlv-card.is-ready { border-left: 3px solid var(--accent-green); }
@@ -1189,7 +1189,7 @@
     .cmp-drive-only .cmp-drive-s { margin-left: 0; font-size: 12px; }
     .cmp-drive-only .cmp-btn { height: 26px; padding: 0 12px; }
     .cmp-drive { display: inline-flex; align-items: center; gap: 6px; }
-    .item-dock > .cmp, .item-dock > .cmp-strip, .item-dock > .cmp-status, .item-dock > .cmp-top { max-width: 760px; margin-left: auto; margin-right: auto; }
+    .item-dock > .cmp, .item-dock > .cmp-strip, .item-dock > .cmp-status, .item-dock > .cmp-top { max-width: 864px; margin-left: auto; margin-right: auto; }
     .cmp-top { display: flex; align-items: center; gap: 4px; padding-bottom: 6px; min-height: 20px; }
     .cmp-top .cmp-status { padding: 0 2px; }
     .cmp-status { padding: 0 2px 6px; font-size: 11.5px; color: var(--text-faint); }
@@ -1206,12 +1206,13 @@
     @media (prefers-reduced-motion: reduce) { .cmp-tool, .cmp-tool-i, .cmp-tool-l { transition: none; } }
     .cmp-status.is-working { color: var(--text-sub); }
     .cmp { position: relative; border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); box-shadow: 0 1px 3px rgba(0, 0, 0, .04); }
-    .cmp-ctx { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 8px 10px 0; }
-    .cmp-ctx-l { font-size: 11px; color: var(--text-faint); margin-right: 2px; user-select: none; }
-    .cmp-ctx-pill { display: inline-flex; align-items: center; gap: 3px; max-width: 240px; padding: 1px 7px; border-radius: 999px;
+    .cmp-foot > .cmp-target { display: contents; }
+    .cmp-ctx-pill { display: inline-flex; align-items: center; gap: 3px; max-width: 220px; padding: 1px 7px; border-radius: 999px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 18px;
       color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
       border: 1px solid color-mix(in srgb, var(--accent-blue) 22%, transparent); white-space: nowrap; }
+    .cmp-ctx-pill.is-target { max-width: 260px; color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 11%, transparent);
+      border-color: color-mix(in srgb, var(--accent-green) 26%, transparent); }
     .cmp-ctx-at { opacity: .65; flex-shrink: 0; }
     .cmp-ctx-k { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .cmp-ctx-pill .cmp-x { margin-left: 2px; flex-shrink: 0; color: inherit; opacity: .65; cursor: pointer; }
@@ -1230,7 +1231,10 @@
     .cmp-note { font-size: 11.5px; color: var(--text-faint); }
     .cmp-btn { font-size: 12px; font-weight: 500; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 4px 10px; color: var(--text-sub); background: var(--bg-elevated); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
     .cmp-btn:hover:not(:disabled) { color: var(--text-main); border-color: var(--border-medium); }
-    .cmp-btn.is-primary { border-color: var(--accent-green); color: var(--accent-green); background: var(--bg-surface); }
+    .cmp-btn.is-primary { border-color: var(--accent-green); color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 8%, var(--bg-surface)); }
+    .cmp-btn.is-primary.is-warn { border-color: var(--accent-amber); color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 10%, var(--bg-surface)); }
+    .cmp-btn.is-primary.is-unready { border-color: var(--border-subtle); color: var(--text-faint); background: transparent; }
+    .cmp-btn.is-primary.is-unready:hover:not(:disabled) { border-color: var(--border-medium); color: var(--text-sub); }
     .cmp-btn.is-ghost { background: transparent; border-color: transparent; color: var(--text-faint); }
     .cmp-btn.is-ghost:hover:not(:disabled) { background: var(--bg-elevated); border-color: transparent; color: var(--text-main); }
     .cmp-btn:disabled { opacity: .5; cursor: default; }
@@ -2503,17 +2507,54 @@
     }
 
     // The item the docked composer of the root's page writes to.
+    function branchReplyTargets(task, root) {
+      var list = itemsOf(task).filter(function(x) {
+        return x.role !== null && branchRoot(task, x.key) === root && composerModel(task, x, null).visible;
+      }).map(function(x) { return { key: x.key, role: x.role || '', title: x.title || x.key }; });
+      var rootItem = itemByKey(task, root);
+      if (rootItem && rootItem.role === null && composerModel(task, rootItem, null).visible) {
+        list.unshift({ key: root, role: 'planner', title: 'Wake planner for this branch' });
+      }
+      return list;
+    }
+    function needsExplicitReplyTarget(task, root) {
+      var it = itemByKey(task, root);
+      if (!it || it.role === 'human' || DIRECTOR_ROLES[it.role]) return false;
+      return branchReplyTargets(task, root).length > 1;
+    }
     function replyTargetOf(task, root) {
       var id = task.id + '/' + root, k = replyTargets[id], it = k && itemByKey(task, k);
       if (it && branchRoot(task, k) === root && composerModel(task, it, null).visible) return k;
       delete replyTargets[id];
-      return root;
+      if (needsExplicitReplyTarget(task, root)) return null;
+      var targets = branchReplyTargets(task, root);
+      return targets.length === 1 ? targets[0].key : root;
+    }
+    function branchDraftKey(task, root) {
+      var target = replyTargetOf(task, root);
+      return target ? task.id + ':' + target : task.id + ':branch:' + root;
     }
     function setReplyTarget(taskId, root, key) {
-      if (key && key !== root) replyTargets[taskId + '/' + root] = key;
-      else delete replyTargets[taskId + '/' + root];
+      var id = taskId + '/' + root;
+      if (key) {
+        // carry over any text or quote added before picking a target
+        var pendingKey = taskId + ':branch:' + root, pending = window.blastUI.store.drafts.peek(pendingKey);
+        if (pending && !window.blastUI.store.drafts.peek(taskId + ':' + key)) {
+          window.blastUI.store.drafts.set(taskId + ':' + key, pending);
+          window.blastUI.store.drafts.delete(pendingKey);
+        }
+        var pq = window.blastUI.store.quotes.peek(pendingKey);
+        if (pq && !window.blastUI.store.quotes.peek(taskId + ':' + key)) {
+          window.blastUI.store.quotes.set(taskId + ':' + key, pq);
+          window.blastUI.store.quotes.delete(pendingKey);
+        }
+        window.blastUI.store.notes.delete(pendingKey);
+        replyTargets[id] = key;
+      } else {
+        delete replyTargets[id];
+      }
     }
-    // A card's Reply: point the composer at that step and put the cursor in it
+    // A card's @ button: point the composer at that step and put the cursor in it
     function replyTo(key) {
       if (!currentItemKey) return;
       setReplyTarget(currentTaskId, currentItemKey, key);
@@ -2791,9 +2832,16 @@
     function renderItemView(task) {
       var it = itemByKey(task, currentItemKey);
       var thread = itemThread(task, it.key);
+      var branchTargets = branchReplyTargets(task, it.key);
+      var explicit = needsExplicitReplyTarget(task, it.key);
       var target = replyTargetOf(task, it.key);
-      var to = itemByKey(task, target), toThread = target === it.key ? thread : itemThread(task, target);
-      var comp = composerModel(task, to, toThread);
+      var to = target ? itemByKey(task, target) : null;
+      var toThread = target ? (target === it.key ? thread : itemThread(task, target)) : null;
+      var comp = to ? composerModel(task, to, toThread)
+        : (task.run !== 'closed' && it.state !== 'dropped'
+          ? { visible: true, reason: '', placeholder: '@ an agent in this thread to reply…',
+              buttons: [{ act: 'reply', label: 'Reply', kind: 'primary', title: 'Use @ to pick who should handle this reply' }] }
+          : composerModel(task, it, thread));
       var scroller = document.getElementById('center-scroll');
       var id = task.id + '/' + it.key;
       var switched = itemViewState.key !== id;
@@ -2816,13 +2864,31 @@
       var dock = document.getElementById('item-dock');
       dock.classList.toggle('hidden', !comp.visible);
       if (comp.visible) {
+        var draftKey = target ? task.id + ':' + target : task.id + ':branch:' + it.key;
+        var toRole = to ? (to.role === null ? 'planner' : to.role) : '';
         window.blastUI.renderComposer(dock, {
-          draftKey: task.id + ':' + target, buttons: comp.buttons, placeholder: comp.placeholder, autoFocus: focusComposerOnce,
-          status: composerStatus(to, toThread, task),
-          target: target === it.key ? null : { key: target, label: to.title || target,
-            onClear: function() { replyTo(it.key); } },
-          candidates: function(trigger, query) { return completionCandidates(task, FILES_DATA, trigger, query); },
+          draftKey: draftKey, buttons: comp.buttons, placeholder: comp.placeholder, autoFocus: focusComposerOnce,
+          status: to ? composerStatus(to, toThread, task) : null,
+          requireTarget: explicit,
+          onPickTarget: explicit ? replyTo : null,
+          target: to && (explicit || branchTargets.length === 1 || target !== it.key) ? { key: target, role: toRole,
+            display: to.role === null ? 'planner' : '', label: to.role === null ? 'planner' : (to.title || target),
+            tone: to.state === 'blocked' || to.waits_for ? 'warn' : '',
+            onClear: explicit ? function() { setReplyTarget(task.id, it.key, null); renderActiveView(); } : null } : null,
+          candidates: function(trigger, query) {
+            if (explicit && trigger === '@') {
+              var q = String(query || '').toLowerCase();
+              return branchTargets.filter(function(x) {
+                return !q || x.key.toLowerCase().indexOf(q) !== -1 || x.role.toLowerCase().indexOf(q) !== -1 || x.title.toLowerCase().indexOf(q) !== -1;
+              }).map(function(x) {
+                var isPlanner = x.role === 'planner' && x.key === it.key;
+                return { value: '@' + (isPlanner ? 'planner' : x.key), key: x.key, label: isPlanner ? 'planner' : x.key, hint: isPlanner ? x.title : (x.role ? x.role + ' · ' : '') + x.title };
+              });
+            }
+            return completionCandidates(task, FILES_DATA, trigger, query);
+          },
           onAction: function(act, text) {
+            if (!target) return false;
             var sent = itemComposerAction(task.id, target, act, text, comp);
             if (target === it.key || !sent || !sent.then) return sent;
             return sent.then(function(ok) {   // sent: the composer goes back to the root
@@ -2870,7 +2936,16 @@
       dock.classList.remove('hidden');
       window.blastUI.renderTaskDock(dock, {
         model: model, draftKey: task.id + ':planner',
-        candidates: function(trigger, query) { return completionCandidates(task, FILES_DATA, trigger, query); },
+        onPickQuote: mentionItem,
+        candidates: function(trigger, query) {
+          if (trigger === '@') {
+            return completionCandidates(task, FILES_DATA, '@', query).filter(function(c) {
+              var it = itemByKey(task, c.label);
+              return !it || it.role !== null;
+            });
+          }
+          return completionCandidates(task, FILES_DATA, trigger, query);
+        },
         onDrive: function(change) { configTask(change).catch(function(err) { showToast(err.message); }); },
         onAction: function(act, text) { return sendPlannerMessage(task.id, act, text); },
       });
@@ -3015,7 +3090,7 @@
         if (!pendingQuote || !currentItemKey) return;
         var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
         if (!task) return;
-        var draftKey = currentTaskId + ':' + replyTargetOf(task, currentItemKey);
+        var draftKey = branchDraftKey(task, currentItemKey);
         window.blastUI.store.quotes.set(draftKey, { source: pendingQuote.source, lines: pendingQuote.lines, text: pendingQuote.text });
         window.getSelection().removeAllRanges();
         hideQuotePop();

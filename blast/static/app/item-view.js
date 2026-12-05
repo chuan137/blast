@@ -73,11 +73,11 @@ function PromptLink({ t, ctx }) {
     onClick=${(e) => { e.stopPropagation(); ctx.openFile(ref); }} onKeyDown=${(e) => e.stopPropagation()}>prompt</button>`;
 }
 
-// Hover toolbar actions for a turn card: shared runTools (mention @key + open prompt + copy session)
-function turnTools(t, sid, mentionKey, ctx) {
+// Hover toolbar actions for a turn card: @ reply-to + >_ open prompt + copy session
+function turnTools(t, sid, replyKey, ctx) {
   const ref = t && t.start && t.start.prompt_ref;
   return runTools({
-    mentionKey,
+    replyKey,
     promptRef: ref,
     promptTitle: ref ? 'Open the prompt of turn ' + t.n + ': ' + ref : '',
     sessionCmd: runResumeCommand({ session_id: sid, cwd: t && t.cwd }),
@@ -162,12 +162,13 @@ function ReplyCount({ n }) {
   return html`<div class="msg-divider"><span>${messageLabel(n)}</span></div>`;
 }
 
-function Record({ e, item, label = null, of, attrs, ctx }) {
+function Record({ e, item, replyKey = '', label = null, of, attrs, ctx }) {
   const sp = speakerModel(e);
   const out = outcomeOf(e.summary);
   const rows = e.form ? reportFieldRows(item, e) : [], files = entryFiles(e).map(ctx.fileModel);
   const model = { speaker: sp, label, time: fmtClock(e.timestamp), timeTitle: fmtFull(e.timestamp),
     chips: [{ label: String(e.action || '').toLowerCase() }, ...statusChips(rows)], attrs, headExtra: of,
+    tools: runTools({ replyKey }, ctx),
     cls: e.action === 'BLOCKED' ? 'is-blocked' : '', title: mainLine(out), bodyHtml: out.bodyHtml };
   if (rows.length) model.body = html`<${BodyFields} rows=${rows} ctx=${ctx} />`;
   if (files.length || hasAttachFields(rows)) {
@@ -480,7 +481,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
   const model = {
     speaker, statKey: item.key, label: take ? { text: inp.first, tip: inp.first } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
     timeTitle: item.added_at ? fmtFull(item.added_at) : '', badge, chips,
-    tools: runTools({ mentionKey: task.run !== 'closed' ? item.key : '' }, ctx),
+    tools: runTools({ replyKey: task.run !== 'closed' && composerModel(task, item, null).visible ? item.key : '' }, ctx),
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
     title: take ? { html: take.titleHtml } : { text: inp.first },
     body: html`${inp.body || inp.constraints.length || (inp.refs || []).some((r) => r && r.type !== 'file') || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
@@ -513,19 +514,18 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
   const child = itemKey !== root;
   const open = task.run !== 'closed';
   const label = item.title || itemKey;
-  const canReply = child && ctx.replyTo && composerModel(task, item, null).visible;
-  const reply = canReply ? html`<button type="button" class="msg-sys-btn msg-card-reply"
-    data-act="reply-to" title=${'Reply to ' + itemKey} onClick=${(e) => { e.stopPropagation(); ctx.replyTo(itemKey); }}>Reply</button>` : null;
+  const canReply = open && composerModel(task, item, null).visible;
+  const replyKey = canReply && item.role !== null ? itemKey : '';
   const ctxLabel = child ? { text: label, tip: label } : null;
-  // `of`: inline step label + Reply for compact / divider rows; full cards take `label` + `reply` separately
-  const of = child ? html`<span class="msg-context" title=${label}>${label}</span>${reply}` : null;
+  // `of`: inline step label for compact / divider rows; full cards take `label` and use @ in .msg-tools
+  const of = child ? html`<span class="msg-context" title=${label}>${label}</span>` : null;
   const attrs = { 'data-card': card.id, ...(child ? { 'data-child': itemKey } : null), ...(selected ? { 'data-selected': 'true' } : null) };
   if (card.kind === 'turn') {
     const t = card.turn;
-    if (t.report || t.blocked || t.finish) return html`<${Turn} card=${card} taskId=${task.id} open=${open} label=${ctxLabel} of=${reply} attrs=${attrs} ctx=${ctx} />`;
+    if (t.report || t.blocked || t.finish) return html`<${Turn} card=${card} taskId=${task.id} open=${!!replyKey} label=${ctxLabel} of=${null} attrs=${attrs} ctx=${ctx} />`;
     const role = item.role || t.role || 'agent';
     const sp = { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: t.model || role };
-    return html`<${RunningOut} t=${t} item=${item} open=${open} ctx=${ctx} inStream=${true} sp=${sp} of=${reply} attrs=${attrs}
+    return html`<${RunningOut} t=${t} item=${item} open=${!!replyKey} ctx=${ctx} inStream=${true} sp=${sp} of=${null} attrs=${attrs}
       priors=${html`<${Priors} turns=${card.priors} itemKey=${itemKey} taskId=${task.id} ctx=${ctx} />`} />`;
   }
   if (card.kind === 'question') {
@@ -539,12 +539,12 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
           ${draft ? html`<button type="button" class="msg-sys-btn" data-act="show-card" onClick=${() => expand.delete(discussKey)}>Show question card</button>` : null}` };
       return html`<${Message} model=${model} ctx=${ctx} />`;
     }
-    return html`<${ItemOutput} task=${task} item=${item} thread=${th} ctx=${ctx} inStream=${true} of=${child ? reply : null} attrs=${attrs}
+    return html`<${ItemOutput} task=${task} item=${item} thread=${th} ctx=${ctx} inStream=${true} of=${null} attrs=${attrs}
       discussable=${child} question=${child ? label : null} />`;
   }
-  if (card.kind === 'reply') return html`<${Reply} r=${card.r} item=${item} keys=${keys} label=${ctxLabel} of=${reply} attrs=${attrs} ctx=${ctx} />`;
-  if (card.kind === 'comment') return html`<${Comment} c=${card.c} itemKey=${itemKey} keys=${keys} label=${ctxLabel} of=${reply} ofInline=${of} attrs=${attrs} ctx=${ctx} />`;
-  if (card.kind === 'record') return html`<${Record} e=${card.e} item=${item} label=${ctxLabel} of=${reply} attrs=${attrs} ctx=${ctx} />`;
+  if (card.kind === 'reply') return html`<${Reply} r=${card.r} item=${item} keys=${keys} label=${ctxLabel} of=${null} attrs=${attrs} ctx=${ctx} />`;
+  if (card.kind === 'comment') return html`<${Comment} c=${card.c} itemKey=${itemKey} keys=${keys} label=${ctxLabel} of=${null} ofInline=${of} attrs=${attrs} ctx=${ctx} />`;
+  if (card.kind === 'record') return html`<${Record} e=${card.e} item=${item} replyKey=${replyKey} label=${ctxLabel} of=${null} attrs=${attrs} ctx=${ctx} />`;
   if (card.kind === 'exhausted') {
     return html`<div class="msg-divider is-warn" ...${attrs} title=${summaryText(card.e.summary)}>${of}restarts ran out · ${summaryTitle(card.e.summary) || 'the item is blocked'}${item.role === 'planner' ? ' · Retry or drop it' : ' · the item waits for your reply'}</div>`;
   }
@@ -556,7 +556,8 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
   const role = item.role || 'step';
   const model = { speaker: { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: role },
     cls: cx('is-status', item.state === 'dropped' ? 'st-dropped' : 'st-planned', item.state === 'staged' && 'is-staged'),
-    attrs: { ...attrs, 'data-status': item.state }, chips: [{ label: item.state, cls: 'is-tag' }], headExtra: reply,
+    attrs: { ...attrs, 'data-status': item.state }, chips: [{ label: item.state, cls: 'is-tag' }],
+    tools: runTools({ replyKey }, ctx),
     title: { text: label } };
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }

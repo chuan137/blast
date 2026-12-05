@@ -29,7 +29,7 @@ const TRIGGER_TIP = { '@': 'Cite item as context', '#': 'Cite a record', '[[': '
 // Session tools sit above the box on the right, as icons; the label slides out on hover / focus
 const TOOL_ACTS = { session: true };
 
-export function Composer({ lead, trail, target, status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
+export function Composer({ lead, trail, target, requireTarget, onPickTarget, onPickQuote, status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
   const value = drafts.get(draftKey);
   const quote = quotes.get(draftKey);
   const ctxList = contexts.get(draftKey) || [];
@@ -71,12 +71,30 @@ export function Composer({ lead, trail, target, status, draftKey, buttons, onAct
     complete(el.value, el.selectionStart);
   };
   const pick = (c) => {
+    if (onPickQuote && pop && pop.token.trigger === 'quote') {
+      setPop(null);
+      onPickQuote(c.key || c.label);
+      return;
+    }
+    if (onPickTarget && pop && pop.token.trigger === '@') {
+      const cleaned = (value.slice(0, pop.token.start) + value.slice(pop.token.end)).replace(/^\s+/, '');
+      setPop(null);
+      drafts.set(draftKey, cleaned);
+      notes.delete(draftKey);
+      onPickTarget(c.key || c.label);
+      return;
+    }
     const r = applyCompletion(value, pop.token, c.value);
     setPop(null);
     setText(r.text, r.caret);
   };
   const run = (act, confirmed) => {
     if (busy || disabled) return;
+    if (requireTarget && !target && act !== 'session') {
+      notes.set(draftKey, 'Use @ to pick who should handle this reply.');
+      if (box.current) box.current.focus();
+      return;
+    }
     const btn = (buttons || []).find((b) => b.act === act);
     if (btn && btn.confirm && !confirmed) { setArmed({ key: draftKey, act: act }); return; }
     const prefix = ctxList.map((c) => '@' + c.key).filter((tok) => !value.includes(tok)).join(' ');
@@ -115,6 +133,15 @@ export function Composer({ lead, trail, target, status, draftKey, buttons, onAct
     complete(text, caret);
   };
 
+  const openQuotePicker = () => {
+    if (!candidates) return;
+    const list = candidates('@', '') || [];
+    if (list.length) setPop({ key: draftKey, token: { trigger: 'quote', start: 0, end: 0 }, list, sel: 0 });
+    if (box.current) box.current.focus();
+  };
+  const missingTarget = !!(requireTarget && !target);
+  const hasPayload = !!(String(value || '').trim() || quote || ctxList.length);
+  const canSend = !missingTarget && hasPayload;
   const tools = (buttons || []).filter((b) => TOOL_ACTS[b.act]);
   const actions = (buttons || []).filter((b) => !TOOL_ACTS[b.act]).sort((a, b) => (a.kind === 'primary') - (b.kind === 'primary'));   // the primary button ends the row
   const top = status || tools.length ? html`<div class="cmp-top">
@@ -126,21 +153,15 @@ export function Composer({ lead, trail, target, status, draftKey, buttons, onAct
       <span class="cmp-tool-l">${b.act === 'session' ? b.label + ' · copy command' : b.label}</span></button>`)}
   </div>` : null;
 
-  const to = target ? html`<div class="cmp-target" data-target=${target.key} title=${target.key}>Reply to <b>${target.label}</b>
-    <button type="button" class="cmp-x" aria-label="Reply to the thread instead" onClick=${target.onClear}>×</button></div>` : null;
+  const to = target ? html`<div class="cmp-target" data-target=${target.key} title=${target.label || target.key}>
+    <span class="cmp-ctx-pill is-target"><span class="cmp-ctx-at">@</span><span class="cmp-ctx-k">${target.display || (target.role ? target.role + ' · ' + target.key : target.label)}</span>
+    ${target.onClear ? html`<button type="button" class="cmp-x" aria-label="Clear reply target" onClick=${target.onClear}>×</button>` : null}</span></div>` : null;
 
-  return html`${to}${top}<div class=${cx('cmp', compact && 'is-compact', disabled && 'is-disabled')} data-draft=${draftKey}>
+  return html`${top}<div class=${cx('cmp', compact && 'is-compact', disabled && 'is-disabled')} data-draft=${draftKey}>
     ${pop ? html`<div class="cmp-pop" role="listbox">${pop.list.map((c, i) => html`
       <div key=${c.value} role="option" aria-selected=${String(i === pop.sel)} class=${cx('cmp-opt', i === pop.sel && 'is-sel')}
         onMouseDown=${(e) => { e.preventDefault(); pick(c); }}>
         <span class="cmp-opt-l">${c.label}</span>${c.hint ? html`<span class="cmp-opt-h">${c.hint}</span>` : null}</div>`)}</div>` : null}
-    ${ctxList.length ? html`<div class="cmp-ctx" aria-label="Attached context">
-      <span class="cmp-ctx-l">Context</span>
-      ${ctxList.map((c) => html`<span key=${c.key} class="cmp-ctx-pill" data-ctx=${c.key} title=${c.title || c.key}>
-        <span class="cmp-ctx-at">@</span><span class="cmp-ctx-k">${c.key}</span>
-        <button type="button" class="cmp-x" aria-label=${'Remove @' + c.key + ' from context'} onClick=${() => removeContext(c.key)}>×</button>
-      </span>`)}
-    </div>` : null}
     <textarea ref=${box} class="cmp-in" rows=${compact ? 1 : 2} placeholder=${placeholder || 'Reply…'} value=${value}
       disabled=${!!disabled} onInput=${onInput} onKeyDown=${onKey} onBlur=${() => setTimeout(() => setPop(null), 100)}
       onClick=${(e) => complete(e.currentTarget.value, e.currentTarget.selectionStart)}></textarea>
@@ -148,19 +169,31 @@ export function Composer({ lead, trail, target, status, draftKey, buttons, onAct
       <button type="button" class="cmp-btn is-ghost" data-act="cancel" onClick=${() => setArmed(null)}>Cancel</button>
       <button type="button" class="cmp-btn is-primary" data-act="confirm" disabled=${busy || !!disabled} onClick=${() => run(armed.act, true)}>Confirm</button></div>` : null}
     <div class="cmp-foot">
+      ${to}
+      ${ctxList.map((c) => html`<span key=${c.key} class="cmp-ctx-pill" data-ctx=${c.key} title=${c.title || c.key}>
+        <span class="cmp-ctx-at">❝</span><span class="cmp-ctx-k">${c.key}</span>
+        <button type="button" class="cmp-x" aria-label=${'Remove ' + c.key + ' from quote'} onClick=${() => removeContext(c.key)}>×</button>
+      </span>`)}
       ${quote ? html`<span class="cmp-quote" title=${quote.text}>❝ ${quoteLabel(quote)}
         <button type="button" class="cmp-x" aria-label="Remove quote" onClick=${() => quotes.delete(draftKey)}>×</button></span>` : null}
-      ${candidates ? TRIGGERS.map((t) => html`<button type="button" key=${t} class="cmp-trig" title=${TRIGGER_TIP[t]}
+      ${candidates && onPickQuote ? html`<button type="button" class="cmp-trig" title="Quote an item as context"
+        disabled=${!!disabled} onMouseDown=${(e) => e.preventDefault()} onClick=${openQuotePicker}>“</button>` : null}
+      ${candidates ? (onPickTarget ? TRIGGERS : TRIGGERS.filter((t) => t !== '@')).map((t) => html`<button type="button" key=${t} class="cmp-trig" title=${t === '@' ? 'Reply to an agent' : TRIGGER_TIP[t]}
         disabled=${!!disabled} onClick=${() => insertTrigger(t)}>${t}</button>`) : null}
       ${notes.get(draftKey) ? html`<span class="cmp-err" role="alert">${notes.get(draftKey)}</span>` : null}
       ${note ? html`<span class="cmp-note">${note}</span>` : null}
       ${lead || null}
       <span class="cmp-gap"></span>
       ${trail || null}
-      ${actions.map((b) => html`<button type="button" key=${b.act} data-act=${b.act} title=${b.title || null}
-        class=${cx('cmp-btn', b.kind === 'primary' && 'is-primary', b.kind === 'ghost' && 'is-ghost')}
-        disabled=${busy || !!disabled} onClick=${() => run(b.act)}>
-        ${b.label}${b.kind === 'primary' ? ' ↵' : null}</button>`)}
+      ${actions.map((b) => {
+        const isPrimary = b.kind === 'primary';
+        const unready = isPrimary && (missingTarget || (b.act !== 'retry' && !canSend));
+        const warn = isPrimary && !unready && target && target.tone === 'warn';
+        return html`<button type="button" key=${b.act} data-act=${b.act} title=${b.title || null}
+          class=${cx('cmp-btn', isPrimary && 'is-primary', unready && 'is-unready', warn && 'is-warn', b.kind === 'ghost' && 'is-ghost')}
+          disabled=${busy || !!disabled} onClick=${() => run(b.act)}>
+          ${b.label}${isPrimary ? ' ↵' : null}</button>`;
+      })}
     </div>
   </div>`;
 }
@@ -173,6 +206,6 @@ export function TaskDock({ model, onDrive, ...composer }) {
       onClick=${() => onDrive(d.change)}>${d.label}</button>`);
   // no box to type in: the state on the left, its one control on the right
   if (!model.input) return html`<div class="cmp cmp-drive-only">${status}<span class="cmp-gap"></span>${drive}</div>`;
-  // the box: its state above it; Pause, Start fresh and Send sit together at the footer's right
-  return html`<${Composer} ...${composer} status=${{ tone: 'dock', text: model.status }} trail=${drive} buttons=${model.buttons} placeholder=${model.placeholder} />`;
+  // the box: its state above it (when any); Pause, Start fresh and Send sit together at the footer's right
+  return html`<${Composer} ...${composer} status=${model.status ? { tone: 'dock', text: model.status } : null} trail=${drive} buttons=${model.buttons} placeholder=${model.placeholder} />`;
 }
