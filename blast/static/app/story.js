@@ -121,7 +121,7 @@ export function StoryBlock({ model: m, ctx }) {
   if (m.acts && m.acts.session) tools.push({ icon: 'copy', title: 'Copy session: ' + m.acts.session, act: 'session', onClick: () => ctx.copyText(m.acts.session) });
   if (m.diff) tools.push({ icon: 'file', title: 'Open this diff in the Changes tab', act: 'diff', onClick: () => ctx.openDiff(m.diff.item) });
   const model = {
-    speaker, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
+    speaker, statKey: m.key, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
     cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.result && 'is-result', m.logic && 'is-logic', m.cls),
     attrs: { title: m.tip, ...(m.attrs || {}) }, badge, chips,
     label: m.label,

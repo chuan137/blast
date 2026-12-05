@@ -373,7 +373,7 @@
     .msg-step.is-active { color: var(--accent-blue); }
     .msg-via, .msg-kind, .msg-time, .msg-decl { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
     .msg-time, .msg-stats { font-variant-numeric: tabular-nums; }
-    .msg-time, .msg-model, .msg-stats, .msg-context { font-size: 11.5px; color: var(--text-faint); }
+    .msg-time, .msg-stats, .msg-context { font-size: 11.5px; color: var(--text-faint); }
     /* the time always sits at the head's right edge and never moves; hover-only facts (stats, id) open to its left */
     .msg-head > .msg-time { order: 90; margin-left: auto; padding-left: 12px; white-space: nowrap; transition: color .15s; }
     .msg:hover .msg-head > .msg-time, .msg:focus-within .msg-head > .msg-time { color: var(--text-sub); }
@@ -383,14 +383,14 @@
     /* an item's operation data (model, duration, cost): in the head beside the time; shrinks to stay on one line, never wraps on hover */
     .msg-stats { display: none; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
     .msg:hover > .msg-main > .msg-head .msg-stats, .msg:focus-within > .msg-main > .msg-head .msg-stats { display: inline-block; }
-    .msg-model, .msg-id { flex-shrink: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-small); color: var(--text-faint); white-space: nowrap; }
-    .msg-head > .msg-id { order: 89; }
-    /* the item key sits last in the gutter, under the avatar rule, and shows on hover (compact rows keep it in the head) */
-    .msg-gutter > .msg-id { order: 2; flex: none; margin: 4px 0 0; padding: 0; font-size: 10px; line-height: 16px; }
-    .msg-gutter:has(> .msg-id)::after { margin-bottom: 4px; }
-    .msg-gutter:has(> .msg-id)::before { bottom: 24px; }
-    .msg-id { margin-left: 8px; opacity: 0; transition: opacity .15s, color .15s; }
-    .msg:hover .msg-id, .msg-id:focus-visible { opacity: 1; }
+    .msg-id { flex-shrink: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-small); color: var(--text-faint); white-space: nowrap; }
+    /* hover-only facts, one group at the head's right edge: the item key first, then the model, then run stats */
+    .msg-stats { gap: 6px; align-items: center; }
+    .msg-stats > * + *::before { content: '·'; margin-right: 6px; color: var(--text-faint); }
+    .msg:hover > .msg-main > .msg-head .msg-stats, .msg:focus-within > .msg-main > .msg-head .msg-stats { display: inline-flex; }
+    .msg-stats > .msg-id { flex: none; margin: 0; padding: 0; }
+    .msg-stats > .msg-stat-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .msg-id { cursor: pointer; transition: color .15s; }
     .msg-id:hover { color: var(--text-main); }
     .msg-time.is-hover { display: none; line-height: 20px; font-size: var(--fs-small); }
     .msg:hover .msg-time.is-hover { display: block; }

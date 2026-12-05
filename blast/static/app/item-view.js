@@ -47,8 +47,8 @@ function Failure({ t }) {
 function turnMeta(t) {
   const m = [];
   if (t.model) m.push(t.model);
-  if (t.secs !== null) m.push(t.secs + 's');
   if (t.cost !== null) m.push('$' + t.cost.toFixed(3));
+  if (t.secs !== null) m.push(t.secs + 's');
   return m.join(' · ');
 }
 
@@ -85,7 +85,7 @@ function Turn({ card, taskId, of, attrs, ctx }) {
   const git = t.git || (card.latest ? item.git : null);
   const hasAttach = outputRows.some(({ f }) => isCompactField(f)) || files.length || (git && (git.files || []).length);
   const model = {
-    speaker: sp, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', 'is-output', t.blocked ? 'is-blocked' : rep && 'is-done'),
+    speaker: sp, statKey: itemKey, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', 'is-output', t.blocked ? 'is-blocked' : rep && 'is-done'),
     attrs: { ...attrs, 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
     chips: [{ label: 'turn ' + t.n + (kindTag ? ' · ' + kindTag : '') }],
     headExtra: html`${of}<${PromptLink} t=${t} ctx=${ctx} />`,
@@ -348,7 +348,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
       chips: chips || null,
       title: question ? { text: question } : title || null,
       time: finishTs ? fmtClock(finishTs) : '', timeTitle: finishTs ? fmtFull(finishTs) : '',
-      stats: stats || null,
+      stats: stats || null, statKey: item.key,
       attrs: { ...attrs, ...(pt ? { 'data-turn': pt.n } : null) },
       headExtra: html`${of}${headTags}<${PromptLink} t=${pt} ctx=${ctx} />`, body: inner,
       tools: sid ? [{ icon: 'copy', title: 'Copy session: ' + sid, act: 'session', onClick: () => ctx.copyText(sid) }] : null };
@@ -361,7 +361,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     const text = oc ? '' : out ? (out.kind === 'turn' ? '' : out.text) : item.result;
     const stats = statParts(human
       ? [out && out.author ? (card.declined || item.declined ? 'declined by ' : 'answered by ') + out.author : '']
-      : [model, pt && pt.secs !== null ? pt.secs + 's' : '', cost, turns > 1 ? plural(turns, 'turn') : '']);
+      : [model, cost, pt && pt.secs !== null ? pt.secs + 's' : '', turns > 1 ? plural(turns, 'turn') : '']);
     const repForQa = (out && out.e) || (text ? { summary: { title: text }, declined: !!item.declined } : item.declined ? { declined: true } : null);
     const qa = human ? humanAnswerParts(item, repForQa) : null;
     if (qa && qa.declined) {
@@ -390,7 +390,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     const b = (pt && pt.blocked) || lastOf(entriesOf(task).filter((e) => e.item === item.key), 'BLOCKED');
     const stop = b && summaryTitle(b.summary) ? outcomeOf(b.summary) : null;
     const reason = stop ? stop.bodyHtml : renderRich(String((b && summaryText(b.summary)) || item.result || ''));
-    const stats = statParts([model, pt && pt.secs !== null ? pt.secs + 's' : '', cost, turns > 1 ? plural(turns, 'turn') : '']);
+    const stats = statParts([model, cost, pt && pt.secs !== null ? pt.secs + 's' : '', turns > 1 ? plural(turns, 'turn') : '']);
     return wrap('is-blocked', null, html`
       <${BlockedNote} html=${reason} />
       ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}`, stats, null, mainLine(stop));
@@ -465,7 +465,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
   if (item.group) chips.push({ label: item.group, tip: 'Feature group' });
   const take = root ? takeawayOf(task, item, st) : null;
   const model = {
-    speaker, label: take ? { text: inp.first, tip: inp.first } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
+    speaker, statKey: item.key, label: take ? { text: inp.first, tip: inp.first } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
     timeTitle: item.added_at ? fmtFull(item.added_at) : '', badge, chips,
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
     title: take ? { html: take.titleHtml } : { text: inp.first },

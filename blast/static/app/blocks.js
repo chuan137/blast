@@ -28,7 +28,7 @@ export function SpeakerMark({ speaker: sp, badge }) {
 // A container (a role-less thread root) shows its branch key, followed by the step it is on.
 export function SpeakerName({ speaker: sp }) {
   if (sp.container) {
-    return html`<span class="msg-name" style="--hue: var(--text-sub)" title=${sp.title}>${sp.name}</span>${sp.step ? html`<span class=${cx('msg-step', sp.step.active && 'is-active')} title=${sp.step.tip}>${sp.step.text}</span>` : null}`;
+    return html`<span class="msg-name is-container" style="--hue: var(--text-sub)" title=${sp.title}>${sp.name}</span>${sp.step ? html`<span class=${cx('msg-step', sp.step.active && 'is-active')} title=${sp.step.tip}>${sp.step.text}</span>` : null}`;
   }
   const hue = sp.person ? 'var(--person)' : sp.hue;
   return html`<span class="msg-name" style=${'--hue: ' + hue} title=${sp.title}>${sp.name}</span>${sp.via ? html`<span class="msg-via">via ${sp.via}</span>` : null}`;
@@ -92,6 +92,7 @@ export function Message({ model: m, ctx }) {
     m.foldMeta && 'has-meta', open && 'is-open', hasMore && 'has-more', m.tools && m.tools.length && 'has-tools');
   const attrs = { ...(m.attrs || {}) };
   if (m.eid && !m.anchors) attrs.id = 'entry-' + m.eid;
+  const idKey = m.copyId && m.eid ? m.eid : m.statKey || (sp.container ? sp.name : null);
   const timeEl = m.time ? html`<span class="msg-time" title=${m.timeTitle || null}>${m.time}</span>` : null;
   return html`<article class=${cls} data-eid=${m.eid || null} onClick=${onRow} ref=${root} style=${'--hue: ' + (sp.person ? 'var(--person)' : sp.hue) + (m.style ? '; ' + m.style : '')} ...${attrs}>
     ${(m.anchors || []).map((id, i) => html`<a key=${i} class="ac-anchor" id=${'entry-' + id}></a>`)}
@@ -99,19 +100,20 @@ export function Message({ model: m, ctx }) {
       ${m.tools.map((x, i) => html`<button key=${i} type="button" data-act=${x.act || null} title=${x.title || x.label} aria-label=${x.title || x.label}
         onClick=${x.onClick}><${Icon} name=${x.icon} />${x.label ? html`<span>${x.label}</span>` : null}</button>`)}
     </div>` : null}
-    <div class="msg-gutter">${m.cont ? (timeEl ? html`<span class="msg-time is-hover" title=${m.timeTitle || null}>${m.time}</span>` : null) : html`<${SpeakerMark} speaker=${sp} />`}${m.eid && m.copyId && !m.compact ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(m.eid)} title="Copy entry id">${m.eid}</button>` : null}</div>
+    <div class="msg-gutter">${m.cont ? (timeEl ? html`<span class="msg-time is-hover" title=${m.timeTitle || null}>${m.time}</span>` : null) : html`<${SpeakerMark} speaker=${sp} />`}</div>
     <div class="msg-main">
       <header class="msg-head">
-        ${m.cont ? null : html`<${SpeakerName} speaker=${sp} />`}
+        ${m.cont || sp.container ? null : html`<${SpeakerName} speaker=${sp} />`}
         ${m.label ? html`<span class="msg-context" title=${m.label.tip || m.label.text}>${m.label.text}</span>` : null}
         ${m.kind ? html`<span class="msg-kind">${m.kind.label}</span>` : null}
-        ${m.model ? html`<span class="msg-model" title="Model that wrote this">${m.model}</span>` : null}
         ${m.cont ? null : timeEl}
-        ${m.stats ? html`<span class="msg-stats">${m.stats}</span>` : null}
+        ${idKey || m.stats ? html`<span class="msg-stats">
+          ${idKey ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(idKey)} title="Copy item key">${idKey}</button>` : null}
+          ${m.stats ? html`<span class="msg-stat-text">${m.stats}</span>` : null}
+        </span>` : null}
         ${m.badge ? html`<span class=${cx('msg-badge', m.badge.cls)} title=${m.badge.title || null}>${m.badge.label}</span>` : null}
         ${(m.chips || []).map((c, i) => html`<span key=${i} class=${cx('msg-chip', c.cls)} title=${c.tip || null}>${c.label}${c.code ? html` <code>${c.code}</code>` : null}</span>`)}
         ${m.headExtra || null}
-        ${m.eid && m.copyId && m.compact ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(m.eid)} title="Copy entry id">${m.eid}</button>` : null}
       </header>
       ${t ? (t.href || t.onOpen
         ? html`<a class="msg-title is-link" href=${t.href || null} onClick=${t.onOpen ? (e) => { e.preventDefault(); t.onOpen(e); } : null} title=${t.tip || "Open this item's thread"}

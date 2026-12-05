@@ -101,12 +101,9 @@ function askRefs(b) {
   });
 }
 
-// The head line of a role-less thread root's card: a branch mark and its key, plus the step it is on (or last settled)
+// The head line of a role-less thread root's card: a branch mark and its key
 export function containerSpeaker(task, it, st) {
-  var step = B.containerStep(task, it);
-  return { person: false, container: true, name: it.key, hue: 'var(--text-sub)', title: 'Branch ' + it.key,
-    step: step ? { text: step.role + ' · ' + step.key, active: step.active, tip: step.active ? 'Current step' : 'Last settled step' }
-      : st === 'done' ? { text: 'done', active: false, tip: 'All steps are done' } : null };
+  return { person: false, container: true, name: it.key, hue: 'var(--text-sub)', title: 'Branch ' + it.key };
 }
 
 // A work item's block. The task's Result is not one of these: renderResultCard draws it.
@@ -192,11 +189,11 @@ export function renderStoryBlock(task, b) {
       if (r.finished_at && r.started_at) { secs += r.finished_at - r.started_at; timed = true; }
     });
     meta.push(fmtClock(b.firstStart || runs[0].started_at || run.started_at));   // first run: where the block sits   // the row shows only the time; the rest is its hover
-    // the head's numbers (blocks.js `stats`), next to the time: model · duration · cost · attempts, the order of a turn's own line
+    // the head's numbers (blocks.js `stats`), next to the time: model · cost · duration · attempts, the order of a turn's own line
     if (run && runModelName(run)) stats.push(runModelName(run));
-    if (timed && fmtSpan(secs)) stats.push(fmtSpan(secs));
     // the item's cost comes from the stored fold (the total across its attempts), not summed from runs here
     if (typeof it.cost_usd === 'number' && it.cost_usd > 0) stats.push('$' + it.cost_usd.toFixed(3));
+    if (timed && fmtSpan(secs)) stats.push(fmtSpan(secs));
     if (runs.length > 1) stats.push(runs.length + ' attempts');
   } else if (b.ts && (b.threadStart || (st !== 'planned' && st !== 'you'))) {
     meta.push(fmtClock(b.ts));   // no run of its own (a report written outside a run): when it said it
@@ -750,7 +747,7 @@ export function renderMessage(entry, cont, turnNum, opts) {
   return { kind: 'msg', model: {
     eid: eid, copyId: true, cont: !!cont, foldMeta: foldMeta, author: author, speaker: speakerModel(entry), kind: kind,
     // a person's words have no model
-    model: speakerModel(entry).person ? '' : opts.model || '', time: fmtClock(entry.timestamp), timeTitle: fmtFull(entry.timestamp),
+    stats: speakerModel(entry).person ? '' : opts.model || '', time: fmtClock(entry.timestamp), timeTitle: fmtFull(entry.timestamp),
     leadHtml: text ? renderLead(text) : '', facts: facts, files: files, counts: counts.join(' \u00b7 '),
   } };
 }
