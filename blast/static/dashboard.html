@@ -1641,38 +1641,43 @@
 
 <!-- MODAL: CLOSE / RESOLVE TASK -->
   <div id="modal-resolve-task" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-    <div class="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl max-w-sm w-full p-5 space-y-4">
+    <div class="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-4">
       <div class="flex items-center justify-between">
-        <h3 class="font-semibold text-sm text-[var(--text-main)]">Close task</h3>
-        <button onclick="closeModals()" class="text-[var(--text-faint)] hover:text-[var(--text-main)] text-xs p-1">✕</button>
+        <h3 class="font-semibold text-base text-[var(--text-main)]">Close task</h3>
+        <button onclick="closeModals()" class="text-[var(--text-faint)] hover:text-[var(--text-main)] text-sm p-1">✕</button>
       </div>
 
       <div class="text-xs text-[var(--text-sub)]">
         Task <span id="modal-resolve-tid" class="font-mono font-medium text-[var(--text-main)]">-</span>
       </div>
 
-      <div class="space-y-1">
+      <div class="space-y-1.5">
         <label class="meta">Resolution</label>
-        <div class="grid grid-cols-3 gap-1.5 text-xs">
-          <button type="button" onclick="setResolveStatus('RESOLVED')" id="btn-status-resolved" class="status-chip py-1 px-1 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 font-medium">RESOLVED</button>
-          <button type="button" onclick="setResolveStatus('ABANDONED')" id="btn-status-abandoned" class="status-chip py-1 px-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] font-medium">ABANDONED</button>
-          <button type="button" onclick="setResolveStatus('BUDGET_LIMITED')" id="btn-status-budget-limited" class="status-chip py-1 px-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] font-medium">BUDGET_LTD</button>
+        <div class="grid grid-cols-3 gap-2 text-xs">
+          <button type="button" onclick="setResolveStatus('RESOLVED')" id="btn-status-resolved" class="status-chip py-1.5 px-2 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 font-medium">RESOLVED</button>
+          <button type="button" onclick="setResolveStatus('ABANDONED')" id="btn-status-abandoned" class="status-chip py-1.5 px-2 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] font-medium">ABANDONED</button>
+          <button type="button" onclick="setResolveStatus('BUDGET_LIMITED')" id="btn-status-budget-limited" class="status-chip py-1.5 px-2 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] font-medium">BUDGET_LTD</button>
         </div>
       </div>
 
-      <div class="space-y-1">
+      <label id="modal-resolve-planner-row" class="hidden flex items-center gap-2 text-xs text-[var(--text-sub)] cursor-pointer select-none">
+        <input id="modal-resolve-planner" type="checkbox" onchange="syncResolveModalMode()" class="rounded border-[var(--border-medium)] accent-emerald-500">
+        <span>Ask planner to write closing summary</span>
+      </label>
+
+      <div id="modal-resolve-conclusion-wrap" class="space-y-1.5">
         <label class="meta">Conclusion</label>
         <textarea 
           id="modal-resolve-conclusion" 
-          rows="2" 
+          rows="4" 
           placeholder="Record final findings or decision on closing task..." 
-          class="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded px-2.5 py-1.5 text-xs text-[var(--text-main)] placeholder-[var(--text-faint)] focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-none"
+          class="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-3 py-2 text-sm text-[var(--text-main)] placeholder-[var(--text-faint)] focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-y"
         ></textarea>
       </div>
 
-      <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
-        <button onclick="closeModals()" class="px-3 py-1.5 rounded text-xs text-[var(--text-faint)] hover:text-[var(--text-main)]">Cancel</button>
-        <button onclick="submitResolveTask()" class="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium shadow-sm transition-colors">Close task</button>
+      <div class="flex items-center justify-end gap-2 pt-3 border-t border-[var(--border-subtle)]">
+        <button onclick="closeModals()" class="px-3.5 py-1.5 rounded-lg text-xs text-[var(--text-faint)] hover:text-[var(--text-main)]">Cancel</button>
+        <button onclick="submitResolveTask()" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium shadow-sm transition-colors">Close task</button>
       </div>
     </div>
   </div>
@@ -3854,12 +3859,25 @@
     // MODAL OPERATIONS: EXTEND BUDGET & CLOSE TASK
     // =========================================================================
 
+    function syncResolveModalMode() {
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      const row = document.getElementById('modal-resolve-planner-row');
+      const cb = document.getElementById('modal-resolve-planner');
+      const wrap = document.getElementById('modal-resolve-conclusion-wrap');
+      const canPlanner = !!(task && isServerMode && closeMode(task) === 'planner' && chosenResolveStatus === 'RESOLVED');
+      row.classList.toggle('hidden', !canPlanner);
+      if (!canPlanner) cb.checked = false;
+      wrap.classList.toggle('hidden', canPlanner && cb.checked);
+    }
+
     function openResolveModal() {
       const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
 
       document.getElementById('modal-resolve-tid').innerText = task.id;
       document.getElementById('modal-resolve-conclusion').value = '';
+      const alreadyResolved = entriesOf(task).some(function(e) { return e.action === 'RESOLVE_TASK'; });
+      document.getElementById('modal-resolve-planner').checked = isServerMode && closeMode(task) === 'planner' && !alreadyResolved;
       setResolveStatus('RESOLVED');
 
       document.getElementById('modal-resolve-task').classList.remove('hidden');
@@ -3876,19 +3894,27 @@
         const stUpper = s.toUpperCase().replace('-', '_');
         if (stUpper === status) {
           const activeBorder = status === 'RESOLVED' ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30' : (status === 'ABANDONED' ? 'bg-zinc-500/10 text-zinc-400 border-zinc-500/30' : 'bg-amber-500/10 text-amber-500 border-amber-500/30');
-          btn.className = 'status-chip py-1 px-1 rounded border font-medium ' + activeBorder;
+          btn.className = 'status-chip py-1.5 px-2 rounded border font-medium ' + activeBorder;
         } else {
-          btn.className = 'status-chip py-1 px-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] font-medium';
+          btn.className = 'status-chip py-1.5 px-2 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-sub)] font-medium';
         }
       });
+      syncResolveModalMode();
     }
 
     function submitResolveTask() {
       const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
 
+      const askPlanner = !!(isServerMode && chosenResolveStatus === 'RESOLVED' && closeMode(task) === 'planner'
+        && document.getElementById('modal-resolve-planner').checked);
       const conclusion = document.getElementById('modal-resolve-conclusion').value || ('Task marked as ' + chosenResolveStatus);
       closeModals();
+
+      if (askPlanner) {
+        resolveTaskFromDock(task.id, false);
+        return;
+      }
 
       if (isServerMode) {
         fetch('/api/tasks/resolve', {
