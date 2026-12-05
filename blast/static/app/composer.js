@@ -206,6 +206,6 @@ export function TaskDock({ model, onDrive, ...composer }) {
       onClick=${() => onDrive(d.change)}>${d.label}</button>`);
   // no box to type in: the state on the left, its one control on the right
   if (!model.input) return html`<div class="cmp cmp-drive-only">${status}<span class="cmp-gap"></span>${drive}</div>`;
-  // the box: its state above it (when any); Pause, Start fresh and Send sit together at the footer's right
-  return html`<${Composer} ...${composer} status=${model.status ? { tone: 'dock', text: model.status } : null} trail=${drive} buttons=${model.buttons} placeholder=${model.placeholder} />`;
+  // the box: pure message composer (task lifecycle controls live in the top task bar)
+  return html`<${Composer} ...${composer} status=${model.status ? { tone: 'dock', text: model.status } : null} buttons=${model.buttons} placeholder=${model.placeholder} />`;
 }

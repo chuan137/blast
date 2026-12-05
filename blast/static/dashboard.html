@@ -975,7 +975,10 @@
     .th-back { margin-left: auto; flex-shrink: 0; font-size: 13px; color: var(--text-faint); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
     .th-back:hover { color: var(--text-main); }
     .th-back .kbd, .item-crumb .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; border: 1px solid var(--border-medium); border-radius: 4px; padding: 0 4px; }
-    body.item-open #task-status-pill { display: none; }
+    body.item-open #task-status-pill, body.item-open #task-lifecycle-actions, body.view-settings #task-lifecycle-actions { display: none; }
+    .task-bar-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .task-bar-actions:empty { display: none; }
+    .task-bar-actions .cmp-btn { height: 24px; padding: 0 9px; font-size: 11.5px; }
     .th-view { max-width: 848px; margin: 0 auto; user-select: text; }
     /* thread view: more air between messages */
     .th-view .msg + .msg { margin-top: 18px; }
@@ -1522,6 +1525,7 @@
           <!-- the open item (#<task>/<item>): " / Item title  ← Back to timeline" -->
           <span id="item-crumb" class="item-crumb hidden"></span>
         </div>
+        <div id="task-lifecycle-actions" class="task-bar-actions"></div>
         <h2 id="settings-title" class="bar-title flex-1 hidden">Settings</h2>
 
         <div id="view-menu-wrap" class="menu-wrap">
@@ -1894,6 +1898,7 @@
       window.blastUI.clear(document.getElementById('task-turns-badge'));
       window.blastUI.clear(document.getElementById('task-cost-badge'));
       document.getElementById('task-status-pill').className = 'status-quiet hidden';
+      document.getElementById('task-lifecycle-actions').innerHTML = '';
       document.getElementById('task-id-text').innerText = '';
       window.blastUI.clear(document.getElementById('task-brief-text'));
       document.getElementById('task-brief-text').classList.remove('is-folded');
@@ -1919,6 +1924,33 @@
       document.getElementById('task-status-text').innerText = taskStateLabel(task);
       document.getElementById('task-status-pill').className = 'status-quiet ' +
         (isBlocked(task) ? 's-blocked' : task.run !== 'closed' ? 's-exploring' : { RESOLVED: 's-resolved', BUDGET_LIMITED: 's-budget' }[task.outcome] || '');
+      // Task lifecycle buttons in the top bar: Start / Pause / Resume + Close
+      var lifeEl = document.getElementById('task-lifecycle-actions');
+      if (lifeEl) {
+        lifeEl.innerHTML = '';
+        if (isServerMode && isPlanTask(task)) {
+          var dm = taskDockModel(task);
+          (dm.drive || []).forEach(function(d) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.dataset.act = d.act;
+            btn.className = 'cmp-btn' + (d.kind === 'primary' ? ' is-primary' : ' is-ghost');
+            btn.textContent = d.label;
+            btn.onclick = function() { configTask(d.change).catch(function(err) { showToast(err.message); }); };
+            lifeEl.appendChild(btn);
+          });
+          if (task.run !== 'closed') {
+            var closeBtn = document.createElement('button');
+            closeBtn.type = 'button';
+            closeBtn.dataset.act = 'close-task';
+            closeBtn.className = 'cmp-btn is-ghost';
+            closeBtn.textContent = 'Close';
+            closeBtn.title = 'Close task';
+            closeBtn.onclick = function() { openResolveModal(); };
+            lifeEl.appendChild(closeBtn);
+          }
+        }
+      }
       // One short fact beside the status: the agent at work, else a plan's progress; details go in the tooltip
       const entriesCount = task.total_entries || 0;
       const fact = statusFact(task);

@@ -147,8 +147,6 @@ export function ChangesCard({ model: m }) {
           class=${cx('cmp-btn', m.primaryAct === 'commit' && 'is-primary', armed === 'commit' && 'is-active')} onClick=${() => onArm('commit')}>Commit</button>` : null}
         ${m.canMerge ? html`<button type="button" data-act="merge" disabled=${busy}
           class=${cx('cmp-btn', m.primaryAct === 'merge' && 'is-primary', armed === 'merge' && 'is-active')} onClick=${() => onArm('merge')}>Merge</button>` : null}
-        ${m.onClose && !m.closePending ? html`<button type="button" data-act="close" disabled=${busy}
-          class=${cx('cmp-btn', m.primaryAct === 'close' ? 'is-primary' : 'is-ghost')} onClick=${() => onArm('close')}>Close</button>` : null}
       </div>
     </div>
 
