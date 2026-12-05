@@ -11,6 +11,11 @@ const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const escapeText = (t) => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+// Shared hover-toolbar action for copying a session's resume command (`cd <cwd> && claude --resume <sid>`).
+export function sessionCopyTool(cmd, ctx) {
+  return cmd ? { icon: 'copy', title: 'Copy session: ' + cmd, act: 'session', onClick: () => ctx.copyText(cmd) } : null;
+}
+
 // A day, or "Planned" above the work not started yet (cls: 'is-plan')
 export function DaySep({ model }) {
   return html`<div class=${cx('day-sep', model.cls)}><span>${model.label}</span></div>`;

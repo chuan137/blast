@@ -12,14 +12,14 @@ import { Icon } from './icons.js';
 import { FileLinks, RefChips } from './file-link.js';
 import { Constraints } from './chrome.js';
 import { HumanCard } from './question-card.js';
-import { Message } from './blocks.js';
+import { Message, sessionCopyTool } from './blocks.js';
 import { BodyFields, CompactFields, StoredFile, hasAttachFields, statusChips } from './field-value.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline, branchThread, personDrop,
   headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
   messages as messageLabel, summaryText, summaryTitle, entriesOf, lastOf,
-  composerModel, containerSpeaker, isThreadRoot, threadStoryState, threadTakeaway,
+  composerModel, containerSpeaker, isThreadRoot, threadStoryState, threadTakeaway, runResumeCommand,
   showVal, isEmpty, isFileValue, isShort, fieldRows, reportFieldRows, isCompactField,
 } from './lib/index.js';
 
@@ -65,12 +65,22 @@ function BlockedNote({ html: body }) {
   return html`<div class="msg-text is-full msg-blocked"><b>Blocked</b>${body ? html` · <span dangerouslySetInnerHTML=${raw(body)}></span>` : null}</div>`;
 }
 
-// Opens the prompt this turn received, in the file panel
+// Opens the prompt this turn received, in the file panel (used inside expanded prior attempts)
 function PromptLink({ t, ctx }) {
   const ref = t && t.start && t.start.prompt_ref;
   if (!ref) return null;
   return html`<button type="button" class="msg-sys-btn msg-prompt" data-prompt=${ref} title=${'Open the prompt of turn ' + t.n + ': ' + ref}
     onClick=${(e) => { e.stopPropagation(); ctx.openFile(ref); }} onKeyDown=${(e) => e.stopPropagation()}>prompt</button>`;
+}
+
+// Hover toolbar actions for a turn card: open prompt + shared copy-session tool
+function turnTools(t, sid, ctx) {
+  const tools = [];
+  const ref = t && t.start && t.start.prompt_ref;
+  if (ref) tools.push({ icon: 'file', label: 'Prompt', title: 'Open the prompt of turn ' + t.n + ': ' + ref, act: 'prompt', onClick: () => ctx.openFile(ref) });
+  const copy = sessionCopyTool(runResumeCommand({ session_id: sid, cwd: t && t.cwd }), ctx);
+  if (copy) tools.push(copy);
+  return tools.length ? tools : null;
 }
 
 // One settled (or failed) run as its own card; the failed attempts before it stay light, on top of it
@@ -88,7 +98,7 @@ function Turn({ card, taskId, label = null, of, attrs, ctx }) {
     speaker: sp, statKey: itemKey, label, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', 'is-output', t.blocked ? 'is-blocked' : rep && 'is-done'),
     attrs: { ...attrs, 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
     chips: [{ label: 'turn ' + t.n + (kindTag ? ' · ' + kindTag : '') }, ...statusChips(outputRows)],
-    headExtra: html`${of}<${PromptLink} t=${t} ctx=${ctx} />`,
+    headExtra: of,
     title: mainLine(stop || out),
     bodyHtml: out ? out.bodyHtml : '',
     body: html`<${Priors} turns=${card.priors} itemKey=${itemKey} taskId=${taskId} ctx=${ctx} />
@@ -98,7 +108,7 @@ function Turn({ card, taskId, label = null, of, attrs, ctx }) {
       ${t.outcome === 'ran' && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}`,
     attach: hasAttach ? html`<div class="msg-attach"><${CompactFields} rows=${outputRows} ctx=${ctx} /><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} item=${itemKey} ctx=${ctx} /></div>` : null,
     stats: turnMeta(t) || null,
-    tools: t.sid ? [{ icon: 'copy', title: 'Copy session: ' + t.sid, act: 'session', onClick: () => ctx.copyText(t.sid) }] : null,
+    tools: turnTools(t, t.sid, ctx),
   };
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
@@ -351,8 +361,8 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
       time: finishTs ? fmtClock(finishTs) : '', timeTitle: finishTs ? fmtFull(finishTs) : '',
       stats: stats || null, statKey: item.key,
       attrs: { ...attrs, ...(pt ? { 'data-turn': pt.n } : null) },
-      headExtra: html`${of}${headTags}<${PromptLink} t=${pt} ctx=${ctx} />`, body: inner,
-      tools: sid ? [{ icon: 'copy', title: 'Copy session: ' + sid, act: 'session', onClick: () => ctx.copyText(sid) }] : null };
+      headExtra: of || headTags ? html`${of}${headTags}` : null, body: inner,
+      tools: turnTools(pt, sid, ctx) };
     return html`<${Message} model=${model} ctx=${ctx} />`;
   };
   if (st === 'done') {
@@ -490,8 +500,8 @@ function RunningOut({ t, item, ctx, inStream, sp, of = null, attrs = null, prior
   if (!inStream) return html`<div class="msg-out is-running">${inner}</div>`;
   const stats = statParts([t && t.model, t ? 'turn ' + t.n : '']);
   const model = { speaker: sp, cls: 'is-output is-running', title: { text: item.title || item.key }, time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
-    attrs: { ...attrs, ...(t ? { 'data-turn': t.n } : null) }, headExtra: html`${of}<${PromptLink} t=${t} ctx=${ctx} />`,
-    tools: t && t.sid ? [{ icon: 'copy', title: 'Copy session: ' + t.sid, act: 'session', onClick: () => ctx.copyText(t.sid) }] : null };
+    attrs: { ...attrs, ...(t ? { 'data-turn': t.n } : null) }, headExtra: of,
+    tools: turnTools(t, t && t.sid, ctx) };
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 

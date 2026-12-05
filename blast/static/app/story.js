@@ -5,7 +5,7 @@
 import { html } from './html.js';
 import { expand } from './store.js';
 import { Icon } from './icons.js';
-import { Message, SpeakerName } from './blocks.js';
+import { Message, SpeakerName, sessionCopyTool } from './blocks.js';
 import { fmtClock } from './lib/index.js';
 import { FileLinks, RefChip } from './file-link.js';
 import { HumanCard } from './question-card.js';
@@ -119,7 +119,8 @@ export function StoryBlock({ model: m, ctx }) {
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
   const tools = [];
   if (m.acts && m.acts.reply) tools.push({ icon: 'reply', label: 'Reply in thread', act: 'reply', onClick: () => ctx.openItem(m.thread ? m.thread.key : m.key, { focus: true }) });
-  if (m.acts && m.acts.session) tools.push({ icon: 'copy', title: 'Copy session: ' + m.acts.session, act: 'session', onClick: () => ctx.copyText(m.acts.session) });
+  const sessionTool = m.acts && m.acts.session ? sessionCopyTool(m.acts.session, ctx) : null;
+  if (sessionTool) tools.push(sessionTool);
   if (m.diff) tools.push({ icon: 'file', title: 'Open this diff in the Changes tab', act: 'diff', onClick: () => ctx.openDiff(m.diff.item) });
   const model = {
     speaker, statKey: m.key, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
