@@ -1940,12 +1940,17 @@
             lifeEl.appendChild(btn);
           });
           if (task.run !== 'closed') {
+            var total = CHANGES[task.id] && CHANGES[task.id].total || null;
+            var cm = changesCardModel(task, total);
+            var hasPendingGit = !!(cm.canCommit || cm.canMerge);
+            var readyToClose = !hasPendingGit && !!dm.drained;
             var closeBtn = document.createElement('button');
             closeBtn.type = 'button';
             closeBtn.dataset.act = 'close-task';
-            closeBtn.className = 'cmp-btn is-ghost';
+            closeBtn.disabled = hasPendingGit;
+            closeBtn.className = 'cmp-btn' + (readyToClose ? ' is-primary' : ' is-ghost');
             closeBtn.textContent = 'Close';
-            closeBtn.title = 'Close task';
+            closeBtn.title = hasPendingGit ? 'Commit and merge changes first (or use ⋮ → Close task… to abandon)' : 'Close task';
             closeBtn.onclick = function() { openResolveModal(); };
             lifeEl.appendChild(closeBtn);
           }
