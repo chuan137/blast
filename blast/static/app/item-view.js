@@ -73,10 +73,11 @@ function PromptLink({ t, ctx }) {
     onClick=${(e) => { e.stopPropagation(); ctx.openFile(ref); }} onKeyDown=${(e) => e.stopPropagation()}>prompt</button>`;
 }
 
-// Hover toolbar actions for a turn card: shared runTools (open prompt + copy session resume command)
-function turnTools(t, sid, ctx) {
+// Hover toolbar actions for a turn card: shared runTools (mention @key + open prompt + copy session)
+function turnTools(t, sid, mentionKey, ctx) {
   const ref = t && t.start && t.start.prompt_ref;
   return runTools({
+    mentionKey,
     promptRef: ref,
     promptTitle: ref ? 'Open the prompt of turn ' + t.n + ': ' + ref : '',
     sessionCmd: runResumeCommand({ session_id: sid, cwd: t && t.cwd }),
@@ -84,7 +85,7 @@ function turnTools(t, sid, ctx) {
 }
 
 // One settled (or failed) run as its own card; the failed attempts before it stay light, on top of it
-function Turn({ card, taskId, label = null, of, attrs, ctx }) {
+function Turn({ card, taskId, open = false, label = null, of, attrs, ctx }) {
   const t = card.turn, item = card.item, itemKey = card.itemKey;
   const sp = speakerModel({ author: t.role || t.author });
   const kindTag = t.kind === 'reply' ? 'reply turn' : t.kind === 'restart' ? 'restart' : '';
@@ -108,7 +109,7 @@ function Turn({ card, taskId, label = null, of, attrs, ctx }) {
       ${t.outcome === 'ran' && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}`,
     attach: hasAttach ? html`<div class="msg-attach"><${CompactFields} rows=${outputRows} ctx=${ctx} /><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} item=${itemKey} ctx=${ctx} /></div>` : null,
     stats: turnMeta(t) || null,
-    tools: turnTools(t, t.sid, ctx),
+    tools: turnTools(t, t.sid, open ? itemKey : '', ctx),
   };
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
@@ -362,7 +363,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
       stats: stats || null, statKey: item.key,
       attrs: { ...attrs, ...(pt ? { 'data-turn': pt.n } : null) },
       headExtra: of || headTags ? html`${of}${headTags}` : null, body: inner,
-      tools: turnTools(pt, sid, ctx) };
+      tools: turnTools(pt, sid, task.run !== 'closed' ? item.key : '', ctx) };
     return html`<${Message} model=${model} ctx=${ctx} />`;
   };
   if (st === 'done') {
@@ -479,6 +480,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
   const model = {
     speaker, statKey: item.key, label: take ? { text: inp.first, tip: inp.first } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
     timeTitle: item.added_at ? fmtFull(item.added_at) : '', badge, chips,
+    tools: runTools({ mentionKey: task.run !== 'closed' ? item.key : '' }, ctx),
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
     title: take ? { html: take.titleHtml } : { text: inp.first },
     body: html`${inp.body || inp.constraints.length || (inp.refs || []).some((r) => r && r.type !== 'file') || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
@@ -489,7 +491,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-function RunningOut({ t, item, ctx, inStream, sp, of = null, attrs = null, priors = null }) {
+function RunningOut({ t, item, open = false, ctx, inStream, sp, of = null, attrs = null, priors = null }) {
   useTick(1000);
   const w = t && t.ts ? workingLine(t.ts, Date.now() / 1000) : { text: 'working…' };
   const note = t && t.notes && t.notes.length ? t.notes[t.notes.length - 1] : null;
@@ -501,7 +503,7 @@ function RunningOut({ t, item, ctx, inStream, sp, of = null, attrs = null, prior
   const stats = statParts([t && t.model, t ? 'turn ' + t.n : '']);
   const model = { speaker: sp, cls: 'is-output is-running', title: { text: item.title || item.key }, time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
     attrs: { ...attrs, ...(t ? { 'data-turn': t.n } : null) }, headExtra: of,
-    tools: turnTools(t, t && t.sid, ctx) };
+    tools: turnTools(t, t && t.sid, open ? item.key : '', ctx) };
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
@@ -509,6 +511,7 @@ function RunningOut({ t, item, ctx, inStream, sp, of = null, attrs = null, prior
 function BranchCard({ task, card, root, keys, selected, ctx }) {
   const { item, itemKey } = card;
   const child = itemKey !== root;
+  const open = task.run !== 'closed';
   const label = item.title || itemKey;
   const canReply = child && ctx.replyTo && composerModel(task, item, null).visible;
   const reply = canReply ? html`<button type="button" class="msg-sys-btn msg-card-reply"
@@ -519,10 +522,10 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
   const attrs = { 'data-card': card.id, ...(child ? { 'data-child': itemKey } : null), ...(selected ? { 'data-selected': 'true' } : null) };
   if (card.kind === 'turn') {
     const t = card.turn;
-    if (t.report || t.blocked || t.finish) return html`<${Turn} card=${card} taskId=${task.id} label=${ctxLabel} of=${reply} attrs=${attrs} ctx=${ctx} />`;
+    if (t.report || t.blocked || t.finish) return html`<${Turn} card=${card} taskId=${task.id} open=${open} label=${ctxLabel} of=${reply} attrs=${attrs} ctx=${ctx} />`;
     const role = item.role || t.role || 'agent';
     const sp = { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: t.model || role };
-    return html`<${RunningOut} t=${t} item=${item} ctx=${ctx} inStream=${true} sp=${sp} of=${reply} attrs=${attrs}
+    return html`<${RunningOut} t=${t} item=${item} open=${open} ctx=${ctx} inStream=${true} sp=${sp} of=${reply} attrs=${attrs}
       priors=${html`<${Priors} turns=${card.priors} itemKey=${itemKey} taskId=${task.id} ctx=${ctx} />`} />`;
   }
   if (card.kind === 'question') {

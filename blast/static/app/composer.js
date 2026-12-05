@@ -20,18 +20,24 @@
 import { useState, useRef, useEffect } from 'preact/hooks';
 import { html } from './html.js';
 import { Icon } from './icons.js';
-import { drafts, quotes, notes } from './store.js';
+import { drafts, quotes, contexts, notes } from './store.js';
 import { tokenAt, applyCompletion, composeText, quoteLabel } from './lib/thread.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const TRIGGERS = ['@', '#', '[['];
-const TRIGGER_TIP = { '@': 'Mention an item', '#': 'Cite a record', '[[': 'Cite a ref' };
+const TRIGGER_TIP = { '@': 'Cite item as context', '#': 'Cite a record', '[[': 'Cite a ref' };
 // Session tools sit above the box on the right, as icons; the label slides out on hover / focus
 const TOOL_ACTS = { session: true };
 
 export function Composer({ lead, trail, target, status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
   const value = drafts.get(draftKey);
   const quote = quotes.get(draftKey);
+  const ctxList = contexts.get(draftKey) || [];
+  const removeContext = (key) => {
+    const next = ctxList.filter((c) => c.key !== key);
+    if (next.length) contexts.set(draftKey, next);
+    else contexts.delete(draftKey);
+  };
   const [popState, setPop] = useState(null);   // { key, token, list, sel }: a list for another draft is not shown
   const pop = popState && popState.key === draftKey ? popState : null;
   const [busy, setBusy] = useState(false);
@@ -73,11 +79,13 @@ export function Composer({ lead, trail, target, status, draftKey, buttons, onAct
     if (busy || disabled) return;
     const btn = (buttons || []).find((b) => b.act === act);
     if (btn && btn.confirm && !confirmed) { setArmed({ key: draftKey, act: act }); return; }
-    const out = onAction(act, act === 'session' ? '' : composeText(value, quote));
+    const prefix = ctxList.map((c) => '@' + c.key).filter((tok) => !value.includes(tok)).join(' ');
+    const fullText = prefix ? (value ? prefix + ' ' + value : prefix) : value;
+    const out = onAction(act, act === 'session' ? '' : composeText(fullText, quote));
     const done = (ok) => {
       setBusy(false);
       if (ok) setArmed(null);   // a refusal (a note is missing, say) keeps the line up to confirm again
-      if (ok && act !== 'session') { drafts.delete(draftKey); quotes.delete(draftKey); setPop(null); }  // copying the command keeps the draft
+      if (ok && act !== 'session') { drafts.delete(draftKey); quotes.delete(draftKey); contexts.delete(draftKey); setPop(null); }  // copying the command keeps the draft
     };
     if (out && typeof out.then === 'function') { setBusy(true); out.then(done, () => setBusy(false)); }
     else done(out);
@@ -126,6 +134,13 @@ export function Composer({ lead, trail, target, status, draftKey, buttons, onAct
       <div key=${c.value} role="option" aria-selected=${String(i === pop.sel)} class=${cx('cmp-opt', i === pop.sel && 'is-sel')}
         onMouseDown=${(e) => { e.preventDefault(); pick(c); }}>
         <span class="cmp-opt-l">${c.label}</span>${c.hint ? html`<span class="cmp-opt-h">${c.hint}</span>` : null}</div>`)}</div>` : null}
+    ${ctxList.length ? html`<div class="cmp-ctx" aria-label="Attached context">
+      <span class="cmp-ctx-l">Context</span>
+      ${ctxList.map((c) => html`<span key=${c.key} class="cmp-ctx-pill" data-ctx=${c.key} title=${c.title || c.key}>
+        <span class="cmp-ctx-at">@</span><span class="cmp-ctx-k">${c.key}</span>
+        <button type="button" class="cmp-x" aria-label=${'Remove @' + c.key + ' from context'} onClick=${() => removeContext(c.key)}>×</button>
+      </span>`)}
+    </div>` : null}
     <textarea ref=${box} class="cmp-in" rows=${compact ? 1 : 2} placeholder=${placeholder || 'Reply…'} value=${value}
       disabled=${!!disabled} onInput=${onInput} onKeyDown=${onKey} onBlur=${() => setTimeout(() => setPop(null), 100)}
       onClick=${(e) => complete(e.currentTarget.value, e.currentTarget.selectionStart)}></textarea>
