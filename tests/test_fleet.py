@@ -252,7 +252,7 @@ def test_builtin_coding_fleet_matches_legacy_defaults():
     assert fleet.step_roles() == DEFAULT_STEP_ROLES
     assert set(fleet.templates()) == set(BUILTIN_TEMPLATES)
     assert fleet.director_roles() == ("planner", "chair")
-    assert fleet.halt_rules() == {"recommendation": ("rework", "stop"), "verdict": ("fail",)}
+    assert fleet.halt_rules() == {"verdict": ("fail",)}
     for name, rdef in fleet.roles.items():
         assert rdef.prompt.strip(), f"built-in role {name} must carry a non-empty prompt body"
         assert rdef.description.strip(), f"built-in role {name} must carry a description"

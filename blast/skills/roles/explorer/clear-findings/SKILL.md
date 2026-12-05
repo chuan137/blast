@@ -36,4 +36,4 @@ description: >-
 ## Output
 
 * **Theme over chronology**: Organize `findings` by conclusion and decision impact, **NEVER** by the order files were opened.
-* **Closing next step**: End multi-section `findings` with a single-line takeaway or concrete `Next:` recommendation matching `recommendation` (`proceed` / `rework` / `stop`).
+* **Closing next step**: End multi-section `findings` with a single-line takeaway or concrete `Next:` recommendation.

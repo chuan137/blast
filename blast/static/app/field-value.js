@@ -42,15 +42,31 @@ export function FieldValue({ f, value, mode = 'compact', ctx }) {
   </div>`;
 }
 
+// Choice/status fields marked `display: chip` rendered as header pills (.msg-head > .msg-chip)
+export function statusChips(rows) {
+  const out = [];
+  for (const { f, value } of (rows || [])) {
+    if (!isCompactField(f) || isEmpty(value) || fieldKind(f) !== 'status') continue;
+    if (withLegacy(f).display !== 'chip') continue;
+    for (const v of (Array.isArray(value) ? value : [value])) {
+      const t = tone(f, v);
+      out.push({ label: showVal(v), cls: t ? 'is-' + t : '', tip: f.name, field: f.name });
+    }
+  }
+  return out;
+}
+
+export const hasAttachFields = (rows) => (rows || []).some(({ f, value }) => isCompactField(f) && fieldKind(f) !== 'status' && !isEmpty(value));
+
 export function CompactFields({ rows, ctx }) {
-  const list = dropSummarized((rows || []).filter(({ f, value }) => isCompactField(f) && !isEmpty(value)));
+  const list = dropSummarized((rows || []).filter(({ f, value }) => isCompactField(f) && fieldKind(f) !== 'status' && !isEmpty(value)));
   if (!list.length) return null;
   const render = (kind) => list.filter(({ f }) => fieldKind(f) === kind)
     .map(({ f, value }) => html`<${FieldValue} key=${f.name} f=${f} value=${value} ctx=${ctx} />`);
-  const choices = render('status'), refs = render('ref');
+  const refs = render('ref');
   return html`<div class="msg-fields msg-outcomes">
     ${render('text')}
-    ${choices.length || refs.length ? html`<div class="msg-tags">${choices}${refs}</div>` : null}
+    ${refs.length ? html`<div class="msg-tags">${refs}</div>` : null}
   </div>`;
 }
 

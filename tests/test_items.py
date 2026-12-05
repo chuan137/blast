@@ -586,10 +586,9 @@ def test_halted_after_a_review_routed_to_its_fix_opens_the_fix_and_holds_merge()
     assert state(b, "fix") == "ready" and state(b, "merge") == "waiting"
 
 
-@pytest.mark.parametrize("form,next_", [({"recommendation": "rework"}, None), ({"recommendation": "stop"}, None),
-                                        ({}, "")])
+@pytest.mark.parametrize("form,next_", [({"verdict": "fail"}, None), ({}, "")])
 def test_halted_after_rework_stop_or_an_empty_chosen_next_holds_the_dependant(form, next_):
-    b = Board().item("ex", next="impl").item("impl", staged=True).item("w", after=["ex"])
+    b = Board().item("ex", role="reviewer", next="impl").item("impl", staged=True).item("w", after=["ex"])
     _done(b, "ex", form, next_)
     assert is_halted(folded(b.task)["ex"]) and state(b, "w") == "waiting"
 
@@ -630,5 +629,5 @@ def test_is_halted_reads_only_halt_rules_and_defaults_to_the_coding_fleet():
     assert is_halted(done(risk="Critical"), rules) and not is_halted(done(risk="low"), rules)
     assert not is_halted(done(verdict="fail"), rules) and not is_halted(done(verdict="fail"), {})
     # a historical record without a schema or rules
-    assert is_halted(done(verdict="fail")) and is_halted(done(recommendation="stop"))
+    assert is_halted(done(verdict="fail"))
     assert not is_halted(done(risk="critical"))

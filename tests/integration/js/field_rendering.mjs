@@ -15,9 +15,9 @@ const ctx = { openItem() {}, openFile: p => files.push(p), fileModel: f => ({ ..
   openDiff: k => diffs.push(k), copyText() {} };
 const field = (name, type = 'text', extra = {}) => ({ name, type, fill: 'agent', ...extra });
 const cases = [
-  ['reviewer', [field('verdict', 'choice', { core: true, halt_on: ['fail'] }), field('findings', 'text', { display: 'body' })], { verdict: 'fail', findings: '### Evidence\n- **Problem**: hidden detail.' }, 'verdict', 'fail'],
+  ['reviewer', [field('verdict', 'choice', { core: true, halt_on: ['fail'] }), field('findings', 'text', { display: 'body' })], { verdict: 'fail', findings: '### Evidence\n- **Problem**: hidden detail.' }, null, null],
   ['explorer', [field('recommendation', 'choice', { halt_on: ['rework', 'stop'], display: 'chip' }), field('scope'), field('findings', 'text', { display: 'body' })], { recommendation: 'proceed', scope: 'Inventory only', findings: 'Inventory is complete.' }, 'recommendation', 'pass'],
-  ['discussant', [field('stance', 'text', { display: 'compact' }), field('changed_mind', 'choice', { tones: { yes: 'warn', no: '' } }), field('arguments')], { stance: 'Use the shared renderer.\nKeep this second line in the panel.', changed_mind: 'yes', arguments: 'The supporting argument.' }, 'changed_mind', 'warn'],
+  ['discussant', [field('stance', 'text', { display: 'compact' }), field('changed_mind', 'choice', { tones: { yes: 'warn', no: '' } }), field('arguments')], { stance: 'Use the shared renderer.\nKeep this second line in the panel.', changed_mind: 'yes', arguments: 'The supporting argument.' }, null, null],
   ['chair', [field('topic', 'text', { fill: 'creator', value: 'Locked meeting topic' }), field('decision', 'text', { display: 'compact' }), field('rationale'), field('dissent')],
     { topic: 'Locked meeting topic', decision: 'Proceed with the plan.', rationale: '### Rationale\nUse shared fields.', dissent: 'A minority concern.' }, null, null],
   ['implementer', [field('files', 'ref', { fill: 'creator', kind: 'file', value: ['calc.py'] }), field('pr', 'ref', { kind: 'pr' }), field('tests', 'text', { display: 'compact' }), field('test_stats', 'text', { display: 'compact', summary_of: 'tests' })],
@@ -50,7 +50,7 @@ for (const [role, , values, chip, cls] of cases) {
     }
     if (values.findings) assert.equal(view.querySelector('.msg-body-field[data-field="findings"]').textContent.trim(),
       L.renderRich(values.findings).replace(/<[^>]+>/g, '').trim(), 'findings remain message content in both views');
-    if (values.findings) assert.ok(view.querySelector('[data-field="findings"]').compareDocumentPosition(view.querySelector('.msg-outcomes')) & 4, 'outcome metadata follows findings');
+    if (values.findings && view.querySelector('.msg-outcomes')) assert.ok(view.querySelector('[data-field="findings"]').compareDocumentPosition(view.querySelector('.msg-outcomes')) & 4, 'outcome metadata follows findings');
   }
   assert.equal(main.querySelector('.msg-thread-preview .msg-chip'), null, 'outcome chips never mix with main message content');
   if (values.tests) for (const view of [main, thread]) {
@@ -67,7 +67,6 @@ for (const [role, , values, chip, cls] of cases) {
   assert.deepEqual(inNames, L.fieldRows(L.itemByKey(task, keyOf(role)), true).map(r => r.f.name));
 }
 for (const [role, name, value, cls] of [
-  ['reviewer', 'verdict', 'pass', 'pass'],
   ['explorer', 'recommendation', 'rework', 'warn'],
   ['explorer', 'recommendation', 'stop', 'warn'],
 ]) {
@@ -78,7 +77,7 @@ for (const [role, name, value, cls] of [
 }
 L.itemByKey(task, 'discussant').form.values.changed_mind = 'no';
 await draw('discussant');
-assert.equal(main.querySelector('[data-field="changed_mind"]').className, 'msg-chip', 'changed_mind=no is neutral');
+assert.equal(main.querySelector('[data-field="changed_mind"]'), null, 'changed_mind without display:chip is not shown as a header pill');
 L.itemByKey(task, 'implementer').form.values.pr = 'https://github.com/example/demo/pull/128';
 await draw('implementer');
 assert.equal(main.querySelector('.msg-chip.is-pr a').href, 'https://github.com/example/demo/pull/128');
@@ -87,7 +86,7 @@ await draw('reviewer');
 const row = name => panel.querySelector('.rt-field[data-field="' + name + '"]');
 const head = name => row(name).querySelector('button');
 assert.equal(row('findings'), null, 'findings are not duplicated in Output');
-assert.ok(main.querySelector('.msg-attach .msg-outcomes'));
+assert.equal(main.querySelector('.msg-head .msg-chip[data-field="verdict"]'), null, 'verdict without display:chip is not shown in the header');
 main.querySelector('.msg-attach .msg-diff').click();
 head('verdict').click();
 await tick();

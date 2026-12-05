@@ -445,7 +445,7 @@ def test_builtin_templates_are_the_coding_fleets():
     assert SHARED_FIELDS == fleet.shared_fields
     assert BUILTIN_TEMPLATES == fleet.templates()  # Field equality covers halt_on
     assert BUILTIN_TEMPLATES["reviewer"].field("verdict").halt_on == ("fail",)
-    assert BUILTIN_TEMPLATES["explorer"].field("recommendation").halt_on == ("rework", "stop")
+    assert BUILTIN_TEMPLATES["explorer"].field("recommendation") is None
 
 
 @pytest.mark.parametrize("first,second", [("forms", "fleet"), ("fleet", "forms")])
@@ -519,6 +519,6 @@ def test_builtin_view_attributes():
     assert t["implementer"].field("lang").inline
     assert t["reviewer"].field("findings").display == "body"
     assert t["reviewer"].field("test_stats").summary_of == "tests"
-    assert t["explorer"].field("recommendation").display == "chip"
+    assert t["explorer"].field("findings").display == "body"
     assert t["discussant"].field("changed_mind").tones == {"yes": "warn", "no": ""}
     assert t["implementer"].version == 1

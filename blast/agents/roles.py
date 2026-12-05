@@ -77,7 +77,7 @@ COMMENT_BUDGET_USD = 1.00
 
 ROLE_NOTES = {
     "explorer": "investigates and runs experiments (reads code, runs commands, benchmarks); never changes "
-                "tracked files. Fills `findings` (and optional `recommendation`) with checkable evidence.",
+                "tracked files. Fills `findings` with checkable evidence.",
     "implementer": "changes code in the working tree and runs tests/builds to verify; leaves changes uncommitted "
                    "(the harness records the diff). One writing item runs at a time on a task.",
     "chair": "chairs a meeting: yields rounds of discussant items, reads their forms and reports the decision; "

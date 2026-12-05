@@ -1845,25 +1845,25 @@ def _doc(**sections):
 
 
 def test_report_takes_a_document_as_written(run, engine):
-    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    _items_task(engine, Item("a", "Review the cache", "reviewer"))
     body = "## Findings\n\n- a < b && c &lt; d\n- List<str>, $HOME\n[1, 2]"
     code, _, err = run("bb", "report", "--form", "-", item="a",
-                       stdin=_doc(summary="One.\ntwo", findings=body, recommendation="proceed"))
+                       stdin=_doc(summary="One.\ntwo", findings=body, verdict="pass"))
     assert code == 0, err
     rep = _last_report(engine)
     assert rep["summary"] == {"title": "One.", "points": ["two"]}
-    assert rep["form"]["findings"] == body and rep["form"]["recommendation"] == "proceed"
+    assert rep["form"]["findings"] == body and rep["form"]["verdict"] == "pass"
 
 
 def test_document_then_form_json_then_field_and_summary_flag(run, engine):
-    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    _items_task(engine, Item("a", "Review the cache", "reviewer"))
     code, _, err = run("bb", "report", "--form", "-", "--form-json", '{"findings": "json", "notes": "json"}',
                        "--field", "notes=field", "--summary", "Flag.", item="a",
-                       stdin=_doc(summary="Doc.", findings="doc", notes="doc", recommendation=" stop "))
+                       stdin=_doc(summary="Doc.", findings="doc", notes="doc", verdict=" fail "))
     assert code == 0, err
     rep = _last_report(engine)
     assert rep["summary"]["title"] == "Flag."
-    assert (rep["form"]["findings"], rep["form"]["notes"], rep["form"]["recommendation"]) == ("json", "field", "stop")
+    assert (rep["form"]["findings"], rep["form"]["notes"], rep["form"]["verdict"]) == ("json", "field", "fail")
 
 
 def test_document_sections_take_the_field_type(run, engine):
@@ -1967,19 +1967,19 @@ def test_resolve_refuses_attach_an_unknown_section_and_a_long_summary(run, engin
 
 
 def test_agent_report_summary_is_at_most_300_chars(run, engine):
-    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    _items_task(engine, Item("a", "Review the cache", "reviewer"))
     points = ["--point", "p" * 150, "--point", "q" * 147]  # with "One." 301 chars
-    code, _, err = run("bb", "report", "--summary", "One.", *points, "--field", "findings=" + _LONG,
-                       item="a")
+    code, _, err = run("bb", "report", "--summary", "One.", *points, "--field", "verdict=pass",
+                       "--field", "findings=" + _LONG, item="a")
     assert code == 3 and "301 chars (max 300)" in err and "--form -" in err
-    code, _, both = run("bb", "report", "--summary", "One.", *points, "--field", "recommendation=maybe", item="a")
-    assert code == 3 and "301 chars (max 300)" in both and "findings: required" in both and "recommendation:" in both
+    code, _, both = run("bb", "report", "--summary", "One.", *points, "--field", "verdict=maybe", item="a")
+    assert code == 3 and "301 chars (max 300)" in both and "verdict:" in both
     assert not [e for e in _entries(engine) if e.get("action") == "REPORT"]
     assert not list(engine.refs_dir("t1").glob("*.md"))  # a refused report leaves no copies
     code, _, err = run("bb", "checkpoint", "t1", "--summary", "One.", *points)
     assert code == 0, err
     code, _, err = run("bb", "report", "--summary", "One.", "--point", "p" * 150, "--point", "q" * 146,
-                       "--field", "findings=ok", item="a")
+                       "--field", "verdict=pass", "--field", "findings=ok", item="a")
     assert code == 0, err
     code, _, err = run("bb", "resolve", "t1", "--summary", "One.", *points)
     assert code == 0, err

@@ -44,7 +44,7 @@ assert.ok(q('.msg.is-root').compareDocumentPosition(out) & 4, 'Deliverable follo
 assert.ok(out.compareDocumentPosition(q('.th-convo')) & 4, 'the conversation follows the Deliverable');
 assert.match(out.textContent, /Phase 0 is done/);
 assert.match(out.querySelector('[data-field="verdict"]').textContent, /pass/);
-assert.ok(out.querySelector('.msg-tags [data-field="verdict"]'), 'outcome chips sit in .msg-tags below the body');
+assert.ok(out.querySelector('.msg-head [data-field="verdict"]'), 'status chips sit in .msg-head');
 const findings = out.querySelector('.msg-body-field[data-field="findings"]');
 assert.match(findings.querySelector('.rich-h').textContent, /Key findings/);
 assert.equal(findings.querySelectorAll('ul > li > ul > li').length, 1, 'findings preserve nested rich text in the message');

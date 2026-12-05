@@ -2,8 +2,7 @@ schema: role.blast/v1
 name: explorer
 kind: worker
 description: investigates and runs experiments (reads code, runs commands, benchmarks);
-  never changes tracked files. Fills `findings` (and optional `recommendation`) with
-  checkable evidence.
+  never changes tracked files. Fills `findings` with checkable evidence.
 capabilities: read-only
 writes: false
 models:
@@ -26,17 +25,6 @@ form:
     label: Structured conclusions backed by checkable evidence (file:line, commands,
       measured numbers).
     required: true
-  - name: recommendation
-    display: chip
-    type: choice
-    label: 'Direction to take: proceed, rework or stop.'
-    options:
-    - proceed
-    - rework
-    - stop
-    halt_on:
-    - rework
-    - stop
   - name: notes
     type: text
     label: Optional long-form details that fit no other field.

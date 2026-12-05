@@ -383,8 +383,8 @@ def test_route_stop_waits_for_a_busy_or_absent_director_and_skips_person_directe
 
 def test_halted_after_a_rework_with_a_waiter_is_a_stop_and_the_parallel_branch_runs():
     b = _ran(auto().item("planner", role="planner"))
-    b.item("ex", next="fix").item("fix").item("merge", after=["ex"]).item("slow")
-    b.add("REPORT", item="ex", summary={"title": "rework", "points": []}, form={"recommendation": "rework"},
+    b.item("ex", role="reviewer", next="fix").item("fix").item("merge", after=["ex"]).item("slow")
+    b.add("REPORT", item="ex", summary={"title": "fail", "points": []}, form={"verdict": "fail"},
           next="fix")
     task = b.task
     assert item_state(task, "merge") == "waiting" and item_state(task, "slow") == "ready"
@@ -397,8 +397,8 @@ def test_halted_after_a_rework_with_a_waiter_is_a_stop_and_the_parallel_branch_r
 
 def test_halted_after_a_passing_report_with_a_waiter_is_no_stop():
     b = _ran(auto().item("planner", role="planner"))
-    b.item("ex", next="fix").item("fix").item("merge", after=["ex"]).item("slow")
-    b.add("REPORT", item="ex", summary={"title": "ok", "points": []}, form={"recommendation": "proceed"},
+    b.item("ex", role="reviewer", next="fix").item("fix").item("merge", after=["ex"]).item("slow")
+    b.add("REPORT", item="ex", summary={"title": "ok", "points": []}, form={"verdict": "pass"},
           next="fix")
     assert unrouted_stops(b.task) == [] and item_state(b.task, "merge") == "ready"
 

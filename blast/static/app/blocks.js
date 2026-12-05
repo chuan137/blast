@@ -112,7 +112,7 @@ export function Message({ model: m, ctx }) {
           ${m.stats ? html`<span class="msg-stat-text">${m.stats}</span>` : null}
         </span>` : null}
         ${m.badge ? html`<span class=${cx('msg-badge', m.badge.cls)} title=${m.badge.title || null}>${m.badge.label}</span>` : null}
-        ${(m.chips || []).map((c, i) => html`<span key=${i} class=${cx('msg-chip', c.cls)} title=${c.tip || null}>${c.label}${c.code ? html` <code>${c.code}</code>` : null}</span>`)}
+        ${(m.chips || []).map((c, i) => html`<span key=${i} class=${cx('msg-chip', c.cls)} data-field=${c.field || null} title=${c.tip || null}>${c.label}${c.code ? html` <code>${c.code}</code>` : null}</span>`)}
         ${m.headExtra || null}
       </header>
       ${m.label && !sp.container ? html`<div class="msg-context" title=${m.label.tip || m.label.text}>${m.label.text}</div>` : null}

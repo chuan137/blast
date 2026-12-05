@@ -7,7 +7,7 @@
 // `rowPass`: values a timeline row also marks as passed.
 const FIELDS = {
   verdict: { type: 'choice', rank: 0, outcome: { pass: 'pass', fail: 'fail' }, halts: ['fail'] },
-  recommendation: { type: 'choice', display: 'chip', rank: 1, outcome: { rework: 'warn', stop: 'warn' }, rowPass: ['proceed'], halts: ['rework', 'stop'] },
+  recommendation: { type: 'choice', display: 'hidden', rank: 1, outcome: { rework: 'warn', stop: 'warn' }, rowPass: ['proceed'], halts: ['rework', 'stop'] },
   changed_mind: { type: 'choice', tones: { yes: 'warn', no: '' } },
   findings: { display: 'body' },
   stance: { display: 'compact' },

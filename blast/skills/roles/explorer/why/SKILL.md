@@ -36,4 +36,4 @@ description: >-
 * **Three-part answer in `findings`**: Structure `findings` around:
   * **Origin**: Why it was written (commit/task/LTM evidence).
   * **Current validity**: Whether the original premise still holds today.
-  * **Change risk**: Hidden contracts or invariants that modifying/removing it would affect, plus a concrete `recommendation` (`proceed` / `rework` / `stop`).
+  * **Change risk**: Hidden contracts or invariants that modifying/removing it would affect, plus a concrete next-step recommendation in `findings`.

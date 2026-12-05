@@ -13,7 +13,7 @@ import { FileLinks, RefChips } from './file-link.js';
 import { Constraints } from './chrome.js';
 import { HumanCard } from './question-card.js';
 import { Message } from './blocks.js';
-import { BodyFields, CompactFields, StoredFile } from './field-value.js';
+import { BodyFields, CompactFields, StoredFile, hasAttachFields, statusChips } from './field-value.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline, branchThread, personDrop,
@@ -83,11 +83,11 @@ function Turn({ card, taskId, label = null, of, attrs, ctx }) {
   const stop = t.blocked ? outcomeOf(t.blocked.summary) : null;
   const outputRows = reportFieldRows(item, rep);
   const git = t.git || (card.latest ? item.git : null);
-  const hasAttach = outputRows.some(({ f }) => isCompactField(f)) || files.length || (git && (git.files || []).length);
+  const hasAttach = hasAttachFields(outputRows) || files.length || (git && (git.files || []).length);
   const model = {
     speaker: sp, statKey: itemKey, label, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', 'is-output', t.blocked ? 'is-blocked' : rep && 'is-done'),
     attrs: { ...attrs, 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
-    chips: [{ label: 'turn ' + t.n + (kindTag ? ' · ' + kindTag : '') }],
+    chips: [{ label: 'turn ' + t.n + (kindTag ? ' · ' + kindTag : '') }, ...statusChips(outputRows)],
     headExtra: html`${of}<${PromptLink} t=${t} ctx=${ctx} />`,
     title: mainLine(stop || out),
     bodyHtml: out ? out.bodyHtml : '',
@@ -154,11 +154,12 @@ function ReplyCount({ n }) {
 function Record({ e, item, label = null, of, attrs, ctx }) {
   const sp = speakerModel(e);
   const out = outcomeOf(e.summary);
-  const model = { speaker: sp, label, time: fmtClock(e.timestamp), timeTitle: fmtFull(e.timestamp), chips: [{ label: String(e.action || '').toLowerCase() }], attrs, headExtra: of,
-    cls: e.action === 'BLOCKED' ? 'is-blocked' : '', title: mainLine(out), bodyHtml: out.bodyHtml };
   const rows = e.form ? reportFieldRows(item, e) : [], files = entryFiles(e).map(ctx.fileModel);
+  const model = { speaker: sp, label, time: fmtClock(e.timestamp), timeTitle: fmtFull(e.timestamp),
+    chips: [{ label: String(e.action || '').toLowerCase() }, ...statusChips(rows)], attrs, headExtra: of,
+    cls: e.action === 'BLOCKED' ? 'is-blocked' : '', title: mainLine(out), bodyHtml: out.bodyHtml };
   if (rows.length) model.body = html`<${BodyFields} rows=${rows} ctx=${ctx} />`;
-  if (files.length || rows.some(({ f }) => isCompactField(f))) {
+  if (files.length || hasAttachFields(rows)) {
     model.attach = html`<div class="msg-attach"><${CompactFields} rows=${rows} ctx=${ctx} /><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /></div>`;
   }
   return html`<${Message} model=${model} ctx=${ctx} />`;
@@ -382,7 +383,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
       ${question && oc && oc.title ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(oc.title))}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
       ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
-      ${!human ? html`<${BodyFields} rows=${outputRows} ctx=${ctx} /><${CompactFields} rows=${outputRows} ctx=${ctx} />` : null}${files_}`, stats, null, mainLine(oc));
+      ${!human ? html`<${BodyFields} rows=${outputRows} ctx=${ctx} /><${CompactFields} rows=${outputRows} ctx=${ctx} />` : null}${files_}`, stats, !human ? statusChips(outputRows) : null, mainLine(oc));
   }
   if (st === 'blocked') {
     // the BLOCKED of this turn, else the item's last BLOCKED (the harness writes it outside a run turn
@@ -463,6 +464,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
   const chips = [];
   if (human) chips.push({ label: item.state === 'done' ? 'asked' : 'asks you', cls: 'is-ask' });
   if (item.group) chips.push({ label: item.group, tip: 'Feature group' });
+  if (!root && !human && includeOutput && st === 'done') chips.push(...statusChips(fieldRows(item)));
   const take = root ? takeawayOf(task, item, st) : null;
   const model = {
     speaker, statKey: item.key, label: take ? { text: inp.first, tip: inp.first } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',

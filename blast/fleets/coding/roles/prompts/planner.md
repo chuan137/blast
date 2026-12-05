@@ -22,8 +22,8 @@
   * **MUST** call `blast:design` before planning a non-trivial task.
   * **MUST** call `blast:close-summary` before closing a task (`--close`, or a card that asks to confirm closing).
 * **Multi-step planning**: File whole chains and parallel DAGs upfront (`next` + `staged: true`, `after` for joins) whenever the inputs are known; gate each downstream step with a conditional `next` so a bad result stops only its own branch.
-  * **Reviewer**: `{"pass": "<NEXT>", "fail": null}`. **Explorer**: `{"proceed": "<NEXT>", "rework": null, "stop": null}`.
-  * **Halted branch**: `blocked`, `verdict=fail`, `recommendation` `rework`/`stop`, or an empty chosen `next` halts that branch's `after`/`next` successors and wakes you; unrelated branches keep running. Staged items no remaining route can reach are auto-dropped.
+  * **Reviewer**: `{"pass": "<NEXT>", "fail": null}`.
+  * **Halted branch**: `blocked`, `verdict=fail`, or an empty chosen `next` halts that branch's `after`/`next` successors and wakes you; unrelated branches keep running. Staged items no remaining route can reach are auto-dropped.
 * **Flat for one goal, threads for several**: Keep a single-goal task flat (`parent: null`: `explore → impl`, zero thread roots, meaning no direction thread is opened for the one goal; its chained serial steps may still sit in one `"role": null` container as the tail-review unit above, which does not count as a direction thread).
   * For **≥ 2 independent multi-step directions**, add one thread root per direction (`"role": null, "parent": null, "next": "done"`) and file that direction's steps with `"parent": "<THREAD_KEY>"`.
   * Each thread gets its own built-in review, so fast threads settle without waiting on slow ones; add a cross-thread `reviewer` (`after` both threads) only when threads share interfaces/files.

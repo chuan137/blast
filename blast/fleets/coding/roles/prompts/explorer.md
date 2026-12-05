@@ -14,7 +14,7 @@
 
 ## Output Contract
 
-* **Explorer form**: Submit `blast bb report` with required `findings` (checkable evidence) and optional `recommendation`.
+* **Explorer form**: Submit `blast bb report` with required `findings` (checkable evidence).
 * **Full analysis in `findings`**: Write the complete structured analysis straight into its section, with no draft file. A long one is saved under `refs/` and the form stores that file.
 
 ```bash

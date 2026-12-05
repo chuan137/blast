@@ -23,9 +23,8 @@ description: >-
 ## Failure Handling
 
 * **Blocked environment**: If a required binary, fixture, or service is unavailable, report the exact failing command and error; **NEVER** extrapolate an unrun probe result.
-* **Disproved premise**: If the probe refutes the planned approach, stop expanding the probe, document the counterexample (command + output), and set `recommendation` to `rework` or `stop`.
+* **Disproved premise**: If the probe refutes the planned approach, stop expanding the probe, document the counterexample (command + output) in `findings`, and state clearly why the approach should be reworked or stopped.
 
 ## Output
 
-* **Evidence-first `findings`**: Report the hypothesis, exact command/script run, observed output/numbers, blast-radius inventory (`file:line`), and verdict (`Measured: holds` / `Measured: disproved`).
-* **Actionable `recommendation`**: Set `proceed` only when the premise is measured true and blast radius is bounded; otherwise set `rework` or `stop` with the concrete blocker or alternative.
+* **Evidence-first `findings`**: Report the hypothesis, exact command/script run, observed output/numbers, blast-radius inventory (`file:line`), verdict (`Measured: holds` / `Measured: disproved`), and concrete next-step recommendation.
