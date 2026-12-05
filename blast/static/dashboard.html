@@ -332,15 +332,12 @@
     .stream .msg, .stream .evt { position: relative; }
     .msg > .ac-anchor { position: absolute; }   /* jump targets take no grid cell */
     .msg-gutter { position: relative; display: flex; flex-direction: column; align-items: center; padding-top: 2px; }
-    /* the rule under the avatar ties a speaker's card to its text: a fading grey line at rest, a plain line in the speaker's hue on hover.
-       ::before's top = gutter padding-top (2px) + avatar (--gutter) + ::after's margin-top (6px); change one, change all three. */
-    .msg:not(.is-compact):not(.is-cont) .msg-gutter::after { content: ''; flex: 1 1 auto; width: 1px; margin-top: 6px; border-radius: 1px;
-      background: linear-gradient(color-mix(in srgb, var(--text-faint) 38%, transparent), transparent 85%); opacity: 1; transition: opacity .2s ease; }
-    .msg:not(.is-compact):not(.is-cont) .msg-gutter::before { content: ''; position: absolute; left: 50%; margin-left: -.5px; top: calc(2px + var(--gutter) + 6px); bottom: 0;
-      width: 1px; border-radius: 1px; pointer-events: none; background: color-mix(in srgb, var(--hue, var(--text-faint)) 55%, transparent); opacity: 0; transition: opacity .2s ease; }
-    .msg:is(:hover, :focus-within, .is-inspected):not(.is-compact):not(.is-cont) .msg-gutter::before { opacity: 1; }
-    .msg:is(:hover, :focus-within, .is-inspected):not(.is-compact):not(.is-cont) .msg-gutter::after { opacity: 0; }
-    @media (prefers-reduced-motion: reduce) { .msg-gutter::before, .msg-gutter::after, .msg { transition: none; } }
+    /* the rule under the avatar ties a speaker's card to its text on hover/focus/selection, hidden at rest */
+    .msg:not(.is-compact):not(.is-cont) .msg-gutter::after { content: ''; flex: 1 1 auto; width: 1px; margin: 6px 0 4px; border-radius: 1px;
+      background: linear-gradient(color-mix(in srgb, var(--hue, var(--text-faint)) 50%, transparent) 0%, color-mix(in srgb, var(--hue, var(--text-faint)) 18%, transparent) 100%);
+      opacity: 0; transition: opacity .18s ease; }
+    .msg:is(:hover, :focus-within, .is-inspected):not(.is-compact):not(.is-cont) .msg-gutter::after { opacity: 1; }
+    @media (prefers-reduced-motion: reduce) { .msg-gutter::after, .msg { transition: none; } }
     .msg-avatar { display: grid; place-items: center; flex: none; width: var(--gutter); height: var(--gutter); border-radius: 9px; background: color-mix(in srgb, var(--hue) 16%, transparent);
       box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 22%, transparent); transition: box-shadow .15s ease;
       color: var(--hue); font-size: var(--fs-body); font-weight: 700; line-height: 1; user-select: none; }
@@ -365,15 +362,18 @@
       .msg:is(.st-running, .is-running):not(.is-person, .is-root) > .msg-gutter > .msg-avatar::after { animation: none; }
     }
     .msg-main { min-width: 0; }
-    .msg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-bottom: 3px; min-width: 0; line-height: 20px; }
+    .msg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-bottom: 2px; min-width: 0; line-height: 20px; }
     .msg-name { min-width: 0; font-weight: 650; letter-spacing: .01em; color: var(--hue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    /* the task or step a card belongs to: a light tag, cut off, its full name on hover */
-    .msg-context { min-width: 0; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--text-faint); }
+    /* the task or step a card belongs to: a quiet subject line inside .msg-main, directly between .msg-head and .msg-title; container cards place it in .msg-head beside the branch icon; full name on hover */
+    .msg-context { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); line-height: 18px; color: var(--text-faint); }
+    .msg-main > .msg-context { display: block; margin: 0 0 2px; }
+    .msg-head > .msg-context { flex: 0 1 auto; color: var(--text-sub); font-weight: 500; }
+    .msg.is-compact .msg-context { max-width: 28ch; }
     .msg-step { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
     .msg-step.is-active { color: var(--accent-blue); }
     .msg-via, .msg-kind, .msg-time, .msg-decl { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
     .msg-time, .msg-stats { font-variant-numeric: tabular-nums; }
-    .msg-time, .msg-stats, .msg-context { font-size: 11.5px; color: var(--text-faint); }
+    .msg-time, .msg-stats { font-size: 11.5px; color: var(--text-faint); }
     /* the time always sits at the head's right edge and never moves; hover-only facts (stats, id) open to its left */
     .msg-head > .msg-time { order: 90; margin-left: auto; padding-left: 12px; white-space: nowrap; transition: color .15s; }
     .msg:hover .msg-head > .msg-time, .msg:focus-within .msg-head > .msg-time { color: var(--text-sub); }
@@ -381,9 +381,8 @@
     .msg:is(:hover, :focus-within) .msg-head:has(> .msg-stats) > .msg-time { margin-left: 0; }
     .msg:is(:hover, :focus-within) .msg-head > .msg-stats { margin-left: auto; padding-left: 12px; }
     /* an item's operation data (model, duration, cost): in the head beside the time; shrinks to stay on one line, never wraps on hover */
-    .msg-stats { display: none; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
-    .msg:hover > .msg-main > .msg-head .msg-stats, .msg:focus-within > .msg-main > .msg-head .msg-stats { display: inline-block; }
-    .msg-id { flex-shrink: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-small); color: var(--text-faint); white-space: nowrap; }
+    .msg-stats { display: none; flex: 1 1 0; justify-content: flex-end; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
+    .msg-id { flex-shrink: 0; font: inherit; color: var(--text-faint); white-space: nowrap; }
     /* hover-only facts, one group at the head's right edge: the item key first, then the model, then run stats */
     .msg-stats { gap: 6px; align-items: center; }
     .msg-stats > * + *::before { content: '·'; margin-right: 6px; color: var(--text-faint); }
@@ -416,7 +415,7 @@
     :is(.msg-badge, .msg-chip).is-fail { --c: var(--accent-pink); }
     :is(.msg-badge, .msg-chip):is(.is-off, .is-dropped, .is-planned, .is-tag) { --c: var(--text-faint); }
     /* the title, then the output: one size, full ink */
-    .msg-title { font-size: var(--fs-body); font-weight: 450; line-height: 1.45; color: var(--text-main); overflow-wrap: anywhere; }
+    .msg-title { font-size: var(--fs-body); font-weight: 600; line-height: 1.45; color: var(--text-main); overflow-wrap: anywhere; }
     a.msg-title { display: block; text-decoration: none; cursor: pointer; }
     .msg.is-clickable { cursor: pointer; }
     .msg.st-dropped .msg-title { color: var(--text-faint); text-decoration: line-through; }
@@ -510,7 +509,7 @@
     .th-copy { font-size: var(--fs-small); color: var(--text-faint); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0 4px; margin-left: 2px; }
     .th-copy:hover { color: var(--text-main); }
     /* the floating actions (Slack's message toolbar): copy session, open the thread, open the diff */
-    .msg-tools { position: absolute; top: 30px; right: 8px; z-index: 2; display: none; gap: 2px; padding: 2px; border: 1px solid var(--border-medium); border-radius: 8px; background: var(--bg-surface); }
+    .msg-tools { position: absolute; top: -26px; right: 8px; z-index: 2; display: none; gap: 2px; padding: 2px; border: 1px solid var(--border-medium); border-radius: 8px; background: var(--bg-surface); box-shadow: 0 2px 6px rgba(0, 0, 0, .06); }
     .msg:hover > .msg-tools, .msg-tools:focus-within { display: flex; }
     .msg-tools button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 7px; border-radius: 6px; font-size: var(--fs-meta); color: var(--text-sub); }
     .msg-tools button:hover { background: var(--bg-elevated); color: var(--text-main); }
@@ -584,7 +583,7 @@
     .msg-sys-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
     /* Planned work is one quiet line; staged items read as a muted/dashed blueprint; logic steps dissolve once work steps exist (View menu, P) */
     .msg.st-planned > .msg-main > .msg-text:not(.msg-card), .msg.st-planned > .msg-main > .msg-thread-preview { display: none; }
-    .msg.st-planned .msg-title { color: var(--text-sub); }
+    .msg.st-planned .msg-title { color: var(--text-sub); font-weight: 450; }
     .msg.is-staged { opacity: .72; }
     .msg.is-staged:hover { opacity: 1; }
     .msg.is-staged .msg-avatar { background: transparent; color: var(--text-faint); border: 1px dashed var(--border-main); }

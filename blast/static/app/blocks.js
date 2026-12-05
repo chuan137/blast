@@ -104,7 +104,7 @@ export function Message({ model: m, ctx }) {
     <div class="msg-main">
       <header class="msg-head">
         ${m.cont || sp.container ? null : html`<${SpeakerName} speaker=${sp} />`}
-        ${m.label ? html`<span class="msg-context" title=${m.label.tip || m.label.text}>${m.label.text}</span>` : null}
+        ${sp.container && m.label ? html`<span class="msg-context" title=${m.label.tip || m.label.text}>${m.label.text}</span>` : null}
         ${m.kind ? html`<span class="msg-kind">${m.kind.label}</span>` : null}
         ${m.cont ? null : timeEl}
         ${idKey || m.stats ? html`<span class="msg-stats">
@@ -115,6 +115,7 @@ export function Message({ model: m, ctx }) {
         ${(m.chips || []).map((c, i) => html`<span key=${i} class=${cx('msg-chip', c.cls)} title=${c.tip || null}>${c.label}${c.code ? html` <code>${c.code}</code>` : null}</span>`)}
         ${m.headExtra || null}
       </header>
+      ${m.label && !sp.container ? html`<div class="msg-context" title=${m.label.tip || m.label.text}>${m.label.text}</div>` : null}
       ${t ? (t.href || t.onOpen
         ? html`<a class="msg-title is-link" href=${t.href || null} onClick=${t.onOpen ? (e) => { e.preventDefault(); t.onOpen(e); } : null} title=${t.tip || "Open this item's thread"}
             dangerouslySetInnerHTML=${raw(t.html || escapeText(t.text))}></a>`

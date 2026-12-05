@@ -74,7 +74,7 @@ function PromptLink({ t, ctx }) {
 }
 
 // One settled (or failed) run as its own card; the failed attempts before it stay light, on top of it
-function Turn({ card, taskId, of, attrs, ctx }) {
+function Turn({ card, taskId, label = null, of, attrs, ctx }) {
   const t = card.turn, item = card.item, itemKey = card.itemKey;
   const sp = speakerModel({ author: t.role || t.author });
   const kindTag = t.kind === 'reply' ? 'reply turn' : t.kind === 'restart' ? 'restart' : '';
@@ -85,7 +85,7 @@ function Turn({ card, taskId, of, attrs, ctx }) {
   const git = t.git || (card.latest ? item.git : null);
   const hasAttach = outputRows.some(({ f }) => isCompactField(f)) || files.length || (git && (git.files || []).length);
   const model = {
-    speaker: sp, statKey: itemKey, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', 'is-output', t.blocked ? 'is-blocked' : rep && 'is-done'),
+    speaker: sp, statKey: itemKey, label, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', 'is-output', t.blocked ? 'is-blocked' : rep && 'is-done'),
     attrs: { ...attrs, 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
     chips: [{ label: 'turn ' + t.n + (kindTag ? ' · ' + kindTag : '') }],
     headExtra: html`${of}<${PromptLink} t=${t} ctx=${ctx} />`,
@@ -103,14 +103,14 @@ function Turn({ card, taskId, of, attrs, ctx }) {
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-function Reply({ r, item, keys, of, attrs, ctx }) {
+function Reply({ r, item, keys, label = null, of, attrs, ctx }) {
   const sp = speakerModel({ ...r.e, action: 'HUMAN_REPLY' });
   const pend = item.role === 'human' ? '' : pendingLabel(r, item);
   const chips = [];
   if (r.fresh) chips.push({ label: 'start fresh', cls: 'is-tag' });
   if (r.reject) chips.push({ label: 'rejected', cls: 'is-amber' });
   if (pend) chips.push({ label: pend, cls: 'is-blue' });
-  const model = { speaker: sp, time: fmtClock(r.e.timestamp), timeTitle: fmtFull(r.e.timestamp), cls: 'is-reply', attrs: { ...attrs, 'data-reply': r.e.id }, chips, headExtra: of,
+  const model = { speaker: sp, label, time: fmtClock(r.e.timestamp), timeTitle: fmtFull(r.e.timestamp), cls: 'is-reply', attrs: { ...attrs, 'data-reply': r.e.id }, chips, headExtra: of,
     body: html`${r.parts.map((p, i) => p.kind === 'quote'
       ? html`<div key=${i} class="msg-quote">${p.src ? html`<span class="src">${p.src}</span>` : null}${p.text}</div>`
       : html`<div key=${i} class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderReplyText(p.text, keys))}></div>`)}` };
@@ -119,19 +119,19 @@ function Reply({ r, item, keys, of, attrs, ctx }) {
 
 // The agent's answer to a person's reply: a comment like the person's (author, time), the conclusion it proposes
 // under it. While its turn runs: one quiet line with a counter. Failed: one muted line.
-function Comment({ c, itemKey, keys, of, attrs, ctx }) {
+function Comment({ c, itemKey, keys, label = null, of, ofInline, attrs, ctx }) {
   useTick(c.running ? 1000 : 3600000);
   const sp = speakerModel({ author: c.author });
   if (c.running) {
     const w = workingLine(c.startTs, Date.now() / 1000);
     const model = { speaker: sp, compact: true, cls: 'is-comment-run is-running', attrs: { ...attrs, 'data-comment': c.id },
-      headExtra: html`${of}<span class="msg-time">${w.text}${w.hint ? ' · ' + w.hint : ''}</span>` };
+      headExtra: html`${ofInline || of}<span class="msg-time">${w.text}${w.hint ? ' · ' + w.hint : ''}</span>` };
     return html`<${Message} model=${model} ctx=${ctx} />`;
   }
   if (c.failure) {
     const f = c.failure, why = [f.outcome, f.subtype, f.reason].filter(Boolean).join(' · ');
     return html`<div class="msg-sys is-fail" ...${attrs} data-comment=${c.id} title=${why}>
-      ${of}
+      ${ofInline || of}
       <span>${c.resumeFailed ? 'agent session lost' : 'agent failed'}</span>
       <span class="msg-sys-why">${c.resumeFailed ? 'no session could be resumed' : f.reason || f.outcome}</span>
       ${c.latest && c.resumeFailed ? html`<button type="button" class="msg-sys-btn" data-act="fresh" onClick=${() => (ctx.replyTo ? ctx.replyTo(itemKey) : ctx.focusComposer())}
@@ -140,7 +140,7 @@ function Comment({ c, itemKey, keys, of, attrs, ctx }) {
         title="Run the agent's answer again">Retry</button>` : null}
     </div>`;
   }
-  const model = { speaker: sp, time: fmtClock(c.ts), timeTitle: fmtFull(c.ts), cls: 'is-comment', attrs: { ...attrs, 'data-comment': c.id, title: c.sid ? 'session ' + c.sid : null }, headExtra: of,
+  const model = { speaker: sp, label, time: fmtClock(c.ts), timeTitle: fmtFull(c.ts), cls: 'is-comment', attrs: { ...attrs, 'data-comment': c.id, title: c.sid ? 'session ' + c.sid : null }, headExtra: of,
     bodyHtml: renderReplyText(c.text, keys),
     quoteHtml: c.resolution ? '<b class="msg-quote-l">Proposed conclusion</b> ' + renderReplyText(c.resolution, keys) : '' };
   return html`<${Message} model=${model} ctx=${ctx} />`;
@@ -151,10 +151,10 @@ function ReplyCount({ n }) {
   return html`<div class="msg-divider"><span>${messageLabel(n)}</span></div>`;
 }
 
-function Record({ e, item, of, attrs, ctx }) {
+function Record({ e, item, label = null, of, attrs, ctx }) {
   const sp = speakerModel(e);
   const out = outcomeOf(e.summary);
-  const model = { speaker: sp, time: fmtClock(e.timestamp), timeTitle: fmtFull(e.timestamp), chips: [{ label: String(e.action || '').toLowerCase() }], attrs, headExtra: of,
+  const model = { speaker: sp, label, time: fmtClock(e.timestamp), timeTitle: fmtFull(e.timestamp), chips: [{ label: String(e.action || '').toLowerCase() }], attrs, headExtra: of,
     cls: e.action === 'BLOCKED' ? 'is-blocked' : '', title: mainLine(out), bodyHtml: out.bodyHtml };
   const rows = e.form ? reportFieldRows(item, e) : [], files = entryFiles(e).map(ctx.fileModel);
   if (rows.length) model.body = html`<${BodyFields} rows=${rows} ctx=${ctx} />`;
@@ -501,12 +501,13 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
   const canReply = child && ctx.replyTo && composerModel(task, item, null).visible;
   const reply = canReply ? html`<button type="button" class="msg-sys-btn msg-card-reply"
     data-act="reply-to" title=${'Reply to ' + itemKey} onClick=${(e) => { e.stopPropagation(); ctx.replyTo(itemKey); }}>Reply</button>` : null;
-  // `of`: the step label and its Reply; a card whose main line is already the step's title takes `reply` alone
+  const ctxLabel = child ? { text: label, tip: label } : null;
+  // `of`: inline step label + Reply for compact / divider rows; full cards take `label` + `reply` separately
   const of = child ? html`<span class="msg-context" title=${label}>${label}</span>${reply}` : null;
   const attrs = { 'data-card': card.id, ...(child ? { 'data-child': itemKey } : null), ...(selected ? { 'data-selected': 'true' } : null) };
   if (card.kind === 'turn') {
     const t = card.turn;
-    if (t.report || t.blocked || t.finish) return html`<${Turn} card=${card} taskId=${task.id} of=${of} attrs=${attrs} ctx=${ctx} />`;
+    if (t.report || t.blocked || t.finish) return html`<${Turn} card=${card} taskId=${task.id} label=${ctxLabel} of=${reply} attrs=${attrs} ctx=${ctx} />`;
     const role = item.role || t.role || 'agent';
     const sp = { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: t.model || role };
     return html`<${RunningOut} t=${t} item=${item} ctx=${ctx} inStream=${true} sp=${sp} of=${reply} attrs=${attrs}
@@ -526,9 +527,9 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
     return html`<${ItemOutput} task=${task} item=${item} thread=${th} ctx=${ctx} inStream=${true} of=${child ? reply : null} attrs=${attrs}
       discussable=${child} question=${child ? label : null} />`;
   }
-  if (card.kind === 'reply') return html`<${Reply} r=${card.r} item=${item} keys=${keys} of=${of} attrs=${attrs} ctx=${ctx} />`;
-  if (card.kind === 'comment') return html`<${Comment} c=${card.c} itemKey=${itemKey} keys=${keys} of=${of} attrs=${attrs} ctx=${ctx} />`;
-  if (card.kind === 'record') return html`<${Record} e=${card.e} item=${item} of=${of} attrs=${attrs} ctx=${ctx} />`;
+  if (card.kind === 'reply') return html`<${Reply} r=${card.r} item=${item} keys=${keys} label=${ctxLabel} of=${reply} attrs=${attrs} ctx=${ctx} />`;
+  if (card.kind === 'comment') return html`<${Comment} c=${card.c} itemKey=${itemKey} keys=${keys} label=${ctxLabel} of=${reply} ofInline=${of} attrs=${attrs} ctx=${ctx} />`;
+  if (card.kind === 'record') return html`<${Record} e=${card.e} item=${item} label=${ctxLabel} of=${reply} attrs=${attrs} ctx=${ctx} />`;
   if (card.kind === 'exhausted') {
     return html`<div class="msg-divider is-warn" ...${attrs} title=${summaryText(card.e.summary)}>${of}restarts ran out · ${summaryTitle(card.e.summary) || 'the item is blocked'}${item.role === 'planner' ? ' · Retry or drop it' : ' · the item waits for your reply'}</div>`;
   }
