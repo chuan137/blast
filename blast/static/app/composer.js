@@ -13,7 +13,8 @@
 //   target        { key, label, onClear } when the reply goes to a step below the thread's root: a chip above the box
 //   status        { tone, text }: a line above the box (a question's state); Start fresh and Open session
 //                 sit on its right as icon buttons whose label shows on hover
-//   lead          nodes in the footer row before the buttons (the Task Composer's play/pause drive control)
+//   lead          nodes at the footer's left, after the triggers
+//   trail         nodes in the footer's right group, before the buttons (the Task Composer's play/pause)
 //   placeholder, compact (one line: Enter sends), disabled, note (a line under the box), autoFocus,
 //   onEscape      Esc in the box (with no completion list open) calls this instead of leaving the box
 import { useState, useRef, useEffect } from 'preact/hooks';
@@ -26,9 +27,9 @@ const cx = (...parts) => parts.filter(Boolean).join(' ');
 const TRIGGERS = ['@', '#', '[['];
 const TRIGGER_TIP = { '@': 'Mention an item', '#': 'Cite a record', '[[': 'Cite a ref' };
 // Session tools sit above the box on the right, as icons; the label slides out on hover / focus
-const TOOL_ACTS = { fresh: true, session: true };
+const TOOL_ACTS = { session: true };
 
-export function Composer({ lead, target, status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
+export function Composer({ lead, trail, target, status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
   const value = drafts.get(draftKey);
   const quote = quotes.get(draftKey);
   const [popState, setPop] = useState(null);   // { key, token, list, sel }: a list for another draft is not shown
@@ -107,7 +108,7 @@ export function Composer({ lead, target, status, draftKey, buttons, onAction, ca
   };
 
   const tools = (buttons || []).filter((b) => TOOL_ACTS[b.act]);
-  const actions = (buttons || []).filter((b) => !TOOL_ACTS[b.act]);
+  const actions = (buttons || []).filter((b) => !TOOL_ACTS[b.act]).sort((a, b) => (a.kind === 'primary') - (b.kind === 'primary'));   // the primary button ends the row
   const top = status || tools.length ? html`<div class="cmp-top">
     ${status ? html`<div class=${cx('cmp-status', 'is-' + status.tone)}>${status.text}</div>` : null}
     <span class="cmp-gap"></span>
@@ -140,6 +141,7 @@ export function Composer({ lead, target, status, draftKey, buttons, onAction, ca
       ${note ? html`<span class="cmp-note">${note}</span>` : null}
       ${lead || null}
       <span class="cmp-gap"></span>
+      ${trail || null}
       ${actions.map((b) => html`<button type="button" key=${b.act} data-act=${b.act} title=${b.title || null}
         class=${cx('cmp-btn', b.kind === 'primary' && 'is-primary', b.kind === 'ghost' && 'is-ghost')}
         disabled=${busy || !!disabled} onClick=${() => run(b.act)}>
@@ -151,9 +153,11 @@ export function Composer({ lead, target, status, draftKey, buttons, onAction, ca
 // The docked Task Composer (#item-dock on the Main Timeline): the box that messages the planner
 // and the play/pause drive control in its footer. model: lib/thread.js taskDockModel.
 export function TaskDock({ model, onDrive, ...composer }) {
-  const drive = html`<span class="cmp-drive"><span class="cmp-drive-s">${model.status}</span>
-    ${model.drive.map((d) => html`<button type="button" key=${d.act} data-act=${d.act} class=${cx('cmp-btn', d.kind === 'primary' && 'is-primary')}
-      onClick=${() => onDrive(d.change)}>${d.label}</button>`)}</span>`;
-  if (!model.input) return html`<div class="cmp cmp-drive-only">${drive}</div>`;
-  return html`<${Composer} ...${composer} lead=${drive} buttons=${model.buttons} placeholder=${model.placeholder} />`;
+  const status = html`<span class="cmp-drive-s">${model.status}</span>`;   // inside the bar when there is no box
+  const drive = model.drive.map((d) => html`<button type="button" key=${d.act} data-act=${d.act} class=${cx('cmp-btn', d.kind === 'primary' ? 'is-primary' : 'is-ghost')}
+      onClick=${() => onDrive(d.change)}>${d.label}</button>`);
+  // no box to type in: the state on the left, its one control on the right
+  if (!model.input) return html`<div class="cmp cmp-drive-only">${status}<span class="cmp-gap"></span>${drive}</div>`;
+  // the box: its state above it; Pause, Start fresh and Send sit together at the footer's right
+  return html`<${Composer} ...${composer} status=${{ tone: 'dock', text: model.status }} trail=${drive} buttons=${model.buttons} placeholder=${model.placeholder} />`;
 }

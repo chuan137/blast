@@ -99,7 +99,7 @@ export function Message({ model: m, ctx }) {
       ${m.tools.map((x, i) => html`<button key=${i} type="button" data-act=${x.act || null} title=${x.title || x.label} aria-label=${x.title || x.label}
         onClick=${x.onClick}><${Icon} name=${x.icon} />${x.label ? html`<span>${x.label}</span>` : null}</button>`)}
     </div>` : null}
-    <div class="msg-gutter">${m.cont ? (timeEl ? html`<span class="msg-time is-hover" title=${m.timeTitle || null}>${m.time}</span>` : null) : html`<${SpeakerMark} speaker=${sp} />`}</div>
+    <div class="msg-gutter">${m.cont ? (timeEl ? html`<span class="msg-time is-hover" title=${m.timeTitle || null}>${m.time}</span>` : null) : html`<${SpeakerMark} speaker=${sp} />`}${m.eid && m.copyId && !m.compact ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(m.eid)} title="Copy entry id">${m.eid}</button>` : null}</div>
     <div class="msg-main">
       <header class="msg-head">
         ${m.cont ? null : html`<${SpeakerName} speaker=${sp} />`}
@@ -111,7 +111,7 @@ export function Message({ model: m, ctx }) {
         ${m.badge ? html`<span class=${cx('msg-badge', m.badge.cls)} title=${m.badge.title || null}>${m.badge.label}</span>` : null}
         ${(m.chips || []).map((c, i) => html`<span key=${i} class=${cx('msg-chip', c.cls)} title=${c.tip || null}>${c.label}${c.code ? html` <code>${c.code}</code>` : null}</span>`)}
         ${m.headExtra || null}
-        ${m.eid && m.copyId ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(m.eid)} title="Copy entry id">${m.eid}</button>` : null}
+        ${m.eid && m.copyId && m.compact ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(m.eid)} title="Copy entry id">${m.eid}</button>` : null}
       </header>
       ${t ? (t.href || t.onOpen
         ? html`<a class="msg-title is-link" href=${t.href || null} onClick=${t.onOpen ? (e) => { e.preventDefault(); t.onOpen(e); } : null} title=${t.tip || "Open this item's thread"}
