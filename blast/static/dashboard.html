@@ -3876,8 +3876,7 @@
 
       document.getElementById('modal-resolve-tid').innerText = task.id;
       document.getElementById('modal-resolve-conclusion').value = '';
-      const alreadyResolved = entriesOf(task).some(function(e) { return e.action === 'RESOLVE_TASK'; });
-      document.getElementById('modal-resolve-planner').checked = isServerMode && closeMode(task) === 'planner' && !alreadyResolved;
+      document.getElementById('modal-resolve-planner').checked = isServerMode && closeMode(task) === 'planner';
       setResolveStatus('RESOLVED');
 
       document.getElementById('modal-resolve-task').classList.remove('hidden');
