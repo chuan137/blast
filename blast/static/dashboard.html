@@ -1641,10 +1641,10 @@
 
 <!-- MODAL: CLOSE / RESOLVE TASK -->
   <div id="modal-resolve-task" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-    <div class="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl max-w-lg w-full p-6 space-y-4">
+    <div class="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4">
       <div class="flex items-center justify-between">
-        <h3 class="font-semibold text-base text-[var(--text-main)]">Close task</h3>
-        <button onclick="closeModals()" class="text-[var(--text-faint)] hover:text-[var(--text-main)] text-sm p-1">✕</button>
+        <h3 class="font-semibold text-sm text-[var(--text-main)]">Close task</h3>
+        <button onclick="closeModals()" class="text-[var(--text-faint)] hover:text-[var(--text-main)] text-xs p-1">✕</button>
       </div>
 
       <div class="text-xs text-[var(--text-sub)]">
@@ -1669,15 +1669,15 @@
         <label class="meta">Conclusion</label>
         <textarea 
           id="modal-resolve-conclusion" 
-          rows="4" 
+          rows="3" 
           placeholder="Record final findings or decision on closing task..." 
-          class="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-3 py-2 text-sm text-[var(--text-main)] placeholder-[var(--text-faint)] focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-y"
+          class="w-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-2.5 py-2 text-xs text-[var(--text-main)] placeholder-[var(--text-faint)] focus:outline-none focus:ring-1 focus:ring-emerald-500 resize-y"
         ></textarea>
       </div>
 
-      <div class="flex items-center justify-end gap-2 pt-3 border-t border-[var(--border-subtle)]">
-        <button onclick="closeModals()" class="px-3.5 py-1.5 rounded-lg text-xs text-[var(--text-faint)] hover:text-[var(--text-main)]">Cancel</button>
-        <button onclick="submitResolveTask()" class="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium shadow-sm transition-colors">Close task</button>
+      <div class="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--border-subtle)]">
+        <button onclick="closeModals()" class="px-3 py-1.5 rounded-lg text-xs text-[var(--text-faint)] hover:text-[var(--text-main)]">Cancel</button>
+        <button onclick="submitResolveTask()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium shadow-sm transition-colors">Close task</button>
       </div>
     </div>
   </div>
