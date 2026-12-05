@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-const { showVal, isEmpty, isLocked, isShort, fieldKind, tone, formTone, fieldRows, isCompactField } = await import(process.env.STATIC + '/app/lib/fields.js');
+const { rowTone, resultRows, fieldLabel, isBodyField, isOutputField, showVal, isEmpty, isLocked, isShort, fieldKind, tone, formTone, fieldRows, isCompactField } = await import(process.env.STATIC + '/app/lib/fields.js');
 
 assert.equal(showVal(['a', 'b']), 'a, b');
 assert.equal(showVal({ path: 'a.py' }), '{"path":"a.py"}');
@@ -30,4 +30,17 @@ assert.deepEqual(fieldRows(item).map(({ f, value }) => [f.name, value]), [['coun
 assert.ok(isCompactField({ name: 'pr', type: 'ref', kind: 'pr' }));
 assert.ok(!isCompactField({ name: 'files', type: 'ref', kind: 'file' }));
 assert.ok(!isCompactField({ name: 'stance', type: 'number' }));
+// schema attributes drive the display, whatever the field is called
+const gate = { name: 'gate', type: 'choice', core: true, halt_on: ['no'] };
+const risk = { name: 'risk', type: 'choice', halt_on: ['High'] };
+assert.deepEqual([tone(gate, 'no'), tone(gate, 'yes'), tone(risk, 'high'), tone(risk, 'low')], ['fail', 'pass', 'warn', 'pass']);
+assert.equal(tone({ ...gate, tones: { no: 'warn' } }, 'no'), 'warn', 'tones win over halt_on');
+assert.deepEqual([formTone(gate, 'yes'), formTone(risk, 'low'), rowTone(risk, 'low'), rowTone(risk, 'high')], ['pass', '', 'pass', 'warn']);
+assert.equal(formTone({ name: 'verdict', type: 'choice' }, 'fail'), '', 'a typed field is not a result by its name');
+assert.deepEqual([formTone('verdict', 'fail'), rowTone('recommendation', 'proceed'), rowTone('verdict', 'proceed')], ['fail', 'pass', '']);
+assert.deepEqual(resultRows({ form: { fields: [risk, gate], values: { risk: 'low', gate: 'yes' } } }).map((r) => r.f.name), ['gate', 'risk']);
+assert.ok(isBodyField({ name: 'x', type: 'text', display: 'body' }) && !isBodyField({ name: 'findings', type: 'text' }));
+assert.ok(isCompactField({ name: 'x', type: 'text', display: 'compact' }) && !isCompactField({ name: 'tests', type: 'text' }));
+assert.ok(!isOutputField({ name: 'x', type: 'text', display: 'chip' }) && isOutputField({ name: 'scope', type: 'text' }));
+assert.equal(fieldLabel({ name: 'short', type: 'text', summary_of: 'long' }), 'long');
 console.log('FIELDS OK');

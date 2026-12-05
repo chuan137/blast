@@ -8,7 +8,8 @@ import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runMod
   branchRoot, descendantsOf } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
-import { formShowVal, formTone, fieldRows, reportFieldRows, isOutputField } from './fields.js';
+import { formShowVal, fieldRows, reportFieldRows, isOutputField, isSummarized, resultRows, rowTone } from './fields.js';
+import { LEGACY_RESULT_FIELD, legacyAsksPerson } from './legacy-fields.js';
 import { hasCard } from './cards.js';
 export { formShowVal, formTone } from './fields.js';
 
@@ -707,8 +708,8 @@ export function composerModel(task, it, thread) {
               { act: 'retry', label: 'Retry', kind: 'primary', title: 'Run the item again with a fresh attempt count (the text is a note)' }] };
   if (DIRECTOR_ROLES[it.role]) return { visible: false, reason: "The planner's item takes no replies: message the planner from the timeline.", buttons: [] };
   const human = it.role === 'human';
-  // a form card (a field a person fills) submits and closes it (question-card.js); older records also hold a `lang` field
-  const card = human && !!(it.form && (it.form.fields || []).some(function(x) { return (x.fill || 'person') === 'person' && x.name !== 'lang'; }));
+  // a form card (a field a person fills) submits and closes it (question-card.js)
+  const card = human && !!(it.form && (it.form.fields || []).some(function(x) { return x.type ? x.fill === 'person' : legacyAsksPerson(x); }));
   if (human && it.state === 'done') return { visible: false, reason: 'Answered.', buttons: [] };
   const ran = !!(thread && thread.turns.length);
   const command = thread ? resumeCommand(thread) : '';
@@ -907,17 +908,17 @@ const runSecs = function(runs) {
 // The glyph of an outcome tone: a verdict's icon on a row, a micro-icon in a message
 export const OUTCOME_ICON = { pass: '✓', fail: '✕', warn: '!' };
 
-// A done item's outcome for the right timeline row, drawn as an icon: its `verdict` (pass / fail), else its
-// `recommendation` (proceed / rework / stop); a thread root's is its thread's (`thread_verdict`).
-// { k, v, tone, icon } or null. The rest of its output (findings, ...) is in the item's thread, not on the row.
+// A done item's outcome for the right timeline row, drawn as an icon: its `core` result, else its halting
+// choice; a thread root's is its thread's (`thread_verdict`).
+// { k, v, tone, icon } or null. The rest of its output is in the item's thread, not on the row.
 export function rowVerdict(it) {
-  const vals = (it.form && it.form.values) || {};
-  const pick = [['verdict', vals.verdict], ['recommendation', vals.recommendation], ['verdict', it.thread_verdict]];
+  const pick = resultRows(it).map(function(r) { return [r.f, r.value]; });
+  pick.push([it.thread_verdict_field || LEGACY_RESULT_FIELD, it.thread_verdict]);
   for (let i = 0; i < pick.length; i++) {
-    const k = pick[i][0], v = pick[i][1];
+    const f = pick[i][0], v = pick[i][1];
     if (v === undefined || v === null || v === '') continue;
-    const s = formShowVal(v), tone = formTone(k, s) || (k === 'recommendation' && s === 'proceed' ? 'pass' : '');
-    if (tone) return { k: k, v: s, tone: tone, icon: OUTCOME_ICON[tone] };
+    const s = formShowVal(v), tone = rowTone(f, s);
+    if (tone) return { k: f.name, v: s, tone: tone, icon: OUTCOME_ICON[tone] };
   }
   return null;
 }
@@ -1179,6 +1180,13 @@ export function inputContext(task, openKey, sel) {
   return out;
 }
 
+// One output field of `it` as a panel row; `summarized` when another field summarizes it (opened by default)
+function outputRow(it, r) {
+  const row = { kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: false };
+  if (isSummarized(r.f, it.form && it.form.fields)) row.summarized = true;
+  return row;
+}
+
 // Output of the open item (or whole task on main view): its diff entry (if any) + its own non-diff
 // artifacts. Does not include other items' artifacts when an item is selected.
 // [{ kind: 'diff', item, files, added, deleted } | { kind: 'file', path, label, note, fileKind }
@@ -1200,7 +1208,7 @@ export function outputContext(task, openKey, artifacts, sel) {
       out.push({ kind: 'file', path: a.path, label: label, note: note, fileKind: a.kind || 'file' });
     });
     if (it) fieldRows(it).filter(function(r) { return isOutputField(r.f); }).forEach(function(r) {
-      out.push({ kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: false });
+      out.push(outputRow(it, r));
     });
     return out;
   }
@@ -1239,7 +1247,7 @@ export function outputContext(task, openKey, artifacts, sel) {
   });
   if (task) itemsOf(task).forEach(function(it) {
     fieldRows(it).filter(function(r) { return isOutputField(r.f); }).forEach(function(r) {
-      out.push({ kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: false, note: it.title || it.key });
+      out.push({ ...outputRow(it, r), note: it.title || it.key });
     });
   });
   return out;
@@ -1285,7 +1293,7 @@ function roundOutput(task, key, sel) {
     });
   });
   rows.forEach(function(r) {
-    out.push({ kind: 'field', item: it.key, name: r.f.name, field: r.f, value: r.value, locked: false });
+    out.push(outputRow(it, r));
   });
   return out;
 }

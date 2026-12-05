@@ -1,6 +1,7 @@
 // What the board's data means: a task's entries and events in order, its work items, runs and
 // story, and the facts the thread shows about them. Pure functions of the data the server sends.
 
+import { legacyHalts } from './legacy-fields.js';
 import { statusLabel } from './format.js';
 import { escapeHtml, hasRef, summaryTitle } from './text.js';
 
@@ -181,10 +182,10 @@ export function itemNextTargets(spec) {
 }
 
 // Whether a done item's form values halt its route: its schema fields' `halt_on` (compared ignoring case).
-// A historical record without a schema keeps the built-in verdict / recommendation values.
+// A historical record without a schema keeps the legacy halting values (legacy-fields.js).
 function formHalts(form) {
   var vals = (form && form.values) || {}, fields = (form && form.fields) || [];
-  if (!fields.length) return vals.verdict === 'fail' || vals.recommendation === 'rework' || vals.recommendation === 'stop';
+  if (!fields.length) return legacyHalts(vals);
   return fields.some(function(f) {
     var v = vals[f.name];
     if (v === undefined || v === null) return false;

@@ -1,8 +1,7 @@
 import { html } from './html.js';
 import { RefChip, RefChips } from './file-link.js';
-import { fieldKind, isBodyField, isCompactField, isEmpty, isFileValue, renderInline, renderRich, showVal, tone } from './lib/index.js';
-
-const fieldLabel = (f) => f.name === 'test_stats' ? 'tests' : f.name;
+import { dropSummarized, fieldKind, fieldLabel, isBodyField, isCompactField, isEmpty, isFileValue, renderInline, renderRich, showVal, tone } from './lib/index.js';
+import { withLegacy } from './lib/legacy-fields.js';
 
 // A field saved under refs/ ({type: 'file', value, preview, chars}): its preview, then the link to the full text.
 export function StoredFile({ value, ctx }) {
@@ -29,7 +28,7 @@ export function FieldValue({ f, value, mode = 'compact', ctx }) {
       class=${'msg-chip' + (tone(f, v) ? ' is-' + tone(f, v) : '')} data-field=${f.name} title=${f.name}>${showVal(v)}</span>`);
   }
   if (kind === 'ref') {
-    const refs = (Array.isArray(value) ? value : [value]).map((v) => ({ type: f.kind || (f.name === 'pr' ? 'pr' : 'file'), value: showVal(v) }));
+    const refs = (Array.isArray(value) ? value : [value]).map((v) => ({ type: withLegacy(f).kind || 'file', value: showVal(v) }));
     if (mode === 'full') return html`<${RefChips} refs=${refs} ctx=${ctx} />`;
     if (!isCompactField(f)) return null;
     return html`<span class="msg-chip is-pr msg-field-ref" data-field=${f.name} title=${f.name}>
@@ -44,8 +43,7 @@ export function FieldValue({ f, value, mode = 'compact', ctx }) {
 }
 
 export function CompactFields({ rows, ctx }) {
-  let list = (rows || []).filter(({ f, value }) => isCompactField(f) && !isEmpty(value));
-  if (list.some(({ f }) => f.name === 'test_stats')) list = list.filter(({ f }) => f.name !== 'tests');
+  const list = dropSummarized((rows || []).filter(({ f, value }) => isCompactField(f) && !isEmpty(value)));
   if (!list.length) return null;
   const render = (kind) => list.filter(({ f }) => fieldKind(f) === kind)
     .map(({ f, value }) => html`<${FieldValue} key=${f.name} f=${f} value=${value} ctx=${ctx} />`);

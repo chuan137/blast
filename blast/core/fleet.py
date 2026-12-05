@@ -226,6 +226,9 @@ class FleetDef:
                 if f.matches is not None and f.matches not in names:
                     raise FleetError(f"fleet {self.name!r}: role {name!r}: field {f.name!r} matches "
                                      f"unknown field {f.matches!r}")
+                if f.summary_of is not None and f.summary_of not in names:
+                    raise FleetError(f"fleet {self.name!r}: role {name!r}: field {f.name!r} summary_of "
+                                     f"unknown field {f.summary_of!r}")
 
     def director_roles(self) -> Tuple[str, ...]:
         """Role names that may direct a task (``kind == 'director'`` or ``can_direct == True``)."""
@@ -495,6 +498,9 @@ def _parse_form(raw: Any, role_name: str, source: str) -> Tuple[int, Tuple[Field
                         rf[key] = ["yes" if x is True else "no" if x is False else str(x) for x in rf[key]]
                 if isinstance(rf.get("recommended"), bool):
                     rf["recommended"] = "yes" if rf["recommended"] else "no"
+                if isinstance(rf.get("tones"), dict):
+                    rf["tones"] = {"yes" if k is True else "no" if k is False else str(k): v
+                                   for k, v in rf["tones"].items()}
             norm_fields.append(rf)
         fields = tuple(Field.from_dict(f) for f in norm_fields)
     except (TypeError, ValueError) as exc:

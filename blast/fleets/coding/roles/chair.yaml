@@ -28,6 +28,7 @@ form:
     label: What the meeting decides.
     fill: creator
   - name: decision
+    display: compact
     type: text
     label: The chosen option or action.
     required: true

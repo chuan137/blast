@@ -15,12 +15,12 @@ const ctx = { openItem() {}, openFile: p => files.push(p), fileModel: f => ({ ..
   openDiff: k => diffs.push(k), copyText() {} };
 const field = (name, type = 'text', extra = {}) => ({ name, type, fill: 'agent', ...extra });
 const cases = [
-  ['reviewer', [field('verdict', 'choice'), field('findings')], { verdict: 'fail', findings: '### Evidence\n- **Problem**: hidden detail.' }, 'verdict', 'fail'],
-  ['explorer', [field('recommendation', 'choice'), field('scope'), field('findings')], { recommendation: 'proceed', scope: 'Inventory only', findings: 'Inventory is complete.' }, 'recommendation', 'pass'],
-  ['discussant', [field('stance'), field('changed_mind', 'choice'), field('arguments')], { stance: 'Use the shared renderer.\nKeep this second line in the panel.', changed_mind: 'yes', arguments: 'The supporting argument.' }, 'changed_mind', 'warn'],
-  ['chair', [field('topic', 'text', { fill: 'creator', value: 'Locked meeting topic' }), field('decision'), field('rationale'), field('dissent')],
+  ['reviewer', [field('verdict', 'choice', { core: true, halt_on: ['fail'] }), field('findings', 'text', { display: 'body' })], { verdict: 'fail', findings: '### Evidence\n- **Problem**: hidden detail.' }, 'verdict', 'fail'],
+  ['explorer', [field('recommendation', 'choice', { halt_on: ['rework', 'stop'], display: 'chip' }), field('scope'), field('findings', 'text', { display: 'body' })], { recommendation: 'proceed', scope: 'Inventory only', findings: 'Inventory is complete.' }, 'recommendation', 'pass'],
+  ['discussant', [field('stance', 'text', { display: 'compact' }), field('changed_mind', 'choice', { tones: { yes: 'warn', no: '' } }), field('arguments')], { stance: 'Use the shared renderer.\nKeep this second line in the panel.', changed_mind: 'yes', arguments: 'The supporting argument.' }, 'changed_mind', 'warn'],
+  ['chair', [field('topic', 'text', { fill: 'creator', value: 'Locked meeting topic' }), field('decision', 'text', { display: 'compact' }), field('rationale'), field('dissent')],
     { topic: 'Locked meeting topic', decision: 'Proceed with the plan.', rationale: '### Rationale\nUse shared fields.', dissent: 'A minority concern.' }, null, null],
-  ['implementer', [field('files', 'ref', { fill: 'creator', kind: 'file', value: ['calc.py'] }), field('pr', 'ref', { kind: 'pr' }), field('tests')],
+  ['implementer', [field('files', 'ref', { fill: 'creator', kind: 'file', value: ['calc.py'] }), field('pr', 'ref', { kind: 'pr' }), field('tests', 'text', { display: 'compact' }), field('test_stats', 'text', { display: 'compact', summary_of: 'tests' })],
     { files: ['calc.py'], pr: '128', tests: '### Tests\n`node field_rendering.mjs`: 8 passed, 0 failed.\n- Checks rich text and inspection.' }, 'pr', 'pr'],
 ];
 const keyOf = role => role === 'chair' ? 'chair-work' : role;
@@ -63,7 +63,7 @@ for (const [role, , values, chip, cls] of cases) {
   }
   const outNames = [...panel.querySelectorAll('.rt-out .rt-field')].map(n => n.dataset.field);
   const inNames = [...panel.querySelectorAll('.rt-ctx .rt-field')].map(n => n.dataset.field);
-  assert.deepEqual(outNames, L.fieldRows(L.itemByKey(task, keyOf(role))).filter(r => !['findings', 'recommendation', 'scope'].includes(r.f.name)).map(r => r.f.name));
+  assert.deepEqual(outNames, L.fieldRows(L.itemByKey(task, keyOf(role))).filter(r => !['findings', 'recommendation'].includes(r.f.name)).map(r => r.f.name));
   assert.deepEqual(inNames, L.fieldRows(L.itemByKey(task, keyOf(role)), true).map(r => r.f.name));
 }
 for (const [role, name, value, cls] of [
@@ -136,12 +136,11 @@ assert.match(row('tests').querySelector('.rt-field-body').textContent, /Not run:
 implementer.form = savedForm;
 expand.delete('field:tFields:implementer:tests');
 const savedTests = implementer.form.values.tests;
-implementer.form.fields.push(field('test_stats'));
 implementer.form.values.test_stats = '8 passed, 0 failed';
 await draw('implementer');
 for (const view of [main, thread]) {
   assert.match(view.querySelector('.msg-outcomes [data-field="test_stats"]').textContent, /8 passed, 0 failed/);
-  assert.equal(view.querySelector('.msg-outcomes [data-field="tests"]'), null, 'explicit stats replace the legacy preview, not the detailed tests');
+  assert.equal(view.querySelector('.msg-outcomes [data-field="tests"]'), null, 'explicit stats replace the summarized preview, not the detailed tests');
 }
 assert.match(row('tests').querySelector('.rt-field-body').textContent, /node field_rendering.mjs/);
 implementer.form.values.test_stats = '';
@@ -202,7 +201,7 @@ for (const [scope, openKey] of [['task Output', ''], ['item Output', 'explorer']
 const all = L.outputContext(task, '', artifacts).filter(r => r.kind === 'field');
 assert.ok(all.some(r => r.item === 'discussant' && r.name === 'arguments'), 'main-view Output retains every item detail with attribution');
 assert.ok(!all.some(r => r.name === 'findings'), 'task-wide Output also excludes findings');
-assert.ok(!all.some(r => ['recommendation', 'scope'].includes(r.name)), 'task-wide Output excludes recommendation and scope');
+assert.ok(!all.some(r => r.name === 'recommendation'), 'task-wide Output excludes chip fields');
 ui.renderRightTimeline(panel, { taskId: task.id, openKey: '', rows: [], context: [], outputs: all, onOpenFile: ctx.openFile });
 await tick();
 assert.equal(panel.querySelector('.rt-field[data-item="reviewer"][data-field="verdict"] button').getAttribute('aria-expanded'), 'true');
@@ -216,7 +215,7 @@ assert.equal(panel.querySelector('.rt-io-card'), null);
   const msg = (seq, action, x) => ({ id: 'tR.' + seq, seq, kind: 'msg', action, item: 'impl', timestamp: 2000 + seq, author: 'implementer', summary: { title: action + ' ' + seq, points: [] }, ...x });
   const git = (extra) => ({ diff_ref: 'refs/tR/impl.diff', files: [{ path: 'a.py' }], added: 5, deleted: 1, turn_files: 1, ...extra });
   const rounds = { id: 'tR', run: 'paused', refs: [], items: [{ key: 'impl', title: 'Impl', role: 'implementer', state: 'done', after: [], git: git(),
-    form: { fields: [field('tests')], values: { tests: 'round three' } } }],
+    form: { fields: [field('tests', 'text', { display: 'compact' })], values: { tests: 'round three' } } }],
     turns: [{ entries: [
       msg(2, 'REPORT', { form: { tests: 'round one' }, refs: [{ type: 'file', value: 'refs/tR/one.md' }] }),
       msg(5, 'HUMAN_REPLY', { author: 'human' }),
@@ -256,5 +255,15 @@ assert.equal(panel.querySelector('.rt-io-card'), null);
   assert.equal(opened.at(-1), 'item:impl');
   assert.doesNotMatch(await draw(2), /cumulative/);
   assert.equal(opened.at(-1), 'refs/tR/impl.turn-2.diff');
+}
+// records without a schema: the legacy names still drive the panel and the message
+{
+  const legacy = { key: 'old', state: 'done', form: { values: { findings: 'f', recommendation: 'stop', scope: 's', tests: 't', test_stats: '1 passed' } } };
+  const t = { id: 'tL', items: [legacy], events: [], turns: [], refs: [] };
+  const out = L.outputContext(t, 'old', []);
+  assert.deepEqual(out.map(r => [r.name, !!r.summarized]), [['tests', true], ['test_stats', false]]);
+  const rows = L.fieldRows(legacy);
+  assert.deepEqual(rows.filter(r => L.isBodyField(r.f)).map(r => r.f.name), ['findings']);
+  assert.deepEqual(L.dropSummarized(rows.filter(r => L.isCompactField(r.f))).map(r => r.f.name), ['recommendation', 'test_stats']);
 }
 console.log('FIELD RENDERING OK');

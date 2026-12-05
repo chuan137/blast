@@ -15,6 +15,7 @@ shared_fields:
 - name: lang
   type: text
   fill: creator
+  inline: true
   label: Required language for summary, points, and text fields (keep code, paths, identifiers, and choice values unchanged).
 - name: output_lang
   type: text

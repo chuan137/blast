@@ -105,7 +105,7 @@ const savedParent = nested.parent, savedForm = nested.form;
 const savedParentRole = nestedParent.role;
 nested.parent = inspectKey;
 nestedParent.role = 'implementer';
-nested.form = { fields: [{ name: 'tests', type: 'text', fill: 'agent' }], values: { tests: 'Nested tests are visible.' } };
+nested.form = { fields: [{ name: 'tests', type: 'text', fill: 'agent' }, { name: 'test_stats', type: 'text', fill: 'agent', summary_of: 'tests' }], values: { tests: 'Nested tests are visible.' } };
 w.renderActiveView(); await settle();
 timelineRows().find(row => row.dataset.key === nextKey).click(); await settle();
 assert.equal(w.eval('currentItemKey'), null);

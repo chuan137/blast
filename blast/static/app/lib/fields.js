@@ -1,3 +1,4 @@
+import { asField, legacyEntry, legacySummaryTarget, withLegacy } from './legacy-fields.js';
 export const isFileValue = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && v.type === 'file' && typeof v.value === 'string';
 // A `type: role` field's value: pending {role}, or resolved {role, item, report, tree, ...the delegate's core fields}.
 const isRoleValue = (v) => !!v && typeof v === 'object' && typeof v.role === 'string'
@@ -10,26 +11,50 @@ export const isLocked = (f) => f.locked !== undefined ? !!f.locked : f.fill === 
 export const isShort = (v, limit = 40) => showVal(v).length <= limit && !showVal(v).includes('\n');
 
 export function fieldKind(f) {
-  const name = typeof f === 'string' ? f : f.name;
-  const type = typeof f === 'string' ? '' : f.type;
-  if (type === 'choice' || (!type && ['verdict', 'recommendation', 'changed_mind'].includes(name))) return 'status';
-  if (type === 'ref' || (!type && name === 'pr')) return 'ref';
-  return 'text';
+  const type = withLegacy(f).type;
+  return type === 'choice' ? 'status' : type === 'ref' ? 'ref' : 'text';
 }
 
+const VALUE_TONES = { pass: 'pass', proceed: 'pass', yes: 'pass', fail: 'fail', rework: 'warn', stop: 'warn' };
+const declared = (map, v) => map && Object.hasOwn(map, v) ? map[v] : undefined;
+const halting = (g) => g.type && g.halt_on && g.halt_on.length ? g.halt_on.map((h) => String(h).toLowerCase()) : null;
+
+// A choice value's tone: the schema's `tones`, else its `halt_on`, else what the value itself says.
 export function tone(f, value) {
   if (fieldKind(f) !== 'status') return '';
-  const name = typeof f === 'string' ? f : f.name;
-  const v = showVal(value);
-  if (name === 'changed_mind') return v === 'yes' ? 'warn' : '';
-  return { pass: 'pass', proceed: 'pass', yes: 'pass', fail: 'fail', rework: 'warn', stop: 'warn' }[v] || '';
+  const g = withLegacy(f), v = showVal(value);
+  const set = declared(g.tones, v);
+  if (set !== undefined) return set;
+  const halts = halting(g);
+  if (halts) return halts.includes(v.toLowerCase()) ? (g.core ? 'fail' : 'warn') : 'pass';
+  return declared(VALUE_TONES, v) || '';
 }
 
-// Keep the existing outcome-icon contract while callers migrate to field rendering.
-export function formTone(k, v) {
-  if (k === 'verdict') return v === 'pass' ? 'pass' : v === 'fail' ? 'fail' : '';
-  if (k === 'recommendation') return v === 'stop' || v === 'rework' ? 'warn' : '';
-  return '';
+// The tone of a result badge: only a `core` or `halt_on` choice is a result, and only a core one says "passed".
+export function formTone(f, value) {
+  const g = asField(f), v = showVal(value);
+  if (!g.type) return declared(legacyEntry(g.name).outcome, v) || '';
+  if (g.type !== 'choice' || !(g.core || halting(g))) return '';
+  const t = tone(g, v);
+  return !g.core && t === 'pass' && declared(g.tones, v) === undefined ? '' : t;
+}
+
+// Which result a timeline row shows first: 0 the core field, 1 a halting choice, null not a result.
+const resultRank = (f) => !f.type ? legacyEntry(f.name).rank ?? null : f.type !== 'choice' ? null : f.core ? 0 : halting(f) ? 1 : null;
+
+// A timeline row also marks a halting field's non-halting "go on" value as passed.
+export function rowTone(f, value) {
+  const g = asField(f), v = showVal(value);
+  const t = formTone(g, v);
+  if (t) return t;
+  if (!g.type) return (legacyEntry(g.name).rowPass || []).includes(v) ? 'pass' : '';
+  return halting(g) && tone(g, v) === 'pass' ? 'pass' : '';
+}
+
+// The item's filled result fields, core ones first: [{ f, value, rank }].
+export function resultRows(item) {
+  return fieldRows(item).map((r) => ({ ...r, rank: resultRank(r.f) })).filter((r) => r.rank !== null)
+    .sort((a, b) => a.rank - b.rank);
 }
 
 export { showVal as formShowVal };
@@ -48,13 +73,25 @@ export function fieldRows(item, input = false) {
 }
 
 export function isCompactField(f) {
-  const kind = fieldKind(f);
-  return kind === 'status' || (kind === 'ref' && (f.kind === 'pr' || (!f.kind && f.name === 'pr')))
-    || (kind === 'text' && (!f.type || f.type === 'text') && ['stance', 'decision', 'tests', 'test_stats'].includes(f.name));
+  const g = withLegacy(f), kind = fieldKind(g);
+  if (g.display === 'body') return false;
+  return kind === 'status' || (kind === 'ref' && g.kind === 'pr')
+    || (kind === 'text' && (!g.type || g.type === 'text') && ['compact', 'chip'].includes(g.display));
 }
 
-export const isBodyField = (f) => f.name === 'findings';
-export const isOutputField = (f) => !isBodyField(f) && !['recommendation', 'scope'].includes(f.name);
+export const isBodyField = (f) => withLegacy(f).display === 'body';
+export const isOutputField = (f) => !['body', 'chip', 'hidden'].includes(withLegacy(f).display);
+
+// The name a field is labelled with: the field it summarizes, else its own.
+export const fieldLabel = (f) => withLegacy(f).summary_of || f.name;
+// `rows` without the fields that a filled summary stands in for.
+export function dropSummarized(rows) {
+  const targets = new Set(rows.map(({ f }) => withLegacy(f).summary_of).filter(Boolean));
+  return rows.filter(({ f }) => !targets.has(f.name));
+}
+// Whether `f` has a summary elsewhere (so the panel opens its full value); `fields`: the item's schema.
+export const isSummarized = (f, fields) => (fields || []).some((x) => withLegacy(x).summary_of === f.name)
+  || (!f.type && legacySummaryTarget(f.name));
 
 export function reportFieldRows(item, report) {
   return fieldRows({ form: { ...item.form, values: report && report.form || {} } });

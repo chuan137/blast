@@ -31,6 +31,7 @@ from .core.errors import TaskClosedError
 from .core.settings import (RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
                             model_roles, read_settings, write_settings)
 from .core.fleet import FleetDef, load_project_fleet
+from .core.forms import core_values
 from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
 from .agents.prompting import task_total
 from .agents.runs import run_summary, running_keys, runs_summary
@@ -258,13 +259,29 @@ def work_item_counts(items: List[Dict[str, Any]], director_roles: Optional[Seque
     return {"done": sum(1 for i in work if i.get("state") == "done"), "total": len(work)}
 
 
+def _core_result(item: Mapping[str, Any],
+                 stored: Mapping[str, Mapping[str, Any]]) -> Optional[Tuple[Any, Optional[Dict[str, Any]]]]:
+    """``(value, field meta)`` of the step's result, or None when it has none: the first filled ``core``
+    field of its form; without a form (legacy records) the ``verdict`` value, with no meta."""
+    form = item.get("form")
+    if form is None:
+        value = (stored.get(item["key"], {}).get("form_values") or {}).get("verdict")
+        return (value, None) if value else None
+    for name, value in core_values(form["fields"], form["values"]).items():
+        f = next(x for x in form["fields"] if x["name"] == name)
+        return value, {k: f[k] for k in ("name", "type", "core", "halt_on", "tones") if k in f}
+    return None
+
+
 def _roll_up_threads(items: List[Dict[str, Any]], entries: List[Dict[str, Any]],
                      stored: Mapping[str, Mapping[str, Any]]) -> None:
     """Give each role-less thread root (docs/design/branch-routing-and-waterfall.md §3.3A) what its
     thread adds up to: ``thread_git`` (``task_total`` over its descendants' diffs: ``files``, ``added``,
-    ``deleted``, ``steps``; None when nothing changed) and ``thread_verdict`` (the ``verdict`` of its
-    latest-reported done step that has one, else None). The root's own ``git`` stays its own (none), so
-    task-wide totals count each step once."""
+    ``deleted``, ``steps``; None when nothing changed), ``thread_verdict`` (the value of the first filled
+    ``core`` field of its latest-reported done step that has one, else None) and ``thread_verdict_field``
+    (that field's ``name``/``type``/``core``/``halt_on``/``tones``; None without a form schema). A step
+    without a form is read by the legacy ``verdict`` name. The root's own ``git`` stays its own (none),
+    so task-wide totals count each step once."""
     at = {r.get("id"): i for i, r in enumerate(entries)}
     reported = {r.get("item"): at[r.get("id")] for r in entries if r.get("action") == "REPORT"}
     kids: Dict[Any, List[Dict[str, Any]]] = {}
@@ -282,10 +299,9 @@ def _roll_up_threads(items: List[Dict[str, Any]], entries: List[Dict[str, Any]],
             continue
         desc = below(it["key"])
         it["thread_git"] = task_total({c["key"]: c["git"] for c in desc if c.get("git")})
-        verdict = lambda c: (stored.get(c["key"], {}).get("form_values") or {}).get("verdict")  # noqa: E731
-        verdicts = sorted((c for c in desc if c.get("state") == "done" and verdict(c)),
-                          key=lambda c: reported.get(c["key"], -1))
-        it["thread_verdict"] = verdict(verdicts[-1]) if verdicts else None
+        found = [(reported.get(c["key"], -1), _core_result(c, stored)) for c in desc if c.get("state") == "done"]
+        found = sorted((x for x in found if x[1]), key=lambda x: x[0])
+        it["thread_verdict"], it["thread_verdict_field"] = found[-1][1] if found else (None, None)
 
 
 def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optional[str] = None, *,

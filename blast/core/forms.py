@@ -21,7 +21,6 @@ ROLE_WHEN = (None, "has_diff")
 LONG_TEXT_CHARS = 300
 PREVIEW_CHARS = 200
 TESTS_REF_RE = re.compile(r"tests: (refs/\S+\.tests\.json)")
-INLINE_FIELDS = ("lang", "output_lang")  # compared with each other (``matches``), never stored as a file
 # A field's ``type`` may instead be a union: a list of variants ``{base: {constraint: arg}}``, e.g.
 # ``[{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]``. A value matches the variant of its
 # shape (text: a string; file: ``{"type": "file", "value": path}``) whose constraints all hold.
@@ -61,6 +60,8 @@ CONSTRAINTS: Dict[str, Constraint] = {
 }
 REF_KINDS = ("file", "record", "url", "pr", "commit")
 FILLERS = ("creator", "agent", "person")
+DISPLAYS = ("body", "compact", "chip")
+TONES = ("pass", "fail", "warn", "")  # "": neutral
 RESERVED_FIELDS = ("title", "goal", "constraints", "summary", "refs")
 PROSE_WALL_CHARS = 350
 STUB_POINTER_CHARS = 160
@@ -99,7 +100,11 @@ class FormRejected(ValueError):
 class Field:
     """One field of a form. Every ``required`` field for a filler rejects the write when missing.
     ``value`` is what the creator prefilled. A complete report also checks a filled value against
-    another field's (``matches``) and against a fixed one (``equals``)."""
+    another field's (``matches``) and against a fixed one (``equals``).
+
+    ``inline`` keeps the value in the record (never a stored file); a field with ``matches`` or ``equals``
+    is inline anyway, so only the *target* of a ``matches`` needs it. ``display``, ``summary_of`` and
+    ``tones`` only tell a view how to show the value."""
     name: str
     type: Union[str, Tuple[Dict[str, Dict[str, Any]], ...]] = "text"  # a FIELD_TYPES name or a union
     label: str = ""
@@ -121,6 +126,10 @@ class Field:
     role: Optional[str] = None  # role fields: the role that resolves it
     when: Optional[str] = None  # role fields: None (always) or "has_diff"
     max_rounds: int = 5  # role fields: halting verdicts before the item blocks
+    inline: bool = False  # text fields: never stored as a file
+    display: Optional[str] = None  # one of DISPLAYS
+    summary_of: Optional[str] = None  # the field this one's value, when filled, is shown in place of
+    tones: Optional[Dict[str, str]] = None  # choice fields: option -> one of TONES
 
     def __post_init__(self) -> None:
         if not re.match(r"^[a-z][a-z0-9_]*$", self.name or ""):
@@ -130,6 +139,15 @@ class Field:
                 raise ValueError(f"field {self.name!r}: matches must be a field name, got {self.matches!r}")
             if self.matches == self.name:
                 raise ValueError(f"field {self.name!r}: matches cannot point at itself")
+        if self.summary_of is not None:
+            if not isinstance(self.summary_of, str) or not re.match(r"^[a-z][a-z0-9_]*$", self.summary_of):
+                raise ValueError(f"field {self.name!r}: summary_of must be a field name, got {self.summary_of!r}")
+            if self.summary_of == self.name:
+                raise ValueError(f"field {self.name!r}: summary_of cannot point at itself")
+        if not isinstance(self.inline, bool):
+            raise ValueError(f"field {self.name!r}: inline must be a boolean, got {self.inline!r}")
+        if self.display is not None and self.display not in DISPLAYS:
+            raise ValueError(f"field {self.name!r}: display must be one of {', '.join(DISPLAYS)}, got {self.display!r}")
         if isinstance(self.type, (list, tuple)):
             object.__setattr__(self, "type", _union_type(self.name, self.type))
         elif self.type not in FIELD_TYPES:
@@ -158,10 +176,13 @@ class Field:
             notes = self.option_notes or {}
             if not isinstance(notes, Mapping) or any(k not in self.options or not isinstance(v, str) for k, v in notes.items()):
                 raise ValueError(f"field {self.name!r}: option_notes must map options to text")
+            tones = self.tones or {}
+            if not isinstance(tones, Mapping) or any(k not in self.options or v not in TONES for k, v in tones.items()):
+                raise ValueError(f"field {self.name!r}: tones must map options to pass, fail, warn or ''")
         elif self.options or self.halt_on:
             raise ValueError(f"field {self.name!r}: only choice fields have options/halt_on")
-        if self.type != "choice" and (self.background or self.option_notes or self.allow_other):
-            raise ValueError(f"field {self.name!r}: background, option_notes and allow_other are for choice fields")
+        if self.type != "choice" and (self.background or self.option_notes or self.allow_other or self.tones is not None):
+            raise ValueError(f"field {self.name!r}: background, option_notes, allow_other and tones are for choice fields")
         if self.type == "ref":
             if self.kind is not None and self.kind not in REF_KINDS:
                 raise ValueError(f"field {self.name!r}: kind must be one of {', '.join(REF_KINDS)}, got {self.kind!r}")
@@ -304,7 +325,7 @@ def parse_form_doc(text: str, names: Sequence[str]) -> Dict[str, str]:
 def accepts_file(f: Field) -> bool:
     if f.is_union:
         return any("file" in v for v in f.type)
-    return f.type == "text" and f.name not in INLINE_FIELDS
+    return f.type == "text" and not f.inline and f.matches is None and f.equals is None
 
 
 def _shape_of(v: Any) -> Optional[str]:
@@ -363,6 +384,14 @@ def _unknown_matches(fields: Sequence[Field]) -> List[str]:
     names = {f.name for f in fields}
     return [f"{f.name}: matches unknown field {f.matches!r}"
             for f in fields if f.matches is not None and f.matches not in names]
+
+
+def _unknown_summary_of(fields: Sequence[Field]) -> List[str]:
+    """One problem per field whose ``summary_of`` names no field of ``fields``. Checked on definitions
+    only: an item that drops the target from its own form can still be reported."""
+    names = {f.name for f in fields}
+    return [f"{f.name}: summary_of unknown field {f.summary_of!r}"
+            for f in fields if f.summary_of is not None and f.summary_of not in names]
 
 
 def merge_shared_fields(fields: Sequence[Field], shared: Sequence[Field]) -> Tuple[Field, ...]:
@@ -438,7 +467,7 @@ def load_templates(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Temp
         own = tuple(f for f in by_name.values() if f not in shared_fields)
         removed = {raw.get("name") for raw in spec.get("fields") or () if raw.get("remove")}
         fields = merge_shared_fields(own, tuple(f for f in shared if f.name not in removed))
-        problems = _unknown_matches(fields)
+        problems = _unknown_matches(fields) + _unknown_summary_of(fields)
         if problems:
             raise ValueError(f"template {name!r}: {'; '.join(problems)}")
         out[name] = Template(name, version, fields)

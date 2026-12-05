@@ -31,7 +31,7 @@ function StatusGlyph({ r }) {
   }
   if (r.st === 'done') {
     const failed = r.verdict && r.verdict.tone === 'fail';
-    return html`<span class=${cx('rt-glyph', failed ? 'is-fail' : 'is-done')} title=${failed ? 'verdict: fail' : 'Done'} aria-hidden="true">
+    return html`<span class=${cx('rt-glyph', failed ? 'is-fail' : 'is-done')} title=${failed ? r.verdict.k + ': ' + r.verdict.v : 'Done'} aria-hidden="true">
       ${failed ? '✕' : html`<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" /><path d="M5.2 8.2l1.9 1.9 3.7-3.9" /></svg>`}
     </span>`;
   }
@@ -81,7 +81,7 @@ export function visibleRows(rows, taskId) {
 function FieldRow({ row, taskId, openKey, onOpenFile }) {
   const key = 'field:' + taskId + ':' + (row.item || openKey || '') + ':' + row.name;
   const stored = expand.get(key);
-  const open = stored === undefined ? !!openKey && row.name === 'tests' : stored === true;
+  const open = stored === undefined ? !!openKey && !!row.summarized : stored === true;
   const id = 'rt-' + encodeURIComponent(key);
   const text = showVal(row.value);
   const ctx = { openFile: onOpenFile, fileModel: (f) => ({ ...f, key: f.path, interactive: !!onOpenFile }) };

@@ -488,5 +488,37 @@ def test_only_text_that_may_be_a_file_is_stored_as_one():
     union = Field.from_dict({"name": "f", "type": [{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]})
     assert text_too_long(union, "x" * 200) and not text_too_long(union, "x" * 199)
     assert text_too_long(Field("f"), "x" * 301) and not text_too_long(Field("f"), "x" * 300)
-    assert not text_too_long(Field("lang"), "x" * 301) and not text_too_long(Field("f", "ref"), "x" * 301)
+    assert not text_too_long(Field("lang", inline=True), "x" * 301) and not text_too_long(Field("f", "ref"), "x" * 301)
     assert validate_form([union], {"f": "x" * 250}, filler="agent", spill=True)[0]["f"] == "x" * 250
+
+
+def test_inline_matches_and_equals_values_are_never_stored_as_files():
+    long = "x" * 301
+    for f in (Field("a", inline=True), Field("a", matches="b"), Field("a", equals="y")):
+        assert not text_too_long(f, long)
+    assert text_too_long(Field("lang"), long)  # no name is special
+
+
+def test_view_attributes_round_trip_and_are_checked():
+    f = Field("c", "choice", options=("yes", "no"), tones={"yes": "warn", "no": ""}, display="chip")
+    assert Field.from_dict(f.to_dict()) == f
+    s = Field("s", display="compact", summary_of="t", inline=True)
+    assert Field.from_dict(s.to_dict()) == s
+    for bad in ({"display": "big"}, {"summary_of": "a"}, {"inline": "yes"}, {"tones": {"yes": "pass"}}):
+        with pytest.raises(ValueError):
+            Field("a", **bad)
+    for tones in ({"maybe": "pass"}, {"yes": "red"}):
+        with pytest.raises(ValueError):
+            Field("c", "choice", options=("yes",), tones=tones)
+    with pytest.raises(ValueError, match="summary_of unknown field"):
+        load_templates({"x": {"fields": [{"name": "a", "summary_of": "gone"}]}})
+
+
+def test_builtin_view_attributes():
+    t = BUILTIN_TEMPLATES
+    assert t["implementer"].field("lang").inline
+    assert t["reviewer"].field("findings").display == "body"
+    assert t["reviewer"].field("test_stats").summary_of == "tests"
+    assert t["explorer"].field("recommendation").display == "chip"
+    assert t["discussant"].field("changed_mind").tones == {"yes": "warn", "no": ""}
+    assert t["implementer"].version == 1

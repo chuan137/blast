@@ -5,8 +5,9 @@ import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
 import { OUTCOME_ICON, fmtSpan, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
-import { formShowVal, formTone, isEmpty, isFileValue, isLocked, isShort, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
+import { formShowVal, formTone, isEmpty, isFileValue, isShort, resultRows, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
 import { hasCard, cardOpen } from './cards.js';
+import { LEGACY_RESULT_FIELD } from './legacy-fields.js';
 const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, headline, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryPoints, summaryText, summaryTitle } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel, isOpen } = F;
@@ -73,17 +74,13 @@ export function renderPlanTail(task) {
 // rendered inline as a tiny icon right before the `↳` output text on the main timeline. null when none.
 export { formShowVal, formTone };
 export function storyOutcome(it) {
-  var f = it.form; if (!f) return null;
-  var vals = f.values || {}, locked = {};
-  (f.fields || []).forEach(function(x) { if (isLocked(x)) locked[x.name] = 1; });
-  var keys = Object.keys(vals);
-  for (var i = 0; i < keys.length; i++) {
-    var k = keys[i], v = vals[k];
-    if (locked[k] || isEmpty(v)) continue;
-    var s = formShowVal(v);
+  if (!it.form) return null;
+  var rows = fieldRows(it);
+  for (var i = 0; i < rows.length; i++) {
+    var s = formShowVal(rows[i].value);
     if (!isShort(s)) continue;
-    var tone = formTone(k, s);
-    if (tone) return { k: k, v: s, tone: tone, icon: OUTCOME_ICON[tone] || '' };
+    var tone = formTone(rows[i].f, s);
+    if (tone) return { k: rows[i].f.name, v: s, tone: tone, icon: OUTCOME_ICON[tone] || '' };
   }
   return null;
 }
@@ -303,12 +300,13 @@ export function threadDiff(it) {
   return { item: '', files: plural(g.files.length, 'file'), added: g.added || 0, deleted: g.deleted || 0 };
 }
 
-// A done thread root's outcome icon: the verdict of its latest-reported done step (items_view `thread_verdict`)
+// A done thread root's outcome icon: the result of its latest-reported done step (items_view `thread_verdict`,
+// from the field `thread_verdict_field` describes)
 export function threadOutcome(it) {
   var v = it && it.thread_verdict;
   if (v === undefined || v === null || v === '') return null;
-  var s = formShowVal(v), tone = formTone('verdict', s);
-  return tone ? { k: 'verdict', v: s, tone: tone, icon: OUTCOME_ICON[tone] || '' } : null;
+  var f = it.thread_verdict_field || LEGACY_RESULT_FIELD, s = formShowVal(v), tone = formTone(f, s);
+  return tone ? { k: f.name, v: s, tone: tone, icon: OUTCOME_ICON[tone] || '' } : null;
 }
 
 // ---- The Result card (docs/design/step-outputs-and-diff.md, Result card) -------------------------
@@ -376,10 +374,11 @@ export function resultDiff(task, total) {
     dirty: dirty, uncommitted: uncommitted, ahead: ahead, head: head, commit: mergedCommit, loading: !hasTotal };
 }
 
-// A done item's form value, '' when unset
-function formValue(it, name) {
-  var v = it.form && it.form.values ? it.form.values[name] : undefined;
-  return v === undefined || v === null ? '' : String(v).trim();
+// The item's core result: { f, v } or null
+function coreResult(it) {
+  var row = resultRows(it).find(function(r) { return r.rank === 0; });
+  var v = row ? String(row.value).trim() : '';
+  return v ? { f: row.f, v: v } : null;
 }
 
 // The latest reviewer's verdict: { label: 'review: pass', cls } or null
@@ -387,11 +386,11 @@ function reviewChip(task) {
   // by when each verdict was reported: a review item reruns under one key, so item order is not report order
   var at = {};
   (task.entries || []).forEach(function(e) { if (e.action === 'REPORT') at[e.item] = e.seq || 0; });
-  var rv = workItemsOf(task).filter(function(it) { return it.role === 'reviewer' && it.state === 'done' && formValue(it, 'verdict'); })
+  var rv = workItemsOf(task).filter(function(it) { return it.role === 'reviewer' && it.state === 'done' && coreResult(it); })
     .sort(function(a, b) { return (at[a.key] || 0) - (at[b.key] || 0); }).pop();
   if (!rv) return null;
-  var v = formValue(rv, 'verdict');
-  return { kind: 'review', label: 'review: ' + v, cls: v === 'pass' ? 'is-pass' : v === 'fail' ? 'is-fail' : '', tip: rv.title || rv.key };
+  var res = coreResult(rv), tone = formTone(res.f, res.v);
+  return { kind: 'review', label: 'review: ' + res.v, cls: tone ? 'is-' + tone : '', tip: rv.title || rv.key };
 }
 
 // The parts around the Result's summary. own: the closing record's files (its handoff); status: how it closed.

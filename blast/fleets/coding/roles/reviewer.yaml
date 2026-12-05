@@ -32,14 +32,18 @@ form:
     halt_on:
     - fail
   - name: findings
+    display: body
     type: text
     label: Per-criterion verification with evidence; out-of-scope notes go at the
       end.
   - name: tests
+    display: compact
     type: text
     label: 'Tests run on the final code: commands, pass/fail counts, verdict; if none
       could run, say why.'
   - name: test_stats
+    display: compact
+    summary_of: tests
     type: text
     label: 'Summarize the tests evidence in one line: outcome and measured counts
       only; if none ran, state not run and why. NEVER infer counts or claim unrun

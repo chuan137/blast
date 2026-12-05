@@ -1312,6 +1312,35 @@ def test_items_view_rolls_up_a_thread_roots_diff_and_terminal_verdict():
     assert "thread_git" not in by["fix"] and "thread_git" not in by["solo"]
 
 
+@pytest.mark.parametrize("template,form,expected,meta", [
+    ("reviewer@1", {"verdict": "fail"}, "fail",
+     {"name": "verdict", "type": "choice", "core": True, "halt_on": ["fail"]}),
+    ("gate@1", {"risk": "high", "verdict": "x"}, "high", {"name": "risk", "type": "choice", "core": True}),
+    ("explorer@1", {"verdict": "x"}, None, None),  # a schema without a core field has no result
+    (None, {"verdict": "pass"}, "pass", None),  # no schema: the legacy name
+])
+def test_thread_verdict_comes_from_the_core_field(template, form, expected, meta):
+    from blast.core.forms import Field, Template, load_templates
+    from blast.dashboard import items_view
+
+    class Fleet:
+        def templates(self):
+            gate = Template("gate", 1, (Field("risk", "choice", options=("low", "high"), core=True),))
+            return {**load_templates(), "gate": gate}
+
+        def director_roles(self):
+            return ("planner",)
+
+        def halt_rules(self):
+            return None
+
+    extra = {"template": template} if template else {}
+    records = [item(1, "th", role=None, next="done"), item(2, "s", role="custom", parent="th", **extra),
+               msg(3, "REPORT", item="s", summary={"title": "r", "points": []}, form=form)]
+    th = items_view(with_patches(records), {"director": None}, "running", fleet=Fleet())["items"][0]
+    assert th["thread_verdict"] == expected and th["thread_verdict_field"] == meta
+
+
 def test_second_merge_replaces_the_recorded_merge(git_project):
     from blast.dashboard import merge_task_action
     from blast.harness import gitstate

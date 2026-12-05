@@ -32,11 +32,14 @@ form:
     label: The pull request, when the item delivers one.
     kind: pr
   - name: tests
+    display: compact
     type: text
     label: 'Tests run on the final code: commands, pass/fail counts, verdict; if none
       could run, say why.'
     required: true
   - name: test_stats
+    display: compact
+    summary_of: tests
     type: text
     label: 'Summarize the tests evidence in one line: outcome and measured counts
       only; if none ran, state not run and why. NEVER infer counts or claim unrun

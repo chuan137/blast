@@ -21,6 +21,7 @@ form:
   version: 1
   fields:
   - name: stance
+    display: compact
     type: text
     label: The clear position you advocate, in 1-2 sentences.
     required: true
@@ -28,6 +29,7 @@ form:
     type: text
     label: Structured reasons and evidence (file:line, trade-offs) backing your stance.
   - name: changed_mind
+    tones: {'yes': warn, 'no': ''}
     type: choice
     label: yes only when an earlier round's argument moved your stance.
     options:
