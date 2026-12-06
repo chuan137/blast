@@ -64,28 +64,28 @@
   <script src="/static/vendor/highlight.min.js" async></script>
   <style>
     :root {
-      --bg-canvas: #fafafa;
+      --bg-canvas: #f3f2ef;
       --bg-surface: #ffffff;
-      --bg-elevated: #f4f4f5;
-      --border-subtle: rgba(0, 0, 0, 0.07);
-      --border-medium: rgba(0, 0, 0, 0.12);
-      --text-main: #18181b;
-      --text-body: #27272a;
-      --text-sub: #52525b;
-      --text-faint: #81818b;  /* 3.7:1 on the canvas; #a1a1aa was 2.5:1 and timestamps washed out */
-      --accent-green: #10b981;
-      --accent-blue: #3b82f6;
-      --accent-amber: #f59e0b;
-      --accent-purple: #8b5cf6;
+      --bg-elevated: #f7f6f3;
+      --border-subtle: rgba(28, 25, 23, 0.07);
+      --border-medium: rgba(28, 25, 23, 0.13);
+      --text-main: #1c1917;
+      --text-body: #44403c;
+      --text-sub: #6b6560;
+      --text-faint: #8f8983;  /* 3.7:1 on the canvas; #a1a1aa was 2.5:1 and timestamps washed out */
+      --accent-green: #16a34a;
+      --accent-blue: #2f6fdf;
+      --accent-amber: #d97706;
+      --accent-purple: #7c5cd6;
       --accent-pink: #db2777;
       --accent-cyan: #0891b2;
       --fs-body: 14px;  /* one type scale for the message row, the Timeline and the diff panel */
       --fs-meta: 12px;
       --fs-small: 11px;
       --person: #d97706;  /* you: not one of the agents' blue, purple, green or pink */
-      --code-fg: #27272a;
-      --code-bg: rgba(0, 0, 0, 0.045);
-      --code-border: rgba(0, 0, 0, 0.08);
+      --code-fg: #57534e;
+      --code-bg: #f2f0ec;
+      --code-border: transparent;
       /* the diff view (app/changes.js): row tints, the stronger gutter beside them, hunk and header bands */
       --diff-add-fg: #1a7f37;
       --diff-del-fg: #cf222e;
@@ -100,6 +100,13 @@
       --diff-head-bg: #f8f8f9;
       --diff-ln-fg: #9ea4ad;
       --diff-badge-mod: #9a6700;
+      /* visual v2: sidebar ground, card elevation, the person's card tint */
+      --bg-sidebar: #eceae6;
+      --shadow-card: 0 1px 2px rgba(28, 25, 23, .04), 0 0 0 1px rgba(28, 25, 23, .06);
+      --shadow-card-hover: 0 2px 8px rgba(28, 25, 23, .06), 0 0 0 1px rgba(28, 25, 23, .09);
+      --shadow-float: 0 4px 16px rgba(28, 25, 23, .07), 0 0 0 1px rgba(28, 25, 23, .07);
+      --you-tint: #fffaf2;
+      --marker: #cfcac3;
     }
 
     html.dark {
@@ -135,6 +142,12 @@
       --diff-head-bg: #171a21;
       --diff-ln-fg: #5b6270;
       --diff-badge-mod: #d29922;
+      --bg-sidebar: #0f1116;
+      --shadow-card: 0 0 0 1px rgba(255, 255, 255, .06);
+      --shadow-card-hover: 0 0 0 1px rgba(255, 255, 255, .11);
+      --shadow-float: 0 6px 20px rgba(0, 0, 0, .35), 0 0 0 1px rgba(255, 255, 255, .08);
+      --you-tint: color-mix(in srgb, var(--accent-amber) 6%, var(--bg-surface));
+      --marker: #4b5160;
     }
 
     body {
@@ -343,7 +356,6 @@
       color: var(--hue); font-size: var(--fs-body); font-weight: 700; line-height: 1; user-select: none; }
     .msg:hover .msg-avatar { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 45%, transparent); }
     .msg-avatar svg { width: 58%; height: 58%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-    .th-view [data-selected] { outline: 2px solid var(--accent-blue); outline-offset: -2px; border-radius: 10px; }
     .msg.is-compact { --gutter: 20px; --gap: 8px; padding-top: 4px; padding-bottom: 4px; }
     .msg.is-compact .msg-avatar { border-radius: 5px; font-size: var(--fs-small); }
     .msg.st-planned .msg-avatar { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 45%, transparent); opacity: .7; }
@@ -980,14 +992,6 @@
     .task-bar-actions:empty { display: none; }
     .task-bar-actions .cmp-btn { height: 24px; padding: 0 9px; font-size: 11.5px; }
     .th-view { max-width: 848px; margin: 0 auto; user-select: text; }
-    /* thread view: more air between messages */
-    .th-view .msg + .msg { margin-top: 18px; }
-    /* a card's main line (its conclusion, else the task's title), then its points a shade lighter */
-    .th-view .msg > .msg-main > .msg-title { margin: 0 0 6px; }
-    .th-view :is(.msg.is-output, .msg.is-turn) > .msg-main > .msg-text { color: color-mix(in srgb, var(--text-sub) 45%, var(--text-main)); }
-    .th-view .msg-text.is-full .rich > * + * { margin-top: 10px; }
-    .th-view .msg-text.is-full .rich li + li { margin-top: 8px; }
-    .th-view .msg-text.is-full .rich code { padding: 1px 4px; font-size: .88em; }
     .th-view .msg-attach { margin-top: 12px; }
     .is-amber { color: var(--accent-amber) !important; }
     .is-blue { color: var(--accent-blue) !important; }
@@ -1485,6 +1489,64 @@
     .rt-io-stat { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
     .rt-io-chev { color: var(--text-faint); font-size: 13px; margin-left: 2px; }
     .quote-pop { position: fixed; z-index: 60; display: inline-flex; align-items: center; gap: 6px; background: var(--text-main); color: var(--bg-surface); border-radius: 7px; padding: 4px 10px; font-size: 11.5px; font-weight: 500; box-shadow: 0 6px 16px rgba(0, 0, 0, .18); }
+    /* ---- Visual v2: paper cards. Grounds separate the parts (sidebar < canvas < card), not rules.
+       Hue lives only in the avatar; name, title, body and meta are four steps of ink.
+       The main thread (.stream) and a sub thread (.th-view) share every rule here: :is(.stream, .th-view) names both. ---- */
+    :is(.stream, .th-view) { --card-gap: 12px; }
+    body { -webkit-font-smoothing: antialiased; }
+    body > div > aside:first-child { background: var(--bg-sidebar) !important; border-right: 0 !important; }
+    body > div > aside:first-child input { background: var(--bg-surface); border-color: transparent; box-shadow: var(--shadow-card); border-radius: 8px; }
+    main > .bar { background: color-mix(in srgb, var(--bg-canvas) 85%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border-subtle); }
+
+    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg {
+      background: var(--bg-surface); box-shadow: var(--shadow-card); border-radius: 12px;
+      margin-left: 0; margin-right: 0; padding: 16px 20px 16px 16px; column-gap: 14px; }
+    /* the gap above a card: after any sibling, even a hidden event row or logic card (so not .msg + .msg); a day or messages divider brings its own */
+    :is(.stream, .th-view) :not(.day-sep, .msg-divider) + .msg:not(.is-cont) { margin-top: var(--card-gap); }
+    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(:hover, :focus-within) { background: var(--bg-surface); box-shadow: var(--shadow-card-hover); }
+    :is(.stream, .th-view) .msg.st-you:not(:has(.qc)), :is(.stream, .th-view) .msg.st-you:not(.is-root):not(:has(.qc)):hover {
+      background: var(--you-tint); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-amber) 20%, transparent); }
+    .brief.msg { background: transparent; box-shadow: none; border: 1px dashed var(--border-medium); }
+    /* the selected card (sub thread: [data-selected]; main thread: .is-inspected): lifted off the canvas,
+       ringed in the speaker's own hue, with a soft layered shadow. No blue outline. */
+    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) { transition: box-shadow .22s ease, transform .22s ease, background-color .15s ease; }
+    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is([data-selected], .is-inspected) {
+      background: var(--bg-surface); transform: translateY(-1px);
+      box-shadow:
+        0 0 0 1px color-mix(in srgb, var(--hue, var(--accent-blue)) 38%, transparent),
+        0 0 0 4px color-mix(in srgb, var(--hue, var(--accent-blue)) 7%, transparent),
+        0 12px 28px -12px rgba(28, 25, 23, .22),
+        0 3px 8px -2px rgba(28, 25, 23, .06); }
+    html.dark :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is([data-selected], .is-inspected) {
+      box-shadow:
+        0 0 0 1px color-mix(in srgb, var(--hue, var(--accent-blue)) 45%, transparent),
+        0 0 0 4px color-mix(in srgb, var(--hue, var(--accent-blue)) 10%, transparent),
+        0 14px 32px -12px rgba(0, 0, 0, .6); }
+    :is(.stream, .th-view) .msg:is([data-selected], .is-inspected) .msg-avatar {
+      box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3px color-mix(in srgb, var(--hue) 40%, transparent); }
+    @media (prefers-reduced-motion: reduce) { :is(.stream, .th-view) .msg { transition: none; transform: none !important; } }
+    /* the picked main-thread card keeps its tools showing: the first one (act open) opens its messages */
+    .msg.is-inspected > .msg-tools { display: flex; }
+    /* the replies row is a button that opens the thread */
+    button.msg-replies { padding: 0; border: 0; background: none; font: inherit; font-size: var(--fs-meta); text-align: left; cursor: pointer; }
+    button.msg-replies:hover .msg-reply-count { text-decoration: underline; text-underline-offset: 2px; }
+
+    .msg-avatar { border-radius: 999px; box-shadow: none; background: color-mix(in srgb, var(--hue) 13%, var(--bg-surface)); font-size: 12px; }
+    .msg:hover .msg-avatar { box-shadow: none; }
+    .msg:not(.is-compact):not(.is-cont) .msg-gutter::after { display: none; }
+
+    .msg-head { margin-bottom: 6px; }
+    .msg-name { color: var(--text-main); font-weight: 600; font-size: 13px; }
+    .msg-time, .msg-via, .msg-step { color: var(--text-faint); font-size: 11.5px; }
+    .msg-kind { padding: 1px 7px; border-radius: 999px; background: var(--bg-elevated); color: var(--text-sub); font-size: 11.5px; }
+    .msg-title { color: var(--text-main); font-size: 14.5px; font-weight: 600; letter-spacing: -.005em; margin-bottom: 6px; }
+    .msg-text, .msg-text .rich, .msg-text .rich li { color: var(--text-body); font-size: 13.5px; }
+    .msg-text .rich strong { color: var(--text-main); }
+    .rich li::marker { color: var(--marker); }
+    .rich code { border: 0; border-radius: 4px; padding: 1px 5px; }
+
+    .item-dock { background: linear-gradient(transparent, var(--bg-canvas) 30%); }
+    .cmp { background: var(--bg-surface); border: 0 !important; box-shadow: var(--shadow-float); border-radius: 14px; }
   </style>
   <!-- after the page rules, as the Play CDN placed it: utilities such as .hidden must beat component rules like .icon-btn -->
   <link rel="stylesheet" href="/static/tailwind.css">
@@ -2258,6 +2320,7 @@
       submitItemAction: function(t, k, a) { submitItemAction(t, k, a); },
       // opts.focus: put the cursor in the thread's composer (Reply in thread, Answer, Reject…, Drop…)
       openItem: function(k, opts) { openItem(k, opts); },
+      selectItem: function(k) { selectStreamItem(k); },
       mentionItem: function(k) { mentionItem(k); },
       configTask: function(change) { return configTask(change); },
     };
@@ -2659,6 +2722,33 @@
       if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
       else renderActiveView();
       highlightInspectedItem(true);
+    }
+
+    // A click on a main-thread card picks it, as a click does in a sub thread: the card lifts, the right panel shows its step.
+    // Its thread opens on purpose: the messages tool on the card, its replies row, a double click, Enter or →.
+    function selectStreamItem(key) {
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (!task || !itemByKey(task, key) || currentItemKey) return;
+      inspectedItemKey = key;
+      renderRightPanel(task, key, null);
+      highlightInspectedItem(false);
+    }
+    // j / k: pick the next / previous card on the main thread
+    function stepStreamSelection(dir) {
+      var cards = Array.prototype.filter.call(document.querySelectorAll('#view-thread .stream .msg.is-selectable'), function(el) {
+        return el.offsetParent !== null && !el.parentElement.closest('.msg');
+      });
+      if (!cards.length) return;
+      var at = cards.findIndex(function(el) { return el.classList.contains('is-inspected'); });
+      var next = cards[at < 0 ? (dir > 0 ? 0 : cards.length - 1) : Math.min(cards.length - 1, Math.max(0, at + dir))];
+      next.click();
+      next.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    function openSelectedStreamItem() {
+      var btn = document.querySelector('#view-thread .stream .msg.is-inspected > .msg-tools > [data-act="open"]');
+      if (!btn) return false;
+      btn.click();
+      return true;
     }
 
     function highlightInspectedItem(scroll) {
@@ -4154,6 +4244,7 @@
     }
 
     // Keyboard Shortcuts
+    function onMainThread() { return currentViewMode === 'THREAD' && !currentItemKey && !overlayOpen(); }
     document.addEventListener('keydown', function(e) {
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') {
         if (e.key === 'Escape') closeModals();
@@ -4165,6 +4256,8 @@
       else if (e.key === 'Escape' && window.blastUI.changesMenuOpen()) window.blastUI.changesKey('Escape');
       else if (e.key === 'Escape') { closeViewMenu(); closeModals(); dismissInspectorOverlay(); }
       else if (changesKeyTarget(e) && window.blastUI.changesKey(e.key)) e.preventDefault();
+      else if (onMainThread() && (e.key === 'j' || e.key === 'k') && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); stepStreamSelection(e.key === 'j' ? 1 : -1); }
+      else if (onMainThread() && (e.key === 'Enter' || e.key === 'ArrowRight') && !e.target.closest('button, a, [role="button"]') && openSelectedStreamItem()) e.preventDefault();
       else if (e.key === '[') toggleLeftSidebar();
       else if (e.key === ']') toggleRightInspector();
       else if (e.key === 't' || e.key === 'T') toggleTheme();

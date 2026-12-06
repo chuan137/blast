@@ -59,7 +59,7 @@ export function SpeakerName({ speaker: sp }) {
 //   facts:[{k,v}], files, counts, foldMeta, kind:{label}, model (board entries),
 //   stats (muted numbers in the head, after the time: 'sonnet-5-5 · 48s · $0.83'),
 //   meta (a muted line of details, on hover), metaTip,
-//   onOpen (the whole row opens the thread), tools:[{icon, label, title, act, onClick}], children (vnode), attrs (extra DOM attributes) }
+//   onOpen (the whole row opens the thread), onSelect (with onOpen: a click picks the row, a double click or its tool with act 'open' opens it), tools:[{icon, label, title, act, onClick}], children (vnode), attrs (extra DOM attributes) }
 export function Message({ model: m, ctx }) {
   const open = expand.get(m.eid) === true;
   const [clamped, setClamped] = useState(false);
@@ -95,21 +95,28 @@ export function Message({ model: m, ctx }) {
   };
 
   // A whole row can open its thread: not when the click was on a control, a form, text being selected, or a nested row (which has its own)
-  const onRow = m.onOpen ? (e) => {
-    if (e.defaultPrevented || e.target.closest('a, button, input, textarea, select, label, .qc, .msg-text.is-clamped') || String(window.getSelection() || '')) return;
-    if (e.target.closest('.msg') !== e.currentTarget) return;
+  const ownClick = (e) => e.defaultPrevented || e.target.closest('a, button, input, textarea, select, label, .qc, .msg-text.is-clamped')
+    || String(window.getSelection() || '') || e.target.closest('.msg') !== e.currentTarget;
+  const onRow = m.onSelect || m.onOpen ? (e) => {
+    if (ownClick(e)) return;
+    (m.onSelect || m.onOpen)(e);
+  } : null;
+  const onRowDbl = m.onSelect && m.onOpen ? (e) => {
+    if (e.defaultPrevented || e.target.closest('a, button, input, textarea, select, label, .qc') || e.target.closest('.msg') !== e.currentTarget) return;
+    const s = window.getSelection && window.getSelection();
+    if (s) s.removeAllRanges();  // a double click selects a word; opening is what was meant
     m.onOpen(e);
   } : null;
   const sp = m.speaker;
   const hasMore = open || clamped;
   const t = m.title;
-  const cls = cx(m.isNew && 'is-new', 'msg', m.cont && 'is-cont', m.onOpen && 'is-clickable', m.compact && 'is-compact', sp.person && 'is-person', m.cls,
+  const cls = cx(m.isNew && 'is-new', 'msg', m.cont && 'is-cont', (m.onOpen || m.onSelect) && 'is-clickable', m.onSelect && 'is-selectable', m.compact && 'is-compact', sp.person && 'is-person', m.cls,
     m.foldMeta && 'has-meta', open && 'is-open', hasMore && 'has-more', m.tools && m.tools.length && 'has-tools');
   const attrs = { ...(m.attrs || {}) };
   if (m.eid && !m.anchors) attrs.id = 'entry-' + m.eid;
   const idKey = m.copyId && m.eid ? m.eid : m.statKey || (sp.container ? sp.name : null);
   const timeEl = m.time ? html`<span class="msg-time" title=${m.timeTitle || null}>${m.time}</span>` : null;
-  return html`<article class=${cls} data-eid=${m.eid || null} onClick=${onRow} ref=${root} style=${'--hue: ' + (sp.person ? 'var(--person)' : sp.hue) + (m.style ? '; ' + m.style : '')} ...${attrs}>
+  return html`<article class=${cls} data-eid=${m.eid || null} onClick=${onRow} onDblClick=${onRowDbl} ref=${root} style=${'--hue: ' + (sp.person ? 'var(--person)' : sp.hue) + (m.style ? '; ' + m.style : '')} ...${attrs}>
     ${(m.anchors || []).map((id, i) => html`<a key=${i} class="ac-anchor" id=${'entry-' + id}></a>`)}
     ${m.tools && m.tools.length ? html`<div class="msg-tools" role="toolbar" aria-label="Message actions">
       ${m.tools.map((x, i) => html`<button key=${i} type="button" data-act=${x.act || null} title=${x.title || x.label} aria-label=${x.title || x.label}
