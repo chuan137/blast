@@ -74,7 +74,8 @@ function AskRefs({ asks, ctx }) {
     const [mark, label] = ASK_MARK[a.state];
     const tip = label + ': ' + a.title;
     return html`<button key=${a.key} type="button" class=${'msg-ask-ref is-' + a.state} data-ask=${a.key} title=${tip} aria-label=${tip}
-      onClick=${() => ctx.openItem(a.parent, { child: a.key })}><i aria-hidden="true">${mark}</i>${a.state === 'open' ? html`<span>asks you</span>` : null}</button>`;
+      onClick=${() => ctx.openItem(a.parent, { child: a.key })}><i aria-hidden="true">${mark}</i>${a.state === 'open'
+        ? html`<span class="msg-ask-q">${a.title}</span><span class="msg-ask-go">Answer ›</span>` : null}</button>`;
   })}</div>`;
 }
 

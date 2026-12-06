@@ -1504,8 +1504,8 @@
     /* the gap above a card: after any sibling, even a hidden event row or logic card (so not .msg + .msg); a day or messages divider brings its own */
     :is(.stream, .th-view) :not(.day-sep, .msg-divider) + .msg:not(.is-cont) { margin-top: var(--card-gap); }
     :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(:hover, :focus-within) { background: var(--bg-surface); box-shadow: var(--shadow-card-hover); }
-    :is(.stream, .th-view) .msg.st-you:not(:has(.qc)), :is(.stream, .th-view) .msg.st-you:not(.is-root):not(:has(.qc)):hover {
-      background: var(--you-tint); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-amber) 20%, transparent); }
+    /* the person's own messages are plain cards (their avatar is amber); the amber card is kept for what waits on them */
+    :is(.stream, .th-view) .msg.st-you:not(:has(.qc)):not(.is-cont):not(.is-compact), :is(.stream, .th-view) .msg.st-you:not(.is-root):not(:has(.qc)):hover { background: var(--bg-surface); }
     .brief.msg { background: transparent; box-shadow: none; border: 1px dashed var(--border-medium); }
     /* the selected card (sub thread: [data-selected]; main thread: .is-inspected): lifted off the canvas,
        ringed in the speaker's own hue, with a soft layered shadow. No blue outline. */
@@ -1527,6 +1527,28 @@
     @media (prefers-reduced-motion: reduce) { :is(.stream, .th-view) .msg { transition: none; transform: none !important; } }
     /* the picked main-thread card keeps its tools showing: the first one (act open) opens its messages */
     .msg.is-inspected > .msg-tools { display: flex; }
+
+    /* ---- A blocked card: waiting on the person (an open question in its thread, or a blocked step) or a run that errored. One meaning, one amber ring:
+       an amber ring (the ground stays white), and the question as a bar to answer at its foot. ---- */
+    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(:has(> .msg-main .msg-ask-ref.is-open), :has(> .msg-main > .msg-head .msg-chip.is-bad), .st-blocked, .is-blocked),
+    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(:has(> .msg-main .msg-ask-ref.is-open), :has(> .msg-main > .msg-head .msg-chip.is-bad), .st-blocked, .is-blocked):hover {
+      background: var(--bg-surface);
+      box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent-amber) 55%, transparent), 0 6px 18px -8px color-mix(in srgb, var(--accent-amber) 35%, transparent); }
+    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(:has(> .msg-main .msg-ask-ref.is-open), :has(> .msg-main > .msg-head .msg-chip.is-bad), .st-blocked, .is-blocked):is([data-selected], .is-inspected) {
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-amber) 60%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent-amber) 14%, transparent),
+        0 12px 28px -12px color-mix(in srgb, var(--accent-amber) 40%, transparent); }
+    /* the open question as a bar: its title, then Answer */
+    .msg-ask-refs:has(.msg-ask-ref.is-open) { margin-top: 10px; }
+    .msg-ask-ref.is-open { flex: 1 1 100%; justify-content: flex-start; gap: 8px; height: auto; min-height: 32px; padding: 6px 10px 6px 8px; border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--accent-amber) 35%, transparent); background: color-mix(in srgb, var(--accent-amber) 10%, var(--bg-surface));
+      color: var(--text-main); font-size: 12.5px; font-weight: 500; text-align: left; cursor: pointer; transition: background-color .15s, border-color .15s; }
+    .msg-ask-ref.is-open:hover { border-color: color-mix(in srgb, var(--accent-amber) 60%, transparent); background: color-mix(in srgb, var(--accent-amber) 16%, var(--bg-surface)); color: var(--text-main); }
+    .msg-ask-ref.is-open i { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 999px; font-size: 11px;
+      color: #fff; background: var(--accent-amber); }
+    .msg-ask-ref.is-open .msg-ask-q { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .msg-ask-ref.is-open .msg-ask-go { flex: none; font-weight: 700; color: #b45309; }
+    html.dark .msg-ask-ref.is-open { color: var(--text-main); }
+    html.dark .msg-ask-ref.is-open .msg-ask-go { color: var(--accent-amber); }
     /* the replies row is a button that opens the thread */
     button.msg-replies { padding: 0; border: 0; background: none; font: inherit; font-size: var(--fs-meta); text-align: left; cursor: pointer; }
     button.msg-replies:hover .msg-reply-count { text-decoration: underline; text-underline-offset: 2px; }
