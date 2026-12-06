@@ -91,7 +91,7 @@ def test_planner_command_is_isolated_and_read_only():
 
 def test_planner_resumes_only_a_recent_session():
     spec = planner_spec()
-    assert spec.resume is True and spec.resume_within == 3600.0
+    assert spec.warm_start is True and spec.resume_within == 3600.0
     cmd = spec.command(ctx(resume=True))
     assert flag(cmd, "--resume") == "sid" and "--session-id" not in cmd
 
@@ -271,7 +271,7 @@ def test_planner_system_prompt_states_the_enforced_limits():
 
 def test_explorer_runs_on_the_steps_model_and_resumes_its_session():
     spec = explorer_spec()
-    assert (spec.max_running, spec.max_per_cwd, spec.resume) == (2, 2, True)
+    assert (spec.max_running, spec.max_per_cwd, spec.warm_start) == (2, 2, True)
     cmd = spec.command(ctx(EXPLORER, "t3", {"kind": "item", "item": "a", "title": "A"}, resume=True, model="haiku", item="a"))
     assert flag(cmd, "--model") == "haiku" and flag(cmd, "--resume") == "sid"
     allowed = cmd[cmd.index("--allowed-tools") + 1: cmd.index("--permission-mode")]
@@ -426,7 +426,7 @@ def test_server_runs_every_role_unless_told_not_to():
     specs = _server_specs("--explorer-max", "3", "--planner-model", "sonnet", "--no-implementer")
     assert set(specs) == {"planner", "explorer", "reviewer", "chair", "discussant"}
     assert specs["planner"].model == "sonnet"
-    assert specs["explorer"].max_running == 3 and specs["planner"].resume is True
+    assert specs["explorer"].max_running == 3 and specs["planner"].warm_start is True
     cmd = specs["planner"].command(ctx())
     assert flag(cmd, "--model") == "sonnet"
     assert "`explorer`" in flag(cmd, "--append-system-prompt")

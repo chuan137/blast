@@ -58,7 +58,7 @@ DEFAULT_WRITE_MODELS: Tuple[str, ...] = ("sonnet", "opus")
 _KNOWN_ROLE_KEYS = frozenset({
     "name", "extends", "replace", "kind", "can_direct", "plannable", "description", "capabilities",
     "writes", "tools", "allowed", "models", "default_model", "effort", "timeout",
-    "max_running", "max_per_cwd", "resume", "resume_within", "directs", "author",
+    "max_running", "max_per_cwd", "warm_start", "resume", "resume_within", "directs", "author",
     "form", "yields_to",
 })
 _KNOWN_FLEET_KEYS = frozenset({
@@ -94,7 +94,7 @@ class RoleDef:
     timeout: float = 900.0
     max_running: int = 2
     max_per_cwd: int = 2
-    resume: bool = True
+    warm_start: bool = True
     resume_within: Optional[float] = None
     directs: Optional[str] = None             # "planned" for kind == "director", else None
     author: str = ""
@@ -185,7 +185,7 @@ class RoleDef:
             "timeout": self.timeout,
             "max_running": self.max_running,
             "max_per_cwd": self.max_per_cwd,
-            "resume": self.resume,
+            "warm_start": self.warm_start,
             "resume_within": self.resume_within,
             "author": self.author,
             "yields_to": list(self.yields_to) if self.yields_to is not None else None,
@@ -318,7 +318,7 @@ def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
         "timeout": role.timeout,
         "max_running": role.max_running,
         "max_per_cwd": role.max_per_cwd,
-        "resume": role.resume,
+        "warm_start": role.warm_start,
         "resume_within": role.resume_within,
         "directs": role.directs,
         "author": role.author,
@@ -348,6 +348,13 @@ def make_fleet_snapshot(fleet: FleetDef) -> Dict[str, Any]:
     }
     digest = make_fleet_snapshot_data_digest(data)
     return {"schema": TASK_FLEET_SNAPSHOT_SCHEMA, "digest": digest, "fleet": data}
+
+
+def _snapshot_warm_start(name: str, value: Mapping[str, Any]) -> bool:
+    """``warm_start`` of a snapshot role; snapshots written before the rename hold ``resume``."""
+    if "warm_start" in value and "resume" in value:
+        raise FleetError(f"task fleet snapshot role {name!r} has both warm_start and resume")
+    return value["warm_start"] if "warm_start" in value else value["resume"]
 
 
 def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
@@ -392,7 +399,7 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
                 timeout=value["timeout"],
                 max_running=value["max_running"],
                 max_per_cwd=value["max_per_cwd"],
-                resume=value["resume"],
+                warm_start=_snapshot_warm_start(name, value),
                 resume_within=value.get("resume_within"),
                 yields_to=tuple(value["yields_to"]) if value.get("yields_to") is not None else None,
                 directs=value.get("directs"),
@@ -639,9 +646,12 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         inherit.max_running if inherit else (1 if (kind == "director" or writes) else 2))
     max_per_cwd = meta["max_per_cwd"] if "max_per_cwd" in meta else (
         inherit.max_per_cwd if inherit else (1 if (kind == "director" or writes) else 2))
-    resume = meta["resume"] if "resume" in meta else (inherit.resume if inherit else (not writes))
-    if not isinstance(resume, bool):
-        raise FleetError(f"{source}: role {name!r}: resume must be true or false")
+    if "resume" in meta and "warm_start" in meta:
+        raise FleetError(f"{source}: role {name!r}: set warm_start or its old name resume, not both")
+    warm_key = "warm_start" if "warm_start" in meta else "resume"  # ``resume`` is the old name
+    warm_start = meta[warm_key] if warm_key in meta else (inherit.warm_start if inherit else (not writes))
+    if not isinstance(warm_start, bool):
+        raise FleetError(f"{source}: role {name!r}: warm_start must be true or false")
     resume_within = meta["resume_within"] if "resume_within" in meta else (
         inherit.resume_within if inherit else (3600.0 if kind == "director" else None))
     if resume_within is not None and not isinstance(resume_within, bool):
@@ -689,7 +699,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         timeout=timeout,
         max_running=max_running,
         max_per_cwd=max_per_cwd,
-        resume=resume,
+        warm_start=warm_start,
         resume_within=resume_within,
         yields_to=yields_to,
         directs=directs,

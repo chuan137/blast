@@ -15,7 +15,7 @@ default_model: opus
 timeout: 600
 max_running: 1
 max_per_cwd: 1
-resume: true
+warm_start: true
 author: claude-reviewer
 form:
   version: 1

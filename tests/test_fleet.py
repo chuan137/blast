@@ -278,7 +278,7 @@ Write concise Markdown docs.
     )
     assert role.name == "writer" and role.writes is True and ext is None and rep is False
     assert role.models == ("sonnet", "opus") and role.default_model == "sonnet"
-    assert role.resume is False and role.timeout == 1800.0
+    assert role.warm_start is False and role.timeout == 1800.0
     assert role.to_template().field("doc_path").kind == "file"
     assert role.prompt == "Write concise Markdown docs."
 
@@ -715,3 +715,42 @@ def test_shared_fields_inherit_override_by_role_and_survive_a_snapshot(tmp_path)
                                   "shared_fields:\n- {name: x, matches: nope}\n")
     with pytest.raises(FleetError, match="unknown field"):
         load_fleet("child", tmp_path)
+
+
+# -- warm_start (old name: resume) -----------------------------------------------------------
+
+_WARM_ROLE = "---\nname: w\nkind: worker\nwrites: true\n{extra}---\nbody\n"
+
+
+def test_role_yaml_accepts_old_resume_name_as_warm_start_alias():
+    old = parse_role_markdown(_WARM_ROLE.format(extra="resume: true\n"), source="w.md")[0]
+    new = parse_role_markdown(_WARM_ROLE.format(extra="warm_start: true\n"), source="w.md")[0]
+    assert old.warm_start is True and new.warm_start is True
+    assert old.to_dict() == new.to_dict()
+    # a writing role defaults to a cold start; the old and the new name both override it
+    assert parse_role_markdown(_WARM_ROLE.format(extra=""), source="w.md")[0].warm_start is False
+    with pytest.raises(FleetError, match="not both"):
+        parse_role_markdown(_WARM_ROLE.format(extra="resume: true\nwarm_start: true\n"), source="w.md")
+
+
+def test_snapshot_writes_warm_start_only_and_loads_old_resume_snapshots():
+    fleet = builtin_coding_fleet()
+    snap = make_fleet_snapshot(fleet)
+    roles = snap["fleet"]["roles"]
+    assert all("warm_start" in r and "resume" not in r for r in roles.values())
+
+    old = json.loads(json.dumps(snap))
+    for r in old["fleet"]["roles"].values():
+        r["resume"] = r.pop("warm_start")
+    old["digest"] = make_fleet_snapshot_data_digest(old["fleet"])
+    restored, digest = fleet_from_snapshot(old)
+    assert digest == old["digest"]  # not migrated or rewritten
+    assert all("resume" in r for r in old["fleet"]["roles"].values())
+    assert {n: r.warm_start for n, r in restored.roles.items()} == {n: r.warm_start for n, r in fleet.roles.items()}
+
+    both = json.loads(json.dumps(snap))
+    for r in both["fleet"]["roles"].values():
+        r["resume"] = r["warm_start"]
+    both["digest"] = make_fleet_snapshot_data_digest(both["fleet"])
+    with pytest.raises(FleetError, match="both warm_start and resume"):
+        fleet_from_snapshot(both)

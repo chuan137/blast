@@ -2,6 +2,8 @@
 
 Nov 20, 2026 · @Chuan Miao
 
+> **状态说明（t111）**：t101（[form-role-fields.md](form-role-fields.md)）已取代其中“yield 驱动 review / 返工”的旧模型：review 由 implementer 的 `type: role` 字段在 report 后自动委派，worker 的 report 不带 `--next` / `--add`，yield 只剩 chair → discussant、implementer → explorer 与 `bb ask`。正文已按此更新，个别段落另有就地限定。
+
 ## 1. 为什么要重写这套模型
 
 过去 Blast 里，“谁来推进流程、什么时候改计划、怎么让人介入”散落在好几套机制里：任务类型（`planned` / `manual` / `fixed`）、`ASK`、`APPROVE`、`RESOLVE`、`GOAL_PROPOSAL`，以及各种自由文本。
@@ -169,6 +171,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 **3. 做到一半卡住**
 - **需要人决定、批准或手工配环境** $\to$ `yield` 一个 `human` 子项，人填完卡片后原 session 自动恢复。
 - **需要先试几种方案** $\to$ `yield` 几个并行的 `explorer` 子项，全部 `done` 后带着各方案的结果恢复原 session 做决定。
+
+  > 限定：只有 `implementer`（→ `explorer`）或 `explorer` 自己能 yield 这类子项，planner 的 yield 只剩 `ask`。
 - **发现表本身不对（如目标变了）** $\to$ 直接 `report` 且 `next` 留空，在 `summary` 里说明原因，交给 harness 唤醒 planner 调整。
 
 **4. 多 Agent 圆桌会议（`chair` 的多轮 `yield`）**
@@ -221,8 +225,12 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 - **非 flow 任务永远不会被 `on_idle` 静默关成 `RESOLVED`**：worktree 分支不会自动合并，结项总是明确的决定（人点 Close / `bb resolve`、人要求下的 `--close`，或确定性的 flow）。
 - **人指挥的任务从不自动唤醒 director**，但仍能按需多步驱动：固定的 `next` 链由 harness 跑完后停在 `Wait`；director 回应人的消息时 `yield` 的子项结束后，调度器自动恢复它，最后不带 `--close` 汇报。
+
+  > 限定：director 的 yield 只剩 `ask`（human 子项）。
 - **支线级唤醒 `on_route_stop`**：`on_idle` 只在整个任务空闲时调用；任务未空闲时，若某个 `parent` 为空或为 `open` 线程根的工作项出现 director 上次运行后未见过的停顿（`blocked`、`verdict=fail`、halted、`next` 落空，或 `done` 但 `next_chosen` 为空且无人 `after` 它），directed 任务在 director 空闲、未超预算、未达 `max_directors` 时立即 `Wake(route_stop)`（`basis_id` 为最新停顿记录），不必等慢支线或待审批卡。见过的停顿不会重复唤醒。
 - **director 的 `REPORT` 规则**：回应人的消息时可以只讨论，也可以加项、`--retry`、`--drop`、`yield` 或 `ask`；回应 `WAKE` 时必须带 `--items`、`--retry`、`--close` 或 `yield` / `ask`（`route_stop` 唤醒且其他线程仍在跑时，允许只带摘要的 hold `REPORT`）；裸 `WAKE` 回合不能 `--close RESOLVED`（要么 yield 一张 `human` 确认卡，要么加下一步），`BUDGET_LIMITED` 和 `ABANDONED` 仍可。
+
+  > 限定：这里的 `yield` 对 director 只等于 `ask`（human 子项）。
 - **计数**：连续无人干预的 `WAKE` 受 `DEFAULT_LIMITS.directors` 约束；人的消息清零该计数，也不占 `max_attempts`。每个新的 `HUMAN_REPLY` / `WAKE` 回合重置 `yields` 计数。
 
 **director 设置**：任务设置（`settings.json` 的 `director`，`"planner"`、`"chair"` 或 `"none"`；`blast set --director planner|chair|none`，`/api/tasks/config` 的 `director` 字段）决定谁接管。有效 director 角色：设置里的 `director`；否则任务里有 `chair` 项而没有 `planner` 项时为 `chair`；否则 `planner`。flow 任务不用 director。

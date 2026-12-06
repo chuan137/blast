@@ -3,6 +3,8 @@
 基于设计文档：[work-item-forms.md](file:///Users/D067954/Claude/blast/docs/design/work-item-forms.md)  
 参考未合并的 t21 worktree：`.worktrees/t21`（分支 `blast/t21`，基线 `820ef06`，改动在工作区）
 
+
+> **状态说明（t111）**：这是已实施的历史计划，正文不重写。其中 `report --next` / `--add` 与 yield 驱动返工已被 t101（[form-role-fields.md](form-role-fields.md)）取代：`--add` 已移除，worker 的 `--next` / `--items` 被引擎拒绝，review 由 `review` role 字段自动委派。
 ## 总体策略
 
 按 **「先做减法清障 $\to$ 建表单模块 $\to$ 升级核心状态机与写入校验 $\to$ 切换调度器与 `on_idle` $\to$ 更新 Agent/CLI/Prompt $\to$ 统合前端卡片 UI $\to$ 记录字段移出表单」** 分 7 个 Phase 推进。每个 Phase 独立可提交，且结束时全套 `pytest` 保持绿灯。
@@ -66,6 +68,8 @@
       - 上限：总项数、嵌套深度、`max_yields`、单次 `yield` 子项数。
   - [blast/core/blackboard.py](file:///Users/D067954/Claude/blast/blast/core/blackboard.py)：
     - 新增 `yield_items(task, parent_key, children, ...)`：原子写入 `open` 子项（默认预填 `next="done"`），父项退回 `open`、`yields += 1`。
+
+  > 注：实际实现里 `YIELD` 不改 state，只设 `yielding`，run 结束后回到 `open`；结果等价。
     - 升级 `report_item(...)`：跑表单与信封校验 $\to$ 写入 `REPORT`（含最新 `form_values`、最终 `next` 及可选顺手新建的同级项）$\to$ **写入时同步激活** `next` 指向的同级 `staged` 项为 `open`。
     - 将评论与打回统一为 `REPLY`（`mode: comment / reject`）。
 - **验证**：更新 `tests/test_items.py`、`tests/test_item_transitions.py`、`tests/test_blackboard.py`，验证 5 状态转移、`yield` 挂起与恢复就绪、同级作用域、写入时激活、`done` 权限与各项上限。
@@ -106,12 +110,16 @@
     - 人只输入自由文字未选 `next` 时，调用 Haiku 轻量判断一次（判断不了则置空）。
   - [blast/harness/hooks.py](file:///Users/D067954/Claude/blast/blast/harness/hooks.py) & [blast/agents/runner.py](file:///Users/D067954/Claude/blast/blast/agents/runner.py)：
     - Stop hook 放行条件更新为：本轮写了 `REPORT`、`BLOCKED` 或 `yield`。
+
+  > 已被取代：放行条件现在还包括 `delegating`（`hooks.py:65`，`blocked_delegates` 为空时放行）。
     - 评论回合结束后，由 runner 正式写一条 agent 的 `REPLY (mode: comment)` 到看板（不再靠 UI 读 `AGENT_FINISHED.data.result`）；提取 `<resolution>` 作为建议字段附在消息上供前端预填，绝不代人提交 `human` 表。
   - [blast/agents/prompting.py](file:///Users/D067954/Claude/blast/blast/agents/prompting.py)、[blast/agents/roles.py](file:///Users/D067954/Claude/blast/blast/agents/roles.py) & `blast/prompts/*.md`：
     - Prompt 渲染器按端口契约输出：上游 `after` 项的结果 + 自身待填表单 schema + `yield` 返回的子分支终点结果；明示哪些元数据会自动显示。
     - 更新 [blast/prompts/comment_turn.md](file:///Users/D067954/Claude/blast/blast/prompts/comment_turn.md)：不再承诺“resolve 后 planner 会补项”，只说明提交后交给 harness。
     - 注册内置 `chair` 和 `discussant` 角色配置。
 - **验证**：更新 `tests/test_cli.py`、`tests/test_comment_turn.py`、`tests/test_runs.py`；新增 4 个典型场景的 fake-agent 端到端测试（流水线返工、PR 人工合并、卡住 `yield` 提问、多 Agent 开会）。
+
+  > 已被取代：“流水线返工”场景现由 `review` role 字段 + `<handoff_return>` 完成，不再是 yield；“卡住 yield 提问”即 `bb ask`。
 
 ---
 

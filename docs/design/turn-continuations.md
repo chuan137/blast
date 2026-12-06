@@ -2,11 +2,15 @@
 
 Status: built (t62); its rules now live in the canonical docs below. Unifies how items suspend, resume, and accumulate git diffs across multiple turns while preserving the semantic boundary between internal delegation (`YIELD`) and external input (`HUMAN_REPLY`, `WAKE`). Updates [item-state.md](item-state.md), [item-threads.md](item-threads.md), [step-outputs-and-diff.md](step-outputs-and-diff.md), and [interactive-planner.md](interactive-planner.md). Implementation plan: [turn-continuations-plan.md](turn-continuations-plan.md).
 
+> **状态说明（t111）**：本文是已实现的历史设计，正文不重写。`yielding` 存储状态、continuation 合并规则（§3.1、§3.2）、`HUMAN_REPLY` 与 `YIELD` 的区分仍有效。被取代的是“yield 驱动 review 和返工”的示例：t101（[form-role-fields.md](form-role-fields.md)）用 `type: role` 字段取代了跨角色 yield，review 在 report 后自动委派，fail 时带 `<handoff_return>` resume implementer。本文未覆盖 `delegating` / `handoff` 这第三种 continuation（`work.handoff`，`runner.py:384`）。行号引用已过期。
+
 ---
 
 ## 1. Problem
 
 Live execution on `blast/t61` exposed three splits between an item's two multi-turn paths — external `HUMAN_REPLY` (`p1-impl` Turn 1 → Turn 2) and internal `YIELD` (`p1-review` Turn 1 → child `p1-review/queued-turn-fix` → Turn 2):
+
+> 已被取代：此处的 `p1-review` → 子项 `queued-turn-fix`（reviewer yield implementer）是历史示例。现在 `reviewer` 的 `yields_to` 是 `(reviewer, human)`，引擎拒绝该写法（`blackboard.py:2016`）；review 返工由 implementer 的 `review` role 字段 + `<handoff_return>` 完成，见 [form-role-fields.md](form-role-fields.md)。
 
 1. **`YIELD` suspension is reconstructed by scanning records instead of stored on the board.** `ITEM_UPDATED` stores `reply`, `queued`, and `wake` (`core/items.py:588`), but `YIELD` only increments `yields` (`core/items.py:693`). Both `yield_return()` (`core/items.py:978-986`) and `hooks._yielded()` (`harness/hooks.py:32-39`) still scan `entries` indices (`_last_index(entries, YIELD, key) > _last_start(entries, key)`), breaking the single-source-of-truth invariant of [item-state.md](item-state.md).
 2. **Continuation branches are mutually exclusive and drop data when combined.** When a person replies while an item waits on yielded children (or queues a reply on a run that also calls `YIELD`), `runner.py:353-362` branches on `elif work.get("yielded") is not None` *before* `elif turn:` (ignoring `reply.fresh`), whereas `prompting.py:469-474` returns `reply_lines` *before* checking `yielded` — **silently dropping the yielded children's results** on session resume.
@@ -85,6 +89,8 @@ An item run has pending continuation input when `yielded is not None` (`yield_re
        - Produces one exact unified diff from the item's initial tree `T_0` to its latest tree `T_n` (net reverts cancel out; if Turn 2 edited 0 files, `T_0 → T_n` preserves Turn 1's exact diff and `diff_ref`).
        - Also store `turn_files: len(turn_snap["files"])` on `data.git` so per-turn inspection knows whether the latest turn touched files.
      - **Disjoint multi-turn (`prev_git["tree"] != turn_base`)**: an intervening item (such as a yielded child `implementer`) modified `cwd` between this item's turns (`T_1 → T_1'`). Diffing `T_0 → T_n` would falsely attribute the child's changes to the parent. Instead:
+
+> 已被取代：“yielded child `implementer`” 只是说明 disjoint diff 的例子。现行 yield 只剩 chair → discussant、implementer → explorer 和 `bb ask`；规则本身仍有效。
        - If `turn_snap["files"]` is empty: carry forward `prev_git` unchanged (keeping `prev_git["diff_ref"]`, `files`, `added`, `deleted`, and updating `tree = turn_snap["tree"]` only in turn metadata, not `prev_git["tree"]` if empty, or merging non-empty turn snapshots).
        - If both `prev_git["files"]` and `turn_snap["files"]` are non-empty: merge file stats by `path` (`added` / `deleted` summed, status preserved) and write the combined per-turn patches (`prev_diff + "\n" + turn_diff` deduplicated by disjoint hunks or sequential patch sections) to `refs/<task>/<name>.diff`, while keeping per-turn diffs at `refs/<task>/<name>.turn-<n>.diff`.
 2. **Single reader across CLI, Prompts, and Dashboard**:
@@ -102,6 +108,8 @@ An item run has pending continuation input when `yielded is not None` (`yield_re
 | **Follow-up `HUMAN_REPLY` with 0 edits** | Item `done` (`T_0 → T_1`, 5 files); human asks a question via `reply`; Turn 2 answers in `REPORT` without touching files (`T_1 → T_1`). | Contiguous `T_0 → T_1` keeps all 5 files and `refs/<task>/<key>.diff` in `step_gits`, `bb show`, and Dashboard. |
 | **`YIELD` to child implementer (`t61/p1-review`)** | `p1-review` Turn 1 edits 0 files, calls `YIELD` (`yielding = "t61.8"`); child `queued-turn-fix` edits 2 files (`refs/t61/p1-review_queued-turn-fix.diff`); `p1-review` resumes (`yielding` cleared on `AGENT_STARTED`), edits 0 files, writes `t61.11`. | Child keeps its 2-file diff; `p1-review` has 0 changed files (`N = 0` clean: no diff badge on reviewer) and `result = "t61.11"`. |
 | **`YIELD` + `HUMAN_REPLY` together** | `p1-review` yields child (`yielding = "t61.8"`); while child runs, human posts `HUMAN_REPLY` (`reply = "t61.9"`) on `p1-review`. Once child finishes, `p1-review` becomes `ready`. | Single Turn 2 starts with `work = {yielded: [...], reply: "t61.9"}`, `yielding` cleared; prompt includes **both** child results and human reply; `reply.fresh` honoured if set. |
+
+> 已被取代：上表最后两行的 `p1-review` yield implementer 是历史示例，现不可行（reviewer 不能 yield implementer）。disjoint 多轮 diff 与 `YIELD` + `HUMAN_REPLY` 的合并规则仍有效；review 返工改走 `review` 字段 + `handoff`。
 
 ---
 

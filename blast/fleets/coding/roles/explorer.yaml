@@ -14,7 +14,7 @@ default_model: sonnet
 timeout: 900
 max_running: 2
 max_per_cwd: 2
-resume: true
+warm_start: true
 author: claude-explorer
 form:
   version: 1

@@ -2,6 +2,8 @@
 
 Status: phases 1, 2 and 3 are built, and the task-level message to the planner is live; phase 4 is not started. Follows [work-items.md](work-items.md) (*People*). The design mocks (v1 to v4) were removed once the page was built; the dashboard under `blast/static` is the reference. Item state now lives on the board as `ITEM_UPDATED` events ([item-state.md](item-state.md)), so the "derived state" rules below describe what that state means, not how it is computed. Later changes: the main timeline shows one plain line per item (so the "main timeline: unchanged" and inline quick reply notes below are stale), and the thread view also has a "Reply & resolve" button.
 
+> **状态说明（t111）**：continuation 除 `HUMAN_REPLY`、`YIELD` 外还有 `handoff`（review fail 后 resume implementer，`runner.py:384`），见 [form-role-fields.md](form-role-fields.md)。
+
 ## Problem
 
 1. A blocked item takes one answer, a RETRY note: no back and forth with the agent.

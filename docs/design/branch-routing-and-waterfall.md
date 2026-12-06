@@ -1,6 +1,8 @@
 # Single-Axis `run` Lifecycle & Unified Subthread Routing
 
 Status: proposed delta on top of `main` (`1eab4da`, after [work-item-forms.md](work-item-forms.md), [work-item-ui-unification.md](work-item-ui-unification.md), [interactive-planner.md](interactive-planner.md), and [context-loader.md](context-loader.md)).
+
+> **状态说明（t111）**：本文的 delta 已实现，下面的 “proposed” 字样仅为历史措辞。t101 之后，review 与返工不再靠 yield：见 §上文 `on_route_stop` 与 in-step pause 处的标注及 [form-role-fields.md](form-role-fields.md)。
 Implementation plan: [branch-routing-and-waterfall-plan.md](branch-routing-and-waterfall-plan.md).
 
 > **Scope note — what `main` already has (unchanged here):**
@@ -66,7 +68,11 @@ Cleanup: `DIRECTORS` accepts `("planner", "chair", "none")`; `clean_settings` ig
   - **Known chain:** Pre-wire `impl` (`next: "review"`) + `staged: true` `review` (`next: {"pass": "done", "fail": null}`).
   - **Multi-step upfront:** Planner may file whole chains/DAGs at once, gating stages with conditional `next` (`reviewer`: `{pass: X, fail: null}`; `explorer`: `{proceed: X, rework: null, stop: null}`). A halted step (see 3.3B) stops only its own branch.
   - **Unknown path / rework (Reactive, Planner never `yield`s threads):** File **only** the known step (`next: null`). Planner finishes its turn (`done`) immediately. When the step stops at `next: null` (or `review` fails), the thread root stays `open` and `on_route_stop` wakes the Planner to append the next step(s) with the **same** `parent: "<thread_key>"`.
+
+  > 补充：built-in `review` 字段 fail 时，harness 先 resume implementer 返工，不唤醒 planner；只有 `max_rounds`（5）用完父项 `blocked`，或顶层 `reviewer` 项 fail 时，才触发 `on_route_stop`。
   - **In-step pause (`yield`):** Used when a single worker needs input before its own form can finish (`implementer` calling `blast bb ask` for human approval, or `chair` running `discussant` rounds). `explorer` and `reviewer` never cross-role `yield` `implementer` items.
+
+  > 补充：现行允许的 yield 还有 `implementer → explorer`；review 不是 yield，而是 implementer 的 `review` role 字段在 report 后自动委派（t101，见 [form-role-fields.md](form-role-fields.md)）。引擎按 `yields_to` 白名单拒绝其他跨角色 yield。
 
 ---
 

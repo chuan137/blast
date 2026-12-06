@@ -1,6 +1,8 @@
 # Single-Axis `run` Lifecycle & Unified Subthread Routing — Plan
 
 Design spec (pure delta against `main`): [branch-routing-and-waterfall.md](branch-routing-and-waterfall.md).
+
+> **状态说明（t111）**：本计划已实现。其中“forbid cross-role worker yield”已由角色的 `yields_to` 白名单落实；review 现由 implementer 的 `review` role 字段自动驱动（t101，[form-role-fields.md](form-role-fields.md)）。
 Each phase is lightweight, independently testable, and leaves `uv run pytest` green.
 
 ---

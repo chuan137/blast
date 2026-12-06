@@ -266,7 +266,7 @@ def spec_from_role(
     effort: Optional[str] = None,
     max_running: Optional[int] = None,
     max_per_cwd: Optional[int] = None,
-    resume: Optional[bool] = None,
+    warm_start: Optional[bool] = None,
     resume_within: Any = ...,
     claude_bin: str = "claude",
     comment_budget: float = COMMENT_BUDGET_USD,
@@ -280,7 +280,7 @@ def spec_from_role(
     eff_effort = role_def.effort if effort is None else effort
     eff_max_running = role_def.max_running if max_running is None else int(max_running)
     eff_max_per_cwd = role_def.max_per_cwd if max_per_cwd is None else int(max_per_cwd)
-    eff_resume = role_def.resume if resume is None else bool(resume)
+    eff_warm_start = role_def.warm_start if warm_start is None else bool(warm_start)
     eff_resume_within = role_def.resume_within if resume_within is ... else resume_within
     tools, allowed = _tools_for_role(role_def)
 
@@ -305,7 +305,7 @@ def spec_from_role(
         return RoleSpec(
             name=role_def.name, author=role_def.author, command=command, env=env,
             timeout=eff_timeout, max_running=eff_max_running, max_per_cwd=eff_max_per_cwd,
-            resume=eff_resume, resume_within=eff_resume_within, model=eff_model,
+            warm_start=eff_warm_start, resume_within=eff_resume_within, model=eff_model,
             writes=False, effort=eff_effort, **kw,
         )
 
@@ -323,7 +323,7 @@ def spec_from_role(
     return RoleSpec(
         name=role_def.name, author=role_def.author, command=worker_cmd, env=role_env,
         timeout=eff_timeout, max_running=eff_max_running, max_per_cwd=eff_max_per_cwd,
-        resume=eff_resume, resume_within=eff_resume_within, model=eff_model,
+        warm_start=eff_warm_start, resume_within=eff_resume_within, model=eff_model,
         writes=role_def.writes, effort=eff_effort, **kw,
     )
 

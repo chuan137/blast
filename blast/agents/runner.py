@@ -116,7 +116,7 @@ class RoleSpec:
     max_per_cwd: int = 1           # per working directory, enforced by the scheduler
     max_attempts: int = DEFAULT_MAX_ATTEMPTS          # runs per piece of work before giving up until the board moves
     max_rounds_per_session: int = 50
-    resume: bool = True            # resume the role's last good session on the task
+    warm_start: bool = True        # a non-continuation start picks up the role's last good session on the task
     resume_within: Optional[float] = None  # ...only if it finished at most this many seconds ago (None: any age)
     model: Optional[str] = None    # the role's default model (None: Claude Code's own); a work item may name another
     writes: bool = False           # the role changes the working tree (one writing item runs at a time)
@@ -376,7 +376,7 @@ def _run(
             resume = sess is not None
         elif turn and spec.directs:  # a planner reply turn: its session while it is warm (resume_within), unless fresh;
             # a cold or lost session starts a new one that is handed the whole task
-            sess = (None if reply.get("fresh") or not spec.resume
+            sess = (None if reply.get("fresh") or not spec.warm_start
                     else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
                                       max_age=spec.resume_within, runtime=rt.name,
                                       model=(assignment.model or spec.model) if spec.resume_within is not None else None))
@@ -394,7 +394,7 @@ def _run(
         else:
             sess = (last_session(t["entries"], spec.name, cwd, max_age=spec.resume_within, runtime=rt.name,
                                  model=(assignment.model or spec.model) if spec.resume_within is not None else None)
-                    if spec.resume else None)
+                    if spec.warm_start else None)
             resume = sess is not None and sess[1] < spec.max_rounds_per_session
         sid = sess[0] if resume else str(uuid.uuid4())
         if assignment.item and not comment:  # the item's git so far: this turn's diff accumulates onto it

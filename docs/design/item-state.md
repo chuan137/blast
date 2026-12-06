@@ -8,6 +8,8 @@ without stored state. Builds on [board-messages-events.md](board-messages-events
 [work-items.md](work-items.md), [item-threads.md](item-threads.md) and
 [question-thread-plan.md](question-thread-plan.md).
 
+> **状态说明（t111）**：role 字段委派引入的 `delegating` / `handoff` / `rounds` / `delegated_for` 字段尚未写入本文，见 [form-role-fields.md](form-role-fields.md)；yield 的目标受 `yields_to` 限制。
+
 ## Problem
 
 Before this design, a task's `board.jsonl` recorded what was *said* (ITEM, HUMAN_REPLY, REPORT, BLOCKED,

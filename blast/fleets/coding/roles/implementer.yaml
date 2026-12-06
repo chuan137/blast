@@ -13,7 +13,7 @@ default_model: sonnet
 timeout: 1800
 max_running: 1
 max_per_cwd: 1
-resume: false
+warm_start: false
 author: claude-implementer
 yields_to:
 - explorer

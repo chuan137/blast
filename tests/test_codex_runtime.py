@@ -326,7 +326,7 @@ def test_codex_reviewer_run_end_to_end(tmp_path, engine, monkeypatch):
         return [sys.executable, "-c", FAKE_CODEX, *built[1:]]  # the real argv, run by a fake codex
 
     spec = RoleSpec(name=REVIEWER, author=REVIEWER_AUTHOR, timeout=30, env=env, model="codex",
-                    command=command, resume=True)
+                    command=command, warm_start=True)
     assignment = RunAssignment(task="t1", cwd=str(root), work={"kind": "assigned"})
     first = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
     second = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
@@ -419,7 +419,7 @@ def test_codex_spend_trips_max_cost_usd(tmp_path, engine, monkeypatch):
         return [sys.executable, "-c", FAKE_CODEX, *built[1:]]
 
     spec = RoleSpec(name=REVIEWER, author=REVIEWER_AUTHOR, timeout=30, env=env, model="codex:gpt-unknown",
-                    command=command, resume=True)
+                    command=command, warm_start=True)
     assignment = RunAssignment(task="t1", cwd=str(root), work={"kind": "assigned"})
     first = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
     assert first["outcome"] == "ok"

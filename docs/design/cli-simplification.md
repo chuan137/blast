@@ -2,6 +2,8 @@
 
 Status: decided (chair, t30.25); not built. Plan only: no CLI code changes come with this doc. Follows [work-items.md](work-items.md): one form per item, a `next` pointer, the harness drives every task, and every command writes exactly one kind of record.
 
+> **状态说明（t111）**：这份决定稿后来部分被 t101（[form-role-fields.md](form-role-fields.md)）超越：`report --add` 已移除；`report --items` / `--next` 仅 director 可用（worker 带这些会被引擎拒绝，`blackboard.py:1696-1704`）；`yield` 只剩 chair → discussant、implementer → explorer 与 `bb ask`；`--ask` 仍保留为旧写法。表中把 `yield` 标为 “agent” 不再准确。
+
 ## Problem
 
 `blast bb` has 20 subcommands and about 147 flag slots (counted from `blast bb <cmd> --help`, `-h` excluded; the same flag on two commands counts twice). A top-level `blast set` duplicates `bb set`, so the top level also carries task verbs.

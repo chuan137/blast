@@ -1,6 +1,8 @@
 # Turn Continuations & Multi-Turn Item Outputs — Implementation Plan
 
 Design spec: [turn-continuations.md](turn-continuations.md).
+
+> **状态说明（t111）**：本计划已实现。其中没有 yield 驱动 review 的断言；`delegating` / `handoff` 这种 continuation 见 [form-role-fields.md](form-role-fields.md)，不在本计划内。
 Target baseline: lands after `blast/t61` ([interactive-planner.md](interactive-planner.md)) so `yielding`, `reply`, and `wake` share one transition table and continuation pipeline from day one. Each phase is independently testable and leaves `pytest` green (including `tests/shadow.py` replay checks).
 
 ---

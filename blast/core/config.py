@@ -68,7 +68,7 @@ def _role_keys() -> List[Key]:
             out.append(Key(f"roles.{r}.max_running", f"{r} runs at a time", "int", int(role.max_running), 1, 8,
                            flag=f"--{r}-max"))
         if role.kind == "director":
-            out.append(Key(f"roles.{r}.resume_within", f"{r} resumes a session younger than (s)", "float",
+            out.append(Key(f"roles.{r}.resume_within", f"{r} warm-starts from a session younger than (s)", "float",
                            float(role.resume_within if role.resume_within is not None else 3600.0), 0, 86400))
     return out
 
@@ -115,7 +115,7 @@ def _extra_role_keys(rdef: Any) -> List[Key]:
         Key(f"roles.{r}.max_running", f"{r} runs at a time", "int", int(rdef.max_running), 1, 8),
     ]
     if rdef.kind == "director":
-        out.append(Key(f"roles.{r}.resume_within", f"{r} resumes a session younger than (s)", "float",
+        out.append(Key(f"roles.{r}.resume_within", f"{r} warm-starts from a session younger than (s)", "float",
                        float(rdef.resume_within if rdef.resume_within is not None else 3600.0), 0, 86400))
     return out
 

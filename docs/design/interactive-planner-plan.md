@@ -1,6 +1,8 @@
 # Interactive Planner & Task Drive Mode — Implementation Plan
 
 Design spec: [interactive-planner.md](interactive-planner.md).
+
+> **状态说明（t111）**：本计划已实现；其中 planner 用 `yield` 驱动自适应循环的部分已被 t101 收窄（planner 的 yield 只剩 `ask`），见 [interactive-planner.md](interactive-planner.md) 开头说明与 [form-role-fields.md](form-role-fields.md)。
 Each phase is independently testable and leaves `pytest` green.
 
 ---

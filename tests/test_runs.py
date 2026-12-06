@@ -345,7 +345,7 @@ def test_run_session_resumption_and_usage(tmp_path, engine, project_root, resume
 print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.02,
                   "usage": {"input_tokens": 5, "output_tokens": 3},
                   "modelUsage": {"actual-model": {"costUSD": 0.02}}}))
-""", resume=resume, max_rounds_per_session=max_rounds)
+""", warm_start=resume, max_rounds_per_session=max_rounds)
     command = spec.command
     def capture(ctx):
         contexts.append(ctx)
@@ -750,7 +750,7 @@ def turns(tmp_path, engine, project_root):
         return {**os.environ, "BLAST_HOME": str(ctx.home), "BLAST_PROJECT": ctx.project, "BLAST_TASK": ctx.task,
                 "BLAST_ITEM": ctx.item or ""}
 
-    spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=30.0, env=env, command=command, resume=False)
+    spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=30.0, env=env, command=command, warm_start=False)
 
     def run(*steps):
         plan.write_text(" ".join([*plan.read_text().split(), *steps]))
@@ -890,7 +890,7 @@ def _planner(script, seen):
     def command(ctx):
         seen.append(ctx)
         return [sys.executable, "-c", script]
-    return RoleSpec(name="planner", author="claude-planner", timeout=30.0, command=command, resume=False)
+    return RoleSpec(name="planner", author="claude-planner", timeout=30.0, command=command, warm_start=False)
 
 
 COMMENT_OK = 'import json; print(json.dumps({"subtype": "success", "is_error": False, "result": "Use 9443.", "session_id": "s-p"}))'
@@ -1049,7 +1049,7 @@ def _explorer(script, seen):
     def command(ctx):
         seen.append(ctx)
         return [sys.executable, "-c", script]
-    return RoleSpec(name=EXPLORER, author="claude-explorer", timeout=30.0, command=command, resume=False)
+    return RoleSpec(name=EXPLORER, author="claude-explorer", timeout=30.0, command=command, warm_start=False)
 
 
 # -- a comment turn that judges the reply an answer resumes the asked item ---------------------
@@ -1071,7 +1071,7 @@ def _comment_turn(tmp_path, engine, cwd, tid, text, result):
     work = comment_work(_state(engine, tid), "w")
     script = ("import json; print(json.dumps({'subtype': 'success', 'is_error': False, 'session_id': 's-w', "
               f"'result': {result!r}}}))")
-    spec = RoleSpec(name="explorer", author="claude-explorer", timeout=30.0, resume=False,
+    spec = RoleSpec(name="explorer", author="claude-explorer", timeout=30.0, warm_start=False,
                     command=lambda ctx: [sys.executable, "-c", script])
     return agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="w"), spec)
 
@@ -1079,7 +1079,7 @@ def _comment_turn(tmp_path, engine, cwd, tid, text, result):
 def test_a_resolution_on_an_item_that_is_not_asked_changes_nothing(tmp_path, engine, project_root):
     cwd = str(project_root.resolve())
     tid, work = _question_task(engine, cwd)  # a `human` item: only a person resolves it
-    spec = RoleSpec(name="planner", author="claude-planner", timeout=30.0, resume=False,
+    spec = RoleSpec(name="planner", author="claude-planner", timeout=30.0, warm_start=False,
                     command=lambda ctx: [sys.executable, "-c", COMMENT_OK.replace("Use 9443.", "<resolution>ok</resolution>")])
     agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"), spec)
     assert not any(e.get("resolve") or e.get("action") == "RESOLVE" for e in _state(engine, tid)["entries"])
@@ -1091,7 +1091,7 @@ def test_a_parent_that_yielded_resumes_its_session_with_the_children_forms_and_n
     seen = []
     spec = _spec("""import json, sys
 print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
-""", resume=False)
+""", warm_start=False)
     command = spec.command
 
     def capture(ctx):
@@ -1131,7 +1131,7 @@ def _yield_and_reply(tmp_path, engine, project_root, *, queued, fresh=False):
     seen = []
     spec = _spec("""import json, sys
 print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
-""", resume=False)
+""", warm_start=False)
     command = spec.command
 
     def capture(ctx):
@@ -1197,7 +1197,7 @@ def test_a_legacy_board_yield_resumes_with_its_return(tmp_path, engine, project_
     seen = []
     spec = _spec("""import json, sys
 print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
-""", resume=False)
+""", warm_start=False)
     command = spec.command
 
     def capture(ctx):
@@ -1406,7 +1406,7 @@ def test_runner_records_verbatim_prompt_snapshot(tmp_path, engine, project_root)
         return [sys.executable, "-c", 'import json, sys; print(json.dumps({"subtype": "success", "is_error": False, "result": "ok"}))',
                 "-p", "Exact prompt for work item."]
 
-    spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=30.0, command=command, resume=False)
+    spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=30.0, command=command, warm_start=False)
     out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="work"), spec)
     assert out["outcome"] == "ok"
     started = next(e for e in _state(engine, tid)["entries"] if e.get("action") == "AGENT_STARTED" and e.get("item") == "work")
