@@ -1729,9 +1729,10 @@ class BlackboardMixin:
             formd: Optional[Dict[str, Any]] = None
             nxt: Optional[List[str]] = None
             activates: List[str] = []
+            route_problems: List[str] = []
             passed = worker and not queued and not followup and cur.get("next_chosen")  # routed already
             if enveloped:
-                formd, nxt, activates = self._check_envelope(
+                formd, nxt, activates, route_problems = self._check_envelope(
                     t, item, batch, form, next_, summary, resolved_templates, declined=declined,
                     route=not (queued or followup or passed),
                     file_exists=self._ref_file_exists,
@@ -1779,6 +1780,8 @@ class BlackboardMixin:
             if enveloped:
                 if not directs or has_next or nxt is not None:
                     fields["next"] = nxt
+                if route_problems:
+                    fields["route_error"] = "; ".join(route_problems)[:SUMMARY_MAX_CHARS]
                 if formd is not None:
                     fields["form"] = formd
                 if activates:
@@ -1938,7 +1941,7 @@ class BlackboardMixin:
         if summary_errors:
             raise ItemRejected(f"item {key!r}: form refused: {FormRejected(summary_errors)}")
         if not route:
-            return formd, None, []
+            return formd, None, [], []
         try:
             resolved = resolve_next_value(item.next, formd or dict(form or {}), explicit_next)
         except ValueError as e:
@@ -1949,27 +1952,44 @@ class BlackboardMixin:
         batch_keys = {it.key for it in batch}
         activates: List[str] = []
         may_done = DONE_KEY in next_targets(item.next)
+        problems: List[str] = []
+        live: List[str] = []
         for tgt in nxt or ():
             if tgt == DONE_KEY:
                 if not may_done:
-                    raise ItemRejected(f"item {key!r}: next done is the creator's to prefill; "
+                    problems.append(f"item {key!r}: next done is the creator's to prefill; "
                                        f"this item's next does not have it")
+                    continue
+                live.append(tgt)
                 continue
             if tgt == key:
-                raise ItemRejected(f"item {key!r} cannot have itself as next")
+                problems.append(f"item {key!r} cannot have itself as next")
+                continue
             if tgt in batch_keys:
+                live.append(tgt)
                 continue
             other = board.get(tgt)
             if other is None:
-                raise ItemRejected(f"item {key!r}: next {tgt!r} is no item of the task")
+                problems.append(f"item {key!r}: next {tgt!r} is no item of the task")
+                continue
             if other.parent != item.parent:
-                raise ItemRejected(f"item {key!r}: next {tgt!r} is not a sibling "
+                problems.append(f"item {key!r}: next {tgt!r} is not a sibling "
                                    f"(parent {other.parent!r}, not {item.parent!r})")
+                continue
             if states.get(tgt) == STAGED:
                 activates.append(tgt)
             elif states.get(tgt) != OPEN:
-                raise ItemRejected(f"item {key!r}: next {tgt!r} is already {states.get(tgt)}: next only points forward")
-        return formd, nxt, activates
+                problems.append(f"item {key!r}: next {tgt!r} is already {states.get(tgt)}: next only points forward")
+                continue
+            live.append(tgt)
+        if problems:
+            if explicit_next is not None:  # the reporter routed this itself: its own mistake
+                raise ItemRejected(problems[0])
+            # the route is the creator's: a stale target never refuses the worker's result. The report
+            # is written with the targets still valid; with none left its next is empty, the branch
+            # stops and the director re-routes it (``route_error`` says why)
+            return formd, live or None, activates if live else [], problems
+        return formd, nxt, activates, []
 
     def yield_items(
         self,

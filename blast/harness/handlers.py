@@ -332,7 +332,11 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
             kind = "halted"
         else:
             continue
-        out.append({"key": k, "id": rid, "kind": kind})
+        stop = {"key": k, "id": rid, "kind": kind}
+        rec = entries[at[rid]] if rid in at else {}
+        if rec.get("route_error"):  # the creator's next was stale; the report was kept (blackboard._check_envelope)
+            stop["route_error"] = rec["route_error"]
+        out.append(stop)
     return sorted(out, key=lambda s: at.get(s["id"], -1))
 
 
