@@ -1284,8 +1284,19 @@ class _Board:
         key = it.get("key")
         return all(self._passed(a, it) or (
             a in self.done and (not is_halted(self.items[a], self.halt_rules)
-                                or key in route_targets(self.items[a].get("next_chosen"))))
+                                or key in route_targets(self.items[a].get("next_chosen"))
+                                or self._route_dropped(a)))
             for a in it.get("after") or ())
+
+    def _route_dropped(self, a: str) -> bool:
+        """Done item ``a`` chose no ``next`` only because its creator dropped every step it led to
+        (its report kept a ``route_error``, blackboard._check_envelope): the creator re-planned, so the
+        stop holds no ``after`` dependant back."""
+        it = self.items[a]
+        if it.get("next_chosen") or not route_targets(it.get("next")):
+            return False
+        return all(stored_state(self.items.get(t) or {}) == DROPPED
+                   for t in route_targets(it.get("next")) if t != DONE)
 
     def _passed(self, a: str, it: ItemFields) -> bool:
         """``a`` is an earlier step of the same role-less container that reported and only waits for

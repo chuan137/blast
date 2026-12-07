@@ -582,6 +582,7 @@ def test_a_stale_next_never_refuses_the_report(engine):
     assert "dropped" in rep["route_error"]
     stops = unrouted_stops(s, "planner")
     assert [x["key"] for x in stops] == ["a"] and "dropped" in stops[0]["route_error"]
+    assert "b2" in keys_ready(engine)  # the creator re-planned: the stop does not hold b2 back
 
 
 def test_the_live_next_steps_still_run_when_one_is_stale(engine):
