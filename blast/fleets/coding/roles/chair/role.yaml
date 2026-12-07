@@ -39,4 +39,4 @@ form:
     type: text
     label: Minority positions or open risks that did not carry.
 prompt:
-  path: prompts/chair.md
+  path: prompt.md

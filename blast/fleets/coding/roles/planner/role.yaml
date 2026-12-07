@@ -25,4 +25,4 @@ form:
     type: text
     label: Optional long-form details that fit no other field.
 prompt:
-  path: prompts/planner.md
+  path: prompt.md

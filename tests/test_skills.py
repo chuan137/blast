@@ -11,7 +11,10 @@ import pytest
 from blast.agents import PLANNER
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CLAUDE
+from blast.core.fleet import builtin_coding_fleet
 from blast.agents.skills import SkillError, role_plugin, role_skills, skill_settings
+
+PLANNER_DIRS = builtin_coding_fleet().roles[PLANNER].skill_dirs
 
 
 def _skill(root: Path, name: str, body: str = "x", extra: str = "") -> Path:
@@ -27,20 +30,20 @@ def _override(home: Path, role: str = PLANNER) -> Path:
 
 def test_builtin_planner_skills_without_a_project_override(tmp_path):
     _override(tmp_path).mkdir(parents=True)  # an empty override changes nothing
-    plugin = role_plugin(tmp_path, "p", "t1", PLANNER)
+    plugin = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
     assert plugin.parent == tmp_path.resolve() / "runs" / "p" / "t1" / PLANNER / "plugin"
     assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["close-summary", "design"]
     assert json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"] == "blast"
-    assert role_plugin(tmp_path, "p", "t1", PLANNER) == plugin
+    assert role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS) == plugin
     assert [p.name for p in plugin.parent.iterdir()] == [plugin.name]
 
 
 def test_project_skill_replaces_the_whole_directory_and_adds_new_ones(tmp_path):
-    before = role_plugin(tmp_path, "p", "t1", PLANNER)
+    before = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
     mine = _skill(_override(tmp_path), "design", "project design")
     (mine / "notes.md").write_text("n")
     _skill(_override(tmp_path), "extra")
-    plugin = role_plugin(tmp_path, "p", "t1", PLANNER)
+    plugin = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
     assert plugin != before and before.is_dir()  # a running session keeps its plugin
     assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["close-summary", "design", "extra"]
     assert "project design" in (plugin / "skills" / "design" / "SKILL.md").read_text()
@@ -58,7 +61,7 @@ def test_role_without_skills_has_no_plugin(tmp_path):
 def test_frontmatter_that_grants_tools_or_hooks_is_refused(tmp_path, extra):
     _skill(_override(tmp_path), "bad", extra=extra)
     with pytest.raises(SkillError, match="not allowed"):
-        role_plugin(tmp_path, "p", "t1", PLANNER)
+        role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
 
 
 @pytest.mark.parametrize("text", ["no frontmatter", "---\nname: x\n", "---\n- a\n---\n", "---\n: [\n---\n"])
@@ -67,7 +70,7 @@ def test_unreadable_frontmatter_is_refused(tmp_path, text):
     d.mkdir(parents=True)
     (d / "SKILL.md").write_text(text)
     with pytest.raises(SkillError):
-        role_plugin(tmp_path, "p", "t1", PLANNER)
+        role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
 
 
 def _repo(tmp_path: Path) -> Path:
@@ -95,7 +98,8 @@ def test_claude_lists_only_the_harness_skills(tmp_path):
     repo = _repo(tmp_path)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     ctx = RunContext(home=tmp_path / "home", project="p", task="t1", role=PLANNER, author="a", cwd=str(repo),
-                     work={}, session_id="00000000-0000-4000-8000-000000000001", resume=False)
+                     work={}, session_id="00000000-0000-4000-8000-000000000001", resume=False,
+                     skill_dirs=PLANNER_DIRS)
     ctx.home.mkdir()
     cmd = CLAUDE.build_command(ctx, prompt="hi", system="s", tools="Read", allowed=["Read"], hook={}, model="haiku",
                                bin=shutil.which("claude"))

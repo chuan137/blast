@@ -35,11 +35,19 @@ DEAD = lambda pid: False  # noqa: E731
 ITEM_ROLES = {EXPLORER: RoleTraits(), PLANNER: RoleTraits(directs="planned")}
 
 
+def _skill_dirs(role):
+    """The built-in coding fleet's skill directories of ``role`` (what a run's RoleSpec carries)."""
+    from blast.core.fleet import builtin_coding_fleet
+    found = builtin_coding_fleet().roles.get(role)
+    return found.skill_dirs if found is not None else ()
+
+
 def ctx(role=PLANNER, task="t1", work=None, resume=False, model=None, item=None):
     return RunContext(home=Path("/h"), project="p", task=task, role=role, author=f"claude-{role}", cwd="/c",
                       work=work or {"kind": "item", "entry": None, "item": "planner@t1.1",
                                           "why": {"kind": "start", "blocked": [], "basis_id": "t1.1"}},
-                      session_id="sid", resume=resume, model=model, item=item)
+                      session_id="sid", resume=resume, model=model, item=item,
+                      skill_dirs=_skill_dirs(role))
 
 
 def _board(eng, task="t1"):

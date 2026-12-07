@@ -34,8 +34,8 @@
 
 | 层 | 负责什么 | 落地位置 |
 | --- | --- | --- |
-| **Form（硬门禁）** | 声明锁定输入字段（`fill: creator`）与交卷自检输出字段（`fill: agent, required: true` + `matches` / `equals` 门禁） | `blast/core/forms.py`、`blast/fleets/coding/fleet.yaml`、`blast/fleets/coding/roles/*.yaml` |
-| **Role Skill（工作法）** | 角色执行与交卷步骤；无需为通用表单契约单独写语言指令 | `blast/skills/roles/<role>/<name>/SKILL.md` |
+| **Form（硬门禁）** | 声明锁定输入字段（`fill: creator`）与交卷自检输出字段（`fill: agent, required: true` + `matches` / `equals` 门禁） | `blast/core/forms.py`、`blast/fleets/coding/fleet.yaml`、`blast/fleets/coding/roles/*/role.yaml` |
+| **Role Skill（工作法）** | 角色执行与交卷步骤；无需为通用表单契约单独写语言指令 | `blast/fleets/coding/roles/<role>/skills/<name>/SKILL.md` |
 | **Harness（通用原语）** | 合并 fleet `shared_fields`、建表/读取时注入 `form_defaults`、统一渲染带 `label` 的 `<form_inputs>` 与 `<form_outputs>`、`validate_form()` 执行 `matches` / `equals` 通用校验 | `blast/core/`、`blast/harness/`、`blast/agents/`、`blast/cli/` |
 
 ```text

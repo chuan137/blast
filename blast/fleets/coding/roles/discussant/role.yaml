@@ -36,4 +36,4 @@ form:
     - 'yes'
     - 'no'
 prompt:
-  path: prompts/discussant.md
+  path: prompt.md

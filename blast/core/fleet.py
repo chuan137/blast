@@ -1,11 +1,14 @@
 """Declarative Fleet and Role plugin definitions and four-layer loader.
 
-A **Role** is a YAML definition with a referenced prompt file (``roles/<name>.yaml``),
-or a legacy Markdown file with YAML frontmatter and a prompt body (``roles/<name>.md``).
+A **Role** is a self-contained directory ``roles/<name>/`` holding ``role.yaml``, its prompt (``prompt.md``,
+named by ``prompt.path``) and its skills (``skills/<skill>/SKILL.md``, listed in ``RoleDef.skill_dirs``).
+The older flat layouts still load: ``roles/<name>.yaml`` + a prompt file, or a Markdown file with YAML
+frontmatter and a prompt body (``roles/<name>.md``). One role in two layouts is a ``FleetError``;
+other directories under ``roles/`` (``_shared``, ...) are not roles.
 Blast wraps role instructions with ``<identity>``, ``WORKER.md``, and ``PROTOCOL.md``
 automatically, so authors never duplicate board protocol rules.
 
-A **Fleet** is one directory bundling ``fleet.yaml`` and ``roles/*.yaml`` or ``roles/*.md``:
+A **Fleet** is one directory bundling ``fleet.yaml`` and ``roles/<role>/role.yaml`` (or ``roles/*.yaml`` / ``roles/*.md``):
 
     blast/fleets/coding/                 built-in default fleet
     $BLAST_HOME/fleets/<name>/           user-installed global fleets
@@ -18,7 +21,7 @@ Resolution order for a project:
     4. Repo-local ``<root>/.blast/`` overlays (deepest root last)
 
 Loaded fleets are cached by file path + ``(st_mtime_ns, st_size)`` fingerprints so edits
-to fleet, role, or referenced prompt files take effect on the next run without restarting the server.
+to fleet, role, referenced prompt, or role skill files take effect on the next run without restarting the server.
 """
 from __future__ import annotations
 
@@ -44,6 +47,8 @@ FLEETS_DIR_NAME = "fleets"
 LOCAL_OVERLAY_DIR = ".blast"
 FLEET_MANIFEST = "fleet.yaml"
 ROLES_DIR_NAME = "roles"
+ROLE_FILE_NAME = "role.yaml"
+SKILLS_DIR_NAME = "skills"
 
 ROLE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 FLEET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -103,6 +108,8 @@ class RoleDef:
     form_fields: Tuple[Field, ...] = ()
     prompt: str = ""
     source: Optional[str] = None
+    # the role directories' ``skills/`` folders (absolute), base role's first; see ``blast.agents.skills``
+    skill_dirs: Tuple[str, ...] = ()
 
     # roles its ``yield`` children may have; parsing defaults it to (itself, human). None only for a
     # snapshot pinned before the field: any role, as then
@@ -199,6 +206,7 @@ class RoleDef:
             },
             "halt_rules": {k: list(v) for k, v in self.halt_rules.items()},
             "source": self.source,
+            "skill_dirs": list(self.skill_dirs),
         }
 
 
@@ -332,6 +340,7 @@ def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
         "prompt": role.prompt,
         "prompt_hash": role.prompt_hash,
         "source": role.source,
+        "skill_dirs": list(role.skill_dirs),
     }
     if role.yields_to is not None:  # absent keeps an older snapshot's digest
         out["yields_to"] = list(role.yields_to)
@@ -378,6 +387,7 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
     if not isinstance(raw_roles, dict):
         raise FleetError("task fleet snapshot roles must be an object")
     roles: Dict[str, RoleDef] = {}
+    loaded: Optional[FleetDef] = None  # for a snapshot older than ``skill_dirs``
     for name, value in raw_roles.items():
         if not isinstance(value, dict) or value.get("name") != name:
             raise FleetError(f"task fleet snapshot has an invalid role {name!r}")
@@ -387,6 +397,16 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
         form_fields = value.get("form_fields")
         if not isinstance(form_fields, list):
             raise FleetError(f"task fleet snapshot role {name!r} has invalid form fields")
+        if "skill_dirs" in value:
+            skill_dirs = tuple(value["skill_dirs"]) if isinstance(value["skill_dirs"], list) else ()
+        else:
+            if loaded is None:
+                try:
+                    loaded = load_fleet(raw["name"]) if isinstance(raw.get("name"), str) else builtin_coding_fleet()
+                except FleetError:
+                    loaded = builtin_coding_fleet()
+            same = loaded.roles.get(name) or builtin_coding_fleet().roles.get(name)
+            skill_dirs = same.skill_dirs if same is not None else ()
         try:
             roles[name] = RoleDef(
                 name=name,
@@ -414,6 +434,7 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
                 form_fields=tuple(Field.from_dict(field) for field in form_fields),
                 prompt=prompt,
                 source=value.get("source"),
+                skill_dirs=skill_dirs,
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise FleetError(f"task fleet snapshot role {name!r} is invalid: {exc}") from exc
@@ -563,12 +584,14 @@ def _validate_document_schema(raw: Mapping[str, Any], schema_id: str, source: Pa
 
 def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
                         source: str = "<memory>",
-                        base: Optional[RoleDef] = None) -> Tuple[RoleDef, Optional[str], bool]:
+                        base: Optional[RoleDef] = None,
+                        skill_dirs: Tuple[str, ...] = ()) -> Tuple[RoleDef, Optional[str], bool]:
     """Parse one role Markdown file.
 
     Returns ``(role_def, extends_role_name, replace_flag)``. When ``base`` is supplied and
     ``replace`` is not True, omitted frontmatter keys inherit from ``base`` and an empty body
-    keeps ``base.prompt``.
+    keeps ``base.prompt``. ``skill_dirs`` are this file's own skill directories, added after the
+    inherited ones.
     """
     meta, body = split_frontmatter(text, source=source)
     unknown = sorted(set(meta) - _KNOWN_ROLE_KEYS)
@@ -719,6 +742,8 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         form_fields=form_fields,
         prompt=prompt,
         source=source,
+        skill_dirs=((inherit.skill_dirs if inherit else ()) + tuple(
+            d for d in skill_dirs if not inherit or d not in inherit.skill_dirs)),
     )
     return role_def, extends_role, do_replace
 
@@ -746,6 +771,11 @@ def _read_fleet_yaml(path: Path) -> Dict[str, Any]:
     return raw
 
 
+def _role_stem(path: Path) -> str:
+    """The role name a file stands for: ``roles/<role>/role.yaml`` -> the directory, else the file stem."""
+    return path.parent.name if path.name == ROLE_FILE_NAME else path.stem
+
+
 def _read_role_yaml(path: Path, text: str) -> Dict[str, Any]:
     try:
         raw = yaml.safe_load(text)
@@ -758,8 +788,10 @@ def _read_role_yaml(path: Path, text: str) -> Dict[str, Any]:
         raise FleetError(f"{path}: schema must be a string")
     _validate_document_schema(raw, schema_id, path)
     name = raw["name"]
-    if name != path.stem:
-        raise FleetError(f"{path}: role name {name!r} must match its filename {path.stem!r}")
+    stem = _role_stem(path)
+    if name != stem:
+        what = "its directory" if path.name == ROLE_FILE_NAME else "its filename"
+        raise FleetError(f"{path}: role name {name!r} must match {what} {stem!r}")
     return raw
 
 
@@ -768,15 +800,24 @@ def _read_role_files(directory: Path) -> Dict[str, Tuple[Path, str]]:
     if not rdir.is_dir():
         return {}
     out: Dict[str, Tuple[Path, str]] = {}
-    for suffix in (".md", ".yaml"):
-        for p in sorted(rdir.glob(f"*{suffix}")):
-            if not p.is_file():
-                continue
-            if p.stem in out:
-                previous = out[p.stem][0]
-                raise FleetError(f"{p}: role {p.stem!r} is defined in both {previous.name} and {p.name}")
-            out[p.stem] = (p, p.read_text(encoding="utf-8"))
+    candidates = [p for suffix in (".md", ".yaml") for p in sorted(rdir.glob(f"*{suffix}")) if p.is_file()]
+    # roles/<role>/role.yaml; other directories (``_shared``, ...) are not roles
+    candidates += [d / ROLE_FILE_NAME for d in sorted(rdir.iterdir())
+                   if d.is_dir() and ROLE_NAME_RE.match(d.name) and (d / ROLE_FILE_NAME).is_file()]
+    for p in candidates:
+        stem = _role_stem(p)
+        if stem in out:
+            previous = out[stem][0]
+            where = lambda q: f"{q.parent.name}/{q.name}" if q.name == ROLE_FILE_NAME else q.name  # noqa: E731
+            raise FleetError(f"{p}: role {stem!r} is defined in both {where(previous)} and {where(p)}")
+        out[stem] = (p, p.read_text(encoding="utf-8"))
     return out
+
+
+def _own_skill_dirs(path: Path) -> Tuple[str, ...]:
+    """``roles/<role>/skills`` of a role directory's ``role.yaml``, when it exists."""
+    skills = path.parent / SKILLS_DIR_NAME
+    return (str(skills.resolve()),) if path.name == ROLE_FILE_NAME and skills.is_dir() else ()
 
 
 def _parse_role_yaml(path: Path, text: str, base: Optional[RoleDef]) -> Tuple[RoleDef, Optional[str], bool]:
@@ -801,7 +842,8 @@ def _parse_role_yaml(path: Path, text: str, base: Optional[RoleDef]) -> Tuple[Ro
     meta = {key: value for key, value in raw.items() if key not in {"schema", "prompt"}}
     frontmatter = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True)
     normalized = f"---\n{frontmatter}---\n{prompt}\n"
-    return parse_role_markdown(normalized, default_name=path.stem, source=str(path), base=base)
+    return parse_role_markdown(normalized, default_name=_role_stem(path), source=str(path), base=base,
+                               skill_dirs=_own_skill_dirs(path))
 
 
 def _apply_role_files(roles: Dict[str, RoleDef], role_files: Mapping[str, Tuple[Path, str]]) -> Dict[str, RoleDef]:
@@ -842,7 +884,7 @@ def _apply_role_files(roles: Dict[str, RoleDef], role_files: Mapping[str, Tuple[
         if path.suffix == ".yaml":
             role_def, _, _ = _parse_role_yaml(path, text, base)
         else:
-            role_def, _, _ = parse_role_markdown(text, default_name=path.stem, source=str(path), base=base)
+            role_def, _, _ = parse_role_markdown(text, default_name=_role_stem(path), source=str(path), base=base)
         resolving.remove(name)
         pending.pop(name, None)
         out[role_def.name] = role_def
@@ -879,21 +921,25 @@ def _fingerprint_dirs(dirs: Sequence[Path]) -> Tuple[Tuple[str, int, int], ...]:
             items.append((str(manifest), st.st_mtime_ns, st.st_size))
         rdir = d / ROLES_DIR_NAME
         if rdir.is_dir():
-            for p in sorted((*rdir.glob("*.md"), *rdir.glob("*.yaml"))):
-                if p.is_file():
-                    st = p.stat()
-                    items.append((str(p), st.st_mtime_ns, st.st_size))
-                    if p.suffix == ".yaml":
-                        try:
-                            raw = yaml.safe_load(p.read_text(encoding="utf-8"))
-                            prompt = raw.get("prompt") if isinstance(raw, dict) else None
-                            prompt_path = prompt.get("path") if isinstance(prompt, dict) else None
-                            target = (p.parent / prompt_path).resolve() if isinstance(prompt_path, str) else None
-                            if target is not None and target.is_file():
-                                prompt_stat = target.stat()
-                                items.append((str(target), prompt_stat.st_mtime_ns, prompt_stat.st_size))
-                        except (OSError, yaml.YAMLError):
-                            continue
+            files = [p for p in (*rdir.glob("*.md"), *rdir.glob("*.yaml")) if p.is_file()]
+            for sub in sorted(rdir.iterdir()):
+                if sub.is_dir():  # a role directory: role.yaml, its prompt and every skill file
+                    files += [p for p in sorted(sub.rglob("*"))
+                              if p.is_file() and (p.parent == sub or p.relative_to(sub).parts[0] == SKILLS_DIR_NAME)]
+            for p in sorted(files):
+                st = p.stat()
+                items.append((str(p), st.st_mtime_ns, st.st_size))
+                if p.suffix == ".yaml" and (p.parent == rdir or p.name == ROLE_FILE_NAME):
+                    try:
+                        raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+                        prompt = raw.get("prompt") if isinstance(raw, dict) else None
+                        prompt_path = prompt.get("path") if isinstance(prompt, dict) else None
+                        target = (p.parent / prompt_path).resolve() if isinstance(prompt_path, str) else None
+                        if target is not None and target.is_file() and target not in files:
+                            prompt_stat = target.stat()
+                            items.append((str(target), prompt_stat.st_mtime_ns, prompt_stat.st_size))
+                    except (OSError, yaml.YAMLError, AttributeError):
+                        continue
     return tuple(items)
 
 

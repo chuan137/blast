@@ -14,7 +14,7 @@ fleet.yaml
   name + director + routing hints
   role IDs ───────────────┐
                           v
-roles/<role>.yaml       prompt file
+roles/<role>/role.yaml  roles/<role>/prompt.md
   schema                  referenced Markdown
   capabilities            content hash (computed)
   models + limits
@@ -33,7 +33,7 @@ roles:
   include: [planner, explorer, implementer, reviewer]
 ```
 
-Each included ID resolves to `roles/<id>.yaml`. A role document owns its behavior and references its prompt:
+Each included ID resolves to `roles/<id>/role.yaml` (the older flat `roles/<id>.yaml` still loads; both for one role is an error). A role directory is self-contained: `role.yaml`, `prompt.md` and `skills/<name>/SKILL.md`; other directories under `roles/` (e.g. `_shared`) are not roles. A role document owns its behavior and references its prompt:
 
 ```yaml
 schema: role.blast/v1
@@ -42,7 +42,7 @@ kind: worker
 capabilities: reviewer
 models: [haiku, sonnet, opus]
 prompt:
-  path: prompts/reviewer.md
+  path: prompt.md
 form:
   version: 1
   fields:

@@ -54,4 +54,4 @@ form:
     type: text
     label: Optional long-form details that fit no other field.
 prompt:
-  path: prompts/reviewer.md
+  path: prompt.md

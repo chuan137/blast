@@ -1,9 +1,10 @@
 """Role skill sets: the harness's own Claude skills, one set per role.
 
-    built-in            blast/skills/roles/<role>/<name>/SKILL.md
+    built-in            <fleet>/roles/<role>/skills/<name>/SKILL.md, the role's ``skill_dirs`` (``RoleDef``;
+                        a role extending another lists the base's directory first, a later one wins by name)
     project override    $BLAST_HOME/projects/<ID>/skills/<role>/<name>/SKILL.md
 
-Each run merges the two into one plugin directory (a project skill replaces the built-in one of the
+Each run merges the directories into one plugin directory (a project skill replaces the built-in one of the
 same directory name as a whole) under the run dir, named by a digest of its content, so concurrent
 runs never see a half-written or changed plugin. The skills show up as ``blast:<name>``.
 
@@ -20,11 +21,10 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import yaml
 
-BUILTIN_SKILLS = Path(__file__).resolve().parent.parent / "skills" / "roles"
 PLUGIN_NAME = "blast"
 SKILL_FILE = "SKILL.md"
 # Bundled skills that stay listed under ``disableBundledSkills`` (claude 2.1.334).
@@ -59,12 +59,12 @@ def _check(path: Path) -> None:
         raise SkillError(f"{path}: frontmatter key(s) {', '.join(map(str, bad))} are not allowed in a role skill")
 
 
-def role_skills(home: Path, project: str, role: str) -> Dict[str, Path]:
-    """name -> skill directory of ``role``: the built-ins, replaced or extended by the project's."""
+def role_skills(home: Path, project: str, role: str, skill_dirs: Iterable[str] = ()) -> Dict[str, Path]:
+    """name -> skill directory of ``role``: the ``skill_dirs`` in order, replaced or extended by the project's."""
     if not role or Path(role).name != role or role in (".", ".."):
         return {}
     found: Dict[str, Path] = {}
-    for root in (BUILTIN_SKILLS / role, Path(home) / "projects" / project / "skills" / role):
+    for root in (*(Path(d) for d in skill_dirs), Path(home) / "projects" / project / "skills" / role):
         if root.is_dir():
             found.update({d.name: d for d in sorted(root.iterdir()) if (d / SKILL_FILE).is_file()})
     return found
@@ -75,10 +75,11 @@ def _files(skills: Dict[str, Path]) -> List[Tuple[str, Path]]:
             for name, d in sorted(skills.items()) for f in sorted(d.rglob("*")) if f.is_file()]
 
 
-def role_plugin(home: Path, project: str, task: str, role: str) -> Optional[Path]:
+def role_plugin(home: Path, project: str, task: str, role: str,
+                skill_dirs: Iterable[str] = ()) -> Optional[Path]:
     """The merged plugin directory of one run's ``--plugin-dir``, or None when the role has no skill.
     It is written only when ``home`` exists (a real run); the path depends on the skills alone."""
-    skills = role_skills(home, project, role)
+    skills = role_skills(home, project, role, skill_dirs)
     if not skills:
         return None
     digest = hashlib.sha256()
@@ -134,5 +135,5 @@ def skill_settings(cwd: str) -> Dict[str, Any]:
     return {"disableBundledSkills": True, "skillOverrides": {name: "off" for name in off}}
 
 
-__all__ = ["BUILTIN_SKILLS", "PLUGIN_NAME", "RESIDUAL_BUNDLED", "SkillError", "repo_skill_names",
+__all__ = ["PLUGIN_NAME", "RESIDUAL_BUNDLED", "SkillError", "repo_skill_names",
            "role_plugin", "role_skills", "skill_settings"]

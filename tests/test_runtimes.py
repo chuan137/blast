@@ -18,6 +18,7 @@ from blast.agents import roles, runner
 from blast.agents.runner import RunContext, _wait
 from blast.agents.runtimes import CLAUDE, CLAUDE_MODELS, ISOLATION, ClaudeRuntime, runtime_for
 from blast.agents.skills import role_plugin, skill_settings
+from blast.core.fleet import builtin_coding_fleet
 from fakes import reviewer_spec, role_spec
 
 LEGACY_ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]
@@ -25,7 +26,7 @@ LEGACY_ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]
 
 def _skill_args(ctx: RunContext, hook: Dict[str, object], tools: str):
     """The role-skill arguments added since: (--plugin-dir.., settings, tools)."""
-    plugin = role_plugin(ctx.home, ctx.project, ctx.task, ctx.role)
+    plugin = role_plugin(ctx.home, ctx.project, ctx.task, ctx.role, ctx.skill_dirs)
     settings = json.dumps({**hook, **skill_settings(ctx.cwd)})
     if plugin is None:
         return [], settings, tools
@@ -95,7 +96,8 @@ def _comment_work() -> dict:
 def _ctx(role: str, work: dict, *, resume: bool, model: Optional[str] = None) -> RunContext:
     author = REVIEWER_AUTHOR if role == REVIEWER else f"claude-{role}"
     return RunContext(home=Path("/h"), project="p", task="t1", role=role, author=author, cwd="/c",
-                      work=work, session_id="sid", resume=resume, model=model, item="step")
+                      work=work, session_id="sid", resume=resume, model=model, item="step",
+                      skill_dirs=builtin_coding_fleet().roles[role].skill_dirs)
 
 
 SPECS = {**{r: partial(role_spec, r) for r in (PLANNER, EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)},

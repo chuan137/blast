@@ -75,6 +75,7 @@ class RunContext:
     item: Optional[str] = None   # the work item key (``BLAST_ITEM``)
     effort: Optional[str] = None
     run_id: Optional[str] = None  # this run's AGENT_STARTED id (``BLAST_RUN_ID``)
+    skill_dirs: Tuple[str, ...] = ()  # the role's skill directories (``RoleDef.skill_dirs``)
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,7 @@ class RoleSpec:
     directs: Optional[str] = None  # the task kind the role directs (set: a director role)
     effort: Optional[str] = None
     freeze_diff: bool = False      # the files its diff changed are frozen for the later writers of its container
+    skill_dirs: Tuple[str, ...] = ()  # where the role's skills live (``RoleDef.skill_dirs``)
 
 
 class LiveRuns:
@@ -405,7 +407,7 @@ def _run(
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
                          item=assignment.item, effort=assignment.effort or spec.effort,
-                         run_id=t.get("run_id"))
+                         run_id=t.get("run_id"), skill_dirs=spec.skill_dirs)
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}, "fleet_digest": fleet_digest,
                                   "prompt_hash": role_def.prompt_hash, "form_version": role_def.form_version}

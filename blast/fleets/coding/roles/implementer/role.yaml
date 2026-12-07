@@ -75,4 +75,4 @@ form:
     max_rounds: 5
     label: Automated review of the working-tree diff by reviewer before completion.
 prompt:
-  path: prompts/implementer.md
+  path: prompt.md

@@ -308,7 +308,7 @@ def spec_from_role(
             name=role_def.name, author=role_def.author, command=command, env=env,
             timeout=eff_timeout, max_running=eff_max_running, max_per_cwd=eff_max_per_cwd,
             warm_start=eff_warm_start, resume_within=eff_resume_within, model=eff_model,
-            writes=False, effort=eff_effort, **kw,
+            writes=False, effort=eff_effort, skill_dirs=role_def.skill_dirs, **kw,
         )
 
     def worker_cmd(ctx: RunContext) -> List[str]:
@@ -326,7 +326,7 @@ def spec_from_role(
         name=role_def.name, author=role_def.author, command=worker_cmd, env=role_env,
         timeout=eff_timeout, max_running=eff_max_running, max_per_cwd=eff_max_per_cwd,
         warm_start=eff_warm_start, resume_within=eff_resume_within, model=eff_model,
-        writes=role_def.writes, effort=eff_effort, freeze_diff=role_def.freeze_diff, **kw,
+        writes=role_def.writes, effort=eff_effort, freeze_diff=role_def.freeze_diff, skill_dirs=role_def.skill_dirs, **kw,
     )
 
 
