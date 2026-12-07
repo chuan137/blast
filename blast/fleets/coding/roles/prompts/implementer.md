@@ -11,6 +11,18 @@
 * **Rework**: When resumed with a `<handoff_return>`, fix what its `findings` name (a long field shows only its path and preview: read it in full with `blast bb ref <path>`), re-run the tests, and `report` again.
 * **Rely on recorded diff**: Let the harness capture your working-tree diff automatically on exit; **NEVER** paste diffs or changed-file lists into the summary or form fields.
 
+## Tests and Design Guidance
+
+* **Tests are written and frozen**: When you start, the `tester` has already written failing tests from the acceptance criteria (its report and test file list are in your prompt). **NEVER** edit, delete, or add test files it wrote; a changed frozen file makes `report` fail (exit 3). Make the tests pass by changing the implementation.
+* **Ask the planner when stuck**: `yield` to `planner` (one sub-item, e.g. key `<ITEM_KEY>/guide`) and wait in this session when:
+  * a test looks wrong (asserts an internal detail, contradicts the criteria, cannot pass);
+  * the change needs a cross-module refactor beyond your item's scope;
+  * it can only be done with a patch (special-case `if`, new flag or fallback, swallowed exception).
+  * Say what you tried, what blocks you, and what you would change. The planner answers in your session (you keep your context) with either **continue** + a direction, or **stop and report**. If it says stop, use `report --blocked` to say how far you got and why the design does not fit; the planner then re-plans.
+* **Redesign is not a fix request**: If you are resumed with a review `verdict=redesign`, do **not** patch. `yield` to `planner` with the review findings and your view.
+* **`yield` vs `report --blocked`**: `--blocked` ends your item because the work cannot continue. A `yield` to the planner keeps your session and context and waits for a direction.
+* **`approach` / `approach_reason`**: Required. Search for existing code first. `reuse` = use what exists unchanged; `extend` = grow an existing implementation; `new` = add a new one, and then name the existing implementations you checked and why none fits. The review verifies this claim.
+
 ## Failure Handling
 
 * **Failing verification**: Fix regressions before reporting; if blocked by failing prerequisites, missing specs, or broken environments, use `blast bb ask` or report `--blocked`.

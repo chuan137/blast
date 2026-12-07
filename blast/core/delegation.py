@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from . import gittree
 from .common import AGENT_STARTED
 from .forms import ROLE, Field
 from .items import (BLOCKED_STATE, DONE, DROPPED, OPEN, RUNNING, is_comment_run, is_planned_item, stored_state)
+from .runs import item_gits
 
 Items = Mapping[str, Mapping[str, Any]]
 
@@ -22,6 +24,31 @@ def is_pending(value: Any) -> bool:
 
 def pending_fields(values: Optional[Mapping[str, Any]]) -> List[str]:
     return [k for k, v in (values or {}).items() if is_pending(v)]
+
+
+def field_role(f: Field) -> Optional[str]:
+    """The role that resolves role field ``f`` for this item: the creator's prefill, else the field's
+    own; None when the creator switched it off."""
+    return f.value.get("role") if isinstance(f.value, Mapping) else f.role
+
+
+def before_pending(schema: Sequence[Field], values: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """The ``phase: before`` role fields of an item that is about to open its first run and still wait
+    for their delegate, as the form values to store: ``{name: {"role", "phase": "before"}}``, or
+    ``{name: None}`` for one a creator switched off. Empty when every such field is settled already."""
+    have = values or {}
+    out: Dict[str, Any] = {}
+    for f in schema:
+        if f.type != ROLE or f.phase != "before":
+            continue
+        role = field_role(f)
+        cur = have.get(f.name)
+        if not role:
+            if cur is not None or f.name not in have:
+                out[f.name] = None
+        elif not (isinstance(cur, Mapping) and cur.get("report")):
+            out[f.name] = {"role": role, "phase": "before"}
+    return out
 
 
 def container_of(items: Items, key: str) -> Optional[str]:
@@ -46,16 +73,17 @@ def role_values(schema: Sequence[Field], old: Mapping[str, Any], items: Items, k
     for f in schema:
         if f.type != ROLE:
             continue
-        role = f.value.get("role") if isinstance(f.value, Mapping) else f.role
+        role = field_role(f)
         have = old.get(f.name)
         need = changed if f.when == "has_diff" else True
+        before = f.phase == "before"
         if not role or stored_state(items.get(delegate_key(items, key, f.name)) or {}) == DROPPED:
             out[f.name] = None
         elif (isinstance(have, Mapping) and have.get("report")
-              and (not need or cur_tree is None or have.get("tree") == cur_tree)):
-            out[f.name] = dict(have)
+              and (before or not need or cur_tree is None or have.get("tree") == cur_tree)):
+            out[f.name] = dict(have)  # a before field was settled on the tree the item started from
         else:
-            out[f.name] = {"role": role} if need else None
+            out[f.name] = ({"role": role, **({"phase": "before"} if before else {})}) if need else None
     return out
 
 
@@ -65,6 +93,11 @@ def _waiting(items: Items, scope: str, name: str) -> List[str]:
             if it.get("delegating") and stored_state(it) in (OPEN, RUNNING)
             and name in pending_fields(it.get("form_values"))
             and (container_of(items, k) or k) == scope]
+
+
+def _is_before(it: Mapping[str, Any], name: str) -> bool:
+    v = (it.get("form_values") or {}).get(name)
+    return isinstance(v, Mapping) and v.get("phase") == "before"
 
 
 def _positions(entries: Sequence[Mapping[str, Any]]) -> Dict[Any, int]:
@@ -85,7 +118,7 @@ def due(items: Items, entries: Sequence[Mapping[str, Any]]) -> List[Tuple[str, s
         waiting = _waiting(items, scope, name)
         if not waiting:
             continue
-        if not (items.get(scope) or {}).get("role") and any(
+        if not all(_is_before(items[k], name) for k in waiting) and not (items.get(scope) or {}).get("role") and any(
                 c.get("parent") == scope and is_planned_item(items, c) and not c.get("delegating")
                 and stored_state(c) in (OPEN, RUNNING) for c in items.values()):
             continue  # the container's barrier
@@ -133,3 +166,55 @@ def waived(items: Items, dropped: Sequence[str]) -> List[Tuple[str, List[Dict[st
         if settle:
             out.append((key, settle))
     return out
+
+
+FROZEN_HINT = ("If you think the tests are wrong, do not edit them: `blast bb yield` to the planner and ask "
+               "(`--items '[{\"key\": \"<KEY>/guide\", \"role\": \"planner\", ...}]'`).")
+
+
+def frozen_for(items: Items, entries: Sequence[Mapping[str, Any]], key: str,
+               traits: Mapping[str, Any]) -> List[Tuple[str, str, List[str]]]:
+    """``(freeze item, its final tree, frozen paths)`` for every ``freeze_diff`` item (role trait) that
+    is done and froze what its diff changed (``git.files[].path`` of its latest finished run) for item ``key``:
+    the item it serves (``by``) and the other writing items of its container (``container_of``;
+    the scope the delegate lives in). A freeze item itself is never frozen by another one."""
+    me = items.get(key) or {}
+    t = traits.get(me.get("role") or "")
+    if t is None or not getattr(t, "writes", False) or getattr(t, "freeze_diff", False):
+        return []
+    gits = item_gits(entries)
+    out: List[Tuple[str, str, List[str]]] = []
+    for fk, it in items.items():
+        ft = traits.get(it.get("role") or "")
+        if fk == key or ft is None or not getattr(ft, "freeze_diff", False) or stored_state(it) != DONE:
+            continue
+        g = gits.get(fk) or {}
+        paths = [f["path"] for f in g.get("files") or () if isinstance(f, Mapping) and f.get("path")]
+        tree = g.get("tree")
+        if not paths or not tree:
+            continue
+        served = it.get("by") or (it.get("delegated_for") or {}).get("item")
+        scope = it.get("parent")
+        same_scope = bool(scope) and not (items.get(scope) or {}).get("role") and me.get("parent") == scope
+        if key == served or same_scope:
+            out.append((fk, tree, paths))
+    return out
+
+
+def frozen_changes(items: Items, entries: Sequence[Mapping[str, Any]], key: str, traits: Mapping[str, Any],
+                   cur_tree: Optional[str], cwd: Optional[str]) -> List[Tuple[str, List[str]]]:
+    """``(freeze item, paths)`` the working tree ``cur_tree`` changed since each freeze item's final tree."""
+    if not cur_tree or not cwd:
+        return []
+    out = []
+    for fk, tree, paths in frozen_for(items, entries, key, traits):
+        changed = gittree.changed_paths(cwd, tree, cur_tree, paths)
+        if changed:
+            out.append((fk, changed))
+    return out
+
+
+def frozen_message(key: str, changes: Sequence[Tuple[str, Sequence[str]]]) -> str:
+    lines = "; ".join(f"{fk}: {', '.join(paths[:8])}{' ...' if len(paths) > 8 else ''}" for fk, paths in changes)
+    return (f"item {key!r} changed files the tester froze ({lines}). Restore them (`git checkout -- <file>` for a "
+            f"modified one, remove a file you created over theirs): the tests are not yours to edit. {FROZEN_HINT}")

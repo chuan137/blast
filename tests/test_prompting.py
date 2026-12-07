@@ -72,7 +72,7 @@ def _task_with_runs(e):
     e.add_items("t1", [Item("impl", "Swap the cache", "implementer"), Item("audit", "Audit it", EXPLORER),
                        Item("check", "Check it", EXPLORER, after=("impl", "audit"))], roles=ROLES)
     rep = e.report_item("t1", "impl", "Swap to LRU: it fits the 16 MB cap.", roles=ROLES,
-                        form={"tests": "pytest: 1 passed"})
+                        form={"tests": "pytest: 1 passed", "approach": "reuse", "approach_reason": "fits"})
     e.report_item("t1", "audit", "No change needed in the config.", refs=[{"type": "file", "value": "refs/audit.md"}], roles=ROLES,
                   form={"findings": "config is fine"})
     t = dict(e.get_blackboard_state()["tasks"]["t1"])
@@ -158,7 +158,7 @@ def _planner_ctx(e, resume, text, ran=True):
     if ran:
         e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner")
         e.report_item("t1", "planner", "Filed the audit.", roles=ROLES)
-    e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES, form={"tests": "pytest: 1 passed"})
+    e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES, form={"tests": "pytest: 1 passed", "approach": "reuse", "approach_reason": "fits"})
     e.message_planner("t1", text)
     t = e.get_blackboard_state()["tasks"]["t1"]
     work = RunAssignment(task="t1", cwd="/c", work=item_work(items_of(t["entries"])["planner"], t), item="planner").work
@@ -301,3 +301,16 @@ def test_yield_info_names_the_returned_children_and_does_not_count_a_delegate_as
     info = _yield_info(t, "c", {"a": {}})
     assert info["children"]["a"]["title"] == "Try it" and info["children"]["a"]["goal"] == "Measure."
     assert info["omitted"] is False and _yield_info(t, "c", {})["omitted"] is True
+
+
+def test_a_merged_wake_tells_the_planner_to_answer_with_answer_not_item_or_drop():
+    from blast.agents.runner import RunContext
+    from pathlib import Path
+    from blast.agents.prompting import director_prompt
+    why = {"kind": "route_stop", "stops": [{"key": "ex", "kind": "dead_end"}],
+           "guides": [{"key": "impl/design", "parent": "impl", "title": "how?"}]}
+    ctx = RunContext(home=Path("/h"), project="p", task="t1", role="planner", author="a", cwd="/c",
+                     work={"why": why, "task": {}, "items": []}, session_id="sid", resume=False, item="planner")
+    out = director_prompt(ctx)
+    assert "--answer <REQUEST_KEY>" in out
+    assert "--item <REQUEST_KEY>" not in out and "--drop <WORKER_KEY>" not in out

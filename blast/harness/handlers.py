@@ -37,7 +37,7 @@ from ..core.runs import pair_runs
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DIRECTOR_ROLES, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
                           blocked_items, consecutive_auto_wakes, folded, idle, is_comment_run, is_directed_task, observed_cursor,
                           halts, is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
-                          why_idle, is_sub_item, report_origin)
+                          why_idle, is_guide_item, is_sub_item, report_origin)
 from .flowspec import FLOWS, Flow, next_items
 
 RESOLVED, ABANDONED, BUDGET_LIMITED = "RESOLVED", "ABANDONED", "BUDGET_LIMITED"
@@ -236,6 +236,9 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
         title += ": " + ", ".join(ends)
     if len(title) > TITLE_MAX_CHARS:
         title = title[:TITLE_MAX_CHARS - 1].rsplit(",", 1)[0] + "…"
+    guides = unobserved_guides(task, role, director_roles=director_roles)
+    if guides and kind != "over_budget":
+        title = _guide_why(reason, guides)
     return Wake(role=role, why=reason, final=kind == "over_budget", summary=title)
 
 
@@ -253,6 +256,8 @@ def has_unobserved_input(task: Mapping[str, Any], role: str, *,
     if cursor < 0:
         return True
     items = folded(task)
+    if unobserved_guides(task, role, director_roles=director_roles):
+        return True
     for r in entries[cursor + 1:]:
         if any(s.get("result") and not is_sub_item(items, s.get("item")) for s in r.get("settle") or ()):
             return True  # a delegate's report completed a step that waited on it
@@ -268,6 +273,34 @@ def has_unobserved_input(task: Mapping[str, Any], role: str, *,
         if not (parent and parent.get("role") in director_roles):
             return True  # a top-level human item (e.g. approve-<key>) is not returned via yield_return
     return False
+
+
+def unobserved_guides(task: Mapping[str, Any], role: str, *,
+                      director_roles: Sequence[str] = DIRECTOR_ROLES) -> List[Dict[str, Any]]:
+    """The guide requests (``is_guide_item``: a worker yielded to ``role``) created after ``role``'s
+    observation cursor that are still open: what a worker waits on the director for. A director that
+    never ran sees them all. ``{"key", "parent", "title"}`` each, in board order. A request made before
+    the director's last ok run started was in its prompt: it is not woken again for it."""
+    entries = list(task.get("entries") or ())
+    cursor = _observed_cursor(entries, role)
+    items = folded(task)
+    out: List[Dict[str, Any]] = []
+    for r in entries[cursor + 1:]:
+        if r.get("action") != "ITEM":
+            continue
+        it = items.get(r.get("key")) or {}
+        if it.get("role") == role and is_guide_item(items, it, director_roles) and stored_state(it) == OPEN:
+            out.append({"key": it["key"], "parent": it.get("parent"), "title": it.get("title") or ""})
+    return out
+
+
+def _guide_why(why: Dict[str, Any], guides: Sequence[Mapping[str, Any]]) -> str:
+    """Put ``guides`` into the wake reason ``why`` (kind ``guidance``); returns the wake's title."""
+    if why.get("kind") in (None, "drained", "stuck") and not (why.get("blocked") or why.get("dead_ends") or why.get("challenged")):
+        why["kind"] = "guidance"  # nothing else needs routing: the request is the whole reason
+    why["guides"] = [dict(g) for g in guides]
+    title = "Guide the worker: " + ", ".join(g["parent"] for g in guides)
+    return title if len(title) <= TITLE_MAX_CHARS else title[:TITLE_MAX_CHARS - 1].rsplit(",", 1)[0] + "…"
 
 
 def _last_director_start(entries: Sequence[Mapping[str, Any]], role: str) -> int:
@@ -357,8 +390,14 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
     if consecutive_auto_wakes(task.get("entries") or (), role) >= max_directors:
         return None
     stops = unrouted_stops(task, role, director_roles=director_roles, halt_rules=halt_rules)
-    if not stops:
+    guides = unobserved_guides(task, role, director_roles=director_roles)
+    if not stops and not guides:
         return None
+    if not stops:  # only a worker waiting for guidance while other items run
+        entries = task.get("entries") or ()
+        basis = next((r.get("id") for r in reversed(entries) if r.get("action") == "ITEM" and r.get("key") == guides[-1]["key"]), None)
+        why_g: Dict[str, Any] = {"basis_id": basis, "blocked": []}
+        return Wake(role=role, why=why_g, summary=_guide_why(why_g, guides))
     entries = task.get("entries") or ()
     why: Dict[str, Any] = {"kind": "route_stop", "basis_id": stops[-1]["id"],
                            "stops": [{"key": s["key"], "kind": s["kind"]} for s in stops],
@@ -370,6 +409,8 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
     if challenged:
         why["challenged"] = challenged
     title = "Route the stopped step: " + ", ".join(s["key"] for s in stops)
+    if guides:  # the request must reach the planner too: the cursor passes it with this run
+        title = _guide_why(why, guides) + "; " + title
     if len(title) > TITLE_MAX_CHARS:
         title = title[:TITLE_MAX_CHARS - 1].rsplit(",", 1)[0] + "…"
     return Wake(role=role, why=why, summary=title)

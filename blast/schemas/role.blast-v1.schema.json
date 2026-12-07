@@ -42,6 +42,7 @@
     "resume_within": {"type": "number", "minimum": 0, "description": "With warm_start: only a session that finished at most this many seconds ago is picked up. Affects non-continuation starts only; continuations always resume the item's own session."},
     "directs": {"type": ["string", "null"]},
     "author": {"type": "string"},
+    "freeze_diff": {"type": "boolean"},
     "yields_to": {"type": "array", "items": {"type": "string", "minLength": 1}},
     "form": {
       "anyOf": [

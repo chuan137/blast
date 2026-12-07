@@ -25,7 +25,7 @@ def default_role_traits(available: Optional[Iterable[str]] = None) -> Dict[str, 
     """The built-in roles and their traits. ``available`` limits the worker roles to those named
     (a server that runs only some workers); the planner and ``human`` are always included."""
     keep = None if available is None else set(available)
-    out: Dict[str, RoleTraits] = {name: RoleTraits(writes=r.writes, models=frozenset(r.models))
+    out: Dict[str, RoleTraits] = {name: RoleTraits(writes=r.writes, models=frozenset(r.models), freeze_diff=r.freeze_diff)
                                   for name, r in DEFAULT_STEP_ROLES.items() if keep is None or name in keep}
     out[PLANNER] = RoleTraits(directs="planned")
     out[HUMAN_ROLE] = RoleTraits()

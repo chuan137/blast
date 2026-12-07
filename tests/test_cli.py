@@ -1426,7 +1426,7 @@ def test_add_and_director_items_enforce_forms_and_accept_form_fields(run, engine
     code, _, err = run("bb", "report", "--summary", "Implement then review.", "--items", batch, item=PLANNER_KEY)
     assert code == 0, err
     by_key = items_of(_entries(engine))
-    assert by_key["impl"].template == "implementer@1" and by_key["impl"].form == {"files": ["blast/cache.py"], "lang": "en"}
+    assert by_key["impl"].template == "implementer@1" and by_key["impl"].form == {"files": ["blast/cache.py"], "lang": "en", "tdd": None}
     assert by_key["rev"].template == "reviewer@1" and by_key["rev"].staged is True
     assert _state(engine, "impl") == "ready" and _state(engine, "rev") == "staged"
     # blast bb add supports --goal, --field, --next, --staged and auto-pins template

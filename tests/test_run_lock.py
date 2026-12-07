@@ -129,7 +129,7 @@ def test_fleet_yields_to_defaults_and_overrides(tmp_path):
     fleet = builtin_coding_fleet()
     traits = fleet.role_traits()
     assert traits["chair"].yields_to == ("discussant", "human")
-    assert traits["implementer"].yields_to == ("explorer", "human")
+    assert traits["implementer"].yields_to == ("explorer", "planner", "human")
     assert traits["explorer"].yields_to == ("explorer", "human")
     assert traits["planner"].yields_to == ("planner", "human")
     bound = bound_engine(str(tmp_path))

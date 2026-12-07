@@ -27,9 +27,10 @@ def engine(tmp_path):
         try:
             return raw(task_id, key, summary, **kw)
         except ItemRejected as err:
-            if "tests: required" not in str(err):
+            if "tests: required" not in str(err) and "approach: required" not in str(err):
                 raise
-            return raw(task_id, key, summary, **{**kw, "form": {**(kw.get("form") or {}), "tests": "n/a (test stub)"}})
+            stock = {"tests": "n/a (test stub)", "approach": "reuse", "approach_reason": "test stub"}
+            return raw(task_id, key, summary, **{**kw, "form": {**stock, **(kw.get("form") or {})}})
     e.report_item = report_item
     return e
 
@@ -555,7 +556,8 @@ def test_an_implementer_report_without_tests_is_refused_and_with_tests_is_stored
         validate_form(tpl, {}, filler="agent")
     with pytest.raises(FormRejected, match="tests"):
         validate_form(tpl, {"files": []}, filler="agent")
-    assert validate_form(tpl, {"tests": "uv run pytest -q: 10 passed", "output_lang": "en"},
+    assert validate_form(tpl, {"tests": "uv run pytest -q: 10 passed", "output_lang": "en",
+                          "approach": "new", "approach_reason": "nothing existing"},
                          filler="agent")[0]["tests"].startswith("uv run")
 
     raw = bound_engine(str(tmp_path), embedder=FakeEmbedder())
@@ -563,7 +565,10 @@ def test_an_implementer_report_without_tests_is_refused_and_with_tests_is_stored
     raw.add_items("t1", [it("a")], roles=ROLES)
     with pytest.raises(ItemRejected, match="tests: required"):
         raw.report_item("t1", "a", "done", roles=ROLES)
-    raw.report_item("t1", "a", "done", roles=ROLES, form={"tests": "pytest: 3 passed"})
+    with pytest.raises(ItemRejected, match="approach: required"):
+        raw.report_item("t1", "a", "done", roles=ROLES, form={"tests": "pytest: 3 passed"})
+    raw.report_item("t1", "a", "done", roles=ROLES,
+                    form={"tests": "pytest: 3 passed", "approach": "reuse", "approach_reason": "fits"})
     assert state(raw, "a") == "done"
 
 

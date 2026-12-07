@@ -12,7 +12,7 @@ ROLES = {
     "explorer": RoleTraits(), "implementer": RoleTraits(writes=True), "reviewer": RoleTraits(),
     "human": RoleTraits(), "planner": RoleTraits(directs="planned"),
 }
-IMPL = {"tests": "ok"}
+IMPL = {"tests": "ok", "approach": "reuse", "approach_reason": "fits"}
 
 
 @pytest.fixture

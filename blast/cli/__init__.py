@@ -1898,7 +1898,7 @@ def cmd_report(args, eng):
             raise CliError(f"item {key!r} is a question for a person: a comment turn answers in its final "
                            f"message and writes nothing to the board; only a person resolves it", code=3)
     directing = [f for f, v in (("--items", args.items is not None), ("--drop", args.drop), ("--retry", args.retry),
-                                ("--close", args.close)) if v]
+                                ("--close", args.close), ("--answer", args.answer)) if v]
     learns = args.learning or args.learnings
     if args.ask is not None:
         if args.blocked:
@@ -1954,7 +1954,7 @@ def cmd_report(args, eng):
                           retry=_split_ids(args.retry), close=close, refs=_refs(eng, args.ref),
                           author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
                           else _author(args), form=form or None, next_=_next_arg(args.next),
-                          agent_run=_agent_run())
+                          agent_run=_agent_run(), retest=_split_ids(args.retest), answer=_split_ids(args.answer))
     extra = _report_effects(eng, tid, eid) if directing else []
     if cur is not None and cur.role == HUMAN_ROLE:  # a person closes it: what happens next, not an agent's stop
         _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key), extra)
@@ -2540,7 +2540,7 @@ def _check_may_run_tests(eng, tid: str, key: Optional[str]) -> None:
     except (KeyError, AttributeError):
         caps = None
     if caps != "workspace-write":
-        raise CliError(f"blast bb test run is for implementers: item {key!r} (role {role or 'unknown'}) "
+        raise CliError(f"blast bb test run is for roles that write the workspace (implementer, tester): item {key!r} (role {role or 'unknown'}) "
                        f"only reads the tests ref (blast bb ref refs/{tid}/<KEY>.tests.json)", code=3)
 
 
@@ -2957,6 +2957,13 @@ def build_parser() -> argparse.ArgumentParser:
                     help="director only: drop these items and their dependants (repeat or comma-separate)")
     sp.add_argument("--retry", action="append", metavar="KEY[,KEY]",
                     help="director only: run these blocked items again (repeat or comma-separate)")
+    sp.add_argument("--answer", action="append", metavar="KEY[,KEY]",
+                    help="director only: answer these open guide requests (an implementer's yield to the planner) with this "
+                         "REPORT's summary; the implementer resumes in its own session. The summary says continue (and the "
+                         "direction) or stop and report")
+    sp.add_argument("--retest", action="append", metavar="FIELD[,FIELD]",
+                    help="director only, answering an implementer's guide request: have the tester rewrite the tests of "
+                         "this role field (e.g. tdd): it resumes its session with this answer, then the implementer resumes")
     sp.add_argument("--close", type=str.upper, choices=list(CLOSED),
                     help="director only: close the task with this status; the summary is the task's result")
     sp.add_argument("--learning", action="append", help="with --close: one reusable fact for LTM (repeatable)")
@@ -3075,7 +3082,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "it is written as one (t14, 14 or #14) and a TITLE follows; "
                                    "without a TASK: $BLAST_TASK, else the only open task.")
     person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="*", via=True)
-    sp.add_argument("--role", required=True, help="explorer, implementer, reviewer, chair, discussant, human, ...")
+    sp.add_argument("--role", required=True, help="explorer, implementer, tester, reviewer, chair, discussant, human, ...")
     sp.add_argument("--key", help="item key (default: from the title, made unique on the task)")
     sp.add_argument("--goal", help="what the item is for: the body under the title (text, -, or @file)")
     sp.add_argument("--constraint", action="append", help="a constraint or acceptance criterion (repeatable)")

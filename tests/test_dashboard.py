@@ -1314,7 +1314,7 @@ def test_items_view_rolls_up_a_thread_roots_diff_and_terminal_verdict():
 
 @pytest.mark.parametrize("template,form,expected,meta", [
     ("reviewer@1", {"verdict": "fail"}, "fail",
-     {"name": "verdict", "type": "choice", "core": True, "halt_on": ["fail"]}),
+     {"name": "verdict", "type": "choice", "core": True, "halt_on": ["fail", "redesign"]}),
     ("gate@1", {"risk": "high", "verdict": "x"}, "high", {"name": "risk", "type": "choice", "core": True}),
     ("explorer@1", {"verdict": "x"}, None, None),  # a schema without a core field has no result
     (None, {"verdict": "pass"}, "pass", None),  # no schema: the legacy name

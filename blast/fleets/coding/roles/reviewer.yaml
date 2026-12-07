@@ -23,14 +23,16 @@ form:
   - name: verdict
     type: choice
     label: pass when every acceptance criterion is met and every claim holds; fail
-      otherwise.
+      otherwise; redesign when the approach itself is wrong and patching will not fix it.
     options:
     - pass
     - fail
+    - redesign
     required: true
     core: true
     halt_on:
     - fail
+    - redesign
   - name: findings
     display: body
     type: text

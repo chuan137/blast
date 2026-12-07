@@ -1,13 +1,14 @@
 schema: fleet.blast/v1
 name: coding
-description: Default software engineering fleet (planner, explorer, implementer, reviewer,
-  chair, discussant).
+description: Default software engineering fleet (planner, explorer, implementer, tester,
+  reviewer, chair, discussant).
 director: planner
 roles:
   include:
   - planner
   - explorer
   - implementer
+  - tester
   - reviewer
   - chair
   - discussant

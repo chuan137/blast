@@ -17,6 +17,7 @@ warm_start: false
 author: claude-implementer
 yields_to:
 - explorer
+- planner
 - human
 form:
   version: 1
@@ -27,6 +28,20 @@ form:
     multi: true
     kind: file
     fill: creator
+  - name: approach
+    type: choice
+    label: 'How the change relates to existing code: reuse (use what exists), extend
+      (grow an existing implementation), new (add a new one).'
+    options:
+    - reuse
+    - extend
+    - new
+    required: true
+  - name: approach_reason
+    type: text
+    label: Why this approach; for new, name the existing implementations checked and
+      why none fits.
+    required: true
   - name: pr
     type: ref
     label: The pull request, when the item delivers one.
@@ -47,6 +62,12 @@ form:
   - name: notes
     type: text
     label: Optional long-form details that fit no other field.
+  - name: tdd
+    type: role
+    role: tester
+    phase: before
+    on_halt: stop
+    label: Failing tests written by tester from the acceptance criteria before the first run; frozen for this item.
   - name: review
     type: role
     role: reviewer

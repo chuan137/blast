@@ -16,6 +16,8 @@ FIELD_TYPES = ("text", "choice", "number", "ref", "boolean", "role")
 # ``role``: a field another role resolves; the harness delegates it (docs/design/form-role-fields.md)
 ROLE = "role"
 ROLE_WHEN = (None, "has_diff")
+ROLE_PHASES = ("after", "before")  # role fields: delegate after the item reports (default) or before its first run
+ROLE_ON_HALT = ("resume", "stop")  # role fields: a halting verdict resumes the item (default) or stops its branch
 # A ``text`` field takes a string of any length or a stored file ``{"type": "file", "value": path,
 # "preview": ..., "chars": n}``; a string over LONG_TEXT_CHARS is saved under refs/ when it is reported.
 LONG_TEXT_CHARS = 300
@@ -126,6 +128,8 @@ class Field:
     role: Optional[str] = None  # role fields: the role that resolves it
     when: Optional[str] = None  # role fields: None (always) or "has_diff"
     max_rounds: int = 5  # role fields: halting verdicts before the item blocks
+    phase: str = "after"  # role fields: "before" delegates when the item opens, before its first run
+    on_halt: str = "resume"  # role fields: "stop" blocks the item on a halting verdict instead of resuming it
     inline: bool = False  # text fields: never stored as a file
     display: Optional[str] = None  # one of DISPLAYS
     summary_of: Optional[str] = None  # the field this one's value, when filled, is shown in place of
@@ -161,10 +165,17 @@ class Field:
                 raise ValueError(f"field {self.name!r}: when must be has_diff, got {self.when!r}")
             if isinstance(self.max_rounds, bool) or not isinstance(self.max_rounds, int) or self.max_rounds < 1:
                 raise ValueError(f"field {self.name!r}: max_rounds must be a positive integer")
+            if self.phase not in ROLE_PHASES:
+                raise ValueError(f"field {self.name!r}: phase must be one of {', '.join(ROLE_PHASES)}, got {self.phase!r}")
+            if self.on_halt not in ROLE_ON_HALT:
+                raise ValueError(f"field {self.name!r}: on_halt must be one of {', '.join(ROLE_ON_HALT)}, got {self.on_halt!r}")
+            if self.phase == "before" and self.when is not None:
+                raise ValueError(f"field {self.name!r}: a before field has no diff to wait for, so no when")
             if self.required or self.multi or self.fill != "agent":
                 raise ValueError(f"role field {self.name!r} takes no required, multi or fill")
-        elif self.role is not None or self.when is not None or self.max_rounds != 5:
-            raise ValueError(f"field {self.name!r}: only role fields have role/when/max_rounds")
+        elif (self.role is not None or self.when is not None or self.max_rounds != 5
+              or self.phase != "after" or self.on_halt != "resume"):
+            raise ValueError(f"field {self.name!r}: only role fields have role/when/max_rounds/phase/on_halt")
         if self.type == "choice":
             if not self.options:
                 raise ValueError(f"choice field {self.name!r} needs options")

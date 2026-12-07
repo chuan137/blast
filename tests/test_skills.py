@@ -48,8 +48,8 @@ def test_project_skill_replaces_the_whole_directory_and_adds_new_ones(tmp_path):
 
 
 def test_role_without_skills_has_no_plugin(tmp_path):
-    assert role_skills(tmp_path, "p", "implementer") == {}
-    assert role_plugin(tmp_path, "p", "t1", "implementer") is None
+    assert role_skills(tmp_path, "p", "reviewer") == {}
+    assert role_plugin(tmp_path, "p", "t1", "reviewer") is None
     assert role_skills(tmp_path, "p", "..") == {}
 
 

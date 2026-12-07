@@ -94,7 +94,8 @@ def test_claude_model_lists_are_unchanged():
     claude = {r: tuple(m for m in ms if m not in ("codex", "copilot")) for r, ms in model_roles().items()}
     assert claude == {"explorer": ("haiku", "sonnet", "opus"), "implementer": ("sonnet", "opus"),
                       "reviewer": ("haiku", "sonnet", "opus"), "chair": ("sonnet", "opus"),
-                      "discussant": ("haiku", "sonnet", "opus"), "planner": ("haiku", "sonnet", "opus")}
+                      "discussant": ("haiku", "sonnet", "opus"), "planner": ("haiku", "sonnet", "opus"),
+                      "tester": ("haiku", "sonnet")}
     with pytest.raises(ItemRejected):
         validate_add(_task(), [Item(key="a", title="A", role="chair", model="haiku")], roles=default_role_traits())
 

@@ -122,6 +122,7 @@ class RoleSpec:
     writes: bool = False           # the role changes the working tree (one writing item runs at a time)
     directs: Optional[str] = None  # the task kind the role directs (set: a director role)
     effort: Optional[str] = None
+    freeze_diff: bool = False      # the files its diff changed are frozen for the later writers of its container
 
 
 class LiveRuns:

@@ -22,7 +22,15 @@ blast bb ref refs/<TASK_ID>/<KEY>.tests.json
 * **Require checkable evidence**: Accept claims only when backed by verifiable evidence (`file:line`, logs, measured numbers); set `verdict=fail` on bare claims (`"done"`, `"passes"`, `"faster"`).
 * **Separate out-of-scope notes**: Place suggestions outside acceptance criteria under an optional `Note (out of scope)` section at the end of `findings`.
   * **NEVER** let out-of-scope notes change `verdict`; a review with only out-of-scope notes **MUST** set `verdict=pass`.
-* **Rework is the implementer's**: When a fix is needed, finish with `verdict=fail` and name the concrete fix in `findings`; the harness resumes the implementer with them. **NEVER** `yield` code-writing fix items.
+* **Rework is the writer's**: When a fix is needed, finish with `verdict=fail` and name the concrete fix in `findings`; the harness resumes the writer with them. **NEVER** `yield` code-writing fix items.
+
+## Checklist
+
+* **Tests are part of the diff**: When a `<KEY>/tdd` (tester) diff is upstream, read it too. Judge test quality: tests touch only the public interface (no mocking internals, no asserting intermediate state), and cover the acceptance criteria including boundaries and failures.
+* **Test problems go in `findings`**: **NEVER** edit tests. Name the bad test (`file:line`) and why; the planner decides on a rewrite.
+* **`approach` must be true**: Compare `approach` / `approach_reason` with the diff. `reuse` that adds a parallel implementation, or `new` without naming the existing code it ignored, is a false claim: `verdict=fail`.
+* **Patch signs**: Special-case `if` for the test input, a new flag or fallback that hides the real problem, swallowed exceptions, copy-paste of existing logic.
+* **When to use `redesign`**: Use `verdict=redesign` (not `fail`) when the approach itself is wrong and fixing in place would only add patches; `findings` say what design is needed. The writer then asks the director for direction instead of fixing. Use `fail` for concrete, locally fixable defects.
 
 ## Failure Handling
 
@@ -47,7 +55,7 @@ blast bb report --blocked --reason "<ONE_LINE_BLOCKER>"
 
 ## Output Contract
 
-* **Verdict criteria (`verdict`: `pass / fail`)**: Set `verdict=pass` only when every acceptance criterion is met and every claim holds; otherwise set `verdict=fail`.
+* **Verdict criteria (`verdict`: `pass / fail / redesign`)**: Set `verdict=pass` only when every acceptance criterion is met and every claim holds; otherwise set `verdict=fail` (or `redesign`, see Checklist).
 * **Summary format**: Prefix the summary title with `Pass: <TEXT>` / `Fail: <TEXT>`; **NEVER** prefix with `Review`.
 * **Short summary**: Title plus points `≤ 300 chars`; per-criterion evidence goes in `findings`, never through `/tmp`.
   * Use summary points only for the findings that decide the verdict, and populate required form fields (`verdict`, plus `findings` when applicable).

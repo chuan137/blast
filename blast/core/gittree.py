@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
-from typing import Dict, Optional
+from typing import Dict, List, Optional, Sequence
 
 _TIMEOUT = 20
 
@@ -41,3 +41,12 @@ def tree(cwd: str) -> Optional[str]:
         return out.strip() if out and out.strip() else None
     except Exception:
         return None
+
+
+def changed_paths(cwd: str, old_tree: str, new_tree: str, paths: Sequence[str]) -> List[str]:
+    """Which of ``paths`` differ between two tree ids (``git diff-tree``), in ``cwd``'s repository.
+    Empty when none does, or when git cannot tell (a tree that is not in the repository)."""
+    if not paths or old_tree == new_tree:
+        return []
+    out = _git(cwd, "diff-tree", "-r", "--name-only", "-z", "--no-renames", old_tree, new_tree, "--", *paths)
+    return [p for p in (out or "").split("\0") if p]

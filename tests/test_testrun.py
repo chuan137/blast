@@ -129,7 +129,7 @@ def test_report_autofills_tests_from_ref_and_explicit_values_win(env, monkeypatc
     cli, root, eng, key = env
     _stub(monkeypatch)
     assert cli("bb", "test", "run", "--cmd", "pytest -q", item=key)[0] == 0
-    code, _, err = cli("bb", "report", "--summary", "Done.", item=key)
+    code, _, err = cli("bb", "report", "--summary", "Done.", "--field", "approach=reuse", "--field", "approach_reason=fits", item=key)
     assert code in (0, None), err
     form = _report_form(eng, key)
     assert form["test_stats"] == "3 passed, 0 failed, 1 skipped, exit 0"
@@ -140,12 +140,12 @@ def test_report_explicit_tests_win_and_stale_tree_is_not_filled(env, monkeypatch
     cli, root, eng, key = env
     _stub(monkeypatch)
     cli("bb", "test", "run", "--cmd", "pytest -q", item=key)
-    cli("bb", "report", "--summary", "Done.", "--field", "tests=by hand", item=key)
+    cli("bb", "report", "--summary", "Done.", "--field", "tests=by hand", "--field", "approach=reuse", "--field", "approach_reason=fits", item=key)
     form = _report_form(eng, key)
     assert form["tests"] == "by hand" and form["test_stats"].startswith("3 passed")
     cli("bb", "add", "t1", "Impl2", "--role", "implementer")
     key2 = [k for k in items_of(eng.get_blackboard_state()["tasks"]["t1"]["entries"]) if k != key][0]
     cli("bb", "test", "run", "--cmd", "pytest -q", item=key2)
     (root / "a.txt").write_text("changed\n")  # the tree moved on after the run
-    cli("bb", "report", "--summary", "Done 2.", "--field", "tests=hand", item=key2)
+    cli("bb", "report", "--summary", "Done 2.", "--field", "tests=hand", "--field", "approach=reuse", "--field", "approach_reason=fits", item=key2)
     assert "test_stats" not in _report_form(eng, key2)

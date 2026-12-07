@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 CONFIG_FILE = "settings.json"
-ROLES = ("planner", "explorer", "implementer", "reviewer", "chair", "discussant")
+ROLES = ("planner", "explorer", "implementer", "tester", "reviewer", "chair", "discussant")
 
 DEFAULT_LANGUAGE = "en"
 EFFORTS = ("low", "medium", "high")

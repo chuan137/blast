@@ -437,7 +437,7 @@ def test_server_runs_every_role_unless_told_not_to():
 def test_server_default_models_follow_the_flags():
     from blast.dashboard import model_defaults
     specs = _server_specs()
-    assert model_defaults(specs) == {"planner": "opus", "explorer": "sonnet", "implementer": "sonnet", "reviewer": "opus", "chair": "opus", "discussant": "sonnet"}
+    assert model_defaults(specs) == {"planner": "opus", "explorer": "sonnet", "implementer": "sonnet", "tester": "haiku", "reviewer": "opus", "chair": "opus", "discussant": "sonnet"}
     specs = _server_specs("--no-implementer", "--reviewer-model", "haiku", "--explorer-model", "opus")
     assert model_defaults(specs) == {"planner": "opus", "explorer": "opus", "reviewer": "haiku", "chair": "opus", "discussant": "sonnet"}
     assert model_defaults(None) == {}
@@ -448,9 +448,9 @@ def test_server_runs_the_implementer_by_default():
     assert "implementer" not in _server_specs("--no-implementer")
     assert set(_server_specs("--implementer")) == set(_server_specs())  # accepted no-op
     specs = _server_specs("--implementer-model", "opus")
-    assert set(specs) == {"planner", "explorer", "reviewer", "implementer", "chair", "discussant"}
+    assert set(specs) == {"planner", "explorer", "reviewer", "implementer", "tester", "chair", "discussant"}
     assert specs["implementer"].model == "opus" and specs["implementer"].writes
-    assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer,implementer,reviewer"
+    assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer,implementer,tester,reviewer"
     assert "`implementer`" in flag(specs["planner"].command(ctx()), "--append-system-prompt")
 
 
@@ -461,7 +461,7 @@ def test_implementer_command_can_edit_and_runs_items_only():
             "title": "Fix it", "role": "implementer"}
     cmd = spec.command(ctx(role="implementer", work=work, item="fix"))
     assert cmd[:2] == ["claude", "-p"] and all(f in cmd for f in ISOLATION)
-    assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob,Edit,Write" and flag(cmd, "--permission-mode") == "dontAsk"
+    assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob,Edit,Write,Skill" and flag(cmd, "--permission-mode") == "dontAsk"
     allowed = cmd[cmd.index("--allowed-tools") + 1: cmd.index("--permission-mode")]
     assert allowed == IMPLEMENTER_ALLOWED and {"Edit", "Write"} <= set(allowed)
     system = flag(cmd, "--append-system-prompt")

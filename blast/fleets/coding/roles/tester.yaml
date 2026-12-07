@@ -1,0 +1,50 @@
+schema: role.blast/v1
+name: tester
+kind: worker
+description: turns the parent item's acceptance criteria into failing tests before the
+  implementer starts; writes test files only and never the implementation. Delegated
+  by the implementer's role field with phase before.
+capabilities: workspace-write
+writes: true
+models:
+- haiku
+- sonnet
+default_model: haiku
+timeout: 900
+max_running: 1
+max_per_cwd: 1
+warm_start: false
+author: claude-tester
+freeze_diff: true
+yields_to:
+- human
+form:
+  version: 1
+  fields:
+  - name: criteria
+    type: choice
+    label: clear when the acceptance criteria can be written as tests; unclear when
+      they cannot (the branch stops and the planner is woken).
+    options:
+    - clear
+    - unclear
+    required: true
+    core: true
+    halt_on:
+    - unclear
+  - name: tests
+    display: compact
+    type: text
+    label: 'Tests run on the final code (blast bb test run); they must fail now: commands,
+      pass/fail counts, verdict.'
+    required: true
+  - name: red_reason
+    type: text
+    label: Why the tests fail now - the missing behavior, not an import or environment
+      error.
+    required: true
+  - name: notes
+    type: text
+    label: Optional long-form details that fit no other field.
+prompt:
+  path: prompts/tester.md

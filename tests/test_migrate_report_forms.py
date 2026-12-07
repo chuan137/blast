@@ -93,7 +93,7 @@ def test_apply_migrates_open_tasks_only_and_the_result_loads(home):
     assert not any(f.is_union for r in fleet.roles.values() for f in r.form_fields)
     for role in migrate.ROLES:
         assert "notes" in [f.name for f in fleet.roles[role].form_fields]
-    assert [f.name for f in fleet.roles["implementer"].form_fields][-2:] == ["notes", "review"]
+    assert [f.name for f in fleet.roles["implementer"].form_fields][-3:] == ["notes", "tdd", "review"]
     assert fleet.roles["explorer"].prompt == current.roles["explorer"].prompt
     implementer = fleet.roles["implementer"].prompt
     assert implementer.startswith(OLD) and "blast bb report --form -" in implementer
