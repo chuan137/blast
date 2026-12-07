@@ -80,6 +80,8 @@ ROLE_NOTES = {
                 "tracked files. Fills `findings` with checkable evidence.",
     "implementer": "changes code in the working tree and runs tests/builds to verify; leaves changes uncommitted "
                    "(the harness records the diff). One writing item runs at a time on a task.",
+    "tester": "turns the acceptance criteria of the item it serves into failing tests before the implementer starts; "
+              "writes test files only, never the implementation.",
     "chair": "chairs a meeting: yields rounds of discussant items, reads their forms and reports the decision; "
              "never changes files.",
     "discussant": "takes part in one round of a meeting and fills its stance form; never changes files.",
@@ -324,7 +326,7 @@ def spec_from_role(
         name=role_def.name, author=role_def.author, command=worker_cmd, env=role_env,
         timeout=eff_timeout, max_running=eff_max_running, max_per_cwd=eff_max_per_cwd,
         resume=eff_resume, resume_within=eff_resume_within, model=eff_model,
-        writes=role_def.writes, effort=eff_effort, **kw,
+        writes=role_def.writes, effort=eff_effort, freeze_diff=role_def.freeze_diff, **kw,
     )
 
 

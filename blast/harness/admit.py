@@ -68,7 +68,8 @@ def role_traits(specs: Mapping[str, Any]) -> Dict[str, RoleTraits]:
     """The role -> RoleTraits mapping core's ``validate_add`` / ``report_item`` take, from a
     mapping of RoleSpecs (``writes``, ``directs``, ``model``). ``human`` is always included:
     not a director, not a writer."""
-    out = {name: RoleTraits(directs=getattr(spec, "directs", None), writes=bool(getattr(spec, "writes", False)))
+    out = {name: RoleTraits(directs=getattr(spec, "directs", None), writes=bool(getattr(spec, "writes", False)),
+                           freeze_diff=bool(getattr(spec, "freeze_diff", False)))
            for name, spec in specs.items()}
     out.setdefault(HUMAN_ROLE, RoleTraits())
     return out

@@ -33,6 +33,7 @@ EOF
 
 * **Delegate or ask first**: Use `blast bb yield` for missing sub-work of a role you may yield to (your own by default; a fleet's `yields_to` may differ) and `blast bb ask` when a person's decision or input is needed to complete your own form; prefer `ask` over `--blocked`.
   * **NEVER** cross-role `yield` code-writing items when your role only reads, measures, or reviews; report your findings (or a failing verdict) and let the director route the fix.
+  * A writing role whose `yields_to` includes `planner` can `yield` a sub-item with `"role": "planner"` to ask for design guidance: no run starts, the planner is woken, and this session resumes with its answer.
 * **Report blocked (`report --blocked`)**: Run `--blocked` only when missing prerequisites, broken environments, or evidence prove the goal cannot be met and neither `yield` nor `ask` resolves it.
 
 ```bash

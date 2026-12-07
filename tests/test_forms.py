@@ -44,13 +44,13 @@ def test_field_round_trips_through_a_dict_with_only_non_defaults():
 
 
 def test_builtin_templates_hold_role_fields_only():
-    assert set(BUILTIN_TEMPLATES) == {"planner", "explorer", "implementer", "reviewer", "chair", "discussant", "human"}
+    assert set(BUILTIN_TEMPLATES) == {"planner", "explorer", "implementer", "tester", "reviewer", "chair", "discussant", "human"}
     for t in BUILTIN_TEMPLATES.values():
         assert t.version == 1 and not set(RESERVED_FIELDS) & {f.name for f in t.fields}
     assert BUILTIN_TEMPLATES["planner"].fields[1:] == SHARED_FIELDS and BUILTIN_TEMPLATES["human"].fields == ()
     assert BUILTIN_TEMPLATES["planner"].fields[0].name == "notes"
     assert BUILTIN_TEMPLATES["reviewer"].id == "reviewer@1"
-    assert BUILTIN_TEMPLATES["reviewer"].field("verdict").options == ("pass", "fail")
+    assert BUILTIN_TEMPLATES["reviewer"].field("verdict").options == ("pass", "fail", "redesign")
     assert BUILTIN_TEMPLATES["explorer"].field("findings").required
     assert BUILTIN_TEMPLATES["implementer"].field("pr").kind == "pr"
 
@@ -103,11 +103,11 @@ def test_diff_template_records_added_removed_and_changed_fields():
 def test_diff_accepts_plain_dicts_and_tracks_options():
     base = BUILTIN_TEMPLATES["reviewer"]
     custom = [f.to_dict() for f in base.fields]
-    custom[[f["name"] for f in custom].index("verdict")]["options"] = ["pass", "fail", "partial"]
+    custom[[f["name"] for f in custom].index("verdict")]["options"] = ["pass", "fail", "redesign", "partial"]
     d = diff_template(base, custom)
-    assert d == {"changed": {"verdict": {"options": [("pass", "fail"), ("pass", "fail", "partial")]}}}
+    assert d == {"changed": {"verdict": {"options": [("pass", "fail", "redesign"), ("pass", "fail", "redesign", "partial")]}}}
     assert apply_template_diff(base, d)[[f.name for f in base.fields].index("verdict")].options == (
-        "pass", "fail", "partial")
+        "pass", "fail", "redesign", "partial")
 
 
 def test_form_doc_takes_each_section_as_written():
@@ -444,7 +444,7 @@ def test_builtin_templates_are_the_coding_fleets():
     fleet = builtin_coding_fleet()
     assert SHARED_FIELDS == fleet.shared_fields
     assert BUILTIN_TEMPLATES == fleet.templates()  # Field equality covers halt_on
-    assert BUILTIN_TEMPLATES["reviewer"].field("verdict").halt_on == ("fail",)
+    assert BUILTIN_TEMPLATES["reviewer"].field("verdict").halt_on == ("fail", "redesign")
     assert BUILTIN_TEMPLATES["explorer"].field("recommendation") is None
 
 

@@ -115,7 +115,7 @@ class FakeRunner:
         if self.report and assignment.item is not None and not comment:
             form = {"findings": "Done."} if spec.name == EXPLORER else (
                 {"verdict": "pass"} if spec.name == REVIEWER else (
-                    {"tests": "pytest: 1 passed"} if spec.name == IMPLEMENTER else None))
+                    {"tests": "pytest: 1 passed", "approach": "reuse", "approach_reason": "fits"} if spec.name == IMPLEMENTER else None))
             eng.report_item(assignment.task, assignment.item, "Done.", roles=ROLES, author=spec.author, form=form)
         eng.finish_run(assignment.task, started["id"], self.outcome, session_id=started["session_id"],
                        cost_usd=0.5 if comment else None)

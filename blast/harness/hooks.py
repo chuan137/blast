@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from ..agents import EXPLORER, PLANNER
 from ..agents.traits import default_role_traits
-from ..core import BlastEngine
+from ..core import BlastEngine, delegation, gittree
 from ..core.forms import RESERVED_FIELDS
 from ..core.items import HUMAN_ROLE, RoleTraits, blocked_delegates, folded, in_comment_turn, item_schema, items_of, stored_state, waits_how
 
@@ -50,6 +50,22 @@ def _report_command(item: Any, templates: Optional[Mapping[str, Any]] = None) ->
                                   if f.fill == "agent" and f.required and f.name not in RESERVED_FIELDS]))
 
 
+def _frozen_note(t: Dict[str, Any], key: str, roles: Mapping[str, RoleTraits]) -> str:
+    """A reminder when the item's working tree changed a file a ``freeze_diff`` item froze: its REPORT
+    would be refused (``BlackboardMixin._check_frozen``)."""
+    try:
+        items, entries = folded(t), t.get("entries") or []
+        if not delegation.frozen_for(items, entries, key, roles):
+            return ""
+        _, started = delegation.run_start(entries, key)
+        cwd = (started or {}).get("cwd")
+        cur = gittree.tree(cwd) if cwd and os.path.isdir(cwd) else None
+        changes = delegation.frozen_changes(items, entries, key, roles, cur, cwd)
+        return "\n" + delegation.frozen_message(key, changes) if changes else ""
+    except Exception:  # noqa: BLE001 - a hint only
+        return ""
+
+
 def item_owed(t: Dict[str, Any], task: str, key: str,
               roles: Optional[Mapping[str, RoleTraits]] = None,
               templates: Optional[Mapping[str, Any]] = None) -> Optional[str]:
@@ -75,7 +91,8 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
         ends = ("the report below when its success criterion is met (the diff is recorded for you), or "
                 "`blast bb yield` (or `blast bb ask \"...\"` for a person) when the form needs other results first, or "
                 "`blast bb report --blocked --reason \"...\"` when it cannot be met.\n" + _report_command(item, templates))
-        return f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}"
+        return (f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}"
+                + _frozen_note(t, key, roles if roles is not None else default_role_traits()))
     return f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}."
 
 

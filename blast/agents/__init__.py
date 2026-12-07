@@ -18,6 +18,7 @@ IMPLEMENTER = "implementer"
 PLANNER = "planner"
 REVIEWER = "reviewer"
 REVIEWER_AUTHOR = "claude-reviewer"
+TESTER = "tester"
 
 __all__ = [
     "CHAIR",
@@ -27,6 +28,7 @@ __all__ = [
     "PLANNER",
     "REVIEWER",
     "REVIEWER_AUTHOR",
+    "TESTER",
     "LiveRuns",
     "RoleSpec",
     "RunContext",

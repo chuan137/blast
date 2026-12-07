@@ -78,6 +78,11 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     handoff = handoff_return(task, item.key)
     served = (woken.get("delegated_for") or {}).get("item")
     upstream = _served_items(task, served, reports) if served else list(item.after)
+    if served:  # t112: the reviewer sees the tests too: the tester's diff is not in the implementer's own
+        upstream = list(dict.fromkeys(_before_delegates(task, upstream or [served]) + upstream))
+    before = [{**report(v["item"]), "files": list((gits.get(v["item"]) or {}).get("files") or [])}
+              for v in (woken.get("form_values") or {}).values()
+              if isinstance(v, Mapping) and v.get("phase") == "before" and v.get("item")]  # t112: tester's report
     items = []
     for key, it in items_of(entries).items():
         state = item_state(task, key, running)
@@ -98,6 +103,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,
             **({"why": dict(wake)} if wake else {}),
             "after": [report(k) for k in upstream],
+            "before": before,
             "handoff": handoff, "delegated": served,
             "task": {"title": task.get("title"), "goal": task.get("goal"),
                      "constraints": list(task.get("constraints") or []),
@@ -134,6 +140,18 @@ def _yield_info(task: Mapping[str, Any], key: str, yielded: Mapping[str, Any]) -
                        "choices": {f.name: list(f.options) for f in schema if f.options}}
     omitted = any(it.parent == key and k not in yielded and k not in delegates for k, it in items.items())
     return {"id": rec.get("id"), "children": children, "omitted": omitted}
+
+
+def _before_delegates(task: Mapping[str, Any], keys: Iterable[str]) -> List[str]:
+    """The delegates (``phase: before``, the tester) that settled for the items ``keys``, which have reported."""
+    items, reported = folded(task), {r.get("item") for r in task.get("entries") or [] if r.get("action") == REPORT}
+    out: List[str] = []
+    for k in keys:
+        for v in ((items.get(k) or {}).get("form_values") or {}).values():
+            if (isinstance(v, Mapping) and v.get("phase") == "before" and v.get("item") in reported
+                    and v["item"] not in out):
+                out.append(v["item"])
+    return out
 
 
 def _served_items(task: Mapping[str, Any], served: str, reports: Mapping[str, Any]) -> List[str]:
@@ -676,6 +694,19 @@ def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[s
             [xml_section("form_outputs", outputs)] if outputs else [])
 
 
+def before_lines(before: Any) -> List[str]:
+    """What the delegates a ``phase: before`` role field settled reported (the tester): their report as
+    ``after_lines`` shows one, then the files they changed, which the item must not change."""
+    before = thaw(before) or []
+    out = ["Delegates that ran before your first turn (their files are frozen: you may not change them):"]
+    for b in before:
+        out.append(f"- `{b.get('item')}` ({'REPORT ' + b['report'] if b.get('report') else 'no REPORT'}):")
+        out += step_output_lines(b)
+        files = b.get("files") or []
+        out.append(f"    files: {', '.join(files) if files else '(none)'}")
+    return out
+
+
 def handoff_lines(handoff: Any, after: Any, delegated: Any) -> List[str]:
     """What a delegation hands the run (``core.items.handoff_return``): for the item served, its
     delegate's halting verdict (or that the delegate blocked); for a delegate, the new report and
@@ -733,6 +764,8 @@ def worker_prompt(ctx: RunContext) -> str:
     inputs, outputs = _form_blocks(work)
     blocks += inputs
     blocks.append(xml_section("upstream_reports", after_lines(work.get("after")), untrusted=True))
+    if work.get("before"):
+        blocks.append(xml_section("before_reports", before_lines(work.get("before")), untrusted=True))
     blocks += outputs
     guidance = retry_lines(work.get("retry_note"))
     if guidance:
@@ -757,6 +790,7 @@ _WHY = {
     "over_budget": "The task has spent its budget.",
     "route_stop": "A step stopped (blocked, a failed review or an empty next, below) while other items still run.",
     "thread_reply": "A person replied inside a thread (below); answer them there.",
+    "guidance": "A worker yielded to you for design guidance (below) and waits, keeping its session.",
 }
 
 _REPORT = {
@@ -773,6 +807,11 @@ _REPORT = {
     "route_stop": ("Route only the stopped thread: add its next steps with `--items` under the same `parent`, "
                    "`--retry KEY` a blocked item, or post a summary-only REPORT that ends your turn while the other "
                    "items run. That REPORT does not hold a blocked item: every one you do not retry is dropped with its dependants."),
+    "guidance": ("Answer with one REPORT: `blast bb report --summary \"...\" --answer <REQUEST_KEY>` (repeat `--answer` for "
+                 "several requests; long text in `notes`). The summary says clearly either **continue** (and the direction: "
+                 "a direction or a plan, never the patch itself) or **stop and report** (the worker then reports `--blocked` "
+                 "with how far it got, and you are woken to re-plan). Do not drop a worker that waits for an answer. "
+                 "Your REPORT ends the turn."),
     "thread_reply": ("Answer the person in the thread: a summary-only REPORT is valid. Steps you add for it take "
                      "`parent` = the thread's key, so they stay in that thread. Do not `--close` unless asked."),
 }
@@ -1015,6 +1054,10 @@ def director_prompt(ctx: RunContext) -> str:
     if blocked:
         wake_lines.append("Blocked items:")
         wake_lines += [f"- `{b.get('key')}` ({b.get('role')}): {b.get('reason') or 'no reason given'}" for b in blocked]
+    guides = why.get("guides") or []
+    if guides:
+        wake_lines.append("Requests for guidance (answer with `blast bb report --answer KEY`):")
+        wake_lines += [f"- `{g.get('key')}` from `{g.get('parent')}`: {g.get('title') or '(no title)'}" for g in guides]
     dead = why.get("dead_ends") or []
     if dead:
         wake_lines.append("Stopped routes (no next step): " + ", ".join(f"`{k}`" for k in dead))
@@ -1038,6 +1081,9 @@ def director_prompt(ctx: RunContext) -> str:
     inputs, outputs = _form_blocks(work, document=False)
     blocks += inputs + outputs
     required = _FINAL if final else _REPORT.get(kind, _REPORT["drained"])
+    if guides and not final and kind != "guidance":
+        required += (" This wake also carries requests for guidance: answer them in your REPORT with `--answer <REQUEST_KEY>` "
+                     "(the summary says continue + direction, or stop and report); do not drop a worker that waits for an answer.")
     return read_prompt("planner", "plan_task.md").format(
         task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n\n".join(blocks), required=required)
 

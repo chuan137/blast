@@ -158,6 +158,7 @@ class StepRole:
     """A worker role an item may name: which models it may run on, and whether it writes."""
     models: Tuple[str, ...]
     writes: bool  # implementer writes the working tree; explorer and reviewer must not
+    freeze_diff: bool = False  # see ``RoleTraits.freeze_diff``
 
 
 # "codex" (and "codex:<model>", see ``model_allowed``) runs on CodexRuntime, in its read-only sandbox
@@ -165,6 +166,7 @@ class StepRole:
 DEFAULT_STEP_ROLES: Dict[str, StepRole] = {
     "explorer": StepRole(models=("haiku", "sonnet", "opus", "codex"), writes=False),
     "implementer": StepRole(models=("sonnet", "opus"), writes=True),
+    "tester": StepRole(models=("haiku", "sonnet"), writes=True, freeze_diff=True),
     "reviewer": StepRole(models=("haiku", "sonnet", "opus", "codex", "copilot"), writes=False),
     "chair": StepRole(models=("sonnet", "opus", "codex"), writes=False),
     "discussant": StepRole(models=("haiku", "sonnet", "opus", "codex"), writes=False),
@@ -228,6 +230,23 @@ def is_director_item(item: Any, director_roles: Iterable[str] = DIRECTOR_ROLES) 
     role whose key is the role itself (``planner``), not a per-wake planner step."""
     get = item.get if isinstance(item, Mapping) else lambda k: getattr(item, k, None)
     return get("role") in director_roles and get("key") == get("role")
+
+
+def is_guide_item(items: Mapping[str, Any], item: Any,
+                  director_roles: Iterable[str] = DIRECTOR_ROLES) -> bool:
+    """Whether ``item`` (an ``Item`` or its dict) is a *guide request*: a yield child with a director
+    role (``planner``) under a parent that has a worker role (an implementer asking the planner for
+    direction). No agent runs it: it wakes the existing director, which answers with a REPORT on it.
+    A planner step of the route (parent ``None`` or a role-less container) is not one, whatever its key."""
+    get = (lambda i, k: i.get(k)) if isinstance(item, Mapping) else (lambda i, k: getattr(i, k, None))
+    roles = tuple(director_roles)
+    if get(item, "role") not in roles:
+        return False
+    parent = items.get(get(item, "parent")) if get(item, "parent") else None
+    if parent is None:
+        return False
+    prole = parent.get("role") if isinstance(parent, Mapping) else getattr(parent, "role", None)
+    return bool(prole) and prole not in roles and prole != HUMAN_ROLE
 
 
 def is_planned_item(items: Mapping[str, Any], item: Any,
@@ -356,6 +375,7 @@ class RoleTraits:
     writes: bool = False
     models: Optional[FrozenSet[str]] = None  # None: any model
     yields_to: Optional[Tuple[str, ...]] = None  # roles its yield children may have; None: any
+    freeze_diff: bool = False  # the files its recorded diff changed are frozen for the later writers of its container
 
 
 @dataclass(frozen=True)
@@ -1043,6 +1063,8 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
             new["result"] = new["block"] = new["reply"] = None
             new["delegated_for"] = dict(event["delegated_for"])
             new["rounds"], new["handoff"] = event.get("rounds"), event.get("handoff")
+        elif event.get("before"):  # a phase: before field parks the item until its delegate settles
+            new["delegating"], new["form_values"] = rid, event.get("form")
     elif act == RETRY:
         if event.get("comment"):  # the failed comment turn is due again; nothing else moves
             new["comment_failed"] = new["comment_seen"] = None
@@ -1269,6 +1291,8 @@ class _Board:
             return False  # the delegate waits for the run it serves to end (its diff is recorded then)
         if it.get("delegating") and not blocked_delegates(self.items, it.get("key")):
             return False
+        if is_guide_item(self.items, it, self.director_roles):
+            return False  # a request to the planner: it is woken, not run (answered by its REPORT)
         return ((self._deps_done(it) and it.get("role") != HUMAN_ROLE and not self.held)
                 and (self._children_settled(it) or self._person_spoke(it)))
 
@@ -1738,7 +1762,7 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
     states = {k: stored_state(v) for k, v in folded(task).items()}
     new: Dict[str, Item] = {}
     for it in items:
-        _check_item(it, roles, from_handler)
+        _check_item(it, roles, from_handler, guide=yielding and _guide_ask(it, creator, roles))
         old = board.get(it.key)
         if old is not None and (old == it or old == bind_form(it, templates)
                                 or old == bind_form(it, templates, form_values(old))):
@@ -1792,8 +1816,11 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
     deepest = max((depth_of(parents, k) for k in new), default=0)
     if deepest > limits.depth:
         raise ItemRejected(f"items nest at most {limits.depth} deep")
+    d_roles = [r for r, tr in roles.items() if tr.directs]
+
     def is_director(it: Item) -> bool:
-        return bool(it.role and roles[it.role].directs)
+        # a guide request (a director-role yield child of a worker) is no director item: it runs nothing
+        return bool(it.role and roles[it.role].directs) and not is_guide_item(every, it, d_roles)
     if len(board) + len(new) > limits.items:
         raise ItemRejected(f"a task holds at most {limits.items} items")
     directors = sum(1 for it in board.values() if it.role in roles and is_director(it))
@@ -1803,7 +1830,15 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
     return list(new.values())
 
 
-def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool) -> None:
+def _guide_ask(it: Item, creator: Optional[Item], roles: Mapping[str, RoleTraits]) -> bool:
+    """``it`` (a child of a yield) is a request to a director from the worker ``creator``: the one
+    place a non-handler may add a director-role item (``is_guide_item`` reads it back off the board)."""
+    ct = roles.get(creator.role) if creator is not None and creator.role else None
+    return bool(it.role) and bool((roles.get(it.role) or RoleTraits()).directs) and ct is not None \
+        and not ct.directs and creator.role != HUMAN_ROLE
+
+
+def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool, guide: bool = False) -> None:
     if not isinstance(it.key, str) or not it.key:
         raise ItemRejected("item key must be a non-empty string")
     if ":" in it.key:
@@ -1820,7 +1855,7 @@ def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool) -
         raise ItemRejected(f"item {it.key!r} has unknown role {it.role!r}")
     if it.model is not None:
         raise ItemRejected("configure role models in project settings")
-    if traits.directs and not from_handler:
+    if traits.directs and not from_handler and not guide:
         raise ItemRejected(f"item {it.key!r}: only the task handler may add {it.role!r} (a director role)")
     if isinstance(it.max_attempts, bool) or not isinstance(it.max_attempts, int) or it.max_attempts < 1:
         raise ItemRejected(f"item {it.key!r}: max_attempts must be a positive integer")
@@ -1873,7 +1908,7 @@ __all__ = [
     "DEFAULT_STEP_ROLES", "DROP", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "REPORT", "RETRY",
     "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "halts", "is_halted", "route_targets", "unreachable_staged", "held", "idle", "is_runnable_task", "is_directed_task",
-    "consecutive_auto_wakes", "drained_waiting", "is_planned_item", "is_sub_item", "report_origin", "is_director_item", "DIRECTOR_ROLES", "WAKE", "blocked_by_tasks",
+    "consecutive_auto_wakes", "drained_waiting", "is_guide_item", "is_planned_item", "is_sub_item", "report_origin", "is_director_item", "DIRECTOR_ROLES", "WAKE", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
     "open_reply", "bind_form", "item_schema", "approval_values", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",
     "blocked_items", "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",

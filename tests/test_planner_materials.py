@@ -58,7 +58,7 @@ def rep(e, item, summary, **kw):
     if item == "audit":
         kw.setdefault("form", {"findings": "ok"})
     if item == "impl":
-        kw.setdefault("form", {"tests": "pytest: ok"})
+        kw.setdefault("form", {"tests": "pytest: ok", "approach": "reuse", "approach_reason": "fits"})
     return e.report_item("t1", item, summary, roles=ROLES, **kw)
 
 
@@ -80,7 +80,7 @@ def test_latest_report_wins_and_form_file_and_diff_index_are_inlined(e):
     FILES["refs/t1/audit.md"] = "# Findings\nthe cache is fine\n"
     rep(e, "audit", "New verdict: keep.", 
                   refs=[{"type": "file", "value": "refs/t1/audit.md"}], form={"findings": "refs/t1/audit.md"})
-    rep(e, "impl", "Swapped.", form={"tests": "pytest: 3 passed"})
+    rep(e, "impl", "Swapped.", form={"tests": "pytest: 3 passed", "approach": "reuse", "approach_reason": "fits"})
     out, _ = _prompt(e, {"kind": "drained"}, extra_entries=_run(1, "impl", GIT))
     sec = out[out.index("<decision_materials"):out.index("</decision_materials>")]
     assert "New verdict: keep." in sec and "Old verdict." not in sec

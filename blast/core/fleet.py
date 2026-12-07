@@ -59,7 +59,7 @@ _KNOWN_ROLE_KEYS = frozenset({
     "name", "extends", "replace", "kind", "can_direct", "plannable", "description", "capabilities",
     "writes", "tools", "allowed", "models", "default_model", "effort", "timeout",
     "max_running", "max_per_cwd", "resume", "resume_within", "directs", "author",
-    "form", "yields_to",
+    "form", "yields_to", "freeze_diff",
 })
 _KNOWN_FLEET_KEYS = frozenset({
     "schema", "name", "version", "description", "extends", "director", "roles",
@@ -98,6 +98,7 @@ class RoleDef:
     resume_within: Optional[float] = None
     directs: Optional[str] = None             # "planned" for kind == "director", else None
     author: str = ""
+    freeze_diff: bool = False                 # its recorded diff's files are frozen for the later writers of its container
     form_version: int = 1
     form_fields: Tuple[Field, ...] = ()
     prompt: str = ""
@@ -161,7 +162,7 @@ class RoleDef:
         return Template(self.name, self.form_version, self.form_fields)
 
     def to_step_role(self) -> StepRole:
-        return StepRole(models=self.models, writes=self.writes)
+        return StepRole(models=self.models, writes=self.writes, freeze_diff=self.freeze_diff)
 
     def to_traits(self) -> RoleTraits:
         return RoleTraits(
@@ -169,6 +170,7 @@ class RoleDef:
             writes=self.writes,
             models=frozenset(self.models) if self.kind == "worker" else None,
             yields_to=self.yields_to,
+            freeze_diff=self.freeze_diff,
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -188,6 +190,7 @@ class RoleDef:
             "resume": self.resume,
             "resume_within": self.resume_within,
             "author": self.author,
+            "freeze_diff": self.freeze_diff,
             "yields_to": list(self.yields_to) if self.yields_to is not None else None,
             "form": {
                 "id": self.to_template().id,
@@ -254,7 +257,8 @@ class FleetDef:
             if r.kind == "director":
                 out[name] = RoleTraits(directs=r.directs or "planned", yields_to=r.yields_to)
             elif keep is None or name in keep:
-                out[name] = RoleTraits(writes=r.writes, models=frozenset(r.models), yields_to=r.yields_to)
+                out[name] = RoleTraits(writes=r.writes, models=frozenset(r.models), yields_to=r.yields_to,
+                                       freeze_diff=r.freeze_diff)
         out[HUMAN_ROLE] = RoleTraits()
         return out
 
@@ -321,6 +325,7 @@ def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
         "resume": role.resume,
         "resume_within": role.resume_within,
         "directs": role.directs,
+        "freeze_diff": role.freeze_diff,
         "author": role.author,
         "form_version": role.form_version,
         "form_fields": [field.to_dict() for field in role.form_fields],
@@ -396,6 +401,7 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
                 resume_within=value.get("resume_within"),
                 yields_to=tuple(value["yields_to"]) if value.get("yields_to") is not None else None,
                 directs=value.get("directs"),
+                freeze_diff=bool(value.get("freeze_diff", False)),
                 author=value["author"],
                 form_version=value["form_version"],
                 form_fields=tuple(Field.from_dict(field) for field in form_fields),
@@ -652,6 +658,10 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     author = str(meta["author"]).strip() if "author" in meta and meta["author"] else (
         inherit.author if (inherit is not None and inherit.name == name) else f"claude-{name}")
 
+    freeze_diff = meta["freeze_diff"] if "freeze_diff" in meta else (inherit.freeze_diff if inherit else False)
+    if not isinstance(freeze_diff, bool):
+        raise FleetError(f"{source}: role {name!r}: freeze_diff must be true or false")
+
     if "yields_to" in meta:
         yields_to = _parse_str_tuple(meta["yields_to"], f"{source}: yields_to") or ()
     elif inherit is not None and inherit.yields_to not in (None, (inherit.name, HUMAN_ROLE)):
@@ -693,6 +703,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         resume_within=resume_within,
         yields_to=yields_to,
         directs=directs,
+        freeze_diff=freeze_diff,
         author=author,
         form_version=form_version,
         form_fields=form_fields,

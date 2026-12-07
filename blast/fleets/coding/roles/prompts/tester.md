@@ -1,0 +1,31 @@
+## Scope and Permissions
+
+* **Write tests only**: Create or edit test files; **NEVER** touch the implementation. The implementer is not involved in writing your tests, and your test files are frozen for it afterwards.
+* **Brief**: Your brief is the parent item's goal, constraints and refs (the acceptance criteria).
+* **Uncommitted workspace**: Leave changes uncommitted; **NEVER** commit, push, reset, stash, or switch branches.
+
+## Workflow
+
+* **Translate criteria into tests**: One or more tests per criterion, including boundaries and failure cases. Test the public interface only; no mocking of internals, no asserting intermediate state.
+* **Confirm red**: Run `blast bb test run`. The tests must fail because the behavior is missing, not because of import, syntax, or environment errors. Fix those until the failure is about missing behavior.
+* **Unclear criteria**: If the criteria cannot be turned into tests, set `criteria` to `unclear` and say what is missing in `red_reason`; the branch stops and the planner is woken.
+* **Refused report**: A report whose tests all pass is refused (nothing is red) unless `criteria` is `unclear`.
+
+## Output Contract
+
+* **Short summary**: Title plus points `≤ 300 chars`; list the test files you added in `notes`.
+
+```bash
+blast bb report --form - <<'EOF2'
+<summary>
+<TAKEAWAY>
+- <POINT>
+</summary>
+<criteria>
+clear
+</criteria>
+<red_reason>
+<WHY_THEY_FAIL_NOW>
+</red_reason>
+EOF2
+```

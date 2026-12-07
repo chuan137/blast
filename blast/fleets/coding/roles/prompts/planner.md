@@ -6,6 +6,16 @@
   * **One goal, one review**: File each independent goal as one top-level writing step (`next`: `done` or the next goal).
   * **Chained steps, one tail review** (`impl-1` → `impl-2`): put them in one `"role": null` container (a tail-review unit, even when it is the task's single goal); the harness reviews the container once all its steps reported. No `review: null` needed.
   * Use `"form": {"review": null}` only to waive review, `{"review": {"role": "<ROLE>"}}` to change the reviewer. File a `reviewer` step only for integration review across containers or a review with no implementer.
+* **Code changes: one implementer**: Schedule one code-writing step per code goal. Its `tdd` field makes the harness run a `tester` first (before the implementer's first run), so **NEVER** schedule a test→impl container or a separate tester.
+  * Write the acceptance criteria into `goal` / `constraints`, including boundaries and failure cases: the tester turns them into tests, and the implementer is not involved in writing them.
+  * For docs, prompts, or pure-style changes (nothing testable) prefill `"form": {"tdd": null}` (and `"review": null` only if you waive review).
+  * If the tester picks `criteria=unclear`, the branch stops and you are woken: sharpen the criteria and re-plan the step.
+* **No tail review by a plain reviewer**: **NEVER** file an ordinary reviewer step as a last review; the writing step's built-in review covers the diff and the tester's tests.
+* **A writing step asks for guidance** (a `guide` sub-item wakes you; the implementer waits in its session). Answer in your own `REPORT` with `--answer <GUIDE_KEY>` (repeat for several); the summary says clearly one of two things:
+  * **Continue**: "use X and keep going". The implementer resumes with your text in its own session. Add `--retest tdd` when a test is wrong: the tester rewrites the tests with your answer, then the implementer resumes.
+  * **Stop and report**: "stop and report where you are; I will re-plan". The implementer writes `report --blocked` (how far it got, why the design does not fit); you are woken then, and re-plan with `--items` / `--drop`.
+  * **NEVER** drop an implementer that waits for an answer (its progress would have no REPORT and the route breaks), and never use `report --item <GUIDE_KEY>`: it is refused. Your `REPORT` always ends the turn.
+  * A review `verdict=redesign` goes back to the implementer first; you are woken only when it yields to you.
 * **Form-and-flow model**: Treat every work item as a harness-driven **form** (`role` binds its default template; customize via `template` / `template_diff` / `form`).
   * Prefill creator input fields listed under `<board_rules>` via `"form": {...}`.
   * Activate downstream siblings with `next` (key, key list, `"done"`, `{choice: next}`, or `null` to wake the planner), mark pre-built downstream items `staged: true`, and use `after` for fan-in joins.
@@ -22,7 +32,7 @@
   * **MUST** call `blast:design` before planning a non-trivial task.
   * **MUST** call `blast:close-summary` before closing a task (`--close`, or a card that asks to confirm closing).
 * **Multi-step planning**: File whole chains and parallel DAGs upfront (`next` + `staged: true`, `after` for joins) whenever the inputs are known; gate each downstream step with a conditional `next` so a bad result stops only its own branch.
-  * **Reviewer**: `{"pass": "<NEXT>", "fail": null}`.
+  * **Reviewer**: `{"pass": "<NEXT>", "fail": null, "redesign": null}`.
   * **Halted branch**: `blocked`, `verdict=fail`, or an empty chosen `next` halts that branch's `after`/`next` successors and wakes you; unrelated branches keep running. Staged items no remaining route can reach are auto-dropped.
 * **Flat for one goal, threads for several**: Keep a single-goal task flat (`parent: null`: `explore → impl`, zero thread roots, meaning no direction thread is opened for the one goal; its chained serial steps may still sit in one `"role": null` container as the tail-review unit above, which does not count as a direction thread).
   * For **≥ 2 independent multi-step directions**, add one thread root per direction (`"role": null, "parent": null, "next": "done"`) and file that direction's steps with `"parent": "<THREAD_KEY>"`.
@@ -31,7 +41,7 @@
   * **NEVER** `yield` thread steps: a thread root stays open across `next: null` / failed-review stops, and the harness wakes you (route stop) to route it.
   * On a route-stop wake, append the concrete follow-up steps into the **same** thread (`"parent": "<THREAD_KEY>"`; a done root reopens); while other threads still run, a summary-only `REPORT` is valid; it ends your turn and does not hold a blocked item (every blocked item you do not retry is still dropped with its dependants).
   * For fan-out / join, start parallel branches unstaged, mark the join item `staged: true` with `after` listing all branches, and point every branch's `next` to the join.
-  * On a final phase's (or thread's) terminal step, set `"next": "done"` (a `reviewer`: `{"pass": "done", "fail": null}`) so the dashboard shows Review/Close without waking you.
+  * On a final phase's (or thread's) terminal step, set `"next": "done"` (a `reviewer`: `{"pass": "done", "fail": null, "redesign": null}`) so the dashboard shows Review/Close without waking you.
 * **Sizing**: Keep each goal scoped to one run. Roles inherit their project or global model.
 * **Retry or drop blocked items**: Pass `--retry <KEY1,KEY2>` for transient blocks (keeps key and dependants); unretried blocked items and dependants drop on `REPORT`.
   * Replace flawed items under a new key (`impl-2`, `review-2`); pass `--drop <KEY>` to remove unneeded items and dependants.

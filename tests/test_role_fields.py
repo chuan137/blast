@@ -305,3 +305,105 @@ def test_a_persons_long_answer_is_saved_too(engine):
     add(engine, Item(key="q", title="Which port?", role="human", form={"fields": [{"name": "why", "fill": "person"}]}))
     engine.report_item("t1", "q", "answered", roles=ROLES, form={"why": "w" * 301}, author="human")
     assert fit(engine, "q")["form_values"]["why"]["value"] == "refs/t1/q-1-why.md"
+
+
+def test_a_redesign_verdict_resumes_the_implementer_with_findings_and_does_not_wake_the_planner(engine, repo):
+    add(engine, Item(key="impl", title="do impl", role="implementer", next="done",
+                     form={"fields": [{"name": "tests", "required": True}, REVIEW]}))
+    change(engine, "impl", repo, "1\n")
+    # the reviewer's own schema (reviewer.yaml): redesign is an option and halts like fail
+    from blast.core.forms import BUILTIN_TEMPLATES
+    verdict = BUILTIN_TEMPLATES["reviewer"].field("verdict")
+    assert "redesign" in verdict.options and set(verdict.halt_on) == {"fail", "redesign"}
+    first = review(engine, "impl/review", repo, {"verdict": "redesign", "findings": "wrong layer"})
+    assert item_state(t(engine), "impl") == "ready" and fit(engine, "impl")["handoff"] == first
+    assert handoff_return(t(engine), "impl")["impl/review"]["form"] == {
+        "lang": "en", "output_lang": "en", "verdict": "redesign", "findings": "wrong layer"} or \
+        handoff_return(t(engine), "impl")["impl/review"]["form"]["findings"] == "wrong layer"
+    assert not wakes(engine)
+
+
+def test_an_implementer_report_needs_a_valid_approach_and_a_reason():
+    from blast.core.forms import BUILTIN_TEMPLATES, validate_form
+    tpl = BUILTIN_TEMPLATES["implementer"]
+    assert tpl.field("approach").options == ("reuse", "extend", "new")
+    assert tpl.field("approach").required and tpl.field("approach_reason").required
+    base = {"tests": "ok", "output_lang": "en"}
+    good = {**base, "approach": "reuse", "approach_reason": "existing helper fits"}
+    validate_form(tpl.fields, good, filler="agent")
+    for bad in (base, {**good, "approach": "rewrite"}, {k: v for k, v in good.items() if k != "approach_reason"}):
+        with pytest.raises(FormRejected):
+            validate_form(tpl.fields, bad, filler="agent")
+
+
+# -- phase: before / on_halt: stop (generic role-field attributes) ---------------------------
+
+PRE = {"name": "pre", "type": "role", "role": "reviewer", "phase": "before", "on_halt": "stop"}
+PRE_FORM = {"fields": [{"name": "tests"}, PRE]}
+CALLS = {"verdict": "fail", "findings": "unclear"}
+
+
+def pre_impl(key, form=None, **kw):
+    return Item(key=key, title=f"do {key}", role="implementer", form=form or dict(PRE_FORM), **kw)
+
+
+def test_before_and_on_halt_are_role_field_attributes():
+    f = Field.from_dict(PRE)
+    assert (f.phase, f.on_halt) == ("before", "stop")
+    assert Field.from_dict(REVIEW).phase == "after" and Field.from_dict(REVIEW).on_halt == "resume"
+    assert Field.from_dict(PRE).to_dict()["phase"] == "before"
+    for bad in ({"phase": "now"}, {"on_halt": "x"}, {"phase": "before", "when": "has_diff"}):
+        with pytest.raises(ValueError):
+            Field.from_dict({**PRE, **bad})
+    with pytest.raises(ValueError):
+        Field(name="x", type="text", phase="before")
+
+
+def test_a_before_field_delegates_on_activation_and_the_item_starts_after_it_passes(engine, repo):
+    add(engine, pre_impl("impl", next="done"))
+    helper = items_of(t(engine)["entries"])["impl/pre"]
+    assert (helper.role, helper.parent) == ("reviewer", "impl")
+    assert item_state(t(engine), "impl") == "waiting" and fit(engine, "impl")["turns"] == 0
+    assert item_state(t(engine), "impl/pre") == "ready"
+    assert [i.key for i in ready_keys(engine)] == ["impl/pre"]
+    rid = review(engine, "impl/pre", repo, PASS)
+    assert item_state(t(engine), "impl") == "ready" and [i.key for i in ready_keys(engine)] == ["impl"]
+    value = fit(engine, "impl")["form_values"]["pre"]
+    assert value["report"] == rid and value["phase"] == "before" and value["verdict"] == "pass"
+    change(engine, "impl", repo, "1\n")  # the tree moved since the pass: a before field stays settled
+    assert item_state(t(engine), "impl") == "done" and fit(engine, "impl")["attempts"] == 1
+    assert fit(engine, "impl")["form_values"]["pre"]["report"] == rid
+
+
+def test_a_prefilled_null_delegates_nothing(engine, repo):
+    off = pre_impl("off", form={"fields": [{"name": "tests"}, {**PRE, "value": {"role": None}}]}, next="done")
+    add(engine, off)
+    assert "off/pre" not in items_of(t(engine)["entries"])
+    assert item_state(t(engine), "off") == "ready"
+    change(engine, "off", repo, "1\n")
+    assert item_state(t(engine), "off") == "done"
+
+
+def test_on_halt_stop_blocks_the_item_unrun_and_wakes_the_planner_once(engine, repo):
+    add(engine, pre_impl("impl", next="done"), impl("other", next="done"))  # other work keeps the task busy
+    review(engine, "impl/pre", repo, CALLS)
+    assert item_state(t(engine), "impl") == "blocked" and fit(engine, "impl")["turns"] == 0
+    assert not fit(engine, "impl").get("handoff") and "impl" not in [i.key for i in ready_keys(engine)]
+    stop = on_route_stop(t(engine))
+    assert stop is not None and stop.why["kind"] == "route_stop"
+    assert stop.why["stops"] == [{"key": "impl", "kind": "blocked"}]
+    assert engine.wake_director("t1", "planner", stop.why) is not None
+    assert engine.wake_director("t1", "planner", stop.why) is None  # the same stop never wakes it twice
+
+
+def test_on_halt_resume_is_the_default_and_hands_the_findings_back(engine, repo):
+    resume = {"fields": [{"name": "tests"}, {**PRE, "on_halt": "resume"}]}
+    add(engine, pre_impl("impl", form=resume, next="done"))
+    review(engine, "impl/pre", repo, CALLS)
+    assert item_state(t(engine), "impl") == "ready"
+    assert handoff_return(t(engine), "impl")["impl/pre"]["form"]["findings"] == "unclear"
+
+
+def ready_keys(e):
+    from blast.core.items import ready
+    return ready(t(e), director_roles=("planner",))
