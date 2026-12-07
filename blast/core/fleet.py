@@ -4,7 +4,8 @@ A **Role** is a self-contained directory ``roles/<name>/`` holding ``role.yaml``
 named by ``prompt.path``) and its skills (``skills/<skill>/SKILL.md``, listed in ``RoleDef.skill_dirs``).
 The older flat layouts still load: ``roles/<name>.yaml`` + a prompt file, or a Markdown file with YAML
 frontmatter and a prompt body (``roles/<name>.md``). One role in two layouts is a ``FleetError``;
-other directories under ``roles/`` (``_shared``, ...) are not roles.
+other directories under ``roles/`` are not roles. ``roles/_shared/skills/<skill>/SKILL.md`` is shared:
+it is listed first in ``skill_dirs`` of every ``role.yaml`` role of the fleet.
 Blast wraps role instructions with ``<identity>``, ``WORKER.md``, and ``PROTOCOL.md``
 automatically, so authors never duplicate board protocol rules.
 
@@ -815,9 +816,12 @@ def _read_role_files(directory: Path) -> Dict[str, Tuple[Path, str]]:
 
 
 def _own_skill_dirs(path: Path) -> Tuple[str, ...]:
-    """``roles/<role>/skills`` of a role directory's ``role.yaml``, when it exists."""
-    skills = path.parent / SKILLS_DIR_NAME
-    return (str(skills.resolve()),) if path.name == ROLE_FILE_NAME and skills.is_dir() else ()
+    """``roles/_shared/skills`` (every role of the fleet) then ``roles/<role>/skills`` of a role directory's
+    ``role.yaml``, each when it exists."""
+    if path.name != ROLE_FILE_NAME:
+        return ()
+    dirs = (path.parent.parent / "_shared" / SKILLS_DIR_NAME, path.parent / SKILLS_DIR_NAME)
+    return tuple(str(d.resolve()) for d in dirs if d.is_dir())
 
 
 def _parse_role_yaml(path: Path, text: str, base: Optional[RoleDef]) -> Tuple[RoleDef, Optional[str], bool]:

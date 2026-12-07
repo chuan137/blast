@@ -1,7 +1,9 @@
 """Role skill sets: the harness's own Claude skills, one set per role.
 
-    built-in            <fleet>/roles/<role>/skills/<name>/SKILL.md, the role's ``skill_dirs`` (``RoleDef``;
-                        a role extending another lists the base's directory first, a later one wins by name)
+    built-in            <fleet>/roles/_shared/skills/<name>/SKILL.md (every role), then
+                        <fleet>/roles/<role>/skills/<name>/SKILL.md: the role's ``skill_dirs`` (``RoleDef``;
+                        a role extending another lists the base's directories first, a later one wins by name)
+    project shared      $BLAST_HOME/projects/<ID>/skills/_shared/<name>/SKILL.md
     project override    $BLAST_HOME/projects/<ID>/skills/<role>/<name>/SKILL.md
 
 Each run merges the directories into one plugin directory (a project skill replaces the built-in one of the
@@ -61,10 +63,11 @@ def _check(path: Path) -> None:
 
 def role_skills(home: Path, project: str, role: str, skill_dirs: Iterable[str] = ()) -> Dict[str, Path]:
     """name -> skill directory of ``role``: the ``skill_dirs`` in order, replaced or extended by the project's."""
-    if not role or Path(role).name != role or role in (".", ".."):
+    if not role or Path(role).name != role or role in (".", "..", "_shared"):
         return {}
     found: Dict[str, Path] = {}
-    for root in (*(Path(d) for d in skill_dirs), Path(home) / "projects" / project / "skills" / role):
+    proj = Path(home) / "projects" / project / "skills"
+    for root in (*(Path(d) for d in skill_dirs), proj / "_shared", proj / role):
         if root.is_dir():
             found.update({d.name: d for d in sorted(root.iterdir()) if (d / SKILL_FILE).is_file()})
     return found

@@ -29,9 +29,11 @@ PKG = Path(blast.__file__).resolve().parent
 ROOT = PKG.parent
 CODING = PKG / "fleets" / "coding"
 ROLES = ("planner", "explorer", "implementer", "tester", "reviewer", "chair", "discussant")
+# Skills every coding role gets from roles/_shared/skills (on top of its own skills/).
+SHARED_SKILLS = ["bro", "unslop"]
 EXPECTED_SKILLS = {
     "planner": ["close-summary", "design"],
-    "explorer": ["bro", "clear-findings", "probe", "unslop", "why"],
+    "explorer": ["clear-findings", "probe", "why"],
     "implementer": ["prove-it-works"],
     "tester": [],
     "reviewer": [],
@@ -133,12 +135,31 @@ def test_coding_prompts_are_unchanged_from_the_flat_layout():
         assert fleet.roles[role].prompt.strip() == old.strip(), role
 
 
+def test_shared_coding_skills_live_in_the_shared_directory():
+    shared = CODING / "roles" / "_shared" / "skills"
+    assert sorted(p.name for p in shared.iterdir()) == SHARED_SKILLS
+    assert not (CODING / "roles" / "explorer" / "skills" / "bro").exists()
+    assert not (CODING / "roles" / "explorer" / "skills" / "unslop").exists()
+
+
 def test_builtin_skill_dirs_list_each_roles_skills():
     fleet = builtin_coding_fleet()
     for role, names in EXPECTED_SKILLS.items():
         rdef = fleet.roles[role]
-        assert _skill_names(rdef, CODING / "roles" / role) == sorted(names), role
+        assert sorted(_skill_names(rdef, CODING / "roles" / role)) == sorted(SHARED_SKILLS + names), role
         assert all(_resolved(p, CODING / "roles" / role).name == "skills" for p in rdef.skill_dirs), role
+        assert _resolved(rdef.skill_dirs[0], CODING / "roles" / role) == CODING / "roles" / "_shared" / "skills", role
+
+
+def test_shared_skills_reach_every_builtin_role_including_reviewer(tmp_path):
+    fleet = builtin_coding_fleet()
+    for role in ROLES:
+        rdef = fleet.roles[role]
+        plugin = role_plugin(tmp_path, "p", "t1", role, skill_dirs=rdef.skill_dirs)
+        assert plugin is not None, role
+        names = sorted(d.name for d in (plugin / "skills").iterdir())
+        assert set(SHARED_SKILLS) <= set(names), role
+        assert names == sorted(SHARED_SKILLS + EXPECTED_SKILLS[role]), role
 
 
 def test_builtin_role_source_points_into_the_role_directory():
@@ -247,12 +268,43 @@ def test_child_fleet_extending_a_role_keeps_base_skills_and_overrides_by_name(tm
 
     planner = load_fleet("mycoding", tmp_path).roles["planner"]
     assert planner.prompt == "child planner"
-    assert len(planner.skill_dirs) == 2
-    assert _resolved(planner.skill_dirs[0], CODING / "roles" / "planner") == CODING / "roles" / "planner" / "skills"
+    assert len(planner.skill_dirs) == 3
+    assert _resolved(planner.skill_dirs[0], CODING / "roles" / "_shared") == CODING / "roles" / "_shared" / "skills"
+    assert _resolved(planner.skill_dirs[1], CODING / "roles" / "planner") == CODING / "roles" / "planner" / "skills"
     assert _resolved(planner.skill_dirs[-1], child / "roles" / "planner") == child / "roles" / "planner" / "skills"
 
     plugin = role_plugin(tmp_path, "p", "t1", "planner", skill_dirs=planner.skill_dirs)
-    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["close-summary", "design"]
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "unslop"]
+    assert "child design" in (plugin / "skills" / "design" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_child_fleet_order_is_base_shared_base_role_child_shared_child_role(tmp_path):
+    child = tmp_path / "fleets" / "mycoding"
+    _write(child / "fleet.yaml", """
+        name: mycoding
+        extends: coding
+        director: planner
+        """)
+    _write(child / "roles" / "planner" / "role.yaml", """
+        schema: role.blast/v1
+        name: planner
+        extends: planner
+        prompt:
+          path: prompt.md
+        """)
+    _write(child / "roles" / "planner" / "prompt.md", "child planner")
+    _skill(child / "roles" / "_shared" / "skills", "bro", "child shared bro")
+    _skill(child / "roles" / "planner" / "skills", "design", "child design")
+
+    planner = load_fleet("mycoding", tmp_path).roles["planner"]
+    assert [_resolved(p, child / "roles" / "planner") for p in planner.skill_dirs] == [
+        CODING / "roles" / "_shared" / "skills",
+        CODING / "roles" / "planner" / "skills",
+        child / "roles" / "_shared" / "skills",
+        child / "roles" / "planner" / "skills",
+    ]
+    plugin = role_plugin(tmp_path, "p", "t1", "planner", skill_dirs=planner.skill_dirs)
+    assert "child shared bro" in (plugin / "skills" / "bro" / "SKILL.md").read_text(encoding="utf-8")
     assert "child design" in (plugin / "skills" / "design" / "SKILL.md").read_text(encoding="utf-8")
 
 
@@ -261,14 +313,52 @@ def test_child_fleet_extending_a_role_keeps_base_skills_and_overrides_by_name(tm
 def test_role_plugin_uses_the_role_skill_dirs(tmp_path):
     planner = builtin_coding_fleet().roles["planner"]
     plugin = role_plugin(tmp_path, "p", "t1", "planner", skill_dirs=planner.skill_dirs)
-    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["close-summary", "design"]
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "unslop"]
 
 
-def test_role_without_skill_dirs_has_no_plugin(tmp_path):
-    reviewer = builtin_coding_fleet().roles["reviewer"]
-    assert reviewer.skill_dirs == ()
-    assert role_skills(tmp_path, "p", "reviewer", skill_dirs=reviewer.skill_dirs) == {}
-    assert role_plugin(tmp_path, "p", "t1", "reviewer", skill_dirs=reviewer.skill_dirs) is None
+def test_role_without_any_skill_dirs_has_no_plugin(tmp_path):
+    _dirfleet(tmp_path)
+    lead = load_fleet("dirfleet", tmp_path).roles["lead"]
+    assert lead.skill_dirs == ()
+    assert role_skills(tmp_path, "p", "lead", skill_dirs=lead.skill_dirs) == {}
+    assert role_plugin(tmp_path, "p", "t1", "lead", skill_dirs=lead.skill_dirs) is None
+
+
+def test_fleet_without_a_shared_directory_keeps_only_the_role_skill_dirs(tmp_path):
+    f = _dirfleet(tmp_path)
+    fleet = load_fleet("dirfleet", tmp_path)
+    assert len(fleet.roles["helper"].skill_dirs) == 1
+    assert _resolved(fleet.roles["helper"].skill_dirs[0], f / "roles" / "helper") == f / "roles" / "helper" / "skills"
+
+
+def test_shared_skill_reaches_a_role_without_skills_of_its_own(tmp_path):
+    f = _dirfleet(tmp_path)
+    _skill(f / "roles" / "_shared" / "skills", "common", "shared body")
+    fleet = load_fleet("dirfleet", tmp_path)
+    assert "_shared" not in fleet.roles
+    lead = fleet.roles["lead"]
+    assert _resolved(lead.skill_dirs[0], f / "roles" / "lead") == f / "roles" / "_shared" / "skills"
+    plugin = role_plugin(tmp_path, "p", "t1", "lead", skill_dirs=lead.skill_dirs)
+    assert "shared body" in (plugin / "skills" / "common" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_role_skill_overrides_a_shared_skill_of_the_same_name(tmp_path):
+    f = _dirfleet(tmp_path)
+    _skill(f / "roles" / "_shared" / "skills", "common", "shared body")
+    _skill(f / "roles" / "helper" / "skills", "common", "own body")
+    helper = load_fleet("dirfleet", tmp_path).roles["helper"]
+    plugin = role_plugin(tmp_path, "p", "t1", "helper", skill_dirs=helper.skill_dirs)
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["common", "tidy"]
+    assert "own body" in (plugin / "skills" / "common" / "SKILL.md").read_text(encoding="utf-8")
+    assert "shared body" not in (plugin / "skills" / "common" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_frontmatter_refused_in_a_shared_skill(tmp_path):
+    f = _dirfleet(tmp_path)
+    _skill(f / "roles" / "_shared" / "skills", "bad", extra="hooks: {}\n")
+    helper = load_fleet("dirfleet", tmp_path).roles["helper"]
+    with pytest.raises(SkillError, match="not allowed"):
+        role_plugin(tmp_path, "p", "t1", "helper", skill_dirs=helper.skill_dirs)
 
 
 def test_project_override_replaces_the_builtin_directory_of_the_same_name(tmp_path):
@@ -277,7 +367,7 @@ def test_project_override_replaces_the_builtin_directory_of_the_same_name(tmp_pa
     _skill(override, "design", "project design")
     _skill(override, "extra", "extra")
     plugin = role_plugin(tmp_path, "p", "t1", "planner", skill_dirs=planner.skill_dirs)
-    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["close-summary", "design", "extra"]
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "extra", "unslop"]
     assert sorted(f.name for f in (plugin / "skills" / "design").iterdir()) == ["SKILL.md"]
     assert "project design" in (plugin / "skills" / "design" / "SKILL.md").read_text(encoding="utf-8")
 
@@ -302,7 +392,9 @@ def test_skill_dirs_survive_a_snapshot_round_trip(tmp_path):
     snapshot = make_fleet_snapshot(fleet)
     restored, digest = fleet_from_snapshot(snapshot)
     assert digest == snapshot["digest"]
-    assert restored.roles["planner"].skill_dirs == fleet.roles["planner"].skill_dirs
+    for role in ROLES:
+        assert restored.roles[role].skill_dirs == fleet.roles[role].skill_dirs, role
+    assert restored.roles["reviewer"].skill_dirs, "reviewer gets the shared skills"
     assert restored.to_dict() == fleet.to_dict()
 
 

@@ -32,7 +32,7 @@ def test_builtin_planner_skills_without_a_project_override(tmp_path):
     _override(tmp_path).mkdir(parents=True)  # an empty override changes nothing
     plugin = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
     assert plugin.parent == tmp_path.resolve() / "runs" / "p" / "t1" / PLANNER / "plugin"
-    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["close-summary", "design"]
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "unslop"]
     assert json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"] == "blast"
     assert role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS) == plugin
     assert [p.name for p in plugin.parent.iterdir()] == [plugin.name]
@@ -45,7 +45,7 @@ def test_project_skill_replaces_the_whole_directory_and_adds_new_ones(tmp_path):
     _skill(_override(tmp_path), "extra")
     plugin = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
     assert plugin != before and before.is_dir()  # a running session keeps its plugin
-    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["close-summary", "design", "extra"]
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "extra", "unslop"]
     assert "project design" in (plugin / "skills" / "design" / "SKILL.md").read_text()
     assert sorted(f.name for f in (plugin / "skills" / "design").iterdir()) == ["SKILL.md", "notes.md"]
 
@@ -125,5 +125,66 @@ def test_claude_lists_only_the_harness_skills(tmp_path):
         proc.wait()
         proc.stdout.close()
     assert init is not None, "no init event"
-    assert sorted(init["skills"]) == ["blast:close-summary", "blast:design"]
+    assert sorted(init["skills"]) == ["blast:bro", "blast:close-summary", "blast:design", "blast:unslop"]
     assert "Skill" in init["tools"]
+
+
+# -- the project's _shared layer --------------------------------------------------------------
+
+def _shared_override(home: Path) -> Path:
+    return home / "projects" / "p" / "skills" / "_shared"
+
+
+def test_project_shared_skill_reaches_every_role(tmp_path):
+    _skill(_shared_override(tmp_path), "extra", "project shared")
+    reviewer = role_skills(tmp_path, "p", "reviewer")
+    assert sorted(reviewer) == ["extra"]
+    plugin = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
+    assert "extra" in {d.name for d in (plugin / "skills").iterdir()}
+
+
+def test_project_shared_overrides_builtin_role_skill_and_project_role_overrides_shared(tmp_path):
+    _skill(_shared_override(tmp_path), "design", "project shared design")
+    plugin = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
+    assert "project shared design" in (plugin / "skills" / "design" / "SKILL.md").read_text(encoding="utf-8")
+
+    _skill(_override(tmp_path), "design", "project role design")
+    plugin = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
+    assert "project role design" in (plugin / "skills" / "design" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_project_shared_overrides_a_builtin_shared_skill(tmp_path):
+    _skill(_shared_override(tmp_path), "bro", "project bro")
+    plugin = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
+    assert "project bro" in (plugin / "skills" / "bro" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_shared_is_never_loaded_as_a_role(tmp_path):
+    _skill(_shared_override(tmp_path), "extra", "project shared")
+    assert role_skills(tmp_path, "p", "_shared", PLANNER_DIRS) == {}
+    assert role_plugin(tmp_path, "p", "t1", "_shared", PLANNER_DIRS) is None
+
+
+def test_project_shared_frontmatter_with_hooks_is_refused(tmp_path):
+    _skill(_shared_override(tmp_path), "bad", extra="hooks: {}\n")
+    with pytest.raises(SkillError, match="not allowed"):
+        role_plugin(tmp_path, "p", "t1", "reviewer", ())
+
+
+def test_project_shared_change_changes_the_digest_and_same_content_keeps_it(tmp_path):
+    _skill(_shared_override(tmp_path), "extra", "one")
+    first = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
+    assert role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS) == first
+    (_shared_override(tmp_path) / "extra" / "SKILL.md").write_text(
+        "---\nname: extra\ndescription: d\n---\ntwo\n", encoding="utf-8")
+    second = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
+    assert second != first and first.is_dir()
+    (_shared_override(tmp_path) / "extra" / "SKILL.md").write_text(
+        "---\nname: extra\ndescription: d\n---\none\n", encoding="utf-8")
+    assert role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS) == first
+
+
+def test_absent_shared_directory_changes_nothing(tmp_path):
+    without = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
+    _shared_override(tmp_path).mkdir(parents=True)  # an empty _shared changes nothing either
+    assert role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS) == without
