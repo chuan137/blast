@@ -494,6 +494,23 @@ def _last_start(entries: Entries, key: str) -> int:
     return -1
 
 
+def is_infra_failure(finished: Mapping[str, Any]) -> bool:
+    """An AGENT_FINISHED that failed for a reason outside the agent: a billing error or an abandoned run.
+    Such a run burns no attempt and its retry is the same turn (a continuation keeps its return)."""
+    return bool((finished.get("data") or {}).get("billing_error") or finished.get("outcome") == "abandoned")
+
+
+def _last_live_start(entries: Entries, key: str) -> int:
+    """Like ``_last_start``, skipping runs that ended in an infrastructure failure: they observed nothing."""
+    dead = {r.get("started") for r in entries if r.get("action") == AGENT_FINISHED and is_infra_failure(r)}
+    for i in range(len(entries) - 1, -1, -1):
+        r = entries[i]
+        if r.get("action") == AGENT_STARTED and r.get("item") == key and not is_comment_run(r) \
+                and r.get("id") not in dead:
+            return i
+    return -1
+
+
 def _settled(entries: Entries, key: str, i: int) -> bool:
     """Reply ``i`` of the item is settled: a REPORT or BLOCKED of the item came after it, other
     than one the run open at the reply wrote (a queued reply outlives that run's outcome)."""
@@ -515,7 +532,7 @@ def _reply_prompt(entries: Entries, key: str, i: int) -> Dict[str, Any]:
     """Build the prompt an open reply at position ``i`` carries (``open_reply``'s fields): the
     reply itself, whether its turn is pending, and the earlier unsettled replies."""
     reply = entries[i]
-    last_start = _last_start(entries, key)
+    last_start = _last_live_start(entries, key)
     out: Dict[str, Any] = {"reply": reply.get("id"),
                            "text": summary_text(reply.get("summary")), "author": reply.get("author"),
                            "fresh": bool(reply.get("fresh")), "refs": list(reply.get("refs") or []),
@@ -1137,9 +1154,13 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
                 new["run"], new["queued"] = None, False
             if event.get("session_id"):
                 new["session"] = event["session_id"]
-            if ((event.get("data") or {}).get("billing_error") or event.get("outcome") == "abandoned") \
-                    and not _is_reply_turn(started):
-                new["attempts"] = max(0, int(cur.get("attempts") or 0) - 1)  # billing failure / abandoned run: no attempt
+            if is_infra_failure(event):
+                if not _is_reply_turn(started):
+                    new["attempts"] = max(0, int(cur.get("attempts") or 0) - 1)  # billing failure / abandoned run: no attempt
+                # the continuation's fields the start cleared come back: its retry is the same continuation
+                for f, v in (started.get("resumes") or {}).items():
+                    if f in ("yielding", "delegating", "handoff") and not cur.get(f):
+                        new[f] = v
     new["state"] = stored_state(new)
     return {k: new.get(k) for k in STATE_FIELDS if not _same(new.get(k), cur.get(k))}
 

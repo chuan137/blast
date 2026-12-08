@@ -2344,6 +2344,10 @@ class BlackboardMixin:
                                               "timeout": float(timeout), "host": socket.gethostname(), **fields}
                 if item is not None:
                     run_fields["item"] = item
+                    cur = folded(t).get(item) or {}
+                    resumes = {f: cur[f] for f in ("yielding", "delegating", "handoff") if cur.get(f)}
+                    if resumes and "resumes" not in run_fields:
+                        run_fields["resumes"] = resumes  # what this start consumes; an infra failure restores it
                 run_fields["timestamp"] = time.time()
                 entry = self._event(state, task, AGENT_STARTED, **run_fields)
                 self._commit_run(f, state, task, entry, director_roles=self._director_roles())
