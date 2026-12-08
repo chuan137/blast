@@ -16,6 +16,7 @@
     <string>--with</string><string>watchfiles</string>
     <string>watchfiles</string>
     <string>--filter</string><string>python</string>
+    <string>--sigint-timeout</string><string>120</string>
     <string>blast-server --host 0.0.0.0 --port 8765 --learn</string>
     <string>blast</string>
   </array>
@@ -23,6 +24,7 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/Users/D067954/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>BLAST_STOP_GRACE</key><string>90</string>
     <key>BLAST_PROGRESS_INTERVAL</key><string>180</string>
   </dict>
   <key>RunAtLoad</key><true/>

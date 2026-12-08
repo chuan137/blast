@@ -1197,11 +1197,17 @@ class Scheduler:
     def running(self) -> Dict[RunKey, Tuple[str, str]]:
         return self.slots.snapshot()
 
-    def stop(self, timeout: float = 30.0) -> None:
-        """Stop scanning, kill live runs' process groups, and wait for them to record
-        AGENT_FINISHED (outcome ``abandoned``)."""
+    def stop(self, timeout: float = 30.0, grace: float = 0.0) -> None:
+        """Stop scanning and starting runs. With ``grace`` > 0, wait up to that many seconds for live runs
+        to finish naturally (they record their real outcome); then SIGKILL the survivors, which record
+        ``abandoned``. Then join the workers within ``timeout``. ``grace=0`` kills at once."""
         self._stop.set()
         self._wake.set()
+        if grace > 0:
+            self.live.draining.set()
+            end = time.monotonic() + grace
+            while len(self.live) and time.monotonic() < end:
+                time.sleep(0.05)
         self.live.abandoning.set()
         n = self.live.kill_all(signal.SIGKILL)
         if n:

@@ -1217,7 +1217,14 @@ def main(argv=None) -> None:
         if server.pipeline is not None:
             server.pipeline.stop()
         if server.scheduler is not None:
-            server.scheduler.stop()  # kills live rounds, records them abandoned
+            try:
+                grace = max(0.0, float(os.environ.get("BLAST_STOP_GRACE", "0")))
+            except ValueError:
+                grace = 0.0
+            if grace != grace or grace == float("inf"):
+                grace = 0.0
+            # live runs get BLAST_STOP_GRACE seconds to finish; survivors are killed, recorded abandoned
+            server.scheduler.stop(grace=grace)
         liveness.clear(server.home)
         server.server_close()
         log.info("stopped")

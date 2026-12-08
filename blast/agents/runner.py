@@ -128,7 +128,11 @@ class RoleSpec:
 
 
 class LiveRuns:
-    """Processes started by this runner and not yet reaped, so a server can kill them on shutdown."""
+    """Processes started by this runner and not yet reaped, so a server can kill them on shutdown.
+
+    Shutdown has two phases. ``draining`` (grace window): live runs finish naturally and record their real
+    outcome; a process spawned meanwhile is killed at once and recorded ``abandoned``. ``abandoning`` (set
+    only when the live runs are about to be SIGKILLed): a non-zero exit is recorded ``abandoned``."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -138,6 +142,7 @@ class LiveRuns:
         # which outlives the process (git snapshot, proxy cost lookups). reconcile_runs skips them.
         self._owned: Set[Any] = set()
         self.abandoning = threading.Event()
+        self.draining = threading.Event()
 
     def own(self, key: Any) -> None:
         with self._lock:
@@ -516,8 +521,8 @@ def _execute(
     try:
         if live is not None:
             live.add(key, proc)
-            if live.abandoning.is_set():
-                kill_group(proc, signal.SIGKILL)
+            if live.abandoning.is_set() or live.draining.is_set():
+                live.stop(key, "abandoned")
         sidecar = None
         if rt.proxy_capture and ctx.session_id and not is_comment(ctx.work) and progress_offset is not None:
             try:  # a note every ~10 minutes (Claude only); a failure here never touches the run
