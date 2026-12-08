@@ -36,10 +36,9 @@ from ..core.fleet import FleetDef, RoleDef
 from ..core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS, Field, apply_form_defaults
 from ..core.projects import project_env, project_form_defaults
 from ..core.items import TURN_ENV
-from ..core.sidetask import turn_of
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.items import DEFAULT_PLAN_LIMITS, PlanLimits, limits_for_roles
-from ..core.runs import RUN_ID_ENV
+from ..core.runs import RUN_ID_ENV, turn_of
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
@@ -124,7 +123,7 @@ def role_env(ctx: RunContext) -> Dict[str, str]:
     if ctx.item:
         env["BLAST_ITEM"] = ctx.item
     if turn_of(ctx.work):
-        env[TURN_ENV] = turn_of(ctx.work)  # a side-task turn: the CLI refuses writes, the Stop hook owes nothing
+        env[TURN_ENV] = turn_of(ctx.work)  # a comment turn: the CLI refuses writes, the Stop hook owes nothing
     bindir = _blast_bin_dir()
     if bindir:
         env["PATH"] = bindir + os.pathsep + env.get("PATH", "")

@@ -35,7 +35,7 @@ from .common import (
     AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED, summary_text, validate_constraints, validate_goal,
     validate_refs, validate_title,
 )
-from .sidetask import COMMENT, TURN_ENV, in_comment_turn
+from .runs import COMMENT, TURN_ENV, in_comment_turn, turn_of
 from .forms import (
     Field, FormRejected, FormSpec, apply_form_defaults, check_reserved, default_template_for,
     get_template, locked_inputs,
@@ -613,7 +613,7 @@ def comment_responder(entries: Entries, key: str, default: Optional[str] = None)
 
 def is_comment_run(started: Mapping[str, Any]) -> bool:
     """An AGENT_STARTED of a comment turn."""
-    return (started.get("work") or {}).get("kind") == COMMENT
+    return turn_of(started.get("work")) == COMMENT
 
 
 def observed_cursor(entries: Sequence[Mapping[str, Any]], role: str) -> int:

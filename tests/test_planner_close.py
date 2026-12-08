@@ -1,5 +1,4 @@
-"""Side tasks (t140): one registry for comment / close / checkpoint / commit_draft, a structured
-close request on the planner's HUMAN_REPLY, and the task-level ``closing`` flag folded from the board."""
+"""Structured planner close requests and dashboard closing state."""
 import pytest
 
 from blast.core.items import Item, RoleTraits
@@ -19,7 +18,7 @@ def engine(tmp_path):
 
 
 def _task(engine):
-    engine.declare_task("t1", title="Side tasks", goal="land one")
+    engine.declare_task("t1", title="Planner close", goal="land one")
     return "t1"
 
 
@@ -30,13 +29,6 @@ def _closing(engine, tid="t1"):
 
 def _record(engine, tid, rid):
     return next(e for e in engine.get_blackboard_state(tid)["entries"] if e["id"] == rid)
-
-
-# -- the registry (blast/core/sidetask.py) ----------------------------------
-
-def test_registry_registers_the_four_side_task_kinds():
-    from blast.core import sidetask
-    assert set(sidetask.SIDE_TASKS) == {"comment", "close", "checkpoint", "commit_draft"}
 
 
 # -- a structured close request ----------------------------------------------

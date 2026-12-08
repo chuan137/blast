@@ -73,7 +73,7 @@
 | 先定协议 | [PARTIAL] | CLI 统一答复、task 命令组、调用方迁移、弃用提示与旧别名清理；迁移结束后是否永久保留 ref 待定。 | [CLI 迁移](cli-simplification.md) |
 | 先定协议 | [PARTIAL] | 集中调度已有工作树隔离；跨任务 after、公开 ready 队列、独立 worker 领取租约、通用触发器、运行中发布、派生索引、人工提醒及 deliberation task kind 仍是扩展。 | [嵌套项](nested-work-items.md) · [Swarm](work-items.md#swarm) |
 | 先定协议 | [TODO] | 档案记录与归属、读取视图、阶段驱动、CLI、dashboard 及首份档案。自动建任务的预算归属、混合提交去重、人工合并识别和文档状态读取方式待定。 | [档案计划](dossiers-plan.md) |
-| 建立基础能力 | [TODO] | Side Q&A 的注册表、存储、上下文、API、入口和 Promote。v2+ 保留只读深度运行、转步骤或任务、学习提取、中途 checkpoint、hunk 问答和跨项目编排。 | [Side Task](sidetask.md) |
+| 建立基础能力 | [TODO] | Side Q&A 的存储、上下文、API、入口和 Promote。v2+ 保留只读深度运行、转步骤或任务、学习提取、中途 checkpoint、hunk 问答和跨项目编排。 | [Side Task](sidetask.md) |
 | 建立基础能力 | [PARTIAL] | worker 地图、checkpoint 后决策轨迹、按作用域自动检索记忆；补齐 CLI、worker 和 planner 的一致性及空场景验收。 | [上下文模型](context-loader.md) · [实施计划](context-loader-plan.md) |
 | 建立基础能力 | [PARTIAL] | 可写 Codex implementer、结构化结果桥、pipeline engine，领域配置与 StateSnap、Iceberg 演进和挖掘、销售与 Gmail 工作流。 | [领域插件与 Iceberg](domain-plugins-and-iceberg.md) |
 | 建立基础能力 | [PARTIAL] | 流程的崩溃回放；修复中断写入的 bb doctor；项目重命名、别名与删除，及两套项目读取投影的收敛。 | [Agent flows](agent-calls-and-flows.md) · [Item state](item-state.md#open-questions) · [Projects](projects.md) |

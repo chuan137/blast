@@ -30,8 +30,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from ..core import BlastEngine, config
 from ..core.items import COMMENT, ItemRejected
-from ..core.sidetask import turn_of
-from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs
+from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from . import gitsnap, progress, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_session

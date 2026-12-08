@@ -26,8 +26,7 @@ from ..core.forms import ARTIFACT_REF_RE, ROLE, apply_form_defaults, locked_inpu
 from ..core.items import (BLOCKED, DELEGATE, REPORT, observed_cursor, RETRY, YIELD, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return, handoff_return, is_planned_item)
 from ..core.delegation import container_of
-from ..core.runs import item_gits
-from ..core.sidetask import COMMENT, turn_of
+from ..core.runs import item_gits, COMMENT, turn_of
 from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
