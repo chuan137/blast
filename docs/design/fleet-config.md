@@ -82,6 +82,8 @@ There is one active source definition per fleet and role. Older source revisions
 3. A custom role inherits a base role, overrides its YAML fields, and references a prompt. The resolved snapshot includes the effective values and exact prompt content.
 4. An invalid schema version, missing prompt, duplicate legacy/YAML role, or invalid form fails before an agent process is launched.
 
+Compatibility checks in [fleet tests](../../tests/test_fleet.py) and [role directory tests](../../tests/test_role_dirs.py) cover legacy Markdown inheritance, same-layer name collisions, cache invalidation after a prompt edit, and replay of a pinned snapshot. When changing the loader or package layout, also check that the packaged schemas, role YAML and prompt files resolve to the expected capabilities, limits, models and forms before launching an agent.
+
 ## Simplifications
 
 **[DONE]**

@@ -4,7 +4,7 @@
 
 代码依据：[blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/agents/runner.py](../../blast/agents/runner.py)。
 
-Status: built (t62); its rules now live in the canonical docs below. Unifies how items suspend, resume, and accumulate git diffs across multiple turns while preserving the semantic boundary between internal delegation (`YIELD`) and external input (`HUMAN_REPLY`, `WAKE`). Updates [item-state.md](item-state.md), [item-threads.md](item-threads.md), [step-outputs-and-diff.md](step-outputs-and-diff.md), and [interactive-planner.md](interactive-planner.md). Implementation plan: [turn-continuations-plan.md](turn-continuations-plan.md).
+Status: built (t62); its rules now live in the canonical docs below. Unifies how items suspend, resume, and accumulate git diffs across multiple turns while preserving the semantic boundary between internal delegation (`YIELD`) and external input (`HUMAN_REPLY`, `WAKE`). Updates [item-state.md](item-state.md), [item-threads.md](item-threads.md), [step-outputs-and-diff.md](step-outputs-and-diff.md), and [interactive-planner.md](interactive-planner.md).
 
 > **状态说明（t111）**：本文是已实现的历史设计，正文不重写。`yielding` 存储状态、continuation 合并规则（§3.1、§3.2）、`HUMAN_REPLY` 与 `YIELD` 的区分仍有效。被取代的是“yield 驱动 review 和返工”的示例：t101（[form-role-fields.md](form-role-fields.md)）用 `type: role` 字段取代了跨角色 yield，review 在 report 后自动委派，fail 时带 `<handoff_return>` resume implementer。本文未覆盖 `delegating` / `handoff` 这第三种 continuation（`work.handoff`）。行号引用已过期。
 
@@ -94,10 +94,10 @@ Role delegation also supplies `work.handoff` and `<handoff_return>` on rework. T
 | **`N = 0`: 1 turn, 0 replies, 0 yields** | `yielding = None, reply = None` → 1 run (`attempts = 1, turns = 1`). | `result` = Turn 1 `REPORT`; `refs/<task>/<key>.diff` = `T_0 → T_1` (absent if 0 files changed). |
 | **Queued `HUMAN_REPLY` (`t61/p1-impl`)** | Turn 1 edits 20 files; human sends `t61.5` (`queued = True`); Turn 1 writes `t61.6` (ignored by `result`); Turn 1 finishes (`queued = False`); Turn 2 starts with `work.reply = "t61.5"` (`attempts = 1, turns = 2`), edits 2 files, writes `t61.7`. | `result = "t61.7"`; contiguous `T_0 → T_2` writes all 21 net changed files to `refs/t61/p1-impl.diff`; downstream `p1-review` sees full diff. |
 | **Follow-up `HUMAN_REPLY` with 0 edits** | Item `done` (`T_0 → T_1`, 5 files); human asks a question via `reply`; Turn 2 answers in `REPORT` without touching files (`T_1 → T_1`). | Contiguous `T_0 → T_1` keeps all 5 files and `refs/<task>/<key>.diff` in `step_gits`, `bb show`, and Dashboard. |
-| **`YIELD` to child implementer (`t61/p1-review`)** | `p1-review` Turn 1 edits 0 files, calls `YIELD` (`yielding = "t61.8"`); child `queued-turn-fix` edits 2 files (`refs/t61/p1-review_queued-turn-fix.diff`); `p1-review` resumes (`yielding` cleared on `AGENT_STARTED`), edits 0 files, writes `t61.11`. | Child keeps its 2-file diff; `p1-review` has 0 changed files (`N = 0` clean: no diff badge on reviewer) and `result = "t61.11"`. |
-| **`YIELD` + `HUMAN_REPLY` together** | `p1-review` yields child (`yielding = "t61.8"`); while child runs, human posts `HUMAN_REPLY` (`reply = "t61.9"`) on `p1-review`. Once child finishes, `p1-review` becomes `ready`. | Single Turn 2 starts with `work = {yielded: [...], reply: "t61.9"}`, `yielding` cleared; prompt includes **both** child results and human reply; `reply.fresh` honoured if set. |
+| Another item edits file B between a worker's two turns | The worker edits A on its first turn and C on its second. | The worker's cumulative diff covers A and C. B belongs to the intervening item. A second turn with zero edits preserves the earlier result. |
+| A person's reply and a yield return become available together | The reply arrives either before the parent yields or while it waits for the child. | One continuation receives both inputs. A fresh reply starts a new session with both inputs. |
 
-> 已被取代：上表最后两行的 `p1-review` yield implementer 是历史示例，现不可行（reviewer 不能 yield implementer）。disjoint 多轮 diff 与 `YIELD` + `HUMAN_REPLY` 的合并规则仍有效；review 返工改走 `review` 字段 + `handoff`。
+The [run regression tests](../../tests/test_runs.py) exercise both reply timings, fresh-session selection and diff ownership. The [state transition tests](../../tests/test_item_transitions.py) cover the stored yield marker. The cumulative diff rules live in [Step outputs and diff](step-outputs-and-diff.md#multi-turn-items-one-cumulative-diff-per-item).
 
 ---
 

@@ -4,7 +4,7 @@
 
 代码依据：[blast/static/app/changes.js](../../blast/static/app/changes.js) · [blast/static/dashboard.html](../../blast/static/dashboard.html)。
 
-Status: implemented (t39; designed in t38). Supersedes the toolbar/jump-strip details in [step-outputs-and-diff.md](step-outputs-and-diff.md). Plan: [inspector-toolbar-plan.md](inspector-toolbar-plan.md).
+Status: implemented (t39; designed in t38). Supersedes the toolbar/jump-strip details in [step-outputs-and-diff.md](step-outputs-and-diff.md).
 
 ## Problem
 
@@ -141,3 +141,13 @@ Changes:
 - **N=0**: `DvSub` returns nothing when there are neither files nor steps; `body.rt-on-changes #inspector-sub:has(> #inspector-sub-changes:empty)` then hides Tier 2. With steps but no task-level files (a non-worktree task), the picker and step arrows stay so a step can be reached.
 - **Widths**: `#right-inspector` is the `panel` size container; `@container panel (min-width: 720px)` shows the stat, `(max-width: 479px)` turns All changes into its icon.
 - **Turn-based tasks**: no tabs and no `rt-on-*` class, so Tier 2 shows the Files chrome; Tier 1 holds Wide and the window controls.
+
+## Acceptance checks
+
+**[DONE]**
+
+- At panel widths of 420 px and 750 px, check Timeline, Files and Changes in both themes. The common header stays aligned. On Changes, open the file picker with wrapping enabled and a long path selected. The picker, panel and diff rows must fit horizontally.
+- Switch tabs and focus an input before trying the step and file shortcuts. They should navigate only when Changes is active and the focus is outside an input. Esc and an outside click dismiss the picker.
+- Exercise zero steps, one file, and a non-worktree task with step diffs but no task-wide files. Only available navigation should appear, and a recorded step diff must remain reachable.
+
+Component checks live in [the dashboard DOM tests](../../tests/integration/js/components.mjs).

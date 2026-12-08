@@ -110,7 +110,12 @@ write (durable facts only, + source) ──► ACTIVE ──► mem stale / dash
 | A user preference naming no file | Never listed; only a later write or `mem retire` ends it |
 | No stale memories | `mem stale` prints `no stale memories`; the dashboard's "Possibly stale (0)" filter says `No possibly stale memories.` |
 | A project with no memories | The dashboard list says `No memories for this project yet.` |
+| A captured turn ran in the second repo of a project | Provenance identifies that repo and its commit at turn time, along with the task and item when available. A dry run reads existing memories for deduplication. |
+| A linked worktree has since been removed | Stale lookup resolves the main repository and compares the referenced files against the recorded commit. |
+| A bulk retire request contains one local and one foreign memory ID | Only the local memory is retired. The response identifies the foreign ID in `errors`; the foreign memory stays active. |
 | Bulk retire of 2 memories, one already retired elsewhere | `retired` has one id, `errors` the other; the list reloads |
+
+Regression coverage: [provenance and stale lookup](../../tests/test_freshness.py), [pipeline writes](../../tests/test_pipeline.py), and [project-scoped dashboard operations](../../tests/test_server.py). In the dashboard, verify that replacing a stale memory preserves its scope, retiring the last memory reveals the empty state, and the list makes one request per load.
 
 ## Simplifications
 

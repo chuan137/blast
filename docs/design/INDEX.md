@@ -1,6 +1,6 @@
 # 设计文档索引
 
-审计基线为 `80ea5e4`。本目录收录 41 篇已提交的设计与实施计划，排除 `*.draft.md`。整体状态计入文档保留的后续功能，具体已交付范围见各章节。
+审计基线为 `80ea5e4`。本目录收录 37 篇已提交的设计与实施计划，排除 `*.draft.md`。整体状态计入文档保留的后续功能，具体已交付范围见各章节。
 
 ## 文档导航
 
@@ -17,18 +17,15 @@
 | [Domain Plugins, Codex Runtime, and Iceberg State Snapshots](domain-plugins-and-iceberg.md) | 运行时适配、领域配置及非 Git 状态快照的扩展设计 | [PARTIAL] | [blast/agents/runtimes.py](../../blast/agents/runtimes.py) · [blast/core/projects.py](../../blast/core/projects.py) · [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) |
 | [档案（dossier）：跨任务改动的跟踪与驱动](dossiers-plan.md) | 跨任务档案的归属、阶段、跟踪与驱动规则 | [TODO] | [blast/core/projects.py](../../blast/core/projects.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
 | [Extractor, two-stage pipeline and event bus](extract-pipeline.md) | 从模型交互提取回合并通过事件总线写入记忆 | [PARTIAL] | [blast/extract/extractor.py](../../blast/extract/extractor.py) · [blast/bus.py](../../blast/bus.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py) |
-| [Declarative Fleet Configuration Plan](fleet-config-plan.md) | 角色配置迁移、兼容加载和任务快照的落地步骤 | [DONE] | [blast/core/fleet.py](../../blast/core/fleet.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
 | [Declarative Fleet Configuration](fleet-config.md) | 声明式角色配置、覆盖顺序、校验与快照 | [DONE] | [blast/core/fleet.py](../../blast/core/fleet.py) · [blast/fleets/coding/fleet.yaml](../../blast/fleets/coding/fleet.yaml) |
 | [Form 通用输入输出契约与 `lang` 去硬编码](form-contracts-and-lang.md) | 表单输入输出、语言默认值及交卷校验 | [DONE] | [blast/core/forms.py](../../blast/core/forms.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/fleets/coding/fleet.yaml](../../blast/fleets/coding/fleet.yaml) |
 | [Form `role` 字段驱动与统一流转规则](form-role-fields.md) | 按表单字段委派角色、容器收尾与写锁 | [DONE] | [blast/core/delegation.py](../../blast/core/delegation.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/harness/admit.py](../../blast/harness/admit.py) |
 | [Grace period on scheduler stop, instead of immediate SIGKILL](graceful-scheduler-stop.md) | 停止接单后给在途运行留出有界收尾时间 | [DONE] | [blast/harness/scheduler.py](../../blast/harness/scheduler.py) · [blast/server.py](../../blast/server.py) |
-| [Inspector toolbar: implementation plan](inspector-toolbar-plan.md) | 检查器工具栏的布局、操作与验收场景 | [DONE] | [blast/static/app/changes.js](../../blast/static/app/changes.js) · [blast/static/dashboard.html](../../blast/static/dashboard.html) |
 | [Inspector toolbar: one quiet header for Timeline, Files, Changes](inspector-toolbar.md) | Timeline、Files、Changes 的双层工具栏 | [DONE] | [blast/static/app/changes.js](../../blast/static/app/changes.js) · [blast/static/dashboard.html](../../blast/static/dashboard.html) |
 | [Interactive Planner & Task Drive Mode — Implementation Plan](interactive-planner-plan.md) | 任务消息、持续 director 与唤醒游标的实施记录 | [DONE] | [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) |
 | [Interactive Planner & Task Drive Mode](interactive-planner.md) | 人的任务消息、自动唤醒与 planner 回合 | [DONE] | [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
 | [Item state on the board: write it, don't reconstruct it](item-state.md) | 工作项状态补丁、折叠、转换与一致性检查 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
 | [Item threads: reply to any item, a thread view, a session later](item-threads.md) | 工作项回复、讨论、续跑与会话交接 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/static/app/item-view.js](../../blast/static/app/item-view.js) |
-| [Long-term memory freshness: implementation plan](ltm-freshness-plan.md) | 记忆来源、过期发现与修订入口的实施记录 | [DONE] | [blast/core/freshness.py](../../blast/core/freshness.py) · [blast/cli/parser.py](../../blast/cli/parser.py) · [blast/server.py](../../blast/server.py) |
 | [Long-term memory freshness](ltm-freshness.md) | 从仓库来源判定记忆是否过时并修订 | [DONE] | [blast/core/freshness.py](../../blast/core/freshness.py) · [blast/core/memory.py](../../blast/core/memory.py) |
 | [Nested work items: tasks and steps as one concept](nested-work-items.md) | 单步任务、嵌套视图与跨任务就绪队列提案 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
 | [Planner 唤醒轮次：三次修复后的效果与后续方向](planner-wake-metrics.md) | 解释历史唤醒测量及尚待验证的优化 | [PARTIAL] | [scripts/planner_wakes.py](../../scripts/planner_wakes.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
@@ -40,7 +37,6 @@
 | [Step Outputs and Diff](step-outputs-and-diff.md) | 单项与任务的改动范围、累计规则和结果呈现 | [PARTIAL] | [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/harness/gitstate.py](../../blast/harness/gitstate.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js) |
 | [Task-level cost tier: spec](task-cost-tiers.md) | 按任务成本档位展开 director 和角色模型 | [PARTIAL] | [blast/core/settings.py](../../blast/core/settings.py) · [blast/core/fleet.py](../../blast/core/fleet.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
 | [tester 与 TDD（t112，按实际实现记录 · as built）](tester-tdd.md) | tester 前置委派、冻结测试与 planner 指导 | [DONE] | [blast/core/delegation.py](../../blast/core/delegation.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/fleets/coding/roles/tester/role.yaml](../../blast/fleets/coding/roles/tester/role.yaml) |
-| [Turn Continuations & Multi-Turn Item Outputs — Implementation Plan](turn-continuations-plan.md) | 续跑输入与跨回合 diff 的实施记录 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/agents/runner.py](../../blast/agents/runner.py) |
 | [Turn Continuations & Multi-Turn Item Outputs](turn-continuations.md) | 挂起、恢复、回复及多回合输入的组合 | [DONE] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/agents/runner.py](../../blast/agents/runner.py) |
 | [Blast 工作项表单与 harness 驱动：实施计划](work-item-forms-plan.md) | 工作项表单、控制流和记录字段拆分的实施记录 | [DONE] | [blast/core/forms.py](../../blast/core/forms.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
 | [Blast 行为模型：工作项表单与 harness 驱动](work-item-forms.md) | 表单、记录与工作项流转的基础契约 | [PARTIAL] | [blast/core/forms.py](../../blast/core/forms.py) · [blast/core/items.py](../../blast/core/items.py) |
@@ -87,7 +83,7 @@
 
 ## 本次修订明细
 
-按每篇文档归集。去重按合并、移除或替换为引用的段落组统计；校正按独立编辑组统计，同一旧路径或术语的批量替换计一组。章节状态、索引链接及本表不计入。
+按审计提交 `2709a17` 中的 41 篇原文档归集。去重按合并、移除或替换为引用的段落组统计；校正按独立编辑组统计，同一旧路径或术语的批量替换计一组。章节状态、索引链接及本表不计入。
 
 | 文档 | 去重组 | 校正组 |
 | --- | ---: | ---: |
@@ -102,18 +98,18 @@
 | [domain-plugins-and-iceberg](domain-plugins-and-iceberg.md) | 0 | 3 |
 | [dossiers-plan](dossiers-plan.md) | 0 | 1 |
 | [extract-pipeline](extract-pipeline.md) | 0 | 2 |
-| [fleet-config-plan](fleet-config-plan.md) | 1 | 0 |
+| fleet-config-plan（已并入 [fleet-config](fleet-config.md)） | 1 | 0 |
 | [fleet-config](fleet-config.md) | 0 | 2 |
 | [form-contracts-and-lang](form-contracts-and-lang.md) | 0 | 2 |
 | [form-role-fields](form-role-fields.md) | 0 | 4 |
 | [graceful-scheduler-stop](graceful-scheduler-stop.md) | 0 | 5 |
-| [inspector-toolbar-plan](inspector-toolbar-plan.md) | 0 | 1 |
+| inspector-toolbar-plan（已并入 [inspector-toolbar](inspector-toolbar.md)） | 0 | 1 |
 | [inspector-toolbar](inspector-toolbar.md) | 0 | 1 |
 | [interactive-planner-plan](interactive-planner-plan.md) | 0 | 5 |
 | [interactive-planner](interactive-planner.md) | 1 | 1 |
 | [item-state](item-state.md) | 0 | 2 |
 | [item-threads](item-threads.md) | 2 | 5 |
-| [ltm-freshness-plan](ltm-freshness-plan.md) | 0 | 2 |
+| ltm-freshness-plan（已并入 [ltm-freshness](ltm-freshness.md)） | 0 | 2 |
 | [ltm-freshness](ltm-freshness.md) | 0 | 1 |
 | [nested-work-items](nested-work-items.md) | 0 | 2 |
 | [planner-wake-metrics](planner-wake-metrics.md) | 0 | 3 |
@@ -125,7 +121,7 @@
 | [step-outputs-and-diff](step-outputs-and-diff.md) | 0 | 2 |
 | [task-cost-tiers](task-cost-tiers.md) | 0 | 7 |
 | [tester-tdd](tester-tdd.md) | 0 | 3 |
-| [turn-continuations-plan](turn-continuations-plan.md) | 1 | 0 |
+| turn-continuations-plan（已并入 [turn-continuations](turn-continuations.md)） | 1 | 0 |
 | [turn-continuations](turn-continuations.md) | 2 | 6 |
 | [work-item-forms-plan](work-item-forms-plan.md) | 1 | 6 |
 | [work-item-forms](work-item-forms.md) | 4 | 5 |
