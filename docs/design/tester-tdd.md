@@ -1,8 +1,14 @@
 # tester 与 TDD（t112，按实际实现记录 · as built）
 
+**[DONE]**
+
+代码依据：[blast/core/delegation.py](../../blast/core/delegation.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/fleets/coding/roles/tester/role.yaml](../../blast/fleets/coding/roles/tester/role.yaml)。
+
 本文按代码现状记录 t112 的 A–D 四部分。与 spec（`refs/t112/plan.md`）不一致处以代码为准，见末尾“与 spec 的差异”。
 
 ## 总览
+
+**[DONE]**
 
 | 部分 | 内容 | 主要位置 |
 |---|---|---|
@@ -13,6 +19,8 @@
 | D | prompt 与模板 | `fleets/coding/roles/prompts/*.md`、`prompts/WORKER.md` |
 
 ## 人的取舍（t112.11，以及随后的修订）
+
+**[DONE]**
 
 | 决定 | 结论 |
 |---|---|
@@ -27,44 +35,73 @@
 
 ## 基线
 
+**[DONE]**
+
 - 核对：e5c6249 上 `tests/test_roles.py::test_implementer_command_can_edit_and_runs_items_only` 与 `tests/test_skills.py::test_role_without_skills_has_no_plugin` 本就是红（6379c40 加了 `Skill` 工具与 `prove-it-works` 后测试没跟上）。
 - 做法：只改这两条测试（tools 期望加 `Skill`；无技能的断言改用 `reviewer`），之后每步全绿。
 
+<a id="guide-request"></a>
+
 ## A：yield 给 planner 求指导
 
+**[DONE]**
+
 ### 什么是求助项（guide request）
+
+**[DONE]**
+
 - `is_guide_item`（`blast/core/items.py:235`）：role 是 director（planner），且 parent 是有 worker role 的项（非 director、非 human）。planner 路线上的步骤项（parent 为 `None` 或无 role 的 container）不是，key 叫什么都无关。
 - `_guide_ask`（`items.py:1833`）+ `_check_item(..., guide=...)`（`items.py:1841`）：yield 时 director 子项是唯一允许非 handler 添加 director 项的地方；`add_items` 仍拒绝（“only the task handler may add”）。
 - `yields_to` 仍是闸门：`yield_items` 检查 `traits.yields_to`（`blackboard.py:2160`）；`implementer.yaml` 的 `yields_to` 为 `[explorer, planner, human]`，explorer 等未加 planner 则被拒。
 - 不是 director 项：`is_director_item` 对求助项返回假（`items.py:1823`），不占 director 项数。
 
 ### 不起运行、唤醒现有 planner
+
+**[DONE]**
+
 - `ItemState._ready` 对求助项返回 false（`items.py:1294`）：与 human 子项一样不起运行；父项 implementer 处于等待，继续持有 cwd 写锁（`writer_gate` 仍 DEFER 其他写项）。
 - 唤醒：`unobserved_guides`（`harness/handlers.py:278`）取“planner 上次 ok 运行开始之后新建、仍 open 的求助项”；`_guide_why`（`handlers.py:297`）把它们写进 wake 理由（kind `guidance`，`why["guides"]`）。`on_idle`（`handlers.py:171`）与 `on_route_stop`（`handlers.py:372`）都带上；求助和停住的分支同时存在时合成一次 wake。
 - prompt：`prompting.py` 的 wake 说明 `guidance`（`:793`、`:810`）与“Requests for guidance”清单（`:1056`）。
 
 ### 排队：defer，没有新机制
+
+**[DONE]**
+
 - 核对：原代码 WAKE 对正在运行的 planner 抛 `ItemRejected`，没有排队。按人的取舍不新写。
 - 行为：planner 正在跑时求助不触发 wake（`on_idle` 返回 `Wait`）；其 ok 运行结束后，未观察的求助项使 `on_idle` 返回 `Wake`，只唤醒一次。求助项创建于 planner 最近一次 ok 运行开始之前的，说明已在其 prompt 里，不再唤醒。
 
 ### 锁 2：没有开口
+
+**[DONE]**
+
 - `_check_guide_run` 已删（Stage 1 简化）。planner 用 `report --item <求助项>` 回答会被锁 2 拒绝（“not the item of your active run”）。
 
 ### 回答：`--answer`
+
+**[DONE]**
+
 - planner 在**自己的** REPORT 里 `blast bb report --summary ... --answer KEY`（可重复）。`_check_answers`（`blackboard.py`）要求每个 key 是本任务里还开着的求助项（`is_guide_item`）；不是求助项、不在本任务、已关闭都 `ItemRejected`（exit 3）。
 - 同一次写入里，harness 在每个求助项上写一条 REPORT（作者是 planner，summary 即 planner REPORT 的 summary，`next=done`）。子项 done 后按现有 yield 机制，implementer 在原 session resume，`yield_return` 带上答复。
 - 纯 `--answer` 的 REPORT 不需要 `--items`（`_check_director_report(answering_guides=True)`）；它就是 planner 本轮的收尾，harness 不再替 planner 补写 REPORT。
 - `--retest` 挪到同一条路径：必须和 `--answer` 一起用，对每个被回答的求助项的 parent 找 delegate。
 
 ### 回到主线：由 implementer 自己完成
+
+**[DONE]**
+
 - 答复只留在支线，写明 **继续 + 方向** 或 **停下报告**。
 - 停下：implementer 在原 session 里 `report --blocked`（做到哪、设计为什么装不下），diff 照常记录；`on_route_stop` 唤醒 planner，planner 用 `--items` / `--drop` 重排。不 drop 等待中的 implementer：drop 会连带后续步骤、丢掉进度的 REPORT，还会让主线 `next` 指向已 drop 的项。
 - 与 `report --blocked` 的区别：blocked 是本项结束；求指导保留 session 等方向。
 
 ### 测试
+
+**[DONE]**
+
 - `tests/test_guide_request.py`：求助不起运行且唤醒一次、`--answer` 后原 session resume 且答复在 `yield_return`、拒绝非求助项/别的任务/已关闭、`report --item <求助项>` 被锁 2 拒绝、planner 忙时不重复唤醒、旧请求不重唤醒、其他 agent 不能回答、等待中的 writer 持锁、只有 worker 能 yield 给 director、planner 步骤项不受影响、求助与停住合并唤醒、停下报告 → implementer `--blocked` → `on_route_stop` → 新 `--items` 可运行且无未路由的停住。
 
 ## B：approach 与 redesign
+
+**[DONE]**
 
 - `implementer.yaml`：`approach`（choice：`reuse` / `extend` / `new`，required）与 `approach_reason`（text，required；选 `new` 时写明查过哪些现有实现、为什么不合适）。BUILTIN_TEMPLATES 由 role yaml 生成（`core/forms.py` 懒加载 `builtin_coding_fleet().templates()`），所以只改 yaml，不单独同步模板。
 - 这两个字段只有 prompt 与 reviewer 把关，代码不校验它们是否属实。
@@ -75,10 +112,13 @@
 
 ## C：tester 与 freeze_diff
 
+**[DONE]**
+
 C 的细节见下文 C1–C3。
 
-
 ## C1：role 字段的通用属性
+
+**[DONE]**
 
 - `phase: before`：item 可开工时就委派，父项处于 `delegating`，不起运行；委派项通过后回填字段，父项开第一轮。
 - `on_halt: stop`：halt 时父项 `blocked`（未运行过），经 `route_stop` / `on_idle` 唤醒 planner。
@@ -86,17 +126,28 @@ C 的细节见下文 C1–C3。
 
 ## C2：tester 角色与 implementer 的 tdd 字段
 
+**[DONE]**
+
 ### 角色
+
+**[DONE]**
+
 - `fleets/coding/roles/tester.yaml`：worker，`workspace-write`，`writes: true`，models `[haiku, sonnet]`，默认 haiku，`max_running 1`，`max_per_cwd 1`，`yields_to: [human]`，`resume: false`（未改 resume 字段，t111 负责改名）。
 - form：`criteria`（clear / unclear，`halt_on: [unclear]`，core）、`tests`（required）、`red_reason`（required）、`notes`；没有 review 字段。
 - 简报来自父项的 goal / constraints / refs，implementer 不参与出题：建 `phase: before` 的委派项时把父项的 goal / constraints / refs 复制过去（`blackboard` 建委派项处），tester 的 `item_declaration` 里就有验收标准；其他委派项（如 review）仍用字段 label 作 goal。
 
 ### implementer 的字段名是 `tdd`，不是 `tests`
+
+**[DONE]**
+
 - 核对结论：implementer 已有 `tests`（测试证据文本，`bb report` 从 tests.json 自动填）。字段名同时是委派项 key（`<scope>/<name>`），重名会让 `form_values` 无法同时存 role 值和证据。
 - 经人确认（ask t112.69）：role 字段叫 `tdd`，委派项为 `<scope>/tdd`；证据字段 `tests` 不动。
 - 字段：`type: role, role: tester, phase: before, on_halt: stop`。不可测的改动由创建者预填 `"form": {"tdd": null}` 关掉。
 
 ### 行为
+
+**[DONE]**
+
 - implementer 激活时先派 `<scope>/tdd`，父项 `waiting`，不起运行。
 - tester 通过：字段回填（带 `phase: before`），implementer 第一轮启动；`item_work` 新增 `before`（tester 的 report、diff 与文件清单），首轮 prompt 多一个 `<before_reports>` 块（`prompting.before_lines`）。
 - tester 选 `unclear`：implementer `blocked`（未运行），planner 经 `route_stop` 唤醒一次。
@@ -105,15 +156,20 @@ C 的细节见下文 C1–C3。
 - 角色硬编码表已同步：`config.ROLES`、`items.DEFAULT_STEP_ROLES`、`agents/roles.ROLE_NOTES`、`agents.TESTER`、`settings-page.js`、`fleet.yaml`、CLI `--role` 帮助。
 
 ### 测试
+
+**[DONE]**
+
 - `tests/test_tester.py` 覆盖：先派 tester、通过后首轮 prompt 带报告、unclear 唤醒 planner 一次、预填 null 不派、全绿被拒。
 - `tests/conftest.py` 新增 autouse fixture：其余测试里的 implementer 默认预填 `tdd: null`；要测 tester 的用 `@pytest.mark.tdd`。
 
-### 未做
-- 无。prompt 由 D 完成（见 D 节）。
-
 ## C3：freeze_diff、review 看到测试、重写测试
 
-### freeze_diff（通用 role yaml 键，tester.yaml 设 `true`）
+**[DONE]**
+
+### freeze_diff（tester 的 role.yaml 设为 `true`）
+
+**[DONE]**
+
 - 已知键、`RoleDef`、序列化 / digest、解析（继承 + 布尔校验）、`RoleTraits`、`StepRole`、运行时 `RoleSpec`、`role.blast-v1.schema.json` 都认它；没碰 `resume`（t111 改名 warm_start）。
 - 核对结论：冻结路径取 `item_gits()[freeze 项].files[].path`（`turn_files` 只是计数），基准树取同一摘要的 `tree`（最新完成 run，多轮累积）。
 - 范围（`delegation.frozen_for`）：freeze 项已 done 时，冻结对
@@ -124,18 +180,29 @@ C 的细节见下文 C1–C3。
 - Stop hook（`hooks.item_owed`）在“还欠 report”提示后追加同样的冻结提示。
 
 ### review 看到测试
+
+**[DONE]**
+
 - review 委派项的 `after` 里加上被审项（及其上游）的 `phase: before` 委派项（tester）：`prompting._before_delegates`，取其 report、`git.files`、`diff_ref`。implementer 自己的 diff 不含测试。
 
 ### 重写测试：触发方案
+
+**[DONE]**
+
 - 核对结论：`due()` 本来就能重开已完成的 delegate（`rounds+1`，`handoff` 为触发它的 report），runner 在 `handoff` 时恢复该项最近的 session，与 `resume` 字段无关；新一轮的 `git` 累积，`tree` 即新的冻结基准。缺的只是触发：`before` 字段结算后不会再变 pending，implementer 正 yield 在等 planner。
 - 最小方案：planner 答复求助（guide 请求）时在 `blast bb report --answer <guide> --retest tdd` 里请求重测（引擎参数 `report_item(retest=[...])`）。同一次写入里把 `<scope>/tdd` 重开（DELEGATE，`delegated_for`、`rounds+1`、`handoff` = 这条答复），implementer 因子项未结算继续等；tester 报告后 implementer 在原 session resume。不新建 test2。
 - 校验：只允许在 guide 答复上用；该字段必须是 `phase: before` 的角色字段，其 delegate 是已结算（done / blocked）的 freeze_diff 项，否则 `ItemRejected`。
 - 取舍说明：没有加“人 / implementer 直接要求重测”的入口；答复里的 planner 意见就是 tester 的 handoff，验收标准的修订由 planner 在答复里写。implementer 的 `form_values.tdd` 仍指向第一次的 report（`_settle` 只处理 delegating 的项）；resume 时它从 yield 返回里读到新的 tester 结果。
 
 ### 测试
+
+**[DONE]**
+
 - `tests/test_freeze_diff.py`：改冻结文件被拒（engine 与 CLI exit 3，不唤醒 planner；追问回合同样拒绝）、Stop hook 提示、container 范围、review 上下文带 tester diff、重开同一个 tdd 并 resume 原 session、新基准冻结新文件、retest 的校验。
 
 ## D：prompt 与模板
+
+**[DONE]**
 
 - `prompts/tester.md`（新增）：只写测试，不碰实现；一条验收标准对应一个或多个测试，含边界与失败；只测对外接口；用 `blast bb test run` 确认“红”是缺行为，不是导入 / 环境错误；标准给不出测试时选 `criteria=unclear`；全绿的 report 会被拒。
 - `prompts/implementer.md`：开工时测试已写好并冻结，不得改（改了 report 退出码 3）；测试有问题、跨模块重构、只有打补丁才做得下去时 `yield` 给 planner（key 如 `<ITEM_KEY>/guide`）；收到 `verdict=redesign` 不修，yield 给 planner；`yield` 与 `--blocked` 的区别；`approach` / `approach_reason` 怎么填。
@@ -146,6 +213,8 @@ C 的细节见下文 C1–C3。
 - 模板：无独立模板，implementer 的 form 来自 yaml（见 B）。
 
 ## 核对项结论汇总
+
+**[DONE]**
 
 | 核对项 | 结论 |
 |---|---|
@@ -160,6 +229,8 @@ C 的细节见下文 C1–C3。
 
 ## 与 spec 的差异（以代码为准）
 
+**[DONE]**
+
 1. `turn_files` 是计数，冻结路径读 `git.files[].path`。
 2. 求助项的 key 不是 role，`is_director_item` 为假；判定改用 `is_guide_item`（parent 有 worker role）。
 3. “planner 正忙时排队”原代码不支持；按人的取舍不新写，由观察游标 + `on_idle` 实现“只唤醒一次”。
@@ -167,4 +238,4 @@ C 的细节见下文 C1–C3。
 5. BUILTIN_TEMPLATES 由 yaml 生成，没有独立模板。
 6. 不 retry 原 tester 项，也不新建 test2：重开同一个 `<scope>/tdd`（C3）。
 7. role 字段叫 `tdd`，不叫 spec 修订里的 `tests`（C2）。
-8. 不适用 `resume` 字段改动：tester.yaml 写 `resume: false`，t111 之后统一改名为 `warm_start`。
+8. 不适用 `resume` 字段改动：tester 的 `role.yaml` 设置 `warm_start: false`。

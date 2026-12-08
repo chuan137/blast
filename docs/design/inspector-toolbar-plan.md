@@ -1,8 +1,14 @@
 # Inspector toolbar: implementation plan
 
-Design: [inspector-toolbar.md](inspector-toolbar.md). Line numbers are approximate; locate by selector.
+**[DONE]**
+
+代码依据：[blast/static/app/changes.js](../../blast/static/app/changes.js) · [blast/static/dashboard.html](../../blast/static/dashboard.html)。
+
+Design: [inspector-toolbar.md](inspector-toolbar.md). The selectors below identify the implementation and its acceptance cases.
 
 ## Files
+
+**[DONE]**
 
 | File | Change |
 |---|---|
@@ -14,6 +20,8 @@ Design: [inspector-toolbar.md](inspector-toolbar.md). Line numbers are approxima
 
 ## Steps (each leaves the app working)
 
+**[DONE]**
+
 1. **State model**: set exactly one of `rt-on-timeline|files|changes` on tab switch (replace check ~l.2197). Drive Tier 2 visibility from it; delete the `opacity:0` hack and divider rule.
 2. **Tier 2 host**: create `#inspector-sub`; move `#file-tabs`, picker, copy in; remove them from `#inspector-bar`. Move Wide to Tier 1 `.icon-btn`.
 3. **DvSub** in `changes.js`: picker (`.project-pick`), step ‹ ›, All changes ghost button, file ↑ n/N ↓, stat (>=720px via container class), `⋯` `.menu` (Wrap `.check`, Collapse/Expand all, branch label, shared line + amber dot).
@@ -24,12 +32,16 @@ Design: [inspector-toolbar.md](inspector-toolbar.md). Line numbers are approxima
 
 ## CSS to unify / delete
 
+**[DONE]**
+
 - **Reuse, no new button class**: `.icon-btn`, `.project-pick`, `.menu`, `.menu-wrap`, `.menu-item`, `.menu-label`, `.check`, `.pane-sub`, `.kbd`.
 - **New**: `#inspector-sub` (+ `.sub-grow`, `.sub-stat`, `.sub-count`), one height, 12px type.
 - **Delete**: `.dv-bar`, `.dv-bar-r1`, `.dv-bar-r2`, `.dv-btn*`, `.dv-pill`, `.dv-pick`, `.dv-all`, `.dv-nav*`, `.dv-sum`, `.dv-shared`, `.dv-jump`, `.dv-jump-t`, `.dv-jump-hint`, `.dv-jump-f`, opacity hack.
 - **Keep**: `.dv.is-wrap` rules, `.dv-hunk`, `.dv-lines`, `.dv-scroll`, `.dv-row`, `.dv-code`, sticky file header.
 
 ## JS/DOM tests (`components.mjs`)
+
+**[DONE]**
 
 - Tab switch sets exactly one `rt-on-*` class; Timeline hides `#inspector-sub`.
 - Files mode: `#file-tabs` is a child of `#inspector-sub`, not `#inspector-bar`.
@@ -42,6 +54,8 @@ Design: [inspector-toolbar.md](inspector-toolbar.md). Line numbers are approxima
 - `grep -rE "dv-(bar|btn|pill|pick|jump|nav|all|sum)" blast/static` returns 0.
 
 ## Visual checks (Playwright, light and dark)
+
+**[DONE]**
 
 - Panel 420px and 750px for Timeline, Files, Changes: Tier 1 identical, Tier 2 40px, no borders on controls, screenshots compared with wireframes.
 - `scrollWidth <= clientWidth` on panel, Tier 2, `.dv-scroll`, `.dv-lines`, `.dv-hunk`, `.dv-row`, with Wrap on, and with the jump popover open at 420px.

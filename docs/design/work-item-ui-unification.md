@@ -1,7 +1,11 @@
 # Dashboard UI 统一规范：工作项卡片、互动问题卡与 Thread View
 
-Nov 21, 2026  
-配套设计：[work-item-forms.md](work-item-forms.md) · 基于 `main`（`8261ce2`，`HumanCard` 与表单引擎已落主干）
+**[DONE]**
+
+代码依据：[blast/static/app/item-view.js](../../blast/static/app/item-view.js) · [blast/static/app/lib/thread.js](../../blast/static/app/lib/thread.js)。
+
+Nov 21, 2026
+配套设计：[work-item-forms.md](work-item-forms.md) · 原设计基线为（`8261ce2`，`HumanCard` 与表单引擎已落主干）
 
 ---
 
@@ -23,6 +27,8 @@ Nov 21, 2026
 ---
 
 ## 2. 核心设计原则
+
+**[DONE]**
 
 0. **一个消息骨架，回答优先**：
    - 主线卡、Thread 内的轮次 / 子项 / 回复 / 未开始卡、`role: null` 容器卡都是无框透明底的 `.msg` 行：头像 + 第 1 行（角色、任务轻标签、时间等元信息）+ 第 2 行主行（`.msg-title`）+ 正文与附件。只有开放的问题卡（`.is-open`）和 `blocked`（`.is-blocked` / `.st-blocked` / `.st-you`）有琥珀语义底色；任务目标卡 `.brief.msg` 保留底色。
@@ -54,12 +60,17 @@ Nov 21, 2026
 
 ## 3. 主页面（Main Timeline）渲染规范
 
+**[DONE]**
+
 主页面保持单列流，**仅渲染顶层工作项（`!parent`；含顶层普通项、顶层 `role: human` 项，以及挂在某条消息下（`under`）的 `story.nested` 项），统一走 `StoryBlock`**。带 `parent` 的 `yield` 子项不单独占顶层行：
 - **进行中 / 已完成**：归属根节点 R 的 Thread，通过 R 的消息条 `<n> messages` 进入（若有后代子项正在执行，回复条实时提示 `<role> working…`）。
 - **问题卡（`role: human` 后代）**：顶层父项卡片上每张卡一个按钮（`button.msg-ask-ref.is-<state>[data-ask]`）：`open` 高亮（“asks you”，该父项排在 Planned 分隔线之上）、`answered` 与 `closed`（人工 drop）为低调图标并长期保留；尚未开放或 director 自己 drop 的卡不出现。点击进入**根 R** 的 Thread，滚动到该子项最后一张卡（`[data-child]`）并闪烁。
 - **活跃 `blocked` 的 Agent 后代**：嵌入渲染在对应顶层父项卡片的 `.msg-embedded` 区域内，解决后收起回到根 R 的 Thread。
 
 ### 3.1 普通 Agent 工作项（`role != 'human'`）
+
+**[DONE]**
+
 ```text
 [I] implementer  Phase 0: remove dead…  10:04 PM      ← 第 1 行：角色 + 任务轻标签 + 时间
     ✓ Phase 0 is done: HOLD/RELEASE removed            ← 第 2 行：结论
@@ -75,9 +86,14 @@ Nov 21, 2026
 
 ### 3.2 互动工作项（`role: human`，提问 / 审批 / 手工确认）
 
+**[DONE]**
+
 统一使用 `StoryBlock` 外壳（顶层独立渲染，带 `parent` 的卡在根 R 的 Thread 中，顶层父项只放图标），顶行左侧显示发起角色（`askerOf`，按 `it.by || it.parent` 解析：`implementer asks you` / 已完成时 `implementer asked`）+ 标题（`goal` 首行）：
 
 #### 状态 A1：未回答（`open`）且带表单（`hasCard(item)`）—— 内联渲染 `HumanCard`
+
+**[DONE]**
+
 ```text
 [I] implementer  asks you  10:05 PM
     Which migration policy for TASK_SETTINGS?
@@ -93,6 +109,9 @@ Nov 21, 2026
 - **`[Discuss]`**：调用 `ctx.openItem(item.key, { focus: true, discuss: true })`，跳转至 `#<task>/<item>`、收起顶部卡片并聚焦底部评论框。
 
 #### 状态 A2：未回答（`open`）且无表单（`!hasCard(item)`）
+
+**[DONE]**
+
 ```text
 [I] implementer  asks you  10:05 PM
     Should we drop legacy TASK_SETTINGS migration?
@@ -101,6 +120,9 @@ Nov 21, 2026
 - 若 `goal` 有正文说明，在 `.msg-thread-preview` 展示首段摘要；点击整行进入 Subthread View 并聚焦底部 Composer 完成回复或结项（有回复时下方同位置显示 `.msg-replies`）。
 
 #### 状态 B：已结项（`done`，已回答或 `declined`）—— 与普通工作项完全统一
+
+**[DONE]**
+
 ```text
 [I] implementer  asked  10:06 PM
     Which migration policy for TASK_SETTINGS?
@@ -110,6 +132,8 @@ Nov 21, 2026
 - 表单收起，下方 `.msg-thread-preview` 展示已选答案胶囊（`.msg-qa-chip`）或 `Declined` 胶囊与用户补充说明，有讨论时展示 `.msg-replies`。已结项的 `role: human` 卡片自身只表达静态回答/拒绝结果，不再附带 `<role> processing your answer…` 动态提示——后续执行中的 Agent 状态统一由该 Agent 自身的运行卡片（如 `planner` 的 `thinking…` 或父工作项的 `working…`）单独承载。
 
 ### 3.3 Agent 表单字段与右栏 Input/Output
+
+**[DONE]**
 
 - `lib/fields.js` 统一值格式化、空值、锁定判断与字段分类。`app/field-value.js` 的 `FieldValue` 分 `compact` 和 `full`；不解析 `tests` 计数，也不新增标签页。
 - `compact`：choice 按选项值上色（`pass`/`proceed` 绿、`fail` 粉、`rework`/`stop` 琥珀）；`changed_mind=yes` 琥珀、`no` 中性。`stance`/`decision` 只取首行，以 CSS 省略号截长；PR 为 chip。`findings` 是产出正文，在主线和 Deliverable 中完整展示富文本证据；值为 file 变体（`{type: 'file', value: 'refs/...'}`，见 work-item-forms.md §4 联合类型）时，各视图只显示可点击的文件链接，不展开全文。历史 turn 只读取自己的 REPORT.form，不能借用最新一轮的字段值。其他详细字段不在 Agent 主线或当前 Deliverable 内展开。
@@ -124,7 +148,11 @@ Nov 21, 2026
 
 ---
 
+<a id="thread-view"></a>
+
 ## 4. Thread View（`#<task>/<R>`）渲染规范
+
+**[DONE]**
 
 结构固定为：Brief（`ItemFullCard`，R 的声明）→ 卡片流（`.th-convo`）→ 底部 Composer。
 
@@ -150,11 +178,15 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 
 ### 4.1 顶部主楼（`ItemFullCard`）
 
+**[DONE]**
+
 - 无底色的 `.msg` 行：角色头像、角色名（`role: null` 根改用容器标识，见 §4.6）、建项时间、分组标签、淡色声明行（`after …`、`template …`）、主行与 Goal/Constraints/非文件 Refs。长目标在完成后默认折叠。
 - R 尚无任何产出卡时，等待状态（`Waiting for…` / `Staged…` / `Dropped`）留在主楼内。
 - `role: null` 根：有结论时主行是最新子步结论、标题退为头部标签；主楼是 Brief + `ThreadOutcome`（其余 points 与汇总 Diff），没有自己的产出卡。
 
 ### 4.2 卡片流（`branchThread(task, R)`）
+
+**[DONE]**
 
 返回 `{ root, items, cards, messageCount }`。`items` 是 `{R}` 与 `descendantsOf(R)`；R 为 director（planner/chair）时只收自己的记录。从未运行就被 dropped 的子项不收，人 drop 的问题保留。
 
@@ -175,16 +207,22 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 
 ### 4.3 路由重定向
 
+**[DONE]**
+
 - 只有根节点有页面。`#<task>/<子项>`（链接、粘贴的 URL、首次加载）以 replace 方式改写为 `#<task>/<R>`，保留 query，Back 不会来回弹；随后滚动并闪烁该子项的最后一张卡。
 - `openItem(key, opts)` 同样先归一化到 R；带 `focus` 打开子项时同时把回复目标设为它。
 
 ### 4.4 Composer 与回复目标
+
+**[DONE]**
 
 - 默认发给 R。`role` 非空直接回复 R；`role: null` 沿用唤醒 planner 的逻辑。
 - 非根卡头的 `Reply`（问题卡的 `Discuss`）把目标临时设为该子项，Composer 顶部显示 `Reply to <子项> ×`；发送成功或点 `×` 恢复 R。按钮、placeholder、草稿键（`<task>:<target>`）与状态行都随目标走。
 - 状态行 `.cmp-top` 只表达实时管线状态（`composerStatus`）。表单型开放 `human` 项主按钮为 `[Comment]`，正式提交走卡片上的 `[Submit]`。
 
 ### 4.5 Inspector 选取（右栏）
+
+**[DONE]**
 
 - 页级状态 `selectedCards['<task>/<R>'] = { itemKey, turn, id }`。点击轮次、回复、评论、问题或记录卡选中，再点取消；卡内的按钮、链接、表单、折叠行与文字选择不触发选取。选中卡带 `data-selected`，右栏 Timeline 高亮其 itemKey。
 - 未选取时右栏是 R 的汇总。选取后 `inputContext` / `outputContext` 只取该卡：
@@ -201,6 +239,8 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 
 ### 4.6 容器标识（`role: null` 根）
 
+**[DONE]**
+
 容器没有 Agent 在跑，主线卡与 `#<task>/<R>` 主楼都不用 planner 的头像和名称（`models.js containerSpeaker`）：
 
 - 同样两行节奏。第 1 行：分支图标头像（中性色）+ 分支 key + 子步标识 + 时间；第 2 行主行：有结论时是结论（容器标题退为 `.msg-context` 标签），否则是容器标题。主线主行可点开线程。
@@ -211,6 +251,8 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 ---
 
 ## 5. 代码改动与减法清单
+
+**[DONE]**
 
 纯前端改动；`board.jsonl`、Item、`DELEGATE`、`HUMAN_REPLY` 结构不变，历史任务零迁移。
 
@@ -231,6 +273,8 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 ---
 
 ## 6. 验收标准（Acceptance Criteria）
+
+**[DONE]**
 
 1. **单次完成的普通工作项（`0 messages`）**：
    - 主页显示 1 个 `StoryBlock`（结论主行可点 + 任务名轻标签 + points / findings 正文 + 淡色结论尾注，无 `messages` 链接）；其他详细字段和文件在右栏 Input/Output 内，尾部 Diff 从既有 Changes 入口打开。

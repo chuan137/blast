@@ -1,5 +1,9 @@
 # Turn Continuations & Multi-Turn Item Outputs — Implementation Plan
 
+**[DONE]**
+
+代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/agents/runner.py](../../blast/agents/runner.py)。
+
 Design spec: [turn-continuations.md](turn-continuations.md).
 
 > **状态说明（t111）**：本计划已实现。其中没有 yield 驱动 review 的断言；`delegating` / `handoff` 这种 continuation 见 [form-role-fields.md](form-role-fields.md)，不在本计划内。
@@ -8,6 +12,8 @@ Target baseline: lands after `blast/t61` ([interactive-planner.md](interactive-p
 ---
 
 ## Phase 1: Stored `yielding` State & Composable `TurnInput` Pipeline
+
+**[DONE]**
 
 **Goal:** Store `yielding` in `ITEM_UPDATED` (eliminating record-order scans) and unify `yielded` + `reply` (+ `wake`) continuation handling across `items.py`, `hooks.py`, `runner.py`, and `prompting.py`.
 
@@ -30,19 +36,6 @@ Add tests covering:
 
 ## Phase 2: Cumulative Per-Item Git Diffs & Canonical Doc Consolidation
 
-**Goal:** Preserve cumulative per-item git diffs across multi-turn items without absorbing intervening child/sibling edits, unify the git summary reader across CLI/prompts/Dashboard, and fold the landed rules into canonical design docs.
+**[DONE]**
 
-| File | Changes |
-|---|---|
-| `blast/agents/gitsnap.py` | Add helper `merge_snapshots(prev, prev_diff, cur, cur_diff)` for the disjoint multi-turn case (`prev["tree"] != cur["base_tree"]`), merging file stats by `path` and concatenating non-empty turn diffs cleanly. |
-| `blast/agents/runner.py` | Before launch, inspect the item's latest finished non-comment run's `git` summary (`prev_git`). In `_record_git`: (1) when `prev_git` is `None`, write single-turn snapshot as today; (2) when `prev_git["tree"] == base` (contiguous turns of the same item), snapshot directly from `prev_git["base_tree"]` to current working tree (`T_0 → T_n`), writing the full net diff to `refs/<task>/<name>.diff` and pinning `pre = T_0, post = T_n`; (3) when `prev_git["tree"] != base` (intervening step modified `cwd`), preserve per-turn diff at `refs/<task>/<name>.turn-<n>.diff` when non-empty and combine only this item's own changes into `refs/<task>/<name>.diff` (carrying `prev_git` forward unchanged if the latest turn changed 0 files). |
-| `blast/agents/prompting.py` & `blast/dashboard.py` | Centralize per-item git lookup in `step_gits` / `item_gits(entries)` so `prompting.py`, `cli`, and `dashboard.py` read the exact same cumulative `git` summary; delete the duplicate `pair_runs` git loop in `dashboard.py:266-270`. |
-| `docs/design/item-state.md`, `item-threads.md`, `step-outputs-and-diff.md` | Fold `yielding` in `ITEM_UPDATED`, composable continuation turns, and cumulative multi-turn item diffs directly into the canonical tables in place (no chronological errata). |
-
-**Verification:**
-```bash
-uv run pytest tests/test_gitsnap.py tests/test_runner.py tests/test_prompting.py tests/test_dashboard.py tests/test_cli.py
-```
-Add tests covering:
-- Contiguous 2-turn item (Turn 1 edits files A & B; queued/follow-up `HUMAN_REPLY`; Turn 2 edits file C, or edits 0 files): `refs/<task>/<key>.diff`, `step_gits`, `bb show`, and `/api/state` all report the full `T_0 → T_2` diff (A, B, C; or A, B when Turn 2 edits nothing).
-- Disjoint 2-turn item across `YIELD` (parent Turn 1 edits nothing or file A; yielded child edits file B; parent Turn 2 edits nothing or file C): child diff holds B, parent diff holds only its own changes (empty when parent edited nothing, A+C when parent edited both) and never absorbs B.
+见 [连续回合与中间夹有其他写项时的 diff 归属规则](step-outputs-and-diff.md#multi-turn-items-one-cumulative-diff-per-item)。

@@ -1,10 +1,13 @@
 # Long-term memory freshness
 
+**[DONE]**
+
+代码依据：[blast/core/freshness.py](../../blast/core/freshness.py) · [blast/core/memory.py](../../blast/core/memory.py)。
+
 ## Problem
 
 A memory stays `ACTIVE` until a later write supersedes it (`_load_memories` in
-`blast/core/memory.py`). Nothing ties it to the code it describes, so it goes stale silently when
-that code changes. Replaying a backlog (`blast learn run --from-start`) makes this worse, because the
+`blast/core/memory.py`). Before source provenance was recorded, changing the referenced code could leave the memory silently stale. Replaying a backlog (`blast learn run --from-start`) makes this worse, because the
 writer records how the code *was*.
 
 Observed on the `extract` backlog: `e_a0fb775bb557` says `_flag()` returns `idle/running/paused`,
@@ -13,6 +16,8 @@ but `3013a08` renamed `idle` to `draft` and `58f5cd9` added `blocked`. `e_5cd8bb
 environment, not knowledge.
 
 ## Core model
+
+**[DONE]**
 
 Long-term memory stays easy to maintain when it holds few, durable facts and stale ones are easy to
 find and retire. There is no new state, record type or engine.
@@ -30,6 +35,8 @@ write (durable facts only, + source) ──► ACTIVE ──► mem stale / dash
 ```
 
 ## Mechanics
+
+**[DONE]**
 
 - **Writer rule** (`blast/prompts/pipeline/writer.md`). Drop a candidate that describes current code
   behaviour (signatures, return values, field names, labels, file layout): "the code is the source
@@ -93,6 +100,8 @@ write (durable facts only, + source) ──► ACTIVE ──► mem stale / dash
 
 ## Scenarios
 
+**[DONE]**
+
 | Case | Result |
 |---|---|
 | A turn edits `_flag()` | The writer drops "`_flag` returns …"; it would keep "status words show the run setting, not derived labels, because …" only if the turn gave that reason |
@@ -104,6 +113,8 @@ write (durable facts only, + source) ──► ACTIVE ──► mem stale / dash
 | Bulk retire of 2 memories, one already retired elsewhere | `retired` has one id, `errors` the other; the list reloads |
 
 ## Simplifications
+
+**[DONE]**
 
 - No freshness status, no `VERIFY` record, no verifier engine, no read-time markers or ranking change.
   If the `mem stale` list grows faster than people work through it, revisit this.

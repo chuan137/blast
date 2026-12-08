@@ -1,10 +1,16 @@
 # CLI simplification: a small `blast bb` and a `blast task` group
 
+**[PARTIAL]**（仍使用 bb declare、resolve、reply 等入口，task 命令组和兼容期未实现。）
+
+代码依据：[blast/cli/parser.py](../../blast/cli/parser.py) · [blast/cli/items_cmd.py](../../blast/cli/items_cmd.py)。
+
 Status: decided (chair, t30.25); not built. Plan only: no CLI code changes come with this doc. Follows [work-items.md](work-items.md): one form per item, a `next` pointer, the harness drives every task, and every command writes exactly one kind of record.
 
-> **状态说明（t111）**：这份决定稿后来部分被 t101（[form-role-fields.md](form-role-fields.md)）超越：`report --add` 已移除；`report --items` / `--next` 仅 director 可用（worker 带这些会被引擎拒绝，`blackboard.py:1696-1704`）；`yield` 只剩 chair → discussant、implementer → explorer 与 `bb ask`；`--ask` 仍保留为旧写法。表中把 `yield` 标为 “agent” 不再准确。
+> **状态说明（t111）**：这份决定稿后来部分被 t101（[form-role-fields.md](form-role-fields.md)）超越：`report --add` 已移除；`report --items` / `--next` 仅 director 可用（worker 带这些会被引擎拒绝，`blackboard.py:1696-1704`）；具体 yield 目标由每个角色的 `yields_to` 声明，implementer 可向 planner 求指导；`--ask` 仍保留为旧写法。表中把 `yield` 标为 “agent” 不再准确。
 
-## Problem
+## Historical baseline before the proposal
+
+**[DONE]**
 
 `blast bb` has 20 subcommands and about 147 flag slots (counted from `blast bb <cmd> --help`, `-h` excluded; the same flag on two commands counts twice). A top-level `blast set` duplicates `bb set`, so the top level also carries task verbs.
 
@@ -31,6 +37,8 @@ What goes wrong:
 
 ## Principles
 
+**[PARTIAL]**（report 已支持 --items，命令分组与统一答复仍是目标。）
+
 1. **One verb per act, one record per command.** A command writes one kind of record.
 2. **Items and tasks are separate groups.** `blast bb` is items and the board; `blast task` is tasks. Agents only ever need `report`, `yield`, `ask`, `show`, `ls`.
 3. **One JSON flag for new items**: `--items`, on both `yield` and `report`.
@@ -42,9 +50,13 @@ What goes wrong:
 
 ## Target command table
 
+**[PARTIAL]**（表中同时含现有和规划命令，以 parser.py 为当前入口。）
+
 14 commands, about 50 flag slots.
 
 ### `blast bb` (items and board): 10 commands
+
+**[PARTIAL]**（独立 watch、ref 和多个答复命令仍然存在。）
 
 | Verb | Args and flags | Who uses it |
 |---|---|---|
@@ -63,6 +75,8 @@ Hidden: `checkpoint` (agent context only; unchanged), and `ref` as an alias of `
 
 ### `blast task` (tasks): 4 commands, new group
 
+**[TODO]**
+
 | Verb | Args and flags | Who uses it |
 |---|---|---|
 | `new` | `"Title" [--goal T] [--constraint C].. [--ref R].. [--auto\|--flow F] [--max-cost N] [--approve none\|writes\|all] [--tag T].. [--worktree]` | human |
@@ -71,6 +85,8 @@ Hidden: `checkpoint` (agent context only; unchanged), and `ref` as an alias of `
 | `merged` | `TASK [--commit C]` | harness, human |
 
 ## Removal and rename list
+
+**[PARTIAL]**（--add 已移除，task 命令组及多数别名迁移未落地。）
 
 Every current `blast bb` subcommand, and the top-level `blast set`.
 
@@ -107,9 +123,13 @@ Flag slots: about 147 now, about 50 after.
 
 ## Deprecation and migration plan
 
+**[TODO]**
+
 Three phases. Phase 2 is one change, so no caller is left half-migrated.
 
 ### Phase 1: ship the new commands, keep the old ones
+
+**[PARTIAL]**（已有 report --items，尚无新命令组或统一兼容转发。）
 
 Every old form still works and prints `deprecated: use <new>` on stderr. No stdout change.
 
@@ -119,6 +139,8 @@ Every old form still works and prints `deprecated: use <new>` on stderr. No stdo
 4. `tests/test_cli.py`: add tests for each new form and for the stderr warning of each old form (old-to-new table above is the test table).
 
 ### Phase 2: move every caller, in one change
+
+**[TODO]**
 
 Rewrite each caller to the new forms:
 
@@ -133,6 +155,8 @@ Rewrite each caller to the new forms:
 
 ### Phase 3: delete the aliases
 
+**[TODO]**
+
 One release after phase 2, once in-flight tasks have finished (their sessions hold old prompts).
 
 1. `blast/cli/__init__.py`: remove deprecated parsers, the warning helper, top-level `set`. Keep `ref` hidden unless the open question below goes the other way.
@@ -140,6 +164,8 @@ One release after phase 2, once in-flight tasks have finished (their sessions ho
 3. `blast/agents/roles.py`: drop `ref` from the allowlists if `ref` is deleted.
 
 ## Open questions (the chair's dissent)
+
+**[PARTIAL]**（ref 兼容期结束后的保留策略仍需决定。）
 
 - **`show --ltm`.** The minimalist wants it public; the agent and model angles want it only under `blast mem query`. Decision: hidden flag, because the harness injects it on turn 1 and `tests/test_projects.py:358` covers it.
 - **`ref` forever?** The migration angle wants a hidden alias of `show` for good (prompts and `roles.py` allowlists name it). Decision: hidden alias. Whether to delete it in phase 3 is open.

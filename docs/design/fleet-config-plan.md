@@ -1,8 +1,14 @@
 # Declarative Fleet Configuration Plan
 
+**[DONE]**
+
+代码依据：[blast/core/fleet.py](../../blast/core/fleet.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py)。
+
 Implement [fleet-config.md](fleet-config.md) in independently verifiable phases. Keep existing fleet behavior and support legacy role Markdown during migration.
 
 ## Phase 1: Schema and loader contract
+
+**[DONE]**
 
 - Add versioned fleet and role YAML schemas, plus prompt-reference validation.
 - Extend `blast/core/fleet.py` to load YAML role definitions, resolve prompt paths relative to their role file, compute prompt hashes, and include every referenced file in cache invalidation.
@@ -15,6 +21,8 @@ Implement [fleet-config.md](fleet-config.md) in independently verifiable phases.
 
 ## Phase 2: Migrate the built-in coding fleet
 
+**[DONE]**
+
 - Move metadata and forms from `blast/fleets/coding/roles/*.md` frontmatter into `roles/*.yaml`.
 - Leave prompt prose in Markdown files referenced by those YAML role definitions.
 - Add `schema` to the built-in fleet and role definitions (no top-level `version`); keep existing `form.version` values unchanged.
@@ -24,15 +32,13 @@ Implement [fleet-config.md](fleet-config.md) in independently verifiable phases.
 
 ## Phase 3: Pin resolved configuration per task
 
-- Add task-owned snapshot storage for the resolved fleet, role definitions, and prompt contents, with a content digest.
-- Pin the snapshot before the first agent run; load that snapshot for every later run on the task.
-- For existing tasks without a snapshot, resolve the active project fleet and persist the snapshot before launching the first agent.
-- Add snapshot digest, the role's resolved prompt hash, and form version to `AGENT_STARTED`; preserve current event replay for records without these fields.
-- Ensure project-level fleet changes affect new tasks, not already-pinned tasks.
+**[DONE]**
 
-**Verify:** tests prove that editing a prompt after a task is pinned leaves subsequent runs unchanged, a new task sees the edit, and a legacy task is pinned exactly once.
+见 [任务快照、摘要与运行来源字段](fleet-config.md#mechanics)。
 
 ## Phase 4: Document and validate compatibility
+
+**[DONE]**
 
 - Document the YAML layout, schema version meaning, prompt hashing, task pinning, and legacy Markdown compatibility.
 - Keep legacy Markdown roles loading with existing inheritance behavior; reject ambiguous same-layer YAML/Markdown definitions.

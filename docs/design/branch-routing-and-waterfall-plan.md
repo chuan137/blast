@@ -1,5 +1,9 @@
 # Single-Axis `run` Lifecycle & Unified Subthread Routing — Plan
 
+**[DONE]**
+
+代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py)。
+
 Design spec (pure delta against `main`): [branch-routing-and-waterfall.md](branch-routing-and-waterfall.md).
 
 > **状态说明（t111）**：本计划已实现。其中“forbid cross-role worker yield”已由角色的 `yields_to` 白名单落实；review 现由 implementer 的 `review` role 字段自动驱动（t101，[form-role-fields.md](form-role-fields.md)）。
@@ -8,6 +12,8 @@ Each phase is lightweight, independently testable, and leaves `uv run pytest` gr
 ---
 
 ## Phase 1: Single-Axis `run` Lifecycle, Open Thread Roots & Branch-Level Wake
+
+**[DONE]**
 
 **Goal:** Delete the redundant `auto` setting (`run == "running"` + `director != "none"` puts Planner on duty), keep `role: None` thread roots `open` across reactive `next: null` / failed steps (and reopen on follow-ups), wake the Planner on branch stops (`on_route_stop`) without waiting on sibling threads, and project terminal child takeaways onto completed thread roots.
 
@@ -28,6 +34,8 @@ uv run pytest tests/test_settings.py tests/test_items.py tests/test_blackboard.p
 
 ## Phase 2: Unified Thread Projection (No Separate Subtask/Waterfall UI) & Signal-Only Planner
 
+**[DONE]**
+
 **Goal:** Render `role: None` thread roots through the exact same `StoryBlock` ↔ `ItemView` Subthread model (1:1 `<n> replies` count, zero synthetic duplicate `ItemOutput`, zero new `'subtask'` or `'waterfall'` chrome), surface only high-signal Planner turns, simplify the dock to `Start`/`Pause`/`Resume`, and indent `parent` threads in `bb show`.
 
 | File | Changes |
@@ -45,16 +53,6 @@ uv run pytest tests/test_cli.py tests/test_dashboard.py tests/integration/test_d
 
 ## Phase 3: Planner & Worker Thread Rules + Reference Doc Sync on Landing
 
-**Goal:** Teach the Planner multi-thread decomposition (`role: null` thread roots for $\ge 2$ multi-step directions, per-thread reviews, reactive `next: null`), forbid cross-role worker `yield`, and sync canonical reference docs once tests pass.
+**[DONE]**
 
-| File | Changes |
-|---|---|
-| `blast/prompts/planner/ROLE.md` | 1. **Multi-direction threads:** Keep single-goal tasks flat (`parent: null`); for $\ge 2$ independent multi-step directions, create one `role: null, next: "done"` thread root per direction and file its steps with `parent: "<thread_key>"`, each with its own scoped `reviewer` (`next: {"pass": "done", "fail": null}`).<br>2. **Reactive `next: null`:** Omit `next` on `explorer` steps (never `yield` threads); when woken by `on_route_stop`, append the concrete follow-up steps into the same `parent` thread. |
-| `blast/prompts/WORKER.md` | Clarify `yield`: use `blast bb ask` for human input needed to complete your own form; **never** cross-role `yield` `implementer` items from `explorer` or `reviewer`. |
-| `blast/skills/blast/SKILL.md` & `.claude/skills/blast/SKILL.md` | Update `/blast` instructions for single-axis `run` (`declare --running` / `bb msg` for multi-step tasks; `bb add --new ... --running` for standalone 1-item chores). |
-| `docs/design/interactive-planner.md`, `work-item-forms.md`, `board-messages-events.md` | Once Phases 1–3 land and pass tests, fold the removal of `auto`, open thread-root completion/reopen rules, and `on_route_stop` into the reference specs. |
-
-**Verification:**
-```bash
-uv run pytest
-```
+见 [分支唤醒与 planner 追加同一容器内步骤的规则](branch-routing-and-waterfall.md#subthread-lifecycle)。

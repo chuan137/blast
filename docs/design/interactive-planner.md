@@ -1,5 +1,9 @@
 # Interactive Planner & Task Drive Mode
 
+**[DONE]**
+
+代码依据：[blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py)。
+
 Status: Core model implemented on `main` (`t59`, `t64`); §3.3 defines the board-derived event contract for Planner wakeups. Unifies task-level conversation, interactive step-by-step planning, and autonomous driving into one model. Updates [work-item-forms.md](work-item-forms.md) §6.3, [board-messages-events.md](board-messages-events.md), and [item-threads.md](item-threads.md). Implementation plan: [interactive-planner-plan.md](interactive-planner-plan.md). Single-axis `run` (the `auto` setting is deleted), thread-root close/reopen rules, and branch-level `on_route_stop` from [branch-routing-and-waterfall.md](branch-routing-and-waterfall.md) (`t66`) are folded in below.
 
 > **状态说明（t111）**：核心模型已实现，正文不重写。被 t101（[form-role-fields.md](form-role-fields.md)）取代的部分：planner 用 `yield` 做“修复 + 复审”的自适应循环（§3 director 规则、§4）。现行为：planner 的 yield 只剩 `bb ask`；review 由 implementer 的 `review` 字段在 report 后自动委派，fail 时 resume implementer。§3.3 事件契约、yields 计数、`--close RESOLVED` 限制仍有效。
@@ -8,7 +12,7 @@ Status: Core model implemented on `main` (`t59`, `t64`); §3.3 defines the board
 
 ## 1. Problem
 
-Blast currently splits how tasks are driven across three conflicting paths, causing real failures on live boards:
+Before the persistent director, Blast split how tasks are driven across three conflicting paths, causing real failures on live boards:
 
 1. **`run = running` conflates executing workers with autonomous planning/closing.** You cannot put one `explorer` item on a task, let it run, and stop to inspect its findings: if the task has a planner, `on_idle` immediately spawns `planner@replan` on drain (`handlers.py:169-198`); if it has no planner, `_human_idle` immediately auto-closes the task `RESOLVED` (`handlers.py:236`, seen on `blast/t60.9`).
 2. **Human seeding and auto-planning collide.** Adding an item while `planner@init` is running spawns duplicate work (seen on `cc-tasks/t3`, where `coverage` and `explore-retry` measured the same thing in parallel).
@@ -17,6 +21,8 @@ Blast currently splits how tasks are driven across three conflicting paths, caus
 ---
 
 ## 2. Core Model (1 Entity = 1 Mental Model)
+
+**[DONE]**
 
 Every task has **one persistent Director** (default `planner`, or `chair`) backed by a single canonical item (key `planner` or `chair`, created lazily on first use), and **one lifecycle axis** in `settings.json`:
 
@@ -47,22 +53,17 @@ One mental model across CLI, backend, and Dashboard: **the task timeline is a co
 
 ## 3. Rules & Mechanics
 
+**[DONE]**
+
 ### 3.1 Settings and Lifecycle (`core/settings.py`)
 
-| Setting | Type | Default | Notes |
-|---|---|---|---|
-| `run` | `draft` \| `running` \| `paused` \| `closed` | `draft` | `bb declare` makes a draft (not started, nothing executes). `--running` (alias `--auto`) starts it. A legacy `idle` on disk reads as `draft`. Only `RESOLVE_TASK` enters `closed`. |
-| `director` | `"planner"` \| `"chair"` \| `"none"` | `"planner"` | Which director role owns the task's persistent director item; `"none"` means a person directs it. `bb add --new` writes `"none"`; `blast set <task> --director none\|planner` switches. Flow tasks (`flow` set) do not use a director. |
+**[DONE]**
 
-- **Scheduler scope** (`core/items.py`):
-  - `is_runnable_task(t)`: `t.get("run") == "running"` — scheduler executes ready worker items, comment turns, and pending director turns.
-  - `is_directed_task(t)`: `is_runnable_task(t) and not t.get("flow") and t.get("director") != "none"` — `on_idle` may wake the director on `start`, non-done `drained`, `stuck`, or `over_budget`, and `on_route_stop` on a branch stop (§3.3).
-- **Starting a draft** (`blast set --run running`, the dashboard's `▶ Start`): a draft with no work items gets `Wake(start)` from `on_idle` when directed; a draft with items just runs them. A message (`blast bb msg`, the Task Composer) starts a draft (`draft → running`) and puts a `director: none` task (draft or running)'s planner back on duty. There is no one-shot `start_wake`.
-- **Standalone chores** (`blast bb add --new "Title" --role R [--running]`, `--auto` an alias): `director: "none"`, the item defaults to `next: "done"`; one worker runs with `0` planner items and `$0.00` planner spend.
-- **Legacy settings**: `clean_settings` drops an `auto` key read from disk; `blast set` has no `--auto`.
-- Existing `closed` / `paused` semantics are unchanged; a task never goes back to `draft` when its turns finish (`on_idle` / `drained_waiting` handle waiting): `paused` lets in-flight runs finish and starts nothing new; `closed` refuses writes until a person explicitly runs `Resume` / `set --run running`.
+见 [任务设置文件、run 状态与关闭和重开规则](board-messages-events.md#task-state-and-settings)。
 
 ### 3.2 One Persistent Director Item (`core/items.py`, `core/blackboard.py`)
+
+**[DONE]**
 
 Instead of minting `planner@init`, `planner@replan-2`, `planner@unblock-3`, a task has at most **one** director item whose key equals its director role (`planner` or `chair`), created **lazily** on its first trigger:
 
@@ -94,6 +95,8 @@ Instead of minting `planner@init`, `planner@replan-2`, `planner@unblock-3`, a ta
 
 ### 3.3 Scheduler and Planner Coordination (`harness/scheduler.py`, `harness/handlers.py`)
 
+**[DONE]**
+
 The scheduler is a **level-triggered reconciler for worker items** and an **event-triggered mailbox dispatcher for the Planner**. The Planner is not a resident process: it is one persistent board item and resumable session, run for one bounded turn when it has new input. The board remains the source of truth; the mailbox is derived from its append-only records, not held in scheduler memory.
 
 Two cursors exist and are not unified. The `on_idle` path (drained / stuck) uses `_observed_cursor`: the `AGENT_STARTED` index of the director's latest non-comment run that finished `outcome=ok`; a failed, timed-out or unfinished run does not advance it. A worker `REPORT` / `BLOCKED` after that cursor is new input. The branch path (`on_route_stop` / `unrouted_stops`) still uses `_last_director_start`, the latest non-comment director `AGENT_STARTED` regardless of outcome. Human input after the cursor is new input. A start wake has no prior cursor; an over-budget wake is a finalization exception. On a turn start, the Planner receives the board state through that point. Inputs appended while it runs remain pending for a subsequent turn; they are not lost or treated as already observed.
@@ -124,6 +127,8 @@ Key invariants:
 
 #### Branch-level wake (`on_route_stop`, `handlers.unrouted_stops`)
 
+**[DONE]**
+
 `on_idle` runs only when the whole task is idle, so a slow item or an open approval card on one thread must not stall routing on another. While the task is **not** idle, the scheduler also calls `on_route_stop(state)`:
 
 - An **unseen route stop** is a worker item whose `parent` is `None` or an `open` `role: None` thread root, whose latest terminal `REPORT` / `BLOCKED` lands after the director's latest non-comment `AGENT_STARTED`, and which is `blocked`, a failed review (`challenges`), a dead end (prefilled `next` resolved empty), or `done` with empty `next_chosen` and no item waiting on it (`after`).
@@ -131,11 +136,15 @@ Key invariants:
 
 #### Thread roots (`role: None`): close and reopen (`items.ready_containers`, `validate_add`)
 
+**[DONE]**
+
 - A thread root closes **only when** every non-staged child is `done` / `dropped`, at least one `done` child chose `"done"` in `next_chosen`, and no child is `blocked` or an unrouted stop. A reactive `next: null` step or a failed review keeps it `open`, so the planner appends the next steps into the same Subthread.
 - Children of a thread root may always declare `next: "done"` (they end their thread). Adding a non-staged child under a `done` thread root **reopens** it to `open` until the new chain reaches `done` again.
 - On close, the root's `REPORT` rolls up the terminal child's takeaway `summary`, the summed child diff stats, and the terminal `verdict`.
 
 ### 3.4 Incremental Planning Policy (`prompts/planner/ROLE.md`, `/blast` `SKILL.md`)
+
+**[DONE]**
 
 Both the headless Planner and interactive agents using `/blast` follow one rule:
 
@@ -149,6 +158,8 @@ Both the headless Planner and interactive agents using `/blast` follow one rule:
 - **Sync `/blast` skill CLI syntax.** Update `.claude/skills/blast/SKILL.md` and `blast/skills/blast/SKILL.md` to drop removed flags (`--handoff`, `--payload`, `--target`, `--kind manual`, `bb hold|release`) and document `--goal`, `--constraint`, `--ref`, `--attach`, `blast bb msg`, single-axis `run` (`declare --running`, `bb add --new ... --running`), and `blast set --director none|planner`.
 
 ### 3.4a Decision materials in the planner prompt (`agents/prompting.py: decision_materials`)
+
+**[DONE]**
 
 The planner's first prompt carries what the wake rests on, so it does not spend turns on `blast bb show` / `blast bb ref`. Chain: `Scheduler._start_item` → `item_work(read_ref=, task_id=)` → `work["materials"]` → `director_prompt` / `_director_reply_prompt` → an untrusted `<decision_materials>` section.
 
@@ -164,6 +175,8 @@ The planner's first prompt carries what the wake rests on, so it does not spend 
 
 ### 3.5 Cross-View Consistency (Main Timeline, Subthread, Right Timeline, CLI)
 
+**[DONE]**
+
 | Surface | Worker items (`explore`, `impl`, `review`, `human`) | Persistent `planner` item |
 |---|---|---|
 | **Main Timeline** | One `StoryBlock` card per item (`Input` + `↳ Output`, click opens Subthread); when `drained_waiting`, a collapsible `ChangesCard` (`Review` / `Commit` / `Merge` / `Close`) sits at the end of the stream. | Each turn (`HUMAN_REPLY` or `WAKE` → `REPORT`) renders **chronologically inline** in the main stream, interleaved between worker cards. |
@@ -178,7 +191,11 @@ The planner's first prompt carries what the wake rests on, so it does not spend 
 - In an item thread (planner and worker items alike), every turn that recorded a `prompt_ref` has a `prompt` link that opens that snapshot in the file panel.
 - The right panel's `Input` names each prompt snapshot `turn N · HH:MM`, numbered as in the thread; a comment turn's prompt is `comment · HH:MM`.
 
+<a id="task-composer"></a>
+
 ### 3.6 Docked Task Composer & Play/Pause Drive Control (`#item-dock`, `composer.js`)
+
+**[DONE]**
 
 The scrolling `PlannerBox` card inside `#view-thread` is **deleted**. Instead, the Main Timeline reuses `#item-dock` — the exact same docked bottom slot that `#view-item` already uses — so **Center = Conversation + Action** (always reachable without scrolling) and **Right (`#right-inspector`) = Read-only Context & Evidence** (`Timeline`, `Files`, `Changes`).
 
@@ -216,7 +233,12 @@ Docked at #item-dock — Running, directed (`run: running`):
 
 ## 4. Scenarios & `N = 0` Walkthroughs
 
+**[DONE]**
+
 ### Scenario 1: Person-directed step-by-step feature (`t60`-style, `director: none`)
+
+**[DONE]**
+
 1. User runs `blast bb declare "Per-project skills" --goal "..." --worktree`, then `blast set t60 --director none --run running` → `run: running`, the planner off duty. Timeline is empty; Task Composer is live; `0` planner items created (`N = 0` clean).
 2. User runs `blast bb add t60 "Map isolation" --role explorer --key explore`.
 3. `explore` runs and posts `REPORT`. All items are now done.
@@ -226,23 +248,38 @@ Docked at #item-dock — Running, directed (`run: running`):
 7. After `review` passes, `routes_done` → `Wait`. User reviews diff in Changes tab, then types *"Merge and close"* (or merges and clicks Close).
 
 ### Scenario 2: Multi-step driving
+
+**[DONE]**
+
 - **Fixed chain:** User types *"Implement option B and review it, then stop."* Planner calls `blast bb report --items '[impl (next: review), review (staged: true, next: {pass: done, fail: null})]'`. Harness executes `impl → review`; a pass parks at `Wait` (`routes_done`), a fail wakes the planner (`route_stop`) to file a fix.
 - **Independent directions (`t8`-style):** User asks for three unrelated fixes. Planner adds three `role: null, next: "done"` thread roots, each with its own `explore` (no `next`). When one thread's `explore` stops while the others still run, `on_route_stop` wakes the planner, which appends `impl → review` with that thread's `parent`; a fast thread settles (and closes its root) without waiting on a slow or approval-gated one.
 
 ### Scenario 3: Pure discussion turn (`0` items added)
+
+**[DONE]**
+
 - User messages Planner: *"Compare option A vs B from `@explore` before we code anything."*
 - Planner replies with `blast bb report --summary "Option B avoids..." --point "..."` (no `--items`).
 - Main Timeline shows User message → Planner reply with no empty "Items" box; task remains open and waiting for User.
 
 ### Scenario 4: Handing a person-directed task to the planner mid-task
+
+**[DONE]**
+
 - User finishes exploring by hand and runs `blast set t60 --director planner` (or just messages the planner).
 - Because items are drained (not `routes_done`), `on_idle` writes `WAKE(kind="drained")` on `planner`. The Planner drives implementation + review; once `routes_done` is reached, `on_idle` returns `Wait` so the user reviews/merges and closes. `--director none` stops the next wakeup while letting the active worker finish.
 
 ### Scenario 5: Pure manual CLI task (`N = 0` planner turns)
+
+**[DONE]**
+
 - User runs `blast bb add --new "Fix README" --role implementer --running` (`director: none`), worker finishes (`Wait`), user runs `blast bb resolve t61 --summary "Fixed"`.
 - `planner` item is never created; `$0.00` planner spend; Right Timeline shows `1/1 done`.
 
 ### Scenario 6: Stop one work item and wait for direction
+
+**[DONE]**
+
 - The Planner receives *"Don't implement yet"* and drops `impl`; a dependent `review` is also dropped because it cannot run without `impl`.
 - The task is now drained, but there is no worker result newer than the Planner turn that made this change. Repeated scheduler scans return `Wait`; they do not wake the Planner just because the board remains drained.
 - `run` stays `running`; this is not a task-level pause or hold. The user can message the Planner with the next instruction, and that reply starts a turn through the normal `HUMAN_REPLY` path.
@@ -251,6 +288,8 @@ Docked at #item-dock — Running, directed (`run: running`):
 ---
 
 ## 5. Explicit Simplifications & Deletions
+
+**[DONE]**
 
 - **Delete `_human_idle`** in `blast/harness/handlers.py` — replaced by the person-directed column of `on_idle` (no silent auto-close).
 - **Delete `director_key` minting (`planner@init`, `planner@replan-2`, …)** in `blast/harness/handlers.py` for new tasks — replaced by the single canonical key `role` (`planner` / `chair`) + `WAKE`.

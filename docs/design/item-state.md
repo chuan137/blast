@@ -1,10 +1,13 @@
 # Item state on the board: write it, don't reconstruct it
 
+**[PARTIAL]**（状态机已实现，独立的 bb doctor 诊断入口仍属设想。）
+
+代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py)。
+
 Status: implemented. The Python readers consume the stored fold; the transition table's guard is on;
 the dashboard JS reads `state`, `attempts`, `turns`, `cost_usd` and `resolved` from the API instead of
 inferring them, and only groups records into the thread for display. Every item of every board has its
-state from its first record: no reader re-derives it from the record order, and no code reads an item
-without stored state. Builds on [board-messages-events.md](board-messages-events.md),
+state from its first record: the fold uses stored patches. For older patches missing `yielding`, replay reconstructs that field from its cause. Builds on [board-messages-events.md](board-messages-events.md),
 [work-items.md](work-items.md), [item-threads.md](item-threads.md) and
 [question-thread-plan.md](question-thread-plan.md).
 
@@ -46,6 +49,8 @@ carry, or changing the thread UI.
 
 ## Model
 
+**[DONE]**
+
 Two kinds of record, each doing one job:
 
 - **Conversation** (unchanged): ITEM, HUMAN_REPLY, REPORT, BLOCKED, RETRY, DROP, YIELD,
@@ -58,6 +63,8 @@ A state patch never carries text. It points at the conversation by id (`result: 
 `resolved.via: "t2.12"`), so a reader that wants the words follows the id.
 
 ### `ITEM_UPDATED`
+
+**[DONE]**
 
 An event (`kind: "event"`, id `tN#k`). Required: `item`, `changes` (non-empty), `author`.
 Optional: `cause`, the id of the record that caused the change (in the same append). `author` and
@@ -76,7 +83,11 @@ Patches are not part of a task's record stream: `_load_blackboard` puts them in 
 it sends. So `bb show --all`, the thread, the timeline and every reader of `entries` are unchanged.
 They do take event numbers: the events after an item write are numbered past its patches.
 
+<a id="stored-fields"></a>
+
 ### Item fields
+
+**[DONE]**
 
 | Field | Values | Set by |
 |---|---|---|
@@ -130,6 +141,8 @@ and `open` reads as `ready` or `waiting`. The API's item carries `attempts`, `tu
 
 ### Transitions
 
+**[DONE]**
+
 One table, owned by `core/items.py` (`next_state(item, event) -> changes`), used by every
 write path. A write that the table refuses raises `ItemRejected`, as the guards do today.
 
@@ -168,6 +181,8 @@ written down once, at that point, instead of being re-derived from the record or
 
 ## Writing
 
+**[DONE]**
+
 All item writes go through `Blackboard._write_items` under LOCK_EX (block, reply, retry, drop,
 report, add) or through `claim_run` / `start_run` / `finish_run`. The patch is
 written in those three places, not in each method:
@@ -202,6 +217,8 @@ Write paths covered:
 
 ## Reading
 
+**[DONE]**
+
 `items.fold(entries) -> {key: ItemFields}`: ITEM fields, then each `ITEM_UPDATED.changes` merged
 in board order (`null` clears, unknown fields are kept).
 `ItemFields` is a plain dict: `ItemState` is today's name for the derived state. For a loaded task
@@ -216,6 +233,8 @@ record-order derivation it replaced is deleted.
   attempts, cost and state, and only group records into the thread for display.
 
 ## Consistency
+
+**[DONE]**
 
 - **One writer per transition, under the lock.** The stored state cannot race: every write
   reads the folded state and appends its patch while holding LOCK_EX.
@@ -236,17 +255,14 @@ record-order derivation it replaced is deleted.
 
 ## Tests
 
+**[DONE]**
+
 `test_item_transitions.py` pins the transition table row by row; `test_item_shadow.py` runs random walks
 through the write paths and checks the patches against the table; `tests/shadow.py` does the same on
 every board any test leaves behind.
 
 ## Open questions
 
-- **`state` names.** Settled: the finer states are stored and `waiting` / `ready` are derived.
-- **Task-level state.** `held`, status and budget use TASK_UPDATED already, so they are fine. Should `planned` vs `running` at the task level move into the same pattern later?
-- **Patch per message, or per run.** Settled: per message. A REPORT or BLOCKED moves `state` at once,
-  also inside a run (dependants may start before the run ends).
-- **Replay cost.** `_load_blackboard` runs `unpatched` over every task that has patches, on every
-  load: one more linear pass. Fine for boards of thousands of records; move it to `bb doctor` if
-  it shows.
-- **`bb doctor`.** Needed only if torn writes happen in practice; maybe a log line is enough.
+**[PARTIAL]**（状态名及补丁粒度已确定，bb doctor 未实现。）
+
+The fold stores `staged`, `open`, `running`, `done`, `blocked` and `dropped`. Readiness is derived. Task run state is defined in [Board settings](board-messages-events.md#task-state-and-settings). A `bb doctor` command for repairing torn writes remains a proposal.

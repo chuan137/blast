@@ -1,15 +1,25 @@
 # 子线程方案：Reply / Retry / Resolve
 
+**[PARTIAL]**（问题卡讨论已实现，阻塞根的显式 Resolve、终端占用与轮数提示仍待实现。）
+
+代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/static/app/question-card.js](../../blast/static/app/question-card.js) · [blast/cli/parser.py](../../blast/cli/parser.py)。
+
 状态：问题根（等待人的 item）已实现；阻塞或失败的 item 尚未做。
 相关文档：`item-threads.md`（其中的 "Reply semantics" 表已按本方案改写）。线程视图还有「Open session」复制命令按钮；`bb attach`、软轮数上限未实现。
 
 ## 1. 目标
+
+**[PARTIAL]**（问题根已实现，阻塞根的显式 Resolve 待实现。）
+
 - 一个 item 需要人介入时，人可以直接在 dashboard 里和 agent 来回讨论，不必跳到终端。
 - board 只记录有意义的评论和结论，不记录每一句聊天、工具调用或思考过程。
 - 讨论的结果留在 board 里，后续的 agent 和人回看时上下文完整。
 - 问题、等待批准、失败或阻塞的 item，用同一个模型处理。
 
 ## 2. 模型
+
+**[PARTIAL]**（问题根可讨论并结算，阻塞根的关闭规则仍是设计。）
+
 **线程的根就是那个在等人的 item，加上带它 key 的全部记录，像 GitHub issue。** 问题不是单独的 item，而是这个 item 线程里的一条评论：agent 用 `blast bb report --ask "问题"` 结束一次运行，这条 ASK 在线程里显示为 agent 写给人的第一条评论。人只有三个动作：
 
 | 动作 | 效果 | 线程 |
@@ -42,6 +52,9 @@
 - 为问题新建 `human` item。旧 board 上已有的继续工作，不迁移。
 
 ## 3. 数据与流程
+
+**[PARTIAL]**（已有评论回合和问题根；阻塞根仍走普通回复。）
+
 尽量不新增记录，沿用现有的：
 
 | 需要的东西 | 用什么 |
@@ -65,12 +78,18 @@
 **后果，需要接受：** 依赖它的 item 等的是 Resolve，不是成功的运行。
 
 ## 4. 防止滑向聊天的约束
+
+**[PARTIAL]**（讨论有预算约束，软轮数提示与终端交接未实现。）
+
 - agent 只回复人的评论，不回复自己，也不会自己续跑。
 - prompt 约定（`blast/prompts/comment_turn.md`）：读新评论，回复一次，要果断，最多问一个具体问题，不要旁白，不要贴大段代码或修改日志，不改 board 也不改计划，以建议结论收尾。
 - 软性轮数上限：约 3 轮往返仍未 Resolve，就在状态行提示"需要实时讨论"，引导去终端。（未实现）
 - 每个评论 turn 有超时和成本上限（`--max-budget-usd`，默认 1.00 美元）。评论 turn 计入任务预算，不计入 `max_attempts`。注意成本上限不是硬上限，见第 10 节。
 
 ## 5. 并发与失败处理
+
+**[PARTIAL]**（有 session 准入和失败记录，终端占用锁仍待实现。）
+
 - **锁按 session 加，不按 item。** planner 的 session 在同一任务的多个 planner item 之间共享，也被调度器自己的运行使用；现有的 `Slots` 租约按 task/item，盖不住这种情况。同一个 session 同一时刻只有一个运行（single-flight）。
 - 评论按顺序排队，一次跑一个 turn，每个 turn 回复一个线程。第一版不做多线程合并。
 - **游标按上一次尝试算**（AGENT_STARTED 的 `work.reply`），不按上一条 agent 评论。否则失败的 turn 不推进游标，任何重复触发都会自动重跑，和手动重试矛盾。
@@ -82,12 +101,18 @@
 - 终端占用（未实现）：`blast bb attach <session>` 包装 `claude --resume`，写入带 PID 的锁文件，退出时清理。dashboard 检测到锁就禁用输入，提示 "active in terminal"。启动评论 turn 前再查一次锁，并处理 PID 已失效的锁。
 
 ## 6. 权限与安全
+
+**[DONE]**
+
 - 评论 turn 的 allowlist 只放行只读的 board 命令（`Bash(blast bb show:*)`、`ref`、`ls`、`blast mem query`）和 Read / Grep / Glob，配合 `--permission-mode dontAsk`。不放行 `blast bb report`。
 - `$BLAST_ITEM` 已设置，所以 `settle`、`retry`、`drop`、`add` 等给人用的命令已被现有的 CLI 闸门拒绝（`PEOPLE_COMMANDS`）。`blast bb report` 不在这个列表里，所以另有 CLI 和环境变量上的闸门：评论 turn 里的 `report` 被拒绝。
 - Stop hook 在评论 turn 里不欠任何东西：它不能要求 REPORT。对 `human` item，`item_owed` 直接返回 None。
 - 人在终端里（没有 `$BLAST_ITEM`）可以当面让 agent 执行这些命令，和现在一样。
 
 ## 7. UI
+
+**[PARTIAL]**（可复制恢复命令，缺少终端占用状态及阻塞根操作。）
+
 - **线程：** 评论制排版。每条评论有作者和时间，用竖线加圆点（agent）或圆环（人）连接，不用填充卡片。ASK 是 agent 的第一条评论。事件（运行及其结果、已解决）是同一条线上的小行。
 - **输入框上方的状态行：** "Unresolved · awaiting your reply" / "agent session working" / "budget spent" / "Resolved"。（"active in terminal" 未实现）
 - **等待状态：** 一行安静的 "working… 18s"，不做打字动画，超过约 60 秒给出提示。
@@ -95,6 +120,9 @@
 - **右侧时间线：** 问题标记保持现状。主时间线的块显示评论数和最后一条评论。
 
 ## 8. 实施状态
+
+**[PARTIAL]**（问题根已实现，缺少阻塞根、终端交接和轮数提示。）
+
 **已实现**
 - 已提问和等待批准的根，`comment` work kind（含手动驱动的任务），评论 turn 的 prompt 和 allowlist。
 - 更严格的成功检查，session 单飞（single-flight），按尝试算的游标。
@@ -109,11 +137,17 @@
 - 多线程合并（只有在成本或延迟成问题时才做）。
 
 ## 9. 对现有行为的改动
+
+**[PARTIAL]**（等待人工的问题项可讨论，阻塞根的显式 Resolve 尚未落地。）
+
 - `item-threads.md` 的 "Reply semantics"：现在对已提问的 item 回复会立刻作答并重新运行。改后带 `open` 的回复只讨论，Resolve 才作答或批准。`human` item 的那一行标为遗留。dashboard 上这类 item 的回复框含义随之改变。
 - 阻塞的 item 上的回复语义暂不变（清除阻塞并重新运行），等阻塞根实现时再改。
 - 打开过线程的 item，成功的 REPORT 不再自动完成它，要等 Resolve（阻塞根，未实现）。
 
 ## 10. 验证事项
+
+**[PARTIAL]**（回归测试覆盖评论路径，冷恢复开销仍需测量。）
+
 已确认：
 - `claude -p --resume <id>` 沿用同一个 session id。
 - `--max-budget-usd` 存在（`claude --help`）。
@@ -125,9 +159,11 @@
 - `claim_run` 和 `item_owed` 对 `human` item 的行为已处理（`item_owed` 对 `human` item 返回 None）。
 
 仍需关注：
-- 冷 resume 的实际成本和延迟。`PLANNER_RESUME_WITHIN`（现为 3600 秒，与 CLI 的 1 小时 cache 一致，早先是 300）的存在就是因为冷 resume 贵；人超过这个窗口才回复的评论 turn 都是冷 resume。用 AGENT_FINISHED 上的 `cost_usd` 实测，这是已知风险。
+- 冷 resume 的实际成本和延迟。角色的 `resume_within` 配置的存在就是因为冷 resume 贵；人超过这个窗口才回复的评论 turn 都是冷 resume。用 AGENT_FINISHED 上的 `cost_usd` 实测，这是已知风险。
 - 并发 resume 同一个 session 的后果（不主动测试，靠 session 锁避免）。
 
-## 11. 未定
-- 人对已 done 的 item 评论，是否打开线程（现在是"跟进并重开"）。
-- 人在 planner 的 item 上 Reply：`item-threads.md` 里 planner 的 item 目前拒绝回复，planner 提问后是否开放评论，要与后端确认。
+## 11. 已确定的回复行为
+
+**[DONE]**
+
+当前 `bb reply` 会重开已完成的普通项。人可在等待答复的 planner 问题上讨论，其他任务级消息走 `bb msg`。见 `blast/cli/parser.py` 和 [工作项线程](item-threads.md#reply-semantics)。
