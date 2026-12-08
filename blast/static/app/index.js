@@ -17,6 +17,8 @@ import { ItemView, ItemCrumb } from './item-view.js';
 import { Composer, TaskDock } from './composer.js';
 import { RightTimeline, RightTabs } from './right-timeline.js';
 import { Diff, changesKey, changesMenuOpen } from './changes.js';
+import { Backlog } from './backlog.js';
+import { Inbox } from './inbox.js';
 import { SettingsPage } from './settings-page.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
 
@@ -38,6 +40,8 @@ window.blastUI = {
   renderAudit(container, props) {
     render(html`<${Audit} ...${props} />`, container);
   },
+  renderBacklog(container, props) { render(html`<${Backlog} ...${props} />`, container); },
+  renderInbox(container, props) { render(html`<${Inbox} ...${props} />`, container); },
   renderSettings(container, props) {
     render(html`<${SettingsPage} ...${props} />`, container);
   },

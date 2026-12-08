@@ -854,7 +854,39 @@
        full and its constraints folded. A rule under it sets it apart from the work that follows. */
     .brief { margin-bottom: 16px; user-select: text; }
     .brief.hidden, .brief.is-item-hidden { display: none; }
-    body.view-audit #task-brief, body.view-settings #task-brief { display: none; }
+    body.view-audit #task-brief, body.view-settings #task-brief, body.view-backlog #task-brief, body.view-inbox #task-brief { display: none; }
+    body.view-backlog #task-bar-context > :not(#task-title-text), body.view-backlog #task-lifecycle-actions,
+    body.view-inbox #task-bar-context > :not(#task-title-text), body.view-inbox #task-lifecycle-actions { display: none; }
+    /* "Waiting for you" view (app/inbox.js): one row per thing a person must do, oldest wait first */
+    .ib-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px; margin-bottom: 8px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; cursor: pointer; font-size: 13px; }
+    .ib-row:hover { border-color: var(--border-medium); }
+    .ib-kind { flex: none; width: 82px; text-align: center; font-size: 11.5px; font-weight: 600; padding: 2px 0; border-radius: 6px; border: 1px solid var(--accent-blue); color: var(--accent-blue); }
+    .ib-kind.is-ask { border-color: var(--accent-amber); color: var(--accent-amber); }
+    .ib-kind.is-blocked { border-color: var(--accent-red, var(--accent-amber)); color: var(--accent-red, var(--accent-amber)); }
+    .ib-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .ib-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ib-num, .ib-wait { color: var(--text-faint); font-variant-numeric: tabular-nums; }
+    .ib-note { color: var(--text-faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ib-wait { flex: none; font-size: 12px; }
+    .ib-empty { color: var(--text-faint); font-size: 13px; padding: 12px 0; }
+    /* Backlog view (app/backlog.js): six columns of cards, scrolling sideways when the page is narrow */
+    .bl-cols { display: grid; grid-template-columns: repeat(6, minmax(190px, 1fr)); gap: 10px; overflow-x: auto; align-items: start; }
+    .bl-col { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 8px; min-height: 120px; }
+    .bl-col.is-over { border-color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 8%, var(--bg-elevated)); }
+    .bl-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--text-faint); padding: 2px 4px 8px; }
+    .bl-count { font-variant-numeric: tabular-nums; }
+    .bl-card { background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 8px 9px; margin-bottom: 8px; cursor: pointer; font-size: 12.5px; }
+    .bl-card:hover { border-color: var(--border-medium); }
+    .bl-title { font-weight: 600; color: var(--text-primary, inherit); }
+    .bl-num, .bl-cost { color: var(--text-faint); font-variant-numeric: tabular-nums; }
+    .bl-goal { margin-top: 3px; color: var(--text-faint); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .bl-blocks { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 4px; }
+    .bl-foot { margin-top: 6px; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; }
+    .bl-start { font-size: 11.5px; padding: 1px 9px; border-radius: 6px; border: 1px solid var(--accent-blue); color: var(--accent-blue); background: transparent; cursor: pointer; }
+    .bl-start:hover { background: color-mix(in srgb, var(--accent-blue) 12%, transparent); }
+    .bl-report { margin-top: 5px; font-size: 11.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bl-error { margin-bottom: 8px; padding: 6px 10px; border-radius: 8px; color: var(--accent-amber); border: 1px solid var(--accent-amber); font-size: 12.5px; }
+    .bl-empty { margin-bottom: 8px; color: var(--text-faint); font-size: 13px; }
     body.view-settings #center-scroll > :has(> #view-settings) { padding: 12px 12px 40px; }
     .st .ts-hint { color: var(--text-sub); }
     .st-heading, .st-title { font-weight: 600; color: var(--text-main); }
@@ -1592,7 +1624,13 @@
           <select id="project-select" onchange="selectProject(this)" aria-label="Switch project"></select>
         </label>
         <span id="server-status-pill" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-500" title="Live: updates as agents write"></span>
-        <button id="settings-btn" onclick="toggleSettings()" class="icon-btn" style="margin-left:auto" title="Settings (click again or Esc to close)" aria-label="Settings">
+        <button id="backlog-btn" onclick="toggleBacklog()" class="icon-btn" style="margin-left:auto" title="Backlog board" aria-label="Backlog">
+          <svg viewBox="0 0 24 24"><rect x="4" y="5" width="4.5" height="14" rx="1"/><rect x="10" y="5" width="4.5" height="9" rx="1"/><rect x="16" y="5" width="4" height="12" rx="1"/></svg>
+        </button>
+        <button id="inbox-btn" onclick="toggleInbox()" class="icon-btn" title="Waiting for you" aria-label="Waiting for you">
+          <svg viewBox="0 0 24 24"><path d="M4 13l2-7h12l2 7v5H4z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg>
+        </button>
+        <button id="settings-btn" onclick="toggleSettings()" class="icon-btn" title="Settings (click again or Esc to close)" aria-label="Settings">
           <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
         </button>
       </div>
@@ -1705,6 +1743,8 @@
           <div id="view-thread"></div>
           <div id="view-timeline" class="hidden"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
+          <div id="view-backlog" class="hidden"></div>
+          <div id="view-inbox" class="hidden"></div>
           <section id="view-settings" class="hidden" aria-labelledby="settings-title"></section>
           <div id="view-item" class="hidden"></div>
         </div>
@@ -1961,6 +2001,7 @@
     function filterByTag(tag) {
       document.getElementById('task-tag-filter').value = tag;
       renderTasksList();
+      if (currentViewMode === 'BACKLOG') renderBacklog();
     }
 
     const TASKS_LIMIT = 10;
@@ -2210,20 +2251,29 @@
     // Switch View Mode (Thread / Timeline / Audit)
     var viewBeforeSettings = 'THREAD';  // where closing the settings page goes back to
     function toggleSettings() { if (currentViewMode === 'SETTINGS') closeSettings(); else switchViewMode('SETTINGS'); }
+    function toggleInbox() { if (currentViewMode === 'INBOX') switchViewMode(viewBeforeSettings || 'THREAD'); else switchViewMode('INBOX'); }
+    function toggleBacklog() { if (currentViewMode === 'BACKLOG') switchViewMode(viewBeforeSettings || 'THREAD'); else switchViewMode('BACKLOG'); }
     function closeSettings() { if (currentViewMode === 'SETTINGS') switchViewMode(viewBeforeSettings || 'THREAD'); }
 
     function switchViewMode(mode) {
       if (currentItemKey) leaveItemRoute();
-      if (mode === 'SETTINGS' && currentViewMode !== 'SETTINGS') viewBeforeSettings = currentViewMode;
+      var pageModes = ['SETTINGS', 'BACKLOG', 'INBOX'];
+      if (pageModes.indexOf(mode) >= 0 && pageModes.indexOf(currentViewMode) < 0) viewBeforeSettings = currentViewMode;
       currentViewMode = mode;
       syncRoute();  // a reload or a shared URL stays on this page
       const settings = mode === 'SETTINGS';
       document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the audit and settings pages have no goal above them
       document.body.classList.toggle('view-settings', settings);
+      document.body.classList.toggle('view-backlog', mode === 'BACKLOG');
+      document.body.classList.toggle('view-inbox', mode === 'INBOX');
+      document.getElementById('backlog-btn').classList.toggle('is-active', mode === 'BACKLOG');
+      document.getElementById('inbox-btn').classList.toggle('is-active', mode === 'INBOX');
       document.getElementById('settings-btn').classList.toggle('is-active', settings);
       document.getElementById('task-bar-context').classList.toggle('hidden', settings);
+      if (mode === 'BACKLOG') document.getElementById('task-title-text').textContent = 'Backlog';
+      if (mode === 'INBOX') document.getElementById('task-title-text').textContent = 'Waiting for you';
       document.getElementById('settings-title').classList.toggle('hidden', !settings);
-      ['thread', 'timeline', 'audit', 'settings'].forEach(function(m) {
+      ['thread', 'timeline', 'audit', 'settings', 'backlog', 'inbox'].forEach(function(m) {
         const on = m.toUpperCase() === mode;
         const btn = document.getElementById('mode-btn-' + m);  // the settings page has no entry in the view menu
         if (btn) btn.classList.toggle('is-active', on);
@@ -2271,6 +2321,8 @@
       else if (currentViewMode === 'TIMELINE') renderTimeline();
       else if (currentViewMode === 'AUDIT') renderAudit();
       else if (currentViewMode === 'SETTINGS') renderSettings();
+      else if (currentViewMode === 'BACKLOG') renderBacklog();
+      else if (currentViewMode === 'INBOX') renderInbox();
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (inspectedItemKey && (!task || !itemByKey(task, inspectedItemKey))) inspectedItemKey = null;
       renderRightPanel(task, inspectedItemKey, null);
@@ -2801,7 +2853,7 @@
     function readRouteView() {
       var v = parseRouteView(window.location.hash);
       readRouteTab(v);
-      return v.view === 'settings' ? 'SETTINGS' : v.view === 'audit' ? 'AUDIT' : v.view === 'timeline' ? 'TIMELINE' : 'THREAD';
+      return v.view === 'settings' ? 'SETTINGS' : v.view === 'backlog' ? 'BACKLOG' : v.view === 'inbox' ? 'INBOX' : v.view === 'audit' ? 'AUDIT' : v.view === 'timeline' ? 'TIMELINE' : 'THREAD';
     }
 
     // Write the route into the URL without a hashchange (the caller renders); replace: no history entry.
@@ -3419,6 +3471,45 @@
       });
     }
 
+    // Backlog board: every task (narrowed by the sidebar's tag filter) in six columns
+    function renderBacklog() {
+      var tag = syncTagFilter();
+      window.blastUI.renderBacklog(document.getElementById('view-backlog'), {
+        tasks: tagFilterTasks(TASKS_DATA, tag),
+        onConfig: function(task, change) {
+          if (!isServerMode) { showToast('Settings need the live server'); return Promise.resolve(); }
+          return fetch('/api/tasks/config', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.assign({ project: currentProjectId, task: task.id, author: 'human' }, change))
+          }).then(function(res) {
+            return res.json().catch(function() { return {}; }).then(function(body) {
+              if (!res.ok) throw new Error(body.error || 'Could not save');
+              loadLiveState();
+            });
+          });
+        },
+        onOpen: function(task) { selectTask(task.id); switchViewMode('THREAD'); },
+      });
+    }
+
+    // "Waiting for you": what needs a person across all tasks; a click opens the task at the card to act on
+    function renderInbox() {
+      window.blastUI.renderInbox(document.getElementById('view-inbox'), {
+        tasks: TASKS_DATA,
+        now: Date.now() / 1000,
+        onOpen: function(row) {
+          selectTask(row.taskId);
+          switchViewMode('THREAD');
+          var tries = 0;
+          (function find() {   // the thread draws a moment after the switch: look a few times
+            var el = document.querySelector('#view-thread ' + row.target.selector.split(',').join(', #view-thread '));
+            if (el) { flashElement(el); return; }
+            if (++tries < 8) setTimeout(find, 150);
+          })();
+        },
+      });
+    }
+
     // VIEW 3: Audit overview
     function renderAudit() {
       window.blastUI.renderAudit(document.getElementById('view-audit'), {
@@ -3874,6 +3965,7 @@
     function handleFilterChange() {
       try { localStorage.setItem('blast-task-filter', document.getElementById('task-status-filter').value); } catch (e) {}
       renderTasksList();
+      if (currentViewMode === 'BACKLOG') renderBacklog();
     }
 
     // The sidebar filter starts on All; a choice made in the dropdown is remembered.

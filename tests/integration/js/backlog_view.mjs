@@ -1,0 +1,165 @@
+// Backlog view in a DOM (jsdom): six columns, cards, Start, drag-and-drop tag moves, click to open.
+// The contract the markup must meet (test interface, not CSS):
+//   window.blastUI.renderBacklog(el, { tasks, onConfig(task, change) -> Promise, onOpen(task) })
+//   [data-col="<column key>"]   a column; its [data-count] shows its card count
+//   [data-task="<task id>"]     a card, inside its column
+//   [data-act="start"]          the Start button; only on unstarted cards
+//   [data-empty]                shown when there are no tasks
+//   [data-error]                the error text when a request fails
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+
+const dom = new JSDOM('<div id="c"></div>');
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+for (const k of ['Node', 'Element', 'HTMLElement', 'Text', 'MouseEvent', 'Event']) globalThis[k] = dom.window[k];
+
+const S = process.env.STATIC;
+await import(S + '/app/index.js');
+const ui = globalThis.window.blastUI;
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const task = (over = {}) => ({
+  id: 't1', number: 1, title: 'Title', goal: '', tags: [], run: 'draft', outcome: null,
+  blocked: [], waiting_on_person: [], blocked_by: [], max_cost_usd: null, runs: [], turns: [], events: [],
+  items: [], ...over,
+});
+const report = (seq, title) => ({ seq, action: 'REPORT', summary: { title, points: [] }, timestamp: seq });
+const withReports = (t, ...rs) => ({ ...t, turns: [{ entries: rs }] });
+
+const TASKS = [
+  withReports(task({ id: 't118', number: 118, title: 'CLI Feature Map', goal: 'argparse 导出命令树',
+    tags: ['design'], blocked_by: ['t112'], max_cost_usd: 3, runs: [{ cost_usd: 1.75 }] }), report(3, 'design drafted')),
+  task({ id: 't114', number: 114, title: 'Retry keeps context', tags: ['ready'] }),
+  task({ id: 't115', number: 115, title: 'Idea only' }),
+  task({ id: 't112', number: 112, title: 'Tester + TDD', run: 'running' }),
+  task({ id: 't113', number: 113, title: 'Waits for you', waiting_on_person: ['ask'] }),
+  task({ id: 't111', number: 111, title: 'Shipped', run: 'closed', outcome: 'RESOLVED' }),
+];
+
+let c, calls, cfgError;
+const col = (key) => c.querySelector(`[data-col="${key}"]`);
+const card = (id) => c.querySelector(`[data-task="${id}"]`);
+
+function event(type, dataTransfer) {
+  const e = new dom.window.Event(type, { bubbles: true, cancelable: true });
+  if (dataTransfer) Object.defineProperty(e, 'dataTransfer', { value: dataTransfer });
+  return e;
+}
+function shim(id) {
+  const data = { 'text/plain': id };
+  return { effectAllowed: 'move', dropEffect: 'move', setData(k, v) { data[k] = v; }, getData(k) { return data[k] ?? data['text/plain']; } };
+}
+// drag a card onto a column; returns whether the column accepted it (dragover not cancelled)
+function drag(fromId, toKey) {
+  const dt = shim(fromId);
+  card(fromId).dispatchEvent(event('dragstart', dt));
+  const over = event('dragover', dt);
+  col(toKey).dispatchEvent(over);
+  col(toKey).dispatchEvent(event('drop', dt));
+  return over.defaultPrevented;
+}
+
+before(async () => {
+  c = document.getElementById('c');
+  calls = [];
+  cfgError = null;
+  const onConfig = (t, change) => { calls.push([t.id, change]); return cfgError ? Promise.reject(cfgError) : Promise.resolve(); };
+  assert.equal(typeof ui.renderBacklog, 'function', 'blastUI.renderBacklog must exist');
+  ui.renderBacklog(c, { tasks: TASKS, onConfig, onOpen() {} });
+  await tick();
+});
+
+test('six columns in board order, each counting its own cards', () => {
+  const keys = [...c.querySelectorAll('[data-col]')].map((el) => el.dataset.col);
+  assert.deepEqual(keys, ['idea', 'design', 'ready', 'running', 'waiting', 'done']);
+  assert.equal(col('idea').querySelector('[data-count]').textContent.trim(), '1');
+  assert.equal(col('design').querySelector('[data-count]').textContent.trim(), '1');
+  assert.equal(col('ready').querySelector('[data-count]').textContent.trim(), '1');
+  assert.equal(col('running').querySelector('[data-count]').textContent.trim(), '1');
+  assert.equal(col('waiting').querySelector('[data-count]').textContent.trim(), '1');
+  assert.equal(col('done').querySelector('[data-count]').textContent.trim(), '1');
+  assert.ok(col('design').contains(card('t118')));
+  assert.ok(col('waiting').contains(card('t113')));
+});
+
+test('a card shows title, goal, blocker, spend against cap and the newest report title', () => {
+  const t = card('t118').textContent;
+  assert.match(t, /CLI Feature Map/);
+  assert.match(t, /argparse 导出命令树/);
+  assert.match(t, /t112/, 'the task that holds it back');
+  assert.match(t, /\$1\.75/);
+  assert.match(t, /\$3\b/);
+  assert.match(t, /design drafted/);
+});
+
+test('an empty board says so, with no cards', () => {
+  const e = document.createElement('div');
+  document.body.appendChild(e);
+  ui.renderBacklog(e, { tasks: [], onConfig() {}, onOpen() {} });
+  assert.ok(e.querySelector('[data-empty]'), 'the empty state is shown');
+  assert.equal(e.querySelectorAll('[data-task]').length, 0);
+  assert.equal(e.querySelector('[data-col="idea"] [data-count]').textContent.trim(), '0');
+});
+
+test('Start is on unstarted cards only', () => {
+  assert.ok(card('t115').querySelector('[data-act="start"]'), 'an idea card can be started');
+  assert.ok(card('t114').querySelector('[data-act="start"]'), 'a ready card can be started');
+  assert.equal(card('t112').querySelector('[data-act="start"]'), null, 'a running card cannot');
+  assert.equal(card('t111').querySelector('[data-act="start"]'), null, 'a closed card cannot');
+});
+
+test('Start sends state=start for that task', async () => {
+  calls.length = 0;
+  card('t115').querySelector('[data-act="start"]').dispatchEvent(event('click'));
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 't115');
+  assert.deepEqual(calls[0][1], { state: 'start' });
+});
+
+test('a failed Start shows the error and the card stays in its column', async () => {
+  calls.length = 0;
+  cfgError = new Error('server said no');
+  card('t115').querySelector('[data-act="start"]').dispatchEvent(event('click'));
+  await tick(); await tick();
+  cfgError = null;
+  assert.match(c.querySelector('[data-error]').textContent, /server said no/);
+  assert.ok(col('idea').contains(card('t115')), 'still in idea');
+});
+
+test('a drop on the same column sends no request', async () => {
+  calls.length = 0;
+  drag('t115', 'idea');
+  await tick();
+  assert.equal(calls.length, 0);
+});
+
+test('a drop on ready changes the tag: add ready, remove the old maturity tag', async () => {
+  calls.length = 0;
+  const allowed = drag('t118', 'ready');  // t118 is tagged design
+  await tick();
+  assert.equal(allowed, true, 'ready accepts a drop');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 't118');
+  assert.deepEqual(calls[0][1].add_tags, ['ready']);
+  assert.deepEqual(calls[0][1].remove_tags, ['design']);
+});
+
+test('running, waiting and done refuse a drop and send nothing', async () => {
+  for (const key of ['running', 'waiting', 'done']) {
+    calls.length = 0;
+    assert.equal(drag('t115', key), false, `${key} refuses the drop`);
+    await tick();
+    assert.equal(calls.length, 0, `no request for ${key}`);
+  }
+});
+
+test('a click on a card opens its task', () => {
+  const opened = [];
+  const e = document.createElement('div');
+  document.body.appendChild(e);
+  ui.renderBacklog(e, { tasks: TASKS, onConfig() {}, onOpen: (t) => opened.push(t.id) });
+  e.querySelector('[data-task="t118"]').dispatchEvent(event('click'));
+  assert.deepEqual(opened, ['t118']);
+});
