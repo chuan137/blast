@@ -35,6 +35,7 @@ from .common import (
     AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED, summary_text, validate_constraints, validate_goal,
     validate_refs, validate_title,
 )
+from .sidetask import COMMENT, TURN_ENV, in_comment_turn
 from .forms import (
     Field, FormRejected, FormSpec, apply_form_defaults, check_reserved, default_template_for,
     get_template, locked_inputs,
@@ -587,17 +588,6 @@ def pending_reply(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]
 # root's key and ``work: {"kind": "comment", "reply": <id>}``, in the root's role (a ``human``
 # item: its asker's). The agent's comment is that run's AGENT_FINISHED ``data.result``. A comment
 # turn changes no item state and is no attempt; only a person's report on the item does.
-
-COMMENT = "comment"  # ``work.kind`` of a comment turn
-# Set to ``COMMENT`` in a comment turn's environment: the CLI then refuses every command that writes
-# (``blast bb report`` in all forms and the people's commands) and the Stop hook owes nothing.
-TURN_ENV = "BLAST_TURN"
-
-
-def in_comment_turn(env: Optional[Mapping[str, str]] = None) -> bool:
-    """The process runs in a comment turn (``$BLAST_TURN == "comment"``)."""
-    return (os.environ if env is None else env).get(TURN_ENV) == COMMENT
-
 
 def comment_role(entries: Entries, key: str) -> Optional[str]:
     """The role of the item that asked ``human`` item ``key`` (``by``). None when ``key`` is no

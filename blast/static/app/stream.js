@@ -17,7 +17,7 @@ function splitPath(p) {
 }
 
 // Delivery card at the end of the main timeline when all active steps are done and the task waits on the person:
-// 1. Attention needed (Review / Commit / Merge / Close) -> 2. Processing (live status) -> 3. Result (committed / merged).
+// 1. Attention needed (Review / Commit / Merge) -> 2. Processing (live status) -> 3. Result (committed / merged).
 export function ChangesCard({ model: m }) {
   const [open, setOpen] = useState(false);
   const [armed, setArmed] = useState(null);   // 'commit' | 'merge' | null
@@ -26,7 +26,7 @@ export function ChangesCard({ model: m }) {
   const [draftNote, setDraftNote] = useState('');
   const edited = useRef(false);   // the person typed: a late draft must not overwrite it
   const draftSeq = useRef(0);     // only the newest request may answer
-  const [busyAct, setBusyAct] = useState(''); // '' | 'commit' | 'merge' | 'close' | 'close-direct'
+  const [busyAct, setBusyAct] = useState(''); // '' | 'commit' | 'merge'
   const [lastResult, setLastResult] = useState(null);
   const [err, setErr] = useState('');
   const prevTask = useRef(m.taskId);
@@ -72,7 +72,7 @@ export function ChangesCard({ model: m }) {
     setErr('');
     setBusyAct(act);
     try {
-      const fn = act === 'commit' ? m.onCommit : act === 'merge' ? m.onMerge : act === 'close-direct' ? m.onCloseDirect : m.onClose;
+      const fn = act === 'commit' ? m.onCommit : m.onMerge;
       const res = fn ? await fn(commitMsg) : null;
       if (res && res.ok === false) {
         setErr(res.error || ('Failed to ' + act));
@@ -98,7 +98,6 @@ export function ChangesCard({ model: m }) {
     if (busy) return;
     setErr('');
     if (act === 'review') { m.onReview && m.onReview(); return; }
-    if (act === 'close') { runAction('close', ''); return; }
     const next = armed === act ? null : act;
     setArmed(next);
     // switching between Commit and Merge keeps the draft already there
@@ -114,10 +113,8 @@ export function ChangesCard({ model: m }) {
     runAction(armed, trimmed);
   };
 
-  const processingText = busyAct === 'commit' ? 'Committing changes' + (m.branch ? ' on ' + m.branch : '') + '…'
-    : busyAct === 'merge' ? 'Merging ' + (m.branch || 'branch') + ' into ' + (m.base || 'main') + '…'
-    : busyAct === 'close' && m.closeMode && m.closeMode !== 'direct' ? 'Asking the ' + m.closeMode + ' to close the task…'
-    : busyAct === 'close' || busyAct === 'close-direct' ? 'Closing task…' : '';
+  const processingText = busyAct === 'merge' ? 'Merging ' + (m.branch || 'branch') + ' into ' + (m.base || 'main') + '…'
+    : 'Committing changes' + (m.branch ? ' on ' + m.branch : '') + '…';
 
   const showCommitResult = !busy && !m.merged && lastResult && lastResult.kind === 'commit';
   const showMergeResult = !busy && (m.merged || (lastResult && lastResult.kind === 'merge'));
@@ -153,14 +150,6 @@ export function ChangesCard({ model: m }) {
     ${busy ? html`<div class="dlv-status is-processing" data-dlv-processing=${busyAct} role="status">
       <${Icon} name="dots" />
       <span>${processingText}</span>
-    </div>` : null}
-
-    ${!busy && m.closePending ? html`<div class="dlv-status is-processing" data-dlv-closing role="status">
-      <${Icon} name="dots" />
-      <span>Planner is writing the closing summary…</span>
-      <span class="cmp-gap"></span>
-      ${m.onCloseDirect ? html`<button type="button" data-act="close-direct" class="cmp-btn is-ghost"
-        onClick=${() => runAction('close-direct', '')}>Close without summary</button>` : null}
     </div>` : null}
 
     ${!busy && err ? html`<div class="dlv-status is-error" role="alert">

@@ -90,7 +90,7 @@ export function StoryBlock({ model: m, ctx }) {
   const embedded = m.embedded || [];
   const asks = m.asks || [];
   const speaker = m.container ? m.container : m.ask ? { person: false, name: m.ask.name || 'agent', hue: m.ask.hue, title: m.model || m.ask.name || 'agent' }
-    : { person: false, name: m.role || 'result', hue: m.hue, title: m.model || m.role || 'result' };
+    : m.speaker ? m.speaker : { person: false, name: m.role || 'result', hue: m.hue, title: m.model || m.role || 'result' };
   const chips = [];
   if (m.ask) chips.push({ label: m.ask.verb, cls: 'is-ask' });
   if (m.tag) chips.push({ label: m.tag, cls: 'is-tag' });

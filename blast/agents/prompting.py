@@ -27,11 +27,11 @@ from ..core.items import (BLOCKED, DELEGATE, REPORT, observed_cursor, RETRY, YIE
                           run_cost, yield_return, handoff_return, is_planned_item)
 from ..core.delegation import container_of
 from ..core.runs import item_gits
+from ..core.sidetask import COMMENT, turn_of
 from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 ITEM_KIND = "item"  # ``work["kind"]`` of an item run (``harness.scheduler.item_work``)
-COMMENT_KIND = "comment"  # ``work["kind"]`` of a comment turn on a question (a ``human`` item)
 
 
 def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
@@ -400,7 +400,7 @@ def is_comment_turn(ctx: RunContext) -> bool:
     """A headless turn that answers a person's comment in an item's thread: ``ctx.item`` is the
     item that waits for a person, ``ctx.work`` is ``core.items.comment_work``: ``{"kind": "comment",
     "item", "root", "title", "question", "by", "under", "under_refs", "reply"}``."""
-    return (ctx.work or {}).get("kind") == COMMENT_KIND
+    return turn_of(ctx.work) == COMMENT
 
 
 def comment_system(ctx: RunContext) -> str:

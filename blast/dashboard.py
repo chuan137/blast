@@ -30,6 +30,7 @@ from .core.blackboard import apply_tag_change, normalize_tags
 from .core.errors import TaskClosedError
 from .core.settings import (RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
                             model_roles, read_settings, write_settings)
+from .core import sidetask
 from .core.fleet import FleetDef, load_project_fleet
 from .core.forms import core_values
 from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
@@ -217,6 +218,7 @@ def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
         t["number"] = task_number(t["id"])
         t["label"] = task_label(t["id"])
         messages = t.pop("messages")
+        t["closing"] = t["run"] != "closed" and sidetask.closing(messages)  # a close request is out, unanswered
         t["turns"] = [{"turn": 1, "entries": messages}] if messages else []  # one group: no record carries a turn
         t["total_turns"] = len(t["turns"])
         t["total_entries"] = len(messages)

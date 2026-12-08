@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Sequence
 
 from .common import AGENT_FINISHED, AGENT_STARTED
+from .sidetask import turn_of
 
 OUTCOMES = ("ok", "error", "timeout", "abandoned", "dropped")  # dropped: its work item was dropped while it ran
 Run = Dict[str, Any]  # {"started", "finished", "start_idx", "finish_idx"}
@@ -64,4 +65,4 @@ def item_base_tree(entries: Sequence[Dict[str, Any]], key: str) -> Optional[str]
     if base:
         return base
     return next((r["started"].get("base_tree") for r in reversed(pair_runs(entries, item=key))
-                 if r["finished"] is None and (r["started"].get("work") or {}).get("kind") != "comment"), None)
+                 if r["finished"] is None and not turn_of(r["started"].get("work"))), None)
