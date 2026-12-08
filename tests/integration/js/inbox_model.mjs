@@ -56,6 +56,18 @@ test('a task that fits several kinds gets one row per kind', () => {
   assert.deepEqual(kinds(L.inboxRows(u)).sort(), ['ask', 'blocked']);
 });
 
+test('a closed or abandoned task gives no rows, even with a question card or a blocked item still open', () => {
+  for (const outcome of ['ABANDONED', 'RESOLVED', 'BUDGET_LIMITED']) {
+    const t = task({
+      run: 'closed', outcome,
+      waiting_on_person: ['q'], blocked: ['b'],
+      items: [{ key: 'q', title: 'Pick one', state: 'open', added_at: 100 }, { key: 'b', title: 'Build', state: 'blocked', added_at: 10 }],
+    });
+    assert.deepEqual(L.inboxRows(t), [], outcome);
+    assert.deepEqual(L.collectInbox([t]), [], outcome);
+  }
+});
+
 test('rows sort oldest first, rows without a time last', () => {
   const mk = (id, since) => ({ taskId: id, kind: 'ask', since });
   const out = L.sortInbox([mk('c', null), mk('b', 30), mk('a', 10), mk('d', null)]);

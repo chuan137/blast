@@ -10,6 +10,7 @@ import pytest
 from blast import embeddings
 from blast.dashboard import replay_blackboard, ui_html
 from blast.core.projects import Project, init_project
+from blast.core.settings import write_settings
 from fakes import FakeEmbedder, patches_for
 
 DECLARE = {
@@ -492,6 +493,20 @@ def test_replay_lists_blocked_items_with_their_points(home):
     assert (by["d"]["result"], by["d"]["result_points"]) == (
         "API Error: 502 upstream refused", ["Retries exhausted after 3 attempts", "the output"])
     assert by["a"]["result_points"] == ["Details."] and by["b"]["result_points"] == []
+
+
+@pytest.mark.parametrize("outcome", ["ABANDONED", "RESOLVED", "BUDGET_LIMITED"])
+def test_closed_task_has_no_waiting_on_person_or_blocked(home, outcome):
+    """A closed task (any outcome) keeps its items, but nothing waits on a person or a retry:
+    an unanswered question card or a blocked item of a closed task must not reach the inbox."""
+    records = with_patches(ITEM_RECORDS)
+    with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in records)
+    write_settings(home, "t1", {"run": "closed", "outcome": outcome})  # a closed task's run lives in its settings file
+    [t] = replay_blackboard(P(home))["tasks"]
+    assert t["run"] == "closed"
+    assert t["waiting_on_person"] == [] and t["blocked"] == []
+    assert {i["key"] for i in t["items"]} >= {"q", "c"}  # the items themselves still show
 
 
 def test_state_exposes_items_and_idle(server, home):

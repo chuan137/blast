@@ -43,6 +43,7 @@ const finishedAt = (task) => latest(task, (e) => e.action === 'REPORT');
 const oneLine = (s) => String(s || '').split(/\n/)[0].trim();
 
 export function inboxRows(task) {
+  if (!task || task.run === 'closed') return [];
   const rows = [];
   const base = { taskId: task.id, number: task.number, task: task.title || task.id };
   (task.waiting_on_person || []).forEach((key) => {

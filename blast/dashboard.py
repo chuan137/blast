@@ -373,10 +373,11 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     _roll_up_threads(out, entries, stored)
     hold = next((r for r in reversed(entries)
                  if r.get("action") == TASK_UPDATED and (r.get("changes") or {}).get("run")), None)
+    closed = meta.get("run") == "closed"
     is_idle = meta.get("run") != "closed" and idle(task, running, **bkw)
     return {"items": out, "drained_waiting": meta.get("run") != "closed" and drained_waiting(task, running, director_roles=d_roles if d_roles is not None else DIRECTOR_ROLES),
-            "work_item_counts": work_item_counts(out, d_roles), "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
-            "blocked": [i["key"] for i in out if i["state"] == "blocked"],  # each waits for a retry or a drop
+            "work_item_counts": work_item_counts(out, d_roles), "waiting_on_person": [] if closed else [i["key"] for i in out if i["waits_for"]],
+            "blocked": [] if closed else [i["key"] for i in out if i["state"] == "blocked"],  # each waits for a retry or a drop
             "held": (hold.get("reason") or "Paused") if held(task) and hold else None,
             "idle": why_idle(task).kind if is_idle else None}
 
