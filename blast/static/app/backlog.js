@@ -9,7 +9,7 @@ const usd = (n) => '$' + (Math.round(n * 100) / 100).toString();
 function Card({ task, onStart, onOpen, onDragStart }) {
   const c = backlogCard(task);
   return html`
-    <div class="bl-card" data-task=${c.id} draggable="true" role="button" tabIndex="0"
+    <div class=${'bl-card' + (c.failed ? ' is-failed' : '')} data-task=${c.id} draggable="true" role="button" tabIndex="0"
          onClick=${() => onOpen(task)} onDragStart=${(e) => onDragStart(e, task)}
          onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(task); }}>
       <div class="bl-title">${c.number ? html`<span class="bl-num">t${c.number}</span> ` : null}${c.title}</div>

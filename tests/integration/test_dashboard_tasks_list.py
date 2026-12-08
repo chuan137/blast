@@ -48,6 +48,7 @@ def _run_render(tasks, **state):
 const TASKS_DATA = {json.dumps(tasks)};
 const TASKS_LIMIT = {state.get("limit", 10)};
 let tasksShowAll = {json.dumps(state.get("show_all", False))};
+let currentViewMode = 'THREAD';
 let currentTaskId = {json.dumps(state.get("current"))};
 const search = {json.dumps(state.get("search", ""))};
 const els = {{'nav-view-tasks': {{}}, 'search-input': {{value: search}}, 'nav-count-tasks': {{}}}};

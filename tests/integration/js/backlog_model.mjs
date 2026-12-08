@@ -166,3 +166,24 @@ test('tagFilterTasks keeps only the tasks that carry the tag, in order; empty me
   assert.deepEqual(f(ts, '').map((t) => t.id), ['a', 'b', 'c']);
   assert.deepEqual(f(ts, 'nope'), []);
 });
+
+test('idea and design cards drop the prefix that repeats their column; other columns keep it', () => {
+  const card = need('backlogCard');
+  assert.equal(card(task({ title: '想法：防抖' })).title, '防抖');
+  assert.equal(card(task({ title: '设计: 档案', tags: ['design'] })).title, '档案');
+  assert.equal(card(task({ title: '设计：档案', run: 'running' })).title, '设计：档案');
+});
+
+test('a card is failed when its newest report says so and the task is still open', () => {
+  const card = need('backlogCard');
+  const t = withReports(task({ run: 'running' }), report(1, 'Fail: tests'));
+  assert.equal(card(t).failed, true);
+  assert.equal(card({ ...t, run: 'closed' }).failed, false);
+  assert.equal(card(task()).failed, false);
+});
+
+test('the sidebar beside the board leaves out unstarted tasks, except the open one', () => {
+  const f = need('sidebarBesideBoard');
+  const ts = [task({ id: 'a' }), task({ id: 'b', tags: ['ready'] }), task({ id: 'r', run: 'running' })];
+  assert.deepEqual(f(ts, 'b').map((t) => t.id), ['b', 'r']);
+});

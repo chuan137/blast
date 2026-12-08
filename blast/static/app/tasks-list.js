@@ -45,7 +45,7 @@ export function TaskRow({ row, onSelect, shortAge }) {
     </div>`;
 }
 
-export function TasksList({ rows, empty, toggle, onSelect, onToggleAll, shortAge }) {
+export function TasksList({ rows, empty, note, toggle, onSelect, onToggleAll, shortAge }) {
   useTick(30000);
   if (empty) {
     return html`<div class="px-2 py-1.5 text-[13px] text-[var(--text-faint)]">${empty}</div>`;
@@ -56,5 +56,6 @@ export function TasksList({ rows, empty, toggle, onSelect, onToggleAll, shortAge
       <button type="button" class="nav-item w-full text-left text-[var(--text-faint)]"
               onClick=${() => onToggleAll(toggle.showAll)}>
         <span class="label">${toggle.label}</span>
-      </button>` : null}`;
+      </button>` : null}
+    ${note ? html`<div class="px-2 py-1.5 text-[12px] text-[var(--text-faint)]">${note}</div>` : null}`;
 }
