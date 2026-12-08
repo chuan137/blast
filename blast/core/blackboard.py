@@ -65,7 +65,7 @@ from .errors import (
     TaskExistsError,
 )
 from .config import new_task_max_cost
-from .settings import DIRECTORS, RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, expand_tier, merge_settings, read_settings, write_settings
+from .settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, expand_tier, merge_settings, read_settings, write_settings
 from .items import (
     AUTO_TAG,
     BLOCKED,
@@ -96,6 +96,7 @@ from .items import (
     fold,
     folded,
     DIRECTOR_ROLES,
+    directors_of,
     WAKE,
     item_schema,
     report_schema,
@@ -114,7 +115,6 @@ from .items import (
 from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
 from .items import BLOCKED_STATE, DONE as DONE_KEY, OPEN, RUNNING, STAGED
-TESTER_ROLE = "tester"
 from .forms import (LONG_TEXT_CHARS, ROLE, Field, FormRejected, FormSpec, core_values, file_value, resolve_next_value,
                     text_too_long, validate_form)
 
@@ -592,10 +592,11 @@ class BlackboardMixin:
         if tier is not None:  # sugar: expands into director + models, which are what gets stored
             if director is not None:
                 raise ValueError("pass a tier or a director, not both")
-            expanded = expand_tier(tier, director_roles=self._director_roles())
+            expanded = expand_tier(tier, director_roles=self._director_roles(), fleet=self.fleet())
             director, tier_models = expanded["director"], expanded["models"]
-        if director is not None and director not in DIRECTORS:
-            raise ValueError(f"director must be one of {', '.join(DIRECTORS)}, got {director!r}")
+        allowed_directors = (*self._director_roles(), "none")
+        if director is not None and director not in allowed_directors:
+            raise ValueError(f"director must be one of {', '.join(allowed_directors)}, got {director!r}")
         if flow is not None and (not isinstance(flow, str) or not flow.strip() or any(c.isspace() for c in flow)):
             raise ValueError(f"flow must be a flow name without spaces, got {flow!r}")
         if approve not in TASK_APPROVE_MODES:
@@ -1557,7 +1558,7 @@ class BlackboardMixin:
         Starting a draft (docs/design/interactive-planner.md §3.1): ``run: running`` puts the task's
         director on duty (``on_idle`` wakes it); a ``director: none`` task is run by a person."""
         d_roles = self._director_roles()
-        changes = check_changes(changes, director_roles=d_roles)
+        changes = check_changes(changes, director_roles=d_roles, fleet=self.fleet())
         with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -1880,7 +1881,8 @@ class BlackboardMixin:
                     form_defaults=defaults, summary_errors=summary_errors)
             elif summary_errors:
                 raise ItemRejected(f"item {key!r}: {'; '.join(summary_errors)}")
-            if formd and worker and not queued and not followup and item.role == TESTER_ROLE:
+            if formd and worker and not queued and not followup \
+                    and getattr(roles.get(item.role), "freeze_diff", False):  # the role that writes the red tests first
                 self._check_red(task, key, formd)
             if worker and not queued and not declined:  # a follow-up turn is held to it too
                 self._check_frozen(t, key, roles)
@@ -2224,12 +2226,12 @@ class BlackboardMixin:
         return False
 
     @staticmethod
-    def _siblings_active(t: Dict[str, Any], key: str) -> bool:
+    def _siblings_active(t: Dict[str, Any], key: str, role: str = "") -> bool:
         """Some worker item other than director ``key`` is still running, ready or waiting (a person's
         card included): the task goes on without the director's next step."""
         b = items_board(t, ())  # an item with an open run reads running from its stored state
         return any(b.state(k) in ("running", "ready", "waiting") for k, it in b.items.items()
-                   if k != key and it.get("role") and not is_director_item(it))
+                   if k != key and it.get("role") and not is_director_item(it, directors_of(t, role)))
 
     @staticmethod
     def _check_director_report(t: Dict[str, Any], item: Item, batch: List[Item], drop: List[str],
@@ -2249,7 +2251,7 @@ class BlackboardMixin:
         # a drained / stuck wake may also end waiting: a text-only REPORT with nothing new to add; the task
         # stays running and the planner is not woken again until new input arrives (t94)
         holding = bool(wake) and (wake.get("kind") in ("thread_reply", "drained", "stuck")
-                                  or BlackboardMixin._siblings_active(t, key))
+                                  or BlackboardMixin._siblings_active(t, key, item.role))
         if not (batch or retry or closing or answering or holding or answering_guides):
             raise ItemRejected(f"the report of director item {key!r} must carry items, retry or close "
                                f"(a text-only report answers a person's message only, or holds while "

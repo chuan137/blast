@@ -11,7 +11,8 @@ from blast.agents.runner import RoleSpec
 from blast.core import BlastEngine
 from blast.core.items import Item, folded, item_state
 from blast.core.projects import init_project
-from blast.harness.handlers import Wake, on_idle
+from blast.harness.handlers import Wake
+from coding_roles import on_idle
 from blast.harness.scheduler import HANDLER_STEP, Scheduler
 from fakes import FakeEmbedder, bound_engine
 

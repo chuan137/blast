@@ -5,7 +5,8 @@ import pytest
 
 from blast.core.common import AGENT_FINISHED, summary_of
 from blast.core.items import DEFAULT_LIMITS, Blocked, RoleTraits, Why, idle, item_state, items_of, ready, why_idle
-from blast.harness.handlers import Close, Wait, Wake, on_idle
+from blast.harness.handlers import Close, Wait, Wake
+from coding_roles import on_idle
 from fakes import FakeEmbedder, bound_engine, patches_for
 
 ROLES = {"explorer": RoleTraits(), "implementer": RoleTraits(writes=True),
@@ -315,7 +316,7 @@ def test_challenges_follow_custom_halt_rules():
 
 # -- branch-level wake: unrouted_stops / on_route_stop (branch-routing-and-waterfall.md §3.3B) -------
 
-from blast.harness.handlers import on_route_stop, unrouted_stops  # noqa: E402
+from coding_roles import on_route_stop, unrouted_stops  # noqa: E402
 
 
 def _ran(board, key="planner"):

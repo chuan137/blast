@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 from ..core import headline
 from ..core.blackboard import _reply_refs
 from ..core.common import REPORT_SUMMARY_MAX_CHARS, summary_points, summary_title, xml_section
-from ..core.forms import ROLE, apply_form_defaults, locked_inputs, type_label
+from ..core.forms import ARTIFACT_REF_RE, ROLE, apply_form_defaults, locked_inputs, type_label
 from ..core.items import (BLOCKED, DELEGATE, REPORT, observed_cursor, RETRY, YIELD, Item, folded, item_result, item_schema, item_state, items_of, open_reply,
                           run_cost, yield_return, handoff_return, is_planned_item)
 from ..core.delegation import container_of
@@ -209,18 +209,20 @@ def diff_line(git: Any) -> Optional[str]:
     return f"diff: {git['diff_ref']} ({n} file{'' if n == 1 else 's'}, +{git.get('added') or 0}/-{git.get('deleted') or 0})"
 
 
-_TESTS_REF = re.compile(r"tests: (refs/\S+\.tests\.json)")
-
-
 def tests_line(form: Any) -> Optional[str]:
-    """``tests: refs/<task>/<key>.tests.json (N passed, ...)`` when the step's ``tests`` field cites a
-    tests ref (``blast bb test run``), with its ``test_stats`` counts; None otherwise."""
+    """``<field>: refs/<task>/<key>.<artifact>.json (N passed, ...)`` when a text field of the step cites
+    an artifact ref (``blast bb test run``), with the counts of its ``<field>_stats`` field when it has
+    one; None otherwise. A legacy record cites ``tests: ...`` with ``test_stats``: same line as before."""
     form = thaw(form) or {}
-    m = _TESTS_REF.search(_inline_text(form.get("tests")))
-    if not m:
-        return None
-    stats = _inline_text(form.get("test_stats"))
-    return f"tests: {m.group(1)}" + (f" ({stats})" if stats.strip() else "")
+    for name, value in form.items():
+        m = ARTIFACT_REF_RE.search(_inline_text(value))
+        if m:
+            # the form has no schema here: ``<field>_stats``, else (legacy ``test_stats``) the one ``*_stats`` field
+            alone = [k for k in form if k.endswith("_stats")]
+            stats = _inline_text(form.get(f"{name}_stats") if f"{name}_stats" in form
+                                 else form[alone[0]] if len(alone) == 1 else None)
+            return f"{m.group(1)}: {m.group(2)}" + (f" ({stats})" if stats.strip() else "")
+    return None
 
 
 def _is_file(value: Any) -> bool:
@@ -915,7 +917,7 @@ def decision_materials(task: Mapping[str, Any], keys: Iterable[str], gits: Mappi
             mat["diff"] = d
         t = tests_line(res["form"])
         if t:
-            mat["tests"] = t
+            mat["cited"] = t
         used += used_here
         out.append(mat)
     return out
@@ -942,7 +944,7 @@ def material_lines(materials: Any) -> List[str]:
                 out += [_indent(l, "      ") for l in f["text"].splitlines()] or ["      (empty)"]
             else:
                 out.append(f"{head}: {f['note']}")
-        for k in ("diff", "tests"):
+        for k in ("diff", "cited"):
             if m.get(k):
                 out.append(f"    {m[k]}")
     return out
@@ -1023,7 +1025,7 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
     blocks += inputs + outputs
     if yielded is not None:
         blocks.append(xml_section("yield_return", yield_lines(yielded, False, work.get("yield_info")), untrusted=True))
-    return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, kind="message",
+    return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, role=ctx.role or me, kind="message",
                                                          details="\n\n".join(blocks), required=_ANSWER)
 
 
@@ -1085,7 +1087,7 @@ def director_prompt(ctx: RunContext) -> str:
         required += (" This wake also carries requests for guidance: answer them in your REPORT with `--answer <REQUEST_KEY>` "
                      "(the summary says continue + direction, or stop and report); do not drop a worker that waits for an answer.")
     return read_prompt("planner", "plan_task.md").format(
-        task=ctx.task, item=ctx.item or work.get("item"), kind=kind, details="\n\n".join(blocks), required=required)
+        task=ctx.task, item=ctx.item or work.get("item"), role=ctx.role or ctx.item or work.get("item"), kind=kind, details="\n\n".join(blocks), required=required)
 
 
 __all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "form_input_lines", "form_output_lines",

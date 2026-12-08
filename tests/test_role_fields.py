@@ -13,7 +13,8 @@ from blast.core.items import (
     Item, ItemRejected, RoleTraits, fold, handoff_return, idle, item_state, items_of, replay,
     why_idle,
 )
-from blast.harness.handlers import Wake, on_idle, on_route_stop
+from blast.harness.handlers import Wake
+from coding_roles import on_idle, on_route_stop
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 ROLES = {"implementer": RoleTraits(writes=True), "reviewer": RoleTraits(), "human": RoleTraits(),

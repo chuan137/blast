@@ -68,7 +68,7 @@ def test_mem_stale_replace_and_retire(run, engine, tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def healthy_server(monkeypatch):
     """Most tests are about the board, not the server: pretend a healthy one runs."""
-    monkeypatch.setattr("blast.cli._server_problem", lambda: None)
+    monkeypatch.setattr("blast.cli.views._server_problem", lambda: None)
 
 
 @pytest.fixture

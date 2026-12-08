@@ -31,3 +31,7 @@ export const legacyHalts = (values) => Object.entries(FIELDS).some(([name, d]) =
 export const legacyAsksPerson = (f) => (f.fill || 'person') === 'person' && !NOT_ASKED.includes(f.name);
 // The field a thread's result came from when the server sent no `thread_verdict_field`.
 export const LEGACY_RESULT_FIELD = { name: 'verdict' };
+// The directors of a snapshot that carries no fleet metadata (no `director_roles`): the coding fleet's.
+export const LEGACY_DIRECTORS = ['planner', 'chair'];
+// The roles of a project whose fleet the server did not describe: the coding fleet's.
+export const LEGACY_ROLES = ['planner', 'explorer', 'implementer', 'tester', 'reviewer', 'chair', 'discussant'];

@@ -23,7 +23,8 @@ from blast.agents import EXPLORER, IMPLEMENTER, PLANNER, REVIEWER, REVIEWER_AUTH
 from blast.agents.runner import RoleSpec
 from blast.agents.runs import pid_alive
 from blast.core.items import Item, RoleTraits, item_state
-from blast.harness.handlers import Close, Wait, on_idle as default_on_idle
+from blast.harness.handlers import Close, Wait
+from coding_roles import on_idle as default_on_idle
 from blast.harness.scheduling import Throttle
 from blast.dashboard import replay_blackboard
 from blast.core import BlastEngine

@@ -10,10 +10,11 @@ from blast.core import gittree
 from blast.core.items import (
     Item, ItemRejected, RoleTraits, fold, idle, item_state, items_of, ready,
 )
-from blast.harness.handlers import Wake, on_idle, on_route_stop
+from blast.harness.handlers import Wake
+from coding_roles import on_idle, on_route_stop
 from fakes import FakeEmbedder, bound_engine
 
-ROLES = {"implementer": RoleTraits(writes=True), "tester": RoleTraits(writes=True), "reviewer": RoleTraits(),
+ROLES = {"implementer": RoleTraits(writes=True), "tester": RoleTraits(writes=True, freeze_diff=True), "reviewer": RoleTraits(),
          "human": RoleTraits(), "planner": RoleTraits(directs="planned")}
 pytestmark = pytest.mark.tdd
 

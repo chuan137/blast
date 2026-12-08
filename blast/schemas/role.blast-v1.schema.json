@@ -43,6 +43,8 @@
     "directs": {"type": ["string", "null"]},
     "author": {"type": "string"},
     "freeze_diff": {"type": "boolean"},
+    "label": {"type": "string"},
+    "verdict_field": {"type": "string"},
     "yields_to": {"type": "array", "items": {"type": "string", "minLength": 1}},
     "form": {
       "anyOf": [

@@ -51,6 +51,7 @@
   <link rel="modulepreload" href="/static/app/lib/legacy-fields.js">
   <link rel="modulepreload" href="/static/app/lib/models.js">
   <link rel="modulepreload" href="/static/app/lib/format.js">
+  <link rel="modulepreload" href="/static/app/lib/fleet.js">
   <link rel="modulepreload" href="/static/app/lib/layout.js">
   <link rel="modulepreload" href="/static/app/lib/index.js">
   <link rel="modulepreload" href="/static/app/lib/text.js">
@@ -1783,7 +1784,7 @@
 
       <label id="modal-resolve-planner-row" class="cm-check hidden">
         <input id="modal-resolve-planner" type="checkbox" onchange="syncResolveModalMode()">
-        <span>Ask planner to write closing summary</span>
+        <span>Ask the director to write closing summary</span>
       </label>
 
       <div id="modal-resolve-conclusion-wrap" class="cm-field">
@@ -2452,7 +2453,7 @@
       return !!(task && isServerMode && (task.worktree || task.merge ||
         (task.items || []).some(function(it) {
           var g = it.git;
-          if (it.role === 'planner' || it.role === 'chair') return false;
+          if (isDirector(it.role, task)) return false;
           return !!(g && g.diff_ref && ((g.files || []).length || g.added || g.deleted));
         })));
     }
@@ -2667,19 +2668,9 @@
     }
 
     // The item the docked composer of the root's page writes to.
-    function branchReplyTargets(task, root) {
-      var list = itemsOf(task).filter(function(x) {
-        return x.role !== null && branchRoot(task, x.key) === root && composerModel(task, x, null).visible;
-      }).map(function(x) { return { key: x.key, role: x.role || '', title: x.title || x.key }; });
-      var rootItem = itemByKey(task, root);
-      if (rootItem && rootItem.role === null && composerModel(task, rootItem, null).visible) {
-        list.unshift({ key: root, role: 'planner', title: 'Wake planner for this branch' });
-      }
-      return list;
-    }
     function needsExplicitReplyTarget(task, root) {
       var it = itemByKey(task, root);
-      if (!it || it.role === 'human' || DIRECTOR_ROLES[it.role]) return false;
+      if (!it || it.role === 'human' || isDirector(it.role, task)) return false;
       return branchReplyTargets(task, root).length > 1;
     }
     function replyTargetOf(task, root) {
@@ -2884,7 +2875,7 @@
       if (!box) return;
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
-      var draftKey = currentItemKey ? task.id + ':' + replyTargetOf(task, currentItemKey) : task.id + ':planner';
+      var draftKey = currentItemKey ? task.id + ':' + replyTargetOf(task, currentItemKey) : task.id + ':' + directorOf(task);
       var cur = window.blastUI.store.contexts.peek(draftKey) || [];
       if (!cur.some(function(c) { return c.key === key; })) {
         var it = (task.items || []).find(function(x) { return x.key === key; });
@@ -3052,14 +3043,14 @@
       dock.classList.toggle('hidden', !comp.visible);
       if (comp.visible) {
         var draftKey = target ? task.id + ':' + target : task.id + ':branch:' + it.key;
-        var toRole = to ? (to.role === null ? 'planner' : to.role) : '';
+        var toRole = to ? (to.role === null ? directorOf(task) : to.role) : '';
         window.blastUI.renderComposer(dock, {
           draftKey: draftKey, buttons: comp.buttons, placeholder: comp.placeholder, autoFocus: focusComposerOnce,
           status: to ? composerStatus(to, toThread, task) : null,
           requireTarget: explicit,
           onPickTarget: explicit ? replyTo : null,
           target: to && (explicit || branchTargets.length === 1 || target !== it.key) ? { key: target, role: toRole,
-            display: to.role === null ? 'planner' : '', label: to.role === null ? 'planner' : (to.title || target),
+            display: to.role === null ? directorOf(task) : '', label: to.role === null ? directorOf(task) : (to.title || target),
             tone: to.state === 'blocked' || to.waits_for ? 'warn' : '',
             onClear: explicit ? function() { setReplyTarget(task.id, it.key, null); renderActiveView(); } : null } : null,
           candidates: function(trigger, query) {
@@ -3068,8 +3059,8 @@
               return branchTargets.filter(function(x) {
                 return !q || x.key.toLowerCase().indexOf(q) !== -1 || x.role.toLowerCase().indexOf(q) !== -1 || x.title.toLowerCase().indexOf(q) !== -1;
               }).map(function(x) {
-                var isPlanner = x.role === 'planner' && x.key === it.key;
-                return { value: '@' + (isPlanner ? 'planner' : x.key), key: x.key, label: isPlanner ? 'planner' : x.key, hint: isPlanner ? x.title : (x.role ? x.role + ' · ' : '') + x.title };
+                var isPlanner = isDirector(x.role, task) && x.key === it.key;
+                return { value: '@' + (isPlanner ? x.role : x.key), key: x.key, label: isPlanner ? x.role : x.key, hint: isPlanner ? x.title : (x.role ? x.role + ' · ' : '') + x.title };
               });
             }
             return completionCandidates(task, FILES_DATA, trigger, query);
@@ -3122,7 +3113,7 @@
       var model = taskDockModel(task);
       dock.classList.remove('hidden');
       window.blastUI.renderTaskDock(dock, {
-        model: model, draftKey: task.id + ':planner',
+        model: model, draftKey: task.id + ':' + directorOf(task),
         onPickQuote: mentionItem,
         candidates: function(trigger, query) {
           if (trigger === '@') {
@@ -3180,7 +3171,7 @@
         body: JSON.stringify({ project: currentProjectId, task: taskId, text: text, fresh: act === 'fresh', author: 'human' }),
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) {
-          if (res.ok) showToast('✓ messaged the planner'); else showToast(b.error || 'Failed');
+          if (res.ok) showToast('✓ message sent'); else showToast(b.error || 'Failed');
           loadLiveState();
           return res.ok;
         });
@@ -3192,7 +3183,7 @@
       var task = TASKS_DATA.find(function(t) { return t.id === taskId; });
       if (!task) return Promise.resolve({ ok: false, error: 'Unknown task ' + taskId });
       var req = closeRequest(task, currentProjectId, direct);
-      if (req.mode === 'planner' && note && String(note).trim()) {
+      if (req.mode !== 'direct' && note && String(note).trim()) {
         req.body = Object.assign({}, req.body, {
           text: Object.assign({}, req.body.text, { points: (req.body.text.points || []).concat(['Note: ' + String(note).trim()]) })
         });
@@ -3201,7 +3192,7 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req.body),
       }).then(function(res) { return res.json().catch(function() { return {}; }).then(function(b) {
         if (res.ok) {
-          showToast(req.mode === 'planner' ? '✓ asked the planner to close ' + taskId
+          showToast(req.mode !== 'direct' ? '✓ asked the ' + req.mode + ' to close ' + taskId
             : '✓ closed ' + taskId + ' without a whole-task summary');
           return Promise.resolve(loadLiveState()).then(function() { return { ok: true }; });
         }
@@ -4015,11 +4006,11 @@
       const cb = document.getElementById('modal-resolve-planner');
       const lbl = document.getElementById('modal-resolve-conclusion-label');
       const inp = document.getElementById('modal-resolve-conclusion');
-      const canPlanner = !!(task && isServerMode && closeMode(task) === 'planner' && chosenResolveStatus === 'RESOLVED');
+      const canPlanner = !!(task && isServerMode && closeMode(task) !== 'direct' && chosenResolveStatus === 'RESOLVED');
       row.classList.toggle('hidden', !canPlanner);
       if (!canPlanner) cb.checked = false;
       const plannerMode = canPlanner && cb.checked;
-      lbl.textContent = plannerMode ? 'Note for planner (optional)' : 'Conclusion';
+      lbl.textContent = plannerMode ? 'Note for ' + directorOf(task) + ' (optional)' : 'Conclusion';
       inp.placeholder = plannerMode
         ? 'Optional note or focus for the closing summary…'
         : 'Record final findings or decision on closing task…';
@@ -4031,7 +4022,7 @@
 
       document.getElementById('modal-resolve-tid').innerText = task.id;
       document.getElementById('modal-resolve-conclusion').value = '';
-      document.getElementById('modal-resolve-planner').checked = isServerMode && closeMode(task) === 'planner';
+      document.getElementById('modal-resolve-planner').checked = isServerMode && closeMode(task) !== 'direct';
       setResolveStatus('RESOLVED');
 
       document.getElementById('modal-resolve-task').classList.remove('hidden');
@@ -4059,7 +4050,7 @@
       const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
 
-      const askPlanner = !!(isServerMode && chosenResolveStatus === 'RESOLVED' && closeMode(task) === 'planner'
+      const askPlanner = !!(isServerMode && chosenResolveStatus === 'RESOLVED' && closeMode(task) !== 'direct'
         && document.getElementById('modal-resolve-planner').checked);
       const rawNote = document.getElementById('modal-resolve-conclusion').value.trim();
       const conclusion = rawNote || ('Task marked as ' + chosenResolveStatus);

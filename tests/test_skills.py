@@ -32,7 +32,7 @@ def test_builtin_planner_skills_without_a_project_override(tmp_path):
     _override(tmp_path).mkdir(parents=True)  # an empty override changes nothing
     plugin = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
     assert plugin.parent == tmp_path.resolve() / "runs" / "p" / "t1" / PLANNER / "plugin"
-    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "unslop"]
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "guide-answer", "plan-dag", "recovery", "unslop"]
     assert json.loads((plugin / ".claude-plugin" / "plugin.json").read_text())["name"] == "blast"
     assert role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS) == plugin
     assert [p.name for p in plugin.parent.iterdir()] == [plugin.name]
@@ -45,7 +45,7 @@ def test_project_skill_replaces_the_whole_directory_and_adds_new_ones(tmp_path):
     _skill(_override(tmp_path), "extra")
     plugin = role_plugin(tmp_path, "p", "t1", PLANNER, PLANNER_DIRS)
     assert plugin != before and before.is_dir()  # a running session keeps its plugin
-    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "extra", "unslop"]
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "extra", "guide-answer", "plan-dag", "recovery", "unslop"]
     assert "project design" in (plugin / "skills" / "design" / "SKILL.md").read_text()
     assert sorted(f.name for f in (plugin / "skills" / "design").iterdir()) == ["SKILL.md", "notes.md"]
 
@@ -125,7 +125,7 @@ def test_claude_lists_only_the_harness_skills(tmp_path):
         proc.wait()
         proc.stdout.close()
     assert init is not None, "no init event"
-    assert sorted(init["skills"]) == ["blast:bro", "blast:close-summary", "blast:design", "blast:unslop"]
+    assert sorted(init["skills"]) == ["blast:bro", "blast:close-summary", "blast:design", "blast:guide-answer", "blast:plan-dag", "blast:recovery", "blast:unslop"]
     assert "Skill" in init["tools"]
 
 

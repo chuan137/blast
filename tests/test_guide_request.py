@@ -6,7 +6,8 @@ import pytest
 from blast.core.items import (
     Item, ItemRejected, RoleTraits, folded, is_guide_item, item_state, items_of, ready, why_idle, yield_return,
 )
-from blast.harness.handlers import Wait, Wake, on_idle, on_route_stop
+from blast.harness.handlers import Wait, Wake
+from coding_roles import on_idle, on_route_stop
 from blast.harness.hooks import item_owed
 from blast.harness.admit import DEFER, writer_gate
 from fakes import FakeEmbedder, bound_engine
@@ -181,7 +182,7 @@ def test_the_answer_reaches_the_implementers_prompt(engine):
 
 
 def test_stop_and_report_goes_back_to_the_main_line_through_the_implementer(engine):
-    from blast.harness.handlers import unrouted_stops
+    from coding_roles import unrouted_stops
     seeded(engine)
     engine.add_items("t1", [Item(key="slow", title="slow", role="explorer")], roles=ROLES)
     asking(engine)

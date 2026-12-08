@@ -7,6 +7,7 @@ always the verdict. ``cache_key`` ties a result to the exact content (git tree) 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 import time
@@ -73,3 +74,13 @@ def summary_line(res: Dict[str, Any]) -> str:
         return f"exit {res.get('exit_code')} (counts not parsed)"
     return (f"{res['passed']} passed, {res['failed']} failed, {res['skipped']} skipped, "
             f"exit {res.get('exit_code')}")
+
+
+def fill_provider(path, cwd: str) -> Optional[Dict[str, str]]:
+    """The ``tests.json`` provider of a ``fill_from`` field: ``{"cmd", "line"}`` read from the tests ref at
+    ``path``, only when it was run on the tree now in ``cwd`` (a moved-on tree fills nothing)."""
+    from . import gitsnap
+    res = json.loads(path.read_text(encoding="utf-8"))
+    if not res.get("tree") or res["tree"] != gitsnap.tree(cwd):
+        return None
+    return {"cmd": str(res.get("cmd")), "line": summary_line(res)}

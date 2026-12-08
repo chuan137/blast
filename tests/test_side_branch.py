@@ -5,7 +5,8 @@ from blast.core.items import (
     Item, ItemRejected, RoleTraits, blocked_items, fold, is_sub_item, item_state, items_of, ready, why_idle,
     yield_return,
 )
-from blast.harness.handlers import Wake, challenges, on_idle, on_route_stop, unrouted_stops
+from blast.harness.handlers import Wake, challenges
+from coding_roles import on_idle, on_route_stop, unrouted_stops
 from fakes import FakeEmbedder, bound_engine
 
 ROLES = {

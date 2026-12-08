@@ -20,7 +20,7 @@ import {
   headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
   messages as messageLabel, summaryText, summaryTitle, entriesOf, lastOf,
   composerModel, containerSpeaker, isThreadRoot, threadStoryState, threadTakeaway, runResumeCommand,
-  showVal, isEmpty, isFileValue, isShort, fieldRows, reportFieldRows, isCompactField,
+  showVal, isEmpty, isFileValue, isShort, fieldRows, reportFieldRows, isCompactField, isDirector,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -546,7 +546,7 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
   if (card.kind === 'comment') return html`<${Comment} c=${card.c} itemKey=${itemKey} keys=${keys} label=${ctxLabel} of=${null} ofInline=${of} attrs=${attrs} ctx=${ctx} />`;
   if (card.kind === 'record') return html`<${Record} e=${card.e} item=${item} replyKey=${replyKey} label=${ctxLabel} of=${null} attrs=${attrs} ctx=${ctx} />`;
   if (card.kind === 'exhausted') {
-    return html`<div class="msg-divider is-warn" ...${attrs} title=${summaryText(card.e.summary)}>${of}restarts ran out · ${summaryTitle(card.e.summary) || 'the item is blocked'}${item.role === 'planner' ? ' · Retry or drop it' : ' · the item waits for your reply'}</div>`;
+    return html`<div class="msg-divider is-warn" ...${attrs} title=${summaryText(card.e.summary)}>${of}restarts ran out · ${summaryTitle(card.e.summary) || 'the item is blocked'}${isDirector(item.role, task) ? ' · Retry or drop it' : ' · the item waits for your reply'}</div>`;
   }
   if (card.kind === 'event') {
     const b = card.b;

@@ -11,10 +11,10 @@ import { fmtClock, plural } from './format.js';
 import { formShowVal, fieldRows, reportFieldRows, isOutputField, isSummarized, resultRows, rowTone } from './fields.js';
 import { LEGACY_RESULT_FIELD, legacyAsksPerson } from './legacy-fields.js';
 import { hasCard } from './cards.js';
+import { isDirector, directorOf } from './fleet.js';
 export { formShowVal, formTone } from './fields.js';
 
 // Roles whose items direct the task: they take no replies (core refuses them).
-export const DIRECTOR_ROLES = { planner: 1 };
 
 // What a person writes on an item; never part of an agent's turn.
 const PERSON_ACTIONS = { HUMAN_REPLY: 1, RETRY: 1, DROP: 1 };
@@ -358,11 +358,11 @@ export function branchThread(task, root, threads) {
   const cache = threads || {};
   const threadOf = function(k) { return cache[k] || (cache[k] = itemThread(task, k)); };
   const rootItem = itemByKey(task, root);
-  const director = !!rootItem && (rootItem.role === 'planner' || rootItem.role === 'chair');
+  const director = !!rootItem && isDirector(rootItem.role, task);
   const under = director ? [] : descendantsOf(task, root).filter(function(d) {
     // a director below the root keeps its own children
     for (let p = itemByKey(task, d.parent), n = 0; p && p.key !== root && n < 50; p = itemByKey(task, p.parent), n++) {
-      if (p.role === 'planner' || p.role === 'chair') return false;
+      if (isDirector(p.role, task)) return false;
     }
     return d.key !== root && inThreadItem(task, d);
   });
@@ -702,11 +702,11 @@ export function composerModel(task, it, thread) {
   if (task.run === 'closed') return { visible: false, reason: 'The task is closed: it takes no replies.', buttons: [] };
   if (it.state === 'dropped') return { visible: false, reason: 'This item is dropped.', buttons: [] };
   // a blocked planner item takes no replies either, but waits for a person: Retry (a fresh attempt count) or Drop
-  if (DIRECTOR_ROLES[it.role] && it.state === 'blocked') return { visible: true, reason: 'The planner is blocked: retry or drop it.',
-    placeholder: 'The planner is blocked: retry or drop it (optional note)…', root: false, needNote: false,
+  if (isDirector(it.role, task) && it.state === 'blocked') return { visible: true, reason: 'The ' + directorOf(task) + ' is blocked: retry or drop it.',
+    placeholder: 'The ' + directorOf(task) + ' is blocked: retry or drop it (optional note)…', root: false, needNote: false,
     buttons: [{ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason): the harness plans anew' },
               { act: 'retry', label: 'Retry', kind: 'primary', title: 'Run the item again with a fresh attempt count (the text is a note)' }] };
-  if (DIRECTOR_ROLES[it.role]) return { visible: false, reason: "The planner's item takes no replies: message the planner from the timeline.", buttons: [] };
+  if (isDirector(it.role, task)) return { visible: false, reason: 'The ' + directorOf(task) + "'s item takes no replies: message it from the timeline.", buttons: [] };
   const human = it.role === 'human';
   // a form card (a field a person fills) submits and closes it (question-card.js)
   const card = human && !!(it.form && (it.form.fields || []).some(function(x) { return x.type ? x.fill === 'person' : legacyAsksPerson(x); }));
@@ -877,7 +877,7 @@ export function applyCompletion(text, token, value) {
 export function needsYou(task) {
   return itemsOf(task).filter(function(it) {
     if (it.state === 'dropped') return false;
-    return it.state === 'blocked' || (it.waits_for && !DIRECTOR_ROLES[it.role]);
+    return it.state === 'blocked' || (it.waits_for && !isDirector(it.role, task));
   });
 }
 
@@ -924,7 +924,7 @@ export function rowVerdict(it) {
 
 // The one-line summary over the timeline: "6/6 done · $5.62 · 14m"; '' with no work items.
 export function timelineSummary(task) {
-  const its = itemsOf(task).filter(function(it) { return !DIRECTOR_ROLES[it.role] && it.state !== 'dropped'; });
+  const its = itemsOf(task).filter(function(it) { return !isDirector(it.role, task) && it.state !== 'dropped'; });
   if (!its.length) return '';
   const done = its.filter(function(it) { return it.state === 'done'; }).length;
   const cost = planCost(task);  // every run, planner and director included: the task header's figure
@@ -952,11 +952,11 @@ export function taskDockModel(task) {
       drive: [{ act: 'resume', label: '▶ Resume', change: { state: 'resume' }, kind: 'primary' }] };
   }
   if (run === 'draft') {
-    return { state: 'draft', status: 'Draft · not started', placeholder: 'Message planner… (a message starts the task)', input: true, buttons: send, drained: false,
+    return { state: 'draft', status: 'Draft · not started', placeholder: 'Message ' + directorOf(task) + '… (a message starts the task)', input: true, buttons: send, drained: false,
       drive: [{ act: 'start', label: '▶ Start', change: { state: 'start' }, kind: 'primary' }] };
   }
   return { state: 'running', status: person ? 'Running · you direct it' : '',
-    placeholder: person ? 'Message planner… (@item, [[ref]])' : 'Message planner… (queues after current turn)', input: true, buttons: send,
+    placeholder: person ? 'Message ' + directorOf(task) + '… (@item, [[ref]])' : 'Message ' + directorOf(task) + '… (queues after current turn)', input: true, buttons: send,
     drained: !!(task && task.drained_waiting), drive: [{ act: 'pause', label: '⏸ Pause', change: { state: 'pause' }, kind: '' }] };
 }
 
@@ -977,13 +977,13 @@ export function compactTimeline(task, openKey) {
   const detours = detourParents(task);
   const visible = its.filter(function(it) {
     if (it.key === openKey) return true;
-    if (it.state === 'dropped' || isDirectorItem(it)) return false;
+    if (it.state === 'dropped' || isDirectorItem(it, task)) return false;
     return true;
   });
   const ordered = logicalItemOrder(task, visible, detours);
   const rows = ordered.map(function(it) {
     const c = counts[it.key] || { count: 0, queued: 0 };
-    if (DIRECTOR_ROLES[it.role] && it.key !== openKey) {
+    if (isDirector(it.role, task) && it.key !== openKey) {
       return { kind: 'plan', key: it.key, text: it.title || it.key, st: storyState(it) };
     }
     const st = storyState(it);
@@ -1215,7 +1215,7 @@ export function outputContext(task, openKey, artifacts, sel) {
     const by = {};
     let pick = null;
     itemsOf(task).forEach(function(it) {
-      if (DIRECTOR_ROLES[it.role] || !(it.git && it.git.diff_ref && (it.git.files || []).length)) return;
+      if (isDirector(it.role, task) || !(it.git && it.git.diff_ref && (it.git.files || []).length)) return;
       if (task.worktree || task.merge) pick = it;
       else (it.git.files || []).forEach(function(f) {
         const p = typeof f === 'string' ? f : f && f.path;
@@ -1339,4 +1339,16 @@ export function routeQuery(view, tab, diff) {
   if (tab === 'changes' && diff && diff.source) p.push('diff=' + encodeURIComponent(diff.source));
   if (tab === 'changes' && diff && diff.path) p.push('file=' + encodeURIComponent(diff.path));
   return p.length ? '?' + p.join('&') : '';
+}
+
+// Who the docked composer of a thread root can write to; a role-less root offers waking the director.
+export function branchReplyTargets(task, root) {
+  var list = itemsOf(task).filter(function(x) {
+    return x.role !== null && branchRoot(task, x.key) === root && composerModel(task, x, null).visible;
+  }).map(function(x) { return { key: x.key, role: x.role || '', title: x.title || x.key }; });
+  var rootItem = itemByKey(task, root);
+  if (rootItem && rootItem.role === null && composerModel(task, rootItem, null).visible) {
+    list.unshift({ key: root, role: directorOf(task), title: 'Wake ' + directorOf(task) + ' for this branch' });
+  }
+  return list;
 }

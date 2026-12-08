@@ -576,7 +576,7 @@ def test_an_implementer_report_without_tests_is_refused_and_with_tests_is_stored
 def test_a_stale_next_never_refuses_the_report(engine):
     # t112: the planner dropped part-b and re-planned part-b2 (after part-a) while part-a ran; part-a
     # is done and its result kept; its branch stops so the planner re-routes it
-    from blast.harness.handlers import unrouted_stops
+    from coding_roles import unrouted_stops
     task(engine, it("a", next="b"), it("b", staged=True, next="done"), it("b2", after=("a",), next="done"))
     engine.drop_items("t1", ["b"], {"title": "re-planned", "points": []})
     engine.report_item("t1", "a", "ok", roles=ROLES)

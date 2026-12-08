@@ -32,7 +32,7 @@ ROLES = ("planner", "explorer", "implementer", "tester", "reviewer", "chair", "d
 # Skills every coding role gets from roles/_shared/skills (on top of its own skills/).
 SHARED_SKILLS = ["bro", "unslop"]
 EXPECTED_SKILLS = {
-    "planner": ["close-summary", "design"],
+    "planner": ["close-summary", "design", "guide-answer", "plan-dag", "recovery"],
     "explorer": ["clear-findings", "probe", "why"],
     "implementer": ["prove-it-works"],
     "tester": [],
@@ -130,6 +130,8 @@ def test_coding_skills_live_under_their_role_directory():
 def test_coding_prompts_are_unchanged_from_the_flat_layout():
     fleet = builtin_coding_fleet()
     for role in ROLES:
+        if role == "planner":  # deliberately slimmed: low-frequency sections moved into skills (t110 p4)
+            continue
         old = subprocess.run(["git", "show", f"{PRE_MIGRATION}:blast/fleets/coding/roles/prompts/{role}.md"],
                              cwd=ROOT, capture_output=True, text=True, check=True).stdout
         assert fleet.roles[role].prompt.strip() == old.strip(), role
@@ -274,7 +276,7 @@ def test_child_fleet_extending_a_role_keeps_base_skills_and_overrides_by_name(tm
     assert _resolved(planner.skill_dirs[-1], child / "roles" / "planner") == child / "roles" / "planner" / "skills"
 
     plugin = role_plugin(tmp_path, "p", "t1", "planner", skill_dirs=planner.skill_dirs)
-    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "unslop"]
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "guide-answer", "plan-dag", "recovery", "unslop"]
     assert "child design" in (plugin / "skills" / "design" / "SKILL.md").read_text(encoding="utf-8")
 
 
@@ -313,7 +315,7 @@ def test_child_fleet_order_is_base_shared_base_role_child_shared_child_role(tmp_
 def test_role_plugin_uses_the_role_skill_dirs(tmp_path):
     planner = builtin_coding_fleet().roles["planner"]
     plugin = role_plugin(tmp_path, "p", "t1", "planner", skill_dirs=planner.skill_dirs)
-    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "unslop"]
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "guide-answer", "plan-dag", "recovery", "unslop"]
 
 
 def test_role_without_any_skill_dirs_has_no_plugin(tmp_path):
@@ -367,7 +369,7 @@ def test_project_override_replaces_the_builtin_directory_of_the_same_name(tmp_pa
     _skill(override, "design", "project design")
     _skill(override, "extra", "extra")
     plugin = role_plugin(tmp_path, "p", "t1", "planner", skill_dirs=planner.skill_dirs)
-    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "extra", "unslop"]
+    assert sorted(d.name for d in (plugin / "skills").iterdir()) == ["bro", "close-summary", "design", "extra", "guide-answer", "plan-dag", "recovery", "unslop"]
     assert sorted(f.name for f in (plugin / "skills" / "design").iterdir()) == ["SKILL.md"]
     assert "project design" in (plugin / "skills" / "design" / "SKILL.md").read_text(encoding="utf-8")
 

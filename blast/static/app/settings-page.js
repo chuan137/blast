@@ -3,7 +3,7 @@ import { html } from './html.js';
 import { MemoryPanel } from './memory-panel.js';
 import { expand } from './store.js';
 
-const DEFAULT_ROLES = ['planner', 'explorer', 'implementer', 'tester', 'reviewer', 'chair', 'discussant'];
+import { LEGACY_ROLES } from './lib/legacy-fields.js';
 const CODEX_MODELS = ['codex:gpt-6.2-sol', 'codex:gpt-6.2-astra'];
 const COPILOT_MODELS = ['copilot:auto', 'copilot:gpt-6.1-sol', 'copilot:gpt-5.6-sol', 'copilot:claude-opus-5.5', 'copilot:claude-sonnet-5.5'];
 const MODEL_GROUPS = [['Codex', 'codex'], ['Copilot', 'copilot']];
@@ -152,7 +152,7 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
     return next;
   });
   const fleetRoles = fleetInfo?.fleet?.roles ? Object.keys(fleetInfo.fleet.roles) : [];
-  const roles = fleetRoles.length ? fleetRoles : DEFAULT_ROLES;
+  const roles = fleetRoles.length ? fleetRoles : LEGACY_ROLES;
   const availableFleets = Array.isArray(fleetInfo?.available_fleets) ? fleetInfo.available_fleets : [];
   const fleetValue = Object.hasOwn(patch, 'fleet') ? (patch.fleet || '') : (saved.fleet || '');
   const stageFleet = value => setPatch(previous => {

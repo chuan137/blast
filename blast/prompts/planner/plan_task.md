@@ -1,5 +1,5 @@
-<assignment task="{task}" item="{item}" role="planner" kind="{kind}">
-Direct blast task {task}: you run its planner item `{item}` ({kind}).
+<assignment task="{task}" item="{item}" role="{role}" kind="{kind}">
+Direct blast task {task}: you run its {role} item `{item}` ({kind}).
 </assignment>
 
 {details}

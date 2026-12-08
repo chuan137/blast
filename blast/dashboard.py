@@ -36,6 +36,7 @@ from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
 from .agents.prompting import task_total
 from .agents.runs import run_summary, running_keys, runs_summary
 from .core.items import (
+    DIRECTOR_ROLES,
     HUMAN_ROLE,
     AUTO_TAG,
     drained_waiting,
@@ -226,6 +227,8 @@ def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
         t.update(items_view(t.pop("records"), t, t["run"], fleet=fleet))
         t["model_roles"] = {role: list(ms) for role, ms in fleet.model_roles().items()}  # the choices for t["models"]
         t["director_roles"] = list(d_roles)
+        t["fleet_roles"] = {n: {"label": r.display_name, "verdict_field": r.verdict} for n, r in fleet.roles.items()}
+        t["close_mode"] = fleet.close_mode
         tasks_list.append(t)
 
     # Links are stored on the task they start from; every task also shows the ones that point at it.
@@ -254,7 +257,7 @@ def work_item_counts(items: List[Dict[str, Any]], director_roles: Optional[Seque
     """``{"done", "total"}`` over the task's worker items: the director item (the planner) and dropped
     items are left out, so progress reads ``N/M done``."""
     work = [i for i in items
-            if not (is_director_item(i, director_roles) if director_roles is not None else is_director_item(i))
+            if not is_director_item(i, director_roles if director_roles is not None else DIRECTOR_ROLES)
             and i.get("state") != "dropped"]
     return {"done": sum(1 for i in work if i.get("state") == "done"), "total": len(work)}
 
@@ -371,7 +374,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     hold = next((r for r in reversed(entries)
                  if r.get("action") == TASK_UPDATED and (r.get("changes") or {}).get("run")), None)
     is_idle = meta.get("run") != "closed" and idle(task, running, **bkw)
-    return {"items": out, "drained_waiting": meta.get("run") != "closed" and drained_waiting(task, running),
+    return {"items": out, "drained_waiting": meta.get("run") != "closed" and drained_waiting(task, running, director_roles=d_roles if d_roles is not None else DIRECTOR_ROLES),
             "work_item_counts": work_item_counts(out, d_roles), "waiting_on_person": [i["key"] for i in out if i["waits_for"]],
             "blocked": [i["key"] for i in out if i["state"] == "blocked"],  # each waits for a retry or a drop
             "held": (hold.get("reason") or "Paused") if held(task) and hold else None,
@@ -750,7 +753,7 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
     if director is not ...:
         raw["director"] = director
     d_roles = _project_fleet(project).director_roles()
-    changes = check_changes(raw, director_roles=d_roles)
+    changes = check_changes(raw, director_roles=d_roles, fleet=_project_fleet(project))
     tags_add, tags_remove = [], []
     if add_tags or remove_tags:
         for name, given in (("add_tags", add_tags), ("remove_tags", remove_tags)):

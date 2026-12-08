@@ -23,7 +23,7 @@ CLI_LOCK = threading.Lock()
 
 @pytest.fixture(autouse=True)
 def healthy_server(monkeypatch):
-    monkeypatch.setattr("blast.cli._server_problem", lambda: None)
+    monkeypatch.setattr("blast.cli.views._server_problem", lambda: None)
 
 
 @pytest.fixture

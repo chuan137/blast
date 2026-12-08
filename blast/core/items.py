@@ -225,7 +225,13 @@ def is_directed_task(t: Mapping[str, Any]) -> bool:
     return is_runnable_task(t) and not t.get("flow") and t.get("director") != "none"
 
 
-def is_director_item(item: Any, director_roles: Iterable[str] = DIRECTOR_ROLES) -> bool:
+def directors_of(task: Mapping[str, Any], *extra: str) -> Tuple[str, ...]:
+    """The director roles of ``task``: those the server stamped on it from its fleet (``director_roles``),
+    plus ``extra``; a record folded without them (an older board, no fleet) falls back to ``DIRECTOR_ROLES``."""
+    return tuple(dict.fromkeys((*(task.get("director_roles") or DIRECTOR_ROLES), *extra)))
+
+
+def is_director_item(item: Any, director_roles: Iterable[str]) -> bool:
     """Whether ``item`` (an ``Item`` or its dict) is the task's persistent director item: a director
     role whose key is the role itself (``planner``), not a per-wake planner step."""
     get = item.get if isinstance(item, Mapping) else lambda k: getattr(item, k, None)
@@ -293,24 +299,55 @@ def report_origin(entries: Entries, rid: Optional[str]) -> Optional[str]:
     return (rec or {}).get("followup") or rid
 
 
-def _routes_done(task: Mapping[str, Any]) -> bool:
-    """Every activated top-level route has reached ``next = done`` with no dead ends or active items."""
-    every = folded(task)
-    items = {k: it for k, it in every.items() if not is_sub_item(every, k)}
-    dead = [k for k, it in items.items()
-            if stored_state(it) == DONE and it.get("next") not in (None, "", [], {}) and not it.get("next_chosen")]
-    if dead:
+def _as_list(v: Any) -> List[str]:
+    if not v:
+        return []
+    return [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)]
+
+
+def dead_ends(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> List[str]:
+    """Keys of the done items whose route stops without a successor: the creator prefilled a ``next``
+    and the report's came out empty (a ``fail`` of ``{pass: merge, fail: null}``, or left empty on
+    purpose). A done item that never had a ``next`` (an older item, a flow's) is not one. A dead end
+    is answered (not listed) once a REPORT / BLOCKED of a ``director_roles`` item or a person's reply
+    lands after it."""
+    entries = list(task.get("entries") or ())
+    at = {r.get("id"): i for i, r in enumerate(entries)}
+    directors = tuple(director_roles)
+
+    def answered(it: Mapping[str, Any]) -> bool:
+        i = at.get(report_origin(entries, it.get("result")))
+        if i is None:
+            return False
+        for r in entries[i + 1:]:
+            act = r.get("action")
+            if act == "HUMAN_REPLY" and not r.get("agent"):
+                return True
+            if act in ("REPORT", "BLOCKED") and r.get("item") in directors:
+                return True
         return False
+
+    items = folded(task)
+    return [k for k, it in items.items()
+            if not is_sub_item(items, k, directors) and stored_state(it) == DONE
+            and it.get("next") not in (None, "", [], {}) and not it.get("next_chosen")
+            and not answered(it)]
+
+
+def routes_done(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> bool:
+    """Every activated top-level route has reached ``next = done``: some top-level item is done with
+    ``done`` among its chosen next, nothing is a dead end, and no top-level item is left but done,
+    dropped or staged (``why_idle`` says ``drained``)."""
+    every = folded(task)
+    items = {k: it for k, it in every.items() if not is_sub_item(every, k, director_roles)}
     top = [it for it in items.values() if not it.get("parent")]
-    def _as_list(v: Any) -> List[str]:
-        if not v:
-            return []
-        return [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)]
     ends = [it for it in top if stored_state(it) == DONE and "done" in _as_list(it.get("next_chosen"))]
-    return bool(ends) and all(stored_state(it) in (DONE, "dropped", STAGED) for it in items.values())
+    return bool(ends) and not dead_ends(task, director_roles=director_roles) and all(
+        stored_state(it) in (DONE, "dropped", STAGED) for it in items.values())
 
 
-def drained_waiting(task: Mapping[str, Any], running: Iterable[str] = ()) -> bool:
+def drained_waiting(task: Mapping[str, Any], running: Iterable[str] = (), *,
+                    director_roles: Iterable[str]) -> bool:
     """A runnable task parked waiting on a person to review/close or give the next step: it has
     worker items, every one is done/dropped/staged (``why_idle == drained``), and either a person
     directs it (no ``is_directed_task``) or all activated routes explicitly reached ``next = done``
@@ -318,10 +355,10 @@ def drained_waiting(task: Mapping[str, Any], running: Iterable[str] = ()) -> boo
     if not is_runnable_task(task) or not idle(task, running):
         return False
     items = items_of(_entries(task))
-    workers = [k for k, it in items.items() if not is_director_item(it)]
+    workers = [k for k, it in items.items() if not is_director_item(it, director_roles)]
     if not (workers and why_idle(task).kind == "drained"):
         return False
-    return (not is_directed_task(task)) or _routes_done(task)
+    return (not is_directed_task(task)) or routes_done(task, director_roles=director_roles)
 
 
 def consecutive_auto_wakes(entries: Entries, key: str) -> int:
@@ -1919,7 +1956,7 @@ __all__ = [
     "DEFAULT_STEP_ROLES", "DROP", "HUMAN_REPLY", "HUMAN_ROLE", "ITEM", "Item", "ItemLimits",
     "ItemRejected", "ItemState", "PLAN_ROLES_ENV", "PlanLimits", "REPORT", "RETRY",
     "RoleTraits", "StepRole", "Why", "WhyKind", "dependants", "halts", "is_halted", "route_targets", "unreachable_staged", "held", "idle", "is_runnable_task", "is_directed_task",
-    "consecutive_auto_wakes", "drained_waiting", "is_guide_item", "is_planned_item", "is_sub_item", "report_origin", "is_director_item", "DIRECTOR_ROLES", "WAKE", "blocked_by_tasks",
+    "consecutive_auto_wakes", "drained_waiting", "dead_ends", "routes_done", "is_guide_item", "is_planned_item", "is_sub_item", "report_origin", "is_director_item", "DIRECTOR_ROLES", "directors_of", "WAKE", "blocked_by_tasks",
     "item_state", "items_of", "limits_for_roles", "limits_from_env", "over_budget", "ready", "run_cost",
     "open_reply", "bind_form", "item_schema", "approval_values", "next_targets", "depth_of", "pending_reply", "validate_add", "waits_on_person", "why_idle",
     "blocked_items", "ITEM_UPDATED", "ItemFields", "STATE_FIELDS", "STORED_STATES", "fold", "item_changes", "next_state",

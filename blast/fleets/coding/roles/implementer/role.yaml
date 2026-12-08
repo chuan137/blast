@@ -48,6 +48,7 @@ form:
     kind: pr
   - name: tests
     display: compact
+    fill_from: tests.json
     type: text
     label: 'Tests run on the final code: commands, pass/fail counts, verdict; if none
       could run, say why.'

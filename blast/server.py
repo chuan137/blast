@@ -849,7 +849,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _item_action(self, action: str) -> None:
         """A person's item action: the same engine calls and refusals as the blast bb command."""
         from .agents.traits import default_role_traits
-        from .cli import _item_hint, next_step
+        from .cli.views import _item_hint, next_step
         from .core import BlastEngine, TaskClosedError
         from .core.common import summary_text
         from .core.items import HUMAN_ROLE, ItemRejected, approval_values, items_of

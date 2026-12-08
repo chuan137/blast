@@ -582,7 +582,7 @@ class Scheduler:
                 result = self._on_idle_fn(state, why_idle(state))
             else:
                 fleet = self._fleet_for(project, task)
-                default_dir = fleet.director if fleet.director != "none" else (self._director_role(project, task) or PLANNER)
+                default_dir = fleet.director if fleet.director != "none" else (self._director_role(project, task) or fleet.director_roles()[0])
                 result = default_on_idle(state, why_idle(state), role=default_dir,
                                          director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules())
         except Exception as exc:  # noqa: BLE001
@@ -747,7 +747,7 @@ class Scheduler:
         elif self._director_role(project, task) is not None and not idle(state, running, director_roles=d_roles, halt_rules=h_rules) \
                 and not self._handler_failed(project, task, state):
             # a branch stopped while others run: wake the director now, not when the task drains
-            default_dir = fleet.director if fleet.director != "none" else (self._director_role(project, task) or PLANNER)
+            default_dir = fleet.director if fleet.director != "none" else (self._director_role(project, task) or fleet.director_roles()[0])
             wake = on_route_stop(state, sorted(running), role=default_dir,
                                  director_roles=d_roles, halt_rules=h_rules)
             if wake is not None and self.apply(project, task, wake):

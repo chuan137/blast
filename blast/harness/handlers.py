@@ -31,11 +31,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
-from ..agents import PLANNER
 from ..core.common import TITLE_MAX_CHARS, summary_title
 from ..core.runs import pair_runs
-from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DIRECTOR_ROLES, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
-                          blocked_items, consecutive_auto_wakes, folded, idle, is_comment_run, is_directed_task, observed_cursor,
+from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
+                          blocked_items, consecutive_auto_wakes, dead_ends, routes_done, folded, idle, is_comment_run, is_directed_task, observed_cursor,
                           halts, is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
                           why_idle, is_guide_item, is_sub_item, report_origin)
 from .flowspec import FLOWS, Flow, next_items
@@ -110,73 +109,30 @@ def _blocked_line(why: Why) -> str:
     return "; ".join(f"{b.key}: {b.reason or 'no reason given'}" for b in why.blocked) or "no item is blocked"
 
 
-def _next_of(it: Mapping[str, Any]) -> Any:
-    return it.get("next_chosen")
-
-
-def dead_ends(task: Mapping[str, Any]) -> List[str]:
-    """Keys of the done items whose route stops without a successor: the creator prefilled a ``next``
-    and the report's came out empty (a ``fail`` of ``{pass: merge, fail: null}``, or left empty on
-    purpose). A done item that never had a ``next`` (an older item, a flow's) is not one."""
-    entries = list(task.get("entries") or ())
-    at = {r.get("id"): i for i, r in enumerate(entries)}
-
-    def answered(it: Mapping[str, Any]) -> bool:
-        # a dead end is answered once a director REPORT / BLOCKED or a person's reply lands after it
-        i = at.get(report_origin(entries, it.get("result")))
-        if i is None:
-            return False
-        for r in entries[i + 1:]:
-            act = r.get("action")
-            if act == "HUMAN_REPLY" and not r.get("agent"):
-                return True
-            if act in ("REPORT", "BLOCKED") and r.get("item") in DIRECTOR_ROLES:
-                return True
-        return False
-
-    items = folded(task)
-    return [k for k, it in items.items()
-            if not is_sub_item(items, k) and stored_state(it) == DONE and it.get("next") not in (None, "", [], {}) and not _next_of(it)
-            and not answered(it)]
-
-
-def routes_done(task: Mapping[str, Any]) -> bool:
-    """Every activated top-level route has reached ``next = done``: some top-level item is done with
-    ``done`` among its chosen next, nothing is a dead end, and no top-level item is left but done,
-    dropped or staged (``why_idle`` says ``drained``)."""
-    every = folded(task)
-    items = {k: it for k, it in every.items() if not is_sub_item(every, k)}
-    top = [it for it in items.values() if not it.get("parent")]
-    ends = [it for it in top if stored_state(it) == DONE and "done" in _as_list(_next_of(it))]
-    return bool(ends) and not dead_ends(task) and all(
-        stored_state(it) in (DONE, "dropped", STAGED) for it in items.values())
-
-
-def _as_list(v: Any) -> List[str]:
-    if not v:
-        return []
-    return [v] if isinstance(v, str) else [x for x in v if isinstance(x, str)]
-
-
-def director_role(task: Mapping[str, Any], default: str = PLANNER, *,
-                  director_roles: Sequence[str] = DIRECTOR_ROLES) -> str:
-    """The role of the task's director: its ``director`` setting, else ``chair`` when the task holds a
-    chair item and no default director item, else ``default``."""
-    if task.get("director") in director_roles:
+def director_role(task: Mapping[str, Any], default: Optional[str] = None, *,
+                  director_roles: Sequence[str]) -> str:
+    """The role of the task's director: its ``director`` setting, else another director role the task
+    already holds an item of when it holds none of ``default`` (a task begun under ``chair`` stays
+    with it), else ``default`` (the first of ``director_roles`` when not given)."""
+    dirs = tuple(director_roles)
+    if task.get("director") in dirs:
         return task["director"]
+    default = default or (dirs[0] if dirs else "")
     roles = {it.role for it in items_of(task.get("entries") or ()).values()}
-    return "chair" if "chair" in roles and default not in roles and "chair" in director_roles else default
+    if default in roles:
+        return default
+    return next((r for r in dirs if r != default and r in roles), default)
 
 
-def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = PLANNER,
+def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
+            director_roles: Sequence[str],
             max_directors: int = DEFAULT_LIMITS.directors,
             flows: Optional[Mapping[str, Flow]] = None,
-            director_roles: Sequence[str] = DIRECTOR_ROLES,
             halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> Result:
     """What an idle ``task`` needs next (module doc: the table). ``why`` defaults to ``why_idle(task)``.
 
     A plain task waits for a person unless it is directed (``is_directed_task``); then it wakes its one
-    director item (``role``: the task's ``director``, default ``planner``) with its ``why``, ``final``
+    director item (``role``: the task's ``director``, else the fleet's default director passed in) with its ``why``, ``final``
     when over budget. ``max_directors`` caps the wakes in a row without a person's message
     (``consecutive_auto_wakes``): at the cap the task waits (over budget: closes BUDGET_LIMITED). It may
     not exceed ``ItemLimits.directors``. A director item that is blocked, or still open (it yielded and
@@ -192,7 +148,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
     why = why or why_idle(task)
     name = task.get("flow")
     if name:
-        return _flow_idle(task, why, name, FLOWS if flows is None else flows)
+        return _flow_idle(task, why, name, FLOWS if flows is None else flows, director_roles)
     entries = task.get("entries") or ()
     role = director_role(task, role, director_roles=director_roles)
     directed = is_directed_task(task)
@@ -201,13 +157,13 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str = P
         reason = (failed.reason or "no reason given").splitlines()[0].rstrip(".")
         return Wait(f"Director blocked; reply, retry, or drop. {failed.key} ({role}): {reason}.")
     kind = why.kind
-    ends = dead_ends(task)
+    ends = dead_ends(task, director_roles=director_roles)
     challenged = challenges(task, halt_rules)
     if kind == "drained" and (ends or challenged):
         kind = "stuck"  # the route stopped without a successor, or a review failed: a decision is needed
     if not directed:
-        return Wait(_interactive_reason(task, why, kind, ends, challenged))
-    if kind == "drained" and routes_done(task):
+        return Wait(_interactive_reason(task, why, kind, ends, challenged, director_roles, role))
+    if kind == "drained" and routes_done(task, director_roles=director_roles):
         return Wait("All routes finished; review changes and close or add next step.")
     mine = folded(task).get(role)
     if mine is not None and stored_state(mine) != DONE:
@@ -246,7 +202,7 @@ _observed_cursor = observed_cursor  # shared with agents.prompting (core.items)
 
 
 def has_unobserved_input(task: Mapping[str, Any], role: str, *,
-                         director_roles: Sequence[str] = DIRECTOR_ROLES) -> bool:
+                         director_roles: Sequence[str]) -> bool:
     """Whether a worker REPORT / BLOCKED landed after ``role``'s observation cursor (the start of its last
     ``ok`` non-comment run). True when the director never ran. Human input is delivered by the
     HUMAN_REPLY / yield_return paths, not here; but a top-level human item's REPORT (an approval answered
@@ -276,7 +232,7 @@ def has_unobserved_input(task: Mapping[str, Any], role: str, *,
 
 
 def unobserved_guides(task: Mapping[str, Any], role: str, *,
-                      director_roles: Sequence[str] = DIRECTOR_ROLES) -> List[Dict[str, Any]]:
+                      director_roles: Sequence[str]) -> List[Dict[str, Any]]:
     """The guide requests (``is_guide_item``: a worker yielded to ``role``) created after ``role``'s
     observation cursor that are still open: what a worker waits on the director for. A director that
     never ran sees them all. ``{"key", "parent", "title"}`` each, in board order. A request made before
@@ -321,7 +277,7 @@ def _holds(items: Mapping[str, Mapping[str, Any]], key: str) -> bool:
 
 
 def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
-                   director_roles: Sequence[str] = DIRECTOR_ROLES,
+                   director_roles: Sequence[str],
                    halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> List[Dict[str, Any]]:
     """The route stops the director has not seen (docs/design/branch-routing-and-waterfall.md §3.3B):
     each worker item whose ``parent`` is None or an open role-less thread root and whose latest
@@ -337,7 +293,7 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
     items = folded(task)
     waits = waited_on(items)
     failed = {c["item"] for c in challenges(task, halt_rules)}
-    ends = set(dead_ends(task))
+    ends = set(dead_ends(task, director_roles=director_roles))
     at = {r.get("id"): i for i, r in enumerate(entries)}
     # a step a delegate completed stopped when the delegate reported, not when it did
     settled = {s["result"]: i for i, r in enumerate(entries) for s in r.get("settle") or () if s.get("result")}
@@ -373,9 +329,9 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
     return sorted(out, key=lambda s: at.get(s["id"], -1))
 
 
-def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role: str = PLANNER,
+def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role: str,
+                  director_roles: Sequence[str],
                   max_directors: int = DEFAULT_LIMITS.directors,
-                  director_roles: Sequence[str] = DIRECTOR_ROLES,
                   halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> Optional[Wake]:
     """Wake the director for a branch that stopped while other work still runs (spec §3.3B), or None.
     Only for a task that is not idle (``on_idle`` has the idle task), directed, not over budget, whose
@@ -417,7 +373,8 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
 
 
 def _interactive_reason(task: Mapping[str, Any], why: Why, kind: str, ends: List[str],
-                        challenged: List[Dict[str, str]]) -> str:
+                        challenged: List[Dict[str, str]],
+                        director_roles: Sequence[str], role: str) -> str:
     """What an idle task that is not directed waits for, in one line."""
     if kind == "over_budget":
         return "Task reached cost cap; raise budget or close."
@@ -430,15 +387,16 @@ def _interactive_reason(task: Mapping[str, Any], why: Why, kind: str, ends: List
             detail = "a review failed: " + "; ".join(f"{c['item']}: {c['summary']}" for c in challenged)
         else:
             detail = "items wait"
-        return f"Blocked / needs decision ({detail}); message planner or retry/drop."
-    if kind == "drained" and routes_done(task):
+        return f"Blocked / needs decision ({detail}); message {role} or retry/drop."
+    if kind == "drained" and routes_done(task, director_roles=director_roles):
         return "All items done; review changes and close or add next step."
     if kind == "drained":
-        return "All items done; message planner for next step or close."
-    return "Ready; add an item or message planner to start."
+        return f"All items done; message {role} for next step or close."
+    return f"Ready; add an item or message {role} to start."
 
 
-def _flow_idle(task: Mapping[str, Any], why: Why, name: str, registry: Mapping[str, Flow]) -> Result:
+def _flow_idle(task: Mapping[str, Any], why: Why, name: str, registry: Mapping[str, Flow],
+               director_roles: Sequence[str]) -> Result:
     if name not in registry:
         raise KeyError(f"no flow is registered as {name!r}")
     if why.kind == "over_budget":
@@ -446,7 +404,7 @@ def _flow_idle(task: Mapping[str, Any], why: Why, name: str, registry: Mapping[s
     if why.kind == "stuck":
         return Wait(f"Flow {name}: an item is blocked, waiting for a person to retry or drop it "
                     f"({_blocked_line(why)}).")
-    ends = dead_ends(task)
+    ends = dead_ends(task, director_roles=director_roles)
     if ends:
         return Wait(f"Flow {name}: no next step after {', '.join(ends)}, waiting for a person.")
     items = next_items(registry[name], task)

@@ -8,6 +8,7 @@ import { OUTCOME_ICON, fmtSpan, threadCounts, itemThread, threadArtifacts, compo
 import { formShowVal, formTone, isEmpty, isFileValue, isShort, resultRows, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
 import { hasCard, cardOpen } from './cards.js';
 import { LEGACY_RESULT_FIELD } from './legacy-fields.js';
+import { isDirector, directorOf, verdictField } from './fleet.js';
 const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, headline, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryPoints, summaryText, summaryTitle } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel, isOpen } = F;
@@ -52,8 +53,8 @@ export function planNext(task) {
   var ready = its.filter(function(i) { return i.state === 'ready'; });
   if (ready.length) return 'the scheduler starts ' + ready.map(function(i) { return escapeHtml(i.key); }).join(', ');
   if (task.director === 'none') return its.length ? '' : 'add items with <code>blast bb add</code>';   // a person directs it
-  if (!its.length) return task.kind === 'manual' ? 'add items with <code>blast bb add</code>' : 'the planner plans the task';
-  if (task.idle) return 'the planner decides what comes next (' + escapeHtml(task.idle) + ')';
+  if (!its.length) return task.kind === 'manual' ? 'add items with <code>blast bb add</code>' : 'the ' + directorOf(task) + ' plans the task';
+  if (task.idle) return 'the ' + directorOf(task) + ' decides what comes next (' + escapeHtml(task.idle) + ')';
   return '';
 }
 
@@ -118,7 +119,7 @@ export function renderStoryBlock(task, b) {
   // keep it as 'blocked' so the story shows what it hit instead of striking it through.
   if (st === 'dropped' && blk) st = 'blocked';
   // a planner turn that closed the task (a reopened task still shows it) is not routing
-  var isLogic = role === 'planner' && st === 'done' && !((rep && rep.close) || it.final);
+  var isLogic = isDirector(role, task) && st === 'done' && !((rep && rep.close) || it.final);
   var isReady = st === 'planned' && it.state === 'ready';
   var isStaged = st === 'planned' && it.state === 'staged';
   var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
@@ -210,7 +211,7 @@ export function renderStoryBlock(task, b) {
   var actionsModel = null;
   var needsYou = st === 'you' || st === 'blocked';
   var link = threadLink(task, it);
-  if (!link && needsYou && itemActions(it).length) link = { key: it.key, label: '', people: [], lastTs: 0, note: '', last: null };
+  if (!link && needsYou && itemActions(it, task).length) link = { key: it.key, label: '', people: [], lastTs: 0, note: '', last: null };
   if (link && needsYou && !card) link.reply = true;
   if (link && !link.label && !link.note && !link.reply) link = null;
 
@@ -283,7 +284,7 @@ export function renderStoryBlock(task, b) {
 // Live card on the main timeline while a director (planner / chair) is thinking, matching running worker cards.
 export function renderPlannerRunning(task, b) {
   var it = b.it || {}, run = b.run || null;
-  var role = (run && run.role) || it.role || 'planner';
+  var role = (run && run.role) || it.role || directorOf(task);
   var model = run ? runModelName(run) : '';
   var ts = (run && run.started_at) || b.ts || 0;
   var tip = ['Thinking', it.key, run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
@@ -354,9 +355,9 @@ export function resultDiff(task, total) {
       dirty: dirty, uncommitted: uncommitted, ahead: ahead, head: head, commit: mergedCommit, loading: false };
   }
   // Step diffs are cumulative on a worktree: take the latest non-director step with files, never a sum.
-  var by = {}, order = [], pick = null, DIR = { planner: 1, chair: 1 };
+  var by = {}, order = [], pick = null, DIR = null;
   (task.items || []).forEach(function(it) {
-    if (DIR[it.role] || !(it.git && it.git.diff_ref && (it.git.files || []).length)) return;
+    if (isDirector(it.role, task) || !(it.git && it.git.diff_ref && (it.git.files || []).length)) return;
     if (task.worktree || task.merge) pick = it;
     else {
       it.git.files.forEach(function(f) {
@@ -388,11 +389,14 @@ function coreResult(it) {
 }
 
 // The latest reviewer's verdict: { label: 'review: pass', cls } or null
+// A result that is the verdict of its role: the core field is the one the fleet names for the role
+function isVerdict(it, res, task) { return !!res && res.f.name === verdictField(it.role, task); }
+
 function reviewChip(task) {
   // by when each verdict was reported: a review item reruns under one key, so item order is not report order
   var at = {};
   (task.entries || []).forEach(function(e) { if (e.action === 'REPORT') at[e.item] = e.seq || 0; });
-  var rv = workItemsOf(task).filter(function(it) { return it.role === 'reviewer' && it.state === 'done' && coreResult(it); })
+  var rv = workItemsOf(task).filter(function(it) { return it.state === 'done' && isVerdict(it, coreResult(it), task); })
     .sort(function(a, b) { return (at[a.key] || 0) - (at[b.key] || 0); }).pop();
   if (!rv) return null;
   var res = coreResult(rv), tone = formTone(res.f, res.v);
@@ -484,20 +488,20 @@ export var CLOSE_REQUEST = {
     'If the task cannot be closed, say why instead of closing it.'],
 };
 
-// How Close closes an open task: 'planner' (it writes the whole-task summary and closes) only when a turn of it
+// How Close closes an open task: the director's role name (it writes the whole-task summary and closes) only when a turn of it
 // can run now; else 'direct' (a message would put a director: none task back on duty, a paused one refuses it,
 // a spent budget never runs it, a flow task or a server without a scheduler has nobody to answer).
 export function closeMode(task) {
   var cap = task.max_cost_usd;
   var spent = cap != null && planCost(task) >= Number(cap);
-  return task.run === 'running' && task.director !== 'none' && !task.held && !task.flow && !!task.scheduler && !spent
-    ? 'planner' : 'direct';
+  return task.close_mode !== 'direct' && task.run === 'running' && task.director !== 'none' && !task.held && !task.flow && !!task.scheduler && !spent
+    ? directorOf(task) : 'direct';
 }
 
 // The POST a Close makes; ``direct`` forces the plain close (Close without summary, always so in 'direct' mode).
 export function closeRequest(task, project, direct) {
-  if (!direct && closeMode(task) === 'planner') {
-    return { mode: 'planner', url: '/api/tasks/message', body: { project: project, task: task.id, text: CLOSE_REQUEST, author: 'human' } };
+  if (!direct && closeMode(task) !== 'direct') {
+    return { mode: closeMode(task), url: '/api/tasks/message', body: { project: project, task: task.id, text: CLOSE_REQUEST, author: 'human' } };
   }
   return { mode: 'direct', url: '/api/tasks/resolve',
     body: { project: project, task: task.id, outcome: 'RESOLVED', summary: 'Closed from the dashboard', author: 'human' } };
@@ -506,9 +510,9 @@ export function closeRequest(task, project, direct) {
 // Whether the planner still owes the close a person asked for: their latest message to it is the close request,
 // it has not reported or blocked since, and nothing waits on the person.
 export function closePending(task) {
-  if (!task || closeMode(task) !== 'planner') return false;
+  if (!task || closeMode(task) === 'direct') return false;
   if (itemsOf(task).some(function(it) { return it.waits_for; })) return false;
-  var director = task.director || 'planner';
+  var director = directorOf(task);
   var mine = entriesOf(task).filter(function(e) { return e.item === director; });
   var asked = mine.filter(function(e) { return e.action === 'HUMAN_REPLY'; }).pop();
   if (!asked || summaryTitle(asked.summary) !== CLOSE_REQUEST.title) return false;
@@ -549,7 +553,7 @@ export function changesCardModel(task, total) {
     headline = 'All changes committed';
     subtitle = [d.branch, d.head ? String(d.head).slice(0, 7) : ''].filter(Boolean).join(' · ');
   } else {
-    subtitle = 'Ready to close or message planner for the next step';
+    subtitle = 'Ready to close or message ' + directorOf(task) + ' for the next step';
   }
   var primaryAct = canMerge ? 'merge' : canCommit ? 'commit' : 'close';
   return {
@@ -645,7 +649,7 @@ export function threadLink(task, it) {
 }
 
 export function itemActionsModel(task, it) {
-  var acts = itemActions(it);
+  var acts = itemActions(it, task);
   if (!acts.length) return null;
   var label = { reply: 'Reply', resolve: resolveKind(it).label, reject: 'Reject', approve: 'Approve', retry: 'Retry', drop: 'Drop' };
   return {

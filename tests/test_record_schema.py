@@ -126,7 +126,7 @@ def engine(tmp_path):
 
 @pytest.fixture
 def run(engine, capsys, monkeypatch):
-    monkeypatch.setattr("blast.cli._server_problem", lambda: None)
+    monkeypatch.setattr("blast.cli.views._server_problem", lambda: None)
     for name in ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP", "CLAUDECODE", "BLAST_TURN"):
         monkeypatch.delenv(name, raising=False)
 

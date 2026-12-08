@@ -1,0 +1,18 @@
+---
+name: guide-answer
+description: >-
+  Answer a writing step's request for guidance. Use when a `guide` sub-item wakes you
+  (an implementer waits in its session for your answer).
+---
+
+## Answer
+
+* **Report with `--answer`**: Answer in your own `REPORT` with `--answer <GUIDE_KEY>` (repeat for several). The summary says clearly one of two things:
+  * **Continue**: "use X and keep going". The implementer resumes with your text in its own session. Add `--retest tdd` when a test is wrong: the tester rewrites the tests with your answer, then the implementer resumes.
+  * **Stop and report**: "stop and report where you are; I will re-plan". The implementer writes `report --blocked` (how far it got, why the design does not fit); you are woken then, and re-plan with `--items` / `--drop`.
+
+## Never
+
+* **NEVER** drop an implementer that waits for an answer (its progress would have no REPORT and the route breaks).
+* **NEVER** use `report --item <GUIDE_KEY>`: it is refused. Your `REPORT` always ends the turn.
+* A review `verdict=redesign` goes back to the implementer first; you are woken only when it yields to you.

@@ -133,7 +133,7 @@ console.log(JSON.stringify({{
     assert "why" in b["planner@init"]["bodyHtml"] and "Explorer audits" not in b["planner@init"]["bodyHtml"]
     assert b["audit"]["st"] == "done" and "subtracts &lt;b&gt;" in b["audit"]["titleHtml"]
     assert b["audit"]["files"] == []  # step file references live in the right panel Output card
-    assert b["audit"]["meta"] == "12:00 AM" and b["audit"]["stats"] == "10s · $0.020" and b["audit"]["label"]["text"] == "Audit calc.py"
+    assert b["audit"]["meta"] == "12:00 AM" and b["audit"]["stats"] == "$0.020 · 10s" and b["audit"]["label"]["text"] == "Audit calc.py"
     assert b["fix"]["st"] == "running" and b["fix"]["title"] == "Fix add()" and b["fix"]["label"] is None and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
     assert b["fix"]["tag"] == "" and b["fix"]["running"] is True
     assert b["check"]["st"] == "planned" and b["check"]["meta"] == ""
@@ -675,8 +675,7 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
 
 
 def test_item_composer_offers_the_buttons_the_state_allows():
-    """Reply on every open state; Start fresh once the item has run; Open session when it has a session and
-    is neither running nor ready; Drop until done; Reject when it waits on a person. Hidden on a
+    """Reply on every open state; Start fresh once the item has run; Drop until done; Reject when it waits on a person. Hidden on a
     closed task, a dropped item, a director item and an answered human item."""
     res = _run_node("""
 const open = {run: 'running'}, closed = {run: 'closed', outcome: 'RESOLVED'};
@@ -691,7 +690,6 @@ const out = {
   humanDone: acts(open, it('done', {role: 'human'}), never),
   dropped: acts(open, it('dropped'), ran), director: acts(open, it('done', {role: 'planner'}), ran),
   closed: acts(closed, it('blocked'), ran),
-  command: composerModel(open, it('blocked'), ran).buttons.find(b => b.act === 'session').command,
   placeholders: ['blocked', 'done', 'running'].map(s => composerModel(open, it(s), ran).placeholder),
   requests: [composerRequest('reply', ' hi '), composerRequest('reply', ' '), composerRequest('fresh', 'go'),
     composerRequest('fresh', ''), composerRequest('drop', ''), composerRequest('drop', 'dup'), composerRequest('reject', ''),
@@ -699,18 +697,17 @@ const out = {
 };
 console.log(JSON.stringify(out));
 """)
-    assert res["blocked"] == ["drop", "fresh", "session", "reply*"]
-    assert res["done"] == ["fresh", "session", "reply*"]          # done: follow up; nothing to drop
+    assert res["blocked"] == ["drop", "fresh", "reply*"]
+    assert res["done"] == ["fresh", "reply*"]          # done: follow up; nothing to drop
     assert res["running"] == ["drop", "fresh", "reply*"]          # the session is busy: no Open session
     assert res["readyRan"] == ["drop", "fresh", "reply*"]         # about to run: no Open session either
     assert res["readyNever"] == ["drop", "reply*"] and res["waiting"] == ["drop", "reply*"]  # never ran: no session, nothing to start fresh from
-    # a root: Reply is a comment, Reply & resolve sits next to Reply; Open session is a tool above the box
-    assert res["asked"] == ["drop", "session", "resolve", "reply*"]
+    # a root: Reply is a comment, Reply & resolve sits next to Reply; Open session is a hover tool, not a composer button
+    assert res["asked"] == ["drop", "resolve", "reply*"]
     assert res["human"] == ["drop", "reject", "resolve", "reply*"]
     assert res["humanDone"].startswith("hidden") and res["dropped"].startswith("hidden")
     assert res["director"].startswith("hidden") and "planner" in res["director"]
     assert res["closed"].startswith("hidden") and "closed" in res["closed"]
-    assert res["command"] == "cd /r && claude --resume s1"
     assert res["placeholders"] == ["Reply to clear the block…", "Follow up: the item reopens…", "Reply: queued until this turn ends…"]
     assert res["requests"] == [
         {"endpoint": "reply", "body": {"summary": "hi"}}, None, {"endpoint": "reply", "body": {"summary": "go", "fresh": True}},
@@ -1878,8 +1875,6 @@ console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dum
     assert live["past"] == ["th"] and live["future"] == [], "an active thread is in the story, not under Planned"
     assert live["ts"] == 10 and live["st"] == "running" and live["role"] == ""
     assert live["container"]["name"] == "th" and "planner" not in json.dumps(live["container"])
-    assert live["container"]["step"]["text"] == "implementer · im" and live["container"]["step"]["active"]
-    assert done["container"]["step"]["active"] is False
     assert "the cache key" in live["title"].lower()  # the explorer's takeaway, rendered as a lead
     assert live["diff"] == {"item": "", "files": "2 files", "added": 7, "deleted": 2}
     assert live["label"] == "1 message" and live["n"] == 2   # the timeline counts the branch's cards: the explorer's report

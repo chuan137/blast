@@ -36,6 +36,7 @@ SETTINGS_DIR = "tasks"
 SETTINGS_FILE = "settings.json"
 DIRECTORS = ("planner", "chair", "none")
 TIERS = ("trivial", "standard", "complex")
+# Built-in (coding) presets, used when no fleet is given; a fleet declares ``tiers`` or derives them (``FleetDef.tier_presets``).
 # A tier is sugar: it expands at write time into ``director`` and ``models``; it is never stored.
 TIER_PRESETS = {
     "trivial": {"director": "none", "models": {"implementer": "sonnet"}},
@@ -130,13 +131,13 @@ def expand_tier(tier: Any, *, director_roles: Optional[tuple] = None, fleet: Any
     if tier not in TIERS:
         raise ValueError(f"tier must be one of {', '.join(TIERS)}")
     allowed = tuple(dict.fromkeys((*director_roles, "none"))) if director_roles else DIRECTORS
-    preset = TIER_PRESETS[tier]
+    preset = fleet.tier_presets()[tier] if fleet is not None and tier in fleet.tier_presets() else TIER_PRESETS[tier]
     if preset["director"] not in allowed:
         raise ValueError(f"tier {tier} needs director {preset['director']!r}, but directors are {', '.join(allowed)}")
     return {"director": preset["director"], "models": check_role_models(preset["models"], fleet)}
 
 
-def check_changes(changes: Mapping[str, Any], *, director_roles: Optional[tuple] = None) -> Dict[str, Any]:
+def check_changes(changes: Mapping[str, Any], *, director_roles: Optional[tuple] = None, fleet: Any = None) -> Dict[str, Any]:
     """``changes`` checked and normalised, or ValueError saying what is wrong. ``max_attempts`` of None means "back to the default"."""
     allowed_directors = tuple(dict.fromkeys((*director_roles, "none"))) if director_roles else DIRECTORS
     out: Dict[str, Any] = {}
@@ -166,7 +167,7 @@ def check_changes(changes: Mapping[str, Any], *, director_roles: Optional[tuple]
                 raise ValueError("max_attempts must be a whole number from 1 to 20 (or none for each item's own)")
             out[k] = v
         elif k == "tier":
-            out.update(expand_tier(v, director_roles=director_roles))
+            out.update(expand_tier(v, director_roles=director_roles, fleet=fleet))
         elif k == "models":
             raise ValueError("configure role models in project settings")
         else:

@@ -116,7 +116,7 @@ export function ChangesCard({ model: m }) {
 
   const processingText = busyAct === 'commit' ? 'Committing changes' + (m.branch ? ' on ' + m.branch : '') + '…'
     : busyAct === 'merge' ? 'Merging ' + (m.branch || 'branch') + ' into ' + (m.base || 'main') + '…'
-    : busyAct === 'close' && m.closeMode === 'planner' ? 'Asking the planner to close the task…'
+    : busyAct === 'close' && m.closeMode && m.closeMode !== 'direct' ? 'Asking the ' + m.closeMode + ' to close the task…'
     : busyAct === 'close' || busyAct === 'close-direct' ? 'Closing task…' : '';
 
   const showCommitResult = !busy && !m.merged && lastResult && lastResult.kind === 'commit';

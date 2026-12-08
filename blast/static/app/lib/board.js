@@ -1,6 +1,7 @@
 // What the board's data means: a task's entries and events in order, its work items, runs and
 // story, and the facts the thread shows about them. Pure functions of the data the server sends.
 
+import { isDirector } from './fleet.js';
 import { legacyHalts } from './legacy-fields.js';
 import { statusLabel } from './format.js';
 import { escapeHtml, hasRef, summaryTitle } from './text.js';
@@ -97,7 +98,7 @@ export function timelineOf(t) {
 export function itemsOf(t) { return t.items || []; }
 
 export function workItemsOf(t) {
-  var all = itemsOf(t), w = all.filter(function(i) { return i.role !== 'planner' && i.state !== 'dropped'; });
+  var all = itemsOf(t), w = all.filter(function(i) { return !isDirector(i.role, t) && i.state !== 'dropped'; });
   return w.length ? w : all;
 }
 
@@ -211,7 +212,7 @@ export function isHaltedItem(it) {
 // Map replanned fix/rework chains to the halted trunk item they branch off (`{ fix1: 'review1', review1b: 'review1' }`),
 // so the right timeline nests them as a detour branch under that item instead of appending them after staged later phases.
 export function detourParents(task) {
-  var its = itemsOf(task).filter(function(i) { return i && !isDirectorItem(i) && i.state !== 'dropped'; });
+  var its = itemsOf(task).filter(function(i) { return i && !isDirectorItem(i, task) && i.state !== 'dropped'; });
   var idx = {}, byKey = {}, incoming = {};
   its.forEach(function(it, i) { idx[it.key] = i; byKey[it.key] = it; incoming[it.key] = []; });
   its.forEach(function(it) {
@@ -333,7 +334,7 @@ export function logicalItemOrder(task, list, detours) {
     });
   });
   var rank = function(it) {
-    if (isDirectorItem(it)) return 0;
+    if (isDirectorItem(it, task)) return 0;
     var st = storyState(it);
     if (st !== 'planned' && st !== 'you') return 0;
     return it.state === 'staged' ? 2 : 1;
@@ -364,9 +365,9 @@ export function subthreadOf(task, it) {
   if (!it || !it.under || it.role !== 'human') return null;
   var e = entriesOf(task).find(function(x) { return x.id === it.under; });
   if (e && !FOLDED[e.action] && e.action !== 'ITEM' && e.kind !== 'event') return 'msg:' + e.id;
-  if (e && e.action === 'REPORT' && isDirectorItem(itemByKey(task, e.item))) return 'msg:' + e.id;
+  if (e && e.action === 'REPORT' && isDirectorItem(itemByKey(task, e.item), task)) return 'msg:' + e.id;
   var by = it.by && itemByKey(task, it.by);
-  if (by && !isDirectorItem(by)) return 'item:' + it.by;
+  if (by && !isDirectorItem(by, task)) return 'item:' + it.by;
   return null;
 }
 
@@ -377,8 +378,8 @@ export function isCommentRun(r) {
 }
 
 // The task's persistent director item (key = role): its turns are chat lines on the main timeline, not a card
-export function isDirectorItem(it) {
-  return !!it && (it.role === 'planner' || it.role === 'chair') && it.key === it.role;
+export function isDirectorItem(it, task) {
+  return !!it && isDirector(it.role, task) && it.key === it.role;
 }
 
 // A role-less thread root (docs/design/branch-routing-and-waterfall.md §2, stage C): structure no agent runs;
@@ -437,7 +438,7 @@ export function branchRoot(task, key) {
   var cur = byKey[key], root = key, steps = 0;
   while (cur && cur.parent && byKey[cur.parent] && cur.parent !== cur.key && steps++ < 50) {
     var p = byKey[cur.parent];
-    if (p.role === 'planner' || p.role === 'chair') break;   // director (persistent or per-wake) never swallows yielded cards
+    if (isDirector(p.role, task)) break;   // director (persistent or per-wake) never swallows yielded cards
     root = p.key;
     cur = p;
   }
@@ -461,7 +462,7 @@ export function storyItems(task) {
   entriesOf(task).forEach(function(e) {
     if (e.action === 'ITEM') { used[e.id] = 1; return; }
     var b = typeof e.item === 'string' && byKey[e.item];
-    if (b && (FOLDED[e.action] || (e.action === 'WAKE' && isDirectorItem(b.it)))) { b.entries.push(e); used[e.id] = 1; return; }
+    if (b && (FOLDED[e.action] || (e.action === 'WAKE' && isDirectorItem(b.it, task)))) { b.entries.push(e); used[e.id] = 1; return; }
     var owner = null;
     Object.keys(byKey).some(function(k) {
       return byKey[k].runs.concat(byKey[k].turns).some(function(r) { if (within(r, e)) { owner = byKey[k]; return true; } });
@@ -470,7 +471,7 @@ export function storyItems(task) {
   });
   Object.keys(byKey).forEach(function(k) {
     var b = byKey[k], st = threadStoryState(task, b.it);
-    if (isDirectorItem(b.it)) { directors.push(b); return; }
+    if (isDirectorItem(b.it, task)) { directors.push(b); return; }
     if (isThreadRoot(b.it) && !b.runs.length) {
       // a thread root runs nothing itself: it sits (and shows its time) at its thread's first run, so an
       // active thread is in the story, not under Planned, and reads as running while a step runs or is ready
@@ -550,7 +551,7 @@ export function storyItems(task) {
   // not in the main chat stream; a planner-reply not answering a person's message is marked `logic`
   // so it hides by default and reveals on P (show-logic). Worker items stay cards of their own.
   directors.forEach(function(d) {
-    var spawned = itemsOf(task).filter(function(w) { return w.by === d.it.key && !isDirectorItem(w); });
+    var spawned = itemsOf(task).filter(function(w) { return w.by === d.it.key && !isDirectorItem(w, task); });
     var replies = d.entries.filter(function(e) { return e.action === 'REPORT'; });
     var lastTrigger = null, sinceTs = -Infinity;
     // the RETRY / DROP the director wrote in one turn are folded onto their items; they still make it plumbing
@@ -627,11 +628,11 @@ function taskClosing(task, story) {
       var it = e.item && itemByKey(task, e.item);
       if (!it || it.role === 'human' || it.role === 'logic' || isGenericClose(e.summary)) return false;
       if (e.id in chat) return !chat[e.id];
-      return it.role !== 'planner' || !!(e.close || it.final);
+      return !isDirector(it.role, task) || !!(e.close || it.final);
     }).pop();
   }
   var b = report && report.item ? story.byKey[report.item] : null;
-  if (b && (isDirectorItem(b.it) || (lastOf(b.entries, 'REPORT') || {}).id !== report.id)) b = null;
+  if (b && (isDirectorItem(b.it, task) || (lastOf(b.entries, 'REPORT') || {}).id !== report.id)) b = null;
   return { resolve: resolve, report: report || null, block: b };
 }
 
@@ -667,12 +668,12 @@ export function lastOf(list, action) {
 
 // A person's actions on an item, by state: an answer box (human item), Reply / Drop (blocked: a reply clears the block and resumes the session;
 // the dashboard no longer writes RETRY). POST /api/items/<action>.
-export function itemActions(it) {
+export function itemActions(it, task) {
   // a question for a person: talk it over (reply), close it when it is good (resolve), or refuse it
   // an item that waits for a person is a thread root: Reply is a comment, Resolve closes it with a note
   if (it.waits_for === 'answer') return ['reply', 'resolve', 'reject'];
   // a blocked planner takes no replies: Retry it (a fresh attempt count) or Drop it
-  if (it.state === 'blocked' && it.role === 'planner') return ['retry', 'drop'];   // thread.js DIRECTOR_ROLES
+  if (it.state === 'blocked' && isDirector(it.role, task)) return ['retry', 'drop'];
   if (it.state === 'blocked') return ['reply', 'drop'];
   return [];
 }

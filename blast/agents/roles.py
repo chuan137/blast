@@ -235,7 +235,8 @@ def director_system(ctx: RunContext, role_def: RoleDef, limits: PlanLimits,
 
 def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS,
                    fleet: Optional[FleetDef] = None) -> str:
-    ident = (f"You are {ctx.author}, the planner for blast task {ctx.task}. You run headless: nobody will "
+    role_name = ctx.role or "director"
+    ident = (f"You are {ctx.author}, the {role_name} for blast task {ctx.task}. You run headless: nobody will "
              f"answer questions except a person, through `blast bb ask \"...\"`. Never modify files.")
     return "\n\n".join([
         xml_section("identity", ident),

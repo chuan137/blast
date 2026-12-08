@@ -65,11 +65,11 @@ _KNOWN_ROLE_KEYS = frozenset({
     "name", "extends", "replace", "kind", "can_direct", "plannable", "description", "capabilities",
     "writes", "tools", "allowed", "models", "default_model", "effort", "timeout",
     "max_running", "max_per_cwd", "warm_start", "resume", "resume_within", "directs", "author",
-    "form", "yields_to", "freeze_diff",
+    "form", "yields_to", "freeze_diff", "label", "verdict_field",
 })
 _KNOWN_FLEET_KEYS = frozenset({
     "schema", "name", "version", "description", "extends", "director", "roles",
-    "routing_hints", "replace_routing_hints", "shared_fields",
+    "routing_hints", "replace_routing_hints", "shared_fields", "tiers", "close_mode",
 })
 
 _SCHEMA_FILES = {
@@ -105,6 +105,8 @@ class RoleDef:
     directs: Optional[str] = None             # "planned" for kind == "director", else None
     author: str = ""
     freeze_diff: bool = False                 # its recorded diff's files are frozen for the later writers of its container
+    label: str = ""                           # display name for a UI; empty: the role name
+    verdict_field: str = ""                   # the form field holding its verdict; empty: its first ``halt_on`` field
     form_version: int = 1
     form_fields: Tuple[Field, ...] = ()
     prompt: str = ""
@@ -153,6 +155,15 @@ class RoleDef:
                 object.__setattr__(self, "directs", "planned")
 
     @property
+    def display_name(self) -> str:
+        return self.label or self.name
+
+    @property
+    def verdict(self) -> str:
+        """The form field that carries the role's verdict (declared, else its first ``halt_on`` field), or ""."""
+        return self.verdict_field or next(iter(self.halt_rules), "")
+
+    @property
     def is_director(self) -> bool:
         return self.kind == "director"
 
@@ -199,6 +210,8 @@ class RoleDef:
             "resume_within": self.resume_within,
             "author": self.author,
             "freeze_diff": self.freeze_diff,
+            "label": self.display_name,
+            "verdict_field": self.verdict,
             "yields_to": list(self.yields_to) if self.yields_to is not None else None,
             "form": {
                 "id": self.to_template().id,
@@ -223,6 +236,8 @@ class FleetDef:
     routing_hints: str = ""
     sources: Tuple[str, ...] = ()
     shared_fields: Tuple[Field, ...] = ()     # appended to every agent role's form, never to ``human``'s
+    tiers: Mapping[str, Any] = ()             # tier -> {"director": role|"none", "models": {role: model}}; {} derives them
+    close_mode: str = "director"              # how a UI closes an open task: "director" (it writes the summary) or "direct"
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not FLEET_NAME_RE.match(self.name):
@@ -246,6 +261,27 @@ class FleetDef:
         """Role names that may direct a task (``kind == 'director'`` or ``can_direct == True``)."""
         out = [name for name, r in self.roles.items() if r.can_direct or r.kind == "director"]
         return tuple(out) if out else ("planner",)
+
+    def tier_presets(self) -> Dict[str, Dict[str, Any]]:
+        """Tier -> ``{"director", "models"}``: the fleet's declared ``tiers``, else derived from its roles.
+
+        Derived: ``standard`` runs the fleet's default director; ``trivial`` has no director and the first
+        writing worker on ``sonnet``; ``complex`` adds the first read-only worker on ``opus`` (a model a role
+        does not offer is left out)."""
+        if self.tiers:
+            return {k: {"director": v.get("director", "none"), "models": dict(v.get("models") or {})}
+                    for k, v in self.tiers.items()}
+        dirs = self.director_roles()
+        head = self.director if self.director and self.director != "none" else (dirs[0] if dirs else "none")
+        workers = self.worker_roles()
+        writer = next((n for n, r in workers.items() if r.writes), None)
+        reader = next((n for n, r in workers.items() if not r.writes), None)
+
+        def pick(role: Optional[str], model: str) -> Dict[str, str]:
+            return {role: model} if role and model in workers[role].models else {}
+        return {"trivial": {"director": "none", "models": pick(writer, "sonnet")},
+                "standard": {"director": head, "models": {}},
+                "complex": {"director": head, "models": pick(reader, "opus")}}
 
     def worker_roles(self) -> Dict[str, RoleDef]:
         """Roles scheduled as work items (``kind == 'worker'``)."""
@@ -308,6 +344,8 @@ class FleetDef:
             "roles": {name: r.to_dict() for name, r in self.roles.items()},
             "sources": list(self.sources),
             "shared_fields": [f.to_dict() for f in self.shared_fields],
+            "close_mode": self.close_mode,
+            "tiers": {k: dict(v) for k, v in self.tier_presets().items()},
         }
 
 
@@ -345,6 +383,10 @@ def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
     }
     if role.yields_to is not None:  # absent keeps an older snapshot's digest
         out["yields_to"] = list(role.yields_to)
+    if role.label:
+        out["label"] = role.label
+    if role.verdict_field:
+        out["verdict_field"] = role.verdict_field
     return out
 
 
@@ -361,6 +403,10 @@ def make_fleet_snapshot(fleet: FleetDef) -> Dict[str, Any]:
         "shared_fields": [f.to_dict() for f in fleet.shared_fields],
         "roles": {name: _snapshot_role(role) for name, role in fleet.roles.items()},
     }
+    if fleet.tiers:  # absent keeps an older snapshot's digest
+        data["tiers"] = {k: dict(v) for k, v in fleet.tiers.items()}
+    if fleet.close_mode != "director":
+        data["close_mode"] = fleet.close_mode
     digest = make_fleet_snapshot_data_digest(data)
     return {"schema": TASK_FLEET_SNAPSHOT_SCHEMA, "digest": digest, "fleet": data}
 
@@ -430,6 +476,8 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
                 yields_to=tuple(value["yields_to"]) if value.get("yields_to") is not None else None,
                 directs=value.get("directs"),
                 freeze_diff=bool(value.get("freeze_diff", False)),
+                label=value.get("label", ""),
+                verdict_field=value.get("verdict_field", ""),
                 author=value["author"],
                 form_version=value["form_version"],
                 form_fields=tuple(Field.from_dict(field) for field in form_fields),
@@ -453,6 +501,8 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
             roles=roles,
             routing_hints=raw["routing_hints"],
             sources=tuple(raw["sources"]),
+            tiers=dict(raw.get("tiers") or {}),
+            close_mode=raw.get("close_mode", "director"),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise FleetError(f"task fleet snapshot is invalid: {exc}") from exc
@@ -696,6 +746,10 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     if not isinstance(freeze_diff, bool):
         raise FleetError(f"{source}: role {name!r}: freeze_diff must be true or false")
 
+    label = str(meta["label"]).strip() if "label" in meta and meta["label"] else (inherit.label if inherit else "")
+    verdict_field = (str(meta["verdict_field"]).strip() if "verdict_field" in meta and meta["verdict_field"]
+                     else (inherit.verdict_field if inherit else ""))
+
     if "yields_to" in meta:
         yields_to = _parse_str_tuple(meta["yields_to"], f"{source}: yields_to") or ()
     elif inherit is not None and inherit.yields_to not in (None, (inherit.name, HUMAN_ROLE)):
@@ -738,6 +792,8 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         yields_to=yields_to,
         directs=directs,
         freeze_diff=freeze_diff,
+        label=label,
+        verdict_field=verdict_field,
         author=author,
         form_version=form_version,
         form_fields=form_fields,
@@ -1013,6 +1069,11 @@ def _apply_manifest_and_dir(base: Optional[FleetDef], directory: Path, *,
     else:
         routing_hints = hints_raw or (base.routing_hints if base else "")
 
+    tiers = _parse_tiers(manifest.get("tiers"), directory / FLEET_MANIFEST) if "tiers" in manifest else (
+        dict(base.tiers) if base else {})
+    close_mode = str(manifest["close_mode"]).strip() if "close_mode" in manifest else (base.close_mode if base else "director")
+    if close_mode not in ("director", "direct"):
+        raise FleetError(f"{directory / FLEET_MANIFEST}: close_mode must be 'director' or 'direct'")
     sources = (base.sources if base else ()) + (str(directory),)
     return FleetDef(
         name=name,
@@ -1025,7 +1086,26 @@ def _apply_manifest_and_dir(base: Optional[FleetDef], directory: Path, *,
         sources=sources,
         shared_fields=_merge_fleet_shared(base.shared_fields if base else (), manifest.get("shared_fields"),
                                           directory / FLEET_MANIFEST),
+        tiers=tiers,
+        close_mode=close_mode,
     )
+
+
+def _parse_tiers(raw: Any, source: Path) -> Dict[str, Dict[str, Any]]:
+    """The ``tiers`` of a fleet manifest: ``{tier: {director: role|none, models: {role: model}}}``."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise FleetError(f"{source}: tiers must be a mapping of tier -> {{director, models}}")
+    out: Dict[str, Dict[str, Any]] = {}
+    for tier, v in raw.items():
+        if not isinstance(v, dict) or set(v) - {"director", "models"}:
+            raise FleetError(f"{source}: tiers.{tier} must be a mapping with director and models")
+        models = v.get("models") or {}
+        if not isinstance(models, dict) or not all(isinstance(a, str) and isinstance(b, str) for a, b in models.items()):
+            raise FleetError(f"{source}: tiers.{tier}.models must map role -> model")
+        out[str(tier)] = {"director": str(v.get("director") or "none"), "models": dict(models)}
+    return out
 
 
 def _resolve_fleet_chain(name: str, dirs: Mapping[str, Path], stack: Tuple[str, ...] = ()) -> Tuple[FleetDef, List[Path]]:

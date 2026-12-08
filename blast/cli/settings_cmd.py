@@ -1,0 +1,176 @@
+"""blast CLI: settings_cmd commands (split out of blast/cli/__init__.py)."""
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+from ..core import (
+    BlastEngine,
+)
+from ..core.config import default_language
+from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING
+from ..core.items import (
+    run_cost,
+)
+from ..core.projects import (
+    update_project_settings,
+    load_project,
+)
+
+
+from .common import CliError, _author, _resolve_task, _tags, _text
+from .views import _emit, _wrote
+
+
+_RUN_WORDS = {"running": RUN_RUNNING, "start": RUN_RUNNING, "resume": RUN_RUNNING,
+              "paused": RUN_PAUSED, "pause": RUN_PAUSED, "hold": RUN_PAUSED,
+              "draft": RUN_DRAFT, "idle": RUN_DRAFT, "stop": RUN_DRAFT, "closed": RUN_CLOSED}
+
+
+def _settings_view(eng: BlastEngine, tid: str) -> Dict[str, Any]:
+    t = eng.get_blackboard_state()["tasks"][tid]
+    return {"run": eng.run_state(t), "max_cost_usd": t.get("max_cost_usd"), "spent_usd": round(run_cost(t["entries"]), 4),
+            "max_attempts": t.get("max_attempts"), "director": t.get("director"),
+            "tags": list(t["tags"])}
+
+
+def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
+    cap = f"${v['max_cost_usd']:.2f}" if v["max_cost_usd"] else "none"
+    attempts = v["max_attempts"] or "each item's own"
+    return [f"settings of {tid}:",
+            f"  run       {v['run']}",
+            f"  max-cost  {cap}  (spent ${v['spent_usd']:.2f})",
+            f"  attempts  {attempts}",
+            f"  director  {'none (a person)' if v.get('director') == 'none' else v.get('director') or 'planner (default)'}",
+            f"  tags      {', '.join(v['tags']) or '(none)'}"]
+
+
+def cmd_set(args, eng):
+    task = args.task
+    if args.task_scope is not None:
+        if task and args.task_scope:
+            raise CliError("pass the task ID once")
+        task = args.task_scope or task
+    task_scope = bool(task) or args.task_scope is not None
+    task_flags = (args.run, args.director, args.tier, args.max_cost, args.max_attempts,
+                  args.tag, args.untag, args.reason, args.author)
+    project_scope = args.project_sub == "" or args.show_env
+    project_write = (args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
+                     or args.max_running is not None or args.unset_max_running
+                     or getattr(args, "fleet", None) is not None or getattr(args, "unset_fleet", False)
+                     or getattr(args, "test_cmd", None) is not None or getattr(args, "unset_test_cmd", False))
+    project_only = project_scope or project_write
+    task_only = task_scope or any(value is not None for value in task_flags)
+    if task_only and project_only:
+        raise CliError("pass either project or task settings in one invocation")
+    if task_only:
+        args.task = task
+        return cmd_task_set(args, eng)
+
+    pid = eng.project_id
+    if not pid:
+        raise CliError("resolve a project before viewing or updating settings")
+    if project_write:
+        env = {}
+        for assignment in args.env or ():
+            name, sep, value = assignment.partition("=")
+            if not sep:
+                raise CliError("--env takes NAME=VALUE")
+            env[name] = value
+        def role_values(specs, flag, metavar):
+            values = {}
+            for spec in specs or ():
+                role, sep, value = spec.partition("=")
+                if not sep:
+                    raise CliError(f"{flag} takes ROLE={metavar}")
+                values[role] = value or None
+            return values
+
+        p = update_project_settings(eng.root, pid, lang=args.lang,
+                                    models=role_values(args.model, "--model", "MODEL"),
+                                    efforts=role_values(args.effort, "--effort", "LEVEL"),
+                                    max_running=args.max_running, unset_max_running=args.unset_max_running,
+                                    fleet=getattr(args, "fleet", None),
+                                    unset_fleet=bool(getattr(args, "unset_fleet", False)),
+                                    unset_lang=args.unset_lang, env=env,
+                                    test_cmd=getattr(args, "test_cmd", None),
+                                    unset_test_cmd=bool(getattr(args, "unset_test_cmd", False)),
+                                    unset_env_names=tuple(args.unset_env or ()))
+    else:
+        p = load_project(eng.root, pid)
+    env_names = sorted(p.env)
+    payload = {"project": p.id, "lang": p.lang, "env_names": env_names}
+    language = p.lang or f"{default_language(eng.root)} (global default)"
+    lines = [f"project settings for {p.id}:", f"  lang      {language}",
+             f"  env       {', '.join(env_names) or '(none)'}"]
+    if p.test_cmd:
+        payload["test_cmd"] = p.test_cmd
+        lines.append(f"  test-cmd  {p.test_cmd}")
+    if p.fleet:
+        payload["fleet"] = p.fleet
+        lines.append(f"  fleet     {p.fleet}")
+    if p.models:
+        payload["models"] = dict(p.models)
+        lines.extend(f"  {role} model  {model}" for role, model in sorted(p.models.items()))
+    if p.max_running is not None:
+        payload["max_running"] = p.max_running
+        lines.append(f"  max running  {p.max_running}")
+    if p.efforts:
+        payload["efforts"] = dict(p.efforts)
+        lines.extend(f"  {role} effort  {level}" for role, level in sorted(p.efforts.items()))
+    if args.show_env:
+        payload["env"] = dict(p.env)
+        lines.extend(f"    {name}={p.env[name]}" for name in env_names)
+    if not project_only:
+        try:
+            tid = _resolve_task(eng, None)
+        except CliError:
+            pass
+        else:
+            view = _settings_view(eng, tid)
+            payload.update(task=tid, settings=view)
+            lines += ["", *_settings_lines(tid, view)]
+    _emit(args, payload, lines)
+
+
+def cmd_task_set(args, eng):
+    """blast set: one place for how a task runs. Settings go to the task's file (core/settings.py) and
+    one TASK_UPDATED line to the thread; tags are board metadata (TASK_UPDATED). No option: show them."""
+    tid = _resolve_task(eng, args.task)
+    author = _author(args, "human")
+    changes: Dict[str, Any] = {}
+    if args.run:
+        changes["run"] = _RUN_WORDS[args.run]
+    if args.director:
+        changes["director"] = args.director
+    if args.tier:
+        changes["tier"] = args.tier
+    if args.max_cost is not None:
+        changes["max_cost_usd"] = args.max_cost
+    if args.max_attempts is not None:
+        if args.max_attempts.lower() in ("each", "none", "item", "default"):
+            changes["max_attempts"] = None
+        else:
+            try:
+                changes["max_attempts"] = int(args.max_attempts)
+            except ValueError:
+                raise CliError("--max-attempts takes a whole number, or 'each' for each item's own")
+    add, remove = _tags(args.tag), _tags(args.untag)
+    if not (changes or add or remove):
+        view = _settings_view(eng, tid)
+        _emit(args, {"task": tid, "settings": view}, _settings_lines(tid, view))
+        return
+    ids: List[str] = []
+    try:
+        if changes:
+            eid = eng.set_task_settings(tid, changes, author=author, note=(_text(args.reason) or "").strip())
+            ids += [eid] if eid else []
+        if add or remove:
+            eid = eng.tag_task(tid, add=add, remove=remove, summary=_text(args.reason) or "", author=author)
+            ids += [eid] if eid else []
+    except ValueError as e:  # a refused value: nothing of it was written
+        raise CliError(str(e))
+    view = _settings_view(eng, tid)
+    if not ids:
+        _emit(args, {"id": None, "task": tid, "settings": view}, ["no change: " + _settings_lines(tid, view)[0]] + _settings_lines(tid, view)[1:])
+        return
+    _wrote(args, eng, tid, ids[-1], _settings_lines(tid, view), {"settings": view})

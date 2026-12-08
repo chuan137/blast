@@ -22,7 +22,13 @@ ROLE_ON_HALT = ("resume", "stop")  # role fields: a halting verdict resumes the 
 # "preview": ..., "chars": n}``; a string over LONG_TEXT_CHARS is saved under refs/ when it is reported.
 LONG_TEXT_CHARS = 300
 PREVIEW_CHARS = 200
-TESTS_REF_RE = re.compile(r"tests: (refs/\S+\.tests\.json)")
+# The one definition of a step-artifact citation line, ``<field>: refs/<task>/<key>.<artifact>.json``
+# (``blast bb test run`` writes ``...tests.json``); any field may carry one. Used by the preview
+# below and by the prompt's citation line.
+ARTIFACT_REF_RE = re.compile(r"\b([a-z][a-z0-9_]*): (refs/\S+\.[a-z][a-z0-9_]*\.json)")
+FILL_FROM_RE = re.compile(r"^[a-z][a-z0-9_]*\.json$")  # a ``fill_from`` artifact: ``<artifact>.json``
+# UNION_BASES / CONSTRAINTS below are the union-type variants and their checks; not the task-level
+# common.CONSTRAINTS_MAX_CHARS, which bounds an item's ``constraints`` list.
 # A field's ``type`` may instead be a union: a list of variants ``{base: {constraint: arg}}``, e.g.
 # ``[{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]``. A value matches the variant of its
 # shape (text: a string; file: ``{"type": "file", "value": path}``) whose constraints all hold.
@@ -134,6 +140,7 @@ class Field:
     display: Optional[str] = None  # one of DISPLAYS
     summary_of: Optional[str] = None  # the field this one's value, when filled, is shown in place of
     tones: Optional[Dict[str, str]] = None  # choice fields: option -> one of TONES
+    fill_from: Optional[str] = None  # text fields: the step artifact (``<name>.json``, e.g. tests.json) a report fills it from
 
     def __post_init__(self) -> None:
         if not re.match(r"^[a-z][a-z0-9_]*$", self.name or ""):
@@ -148,6 +155,12 @@ class Field:
                 raise ValueError(f"field {self.name!r}: summary_of must be a field name, got {self.summary_of!r}")
             if self.summary_of == self.name:
                 raise ValueError(f"field {self.name!r}: summary_of cannot point at itself")
+        if self.fill_from is not None:
+            if not isinstance(self.fill_from, str) or not FILL_FROM_RE.match(self.fill_from):
+                raise ValueError(f"field {self.name!r}: fill_from must be an artifact file name like "
+                                 f"tests.json, got {self.fill_from!r}")
+            if self.type != "text":
+                raise ValueError(f"field {self.name!r}: fill_from is for text fields")
         if not isinstance(self.inline, bool):
             raise ValueError(f"field {self.name!r}: inline must be a boolean, got {self.inline!r}")
         if self.display is not None and self.display not in DISPLAYS:
@@ -276,11 +289,11 @@ def type_label(t: Any) -> str:
 
 
 def preview_of(text: str) -> str:
-    """The first paragraph of ``text``, at most PREVIEW_CHARS; a ``tests: refs/....tests.json`` citation
+    """The first paragraph of ``text``, at most PREVIEW_CHARS; a ``<field>: refs/....<artifact>.json`` citation
     that this cuts off is kept on a line of its own, so it can still be read from the value."""
     head = re.split(r"\n\s*\n", text.strip(), maxsplit=1)[0]
     head = head if len(head) <= PREVIEW_CHARS else head[:PREVIEW_CHARS - 1] + "…"
-    m = TESTS_REF_RE.search(text)
+    m = ARTIFACT_REF_RE.search(text)
     return head if not m or m.group(0) in head else f"{head}\n{m.group(0)}"
 
 

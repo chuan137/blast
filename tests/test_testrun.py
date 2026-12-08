@@ -32,7 +32,7 @@ def test_unparsed_output_keeps_exit_code_and_tail(tmp_path):
 def env(tmp_path, capsys, monkeypatch):
     for n in ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM"):
         monkeypatch.delenv(n, raising=False)
-    monkeypatch.setattr("blast.cli._server_problem", lambda: None)
+    monkeypatch.setattr("blast.cli.views._server_problem", lambda: None)
     root = tmp_path / "repo"
     root.mkdir()
     subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
