@@ -50,17 +50,18 @@ function ResultFoot({ res: r, ctx }) {
 
 // The Slack-style reply bar under an item's summary: participant mini-avatars, "N replies", last time, and live status.
 function ReplyBar({ th, onOpen }) {
-  if (!th || (!th.label && !th.note)) return null;
+  if (!th || (!th.label && !th.note && !th.blocked)) return null;
   const people = th.people || [];
   const tip = 'Open the thread' + (th.lastTs ? ' · last reply ' + fmtClock(th.lastTs) : '');
-  return html`<button type="button" class="msg-replies" title=${tip} onClick=${(e) => { e.stopPropagation(); if (onOpen) onOpen(e); }}>
+  return html`<button type="button" class=${cx('msg-replies', th.blocked && 'is-blocked')} title=${tip} onClick=${(e) => { e.stopPropagation(); if (onOpen) onOpen(e); }}>
     ${people.length ? html`<span class="msg-reply-avatars" aria-hidden="true">${people.slice(0, 4).map((p, i) => html`
-      <span key=${(p.name || '') + i} class="msg-reply-av" style=${'--hue: ' + (p.person ? 'var(--person)' : p.hue)} title=${p.name}>
+      <span key=${(p.name || '') + i} class=${cx('msg-reply-av', !p.person && p.name === th.busy && 'is-busy')} style=${'--hue: ' + (p.person ? 'var(--person)' : p.hue)} title=${p.name}>
         ${p.person ? (p.name === 'you' ? html`<${Icon} name="person" />` : String(p.name || '?').slice(0, 2).toUpperCase()) : String(p.name || '?').charAt(0).toUpperCase()}
       </span>`)}</span>` : null}
+    ${th.blocked ? html`<span class="msg-reply-state">${th.blocked} is <em>blocked</em></span>` : null}
     ${th.label ? html`<span class="msg-reply-count">${th.label}</span>` : null}
     ${th.lastTs && th.label ? html`<span class="msg-reply-time">${fmtClock(th.lastTs)}</span>` : null}
-    ${th.note ? html`<span class="msg-reply-note">${th.note}</span>` : null}
+    ${th.note ? html`<span class=${cx('msg-reply-note', th.label && th.busy && th.note === th.busy + ' working…' && 'is-live')}>${th.note}</span>` : null}
     <span class="msg-reply-chev" aria-hidden="true">›</span>
   </button>`;
 }
@@ -96,15 +97,19 @@ export function StoryBlock({ model: m, ctx }) {
   if (m.tag) chips.push({ label: m.tag, cls: 'is-tag' });
   if (m.bad) chips.push({ label: m.bad, cls: 'is-bad' });
   chips.push(...statusChips(m.fields));
-  const th = m.thread;
+  // on the main thread a running step with nothing said yet gets the same block as a thread with messages
+  const solo = !!(ctx.selectItem && m.running && !m.runningText && !m.result && !(m.thread && (m.thread.label || m.thread.note)));
+  const th = solo ? { key: m.key, label: '', lastTs: 0, busy: speaker.name, note: speaker.name + ' working',
+    people: [{ name: speaker.name, hue: speaker.hue, person: false }] } : m.thread;
   if (m.res) m.res.chips.forEach((x) => chips.push({ label: x.label, code: x.sha, cls: cx('is-' + x.kind, x.cls), tip: x.tip }));
   // a running item says so once, in its `working` chip (models.js tag): no dots badge beside it; an open question already shows `asks you`
   const badge = m.mark && m.st !== 'done' && !m.running && !(m.ask && m.st === 'you') ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
-  const diff = m.diff ? html`<button type="button" class="msg-diff" data-diff=${m.diff.item} title="Open this diff in the Changes tab"
+  const hasReplyBar = !!(th && (th.label || th.note || th.blocked));
+  const inBar = !!(ctx.selectItem && !m.result && hasReplyBar);
+  const diff = m.diff ? html`<button type="button" class=${cx('msg-diff', inBar && 'in-bar')} data-diff=${m.diff.item} title="Open this diff in the Changes tab"
     onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null;
-  const attach = (hasAttachFields(m.fields) || (m.files && m.files.length) || diff || m.res) ? html`<div class="msg-attach">
-    <${CompactFields} rows=${m.fields} ctx=${ctx} /><${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${diff}${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}</div>` : null;
-  const hasReplyBar = !!(th && (th.label || th.note));
+  const attach = (hasAttachFields(m.fields) || (m.files && m.files.length) || (diff && !inBar) || m.res) ? html`<div class="msg-attach">
+    <${CompactFields} rows=${m.fields} ctx=${ctx} /><${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${inBar ? null : diff}${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}</div>` : null;
   const hasQa = !!(m.qaAnswers && m.qaAnswers.length) || !!m.declined || !!m.dropped;
   const usePreview = !m.result && !m.card && (m.bodyHtml || hasQa || m.processing || m.running || (m.bodyFields && m.bodyFields.length));
   const body = m.result ? html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}<${BodyFields} rows=${m.bodyFields} ctx=${ctx} />`
@@ -116,10 +121,10 @@ export function StoryBlock({ model: m, ctx }) {
       ${m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
       <${BodyFields} rows=${m.bodyFields} ctx=${ctx} />
       ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}
-      ${m.running ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || 'working…'}</span></div>` : null}
+      ${m.running && !solo && !(inBar && th.busy) ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || 'working…'}</span></div>` : null}
     </div>`
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
-  const openThread = () => (th && (th.label || th.reply) ? ctx.openItem(th.key, th.reply ? { focus: !th.label } : undefined) : ctx.openItem(m.key));
+  const openThread = () => (th && !solo && (th.label || th.reply) ? ctx.openItem(th.key, th.reply ? { focus: !th.label } : undefined) : ctx.openItem(m.key));
   const extra = [];
   // the main thread picks a card on click; its messages open from this tool (or the replies row, a double click, Enter)
   if (ctx.selectItem) extra.push({ icon: 'messages', title: 'Open the messages (Enter)', act: 'open', onClick: openThread });
@@ -127,7 +132,7 @@ export function StoryBlock({ model: m, ctx }) {
   const tools = runTools({ quoteKey: m.mentionKey, promptRef: m.acts && m.acts.prompt, sessionCmd: m.acts && m.acts.session, extra }, ctx);
   const model = {
     speaker, statKey: m.key, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
-    cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.result && 'is-result', m.logic && 'is-logic', m.cls),
+    cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.result && 'is-result', m.logic && 'is-logic', inBar && 'has-bar', inBar && th.blocked && 'has-blocked-child', m.cls),
     attrs: { title: m.tip, ...(m.attrs || {}) }, badge, chips,
     label: m.label,
     title: m.title ? { text: m.title, html: m.titleHtml || null, onOpen: ctx.selectItem ? null : () => ctx.openItem(m.key) } : null,
@@ -135,6 +140,7 @@ export function StoryBlock({ model: m, ctx }) {
     onSelect: ctx.selectItem ? () => ctx.selectItem(m.key) : null,  // the main thread: a click picks the card, its thread opens on purpose
     bodyHtml: m.result ? m.bodyHtml : '', body, attach, tools,
     children: html`${!m.result && hasReplyBar ? html`<${ReplyBar} th=${th} onOpen=${openThread} />` : null}
+      ${inBar ? diff : null}
       ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
       ${asks.length ? html`<${AskRefs} asks=${asks} ctx=${ctx} />` : null}
       ${embedded.length ? html`<div class="msg-embedded">${embedded.map((em) => html`<${StoryBlock} key=${em.key} model=${em} ctx=${ctx} />`)}</div>` : null}`,

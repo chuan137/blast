@@ -276,8 +276,8 @@
     .task-row-dot.dot-resolved { background: var(--accent-green); }
     .task-row-dot.dot-abandoned { background: var(--text-faint); }
     .task-row-dot.dot-budget_limited { background: var(--accent-pink); }
-    .task-row-dot.is-running { animation: task-row-pulse 1.6s ease-in-out infinite; }
-    @keyframes task-row-pulse { 50% { opacity: .35; } }
+    .task-row-dot.is-running { animation: task-row-pulse 2.4s ease-in-out infinite; }
+    @keyframes task-row-pulse { 50% { opacity: .3; } }
     .task-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       font-size: 13px; font-weight: 500; color: var(--text-sub); }
     .task-row:hover .task-row-title, .task-row.is-active .task-row-title { color: var(--text-main); }
@@ -1543,44 +1543,29 @@
     main > .bar { background: color-mix(in srgb, var(--bg-canvas) 85%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border-subtle); }
 
     :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg {
-      background: var(--bg-surface); box-shadow: var(--shadow-card); border-radius: 12px;
+      background: var(--bg-surface); box-shadow: none; border-radius: 12px;
       margin-left: 0; margin-right: 0; padding: 16px 20px 16px 16px; column-gap: 14px; }
     /* the gap above a card: after any sibling, even a hidden event row or logic card (so not .msg + .msg); a day or messages divider brings its own */
     :is(.stream, .th-view) :not(.day-sep, .msg-divider) + .msg:not(.is-cont) { margin-top: var(--card-gap); }
-    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(:hover, :focus-within) { background: var(--bg-surface); box-shadow: var(--shadow-card-hover); }
+    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(:hover, :focus-within) { background: var(--bg-surface); }
     /* the person's own messages are plain cards (their avatar is amber); the amber card is kept for what waits on them */
     :is(.stream, .th-view) .msg.st-you:not(:has(.qc)):not(.is-cont):not(.is-compact), :is(.stream, .th-view) .msg.st-you:not(.is-root):not(:has(.qc)):hover { background: var(--bg-surface); }
-    .brief.msg { background: transparent; box-shadow: none; border: 1px dashed var(--border-medium); }
-    /* the selected card (sub thread: [data-selected]; main thread: .is-inspected): lifted off the canvas,
-       ringed in the speaker's own hue, with a soft layered shadow. No blue outline. */
+    .brief.msg { background: var(--bg-surface); box-shadow: none; border: 1px solid var(--border-subtle); }
+    /* the selected card (sub thread: [data-selected]; main thread: .is-inspected): lifted off the canvas by its shadow alone */
     :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) { transition: box-shadow .22s ease, transform .22s ease, background-color .15s ease; }
     :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is([data-selected], .is-inspected) {
       background: var(--bg-surface); transform: translateY(-1px);
-      box-shadow:
-        0 0 0 1px color-mix(in srgb, var(--hue, var(--accent-blue)) 38%, transparent),
-        0 0 0 4px color-mix(in srgb, var(--hue, var(--accent-blue)) 7%, transparent),
-        0 12px 28px -12px rgba(28, 25, 23, .22),
-        0 3px 8px -2px rgba(28, 25, 23, .06); }
+      box-shadow: 0 8px 24px rgba(28, 25, 23, .12), 0 2px 6px rgba(28, 25, 23, .08); }
     html.dark :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is([data-selected], .is-inspected) {
-      box-shadow:
-        0 0 0 1px color-mix(in srgb, var(--hue, var(--accent-blue)) 45%, transparent),
-        0 0 0 4px color-mix(in srgb, var(--hue, var(--accent-blue)) 10%, transparent),
-        0 14px 32px -12px rgba(0, 0, 0, .6); }
-    :is(.stream, .th-view) .msg:is([data-selected], .is-inspected) .msg-avatar {
-      box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3px color-mix(in srgb, var(--hue) 40%, transparent); }
+      box-shadow: 0 10px 28px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .1); }
     @media (prefers-reduced-motion: reduce) { :is(.stream, .th-view) .msg { transition: none; transform: none !important; } }
     /* the picked main-thread card keeps its tools showing: the first one (act open) opens its messages */
     .msg.is-inspected > .msg-tools { display: flex; }
 
-    /* ---- A blocked card: waiting on the person (an open question in its thread, or a blocked step) or a run that errored. One meaning, one amber ring:
-       an amber ring (the ground stays white), and the question as a bar to answer at its foot. ---- */
-    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(:has(> .msg-main .msg-ask-ref.is-open), :has(> .msg-main > .msg-head .msg-chip.is-bad), .st-blocked, .is-blocked),
-    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(:has(> .msg-main .msg-ask-ref.is-open), :has(> .msg-main > .msg-head .msg-chip.is-bad), .st-blocked, .is-blocked):hover {
-      background: var(--bg-surface);
-      box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent-amber) 55%, transparent), 0 6px 18px -8px color-mix(in srgb, var(--accent-amber) 35%, transparent); }
-    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(:has(> .msg-main .msg-ask-ref.is-open), :has(> .msg-main > .msg-head .msg-chip.is-bad), .st-blocked, .is-blocked):is([data-selected], .is-inspected) {
-      box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-amber) 60%, transparent), 0 0 0 4px color-mix(in srgb, var(--accent-amber) 14%, transparent),
-        0 12px 28px -12px color-mix(in srgb, var(--accent-amber) 40%, transparent); }
+    /* ---- A blocked card is an ordinary card: its amber "blocked" label says it ---- */
+    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(.st-blocked, .is-blocked) { background: var(--bg-surface); }
+    :is(.stream, .th-view) .msg.st-blocked > .msg-main > .msg-head > .msg-badge.is-blocked { display: none; }
+    :is(.stream, .th-view) .msg.st-blocked > .msg-main > .msg-head > .msg-chip.is-tag { color: var(--accent-amber); }
     /* the open question as a bar: its title, then Answer */
     .msg-ask-refs:has(.msg-ask-ref.is-open) { margin-top: 10px; }
     .msg-ask-ref.is-open { flex: 1 1 100%; justify-content: flex-start; gap: 8px; height: auto; min-height: 32px; padding: 6px 10px 6px 8px; border-radius: 8px;
@@ -1613,6 +1598,68 @@
 
     .item-dock { background: linear-gradient(transparent, var(--bg-canvas) 30%); }
     .cmp { background: var(--bg-surface); border: 0 !important; box-shadow: var(--shadow-float); border-radius: 14px; }
+
+    /* ---- Quiet thread: one gray block per sub thread, no rings, little motion ---- */
+    .msg .msg-gutter::after { display: none; }
+    .msg .msg-avatar, .msg:hover .msg-avatar { box-shadow: none; }
+    :is(.stream, .th-view) .msg .msg-text .rich li { color: var(--text-sub); }
+    /* the main thread's avatars stay still; a sub thread keeps the running halo */
+    body:not(.item-open) .msg-gutter > .msg-avatar::after { display: none; }
+
+    .stream button.msg-replies { display: flex; flex-wrap: nowrap; width: 100%; height: 39px; gap: 12px; margin-top: 12px; padding: 0 14px;
+      border-radius: 10px; background: var(--bg-canvas); color: var(--text-faint); font-size: 12px; font-weight: 400; transition: filter .15s; }
+    .stream button.msg-replies:hover { filter: brightness(.975); }
+    html.dark .stream button.msg-replies:hover { filter: brightness(1.15); }
+    .stream button.msg-replies .msg-reply-avatars { gap: 0; flex: none; }
+    .stream button.msg-replies .msg-reply-av { width: 22px; height: 22px; border-radius: 50%; font-size: 10px; margin-left: -4px; }
+    .stream button.msg-replies .msg-reply-av:first-child { margin-left: 0; }
+    .stream button.msg-replies .msg-reply-av { background: color-mix(in srgb, var(--hue) 16%, var(--bg-canvas)); }
+    .stream button.msg-replies :is(.msg-reply-count, .msg-reply-note, .msg-reply-state) { font-size: 12px; font-weight: 400; color: var(--text-faint);
+      background: none; padding: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
+    .stream button.msg-replies .msg-reply-state em { font-style: normal; color: var(--accent-amber); }
+    .stream button.msg-replies .msg-reply-time, .stream button.msg-replies .msg-reply-note.is-live { display: none; }
+    .stream button.msg-replies.is-blocked .msg-reply-note { display: none; }
+    .stream button.msg-replies .msg-reply-chev { flex: none; width: 6px; height: 6px; margin: 0 2px 0 auto; opacity: 1; font-size: 0;
+      border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; transform: rotate(45deg); }
+    .stream .msg:is(:hover, :focus-within) button.msg-replies .msg-reply-chev { transform: translateX(2px) rotate(45deg); }
+    .msg-reply-av.is-busy { position: relative; z-index: 1; }
+    .msg-reply-av.is-busy::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+      box-shadow: 0 0 0 1px currentColor; animation: msg-halo 1.6s ease-out infinite; }
+    @media (prefers-reduced-motion: reduce) { .msg-reply-av.is-busy::after { animation: none; } }
+    /* the diff stat sits on the block's row, at its right (it is its own button, so it overlaps rather than nests) */
+    .stream .msg-diff.in-bar { position: relative; z-index: 1; display: flex; align-items: center; width: max-content; height: 39px;
+      margin: -39px 32px 0 auto; padding: 0 6px; border: 0; background: none; font-size: 12px; line-height: 1; }
+    .stream .msg.has-bar > .msg-main > .msg-attach > .msg-outcomes { display: none; }
+    .stream .msg.has-blocked-child > .msg-main > .msg-embedded { display: none; }
+
+    /* a drop is bookkeeping: one gray line, not a card */
+    :is(.stream, .th-view) .msg.is-drop:not(.is-cont):not(.is-compact) { background: none; box-shadow: none; transform: none; padding-top: 2px; padding-bottom: 2px; }
+    .msg.is-drop > .msg-gutter { visibility: hidden; height: 0; overflow: hidden; }
+    .msg.is-drop > .msg-main { display: flex; align-items: baseline; gap: 8px; }
+    .msg.is-drop > .msg-main > .msg-head > :not(.msg-name) { display: none; }
+    .msg.is-drop > .msg-main .msg-name, .msg.is-drop > .msg-main .msg-text, .msg.is-drop > .msg-main .msg-text * {
+      margin: 0; font-size: 12px; font-weight: 400; color: var(--text-faint); }
+
+    /* one radius for containers, one for controls, one label style */
+    .bl-col, .ib-row, .cm-card, .ts-card, .rt-io-card { border-radius: 12px; }
+    .bl-card, .msg-btn, .msg-qa-chip, .msg-diff, .sr-stat, .dlv-stat-btn, .bl-start, .text-btn, .icon-btn, .cmp-btn, .chip, .dv-badge, .bl-card.is-failed .bl-report { border-radius: 8px; }
+    .msg-chip, .msg-kind, .link-chip, .ib-kind, .cmp-ctx-pill, .ts-tag { border: 0; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 18px; padding: 0 8px;
+      background: color-mix(in srgb, var(--text-faint) 12%, transparent); }
+    .msg-outcomes .msg-chip { padding: 0; background: none; font-weight: 400; }
+    .ib-kind.is-blocked::before { display: none; }
+    .ib-kind.is-blocked, .link-chip.is-held { color: var(--accent-amber); }
+    .msg-diff, .bl-start { border: 0; background: color-mix(in srgb, var(--text-faint) 10%, transparent); }
+    .msg-blocked, .msg-text.msg-blocked { border: 0; padding-left: 0; }
+    .msg-blocked > b { font-weight: 500; font-size: 12px; }
+
+    /* sidebar and header: status in gray; only the dot moves */
+    .task-row-waits, html.dark .task-row-waits { background: none; padding: 0; color: var(--accent-amber); }
+    .task-row-running { color: var(--text-faint); }
+    #center-bar .status-quiet { border: 0; padding-left: 0; padding-right: 0; background: none; }
+    #center-bar .status-quiet .fact.is-running { color: var(--text-faint); }
+    #center-bar .status-quiet.is-busy:not(.s-blocked) :is(#task-status-text, #task-status-text + .sep) { display: none; }
+    #center-bar .status-quiet.is-busy .dot { background: var(--accent-blue); animation: task-row-pulse 2.4s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) { .task-row-dot.is-running, #center-bar .status-quiet.is-busy .dot { animation: none; } }
   </style>
   <!-- after the page rules, as the Play CDN placed it: utilities such as .hidden must beat component rules like .icon-btn -->
   <link rel="stylesheet" href="/static/tailwind.css">
@@ -2143,6 +2190,7 @@
       const badge = document.getElementById('task-turns-badge');
       badge.innerText = fact.text;
       badge.className = 'fact' + (fact.running ? ' is-running' : '');
+      document.getElementById('task-status-pill').classList.toggle('is-busy', !!fact.running);
       document.querySelector('#task-status-pill .sep').classList.toggle('hidden', !fact.text);
       // what the task's runs have cost, beside the status ("$1.23 / $5.00" against its cap); amber at the cap
       const cost = costFact(task);
@@ -2290,6 +2338,7 @@
       document.getElementById('task-bar-context').classList.toggle('hidden', settings);
       if (mode === 'BACKLOG') document.getElementById('task-title-text').textContent = 'Backlog';
       if (mode === 'INBOX') document.getElementById('task-title-text').textContent = 'Waiting for you';
+      if (pageModes.indexOf(mode) < 0 && currentTaskId) renderTaskHeader();
       document.getElementById('settings-title').classList.toggle('hidden', !settings);
       ['thread', 'timeline', 'audit', 'settings', 'backlog', 'inbox'].forEach(function(m) {
         const on = m.toUpperCase() === mode;

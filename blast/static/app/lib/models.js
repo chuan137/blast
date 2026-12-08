@@ -211,6 +211,9 @@ export function renderStoryBlock(task, b) {
   var actionsModel = null;
   var needsYou = st === 'you' || st === 'blocked';
   var link = threadLink(task, it);
+  // a step below this card that is stuck: the block names it, in place of the embedded cards
+  var stuck = (b.embedded || []).filter(function(cb) { return cb.it.state === 'blocked'; })[0];
+  if (link && stuck) link.blocked = stuck.it.role || 'agent';
   if (!link && needsYou && itemActions(it, task).length) link = { key: it.key, label: '', people: [], lastTs: 0, note: '', last: null };
   if (link && needsYou && !card) link.reply = true;
   if (link && !link.label && !link.note && !link.reply) link = null;
@@ -628,7 +631,9 @@ export function threadLink(task, it) {
     else addPerson(c.outputAuthor, ROLE_HUE[c.outputAuthor] || 'var(--text-sub)', false);
   }
   var q = it.role === 'human';
-  return { key: it.key, label: c.count ? messages(c.count) : '', people: people, lastTs: c.lastTs, note: note,
+  var busy = c.childRunning || (it.state === 'running' && it.role) || '';
+  if (busy) addPerson(busy, ROLE_HUE[busy] || 'var(--text-sub)', false);
+  return { busy: busy, key: it.key, label: c.count ? messages(c.count) : '', people: people, lastTs: c.lastTs, note: note,
     last: (q || c.thread) && c.count && c.last && c.last.text ? { who: c.last.person ? (/^human$/i.test(c.last.author) ? 'you' : c.last.author) : c.last.author, text: c.last.text } : null };
 }
 
@@ -742,7 +747,7 @@ export function renderMessage(entry, cont, turnNum, opts) {
 
   var text = cleanLead(summaryText(entry.summary));
   return { kind: 'msg', model: {
-    eid: eid, copyId: true, cont: !!cont, foldMeta: foldMeta, author: author, speaker: speakerModel(entry), kind: kind,
+    eid: eid, copyId: true, cont: !!cont, foldMeta: foldMeta, author: author, speaker: speakerModel(entry), kind: kind, cls: entry.action === 'DROP' || (kind && kind.label === 'drop') ? 'is-drop' : '',
     // a person's words have no model
     stats: speakerModel(entry).person ? '' : opts.model || '', time: fmtClock(entry.timestamp), timeTitle: fmtFull(entry.timestamp),
     leadHtml: text ? renderLead(text) : '', facts: facts, files: files, counts: counts.join(' \u00b7 '),

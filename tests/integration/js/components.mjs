@@ -28,8 +28,8 @@ assert.equal(items[0].querySelector('.task-row-title').textContent, 'Title a');
 assert.equal(items[0].querySelector('.task-row-waits').textContent, '2');
 assert.equal(items[0].querySelector('.task-row-waits').getAttribute('title'), 'Waits for you: x, y');
 assert.ok(items[0].querySelector('.task-row-dot').classList.contains('is-running'));
-assert.equal(items[0].querySelector('.task-row-meta').textContent.trim(), 't3 · auto · 4 items · planner working');
-assert.equal(items[1].querySelector('.task-row-meta').textContent.trim(), 't5 · resolved · 1 item · 7s');
+assert.equal(items[0].querySelector('.task-row-meta').textContent.trim(), 't3 · planner working');
+assert.equal(items[1].querySelector('.task-row-meta').textContent.trim(), 't5 · 7s');
 assert.equal(items[1].querySelectorAll('.task-row-waits, .task-row-alert, .is-running, .task-row-links').length, 0);
 
 // 2. click calls back with the id

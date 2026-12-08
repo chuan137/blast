@@ -6,15 +6,13 @@
 //
 // Two lines per task: the status dot, the title and an
 // amber count of the items that wait for you; under it a faint meta line
-// "t14 · auto · 4 items · 2m", where a running agent takes the place of the age.
+// "t14 · 2m", where a running agent takes the place of the age.
 import { html } from './html.js';
 import { useTick } from './hooks.js';
 
 export function taskMeta(row, age) {
   const parts = [];
   if (row.number) parts.push('t' + row.number);
-  if (row.mode) parts.push(row.mode);
-  if (row.items) parts.push(row.items + (row.items === 1 ? ' item' : ' items'));
   if (!row.runningTitle && age) parts.push(age);
   return parts.join(' · ');
 }

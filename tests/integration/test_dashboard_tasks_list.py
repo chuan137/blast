@@ -137,11 +137,11 @@ def _meta(row, age):
 
 
 def test_the_meta_line_reads_like_the_mock():
-    assert _meta({"number": 14, "mode": "auto", "items": 4}, "2m") == "t14 · auto · 4 items · 2m"
-    assert _meta({"number": 11, "mode": "resolved", "items": 1}, "1d") == "t11 · resolved · 1 item · 1d"
+    assert _meta({"number": 14, "mode": "auto", "items": 4}, "2m") == "t14 · 2m"
+    assert _meta({"number": 11, "mode": "resolved", "items": 1}, "1d") == "t11 · 1d"
     assert _meta({"number": 3, "mode": "", "items": 0}, "") == "t3"
-    # a running agent takes the place of the age (the component appends it in blue)
-    assert _meta({"number": 2, "mode": "auto", "items": 0, "runningTitle": "explorer working"}, "now") == "t2 · auto"
+    # a running agent takes the place of the age (the component appends it)
+    assert _meta({"number": 2, "mode": "auto", "items": 0, "runningTitle": "explorer working"}, "now") == "t2"
 
 
 def test_the_list_says_why_it_is_empty():
