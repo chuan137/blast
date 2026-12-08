@@ -101,8 +101,7 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
 
     Comment turns (``work.kind == "comment"``) are passed over: they answer a person in a session
     they resume (the item's own when they resumed it), and a failed or fresh one must not make the
-    role's or the item's next run start fresh or resume another session (``last_comment_session``
-    finds theirs).
+    role's or the item's next run start fresh or resume another session.
     """
     runs = pair_runs(entries)
     for run in reversed(runs):
@@ -128,32 +127,6 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
         rounds = sum(1 for r in runs
                      if sid in (r["started"].get("session_id"), (r["finished"] or {}).get("session_id")))
         return sid, rounds
-    return None
-
-
-NEVER_STARTED = ("spawn_failed", "resume_failed")  # AGENT_FINISHED subtypes of a run that started no process
-
-
-def last_comment_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str],
-                         key: str, *, runtime: Optional[str] = None) -> Optional[Tuple[str, int]]:
-    """(session_id, runs in it) of the latest comment turn on question ``key`` by ``role`` in ``cwd``
-    that started a process, whatever its outcome, or None: the session of a question no item asked
-    (one a person added), which its first turn started fresh. A run that never started a process
-    (no pid, or finished ``spawn_failed`` / ``resume_failed``) never created a session to resume.
-    ``runtime``: only that runtime's sessions (see ``last_session``)."""
-    runs = pair_runs(entries, item=key)
-    for run in reversed(runs):
-        s, f = run["started"], run["finished"] or {}
-        if s.get("role") != role or s.get("cwd") != cwd or not is_comment_run(s):
-            continue
-        if s.get("pid") is None or (f.get("data") or {}).get("subtype") in NEVER_STARTED:
-            continue
-        if runtime is not None and run_runtime(s) != runtime:
-            return None
-        sid = f.get("session_id") or s.get("session_id")
-        if sid:
-            return sid, sum(1 for r in runs if sid in (r["started"].get("session_id"),
-                                                       (r["finished"] or {}).get("session_id")))
     return None
 
 

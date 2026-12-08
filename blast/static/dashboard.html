@@ -25,6 +25,7 @@
   <link rel="modulepreload" href="/static/app/task-settings.js">
   <link rel="modulepreload" href="/static/app/settings-page.js">
   <link rel="modulepreload" href="/static/app/memory-panel.js">
+  <link rel="modulepreload" href="/static/app/backlog.js">
   <link rel="modulepreload" href="/static/app/blocks.js">
   <link rel="modulepreload" href="/static/app/chrome.js">
   <link rel="modulepreload" href="/static/app/composer.js">
@@ -35,6 +36,7 @@
   <link rel="modulepreload" href="/static/app/html-bridge.js">
   <link rel="modulepreload" href="/static/app/html.js">
   <link rel="modulepreload" href="/static/app/icons.js">
+  <link rel="modulepreload" href="/static/app/inbox.js">
   <link rel="modulepreload" href="/static/app/index.js">
   <link rel="modulepreload" href="/static/app/item-view.js">
   <link rel="modulepreload" href="/static/app/question-card.js">
@@ -45,6 +47,7 @@
   <link rel="modulepreload" href="/static/app/stream.js">
   <link rel="modulepreload" href="/static/app/tasks-list.js">
   <link rel="modulepreload" href="/static/app/timeline.js">
+  <link rel="modulepreload" href="/static/app/lib/backlog.js">
   <link rel="modulepreload" href="/static/app/lib/board.js">
   <link rel="modulepreload" href="/static/app/lib/cards.js">
   <link rel="modulepreload" href="/static/app/lib/fields.js">
@@ -53,6 +56,7 @@
   <link rel="modulepreload" href="/static/app/lib/format.js">
   <link rel="modulepreload" href="/static/app/lib/fleet.js">
   <link rel="modulepreload" href="/static/app/lib/layout.js">
+  <link rel="modulepreload" href="/static/app/lib/inbox.js">
   <link rel="modulepreload" href="/static/app/lib/index.js">
   <link rel="modulepreload" href="/static/app/lib/text.js">
   <link rel="modulepreload" href="/static/app/lib/thread.js">
@@ -2104,18 +2108,15 @@
             lifeEl.appendChild(btn);
           });
           if (task.run !== 'closed') {
-            var total = CHANGES[task.id] && CHANGES[task.id].total || null;
-            var cm = changesCardModel(task, total);
-            var hasPendingGit = !!(cm.canCommit || cm.canMerge);
-            var readyToClose = !hasPendingGit && !!dm.drained;
-            var closeBtn = document.createElement('button');
+            var cm = changesCardModel(task, CHANGES[task.id] && CHANGES[task.id].total || null);
+            var hasPendingGit = !!(cm.canCommit || cm.canMerge), closeBtn = document.createElement('button');
             closeBtn.type = 'button';
-            closeBtn.dataset.act = 'close-task';
-            closeBtn.disabled = hasPendingGit;
-            closeBtn.className = 'cmp-btn' + (readyToClose ? ' is-primary' : ' is-ghost');
-            closeBtn.textContent = 'Close';
-            closeBtn.title = hasPendingGit ? 'Commit and merge changes first (or use ⋮ → Close task… to abandon)' : 'Close task';
-            closeBtn.onclick = function() { openResolveModal(); };
+            closeBtn.dataset.act = task.closing ? 'close-direct' : 'close-task';
+            closeBtn.disabled = hasPendingGit && !task.closing;
+            closeBtn.className = 'cmp-btn' + (!hasPendingGit && dm.drained && !task.closing ? ' is-primary' : ' is-ghost');
+            closeBtn.textContent = task.closing ? 'Close without summary' : 'Close';
+            closeBtn.title = task.closing ? 'The planner is writing the closing summary' : hasPendingGit ? 'Commit and merge changes first (or use ⋮ → Close task… to abandon)' : 'Close task';
+            closeBtn.onclick = task.closing ? function() { resolveTaskFromDock(task.id, true).then(function(r) { if (!r.ok) showToast(r.error); }); } : function() { openResolveModal(); };
             lifeEl.appendChild(closeBtn);
           }
         }
@@ -2624,19 +2625,15 @@
           blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b), 'item:' + b.it.key));
         });
       }
-      var closing = isServerMode && closePending(task);   // the card stays while the planner writes the summary
-      if (closing || showChangesCard(task, total)) {
+      if (showChangesCard(task, total)) {
         var cm = changesCardModel(task, total);
         blocks.add('changes-card', { kind: 'changes', model: Object.assign({}, cm, {
-          canCommit: isServerMode && !closing && cm.canCommit,
-          canMerge: isServerMode && !closing && cm.canMerge,
-          closePending: closing,
+          canCommit: isServerMode && cm.canCommit,
+          canMerge: isServerMode && cm.canMerge,
           onReview: function() { openDiff(''); },
           onDraft: isServerMode ? function() { return draftCommitMessage(task.id); } : null,
           onCommit: isServerMode ? function(msg) { return taskGitAction(task.id, 'commit', msg); } : null,
           onMerge: isServerMode ? function(msg) { return taskGitAction(task.id, 'merge', msg); } : null,
-          onClose: isServerMode && task.run !== 'closed' ? function() { return resolveTaskFromDock(task.id); } : null,
-          onCloseDirect: isServerMode && task.run !== 'closed' ? function() { return resolveTaskFromDock(task.id, true); } : null,
           onOpenFile: function(path) { openDiff('', path); },
         }) });
       }

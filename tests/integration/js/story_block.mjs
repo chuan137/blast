@@ -341,28 +341,6 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(field(d), null);
   assert.equal(drafts.length, n, 'a clean merge asks for no draft');
 }
-// ChangesCard while the planner writes the closing summary: status, no Close, Close without summary
-{
-  let direct = 0, asked = 0;
-  const draw = async (closePending) => {
-    ui.renderStream(c, { taskId: 't72', blocks: [{ key: 'changes-card', kind: 'changes', model: {
-      taskId: 't72', files: [], closeMode: 'planner', closePending,
-      onClose: () => { asked++; return Promise.resolve({ ok: true }); },
-      onCloseDirect: () => { direct++; return Promise.resolve({ ok: true }); },
-    } }], emptyHtml: '', ctx });
-    await tick();
-    return c.querySelector('.dlv-card');
-  };
-  let d = await draw(false);
-  assert.equal(d.querySelector('[data-act="close-direct"]'), null);
-  click(d.querySelector('[data-act="close"]')); await tick(); await tick();
-  assert.equal(asked, 1, 'Close asks right away, with no confirmation');
-  d = await draw(true);
-  assert.match(d.querySelector('[data-dlv-closing]').textContent, /Planner is writing the closing summary…/);
-  assert.equal(d.querySelector('[data-act="close"]'), null);
-  click(d.querySelector('[data-act="close-direct"]')); await tick(); await tick();
-  assert.deepEqual([asked, direct], [1, 1]);
-}
 // a done item with a REPORT keeps its headline and files when a reply reopens it (ready, then running)
 {
   const rep = { id: 'r1', action: 'REPORT', summary: { title: 'Prior report headline', points: [] }, refs: ['docs/out.md'] };
