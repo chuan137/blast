@@ -2030,3 +2030,47 @@ console.log(JSON.stringify({ title: m(closed).title, tag: m(closed).tag, name: m
 """)
     assert res["title"] == "Whole task shipped." and res["tag"] == "closed" and res["name"] == "planner"
     assert res["plainName"] == "You" and res["plainTag"] == "closed" and res["saidTag"] == "report"
+
+
+def test_dashboard_one_column_rules_for_phones():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    script = PRELUDE + """
+const base = { windowWidth: 360, sidebarOpen: true, panelOpen: true, overlay: false, panelAutoClosed: false, sidebarAutoCollapsed: false, prefWidth: 420 };
+const at = (o, who) => planLayout({...base, ...o}, who || 'resize');
+console.log(JSON.stringify({
+  phone: [360, 390, 760, 761].map(isPhone),
+  page: ['', '#', '#t1', '#t1/ask', '#?view=inbox'].map(phonePage),
+  boot: at({}),
+  opened: at({ panelAutoClosed: true }, 'user-panel'),
+  kept: at({ overlay: true }),
+  wide: at({ windowWidth: 1280, panelOpen: false, panelAutoClosed: true }),
+}));
+"""
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert res["phone"] == [True, True, True, False]
+    assert res["page"] == ["list", "list", "detail", "detail", "detail"]
+    # the panel starts closed on a phone, the wide layout's sidebar flag is left alone
+    assert res["boot"]["panelOpen"] is False and res["boot"]["panelAutoClosed"] is True and res["boot"]["sidebarOpen"] is True
+    # opened by the user it floats, and stays through a resize (the soft keyboard)
+    assert res["opened"]["panelOpen"] and res["opened"]["overlay"] and res["opened"]["panelWidth"] == 312
+    assert res["kept"]["panelOpen"] and res["kept"]["overlay"]
+    assert res["wide"]["panelOpen"] and not res["wide"]["overlay"]  # back when the window widens
+
+
+def test_dashboard_phone_height_follows_the_visual_viewport():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    script = PRELUDE + """
+console.log(JSON.stringify([
+  visibleHeight(360, { height: 400, scale: 1 }),
+  visibleHeight(1280, { height: 400, scale: 1 }),
+  visibleHeight(360, { height: 400, scale: 2 }),
+  visibleHeight(360, undefined),
+  SHORT_HEIGHT,
+]));
+"""
+    res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert res == [400, None, None, None, 520]

@@ -969,6 +969,55 @@
       .bl-cols { grid-template-columns: 1fr; }
     }
 
+    /* One column (app/lib/layout.js isPhone): the list covers the page, or what it opened does.
+       The hidden one is only invisible, so both keep their size and scroll position. */
+    #phone-back-btn, #waiting-section { display: none; }
+    body.is-phone #left-sidebar { position: absolute; inset: 0; width: 100% !important; margin-left: 0 !important; transition: none; z-index: 30; }
+    body.is-phone:not(.phone-list) #left-sidebar, body.is-phone.phone-list #right-inspector, body.is-phone.phone-list main { visibility: hidden; }
+    body.is-phone #left-resizer, body.is-phone #right-resizer, body.is-phone #sidebar-open-btn, body.is-phone #sidebar-hide-btn { display: none; }
+    body.is-phone #phone-back-btn { display: inline-flex; flex-shrink: 0; }
+    body.is-phone #waiting-section:not(.is-empty) { display: block; flex-shrink: 0; max-height: 40%; overflow-y: auto; padding: 0 8px; border-bottom: 1px solid var(--border-subtle); }
+    body.is-phone .ib-title, body.is-phone .ib-note, body.is-phone .task-row-title { white-space: normal; overflow-wrap: anywhere; }
+    body.is-phone .task-row-top { align-items: flex-start; }
+    body.is-phone .task-row-dot { margin-top: 5px; }
+    body.is-phone .ib-kind { width: 68px; }
+    /* no floor on the height: with the soft keyboard up the composer stays in view */
+    body.is-phone { min-height: 0; height: 100vh; height: 100dvh; }
+    /* one row in the top bar: back, title, ⋮ (the other controls are in the menu) */
+    body.is-phone #center-bar { position: relative; z-index: 35; height: auto; min-height: 52px; padding-top: 4px; padding-bottom: 4px; gap: 4px; padding-left: 4px; padding-right: 4px; }
+    body.is-phone #center-bar > :is(#side-btn, #window-controls) { display: none; }
+    body.is-phone #center-bar .icon-btn { width: 40px; height: 40px; }
+    body.is-phone #view-menu-wrap { margin-left: auto; }
+    body.is-phone #task-bar-context { flex-direction: column; align-items: flex-start; gap: 2px; }
+    body.is-phone #task-title-text, body.is-phone .th-crumb-item { white-space: normal; overflow: hidden auto; overflow-wrap: anywhere; max-height: 24vh; max-width: 100%; text-transform: none; }
+    body.is-phone #task-status-pill { margin-left: 0; max-width: 100%; }
+    body.is-phone #task-tags, body.is-phone .th-crumb-sep, body.is-phone .item-crumb .th-back { display: none; }
+    body.is-phone .item-crumb { max-width: 100%; }
+    body.is-phone.item-open #task-title-text { font-size: 12px; font-weight: 500; color: var(--text-faint); max-height: 3em; }
+    body.is-phone.is-short #task-title-text, body.is-phone.is-short .th-crumb-item { max-height: 3em; }
+    body.is-phone.is-short #task-status-pill, body.is-phone.is-short.item-open #task-title-text { display: none; }
+    body.is-phone .evt-head, body.is-phone .evt-head code { white-space: normal; overflow-wrap: anywhere; }
+    body.is-phone .bl-cols { grid-template-columns: minmax(0, 1fr); }
+    body.is-phone .bl-card { overflow-wrap: anywhere; }
+    .phone-only { display: none; }
+    body.is-phone .phone-only { display: block; }
+    body.is-phone .phone-only .menu-item.hidden { display: none; }
+    body.is-phone .menu-item { height: 40px; }
+    body.is-phone #view-menu { max-height: calc(100dvh - 64px); overflow-y: auto; }
+    body.is-phone #menu-lifecycle .task-bar-actions { flex-direction: column; align-items: stretch; }
+    body.is-phone #menu-lifecycle .cmp-btn { height: 40px; font-size: 13px; }
+    /* 16px keeps iOS from zooming the page when a field takes focus */
+    body.is-phone :is(input:not([type="checkbox"], [type="radio"]), textarea, select, [contenteditable="true"]) { font-size: 16px !important; }
+    /* touch has no hover: what it reveals is simply there */
+    @media (hover: none) {
+      .msg > .msg-tools { display: flex; position: static; grid-column: 2; grid-row: 2; justify-self: start; flex-wrap: wrap; max-width: 100%; margin-top: 6px; box-shadow: none; }
+      .msg-tools button { height: 32px; min-width: 32px; justify-content: center; }
+      .msg > .msg-main > .msg-head .msg-stats { display: inline-flex; }
+      body.is-phone .msg > .msg-main > .msg-head .msg-stats { order: 91; flex: 1 1 100%; justify-content: flex-start; margin-left: 0; padding-left: 0; }
+      .msg-details, .msg-reply-chev, .evt.is-expandable .evt-chev, .msg-time.is-hover { opacity: 1; }
+      .msg-time.is-hover { display: block; }
+    }
+
     /* Planning: three quiet columns */
     .bl-plan .bl-col { background: transparent; border: 0; padding: 0; min-height: 60px; }
     .bl-plan .bl-col.is-over { outline: 2px dashed var(--accent-blue); outline-offset: 4px; border-radius: 12px; background: color-mix(in srgb, var(--accent-blue) 5%, transparent); }
@@ -1776,7 +1825,7 @@
     <!-- LEFT SIDEBAR -->
     <aside id="left-sidebar" style="width:288px" class="flex-shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] flex flex-col h-full transition-all duration-200 z-10">
       <div class="bar">
-        <button onclick="toggleLeftSidebar()" class="icon-btn" title="Hide sidebar ([)">
+        <button id="sidebar-hide-btn" onclick="toggleLeftSidebar()" class="icon-btn" title="Hide sidebar ([)">
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
         <span class="text-[14px] font-semibold tracking-tight flex-shrink-0">BLAST</span>
@@ -1805,7 +1854,13 @@
         </label>
       </div>
 
-      <div class="flex-1 overflow-y-auto px-2 pb-3">
+      <!-- Phones only: what waits for you, pinned above the list -->
+      <div id="waiting-section" class="is-empty">
+        <div class="section-label"><span>Waiting for you</span></div>
+        <div id="waiting-list"></div>
+      </div>
+
+      <div id="list-scroll" class="flex-1 overflow-y-auto px-2 pb-3">
         <div class="section-label">
           <span>Tasks <span id="nav-count-tasks" class="count"></span></span>
           <span class="flex items-center gap-2">
@@ -1836,6 +1891,9 @@
     <!-- CENTER -->
     <main class="relative flex-1 flex flex-col bg-[var(--bg-canvas)] overflow-hidden min-w-0">
       <div id="center-bar" class="bar" style="container: centerbar / inline-size">
+        <button id="phone-back-btn" onclick="phoneUp()" class="icon-btn" title="Back" aria-label="Back">
+          <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
         <button id="sidebar-open-btn" onclick="toggleLeftSidebar()" class="icon-btn hidden" title="Show sidebar ([)">
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
@@ -1867,6 +1925,15 @@
             <div class="menu-label">Task</div>
             <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openResolveModal()"><svg class="icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5.5 8.5v10a1 1 0 001 1h11a1 1 0 001-1v-10M10 12.5h4"/></svg><span>Close task…</span></button>
             <button class="menu-item" role="menuitem" onclick="closeViewMenu(); copyTaskId()"><svg class="icon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg><span>Copy task id</span><span id="task-id-text" class="kbd font-mono"></span></button>
+            <!-- Phones only: what the top bar has no room for -->
+            <div class="phone-only">
+              <div id="menu-lifecycle" onclick="closeViewMenu()"></div>
+              <div class="menu-sep"></div>
+              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleInbox()"><span>Waiting for you</span></button>
+              <button id="menu-side" class="menu-item" role="menuitem" onclick="closeViewMenu(); openSide({ kind: 'task' })"><span>Side question</span></button>
+              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleRightInspector()"><span>File panel</span></button>
+              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleTheme()"><span>Toggle theme</span></button>
+            </div>
           </div>
         </div>
 
@@ -2127,7 +2194,7 @@
 
       // Beside the board, unstarted tasks are already in its columns; a search or status filter still lists them
       var onBoard = 0;
-      if (currentViewMode === 'BACKLOG' && !search && document.getElementById('task-status-filter').value === 'ALL') {
+      if (currentViewMode === 'BACKLOG' && !search && document.getElementById('task-status-filter').value === 'ALL' && !isPhoneNow()) {
         var beside = sidebarBesideBoard(filtered, currentTaskId);
         onBoard = filtered.length - beside.length;
         filtered = beside;
@@ -2439,7 +2506,9 @@
       if (pageModes.indexOf(mode) >= 0 && pageModes.indexOf(currentViewMode) < 0) viewBeforeSettings = currentViewMode;
       currentViewMode = mode;
       renderTasksList();
-      syncRoute();  // a reload or a shared URL stays on this page
+      // a reload or a shared URL stays on this page; from the phone's list a page is a step of its own, Back returns
+      if (!onPhoneList()) syncRoute();
+      else if (pageModes.indexOf(mode) >= 0) writeRoute('#' + routeQuery(mode, 'timeline', null));
       const settings = mode === 'SETTINGS';
       document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the audit and settings pages have no goal above them
       document.body.classList.toggle('view-settings', settings);
@@ -2479,6 +2548,7 @@
       if (e) e.stopPropagation();
       const menu = document.getElementById('view-menu');
       const open = menu.classList.toggle('hidden') === false;
+      document.getElementById('menu-side').classList.toggle('hidden', document.getElementById('side-btn').classList.contains('hidden'));
       const btn = document.getElementById('view-menu-btn');
       btn.classList.toggle('is-open', open);
       btn.setAttribute('aria-expanded', open);
@@ -2871,6 +2941,15 @@
 
     // The route changed (the "N messages" link, Back, a pasted URL): show what it names.
     function applyItemRoute() {
+      syncPhonePage();
+      if (onPhoneList()) {
+        currentItemKey = null; sideOpen = false;
+        dismissInspectorOverlay();
+        if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
+        renderTasksList();
+        return;
+      }
+      if (isPhoneNow() && !parseItemRoute(window.location.hash) && readRouteView() !== currentViewMode) switchViewMode(readRouteView());
       var r = parseItemRoute(window.location.hash);
       if (r && !r.item) {
         var mode = readRouteView();
@@ -2985,7 +3064,7 @@
     function inspectTimelineItem(key) {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key)) { showToast('This item is no longer available'); return; }
-      if (currentItemKey) { openItem(key); return; }
+      if (currentItemKey || isPhoneNow()) { openItem(key); return; }
       inspectedItemKey = key;
       if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
       else renderActiveView();
@@ -2997,6 +3076,7 @@
     function selectStreamItem(key) {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key) || currentItemKey) return;
+      if (isPhoneNow()) { openItem(key); return; }  // one column: the right panel is not there to show the pick
       inspectedItemKey = key;
       renderRightPanel(task, key, null);
       highlightInspectedItem(false);
@@ -3051,7 +3131,7 @@
       rightTab = routeTab(v.tab);
       routeDiff = rightTab === 'changes' ? { source: v.diff, path: v.file } : null;
     }
-    function syncRoute() { if (currentTaskId) writeRoute(routeFor(currentTaskId, currentItemKey), true); }
+    function syncRoute() { if (currentTaskId && !onPhoneList()) writeRoute(routeFor(currentTaskId, currentItemKey), true); }
     // Take the page and right-panel tab the URL names (no render).
     function readRouteView() {
       var v = parseRouteView(window.location.hash);
@@ -3062,7 +3142,89 @@
     // Write the route into the URL without a hashchange (the caller renders); replace: no history entry.
     function writeRoute(h, replace) {
       if (window.location.hash === h) return;
-      try { history[replace ? 'replaceState' : 'pushState'](null, '', window.location.pathname + window.location.search + h); } catch (e) {}
+      if (!replace) routeDepth++;
+      if (h === '') listDepth = routeDepth;
+      else if (replace && listDepth === routeDepth) listDepth = null;  // the list entry itself is gone
+      try { history[replace ? 'replaceState' : 'pushState'](entryState(), '', window.location.pathname + window.location.search + h); } catch (e) {}
+      syncPhonePage();
+    }
+
+    // ---- One column (phones): the list is the bare URL, anything opened from it has a hash --------
+    let routeDepth = 0;  // history entries of this page behind the shown one
+    let listDepth = null;  // the depth of the nearest entry at or behind this one that is the list; null: none
+    function entryState() { return { blastDepth: routeDepth, blastList: listDepth }; }
+    let listScrollTop = 0;
+    function isPhoneNow() { return isPhone(window.innerWidth); }
+    function onPhoneList() { return isPhoneNow() && phonePage(window.location.hash) === 'list'; }
+
+    // Show the column the URL names; the list comes back where it was left.
+    function syncPhonePage() {
+      var body = document.body, scroller = document.getElementById('list-scroll');
+      var phone = isPhoneNow(), list = onPhoneList(), was = body.classList.contains('phone-list');
+      if (was && !list) listScrollTop = scroller.scrollTop;
+      body.classList.toggle('is-phone', phone);
+      body.classList.toggle('phone-list', list);
+      if (list && !was) scroller.scrollTop = listScrollTop;
+    }
+
+    // Every entry carries these, the ones a hash change made too, so Back knows where the list is.
+    function readEntry() {
+      var st = history.state;
+      if (!st || typeof st.blastDepth !== 'number') return false;
+      routeDepth = st.blastDepth;
+      listDepth = typeof st.blastList === 'number' ? st.blastList : null;
+      return true;
+    }
+    function saveEntry() { try { history.replaceState(entryState(), ''); } catch (e) {} }
+    function stampHistory() {
+      if (readEntry()) return;
+      routeDepth++;
+      if (!window.location.hash) listDepth = routeDepth;
+      saveEntry();
+    }
+
+    // The entry the page opened on: a reload keeps what it knew, a fresh one is the first.
+    function stampFirstEntry() {
+      if (readEntry()) return;
+      routeDepth = 0;
+      listDepth = window.location.hash ? null : 0;
+      saveEntry();
+    }
+
+    // The top bar's back button: out of an item or side thread first, then to the list.
+    function phoneUp() {
+      if (sideOpen) closeSide();
+      else if (currentItemKey) closeItem();
+      else phoneBack();
+    }
+
+    // The task's Start / Pause / Close buttons sit in the ⋮ menu on a phone, in the top bar otherwise.
+    function placeTopBarActions() {
+      var actions = document.getElementById('task-lifecycle-actions'), slot = document.getElementById('menu-lifecycle');
+      if (isPhoneNow()) slot.appendChild(actions);
+      else if (actions.parentElement === slot) document.getElementById('center-bar').insertBefore(actions, document.getElementById('settings-title'));
+    }
+
+    // To the list entry when history has one, else the list takes this entry.
+    function phoneBack() {
+      if (listDepth !== null && listDepth < routeDepth) history.go(listDepth - routeDepth);
+      else { writeRoute('', true); applyItemRoute(); }
+    }
+
+    // A phone on a page with no list behind it (opened on a task, or a narrowed window): put one there,
+    // so the system Back key lands on it too.
+    function seedPhoneHistory() {
+      if (listDepth !== null) return;
+      var h = window.location.hash;
+      writeRoute('', true);
+      writeRoute(h);
+    }
+
+    function renderWaiting() {
+      var box = document.getElementById('waiting-list'), section = document.getElementById('waiting-section');
+      var tasks = isPhoneNow() ? TASKS_DATA : [];
+      section.classList.toggle('is-empty', !collectInbox(tasks).length);
+      window.blastUI.renderInbox(box, { tasks: tasks, now: Date.now() / 1000, onOpen: openInboxRow });
     }
 
     // Leave the item route, back to the task's own (the caller renders).
@@ -3707,17 +3869,19 @@
       window.blastUI.renderInbox(document.getElementById('view-inbox'), {
         tasks: TASKS_DATA,
         now: Date.now() / 1000,
-        onOpen: function(row) {
-          selectTask(row.taskId);
-          switchViewMode('THREAD');
-          var tries = 0;
-          (function find() {   // the thread draws a moment after the switch: look a few times
-            var el = document.querySelector('#view-thread ' + row.target.selector.split(',').join(', #view-thread '));
-            if (el) { flashElement(el); return; }
-            if (++tries < 8) setTimeout(find, 150);
-          })();
-        },
+        onOpen: openInboxRow,
       });
+    }
+
+    function openInboxRow(row) {
+      selectTask(row.taskId);
+      switchViewMode('THREAD');
+      var tries = 0;
+      (function find() {   // the thread draws a moment after the switch: look a few times
+        var el = document.querySelector('#view-thread ' + row.target.selector.split(',').join(', #view-thread '));
+        if (el) { flashElement(el); return; }
+        if (++tries < 8) setTimeout(find, 150);
+      })();
     }
 
     // VIEW 3: Audit overview
@@ -4082,6 +4246,7 @@
     }
 
     function toggleLeftSidebar() {
+      if (isPhoneNow()) { phoneBack(); return; }
       setSidebar(!leftSidebarOpen);
       sidebarAutoCollapsed = false;
       window.blastUI.store.expand.set('layout:sidebar', leftSidebarOpen);   // the reader's choice; a narrow window's fold is not saved
@@ -4138,8 +4303,24 @@
       renderInspectorLayout();
     }
 
+    let wasPhone = null;  // null until the first layout: the first load seeds history itself
     function applyResponsiveLayout() {
+      if (wasPhone === false && isPhoneNow() && !onPhoneList()) seedPhoneHistory();
+      wasPhone = isPhoneNow();
+      syncPhonePage();
+      placeTopBarActions();
+      fitVisibleHeight();
       layoutPanels('resize');
+      renderWaiting();
+      // widened past a phone's list, which selects nothing: the thread needs a task
+      if (!isPhoneNow() && !currentTaskId && TASKS_DATA.length) selectTask(topTaskId() || defaultTaskId());
+    }
+
+    // A phone's soft keyboard covers the page instead of resizing it: keep the page to what is visible.
+    function fitVisibleHeight() {
+      var height = visibleHeight(window.innerWidth, window.visualViewport);
+      document.body.style.height = height === null ? '' : height + 'px';
+      document.body.classList.toggle('is-short', height !== null && height <= SHORT_HEIGHT);  // long titles give up room
     }
 
     // keep: false when the panel is only dismissed for now (an overlay on a narrow window), so the saved choice stays
@@ -4466,7 +4647,7 @@
       try {
         const url = new URL(window.location.href);
         url.searchParams.set('project', id);
-        history.replaceState(null, '', url);
+        history.replaceState(history.state, '', url);
       } catch (e) {}
       document.getElementById('project-name').innerText = id;
       TASKS_DATA = [];
@@ -4480,6 +4661,7 @@
       tabsTaskId = null;
       tabsClosedForTask = null;
       renderTasksList();
+      renderWaiting();
       renderFilesList();
       renderTaskHeader();
       if (currentViewMode === 'SETTINGS') renderSettings();
@@ -4502,16 +4684,21 @@
             // first load (page load or refresh): the top task of the list as filtered
             initialTaskPicked = true;
             restoreTaskFilter();
-            currentTaskId = topTaskId() || defaultTaskId();
+            currentTaskId = isPhoneNow() ? null : topTaskId() || defaultTaskId();  // a phone starts on the list
             var route = parseItemRoute(window.location.hash); bootViewMode = readRouteView(); var rtask = route && findTaskByRef(route.task);
             if (rtask) { currentTaskId = rtask.id; currentItemKey = route.item && itemByKey(rtask, route.item) ? toBranchRoot(rtask, route.item) : null; }
+            if (isPhoneNow() && !onPhoneList()) {
+              if (parseItemRoute(window.location.hash) && !rtask) writeRoute('', true);  // an unknown task: the list
+              else seedPhoneHistory();
+            }
             // a step's URL was already replaced by its root's, query and all
             if (currentTaskId && !(route && currentItemKey && route.item !== currentItemKey)) writeRoute(routeFor(currentTaskId, currentItemKey), true);  // an unknown or missing task: the URL names the one shown
-          } else if (!TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
+          } else if (!onPhoneList() && !TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
             currentTaskId = topTaskId() || defaultTaskId();
           }
           FILES_DATA = data.files || {};
           renderTasksList();
+          renderWaiting();
           renderFilesList();
           renderTaskHeader();
           renderActiveView();
@@ -4598,6 +4785,7 @@
       restorePanelLayout();
       applyResponsiveLayout();
       window.addEventListener('resize', applyResponsiveLayout);
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', fitVisibleHeight);
       document.getElementById('center-scroll').addEventListener('scroll', syncJumpLatest, { passive: true });
       setInterval(refreshRelativeTimes, 30000);
       // Clicking the thread dismisses the overlaid file panel
@@ -4607,6 +4795,8 @@
       document.addEventListener('mousedown', function(e) {
         if (!e.target.closest('#view-menu-wrap')) closeViewMenu();
       });
+      stampFirstEntry();
+      window.addEventListener('popstate', stampHistory);
       window.addEventListener('hashchange', applyItemRoute);
       initQuotePop();
       initLiveConnection();
