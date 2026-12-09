@@ -175,7 +175,8 @@ def test_resumed_planner_reply_turn_sends_the_message_and_what_changed_since(e):
     assert "changed since your last turn" in out and "`impl`" in out
     assert "`audit`" not in out                                  # unchanged items are not repeated
     assert "Pick a cache" not in out                             # the session knows the task
-    assert "discussion-only" in out
+    # the resumed turn does not repeat the answer rule: the system prompt carries it
+    assert "<turn_requirement>" not in out and "discussion-only" not in out
 
 
 def test_fresh_planner_reply_turn_sends_the_whole_task_and_allows_a_discussion_only_report(e):
@@ -185,6 +186,24 @@ def test_fresh_planner_reply_turn_sends_the_whole_task_and_allows_a_discussion_o
     assert "Pick a cache" in out and "`impl`" in out and "`audit`" in out
     assert "Is the cache change ready?" in out
     assert "discussion-only REPORT is valid" in out
+
+
+def test_worker_system_prompt_says_a_new_report_supersedes_the_earlier_one():
+    import re
+
+    from blast.agents.prompting import read_prompt
+    text = read_prompt("WORKER.md")
+    assert re.search(r"(?i)new REPORT[^.\n]*supersede", text), "WORKER.md must state that a new REPORT supersedes"
+
+
+def test_planner_system_prompt_states_discussion_only_report_and_no_close_unless_asked():
+    import re
+
+    from blast.agents.prompting import read_prompt
+    text = read_prompt("planner", "ROLE.md")
+    assert re.search(r"(?i)discussion-only REPORT[^.\n]*valid", text), "planner prompt must say a discussion-only REPORT is valid"
+    assert re.search(r"(?i)(not|never)[^\n]{0,12}`--close`[^\n]*(unless|until)|unless[^\n]{0,80}asked[^\n]{0,80}--close",
+                     text), "planner prompt must say not to --close unless asked (or the item is final)"
 
 
 def test_planner_step_prompt_teaches_incremental_planning_and_human_confirmed_closing():
@@ -271,17 +290,25 @@ def test_continuation_prompts(e, resume, reported, handoff):
     assert ("<handoff_return>" in out) == handoff
     assert ("Measure it." in out) == (not resume) and ('"choices"' in out) == (not resume)
     assert ("Your yield (t1.9) is done." in out) == resume
-    assert out.count("Finish with `blast bb report`") == int(resume)
-    assert ("a new REPORT supersedes" in out) == (resume and reported)
+    # a resumed continuation carries no closing tail: the system prompt and the Stop hook cover it
     assert ("Pick a cache" in out) == (not resume)
-    if resume:  # the closing sentence is the last line of the last block
-        assert out.splitlines()[-2].startswith("Finish with") and out.endswith("</person_reply>")
+    if resume:
+        assert "Finish with" not in out and "supersedes" not in out
+        assert out.endswith("</person_reply>")
 
 
-def test_a_resumed_handoff_alone_ends_with_the_closing_sentence():
-    from blast.agents.prompting import _continuation_blocks, end_turn
-    (block,) = _continuation_blocks({}, handoff=["Fix it."], closing=end_turn(True))
-    assert block.splitlines()[0].startswith("<handoff_return") and block.splitlines()[-2] == end_turn(True)
+def test_a_resumed_handoff_alone_has_no_closing_tail():
+    from pathlib import Path
+
+    from blast.agents.prompting import worker_prompt
+    from blast.agents.runner import RunContext
+    for reported in (True, False):
+        work = {"task": {}, "reported": reported, "handoff": {"impl/review": {"form": {"findings": "bug"}}}}
+        ctx = RunContext(home=Path("/h"), project="p", task="t1", role="implementer", author="a", cwd="/c",
+                         work=work, session_id="sid", resume=True, item="impl")
+        out = worker_prompt(ctx)
+        assert out.startswith("<handoff_return") and out.endswith("</handoff_return>")
+        assert "Finish with" not in out and "supersedes" not in out
 
 
 def test_yield_lines_keeps_the_declined_blocked_and_dropped_paragraphs():

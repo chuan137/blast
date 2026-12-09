@@ -779,7 +779,7 @@ def test_block_reply_report_follow_up_report_in_one_session(engine, turns):
     resume, _, prompt = seen[1]
     assert resume is True and prompt.startswith("<person_reply>\nA person replied on this item")
     assert "Postgres." in prompt and "`refs/db.md`: read it with `blast bb ref refs/db.md`" in prompt
-    assert "`@work`: item `work` has no REPORT yet." in prompt and "blast bb report" in prompt
+    assert "`@work`: item `work` has no REPORT yet." in prompt and "blast bb report" not in prompt
     assert item_state(_state(engine, tid), "work") == "done"
 
     r2 = engine.reply_task(tid, "Also add an index.", item="work")
