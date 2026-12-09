@@ -18,7 +18,7 @@ description: >-
   * For bug fixes: reproduce the failure mode (or verify the exact failing input) and confirm the fixed code produces the expected output.
   * For state/UI/API changes: verify both the populated path and empty/error edge cases.
 * **Prefer permanent tests, allow temporary scripts**: Add targeted automated tests to the test suite when appropriate; if an ad-hoc verification script is needed, run it from `/tmp` so no scratch files leak into the working-tree diff.
-* **Re-run after final edit**: Run `blast bb test run` and any end-to-end check on the exact final tree. **NEVER** cite test output from before your last edit.
+* **Re-run after final edit**: While developing, run targeted tests only. Then run any end-to-end check and one full `blast bb test run` (no plain full run before it) on the exact final tree, unless your constraints leave the full suite to a later step. Changes to shared infrastructure, or with unclear coverage, skip the targeted phase and go straight to that same run. **NEVER** cite test output from before your last edit.
 
 ## Failure Handling
 
