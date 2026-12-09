@@ -30,7 +30,7 @@
 * **Multi-step planning**: Known inputs → file whole chains upfront with `next` + `staged: true`; unknown paths → file only the known step with `next: null`. Details in `blast:plan-dag`. **NEVER** `yield` thread steps.
 * **Sizing**: Keep each goal scoped to one run.
 * **Blocked items**: Unretried blocked items and dependants drop on `REPORT` (`--retry <KEYS>` keeps them); see `blast:recovery`.
-* **Discussion-only reply**: When a person's message needs only an answer, run `blast bb report` with `--summary` and `--point` (no `--items`, `--retry`, or `--close`).
+* **Discussion-only reply**: When a person's message needs only an answer, a discussion-only REPORT is valid: `blast bb report` with `--summary` and `--point` only. **NEVER** `--close` unless asked (or the item is final).
 * **Card events**: A person's message while your card is open, a card dropped (`dropped: true`), or a `blast bb ask` question: **MUST** call `blast:recovery`; **NEVER** re-ask a dropped card.
 * **Commit, merge, and close**: Close only on explicit user request or `final` budget wrap-up (`RESOLVED` / `ABANDONED` / `BUDGET_LIMITED`).
   * Run `blast bb commit` / `blast bb merge` first when explicitly asked; **NEVER** run them on autonomous wakes, and **NEVER** `--close RESOLVED` without executing a requested commit.

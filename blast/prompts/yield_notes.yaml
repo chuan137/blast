@@ -1,0 +1,10 @@
+# Notes appended to a yield's return when a child carries the flag (blast/agents/prompting.py yield_lines).
+declined: >-
+  Items marked "declined": true were explicitly declined by the person — do NOT re-ask those questions. Proceed using
+  your best judgment and recommended defaults (honoring any note in summary), or report/park clearly if you cannot continue.
+blocked: >-
+  Items marked "blocked": true could not be completed (reason = why): do that work yourself within your role, or report `--blocked`.
+dropped: >-
+  Items marked "dropped": true were dropped by the person (summary = their reason): they do not want that decision made
+  or that work done now. Do NOT proceed with it, re-ask it or use the recommended default: report that you stopped, and
+  wait for the person's next message.

@@ -544,7 +544,7 @@ def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
     e.reply_task("t1", "Go on.", item="check")
     p = worker_prompt(replace(_item_ctx(e, "check", EXPLORER), resume=True))
     assert p.startswith("<person_reply>\nA person replied on this item (human):") and "Go on." in p
-    assert "Form outputs" not in p and "blast bb report" in p
+    assert "Form outputs" not in p and "blast bb report" not in p
 
 
 def test_stop_hook_lets_an_item_that_yielded_stop_while_its_children_run():

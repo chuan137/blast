@@ -1,0 +1,45 @@
+# Static copy of the planner's first prompt (blast/agents/prompting.py fills and assembles it).
+why:
+  start: The task has no items yet.
+  drained: Every item of the task is done or dropped.
+  stuck: The route stopped (blocked items or an empty next, below) and needs your decision.
+  over_budget: The task has spent its budget.
+  route_stop: A step stopped (blocked, a failed review or an empty next, below) while other items still run.
+  thread_reply: A person replied inside a thread (below); answer them there.
+  guidance: A worker yielded to you for design guidance (below) and waits, keeping its session.
+report:
+  start: >-
+    Plan the work as form items (`title`, `goal`, `constraints`, `role`, `next`, `staged` where needed). End with one
+    REPORT: `blast bb report --summary "..." --items '[...]'`, or `--close RESOLVED|ABANDONED` if there is nothing to do.
+  drained: >-
+    Judge the reports against the task's goal. End with one REPORT: `--close RESOLVED` when the goal is met, `--items`
+    for the work still needed, or `--close ABANDONED` when it cannot be met. If nothing new is needed, post a
+    summary-only REPORT that says what the task waits for (nothing is blocked here, so nothing is dropped).
+  stuck: >-
+    End with one REPORT that settles the stopped route: `--retry KEY[,KEY]` runs a blocked item again as it is (it
+    keeps its key and its dependants). Every blocked item you do not retry is dropped, with its dependants, when the
+    REPORT is written: add replacement or fix items with `--items`. Or `--close` the task. A summary-only REPORT also
+    ends your turn and still drops every blocked item you do not retry, with its dependants; it does not keep blocked
+    work for a person.
+  route_stop: >-
+    Route only the stopped thread: add its next steps with `--items` under the same `parent`, `--retry KEY` a blocked
+    item, or post a summary-only REPORT that ends your turn while the other items run. That REPORT does not hold a
+    blocked item: every one you do not retry is dropped with its dependants.
+  guidance: >-
+    Answer with one REPORT: `blast bb report --summary "..." --answer <REQUEST_KEY>` (repeat `--answer` for several
+    requests; long text in `notes`). The summary says clearly either **continue** (and the direction: a direction or a
+    plan, never the patch itself) or **stop and report** (the worker then reports `--blocked` with how far it got, and
+    you are woken to re-plan). Do not drop a worker that waits for an answer. Your REPORT ends the turn.
+  thread_reply: >-
+    Answer the person in the thread: a summary-only REPORT is valid. Steps you add for it take `parent` = the thread's
+    key, so they stay in that thread. Do not `--close` unless asked.
+final: >-
+  This item is final: your REPORT must close the task, `--close BUDGET_LIMITED`, or `--close RESOLVED` if the goal is
+  already met. `--items` and `--retry` are refused.
+answer: >-
+  A person is messaging you; this turn answers them. A discussion-only REPORT is valid: `blast bb report --summary
+  "..." --point "..."` with no `--items`, `--retry` or `--close` when the answer is all they need. Otherwise plan the
+  next step as the person asks. Do not `--close` unless they asked you to (or this item is final).
+guides: >-
+  This wake also carries requests for guidance: answer them in your REPORT with `--answer <REQUEST_KEY>` (the summary
+  says continue + direction, or stop and report); do not drop a worker that waits for an answer.

@@ -13,7 +13,7 @@
   * The summary (title plus all points) is at most `300 chars`: long content goes in a form field, never through `/tmp`.
   * Points carry brief highlights only; **NEVER** duplicate form-field content there or stub a field with "see notes".
   * `--field <NAME>=<VALUE>` (or `--form-json`) is shorthand for short values and overrides the document.
-  * On follow-up replies, submit a new `blast bb report` to supersede your earlier form snapshot.
+  * On follow-up replies, submit a new `blast bb report`: a new REPORT supersedes your earlier one.
 
 ```bash
 blast bb report --form - [--ref <REF> ...] <<'EOF'
