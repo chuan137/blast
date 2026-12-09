@@ -62,6 +62,7 @@ test('a task that waits for a person is in waiting: an open question or a blocke
   const col = need('backlogColumn');
   assert.equal(col(task({ tags: ['ready'], waiting_on_person: ['ask'] })), 'waiting');
   assert.equal(col(task({ tags: ['ready'], blocked: ['impl'] })), 'waiting');
+  assert.equal(col(task({ tags: ['ready'], run: 'paused' })), 'waiting', 'a paused task waits for a person to resume it');
 });
 
 test('a resolved or abandoned task is done', () => {

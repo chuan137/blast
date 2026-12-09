@@ -1,33 +1,99 @@
-// Backlog view: six columns of task cards. Props: { tasks, onConfig(task, change) -> Promise, onOpen(task) }.
-// Idea/design/ready accept a drop (a tag change); running/waiting/done only show state.
+// Backlog view: an overview read top-down. Now (running), Needs you (questions, blocked items, pauses),
+// Just finished (closed, newest first), then Planning: the idea/design/ready columns, where a drop is a tag change.
+// Props: { tasks, onConfig(task, change) -> Promise, onOpen(task) }.
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
-import { BACKLOG_COLUMNS, groupBacklog, backlogCard, canDropOn, moveChange, startChange } from './lib/backlog.js';
+import { BACKLOG_COLUMNS, groupBacklog, backlogCard, canDropOn, moveChange, startChange,
+  nowCard, attentionReason, recentDone, doneCard } from './lib/backlog.js';
+import { relTime } from './lib/format.js';
 
 const usd = (n) => '$' + (Math.round(n * 100) / 100).toString();
+const RECENT = 6;
+const OUTCOME = {
+  RESOLVED: { mark: '✓', cls: 'is-ok', label: 'Resolved' },
+  ABANDONED: { mark: '–', cls: 'is-muted', label: 'Abandoned' },
+  BUDGET_LIMITED: { mark: '$', cls: 'is-warn', label: 'Budget limited' },
+};
+
+// Spend, only once there is some; over the cap reads amber
+function Cost({ c, cap = true }) {
+  if (!c.spent) return null;
+  return html`<span class=${'bl-cost' + (c.over ? ' is-over' : '')} title=${c.over ? 'Over budget' : ''}>${usd(c.spent)}${cap && c.cap != null ? ' / ' + usd(Number(c.cap)) : ''}</span>`;
+}
+
+const Num = ({ c }) => (c.number ? html`<span class="bl-num">t${c.number}</span> ` : null);
+const Since = ({ ts, prefix = '' }) => (ts ? html`<span class="bl-since" data-since=${ts} data-prefix=${prefix}>${prefix}${relTime(ts)}</span>` : null);
+
+const open = (task, onOpen) => ({
+  role: 'button', tabIndex: 0, 'data-task': task.id,
+  onClick: () => onOpen(task),
+  onKeyDown: (e) => { if (e.key === 'Enter') onOpen(task); },
+});
+
+function NowCard({ task, onOpen }) {
+  const c = nowCard(task);
+  const pct = c.total ? Math.round((c.done / c.total) * 100) : 0;
+  return html`
+    <div class="bl-now-card" ...${open(task, onOpen)}>
+      <span class="bl-role" style=${'--hue: ' + c.hue} aria-hidden="true">${(c.role || '?').charAt(0).toUpperCase()}<i class="bl-pulse"></i></span>
+      <div class="bl-now-main">
+        <div class="bl-now-title"><${Num} c=${c} />${c.title}</div>
+        ${c.step ? html`<div class="bl-now-step"><span class="bl-now-who">${c.role}</span>${c.step}</div>` : null}
+        ${c.total ? html`<div class="bl-progress"><span class="bl-bar"><i style=${'width: ' + pct + '%'}></i></span><span>${c.done} of ${c.total} items</span></div>` : null}
+      </div>
+      <div class="bl-now-meta"><${Since} ts=${c.since} prefix="started " /><${Cost} c=${c} /></div>
+    </div>`;
+}
+
+function AttentionRow({ task, onOpen }) {
+  const c = backlogCard(task);
+  const r = attentionReason(task) || { kind: 'blocked', label: 'Waiting', detail: '' };
+  return html`
+    <div class=${'bl-row bl-attn-row is-' + r.kind} ...${open(task, onOpen)}>
+      <span class="bl-reason">${r.label}</span>
+      <span class="bl-row-title"><${Num} c=${c} />${c.title}</span>
+      <span class="bl-row-detail">${c.blockedBy.map((b) => html`<span key=${b} class="link-chip link-blocks is-held">after ${b}</span> `)}${r.detail || c.lastReport}</span>
+      <${Cost} c=${c} />
+    </div>`;
+}
+
+function DoneRow({ task, onOpen }) {
+  const c = doneCard(task);
+  const o = OUTCOME[c.outcome] || OUTCOME.RESOLVED;
+  return html`
+    <div class="bl-row bl-done-row" ...${open(task, onOpen)}>
+      <span class=${'bl-outcome ' + o.cls} title=${o.label}>${o.mark}</span>
+      <span class="bl-row-title"><${Num} c=${c} />${c.title}</span>
+      <span class="bl-row-detail">${c.lastReport}</span>
+      <${Since} ts=${c.at} />
+      <${Cost} c=${c} cap=${false} />
+    </div>`;
+}
 
 function Card({ task, onStart, onOpen, onDragStart }) {
   const c = backlogCard(task);
   return html`
-    <div class=${'bl-card' + (c.failed ? ' is-failed' : '')} data-task=${c.id} draggable="true" role="button" tabIndex="0"
-         onClick=${() => onOpen(task)} onDragStart=${(e) => onDragStart(e, task)}
-         onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(task); }}>
-      <div class="bl-title">${c.number ? html`<span class="bl-num">t${c.number}</span> ` : null}${c.title}</div>
+    <div class=${'bl-card' + (c.failed ? ' is-failed' : '')} draggable="true" ...${open(task, onOpen)}
+         onDragStart=${(e) => onDragStart(e, task)}>
+      <div class="bl-title"><${Num} c=${c} />${c.title}</div>
       ${c.goal ? html`<div class="bl-goal">${c.goal}</div>` : null}
-      ${c.blockedBy.length ? html`<div class="bl-blocks">${c.blockedBy.map((b) => html`<span key=${b} class="link-chip link-blocks is-held">blocked by ${b}</span>`)}</div>` : null}
-      <div class="bl-foot">
-        <span class="bl-cost">${usd(c.spent)}${c.cap != null ? ' / ' + usd(Number(c.cap)) : ''}</span>${' '}
-        ${c.startable ? html`<button type="button" class="bl-start" data-act="start"
-            onClick=${(e) => { e.stopPropagation(); onStart(task); }}>Start</button>` : null}
-      </div>
+      ${c.blockedBy.length ? html`<div class="bl-blocks">${c.blockedBy.map((b) => html`<span key=${b} class="link-chip link-blocks is-held">after ${b}</span>`)}</div>` : null}
       ${c.lastReport ? html`<div class="bl-report">${c.lastReport}</div>` : null}
+      ${c.spent || c.startable ? html`<div class="bl-foot"><${Cost} c=${c} />${' '}
+        ${c.startable ? html`<button type="button" class="bl-start" data-act="start"
+            onClick=${(e) => { e.stopPropagation(); onStart(task); }}>Start</button>` : null}</div>` : null}
     </div>`;
 }
+
+const Head = ({ title, n, children }) => html`
+  <header class="bl-sec-head"><h2>${title}</h2><span class="bl-count" data-count>${n}</span><span class="bl-sec-tools">${children}</span></header>`;
 
 export function Backlog({ tasks, onConfig, onOpen }) {
   const [error, setError] = useState('');
   const [over, setOver] = useState('');
+  const [allDone, setAllDone] = useState(false);
   const groups = groupBacklog(tasks);
+  const done = recentDone(groups.done);
   const byId = {};
   tasks.forEach((t) => { byId[t.id] = t; });
   const send = (task, change) => {
@@ -38,26 +104,53 @@ export function Backlog({ tasks, onConfig, onOpen }) {
   const onDragStart = (e, task) => {
     if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', task.id); }
   };
+  const plan = BACKLOG_COLUMNS.filter((c) => canDropOn(c.key));
   return html`
     <div class="bl">
       ${error ? html`<div class="bl-error" data-error role="alert">${error}</div>` : null}
       ${tasks.length ? null : html`<div class="bl-empty" data-empty>No tasks yet</div>`}
-      <div class="bl-cols">
-        ${BACKLOG_COLUMNS.map((col) => html`
-          <section key=${col.key} class=${'bl-col' + (over === col.key ? ' is-over' : '')} data-col=${col.key}
-              onDragOver=${(e) => { if (canDropOn(col.key)) { e.preventDefault(); setOver(col.key); } }}
-              onDragLeave=${() => setOver('')}
-              onDrop=${(e) => {
-                setOver('');
-                if (!canDropOn(col.key)) return;
-                e.preventDefault();
-                const task = byId[e.dataTransfer && e.dataTransfer.getData('text/plain')];
-                if (task) send(task, moveChange(task, col.key));
-              }}>
-            <header class="bl-head"><span>${col.title}</span><span class="bl-count" data-count>${groups[col.key].length}</span></header>
-            ${groups[col.key].map((t) => html`<${Card} key=${t.id} task=${t} onOpen=${onOpen} onDragStart=${onDragStart}
-                onStart=${(x) => send(x, startChange(x))} />`)}
-          </section>`)}
-      </div>
+
+      <section class="bl-sec bl-now" data-col="running">
+        <${Head} title="Now" n=${groups.running.length} />
+        ${groups.running.length
+          ? groups.running.map((t) => html`<${NowCard} key=${t.id} task=${t} onOpen=${onOpen} />`)
+          : html`<div class="bl-quiet">Nothing running</div>`}
+      </section>
+
+      <section class=${'bl-sec bl-attn' + (groups.waiting.length ? ' has-items' : '')} data-col="waiting">
+        <${Head} title="Needs you" n=${groups.waiting.length} />
+        ${groups.waiting.length
+          ? html`<div class="bl-list">${groups.waiting.map((t) => html`<${AttentionRow} key=${t.id} task=${t} onOpen=${onOpen} />`)}</div>`
+          : html`<div class="bl-quiet is-ok">✓ Nothing blocked, nothing waiting on you</div>`}
+      </section>
+
+      <section class="bl-sec bl-recent" data-col="done">
+        <${Head} title="Just finished" n=${done.length}>
+          ${done.length > RECENT ? html`<button type="button" class="text-btn bl-more" onClick=${() => setAllDone(!allDone)}>${allDone ? 'Show less' : 'Show all ' + done.length}</button>` : null}
+        </${Head}>
+        ${done.length
+          ? html`<div class="bl-list">${(allDone ? done : done.slice(0, RECENT)).map((t) => html`<${DoneRow} key=${t.id} task=${t} onOpen=${onOpen} />`)}</div>`
+          : html`<div class="bl-quiet">Nothing finished yet</div>`}
+      </section>
+
+      <section class="bl-sec bl-plan">
+        <header class="bl-sec-head"><h2>Planning</h2><span class="bl-sec-tools bl-hint">Drag a card to change its stage</span></header>
+        <div class="bl-cols">
+          ${plan.map((col) => html`
+            <section key=${col.key} class=${'bl-col' + (over === col.key ? ' is-over' : '')} data-col=${col.key}
+                onDragOver=${(e) => { e.preventDefault(); setOver(col.key); }}
+                onDragLeave=${() => setOver('')}
+                onDrop=${(e) => {
+                  setOver('');
+                  e.preventDefault();
+                  const task = byId[e.dataTransfer && e.dataTransfer.getData('text/plain')];
+                  if (task) send(task, moveChange(task, col.key));
+                }}>
+              <header class="bl-head"><span>${col.title}</span><span class="bl-count" data-count>${groups[col.key].length}</span></header>
+              ${groups[col.key].map((t) => html`<${Card} key=${t.id} task=${t} onOpen=${onOpen} onDragStart=${onDragStart}
+                  onStart=${(x) => send(x, startChange(x))} />`)}
+            </section>`)}
+        </div>
+      </section>
     </div>`;
 }

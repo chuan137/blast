@@ -1,5 +1,6 @@
 // Backlog view rules, pure: which column a task sits in, what its card shows, which tag change a drop sends.
 // Columns idea/design/ready go by the maturity tag; running/waiting/done go by task state and win over tags.
+import { ROLE_HUE } from './models.js';
 
 export const BACKLOG_COLUMNS = [
   { key: 'idea', title: 'Idea' },
@@ -23,7 +24,7 @@ export function maturityTag(task) {
 export function backlogColumn(task) {
   if (task.run === 'closed') return 'done';
   if (task.run === 'running') return 'running';
-  if ((task.waiting_on_person || []).length || (task.blocked || []).length) return 'waiting';
+  if ((task.waiting_on_person || []).length || (task.blocked || []).length || task.run === 'paused') return 'waiting';
   return maturityTag(task) || 'idea';
 }
 
@@ -69,6 +70,7 @@ export function backlogCard(task) {
     spent,
     cap: task.max_cost_usd == null ? null : task.max_cost_usd,
     lastReport,
+    over: task.max_cost_usd != null && task.run !== 'closed' && spent > Number(task.max_cost_usd),
     failed: task.run !== 'closed' && /^\s*fail(ed)?\b/i.test(lastReport),
     startable: isUnstarted(task),
   };
@@ -89,4 +91,51 @@ export function startChange(task) { return isUnstarted(task) ? { state: 'start' 
 
 export function tagFilterTasks(tasks, tag) {
   return tag ? (tasks || []).filter((t) => (t.tags || []).indexOf(tag) !== -1) : (tasks || []).slice();
+}
+
+// ---- The overview: what runs now, what needs a person, what just finished ----
+
+function itemTitle(task, key) {
+  const it = (task.items || []).find((i) => i.key === key);
+  return it ? (it.title || key) : (key || '');
+}
+
+// A running task: who works on which item, since when, and how far its items are
+export function nowCard(task) {
+  const run = task.active_run || null;
+  const role = (run && run.role) || '';
+  const counts = task.work_item_counts || null;
+  return Object.assign(backlogCard(task), {
+    role, hue: ROLE_HUE[role] || 'var(--text-faint)',
+    step: run ? itemTitle(task, run.item) : '',
+    since: (run && run.started_at) || null,
+    done: counts ? counts.done : null, total: counts ? counts.total : null,
+  });
+}
+
+// Why a task in "Needs you" waits: an open question, a blocked item, or a pause; null for any other task
+export function attentionReason(task) {
+  const q = task.waiting_on_person || [], b = task.blocked || [];
+  if (q.length) return { kind: 'question', label: 'Question', detail: q.map((k) => itemTitle(task, k)).join(' · ') };
+  if (b.length) return { kind: 'blocked', label: 'Blocked', detail: b.map((k) => itemTitle(task, k)).join(' · ') };
+  if (task.run === 'paused') return { kind: 'paused', label: 'Paused', detail: task.held && task.held !== 'Paused' ? task.held : '' };
+  return null;
+}
+
+// When a closed task last moved: its newest event or run end (seconds), or 0
+export function closedAt(task) {
+  let t = 0;
+  (task.events || []).forEach((e) => { if (typeof e.timestamp === 'number' && e.timestamp > t) t = e.timestamp; });
+  (task.runs || []).forEach((r) => { if (typeof r.finished_at === 'number' && r.finished_at > t) t = r.finished_at; });
+  return t;
+}
+
+// Closed tasks, newest first
+export function recentDone(tasks) {
+  return (tasks || []).filter((t) => t.run === 'closed').map((t) => [closedAt(t), t])
+    .sort((a, b) => b[0] - a[0]).map((x) => x[1]);
+}
+
+export function doneCard(task) {
+  return Object.assign(backlogCard(task), { outcome: task.outcome || 'RESOLVED', at: closedAt(task) });
 }

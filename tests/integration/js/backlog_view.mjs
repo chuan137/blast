@@ -1,7 +1,8 @@
-// Backlog view in a DOM (jsdom): six columns, cards, Start, drag-and-drop tag moves, click to open.
+// Backlog view in a DOM (jsdom): Now / Needs you / Just finished sections, the planning columns, Start,
+// drag-and-drop tag moves, click to open.
 // The contract the markup must meet (test interface, not CSS):
 //   window.blastUI.renderBacklog(el, { tasks, onConfig(task, change) -> Promise, onOpen(task) })
-//   [data-col="<column key>"]   a column; its [data-count] shows its card count
+//   [data-col="<column key>"]   a section (running, waiting, done) or a planning column; [data-count] counts its tasks
 //   [data-task="<task id>"]     a card, inside its column
 //   [data-act="start"]          the Start button; only on unstarted cards
 //   [data-empty]                shown when there are no tasks
@@ -70,9 +71,9 @@ before(async () => {
   await tick();
 });
 
-test('six columns in board order, each counting its own cards', () => {
+test('Now, Needs you and Just finished come first, then the planning columns; each counts its own cards', () => {
   const keys = [...c.querySelectorAll('[data-col]')].map((el) => el.dataset.col);
-  assert.deepEqual(keys, ['idea', 'design', 'ready', 'running', 'waiting', 'done']);
+  assert.deepEqual(keys, ['running', 'waiting', 'done', 'idea', 'design', 'ready']);
   assert.equal(col('idea').querySelector('[data-count]').textContent.trim(), '1');
   assert.equal(col('design').querySelector('[data-count]').textContent.trim(), '1');
   assert.equal(col('ready').querySelector('[data-count]').textContent.trim(), '1');
@@ -81,6 +82,45 @@ test('six columns in board order, each counting its own cards', () => {
   assert.equal(col('done').querySelector('[data-count]').textContent.trim(), '1');
   assert.ok(col('design').contains(card('t118')));
   assert.ok(col('waiting').contains(card('t113')));
+});
+
+test('the running card shows who works on which item and how far it is', () => {
+  const e = document.createElement('div');
+  document.body.appendChild(e);
+  const run = task({ id: 't9', number: 9, title: 'Live', run: 'running',
+    active_run: { role: 'implementer', item: 'impl', started_at: 100 },
+    items: [{ key: 'impl', title: 'Write the code' }], work_item_counts: { done: 2, total: 5 } });
+  ui.renderBacklog(e, { tasks: [run], onConfig() {}, onOpen() {} });
+  const t = e.querySelector('[data-task="t9"]').textContent;
+  assert.match(t, /implementer/);
+  assert.match(t, /Write the code/);
+  assert.match(t, /2 of 5 items/);
+});
+
+test('Needs you says why: a question, a blocked item or a pause; empty, it says nothing waits', () => {
+  assert.match(card('t113').textContent, /Question/);
+  const e = document.createElement('div');
+  document.body.appendChild(e);
+  ui.renderBacklog(e, { tasks: [task({ id: 'p', run: 'paused', held: 'user: hold all tasks' })], onConfig() {}, onOpen() {} });
+  assert.match(e.querySelector('[data-task="p"]').textContent, /Paused[\s\S]*user: hold all tasks/);
+  const f = document.createElement('div');
+  document.body.appendChild(f);
+  ui.renderBacklog(f, { tasks: [task()], onConfig() {}, onOpen() {} });
+  assert.match(f.querySelector('[data-col="waiting"]').textContent, /Nothing blocked/);
+});
+
+test('Just finished lists closed tasks newest first, six at most until Show all', async () => {
+  const e = document.createElement('div');
+  document.body.appendChild(e);
+  const closed = Array.from({ length: 8 }, (_, i) => task({ id: 'c' + i, number: i, run: 'closed', outcome: 'RESOLVED',
+    events: [{ timestamp: 1000 + i }] }));
+  ui.renderBacklog(e, { tasks: closed, onConfig() {}, onOpen() {} });
+  const ids = () => [...e.querySelectorAll('[data-col="done"] [data-task]')].map((x) => x.dataset.task);
+  assert.deepEqual(ids(), ['c7', 'c6', 'c5', 'c4', 'c3', 'c2']);
+  assert.equal(e.querySelector('[data-col="done"] [data-count]').textContent.trim(), '8');
+  e.querySelector('.bl-more').dispatchEvent(event('click'));
+  await tick();
+  assert.equal(ids().length, 8);
 });
 
 test('a card shows title, goal, blocker, spend against cap and the newest report title', () => {
