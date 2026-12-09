@@ -1,7 +1,8 @@
 schema: role.blast/v1
 name: implementer
 kind: worker
-description: changes code in the working tree and runs tests/builds to verify; leaves
+description: >-
+  Changes code in the working tree and runs tests/builds to verify; leaves
   changes uncommitted (the harness records the diff). One writing item runs at a time
   on a task.
 capabilities: workspace-write
@@ -20,60 +21,84 @@ yields_to:
 - planner
 - human
 form:
+  schema_version: 2
   version: 1
   fields:
-  - name: files
-    type: ref
-    label: Files to change.
-    multi: true
-    kind: file
-    fill: creator
-  - name: approach
-    type: choice
-    label: 'How the change relates to existing code: reuse (use what exists), extend
-      (grow an existing implementation), new (add a new one).'
-    options:
-    - reuse
-    - extend
-    - new
-    required: true
-  - name: approach_reason
-    type: text
-    label: Why this approach; for new, name the existing implementations checked and
-      why none fits.
-    required: true
-  - name: pr
-    type: ref
-    label: The pull request, when the item delivers one.
-    kind: pr
-  - name: tests
-    display: compact
-    fill_from: tests.json
-    type: text
-    label: 'Tests run on the final code: commands, pass/fail counts, verdict; if none
-      could run, say why.'
-    required: true
-  - name: test_stats
-    display: compact
-    summary_of: tests
-    type: text
-    label: 'Summarize the tests evidence in one line: outcome and measured counts
-      only; if none ran, state not run and why. NEVER infer counts or claim unrun
-      tests passed.'
-  - name: notes
-    type: text
-    label: Optional long-form details that fit no other field.
-  - name: tdd
-    type: role
-    role: tester
-    phase: before
-    on_halt: stop
-    label: Failing tests written by tester from the acceptance criteria before the first run; frozen for this item.
-  - name: review
-    type: role
-    role: reviewer
-    when: has_diff
-    max_rounds: 5
-    label: Automated review of the working-tree diff by reviewer before completion.
+    input:
+    - name: files
+      type: [ref]
+      label: Files
+      description: Files to change.
+      kind: file
+    output:
+    - name: approach
+      type: choice
+      label: Approach
+      description: 'How the change relates to existing code: reuse (use what exists), extend
+        (grow an existing implementation), new (add a new one).'
+      options:
+      - value: 'reuse'
+        description: Use existing code as it stands.
+      - value: 'extend'
+        description: Extend an existing implementation.
+      - value: 'new'
+        description: Introduce a new implementation.
+      required: true
+    - name: approach_reason
+      type: text
+      label: Approach reason
+      description: Why this approach; for new, name the existing implementations checked and
+        why none fits.
+      required: true
+    - name: pr
+      type: ref
+      label: Pull request
+      description: The pull request, when the item delivers one.
+      kind: pr
+    - name: tests
+      display: compact
+      fill_from: tests.json
+      type: text
+      label: Tests
+      description: 'Tests run on the final code: commands, pass/fail counts, verdict; if none
+        could run, say why.'
+      required: true
+    - name: test_stats
+      display: compact
+      summary_of: tests
+      type: text
+      label: Test results
+      description: 'Summarize the tests evidence in one line: outcome and measured counts
+        only; if none ran, state not run and why. NEVER infer counts or claim unrun
+        tests passed.'
+    - name: notes
+      type: text
+      label: Notes
+      description: Optional long-form details that fit no other field.
+    - name: tdd
+      type: role
+      default: null
+      options:
+      - value: tester
+        description: Write failing tests from the acceptance criteria before implementation.
+      phase: before
+      on_halt: stop
+      label: TDD
+      description: >-
+        To have an independent tester write failing tests first,
+        set `"form": {"tdd": "tester"}` in planner item JSON or pass
+        `--field tdd=tester` with `blast bb add`.
+        If the tester reports unclear criteria, sharpen them and re-plan the step.
+        Tests written by the tester are frozen for this item.
+    - name: review
+      type: role
+      default: reviewer
+      options:
+      - value: reviewer
+        description: Review the implementation against the acceptance criteria.
+      when: has_diff
+      max_rounds: 5
+      label: Review
+      description: Automated review of the working-tree diff by reviewer before completion.
 prompt:
   path: prompt.md

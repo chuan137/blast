@@ -21,9 +21,19 @@
     "replace_routing_hints": {"type": "boolean"},
     "tiers": {"type": "object"},
     "close_mode": {"enum": ["director", "direct"]},
+    "schema_version": {"enum": [1, 2]},
     "shared_fields": {
-      "type": "array",
-      "items": {"type": "object", "required": ["name"]}
+      "anyOf": [
+        {"type": "array", "items": {"type": "object", "required": ["name"]}},
+        {
+          "type": "object",
+          "properties": {
+            "input": {"type": "array", "items": {"type": "object", "required": ["name"]}},
+            "output": {"type": "array", "items": {"type": "object", "required": ["name"]}}
+          },
+          "additionalProperties": false
+        }
+      ]
     }
   },
   "additionalProperties": false

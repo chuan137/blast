@@ -1,13 +1,14 @@
 """Work-item forms: field model, built-in templates, validation and ``next`` resolution
 (docs/design/work-item-forms.md section 4).
 
-Every work item carries one form. A creator (planner or parent agent) fills the locked input
+Every work item carries one form. An input provider (planner or parent agent) fills the locked input
 fields (``files``, ``topic``) when it adds the item, optionally edits the template's fields
 (recorded by ``diff_template``), and the executing agent fills the rest and reports it. This module
 is pure data: it does not read the board and the scheduler does not look inside a form.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field, fields as dc_fields, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -67,7 +68,8 @@ CONSTRAINTS: Dict[str, Constraint] = {
     "exists_in": Constraint(("file",), lambda a: a in ("refs",), "refs", _exists_in),
 }
 REF_KINDS = ("file", "record", "url", "pr", "commit")
-FILLERS = ("creator", "agent", "person")
+FILLERS = ("input", "output")
+_LEGACY_FILLERS = {"creator": "input", "person": "input", "agent": "output"}
 DISPLAYS = ("body", "compact", "chip")
 TONES = ("pass", "fail", "warn", "")  # "": neutral
 RESERVED_FIELDS = ("title", "goal", "constraints", "summary", "refs")
@@ -125,8 +127,8 @@ class Field:
     option_notes: Optional[Dict[str, str]] = None  # choice fields: option -> its consequence, one line
     allow_other: bool = False  # choice fields: a person may answer with free text instead of an option
     required: bool = False
-    fill: str = "agent"
-    locked: Optional[bool] = None  # None: locked when ``fill`` is creator
+    fill: str = "output"
+    locked: Optional[bool] = None  # None: locked for input fields
     core: bool = False
     value: Any = None
     matches: Optional[str] = None  # the field of the same form whose non-empty value this one repeats
@@ -142,7 +144,18 @@ class Field:
     tones: Optional[Dict[str, str]] = None  # choice fields: option -> one of TONES
     fill_from: Optional[str] = None  # text fields: the step artifact (``<name>.json``, e.g. tests.json) a report fills it from
 
+    default: Any = None  # schema default, independent of the bound form value
+    description: str = ""  # instructions for agents using this field
+
     def __post_init__(self) -> None:
+        if self.fill == "person":
+            object.__setattr__(self, "fill", "input")
+            if self.locked is None:
+                object.__setattr__(self, "locked", False)
+        elif isinstance(self.fill, str) and self.fill in _LEGACY_FILLERS:
+            object.__setattr__(self, "fill", _LEGACY_FILLERS[self.fill])
+        if not isinstance(self.description, str):
+            raise ValueError(f"{self.name}: description must be text")
         if not re.match(r"^[a-z][a-z0-9_]*$", self.name or ""):
             raise ValueError(f"invalid field name {self.name!r}")
         if self.matches is not None:
@@ -172,7 +185,7 @@ class Field:
         if self.fill not in FILLERS:
             raise ValueError(f"field {self.name!r}: fill must be one of {', '.join(FILLERS)}, got {self.fill!r}")
         if self.type == ROLE:
-            if not isinstance(self.role, str) or not self.role or self.role == "none":
+            if not self.options and (not isinstance(self.role, str) or not self.role or self.role == "none"):
                 raise ValueError(f"role field {self.name!r} needs a role")
             if self.when not in ROLE_WHEN:
                 raise ValueError(f"field {self.name!r}: when must be has_diff, got {self.when!r}")
@@ -184,7 +197,7 @@ class Field:
                 raise ValueError(f"field {self.name!r}: on_halt must be one of {', '.join(ROLE_ON_HALT)}, got {self.on_halt!r}")
             if self.phase == "before" and self.when is not None:
                 raise ValueError(f"field {self.name!r}: a before field has no diff to wait for, so no when")
-            if self.required or self.multi or self.fill != "agent":
+            if self.required or self.multi or self.fill != "output":
                 raise ValueError(f"role field {self.name!r} takes no required, multi or fill")
         elif (self.role is not None or self.when is not None or self.max_rounds != 5
               or self.phase != "after" or self.on_halt != "resume"):
@@ -203,9 +216,9 @@ class Field:
             tones = self.tones or {}
             if not isinstance(tones, Mapping) or any(k not in self.options or v not in TONES for k, v in tones.items()):
                 raise ValueError(f"field {self.name!r}: tones must map options to pass, fail, warn or ''")
-        elif self.options or self.halt_on:
+        elif (self.options and self.type != ROLE) or self.halt_on:
             raise ValueError(f"field {self.name!r}: only choice fields have options/halt_on")
-        if self.type != "choice" and (self.background or self.option_notes or self.allow_other or self.tones is not None):
+        if self.type != "choice" and (self.background or (self.option_notes and self.type != ROLE) or self.allow_other or self.tones is not None):
             raise ValueError(f"field {self.name!r}: background, option_notes, allow_other and tones are for choice fields")
         if self.type == "ref":
             if self.kind is not None and self.kind not in REF_KINDS:
@@ -213,24 +226,107 @@ class Field:
         elif self.kind is not None:
             raise ValueError(f"field {self.name!r}: only ref fields have a kind")
 
+        if self.default is not None:
+            errors: List[str] = []
+            if self.multi and not isinstance(self.default, list):
+                errors.append("expected a list")
+            elif self.type in (ROLE, "choice") and not self.multi:
+                if self.default not in self.options:
+                    errors.append("expected one of the declared options")
+            else:
+                for value in (self.default if self.multi else [self.default]):
+                    _check_scalar(self, value, errors)
+            if errors:
+                raise ValueError(f"{self.name}: invalid default: {', '.join(errors)}")
+            if self.value is None:
+                object.__setattr__(self, "value", self.default)
+
     @property
     def is_union(self) -> bool:
         return isinstance(self.type, tuple)
 
     @property
     def is_locked(self) -> bool:
-        return self.fill == "creator" if self.locked is None else self.locked
+        return self.fill == "input" if self.locked is None else self.locked
 
     @classmethod
-    def from_dict(cls, d: Mapping[str, Any]) -> "Field":
+    def from_dict(cls, d: Mapping[str, Any], *, schema_version: int = 1) -> "Field":
+        if type(schema_version) is not int or schema_version not in (1, 2):
+            raise ValueError(f"unknown form schema version {schema_version!r}")
+        if schema_version == 2:
+            if "options" in d and not isinstance(d["options"], (list, tuple)):
+                raise ValueError("options must be a list")
+            if "multi" in d or "value" in d:
+                raise ValueError("use type: [T] for a list and default for a schema default")
+            if d.get("type") == ROLE and ("role" in d or not d.get("options")):
+                raise ValueError("a role field declares its allowed roles in options")
         known = {f.name for f in dc_fields(cls)}
         unknown = sorted(set(d) - known)
         if unknown:
             raise ValueError(f"unknown field attributes: {', '.join(unknown)}")
         kw = dict(d)
-        kw["options"] = tuple(kw.get("options") or ())
+        typ = kw.get("type")
+        if schema_version == 2 and isinstance(typ, list) and len(typ) == 1 and isinstance(typ[0], str):
+            kw.update(type=typ[0], multi=True)
+        options = []
+        notes = dict(kw.get("option_notes") or {})
+        for option in kw.get("options") or ():
+            if isinstance(option, Mapping):
+                if set(option) != {"value", "description"} or not isinstance(option["description"], str):
+                    raise ValueError("an option needs a value and a description")
+                key = option["value"]
+                if not isinstance(key, str) or (key in notes and notes[key] != option["description"]):
+                    raise ValueError(f"invalid or conflicting option {key!r}")
+                notes[key] = option["description"]
+            else:
+                key = option
+            if not isinstance(key, str) or not key or key in options:
+                raise ValueError(f"invalid or duplicate option {key!r}")
+            options.append(key)
+        kw["options"] = tuple(options)
+        if notes:
+            kw["option_notes"] = notes
         kw["halt_on"] = tuple(kw.get("halt_on") or ())
         return cls(**kw)
+
+    def instructions(self, prefilled: Optional[Mapping[str, Any]] = None,
+                     defaults: Optional[Mapping[str, Any]] = None) -> str:
+        """Render the schema contract for planners and workers."""
+        def literal(value: Any) -> str:
+            return json.dumps(value, ensure_ascii=False)
+
+        notes = self.option_notes or {}
+        default = self.default
+        if default is None and self.fill == "input" and defaults:
+            default = defaults.get(self.name)
+        if self.type == ROLE and not self.options:
+            default = self.value.get("role") if isinstance(self.value, Mapping) else self.role
+        if default is None and self.type == ROLE:
+            default_text = "关闭"
+        elif default is None:
+            default_text = "无默认值，必须填写" if self.required else "无默认值，可省略"
+        else:
+            default_text = literal(default)
+            if isinstance(default, str) and default in notes:
+                default_text += f"（{notes[default]}）"
+        choices = [f"{literal(v)} — {notes[v]}" if v in notes else literal(v) for v in self.options]
+        if self.type == ROLE:
+            if not choices:
+                choices.append(literal({"role": self.role}))
+            choices.insert(0, "null — 关闭")
+            if self.when == "has_diff" and default is not None:
+                default_text += "（有改动时委派）"
+        if self.allow_other:
+            choices.append("自定义字符串")
+        types = {"text": "字符串", "number": "数字", "boolean": "true 或 false", "ref": self.kind or "工作项或资源引用"}
+        accepted = "、".join(choices) or (type_label(self.type) if self.is_union else types[self.type])
+        if self.multi:
+            accepted = f"列表，元素为 {accepted}"
+        current = ""
+        if prefilled is not None and self.name in prefilled:
+            current = f"\n本项取值：{literal(prefilled[self.name])}"
+        return (f"含义：{self.description or self.label or '未提供字段说明'}\n"
+                f"默认值：{default_text}\n可选值：{accepted}{current}")
 
     def to_dict(self) -> Dict[str, Any]:
         """Only what differs from the defaults (plus name and type), so records stay small."""
@@ -243,6 +339,16 @@ class Field:
                 continue
             out[f.name] = list(v) if isinstance(v, tuple) else v
         return out
+
+
+def grouped_fields(fields: Sequence[Field]) -> Dict[str, List[Dict[str, Any]]]:
+    """Serialize fields under their input/output group, without a redundant per-field ``fill``."""
+    groups: Dict[str, List[Dict[str, Any]]] = {"input": [], "output": []}
+    for field in fields:
+        definition = field.to_dict()
+        definition.pop("fill", None)
+        groups[field.fill].append(definition)
+    return {name: entries for name, entries in groups.items() if entries}
 
 
 def _union_type(name: str, variants: Sequence[Any]) -> Tuple[Dict[str, Dict[str, Any]], ...]:
@@ -482,7 +588,7 @@ def load_templates(config: Optional[Mapping[str, Any]] = None) -> Dict[str, Temp
             if raw.get("remove"):
                 by_name.pop(raw.get("name"), None)
                 continue
-            f = Field.from_dict(raw)
+            f = Field.from_dict(raw, schema_version=spec.get("schema_version", 1))
             by_name[f.name] = f
         version = spec.get("version", base.version + 1)
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
@@ -618,9 +724,8 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
     ``form`` is the schema's prefilled values overlaid with ``values``.
 
     - unknown fields, wrong types, values outside a choice's options: error;
-    - a field the filler may not fill (``fill`` is another role; a creator may prefill any field) or a
-      locked field changed from its prefilled value: error;
-    - when ``complete`` (a report, not a creator's draft), every ``required`` field the filler is to
+    - an output provider writes an input field, or a locked field is changed from its prefilled value: error;
+    - when ``complete`` (a report, not an input provider's draft), every ``required`` field the filler is to
       fill and nobody filled: error;
     - a text field's file value, or a union field's value that no variant accepts (``file_exists`` checks
       ``exists_in``): error. ``spill``: the caller saves each ``text_too_long`` string as a file, so a
@@ -629,6 +734,7 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
     - when ``complete``, a filled value of the filler's that differs from the non-empty value of its
       ``matches`` field, or from its ``equals``: error.
     Raises FormRejected listing every error."""
+    filler = _LEGACY_FILLERS.get(filler, filler)
     if filler not in FILLERS:
         raise ValueError(f"filler must be one of {', '.join(FILLERS)}, got {filler!r}")
     flds = schema.fields if isinstance(schema, Template) else tuple(schema)
@@ -636,7 +742,7 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
     errors: List[str] = _unknown_matches(flds)
     warnings: List[str] = []
     form: Dict[str, Any] = {f.name: f.value for f in flds
-                            if f.value is not None and (f.type != ROLE or filler == "creator")}
+                            if f.value is not None and (f.type != ROLE or filler == "input")}
     bad: set = set()
     for name, v in values.items():
         f = by_name.get(name)
@@ -648,29 +754,35 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
             errors.append(f"{name}: not a field of this form")
             continue
         if f.type == ROLE:
-            if filler != "creator":
+            if filler != "input":
                 errors.append(f"field {name!r} is resolved by role {f.role!r}, not filled directly")
             elif v is None:
                 form[name] = {ROLE: None}  # switched off for this item
+            elif f.options:
+                if isinstance(v, str) and v in f.options:
+                    form[name] = v
+                else:
+                    errors.append(f"{name}: expected null or one of {', '.join(f.options)}")
             elif (isinstance(v, Mapping) and set(v) == {ROLE}
                   and (v[ROLE] is None or (isinstance(v[ROLE], str) and v[ROLE] not in ("", "none")))):
                 form[name] = dict(v)
             else:
-                errors.append(f'{name}: a creator prefills null or {{"role": "<role>"}}, got {v!r}')
+                errors.append(f'{name}: input providers prefill null or {{"role": "<role>"}}, got {v!r}')
+            continue
+        if f.multi and v is not None and not isinstance(v, list):
+            errors.append(f"{name}: expected a list")
             continue
         if _empty(v):
             bad.discard(name)
             continue
-        if f.is_locked and name in form and form[name] != v:
+        setting_default = filler == "input" and f.default is not None and f.value == f.default
+        if f.is_locked and name in form and form[name] != v and not setting_default:
             errors.append(f"{name}: locked, it was set to {form[name]!r}")
             continue
-        if filler != "creator" and f.fill != filler and not (name in form and form[name] == v):
+        if filler != "input" and f.fill != filler and not (name in form and form[name] == v):
             errors.append(f"{name}: filled by {f.fill}, not by {filler}")
             continue
         items = v if f.multi else [v]
-        if f.multi and not isinstance(v, list):
-            errors.append(f"{name}: expected a list")
-            continue
         n_before = len(errors)
         for one in items:
             _check_scalar(f, one, errors, warnings, file_exists, spill)
@@ -705,29 +817,29 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
 
 
 def prefill_schema(schema: Union[Template, Sequence[Field]], values: Mapping[str, Any]) -> Tuple[Field, ...]:
-    """Validate creator-prefilled ``values`` against ``schema`` and bind them onto its fields."""
+    """Validate input-prefilled ``values`` against ``schema`` and bind them onto its fields."""
     flds = schema.fields if isinstance(schema, Template) else tuple(schema)
     if not values:
         return flds
-    filled, _ = validate_form(flds, values, filler="creator", complete=False)
+    filled, _ = validate_form(flds, values, filler="input", complete=False)
     return tuple(replace(f, value=filled[f.name]) if f.name in filled else f for f in flds)
 
 
 def apply_form_defaults(fields: Sequence[Field], defaults: Optional[Mapping[str, Any]]) -> Tuple[Field, ...]:
-    """``fields`` with ``defaults`` bound onto the creator fields that have no value yet. A key that
+    """``fields`` with ``defaults`` bound onto input fields that have no value yet. A key that
     names no such field, or an empty default, is ignored."""
     flds = tuple(fields)
     given = defaults or {}
     values = {f.name: given[f.name] for f in flds
-              if f.fill == "creator" and _empty(f.value) and not _empty(given.get(f.name))}
+              if f.fill == "input" and _empty(f.value) and not _empty(given.get(f.name))}
     # a prefilled "" or [] is no value: clear it, or prefill_schema reads it as locked
     flds = tuple(replace(f, value=None) if f.name in values else f for f in flds)
     return prefill_schema(flds, values)
 
 
 def locked_inputs(fields: Sequence[Field]) -> List[Dict[str, Any]]:
-    """The input half of a form: every creator or agent field that already has a value, as ``to_dict()``."""
-    return [f.to_dict() for f in fields if f.fill != "person" and f.type != ROLE and not _empty(f.value)]
+    """The set input fields with values, serialized as ``to_dict()``."""
+    return [f.to_dict() for f in fields if f.fill == "input" and f.type != ROLE and not _empty(f.value)]
 
 
 Next = Union[None, str, List[str]]
@@ -796,7 +908,9 @@ class FormSpec:
             if not isinstance(raw, list) or not raw:
                 raise ValueError("form.fields must be a non-empty list of fields")
             try:
-                return tuple(Field.from_dict(f) for f in raw)
+                version = self.form.get("schema_version", 1)
+                fields = tuple(Field.from_dict(f, schema_version=version) for f in raw)
+                return prefill_schema(fields, self.prefilled()) if version == 2 else fields
             except (TypeError, ValueError) as e:
                 raise ValueError(f"invalid form field: {e}")
         if not self.template:
@@ -815,13 +929,20 @@ class FormSpec:
     def prefilled(self) -> Dict[str, Any]:
         """The values prefilled on the stored form, by field name."""
         if self.is_custom:
+            if self.form.get("schema_version") == 2:
+                values = self.form.get("values", {})
+                if not isinstance(values, Mapping):
+                    raise ValueError("form.values must be an object")
+                return dict(values)
             return {f["name"]: f["value"] for f in self.form.get("fields") or () if f.get("value") is not None}
         return dict(self.form or {})
 
     def with_values(self, taken: Mapping[str, Any]) -> Dict[str, Any]:
         """The stored ``form`` with ``taken`` ({field: value}) written into it, in its own shape."""
         form = dict(self.form or {})
-        if self.is_custom:
+        if self.is_custom and form.get("schema_version") == 2:
+            form["values"] = {**self.prefilled(), **taken}
+        elif self.is_custom:
             form["fields"] = [{**f, "value": taken[f["name"]]} if f["name"] in taken else f for f in form["fields"]]
         else:
             form.update(taken)

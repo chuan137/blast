@@ -49,28 +49,6 @@ def fill_output_lang(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_auto_tdd(request, monkeypatch):
-    """The coding fleet's implementer delegates a tester before its first run (``tdd``, phase: before).
-    Tests about other things do not want it: the creator switches it off (``tdd: null``) as a plan would
-    for an untestable change. A test of the tester opts in with ``@pytest.mark.tdd``."""
-    if request.node.get_closest_marker("tdd"):
-        return
-    from dataclasses import replace
-    real = BlastEngine._as_items
-
-    def as_items(items):
-        out = []
-        for it in real(items):
-            if it.role == "implementer" and not it.template_diff and it.template in (None, "implementer", "implementer@1") \
-                    and not (it.form or {}).get("fields") and "tdd" not in (it.form or {}):
-                it = replace(it, form={**(it.form or {}), "tdd": None})
-            out.append(it)
-        return out
-
-    monkeypatch.setattr(BlastEngine, "_as_items", staticmethod(as_items))
-
-
-@pytest.fixture(autouse=True)
 def unrun_agent_writes(request, monkeypatch):
     """Many tests act as an item's agent by setting only $BLAST_ITEM, with no run on the board; the
     active-run lock would refuse every such write. Let those through (no $BLAST_RUN_ID and no run at

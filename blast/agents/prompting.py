@@ -256,7 +256,11 @@ def form_output_lines(form: Any, nxt: Any, document: bool = True) -> List[str]:
                 bits.append(f"must be {f['equals'] if isinstance(f['equals'], str) else json.dumps(f['equals'])}")
             out.append(f"- `{f['name']}` ({', '.join(bits)}){': ' + f['label'] if f.get('label') else ''}")
         for f in delegated:
-            role = (f.get("value") or {}).get("role") or f.get("role")
+            value = f.get("value")
+            role = value.get("role") if isinstance(value, Mapping) else value or f.get("role")
+            if f.get("phase") == "before":
+                out.append(f"The harness delegates `{f['name']}` to {role} before implementation.")
+                continue
             out.append(f"The harness delegates `{f['name']}` to {role} after you report: never pass it.")
         if document:
             out += ["Write one `<NAME>` ... `</NAME>` section per field, each tag alone on its line; the text between "
@@ -360,7 +364,8 @@ def form_input_lines(inputs: Any) -> List[str]:
 def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[str], List[str]]:
     """``<form_inputs>`` and ``<form_outputs>`` of a run's first prompt, each [] when empty."""
     outputs = form_output_lines(work.get("form_outputs"), work.get("next"), document)
-    return (_untrusted(("form_inputs", form_input_lines(work.get("form_inputs")))),
+    descriptions = [f"- {name}: {text}" for name, text in (work.get("field_descriptions") or {}).items()]
+    return (_untrusted(("field_descriptions", descriptions), ("form_inputs", form_input_lines(work.get("form_inputs")))),
             [xml_section("form_outputs", outputs)] if outputs else [])
 
 

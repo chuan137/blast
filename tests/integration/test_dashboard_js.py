@@ -1041,9 +1041,9 @@ def _card_task():
          "outcome": "ok", "data": {"result": "Because 80 needs root. <resolution>IGNORED</resolution>", "subtype": "success"}},
     ]
     fields = [
-        {"name": "proto", "type": "choice", "label": "Protocol", "options": ["tcp", "udp"], "recommended": "tcp", "fill": "person"},
-        {"name": "port", "type": "number", "label": "Port", "fill": "person", "required": True},
-        {"name": "doc", "type": "ref", "label": "Where it is written", "kind": "file", "fill": "person"},
+        {"name": "proto", "type": "choice", "label": "Protocol", "options": ["tcp", "udp"], "recommended": "tcp", "fill": "input"},
+        {"name": "port", "type": "number", "label": "Port", "fill": "input", "required": True},
+        {"name": "doc", "type": "ref", "label": "Where it is written", "kind": "file", "fill": "input"},
     ]
     item = {"key": "q", "title": "Which port?", "role": "human", "state": "waiting", "stored": "open",
             "waits_for": "answer", "after": [], "ask": None, "resolved": None, "attempts": 0, "turns": 0, "cost_usd": 0.0,
@@ -1413,10 +1413,10 @@ def test_right_timeline_form_facts_and_artifacts():
             "items": [
                 {"key": "rev", "title": "Review", "role": "reviewer", "state": "done", "after": [], "result": "ok",
                  "cost_usd": 0.83, "constraints": ["Check it"],
-                 "form": {"fields": [{"name": "verdict", "fill": "agent"}, {"name": "findings", "fill": "agent"}],
+                 "form": {"fields": [{"name": "verdict", "fill": "output"}, {"name": "findings", "fill": "output"}],
                           "values": {"verdict": "pass", "findings": "- one\n- two"}}},
                 {"key": "impl", "title": "Impl", "role": "implementer", "state": "waiting", "after": ["rev", "p2"], "constraints": ["Do it"],
-                 "form": {"fields": [{"name": "verdict", "fill": "agent"}, {"name": "files", "fill": "creator"}], "values": {}}},
+                 "form": {"fields": [{"name": "verdict", "fill": "output"}, {"name": "files", "fill": "input"}], "values": {}}},
                 {"key": "bare", "title": "Bare", "role": "explorer", "state": "ready", "after": []},
                 {"key": "p2", "title": "P2", "role": "explorer", "state": "ready", "after": []},
                 {"key": "live", "title": "Live", "role": "explorer", "state": "running", "after": [], "constraints": ["Verify it"], "result": "earlier try"},
@@ -1543,7 +1543,7 @@ def test_staged_items_sink_to_planned_and_fix_detours_nest_logically_before_late
             {"key": "phase1", "title": "Phase 1", "role": "implementer", "state": "done", "after": [], "next": "review1", "next_chosen": "review1"},
             {"key": "review1", "title": "Review 1", "role": "reviewer", "state": "done", "after": ["phase1"],
              "next": {"pass": "phase2", "fail": None}, "next_chosen": None,
-             "form": {"fields": [{"name": "verdict", "fill": "agent", "halt_on": ["fail"]}], "values": {"verdict": "fail"}}},
+             "form": {"fields": [{"name": "verdict", "fill": "output", "halt_on": ["fail"]}], "values": {"verdict": "fail"}}},
             {"key": "phase2", "title": "Phase 2", "role": "implementer", "state": "staged", "stored": "staged", "after": [], "next": "review2"},
             {"key": "review2", "title": "Review 2", "role": "reviewer", "state": "staged", "stored": "staged", "after": ["phase2"], "next": "done"},
             {"key": "review1/run-tests", "title": "Run tests", "role": "implementer", "state": "done", "parent": "review1", "after": []},
@@ -1580,7 +1580,7 @@ const tEnd = {{
   turns: [{{ entries: [{{ id: 'tEnd.1', seq: 1, timestamp: 2, kind: 'msg', action: 'REPORT', item: 'r', summary: {{ title: 'Fail', points: [] }} }}] }}],
   items: [
     {{ key: 'r', title: 'Final review', role: 'reviewer', state: 'done', after: [], next: 'done', next_chosen: null,
-       form: {{ fields: [{{ name: 'verdict', fill: 'agent', halt_on: ['fail'] }}], values: {{ verdict: 'fail' }} }} }},
+       form: {{ fields: [{{ name: 'verdict', fill: 'output', halt_on: ['fail'] }}], values: {{ verdict: 'fail' }} }} }},
     {{ key: 'f', title: 'Final fix', role: 'implementer', state: 'running', after: [], refs: [{{ type: 'record', value: 'tEnd.1' }}] }},
     {{ key: 'ok1', title: 'Explore', role: 'explorer', state: 'done', after: [], next: 'done', next_chosen: 'done' }},
     {{ key: 'ok2', title: 'Implement next', role: 'implementer', state: 'ready', after: [], added_at: 10 }},
@@ -1951,8 +1951,8 @@ const it = itemByKey(t, 'q'), th = itemThread(t, 'q');
 const label = (fields) => composerModel(t, {{ ...it, form: fields && {{ fields }} }}, th).buttons.slice(-1)[0].label;
 console.log(JSON.stringify([
   label(null), label([]),
-  label([{{ name: 'lang' }}]), label([{{ name: 'lang', fill: 'creator', value: 'zh' }}]),
-  label([{{ name: 'topic', fill: 'creator', value: 'x' }}]),
+  label([{{ name: 'lang' }}]), label([{{ name: 'lang', fill: 'input', value: 'zh' }}]),
+  label([{{ name: 'topic', fill: 'input', value: 'x' }}]),
   label([{{ name: 'port', fill: 'person' }}]), label([{{ name: 'lang' }}, {{ name: 'a' }}]),
 ]));
 """)

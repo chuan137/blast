@@ -738,9 +738,9 @@ def _comment_inputs(sources: Sequence[Optional["Item"]], templates: Optional[Map
             continue
         for f in locked_inputs(schema):
             out.setdefault(f["name"], f)
-    creator = [f for f in shared_fields if f.fill == "creator"]
+    input_fields = [f for f in shared_fields if f.fill == "input"]
     try:
-        for f in locked_inputs(apply_form_defaults(creator, defaults)):
+        for f in locked_inputs(apply_form_defaults(input_fields, defaults)):
             out.setdefault(f["name"], f)
     except ValueError:
         pass  # a default its field does not accept: add refuses it, a comment only goes without it
@@ -2106,10 +2106,12 @@ def _form_inputs(item: Item, templates: Optional[Mapping[str, Any]] = None,
 
 def _form_outputs(item: Item, templates: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
     """The fields this item's run fills; a locked one that already has a value is an input only."""
+    from .delegation import field_role
+
     schema = _schema(item, templates)
     given = {f["name"] for f in locked_inputs(schema)}
-    return [f.to_dict() for f in schema if f.fill == "agent" and not (f.is_locked and f.name in given)
-            and not (f.type == ROLE and isinstance(f.value, Mapping) and not f.value.get("role"))]
+    return [f.to_dict() for f in schema if f.fill == "output" and not (f.is_locked and f.name in given)
+            and not (f.type == ROLE and not field_role(f))]
 
 
 def _reply(task: Mapping[str, Any], key: str, reports: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -2201,6 +2203,8 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             + list(dead) + [c.get("item") for c in wk.get("challenged") or []] + [k for k in changed if k not in dead]
         keys = [k for k in dict.fromkeys(keys) if isinstance(k, str) and k != item.key]
         materials = decision_materials(task, keys[-budgets[0]:], gits, read_ref, task_id or task.get("id"), budgets)
+    prefilled = _spec(item).prefilled()
+    schema = with_form_defaults(item.key, _schema(item, templates), form_defaults)
     return {"kind": "item", "entry": None, "item": item.key, "title": item.title, "goal": item.goal,
             "constraints": list(item.constraints), "refs": [dict(r) for r in item.refs],
             "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,
@@ -2216,6 +2220,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             "total": task_total(gits),
             "yielded": yielded, **({"yield_info": _yield_info(task, item.key, yielded)} if yielded is not None else {}),
             "reported": item.key in reports, "form_inputs": _form_inputs(item, templates, form_defaults),
+            "field_descriptions": {f.name: f.instructions(prefilled, form_defaults) for f in schema},
             "form_outputs": _form_outputs(item, templates), "next": item.next}
 
 

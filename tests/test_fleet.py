@@ -20,6 +20,7 @@ from blast.agents.runner import RunContext
 from blast.core import BlastEngine, config
 from blast.core.fleet import (
     FleetError,
+    _parse_form,
     all_known_roles,
     builtin_coding_fleet,
     clear_cache,
@@ -256,6 +257,26 @@ def test_builtin_coding_fleet_matches_legacy_defaults():
     for name, rdef in fleet.roles.items():
         assert rdef.prompt.strip(), f"built-in role {name} must carry a non-empty prompt body"
         assert rdef.description.strip(), f"built-in role {name} must carry a description"
+
+
+def test_form_fields_are_grouped_and_do_not_repeat_their_direction():
+    fleet = builtin_coding_fleet()
+    definition = fleet.to_dict()
+    assert [f["name"] for f in definition["shared_fields"]["input"]] == ["lang"]
+    assert [f["name"] for f in definition["shared_fields"]["output"]] == ["output_lang"]
+    fields = definition["roles"]["implementer"]["form"]["fields"]
+    assert [f["name"] for f in fields["input"]] == ["files"]
+    assert [f["name"] for f in fields["output"]][0] == "approach"
+    assert all("fill" not in f for group in fields.values() for f in group)
+
+    _, parsed = _parse_form({"schema_version": 2, "fields": {
+        "input": [{"name": "topic", "type": "text"}],
+        "output": [{"name": "answer", "type": "text"}],
+    }}, "example", "example.yaml")
+    assert [(field.name, field.fill) for field in parsed] == [("topic", "input"), ("answer", "output")]
+    with pytest.raises(FleetError, match="must not define fill"):
+        _parse_form({"schema_version": 2, "fields": {"input": [{"name": "topic", "fill": "output"}]}},
+                    "example", "example.yaml")
 
 
 # -- 2. Role Markdown parsing & validation ---------------------------------------------------

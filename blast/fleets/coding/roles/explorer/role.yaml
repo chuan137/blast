@@ -17,16 +17,20 @@ max_per_cwd: 2
 warm_start: true
 author: claude-explorer
 form:
+  schema_version: 2
   version: 1
   fields:
-  - name: findings
-    display: body
-    type: text
-    label: Structured conclusions backed by checkable evidence (file:line, commands,
-      measured numbers).
-    required: true
-  - name: notes
-    type: text
-    label: Optional long-form details that fit no other field.
+    output:
+    - name: findings
+      display: body
+      type: text
+      label: Findings
+      description: Structured conclusions backed by checkable evidence (file:line, commands,
+        measured numbers).
+      required: true
+    - name: notes
+      type: text
+      label: Notes
+      description: Optional long-form details that fit no other field.
 prompt:
   path: prompt.md

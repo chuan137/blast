@@ -303,7 +303,7 @@ def test_a_refused_write_leaves_no_files(engine):
 
 
 def test_a_persons_long_answer_is_saved_too(engine):
-    add(engine, Item(key="q", title="Which port?", role="human", form={"fields": [{"name": "why", "fill": "person"}]}))
+    add(engine, Item(key="q", title="Which port?", role="human", form={"fields": [{"name": "why", "fill": "input"}]}))
     engine.report_item("t1", "q", "answered", roles=ROLES, form={"why": "w" * 301}, author="human")
     assert fit(engine, "q")["form_values"]["why"]["value"] == "refs/t1/q-1-why.md"
 

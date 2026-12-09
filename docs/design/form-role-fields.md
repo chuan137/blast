@@ -98,7 +98,7 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
      - `max_rounds: int = 5`（正整数，最大往返轮次上限）。
 2. **值的合法形态与 `creator` 覆写**：
    - **默认未决值**：`{"role": "<role>"}`（或 `when` 不成立时为 `None`）。
-   - **`creator` 预填覆写**：`planner`（`filler == "creator"`）建项时可通过 `"form": {"review": null}` 显式关闭某一步的自动委派（如连发 `impl-1 -> impl-2` 时跳过第 1 步单审），或预填 `{"review": {"role": "<other_role>"}}` 替换委派角色；预填后作为锁定配置落盘于 `ITEM.form`。
+   - **`creator` 预填覆写**：`planner`（`filler == "creator"`）建项时可通过 `"form": {"review": null}` 显式关闭某一步的自动委派（如连发 `impl-1 -> impl-2` 时跳过第 1 步单审），或预填 `{"review": "<allowed_role>"}` 替换委派角色；预填后作为锁定配置落盘于 `ITEM.form`。
    - **已决值**：`{"role": "<role>", "item": "<helper_key>", "report": "<report_id>", "tree": "<git_tree_or_none>"}`。
 3. **`implementer` 声明**（`blast/fleets/coding/roles/implementer.yaml` 与 `BUILTIN_TEMPLATES["implementer"]`）：
    ```yaml
@@ -209,7 +209,7 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
 - **`planner`**（`blast/fleets/coding/roles/planner/prompt.md`，唯一一份）：
   - **一步一审**：独立目标直接建顶层 `implementer`（`next: "done"` 或下一个目标，自带 `impl/review`，全 `done` 才走下一条）；
   - **多步连发合并尾审（如 `impl-1 -> impl-2`）**：放进同一个 `role: null` container（`feat`），无需手写 `review: null`——容器内规划步骤全部交卷后自动统一拉起一次 `feat/review`，全 `done` 后容器收尾放行下一条；
-  - 仅在需显式免审或替换审查角色时，使用 `"form": {"review": null}` / `{"review": {"role": "..."}}`；保留跨 container 的顶层集成 `reviewer`。
+  - 仅在需显式免审或替换审查角色时，使用 `"form": {"review": null}` / `{"review": "<allowed_role>"}`；保留跨 container 的顶层集成 `reviewer`。
 
 ---
 

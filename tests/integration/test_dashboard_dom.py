@@ -378,7 +378,7 @@ def test_a_question_card_shows_background_clickable_options_and_other(node):
                        "name": "env", "type": "choice", "label": "Does project env override the shell?",
                        "background": "runner inherits os.environ (runner.py:12)", "options": ["fill_gaps", "override"],
                        "option_notes": {"fill_gaps": "keep the shell's values"}, "recommended": "fill_gaps",
-                       "allow_other": True, "required": True, "fill": "person"}]}}]}
+                       "allow_other": True, "required": True, "fill": "input"}]}}]}
     env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
            "TASK": json.dumps(task), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "question_options.mjs"], cwd=JS, env=env,

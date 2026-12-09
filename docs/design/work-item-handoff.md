@@ -83,7 +83,7 @@ blast bb ask "<TITLE>" --questions '[{"id": "<ID>", "text": "...", "background":
 - `report` 时字段未决（`when` 成立且还没有有效的已决值），父项记为 `delegating` 并保持等待，harness 在同一笔写入里创建或重开 `<scope>/<field>`。`scope` 是父项所在的无 `role` 容器，没有容器时是父项本身。
 - **同一个委派项跨轮复用**：第 2 轮起双方都 `--resume` 各自的老 session。
 - **容器合并尾审**：同一容器里的规划步骤全部交卷后，只拉起一次 `<container>/review`，reviewer 能看到整条链的 diff 和 tests。
-- **创建者可以覆写**：planner 建项时用 `"form": {"review": null}` 关闭某一步的委派，或用 `{"review": {"role": "<other>"}}` 换成别的角色。
+- **创建者可以覆写**：planner 建项时用 `"form": {"review": null}` 关闭某一步的委派，或用 `{"review": "<allowed_role>"}` 换成别的角色。
 - **防伪造**：agent 不能自己填 role 字段；运行中的写操作只能针对 `BLAST_RUN_ID` 绑定的项；工作树的 tree 由 runner 独立采集，父项之后改了文件，已决值自动失效，要重新审。
 - **限制**：委派目标不能是 director 角色或 `human`（`_check_delegates`）；`when` 目前只支持不写（总是）和 `has_diff`。
 

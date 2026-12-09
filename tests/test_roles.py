@@ -606,7 +606,9 @@ def test_worker_prompt_renders_the_goal_and_creator_inputs_and_director_renders_
     ], roles=roles)
     p = worker_prompt(_item_ctx(e, "impl", "implementer"))
     assert "This item:\nGoal:\n  Enforce a 10k entry cap and add unit tests." in p
-    assert "Form inputs (locked):\n- files: blast/cache.py, tests/test_cache.py — Files to change." in p
+    assert "Form inputs (locked):\n- files: blast/cache.py, tests/test_cache.py — Files" in p
+    assert "含义：Files to change." in p
+    assert "tdd=tester" in p
     assert 'prefilled next = "done"' in p
     why = {"kind": "stuck", "blocked": [], "dead_ends": ["rev"],
            "challenged": [{"item": "rev", "summary": "missing lock"}], "basis_id": "t1.3"}
@@ -705,3 +707,14 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
                                                                  "pending": True, "ran": True, "earlier": [], "refs": []}},
                                       resume=True, item="a"))
     assert_xml("worker:untrusted_reply", escaped_reply, max_depth=1)
+
+
+def test_planner_reads_tdd_contract_from_the_implementer_form():
+    from blast.core.fleet import builtin_coding_fleet
+
+    fleet = builtin_coding_fleet()
+    tdd = next(f for f in fleet.templates()["implementer"].fields if f.name == "tdd")
+    instructions = tdd.instructions()
+    assert instructions in plan_rules(fleet=fleet)
+    assert "--field tdd=tester" in instructions and "默认值：关闭" in instructions
+    assert "null — 关闭" in instructions and '"tester" —' in instructions

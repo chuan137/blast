@@ -52,8 +52,21 @@
         {
           "type": "object",
           "properties": {
+            "schema_version": {"enum": [1, 2]},
             "version": {"type": "integer", "minimum": 1},
-            "fields": {"type": "array", "items": {"type": "object"}}
+            "fields": {
+              "anyOf": [
+                {"type": "array", "items": {"type": "object"}},
+                {
+                  "type": "object",
+                  "properties": {
+                    "input": {"type": "array", "items": {"type": "object"}},
+                    "output": {"type": "array", "items": {"type": "object"}}
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
           },
           "additionalProperties": false
         }

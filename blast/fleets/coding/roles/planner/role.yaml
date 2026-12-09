@@ -19,10 +19,13 @@ warm_start: true
 resume_within: 3600
 author: claude-planner
 form:
+  schema_version: 2
   version: 1
   fields:
-  - name: notes
-    type: text
-    label: Optional long-form details that fit no other field.
+    output:
+    - name: notes
+      type: text
+      label: Notes
+      description: Optional long-form details that fit no other field.
 prompt:
   path: prompt.md

@@ -337,77 +337,59 @@ Blast 中**表单是关键**：它明确定义了每个角色在处理工作项�
 form:
   version: 1
   fields:
-    # ---- 创建者填写（锁定） ----
-    - name: code_snippet
-      type: text
-      label: "代码段"
-      fill: creator              # 仅创建者能填写
-      locked: true               # 代理看不到此字段，无法修改
-      required: true
-      description: "要审查的代码（从提交中提取）"
-      value: "..."               # 创建者的预填值
-    
-    # ---- 代理必填字段（核心决策） ----
-    - name: verdict
-      type: choice
-      label: "审查意见"
-      options: [pass, fail, needs-revision]
-      required: true             # 代理必须填写
-      core: true                 # 此字段影响下游路由
-      halt_on: [fail]            # verdict=fail 时自动停止任务
-      recommended: pass
-      fill: agent
-      
-      # Choice 字段特有属性
-      background: |              # 为什么问这个问题（上下文）
-        检查代码是否满足：
-        - 逻辑正确性
-        - 单元测试覆盖
-        - 安全考虑
-      
-      option_notes:              # 选择某个选项的后果说明
-        pass: "代码准备合并"
-        fail: "需要提交者修复并重新审查"
-        needs-revision: "小问题，不阻止合并"
-      
-      allow_other: false         # 是否允许人类回答自由文本
-    
-    # ---- 代理可选字段（详细信息） ----
-    - name: findings
-      type: text
-      label: "审查发现"
-      required: false            # 可选，但推荐填写
-      fill: agent
-      description: "具体的问题和改进建议（Markdown 格式）"
-    
-    - name: severity
-      type: number
-      label: "问题严重程度"
-      fill: agent
-      required: false
-      description: "0-10 的评分，10 为严重"
-    
-    - name: related_issues
-      type: ref
-      kind: record               # 或 file, url, pr, commit
-      label: "相关问题"
-      multi: true                # 允许多个值
-      fill: agent
-      required: false
-      description: "此代码涉及的相关任务或问题"
-    
-    # ---- 人类标注字段 ----
-    - name: human_feedback
-      type: text
-      fill: person               # 仅人类能填写
-      required: false
-      description: "审查者补充意见"
-    
-    - name: lang
-      type: text
-      fill: agent
-      locked: true               # 创建者可预填，代理不能改
-      description: "报告使用的语言"
+    input:
+      # ---- 调用者提供的字段 ----
+      - name: code_snippet
+        type: text
+        label: "代码段"
+        locked: true
+        required: true
+        description: "要审查的代码（从提交中提取）"
+        value: "..."
+      - name: human_feedback
+        type: text
+        required: false
+        description: "审查者补充意见"
+      - name: lang
+        type: text
+        locked: true
+        description: "报告使用的语言"
+    output:
+      # ---- 代理填写的字段 ----
+      - name: verdict
+        type: choice
+        label: "审查意见"
+        options: [pass, fail, needs-revision]
+        required: true
+        core: true
+        halt_on: [fail]
+        recommended: pass
+        background: |
+          检查代码是否满足：
+          - 逻辑正确性
+          - 单元测试覆盖
+          - 安全考虑
+        option_notes:
+          pass: "代码准备合并"
+          fail: "需要提交者修复并重新审查"
+          needs-revision: "小问题，不阻止合并"
+        allow_other: false
+      - name: findings
+        type: text
+        label: "审查发现"
+        required: false
+        description: "具体的问题和改进建议（Markdown 格式）"
+      - name: severity
+        type: number
+        label: "问题严重程度"
+        required: false
+        description: "0-10 的评分，10 为严重"
+      - name: related_issues
+        type: [ref]
+        kind: record
+        label: "相关问题"
+        required: false
+        description: "此代码涉及的相关任务或问题"
 ```
 
 #### 字段属性详解
@@ -417,8 +399,9 @@ form:
 - `type`: 字段类型（text / choice / number / ref）
 - `label`: UI 显示的标签
 - `required`: `true` 时，代理必须填写此字段，否则工作项被拒
-- `fill`: 谁可以填写 (`creator` / `agent` / `person`)
-- `locked`: 是否代理可修改（默认：creator 填的字段被锁定）
+- `fields.input`: 调用者提供的字段；人工表单的可填写字段也放在此组
+- `fields.output`: 执行代理填写的字段
+- `locked`: 是否代理可修改（输入字段默认锁定）
 - `core`: `true` 时，此字段的值影响下游决策（如流程分支）
 - `value`: 创建者的预填值
 

@@ -40,7 +40,7 @@
 
 | 层 | 负责什么 | 落地位置 |
 | --- | --- | --- |
-| **Form（硬门禁）** | 声明锁定输入字段（`fill: creator`）与交卷自检输出字段（`fill: agent, required: true` + `matches` / `equals` 门禁） | `blast/core/forms.py`、`blast/fleets/coding/fleet.yaml`、`blast/fleets/coding/roles/*/role.yaml` |
+| **Form（硬门禁）** | 将字段分到 `input` / `output` 两组；输出字段可用 `required: true` + `matches` / `equals` 门禁 | `blast/core/forms.py`、`blast/fleets/coding/fleet.yaml`、`blast/fleets/coding/roles/*/role.yaml` |
 | **Role Skill（工作法）** | 角色执行与交卷步骤；无需为通用表单契约单独写语言指令 | `blast/fleets/coding/roles/<role>/skills/<name>/SKILL.md` |
 | **Harness（通用原语）** | 合并 fleet `shared_fields`、建表/读取时注入 `form_defaults`、统一渲染带 `label` 的 `<form_inputs>` 与 `<form_outputs>`、`validate_form()` 执行 `matches` / `equals` 通用校验 | `blast/core/`、`blast/harness/`、`blast/agents/`、`blast/cli/` |
 
@@ -87,8 +87,8 @@ Prompt 渲染 (worker / director / comment_turn 统一复用)
 | 协议文案 | `locked Form inputs` / `under The form you fill`（仅在 `WORKER.md`） | 通用表单规则上收至 `PROTOCOL.md`（遵守 `<form_inputs>`、交卷填齐 `<form_outputs>`），Worker 与 Director 共用；`WORKER.md` 同步术语并去掉重复规则 | `blast/prompts/PROTOCOL.md`、`blast/prompts/WORKER.md` |
 
 划分规则（消除重复渲染）：
-- **`_form_inputs(schema)`**：收集所有 `f.fill != "person"` 且 `not _empty(f.value)` 的字段（包括 creator 显式预填以及 `form_defaults` 填充的锁定输入），保留字段完整 `to_dict()`（含 `label`、`value`）。
-- **`_form_outputs(schema)`**：收集所有 `f.fill == "agent"` 且 **未处于已锁定非空状态**（`not (f.is_locked and not _empty(f.value))`）的字段。历史表单中若出现 creator 预填的 `fill="agent", locked=True` 字段，仅进入 `<form_inputs>`，不再重复出现在 `<form_outputs>`。
+- **`_form_inputs(schema)`**：收集 `input` 组中 `not _empty(f.value)` 的字段（包括显式预填以及 `form_defaults` 填充的锁定输入），保留字段完整 `to_dict()`（含 `label`、`value`）。
+- **`_form_outputs(schema)`**：收集 `output` 组中且**未处于已锁定非空状态**（`not (f.is_locked and not _empty(f.value))`）的字段。若历史表单中出现锁定且有值的输出字段，仅进入 `<form_inputs>`，不再重复出现在 `<form_outputs>`。
 
 <a id="form-checks"></a>
 
@@ -130,11 +130,11 @@ Prompt 渲染（`form_output_lines`）：
    - 顺序：输出自检字段（如 `output_lang`）可排在角色表单前端或声明顺序位置，保证 agent 构造报告时第一时间看到。
 2. **通用 `form_defaults: Optional[Mapping[str, Any]] = None` 原语**：
    - 提供单一辅助函数 `apply_form_defaults(fields: Sequence[Field], defaults: Optional[Mapping[str, Any]]) -> Tuple[Field, ...]`（`blast/core/forms.py`）：
-     - 仅对 `f.fill == "creator"` 且当前 `_empty(f.value)` 且 `f.name in defaults` 且 `not _empty(defaults[f.name])` 的字段，通过 `prefill_schema` 绑定默认值。
+     - 仅对 `input` 组且当前 `_empty(f.value)`、`f.name in defaults` 且 `not _empty(defaults[f.name])` 的字段，通过 `prefill_schema` 绑定默认值。
      - 忽略 `defaults` 中不属于当前 schema 的键（因此对 `human` 表单或自定义精简表单天然无副作用）。
    - **落盘与兜底策略（单一真相源 + 向后兼容）**：
      - **新建项落盘**：`BlastEngine.add_items()`、`report_item()`（含 `--items`）、`yield_items()` 以及 handler 自动添加 director 项时，从项目/全局配置构造 `form_defaults` 传入 `bind_form(..., form_defaults=defaults)`，将生效默认值直接写入 `ITEM.form`（creator 显式传入的值始终优先）。
-     - **旧项兜底**：对变更前已存在板面、尚未落盘默认值的 `open` 项，`item_work()` 与 `report_schema()` 在读取时同样调用 `apply_form_defaults()` 补齐未填的 `fill="creator"` 字段，保证平滑过渡。
+     - **旧项兜底**：对变更前已存在板面、尚未落盘默认值的 `open` 项，`item_work()` 与 `report_schema()` 在读取时同样调用 `apply_form_defaults()` 补齐未填的输入字段，保证平滑过渡。
 3. **保留既有用户配置入口（对外零破坏）**：
    - `settings.json` 的 `lang`、`project.json` 的 `lang`、CLI `blast set --lang / --unset-lang`、HTTP `/api/projects/config` 与 Dashboard Settings 页面保持原样。
    - 在边界处通过单一函数 `project_form_defaults(home, project) -> Dict[str, Any]`（当前返回 `{"lang": settings.lang or default_language(home)}`）翻译为通用 `form_defaults` 字典，传给引擎、调度器与 CLI。Harness 内部其余路径只认 `form_defaults`，不再出现 `project_lang` 参数。
@@ -161,10 +161,10 @@ Prompt 渲染（`form_output_lines`）：
    - `plan_rules()`（`blast/agents/roles.py`）：删除 `lang_rule()` 以及 `_role_form_note()` 第 152 行的 `if f.name == LANG: continue`。改为通用逻辑：
      - `_role_form_note()` 列出角色自有字段（跳过已在 fleet 级别统一列出的 `shared_fields`，避免每个角色重复抄一遍）；
      - 若 fleet 定义了 `shared_fields`，`plan_rules()` 尾部追加一行通用摘要，例如：
-       `Shared form fields (all roles): lang[creator] (default: zh), output_lang*`
+       `Shared form fields (all roles): lang[input] (default: zh), output_lang*`
      - 完全零业务语义，未来新增任何共享字段自动生效。
 4. **Comment Turn 复用 `<form_inputs>` 并修复现有 Bug**：
-   - `comment_work()`（`blast/core/items.py`）增加通用 `form_inputs`：优先取当前 question item 自身的 `_form_inputs()`，若无则继承其提问项 `by` 的 `_form_inputs()`，再按 `form_defaults` 兜底（只取 `shared_fields` 中 `fill="creator"` 的输入）。
+   - `comment_work()`（`blast/core/items.py`）增加通用 `form_inputs`：优先取当前 question item 自身的 `_form_inputs()`，若无则继承其提问项 `by` 的 `_form_inputs()`，再按 `form_defaults` 兜底（只取 `shared_fields` 的输入组）。
    - `comment_prompt()` 删除第 363–364 行的 `<language>` 块；首轮（`not ctx.resume`）若存在 `work["form_inputs"]`，直接注入通用 `<form_inputs>` 块。
    - 效果：既删掉专用 `<language>` 提示，又修复了 `scheduler.py:1003` 忽略 item 级预填 `lang` 的 Bug。
 5. **前端去特判**：
@@ -172,11 +172,11 @@ Prompt 渲染（`form_output_lines`）：
      ```js
      const card = human && !!(it.form && (it.form.fields || []).filter(function(x) { return x.name !== 'lang'; }).length);
      ```
-     改为零业务语义判断（检查是否存在非 `creator` / `fill === 'person'` 的待填字段，同时兼容旧记录里残留的 `lang`）：
+     改为零业务语义判断（检查是否存在属于 `input` 组的待填字段）：
      ```js
      const card = human && !!(it.form && (it.form.fields || []).some(function(x) { return (x.fill || 'person') === 'person' && x.name !== 'lang'; }));
      ```
-     （待旧数据不再需要兼容后可进一步简化为只判断 `x.fill === 'person'`。）
+     （人工表单字段归入 `input` 组。）
 
 ### 3.5 `lang` 在 `coding` Fleet 中的具体声明
 
@@ -186,26 +186,26 @@ Prompt 渲染（`form_output_lines`）：
 
 ```yaml
 shared_fields:
-  - name: lang
-    type: text
-    fill: creator
-    label: Required language for summary, points, attachments, and text fields (keep code, paths, identifiers, and choice values unchanged).
-  - name: output_lang
-    type: text
-    fill: agent
-    required: true
-    matches: lang
-    label: Actual language used in your summary, points, attachments, and text fields.
+  input:
+    - name: lang
+      type: text
+      label: Required language for summary, points, attachments, and text fields (keep code, paths, identifiers, and choice values unchanged).
+  output:
+    - name: output_lang
+      type: text
+      required: true
+      matches: lang
+      label: Actual language used in your summary, points, attachments, and text fields.
 ```
 
 > **备选 Checkbox 形态（同样由同一组原语支持）**：若某定制 fleet 偏好布尔勾选自检，只需把第二个字段写成：
 > ```yaml
-> - name: lang_confirmed
->   type: boolean
->   fill: agent
->   required: true
->   equals: true
->   label: Confirm summary, points, attachments, and text fields are written in the required `lang`.
+> output:
+>   - name: lang_confirmed
+>     type: boolean
+>     required: true
+>     equals: true
+>     label: Confirm summary, points, attachments, and text fields are written in the required `lang`.
 > ```
 > 默认 `coding` fleet 推荐 `output_lang` + `matches: lang`：模型必须读取 `<form_inputs>` 中的目标值并显式回填，自检强度高于固定 `true` 勾选框。
 
@@ -257,7 +257,7 @@ shared_fields:
 **[DONE]**
 
 1. **Form 原语**：`boolean` 类型校验与 CLI `--field flag=true/false` 解析；`matches` 在目标字段非空时匹配通过、不匹配拒写、漏填提示目标值、目标为空时跳过；`equals` 匹配通过与不匹配拒写；无效 `matches`（指向自身或未知字段）建表报错。
-2. **Fleet `shared_fields` 与 `form_defaults`**：`coding` fleet 所有 agent 角色（含 `planner`）继承 `lang` + `output_lang`；`human` 模板不含 `shared_fields`；`extends` 继承与角色同名覆写；snapshot 序列化与摘要往返一致；`apply_form_defaults()` 仅填未设置的 `fill="creator"` 字段且不覆写 creator prefill。
+2. **Fleet `shared_fields` 与 `form_defaults`**：`coding` fleet 所有 agent 角色（含 `planner`）继承 `lang` + `output_lang`；`human` 模板不含 `shared_fields`；`extends` 继承与角色同名覆写；snapshot 序列化与摘要往返一致；`apply_form_defaults()` 仅填未设置的 `input` 组字段且不覆写已有输入。
 3. **命名与渲染对齐**：worker 与 director（含 reply 分支）首轮均注入对称的 `<form_inputs>`（带 `label`）和 `<form_outputs>`（带 `matches`/`equals` 提示），且绝不出现 `<language>` 或 `<own_form>`；creator 预填的 locked 字段只出现在 `<form_inputs>` 不重复出现在 `<form_outputs>`。
 4. **Comment Turn 继承与修复**：`by` 项预填 `lang="en"` 而项目默认 `lang="zh"` 时，comment turn 首轮 `<form_inputs>` 显示 `lang: en`（修复旧 Bug）；无 `by` 或 `by` 未设时回退到 `form_defaults`。
 5. **端到端门禁**：`report_item` 提交 `output_lang` 匹配 `lang` 成功，漏填或填错语言返回 `ItemRejected`（CLI `exit code 3`）；`PROTOCOL.md` 与 `WORKER.md` 不含语言专条。

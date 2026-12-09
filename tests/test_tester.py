@@ -16,7 +16,6 @@ from fakes import FakeEmbedder, bound_engine
 
 ROLES = {"implementer": RoleTraits(writes=True), "tester": RoleTraits(writes=True, freeze_diff=True), "reviewer": RoleTraits(),
          "human": RoleTraits(), "planner": RoleTraits(directs="planned")}
-pytestmark = pytest.mark.tdd
 
 
 @pytest.fixture
@@ -78,7 +77,7 @@ def run_tester(e, repo, exit_code, form, write_test=True):
 
 
 def test_implementer_waits_for_its_tester_and_starts_after_it_passes(engine, repo):
-    add(engine, impl(next="done"))
+    add(engine, impl(form={"tdd": "tester"}, next="done"))
     helper = items_of(t(engine)["entries"])["impl/tdd"]
     assert (helper.role, helper.parent) == ("tester", "impl")
     assert item_state(t(engine), "impl") == "waiting" and fit(engine, "impl")["turns"] == 0
@@ -99,7 +98,7 @@ def test_the_first_prompt_of_the_implementer_carries_the_testers_report(engine, 
     from blast.agents.prompting import worker_prompt
     from blast.agents.runner import RoleSpec, RunAssignment
     from fakes import TEST_PROJECT
-    add(engine, impl(next="done"))
+    add(engine, impl(form={"tdd": "tester"}, next="done"))
     run_tester(engine, repo, 1, {})
     seen = []
 
@@ -116,7 +115,8 @@ def test_the_first_prompt_of_the_implementer_carries_the_testers_report(engine, 
 
 
 def test_unclear_criteria_stop_the_branch_and_wake_the_planner_once(engine, repo):
-    add(engine, impl(next="done"), impl("other", next="done"))
+    add(engine, impl(form={"tdd": "tester"}, next="done"),
+        impl("other", form={"tdd": "tester"}, next="done"))
     run_tester(engine, repo, 1, {"criteria": "unclear"}, write_test=False)
     assert item_state(t(engine), "impl") == "blocked" and fit(engine, "impl")["turns"] == 0
     assert "impl" not in ready_keys(engine)
@@ -126,16 +126,30 @@ def test_unclear_criteria_stop_the_branch_and_wake_the_planner_once(engine, repo
     assert engine.wake_director("t1", "planner", stop.why) is None
 
 
-def test_a_creator_prefilled_null_starts_the_implementer_without_a_tester(engine):
-    add(engine, impl(form={"tdd": None}, next="done"))
+@pytest.mark.parametrize("form", [None, {"tdd": None}])
+def test_an_implementer_starts_without_a_tester_unless_enabled(engine, form):
+    add(engine, impl(form=form, next="done"))
     assert "impl/tdd" not in items_of(t(engine)["entries"])
     assert item_state(t(engine), "impl") == "ready" and ready_keys(engine) == ["impl"]
 
 
 def test_a_report_whose_tests_all_pass_is_refused_unless_the_criteria_are_unclear(engine, repo):
-    add(engine, impl(next="done"))
+    add(engine, impl(form={"tdd": "tester"}, next="done"))
     with pytest.raises(ItemRejected, match="nothing is red"):
         run_tester(engine, repo, 0, {})
     assert item_state(t(engine), "impl") == "waiting"
     run_tester(engine, repo, 0, {"criteria": "unclear"}, write_test=False)
     assert item_state(t(engine), "impl") == "blocked"
+
+
+@pytest.mark.parametrize("form, expected", [({}, "reviewer"), ({"review": None}, None)])
+def test_review_role_default_and_override_survive_snapshot(form, expected):
+    from blast.core.delegation import field_role
+    from blast.core.fleet import builtin_coding_fleet, fleet_from_snapshot, make_fleet_snapshot
+    from blast.core.forms import prefill_schema
+
+    fleet, _ = fleet_from_snapshot(make_fleet_snapshot(builtin_coding_fleet()))
+    fields = prefill_schema(fleet.templates()["implementer"].fields, form)
+    review = next(f for f in fields if f.name == "review")
+    assert review.default == "reviewer" and review.when == "has_diff"
+    assert field_role(review) == expected

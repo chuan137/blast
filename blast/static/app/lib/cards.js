@@ -3,7 +3,7 @@
 // number, ref). Pure functions of the server's item (`form.fields`, `form.values`) and the person's
 // edits; the component (question-card.js) only draws the model and posts `submitBody`.
 
-import { isEmpty } from './fields.js';
+import { isEmpty, isHumanInputField } from './fields.js';
 
 export const FIELD_TYPES = ['text', 'choice', 'number', 'ref'];
 
@@ -32,7 +32,7 @@ export function cardModel(item, proposal, edits) {
   edits = edits || {};
   const done = item.state === 'done', stored = (item.form && item.form.values) || {};
   const all = item.form.fields || [];
-  const fields = all.filter(function(f) { return f.fill === 'person' && !(f.locked && done); }).map(function(f) {
+  const fields = all.filter(function(f) { return isHumanInputField(f) && !(f.locked && done); }).map(function(f) {
     let options = f.options ? f.options.slice() : [];
     let otherPlaceholder = '';
     if (f.type === 'choice' && f.allow_other && options.length > 1) {

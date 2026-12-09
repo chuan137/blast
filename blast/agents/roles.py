@@ -168,8 +168,8 @@ def _field_tag(f: Field) -> str:
     tag = f.name
     if f.options:
         tag += f"({'/'.join(f.options)})"
-    if f.fill == "creator":
-        tag += "[creator]"
+    if f.fill == "input":
+        tag += "[input]"
     elif f.required:
         tag += "*"
     return tag
@@ -181,15 +181,18 @@ def _role_form_note(name: str, templates: Optional[Mapping[str, Any]] = None,
     if t is None:
         return ""
     common = tuple(shared)  # listed once for all roles; a role's own redefinition stays
-    extra = [_field_tag(f) for f in t.fields if f not in common]
-    return f" Form `{t.id}`: {', '.join(extra)}." if extra else f" Form `{t.id}`."
+    extra = [f for f in t.fields if f not in common]
+    tags = ", ".join(_field_tag(f) for f in extra)
+    descriptions = "".join(f"\n- {f.name} ({f.label or f.name})\n{f.instructions()}" for f in extra)
+    return f" Form `{t.id}`: {tags}.{descriptions}" if extra else f" Form `{t.id}`."
 
 
 def _shared_summary(shared: Iterable[Field], defaults: Optional[Mapping[str, Any]]) -> str:
-    """``Shared form fields (all roles): name[creator] (default: v), name*``; "" without shared fields."""
+    """``Shared form fields (all roles): name[input] (default: v), name*``; "" without shared fields."""
     fields = apply_form_defaults(tuple(shared), defaults)
     tags = [_field_tag(f) + (f" (default: {f.value})" if f.value not in (None, "", []) else "") for f in fields]
-    return f"Shared form fields (all roles): {', '.join(tags)}" if tags else ""
+    descriptions = "".join(f"\n- {f.name} ({f.label or f.name})\n{f.instructions(defaults=defaults)}" for f in fields)
+    return f"Shared form fields (all roles): {', '.join(tags)}{descriptions}" if tags else ""
 
 
 def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS, *, fleet: Optional[FleetDef] = None,
@@ -207,7 +210,7 @@ def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS, *, fleet: Optional[Flee
     if not roles:
         roles = ("- none: no worker role runs on this server, so an agent item would never start. "
                  "You can only close the task, or ask a person with `blast bb ask`.")
-    out = (f"Item roles (* = required output field, [creator] = creator-prefilled input field):\n{roles}\n\n"
+    out = (f"Item roles (* = required output field, [input] = input field):\n{roles}\n\n"
            f"Limits: at most {ITEM_LIMITS.items} items per task and {ITEM_LIMITS.directors} planner items; "
            f"one item with a writing role runs at a time.")
     common = _shared_summary(shared, form_defaults)

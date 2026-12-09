@@ -492,8 +492,8 @@ def _blocked_lines(t: Dict[str, Any], key: str) -> List[str]:
 
 def _item_fields(t: Dict[str, Any], item: Item, templates: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
     """Every field of the item's form (its template, with the creator's diff and prefill): ``name``,
-    ``kind`` (``output`` when the item's run fills it, else ``input``), ``fill``, ``type``, ``required``
-    and ``value`` (the creator's prefill, or the latest REPORT's value; None when unset)."""
+    ``kind`` (``output`` when the item's run fills it, else ``input``), ``type``, ``required`` and
+    ``value`` (the creator's prefill, or the latest REPORT's value; None when unset)."""
     try:
         schema = item_schema(item, templates)
     except ItemRejected:
@@ -501,13 +501,13 @@ def _item_fields(t: Dict[str, Any], item: Item, templates: Optional[Mapping[str,
     reported = item_result(t, item.key)["form"]
     out = []
     for f in schema or ():
-        output = f.fill == "agent"
+        output = f.fill == "output"
         value = reported.get(f.name) if output else f.value
         if value in ("", [], {}):
             value = None
         if output and value is None and f.value not in (None, "", []):
             value = f.value
-        out.append({"name": f.name, "kind": "output" if output else "input", "fill": f.fill, "type": f.type,
+        out.append({"name": f.name, "kind": "output" if output else "input", "type": f.type,
                     "required": bool(f.required), "value": value, **({"label": f.label} if f.label else {})})
     return out
 

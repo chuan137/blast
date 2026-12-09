@@ -19,32 +19,40 @@ freeze_diff: true
 yields_to:
 - human
 form:
+  schema_version: 2
   version: 1
   fields:
-  - name: criteria
-    type: choice
-    label: clear when the acceptance criteria can be written as tests; unclear when
-      they cannot (the branch stops and the planner is woken).
-    options:
-    - clear
-    - unclear
-    required: true
-    core: true
-    halt_on:
-    - unclear
-  - name: tests
-    display: compact
-    type: text
-    label: 'Tests run on the final code (blast bb test run); they must fail now: commands,
-      pass/fail counts, verdict.'
-    required: true
-  - name: red_reason
-    type: text
-    label: Why the tests fail now - the missing behavior, not an import or environment
-      error.
-    required: true
-  - name: notes
-    type: text
-    label: Optional long-form details that fit no other field.
+    output:
+    - name: criteria
+      type: choice
+      label: Criteria
+      description: clear when the acceptance criteria can be written as tests; unclear when
+        they cannot (the branch stops and the planner is woken).
+      options:
+      - value: 'clear'
+        description: The acceptance criteria can be expressed as tests.
+      - value: 'unclear'
+        description: Ask the planner to clarify the criteria.
+      required: true
+      core: true
+      halt_on:
+      - unclear
+    - name: tests
+      display: compact
+      type: text
+      label: Tests
+      description: 'Tests run on the final code (blast bb test run); they must fail now: commands,
+        pass/fail counts, verdict.'
+      required: true
+    - name: red_reason
+      type: text
+      label: Red reason
+      description: Why the tests fail now - the missing behavior, not an import or environment
+        error.
+      required: true
+    - name: notes
+      type: text
+      label: Notes
+      description: Optional long-form details that fit no other field.
 prompt:
   path: prompt.md

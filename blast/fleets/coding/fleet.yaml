@@ -12,15 +12,18 @@ roles:
   - reviewer
   - chair
   - discussant
+schema_version: 2
 shared_fields:
-- name: lang
-  type: text
-  fill: creator
-  inline: true
-  label: Required language for summary, points, and text fields (keep code, paths, identifiers, and choice values unchanged).
-- name: output_lang
-  type: text
-  fill: agent
-  required: true
-  matches: lang
-  label: Actual language used in your summary, points, and text fields.
+  input:
+  - name: lang
+    type: text
+    inline: true
+    label: Language
+    description: Required language for summary, points, and text fields (keep code, paths, identifiers, and choice values unchanged).
+  output:
+  - name: output_lang
+    type: text
+    required: true
+    matches: lang
+    label: Output language
+    description: Actual language used in your summary, points, and text fields.

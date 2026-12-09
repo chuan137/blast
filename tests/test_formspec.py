@@ -7,7 +7,7 @@ from blast.cli import _new_item_fields
 from blast.core.forms import load_templates
 from blast.core.items import Item, ItemRejected, approval_values, bind_form, item_schema
 
-CUSTOM = {"fields": [{"name": "ok", "type": "choice", "options": ["yes", "no"], "fill": "person"}]}
+CUSTOM = {"fields": [{"name": "ok", "type": "choice", "options": ["yes", "no"], "fill": "input"}]}
 DIFF = {"added": [{"name": "urgent", "type": "boolean", "fill": "creator"}]}
 
 

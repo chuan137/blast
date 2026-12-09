@@ -21,22 +21,28 @@ yields_to:
 - discussant
 - human
 form:
+  schema_version: 2
   version: 1
   fields:
-  - name: topic
-    type: text
-    label: What the meeting decides.
-    fill: creator
-  - name: decision
-    display: compact
-    type: text
-    label: The chosen option or action.
-    required: true
-  - name: rationale
-    type: text
-    label: Why it won, citing the strongest arguments and evidence.
-  - name: dissent
-    type: text
-    label: Minority positions or open risks that did not carry.
+    input:
+    - name: topic
+      type: text
+      label: Topic
+      description: What the meeting decides.
+    output:
+    - name: decision
+      display: compact
+      type: text
+      label: Decision
+      description: The chosen option or action.
+      required: true
+    - name: rationale
+      type: text
+      label: Rationale
+      description: Why it won, citing the strongest arguments and evidence.
+    - name: dissent
+      type: text
+      label: Dissent
+      description: Minority positions or open risks that did not carry.
 prompt:
   path: prompt.md

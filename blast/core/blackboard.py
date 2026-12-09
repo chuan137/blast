@@ -292,7 +292,7 @@ def mount_approval(it: Item) -> List[Item]:
                next={"yes": it.key, "no": None},
                form=FormSpec.custom_wire([
                    {"name": "approved", "type": "choice", "label": f"Run {it.key}?", "options": ["yes", "no"],
-                    "required": True, "fill": "person", "core": True}]))
+                    "required": True, "fill": "input", "core": True}]))
     return [replace(it, staged=True), ask]
 
 
@@ -1229,8 +1229,8 @@ class BlackboardMixin:
                 schema = report_schema(source, self._fleet_templates(None), self.form_defaults()) or ()
                 f = next(x for x in schema if x.name == name)
                 title = f"{name}: {source.title}"
-                brief = (dict(goal=source.goal or f.label, constraints=source.constraints, refs=source.refs)
-                         if f.phase == "before" else dict(goal=f.label))  # a before delegate works from the parent's brief
+                brief = (dict(goal=source.goal or f.description or f.label, constraints=source.constraints, refs=source.refs)
+                         if f.phase == "before" else dict(goal=f.description or f.label))  # a before delegate works from the parent's brief
                 new = bind_form(Item(key=key, title=title[:TITLE_MAX_CHARS], role=items[served]["form_values"][name]["role"],
                                      parent=key[: -len(name) - 1], by=served, **brief),
                                 self._fleet_templates(None), self.form_defaults())
@@ -2086,7 +2086,7 @@ class BlackboardMixin:
             if declined:
                 formd = {}
             else:
-                filler = "person" if item.role == HUMAN_ROLE else "agent"
+                filler = "input" if item.role == HUMAN_ROLE else "output"
                 values = dict(form or {})
                 try:
                     formd, _warnings = validate_form(schema, values, filler=filler, file_exists=file_exists,

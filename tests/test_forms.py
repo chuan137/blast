@@ -33,6 +33,11 @@ def test_creator_fields_are_locked_by_default():
     assert Field("x", locked=True).is_locked and not Field("x").is_locked
 
 
+def test_legacy_person_fields_remain_editable_inputs():
+    field = Field.from_dict({"name": "answer", "fill": "person"})
+    assert field.fill == "input" and not field.is_locked
+
+
 def test_field_round_trips_through_a_dict_with_only_non_defaults():
     f = Field("verdict", "choice", "ok?", options=("pass", "fail"), required=True, core=True)
     d = f.to_dict()
@@ -181,16 +186,15 @@ def test_number_and_ref_kinds_are_checked():
 
 
 def test_fill_permissions():
-    t = [Field("q", "text", fill="person", required=True), Field("a", "text"), Field("c", "text", fill="creator")]
-    with pytest.raises(FormRejected, match="q: filled by person, not by agent"):
+    t = [Field("q", "text", fill="input", required=True), Field("a", "text"),
+         Field("c", "text", fill="input")]
+    with pytest.raises(FormRejected, match="q: filled by input, not by output"):
         validate_form(t, {"q": "x"}, filler="agent", complete=False)
-    with pytest.raises(FormRejected, match="c: filled by creator, not by agent"):
+    with pytest.raises(FormRejected, match="c: filled by input, not by output"):
         validate_form(t, {"c": "x"}, filler="agent", complete=False)
-    with pytest.raises(FormRejected, match="a: filled by agent, not by person"):
-        validate_form(t, {"a": "x"}, filler="person", complete=False)
-    assert validate_form(t, {"q": "yes"}, filler="person")[0] == {"q": "yes"}
-    # a creator drafts any field
-    assert validate_form(t, {"q": "p", "a": "a", "c": "c"}, filler="creator", complete=False)[0] == {
+    assert validate_form(t, {"q": "yes"}, filler="input")[0] == {"q": "yes"}
+    # an input provider may prefill any field
+    assert validate_form(t, {"q": "p", "a": "a", "c": "c"}, filler="input", complete=False)[0] == {
         "q": "p", "a": "a", "c": "c"}
     with pytest.raises(ValueError):
         validate_form(t, {}, filler="robot")
@@ -223,10 +227,10 @@ def test_every_missing_required_field_rejects():
 
 
 def test_only_the_fillers_own_required_fields_are_expected():
-    t = [Field("q", fill="person", required=True), Field("a", required=True, fill="agent")]
-    form, warnings = validate_form(t, {"q": "Postgres."}, filler="person")
+    t = [Field("q", fill="input", required=True), Field("a", required=True, fill="agent")]
+    form, warnings = validate_form(t, {"q": "Postgres."}, filler="input")
     assert form == {"q": "Postgres."} and warnings == []
-    assert validate_form(BUILTIN_TEMPLATES["human"], {}, filler="person")[0] == {}
+    assert validate_form(BUILTIN_TEMPLATES["human"], {}, filler="input")[0] == {}
 
 
 # -- next ------------------------------------------------------------------------------------
@@ -287,7 +291,7 @@ def test_long_prose_wall_emits_structure_warning_while_structured_lists_do_not()
 # -- question fields: background, option notes, Other ----------------------------------------
 
 def _q(**kw):
-    base = dict(type="choice", label="Which?", options=("a", "b"), recommended="a", background="why", fill="person")
+    base = dict(type="choice", label="Which?", options=("a", "b"), recommended="a", background="why", fill="input")
     base.update(kw)
     return Field("q", **base)
 
@@ -307,13 +311,13 @@ def test_other_text_answers_a_choice_only_when_allowed():
     for allowed, ok in ((True, True), (False, False)):
         schema = (_q(allow_other=allowed),)
         if ok:
-            form, _ = validate_form(schema, {"q": "something else"}, filler="person")
+            form, _ = validate_form(schema, {"q": "something else"}, filler="input")
             assert form["q"] == "something else"
         else:
             with pytest.raises(FormRejected):
-                validate_form(schema, {"q": "something else"}, filler="person")
+                validate_form(schema, {"q": "something else"}, filler="input")
     with pytest.raises(FormRejected):  # blank Other text is no answer
-        validate_form((_q(allow_other=True, required=True),), {"q": "   "}, filler="person")
+        validate_form((_q(allow_other=True, required=True),), {"q": "   "}, filler="input")
 
 
 def test_see_attached_stub_emits_warning_but_real_content_does_not():
@@ -522,3 +526,37 @@ def test_builtin_view_attributes():
     assert t["explorer"].field("findings").display == "body"
     assert t["discussant"].field("changed_mind").tones == {"yes": "warn", "no": ""}
     assert t["implementer"].version == 1
+
+
+def test_field_schema_versions_and_bound_values():
+    from blast.core.forms import FormSpec
+
+    def v2(**attrs):
+        return Field.from_dict({"name": "setting", **attrs}, schema_version=2)
+
+    scalar = Field.from_dict({"name": "setting", "type": ["text"]})
+    sequence = v2(type=["text"], required=True)
+    assert scalar.is_union and not scalar.multi
+    assert sequence.multi and not sequence.is_union
+    for invalid in ("one", []):
+        with pytest.raises(FormRejected):
+            validate_form([sequence], {"setting": invalid}, filler="agent")
+    assert validate_form([sequence], {"setting": ["one"]}, filler="agent")[0]["setting"] == ["one"]
+    for typ, value in [("boolean", False), ("number", 0)]:
+        f = v2(type=typ, default=value)
+        assert f.default is value and f.value is value
+        assert Field.from_dict(f.to_dict()) == f
+    option = {"value": "reviewer", "description": "Review changes."}
+    role = v2(type="role", default="reviewer", options=[option])
+    assert "Review changes." in role.instructions()
+    assert "本项取值：null" in role.instructions({"setting": None})
+    for invalid in ("tester", {"role": None}, {"role": "reviewer"}):
+        with pytest.raises(FormRejected):
+            validate_form([role], {"setting": invalid}, filler="creator")
+    with pytest.raises(ValueError, match="invalid default"):
+        v2(type="role", default="tester", options=[option])
+    custom = FormSpec.parse(None, None, {"schema_version": 2, "fields": [
+        {"name": "setting", "type": ["text"], "fill": "creator", "default": ["a"]}]})
+    bound = FormSpec.parse(None, None, custom.with_values({"setting": ["b"]}))
+    assert bound.schema()[0].default == ["a"] and bound.schema()[0].value == ["b"]
+    assert bound.prefilled() == {"setting": ["b"]}

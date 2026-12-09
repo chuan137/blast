@@ -5,7 +5,7 @@ import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
 import { OUTCOME_ICON, fmtSpan, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
-import { formShowVal, formTone, isEmpty, isFileValue, isShort, resultRows, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
+import { formShowVal, formTone, isEmpty, isFileValue, isShort, isHumanInputField, resultRows, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
 import { hasCard, cardOpen } from './cards.js';
 import { LEGACY_RESULT_FIELD } from './legacy-fields.js';
 import { isDirector, directorOf, verdictField } from './fleet.js';
@@ -453,7 +453,7 @@ export function humanAnswerParts(it, rep) {
   fields.forEach(function(f) { byName[f.name] = f; });
   var answers = [];
   fields.forEach(function(f) {
-    if (f.fill !== 'person') return;
+    if (!isHumanInputField(f)) return;
     var v = vals[f.name];
     if (isEmpty(v)) return;
     answers.push({ name: f.name, label: f.label || f.name, value: formShowVal(v), ...(isFileValue(v) ? { file: v } : {}) });

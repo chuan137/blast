@@ -39,7 +39,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 import yaml
 from jsonschema import Draft202012Validator
 
-from .forms import Field, Template, check_reserved, merge_shared_fields
+from .forms import Field, Template, check_reserved, grouped_fields, merge_shared_fields
 from .items import HUMAN_ROLE, RoleTraits, StepRole, model_allowed
 
 DEFAULT_FLEET = "coding"
@@ -69,7 +69,7 @@ _KNOWN_ROLE_KEYS = frozenset({
 })
 _KNOWN_FLEET_KEYS = frozenset({
     "schema", "name", "version", "description", "extends", "director", "roles",
-    "routing_hints", "replace_routing_hints", "shared_fields", "tiers", "close_mode",
+    "routing_hints", "replace_routing_hints", "schema_version", "shared_fields", "tiers", "close_mode",
 })
 
 _SCHEMA_FILES = {
@@ -216,7 +216,7 @@ class RoleDef:
             "form": {
                 "id": self.to_template().id,
                 "version": self.form_version,
-                "fields": [f.to_dict() for f in self.form_fields],
+                "fields": grouped_fields(self.form_fields),
             },
             "halt_rules": {k: list(v) for k, v in self.halt_rules.items()},
             "source": self.source,
@@ -343,7 +343,7 @@ class FleetDef:
             "routing_hints": self.routing_hints,
             "roles": {name: r.to_dict() for name, r in self.roles.items()},
             "sources": list(self.sources),
-            "shared_fields": [f.to_dict() for f in self.shared_fields],
+            "shared_fields": grouped_fields(self.shared_fields),
             "close_mode": self.close_mode,
             "tiers": {k: dict(v) for k, v in self.tier_presets().items()},
         }
@@ -490,7 +490,7 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
     try:
         # a snapshot pinned before shared_fields existed: its items may still carry a prefilled ``lang``
         shared = (tuple(Field.from_dict(f) for f in raw["shared_fields"]) if "shared_fields" in raw
-                  else (Field("lang", fill="creator"),))
+                  else (Field("lang", fill="input"),))
         fleet = FleetDef(
             shared_fields=shared,
             name=raw["name"],
@@ -558,20 +558,26 @@ def _parse_form(raw: Any, role_name: str, source: str) -> Tuple[int, Tuple[Field
     if raw is None:
         return 1, ()
     version = 1
+    schema_version = 1
     if isinstance(raw, list):
         raw_fields = raw
     elif isinstance(raw, dict):
-        unknown = sorted(set(raw) - {"version", "fields"})
+        unknown = sorted(set(raw) - {"version", "fields", "schema_version"})
         if unknown:
             raise FleetError(f"{source}: role {role_name!r}: unknown form keys: {', '.join(unknown)}")
+        schema_version = raw.get("schema_version", 1)
+        if type(schema_version) is not int or schema_version not in (1, 2):
+            raise FleetError(f"{source}: unknown form schema version {schema_version}")
         version = raw.get("version", 1)
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
             raise FleetError(f"{source}: role {role_name!r}: form.version must be a positive integer")
-        raw_fields = raw.get("fields") or []
+        raw_fields = raw.get("fields", [])
     else:
         raise FleetError(f"{source}: role {role_name!r}: form must be a mapping or list of fields")
-    if not isinstance(raw_fields, list):
-        raise FleetError(f"{source}: role {role_name!r}: form.fields must be a list")
+    try:
+        raw_fields = _expand_field_groups(raw_fields, f"{source}: role {role_name!r}: form.fields")
+    except ValueError as exc:
+        raise FleetError(str(exc)) from exc
     try:
         check_reserved(raw_fields)
         norm_fields = []
@@ -580,28 +586,55 @@ def _parse_form(raw: Any, role_name: str, source: str) -> Tuple[int, Tuple[Field
                 rf = dict(rf)
                 for key in ("options", "halt_on"):
                     if isinstance(rf.get(key), (list, tuple)):
-                        rf[key] = ["yes" if x is True else "no" if x is False else str(x) for x in rf[key]]
+                        if schema_version == 1:
+                            rf[key] = ["yes" if x is True else "no" if x is False else str(x) for x in rf[key]]
+                        else:
+                            rf[key] = ["yes" if x is True else "no" if x is False else x for x in rf[key]]
                 if isinstance(rf.get("recommended"), bool):
                     rf["recommended"] = "yes" if rf["recommended"] else "no"
                 if isinstance(rf.get("tones"), dict):
                     rf["tones"] = {"yes" if k is True else "no" if k is False else str(k): v
                                    for k, v in rf["tones"].items()}
             norm_fields.append(rf)
-        fields = tuple(Field.from_dict(f) for f in norm_fields)
+        fields = tuple(Field.from_dict(f, schema_version=schema_version) for f in norm_fields)
     except (TypeError, ValueError) as exc:
         raise FleetError(f"{source}: role {role_name!r}: invalid form field: {exc}") from exc
     return version, fields
 
 
-def _merge_fleet_shared(base: Tuple[Field, ...], raw: Any, source: Path) -> Tuple[Field, ...]:
+def _expand_field_groups(raw: Any, where: str) -> List[Any]:
+    """Flatten ``fields: {input: [...], output: [...]}`` and assign its category internally."""
+    if isinstance(raw, list):
+        return raw
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} must be a list or an input/output mapping")
+    unknown = sorted(set(raw) - {"input", "output"})
+    if unknown:
+        raise ValueError(f"{where} has unknown groups: {', '.join(unknown)}")
+    fields: List[Any] = []
+    for group in ("input", "output"):
+        entries = raw.get(group, [])
+        if not isinstance(entries, list):
+            raise ValueError(f"{where}.{group} must be a list of fields")
+        for field in entries:
+            if not isinstance(field, dict):
+                raise ValueError(f"{where}.{group} entries must be field mappings")
+            if "fill" in field:
+                raise ValueError(f"{where}.{group}: field {field.get('name')!r} must not define fill")
+            fields.append({**field, "fill": group})
+    return fields
+
+
+def _merge_fleet_shared(base: Tuple[Field, ...], raw: Any, source: Path, schema_version: int = 1) -> Tuple[Field, ...]:
     """``base``'s shared fields with a manifest's ``shared_fields`` laid over them by name."""
     if raw is None:
         return base
-    if not isinstance(raw, list) or not all(isinstance(f, dict) for f in raw):
-        raise FleetError(f"{source}: shared_fields must be a list of fields")
     try:
-        check_reserved(raw)
-        own = [Field.from_dict(f) for f in raw]
+        fields = _expand_field_groups(raw, f"{source}: shared_fields")
+        if not all(isinstance(f, dict) for f in fields):
+            raise ValueError("shared_fields entries must be field mappings")
+        check_reserved(fields)
+        own = [Field.from_dict(f, schema_version=schema_version) for f in fields]
     except (TypeError, ValueError) as exc:
         raise FleetError(f"{source}: invalid shared field: {exc}") from exc
     by_name = {f.name: f for f in base}
@@ -1085,7 +1118,7 @@ def _apply_manifest_and_dir(base: Optional[FleetDef], directory: Path, *,
         routing_hints=routing_hints,
         sources=sources,
         shared_fields=_merge_fleet_shared(base.shared_fields if base else (), manifest.get("shared_fields"),
-                                          directory / FLEET_MANIFEST),
+                                          directory / FLEET_MANIFEST, manifest.get("schema_version", 1)),
         tiers=tiers,
         close_mode=close_mode,
     )
