@@ -137,7 +137,6 @@ export function Message({ model: m, ctx }) {
         ${(m.chips || []).map((c, i) => html`<span key=${i} class=${cx('msg-chip', c.cls)} data-field=${c.field || null} title=${c.tip || null}>${c.label}${c.code ? html` <code>${c.code}</code>` : null}</span>`)}
         ${m.headExtra || null}
       </header>
-      ${m.label && !sp.container ? html`<div class="msg-context" title=${m.label.tip || m.label.text}>${m.label.text}</div>` : null}
       ${t ? (t.href || t.onOpen
         ? html`<a class="msg-title is-link" href=${t.href || null} onClick=${t.onOpen ? (e) => { e.preventDefault(); t.onOpen(e); } : null} title=${t.tip || "Open this item's thread"}
             dangerouslySetInnerHTML=${raw(t.html || escapeText(t.text))}></a>`
@@ -158,6 +157,7 @@ export function Message({ model: m, ctx }) {
       </div>` : null}
       ${m.attach || null}
       ${m.meta ? html`<div class="msg-details" title=${m.metaTip || null}>${m.meta}</div>` : null}
+      ${m.label && !sp.container ? html`<div class="msg-context" title=${m.label.tip || m.label.text}><${Icon} name="prompt" /><span>${m.label.text}</span></div>` : null}
       ${m.children || null}
     </div>
   </article>`;

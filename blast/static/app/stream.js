@@ -120,6 +120,8 @@ export function ChangesCard({ model: m }) {
   const showMergeResult = !busy && (m.merged || (lastResult && lastResult.kind === 'merge'));
   const mergedSha = String((lastResult && lastResult.commit) || m.commit || '').slice(0, 7);
   const tone = busy ? 'processing' : m.merged || showMergeResult ? 'merged' : m.tone || 'ready';
+  // a card that already reads "Merged into main" carries branch and sha in its subtitle
+  const showMergeStrip = showMergeResult && !m.merged;
 
   return html`<section class=${cx('dlv-card', 'cmp-strip', 'is-in-stream', 'is-' + tone, open && 'is-open')} data-changes-card=${m.taskId || ''}>
     <div class="dlv-head cmp-strip-head">
@@ -163,7 +165,7 @@ export function ChangesCard({ model: m }) {
       <span>Committed ${lastResult.commit ? html`<code>${String(lastResult.commit).slice(0, 7)}</code>` : null}${lastResult.branch ? ' on ' + lastResult.branch : ''}${lastResult.message ? ' — ' + String(lastResult.message).split('\n')[0] : ''}</span>
     </div>` : null}
 
-    ${showMergeResult ? html`<div class="dlv-status is-result" data-dlv-result="merge">
+    ${showMergeStrip ? html`<div class="dlv-status is-result" data-dlv-result="merge">
       <span class="dlv-ok-ic" aria-hidden="true">✓</span>
       <span>Merged ${m.branch ? html`<code>${m.branch}</code> into ` : ''}<code>${m.base || 'main'}</code>${mergedSha ? html` · <code>${mergedSha}</code>` : null}</span>
     </div>` : null}

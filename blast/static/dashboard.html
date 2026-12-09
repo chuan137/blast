@@ -271,7 +271,10 @@
     .task-row:hover, .task-row.is-active { background: var(--bg-elevated); }
     .task-row:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: -2px; }
     .task-row-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
-    .task-row-dot { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; }
+    .task-row-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; }
+    /* the "设计：" / "想法：" prefix of a title, kept out of the way of the words that tell tasks apart */
+    .task-row-cat { flex-shrink: 0; font-size: 10.5px; font-weight: 500; line-height: 16px; padding: 0 6px; border-radius: 5px;
+      color: var(--text-faint); background: color-mix(in srgb, var(--text-faint) 14%, transparent); }
     .task-row-dot.dot-draft { box-shadow: inset 0 0 0 1.5px var(--text-faint); }
     .task-row-dot.dot-running { background: var(--accent-blue); }
     .task-row-dot.dot-paused { background: var(--accent-amber); }
@@ -384,10 +387,12 @@
     }
     .msg-main { min-width: 0; }
     .msg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-bottom: 2px; min-width: 0; line-height: 20px; }
-    .msg-name { min-width: 0; font-weight: 650; letter-spacing: .01em; color: var(--hue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    /* the task or step a card belongs to: a quiet subject line inside .msg-main, directly between .msg-head and .msg-title; container cards place it in .msg-head beside the branch icon; full name on hover */
+    .msg-name { min-width: 0; font-weight: 650; letter-spacing: .01em; text-transform: capitalize; color: var(--hue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* the task or step a card belongs to: a footnote at the foot of the card, after the body and before the replies bar: the header stays the same on every card (avatar, name, kind, time); container cards place it in .msg-head beside the branch icon; full text on hover */
     .msg-context { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); line-height: 18px; color: var(--text-faint); }
-    .msg-main > .msg-context { display: block; margin: 0 0 2px; }
+    .msg-main > .msg-context { display: flex; align-items: flex-start; gap: 6px; white-space: normal; margin: 12px 0 0; font-size: 12px; line-height: 17px; }
+    .msg-main > .msg-context > span { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    .msg-main > .msg-context > svg { flex: none; width: 12px; height: 12px; margin-top: 2.5px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .75; }
     .msg-head > .msg-context { flex: 0 1 auto; color: var(--text-sub); font-weight: 500; }
     .msg.is-compact .msg-context { max-width: 28ch; }
     .msg-step { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
@@ -1183,10 +1188,13 @@
     /* the docked composer & delivery card (Review / Commit / Merge / Close) */
     .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 16px 14px; }
     .cmp-strip { border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); margin-bottom: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, .04); }
-    .cmp-strip.is-in-stream { margin: 14px -8px 8px; }
-    .dlv-card.is-attention { border-left: 3px solid var(--accent-amber); }
-    .dlv-card.is-processing { border-left: 3px solid var(--accent-blue); }
-    .dlv-card.is-merged, .dlv-card.is-ready { border-left: 3px solid var(--accent-green); }
+    /* in the stream the card is built like a message: white 12px box with no outline, a 32px round badge in the gutter, text starting where a message's text does */
+    .cmp-strip.is-in-stream { margin: 12px 0 8px; border: 0; border-radius: 12px; box-shadow: none; }
+    .cmp-strip.is-in-stream .dlv-head { padding: 16px 20px 16px 16px; gap: 14px; min-height: 0; }
+    .cmp-strip.is-in-stream .dlv-glyph { width: var(--gutter, 32px); height: var(--gutter, 32px); border-radius: 999px; font-size: 14px;
+      background: color-mix(in srgb, currentColor 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent); }
+    .cmp-strip.is-in-stream .dlv-title { font-size: 13px; }
+    /* state reads from the round glyph in the head (.dlv-glyph); a colored left border would bend with the corner radius */
     .dlv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; font-size: 13px; min-height: 44px; }
     .dlv-glyph { width: 22px; height: 22px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center;
       font-size: 11px; font-weight: 700; flex-shrink: 0; color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 14%, transparent); }
@@ -1596,6 +1604,25 @@
     .msg-kind { padding: 1px 7px; border-radius: 999px; background: var(--bg-elevated); color: var(--text-sub); font-size: 11.5px; }
     .msg-title { color: var(--text-main); font-size: 14.5px; font-weight: 600; letter-spacing: -.005em; margin-bottom: 6px; }
     .msg-text, .msg-text .rich, .msg-text .rich li { color: var(--text-body); font-size: 13.5px; }
+
+    /* ---- Message card, one rhythm for every card in the stream: two blocks ----
+       1. the message, Slack style: the name (14px) sits level with the top of the 32px avatar, kind chip and time at the right edge;
+          the headline (15px: `.msg-title`, or a report's first line) follows 4px below, then the 14px body.
+          (The airier alternative: head `min-height: 34px; margin-bottom: 14px`, the name centred on the avatar.)
+       2. the footer: prompt row and replies bar, 6px apart, about 16px below the message. */
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-name { font-size: 14px; font-weight: 500; color: var(--text-sub); }
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) > .msg-main > .msg-head { min-height: 0; padding-top: 2px; margin-bottom: 4px; line-height: 20px; }
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) :is(.msg-title, .msg-text .rich:first-child > p:first-child) { font-size: 15px; line-height: 1.45; letter-spacing: -.005em; }
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-title { margin-bottom: 0; }
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-thread-preview { margin-top: 2px; }
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-text .rich + .rich { margin-top: 4px; }   /* a report's first line is its own .rich block: same 4px to the list as a titled card */
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) :is(.msg-text, .msg-text .rich, .msg-text .rich li) { font-size: 14px; }
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-text .rich li { line-height: 1.6; }
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-text .rich li, .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-text .rich li + li { margin-top: 2px; margin-bottom: 2px; }
+    /* footer: ~16px below the message, its two rows 6px apart */
+    .stream .msg-main > .msg-context, .stream .msg-main > button.msg-replies { margin-top: 14px; }
+    .stream .msg-main > .msg-attach + :is(.msg-context, button.msg-replies) { margin-top: 8px; }   /* the attach row above already brings 6px of its own */
+    .stream .msg-main > .msg-context + button.msg-replies { margin-top: 6px; }
     .msg-text .rich strong { color: var(--text-main); }
     .rich li::marker { color: var(--marker); }
     .rich code { border: 0; border-radius: 4px; padding: 1px 5px; }
@@ -2195,6 +2222,12 @@
       badge.innerText = fact.text;
       badge.className = 'fact' + (fact.running ? ' is-running' : '');
       document.getElementById('task-status-pill').classList.toggle('is-busy', !!fact.running);
+      if (task.run !== 'closed' && !isBlocked(task) && !fact.running &&
+          changesCardModel(task, CHANGES[task.id] && CHANGES[task.id].total || null).tone === 'merged') {
+        document.getElementById('task-status-text').innerText = 'Merged';
+        document.getElementById('task-status-pill').classList.remove('s-exploring');
+        document.getElementById('task-status-pill').classList.add('s-resolved');
+      }
       document.querySelector('#task-status-pill .sep').classList.toggle('hidden', !fact.text);
       // what the task's runs have cost, beside the status ("$1.23 / $5.00" against its cap); amber at the cap
       const cost = costFact(task);

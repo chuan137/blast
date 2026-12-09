@@ -17,8 +17,17 @@ export function taskMeta(row, age) {
   return parts.join(' · ');
 }
 
+// "设计：降低 planner 单次运行…" → tag "设计" + title "降低 planner 单次运行…". The shared prefix
+// would otherwise take the most readable part of every row and leave the telling words truncated.
+// Only a short, space-free word before a colon counts; anything else stays one title.
+export function splitTitle(title) {
+  const m = /^([^\s：:]{1,8})[：:]\s*(\S.*)$/.exec(String(title || ''));
+  return m ? { cat: m[1], rest: m[2] } : { cat: '', rest: String(title || '') };
+}
+
 export function TaskRow({ row, onSelect, shortAge }) {
   const age = row.last ? shortAge(row.last) : '';
+  const { cat, rest } = splitTitle(row.title);
   const meta = taskMeta(row, age);
   const open = () => onSelect(row.id);
   return html`
@@ -27,7 +36,8 @@ export function TaskRow({ row, onSelect, shortAge }) {
          onClick=${open} onKeyDown=${(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }}>
       <div class="task-row-top">
         <span class=${'task-row-dot ' + row.dot + (row.runningTitle ? ' is-running' : '')}></span>
-        <span class="task-row-title">${row.title}</span>
+        ${cat ? html`<span class="task-row-cat">${cat}</span>` : null}
+        <span class="task-row-title">${rest}</span>
         ${row.waits ? html`<span class="task-row-waits" title=${row.waitsTitle}>${row.waits}</span>` : null}
       </div>
       ${meta || row.runningTitle ? html`
