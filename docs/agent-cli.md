@@ -206,9 +206,10 @@ blast bb watch --until-idle       # exit 0 when nothing runs or is ready, 4 if a
 # bb ls, bb show, bb watch and blast set print `warning:` / the next-step hint "no blast-server ...: start (or restart) blast-server" when
 # $BLAST_HOME/server.json says no live server with agents runs (no file, dead pid, no scan for 60s, --no-agents) or it runs older code than the installed source
 blast bb show t15                   # item states, report headlines, spend
-blast bb approve t15/parser         # with --approve writes|all
+blast bb report t15 --item parser --summary approved --field approved=yes   # approve an approval card
 blast bb reject t15/parser --reason "..."
-blast bb reply t15/question --summary "..."   # answer a person's question: the `human` item an agent's `bb ask` yields (the agent resumes with the answer)
+blast bb report t15 --item question --summary "..." --field FIELD=VALUE   # answer a person's question: the `human` item an agent's `bb ask` yields (the agent resumes with the answer); one --field per required form field
+blast bb reply t15/question --summary "..."   # only discusses: the asking agent comments, nothing closes
 blast bb retry t15/parser           # re-run a blocked item
 blast bb drop t15/parser --reason "..."       # cancel it and its dependants
 blast set t15 --run paused --reason "..."   # pause: nothing new starts

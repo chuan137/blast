@@ -95,7 +95,7 @@ ROWS = [
      {"state": "open", "result": None, "reply": "t1.9"}),
     ("reply on an open item: more brief", item(), reply(), None, {"reply": "t1.9"}),
     ("reply after a queued one whose run ended", item(reply="t1.7"), reply(), None, {"reply": "t1.9"}),
-    ("reply without ``open`` on a human item (``bb reply --answer``): done", item(**HUMAN), reply(), None,
+    ("reply without ``open`` on a human item (a person's plain reply): done", item(**HUMAN), reply(), None,
      {"state": "done", "reply": "t1.9", "resolved": {**BY_ME, "how": "answered"}}),
     ("comment on a human item", item(**HUMAN), reply(open=True), None, {"comment": "t1.9"}),
     ("comment on a blocked human item lifts the block", item(**{**HUMAN, **BLOCKED}), reply(open=True), None,

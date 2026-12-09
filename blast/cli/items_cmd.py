@@ -17,7 +17,6 @@ from ..core.items import (
     in_comment_turn,
     HUMAN_ROLE,
     ItemRejected,
-    approval_values,
     items_of,
 )
 
@@ -96,15 +95,13 @@ def _person_key(eng: BlastEngine, tid: str, key: Optional[str], cmd: str) -> str
 def cmd_reply(args, eng):
     """Reply to an item (HUMAN_REPLY). On an item that waits for a person (a
     ``human`` item) it discusses (``open``: the agent answers with a comment, nothing changes);
-    otherwise it clears a block, follows up or adds to the brief. ``--answer`` writes a plain
-    reply (not ``open``) that closes a ``human`` item."""
+    otherwise it clears a block, follows up or adds to the brief."""
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
     summary = _summary(_text(args.summary), args.point)
     key = _person_key(eng, tid, words[0] if words else None, "reply")
     author = _author(args, "human")
     eid = eng.reply_task(tid, summary, author=author, refs=_refs(eng, args.ref), item=key,
                          fresh=args.fresh, roles=eng.fleet().role_traits(), via=_via(args, author),
-                         open=False if getattr(args, "answer", False) else None,
                          mode=getattr(args, "mode", None))
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
@@ -133,18 +130,11 @@ def _person_report(args, eng, form: Optional[Dict[str, Any]], note: Optional[str
     it = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     if it is None or it.role != HUMAN_ROLE:
         raise CliError(f"item {key!r} is no question for a person: only a {HUMAN_ROLE!r} item is closed this way")
-    if form is not None and not declined:  # approve: the item's yes/no choice field
-        form = approval_values(it, eng.fleet().templates())
     author = _author(args, "human")
-    default_summary = "Declined" if declined else ("approved" if cmd == "approve" else "resolved")
+    default_summary = "Declined" if declined else "resolved"
     eid = eng.report_item(tid, key, _summary(note or default_summary, what="--note"),
                           roles=_roles(eng), author=author, form=None if declined else form, declined=declined)
     _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
-
-
-def cmd_approve(args, eng):
-    """Sugar: a person answers ``yes`` on an approval card (a REPORT of the human item)."""
-    _person_report(args, eng, {}, None, "approve")
 
 
 def cmd_settle(args, eng):

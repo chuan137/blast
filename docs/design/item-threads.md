@@ -40,7 +40,7 @@ Item replies, comment turns, planner messages and nested item views are implemen
 | Item state | A reply | Next turn |
 |---|---|---|
 | waiting / ready (never ran) | adds to the brief | the first run reads it |
-| `human` item (a question: `blast bb ask` on the item that needs the answer) | discusses: an `open` reply, one headless comment turn from the asking item's session, no state change of its own. A person closes it with a report (the form's Submit, or `blast bb report --item`); `blast bb reply --answer` writes a plain reply that closes it too | a comment turn per reply |
+| `human` item (a question: `blast bb ask` on the item that needs the answer) | discusses: an `open` reply, one headless comment turn from the asking item's session, no state change of its own. A person closes it with a report (the form's Submit, or `blast bb report --item`); `blast bb report --item` is the way to close it | a comment turn per reply |
 | blocked | clears the block | resumes the session |
 | running | queued | starts when the run ends; that run's REPORT does not close the item |
 | done | follow-up: the item reopens | resumes the session; the new REPORT supersedes the old one |

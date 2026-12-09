@@ -682,8 +682,13 @@ def test_task_and_key_forms(run, engine):
     engine.declare_task(None, title="Other", auto=True)          # t2: several open tasks now
     code, _, err = run("bb", "reply", "approve-lru", "--summary", "x")
     assert code == 2 and "several open tasks" in err
-    assert run("bb", "approve", "t1", "approve-lru")[0] == 0       # TASK KEY: a yes on the mounted approval item
-    assert run("bb", "approve", "#1/approve-compact")[0] == 0      # TASK/KEY, any task form
+    assert run("bb", "report", "t1", "--item", "approve-lru", "--summary", "approved", "--field", "approved=yes")[0] == 0
+    assert run("bb", "report", "#1", "--item", "approve-compact", "--summary", "approved", "--field", "approved=yes")[0] == 0
+    for argv in (("approve", "t1", "approve-lru"),                     # bb approve is gone (use bb report)
+                 ("reply", "t1", "x", "--summary", "s", "--answer")):  # so is reply --answer
+        with pytest.raises(SystemExit) as ex:
+            run("bb", *argv)
+        assert ex.value.code == 2
     assert _state(engine, "lru") == _state(engine, "compact") == "ready"
     code, _, err = run("bb", "retry", "t1/lru", "t2/compact")
     assert code == 2 and "names another task" in err

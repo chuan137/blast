@@ -134,6 +134,7 @@ def test_coding_prompts_are_unchanged_from_the_flat_layout():
             continue
         old = subprocess.run(["git", "show", f"{PRE_MIGRATION}:blast/fleets/coding/roles/prompts/{role}.md"],
                              cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        old = old.replace('--blocked --reason "', '--blocked "')  # t46: `bb report --blocked REASON` took over `--blocked --reason`
         assert fleet.roles[role].prompt.strip() == old.strip(), role
 
 

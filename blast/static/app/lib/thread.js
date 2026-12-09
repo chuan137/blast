@@ -235,7 +235,7 @@ export function itemThread(task, key) {
   // values always bind together. Earlier runs that failed (no report or block) are its prior attempts; earlier
   // yielding runs show through their child items; earlier settled runs are messages of the discussion.
   const personReplies = replies.filter(function(r) { return !r.e.agent; });
-  // a question closed by one plain (not open) reply (`blast bb reply --answer`): that is the card's answer, not a comment
+  // a question closed by one plain (not open) reply (`blast bb report`): that is the card's answer, not a comment
   const plainAnswer = human ? personReplies.filter(function(r) { return !r.e.open && !r.reject; }).pop() || null : null;
   const firstReply = personReplies.filter(function(r) { return r !== plainAnswer; })[0] || null;
   const primaryTurn = lastTurn;

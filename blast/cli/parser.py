@@ -10,7 +10,7 @@ from ..core.settings import TIERS
 from .comm import cmd_ls, cmd_show, cmd_watch
 from .common import CLOSED
 from .hooks import hook_copilot_session_start, hook_session_start
-from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_approve, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reject, cmd_reply, cmd_retry, cmd_settle
+from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reject, cmd_reply, cmd_retry, cmd_settle
 from .misc import cmd_mem_query, cmd_mem_replace, cmd_mem_retire, cmd_mem_stale, cmd_ref, cmd_setup_claude, cmd_test_run
 from .project import cmd_project_add_repo, cmd_project_add_root, cmd_project_init, cmd_project_ls, cmd_project_show
 from .report import cmd_ask, cmd_declare, cmd_report, cmd_resolve, cmd_yield
@@ -191,7 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
 
     sp = bb.add_parser("reply", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb reply [TASK] [KEY] --summary TITLE [--point TEXT] [--fresh] [--answer]",
+                       usage="blast bb reply [TASK] [KEY] --summary TITLE [--point TEXT] [--fresh]",
                        help="reply to an item: discuss one that waits for you, clear a block, follow up",
                        description="Reply to an item in any open state. On an item that waits for you (it asked "
                                    "a question, reported and waits for approval, or is a human item) the reply "
@@ -208,8 +208,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--fresh", action="store_true", help="start a new session instead of resuming the item's")
     sp.add_argument("--mode", choices=["comment", "reject"],
                     help="comment: discuss, change nothing; reject: refuse (blocks a human item or an item awaiting approval)")
-    sp.add_argument("--answer", action="store_true",
-                    help="answer a human item without discussing (prefer blast bb report --item KEY --summary)")
     sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
     sp.set_defaults(fn=cmd_reply)
 
@@ -223,13 +221,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
     sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session)")
     sp.set_defaults(fn=cmd_msg)
-
-    sp = bb.add_parser("approve", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb approve [TASK] [KEY]", help="approve an item waiting for approval",
-                       description="Answer `yes` on an approval card (a REPORT of the human item); without KEY, the task's only item "
-                                   "waiting on a person.\n\n" + ITEM_ARGS_RULE)
-    person_opts(sp, "[TASK] [KEY], or TASK/KEY")
-    sp.set_defaults(fn=cmd_approve)
 
     sp = bb.add_parser("settle", parents=[common], formatter_class=item_cmds,
                        usage="blast bb settle [TASK] [KEY] [--decline] [--note TEXT]",

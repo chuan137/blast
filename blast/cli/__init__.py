@@ -19,7 +19,6 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb reply    [TASK] [KEY] --summary TITLE [--point ...]  reply to an item (discuss one that waits for you;
                                                            otherwise unblock, follow up)
     blast bb settle   [TASK] [KEY] [--note TEXT]           alias: bb report on the human item you answer
-    blast bb approve  [TASK] [KEY]                         alias: bb report answering yes on an approval card
     blast bb reject   [TASK] [KEY] --reason ...            alias: bb reply --mode reject (it becomes blocked)
     blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..] [--group G]
     blast bb drop     [TASK] KEY.. --summary TITLE [--point ..]  cancel items and their dependants
@@ -93,7 +92,7 @@ from .views import _env_item, _on_person, next_step  # noqa: F401  (_on_person r
 # Commands a person (or their interactive session) uses to change a task's plan or close it.
 # An agent the scheduler runs ($BLAST_ITEM set) changes the plan only through its REPORT, so only
 # a director decides what runs next and when the task ends.
-PEOPLE_COMMANDS = ("add", "approve", "settle", "reject", "reply", "drop", "retry",
+PEOPLE_COMMANDS = ("add", "settle", "reject", "reply", "drop", "retry",
                    "resolve", "merged")
 
 

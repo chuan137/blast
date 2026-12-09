@@ -163,7 +163,7 @@ write path. A write that the table refuses raises `ItemRejected`, as the guards 
 | reply | `done` | `state: open`, `result: null`, `reply` (follow-up) |
 | reply | `open` | `reply` (more brief) |
 | reply, `fresh` | as above | also `session: null` |
-| reply without `open` (`blast bb reply --answer`) | `human` item | `state: done`, `reply`, `resolved` (`answered`) |
+| reply without `open` (`blast bb report`) | `human` item | `state: done`, `reply`, `resolved` (`answered`) |
 | reply (`open`, a comment) | any but `dropped`, a done `human` item | `comment`; on a blocked `human` item also `state: open`, `block: null` |
 | reply (`reject`) | a `human` item | nothing: the BLOCKED written with it moves the item |
 | RETRY | `blocked` | `state: open`, `block: null`, `attempts: 0`; `reply` stays; a `human` item: `comment_seen: null` |
