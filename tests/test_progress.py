@@ -65,6 +65,31 @@ def test_a_tick_writes_a_structured_note_and_skips_when_nothing_is_new(engine, t
     assert [e["action"] for e in state["entries"] if e.get("item") == "k"].count("PROGRESS") == 1
 
 
+def test_read_only_progress_and_late_error_are_visible_in_titles(engine, tmp_path):
+    tid, rid = _setup(engine)
+    sc = _sidecar(engine, tmp_path, tid, rid)
+    tr = _tr(tmp_path)
+    tr.write_text(json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "thinking", "thinking": "private text"},
+        {"type": "text", "text": "定位检查点的生成位置"},
+        {"type": "tool_use", "id": "g1", "name": "Grep", "input": {"pattern": "progress_run"}},
+    ]}}) + "\n")
+    assert sc.tick(3)
+    note = _notes(engine, tid)[0]["summary"]
+    assert "定位检查点的生成位置" in note["title"] and "Grep progress_run" in note["title"]
+    assert "private text" not in str(note)
+
+    with tr.open("a") as f:
+        f.write(json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "g1", "is_error": True, "content": "raw result"},
+        ]}}) + "\n")
+    assert sc.tick(6)
+    note = _notes(engine, tid)[1]["summary"]
+    assert "工具报错 · Grep progress_run" in note["title"]
+    assert "raw result" not in str(note) and "定位检查点" not in str(note)
+    assert not sc.tick(9)
+
+
 def test_a_run_gets_at_most_the_limit_of_notes(engine, tmp_path):
     tid, rid = _setup(engine)
     sc = _sidecar(engine, tmp_path, tid, rid)

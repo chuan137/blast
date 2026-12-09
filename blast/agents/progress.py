@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import threading
+from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -67,8 +68,16 @@ class Digest:
         self.new = 0  # since the last note
         self.files: List[str] = []
         self.tests: Optional[str] = None
-        self.current: Optional[str] = None
+        self.recent: deque[str] = deque(maxlen=4)
+        self.pending: Dict[str, str] = {}
         self.said: Optional[str] = None
+
+    def _record(self, activity: str) -> None:
+        activity = " ".join(activity.split())
+        if len(activity) > 160:
+            activity = activity[:159] + "…"
+        if not self.recent or activity != self.recent[-1]:
+            self.recent.append(activity)
 
     def feed(self, path: Path) -> None:
         with open(path, "rb") as f:
@@ -82,15 +91,24 @@ class Digest:
             except ValueError:
                 continue
             msg = rec.get("message") if isinstance(rec, dict) else None
-            if rec.get("type") != "assistant" or not isinstance(msg, dict) or not isinstance(msg.get("content"), list):
+            if not isinstance(msg, dict) or not isinstance(msg.get("content"), list):
                 continue
             for blk in msg["content"]:
                 if not isinstance(blk, dict):
                     continue
-                if blk.get("type") == "text" and str(blk.get("text") or "").strip():
-                    self.said = " ".join(str(blk["text"]).split())
-                elif blk.get("type") == "tool_use":
-                    self._tool(str(blk.get("name") or ""), blk.get("input") or {})
+                kind = blk.get("type")
+                if rec.get("type") == "user" and kind == "tool_result":
+                    action = self.pending.pop(blk.get("tool_use_id"), None)
+                    if action:
+                        status = "工具报错" if blk.get("is_error") else "工具已返回"
+                        self._record(f"{status} · {action}")
+                elif rec.get("type") == "assistant":
+                    if kind == "text" and str(blk.get("text") or "").strip():
+                        self.said = " ".join(str(blk["text"]).split())
+                    elif kind == "tool_use" and isinstance(blk.get("input"), dict):
+                        self._tool(str(blk.get("name") or ""), blk["input"])
+                        if blk.get("id"):
+                            self.pending[blk["id"]] = self.recent[-1]
 
     def _tool(self, name: str, inp: Dict[str, Any]) -> None:
         self.steps += 1
@@ -99,28 +117,41 @@ class Digest:
         if name in _EDIT_TOOLS and isinstance(path, str):
             if path not in self.files:
                 self.files.append(path)
-            self.current = f"{name} {os.path.basename(path)}"
-        elif name == "Bash":
+        if name == "Bash":
             cmd = " ".join(str(inp.get("command") or "").split())
             if _TEST_RE.search(cmd):
                 self.tests = cmd
-            self.current = "Bash: " + cmd
+            detail = inp.get("description") or cmd
+        elif name in {"Grep", "Glob"}:
+            detail = " ".join(str(v) for v in (inp.get("pattern"), path) if v)
         else:
-            self.current = name + (f" {os.path.basename(path)}" if isinstance(path, str) else "")
+            detail = inp.get("description") or path or ""
+        self._record(f"{name} {detail}")
 
     def summary(self, n: int, minutes: float) -> Dict[str, Any]:
         def cut(s: str, k: int = 280) -> str:
             return s if len(s) <= k else s[:k - 1] + "…"
         shown = [os.path.basename(p) for p in self.files[:_FILES_SHOWN]]
         more = len(self.files) - len(shown)
-        points = [f"进展:已执行 {self.steps} 个工具步骤(自上次 {self.new} 个)"
-                  + (f";最近说明:{cut(self.said, 200)}" if self.said else "")]
-        points.append("当前步骤:" + cut(self.current or "(无)"))
-        points.append("改动文件:" + (", ".join(shown) + (f" 等 {len(self.files)} 个" if more > 0 else "")
-                                      if shown else "尚无"))
-        points.append("测试:" + (f"最近一次运行 `{cut(self.tests, 200)}`" if self.tests else "尚未运行"))
-        return {"title": f"运行中检查点 {n}(约 {round(minutes)} 分钟):{self.steps} 步,{len(self.files)} 个文件被改动"[:160],
-                "points": points}
+        latest = self.recent[-1] if self.recent else self.said or ""
+        headline = latest
+        if self.said and self.recent:
+            headline = f"{cut(self.said, 55)} · {latest}"
+        points = []
+        if self.said:
+            points.append(f"Agent 说明：{cut(self.said, 200)}")
+        if self.recent:
+            points.append(f"当前步骤（最近记录）：{latest}")
+        if len(self.recent) > 1:
+            points.append("本次近期活动：" + " → ".join(cut(action, 65) for action in self.recent))
+        points.append(f"工具调用：本次 {self.new}，累计 {self.steps}")
+        if shown:
+            points.append("调用编辑工具的文件：" + ", ".join(shown) + (f" 等 {len(self.files)} 个" if more else ""))
+        if self.tests:
+            points.append(f"最近测试命令：{cut(self.tests, 200)}")
+        return {"title": cut(f"运行中检查点 {n}（约 {round(minutes)} 分钟）· {headline}", 160),
+                "points": [cut(point, 300) for point in points]}
+
 
 
 class Sidecar:
@@ -167,12 +198,14 @@ class Sidecar:
         if path is None:
             return False
         self._digest.feed(path)
-        if self._digest.new == 0:
+        if not self._digest.recent and not self._digest.said:
             return False
         eid = self.eng.progress_run(self.task, self.started, self._digest.summary(self.written + 1, minutes),
                                     author=self.author, item=self.item)
         if eid is None:
             return False
         self.written += 1
+        self._digest.recent.clear()
+        self._digest.said = None
         self._digest.new = 0
         return True
