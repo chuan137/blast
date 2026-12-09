@@ -30,6 +30,7 @@
   <link rel="modulepreload" href="/static/app/settings-page.js">
   <link rel="modulepreload" href="/static/app/memory-panel.js">
   <link rel="modulepreload" href="/static/app/backlog.js">
+  <link rel="modulepreload" href="/static/app/side-view.js">
   <link rel="modulepreload" href="/static/app/blocks.js">
   <link rel="modulepreload" href="/static/app/chrome.js">
   <link rel="modulepreload" href="/static/app/composer.js">
@@ -1106,6 +1107,10 @@
     body.item-open #task-title-text:hover { text-decoration: underline; text-underline-offset: 3px; }
     .th-crumb-sep { color: var(--text-faint); }
     .th-crumb-item { font-size: 15px; font-weight: 600; color: var(--text-main); min-width: 0; max-width: clamp(160px, 44cqw, 520px); }
+    .side-btn, .side-link, .side-mode, .side-chip, .side-promote button, .dv-side { font-size: 12px; color: var(--text-sub); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 1px 8px; background: transparent; cursor: pointer; }
+    .side-btn:hover, .side-link:hover, .side-chip:hover, .side-promote button:hover, .dv-side:hover, .side-mode.is-active { color: var(--text-main); background: var(--bg-hover, rgba(127,127,127,.12)); }
+    .side-link { display: block; margin: 6px auto; border: 0; } .side-lead { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+    .side-promote { display: flex; gap: 6px; margin-top: 6px; } .side-busy { padding: 8px 16px; color: var(--text-faint); font-size: 13px; } .side-busy.is-err { color: var(--danger, #d44); }
     .th-back { margin-left: auto; flex-shrink: 0; font-size: 13px; color: var(--text-faint); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
     .th-back:hover { color: var(--text-main); }
     .th-back .kbd, .item-crumb .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; border: 1px solid var(--border-medium); border-radius: 4px; padding: 0 4px; }
@@ -1844,6 +1849,7 @@
           <!-- the open item (#<task>/<item>): " / Item title  ← Back to timeline" -->
           <span id="item-crumb" class="item-crumb hidden"></span>
         </div>
+        <button id="side-btn" type="button" class="side-btn hidden" onclick="openSide({ kind: 'task' })" title="Ask a read-only side question about this task">? Side</button>
         <div id="task-lifecycle-actions" class="task-bar-actions"></div>
         <h2 id="settings-title" class="bar-title flex-1 hidden">Settings</h2>
 
@@ -1899,6 +1905,7 @@
             </div>
           </div>
           <div id="view-thread"></div>
+          <div id="side-link"></div>
           <div id="view-timeline" class="hidden"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
           <div id="view-backlog" class="hidden"></div>
@@ -2484,11 +2491,30 @@
       btn.setAttribute('aria-expanded', 'false');
     }
 
+    // Side Thread (app/side-view.js): drawn in #view-item / #item-dock; the page only supplies the project's calls
+    var sideOpen = false;
+    function loadSideTurns() { return window.blastUI.side.loadTurns(currentProjectId, currentTaskId).then(renderActiveView); }
+    function openSide(target) { window.blastUI.side.target = target; sideOpen = true; renderActiveView(); }
+    function closeSide() { sideOpen = false; renderActiveView(); }
+    function renderSideView() {
+      var ui = window.blastUI, s = ui.side, tid = currentTaskId;
+      var ask = function(q, mode) { return s.ask({ project: currentProjectId, task: tid, question: q, mode: mode || s.mode, redraw: renderSideView }); };
+      ui.renderItemCrumb(document.getElementById('item-crumb'), { title: 'Side · ' + s.label(s.target), onBack: closeSide });
+      document.getElementById('item-dock').classList.remove('hidden');
+      ui.renderSide(document.getElementById('view-item'), document.getElementById('item-dock'), { task: tid, ctx: {
+        copyText: copyText, ask: ask, setMode: function(m) { s.mode = m; renderSideView(); },
+        sendPlanner: function(text) { return sendPlannerMessage(tid, 'send', text); },
+        replyItem: function(key, text) { return itemComposerAction(tid, key, 'reply', text); } } });
+    }
+
     function renderActiveView() {
       var itask = currentItemKey ? TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) : null;
       var itemOpen = !!(itask && isPlanTask(itask) && itemByKey(itask, currentItemKey));
       if (!itemOpen) currentItemKey = null;
-      syncItemMode(itemOpen);
+      if (currentTaskId && window.blastUI.side.key !== currentProjectId + '/' + currentTaskId) { sideOpen = false; loadSideTurns(); }
+      document.getElementById('side-btn').classList.toggle('hidden', !currentTaskId || currentViewMode !== 'THREAD' && !sideOpen);
+      syncItemMode(itemOpen || sideOpen);
+      if (sideOpen) { renderSideView(); return; }
       if (itemOpen) { renderItemView(itask); syncJumpLatest(); return; }
       if (currentViewMode === 'THREAD') { renderThread(); renderTaskDock(); }
       else if (currentViewMode === 'TIMELINE') renderTimeline();
@@ -2496,6 +2522,7 @@
       else if (currentViewMode === 'SETTINGS') renderSettings();
       else if (currentViewMode === 'BACKLOG') renderBacklog();
       else if (currentViewMode === 'INBOX') renderInbox();
+      window.blastUI.renderSideLink(document.getElementById('side-link'), { n: currentViewMode === 'THREAD' ? window.blastUI.side.turns.length : 0, onOpen: function() { openSide(window.blastUI.side.target); } });
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (inspectedItemKey && (!task || !itemByKey(task, inspectedItemKey))) inspectedItemKey = null;
       renderRightPanel(task, inspectedItemKey, null);
@@ -2571,6 +2598,7 @@
       selectItem: function(k) { selectStreamItem(k); },
       mentionItem: function(k) { mentionItem(k); },
       configTask: function(change) { return configTask(change); },
+      openSide: function(t) { openSide(t); },
     };
 
     function drawStream(container, task, blocks) {
@@ -2937,6 +2965,7 @@
     function openItem(key, opts) {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
+      sideOpen = false;
       focusComposerOnce = !!(opts && opts.focus);
       var root = branchRoot(task, key), id = task.id + '/' + root;
       var child = (opts && opts.child) || (root !== key && !(opts && opts.turn) ? key : null);
@@ -3114,6 +3143,7 @@
       copyText: function(t) { copyText(t); },
       retryComment: function(k) { return itemComposerAction(currentTaskId, k || currentItemKey, 'retry_comment', ''); },
       replyTo: replyTo,
+      openSide: function(t) { openSide(t); },
       mentionItem: mentionItem,
       selectCard: selectCard,
       focusComposer: function() { var box = document.querySelector('#item-dock textarea'); if (box) box.focus(); },
@@ -3207,6 +3237,7 @@
         if (ch.source && !run) fetchChanges(task.id, ch.source);
         window.blastUI.renderChanges(document.getElementById('right-changes'), {
           data: ch.source ? run : ch.total, items: diffItems(task, ch, run), source: ch.source,
+          onSide: function(path) { openSide({ kind: 'diff', path: path }); },
           focus: ch.focus, taskId: task.id, sub: document.getElementById('inspector-sub-changes'),
           onPick: function(src) { ch.source = src; ch.focus = { path: '', seq: ch.focus.seq }; syncRoute(); renderActiveView(); },
           onFocus: function(path) { if (ch.focus.path !== path) { ch.focus = { path: path, seq: ch.focus.seq }; syncRoute(); } } });
