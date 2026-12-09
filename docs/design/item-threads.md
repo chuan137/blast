@@ -1,6 +1,10 @@
 # Item threads: reply to any item, a thread view, a session later
 
-Status: phases 1, 2 and 3 are built, and the task-level message to the planner is live; phase 4 is not started. Follows [work-items.md](work-items.md) (*People*). The design mocks (v1 to v4) were removed once the page was built; the dashboard under `blast/static` is the reference. Item state now lives on the board as `ITEM_UPDATED` events ([item-state.md](item-state.md)), so the "derived state" rules below describe what that state means, not how it is computed. Later changes: the main timeline shows one plain line per item (so the "main timeline: unchanged" and inline quick reply notes below are stale), and the thread view also has a "Reply & resolve" button.
+**[PARTIAL]**（回复与子线程已实现，交互终端和会话租约尚未实现。）
+
+代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/static/app/item-view.js](../../blast/static/app/item-view.js)。
+
+Item replies, comment turns, planner messages and nested item views are implemented. Session leases and the interactive terminal remain planned. [Item state](item-state.md) defines persisted transitions. [The dashboard contract](work-item-ui-unification.md) defines current card placement.
 
 > **状态说明（t111）**：continuation 除 `HUMAN_REPLY`、`YIELD` 外还有 `handoff`（review fail 后 resume implementer，`runner.py:384`），见 [form-role-fields.md](form-role-fields.md)。
 
@@ -20,6 +24,8 @@ Status: phases 1, 2 and 3 are built, and the task-level message to the planner i
 
 ## Terms
 
+**[DONE]**
+
 | Term | Meaning |
 |---|---|
 | thread | the item's records: ITEM, AGENT_STARTED / AGENT_FINISHED, REPORT, BLOCKED, HUMAN_REPLY, RETRY, DROP (all carry the item key) |
@@ -28,6 +34,8 @@ Status: phases 1, 2 and 3 are built, and the task-level message to the planner i
 | pending reply | a reply with no AGENT_STARTED of the item after it |
 
 ## Reply semantics
+
+**[DONE]**
 
 | Item state | A reply | Next turn |
 |---|---|---|
@@ -46,6 +54,8 @@ Status: phases 1, 2 and 3 are built, and the task-level message to the planner i
 
 ## What is left out, on purpose
 
+**[PARTIAL]**（已能复制恢复命令，终端接管仍是规划。）
+
 | Not now | Instead | Later, if needed |
 |---|---|---|
 | `interrupt` on a running item | replies queue | stop the run, then start the reply turn |
@@ -59,6 +69,8 @@ Status: phases 1, 2 and 3 are built, and the task-level message to the planner i
 
 ## Board records
 
+**[DONE]**
+
 | Record | Change |
 |---|---|
 | HUMAN_REPLY | allowed on blocked, done, running, waiting and ready items too. New field `fresh`. `refs` is filled from the text's tokens, after the caller's refs: `@item` is stored as `"@KEY"` when KEY is an item of the task (otherwise ignored), `[[ref]]` as its inner text. |
@@ -68,27 +80,13 @@ Nothing else changes. RETRY stays for the CLI and the planner; the dashboard sto
 
 ## Derived state (core/items.py)
 
-All by board position, no timestamps:
+**[DONE]**
 
-- `pending(key)`: the last accepting HUMAN_REPLY on `key` is after the last AGENT_STARTED of `key`.
-- `queued(key)`: the last reply was written while a run of `key` was open: the item's last
-  AGENT_STARTED is before the reply, and that run's AGENT_FINISHED is not.
-- **done**: a REPORT after the last reply, and no queued reply. (`human` items: unchanged.)
-- **blocked**: the last BLOCKED is after the last RETRY and after the last reply, and no queued reply.
-- Otherwise as today: running, ready or waiting (waiting if dependencies or a hold keep it
-  back). A reply after the REPORT or BLOCKED of a done or blocked item makes it ready.
-
-Why both conditions: a reply written while a run is going sits before that run's REPORT. Without
-"no queued reply", the REPORT would close the item and swallow the queued reply.
-
-Why queued and not pending: the `/blast` session and the CLI write `bb report` and `--blocked` with no
-AGENT_STARTED. With "no pending reply", a reply followed by such a REPORT would leave the item open for
-good. So a REPORT or BLOCKED written outside a run settles the reply before it; only a reply queued
-during a run holds the item open against that run's outcome.
-
-`hooks.item_owed` reads this state and needs no change either.
+见 [已落盘的状态转换与队列回复](item-state.md#transitions)。
 
 ## Reply turns (runner, prompting)
+
+**[DONE]**
 
 - `item_work` hands the run `reply`, (`pending_reply` and `open_reply`). It carries the reply
   and the earlier unsettled replies written since the item's last run (at most 5). A
@@ -114,6 +112,8 @@ during a run holds the item open against that run's outcome.
 
 ### Continuation turns (yield return, reply, wake)
 
+**[DONE]**
+
 A reply turn is one kind of continuation turn. The others: the resume after a `blast bb yield`
 (the item's stored `yielding` is set and its children have settled: item-state.md) and a
 director's wake. One pipeline handles them, so inputs that arrive together are all delivered:
@@ -135,6 +135,8 @@ director's wake. One pipeline handles them, so inputs that arrive together are a
 
 ## Failed runs
 
+**[DONE]**
+
 Unchanged behaviour, shown as a thread. A run that ends without REPORT or BLOCKED (error, timeout,
 crash) is a turn in the thread with its outcome and output, not a hidden "attempt".
 
@@ -148,45 +150,13 @@ crash) is a turn in the thread with its outcome and output, not a hidden "attemp
 
 ## Dashboard
 
-**Phase 2, v4: the thread view.** Opening an item (from its "N messages" link, or the "Needs you" banner)
-switches the center to that item; Esc goes back.
+**[DONE]**
 
-- Center: the item header (state, turns, cost, session), the brief, then the thread: turns
-  (older ones folded to one line), replies with their quotes, a divider per resumed session.
-  The composer is docked at the bottom: quote chip, `@` / `#` / `[[` completion, and the buttons the
-  state allows: Reply, Start fresh, Open session (copies the command), Drop.
-- Right: a Timeline tab (the main timeline compact, click to switch) next to Files, plus artifacts.
-  Select text in a ref, then "Quote in reply". The tab, top to bottom:
-  - A summary strip `.rt-summary`: `6/6 done · $5.62 · 14m` (done/total, spend and run time only when
-    > 0; no diff stats; absent without work items).
-  - One row per item: marker, title, role, time; the result preview (or, for an item not yet done, its
-    acceptance line); then only what exists: **form chips** (`verdict: pass`, short single-line values
-    reusing `formTone`), **long-field pills** (`findings ▸`/`▾`: click expands the Markdown inside the row,
-    state persisted under `rt-form:<task>:<item>:<field>`), a muted `owes: verdict` for an unfinished agent
-    item's unfilled fields, and a facts line `.rt-facts` (duration, cost, short model, `N turns` when > 1,
-    `N replies` when > 0, `after p2` while waiting). An item with none of these shows no empty chip or line.
-    The open item is the highlighted row with a left accent bar; there is no separate "open" line.
-    Rows carry no diff pill: diffs live in the centre panel and the Changes tab.
-  - Artifacts, never `*.diff`, each naming its source item (`p1`, `review-2/suite`) at the right; the
-    full path, turn and item title are the tooltip. `.log` and handoff `.md` files carry a small kind tag.
-    On the main timeline there is one "Artifacts" section; with an item open it splits into "This item"
-    (always open) and a collapsible "Other task artifacts" (collapsed while This item has files, open
-    otherwise; the toggle persists under `rt-other:<task>:<item>`).
-  The page has no Refs tab: changes open from a turn's "Changes" link and the Changes tab.
-- Main timeline (no item open): unchanged, plus a "Needs you" banner, a "N messages" link on each
-  item, and a reply (not a RETRY) from a blocked item's box. A BLOCKED cleared by a reply is no longer
-  shown as current. The docked `#item-dock` holds the task composer ("Message planner…", same `@` / `#` / `[[`
-  completion, Send) and the Auto play/pause control; a message becomes a HUMAN_REPLY on the `planner` item.
-- `#` completes the task's board record ids (for example `t1.15`).
-- Approve and Reject stay in the composer for `human` items and items waiting for approval.
-- Completion needs no endpoint: the task's items and refs are already in the page's data.
-- Built as the first Preact view; it replaces `storyItems` / `renderStoryBlock` / `renderPriorBlock`
-  only inside the thread view; the main timeline keeps its renderer until later.
-
-**Phase 3, v3: inline quick reply.** On the main timeline, "↩ Reply" opens a one-line composer under
-the item, and its last messages show indented. It reuses the phase 2 composer and data.
+见 [工作项卡片与线程页面，含回复目标和右栏选择](work-item-ui-unification.md)。
 
 ## Plan
+
+**[PARTIAL]**（前三阶段已落地，Phase 4 的终端租约与 Web 终端待实现。）
 
 **Phase 1: backend (two commits, no UI change).**
 
@@ -224,18 +194,18 @@ shows "queued · runs after this turn" inline and in the thread view; and "Open 
 dispatched from script, not a hand). The phase 2 note about those two being unchecked no longer holds.
 `test_dashboard_js.py` and `tests/integration/js/` cover the gating, the messages and the request.
 
-**Phase 4: interactive session.** SESSION_OPENED / SESSION_CLOSED as a lease (the item counts as running),
+**[TODO] Phase 4: interactive session.** SESSION_OPENED / SESSION_CLOSED as a lease (the item counts as running),
 stale leases closed on server start, `blast session <task>/<item>`, then a web terminal (pty + SSE +
 xterm.js, loopback and token only), and "Summarize to the board" when a session ends without a REPORT.
 
 ## Later: the planner plans child threads
 
-A thread is a sequence of turns on one item. The same shape can come from the planner: an item whose
-thread is opened by the planner rather than by a failure or a person, for example a fan-out where one item
-gets several child threads (one per variant or per shard), each its own turns and replies, and the item's
-REPORT merges them. Not in phases 1 to 4. The phase 1 rules are kept open for it: a thread is keyed by its
-item, turns resume a session per thread, and nothing assumes one thread per item in the UI's data.
+**[DONE]**
+
+Planner-created role-less containers and nested steps are implemented. The container closes on a terminal branch return. See [branch routing](branch-routing-and-waterfall.md#subthread-lifecycle). The proposed independent session lease remains under Phase 4.
 
 ## Open questions
 
-- Follow-ups on closed tasks: worth a REOPENED record, or start a new task that cites the old one?
+**[DONE]**
+
+A reply to a closed task is rejected. A person can reopen the task through its run setting or create a new task citing it.

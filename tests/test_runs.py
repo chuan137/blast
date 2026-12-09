@@ -990,8 +990,11 @@ def test_last_session_without_an_item_passes_over_comment_turns(engine):
     entries = _state(engine, tid)["entries"]
     assert last_session(entries, "planner", "/repo") == ("s-p", 1)               # the role's next run
     assert last_session(entries, "planner", "/repo", item="q", failed=True) is None   # nor an item's
-    from blast.agents.runs import last_comment_session
-    assert last_comment_session(entries, "planner", "/repo", "q") == ("s-new", 1)
+
+
+def test_the_comment_only_session_lookup_is_gone():
+    import blast.agents.runs as runs
+    assert not hasattr(runs, "last_comment_session")
 
 
 def _persons_question(engine, cwd):
@@ -1020,22 +1023,21 @@ def test_a_persons_question_starts_fresh_then_resumes_its_own_session(tmp_path, 
     work = comment_work(_state(engine, tid), "q")
     fail = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
                             _planner("import sys; sys.exit(1)", seen))
-    assert fail["outcome"] == "error" and fail["resumed"] is True and seen[1].session_id == seen[0].session_id
+    assert fail["outcome"] == "error" and fail["resumed"] is False and seen[1].resume is False
     engine.retry_comment_turn(tid, "q")
     second = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),
                               _planner(COMMENT_OK, seen))
-    assert second["resumed"] is True and seen[2].session_id == seen[0].session_id  # a failed turn's session
+    assert second["resumed"] is False and seen[2].resume is False  # a comment turn's session is never resumed
+    assert seen[2].session_id != seen[0].session_id
 
 
 def test_a_persons_question_does_not_resume_a_turn_that_started_no_process(tmp_path, engine, project_root):
-    from blast.agents.runs import last_comment_session
     cwd = str(project_root.resolve())
     tid, _, work = _persons_question(engine, cwd)
     s = engine.claim_run(tid, "planner", lambda t, ts: {"pid": None, "session_id": "never",
                                                         "work": {"kind": "comment", "reply": "x"}},
                          timeout=60, cwd=cwd, validate=lambda t: True, item="q")
     engine.finish_run(tid, s["id"], "error", data={"subtype": "spawn_failed"})
-    assert last_comment_session(_state(engine, tid)["entries"], "planner", cwd, "q") is None
     engine.retry_comment_turn(tid, "q")
     seen = []
     out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"),

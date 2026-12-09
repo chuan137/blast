@@ -172,6 +172,17 @@ def _project_fleet(project: Project) -> FleetDef:
     return load_project_fleet(home, project=project)
 
 
+def _closing(records: Sequence[Mapping[str, Any]]) -> bool:
+    """A close request (HUMAN_REPLY ``side: close``) is out; no close REPORT or RESOLVE_TASK followed it."""
+    out = False
+    for r in records:
+        if r.get("side") == "close" and r.get("action") == "HUMAN_REPLY":
+            out = True
+        elif r.get("action") == "RESOLVE_TASK" or (r.get("action") == "REPORT" and r.get("close")):
+            out = False
+    return out
+
+
 def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
     """The tasks of ``replay_blackboard`` and the refs their entries cite (what files can be opened)."""
     fleet = _project_fleet(project)
@@ -217,6 +228,7 @@ def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
         t["number"] = task_number(t["id"])
         t["label"] = task_label(t["id"])
         messages = t.pop("messages")
+        t["closing"] = t["run"] != "closed" and _closing(messages)  # a close request is out, unanswered
         t["turns"] = [{"turn": 1, "entries": messages}] if messages else []  # one group: no record carries a turn
         t["total_turns"] = len(t["turns"])
         t["total_entries"] = len(messages)

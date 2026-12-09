@@ -1727,8 +1727,8 @@ console.log(JSON.stringify({ dirtyWt, cleanWt, mergedWt, nonWtClean, nonWtDirty,
     assert res["dirtyWt"]["canCommit"] is True and res["dirtyWt"]["canMerge"] is True and res["dirtyWt"]["primaryAct"] == "merge"
     assert res["dirtyWt"]["review"]["label"] == "review: pass"
     assert res["cleanWt"]["canCommit"] is False and res["cleanWt"]["canMerge"] is True and res["cleanWt"]["primaryAct"] == "merge"
-    assert res["mergedWt"]["canCommit"] is False and res["mergedWt"]["canMerge"] is False and res["mergedWt"]["primaryAct"] == "close"
-    assert res["nonWtClean"]["filesCount"] == "1 file" and res["nonWtClean"]["canCommit"] is False and res["nonWtClean"]["primaryAct"] == "close"
+    assert res["mergedWt"]["canCommit"] is False and res["mergedWt"]["canMerge"] is False and res["mergedWt"]["primaryAct"] == ""
+    assert res["nonWtClean"]["filesCount"] == "1 file" and res["nonWtClean"]["canCommit"] is False and res["nonWtClean"]["primaryAct"] == ""
     assert res["nonWtDirty"]["filesCount"] == "1 file" and res["nonWtDirty"]["canCommit"] is True and res["nonWtDirty"]["primaryAct"] == "commit"
     assert res["closedTitle"] == "Default declare to draft."
     assert res["recordedBase"]["headline"] == "Merged into main" and res["recordedBase"]["base"] == "main"
@@ -1757,14 +1757,13 @@ console.log(JSON.stringify({
   runningMerged: showChangesCard(t({ run: 'running', merge: { commit: 'abc1234' }, items: [{ key: 'a', state: 'running' }] }), null),
   closedNone: showChangesCard(t({ run: 'closed' }), { source: 'none', files: [] }),
   drained: showChangesCard(t({ run: 'running', drained_waiting: true }), clean),
-  closedDrained: showChangesCard(t({ run: 'closed', drained_waiting: true }), clean),
 }));
 """)
-    assert res["closedLive"] and res["pausedAhead"] and res["runningLive"] and res["drained"]
+    assert res["closedLive"] and res["pausedAhead"] and res["runningLive"]
     assert res["commitSource"] and res["closedMerged"]
     assert not (res["runningMerged"] or res["closedNone"])
     assert not (res["itemRunning"] or res["plannerRunning"] or res["cleanNonDrained"] or res["noFiles"]
-                or res["noTotal"] or res["closedDrained"])
+                or res["noTotal"] or res["drained"])
 
 
 def test_closing_result_gives_every_closed_task_exactly_one_card():
@@ -2002,7 +2001,7 @@ console.log(JSON.stringify({ out, toasts }));
     out = res["out"]
     for name in ("planner", "noCap"):
         [(url, body)] = out[name]
-        assert url == "/api/tasks/message"
+        assert url == "/api/tasks/message" and body["side"] == "close"
         assert body["text"]["title"] == "Close this task as RESOLVED"
         assert "blast:close-summary" in " ".join(body["text"]["points"])
         assert all(len(p) <= 300 for p in body["text"]["points"])
@@ -2012,29 +2011,22 @@ console.log(JSON.stringify({ out, toasts }));
     assert "without a whole-task summary" in res["toasts"][-1]
 
 
-def test_close_pending_until_the_planner_answers_and_the_result_shows_its_close_report():
+def test_result_card_shows_its_close_report_with_the_real_author_and_kind():
     res = _node_json(r"""
 const e = (seq, action, o) => ({ id: 't1.' + seq, seq, timestamp: seq, kind: 'msg', action, ...o });
 const S = title => ({ title, points: [] });
 const items = [{ key: 'planner', role: 'planner', state: 'done' }, { key: 'impl', role: 'implementer', state: 'done' }];
-const work = e(1, 'REPORT', { item: 'impl', summary: S('Last step only.') });
-const asked = e(2, 'HUMAN_REPLY', { item: 'planner', summary: CLOSE_REQUEST });
-const task = (entries, o) => ({ id: 't1', run: 'running', scheduler: true, items, turns: [{ entries }], events: [], runs: [], ...o });
-const reply = e(3, 'REPORT', { item: 'planner', summary: S('Cannot close: tests fail.') });
-const close = e(3, 'REPORT', { item: 'planner', close: true, summary: S('Whole task shipped.') });
-const closed = task([work, asked, close, e(4, 'RESOLVE_TASK', { outcome: 'RESOLVED', summary: S('Whole task shipped.'),
-  refs: [{ type: 'record', value: 't1.3' }] })], { run: 'closed', outcome: 'RESOLVED' });
-console.log(JSON.stringify({
-  before: closePending(task([work])),
-  asked: closePending(task([work, asked])),
-  declined: closePending(task([work, asked, reply])),
-  otherMessage: closePending(task([work, asked, e(3, 'HUMAN_REPLY', { item: 'planner', summary: S('wait') })])),
-  paused: closePending(task([work, asked], { run: 'paused' })),
-  waiting: closePending(task([work, asked], { items: [...items, { key: 'q', role: 'human', state: 'ready', waits_for: 'answer' }] })),
-  closed: closePending(closed),
-  title: renderResultCard(closed, storyItems(closed), null).out.model.title,
-}));
+const work = e(1, 'REPORT', { item: 'impl', author: 'claude-implementer', summary: S('Last step only.') });
+const task = (entries, o) => ({ id: 't1', run: 'closed', outcome: 'RESOLVED', items, turns: [{ entries }], events: [], runs: [], ...o });
+const close = e(3, 'REPORT', { item: 'planner', close: true, author: 'claude-planner', summary: S('Whole task shipped.') });
+const closed = task([work, close, e(4, 'RESOLVE_TASK', { outcome: 'RESOLVED', summary: S('Whole task shipped.'),
+  refs: [{ type: 'record', value: 't1.3' }] })]);
+const plain = task([work, e(4, 'RESOLVE_TASK', { outcome: 'RESOLVED', author: 'human', summary: S('Done.') })]);
+const said = task([work, e(3, 'REPORT', { item: 'planner', author: 'claude-planner', summary: S('Final word.') }),
+  e(4, 'RESOLVE_TASK', { outcome: 'RESOLVED', summary: S('Closed from the dashboard') })]);
+const m = t => renderResultCard(t, storyItems(t), null).out.model;
+console.log(JSON.stringify({ title: m(closed).title, tag: m(closed).tag, name: m(closed).speaker.name,
+  plainTag: m(plain).tag, plainName: m(plain).speaker.name, saidTag: m(said).tag }));
 """)
-    assert res["asked"] is True
-    assert not any(res[k] for k in ("before", "declined", "otherMessage", "paused", "waiting", "closed"))
-    assert res["title"] == "Whole task shipped."
+    assert res["title"] == "Whole task shipped." and res["tag"] == "closed" and res["name"] == "planner"
+    assert res["plainName"] == "You" and res["plainTag"] == "closed" and res["saidTag"] == "report"

@@ -1,5 +1,9 @@
 # Domain Plugins, Codex Runtime, and Iceberg State Snapshots
 
+**[PARTIAL]**（Codex 已可用于 reviewer，领域插件、Iceberg、销售场景及可写 Codex implementer 仍待实现。）
+
+代码依据：[blast/agents/runtimes.py](../../blast/agents/runtimes.py) · [blast/core/projects.py](../../blast/core/projects.py) · [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py)。
+
 Status: draft design spec. Related: [projects.md](projects.md), [step-outputs-and-diff.md](step-outputs-and-diff.md), [work-item-forms.md](work-item-forms.md), [extract-pipeline.md](extract-pipeline.md).
 
 Rules applied: 1 entity = 1 mental model in every view, `N = 0` is clean, deletions are explicit, no top-level `if plugin == "sales"` branches across the harness or UI.
@@ -10,7 +14,7 @@ Rules applied: 1 entity = 1 mental model in every view, `N = 0` is clean, deleti
 
 Blast's core primitives—append-only blackboard, structured work-item forms, compiled flows (`seq / par / when / switch`), event bus, and two-stage memory pipeline—are domain-agnostic, but four layers hardcode software-engineering assumptions:
 
-1. **Claude-only worker execution**: The [implementer](../../blast/agents/roles.py) and [reviewer](../../blast/fleets/coding/roles/reviewer.yaml) use `claude -p`, Claude tool controls, and Claude Stop hooks. The [board's model choices](../../blast/core/items.py) are Claude aliases. Selecting a GPT model requires a Codex runtime and a model choice that resolves to it.
+1. **Claude-only worker execution**: The [implementer](../../blast/agents/roles.py) and [reviewer](../../blast/fleets/coding/roles/reviewer/role.yaml) use `claude -p`, Claude tool controls, and Claude Stop hooks. The [board's model choices](../../blast/core/items.py) are Claude aliases. Selecting a GPT model requires a Codex runtime and a model choice that resolves to it.
 2. **Workspace & Diff coupling (Git-only)**: [`blast/agents/gitsnap.py`](../../blast/agents/gitsnap.py) and [`blast/harness/worktree.py`](../../blast/harness/worktree.py) assume every project root is a Git repository and every side-effect is a working-tree file edit. Non-code domains (such as single-user sales prospecting and deal follow-up) have no Git repo, losing per-step diffs, the Changes inspector tab, `reviewer` verification, and per-step rollback.
 3. **Static schemas and hardcoded flows**: Form templates in [`blast/core/forms.py`](../../blast/core/forms.py) bind fields by string name in Python code, and flows in [`blast/harness/flowspec.py`](../../blast/harness/flowspec.py) must be authored upfront. When a user or agent discovers new attributes from unstructured emails or repeats an ad-hoc sequence of steps across tasks, promoting a field requires code/data migration and solidifying a workflow requires manual Python authoring.
 4. **Proxy-only session capture**: [`blast/extract/proxy.py`](../../blast/extract/proxy.py) captures turns only when an agent is launched under `blast wrap`. Conversations in desktop apps (Codex App) and external communication streams (Gmail threads) never enter `bus/extract` or LTM.
@@ -18,6 +22,8 @@ Blast's core primitives—append-only blackboard, structured work-item forms, co
 ---
 
 ## 2. Core Model
+
+**[PARTIAL]**（已有运行时适配，仓库层仍走 Git。）
 
 A project in `project.json` binds two orthogonal axes—**`plugin`** (domain semantics and state store) and **`runtime`** (agent execution engine)—while preserving a **single mental model** for steps, diffs, forms, and memory events across every view:
 
@@ -43,7 +49,11 @@ A project in `project.json` binds two orthogonal axes—**`plugin`** (domain sem
 
 ## 3. Rules & Mechanics
 
+**[PARTIAL]**（运行时按模型分派，领域后端尚未接入。）
+
 ### 3.1 Dual-Axis Project Configuration (`project.json`)
+
+**[TODO]**
 
 - `project.json` adds two optional fields with backward-compatible defaults:
   ```json
@@ -62,35 +72,15 @@ A project in `project.json` binds two orthogonal axes—**`plugin`** (domain sem
 
 ### 3.2 Runtime Adapter (`blast/agents/runtimes.py`)
 
-`RoleSpec` defines the role, prompt, and limits. The runtime adapter owns command construction and output parsing. The runner owns the process lifecycle, board validation, and snapshots.
+**[PARTIAL]**（Codex reviewer 已接入，可写 implementer 与 pipeline engine 未接入。）
 
-| Mechanism | `ClaudeRuntime` | `CodexRuntime` |
-|---|---|---|
-| **Command** | `claude -p <prompt> --output-format json ...` | `codex exec --json -C <cwd> --sandbox <mode> <prompt>` |
-| **Session resume** | `--resume <session_id>` | `codex exec resume --json <thread_id> <prompt>` (`thread_id` captured from `thread.started`) |
-| **Non-Git roots** | Supported natively | Enabled via `--skip-git-repo-check` |
-| **Board completion** | In-process Claude Stop hook (`hook-stop ROLE`) | Blast validates the structured final action and applies it to the assigned item. A successful exit requires a valid item action. |
-| **Permission boundary** | `--allowed-tools` + `--permission-mode dontAsk` | `read-only` for reviewer and comment turns, `workspace-write` for implementer turns. Blast retains board write access and submits the worker's validated action. |
-| **Cost & token accounting** | Parsed from final JSON `total_cost_usd`, fallback to `proxycost.py` | Record input, cached input, and output tokens from `turn.completed`. Keep USD cost unset when the runtime returns usage alone. |
-| **Pipeline engine** | `claude:<model>` | `codex:<model>` (reuses local `~/.codex/` subscription login; no separate API key required) |
+The implemented adapter is selected by model name through `runtime_for(model)`. Claude, Codex and Copilot each build a command and normalize output for the runner. The coding fleet allows Codex on reviewer. Its process starts in a scratch run directory with writable board access, a read-only repository, a Stop hook and estimated USD cost from token usage. See `blast/agents/runtimes.py`, the coding role YAMLs and `tests/test_codex_runtime.py`.
 
-#### Coding worker rollout
-
-The installed Codex CLI (`0.172.0`) exposes `codex exec`, `--json`, `--output-schema`, and `resume`. It has no global shell-tool allowlist equivalent to Claude's `--allowed-tools`. Codex's sandbox governs filesystem access, and MCP tools can be filtered per server. Keep approval prompts disabled for headless workers. [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) · [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
-
-1. **Reviewer first.** Supply the assigned item's acceptance criteria and the upstream diff refs resolved by Blast. Run Codex with a read-only workspace and request a structured result with the existing review form fields, including `verdict` and `findings`. The runner validates the result and uses the existing board write path with the assigned task, item, and author. Keep `BLAST_HOME` outside the child's writable roots.
-2. **Implementer.** Run in the assigned task working directory with `workspace-write`. Accept the existing report, question, and blocked actions through the runner. Reuse `GitSnap` for the item diff and the scheduler's one-writer limit. The work stays uncommitted for review.
-3. **Resume and model selection.** Record the runtime and effective model with the run. Persist the Codex `thread_id` from `thread.started` and use it for same-runtime continuations. Treat historical runs without runtime metadata as Claude. A reply to an existing item resumes its original runtime even if the role default changes. A fresh turn can use the new default. Resolve model choices through one role/runtime catalog shared by settings, item validation, and dispatch.
-
-The CLI resolves to `~/.local/bin/codex`, a directory on the [Blast launch agent PATH](../../scripts/com.blast.server.plist). `codex login status` reported ChatGPT login in the interactive shell. A service-context smoke test still needs to confirm that Blast can start the CLI, access the expected saved login, and complete a Codex turn.
-
-Acceptance checks for the rollout:
-
-- Run a Claude implementer item followed by a Codex review of its recorded diff. The review writes one result and creates no working-tree diff. The CLI and Dashboard show the same item outcome.
-- Run a Codex implementer item and confirm the worktree edits, test results, recorded diff, and board report. Exercise question and blocked outcomes through the same item lifecycle.
-- Exercise an invalid or missing structured result, a failed turn, and a timeout. Each keeps its existing failure or retry semantics, with no duplicate board write. Resume a Codex thread and an existing Claude session after changing a role default.
+**[TODO]** The proposed rollout includes a writable coding implementer, a structured-result bridge, a configurable pipeline engine and service-context acceptance tests. The prototype's proposed project-wide CLI selector and non-Git domain snapshots are described in §§3.1 and 3.3. Acceptance for the rollout includes a Claude-to-Codex review, a writable implementer reporting edits, invalid output and timeout handling without a duplicate report, and continuing an existing session after a default-model change.
 
 ### 3.3 Unified State Snapshot: `StateSnap` (`GitSnap` vs `IcebergSnap`)
+
+**[TODO]**
 
 To preserve the [step-outputs-and-diff.md](step-outputs-and-diff.md) contract (**"a step is a commit"**) without UI branching, `runner.py` calls `plugin.snap_driver`:
 
@@ -114,9 +104,13 @@ class StateSnap(Protocol):
 
 ### 3.4 Iceberg Warehouse, Schema Evolution, and Process Mining
 
+**[TODO]**
+
 Each `sales` (or management) project maintains a local Lakehouse under `$BLAST_HOME/projects/<id>/warehouse/` powered by `PyIceberg` (SQLite catalog + Parquet files) and queried in-process by `DuckDB`.
 
 #### Core Iceberg Tables
+
+**[TODO]**
 
 | Table | Purpose | Fixed Core Columns (`field_id` 1..K) | Dynamic & Overflow Columns |
 |---|---|---|---|
@@ -125,6 +119,8 @@ Each `sales` (or management) project maintains a local Lakehouse under `$BLAST_H
 | `event_log` | Process-mining trajectory log | `1:event_id`, `2:case_id` (`deal_id`/`task`), `3:ts`, `4:actor` (`prospect`/`agent`/`human`), `5:action`, `6:intent`, `7:human_edit_diff`, `8:snap_id` | `99:payload` (`map<string, string>`) |
 
 #### Three-Layer Self-Evolving Loop (`blast learn mine`)
+
+**[TODO]**
 
 ```text
 Unstructured Streams (Gmail threads + Codex App transcripts + Human draft edits)
@@ -149,13 +145,19 @@ Unstructured Streams (Gmail threads + Codex App transcripts + Human draft edits)
 
 #### Unified Versioned Form Schemas (`blast/core/forms.py`)
 
+**[TODO]**
+
 - Form templates adopt Iceberg's field-identity rule: each `Field` carries an optional integer `field_id`, `aliases: Tuple[str, ...] = ()`, and `extract_hint: Optional[str] = None`.
 - Project-level schema evolutions live in `$BLAST_HOME/projects/<id>/schemas.json` (`{template_name: {schema_id, fields: [...]}}`), layered on top of plugin built-in templates.
 - Renaming a field updates `name` while keeping `field_id` and adding the old name to `aliases`, so historical `board.jsonl` records fold cleanly with zero JSONL rewriting.
 
 ### 3.5 Sales & Gmail Plugin (`blast/plugins/sales/`)
 
+**[TODO]**
+
 #### Roles & Capability Boundaries
+
+**[TODO]**
 
 Because Codex enforces OS-level sandboxing rather than CLI flag prefix matching, capability boundaries are enforced by **both** the role's tool configuration and `BLAST_ROLE_CAPS` inside `blast gmail` and `blast table`:
 
@@ -170,6 +172,8 @@ Because Codex enforces OS-level sandboxing rather than CLI flag prefix matching,
 **Safety invariant**: No agent role ever holds `gmail:send`. Even if an agent runs arbitrary shell commands, `blast gmail` has no agent-callable `send` subcommand; sending is executed in-process by the server/harness handler when the `human` approval item transitions to `done` (or detected passively if the user clicks Send inside the Gmail web/mobile client).
 
 #### Built-in Flows
+
+**[TODO]**
 
 1. **`outbound` (拓客 Flow)**:
    ```python
@@ -194,6 +198,8 @@ Because Codex enforces OS-level sandboxing rather than CLI flag prefix matching,
 
 #### Multi-Source Ingest Collectors (`blast/extract/collectors.py`)
 
+**[TODO]**
+
 `blast-server` runs registered background collectors that publish normalized `turn.extracted` events to `bus/extract`:
 
 1. **`CodexTranscriptCollector` (`~/.codex/sessions/**/*.jsonl`)**:
@@ -213,7 +219,11 @@ Because Codex enforces OS-level sandboxing rather than CLI flag prefix matching,
 
 ## 4. Scenarios & Wireframes
 
+**[TODO]**
+
 ### Scenario 1: Zero-CLI Outbound Prospecting (Codex App → Dashboard → Gmail)
+
+**[TODO]**
 
 1. **Trigger in Codex App**: User opens Codex App in `~/sales-kb` and says: *"帮我拓客 Acme Corp 的采购总监 Sarah (sarah@acme.com)，他们刚融资，重点推我们的快速交付方案。"*
    - Codex App uses the installed `.agents/skills/blast/SKILL.md` to run `blast bb new "Acme Corp - Sarah" --flow outbound ...`.
@@ -247,6 +257,8 @@ Because Codex enforces OS-level sandboxing rather than CLI flag prefix matching,
 
 ### Scenario 2: Schema & Flow Mining (`blast learn mine`)
 
+**[TODO]**
+
 After 15 deals run through the project:
 1. DuckDB query over `deals.extra_attrs` finds key `"erp"` present in 12/15 deals.
 2. DuckDB query over `event_log` finds that whenever `extra_attrs.erp == "NetSuite"`, the user manually edited the first email draft (`human_edit_diff`) to attach `netsuite-integration.pdf`.
@@ -258,6 +270,8 @@ After 15 deals run through the project:
 ---
 
 ## 5. Simplifications & Removals
+
+**[TODO]**
 
 1. **No direct `claude_command` in `roles.py`**: Command flag construction moves into `RuntimeAdapter` (`ClaudeRuntime`, `CodexRuntime`) in `blast/agents/runtimes.py`. `roles.py` defines only role prompts, capabilities, and traits.
 2. **No direct `gitsnap` calls in `runner.py`**: `runner.py` calls `plugin.snap_driver.capture()` and `plugin.snap_driver.diff()`. `gitsnap.py` becomes the `GitSnap` implementation of `StateSnap`, and `icesnap.py` becomes the `IcebergSnap` implementation.

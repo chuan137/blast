@@ -37,6 +37,7 @@ from .common import (
     AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED, summary_points, summary_text, summary_title, validate_constraints, validate_goal,
     validate_refs, validate_title,
 )
+from .runs import COMMENT, TURN_ENV, in_comment_turn, turn_of
 from .forms import (
     ARTIFACT_REF_RE, ROLE, Field, FormRejected, FormSpec, apply_form_defaults, check_reserved, default_template_for,
     get_template, locked_inputs,
@@ -591,17 +592,6 @@ def pending_reply(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]
 # item: its asker's). The agent's comment is that run's AGENT_FINISHED ``data.result``. A comment
 # turn changes no item state and is no attempt; only a person's report on the item does.
 
-COMMENT = "comment"  # ``work.kind`` of a comment turn
-# Set to ``COMMENT`` in a comment turn's environment: the CLI then refuses every command that writes
-# (``blast bb report`` in all forms and the people's commands) and the Stop hook owes nothing.
-TURN_ENV = "BLAST_TURN"
-
-
-def in_comment_turn(env: Optional[Mapping[str, str]] = None) -> bool:
-    """The process runs in a comment turn (``$BLAST_TURN == "comment"``)."""
-    return (os.environ if env is None else env).get(TURN_ENV) == COMMENT
-
-
 def comment_role(entries: Entries, key: str) -> Optional[str]:
     """The role of the item that asked ``human`` item ``key`` (``by``). None when ``key`` is no
     ``human`` item, or it names no asking item on the task (a question a person added)."""
@@ -626,7 +616,7 @@ def comment_responder(entries: Entries, key: str, default: Optional[str] = None)
 
 def is_comment_run(started: Mapping[str, Any]) -> bool:
     """An AGENT_STARTED of a comment turn."""
-    return (started.get("work") or {}).get("kind") == COMMENT
+    return turn_of(started.get("work")) == COMMENT
 
 
 def observed_cursor(entries: Sequence[Mapping[str, Any]], role: str) -> int:

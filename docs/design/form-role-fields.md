@@ -1,13 +1,17 @@
 # Form `role` 字段驱动与统一流转规则
 
-状态：已实现（t101，2026-12-03；设计对照 `400e70b`）。  
+**[DONE]**
+
+代码依据：[blast/core/delegation.py](../../blast/core/delegation.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/harness/admit.py](../../blast/harness/admit.py)。
+
+状态：已实现（t101，2026-12-03；设计对照 `400e70b`）。
 相关：[work-item-forms.md](work-item-forms.md)（§2–§4）、[form-contracts-and-lang.md](form-contracts-and-lang.md)、[turn-continuations.md](turn-continuations.md)、[branch-routing-and-waterfall.md](branch-routing-and-waterfall.md)、[interactive-planner.md](interactive-planner.md)、[fleet-config.md](fleet-config.md)。
 
 ---
 
 ## 1. 问题与目标
 
-当前实现在处理 `implementer ↔ reviewer` 迭代与支线对话时有四处摩擦：
+引入 role 字段前，系统在处理 `implementer ↔ reviewer` 迭代与支线对话时有四处摩擦：
 
 1. **主线串审导致返工必过 `planner`**：`planner` 必须为每个 `implementer` 显式排一个下游 `reviewer`；一旦 `verdict=fail`，整条分支停下唤醒 `planner` 重排修复项，既耗费 director 预算，又每次重开新 session 丢失上下文。
 2. **用 `yield` 写多轮对话别扭**：若靠 `implementer` 手动 `yield` `reviewer`，不仅要把“记得去送审、多轮起名 `review-1/review-2`、过审后别再改文件”全塞进 Prompt/Skill，还会每轮造出一次性子项、丢失 `reviewer` 上一轮记忆，且 `yield` 发生在 `report` 之前导致 `reviewer` 看不到 `tests:` 字段。
@@ -25,15 +29,23 @@
 
 ## 2. 核心模型：三条统一流转规则
 
+**[DONE]**
+
 整个系统的“下一步跑谁”收敛为 **3 条无角色特判的通用规则**，主线与支线完全同构：
 
 ### 规则 1：单向职责 + Form `role` 字段求值
+
+**[DONE]**
+
 - **Worker 只管填自己的表**：结束回合只有 `blast bb report`（填齐自身 `<form_outputs>`）和 `blast bb report --blocked`（无法完成）；移除非 director 的 `--next` 与 `--add`，路线仅由创建者预填的 `next` 决定。
-- **未决 `role` 字段 = 自动委派指令**：提交 `report` 时，只要表单中存在生效且未决的 `type: "role"` 字段 `F`（值为 `{"role": R}`），该项暂不标 `done`，Harness 自动在同笔写入中创建或重开固定子项 `<key>/<F>`（`role = R`）去求值该字段：
+- **后置 role 字段**（前置 tester 见 [tester 与 TDD](tester-tdd.md)）：提交 `report` 时，只要表单中存在生效且未决的 `type: "role"` 字段 `F`（值为 `{"role": R}`），该项暂不标 `done`，Harness 自动在同笔写入中创建或重开固定子项 `<scope>/<F>`（`role = R`）去求值该字段：
   - `R` 未触发 `halt_on`（如 `verdict=pass`）→ **Harness 原子回填字段 `F`**；若已无其他未决 `role` 字段，父项直接标 `done`（**不空转唤醒父项**）。
   - `R` 触发 `halt_on`（如 `verdict=fail`）→ 字段 `F` 保持未决；未达 `max_rounds` 则 **`--resume` 父项老 session** 喂入打回意见，达到 `max_rounds` 则父项自动标 `blocked`。
 
 ### 规则 2：主线与支线同构（容器递归）
+
+**[DONE]**
+
 把 **Task 根（`parent: null`）**、**支线线程根（`role: null`）**、**有 `role` 父项（`role` 字段委派 / `yield` / `ask`）** 视为同一种容器——本层走完或停住时，只向直接上一层交结果：
 
 | 本层结果 | 上一层是有 `role` 的父项 | 上一层是无 `role` 线程根（支线） | 上一层是 Task 根（主线） |
@@ -42,6 +54,9 @@
 | **停住（`null` 或 `blocked`）** | 同样算子项结算，交回父项老 session 处理（**绝不穿透唤醒 `planner`**） | 线程根保持打开，冒泡唤醒 `planner` 往该线程补步骤 | 唤醒 `planner` 处理该停住的分支 |
 
 ### 规则 3：区分「流程回合」与「追问回合」
+
+**[DONE]**
+
 - **流程回合**（首次激活、被 `role` 字段打回重开、`yield` 返回）：本步尚未首次结项 → 结项为 `done` 时**执行创建者预填的 `next`**。
 - **追问回合**（该项此前已 `done` 走完过 `next`，人又在其卡片上发 `HUMAN_REPLY` 重开）：人是在支线找老 session 问答或微调 → 若微调改动了代码使 `git tree` 变化，旧 `role` 字段自动失效重走一轮子项复审；全部就绪标回 `done` 时**跳过 `next` 求值与激活（保留原 `next_chosen`），直接停在支线交还给人，不唤醒 `planner`**。
 
@@ -64,7 +79,13 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
 
 ## 3. 机制设计（不变量与改动细节）
 
+**[DONE]**
+
+<a id="role-field"></a>
+
 ### 3.1 Form `type: "role"` 字段原语（`blast/core/forms.py`）
+
+**[DONE]**
 
 1. **Schema 定义**：
    - `FIELD_TYPES` 新增 `"role"`：
@@ -93,6 +114,8 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
 
 ### 3.2 三道防伪造硬锁（Schema + 活跃 Run + 外部 Tree）
 
+**[DONE]**
+
 由于 `implementer` 拥有完整 `Bash` 工具权限，Harness 通过三层硬校验杜绝自填或冒充：
 
 1. **锁 1 —— 字段写权限隔离（`blast/core/forms.py`）**：
@@ -107,6 +130,8 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
    - 已决 `role` 字段中的 `tree` 记录子项开跑时的真实树（`child_started.base_tree`）。若父项后续轮次修改了文件使 `cur_tree != field_val["tree"]`，引擎自动将该字段判为过期并重置回未决 `{"role": R}`，必须重新过审。
 
 ### 3.3 Container 屏障、同容器委派项 `<scope>/<field>` 与多轮 `--resume`（`blast/core/items.py`、`blast/core/blackboard.py`）
+
+**[DONE]**
 
 1. **复用现成 `Item.by` 区分规划项与派生项（零新字段）**：
    - 现有 `ITEM.by` 已记录创建来源：Planner 通过 `--items` 生成的项 `by == "planner"`（`is_director_item`），人通过 `bb add` 或 Flow 生成的项 `by is None`，而 Worker 派生项（`yield` / `ask` / `role` 字段委派项）的 `by` 为发起该委派的 worker key（非 director）。
@@ -157,6 +182,8 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
 
 ### 3.4 收口 Worker 路由与支线隔离（`blast/core/blackboard.py`、`blast/harness/handlers.py`）
 
+**[DONE]**
+
 1. **移除非 director 的 `--next` / `--add`**：
    - `BlastEngine.report_item()` 对非 director 角色拒绝显式 `next_` 覆盖与 `items`；CLI `blast bb report` 移除 `--add` 并对非 director 拒绝 `--next`；同步清理 `WORKER.md`、`PROTOCOL.md`、`prompting.py`。
 2. **统一支线隔离辅助函数 `is_sub_item(items, key)`**（复用 `Item.by`：`not is_planned_item`，即由非 director worker 派生的 `yield` / `ask` / `role` 委派项，或沿 `parent` 链存在有 `role` 祖先）：
@@ -165,14 +192,18 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
    - `_Board._children_settled()` 与 `yield_return()`：对有 `role` 的父项，子项 `BLOCKED` 同样视作 settled（返回 `{blocked: True, reason}` 给父项老 session 决定自修或上报 `--blocked`），避免父项死等。
 3. **显式 `yield` 白名单 `yields_to`**（服务 `chair`、`explorer`、`ask`）：
    - `role.blast/v1` 增加可选 `yields_to`（未写默认 `[<self>, human]`），全链路透传 `role.blast-v1.schema.json`、`fleet.py`（含 snapshot `.get("yields_to")` 兼容）、`RoleTraits` 与 `Scheduler.roles()`；
-   - `chair.yaml` 显式配置 `yields_to: [discussant, human]`；`implementer.yaml` 仅需 `[explorer, human]`（`reviewer` 已由表单 `review` 字段自动驱动，无需手动 `yield`）。
+   - `chair.yaml` 显式配置 `yields_to: [discussant, human]`；`implementer/role.yaml` 声明 `[explorer, planner, human]`（`reviewer` 已由表单 `review` 字段自动驱动，无需手动 `yield`）。
 
 ### 3.5 委派期间的工作树写锁（`blast/harness/admit.py`、`blast/harness/scheduler.py`）
+
+**[DONE]**
 
 - `blast/harness/worktree.py` 为 **per-task**（`<root>/.worktrees/<task>`），同 task 所有 item 共用同一工作树；非 worktree 任务还跨 task 共用项目根目录。
 - 当 `writes: true` 的父项处于 `delegating` 或 `yielding`，且名下存在**未 settle 的非 `human` 子项**（如 `impl/review` 正在排队或运行）时，继续持有该 `cwd` 的写锁（同 task 由 `writer_gate` 延后无关写 item，跨 task 由 `Scheduler` 的 `cwd` 占用检查延后）；仅等待 `human`（`ask`）时不持写锁，避免长等待阻塞其他工作。
 
 ### 3.6 Prompts 精简同步
+
+**[DONE]**
 
 - **`implementer`**（`blast/fleets/coding/roles/implementer/prompt.md`，唯一一份）：无需新增复杂自审 Skill；仅说明正常跑 `blast bb test run` 并 `report` 即可（Harness 自动送审 `review` 字段），若因审查未过被 `--resume` 唤醒，按 `<handoff_return>` 中的 `findings` 修复后重新测试并 `report`。
 - **`planner`**（`blast/fleets/coding/roles/planner/prompt.md`，唯一一份）：
@@ -183,6 +214,8 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
 ---
 
 ## 4. 关键场景走查
+
+**[DONE]**
 
 | 场景 | 流转过程 | 是否唤醒 `planner` |
 | --- | --- | --- |
@@ -201,6 +234,8 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
 
 ## 5. 删减与清理清单
 
+**[DONE]**
+
 - **移除**：非 director 在 `blast bb report` 中的 `--add` 参数与 `--next` 覆盖能力（引擎、CLI、Prompt 与旧测试同步清理）。
 - **移除**：`handlers.challenges()` 中“任意 `ITEM` 清空全部 standing fail”的全局副作用。
 - **不引入**：`role.yaml` 顶层 `review: on_diff` 开关、寄生中间存储状态（仍保持 `staged / open / running / done / blocked / dropped`）、每轮新建 `review-1/review-2` 一次性子项、或 `implementer` 手动 `yield`/`ping` reviewer 的繁琐指令。
@@ -212,9 +247,13 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
 
 ## 6. 回归测试与实施顺序
 
+**[DONE]**
+
 每一步独立提交并通过 `pytest` 验证：
 
 ### 必补回归测试
+
+**[DONE]**
 
 1. **自动派发与零空转结项**：`implementer` 改码 `report` → 自动生成 `<key>/review`；`reviewer` `pass` 后父项原子回填 `review`、变为 `done` 并激活 `next`，全程 `implementer` 只跑 1 轮。
 2. **多轮打回与双向 `--resume`**：`impl/review` Turn 1 `fail` → `impl` `--resume` 原 session 修复重交 → 同一个 `impl/review` 重开并 `--resume` 原 reviewer session → Turn 2 `pass` 结项，全程**不唤醒** `planner`。
@@ -227,6 +266,8 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
 9. **Container 屏障与 `is_planned_item`**：`feat` 容器内 `impl-1 -> impl-2` 跑完 `impl-1` 时不抢跑 `feat/review`、不提前关容器；等 `impl-2` 交卷才统一拉起 `feat/review`；`feat/review` `pass` 后 `feat` 才标 `done` 并激活下一条 `feat.next`。
 
 ### 实施顺序
+
+**[DONE]**
 
 1. **支线隔离与追问分流底座（§3.4）**：收口 `is_sub_item` 修复 `challenges` / `dead_ends` / `why_idle` / `routes_done` 与子项 `blocked` settle；修复追问回合不重走 `next` 及 `queued` 不提前激活；移除 worker `--next` / `--add`。
 2. **Runner 快照与活跃 Run 硬锁（§3.2 锁 2–3）**：`AGENT_STARTED` 记录 `base_tree`；注入并校验 `BLAST_RUN_ID` 防止跨 item 伪造写入；补 `yields_to` 透传与 `chair.yaml` 配置。

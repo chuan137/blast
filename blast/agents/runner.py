@@ -30,10 +30,10 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from ..core import BlastEngine, config
 from ..core.items import COMMENT, ItemRejected
-from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs
+from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from . import gitsnap, progress, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
-from .runs import DEFAULT_TIMEOUT, last_comment_session, last_session
+from .runs import DEFAULT_TIMEOUT, last_session
 from .runtimes import ClaudeRuntime, runtime_for
 
 log = logging.getLogger("blast.agents")
@@ -369,29 +369,24 @@ def _run(
         handoff = work.get("handoff") is not None and not comment
         cannot_resume = None
         by = work.get("by")
-        if comment and not by:  # a root (or a question no item asked): the item's own latest session,
-            # else its last comment turn's that started a process; with neither, a fresh session
-            sess = (None if reply.get("fresh")
-                    else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True, runtime=rt.name)
-                    or last_comment_session(t["entries"], spec.name, cwd, assignment.item, runtime=rt.name))
-            resume = sess is not None
-        elif comment:  # a comment turn on a question: resume the asking item's latest session, unless fresh
-            sess = (None if reply.get("fresh")
-                    else last_session(t["entries"], spec.name, cwd, item=by, failed=True, runtime=rt.name))
-            if sess is None and not reply.get("fresh"):
-                cannot_resume = (f"question {assignment.item}: the item that asked it ({by or 'none'}) has no "
+        fresh = bool(turn and reply.get("fresh"))
+        if comment:  # a comment turn resumes the latest session of the asking item (by), else of its own item
+            target = by or assignment.item
+            sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=target, failed=True,
+                                                    runtime=rt.name)
+            if sess is None and by and not fresh:
+                cannot_resume = (f"question {assignment.item}: the item that asked it ({by}) has no "
                                  f"session of {spec.name} in {cwd} to resume; reply with fresh to start a new session")
             resume = sess is not None
         elif turn and spec.directs:  # a planner reply turn: its session while it is warm (resume_within), unless fresh;
             # a cold or lost session starts a new one that is handed the whole task
-            sess = (None if reply.get("fresh") or not spec.warm_start
+            sess = (None if fresh or not spec.warm_start
                     else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
                                       max_age=spec.resume_within, runtime=rt.name,
                                       model=(assignment.model or spec.model) if spec.resume_within is not None else None))
             resume = sess is not None
         elif turn or yielded or handoff:  # a continuation (a reply turn, a resume after a yield or a delegation): the item's
             # latest session whatever its outcome, unless the reply asks for a fresh one
-            fresh = bool(turn and reply.get("fresh"))
             sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
                                                     runtime=rt.name)
             if sess is None and turn and not fresh:  # a person expects the session; a lost one after a yield
@@ -408,7 +403,7 @@ def _run(
         if assignment.item and not comment:  # the item's git so far: this turn's diff accumulates onto it
             box["prev_git"] = item_gits(t["entries"]).get(assignment.item)
             box["turn_no"] = 1 + sum(1 for r in pair_runs(t["entries"], item=assignment.item)
-                                     if r["finished"] is not None and (r["started"].get("work") or {}).get("kind") != COMMENT)
+                                     if r["finished"] is not None and not turn_of(r["started"].get("work")))
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
                          item=assignment.item, effort=assignment.effort or spec.effort,
@@ -709,7 +704,7 @@ def _write_comment_reply(eng: BlastEngine, task: str, key: str, started: str, te
 
 def is_comment(work: Mapping[str, Any]) -> bool:
     """The work of a comment turn on a question (``core.items.comment_work``)."""
-    return work.get("kind") == COMMENT
+    return turn_of(work) == COMMENT
 
 
 def comment_ok(returncode: Optional[int], res: Mapping[str, Any]) -> bool:

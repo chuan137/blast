@@ -1,6 +1,10 @@
 # Form 通用输入输出契约与 `lang` 去硬编码
 
-状态：设计稿，待开工（2026-12-03，对照 `400e70b`）。  
+**[DONE]**
+
+代码依据：[blast/core/forms.py](../../blast/core/forms.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/fleets/coding/fleet.yaml](../../blast/fleets/coding/fleet.yaml)。
+
+状态：表单标签、默认值注入和通用校验已实现。语言默认值由项目配置提供，coding fleet 声明 `lang` 与 `output_lang`。
 相关：[work-item-forms.md](work-item-forms.md)（§2、§4）、[form-role-fields.md](form-role-fields.md)（§2、§3.1）、[fleet-config.md](fleet-config.md)。
 
 ---
@@ -29,6 +33,8 @@
 ---
 
 ## 2. 核心模型与职责边界
+
+**[DONE]**
 
 三层严格分工，Harness 不认识任何名为 `lang` 的字段：
 
@@ -63,7 +69,11 @@ Prompt 渲染 (worker / director / comment_turn 统一复用)
 
 ## 3. 机制设计（不变量与改动细节）
 
+**[DONE]**
+
 ### 3.1 对齐表单输入输出命名：`<form_inputs>` ↔ `<form_outputs>`
+
+**[DONE]**
 
 **不变量**：同一张工作项表单在 Prompt、数据结构、函数与协议文档中严格分成对称的两半——**`form_inputs`**（已锁定输入，只读）与 **`form_outputs`**（待提交输出，交卷必填/选填），同一字段绝不同时出现在两侧。
 
@@ -80,7 +90,11 @@ Prompt 渲染 (worker / director / comment_turn 统一复用)
 - **`_form_inputs(schema)`**：收集所有 `f.fill != "person"` 且 `not _empty(f.value)` 的字段（包括 creator 显式预填以及 `form_defaults` 填充的锁定输入），保留字段完整 `to_dict()`（含 `label`、`value`）。
 - **`_form_outputs(schema)`**：收集所有 `f.fill == "agent"` 且 **未处于已锁定非空状态**（`not (f.is_locked and not _empty(f.value))`）的字段。历史表单中若出现 creator 预填的 `fill="agent", locked=True` 字段，仅进入 `<form_inputs>`，不再重复出现在 `<form_outputs>`。
 
+<a id="form-checks"></a>
+
 ### 3.2 Form 通用自检原语（零业务语义）
+
+**[DONE]**
 
 在 `blast/core/forms.py` 中新增三个零业务语义的通用原语，支持「双字段值比对」与「checkbox 布尔确认」两种自检模式：
 
@@ -105,6 +119,8 @@ Prompt 渲染（`form_output_lines`）：
 
 ### 3.3 Fleet `shared_fields` 与通用 `form_defaults` 注入
 
+**[DONE]**
+
 彻底移除 `blast/core/forms.py` 中的 `LANG`、`LANG_FIELD`、`with_lang()` 与 `diff_template()` 里的 `n != LANG` 特判：
 
 1. **Fleet 声明 `shared_fields`**：
@@ -124,6 +140,8 @@ Prompt 渲染（`form_output_lines`）：
    - 在边界处通过单一函数 `project_form_defaults(home, project) -> Dict[str, Any]`（当前返回 `{"lang": settings.lang or default_language(home)}`）翻译为通用 `form_defaults` 字典，传给引擎、调度器与 CLI。Harness 内部其余路径只认 `form_defaults`，不再出现 `project_lang` 参数。
 
 ### 3.4 统一渲染、协议上收与边界闭环
+
+**[DONE]**
 
 **注入边界**：`<form_inputs>` 与 `<form_outputs>` 属于工作项的一等任务数据，由 Harness 机械注入每个 item 的首轮 user prompt（开工即见，零额外 `blast bb show` 轮次）。**Role Prompt 与 Skill 不写任何“去读表单”或具体字段（如 `lang`）的指令**；静态协议仅在所有角色共用的 `PROTOCOL.md` 中保留一条零业务语义的通用表单规则。
 
@@ -162,6 +180,8 @@ Prompt 渲染（`form_output_lines`）：
 
 ### 3.5 `lang` 在 `coding` Fleet 中的具体声明
 
+**[DONE]**
+
 在 `blast/fleets/coding/fleet.yaml` 中声明（`BUILTIN_TEMPLATES` 同步内置，作为无 fleet 时的回退）：
 
 ```yaml
@@ -193,6 +213,8 @@ shared_fields:
 
 ## 4. 关键场景走查
 
+**[DONE]**
+
 | 场景 | 输入状态 | Prompt 注入块 | 交卷行为与门禁结果 |
 | --- | --- | --- | --- |
 | **正常项（走项目默认 `zh`）** | `project.lang = "zh"`，creator 未指定 `lang` | `<form_inputs>` 含 `lang: zh — ...`；`<form_outputs>` 含 `output_lang (text, required, matches lang)` + 角色字段；**无 `<language>` 块** | 传 `--field output_lang=zh` → 通过，REPORT `form` 同时记录 `lang: "zh"` 与 `output_lang: "zh"` |
@@ -209,6 +231,8 @@ shared_fields:
 
 ## 5. 删减与清理清单
 
+**[DONE]**
+
 | 类别 | 移除内容 | 精确位置 |
 | --- | --- | --- |
 | **Prompt 规则** | `* **Language (lang)**...` 专条（替换为 1 条零业务语义通用表单条款：遵守 `<form_inputs>`、交卷填齐 `<form_outputs>`，覆盖 Worker 与 Director） | `blast/prompts/PROTOCOL.md:64` |
@@ -217,16 +241,20 @@ shared_fields:
 | **Prompt 组装** | 旧命名 `_creator_inputs`、`input_lines`、`_own_form`、`form_lines`、`<own_form>`、`work["inputs"]`、`work["form"]` | `blast/agents/prompting.py`（替换为 `_form_inputs`、`form_input_lines`、`_form_outputs`、`form_output_lines`、`<form_outputs>`、`work["form_inputs"]`、`work["form_outputs"]`） |
 | **Director 规则** | `lang_rule()`、`_role_form_note()` 中的 `if f.name == LANG: continue`、对 `project_lang` / `default_language` 的直接导入 | `blast/agents/roles.py:33-35,152-153,187-194,207,221` |
 | **Form 硬编码** | `LANG`、`LANG_FIELD`、`with_lang()`、`diff_template()` 的 `n != LANG` 特判、`items.py` 与 `fleet.py` 对 `with_lang` 的全部调用 | `blast/core/forms.py:270-288,359,386`、`blast/core/items.py:40,1396,1400`、`blast/core/fleet.py:38,157,248` |
-| **Scheduler / CLI** | `scheduler.py` 与 `cli/__init__.py` 中直传 `project_lang=` 与手写 `work["lang"] = ...` | `blast/harness/scheduler.py:905,1003`、`blast/cli/__init__.py:1085-1087`（统一改为 `form_defaults=project_form_defaults(...)`） |
+| **Scheduler / CLI** | `scheduler.py` 与 `cli/__init__.py` 中直传 `project_lang=` 与手写 `work["lang"] = ...` | `blast/harness/scheduler.py:905,1003`、`blast/cli/__init__.py:1085-1087`（现由 `blast/cli/comm.py` 的工作项展示与 scheduler 注入 `form_defaults`） |
 | **前端特判** | 消除对新 `human` 项塞入 `lang` 的根源，简化 `thread.js:579` 判断逻辑 | `blast/static/app/lib/thread.js:579` |
 
 ---
 
 ## 6. 回归测试与实施顺序
 
+**[DONE]**
+
 每一步单独提交，执行对应 `pytest` 用例（`tests/test_forms.py`、`tests/test_lang.py`、`tests/test_fleet.py`、`tests/test_prompting.py`、`tests/test_roles.py`、`tests/test_items.py`、`tests/test_cli.py`、`tests/test_scheduler.py`、`tests/test_runs.py`、`tests/integration/test_dashboard_js.py`）。
 
 ### 必补验收测试
+
+**[DONE]**
 
 1. **Form 原语**：`boolean` 类型校验与 CLI `--field flag=true/false` 解析；`matches` 在目标字段非空时匹配通过、不匹配拒写、漏填提示目标值、目标为空时跳过；`equals` 匹配通过与不匹配拒写；无效 `matches`（指向自身或未知字段）建表报错。
 2. **Fleet `shared_fields` 与 `form_defaults`**：`coding` fleet 所有 agent 角色（含 `planner`）继承 `lang` + `output_lang`；`human` 模板不含 `shared_fields`；`extends` 继承与角色同名覆写；snapshot 序列化与摘要往返一致；`apply_form_defaults()` 仅填未设置的 `fill="creator"` 字段且不覆写 creator prefill。
@@ -236,6 +264,8 @@ shared_fields:
 6. **兼容与前端**：旧格式不含 `output_lang` 的自定义/历史表单正常校验与 `bb show`；普通 `human` 提问卡 `fields` 为空，前端 `fields.mjs` / `settings_page.mjs` / `thread.js` 集成测试全过。
 
 ### 实施顺序
+
+**[DONE]**
 
 1. **Form 通用原语（§3.2）**：在 `blast/core/forms.py` 新增 `boolean`、`Field.matches`、`Field.equals` 与 `apply_form_defaults()`；在 `blast/cli/__init__.py` 支持 `boolean` 字段 CLI 解析；补 `tests/test_forms.py` 单测。
 2. **Fleet `shared_fields` 与移除 `with_lang`（§3.3 + §3.5）**：扩展 `fleet.blast-v1.schema.json`、`blast/core/fleet.py`（含 snapshot）、`blast/fleets/coding/fleet.yaml` 与 `BUILTIN_TEMPLATES`；移除 `LANG` / `LANG_FIELD` / `with_lang()`；在 `blast/core/projects.py` 增加 `project_form_defaults()` 并在 `bind_form` / `report_schema` / `BlastEngine` 接入 `form_defaults`。

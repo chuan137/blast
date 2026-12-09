@@ -1,12 +1,18 @@
 # Declarative Fleet Configuration
 
+**[DONE]**
+
+代码依据：[blast/core/fleet.py](../../blast/core/fleet.py) · [blast/fleets/coding/fleet.yaml](../../blast/fleets/coding/fleet.yaml)。
+
 ## Problem
 
-The fleet manifest currently selects role names, while each role's capabilities, model limits, form, and prompt are split between YAML frontmatter and a Markdown body in `blast/fleets/<fleet>/roles/*.md`. The role parser and loader live in `blast/core/fleet.py`; changing those files affects later runs, so one long-lived task can otherwise see different role behavior across runs.
+Before YAML role definitions, the fleet manifest selected role names, while each role's capabilities, model limits, form, and prompt are split between YAML frontmatter and a Markdown body in `blast/fleets/<fleet>/roles/*.md`. The role parser and loader live in `blast/core/fleet.py`; task snapshots now pin the resolved roles and prompts.
 
 Fleet configuration should make executable behavior explicit, schema-addressable, and inspectable as data while keeping fleet composition compact. Prompt prose remains Markdown, referenced from the role's YAML definition.
 
 ## Core Model
+
+**[DONE]**
 
 ```text
 fleet.yaml
@@ -57,6 +63,8 @@ There is one active source definition per fleet and role. Older source revisions
 
 ## Mechanics
 
+**[DONE]**
+
 - Validate each YAML document against the schema named by its `schema` field and reject unknown keys, unsupported schema versions, invalid references, and invalid field values with the source path in the error.
 - Resolve included role IDs, role inheritance, fleet inheritance, and project overlays into one `FleetDef`. Cache fingerprints include all referenced fleet, role, and prompt files.
 - Resolve a role's prompt against its base role: an omitted `prompt` (or an empty legacy Markdown body) inherits the base's effective text; `prompt.path` (or a non-empty legacy body) replaces it completely. Prompt composition is not supported. A role with `replace: true` has no base prompt to inherit. The snapshot stores the final effective text and its hash.
@@ -67,12 +75,18 @@ There is one active source definition per fleet and role. Older source revisions
 
 ## Scenarios
 
+**[DONE]**
+
 1. A new task snapshots the project's resolved fleet. Updating a role or prompt afterward does not change that task's subsequent runs; a newly created task receives the updated definition.
 2. A legacy task with no snapshot is resolved and pinned before its first agent run. Human-only tasks need no snapshot until an agent run is requested.
 3. A custom role inherits a base role, overrides its YAML fields, and references a prompt. The resolved snapshot includes the effective values and exact prompt content.
 4. An invalid schema version, missing prompt, duplicate legacy/YAML role, or invalid form fails before an agent process is launched.
 
+Compatibility checks in [fleet tests](../../tests/test_fleet.py) and [role directory tests](../../tests/test_role_dirs.py) cover legacy Markdown inheritance, same-layer name collisions, cache invalidation after a prompt edit, and replay of a pinned snapshot. When changing the loader or package layout, also check that the packaged schemas, role YAML and prompt files resolve to the expected capabilities, limits, models and forms before launching an agent.
+
 ## Simplifications
+
+**[DONE]**
 
 - Remove role configuration from Markdown frontmatter after built-in roles are migrated; Markdown files contain prompt prose only.
 - Remove `prompt_append` from role metadata without a compatibility path: no built-in or known user role uses it, and a legacy role that still sets it fails with an unknown-key error.

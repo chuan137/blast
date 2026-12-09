@@ -44,17 +44,32 @@ function lastReportTitle(task) {
 
 export function isUnstarted(task) { return (task.run || 'draft') === 'draft'; }
 
+// Idea/design cards drop a title prefix that only repeats the column they sit in
+const PREFIX = { idea: /^\s*(想法|idea)\s*[：:]\s*/i, design: /^\s*(设计|design)\s*[：:]\s*/i };
+
+function cardTitle(task) {
+  const re = PREFIX[backlogColumn(task)];
+  return re ? String(task.title || '').replace(re, '') : task.title;
+}
+
+// The sidebar next to the board leaves out what the idea/design/ready columns already list
+export function sidebarBesideBoard(tasks, currentId) {
+  return (tasks || []).filter((t) => t.id === currentId || !canDropOn(backlogColumn(t)));
+}
+
 export function backlogCard(task) {
   const spent = (task.runs || []).reduce((s, r) => s + (typeof r.cost_usd === 'number' ? r.cost_usd : 0), 0);
+  const lastReport = lastReportTitle(task);
   return {
     id: task.id,
     number: task.number,
-    title: task.title,
+    title: cardTitle(task),
     goal: String(task.goal || '').split(/\n\s*\n/)[0].trim(),
     blockedBy: task.blocked_by || [],
     spent,
     cap: task.max_cost_usd == null ? null : task.max_cost_usd,
-    lastReport: lastReportTitle(task),
+    lastReport,
+    failed: task.run !== 'closed' && /^\s*fail(ed)?\b/i.test(lastReport),
     startable: isUnstarted(task),
   };
 }

@@ -381,6 +381,24 @@ def test_post_tasks_message_to_a_paused_task_is_409(start_server, tmp_path):
     assert code == 409 and "paused" in res["error"]
 
 
+def test_post_tasks_message_side_close_is_a_structured_close_request(start_server, tmp_path):
+    srv, eng = _task_server(start_server, tmp_path)
+    code, res = _api(srv, "/api/tasks/message", {"task": "t1", "text": "Wrap it up.", "side": "close"})
+    assert code == 200 and res["status"] == "ok", res
+    reply = next(e for e in eng.get_blackboard_state()["tasks"]["t1"]["entries"] if e["id"] == res["id"])
+    assert (reply["action"], reply["side"]) == ("HUMAN_REPLY", "close")
+    with embeddings._DIRECT.open(srv.url + "/api/state", timeout=5) as r:
+        [t] = json.loads(r.read())["tasks"]
+    assert t["closing"] is True
+
+
+def test_post_tasks_message_refuses_an_unknown_side(start_server, tmp_path):
+    srv, eng = _task_server(start_server, tmp_path)
+    code, _ = _api(srv, "/api/tasks/message", {"task": "t1", "text": "x", "side": "cancel"})
+    assert code == 400
+    assert not any(e.get("side") for e in eng.get_blackboard_state()["tasks"]["t1"]["entries"])
+
+
 def test_post_tasks_config_sets_the_director_and_ignores_auto(start_server, tmp_path):
     srv, eng = _task_server(start_server, tmp_path)
     assert _api(srv, "/api/tasks/config", {"task": "t1", "director": "none"})[0] == 200

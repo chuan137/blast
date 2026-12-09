@@ -17,6 +17,7 @@ import yaml
 from ..core.common import REPORT_SUMMARY_MAX_CHARS, summary_points, summary_title, xml_section
 from ..core.forms import ROLE, type_label
 from ..core import items as _items
+from ..core.runs import COMMENT, turn_of
 from ..core.items import (MATERIAL_FILE_CHARS, MATERIAL_ITEM_CHARS, MATERIAL_ITEMS, MATERIAL_TOTAL_CHARS,
                           _inline_text, _is_file, _plural, _yield_info, Item, diff_line, retry_note,
                           step_gits, summary_lines, task_total, tests_line, thaw)
@@ -24,7 +25,6 @@ from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 ITEM_KIND = "item"  # ``work["kind"]`` of an item run (``harness.scheduler.item_work``)
-COMMENT_KIND = "comment"  # ``work["kind"]`` of a comment turn on a question (a ``human`` item)
 
 
 
@@ -127,7 +127,7 @@ def is_item_run(ctx: RunContext) -> bool:
 
 def is_comment_turn(ctx: RunContext) -> bool:
     """A headless turn answering a person's comment in an item's thread (``core.items.comment_work``)."""
-    return (ctx.work or {}).get("kind") == COMMENT_KIND
+    return turn_of(ctx.work) == COMMENT
 
 
 def comment_system(ctx: RunContext) -> str:

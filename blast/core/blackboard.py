@@ -1066,16 +1066,18 @@ class BlackboardMixin:
 
     def message_planner(self, task: str, summary: Summary, *, author: str = "human", fresh: bool = False,
                         refs: Optional[List[Mapping[str, str]]] = None, role: Optional[str] = None,
-                        via: Optional[str] = None) -> str:
+                        via: Optional[str] = None, side: Optional[str] = None) -> str:
         """A person's message to ``task``'s director (docs/design/interactive-planner.md §3.2): in one
         append, the director item (key = role: ``role``, else the task's ``director``, else
-        ``planner``) when the task has none yet, then a HUMAN_REPLY on it. The item reopens (done or
+        ``planner``) when the task has none yet, then a HUMAN_REPLY on it (``side="close"``: the structured close request). The item reopens (done or
         blocked), queues the message behind a run in flight, or is ready to run it. A closed or
         paused task refuses it (resume it first). A draft starts: the same write puts a TASK_UPDATED
         ``run: running`` first. A ``director: none`` task, draft or running, gets its planner back in the same
         write (``director`` cleared), so ``is_directed_task`` holds afterwards. Returns the
         HUMAN_REPLY id."""
         summary = _require_summary(summary)
+        if side not in (None, "close"):
+            raise ItemRejected(f"side must be 'close', got {side!r}")
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             if t.get("run") == RUN_PAUSED:
@@ -1097,7 +1099,7 @@ class BlackboardMixin:
             writes += self._ensure_director(state, task, t, who, DEFAULT_HARNESS_AUTHOR)
             found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
                      if not r.startswith("@")]
-            extra = {"via": via} if via else {}
+            extra = {**({"via": via} if via else {}), **({"side": side} if side else {})}
             writes.append(self._put(state, task, HUMAN_REPLY, author=author, item=who, reject=False,
                                     fresh=bool(fresh), summary=summary,
                                     refs=merge_refs(validate_refs(refs), found), **extra))

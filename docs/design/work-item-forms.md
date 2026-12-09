@@ -1,8 +1,12 @@
 # Blast 行为模型：工作项表单与 harness 驱动
 
+**[PARTIAL]**（核心已落地，模板学习、动态协商、字段映射及独立写工作树仍是远期计划。）
+
+代码依据：[blast/core/forms.py](../../blast/core/forms.py) · [blast/core/items.py](../../blast/core/items.py)。
+
 Nov 20, 2026 · @Chuan Miao
 
-> **状态说明（t111）**：t101（[form-role-fields.md](form-role-fields.md)）已取代其中“yield 驱动 review / 返工”的旧模型：review 由 implementer 的 `type: role` 字段在 report 后自动委派，worker 的 report 不带 `--next` / `--add`，yield 只剩 chair → discussant、implementer → explorer 与 `bb ask`。正文已按此更新，个别段落另有就地限定。
+> **状态说明（t111）**：t101（[form-role-fields.md](form-role-fields.md)）已取代其中“yield 驱动 review / 返工”的旧模型：review 由 implementer 的 `type: role` 字段在 report 后自动委派，worker 的 report 不带 `--next` / `--add`，yield 目标由角色白名单决定，implementer 可向 explorer、planner 或 human 发起。正文已按此更新，个别段落另有就地限定。
 
 ## 1. 为什么要重写这套模型
 
@@ -15,6 +19,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 ---
 
 ## 2. 核心模型：表单 + 两个流转原语
+
+**[DONE]**
 
 整个系统分成严格独立的两层：
 - **数据层（表单 Form）**：工作项按角色定义的业务输入和输出。创建者先填好锁定的输入字段（如 `files`、`topic`），执行者填完剩下的输出字段（如 `findings`、`verdict`、`pr`）。`title`、`goal`、`constraints`（在 `TASK_CREATED` 与 `ITEM` 顶层）、`summary` 和 `refs`（在 `REPORT` 等记录顶层）是记录字段，不在表单里（§4「记录字段与表单字段」）。
@@ -34,7 +40,11 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ## 3. 流转规则
 
+**[DONE]**
+
 ### 3.1 `next` 与 `after` 的分工
+
+**[DONE]**
 
 - **`next` 负责激活（往前走）**：取值是同级工作项的 key（可多个，表示并行）、`done` 或空。
   - **严格同级**：`after` 和 `next` 只能指向同一任务、同一 `parent` 下的兄弟项（或 `done`），不得跨容器或跨任务引用。（跨任务依赖继续走任务级的 `links: blocks`。）
@@ -42,26 +52,18 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
   - **受控的 `done` 权**：只有创建者预填的 `next`（单值或映射的某个值）包含 `done` 时，才允许填 `done`；中间项不能私自填 `done` 提前结项。
   - **分支级停止（halted）**：`blocked`、`verdict=fail`、`recommendation` 为 `rework`/`stop`，或预填 `next` 下 `next_chosen` 为空，都视为 halted；其 `after`/`next` 下游保持未就绪（除非所选 `next` 明确指向），并唤醒 planner，而互不相干的并行分支继续运行。只选 `done` 不算 halted。可预先铺设多步链并用条件 `next` 设闸：reviewer `{pass: X, fail: null}`，explorer `{proceed: X, rework: null, stop: null}`。
   - **只往前指**：`next` 不能指回已经跑过的项；`role` 字段的复审轮次不走 `next`（§3.5），其他返工由 director 新建步骤（如 `impl-2`）。
-  - **空表示需要兜底**：普通任务唤醒 planner，flow 任务停下等人。人只在卡片上输入了文字、没选 `next` 时，用 Haiku 判断一次，判断不了就当空。
+  - **空表示需要兜底**：普通任务唤醒 planner，flow 任务停下等人。
 - **`after` 负责汇合（等多项完成）**：一个工作项真正开始跑，必须同时满足三个条件：**已被激活** + **`after` 全部 `done`** + **名下已激活的子项全部 `done` 或 `dropped`**。
 
-### 3.2 五个存储状态
+### 3.2 六个存储状态
 
-去掉了寄生的 `asked` 和 `approval` 状态后，每个工作项在 `ITEM_UPDATED` 里只有 5 个状态：
+**[DONE]**
 
-| 状态 | 含义 | 何时就绪（`ready`） |
-| --- | --- | --- |
-| `staged` | 预建的分支项，尚未被上游 `next` 激活 | 不参与调度；被 `next` 指中后变为 `open` |
-| `open` | 已激活（入口项创建即 `open`，父项 `yield` 后退回 `open`） | 当 `after` 全 `done` 且名下已激活子项（`state != staged`）全 `done`/`dropped` 时：有 `role` 则变为 `ready`；无 `role` 的线程根（thread root）仅在某个 `done` 子项选了 `done`、且名下没有 `blocked` 或未路由的停顿时才由 harness 机械收尾（§6.3） |
-| `running` | 正在执行 | — |
-| `done` | 已 `report` 填完表 | — |
-| `blocked` / `dropped` | 错误阻断 / 收尾时被清理的未激活分支 | — |
-
-**为什么 `yield` 不需要新状态？** 父项 `yield` 出子项后退回 `open`，只要名下还有未 `done`/`dropped` 的已激活子项，它自然处于 `waiting`；一旦所有已激活子项都 `done` 或 `dropped`，父项零状态转换直接重新变成 `ready`。
-
-**未选中的分支怎么清理？** 运行中自动清理不可达的 `staged` 项（`unreachable_staged`）：当某个 `staged` 项的 `after` 依赖已被 `dropped`，或所有预填 `next` 指向它的项都已 `done`/`dropped` 却没有选择它（review 失败、`rework`/`stop`、未选中的分支）时，harness 自动将其标为 `dropped`，不留僵尸 `staged` 卡。没有任何预填 `next` 指向的 `staged` 项保持原状（之后仍可能被覆写的 `next` 选中）。容器收尾或任务关闭时，剩余的 `staged` 项仍统一标为 `dropped`。
+见 [六个存储状态及其字段，转换与就绪条件见同文 Transitions](item-state.md#item-fields)。
 
 ### 3.3 推进与收尾：`yield` 返回值与 session 选择
+
+**[DONE]**
 
 推进分两处，各管一件事：
 
@@ -79,6 +81,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ### 3.4 提问、审批与评论回合
 
+**[DONE]**
+
 有了 `yield` 和表单，“让人介入”不再需要特殊机制——**提问、审批、外部手工操作，全部是一个 `role: human` 的工作项（一张 `fill: person` 的表单卡片）**：
 
 - **提问 / 审批**：agent 做到一半需要人拍板，就 `yield` 一个 `role: human, next: done` 的子项（CLI 保留 `blast bb ask` 作为语法糖）。人填完卡片提交（即对该 `human` 项执行 `report`），子项 `done`，父项自动恢复老 session 接着干。任务级的 `approve` 设置（`writes` / `all`）沿用同一机制：由 harness 自动为对应项挂载一个 `role: human` 审批项。
@@ -88,20 +92,13 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ### 3.5 `role` 字段与三条流转规则
 
-完整设计见 [`form-role-fields.md`](form-role-fields.md)。
+**[DONE]**
 
-1. **只填自己的表，未决 `role` 字段即委派**：`report` 时若有生效且未决的 `type: "role"` 字段 `F`，该项记 `delegating`（保持 `waiting`，不引入新状态），harness 创建或重开固定子项 `<scope>/<F>`（`scope` 为无 `role` 的容器，否则为提交项本身）。
-   - 子项未触发 `halt_on`：原子回填 `F`，无其他未决字段则直接 `done`，不唤醒提交项。
-   - 子项触发 `halt_on`：未达 `max_rounds` 时 `--resume` 提交项老 session；达到上限则提交项 `blocked`。
-   - 同一容器内的多个规划步骤全部交卷后只拉起一次委派项。
-2. **主线与支线同构**：Task 根、无 `role` 线程根、有 `role` 父项都是容器，本层结果只交给直接上一层。非 director worker 派生的项（`yield` / `ask` / 委派项）是支线，不唤醒 director。
-3. **流程回合与追问回合**：首次结项执行预填 `next`；已结项的项因人工追问重开后再结项，保留原 `next_chosen`，停在支线。追问中改了代码（git tree 变化）时，旧 `role` 值失效并重新复审。
-
-防伪造：agent 不能直接填 `role` 字段；运行中的写操作只能针对 `BLAST_RUN_ID` 绑定的项；工作树 tree 由 runner 独立采集。写项在等待非 `human` 子项期间继续持有 `cwd` 写锁。
-
----
+见 [role 字段协议、委派与容器屏障](form-role-fields.md)。
 
 ## 4. 表单设计
+
+**[DONE]**
 
 表模板（每个角色一张：角色字段，agent 角色另加 fleet 的 `shared_fields`）放在 config 或项目配置里，换 workspace 或任务性质只需换模板。**每个带 `role` 的工作项强制带一张表**：创建者（planner、父 agent、CLI 或 flow）建项时可显式指定 `template`、`template_diff` 或自定义 `form`；未显式指定时，引擎自动按 `role` 绑定并固化对应的模板版本（如 `implementer@1`、`reviewer@1`），并在建项时校验创建者预填字段（如 `files`、`topic`）；若该 `role` 无对应模板且未提供自定义 `form`，直接拒写。仅无 `role` 的纯结构容器不挂表单（输出为 `returns`）。执行的 agent 只填表、不改表结构。
 
@@ -121,7 +118,9 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ### 记录字段与表单字段
 
-任务声明（`TASK_CREATED` / `TASK_UPDATED`）与工作项（`ITEM`）共享**完全对称的顶层声明三件套**：`title`、`goal`、`constraints`；所有带产出说明的消息记录（`REPORT`、`RESOLVE_TASK`、`BLOCKED`、`REPLY`、`DROP`、`CHECKPOINT`、`YIELD`）共享同一结构化 **`summary`** 与 `refs`。它们都是**记录字段**，每个事实只在记录顶层存一处；表单只放角色字段与 `shared_fields`；**`ITEM` 不再有 `payload` 字段**。
+**[DONE]**
+
+任务声明（`TASK_CREATED` / `TASK_UPDATED`）与工作项（`ITEM`）共享**完全对称的顶层声明三件套**：`title`、`goal`、`constraints`；所有带产出说明的消息记录（`REPORT`、`RESOLVE_TASK`、`BLOCKED`、`HUMAN_REPLY`、`DROP`、`CHECKPOINT`、`YIELD`）共享同一结构化 **`summary`** 与 `refs`。它们都是**记录字段**，每个事实只在记录顶层存一处；表单只放角色字段与 `shared_fields`；**`ITEM` 不再有 `payload` 字段**。
 
 | 字段 | 类型 | 所在记录 | 谁写 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -129,8 +128,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 | `goal` | `str`（可选，默认 `""`，总长 ≤1500 字，单段/单条 ≤400 字） | `TASK_CREATED`、`ITEM` | 创建者 | 目标正文与背景说明（支持 Markdown 段落与 `- ` 列表；长规格放文件并通过 `--ref` 引用）。标题自解释时可留空。 |
 | `constraints` | `List[str]`（可选，默认 `[]`，单行且 ≤240 字/条，总长 ≤1500 字） | `TASK_CREATED`、`ITEM` | 创建者 | 结构化的约束与验收标准列表（每条一行、支持行内 Markdown）。空列表时不渲染该区块。 |
 | `why` | `object`（仅 director 项） | `ITEM`（`planner` / `chair`） | harness | 调度器唤醒 director 的原因（`kind`、`blocked`、`basis_id` 等），直接置于顶层，非 director 项不出现。 |
-| `summary` | `{"title": str, "points": List[str]}` | `REPORT`、`RESOLVE_TASK`、`BLOCKED`、`REPLY`、`DROP`、`CHECKPOINT`、`YIELD` | 写记录的一方 | `title`（必填，单行，≤160 字）为结论抬头，用于主时间线 `↳` 行与 `bb show` 紧凑视图；`points`（可选，默认 `[]`，单条 ≤300 字，总字符 ≤1500）为结构化要点列表，用于 Subthread 展开态、`Result` 卡、`bb show --full` 及下游 prompt。 |
-| `refs` | `List[{"type", "value", "relation"?}]`（可选，默认 `[]`） | `TASK_CREATED`、`ITEM` 及所有带 `summary` 的消息记录 | 写记录的一方 | 统一的结构化引用（在 `TASK_CREATED` / `ITEM` 上表示来源/上下文，在 `REPORT` 等消息上表示产出/附件）。`type` 为枚举 `file` / `task` / `record` / `memory` / `pr` / `commit` / `url`；`value` 为规范标识（仓库相对路径、`refs/<task>/<file>`、`t46`、`t46.2`、`blast:t46`、`e_...`、PR、SHA、URL）；可选 `relation` 标注关系（如 `spec`、`follow-up`、`replaces`），无特殊关系时省略。CLI `--ref` 在写入边界将简写解析为对象。 |
+| `summary` | `{"title": str, "points": List[str]}` | `REPORT`、`RESOLVE_TASK`、`BLOCKED`、`HUMAN_REPLY`、`DROP`、`CHECKPOINT`、`YIELD` | 写记录的一方 | `title`（必填，单行，≤160 字）为结论抬头，用于主时间线 `↳` 行与 `bb show` 紧凑视图；`points`（可选，默认 `[]`，单条 ≤300 字，总字符 ≤1500）为结构化要点列表，用于 Subthread 展开态、`Result` 卡、`bb show --full` 及下游 prompt。 |
+| `refs` | 结构化引用列表 | `TASK_CREATED`、`ITEM` 及消息 | 写记录的一方 | 类型、解析和跨项目标识见[项目引用](projects.md#typed-refs)。 |
 | `form` | `object` | `ITEM`（schema 与预填值）、`REPORT`（填好的快照） | 创建者预填，执行者填写 | `--field NAME=VALUE`、`--form-json`；问题卡里的角色字段 |
 
 - **Task 与 Item 顶层对称**：`blast bb declare TITLE [--goal TEXT] [--constraint TEXT]... [--ref REF]...` 与 `blast bb add [TASK] TITLE --role R [--goal TEXT] [--constraint TEXT]... [--ref REF]...` 使用完全一致的参数与顶层 JSON key（`title`、`goal`、`constraints`、`refs`）；`--items` JSON 数组中的每一项也使用顶层 `title`、`goal`、`constraints`、`refs`（拒绝 `payload`）。
@@ -144,6 +143,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ### 角色模板
 
+**[DONE]**
+
 - `planner`：无角色字段（`planner@1` 只有 `shared_fields`）。
 - `explorer`：`findings`（必填，`text`）、可选 `recommendation`（`choice`）。
 - `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填），必填的 `tests`（最终代码的测试命令、计数、结果或未运行原因）、可选 `test_stats: text`（一行真实测试结果与观测计数），以及 `review`（`type: role`，`role: reviewer`，`when: has_diff`，`max_rounds: 5`）。角色的 `yields_to` 为 `[explorer, human]`。
@@ -155,6 +156,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 ---
 
 ## 5. 四个典型场景
+
+**[DONE]**
 
 这四个场景共享同一套「表单 + `yield` / `next`」规则，没有任何特例状态。
 
@@ -184,13 +187,20 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ## 6. 落盘简化与代码收口
 
+**[DONE]**
+
 ### 6.1 记录唯一（消灭重复）
+
+**[DONE]**
+
 - **Task 与 Item 声明完全对称**：`TASK_CREATED` 与 `ITEM` 统一使用顶层 `title`、`goal`、`constraints`；删掉 Task 的 `target` 字段、`ITEM.payload`（director 的 `why` 提到顶层 `why`）、CLI `--payload` 参数，以及 `goal_title()` 首行拆标题逻辑。
 - **产出摘要结构化**：记录文字统一为 `summary: {"title": str, "points": List[str]}`，删掉 `question`、`reason`、`text` 别名与 `TEXT_FIELD`；主时间线与 `bb show` 直接展示 `summary.title`，展开视图渲染 `summary.points`，删掉 UI 里的 `expandClauses()` 正则拆行、`dropTitleLead` 与 `payload.{target,success}` 去重/兼容补丁。
 - **记录字段不进表单**：`title`、`goal`、`constraints`、`summary`、`refs` 只存记录顶层（§4「记录字段与表单字段」），写入时拒绝它们进入 `form`。
 - **运行日志不进 UI**：`AGENT_FINISHED.data.result` 仅作底层日志；评论回合结束时由 runner 正式写一条 agent 的 `REPLY (mode: comment)` 消息到看板。
 
 ### 6.2 合并与删除
+
+**[DONE]**
 
 - **统一问题卡**：原 `ASK`、`APPROVE`、`RESOLVE`、`GOAL_PROPOSAL` / `GOAL_DECISION` 全部收成 `role: human` 的表单项，只保留一个卡片渲染器。
 - **合并记录与类型**：
@@ -201,47 +211,13 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 ### 6.3 任务级调度：`on_idle(task)`
 
-第 3 节的写入激活和扫描收尾负责工作项层面的流转；当整个任务没有 `running`、`ready` 或等人的项而进入空闲时，由调度器调用任务级的 `on_idle(task)` 决定下一步（推进 flow、唤醒 director，或停下等人）。设计见 [interactive-planner.md](interactive-planner.md)。
+**[DONE]**
 
-删掉 `TaskHandler` 协议、`TASK_HANDLERS` 注册表、`Planned` / `Fixed` / `Manual` 三个类和 `_human_idle`，收成单个 `on_idle(task)`（内部自己调 `why_idle(task)`，保留 `max_directors` 和 `basis_id` 防重）。
-
-**单一生命周期轴**（`settings.json`；`auto` 设置已删除，旧文件里的 `auto` 被 `clean_settings` 忽略）：
-
-- `run`（`draft` / `running` / `paused` / `closed`；旧文件中的 `idle` 读作 `draft`）：调度器是否执行就绪的工作项和待处理的 director 回合。`bb declare` 默认 `draft`（`--running`（别名 `--auto`）或首次发消息 `bb msg` 启动为 `running`）。
-- `director`（`planner` / `chair` / `none`）：`running` 且非 flow、`director != "none"` 的任务即为 **directed**（`is_directed_task`），其 director 自动值守；`none` 表示由人指挥（就绪项和 `next` 链照跑，跑完停下等人）。`bb add --new ... [--running]` 写入 `director: "none"`；人发消息会把 `none` 改回 `planner`。
-
-**一个常驻 director 项**：每个任务至多一个 director 项，key 就是角色名（`planner` 或 `chair`），第一次被用到时才创建（人发消息，或 `on_idle` 唤醒）。不再生成 `planner@init` / `planner@replan-N`。人发的消息是 `HUMAN_REPLY`（`blast bb msg`、`POST /api/tasks/message`），harness 的唤醒是 `WAKE` 消息（带 `why`、`final`，同一 `basis_id` 幂等）；两者都让该项回到 `ready` 并续用同一会话。从未发过消息的任务不会有 director 项。
-
-`on_idle` 决策表（所有任务共用一张）：
-
-| `idle` 原因 | flow 任务 | 人指挥（`director: none`） | directed（`is_directed_task`） |
-| --- | --- | --- | --- |
-| 超预算 | 关闭（`BUDGET_LIMITED`） | `Wait`，等人加预算或结项 | `Wake(final)` 收尾（达唤醒上限则关闭为 `BUDGET_LIMITED`） |
-| director 项 `blocked` | - | `Wait` | `Wait` |
-| 有项 `blocked`、有已完成项 `next` 为空，或有未答复的 `CHALLENGE`（stuck） | `Wait` | `Wait` | `Wake(stuck)` |
-| 所有激活路线走到 `next = done` | 推进 flow 下一步；走完则关闭（`RESOLVED`） | `Wait`，等人审阅后结项或加下一步 | `Wait`（同左） |
-| 所有项 done / dropped，但没有显式 `done` | 推进 flow 下一步；走完则关闭（`RESOLVED`） | `Wait`，等人发消息或结项 | `Wake(drained)` |
-| 尚无任何项 | 生成 flow 初始项 | `Wait`，等人加项或发消息 | `Wake(start)` |
-
-- **非 flow 任务永远不会被 `on_idle` 静默关成 `RESOLVED`**：worktree 分支不会自动合并，结项总是明确的决定（人点 Close / `bb resolve`、人要求下的 `--close`，或确定性的 flow）。
-- **人指挥的任务从不自动唤醒 director**，但仍能按需多步驱动：固定的 `next` 链由 harness 跑完后停在 `Wait`；director 回应人的消息时 `yield` 的子项结束后，调度器自动恢复它，最后不带 `--close` 汇报。
-
-  > 限定：director 的 yield 只剩 `ask`（human 子项）。
-- **支线级唤醒 `on_route_stop`**：`on_idle` 只在整个任务空闲时调用；任务未空闲时，若某个 `parent` 为空或为 `open` 线程根的工作项出现 director 上次运行后未见过的停顿（`blocked`、`verdict=fail`、halted、`next` 落空，或 `done` 但 `next_chosen` 为空且无人 `after` 它），directed 任务在 director 空闲、未超预算、未达 `max_directors` 时立即 `Wake(route_stop)`（`basis_id` 为最新停顿记录），不必等慢支线或待审批卡。见过的停顿不会重复唤醒。
-- **director 的 `REPORT` 规则**：回应人的消息时可以只讨论，也可以加项、`--retry`、`--drop`、`yield` 或 `ask`；回应 `WAKE` 时必须带 `--items`、`--retry`、`--close` 或 `yield` / `ask`（`route_stop` 唤醒且其他线程仍在跑时，允许只带摘要的 hold `REPORT`）；裸 `WAKE` 回合不能 `--close RESOLVED`（要么 yield 一张 `human` 确认卡，要么加下一步），`BUDGET_LIMITED` 和 `ABANDONED` 仍可。
-
-  > 限定：这里的 `yield` 对 director 只等于 `ask`（human 子项）。
-- **计数**：连续无人干预的 `WAKE` 受 `DEFAULT_LIMITS.directors` 约束；人的消息清零该计数，也不占 `max_attempts`。每个新的 `HUMAN_REPLY` / `WAKE` 回合重置 `yields` 计数。
-
-**director 设置**：任务设置（`settings.json` 的 `director`，`"planner"`、`"chair"` 或 `"none"`；`blast set --director planner|chair|none`，`/api/tasks/config` 的 `director` 字段）决定谁接管。有效 director 角色：设置里的 `director`；否则任务里有 `chair` 项而没有 `planner` 项时为 `chair`；否则 `planner`。flow 任务不用 director。
-
-**Dashboard**：时间线底部固定的 `#item-dock` 里是常驻的任务 Composer（给 planner 发消息，支持 `@item` / `[[ref]]`），底栏带单轴 `run` 控件，每个 `run` 状态一个按钮：`draft` 时 `▶ Start`，`running` 时 `⏸ Pause`，`paused` 时 `▶ Resume`，`closed` 时 `Resume`。当活跃步骤全部完成等待人验收时，主时间线末尾渲染可展开的 `ChangesCard`（`Review` / `Commit` / `Merge` / `Close`）。harness 从不替人改 `run` 或 `director`（人发消息让 `none` 任务的 planner 上岗除外）。（单轴 `run`、线程根收尾/重开与 `on_route_stop` 的来由见 [branch-routing-and-waterfall.md](branch-routing-and-waterfall.md)。）
-
-*(因为只有创建者预填的 `next` 包含 `done` 的终点项才能结项，中间项及其顺手新建的后续项都不能私自选 `done`，这里不再需要特判 `reviewer` 角色。)*
-
----
+见 [任务级调度、唤醒与人工消息](interactive-planner.md)。
 
 ## 7. 远期预留与暂不做
+
+**[TODO]**
 
 - **为强化学习留好轨迹**：看板天然记录了状态（目标与上游表）、动作（选用的模板版本与创建者的字段修改）、以及结果信号（一次通过率、重试次数、`yield` 次数、`next` 为空次数、花费与 `verdict`）。后续按“指标统计 $\to$ 模板 Bandit 挑选 $\to$ 完整 RL”分阶段演进。
 - **这次暂不做**：
@@ -249,4 +225,3 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
   - 同工作区多 writer 并行（保持现有 `writer_gate` 互斥，未来需要并行写时按子项开独立 worktree）。
   - `fill: harness` 自动轮询检查（如自动查 `gh pr view`）。
   - 字段级 `from` 精确映射（先传递整份结果）。
-- **兼容性**：t21 暂不合并，等本设计实现时复用其卡片 UI 与表单校验；不读取旧形状的记录，也不做数据迁移（见 §4）。

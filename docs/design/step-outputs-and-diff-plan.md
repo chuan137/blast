@@ -1,8 +1,14 @@
 # Step Outputs and Diff: Implementation Plan
 
+**[PARTIAL]**（树对和共用视图已实现，行内差异高亮属于后续工作。）
+
+代码依据：[blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js)。
+
 Spec: [step-outputs-and-diff.md](step-outputs-and-diff.md). Three phases; each ends green (`pytest`, JS integration tests) and leaves no old path beside the new one. Line numbers below are from the audit and may drift; search by name.
 
 ## Phase 1: Tree-pair capture, step.git shape, task total
+
+**[DONE]**
 
 **Edit**
 - `blast/agents/gitsnap.py`: replace `head` / `snapshot(cwd, base)` with `tree(cwd)` (throwaway `GIT_INDEX_FILE`, `add -A`, `write-tree`) and `snapshot(cwd, base_tree)` → `diff base_tree tree`, numstat, stat. Return `{base_tree, tree, diff_ref?, files[{path,status,added,deleted}], stat}`. Add a helper to pin `refs/blast/<task>/<item>/{pre,post}` via `update-ref`.
@@ -22,6 +28,8 @@ Spec: [step-outputs-and-diff.md](step-outputs-and-diff.md). Three phases; each e
 - `pytest -q` green.
 
 ## Phase 2: One Diff component, openDiff everywhere, UI deletions
+
+**[DONE]**
 
 **Edit**
 - `blast/static/app/changes.js`: rebuild around one `Diff` component: parsed hunks, two gutters, all files in one scroll, sticky headers with `+A −D` and collapse (large/binary collapsed), `shared` note, wrap toggle. Reuse the existing `blast/static/vendor/highlight.min.js` (`window.hljs`; do not re-vendor), lazy per expanded file by extension. Add the tabular gutter (old / new line numbers + sign), hunk context headers, muted `dir/` + bold filename, status badges, a file-jump popover (opened from the n/N counter) over the immediately-rendered scroll, and Wrap / Collapse-all in a `⋯` menu with Wide as a Tier 1 panel icon (toolbar per [inspector-toolbar.md](inspector-toolbar.md)). Add `--diff-add` / `--diff-del` (and gutter/badge) CSS vars for light and dark.
@@ -45,6 +53,8 @@ Spec: [step-outputs-and-diff.md](step-outputs-and-diff.md). Three phases; each e
 
 ## Phase 3: Result card, agent formatter, --handoff removal (then optional polish)
 
+**[PARTIAL]**（结果卡和共用格式化器已落地，行内高亮仍待做。）
+
 **Edit**
 - `blast/dashboard.py`: no per-task git on `/api/state`. Result's stat and changed files come from `/api/diff?task=T` (`gitstate.task_total`) for the viewed task, plus board artifacts and verdicts.
 - `blast/static/app/story.js` (Result `.sb-result`; one card for planner `--close` REPORT / `it.final` and for `RESOLVE_TASK`, human or auto-resolved): order summary → Changes row + "Review all changes" (`openDiff(task)`) → Deliverables (changed files, then `taskArtifacts`) → chips → handoff last; N_diff=0 hides the Changes row and moves handoff docs and decision fields into Deliverables.
@@ -62,9 +72,11 @@ Spec: [step-outputs-and-diff.md](step-outputs-and-diff.md). Three phases; each e
 - `grep -rn -- "--handoff" blast docs` only in historical context.
 - `pytest -q` green.
 
-**Optional polish** (separate follow-up, not blocking): intra-line highlights, further hljs tuning.
+**[TODO] Optional polish** (separate follow-up, not blocking): intra-line highlights, further hljs tuning.
 
 ## Existing docs to update
+
+**[DONE]**
 
 - `work-item-ui-unification.md`: the Diff entry (row 3), the `FileLinks` + Changes line in the done-state table and the `ItemFullCard` row now describe one `openDiff` route into the Changes tab, with Result showing a Changes row at task scope. Updated in place.
 - `cli-simplification.md`: the `report` row no longer lists `--handoff`; `--attach` is the only attachment path. Updated in place.

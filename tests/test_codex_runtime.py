@@ -14,7 +14,7 @@ from blast.agents import EXPLORER, REVIEWER, REVIEWER_AUTHOR
 from blast.agents import roles
 from blast.agents import runner as agent_runner
 from blast.agents.runner import RoleSpec, RunAssignment, RunContext
-from blast.agents.runs import last_comment_session, last_session, run_runtime
+from blast.agents.runs import last_session, run_runtime
 from blast.agents.runtimes import (CLAUDE, CODEX, CODEX_RATES, ClaudeRuntime, CodexRuntime, codex_cost,
                                    codex_rates, codex_rules, is_codex, runtime_for)
 from blast.agents.traits import default_role_traits
@@ -287,7 +287,6 @@ def test_sessions_resume_only_within_the_same_runtime(engine):
     entries = engine.get_blackboard_state("t1")["entries"]
     assert last_session(entries, REVIEWER, "/repo", runtime="codex") == ("th-1", 1)
     assert last_session(entries, REVIEWER, "/repo", runtime="claude") is None  # latest is codex: fresh
-    assert last_comment_session(entries, REVIEWER, "/repo", None, runtime="claude") is None
 
 
 # -- end to end through the runner ---------------------------------------------------------

@@ -1,6 +1,10 @@
 # Board as Context Loader: Unified Task Context & Memory Assembly
 
-Status: proposed. Complements [interactive-planner.md](interactive-planner.md) and [step-outputs-and-diff.md](step-outputs-and-diff.md). Implementation plan: [context-loader-plan.md](context-loader-plan.md).
+**[PARTIAL]**（已有上游结果与 planner 增量，worker 地图、四轮决策轨迹及自动记忆检索仍是提案。）
+
+代码依据：[blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/core/engine.py](../../blast/core/engine.py)。
+
+This proposal extends the existing upstream and planner context. Complements [interactive-planner.md](interactive-planner.md) and [step-outputs-and-diff.md](step-outputs-and-diff.md). Implementation plan: [context-loader-plan.md](context-loader-plan.md).
 
 ---
 
@@ -15,6 +19,8 @@ A blackboard's highest-leverage job is not just scheduling steps — it is **loa
 ---
 
 ## 2. Core Model: Five-Layer Progressive-Disclosure Context
+
+**[PARTIAL]**（已有声明与上游报告，决策轨迹和自动检索待实现。）
 
 Every consumer — background worker, Planner, and interactive CLI session (`blast bb show <task> --item <key>`) — receives the **same layered context envelope** assembled by `item_work()` + `prompting.py`. Detail is front-loaded only for immediate dependencies; everything else is a compact, ID-addressable index for pull-on-demand via `blast bb ref`.
 
@@ -33,7 +39,11 @@ Every consumer — background worker, Planner, and interactive CLI session (`bla
 
 ## 3. Rules & Mechanics
 
+**[PARTIAL]**（只有恢复 planner 时的 changed_items 已落地。）
+
 ### 3.1 Task Map for Workers (`prompting.py`)
+
+**[PARTIAL]**（item_work 收集 items，缺少在 worker 首轮渲染地图的 helper。）
 
 `item_work()` already produces `work["items"]` with `key`, `title`, `role`, `state`, `result`, and `git`. Extend each entry with `report` (latest `REPORT` message id, e.g. `t60.7`) so workers can pull the full record or form directly.
 
@@ -50,6 +60,8 @@ Every consumer — background worker, Planner, and interactive CLI session (`bla
 
 ### 3.2 Task Decision Trail (`prompting.py`, `core/items.py`)
 
+**[TODO]**
+
 Captures the "why" settled *between* steps so workers never lose conversational context:
 
 - **Sources (in board order):**
@@ -64,6 +76,8 @@ Captures the "why" settled *between* steps so workers never lose conversational 
 - **Deduplication rule:** For an item whose creator was a `planner` turn, the immediate `goal` and `constraints` already tell it *what* to do; the Decision Trail prints only each turn's single-line `summary.title` (never repeating `--items` payloads or full points), keeping total overhead under ~600 characters.
 
 ### 3.3 Bounded, Gated LTM Loading (`core/memory.py`, `core/engine.py`, `agents/prompting.py`)
+
+**[TODO]**
 
 Replace ad-hoc `< 50` memory dumping with one shared helper `engine.relevant_memories(query, *, repo=None, top_k=5)`:
 
@@ -81,21 +95,22 @@ Replace ad-hoc `< 50` memory dumping with one shared helper `engine.relevant_mem
    ```
 6. **Where it runs:**
    - **Scheduler (`scheduler.py`)**: populates `work["ltm"]` when building `RunAssignment` for **fresh** runs (`not resume`); passes `[]` on resumed runs.
-   - **CLI (`blast bb show <task> --item <key>` and `blast bb show <task>`)**: calls the exact same `relevant_memories()` helper (with `--no-ltm` opt-out if someone wants offline/instant raw output; `--ltm` stays accepted as a no-op alias for compatibility).
+   - **CLI (`blast bb show <task> --item <key>` and `blast bb show <task>`)**: calls the exact same `relevant_memories()` helper (with proposed `--no-ltm` opt-out if someone wants offline/instant raw output; `--ltm` stays accepted as a no-op alias for compatibility).
 
 ### 3.4 Resumed Planner Delta (`prompting.py`)
 
-When the persistent `planner` item resumes its Claude session (`ctx.resume == True`) for either a person's message or an `auto` `WAKE`, the session remembers earlier turns but has **not** seen worker items that finished since its last turn:
+**[DONE]**
 
-- `item_work()` computes `work["since_last_planner"]`: items whose state or latest `REPORT`/`BLOCKED` changed after the Planner's previous `AGENT_FINISHED`.
-- `director_prompt()` renders those changed items (1-line summary + `diff:` stat + `REPORT` id) right above the new human message or `WAKE` reason.
-- **N = 0 check:** If no worker items ran since the Planner's last turn (e.g. back-to-back discussion messages), the delta section is omitted completely.
-
----
+The planner's `work["changed"]` contains deduplicated item keys with REPORT or BLOCKED entries since the start of its last successful non-comment run. A resumed reply selects the matching items and emits `<changed_items>` when there are changes. `decision_materials` can also supply report bodies and refs. See `item_work` and `_director_reply_prompt` in `blast/agents/prompting.py`.
 
 ## 4. Scenarios & `N = 0` Walkthroughs
 
+**[PARTIAL]**（场景中的自动检索和 CLI 四层展示仍待实现。）
+
 ### Scenario A: Interactive step-by-step task (`t60`)
+
+**[PARTIAL]**（上游报告已注入，缺少自动记忆和决策轨迹。）
+
 1. `explore` runs fresh: receives Layer 1 (task + item declaration) + Layer 4 (any gated LTM hits on `ISOLATION` / `project.json`). Layers 2 and 3 are empty → omitted cleanly.
 2. User chats with `planner`: *"Let's go with `project.json` `skills` + `skillOverrides: off`, add `impl`."*
    - `planner` resumes with `since_last_planner` (`explore` done, `t60.7`) + user message.
@@ -106,17 +121,25 @@ When the persistent `planner` item resumes its Claude session (`ctx.resume == Tr
    - Layer 4 (LTM): gated project constraints (e.g. how `projects.py` serializes settings).
 
 ### Scenario B: Cold task with zero history & zero LTM (`N = 0`)
+
+**[PARTIAL]**（单项可运行，未实现规划中的空记忆快速路径。）
+
 - Single quick item `Fix typo in README`, empty memory store:
   - Layer 1: Task + Item declaration.
   - Layers 2, 3a, 3b, 4: **all omitted** (no `(none)`, no empty headers, no `It waits for no other item.` filler). Prompt stays minimal and fast.
 
 ### Scenario C: CLI `/blast` parity
+
+**[TODO]**
+
 - An interactive agent (Claude Code / Antigravity) runs `blast bb show t60 --item impl`.
 - It sees the **exact same 4 layers** (Declaration, Upstream, Task Map + Decision Trail, Relevant LTM) that a background worker receives — no second divergent view to maintain.
 
 ---
 
 ## 5. Explicit Simplifications & Deletions
+
+**[PARTIAL]**（尚未统一 CLI 与 worker 的地图和 LTM 格式化。）
 
 - **Delete the `< 50` unfiltered `memory_md_scope` dump** in `blast/core/engine.py:153-156` (`get_task_turn_context`) — replaced everywhere by bounded, gated `relevant_memories(..., top_k=5)`.
 - **Delete the `"It waits for no other item."` filler line** in `blast/agents/prompting.py:339` (`after_lines`) — return `[]` when `after` is empty (`N = 0` clean).

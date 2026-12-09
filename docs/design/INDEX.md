@@ -1,0 +1,130 @@
+# 设计文档索引
+
+审计基线为 `80ea5e4`。本目录收录 37 篇已提交的设计与实施计划，排除 `*.draft.md`。整体状态计入文档保留的后续功能，具体已交付范围见各章节。
+
+## 文档导航
+
+| 文档 | 范围 | 整体状态 | 核心关联代码 |
+| --- | --- | --- | --- |
+| [Agent calls and flows](agent-calls-and-flows.md) | 异步调用的结果、准入与流程组合 | [PARTIAL] | [blast/harness/calls.py](../../blast/harness/calls.py) · [blast/flows/driver.py](../../blast/flows/driver.py) |
+| [Blocked item report, blocked task state, and the UI (t59)](blocked-item-report.md) | 重试耗尽后的错误摘要、人工恢复与 API 投影 | [DONE] | [blast/harness/admit.py](../../blast/harness/admit.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/dashboard.py](../../blast/dashboard.py) |
+| [Board: messages and events in one log](board-messages-events.md) | 看板消息、事件、编号与任务设置的持久化边界 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/settings.py](../../blast/core/settings.py) |
+| [Single-Axis `run` Lifecycle & Unified Subthread Routing — Plan](branch-routing-and-waterfall-plan.md) | 分支生命周期、唤醒与线程展示的实施记录 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
+| [Single-Axis `run` Lifecycle & Unified Subthread Routing](branch-routing-and-waterfall.md) | 线程根的完成与重开、分支停点和唤醒条件 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
+| [CLI simplification: a small `blast bb` and a `blast task` group](cli-simplification.md) | 将任务命令分组并统一人的答复入口的迁移提案 | [PARTIAL] | [blast/cli/parser.py](../../blast/cli/parser.py) · [blast/cli/items_cmd.py](../../blast/cli/items_cmd.py) |
+| [Board as Context Loader — Implementation Plan](context-loader-plan.md) | 任务地图、决策轨迹、记忆检索及一致性验收 | [PARTIAL] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/cli/comm.py](../../blast/cli/comm.py) |
+| [Board as Context Loader: Unified Task Context & Memory Assembly](context-loader.md) | 定义每次运行加载哪些任务、上游与长期记忆信息 | [PARTIAL] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/core/engine.py](../../blast/core/engine.py) |
+| [Domain Plugins, Codex Runtime, and Iceberg State Snapshots](domain-plugins-and-iceberg.md) | 运行时适配、领域配置及非 Git 状态快照的扩展设计 | [PARTIAL] | [blast/agents/runtimes.py](../../blast/agents/runtimes.py) · [blast/core/projects.py](../../blast/core/projects.py) · [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) |
+| [档案（dossier）：跨任务改动的跟踪与驱动](dossiers-plan.md) | 跨任务档案的归属、阶段、跟踪与驱动规则 | [TODO] | [blast/core/projects.py](../../blast/core/projects.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
+| [Extractor, two-stage pipeline and event bus](extract-pipeline.md) | 从模型交互提取回合并通过事件总线写入记忆 | [PARTIAL] | [blast/extract/extractor.py](../../blast/extract/extractor.py) · [blast/bus.py](../../blast/bus.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py) |
+| [Declarative Fleet Configuration](fleet-config.md) | 声明式角色配置、覆盖顺序、校验与快照 | [DONE] | [blast/core/fleet.py](../../blast/core/fleet.py) · [blast/fleets/coding/fleet.yaml](../../blast/fleets/coding/fleet.yaml) |
+| [Form 通用输入输出契约与 `lang` 去硬编码](form-contracts-and-lang.md) | 表单输入输出、语言默认值及交卷校验 | [DONE] | [blast/core/forms.py](../../blast/core/forms.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/fleets/coding/fleet.yaml](../../blast/fleets/coding/fleet.yaml) |
+| [Form `role` 字段驱动与统一流转规则](form-role-fields.md) | 按表单字段委派角色、容器收尾与写锁 | [DONE] | [blast/core/delegation.py](../../blast/core/delegation.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/harness/admit.py](../../blast/harness/admit.py) |
+| [Grace period on scheduler stop, instead of immediate SIGKILL](graceful-scheduler-stop.md) | 停止接单后给在途运行留出有界收尾时间 | [DONE] | [blast/harness/scheduler.py](../../blast/harness/scheduler.py) · [blast/server.py](../../blast/server.py) |
+| [Inspector toolbar: one quiet header for Timeline, Files, Changes](inspector-toolbar.md) | Timeline、Files、Changes 的双层工具栏 | [DONE] | [blast/static/app/changes.js](../../blast/static/app/changes.js) · [blast/static/dashboard.html](../../blast/static/dashboard.html) |
+| [Interactive Planner & Task Drive Mode — Implementation Plan](interactive-planner-plan.md) | 任务消息、持续 director 与唤醒游标的实施记录 | [DONE] | [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) |
+| [Interactive Planner & Task Drive Mode](interactive-planner.md) | 人的任务消息、自动唤醒与 planner 回合 | [DONE] | [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
+| [Item state on the board: write it, don't reconstruct it](item-state.md) | 工作项状态补丁、折叠、转换与一致性检查 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
+| [Item threads: reply to any item, a thread view, a session later](item-threads.md) | 工作项回复、讨论、续跑与会话交接 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/static/app/item-view.js](../../blast/static/app/item-view.js) |
+| [Long-term memory freshness](ltm-freshness.md) | 从仓库来源判定记忆是否过时并修订 | [DONE] | [blast/core/freshness.py](../../blast/core/freshness.py) · [blast/core/memory.py](../../blast/core/memory.py) |
+| [Nested work items: tasks and steps as one concept](nested-work-items.md) | 单步任务、嵌套视图与跨任务就绪队列提案 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
+| [Planner 唤醒轮次：三次修复后的效果与后续方向](planner-wake-metrics.md) | 解释历史唤醒测量及尚待验证的优化 | [PARTIAL] | [scripts/planner_wakes.py](../../scripts/planner_wakes.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
+| [Plan: generation 2 — task directories and the cutover](projects-plan.md) | 任务目录与代际切换的实施记录 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/projects.py](../../blast/core/projects.py) |
+| [Design: Projects — partitioned working memory, shared long-term memory](projects.md) | 项目解析、任务目录、引用和跨项目记忆作用域 | [PARTIAL] | [blast/core/projects.py](../../blast/core/projects.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
+| [子线程方案：Reply / Retry / Resolve](question-thread-plan.md) | 问题卡的讨论、解决、失败重试与终端交接 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/static/app/question-card.js](../../blast/static/app/question-card.js) · [blast/cli/parser.py](../../blast/cli/parser.py) |
+| [Side Task (`sidetask`) Design & Roadmap](sidetask.md) | 独立于看板调度的侧边问答和提升操作 | [TODO] | [blast/server.py](../../blast/server.py) · [blast/dashboard.py](../../blast/dashboard.py) |
+| [Step Outputs and Diff: Implementation Plan](step-outputs-and-diff-plan.md) | 按项捕获 diff 并在结果卡和检查器中展示 | [PARTIAL] | [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js) |
+| [Step Outputs and Diff](step-outputs-and-diff.md) | 单项与任务的改动范围、累计规则和结果呈现 | [PARTIAL] | [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/harness/gitstate.py](../../blast/harness/gitstate.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js) |
+| [Task-level cost tier: spec](task-cost-tiers.md) | 按任务成本档位展开 director 和角色模型 | [PARTIAL] | [blast/core/settings.py](../../blast/core/settings.py) · [blast/core/fleet.py](../../blast/core/fleet.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
+| [tester 与 TDD（t112，按实际实现记录 · as built）](tester-tdd.md) | tester 前置委派、冻结测试与 planner 指导 | [DONE] | [blast/core/delegation.py](../../blast/core/delegation.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/fleets/coding/roles/tester/role.yaml](../../blast/fleets/coding/roles/tester/role.yaml) |
+| [Turn Continuations & Multi-Turn Item Outputs](turn-continuations.md) | 挂起、恢复、回复及多回合输入的组合 | [DONE] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/agents/runner.py](../../blast/agents/runner.py) |
+| [Blast 工作项表单与 harness 驱动：实施计划](work-item-forms-plan.md) | 工作项表单、控制流和记录字段拆分的实施记录 | [DONE] | [blast/core/forms.py](../../blast/core/forms.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
+| [Blast 行为模型：工作项表单与 harness 驱动](work-item-forms.md) | 表单、记录与工作项流转的基础契约 | [PARTIAL] | [blast/core/forms.py](../../blast/core/forms.py) · [blast/core/items.py](../../blast/core/items.py) |
+| [把工作交出去：yield、ask 与 role 字段委派](work-item-handoff.md) | 选择 yield、ask、role 字段与 planner 指导 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/delegation.py](../../blast/core/delegation.py) |
+| [Dashboard UI 统一规范：工作项卡片、互动问题卡与 Thread View](work-item-ui-unification.md) | 主时间线、问题卡、子线程与检查器的展示规则 | [DONE] | [blast/static/app/item-view.js](../../blast/static/app/item-view.js) · [blast/static/app/lib/thread.js](../../blast/static/app/lib/thread.js) |
+| [Work items](work-items.md) | 工作项调度模型及 swarm 扩展边界 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/scheduler.py](../../blast/harness/scheduler.py) |
+
+## 权威定义
+
+| 需要查的契约 | 定义位置 |
+| --- | --- |
+| 看板记录的 kind、编号和写入者 | [消息与事件](board-messages-events.md#design) |
+| 任务运行状态、设置文件、关闭和重开 | [Task state and settings](board-messages-events.md#task-state-and-settings) |
+| 工作项持久化字段和状态转换 | [Item fields](item-state.md#stored-fields) · [Transitions](item-state.md#transitions) |
+| 项目作用域、结构化引用与物理路径 | [Projects · Refs](projects.md#typed-refs) |
+| 角色配置来源、继承、校验和任务快照 | [Fleet mechanics](fleet-config.md#mechanics) |
+| 表单校验、共享字段与语言默认值 | [Form 通用自检](form-contracts-and-lang.md#form-checks) |
+| role 字段委派与实际树校验 | [字段原语与防伪造](form-role-fields.md#role-field) |
+| 前置测试、冻结和指导答复 | [Tester 与 TDD](tester-tdd.md#guide-request) |
+| 分支停点、线程根的完成和重开 | [Subthread lifecycle](branch-routing-and-waterfall.md#subthread-lifecycle) |
+| 人的回复、追问与重新入队 | [Reply semantics](item-threads.md#reply-semantics) |
+| 交错回合下的累计 diff | [Multi-turn items](step-outputs-and-diff.md#multi-turn-items-one-cumulative-diff-per-item) |
+| 主线与线程卡片、回复目标、检查器选择 | [Thread View](work-item-ui-unification.md#thread-view) |
+| 采集总线协议、消费游标 | [Event bus](extract-pipeline.md#event-bus) |
+| 记忆来源、过期判断与修订 | [Freshness mechanics](ltm-freshness.md#mechanics) |
+
+## 待办与未决事项
+
+以下按依赖排序，属于本次审计的建议顺序。相同功能的设计和计划合并列出。
+
+| 优先级 | 状态 | 工作及未决点 | 文档 |
+| --- | --- | --- | --- |
+| 先定协议 | [PARTIAL] | 终端接管需要选定命令、占用凭据及崩溃恢复方式。工作项线程提出看板会话租约与 Web 终端，问题线程提出按 session 的 PID 锁。阻塞根显式 Resolve、冷恢复成本、软轮数提示和条件性的多线程合并也仍未完成。 | [工作项线程](item-threads.md#plan) · [问题线程](question-thread-plan.md) |
+| 先定协议 | [PARTIAL] | CLI 统一答复、task 命令组、调用方迁移、弃用提示与旧别名清理；迁移结束后是否永久保留 ref 待定。 | [CLI 迁移](cli-simplification.md) |
+| 先定协议 | [PARTIAL] | 集中调度已有工作树隔离；跨任务 after、公开 ready 队列、独立 worker 领取租约、通用触发器、运行中发布、派生索引、人工提醒及 deliberation task kind 仍是扩展。 | [嵌套项](nested-work-items.md) · [Swarm](work-items.md#swarm) |
+| 先定协议 | [TODO] | 档案记录与归属、读取视图、阶段驱动、CLI、dashboard 及首份档案。自动建任务的预算归属、混合提交去重、人工合并识别和文档状态读取方式待定。 | [档案计划](dossiers-plan.md) |
+| 建立基础能力 | [TODO] | Side Q&A 的存储、上下文、API、入口和 Promote。v2+ 保留只读深度运行、转步骤或任务、学习提取、中途 checkpoint、hunk 问答和跨项目编排。 | [Side Task](sidetask.md) |
+| 建立基础能力 | [PARTIAL] | worker 地图、checkpoint 后决策轨迹、按作用域自动检索记忆；补齐 CLI、worker 和 planner 的一致性及空场景验收。 | [上下文模型](context-loader.md) · [实施计划](context-loader-plan.md) |
+| 建立基础能力 | [PARTIAL] | 可写 Codex implementer、结构化结果桥、pipeline engine，领域配置与 StateSnap、Iceberg 演进和挖掘、销售与 Gmail 工作流。 | [领域插件与 Iceberg](domain-plugins-and-iceberg.md) |
+| 建立基础能力 | [PARTIAL] | 流程的崩溃回放；修复中断写入的 bb doctor；项目重命名、别名与删除，及两套项目读取投影的收敛。 | [Agent flows](agent-calls-and-flows.md) · [Item state](item-state.md#open-questions) · [Projects](projects.md) |
+| 后续增强 | [PARTIAL] | 选择提取 gate 的预筛选时机、bus 保留原则以及空 writer 结果如何进入训练数据。 | [提取流水线](extract-pipeline.md#open-questions) |
+| 后续增强 | [PARTIAL] | explore 后的 router、运行成本指标、混合 guidance 唤醒计数、常态化统计与无唤醒备注；另有失败后升级档位的指引及目标自动分档。 | [唤醒测量](planner-wake-metrics.md) · [成本档位](task-cost-tiers.md) |
+| 后续增强 | [PARTIAL] | 分栏与行内高亮、大 diff 虚拟列表、逐项 worktree；表单的模板学习、动态协商、自动轮询与字段映射。 | [Diff](step-outputs-and-diff.md) · [Diff 计划](step-outputs-and-diff-plan.md) · [工作项表单](work-item-forms.md) |
+
+## 本次修订明细
+
+按审计提交 `2709a17` 中的 41 篇原文档归集。去重按合并、移除或替换为引用的段落组统计；校正按独立编辑组统计，同一旧路径或术语的批量替换计一组。章节状态、索引链接及本表不计入。
+
+| 文档 | 去重组 | 校正组 |
+| --- | ---: | ---: |
+| [agent-calls-and-flows](agent-calls-and-flows.md) | 0 | 9 |
+| [blocked-item-report](blocked-item-report.md) | 2 | 10 |
+| [board-messages-events](board-messages-events.md) | 1 | 7 |
+| [branch-routing-and-waterfall-plan](branch-routing-and-waterfall-plan.md) | 1 | 0 |
+| [branch-routing-and-waterfall](branch-routing-and-waterfall.md) | 1 | 4 |
+| [cli-simplification](cli-simplification.md) | 0 | 2 |
+| [context-loader-plan](context-loader-plan.md) | 0 | 2 |
+| [context-loader](context-loader.md) | 0 | 3 |
+| [domain-plugins-and-iceberg](domain-plugins-and-iceberg.md) | 0 | 3 |
+| [dossiers-plan](dossiers-plan.md) | 0 | 1 |
+| [extract-pipeline](extract-pipeline.md) | 0 | 2 |
+| fleet-config-plan（已并入 [fleet-config](fleet-config.md)） | 1 | 0 |
+| [fleet-config](fleet-config.md) | 0 | 2 |
+| [form-contracts-and-lang](form-contracts-and-lang.md) | 0 | 2 |
+| [form-role-fields](form-role-fields.md) | 0 | 4 |
+| [graceful-scheduler-stop](graceful-scheduler-stop.md) | 0 | 5 |
+| inspector-toolbar-plan（已并入 [inspector-toolbar](inspector-toolbar.md)） | 0 | 1 |
+| [inspector-toolbar](inspector-toolbar.md) | 0 | 1 |
+| [interactive-planner-plan](interactive-planner-plan.md) | 0 | 5 |
+| [interactive-planner](interactive-planner.md) | 1 | 1 |
+| [item-state](item-state.md) | 0 | 2 |
+| [item-threads](item-threads.md) | 2 | 5 |
+| ltm-freshness-plan（已并入 [ltm-freshness](ltm-freshness.md)） | 0 | 2 |
+| [ltm-freshness](ltm-freshness.md) | 0 | 1 |
+| [nested-work-items](nested-work-items.md) | 0 | 2 |
+| [planner-wake-metrics](planner-wake-metrics.md) | 0 | 3 |
+| [projects-plan](projects-plan.md) | 0 | 3 |
+| [projects](projects.md) | 0 | 3 |
+| [question-thread-plan](question-thread-plan.md) | 0 | 3 |
+| [sidetask](sidetask.md) | 0 | 2 |
+| [step-outputs-and-diff-plan](step-outputs-and-diff-plan.md) | 0 | 1 |
+| [step-outputs-and-diff](step-outputs-and-diff.md) | 0 | 2 |
+| [task-cost-tiers](task-cost-tiers.md) | 0 | 7 |
+| [tester-tdd](tester-tdd.md) | 0 | 3 |
+| turn-continuations-plan（已并入 [turn-continuations](turn-continuations.md)） | 1 | 0 |
+| [turn-continuations](turn-continuations.md) | 2 | 6 |
+| [work-item-forms-plan](work-item-forms-plan.md) | 1 | 6 |
+| [work-item-forms](work-item-forms.md) | 4 | 5 |
+| [work-item-handoff](work-item-handoff.md) | 0 | 13 |
+| [work-item-ui-unification](work-item-ui-unification.md) | 0 | 1 |
+| [work-items](work-items.md) | 4 | 9 |

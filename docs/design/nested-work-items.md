@@ -1,17 +1,22 @@
 # Nested work items: tasks and steps as one concept
 
-Status: design; partly built. The standalone item landed as the `manual` task kind plus
-`blast bb add --new TITLE --role R [--auto]` (one item, no director); nesting, `--parent`, `blast bb ready`
-and the collapsed board are not built. A follow-up to [work-items.md](work-items.md), built after it. It
-changes what people see and how small work is declared; it adds no new machinery to the harness.
+**[PARTIAL]**（支持任务内 parent，缺少跨任务 after、公共 ready 命令及交互式领取。）
+
+代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/cli/parser.py](../../blast/cli/parser.py)。
+
+Within a task, `bb add TASK --parent KEY` creates a child of a container. `bb add --new TITLE --role ROLE` creates a task and its first item. The unified top-level identity and cross-task queue below are proposals.
 
 ## Goal
+
+**[PARTIAL]**（已有单步任务与嵌套项，任务 ID 和项 key 仍分开。）
 
 Collapse `Task` and `Item` into a single concept: **everything on the board is an Item, with optional nesting (parent and sub-items).**
 
 A small piece of work does not need a container task plus a planner round just to run one step. A big piece of work does not flood the main board with dozens of internal steps.
 
 ## Model
+
+**[PARTIAL]**（容器属于一个任务，顶层叶项和跨任务调度仍是提案。）
 
 Every unit of work is an `Item`:
 
@@ -33,6 +38,8 @@ To the harness, gates, and scheduler, **`t13` and `t14/lru` are identical**: bot
 
 ## Identity and dependencies
 
+**[PARTIAL]**（支持同任务同父项 after，跨任务依赖用任务链接。）
+
 | Kind | Key | Parent | Allowed `after` targets |
 |---|---|---|---|
 | Top-level item | `t13` | `None` | Other top-level items (`t12`) or sub-items (`t14/lru`); needs cross-task `after` |
@@ -44,9 +51,13 @@ To the harness, gates, and scheduler, **`t13` and `t14/lru` are identical**: bot
 
 ## What the board shows
 
+**[PARTIAL]**（可查看任务和子项，缺少全局 ready 队列。）
+
 If every sub-item (`t14/lru`, `t14/compact`, `t14/impl`) sat at the top level alongside `t13` and `t15`, the board would turn into noise. Instead, three views project the same items:
 
 ### 1. Main board (`blast bb ls` and Dashboard overview)
+
+**[PARTIAL]**（主列表按任务展示，尚无规划中的统一顶层叶项。）
 
 - **Top-level items (`t13`, `t14`, `t15`)** each take one row.
 - **Sub-items (`t14/*`)** are **collapsed into their parent's row** as rolled-up progress (`[running 1/3]`)—**except** when a sub-item is waiting on a person or blocked, in which case it bubbles up to `NEEDS YOU` at the top of the board:
@@ -67,6 +78,8 @@ OPEN
 
 ### 2. Parent drill-down (`blast bb show t14`)
 
+**[DONE]**
+
 Shows `t14`'s sub-items, their `after` dependencies, and their `REPORT` headlines:
 
 ```text
@@ -78,6 +91,8 @@ t14  Redesign cache eviction [running 1/3 · $0.42 / $5.00]
 
 ### 3. Ready queue (`blast bb ready`)
 
+**[TODO]**
+
 Returns all **ready leaf items** across the board, whether top-level items or sub-items:
 
 ```text
@@ -88,6 +103,8 @@ t14/compact  explorer     Measure compaction pause time
 Both the background scanner and an interactive `claude` / `codex` session pull from this same `ready` set.
 
 ## How this maps onto work items
+
+**[PARTIAL]**（单步任务和工作树已有，领取和跨任务 after 待实现。）
 
 Nothing here needs a second kind of record. A top-level item is a task; a sub-item is an item of
 that task.
@@ -113,5 +130,4 @@ What this needs beyond work-items.md, each already listed there under *Swarm*:
 | an interactive session taking an item from `blast bb ready` | the `CLAIM` record, so the scanner does not start the same item |
 | a background writer beside the user's checkout | worktree isolation |
 
-Until those exist, `blast bb add --parent` and `blast bb ready` are for people, and `after` stays
-within one task.
+The current parser accepts `--parent` inside a task. The `bb ready` examples describe the proposed public queue.

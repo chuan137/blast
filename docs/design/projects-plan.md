@@ -1,5 +1,9 @@
 # Plan: generation 2 — task directories and the cutover
 
+**[DONE]**
+
+代码依据：[blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/projects.py](../../blast/core/projects.py)。
+
 Design: [`projects.md`](projects.md), §4.2 (a directory per task), §4.7 (ids and numbers), §4.8 (refs) and §4.11 (generations). There are three phases, in order:
 
 | Phase | What | Who | Merges |
@@ -12,7 +16,9 @@ Line numbers are as of `c053ee5`, so change the code each row names.
 
 ## Phase 1: one directory per task
 
-Layout (projects.md §3): `projects/<id>/tasks/t<n>/{board.jsonl, settings.json, refs/}`. Nothing remains at the project root except `project.json`.
+**[DONE]**
+
+Layout (projects.md §3): `projects/<id>/tasks/t<n>/{board.jsonl, settings.json, refs/}`. Task-local boards, refs and settings live below `tasks/`; `project.json` remains at the project root.
 
 | # | Area | Change |
 |---|---|---|
@@ -24,7 +30,7 @@ Layout (projects.md §3): `projects/<id>/tasks/t<n>/{board.jsonl, settings.json,
 | 1.6 | Tests | `tests/fakes.py` and the fixtures build boards per task. `tests/shadow.py` `check_board` runs on each `tasks/*/board.jsonl`, and `conftest.py` finds those under `tmp_path`. Add the cases of projects.md §8 under "Task directories". |
 | 1.7 | Docs and prompts | Rename every mention of `blackboard.jsonl` and of a project-level `refs/`: `blast/skills/blast/SKILL.md`, `.claude/skills/blast/SKILL.md`, `ARCHITECTURE.md` §2.1, `blast/prompts/`, and `docs/design/*.md` (find them with grep). |
 
-Status: built on branch `blast/t48`, not merged (it waits for Phase 2). Deviations from the rows, and why:
+Historical rollout on `blast/t48`. The per-task directory layout is now used by the board. Deviations from the rows, and why:
 
 - 1.3: a launcher given to `claim_run` / `start_run` now receives `{task: state}` instead of every task's state. No launcher reads the other tasks, and a writer that read another board under its own lock could deadlock with a writer going the other way. `link_task` checks only that the other task's directory exists. No other writer touches two tasks.
 - 1.4: the dashboard lists each task's `refs/*.md` as `refs/<task>/<name>` and shows the name as `<task>/<name>`.
@@ -33,6 +39,8 @@ Status: built on branch `blast/t48`, not merged (it waits for Phase 2). Deviatio
 
 ### Acceptance
 
+**[DONE]**
+
 - `grep -rn "blackboard_file" blast tests` prints nothing. Outside `docs/`, the string `blackboard.jsonl` remains only in the pre-project code that Phase 3 row 3.7 deletes.
 - `uv run pytest -q` and `uv run pytest -q -m integration tests/integration/test_dashboard_js.py` pass. Attach both logs with their counts.
 - Rehearse on a scratch home (`BLAST_HOME=<scratchpad dir>`, never `~/.blast`). Register a project, run two `blast bb declare` at once (they get t1 and t2), add an item, attach a file, then run `blast bb show`, `blast bb ref refs/t1/<file>`, and a `blast-server` on a spare port with `--no-agents`. Check that `/api/state` lists both tasks and that `/api/live` fires on a new record. `ls tasks/t1` shows `board.jsonl settings.json refs`.
@@ -40,7 +48,9 @@ Status: built on branch `blast/t48`, not merged (it waits for Phase 2). Deviatio
 
 ## Phase 2: cutover to generation 2
 
-Before it starts:
+**[DONE]**
+
+Historical cutover checklist:
 
 - The Phase 1 branch is reviewed and passing, and main has no uncommitted changes.
 - No item is running in any project: run `blast bb ls --project <id>` for `blast`, `cc-tasks` and `lynxi-hq`.
@@ -64,6 +74,8 @@ Each project carries its open tasks and its highest-numbered task, under their o
 | 2.12 Start both servers | The new home: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.blast.server.plist` (default home `~/.blast`, port 8765). The archive: `BLAST_HOME=~/.blast-v1 uv run --project .worktrees/board-v1 blast-server --port 8788 --no-agents --no-embed`. | 8765 shows blast t46, t47, t48 and lynxi-hq t2; 8788 shows the 3 archived projects. `ls ~/.blast/projects/blast/tasks` prints `t46 t47 t48`, so the next task is t49. |
 
 ## Phase 3: generation-2 schema unification and generation-1 read-path removal
+
+**[DONE]**
 
 This is a worktree task, run after Phase 2. Its items run in order: delete the generation-1 read paths (3.1–3.8), then unify the schemas (3.9–3.13), then review. Line numbers in the rows are from before the schema change; the code they name is what counts. Deleting first leaves less code for the schema change to touch. Two rules cover every row:
 - **Rows 3.1–3.8 (delete generation-1 read paths):** delete a read path when no write path of the current code produces the shape it reads. Cite the search for a writer as evidence; when a writer still exists, keep the path and report the writer as `file:line`.
@@ -98,6 +110,8 @@ Not in this cut: compatibility code that is not about board records.
 
 ### Acceptance
 
+**[DONE]**
+
 - Every row is reported, either as deleted or as kept, with the write path that still produces its shape (`file:line`).
 - `grep -rniE "old board|older board|historical board|legacy|from before|unmigrated|_derived_|pre-project" blast` prints only lines that belong to "Not in this cut".
 - `grep -rn "payload" blast/core/items.py blast/harness/ blast/agents/prompting.py blast/static/app/` prints nothing (except unrelated HTTP/diff comments), and `blast bb show <task> --json` shows symmetric top-level `title`, `goal`, `constraints`, `refs` (typed `{type, value, relation?}`) on both the task and every item, top-level `why` only on director items, and `summary: {"title": ..., "points": [...]}` on message records.
@@ -108,6 +122,8 @@ Not in this cut: compatibility code that is not about board records.
 - `git diff --stat` against the base shows the lines removed.
 
 ### Merging Phase 3: rebuild the new home
+
+**[DONE]**
 
 The records the new home got in Phase 2 are in the shapes Phase 3 deletes, so the merge rebuilds the new home under the new code. The archive and its server on 8788 are not touched.
 

@@ -1,5 +1,9 @@
 # 档案（dossier）：跨任务改动的跟踪与驱动
 
+**[TODO]**
+
+代码依据：[blast/core/projects.py](../../blast/core/projects.py) · [blast/cli/parser.py](../../blast/cli/parser.py)。
+
 状态：设计稿，待开工（2026-12-06，对照 `94acf34`）。
 相关：[item-state.md](item-state.md)（补丁记录与折叠状态）、[projects.md](projects.md)、[interactive-planner.md](interactive-planner.md)、[form-role-fields.md](form-role-fields.md)（第一份档案的主文档）。
 
@@ -7,12 +11,16 @@
 
 ## 1. 问题
 
+**[TODO]**
+
 一个大改动通常要跨好几份设计文档、好几个任务和一串提交。以“Form 与角色委派”这个话题为例：设计先在 claude.ai 讨论，再进 `docs/design/` 对照代码修订，然后拆成 t99–t113 的若干任务去实现，最后更新 as-built 文档、把旧文档标成过时。现在有两个问题：
 
 1. **看不到全貌**：哪些文档、哪些任务、哪些提交属于同一个话题，只能靠人记。
 2. **阶段交接靠人**：设计定了要记得拆任务，任务做完要记得更新 as-built 文档。漏掉一步，几份文档就会互相矛盾。这个话题里已经发生过：项目文档里的“支线 yield”和 capability.md 在 t101 改用 role 字段之后没有跟上。
 
 ## 2. 概念
+
+**[TODO]**
 
 **档案**是一个跨任务的改动话题，id 形如 `d1`。它有两种用途：
 
@@ -25,7 +33,12 @@
 
 ## 3. 数据
 
+**[TODO]**
+
 ### 3.1 档案记录
+
+**[TODO]**
+
 存在项目层：`projects/<project>/dossiers.jsonl`，追加写。按 item-state 的做法写补丁记录，并存储折叠后的状态，读取方不自己重建。
 
 | 字段 | 说明 |
@@ -41,11 +54,16 @@
 记录类型：`DOSSIER_CREATED`、`DOSSIER_UPDATED`（只带变化的字段）。
 
 ### 3.2 任务归属
+
+**[TODO]**
+
 归属记在任务上：任务加一个可选字段 `dossier`，在 `TASK_CREATED` 或 `TASK_UPDATED` 里写入。档案的任务列表在读取时计算，不在档案里再存一份。
 
 旧任务挂进档案时，给它写一条 `TASK_UPDATED`。
 
 ## 4. 跟踪：读取时计算的视图
+
+**[TODO]**
 
 `bb dossier show d1` 和 dashboard 的档案视图都由下面几部分组成，全部在读取时计算：
 
@@ -59,7 +77,11 @@
 
 ## 5. 驱动：阶段与规则
 
+**[TODO]**
+
 ### 5.1 阶段
+
+**[TODO]**
 
 | 阶段 | 含义 | 怎么进入 |
 | --- | --- | --- |
@@ -72,6 +94,9 @@
 `building` 和 `as_built` 之间可以来回：结项后又挂进新任务，就回到 `building`。
 
 ### 5.2 规则
+
+**[TODO]**
+
 每条规则由一个事件触发，产出一个建议的任务（标题、goal、引用的文档）。`drive: suggest` 时只在 dashboard 上显示，人一键创建；`drive: auto` 时直接创建，任务带 `auto` 标签，按现有规则由 planner 处理。
 
 | 触发 | 规则 | 建议的任务 |
@@ -83,9 +108,14 @@
 规则在 server 里实现，不放进 agent 的 prompt。第一版只做上面三条，跑过几个档案之后再看要不要加。
 
 ### 5.3 planner 的上下文
+
+**[TODO]**
+
 任务属于某个档案时，planner 的上下文里加一段档案摘要：标题、目标、主文档路径、同档案里其他任务的标题和状态。详细内容按 incremental disclosure，由 planner 需要时用 `bb dossier show` 读。
 
 ## 6. 命令
+
+**[TODO]**
 
 ```
 blast bb dossier new "<title>" --goal "<…>" --doc docs/design/x.md [--doc …]
@@ -102,6 +132,8 @@ blast bb declare … --dossier d1          # 建任务时直接挂上
 
 ## 7. dashboard
 
+**[TODO]**
+
 - 任务列表旁边加一个档案列表，显示 id、标题、阶段、任务进度（例如 4/6）。
 - 档案视图：顶部是标题、目标和阶段；中间三栏是文档、任务、提交；下面是 log 时间线；有建议的任务时，显示在顶部，带“创建”按钮。
 - 任务的顶栏显示它属于哪个档案，点击跳到档案视图。
@@ -109,14 +141,18 @@ blast bb declare … --dossier d1          # 建任务时直接挂上
 
 ## 8. 第一份档案
 
+**[TODO]**
+
 `d1`：Form 与角色委派。
 
-- **文档**：`form-role-fields.md`（主文档）、`form-contracts-and-lang.md`、`work-item-handoff.md`、`work-item-forms.md`；t112 完成后加上 `tester-tdd.md`。
+- **文档**：`form-role-fields.md`（主文档）、`form-contracts-and-lang.md`、`work-item-handoff.md`、`work-item-forms.md`；已完成的 t112 对应 `tester-tdd.md`。
 - **任务**：t99、t100、t101、t102、t103、t109、t110、t111、t112、t113。
 - **待确认的 extra_commits**：`1a7ef82`、`1d8d199`、`589cea3`（设计文档提交），`00ccf31`、`aa722ec`（reviewer 模块的重构）。
 - claude.ai 项目里的 `p2a-bot-plugins.md`、`capability-yield.md`、`tester-tdd-design-change.md` 改成指向 git 文档的一行说明，不再作为权威来源。
 
 ## 9. 实施顺序
+
+**[TODO]**
 
 每一步单独提交，提交前跑测试。
 
@@ -129,6 +165,8 @@ blast bb declare … --dossier d1          # 建任务时直接挂上
 
 ## 10. 需要验证
 
+**[TODO]**
+
 - 项目层目前只有 `project.json` 和 `tasks/`，放 `dossiers.jsonl` 是否和现有的项目加载、备份逻辑冲突。
 - 文档的状态行格式不统一：中文文档用“状态：”，英文文档用“Status:”，有的没有。是只做尽力解析，还是统一格式。
 - 手动合并的任务（例如 `Merge blast/t100`）是否都有 merge 记录；没有的话按 `tNN:` 前缀兜底是否足够。
@@ -136,6 +174,8 @@ blast bb declare … --dossier d1          # 建任务时直接挂上
 - `drive: auto` 创建的任务的成本归属：算在任务上，还是档案也要有一个总预算。
 
 ## 11. 不做的事
+
+**[TODO]**
 
 - 档案起 agent 运行，或者有自己的 planner。
 - 在档案里复制设计文档的正文。

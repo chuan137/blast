@@ -1,5 +1,9 @@
 # Extractor, two-stage pipeline and event bus
 
+**[PARTIAL]**（提取与两阶段流水线已实现，预筛选、总线保留策略与 gate 训练数据仍待定。）
+
+代码依据：[blast/extract/extractor.py](../../blast/extract/extractor.py) · [blast/bus.py](../../blast/bus.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py)。
+
 Oct 20, 2026 · @Chuan Miao
 
 ## Context
@@ -16,9 +20,11 @@ Related: [`board-messages-events.md`](board-messages-events.md) (board records a
 
 ## Flow
 
+**[DONE]**
+
 ```mermaid
 flowchart LR
-  A[agent<br/>claude / codex] -- HTTPS_PROXY + per-run CA / *_BASE_URL --> P[capture proxy<br/>blast wrap]
+  A[agent<br/>claude / codex] -- runtime base URL --> P[capture proxy<br/>blast wrap]
   P -- bytes unchanged --> U[model API]
   P --> X[Extractor<br/>TurnAssembler]
   X -- turn.extracted --> E[(bus: extract)]
@@ -30,7 +36,11 @@ flowchart LR
   G --> R
 ```
 
+<a id="event-bus"></a>
+
 ## Event bus (`blast/bus.py`)
+
+**[DONE]**
 
 - One file per channel, `$BLAST_HOME/bus/<channel>.jsonl`; writers append under `flock`.
 - Event: `{id, channel, type, data, source, ts}`. `id` = byte offset just past the event's line:
@@ -43,6 +53,8 @@ flowchart LR
   so handlers are idempotent.
 
 ## Extractor (`blast/extract`)
+
+**[DONE]**
 
 - `apis.py` reads the three wire formats (Anthropic Messages, OpenAI chat, OpenAI Responses),
   streamed or not, into `Message`/`Response`, stop reasons mapped onto Anthropic's names.
@@ -75,6 +87,8 @@ flowchart LR
 
 ## Pipeline (`blast/pipeline`)
 
+**[DONE]**
+
 - CLI, library, and `blast-server --learn` default to consuming `textstream` for Claude Code;
   other agents' legacy turns are still consumed. To process old Claude-only history with no
   textstream events, use `blast learn run --consumer legacy-turns --gate-extractor turns` explicitly.
@@ -97,6 +111,8 @@ flowchart LR
 
 ## Open questions
 
+**[PARTIAL]**（已接入调度的 Claude 运行，预筛选、保留策略和训练样本仍待实现。）
+
 - [ ] **Per-turn LLM tax.** An earlier (removed) LTM-writes draft wanted no LLM call on ordinary turns; the gate is
   exactly that, one light call per turn. Options: put a mechanical signal scan (error->fix,
   revert, user correction) in front of the gate as a stage 0, or gate per session checkpoint
@@ -105,5 +121,4 @@ flowchart LR
   once a consumer's cursor has passed, or keep `extract` as the replayable source of truth?
 - [ ] **Gate training data.** `gate.decided` + `memory.written` are labelled examples for a Jev-style
   local decision model; record writer "empty" outcomes as gate false positives.
-- [ ] **Turns from server-run agents** (reviewer) are not captured because they are not proxied;
-  should they be?
+- **[DONE] Scheduled Claude runs.** The runner wraps supported Claude commands for capture. Opt-out and missing-binary handling are covered by `tests/test_capture_scheduled.py`.

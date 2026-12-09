@@ -5,7 +5,8 @@ belong to ``blast.agents.runs``; retry policy belongs to ``blast.harness.runs``.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence
+import os
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .common import AGENT_FINISHED, AGENT_STARTED
 
@@ -13,6 +14,17 @@ OUTCOMES = ("ok", "error", "timeout", "abandoned", "dropped")  # dropped: its wo
 Run = Dict[str, Any]  # {"started", "finished", "start_idx", "finish_idx"}
 # Set by the runner in a run's environment: the id of its AGENT_STARTED.
 RUN_ID_ENV = "BLAST_RUN_ID"
+COMMENT = "comment"
+TURN_ENV = "BLAST_TURN"
+
+
+def turn_of(work: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """Only comment work runs with a special turn in the agent environment."""
+    return COMMENT if work and work.get("kind") == COMMENT else None
+
+
+def in_comment_turn(env: Optional[Mapping[str, str]] = None) -> bool:
+    return (os.environ if env is None else env).get(TURN_ENV) == COMMENT
 
 
 def pair_runs(entries: Sequence[Dict[str, Any]], *, item: Optional[str] = None) -> List[Run]:
@@ -64,4 +76,4 @@ def item_base_tree(entries: Sequence[Dict[str, Any]], key: str) -> Optional[str]
     if base:
         return base
     return next((r["started"].get("base_tree") for r in reversed(pair_runs(entries, item=key))
-                 if r["finished"] is None and (r["started"].get("work") or {}).get("kind") != "comment"), None)
+                 if r["finished"] is None and not turn_of(r["started"].get("work"))), None)

@@ -29,6 +29,7 @@
   <link rel="modulepreload" href="/static/app/task-settings.js">
   <link rel="modulepreload" href="/static/app/settings-page.js">
   <link rel="modulepreload" href="/static/app/memory-panel.js">
+  <link rel="modulepreload" href="/static/app/backlog.js">
   <link rel="modulepreload" href="/static/app/blocks.js">
   <link rel="modulepreload" href="/static/app/chrome.js">
   <link rel="modulepreload" href="/static/app/composer.js">
@@ -39,6 +40,7 @@
   <link rel="modulepreload" href="/static/app/html-bridge.js">
   <link rel="modulepreload" href="/static/app/html.js">
   <link rel="modulepreload" href="/static/app/icons.js">
+  <link rel="modulepreload" href="/static/app/inbox.js">
   <link rel="modulepreload" href="/static/app/index.js">
   <link rel="modulepreload" href="/static/app/item-view.js">
   <link rel="modulepreload" href="/static/app/question-card.js">
@@ -49,6 +51,7 @@
   <link rel="modulepreload" href="/static/app/stream.js">
   <link rel="modulepreload" href="/static/app/tasks-list.js">
   <link rel="modulepreload" href="/static/app/timeline.js">
+  <link rel="modulepreload" href="/static/app/lib/backlog.js">
   <link rel="modulepreload" href="/static/app/lib/board.js">
   <link rel="modulepreload" href="/static/app/lib/cards.js">
   <link rel="modulepreload" href="/static/app/lib/fields.js">
@@ -57,6 +60,7 @@
   <link rel="modulepreload" href="/static/app/lib/format.js">
   <link rel="modulepreload" href="/static/app/lib/fleet.js">
   <link rel="modulepreload" href="/static/app/lib/layout.js">
+  <link rel="modulepreload" href="/static/app/lib/inbox.js">
   <link rel="modulepreload" href="/static/app/lib/index.js">
   <link rel="modulepreload" href="/static/app/lib/text.js">
   <link rel="modulepreload" href="/static/app/lib/thread.js">
@@ -874,7 +878,8 @@
     .ib-wait { flex: none; font-size: 12px; }
     .ib-empty { color: var(--text-faint); font-size: 13px; padding: 12px 0; }
     /* Backlog view (app/backlog.js): six columns of cards, scrolling sideways when the page is narrow */
-    .bl-cols { display: grid; grid-template-columns: repeat(6, minmax(190px, 1fr)); gap: 10px; overflow-x: auto; align-items: start; }
+    .bl-cols { display: grid; grid-template-columns: repeat(6, minmax(170px, 1fr)); gap: 8px; overflow-x: auto; align-items: start; }
+    body.view-backlog #center-scroll > :has(> #view-backlog) { max-width: none; padding: 12px 12px 40px; }
     .bl-col { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 8px; min-height: 120px; }
     .bl-col.is-over { border-color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 8%, var(--bg-elevated)); }
     .bl-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--text-faint); padding: 2px 4px 8px; }
@@ -883,12 +888,18 @@
     .bl-card:hover { border-color: var(--border-medium); }
     .bl-title { font-weight: 600; color: var(--text-primary, inherit); }
     .bl-num, .bl-cost { color: var(--text-faint); font-variant-numeric: tabular-nums; }
-    .bl-goal { margin-top: 3px; color: var(--text-faint); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .bl-goal { margin-top: 3px; color: var(--text-faint); display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
     .bl-blocks { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 4px; }
-    .bl-foot { margin-top: 6px; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; }
+    .bl-foot { margin-top: 2px; min-height: 18px; display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; }
     .bl-start { font-size: 11.5px; padding: 1px 9px; border-radius: 6px; border: 1px solid var(--accent-blue); color: var(--accent-blue); background: transparent; cursor: pointer; }
     .bl-start:hover { background: color-mix(in srgb, var(--accent-blue) 12%, transparent); }
     .bl-report { margin-top: 5px; font-size: 11.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    @media (hover: hover) {
+      .bl-start { opacity: 0; transition: opacity .12s; }
+      .bl-card:hover .bl-start, .bl-card:focus-within .bl-start { opacity: 1; }
+    }
+    .bl-card.is-failed { border-color: var(--accent-pink); box-shadow: inset 3px 0 0 var(--accent-pink); }
+    .bl-card.is-failed .bl-report { color: var(--accent-pink); font-weight: 600; padding: 3px 6px; border-radius: 4px; background: color-mix(in srgb, var(--accent-pink) 10%, transparent); }
     .bl-error { margin-bottom: 8px; padding: 6px 10px; border-radius: 8px; color: var(--accent-amber); border: 1px solid var(--accent-amber); font-size: 12.5px; }
     .bl-empty { margin-bottom: 8px; color: var(--text-faint); font-size: 13px; }
     body.view-settings #center-scroll > :has(> #view-settings) { padding: 12px 12px 40px; }
@@ -1964,6 +1975,14 @@
       var filtered = filteredTasks();
       document.getElementById('nav-count-tasks').innerText = TASKS_DATA.length || '';
 
+      // Beside the board, unstarted tasks are already in its columns; a search or status filter still lists them
+      var onBoard = 0;
+      if (currentViewMode === 'BACKLOG' && !search && document.getElementById('task-status-filter').value === 'ALL') {
+        var beside = sidebarBesideBoard(filtered, currentTaskId);
+        onBoard = filtered.length - beside.length;
+        filtered = beside;
+      }
+
       // Newest activity first (TASKS_DATA is kept sorted); a search looks through all of them
       var hidden = 0;
       if (!search && !tasksShowAll && filtered.length > TASKS_LIMIT) {
@@ -1980,7 +1999,8 @@
 
       window.blastUI.renderTasksList(container, {
         rows: filtered.map(taskRowModel),
-        empty: filtered.length ? '' : (TASKS_DATA.length ? 'No matches' : 'No tasks yet'),
+        empty: filtered.length || onBoard ? '' : (TASKS_DATA.length ? 'No matches' : 'No tasks yet'),
+        note: onBoard ? onBoard + ' more on the board' : '',
         toggle: toggle,
         onSelect: selectTask,
         onToggleAll: setTasksShowAll,
@@ -2108,18 +2128,15 @@
             lifeEl.appendChild(btn);
           });
           if (task.run !== 'closed') {
-            var total = CHANGES[task.id] && CHANGES[task.id].total || null;
-            var cm = changesCardModel(task, total);
-            var hasPendingGit = !!(cm.canCommit || cm.canMerge);
-            var readyToClose = !hasPendingGit && !!dm.drained;
-            var closeBtn = document.createElement('button');
+            var cm = changesCardModel(task, CHANGES[task.id] && CHANGES[task.id].total || null);
+            var hasPendingGit = !!(cm.canCommit || cm.canMerge), closeBtn = document.createElement('button');
             closeBtn.type = 'button';
-            closeBtn.dataset.act = 'close-task';
-            closeBtn.disabled = hasPendingGit;
-            closeBtn.className = 'cmp-btn' + (readyToClose ? ' is-primary' : ' is-ghost');
-            closeBtn.textContent = 'Close';
-            closeBtn.title = hasPendingGit ? 'Commit and merge changes first (or use ⋮ → Close task… to abandon)' : 'Close task';
-            closeBtn.onclick = function() { openResolveModal(); };
+            closeBtn.dataset.act = task.closing ? 'close-direct' : 'close-task';
+            closeBtn.disabled = hasPendingGit && !task.closing;
+            closeBtn.className = 'cmp-btn' + (!hasPendingGit && dm.drained && !task.closing ? ' is-primary' : ' is-ghost');
+            closeBtn.textContent = task.closing ? 'Close without summary' : 'Close';
+            closeBtn.title = task.closing ? 'The planner is writing the closing summary' : hasPendingGit ? 'Commit and merge changes first (or use ⋮ → Close task… to abandon)' : 'Close task';
+            closeBtn.onclick = task.closing ? function() { resolveTaskFromDock(task.id, true).then(function(r) { if (!r.ok) showToast(r.error); }); } : function() { openResolveModal(); };
             lifeEl.appendChild(closeBtn);
           }
         }
@@ -2264,6 +2281,7 @@
       var pageModes = ['SETTINGS', 'BACKLOG', 'INBOX'];
       if (pageModes.indexOf(mode) >= 0 && pageModes.indexOf(currentViewMode) < 0) viewBeforeSettings = currentViewMode;
       currentViewMode = mode;
+      renderTasksList();
       syncRoute();  // a reload or a shared URL stays on this page
       const settings = mode === 'SETTINGS';
       document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the audit and settings pages have no goal above them
@@ -2628,19 +2646,15 @@
           blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b), 'item:' + b.it.key));
         });
       }
-      var closing = isServerMode && closePending(task);   // the card stays while the planner writes the summary
-      if (closing || showChangesCard(task, total)) {
+      if (showChangesCard(task, total)) {
         var cm = changesCardModel(task, total);
         blocks.add('changes-card', { kind: 'changes', model: Object.assign({}, cm, {
-          canCommit: isServerMode && !closing && cm.canCommit,
-          canMerge: isServerMode && !closing && cm.canMerge,
-          closePending: closing,
+          canCommit: isServerMode && cm.canCommit,
+          canMerge: isServerMode && cm.canMerge,
           onReview: function() { openDiff(''); },
           onDraft: isServerMode ? function() { return draftCommitMessage(task.id); } : null,
           onCommit: isServerMode ? function(msg) { return taskGitAction(task.id, 'commit', msg); } : null,
           onMerge: isServerMode ? function(msg) { return taskGitAction(task.id, 'merge', msg); } : null,
-          onClose: isServerMode && task.run !== 'closed' ? function() { return resolveTaskFromDock(task.id); } : null,
-          onCloseDirect: isServerMode && task.run !== 'closed' ? function() { return resolveTaskFromDock(task.id, true); } : null,
           onOpenFile: function(path) { openDiff('', path); },
         }) });
       }

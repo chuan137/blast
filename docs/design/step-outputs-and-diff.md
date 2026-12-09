@@ -1,6 +1,10 @@
 # Step Outputs and Diff
 
-Status: decided (chair, t33.14); not built. Design spec. The phased plan is [step-outputs-and-diff-plan.md](step-outputs-and-diff-plan.md).
+**[PARTIAL]**（累计 diff 已实现，分栏、行内高亮、逐项 worktree 与虚拟列表仍为规划。）
+
+代码依据：[blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/harness/gitstate.py](../../blast/harness/gitstate.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js)。
+
+Tree-pair capture and the shared Changes view are implemented. The [implementation plan](step-outputs-and-diff-plan.md) records the phases.
 
 Rules applied: 1 entity = 1 mental model in every view, N=0 is clean, deletions are explicit, no patch seams.
 
@@ -16,6 +20,8 @@ A step's useful output is *why it did it* and *what it changed*. Today:
 
 ## Core Model: a step is a commit
 
+**[DONE]**
+
 | Commit | Step | Audience use |
 |---|---|---|
 | message | `summary`: why, and the key takeaway | read first, by humans and agents |
@@ -26,7 +32,11 @@ One entity, one model: the **Diff** is a single object (`{files[{path,status,add
 
 ## Rules and Mechanics
 
+**[DONE]**
+
 ### Per-step diff capture (backend)
+
+**[DONE]**
 
 - **Trees, not commits.** At item launch and at finish the harness computes a tree with `git write-tree` on a throwaway `GIT_INDEX_FILE` after `git add -A` (honours `.gitignore`, includes untracked files). The real index and branch are untouched.
 - **Diff = pre tree → post tree** (`git diff <pre> <post>`). Both trees are pinned as `refs/blast/<task>/<item>/pre` and `.../post` so they survive gc.
@@ -38,6 +48,8 @@ One entity, one model: the **Diff** is a single object (`{files[{path,status,add
 - **No git / non-repo cwd**: `step.git` is absent. No placeholders.
 
 ### Multi-turn items: one cumulative diff per item
+
+**[DONE]**
 
 An item is one deliverable, so its `git` is cumulative over all its non-comment turns (reply turns,
 the resume after a yield, restarts), not the latest turn's delta. At launch the runner reads the
@@ -62,6 +74,8 @@ item's git so far (`prev_git`, from `core.runs.item_gits`) beside `turn_base = t
 
 ### One Diff component (UI)
 
+**[DONE]**
+
 - Lives in `changes.js`; mounted **only** in the right Changes tab. There is no second renderer.
 - **Rendering**: parsed hunks with hunk context headers (`@@ … @@` plus the function/context text); a tabular gutter of old line number, new line number and a sign column (`+` / `−` / space) in fixed-width cells so code columns align; per-file syntax highlighting by extension, lazily for expanded files, using the already-vendored `blast/static/vendor/highlight.min.js` (`window.hljs`): no second copy is vendored. Unified view only. Intra-line highlights are an optional later polish.
 - **File headers**: sticky, showing the directory in muted text and the file name in bold, a status badge (added / modified / deleted / renamed / binary), `+A −D`, and a collapse toggle. Big or binary files start collapsed.
@@ -78,6 +92,8 @@ item's git so far (`prev_git`, from `core.runs.item_gits`) beside `turn_base = t
 - The centre file tabs no longer show diffs. The diff is the main object and has its own tab.
 
 ### Result card
+
+**[DONE]**
 
 Three parts, top to bottom:
 
@@ -97,6 +113,8 @@ The changed-file list is not repeated here: the Changes tab owns it. The model i
 
 ### Agent context
 
+**[DONE]**
+
 - One shared formatter feeds `after_lines` (`prompting.py`) and `blast bb show`:
   `summary`, then `diff: refs/<task>/<key>.diff (N files, +a/-b)` (omitted when the step has no diff), then form fields, then `handoff:` only when present. `bb show` also prints the task total line.
 - Diffs are never inlined in prompts; agents open the ref when they need it.
@@ -106,18 +124,9 @@ The changed-file list is not repeated here: the Changes tab owns it. The model i
 
 ## Wireframes and N=0
 
-Step diff (Changes tab, reached from any entry point):
+**[DONE]**
 
-```
-┌ Timeline Files Changes                                        [▭] [✕]   ┐
-│ [Implement ▾] ‹ › All changes ↑ 1/3 ↓  3 files +42 −7 (≥720px)  ⋯       │
-│ ▾ blast/agents/gitsnap.py            +30 −5   ↑ ↓    (sticky header)    │
-│   41 41 │ def snapshot(cwd):                                            │
-│      42 │+    tree = _write_tree(cwd)                                   │
-│ ▸ tests/test_gitsnap.py              +12 −2          (collapsed: large) │
-│ ▸ assets/logo.png                    binary          (collapsed)        │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+For the Changes toolbar and keyboard controls see [Inspector toolbar](inspector-toolbar.md#exact-controls-and-placement-changes).
 
 Result card:
 
@@ -140,6 +149,8 @@ Consistency: Timeline, Item Thread, Right Timeline and Result show the same obje
 
 ## Explicit Simplifications and Deletions
 
+**[PARTIAL]**（现行视图已合并，列出的增强项尚未实现。）
+
 Backend (`blast/agents/gitsnap.py`, `blast/agents/runner.py`, `blast/harness/gitstate.py`):
 - `gitsnap`: the `commits` loop, `head`/`base` commit fields, diff-against-`HEAD`.
 - `runner.py`: the `HEAD` base read at launch (`gitsnap.head(cwd)`); the flat writer in `_record_git`; the per-turn overwrite of `refs/<task>/<key>.diff`.
@@ -158,6 +169,8 @@ CLI / prompts: `--handoff` flag, its usage text, hint, guard lists and fold code
 Not done (kept small): split view, intra-line highlights (optional later), per-item worktrees, virtualization.
 
 ## Open risks
+
+**[PARTIAL]**（共享工作树的结果仍是近似值，大 diff 没有虚拟列表。）
 
 - Shared worktrees stay approximate (`shared` note only).
 - Large diffs: size cap and collapse by default; virtualization may be needed later.

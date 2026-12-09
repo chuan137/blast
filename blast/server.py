@@ -782,11 +782,13 @@ class _Handler(BaseHTTPRequestHandler):
         refs = b.get("refs")
         if refs is not None and not isinstance(refs, list):
             raise HTTPError(400, "refs must be a list")
+        if b.get("side") not in (None, "close"):
+            raise HTTPError(400, "side must be 'close'")
         author = str(b.get("author") or "human")
         eng = BlastEngine(str(self.server.home), project=p.id)
         try:
             summary = validate_summary(text if isinstance(text, dict) else summary_of(text))
-            eid = eng.message_planner(b["task"], summary, author=author, fresh=bool(b.get("fresh")),
+            eid = eng.message_planner(b["task"], summary, author=author, fresh=bool(b.get("fresh")), side=b.get("side"),
                                       refs=[parse_ref(r) if isinstance(r, str) else r for r in refs or []])
         except (TaskClosedError, ItemRejected) as e:
             self._json(409, {"status": "refused", "error": str(e)})

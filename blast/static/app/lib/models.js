@@ -9,7 +9,7 @@ import { formShowVal, formTone, isEmpty, isFileValue, isShort, resultRows, field
 import { hasCard, cardOpen } from './cards.js';
 import { LEGACY_RESULT_FIELD } from './legacy-fields.js';
 import { isDirector, directorOf, verdictField } from './fleet.js';
-const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entriesOf, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
+const { FOLDED, activePlanRuns, currentBlock, changeText, countItems, entryFiles, entryKind, itemActions, itemByKey, itemsOf, lastOf, planCost, planItems, runModelName, runWho, storyState, timelineOf, workItemsOf } = B;
 const { cleanLead, escapeHtml, headline, hasRef, renderInline, renderLead, renderRich, splitSummary, summaryPoints, summaryText, summaryTitle } = T;
 const { fmtClock, fmtFull, plural, relTime, shortAge, statusLabel, statusDot, taskLabel, isOpen } = F;
 
@@ -64,7 +64,7 @@ export function renderPlanTail(task) {
   var next = planNext(task);
   var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
   var untagged = task.run === 'draft';
-  var label = (task.waiting_on_person || []).length ? 'Waiting for you' : task.held ? 'Held' : untagged ? 'Not started' : next ? 'Next' : 'Idle';
+  var label = (task.waiting_on_person || []).length ? 'Waiting for you' : task.closing ? 'Closing' : task.held ? 'Held' : untagged ? 'Not started' : next ? 'Next' : 'Idle';
   return eventRow({
     cls: 'is-live', icon: 'dots', label: label, expandable: false,
     headHtml: next || (lastTs ? '<span data-since="' + lastTs + '" data-prefix="last activity ">last activity ' + relTime(lastTs) + '</span>' : ''),
@@ -465,12 +465,10 @@ export function humanAnswerParts(it, rep) {
   return { answers: answers, autoSummary: autoSummary };
 }
 
-// Whether the changes card shows: a drained task waiting on the person (not closed); else, while nothing runs,
-// a live worktree (dirty or unmerged commits, with files: a closed or merged task edited again, a paused task),
+// Whether the changes card shows: while nothing runs, a live worktree (dirty or unmerged commits, with files: a closed or merged task edited again, a paused task),
 // or without one the merge / commit the task ended in (kept for good, closed or not).
 export function showChangesCard(task, total) {
   if (!task) return false;
-  if (task.run !== 'closed' && task.drained_waiting) return true;
   if (task.active_run) return false;
   var items = Array.isArray(task.items) ? task.items : [];
   if (items.some(function(it) { return it && it.state === 'running'; })) return false;
@@ -480,8 +478,7 @@ export function showChangesCard(task, total) {
   return !!resultDiff(task, total).commit;
 }
 
-// The message the UI's Close sends the planner; its title also marks the request on the board (closePending).
-export var CLOSE_REQUEST = {
+var CLOSE_TEXT = {
   title: 'Close this task as RESOLVED',
   points: ['Summarize the whole task end to end, every step and not only the last one, as blast:close-summary says, then close it.',
     'Do not add items, and do not commit or merge.',
@@ -501,25 +498,13 @@ export function closeMode(task) {
 // The POST a Close makes; ``direct`` forces the plain close (Close without summary, always so in 'direct' mode).
 export function closeRequest(task, project, direct) {
   if (!direct && closeMode(task) !== 'direct') {
-    return { mode: closeMode(task), url: '/api/tasks/message', body: { project: project, task: task.id, text: CLOSE_REQUEST, author: 'human' } };
+    return { mode: closeMode(task), url: '/api/tasks/message', body: { project: project, task: task.id, text: CLOSE_TEXT, side: 'close', author: 'human' } };
   }
   return { mode: 'direct', url: '/api/tasks/resolve',
     body: { project: project, task: task.id, outcome: 'RESOLVED', summary: 'Closed from the dashboard', author: 'human' } };
 }
 
-// Whether the planner still owes the close a person asked for: their latest message to it is the close request,
-// it has not reported or blocked since, and nothing waits on the person.
-export function closePending(task) {
-  if (!task || closeMode(task) === 'direct') return false;
-  if (itemsOf(task).some(function(it) { return it.waits_for; })) return false;
-  var director = directorOf(task);
-  var mine = entriesOf(task).filter(function(e) { return e.item === director; });
-  var asked = mine.filter(function(e) { return e.action === 'HUMAN_REPLY'; }).pop();
-  if (!asked || summaryTitle(asked.summary) !== CLOSE_REQUEST.title) return false;
-  return !mine.slice(mine.indexOf(asked) + 1).some(function(e) { return e.action === 'REPORT' || e.action === 'BLOCKED'; });
-}
-
-// Model for the Review / Commit / Merge / Close card when a task is drained and waiting on the person.
+// Model for the Review / Commit / Merge card of a task's git changes.
 export function changesCardModel(task, total) {
   var d = resultDiff(task, total);
   var n = d.files.length;
@@ -552,17 +537,15 @@ export function changesCardModel(task, total) {
     tone = 'ready';
     headline = 'All changes committed';
     subtitle = [d.branch, d.head ? String(d.head).slice(0, 7) : ''].filter(Boolean).join(' · ');
-  } else {
-    subtitle = 'Ready to close or message ' + directorOf(task) + ' for the next step';
   }
-  var primaryAct = canMerge ? 'merge' : canCommit ? 'commit' : 'close';
+  var primaryAct = canMerge ? 'merge' : canCommit ? 'commit' : '';
   return {
     taskId: task.id, worktree: wt, tone: tone, headline: headline, subtitle: subtitle,
     filesCount: n ? plural(n, 'file') : '', files: d.files, added: d.added, deleted: d.deleted,
     branch: d.branch || (wt ? 'blast/' + task.id : ''), base: d.base || 'main',
     dirty: !!d.dirty, uncommitted: d.uncommitted || 0, ahead: d.ahead || 0,
     head: d.head || '', commit: d.commit || '', merged: isMerged, loading: !!d.loading,
-    review: rv, defaultMessage: defaultMsg, closeMode: closeMode(task),
+    review: rv, defaultMessage: defaultMsg,
     canReview: n > 0, canCommit: canCommit, canMerge: canMerge, primaryAct: primaryAct,
   };
 }
@@ -583,13 +566,14 @@ export function renderResultCard(task, story, total) {
   var fields = !it ? [] : (rep.form ? reportFieldRows(it, rep) : fieldRows(it)).filter(function(r) { return isBodyField(r.f); });
   // a card that takes a block's place keeps its anchors, its thread and what hangs on it
   var key = b ? 'item:' + b.it.key : 'result:' + (from.id || task.id);
+  var kind = from.action === 'CHECKPOINT' ? 'checkpoint' : rep && !rep.close ? 'report' : 'closed';
   var model = {
     st: 'done', ready: false, result: true, logic: false, hue: 'var(--accent-green)',
     key: (it && it.key) || '', eid: b ? key : from.id || '',
-    tip: 'Result · ' + statusLabel(status) + (from.author ? ' · ' + from.author : ''),
+    tip: 'Result · ' + statusLabel(status), speaker: speakerModel(from),
     anchors: b ? (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }) : [from.id || ''],
     running: false, mark: '✓', stateTip: 'Result', title: head || 'Result', role: '', model: '',
-    ask: null, tag: head ? 'result' : '', bad: '', meta: stamp ? fmtClock(stamp) : '', metaTip: from.author || '',
+    ask: null, tag: head ? kind : '', bad: '', meta: stamp ? fmtClock(stamp) : '', metaTip: from.author || '',
     bodyHtml: head ? pointsHtml(summaryPoints(said)) : '', bodyFields: fields, answer: null, actions: null, diff: null, files: [], thread: null,
     embedded: b ? (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb).model; }) : [],
     asks: b ? askRefs(b) : [], card: null, acts: null, res: parts,

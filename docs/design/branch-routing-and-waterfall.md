@@ -1,6 +1,8 @@
 # Single-Axis `run` Lifecycle & Unified Subthread Routing
 
-Status: proposed delta on top of `main` (`1eab4da`, after [work-item-forms.md](work-item-forms.md), [work-item-ui-unification.md](work-item-ui-unification.md), [interactive-planner.md](interactive-planner.md), and [context-loader.md](context-loader.md)).
+**[DONE]**
+
+代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py)。
 
 > **状态说明（t111）**：本文的 delta 已实现，下面的 “proposed” 字样仅为历史措辞。t101 之后，review 与返工不再靠 yield：见 §上文 `on_route_stop` 与 in-step pause 处的标注及 [form-role-fields.md](form-role-fields.md)。
 Implementation plan: [branch-routing-and-waterfall-plan.md](branch-routing-and-waterfall-plan.md).
@@ -26,6 +28,8 @@ Implementation plan: [branch-routing-and-waterfall-plan.md](branch-routing-and-w
 
 ## 2. Core Model: No Separate "Waterfall" or "Subtask" — Everything Is an Item Thread
 
+**[DONE]**
+
 1. **One Lifecycle Axis (`run`):** Delete the `auto` boolean. `draft` runs nothing; `running` executes ready worker forms and puts the task's `director` (`"planner"` by default, `"none"` for standalone `bb add --new`) on duty automatically.
 2. **One Thread Continuum (Brief, Deliverable, Messages — Gmail-Style Counting):**
    An item's **Deliverable** (`ItemOutput`) is the output of its **latest turn** (`card.primaryTurn` = last run); earlier failed runs fold into `priorAttempts`, earlier settled turns stay in the thread as messages. Counting is Gmail-style: `otherMsg = discussionBlocks.filter(isMessageBlock).length` (people's replies, agent answers, yielded children, earlier settled turns). If `otherMsg === 0` the item is a single pass: `messageCount = 0` and the Deliverable sits right under the Brief with no divider. Otherwise the settled Deliverable is itself a message (`outputInThread`) and `messageCount = otherMsg + 1`. The label reads `1 message` / `N messages` in both the Main Timeline and the `ItemView` divider, so a single-pass item shows no link and a child step inside a Subtask carries no nested badge. Atomic items, replied items and multi-step Subtasks share one continuum:
@@ -40,7 +44,11 @@ Implementation plan: [branch-routing-and-waterfall-plan.md](branch-routing-and-w
 
 ## 3. Rules & Mechanics
 
+**[DONE]**
+
 ### 3.1 Single-Axis `run` Lifecycle (Delete `auto` Boolean)
+
+**[DONE]**
 
 | Entry / Action | `settings.json` Written | Effect |
 |---|---|---|
@@ -61,6 +69,8 @@ Cleanup: `DIRECTORS` accepts `("planner", "chair", "none")`; `clean_settings` ig
 
 ### 3.2 Thread Planning: Per-Thread Review, Reactive Routing vs. `yield`
 
+**[DONE]**
+
 - **Single-direction task:** Planner files top-level worker items directly (`parent: null`: `explore` $\to$ `impl` $\to$ `review`). Zero `role: null` roots created (`N = 0` clean).
 - **Multi-direction task ($\ge 2$ independent goals, like `t8`):** Planner creates one top-level thread root per multi-step direction (`role: null, parent: null, next: "done"`) and files that direction's steps inside its Subthread (`parent: "<thread_key>"`).
 - **Per-thread review:** Each independent thread carries its **own** scoped `reviewer` (`next: {"pass": "done", "fail": null}`) inside that Subthread so fast threads verify and settle without waiting on slow or approval-gated threads. Add a cross-thread integration `reviewer` (`after: ["thread-a", "thread-b"]`) **only** when threads touch shared interfaces/files.
@@ -72,13 +82,19 @@ Cleanup: `DIRECTORS` accepts `("planner", "chair", "none")`; `clean_settings` ig
   > 补充：built-in `review` 字段 fail 时，harness 先 resume implementer 返工，不唤醒 planner；只有 `max_rounds`（5）用完父项 `blocked`，或顶层 `reviewer` 项 fail 时，才触发 `on_route_stop`。
   - **In-step pause (`yield`):** Used when a single worker needs input before its own form can finish (`implementer` calling `blast bb ask` for human approval, or `chair` running `discussant` rounds). `explorer` and `reviewer` never cross-role `yield` `implementer` items.
 
-  > 补充：现行允许的 yield 还有 `implementer → explorer`；review 不是 yield，而是 implementer 的 `review` role 字段在 report 后自动委派（t101，见 [form-role-fields.md](form-role-fields.md)）。引擎按 `yields_to` 白名单拒绝其他跨角色 yield。
+  > 补充：现行允许的 yield 还有 `implementer → explorer` 和向 planner 求指导；review 不是 yield，而是 implementer 的 `review` role 字段在 report 后自动委派（t101，见 [form-role-fields.md](form-role-fields.md)）。引擎按 `yields_to` 白名单拒绝其他跨角色 yield。
 
 ---
 
+<a id="subthread-lifecycle"></a>
+
 ### 3.3 Unified Subthread Lifecycle, Wake & Surface-to-Main Rules
 
+**[DONE]**
+
 #### A. Thread Root Completion & Reopening (`items.py:ready_containers`, `validate_add`)
+
+**[DONE]**
 
 1. **Stays `open` across reactive stops:** A `role: None` thread root `C` closes (`ready_containers`) **only when** every non-staged child (`parent == C.key`) is `done`/`dropped`, at least one `done` child has `"done"` in `next_chosen` (`branch_returns`), **and** no child of `C` is `blocked` or an unrouted stop (`challenged`, `dead_end`, or `done` with empty `next_chosen` and no sibling `after` consumer).
 2. **Reopens on follow-up:** Children with `parent == C.key` may declare `next: "done"` (`validate_add`). If `C` is already `done` and new active steps are added with `parent: C.key` (e.g. after human follow-up discussion), `C` automatically **reopens to `open`** until the new chain reaches `next: "done"` again.
@@ -89,6 +105,8 @@ Cleanup: `DIRECTORS` accepts `("planner", "chair", "none")`; `clean_settings` ig
 
 #### B. Branch-Level Wake (`unrouted_stops` & `on_route_stop`)
 
+**[DONE]**
+
 Let `last_dir_start` be the board index of the director's latest non-comment `AGENT_STARTED` (`-1` if never run), and `waited_on` be the union of `after` across non-dropped items.
 
 A worker item `k` whose `parent` is **`None` or an `open` `role: None` thread root** is an **unseen route stop** when its latest terminal `REPORT` / `BLOCKED` is at index `i > last_dir_start` and:
@@ -97,7 +115,7 @@ A worker item `k` whose `parent` is **`None` or an `open` `role: None` thread ro
 2b. `k` is **halted** (`items.py:is_halted`, mirrors `board.js:isHaltedItem`) and still holds an undropped `after` dependant that its chosen `next` does not name, OR
 3. `state(k) == "done"`, `not next_chosen(k)`, and `k not in waited_on`.
 
-When `not idle(state, running)` and `is_directed_task(state)` and the director is not active, `on_route_stop(state)` wakes the director (`why.basis_id` = latest unseen stop record id) if `unrouted_stops` is non-empty, `not over_budget`, and `consecutive_auto_wakes < max_directors`. **Halted** means: `blocked`, `verdict == "fail"`, `recommendation` in (`rework`, `stop`), or an empty `next_chosen` on a prefilled `next`. A chosen `next` of only `done` is not halted. Halting is **branch-scoped**: `after` dependants of a halted item stay unready unless its chosen `next` names them (a failed review routed to `fix` opens `fix`; `merge` waits), while independent parallel branches keep running.
+When `not idle(state, running)` and `is_directed_task(state)` and the director is not active, `on_route_stop(state)` wakes the director (`why.basis_id` = latest unseen stop record id) if `unrouted_stops` is non-empty, `not over_budget`, and `consecutive_auto_wakes < max_directors`. **Halted** includes a block, an empty choice on a prefilled route, or a form value matching a fleet field’s `halt_on` list. The coding reviewer includes both `fail` and `redesign`. A chosen `next` of only `done` is not halted. Halting is **branch-scoped**: `after` dependants of a halted item stay unready unless its chosen `next` names them (a failed review routed to `fix` opens `fix`; `merge` waits), while independent parallel branches keep running.
 
 **Staged auto-drop (`items.py:unreachable_staged`, applied in `blackboard._write_items`):** a `staged` item is dropped automatically ("never activated") when an `after` dependency was dropped, or when every item whose prefilled `next` names it has settled (`done`/`dropped`) without choosing it (failed review, rework/stop, unselected branch). A staged item that no prefilled `next` names stays staged, since a later override may still pick it. Dropping an item also drops staged tails reachable only through it (`dependants()`).
 
@@ -105,20 +123,13 @@ While sibling threads remain active, `_check_director_report` permits a summary-
 
 #### C. Human Discussion & Surface-to-Main Rules (1 Rule for All Threads)
 
-Every top-level item thread (whether `role: "implementer"` with `yield`/replies or `role: None` with child steps) obeys the exact same Main Timeline ↔ Subthread contract:
+**[DONE]**
 
-| Event | Main Timeline (`#view-thread`) | Subthread (`#<task>/<root_key>`) |
-|---|---|---|
-| **Routine steps & reactive additions** | 1 root card positioned at earliest run `started_at`; `.msg-replies` bar shows `[E][I] 2 messages · implementer working… ›`. | All child steps, turns, and comments appear in chronological order under `── <n> messages ──`. |
-| **`human` card in thread** | Only a clickable icon on the root card (`.msg-ask-ref`: highlighted while open, quiet once answered or dropped by a person); a click opens the direct parent's Subthread at the card. | The card itself, in sequence inside `.th-convo` (a person-dropped one stays). |
-| **Active `blocked` agent step in thread** | **Surfaces inline** inside the root card's `.msg-embedded` slot; folds back into Subthread once resolved. | Shown in sequence inside `.th-convo`. |
-| **Thread reaches `done`** | Root card `.msg-thread-preview` displays the latest settled takeaway `summary.title`, verdict icon (`✓`), and cumulative thread `diff` (`± N files · +A −D`). | Full history preserved for inspection. |
-| **Human speaks on Main Timeline** (`bb msg <task>`) | User message + Planner text answer appear on **Main Timeline**; any follow-up steps dispatched for `<root_key>` use `parent: "<root_key>"` (reopening the thread root on Main Timeline). | New `parent: "<root_key>"` steps append at the bottom of `.th-convo`. |
-| **Human speaks inside Subthread** (`bb reply <task>/<root_key>`) | Main Timeline stays quiet (root card updates live status / reply count). | On a `role: None` thread root, `HUMAN_REPLY` wakes `planner` scoped to `<root_key>`; Planner's answer and new `parent: "<root_key>"` steps stay inside `.th-convo`. |
-
----
+见 [子项在主线和线程内的展示、回复与定位规则](work-item-ui-unification.md#thread-view)。
 
 ### 3.4 Signal-Only Planner Visibility & CLI Nesting
+
+**[DONE]**
 
 1. **Planner `REPORT` visibility on Main Timeline (`board.js:445`):**
    - **Visible (`logic: false`):** replies to `HUMAN_REPLY`, `--close` reports, `blast bb ask` cards, and `WAKE` turns that post a standalone synthesis/hold `REPORT` with **no** item plumbing (`spawned.length === 0` and no `RETRY`/`DROP`).
