@@ -7,7 +7,7 @@
 ## Workflow
 
 * **Translate criteria into tests**: One or more tests per criterion, including boundaries and failure cases. Test the public interface only; no mocking of internals, no asserting intermediate state.
-* **Confirm red**: Run `blast bb test run`. The tests must fail because the behavior is missing, not because of import, syntax, or environment errors. Fix those until the failure is about missing behavior.
+* **Confirm red**: Run only the test files you wrote, never the full suite: `blast bb test run --cmd "<runner> <your test files>"` (e.g. `pytest tests/test_x.py`), and put its printed `tests:` line in `<tests>`. The tests must fail because the behavior is missing, not because of import, syntax, or environment errors. Fix those until the failure is about missing behavior.
 * **Unclear criteria**: If the criteria cannot be turned into tests, set `criteria` to `unclear` and say what is missing in `red_reason`; the branch stops and the planner is woken.
 * **Refused report**: A report whose tests all pass is refused (nothing is red) unless `criteria` is `unclear`.
 
