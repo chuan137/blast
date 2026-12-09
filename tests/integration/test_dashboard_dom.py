@@ -385,3 +385,12 @@ def test_a_question_card_shows_background_clickable_options_and_other(node):
                          capture_output=True, text=True, timeout=120)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "OPTIONS OK" in res.stdout
+
+
+def test_the_side_thread_asks_read_only_and_only_promote_reaches_the_board(node):
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "side_view.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "SIDE OK" in res.stdout

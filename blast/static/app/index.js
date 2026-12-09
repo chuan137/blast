@@ -20,6 +20,7 @@ import { Diff, changesKey, changesMenuOpen } from './changes.js';
 import { Backlog } from './backlog.js';
 import { Inbox } from './inbox.js';
 import { SettingsPage } from './settings-page.js';
+import * as sideView from './side-view.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
 
 // The page's script still calls these by bare name: put them where it looks
@@ -69,6 +70,14 @@ window.blastUI = {
   // The Changes tab's keys (j k files, , . steps, Escape closes its popovers): true when handled
   changesKey,
   changesMenuOpen,
+  // Side Thread (app/side-view.js): its thread into #view-item, its dock into #item-dock, the timeline link
+  side: sideView.side,
+  renderSide(view, dock, props) {
+    const s = sideView.side, ctx = props.ctx;
+    render(html`<${sideView.SideView} target=${s.target} turns=${sideView.mine()} busy=${s.busy} error=${s.error} ctx=${ctx} />`, view);
+    render(html`<${sideView.SideDock} task=${props.task} target=${s.target} mode=${s.mode} busy=${s.busy} ctx=${ctx} />`, dock);
+  },
+  renderSideLink(container, props) { render(html`<${sideView.SideLink} ...${props} />`, container); },
   renderRightTabs(container, props) { render(html`<${RightTabs} ...${props} />`, container); },
   // A region that is just one piece of markup (a notice)
   renderHtml(container, markup) {

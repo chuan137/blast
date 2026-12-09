@@ -6,8 +6,10 @@ HTTP lives in ``blast.server``; the UI page is ``blast/static/dashboard.html``.
 from __future__ import annotations
 
 import fcntl
+import json
 import re
 import threading
+import time
 from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -183,14 +185,15 @@ def _closing(records: Sequence[Mapping[str, Any]]) -> bool:
     return out
 
 
-def fold_blackboard(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
-    """The tasks of ``replay_blackboard`` and the refs their entries cite (what files can be opened)."""
+def fold_blackboard(project: Project, only: str | None = None) -> Tuple[List[Dict[str, Any]], set[str]]:
+    """The tasks of ``replay_blackboard`` and the refs their entries cite (what files can be opened).
+    ``only`` folds just that task's board."""
     fleet = _project_fleet(project)
     d_roles = fleet.director_roles()
     tasks: Dict[str, Dict[str, Any]] = {}  # insertion order = creation order
     referenced_files: set[str] = set()
 
-    for owner, seq, r in ((owner, seq, r) for owner in task_ids(project)
+    for owner, seq, r in ((owner, seq, r) for owner in task_ids(project) if only in (None, owner)
                           for seq, r in enumerate(_read_records(project.board_file(owner)))):
         if not isinstance(r, dict):
             continue
@@ -879,6 +882,21 @@ def _draft_message(text: str, task: str) -> str:
     return _clip(subject, DRAFT_SUBJECT_MAX_CHARS) + (f"\n\n{body}" if body else "")
 
 
+def _task_material(t: Dict[str, Any], items: List[Dict[str, Any]]) -> List[str]:
+    """The shared context of a model call about a task: its title and first goal paragraph."""
+    goal = str(t.get("goal") or "").strip().split("\n\n")[0]
+    return [f"Task title: {' '.join(str(t.get('title') or 'changes').split())}"] + ([f"Goal: {_clip(goal, 800)}"] if goal else [])
+
+
+def _task_context(project: Project, task: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """The folded task (read-only; only its own board) and its non-director items; shared by commit drafts and side asks."""
+    t = next((x for x in fold_blackboard(project, only=task)[0] if x["id"] == task), None)
+    if t is None:
+        raise ValueError(f"unknown task {task!r}")
+    directors = set(t.get("director_roles") or ())
+    return t, [i for i in t.get("items") or [] if not is_director_item(i, directors)]
+
+
 def commit_draft_action(project: Project, task: str, *, engine: Any) -> Dict[str, Any]:
     """A drafted commit message for ``task``: ``{"message", "source": "llm"|"template", "error"?}``.
     The template (subject plus one line per done item's report title) answers when the task has no
@@ -886,11 +904,7 @@ def commit_draft_action(project: Project, task: str, *, engine: Any) -> Dict[str
     from .harness.gitstate import task_git_state
     if not task:
         raise ValueError("missing task")
-    t = next((x for x in fold_blackboard(project)[0] if x["id"] == task), None)
-    if t is None:
-        raise ValueError(f"unknown task {task!r}")
-    directors = set(t.get("director_roles") or ())
-    items = [i for i in t.get("items") or [] if not is_director_item(i, directors)]
+    t, items = _task_context(project, task)
     title = " ".join(str(t.get("title") or "changes").split())
     subject = _clip(f"{task}: {title}", DRAFT_SUBJECT_MAX_CHARS)
     body = "\n".join(f"- {i['result']}" for i in items if i.get("state") == "done" and i.get("result"))
@@ -906,10 +920,7 @@ def commit_draft_action(project: Project, task: str, *, engine: Any) -> Dict[str
             paths = [f["path"] for f in task_diff(list(project.roots), task, t.get("merge"))["files"]]
         else:  # no task branch: what is uncommitted is what a commit would take
             paths = [f["path"] for f in st["files"]]
-        goal = str(t.get("goal") or "").strip().split("\n\n")[0]
-        parts = [f"Task prefix: {task}:", f"Task title: {title}"]
-        if goal:
-            parts.append(f"Goal: {_clip(goal, 800)}")
+        parts = [f"Task prefix: {task}:"] + _task_material(t, items)
         if paths:
             parts.append(_clip("Changed files:\n" + "\n".join(paths), 1500))
         reports = [f"- {i['result']}" + "".join(f"\n  - {p}" for p in i.get("result_points") or [])
@@ -923,6 +934,100 @@ def commit_draft_action(project: Project, task: str, *, engine: Any) -> Dict[str
     except Exception as e:  # a draft is a convenience: any failure falls back to the template
         return {**template, "error": str(e)}
     return {"message": message, "source": "llm"}
+
+
+SIDE_SYSTEM = ("You answer a side question about a task of a software project. Use only the material given; "
+               "say so when it does not cover the question. Be brief. You change nothing.")
+SIDE_KINDS = ("task", "item", "diff")
+
+
+def sidetasks_file(project: Project, task: str) -> Path:
+    """tasks/<T>/sidetasks.jsonl: the side thread, apart from board.jsonl (never read by the board)."""
+    return project.task_dir(task) / "sidetasks.jsonl"
+
+
+def side_task_id(project: Project, task: str) -> str:
+    """``task`` (t12 / 12 / #12) as an existing task id, from the directory alone: no fold of the board.
+    Raises KeyError (a 404) when there is no such task."""
+    tid = "t" + task.lstrip("t#") if task.lstrip("t#").isdigit() else task
+    try:
+        if project.task_dir(tid).is_dir():
+            return tid
+    except ValueError:
+        pass
+    raise KeyError(f"unknown task {task!r}")
+
+
+def sidetask_turns(project: Project, task: str) -> List[Dict[str, Any]]:
+    f = sidetasks_file(project, task)
+    try:
+        return [json.loads(ln) for ln in f.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except OSError:
+        return []
+
+
+def sidetask_model(project: Project, mode: str) -> str:
+    """fast = haiku; deep = the project's explorer model."""
+    from .core import config
+    home = project.dir.parent.parent
+    if mode != "deep":
+        return "haiku"
+    return project.models.get("explorer") or config.resolve(config.read_config(home), None, home=home)["roles.explorer.model"][0]
+
+
+def _file_diff(project: Project, t: Dict[str, Any], path: str) -> str:
+    """One file's patch from the Changes source: the task total (worktree task) or the checkout's
+    uncommitted changes, untracked files included. Git's quoted header form (non-ASCII, spaces) is matched."""
+    from .harness.gitstate import _git, _run_git, task_diff, task_git_state
+    if t.get("worktree"):
+        text = task_diff(list(project.roots), t["id"], t.get("merge"))["diff"]
+    else:
+        root = task_git_state(list(project.roots), t["id"], False).get("path")
+        text = (_git(root, "diff", "HEAD") or "") if root else ""
+        if root and (_git(root, "ls-files", "--others", "--exclude-standard", "--", path) or "").strip():
+            text += _run_git(root, "diff", "--no-index", "--", "/dev/null", path).stdout
+    esc = "".join(chr(c) if 32 <= c < 127 and chr(c) not in '"\\' else f"\\{c:03o}" for c in path.encode())
+    heads = (f" b/{path}", f' "b/{esc}"')
+    return next((c for c in re.split(r"(?m)^(?=diff --git )", text) if c.split("\n", 1)[0].endswith(heads)), "")
+
+
+def sidetask_action(project: Project, task: str, *, target: Any, question: str, history: Any = None,
+                    mode: str = "fast", engine: Any) -> Dict[str, Any]:
+    """Answer a side question about a task, an item or one file's diff; append the turn to sidetasks.jsonl.
+    Read-only for the board: no board record, no writer gate. ValueError for a bad request (nothing is written)."""
+    question = str(question or "").strip()
+    kind = (target or {}).get("kind") if isinstance(target, dict) else None
+    if not question or kind not in SIDE_KINDS or mode not in ("fast", "deep"):
+        raise ValueError("need a question, a target kind of task|item|diff and a mode of fast|deep")
+    t, items = _task_context(project, task)
+    parts = [_clip("\n".join(_task_material(t, items) + [f"- {i['key']}: {i.get('title')} [{i.get('state')}]" for i in items]), 3000)]
+    # the target's own material gets its budget first; only the generic summary above is cut
+    if kind == "item":
+        it = next((i for i in items if i["key"] == target.get("item")), None)
+        if it is None:
+            raise ValueError(f"unknown item {target.get('item')!r}")
+        parts.append(f"Item {it['key']} brief: {_clip(str(it.get('goal') or ''), 1500)}\nReport: {_clip(str(it.get('result') or ''), 1500)}")
+    if kind == "diff":
+        path = str(target.get("path") or "")
+        patch = _file_diff(project, t, path)
+        if not patch:
+            raise ValueError(f"no changes found for {path!r}")
+        parts.append(f"Diff of {path}:\n" + _clip(patch, 3000))
+    prior = [f"Q: {h.get('question')}\nA: {h.get('answer')}" for h in history or [] if isinstance(h, dict)]
+    tail = f"Question: {_clip(question, 2000)}"  # the target and the question always fit; only history is cut
+    head = "\n\n".join(parts)
+    hist = _clip("\n\n".join(prior)[::-1], 6000)[::-1]  # keep the newest turns
+    prompt = "\n\n".join(x for x in (head, hist, tail) if x)
+    answer = str(engine.complete(SIDE_SYSTEM, prompt) or "").strip()
+    turn = {"ts": time.time(), "target": target, "mode": mode, "question": question, "answer": answer}
+    f = sidetasks_file(project, task)
+    with open(f, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(turn, ensure_ascii=False) + "\n")
+    return {**turn}
+
+
+def sidetask_clear(project: Project, task: str) -> None:
+    sidetasks_file(project, task).unlink(missing_ok=True)
 
 
 def commit_task_action(project: Project, task: str, *, message: str = "", author: str = "human") -> Dict[str, Any]:

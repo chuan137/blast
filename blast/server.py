@@ -282,6 +282,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/settings": self._settings,
             "/api/git": self._git,
             "/api/diff": self._diff,
+            "/api/tasks/sidetask": self._sidetask_get,
             "/api/memories": self._memories,
             "/api/bus": self._bus_channels,
             "/api/bus/*": self._bus_stream,
@@ -293,6 +294,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/embed": self._embed,
             "/api/tasks/resolve": self._resolve,
             "/api/tasks/commit-draft": self._task_commit_draft,
+            "/api/tasks/sidetask": self._task_sidetask,
             "/api/tasks/commit": self._task_commit,
             "/api/tasks/merge": self._task_merge,
             "/api/tasks/config": self._task_config,
@@ -821,6 +823,42 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, str(e))
         log.info("commit draft %s:%s source=%s cost=$%.5f%s", p.id, b["task"], res["source"],
                  getattr(engine, "last_cost", 0.0), f" error: {res['error']}" if res.get("error") else "")
+        self._json(200, {"status": "ok", "project": p.id, **res})
+
+    def _side_tid(self, p: Project, task: Any) -> str:
+        try:
+            return dashboard.side_task_id(p, str(task or ""))
+        except KeyError as e:
+            raise HTTPError(404, str(e))
+
+    def _sidetask_get(self) -> None:
+        p = self.server.project(self._query("project"))
+        tid = self._side_tid(p, self._query("task"))
+        self._json(200, {"project": p.id, "task": tid, "turns": dashboard.sidetask_turns(p, tid)})
+
+    def _task_sidetask(self) -> None:
+        """Side thread: ask (read-only, appended to sidetasks.jsonl) or action=clear."""
+        b = self._body()
+        if not isinstance(b, dict):
+            raise HTTPError(400, "expected a JSON object")
+        if b.get("action") == "clear":  # no fold of the board: the side thread is its own file
+            p = self.server.project(b.get("project") or self._query("project"))
+            dashboard.sidetask_clear(p, self._side_tid(p, b.get("task")))
+            self._json(200, {"status": "ok", "project": p.id})
+            return
+        p = self.server.project(b.get("project") or self._query("project"))
+        b = {**b, "task": self._side_tid(p, b.get("task"))}
+        mode = b.get("mode") or "fast"
+        engine = self.server.draft_engine
+        if engine is None:
+            from .pipeline.engines import ClaudeCLIEngine
+            engine = ClaudeCLIEngine(model=dashboard.sidetask_model(p, mode), timeout=COMMIT_DRAFT_TIMEOUT)
+        try:
+            res = dashboard.sidetask_action(p, b["task"], target=b.get("target"), question=b.get("question"),
+                                            history=b.get("history"), mode=mode, engine=engine)
+        except ValueError as e:
+            raise HTTPError(400, str(e))
+        log.info("sidetask %s:%s mode=%s cost=$%.5f", p.id, b["task"], mode, getattr(engine, "last_cost", 0.0))
         self._json(200, {"status": "ok", "project": p.id, **res})
 
     def _task_commit(self) -> None:
