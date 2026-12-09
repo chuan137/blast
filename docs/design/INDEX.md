@@ -11,6 +11,8 @@
 | [Board: messages and events in one log](board-messages-events.md) | 看板消息、事件、编号与任务设置的持久化边界 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/settings.py](../../blast/core/settings.py) |
 | [Single-Axis `run` Lifecycle & Unified Subthread Routing — Plan](branch-routing-and-waterfall-plan.md) | 分支生命周期、唤醒与线程展示的实施记录 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
 | [Single-Axis `run` Lifecycle & Unified Subthread Routing](branch-routing-and-waterfall.md) | 线程根的完成与重开、分支停点和唤醒条件 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
+| [Buddy UI — Implementation Plan](buddy-ui-plan.md) | 原生可勾选待办、只读工具 Buddy 运行时与主工作台的三阶段实施计划 | [TODO] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) |
+| [Buddy UI：单一对话入口、事件驱动总结与原生可勾选待办](buddy-ui.md) | 任务主工作台置顶可勾选待办、真只读工具参谋会话、里程碑自动总结与全局 Inbox 原地勾选 | [TODO] | [blast/core/forms.py](../../blast/core/forms.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/dashboard.py](../../blast/dashboard.py) · [blast/static/app/inbox.js](../../blast/static/app/inbox.js) |
 | [CLI simplification: a small `blast bb` and a `blast task` group](cli-simplification.md) | 将任务命令分组并统一人的答复入口的迁移提案 | [PARTIAL] | [blast/cli/parser.py](../../blast/cli/parser.py) · [blast/cli/items_cmd.py](../../blast/cli/items_cmd.py) |
 | [Board as Context Loader — Implementation Plan](context-loader-plan.md) | 任务地图、决策轨迹、记忆检索及一致性验收 | [PARTIAL] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/cli/comm.py](../../blast/cli/comm.py) |
 | [Board as Context Loader: Unified Task Context & Memory Assembly](context-loader.md) | 定义每次运行加载哪些任务、上游与长期记忆信息 | [PARTIAL] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/core/engine.py](../../blast/core/engine.py) |
@@ -32,7 +34,7 @@
 | [Plan: generation 2 — task directories and the cutover](projects-plan.md) | 任务目录与代际切换的实施记录 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/projects.py](../../blast/core/projects.py) |
 | [Design: Projects — partitioned working memory, shared long-term memory](projects.md) | 项目解析、任务目录、引用和跨项目记忆作用域 | [PARTIAL] | [blast/core/projects.py](../../blast/core/projects.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
 | [子线程方案：Reply / Retry / Resolve](question-thread-plan.md) | 问题卡的讨论、解决、失败重试与终端交接 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/static/app/question-card.js](../../blast/static/app/question-card.js) · [blast/cli/parser.py](../../blast/cli/parser.py) |
-| [Side Task (`sidetask`) Design & Roadmap](sidetask.md) | 独立于看板调度的侧边问答和提升操作 | [TODO] | [blast/server.py](../../blast/server.py) · [blast/dashboard.py](../../blast/dashboard.py) |
+| [Side Task (`sidetask`) — 已收口至 Buddy UI](sidetask.md) | v1 侧边问答归档说明，后续能力统一收口至 [buddy-ui.md](buddy-ui.md) | [DONE] | [blast/server.py](../../blast/server.py) · [blast/dashboard.py](../../blast/dashboard.py) |
 | [Step Outputs and Diff: Implementation Plan](step-outputs-and-diff-plan.md) | 按项捕获 diff 并在结果卡和检查器中展示 | [PARTIAL] | [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js) |
 | [Step Outputs and Diff](step-outputs-and-diff.md) | 单项与任务的改动范围、累计规则和结果呈现 | [PARTIAL] | [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/harness/gitstate.py](../../blast/harness/gitstate.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js) |
 | [Task-level cost tier: spec](task-cost-tiers.md) | 按任务成本档位展开 director 和角色模型 | [PARTIAL] | [blast/core/settings.py](../../blast/core/settings.py) · [blast/core/fleet.py](../../blast/core/fleet.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
@@ -73,7 +75,7 @@
 | 先定协议 | [PARTIAL] | CLI 统一答复、task 命令组、调用方迁移、弃用提示与旧别名清理；迁移结束后是否永久保留 ref 待定。 | [CLI 迁移](cli-simplification.md) |
 | 先定协议 | [PARTIAL] | 集中调度已有工作树隔离；跨任务 after、公开 ready 队列、独立 worker 领取租约、通用触发器、运行中发布、派生索引、人工提醒及 deliberation task kind 仍是扩展。 | [嵌套项](nested-work-items.md) · [Swarm](work-items.md#swarm) |
 | 先定协议 | [TODO] | 档案记录与归属、读取视图、阶段驱动、CLI、dashboard 及首份档案。自动建任务的预算归属、混合提交去重、人工合并识别和文档状态读取方式待定。 | [档案计划](dossiers-plan.md) |
-| 建立基础能力 | [TODO] | Side Q&A 的存储、上下文、API、入口和 Promote。v2+ 保留只读深度运行、转步骤或任务、学习提取、中途 checkpoint、hunk 问答和跨项目编排。 | [Side Task](sidetask.md) |
+| 建立基础能力 | [TODO] | 原生可勾选待办（`boolean` 清单增量勾选与零打字自动结算）、带只读工具与增量看板游标的 Buddy 会话、关键节点自动总结（Digest）、Task Buddy 主工作台与全局 Inbox 原地勾选。 | [Buddy UI](buddy-ui.md) · [实施计划](buddy-ui-plan.md) |
 | 建立基础能力 | [PARTIAL] | worker 地图、checkpoint 后决策轨迹、按作用域自动检索记忆；补齐 CLI、worker 和 planner 的一致性及空场景验收。 | [上下文模型](context-loader.md) · [实施计划](context-loader-plan.md) |
 | 建立基础能力 | [PARTIAL] | 可写 Codex implementer、结构化结果桥、pipeline engine，领域配置与 StateSnap、Iceberg 演进和挖掘、销售与 Gmail 工作流。 | [领域插件与 Iceberg](domain-plugins-and-iceberg.md) |
 | 建立基础能力 | [PARTIAL] | 流程的崩溃回放；修复中断写入的 bb doctor；项目重命名、别名与删除，及两套项目读取投影的收敛。 | [Agent flows](agent-calls-and-flows.md) · [Item state](item-state.md#open-questions) · [Projects](projects.md) |

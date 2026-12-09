@@ -1,53 +1,10 @@
-# Side Task (`sidetask`) Design & Roadmap
+# Side Task (`sidetask`) — 已收口至 Buddy UI
 
-**[TODO]**
+**[DONE]**（v1 最小问答已落地于 `dashboard.py` / `side-view.js`；其孤立视图与无工具裸跑路径由 [buddy-ui.md](buddy-ui.md) 统一收口升级。）
 
-代码依据：[blast/server.py](../../blast/server.py) · [blast/dashboard.py](../../blast/dashboard.py)。
+代码依据：[blast/server.py](../../blast/server.py) · [blast/dashboard.py](../../blast/dashboard.py) · [blast/static/app/side-view.js](../../blast/static/app/side-view.js)。
 
-A Side Thread holds questions and answers about a task, item or diff. Promote sends the selected answer through the existing planner-message or item-reply handler as ordinary board input. Close is a regular planner turn. Git Changes owns review, commit and merge.
+本设计原先规划的只读工具深度会话（True Deep Mode）、一键派工/落步骤（Rich Promote）与任务级在线参谋能力，已与**看板原生可勾选待办（Human Checklist）**及**事件驱动里程碑总结（Digest）**统一整合为单一主工作台模型：
 
-## v1 Scope (Streamlined Side Thread)
-
-**[TODO]**
-
-Goal: Add non-blocking, zero-side-effect Side Q&A (`sidetask ask`) entered like a subthread, with Promote back to the main workflow.
-
-### Backend
-
-**[TODO]**
-
-- **Isolated storage (`tasks/<T>/sidetasks.jsonl`)**: Separate from `board.jsonl` — supports read, append Q&A turn, and clear. Never touches `board.jsonl`, `fold_blackboard`, scheduler state, or `writer_gate`.
-- **Side Q&A endpoint (`GET/POST /api/tasks/sidetask`)**:
-  - Three explicit targets: `task` (goal + item summaries), `item` (+ item brief/report), `diff` (+ file diff hunk).
-  - Shared context helper (~30 LOC) reused by both `commit_draft_action` and `sidetask ask`.
-  - Model tiers: `Fast` = `haiku` (default, 2–5s); `Deep` = project's `explorer` model. Multi-turn context via request history.
-
-### Frontend
-
-**[TODO]**
-
-- **Entry points**: `?` button on item hover toolbar (`blocks.js`), diff file header (`changes.js`), and task top bar (`? Side`).
-- **Subthread UX**: Opens in `#view-item` style (`← Back` + pinned Target card + existing `Message` rows + `#item-dock`) while `#right-inspector` (`Timeline | Files | Changes`) stays usable side-by-side.
-- **Dock & Promote**: `Fast / Deep` toggle + 2–3 target-aware quick chips (`Explain changes`, `Why this approach?`, etc.). Each answer offers `→ Send to Planner` (`/api/tasks/message`), `→ Reply @<item>` (`/api/items/reply`), and `Retry with Deep`.
-- **Clean main timeline**: Main stream only shows a compact link (`Side · N messages ›`) when a side thread exists.
-
-### v1 Simplicity Constraints
-
-**[TODO]**
-
-- Zero changes to `scheduler.py`, `blackboard.py`, `items.py`, or `board.jsonl` schema.
-- Frontend logic isolated in one small module (`blast/static/app/side-view.js`, ≤ 150 LOC); thin wiring in `dashboard.html`.
-- Net non-test diff targets: backend ≤ +150 LOC, frontend ≤ +200 LOC.
-
----
-
-## v2+ Roadmap (Future Reference — Out of Scope for v1)
-
-**[TODO]**
-
-1. **Read-only Agent + `--fork-session` (True Deep Mode)**: Run a read-only tool-using agent (`Read`/`Grep`/`Glob`, no writes) or `--fork-session` from an idle item's session without mutating the original session.
-2. **Rich Promote (`→ Add Step` / `→ Spin off Task`)**: Convert a converged side thread directly into a prefilled `blast bb add` step on the current task, or spin off an unrelated finding into a new task.
-3. **One-click Learning Extraction (`+ Mem`)**: Distill a finding from any item or side answer into a structured `Memory` preview (`constraint` / `decision` / `postmortem`) and write to cross-project LTM (`events.jsonl`).
-4. **On-demand Mid-task `Checkpoint`**: Request a planner checkpoint to publish a structured progress/handoff card (`author = planner`, `type = checkpoint`) without closing the task.
-5. **Diff Hunk-level Review Assist**: Target specific lines/hunks in `Changes` for risk/test-gap questions and promote confirmed issues directly into implementer feedback.
-6. *(Long-term)* **Project-agnostic Orchestrator Bot**: A persistent cross-project meta-planner with continuous memory that dispatches concrete single-repo tasks into Blast.
+- 权威设计规范：[Buddy UI：单一对话入口、事件驱动总结与原生可勾选待办](buddy-ui.md)
+- 分阶段实施计划：[Buddy UI — Implementation Plan](buddy-ui-plan.md)
