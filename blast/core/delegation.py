@@ -29,7 +29,9 @@ def pending_fields(values: Optional[Mapping[str, Any]]) -> List[str]:
 def field_role(f: Field) -> Optional[str]:
     """The role that resolves role field ``f`` for this item: the creator's prefill, else the field's
     own; None when the creator switched it off."""
-    return f.value.get("role") if isinstance(f.value, Mapping) else f.role
+    if isinstance(f.value, Mapping):
+        return f.value.get("role")
+    return f.value if f.options else f.role
 
 
 def before_pending(schema: Sequence[Field], values: Optional[Mapping[str, Any]]) -> Dict[str, Any]:

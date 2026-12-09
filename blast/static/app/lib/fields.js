@@ -7,7 +7,9 @@ const showRole = (v) => !v.item ? v.role + ' (pending)'
   : [v.item].concat(Object.keys(v).filter((k) => !['role', 'item', 'report', 'tree'].includes(k)).map((k) => showVal(v[k]))).join(' · ');
 export const showVal = (v) => Array.isArray(v) ? v.map(showVal).join(', ') : isFileValue(v) ? v.value : isRoleValue(v) ? showRole(v) : typeof v === 'object' && v ? JSON.stringify(v) : String(v);
 export const isEmpty = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
-export const isLocked = (f) => f.locked !== undefined ? !!f.locked : f.fill === 'creator';
+export const isInputField = (f) => ['input', 'creator', 'person'].includes(f.fill);
+export const isHumanInputField = (f) => f.fill === 'input' || f.fill === 'person';
+export const isLocked = (f) => f.locked !== undefined ? !!f.locked : f.fill === 'input' || f.fill === 'creator';
 export const isShort = (v, limit = 40) => showVal(v).length <= limit && !showVal(v).includes('\n');
 
 export function fieldKind(f) {

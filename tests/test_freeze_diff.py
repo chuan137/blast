@@ -21,7 +21,6 @@ ROLES = {
     "tester": RoleTraits(writes=True, freeze_diff=True), "reviewer": RoleTraits(), "human": RoleTraits(),
     "planner": RoleTraits(directs="planned"),
 }
-pytestmark = pytest.mark.tdd
 OK = {"tests": "ok", "approach": "reuse", "approach_reason": "x"}
 
 
@@ -50,7 +49,8 @@ def fit(e, key):
 
 
 def impl(key="impl", **kw):
-    return Item(key=key, title=f"do {key}", role="implementer", goal="cap at 10", constraints=("11th call raises",), **kw)
+    return Item(key=key, title=f"do {key}", role="implementer", goal="cap at 10",
+                constraints=("11th call raises",), form={"tdd": "tester"}, **kw)
 
 
 def run_tester_tdd(e, repo, files, sid="s-tester", exit_code=1):

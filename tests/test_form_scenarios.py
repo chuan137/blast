@@ -148,7 +148,7 @@ def test_scenario_1_a_fail_verdict_with_a_mapping_to_nothing_drops_the_staged_me
 
 def test_scenario_2_the_pr_is_merged_by_a_person_on_a_human_card(home, eng):
     pr_form = {"fields": [{"name": "pr", "type": "ref", "kind": "pr", "required": True}]}
-    card = {"fields": [{"name": "merged", "type": "choice", "options": ["yes", "no"], "fill": "person",
+    card = {"fields": [{"name": "merged", "type": "choice", "options": ["yes", "no"], "fill": "input",
                         "required": True, "core": True}]}
     eng.add_items("t1", [
         Item("implement", "Implement", IMPLEMENTER, next="merge-pr", form=pr_form),

@@ -18,41 +18,51 @@ max_per_cwd: 1
 warm_start: true
 author: claude-reviewer
 form:
+  schema_version: 2
   version: 1
   fields:
-  - name: verdict
-    type: choice
-    label: pass when every acceptance criterion is met and every claim holds; fail
-      otherwise; redesign when the approach itself is wrong and patching will not fix it.
-    options:
-    - pass
-    - fail
-    - redesign
-    required: true
-    core: true
-    halt_on:
-    - fail
-    - redesign
-  - name: findings
-    display: body
-    type: text
-    label: Per-criterion verification with evidence; out-of-scope notes go at the
-      end.
-  - name: tests
-    display: compact
-    fill_from: tests.json
-    type: text
-    label: 'Tests run on the final code: commands, pass/fail counts, verdict; if none
-      could run, say why.'
-  - name: test_stats
-    display: compact
-    summary_of: tests
-    type: text
-    label: 'Summarize the tests evidence in one line: outcome and measured counts
-      only; if none ran, state not run and why. NEVER infer counts or claim unrun
-      tests passed.'
-  - name: notes
-    type: text
-    label: Optional long-form details that fit no other field.
+    output:
+    - name: verdict
+      type: choice
+      label: Verdict
+      description: pass when every acceptance criterion is met and every claim holds; fail
+        otherwise; redesign when the approach itself is wrong and patching will not fix it.
+      options:
+      - value: 'pass'
+        description: Every acceptance criterion is met.
+      - value: 'fail'
+        description: The implementation needs corrections.
+      - value: 'redesign'
+        description: The design needs to be reconsidered.
+      required: true
+      core: true
+      halt_on:
+      - fail
+      - redesign
+    - name: findings
+      display: body
+      type: text
+      label: Findings
+      description: Per-criterion verification with evidence; out-of-scope notes go at the
+        end.
+    - name: tests
+      display: compact
+      fill_from: tests.json
+      type: text
+      label: Tests
+      description: 'Tests run on the final code: commands, pass/fail counts, verdict; if none
+        could run, say why.'
+    - name: test_stats
+      display: compact
+      summary_of: tests
+      type: text
+      label: Test results
+      description: 'Summarize the tests evidence in one line: outcome and measured counts
+        only; if none ran, state not run and why. NEVER infer counts or claim unrun
+        tests passed.'
+    - name: notes
+      type: text
+      label: Notes
+      description: Optional long-form details that fit no other field.
 prompt:
   path: prompt.md

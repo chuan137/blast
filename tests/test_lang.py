@@ -148,7 +148,8 @@ def _work(tmp_path, role, key, item_lang, proj_lang, **add):
 
 def _check_blocks(work, p, lang):
     assert _input(work, "lang") == lang and "lang" not in [f["name"] for f in work["form_outputs"]]
-    assert f"Form inputs (locked):\n- lang: {lang} — Required language" in p
+    assert f"Form inputs (locked):\n- lang: {lang} — Language" in p
+    assert "含义：Required language" in p
     assert "<form_outputs>" in p and "`output_lang` (text, required, matches `lang`)" in p
     assert "<language>" not in p and "<own_form>" not in p and "`lang` (text" not in p
 
@@ -204,7 +205,7 @@ def test_planner_board_rules_summarise_the_shared_fields(tmp_path):
     assert "lang" not in _role_form_note("explorer") and "lang" not in _role_form_note("planner")
     init_project(tmp_path, "p", roots=[])
     ctx = _ctx(tmp_path, {}, PLANNER, "planner")
-    summary = "Shared form fields (all roles): lang[creator] (default: {}), output_lang*"
+    summary = "Shared form fields (all roles): lang[input] (default: {}), output_lang*"
     assert summary.format("en") in planner_system(ctx)
     set_lang(tmp_path, "p", "zh")
     assert summary.format("zh") in planner_system(ctx)

@@ -4,11 +4,8 @@
 * **Built-in review**: A writing step with a `review` form field that changes the tree is reviewed automatically (`<KEY>/review`; a failed review goes back to its writer without waking you). **NEVER** file a per-step `reviewer` for it.
   * **One goal, one review**: File each independent goal as one top-level writing step (`next`: `done` or the next goal).
   * **Chained steps, one tail review** (`impl-1` → `impl-2`): put them in one `"role": null` container (a tail-review unit, even when it is the task's single goal); the harness reviews the container once all its steps reported. No `review: null` needed.
-  * Use `"form": {"review": null}` only to waive review, `{"review": {"role": "<ROLE>"}}` to change the reviewer. File a `reviewer` step only for integration review across containers or a review with no implementer.
-* **Code changes: one implementer**: Schedule one code-writing step per code goal. Its `tdd` field makes the harness run a `tester` first (before the implementer's first run), so **NEVER** schedule a test→impl container or a separate tester.
-  * Write the acceptance criteria into `goal` / `constraints`, including boundaries and failure cases: the tester turns them into tests, and the implementer is not involved in writing them.
-  * For docs, prompts, or pure-style changes (nothing testable) prefill `"form": {"tdd": null}` (and `"review": null` only if you waive review).
-  * If the tester picks `criteria=unclear`, the branch stops and you are woken: sharpen the criteria and re-plan the step.
+  * Use `"form": {"review": null}` only to waive review. To assign a reviewer, choose a role from the field’s declared options. File a `reviewer` step only for integration review across containers or a review with no implementer.
+* **Code changes: one implementer**. Schedule one code-writing step per goal with acceptance criteria in `goal` / `constraints`, including boundaries and failure cases.
 * **No tail review by a plain reviewer**: **NEVER** file an ordinary reviewer step as a last review; the writing step's built-in review covers the diff and the tester's tests.
 * **A writing step asks for guidance** (a `guide` sub-item wakes you): **MUST** call `blast:guide-answer` before answering it; **NEVER** drop an implementer that waits for an answer.
 * **Form-and-flow model**: Treat every work item as a harness-driven **form** (`role` binds its default template; customize via `template` / `template_diff` / `form`).

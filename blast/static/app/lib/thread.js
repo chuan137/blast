@@ -8,7 +8,7 @@ import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runMod
   branchRoot, descendantsOf } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
-import { formShowVal, fieldRows, reportFieldRows, isOutputField, isSummarized, resultRows, rowTone } from './fields.js';
+import { formShowVal, fieldRows, reportFieldRows, isOutputField, isInputField, isHumanInputField, isSummarized, resultRows, rowTone } from './fields.js';
 import { LEGACY_RESULT_FIELD, legacyAsksPerson } from './legacy-fields.js';
 import { hasCard } from './cards.js';
 import { isDirector, directorOf } from './fleet.js';
@@ -709,7 +709,7 @@ export function composerModel(task, it, thread) {
   if (isDirector(it.role, task)) return { visible: false, reason: 'The ' + directorOf(task) + "'s item takes no replies: message it from the timeline.", buttons: [] };
   const human = it.role === 'human';
   // a form card (a field a person fills) submits and closes it (question-card.js)
-  const card = human && !!(it.form && (it.form.fields || []).some(function(x) { return x.type ? x.fill === 'person' : legacyAsksPerson(x); }));
+  const card = human && !!(it.form && (it.form.fields || []).some(function(x) { return x.type ? isHumanInputField(x) : legacyAsksPerson(x); }));
   if (human && it.state === 'done') return { visible: false, reason: 'Answered.', buttons: [] };
   const ran = !!(thread && thread.turns.length);
   const command = thread ? resumeCommand(thread) : '';
@@ -1003,7 +1003,7 @@ export function compactTimeline(task, openKey) {
     const verdict = st === 'done' && it.role !== 'human' ? rowVerdict(it) : null;
     const owes = st !== 'done' && st !== 'dropped' && it.role !== 'human' && it.form
       ? (it.form.fields || []).filter(function(x) {
-        return x.fill !== 'creator' && x.fill !== 'person' && !(x.locked !== undefined && x.locked) &&
+        return !isInputField(x) && !(x.locked !== undefined && x.locked) &&
           ((it.form.values || {})[x.name] === undefined || (it.form.values || {})[x.name] === '');
       }).map(function(x) { return x.name; }) : [];
     const facts = [];

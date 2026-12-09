@@ -508,8 +508,8 @@ def test_api_items_report_accepts_declined_on_multi_question_human_card(tmp_path
     eng.add_items("t1", [{
         "key": "ask-multi", "title": "Questions", "role": "human", "next": "done",
         "form": {"fields": [
-            {"name": "a", "type": "choice", "options": ["1", "2"], "required": True, "fill": "person"},
-            {"name": "b", "type": "choice", "options": ["3", "4"], "required": True, "fill": "person"},
+            {"name": "a", "type": "choice", "options": ["1", "2"], "required": True, "fill": "input"},
+            {"name": "b", "type": "choice", "options": ["3", "4"], "required": True, "fill": "input"},
         ]},
     }], roles=default_role_traits(), author="human")
     srv = start_server(FakeEmbedder("served-model"))

@@ -36,6 +36,5 @@ markers = [
     "integration: requires external setup such as cached models, Node.js, or OpenSSL",
     "model: needs the real sentence-transformers model in the local cache",
     "no_auto_output_lang: the test fills output_lang itself (tests/conftest.py)",
-    "tdd: the test keeps the implementer's tester delegation (tests/conftest.py)",
     "real_run_lock: the test keeps the active-run write lock (tests/conftest.py)",
 ]

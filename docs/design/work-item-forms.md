@@ -83,12 +83,12 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 **[DONE]**
 
-有了 `yield` 和表单，“让人介入”不再需要特殊机制——**提问、审批、外部手工操作，全部是一个 `role: human` 的工作项（一张 `fill: person` 的表单卡片）**：
+有了 `yield` 和表单，“让人介入”不再需要特殊机制——**提问、审批、外部手工操作，全部是一个 `role: human` 的工作项（一张含 `input` 字段的表单卡片）**：
 
 - **提问 / 审批**：agent 做到一半需要人拍板，就 `yield` 一个 `role: human, next: done` 的子项（CLI 保留 `blast bb ask` 作为语法糖）。人填完卡片提交（即对该 `human` 项执行 `report`），子项 `done`，父项自动恢复老 session 接着干。任务级的 `approve` 设置（`writes` / `all`）沿用同一机制：由 harness 自动为对应项挂载一个 `role: human` 审批项。
-- **问题卡的结构与拒绝回答（Decline）**：一张卡 = 项的 `title` / `goal` / `constraints` + 表单里 `fill: person` 的字段 + 一个固定的说明框，说明框写入本次 `REPORT` 的顶层 `summary`（单行填 `summary.title`、`points: []`；多行时首行为 `summary.title`，其余要点行入 `summary.points`）。说明框留空时，卡片用第一个已答字段生成 `summary.title`（如 `approved: yes`）；`blast bb ask` 建的纯提问没有角色字段（零字段表单），提交答案时说明框必填。快捷的 Approve / Resolve 按钮直接提交，`summary` 默认为 `{"title": "approved", "points": []}` / `{"title": "resolved", "points": []}`。卡片上的按钮已改为 **Drop**（“先不做”，见 work-item-ui-unification.md）；经 API / CLI 仍可一键拒绝回答卡上全部问题（`POST /api/items/report` 传 `declined: true` / CLI `blast bb settle <item> --decline`）：此时跳过 `fill: person` 字段的必填校验，写入 `REPORT(declined=True, form={}, summary=说明框内容或 "Declined")`；对于 `next: "done"` 的提问子项，项正常结为 `done` 并把 `{declined: true, summary, refs, form: {}}` 作为 `yield_return` 交回发起提问的父项 session（prompt 明确指示不得重复追问同一问题，按默认推荐推进或停下汇报）；对于 `next: {yes: ..., no: null}` 审批卡，空表单映射落空（`next_chosen = null`），停下交由 director 处理，绝不误判为通过；在自主唤醒回合中，`declined` 的提问卡不视为人类确认结项（`_asked_since_wake` 为假）。
+- **问题卡的结构与拒绝回答（Decline）**：一张卡 = 项的 `title` / `goal` / `constraints` + 表单 `input` 组里的字段 + 一个固定的说明框，说明框写入本次 `REPORT` 的顶层 `summary`（单行填 `summary.title`、`points: []`；多行时首行为 `summary.title`，其余要点行入 `summary.points`）。说明框留空时，卡片用第一个已答字段生成 `summary.title`（如 `approved: yes`）；`blast bb ask` 建的纯提问没有角色字段（零字段表单），提交答案时说明框必填。快捷的 Approve / Resolve 按钮直接提交，`summary` 默认为 `{"title": "approved", "points": []}` / `{"title": "resolved", "points": []}`。卡片上的按钮已改为 **Drop**（“先不做”，见 work-item-ui-unification.md）；经 API / CLI 仍可一键拒绝回答卡上全部问题（`POST /api/items/report` 传 `declined: true` / CLI `blast bb settle <item> --decline`）：此时跳过输入字段的必填校验，写入 `REPORT(declined=True, form={}, summary=说明框内容或 "Declined")`；对于 `next: "done"` 的提问子项，项正常结为 `done` 并把 `{declined: true, summary, refs, form: {}}` 作为 `yield_return` 交回发起提问的父项 session（prompt 明确指示不得重复追问同一问题，按默认推荐推进或停下汇报）；对于 `next: {yes: ..., no: null}` 审批卡，空表单映射落空（`next_chosen = null`），停下交由 director 处理，绝不误判为通过；在自主唤醒回合中，`declined` 的提问卡不视为人类确认结项（`_asked_since_wake` 为假）。
 - **子线程讨论与单飞约束（Comment Turn）**：人如果还没想好、点击 `[Discuss]` 在子线程里发评论（`REPLY, mode: comment`），`human` 项保持 `open`；讨论回合进行中（刚点 `[Discuss]` 待发首评、评论排队待答或评论回合运行中）界面收起待填卡片，避免遮挡对话；评论回合结束后若项仍未结项，同一张卡片移至子线程讨论时间线最下方（与 `REPORT` 交付卡同级的 `.msg.is-output` 抬升卡片样式，左侧 3px 色条取发起项角色色 `--hue`）。因为评论回合与父项恢复共用同一个 session，调度器保证**同一 session 同一时刻只跑一个（single-flight）**，避免两者撞车。
-- **一个角色只填自己的表**：子项不替父项填表，评论回合的 agent 也绝不替人填 `fill: person` 的表。评论回合可以输出 `<resolution>...</resolution>` 作为建议预填到卡片的说明框，但必须由人点确认才真正提交。评论回合也不再承诺“resolve 后 planner 会补项”，只说明结果会交给 harness。
+- **一个角色只填自己的表**：子项不替父项填表，评论回合的 agent 也绝不替人提交人工输入。评论回合可以输出 `<resolution>...</resolution>` 作为建议预填到卡片的说明框，但必须由人点确认才真正提交。评论回合也不再承诺“resolve 后 planner 会补项”，只说明结果会交给 harness。
 
 ### 3.5 `role` 字段与三条流转规则
 
@@ -106,11 +106,11 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 - **`role` 字段**：声明 `role`（目标角色，必填，不得为 director）、`when`（可选，`has_diff`：本项改动了工作树才生效）、`max_rounds`（默认 5）。agent 不能填；创建者可预填 `null` 免审，或 `{"role": "<other>"}` 换角色。未决值为 `{"role": R}`，已决值为 `{role, item, report, tree, <子项的 core 字段>}`，由 harness 回填（§3.5）。
 - **联合类型**：`type` 也可以是变体列表 `[{base: {约束: 参数}}]`，如 `findings` 的 `[{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]`（显示为 `text(len_lt=200) | file(exists_in=refs)`）。`base` 为 `text`（值是字符串）或 `file`（值是 `{"type": "file", "value": "refs/<task>/<file>"}`）；值按形状匹配变体，且该变体的约束全部成立才接受，否则拒写并列出原因。约束是 harness 函数（`blast/core/forms.py` `CONSTRAINTS`）：`len_lt: n`（仅 `text`，长度 `< n`）、`exists_in: refs`（仅 `file`，文件须在项目的 `refs/` 中存在，由引擎在写入时检查）。定义中出现未知 base、未知约束、约束用错 base 或参数非法时，字段定义本身非法（`ValueError`）。内置模板不再使用联合类型，保留解析只为读旧快照。界面对 file 值显示 preview 与全文链接。
 - **长文本落 refs**：`text` 值是任意长度的字符串，或 `{"type": "file", "value": "refs/...", "preview": 首段≤200字, "chars": N}`。REPORT 写入时（任一入口）超过 300 字（`LONG_TEXT_CHARS`）的值由引擎存为 `refs/<task>/<key>-<n>-<NAME>.md`，表单只存 file 值；写入被拒时删除。`lang` / `output_lang` 除外，创建者预填值不动。`summary` 的错误与字段错误在同一次拒绝里列出。`explorer`、`implementer`、`reviewer`、`planner` 模板有可选 `notes`（`text`）。
-- **字段权限与约束**：`label`（提示语）、`required`（提交必填）、`fill`（`creator` / `agent` / `person`）、`locked`（锁定后不可改，`fill: creator` 默认锁定）。
+- **字段权限与约束**：配置将字段分组到 `input` 和 `output`，不再在字段上声明 `fill`；`label`（提示语）、`required`（提交必填）、`locked`（锁定后不可改，输入字段默认锁定）。
 - **值校验**：交卷时 `matches: <字段名>` 要求值等于同一表单中另一字段的非空值（目标为空则跳过），`equals: <值>` 要求值等于定值。`matches` 指向自身或不存在的字段，定义非法。
 - **落盘与展示属性**：`inline: true` 的文本值永不存为 refs 文件（带 `matches` / `equals` 的字段本就如此，只有 `matches` 的目标需要声明）。`display`（`body` / `compact` / `chip`）、`summary_of: <字段名>`、`tones: {选项: pass|fail|warn|""}` 只供展示层使用。角色与 fleet 定义里 `summary_of` 须指向存在字段。看板的线程结果取 `core` 字段。
-- **Fleet `shared_fields`**：fleet 声明的字段合入每个 agent 角色（含 director）的模板，`human` 不含；`extends` 时子 fleet 同名覆写父，角色自身的同名字段优先。`coding` fleet 声明 `lang`（`fill: creator`）与 `output_lang`（`required`，`matches: lang`），`BUILTIN_TEMPLATES` 带同样两项。
-- **`form_defaults`**：`apply_form_defaults()` 只给尚无值的 `fill: creator` 字段绑定默认值，creator 显式预填优先。建项时写入 `ITEM.form`；早先未落盘默认值的项在读取时补齐。配置（`settings.json` / `project.json` 的 `lang`）只经 `project_form_defaults()` 转成 `form_defaults`。
+- **Fleet `shared_fields`**：fleet 声明的字段合入每个 agent 角色（含 director）的模板，`human` 不含；`extends` 时子 fleet 同名覆写父，角色自身的同名字段优先。`coding` fleet 将 `lang` 放入 `input` 组，将 `output_lang` 放入 `output` 组（`required`，`matches: lang`），`BUILTIN_TEMPLATES` 带同样两项。
+- **`form_defaults`**：`apply_form_defaults()` 只给尚无值的输入字段绑定默认值，调用方显式预填优先。建项时写入 `ITEM.form`；早先未落盘默认值的项在读取时补齐。配置（`settings.json` / `project.json` 的 `lang`）只经 `project_form_defaults()` 转成 `form_defaults`。
 - **输入与输出**：prompt 中已有值的字段列在 `<form_inputs>`（带 `label`），待 agent 填的字段列在 `<form_outputs>`（带 `matches` / `equals` 提示），同一字段不重复出现。worker 与 director 首轮都注入两块；评论回合只注入 `<form_inputs>`，来自问题项与提问项 `by`，再按 `form_defaults` 兜底。Harness 与协议不认识任何具体字段名。完整合同见 [`form-contracts-and-lang.md`](form-contracts-and-lang.md)。
 - **版本与校验**：
   - 每次 `report` 强制通过表单校验并产出该表的一个不可变快照；重试或追问后重跑，追加新版本，下游默认读取最新版。
@@ -151,7 +151,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 - `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（`text`；通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`），以及可选 `tests` / `test_stats`（已核实的上游测试证据与一行统计）。
 - `test_stats` 不推断未知计数或把未运行检查记为通过；无测试运行时写明原因。不改写旧记录，不要求回填该可选字段；默认模板展开时包含新字段，自定义 `form.fields` 不自动添加（`shared_fields` 同样不添加）。主线尾部优先显示 stats，旧报告则只展示 `tests` 首行预览，详细记录仍在 Output，见 [字段呈现合同](work-item-ui-unification.md#33-agent-表单字段与右栏-inputoutput)。
 - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
-- `human`：只含 `fill: person` 字段，统一渲染成问题卡（§3.4）；`human@1` 本身没有字段，纯提问就是零字段表单。
+- `human`：人工表单字段放入 `input` 组，统一渲染成问题卡（§3.4）；`human@1` 本身没有字段，纯提问就是零字段表单。
 
 ---
 

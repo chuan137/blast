@@ -1423,7 +1423,7 @@ def test_add_and_director_items_enforce_forms_and_accept_form_fields(run, engine
     code, _, err = run("bb", "report", "--summary", "Implement then review.", "--items", batch, item=PLANNER_KEY)
     assert code == 0, err
     by_key = items_of(_entries(engine))
-    assert by_key["impl"].template == "implementer@1" and by_key["impl"].form == {"files": ["blast/cache.py"], "lang": "en", "tdd": None}
+    assert by_key["impl"].template == "implementer@1" and by_key["impl"].form == {"files": ["blast/cache.py"], "lang": "en"}
     assert by_key["rev"].template == "reviewer@1" and by_key["rev"].staged is True
     assert _state(engine, "impl") == "ready" and _state(engine, "rev") == "staged"
     # blast bb add supports --goal, --field, --next, --staged and auto-pins template
@@ -1437,6 +1437,14 @@ def test_add_and_director_items_enforce_forms_and_accept_form_fields(run, engine
     assert code == 3 and "findings: required, missing" in err
     with pytest.raises(SystemExit):
         run("bb", "report", "--summary", "Ok.", "--verdict", "ENDORSE", item="rev")
+
+
+def test_add_enables_tdd_with_a_scalar_field(run, engine):
+    _items_task(engine)
+    code, _, err = run("bb", "add", "t1", "Write code", "--role", "implementer",
+                       "--key", "impl", "--field", "tdd=tester")
+    assert code == 0, err
+    assert _state(engine, "impl/tdd") == "ready"
 
 
 def test_yield_hands_children_to_the_harness_and_ask_is_a_human_child(run, engine):
@@ -1539,7 +1547,7 @@ def test_ask_questions_builds_a_card_with_background_options_and_other(run, engi
     [fld] = q.form["fields"]
     assert fld["background"].startswith("runner inherits") and fld["options"] == ["fill_gaps", "override"]
     assert fld["option_notes"] == {"fill_gaps": "keep the shell's values"} and fld["allow_other"] is True
-    assert fld["recommended"] == "fill_gaps" and fld["fill"] == "person" and fld["required"] is True
+    assert fld["recommended"] == "fill_gaps" and fld["fill"] == "input" and fld["required"] is True
 
 
 def test_ask_questions_refuses_a_question_without_background_options_or_recommendation(run, engine):

@@ -47,7 +47,7 @@ def _report_command(item: Any, templates: Optional[Mapping[str, Any]] = None) ->
     except ValueError:
         fields = ()
     return "\n".join(doc_example([f.to_dict() for f in fields
-                                  if f.fill == "agent" and f.required and f.name not in RESERVED_FIELDS]))
+                                  if f.fill == "output" and f.required and f.name not in RESERVED_FIELDS]))
 
 
 def _frozen_note(t: Dict[str, Any], key: str, roles: Mapping[str, RoleTraits]) -> str:

@@ -142,13 +142,13 @@ C 的细节见下文 C1–C3。
 
 - 核对结论：implementer 已有 `tests`（测试证据文本，`bb report` 从 tests.json 自动填）。字段名同时是委派项 key（`<scope>/<name>`），重名会让 `form_values` 无法同时存 role 值和证据。
 - 经人确认（ask t112.69）：role 字段叫 `tdd`，委派项为 `<scope>/tdd`；证据字段 `tests` 不动。
-- 字段：`type: role, role: tester, phase: before, on_halt: stop`。不可测的改动由创建者预填 `"form": {"tdd": null}` 关掉。
+- 字段：`type: role, default: null, phase: before, on_halt: stop`。默认关闭。需要独立 tester 先写失败测试时，创建者预填 `"form": {"tdd": "tester"}`。
 
 ### 行为
 
 **[DONE]**
 
-- implementer 激活时先派 `<scope>/tdd`，父项 `waiting`，不起运行。
+- 启用 TDD 的 implementer 激活时先派 `<scope>/tdd`，父项 `waiting`，不起运行。
 - tester 通过：字段回填（带 `phase: before`），implementer 第一轮启动；`item_work` 新增 `before`（tester 的 report、diff 与文件清单），首轮 prompt 多一个 `<before_reports>` 块（`prompting.before_lines`）。
 - tester 选 `unclear`：implementer `blocked`（未运行），planner 经 `route_stop` 唤醒一次。
 - tester report 时，`tests` 里引用的 tests ref `exit_code == 0` 则 `ItemRejected`（没有“红”），`criteria=unclear` 除外（`blackboard._check_red`）。tests 里没有 ref 或读不到时不检查。
@@ -159,8 +159,8 @@ C 的细节见下文 C1–C3。
 
 **[DONE]**
 
-- `tests/test_tester.py` 覆盖：先派 tester、通过后首轮 prompt 带报告、unclear 唤醒 planner 一次、预填 null 不派、全绿被拒。
-- `tests/conftest.py` 新增 autouse fixture：其余测试里的 implementer 默认预填 `tdd: null`；要测 tester 的用 `@pytest.mark.tdd`。
+- `tests/test_tester.py` 覆盖：先派 tester、通过后首轮 prompt 带报告、unclear 唤醒 planner 一次、默认关闭、预填 null 不派、全绿被拒。
+- 需要委派 tester 的测试在创建实现项时显式启用 TDD。
 
 ## C3：freeze_diff、review 看到测试、重写测试
 

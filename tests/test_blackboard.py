@@ -1152,7 +1152,7 @@ def test_a_message_to_a_planner_waiting_on_its_card_runs_it_now_and_only_once(en
     tid = _items_task(engine)
     engine.wake_director(tid, "planner", {"kind": "start"})
     card = {"key": "approve", "title": "Approve", "role": "human",
-            "form": {"fields": [{"name": "ok", "type": "choice", "options": ["a", "b"], "required": True, "fill": "person"}]}}
+            "form": {"fields": [{"name": "ok", "type": "choice", "options": ["a", "b"], "required": True, "fill": "input"}]}}
     engine.yield_items(tid, "planner", [card], roles=ITEM_ROLES, author="claude-planner")
     assert item_state(engine.get_blackboard_state(tid), "planner") == "waiting"
     engine.message_planner(tid, "Also consider X.")
@@ -1172,7 +1172,7 @@ def test_a_person_dropping_a_card_wakes_the_planner_with_the_drop_and_its_reason
     tid = _items_task(engine)
     engine.wake_director(tid, "planner", {"kind": "start"})
     card = {"key": "ask", "title": "Scope?", "role": "human",
-            "form": {"fields": [{"name": "scope", "type": "choice", "options": ["a", "b"], "required": True, "fill": "person"}]}}
+            "form": {"fields": [{"name": "scope", "type": "choice", "options": ["a", "b"], "required": True, "fill": "input"}]}}
     engine.yield_items(tid, "planner", [card], roles=ITEM_ROLES, author="claude-planner")
     engine.drop_items(tid, ["ask"], "not now", author="human")
     t = engine.get_blackboard_state(tid)
@@ -1187,7 +1187,7 @@ def test_a_director_dropping_its_own_stale_card_is_no_decision_of_the_person(eng
     tid = _items_task(engine)
     engine.wake_director(tid, "planner", {"kind": "start"})
     card = {"key": "ask", "title": "Scope?", "role": "human",
-            "form": {"fields": [{"name": "scope", "type": "choice", "options": ["a", "b"], "required": True, "fill": "person"}]}}
+            "form": {"fields": [{"name": "scope", "type": "choice", "options": ["a", "b"], "required": True, "fill": "input"}]}}
     engine.yield_items(tid, "planner", [card], roles=ITEM_ROLES, author="claude-planner")
     engine.drop_items(tid, ["ask"], "replaced", author="claude-planner")
     assert yield_return(engine.get_blackboard_state(tid), "planner") == {}
@@ -1202,8 +1202,8 @@ def test_declining_a_human_question_card_skips_required_fields_resumes_parent_an
     ask_card = {
         "key": "ask-all", "title": "Choose options", "role": "human",
         "form": {"fields": [
-            {"name": "q1", "type": "choice", "options": ["a", "b"], "required": True, "fill": "person"},
-            {"name": "q2", "type": "choice", "options": ["x", "y"], "required": True, "fill": "person"},
+            {"name": "q1", "type": "choice", "options": ["a", "b"], "required": True, "fill": "input"},
+            {"name": "q2", "type": "choice", "options": ["x", "y"], "required": True, "fill": "input"},
         ]},
     }
     engine.yield_items(tid, "planner", [ask_card], roles=ITEM_ROLES, author="claude-planner")

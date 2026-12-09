@@ -29,6 +29,22 @@ roles/<role>/role.yaml  roles/<role>/prompt.md
 
 `schema` selects the document format as `<document>.blast/v<N>` (`fleet.blast/v1`, `role.blast/v1`): the document type leads, so it reads first when scanning files. Fleet and role documents carry no content version of their own: Git history and the task snapshot's digest identify a revision. `form.version` identifies the persisted form contract. The loader computes a hash of the fully resolved prompt text to identify the exact instructions; it is not a manually maintained version.
 
+Set `form.schema_version: 2` in a role definition to use the current field syntax. Group
+definitions under `fields.input` and `fields.output`; the group determines the field's role,
+so individual field definitions do not need `fill`. Set `schema_version: 2` on a fleet
+manifest to group shared fields the same way. Older list-shaped definitions and task
+snapshots retain their existing semantics.
+
+- `label` names a field in the UI. `description` explains when and how agents use it.
+- `input` fields are supplied before a worker runs; `output` fields are reported by the worker.
+- Human-facing forms use the `input` group.
+- `default` supplies the value when the creator omits the field. A prefilled item
+  carries its own value. Choice and role options accept `{value, description}` entries.
+- `type: [ref]` accepts an array of references. Set `kind: file` to specify file references.
+- A role field accepts a role name from its options or JSON null to disable delegation.
+  For example, `--field tdd=tester` enables test-first implementation and
+  `--form-json '{"review":null}'` disables the review delegate.
+
 The fleet remains an index of active roles:
 
 ```yaml
@@ -52,11 +68,12 @@ prompt:
 form:
   version: 1
   fields:
-    - name: verdict
-      type: choice
-      options: [pass, fail]
-      required: true
-      halt_on: [fail]
+    output:
+      - name: verdict
+        type: choice
+        options: [pass, fail]
+        required: true
+        halt_on: [fail]
 ```
 
 There is one active source definition per fleet and role. Older source revisions remain in Git history; parallel version directories are not required. A task pins the fully resolved fleet and referenced prompt contents when it first starts. Later runs on that task use the pinned snapshot; new tasks use the current project configuration. A task without a snapshot (including a pre-existing task) is pinned on its first agent run.

@@ -20,7 +20,7 @@ import {
   headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
   messages as messageLabel, summaryText, summaryTitle, entriesOf, lastOf,
   composerModel, containerSpeaker, isThreadRoot, threadStoryState, threadTakeaway, runResumeCommand,
-  showVal, isEmpty, isFileValue, isShort, fieldRows, reportFieldRows, isCompactField, isDirector,
+  showVal, isEmpty, isFileValue, isShort, isHumanInputField, fieldRows, reportFieldRows, isCompactField, isDirector,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -179,7 +179,7 @@ function Record({ e, item, replyKey = '', label = null, of, attrs, ctx }) {
 
 // The item's declaration. Agent locked fields live in the right Input card; human forms stay unchanged.
 function inputOf(item) {
-  const locked = item.role === 'human' ? fieldRows(item, true).filter(({ f }) => f.fill !== 'person')
+  const locked = item.role === 'human' ? fieldRows(item, true).filter(({ f }) => !isHumanInputField(f))
     .map(({ f, value }) => ({ name: f.label || f.name, value })) : [];
   return { first: String(item.title || item.key).trim(), body: String(item.goal || '').trim(),
     constraints: (item.constraints || []).map((c) => String(c).trim()).filter(Boolean),
