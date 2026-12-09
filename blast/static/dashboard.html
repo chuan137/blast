@@ -2879,9 +2879,14 @@
       if (!r) { if (currentItemKey) { currentItemKey = null; renderActiveView(); } return; }
       var task = findTaskByRef(r.task);
       if (!task) return;  // not loaded yet: the first load reads the route itself
+      var leftItem = currentItemKey;  // browser Back / Forward out of a thread: land on its card, as closeItem does
       currentItemKey = r.item && itemByKey(task, r.item) ? toBranchRoot(task, r.item) : null;
       if (task.id !== currentTaskId) selectTask(task.id, true);
-      else renderActiveView();
+      else {
+        if (leftItem && !currentItemKey) inspectedItemKey = leftItem;
+        renderActiveView();
+        if (leftItem && !currentItemKey) scrollToTimelineItem(leftItem);
+      }
     }
 
     var focusComposerOnce = false;  // the next item view puts the cursor in its composer
@@ -3074,6 +3079,11 @@
       inspectedItemKey = key;
       leaveItemRoute();
       renderActiveView();
+      scrollToTimelineItem(key);
+    }
+
+    // Back on the timeline: put the item the thread was opened from where the reader can see it.
+    function scrollToTimelineItem(key) {
       var el = document.querySelector('[data-eid="item:' + key + '"]');  // back where the item sits on the timeline
       var sc = document.getElementById('center-scroll');
       if (el) sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 64;  // below the Needs you banner
