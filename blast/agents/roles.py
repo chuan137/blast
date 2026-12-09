@@ -11,7 +11,7 @@ if it owes the board a write.
               items, retries blocked ones, or closes the task. Read-only tools plus
               ``blast bb``, ``blast mem query`` and ``blast code`` (read-only git). opus.
     implementer  does one work item that changes the working tree (Edit, Write, any command) and
-              ends it with a REPORT, ``--ask`` or ``--blocked``; one per working tree at a time. Item runs
+              ends it with a REPORT, ``bb ask`` or ``--blocked``; one per working tree at a time. Item runs
               only; it does not commit. sonnet.
     explorer  does one work item (investigates, runs experiments) and ends it with a REPORT
               and a handoff, or ``--blocked``; on a task driven by hand, takes one turn of

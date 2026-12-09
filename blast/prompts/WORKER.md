@@ -37,5 +37,5 @@ EOF
 * **Report blocked (`report --blocked`)**: Run `--blocked` only when missing prerequisites, broken environments, or evidence prove the goal cannot be met and neither `yield` nor `ask` resolves it.
 
 ```bash
-blast bb report --blocked --reason "<ONE_LINE_BLOCKER>" [--point "<FINDING>" ...]
+blast bb report --blocked "<ONE_LINE_BLOCKER>" [--point "<FINDING>" ...]
 ```

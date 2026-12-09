@@ -12,8 +12,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb resolve  [TASK] --summary TITLE [--point ...] --learning ... [--outcome RESOLVED] [--form -]
     blast bb report   [TASK] [--item KEY] --form -                        end a work item (REPORT): the form document on stdin
     blast bb report   [TASK] [--item KEY] --summary TITLE [--point ...] [--field NAME=VALUE] [--ref REF]   the same, short values
-    blast bb report   [TASK] [--item KEY] --blocked --reason TEXT         it cannot be met (BLOCKED)
-    blast bb report   [TASK] [--item KEY] --ask TEXT                      a person's answer would unblock it (yields a human item)
+    blast bb report   [TASK] [--item KEY] --blocked REASON         it cannot be met (BLOCKED)
     blast bb report   [TASK] [--item KEY] --summary TITLE [--items JSON|FILE|-] [--retry K,..] [--drop K,..]
                       [--close STATUS [--learning ...]]                   a director's (planner's) REPORT
     blast bb show     [TASK] --item KEY                 one work item: its declaration, the reports it waits for

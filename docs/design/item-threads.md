@@ -104,7 +104,7 @@ Nothing else changes. RETRY stays for the CLI and the planner; the dashboard sto
   restart (a fresh session, counted as an attempt) still gets the reply in its prompt.
 - Prompt when resuming: the reply text, then a list of what its tokens point at (`@item` → that item's
   latest REPORT summary and handoff path; `[[ref]]` → the ref path to read), plus one line: end with
-  `bb report`, `--ask` or `--blocked`. A token that resolves to nothing stays plain text.
+  `bb report`, `bb ask` or `bb report --blocked REASON`. A token that resolves to nothing stays plain text.
 - Prompt when fresh: today's worker prompt plus the reply, as a RETRY note is given today.
 - `attempts_for_item`: a run with `work.reply` is not a new attempt. The
   retry gate lets a pending reply through whatever the attempt count, so a reply on an item whose
@@ -144,7 +144,7 @@ crash) is a turn in the thread with its outcome and output, not a hidden "attemp
   (`last_session` does not resume a failed one). Each restart is its own turn in the thread.
 - When they run out, the scheduler writes the harness BLOCKED with the last run's output, as today, and the
   item waits on a person in its thread. A reply resumes the item's latest session; Start fresh opens a new one.
-- The agent still decides for itself when to stop: `bb report --blocked` or `--ask` ends the item at once,
+- The agent still decides for itself when to stop: `bb report --blocked REASON` or `bb ask` ends the item at once,
   without waiting for restarts.
 - Billing failures still burn no attempt and wait for the backoff.
 

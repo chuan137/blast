@@ -156,7 +156,7 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e):
     assert "This item:\nGoal:\n  verify the RSS claim\nConstraints:\n- a verdict per claim" in p
     assert f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in p and "    handoff: refs/t1/lru.md" in p
     assert "blast bb show" not in p
-    assert '<role_instructions role="reviewer">' in system and "blast bb report --blocked --reason" in system
+    assert '<role_instructions role="reviewer">' in system and "blast bb report --blocked" in system
     c = _item_ctx(e, "lru", EXPLORER)
     p = explorer_spec().command(c)[2]
     assert "Do item `lru`" in p and "Form outputs" in p and "It waits for no other item." in p
@@ -389,7 +389,7 @@ def test_item_hook_blocks_until_the_item_has_a_report(tmp_path, e, capsys):
     for role in (EXPLORER, "implementer"):
         out = json.loads(hook_stop(role, io.StringIO("{}"), env))
         assert out["decision"] == "block" and f"blast {role}: end item a before stopping." in out["reason"]
-        assert "has no REPORT, no BLOCKED" in out["reason"] and "blast bb report --blocked --reason" in out["reason"]
+        assert "has no REPORT, no BLOCKED" in out["reason"] and "blast bb report --blocked" in out["reason"]
     out = json.loads(hook_stop("reviewer", io.StringIO("{}"), env))
     assert "item 'a' has no REPORT, no BLOCKED" in out["reason"]
     assert hook_stop(EXPLORER, io.StringIO('{"stop_hook_active": true}'), env) is None  # blocks once
@@ -402,7 +402,7 @@ def test_item_hook_blocks_until_the_item_has_a_report(tmp_path, e, capsys):
 
 def test_item_hook_lets_a_blocked_or_dropped_item_stop(tmp_path, e, capsys):
     _items_task(e)
-    assert main(["bb", "report", "t1", "--item", "b", "--blocked", "--reason", "no data"], engine=e) == 0
+    assert main(["bb", "report", "t1", "--item", "b", "--blocked", "no data"], engine=e) == 0
     capsys.readouterr()
     assert hook_stop(EXPLORER, io.StringIO("{}"), {**_env(tmp_path, "t1"), "BLAST_ITEM": "b"}) is None
     e.drop_items("t1", ["c"], "not needed")

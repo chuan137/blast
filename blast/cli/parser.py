@@ -131,18 +131,14 @@ def build_parser() -> argparse.ArgumentParser:
                          "field, <summary> included, each tag on its own line and the text between taken as it is; "
                          "--form-json, then --field and --summary override it")
     sp.add_argument("--attach", nargs="?", const="", help=argparse.SUPPRESS)  # gone: refused with a hint
-    sp.add_argument("--blocked", action="store_true",
-                    help="the goal cannot be met: write BLOCKED with --reason instead of a REPORT")
-    sp.add_argument("--reason", help="with --blocked: why, the summary's title (text, -, or @file); --point adds details")
+    sp.add_argument("--blocked", metavar="REASON",
+                    help="write BLOCKED with this reason (text, -, or @file); --point adds details")
     sp.add_argument("--field", action="append", metavar="NAME=VALUE",
                     help="fill one short field of the item's form (repeatable); text over 300 chars is saved under "
                          "refs/ by itself")
     sp.add_argument("--form-json", metavar="JSON|@FILE|-", help="the form as a JSON object {field: value}")
     sp.add_argument("--next", help="director only (or a person on a human item): which sibling runs next: a key, "
                                    "keys separated by commas, `done`, or '' for nobody (default: the creator's prefilled next)")
-    sp.add_argument("--ask", metavar="QUESTION",
-                    help="(older; prefer `blast bb ask`) a person's decision would unblock the item: yield a human item with this question; "
-                         "the person answers it with a REPORT and this item runs again resuming this session (text, -, or @file)")
     sp.add_argument("--items", metavar="JSON|FILE|-",
                     help="director only: a JSON array of form items to add (inline, a file, or - for stdin); "
                          "fields key, title, goal, constraints, refs, role, model, after, next, staged, template, "
@@ -161,10 +157,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--close", type=str.upper, choices=list(CLOSED),
                     help="director only: close the task with this status; the summary is the task's result")
     sp.add_argument("--learning", action="append", help="with --close: one reusable fact for LTM (repeatable)")
-    sp.add_argument("--learnings", help="with --close: JSON list (text, -, or @file) of {summary, category, tags, repo}")
-    sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
-    sp.add_argument("--tag", action="append", help="tag for --learning items")
-    sp.add_argument("--repo", help="repo for --learning items")
     sp.set_defaults(fn=cmd_report)
 
     sp = bb.add_parser("yield", parents=[common],

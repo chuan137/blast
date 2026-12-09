@@ -94,7 +94,7 @@ def test_hook_on_an_item_run_waits_for_its_report_or_block(engine, tmp_path):
            "BLAST_AUTHOR": REVIEWER_AUTHOR}
     out = json.loads(hook_stop(io.StringIO("{}"), env))
     assert out["decision"] == "block" and "end item check before stopping" in out["reason"]
-    assert "blast bb report --blocked --reason" in out["reason"]
+    assert "blast bb report --blocked" in out["reason"]
     engine.block_item("t1", "check", "the log is missing")
     assert hook_stop(io.StringIO("{}"), env) is None
     engine.retry_item("t1", "check")

@@ -208,7 +208,7 @@ blast bb watch --until-idle       # exit 0 when nothing runs or is ready, 4 if a
 blast bb show t15                   # item states, report headlines, spend
 blast bb approve t15/parser         # with --approve writes|all
 blast bb reject t15/parser --reason "..."
-blast bb reply t15/question --summary "..."   # answer a person's question: the `human` item an agent's `report --ask` yields (the agent resumes with the answer)
+blast bb reply t15/question --summary "..."   # answer a person's question: the `human` item an agent's `bb ask` yields (the agent resumes with the answer)
 blast bb retry t15/parser           # re-run a blocked item
 blast bb drop t15/parser --reason "..."       # cancel it and its dependants
 blast set t15 --run paused --reason "..."   # pause: nothing new starts

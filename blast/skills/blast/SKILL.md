@@ -68,7 +68,7 @@ blast bb msg <TASK> "<TEXT>" [--fresh] [--ref <REF>]...
 # Execute, answer, reply, and manage items
 blast bb report [<TASK>] [--item <KEY>] --form - [--ref <REF>]... <<'EOF'   # one <NAME> ... </NAME> section per field, <summary> included
 blast bb report [<TASK>] [--item <KEY>] --summary "<TITLE>" [--point "<TEXT>"]... [--field <NAME>=<VALUE>]...   # short values only
-blast bb report [<TASK>] [--item <KEY>] --blocked --reason "<REASON>"
+blast bb report [<TASK>] [--item <KEY>] --blocked "<REASON>"
 blast bb ask "<CARD_TITLE>" --questions '[{"id":"<ID>","text":"<Q>","background":"<WHY + file:line>","options":[{"value":"<V>","note":"<1-LINE>"}],"recommended":"<V>"}]'
 blast bb report <TASK> --item <CARD_KEY> --summary "<ANSWER>" [--field <CHOICE>=yes]
 blast bb reply <TASK>/<KEY> --summary "<TEXT>" [--fresh] [--mode reject]
@@ -97,7 +97,7 @@ git -C .worktrees/<TASK> diff && git worktree remove .worktrees/<TASK>
 * **Unregistered cwd**: Stop and ask whether to run `blast project init <ID> --root .`.
 * **No live server**: If commands print `start (or restart) blast-server`, warn that background agents are stopped.
 * **Watch exit codes**: Treat `watch --until-idle` exit `0` as idle and `4` as blocked or waiting on a person.
-* **Unmet criteria**: End with `blast bb report --blocked --reason "<REASON>"`.
+* **Unmet criteria**: End with `blast bb report --blocked "<REASON>"`.
 </failure_handling>
 
 <writing_standards>

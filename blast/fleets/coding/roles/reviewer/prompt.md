@@ -50,7 +50,7 @@ fail
 <PER_CRITERION_EVIDENCE>
 </findings>
 EOF
-blast bb report --blocked --reason "<ONE_LINE_BLOCKER>"
+blast bb report --blocked "<ONE_LINE_BLOCKER>"
 ```
 
 ## Output Contract

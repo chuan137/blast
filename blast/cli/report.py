@@ -104,7 +104,7 @@ def _learnings(args) -> List[Dict[str, Any]]:
     items: List[Dict[str, Any]] = []
     for s in args.learning or []:
         items.append({"summary": _text(s)})
-    if args.learnings:
+    if getattr(args, "learnings", None):
         loaded = _json_arg(args.learnings, "--learnings")
         if not isinstance(loaded, list):
             raise CliError("--learnings must be a JSON list of {summary, category?, tags?, repo?}")
@@ -113,10 +113,10 @@ def _learnings(args) -> List[Dict[str, Any]]:
     for it in items:
         if not it.get("summary"):
             raise CliError("every learning needs a summary")
-        it.setdefault("category", args.category)
+        it.setdefault("category", getattr(args, "category", "decision"))
         if getattr(args, "repo", None):
             it.setdefault("repo", args.repo)
-        if args.tag:
+        if getattr(args, "tag", None):
             it.setdefault("tags", list(args.tag))
     return items
 
@@ -575,45 +575,29 @@ def cmd_report(args, eng):
                            f"message and writes nothing to the board; only a person resolves it", code=3)
     directing = [f for f, v in (("--items", args.items is not None), ("--drop", args.drop), ("--retry", args.retry),
                                 ("--close", args.close), ("--answer", args.answer)) if v]
-    learns = args.learning or args.learnings
-    if args.ask is not None:
-        if args.blocked:
-            raise CliError("--ask and --blocked are exclusive: ask when a person's answer unblocks the item, "
-                           "block when it cannot be met")
-        others = directing + [f for f, v in (("--summary", args.summary), ("--point", args.point),
-                                             ("--form", args.form), ("--reason", args.reason),
-                                             ("--learning", learns)) if v]
-        if others:
-            raise CliError(f"--ask takes only the question, not {', '.join(others)}")
-        question = _text(args.ask) or ""
-        if not question.strip():
-            raise CliError("--ask needs the question for a person")
-        _ask_person(args, eng, tid, key, question)
-        return
-    if args.blocked:
+    learns = args.learning
+    if args.blocked is not None:
         others = directing + [f for f, v in (("--summary", args.summary),
                                              ("--form", args.form), ("--learning", learns)) if v]
         if others:
-            raise CliError(f"--blocked takes only --reason (and --point), not {', '.join(others)}")
-        reason = _text(args.reason) or ""
+            raise CliError(f"--blocked takes only the reason and --point, not {', '.join(others)}")
+        reason = _text(args.blocked) or ""
         if not reason.strip():
-            raise CliError("--blocked needs --reason: why the item's success criterion cannot be met")
-        eid = eng.block_item(tid, key, _summary(reason, args.point, what="--reason"), author=_author(args),
+            raise CliError("--blocked needs a reason: why the item's success criterion cannot be met")
+        eid = eng.block_item(tid, key, _summary(reason, args.point, what="--blocked"), author=_author(args),
                              agent_run=_agent_run())
         _wrote(args, eng, tid, eid, item=key)
         return
-    if args.reason is not None:
-        raise CliError("--reason goes with --blocked; a REPORT says what was done in --summary")
     given = _form_arg(args)
     doc = _report_doc(args, eng, tid, key)
     doc_summary = doc.pop("summary", None)
     form = {**doc, **given}
     text = _text(args.summary) if args.summary is not None else doc_summary
     if not (text or "").strip():
-        raise CliError("blast bb report needs --summary TITLE or a <summary> section of --form - (or --blocked --reason ... when the item cannot be met)")
+        raise CliError("blast bb report needs --summary TITLE or a <summary> section of --form - (or --blocked REASON when the item cannot be met)")
     summary = _summary(text, args.point)
     if learns and not args.close:
-        raise CliError("--learning and --learnings go with --close")
+        raise CliError("--learning goes with --close")
     cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     roles = _roles(eng)
     items = _items_arg(args.items) if args.items is not None else None

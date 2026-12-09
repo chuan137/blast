@@ -54,7 +54,7 @@ def cli(engine, monkeypatch, env, *argv):
 
 def writes(key):
     return [("bb", "report", "t1", "--item", key, "--summary", "forged", "--field", "findings=x"),
-            ("bb", "report", "t1", "--item", key, "--blocked", "--reason", "forged"),
+            ("bb", "report", "t1", "--item", key, "--blocked", "forged"),
             ("bb", "yield", "t1", "--item", key, "--items", '[{"key": "k", "title": "k", "role": "explorer"}]'),
             ("bb", "ask", "--item", key, "forged?")]
 

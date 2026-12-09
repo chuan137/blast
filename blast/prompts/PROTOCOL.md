@@ -55,7 +55,7 @@ blast bb ask "<QUESTION>"
 ## Output Contract
 
 * **Short summary, long content in the form**: A `REPORT` summary (title plus all points) is at most `300 chars`; long content goes in a form field (such as `notes`), never through `/tmp`.
-  * An over-long summary is refused, never cut. `checkpoint`, `resolve`, `reply`, `drop` and `--blocked --reason` allow `1500 chars`.
+  * An over-long summary is refused, never cut. `checkpoint`, `resolve`, `reply`, `drop` and `--blocked` allow `1500 chars`.
   * Workers write the report as one form document on stdin (`blast bb report --form -`); the board saves a field over `300 chars` under `refs/` by itself, and `blast bb ref <path>` reads it in full.
 
 * **Summary (`<summary>`)**: Required; line 1 is the title (`max 160 chars`, direct takeaway), each further line one point (why, evidence, remaining work; each `max 300 chars`). A director's `report` and commands without a form document take `--summary` / `--point` (and `--field NAME=VALUE`).

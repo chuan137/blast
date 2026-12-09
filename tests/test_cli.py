@@ -377,14 +377,13 @@ def test_report_takes_item_from_flag_and_needs_one(run, engine):
 def test_worker_blocked_is_a_valid_end(run, engine):
     _items_task(engine, Item("a", "A", "explorer"), Item("b", "B", "explorer", after=("a",)))
     before = engine.board_file("t1").read_bytes()
-    code, _, err = run("bb", "report", "--blocked", item="a")
-    assert code == 2 and "--blocked needs --reason" in err
-    code, _, err = run("bb", "report", "--blocked", "--reason", "x", "--summary", "y", item="a")
-    assert code == 2 and "--blocked takes only --reason (and --point), not --summary" in err
-    code, _, err = run("bb", "report", "--reason", "x", "--summary", "y", item="a")
-    assert code == 2 and "--reason goes with --blocked" in err
+    with pytest.raises(SystemExit) as exc:
+        run("bb", "report", "--blocked", item="a")
+    assert exc.value.code == 2
+    code, _, err = run("bb", "report", "--blocked", "x", "--summary", "y", item="a")
+    assert code == 2 and "--blocked takes only the reason and --point, not --summary" in err
     assert engine.board_file("t1").read_bytes() == before
-    code, out, err = run("bb", "report", "--blocked", "--reason", "No benchmark exists.", item="a")
+    code, out, err = run("bb", "report", "--blocked", "No benchmark exists.", item="a")
     assert code == 0, err
     blk = _entries(engine)[-1]
     assert blk["action"] == "BLOCKED" and blk["item"] == "a" and blk["summary"]["title"] == "No benchmark exists."
@@ -485,7 +484,7 @@ def test_director_report_round_trip(run, engine, tmp_path):
     (["--retry", "old"], 3, "retry: item 'old' is ready, not blocked"),
     (["--drop", "nope", "--close", "resolved"], 3, "drop: task has no item 'nope'"),
     (["--close", "resolved", "--retry", "old"], 3, "a report that closes the task may not add or retry items"),
-    (["--learning", "x"], 2, "--learning and --learnings go with --close"),
+    (["--learning", "x"], 2, "--learning goes with --close"),
 ])
 def test_director_report_validation_errors_write_nothing(run, engine, args, code, message):
     _items_task(engine, Item("old", "Old", "explorer"))
@@ -555,7 +554,7 @@ def test_show_a_worker_item(run, engine):
 def test_show_a_planner_item(run, engine):
     _items_task(engine, Item("a", "Measure A", "explorer"), Item("b", "Measure B", "explorer"), max_cost=2.0)
     run("bb", "report", "--summary", "A uses 12 MB.", "--field", "findings=12 MB", item="a")
-    run("bb", "report", "--blocked", "--reason", "no benchmark for B", item="b")
+    run("bb", "report", "--blocked", "no benchmark for B", item="b")
     why = {"kind": "stuck", "blocked": [{"key": "b", "reason": "no benchmark for B", "role": "explorer"}],
            "basis_id": "t1.7"}
     engine.add_items("t1", [Item("planner@t1.7", "Handle blocked items: b", "planner", why=why)],
@@ -1109,7 +1108,7 @@ def test_reply_is_accepted_on_any_open_item_and_takes_fresh(run, engine):
     code, _, err = run("bb", "reply", "t1/a", "--summary", "Start over.", "--fresh")   # ready
     assert code == 0, err
     assert _entries(engine)[-1]["fresh"] is True
-    run("bb", "report", "--blocked", "--reason", "x", item="c")
+    run("bb", "report", "--blocked", "x", item="c")
     assert run("bb", "reply", "t1/c", "--summary", "Try again.")[0] == 0   # blocked
     assert _state(engine, "c") == "ready"
     run("bb", "report", "--summary", "ok", "--field", "findings=h", item="c")
@@ -1168,17 +1167,15 @@ def test_reply_takes_the_planner_item_and_refuses_a_closed_task(run, engine):
     assert code != 0 and "closed" in err
 
 
-def test_ask_refusals_and_blocked_flow_unchanged(run, engine):
-    _items_task(engine, Item("a", "A", "explorer"), Item("h", "Human", "human"))
-    code, _, err = run("bb", "report", "--ask", "Q?", "--blocked", "--reason", "r", item="a")
-    assert code != 0 and "exclusive" in err
-    code, _, err = run("bb", "report", "--ask", "Q?", "--summary", "done", item="a")
-    assert code != 0 and "--ask takes only" in err
-    code, _, _ = run("bb", "report", "--ask", "Q?", item="h")
-    assert code == 3
-    code, _, err = run("bb", "report", "--blocked", "--reason", "cannot", item="a")
-    assert code == 0, err
-    assert _state(engine, "a") == "blocked"
+def test_report_rejects_removed_flags(run, engine, capsys):
+    _items_task(engine, Item("a", "A", "explorer"))
+    before = engine.board_file("t1").read_bytes()
+    for flag in ("--add", "--ask", "--reason", "--learnings", "--category", "--tag", "--repo"):
+        with pytest.raises(SystemExit) as exc:
+            run("bb", "report", "--summary", "Done.", flag, "x", item="a")
+        assert exc.value.code == 2
+        assert f"unrecognized arguments: {flag}" in capsys.readouterr().err
+    assert engine.board_file("t1").read_bytes() == before
 
 
 def test_add_under_hangs_a_question_under_a_message(run, engine):
@@ -1199,8 +1196,8 @@ def test_a_comment_turn_may_not_report_or_use_the_peoples_commands(run, engine, 
     engine.yield_items("t1", "a", [Item("q", "A or B?", "human")], roles=ROLES)
     monkeypatch.setenv("BLAST_TURN", "comment")
     before = len(_entries(engine))
-    for argv in (("bb", "report", "--summary", "Done."), ("bb", "report", "--ask", "Again?"),
-                 ("bb", "report", "--blocked", "--reason", "no")):
+    for argv in (("bb", "report", "--summary", "Done."), ("bb", "ask", "Again?"),
+                 ("bb", "report", "--blocked", "no")):
         code, _, err = run(*argv, item="a")
         assert code == 3 and "comment turn" in err
     for argv in (("bb", "reply", "t1/a", "--summary", "x"), ("bb", "settle", "t1/a", "--note", "B"),

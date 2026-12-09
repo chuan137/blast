@@ -20,7 +20,7 @@
 
 **[PARTIAL]**（问题根可讨论并结算，阻塞根的关闭规则仍是设计。）
 
-**线程的根就是那个在等人的 item，加上带它 key 的全部记录，像 GitHub issue。** 问题不是单独的 item，而是这个 item 线程里的一条评论：agent 用 `blast bb report --ask "问题"` 结束一次运行，这条 ASK 在线程里显示为 agent 写给人的第一条评论。人只有三个动作：
+**线程的根就是那个在等人的 item，加上带它 key 的全部记录，像 GitHub issue。** 问题不是单独的 item，而是这个 item 线程里的一条评论：agent 用 `blast bb ask "问题"` 结束一次运行，这条 ASK 在线程里显示为 agent 写给人的第一条评论。人只有三个动作：
 
 | 动作 | 效果 | 线程 |
 |---|---|---|
@@ -39,7 +39,7 @@
 | 阻塞或失败的 item | item 的 BLOCKED，或重试次数用尽 | 该 item 自己的 session | 是 | 未实现 |
 | `human` item（遗留） | 旧 board 上 planner 添加的 `human` item | 提出它的 item 的 session（`by`），没有时用 planner | 否 | 保持可用，不再新建 |
 
-**planner 也不再添加 `human` item。** planner 需要人先做决定时，以 `blast bb report --ask "..."` 结束这次运行，而不是写 REPORT；它自己的 item 成为线程的根，Resolve 之后在同一个 session 里带着结论再运行。planner 不能给它加入的 item 设置 `approve`：这个标记由任务的 `--approve none|writes|all` 设置决定，不由 planner 决定。
+**planner 也不再添加 `human` item。** planner 需要人先做决定时，以 `blast bb ask "..."` 结束这次运行，而不是写 REPORT；它自己的 item 成为线程的根，Resolve 之后在同一个 session 里带着结论再运行。planner 不能给它加入的 item 设置 `approve`：这个标记由任务的 `--approve none|writes|all` 设置决定，不由 planner 决定。
 
 简单情况一步完成：人不 Reply，直接 Resolve。
 

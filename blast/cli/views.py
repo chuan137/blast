@@ -69,8 +69,8 @@ def _item_next(t: Dict[str, Any], key: Optional[str]) -> str:
             return (f"end item {key} with one REPORT: blast bb report --summary \"...\" and --items '[...]', "
                     f"--retry KEY or --close STATUS")
         return (f"end item {key}: blast bb report --summary \"...\" when its success "
-                f"criterion is met, blast bb report --ask \"...\" when only a person's answer unblocks it, or "
-                f"blast bb report --blocked --reason \"...\" when it cannot be met")
+                f"criterion is met, blast bb ask \"...\" when only a person's answer unblocks it, or "
+                f"blast bb report --blocked \"...\" when it cannot be met")
     return _task_hint(t, hints=True)
 
 

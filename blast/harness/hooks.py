@@ -86,11 +86,11 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
     traits = (roles if roles is not None else default_role_traits()).get(item.role)
     if traits is not None and traits.directs:
         ends = ("`blast bb report --summary \"TITLE\" [--point \"...\"]` with `--items '[...]'`, `--retry KEY` or "
-                "`--close STATUS` (or `blast bb report --blocked --reason \"...\"` if you cannot decide)")
+                "`--close STATUS` (or `blast bb report --blocked \"...\"` if you cannot decide)")
     else:
         ends = ("the report below when its success criterion is met (the diff is recorded for you), or "
                 "`blast bb yield` (or `blast bb ask \"...\"` for a person) when the form needs other results first, or "
-                "`blast bb report --blocked --reason \"...\"` when it cannot be met.\n" + _report_command(item, templates))
+                "`blast bb report --blocked \"...\"` when it cannot be met.\n" + _report_command(item, templates))
         return (f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}"
                 + _frozen_note(t, key, roles if roles is not None else default_role_traits()))
     return f"{task} item {key!r} has no REPORT, no BLOCKED and no YIELD. End it with {ends}."
