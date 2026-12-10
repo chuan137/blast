@@ -99,10 +99,8 @@ export function BuddyTurn({ model, ctx }) {
     body: rich(t.answer),
     attach: (t.proposals || []).length ? html`<div class="bd-proposals">${t.proposals.map((p, i) => html`<${Proposal} key=${i} p=${p}
       id=${'buddy-done:' + model.key + ':' + i} ctx=${ctx} />`)}</div>` : null };
-  return html`<div class="bd-turn" data-turn-kind=${t.kind}>
-    ${t.kind === 'chat' ? html`<${Message} ctx=${ctx} model=${{ speaker: YOU, eid: 'buddy-q:' + model.key, cls: 'is-buddy', ...when, body: rich(t.question) }} />` : null}
-    <${Message} ctx=${ctx} model=${answer} />
-  </div>`;
+  return html`${t.kind === 'chat' ? html`<${Message} ctx=${ctx} model=${{ speaker: YOU, eid: 'buddy-q:' + model.key, cls: 'is-buddy', ...when, body: rich(t.question) }} />` : null}
+    <${Message} ctx=${ctx} model=${answer} />`;
 }
 
 // The stream blocks of the thread, oldest first: [{ key, ts, kind: 'buddy', model }]
