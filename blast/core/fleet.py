@@ -986,6 +986,15 @@ def fleet_dirs(home: Optional[Path] = None) -> Dict[str, Path]:
     return out
 
 
+@lru_cache(maxsize=128)
+def _referenced_prompt_path(role_yaml: str) -> Optional[str]:
+    """Cache only the declared path. Its location and file metadata depend on the caller."""
+    raw = yaml.safe_load(role_yaml)
+    prompt = raw.get("prompt") if isinstance(raw, dict) else None
+    path = prompt.get("path") if isinstance(prompt, dict) else None
+    return path if isinstance(path, str) else None
+
+
 def _fingerprint_dirs(dirs: Sequence[Path]) -> Tuple[Tuple[str, int, int], ...]:
     items: List[Tuple[str, int, int]] = []
     for d in dirs:
@@ -1005,10 +1014,8 @@ def _fingerprint_dirs(dirs: Sequence[Path]) -> Tuple[Tuple[str, int, int], ...]:
                 items.append((str(p), st.st_mtime_ns, st.st_size))
                 if p.suffix == ".yaml" and (p.parent == rdir or p.name == ROLE_FILE_NAME):
                     try:
-                        raw = yaml.safe_load(p.read_text(encoding="utf-8"))
-                        prompt = raw.get("prompt") if isinstance(raw, dict) else None
-                        prompt_path = prompt.get("path") if isinstance(prompt, dict) else None
-                        target = (p.parent / prompt_path).resolve() if isinstance(prompt_path, str) else None
+                        prompt_path = _referenced_prompt_path(p.read_text(encoding="utf-8"))
+                        target = (p.parent / prompt_path).resolve() if prompt_path is not None else None
                         if target is not None and target.is_file() and target not in files:
                             prompt_stat = target.stat()
                             items.append((str(target), prompt_stat.st_mtime_ns, prompt_stat.st_size))
@@ -1025,6 +1032,7 @@ def clear_cache() -> None:
     """Clear the in-process fleet cache (useful in tests)."""
     with _CACHE_LOCK:
         _FLEET_CACHE.clear()
+        _referenced_prompt_path.cache_clear()
 
 
 def _apply_manifest_and_dir(base: Optional[FleetDef], directory: Path, *,

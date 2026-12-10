@@ -195,6 +195,14 @@ def test_versioned_yaml_roles_resolve_prompts_and_invalidate_cache(tmp_path):
     assert changed.roles["inherited"].prompt == "other prompt"
     assert changed.roles["inherited"].prompt_hash != inherited.prompt_hash
 
+    role_file = fdir / "roles" / "base.yaml"
+    role_file.write_text(role_file.read_text().replace("prompts/base.md", "prompts/next.md"))
+    new_prompt = fdir / "roles" / "prompts" / "next.md"
+    new_prompt.write_text("new target")
+    assert load_fleet("yaml", tmp_path).roles["inherited"].prompt == "new target"
+    new_prompt.write_text("edited new target")
+    assert load_fleet("yaml", tmp_path).roles["inherited"].prompt == "edited new target"
+
 
 def test_task_fleet_snapshot_is_pinned_once_and_replayable(tmp_path):
     clear_cache()
