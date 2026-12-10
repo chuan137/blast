@@ -1,6 +1,6 @@
 # Buddy UI — Implementation Plan
 
-**[TODO]**
+**[DONE]**（由 `t147` 完整交付，合并提交 `4002401`；后续后台三阶段巡检流水线与受控文档维护计划见 [buddy-pipeline-plan.md](buddy-pipeline-plan.md)。）
 
 配套设计规范：[buddy-ui.md](buddy-ui.md)。每个阶段均可独立通过 `pytest` 与 Dashboard 端到端校验（`verify-blast` 沙箱）交付。
 
@@ -8,7 +8,7 @@
 
 ## Phase 1：看板原生可勾选待办（Form `boolean` 清单、增量勾选与自动结算）
 
-**[TODO]**
+**[DONE]**
 
 ### 改动范围
 - **核心表单与引擎**：
@@ -37,7 +37,7 @@
 
 ## Phase 2：Buddy 运行时（真只读工具集、持久化会话、增量游标与关键节点自动总结）
 
-**[TODO]**
+**[DONE]**
 
 ### 改动范围
 - **Buddy 引擎与只读 Runner**：
@@ -64,7 +64,7 @@
 
 ## Phase 3：Task Buddy Workspace 前端主界面与全局 Inbox 原地勾选
 
-**[TODO]**
+**[DONE]**
 
 ### 改动范围
 - **置顶实时状态与待办清单区**：
@@ -72,7 +72,7 @@
     - `FIELD_TYPES` 纳入 `'boolean'`；新增 `ChecklistCard` / 复选行渲染（复选框 + Markdown 说明 + 代码块一键 `[Copy]` 按钮 + 可选附加输入槽）；
     - 单击复选框立即调用 `POST /api/items/check`（乐观更新 + 错误回滚；返回 `settled: true` 时平滑收起入流）；
     - 纯单选 `choice` 卡支持一键点选确认（无需必填备注框），顶部提供 `[+ 新增待办]` 快捷输入行（调用 `POST /api/tasks/todos`）。
-  - 新建 [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js)（收口原 [blast/static/app/side-view.js](../../blast/static/app/side-view.js)）：
+  - 新建 [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js)（收口原 `blast/static/app/side-view.js`，该文件已删除）：
     - `BuddyLiveStrip`：顶部展示运行中 agent 实时进展条（0-token）；
     - `PinnedTodos`：置顶渲染当前任务所有未结 `role: human` 待办清单与快速决策卡（空时完全隐藏）；
     - 统一对话流融合：将 `buddy.jsonl` 的 `digest` 总结卡、`chat` 问答气泡（带 `[▶ 派工执行]` / `[+ 加入待办清单]` 一键动作按钮）与看板里程碑步骤卡按时间戳交织渲染于主视图（支持轻量过滤切换 `All | Buddy`）；
