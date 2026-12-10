@@ -935,28 +935,25 @@ export function timelineSummary(task) {
   return parts.join(' · ');
 }
 
-// The docked Task Composer on the main timeline (docs/design/interactive-planner.md §3.6): what the footer says,
-// the single-axis `run` control (one button per run state: Start, Pause, Resume), whether the box shows, and the
-// drained strip. { state: 'draft' | 'running' | 'paused' | 'closed', status, placeholder, input, drive: [{ act, label, change, kind }],
-//   drained: bool, buttons: composer buttons }
+// The task's run control and planner line (docs/design/interactive-planner.md §3.6), for the top bar and the Buddy dock: what it says,
+// the single-axis `run` control (one button per run state: Start, Pause, Resume), whether the planner takes a message,
+// and the drained flag. { state: 'draft' | 'running' | 'paused' | 'closed', status, input, drive: [{ act, label, change, kind }], drained }
 export function taskDockModel(task) {
   const run = (task && task.run) || 'running';
   const person = !!(task && task.director === 'none');   // a person directs it: the planner wakes only on a message
-  const send = [{ act: 'send', label: 'Send', kind: 'primary' }, { act: 'fresh', label: 'Start fresh', kind: 'ghost' }];
   if (run === 'closed') {
-    return { state: 'closed', status: 'Closed · ' + ((task && task.outcome) || 'RESOLVED'), placeholder: '', input: false, buttons: [], drained: false,
+    return { state: 'closed', status: 'Closed · ' + ((task && task.outcome) || 'RESOLVED'), input: false, drained: false,
       drive: [{ act: 'resume', label: 'Resume', change: { state: 'resume' }, kind: 'primary' }] };
   }
   if (run === 'paused') {
-    return { state: 'paused', status: 'Paused · nothing new starts', placeholder: '', input: false, buttons: [], drained: false,
+    return { state: 'paused', status: 'Paused · nothing new starts', input: false, drained: false,
       drive: [{ act: 'resume', label: '▶ Resume', change: { state: 'resume' }, kind: 'primary' }] };
   }
   if (run === 'draft') {
-    return { state: 'draft', status: 'Draft · not started', placeholder: 'Message ' + directorOf(task) + '… (a message starts the task)', input: true, buttons: send, drained: false,
+    return { state: 'draft', status: 'Draft · not started', input: true, drained: false,
       drive: [{ act: 'start', label: '▶ Start', change: { state: 'start' }, kind: 'primary' }] };
   }
-  return { state: 'running', status: person ? 'Running · you direct it' : '',
-    placeholder: person ? 'Message ' + directorOf(task) + '… (@item, [[ref]])' : 'Message ' + directorOf(task) + '… (queues after current turn)', input: true, buttons: send,
+  return { state: 'running', status: person ? 'Running · you direct it' : '', input: true,
     drained: !!(task && task.drained_waiting), drive: [{ act: 'pause', label: '⏸ Pause', change: { state: 'pause' }, kind: '' }] };
 }
 

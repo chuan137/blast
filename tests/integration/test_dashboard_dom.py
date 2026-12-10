@@ -264,7 +264,7 @@ def _item_card_task():
         item("a", "done", title="Phase 0: first", after=["init"], template="implementer@1", added_at=900, turns=1, cost_usd=0.5, next_chosen="review",
              goal="Do the first phase.", constraints=["tests pass"],
              refs=[{"type": "file", "value": "docs/design/projects.md", "relation": "spec"}, {"type": "task", "value": "t46"}],
-             form={"fields": [], "values": {"verdict": "pass", "summary": "x", "findings": "### Key findings\n- **Root cause** — missing check.\n  - Evidence: `blast/core/forms.py:124`."}}),
+             form={"fields": [{"name": "verdict", "type": "choice", "display": "chip", "fill": "output"}], "values": {"verdict": "pass", "summary": "x", "findings": "### Key findings\n- **Root cause** — missing check.\n  - Evidence: `blast/core/forms.py:124`."}}),
         item("init", "done"), item("review", "waiting"),
         item("retry", "done", turns=2), item("blk", "blocked", turns=1), item("wait", "waiting", after=["init"]),
         item("drop", "dropped"), item("run", "running", turns=1), item("start", "ready"),
@@ -387,10 +387,12 @@ def test_a_question_card_shows_background_clickable_options_and_other(node):
     assert "OPTIONS OK" in res.stdout
 
 
-def test_the_side_thread_asks_read_only_and_only_promote_reaches_the_board(node):
+@pytest.mark.parametrize("script,ok", [("checklist_card.mjs", "CHECKLIST OK"), ("buddy_workspace.mjs", "BUDDY OK"),
+                                       ("workspace_page.mjs", "WORKSPACE OK")])
+def test_the_buddy_workspace_ticks_checklists_and_asks_buddy(node, script, ok):
     env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
            "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
-    res = subprocess.run([node, "--import", "./register.mjs", "side_view.mjs"], cwd=JS, env=env,
+    res = subprocess.run([node, "--import", "./register.mjs", script], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=120)
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "SIDE OK" in res.stdout
+    assert ok in res.stdout

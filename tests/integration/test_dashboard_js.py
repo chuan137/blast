@@ -1525,7 +1525,7 @@ console.log(JSON.stringify({{sum: timelineSummary(t), person: dock({{}}), direct
     p = res["person"]
     assert p["state"] == "running" and p["drained"] and p["input"] and "you direct" in p["status"]
     assert [(d["label"], d["change"]) for d in p["drive"]] == [("⏸ Pause", {"state": "pause"})]   # one control per run state
-    assert [d["change"] for d in res["directed"]["drive"]] == [{"state": "pause"}] and "queues" in res["directed"]["placeholder"]
+    assert [d["change"] for d in res["directed"]["drive"]] == [{"state": "pause"}]
     assert [(d["label"], d["change"]) for d in res["paused"]["drive"]] == [("▶ Resume", {"state": "resume"})]
     d = res["draft"]
     assert d["state"] == "draft" and d["status"] == "Draft · not started" and d["input"]

@@ -39,3 +39,45 @@ test('with nothing to do the empty state shows', async () => {
   assert.ok(c.querySelector('[data-empty]'));
   assert.equal(c.querySelectorAll('[data-row]').length, 0);
 });
+
+test('a to-do list is ticked and copied from the row, without opening the task', async () => {
+  const c = document.getElementById('c');
+  const opened = [], checks = [], copied = [];
+  const todo = (name) => ({ name, type: 'boolean', label: 'Do ' + name, fill: 'input', required: true, background: '`run ' + name + '`' });
+  const list = (id) => task({ id, waiting_on_person: ['h'], items: [{ key: 'h', title: 'Release', role: 'human', state: 'waiting', stored: 'open',
+    form: { fields: [todo('a'), todo('b')], values: { a: true } } }] });
+  const ctx = { copyText: (t) => copied.push(t),
+    checkItem: (key, patch, taskId) => { checks.push([taskId, key, patch]); return Promise.resolve({ ok: true, refreshed: new Promise(() => {}) }); } };
+  ui.renderInbox(c, { tasks: [list('t1'), list('t2')], now: 1, onOpen: (r) => opened.push(r), ctx });
+  await tick();
+  assert.deepEqual([...c.querySelectorAll('[data-todo]')].map((e) => e.dataset.todo), ['b', 'b'], 'only unticked to-dos, per task');
+  const row = c.querySelector('[data-row="t2:ask:h"]');
+  row.querySelector('[data-act="copy"]').click();
+  row.querySelector('input[name="b"]').click();
+  await tick();
+  assert.deepEqual(copied, ['run b']);
+  assert.deepEqual(checks, [['t2', 'h', { b: true }]]);
+  assert.equal(row.querySelector('input[name="b"]').checked, true);
+  assert.equal(opened.length, 0);
+});
+
+test('a second click waits for the first send, so the last click is what is stored', async () => {
+  const c = document.getElementById('c');
+  const sent = [], answer = [];
+  const box = { name: 'a', type: 'boolean', label: 'Do a', fill: 'input', required: true };
+  const tasks = [task({ id: 't9', waiting_on_person: ['h'], items: [{ key: 'h', title: 'Release', role: 'human', state: 'waiting', stored: 'open',
+    form: { fields: [box, { ...box, name: 'b' }], values: {} } }] })];
+  const ctx = { copyText() {}, checkItem: (key, patch) => { sent.push(patch); return new Promise((done) => answer.push(done)); } };
+  const draw = async () => { ui.renderInbox(c, { tasks, now: 1, onOpen() {}, ctx }); await tick(); };
+  const input = () => c.querySelector('input[name="a"]');
+  await draw();
+  input().click(); await draw();
+  input().click(); await draw();
+  assert.deepEqual(sent, [{ a: true }], 'the untick is held back while the tick is on its way');
+  assert.equal(input().checked, false);
+  answer[0]({ ok: true }); await tick(); await draw();
+  assert.deepEqual(sent, [{ a: true }, { a: false }]);
+  assert.equal(input().checked, false, 'the first answer does not take back the later click');
+  answer[1]({ ok: false, error: 'refused' }); await tick(); await draw();
+  assert.match(c.textContent, /refused/);
+});

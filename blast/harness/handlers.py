@@ -91,7 +91,7 @@ def challenges(task: Mapping[str, Any],
     standing: Dict[str, Mapping[str, Any]] = {}
     for e in task.get("entries") or ():
         action, key = e.get("action"), str(e.get("item"))
-        if action == "ITEM":
+        if action == "ITEM" and not e.get("revises"):
             if not is_sub_item(items, e.get("key")):
                 for k in [k for k in standing if (items.get(k) or {}).get("parent") == e.get("parent")]:
                     del standing[k]

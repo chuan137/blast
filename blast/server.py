@@ -44,6 +44,12 @@ Dashboard (one server serves every project of the home):
     GET  /api/file?project=ID&path=P  a workspace file a task cites, read-only: P is relative to
                                     one of the project's roots (or absolute inside one); hidden
                                     paths, binaries and files over 512 KB are refused
+    GET  /api/tasks/buddy?project=ID&task=T  {"turns", "running": null|"chat"|"digest", "board_seq"}
+    POST /api/tasks/buddy          {"project", "task", "action"? ("chat"|"clear"), "question", "target"? ({"kind":
+                                   "task"|"item"|"diff", "item"?, "path"?})}: a read-only claude turn kept in the
+                                   task's buddy.jsonl (/api/tasks/sidetask is an alias)
+    POST /api/tasks/todos          {"project", "task", "title"?, "todos": [{id?, text, cmd?, required?, type?}]}
+    POST /api/items/check          {"project", "task", "item", "form": {field: value}}: tick a checklist
     POST /api/items/<reply|approve|resolve|reject|retry|retry-comment|drop>
                                    {"project", "task", "item", "summary"? (reply, report: {"title", "points"} or a note,
                                     whose line 1 is the title), "reason"? (reject, drop),
@@ -91,7 +97,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import dashboard
-from .agents import proxycost
+from .agents import buddy, proxycost
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .core import config, liveness
@@ -142,6 +148,7 @@ class BlastServer(ThreadingHTTPServer):
         self.scheduler: Optional[Any] = None  # blast.harness.scheduler.Scheduler, poked after our writes
         self.pinned: Dict[str, Any] = {}  # settings keys an explicit flag pins (in-process scheduler only)
         self.bus = LocalBus(home)
+        self.buddy = buddy.BuddyRunner(home)
         self.draft_engine: Optional[Any] = None  # drafts commit messages (None: claude:haiku per request)
         self.next_engine: Optional[Any] = None  # light model that guesses a card's ``next`` from free text
         self.pipeline: Optional[Any] = None  # blast.pipeline.PipelineThread when run with --learn
@@ -215,6 +222,7 @@ class BlastServer(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         self.stopping.set()
+        self.buddy.shutdown()
         super().server_close()
 
 
@@ -283,6 +291,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/git": self._git,
             "/api/diff": self._diff,
             "/api/tasks/sidetask": self._sidetask_get,
+            "/api/tasks/buddy": self._buddy_get,
             "/api/memories": self._memories,
             "/api/bus": self._bus_channels,
             "/api/bus/*": self._bus_stream,
@@ -294,13 +303,16 @@ class _Handler(BaseHTTPRequestHandler):
             "/embed": self._embed,
             "/api/tasks/resolve": self._resolve,
             "/api/tasks/commit-draft": self._task_commit_draft,
-            "/api/tasks/sidetask": self._task_sidetask,
+            "/api/tasks/sidetask": self._task_buddy,
+            "/api/tasks/buddy": self._task_buddy,
             "/api/tasks/commit": self._task_commit,
             "/api/tasks/merge": self._task_merge,
             "/api/tasks/config": self._task_config,
             "/api/projects/config": self._project_config_change,
             "/api/tasks/message": self._task_message,
             "/api/items/reply": lambda: self._item_action("reply"),
+            "/api/items/check": lambda: self._item_action("check"),
+            "/api/tasks/todos": self._task_todos,
             "/api/items/report": lambda: self._item_action("report"),
             "/api/items/approve": lambda: self._item_action("approve"),
             "/api/items/resolve": lambda: self._item_action("resolve"),
@@ -636,7 +648,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True  # stream has no length; end it with the socket
 
         def stamp():
-            return dashboard.fold_signature(project)
+            return dashboard.fold_signature(project), buddy.signature(project)
 
         last, last_write = stamp(), time.monotonic()
         try:
@@ -825,41 +837,50 @@ class _Handler(BaseHTTPRequestHandler):
                  getattr(engine, "last_cost", 0.0), f" error: {res['error']}" if res.get("error") else "")
         self._json(200, {"status": "ok", "project": p.id, **res})
 
-    def _side_tid(self, p: Project, task: Any) -> str:
+    def _buddy_tid(self, p: Project, task: Any) -> str:
         try:
-            return dashboard.side_task_id(p, str(task or ""))
+            return buddy.buddy_task_id(p, str(task or ""))
         except KeyError as e:
             raise HTTPError(404, str(e))
 
-    def _sidetask_get(self) -> None:
+    def _buddy_get(self) -> None:
         p = self.server.project(self._query("project"))
-        tid = self._side_tid(p, self._query("task"))
-        self._json(200, {"project": p.id, "task": tid, "turns": dashboard.sidetask_turns(p, tid)})
+        tid = self._buddy_tid(p, self._query("task"))
+        turns = buddy.buddy_turns(p, tid)
+        seq = next((t["board_seq"] for t in reversed(turns) if t.get("board_seq") is not None), None)
+        self._json(200, {"project": p.id, "task": tid, "turns": turns, "board_seq": seq,
+                         "running": self.server.buddy.running(p, tid)})
 
-    def _task_sidetask(self) -> None:
-        """Side thread: ask (read-only, appended to sidetasks.jsonl) or action=clear."""
+    def _sidetask_get(self) -> None:
+        """The old side view: the chat turns only."""
+        p = self.server.project(self._query("project"))
+        tid = self._buddy_tid(p, self._query("task"))
+        self._json(200, {"project": p.id, "task": tid,
+                         "turns": [t for t in buddy.buddy_turns(p, tid) if t["kind"] == "chat"]})
+
+    def _task_buddy(self) -> None:
+        """A task's Buddy thread: action=chat (default; read-only, appended to buddy.jsonl) or clear.
+        POST /api/tasks/sidetask is the same call (its ``mode`` and ``history`` are ignored)."""
         b = self._body()
         if not isinstance(b, dict):
             raise HTTPError(400, "expected a JSON object")
-        if b.get("action") == "clear":  # no fold of the board: the side thread is its own file
-            p = self.server.project(b.get("project") or self._query("project"))
-            dashboard.sidetask_clear(p, self._side_tid(p, b.get("task")))
+        action = b.get("action") or "chat"
+        if action not in ("chat", "clear"):
+            raise HTTPError(400, "action must be chat or clear")
+        p = self.server.project(b.get("project") or self._query("project"))
+        tid = self._buddy_tid(p, b.get("task"))
+        if action == "clear":
+            self.server.buddy.clear(p, tid)
             self._json(200, {"status": "ok", "project": p.id})
             return
-        p = self.server.project(b.get("project") or self._query("project"))
-        b = {**b, "task": self._side_tid(p, b.get("task"))}
-        mode = b.get("mode") or "fast"
-        engine = self.server.draft_engine
-        if engine is None:
-            from .pipeline.engines import ClaudeCLIEngine
-            engine = ClaudeCLIEngine(model=dashboard.sidetask_model(p, mode), timeout=COMMIT_DRAFT_TIMEOUT)
         try:
-            res = dashboard.sidetask_action(p, b["task"], target=b.get("target"), question=b.get("question"),
-                                            history=b.get("history"), mode=mode, engine=engine)
+            turn = self.server.buddy.chat(p, tid, b.get("question"), b.get("target"))
         except ValueError as e:
             raise HTTPError(400, str(e))
-        log.info("sidetask %s:%s mode=%s cost=$%.5f", p.id, b["task"], mode, getattr(engine, "last_cost", 0.0))
-        self._json(200, {"status": "ok", "project": p.id, **res})
+        except buddy.BuddyError as e:
+            raise HTTPError(502, str(e))
+        log.info("buddy %s:%s cost=$%.5f", p.id, tid, turn["cost_usd"])
+        self._json(200, {"status": "ok", "project": p.id, **turn})
 
     def _task_commit(self) -> None:
         b, p = self._task_body()
@@ -915,8 +936,15 @@ class _Handler(BaseHTTPRequestHandler):
         eng = BlastEngine(str(self.server.home), project=p.id)
         fleet_roles = eng.fleet().role_traits()
         tid = b["task"]
+        checked: Dict[str, Any] = {}
         try:
-            if action == "reply":
+            if action == "check":
+                form = b.get("form")
+                if not isinstance(form, dict) or not form:
+                    raise HTTPError(400, "form must be a non-empty object {field: value}")
+                checked = eng.check_human_item(tid, key, form, roles=fleet_roles, author=author)
+                eid = checked.get("report_id")
+            elif action == "reply":
                 if b.get("fresh") is not None and not isinstance(b["fresh"], bool):
                     raise HTTPError(400, "fresh must be true or false")
                 if b.get("open") is not None and not isinstance(b["open"], bool):
@@ -999,7 +1027,29 @@ class _Handler(BaseHTTPRequestHandler):
         log.info("%s %s:%s/%s (record %s)", action, p.id, tid, key, eid)
         if self.server.scheduler is not None:
             self.server.scheduler.poke()
-        self._json(200, {"status": "ok", "project": p.id, "id": eid, "entry": rec, "next": nxt})
+        self._json(200, {"status": "ok", "project": p.id, "id": eid, "entry": rec, "next": nxt, **checked})
+
+    def _task_todos(self) -> None:
+        """A person's to-dos for a task (a Buddy proposal or the quick-add line): ``upsert_human_todos``."""
+        from .core import BlastEngine, TaskClosedError
+        from .core.items import ItemRejected
+        b, p = self._task_body()
+        title = b.get("title")
+        if title is not None and not isinstance(title, str):
+            raise HTTPError(400, "title must be a string")
+        eng = BlastEngine(str(self.server.home), project=p.id)
+        try:
+            res = eng.upsert_human_todos(b["task"], (title or "").strip() or "待办清单", b.get("todos"),
+                                         roles=eng.fleet().role_traits(), author=str(b.get("author") or "human"))
+        except (TaskClosedError, ItemRejected) as e:
+            self._json(409, {"status": "refused", "error": str(e)})
+            return
+        except (ValueError, KeyError) as e:
+            raise HTTPError(400, str(e))
+        log.info("todos %s:%s/%s", p.id, b["task"], res["key"])
+        if self.server.scheduler is not None:
+            self.server.scheduler.poke()
+        self._json(200, {"status": "ok", "project": p.id, **res})
 
 
 def lan_address() -> Optional[str]:
@@ -1209,6 +1259,7 @@ def main(argv=None) -> None:
     pinned = pinned_flags(args)
     server.pinned = pinned
     specs = agent_specs(args, cfg, home=home)
+    digests = None
     if specs:
         from .harness.flowspec import load_flow_modules
         from .harness.scheduler import Scheduler
@@ -1239,6 +1290,7 @@ def main(argv=None) -> None:
         server.scheduler.on_scan = on_scan
         liveness.write(home, agents=True, info={"pinned": pinned, "readonly": read_only_rows(args)})
         server.scheduler.start()
+        digests = buddy.BuddyDigestWatcher(server.buddy).start()  # spends on models, so only with agents on
         log.info("agents: %s, watching every project's board", ", ".join(s.name for s in specs))
 
     if not args.no_next_guess:
@@ -1254,6 +1306,8 @@ def main(argv=None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if digests is not None:
+            digests.stop()
         if server.pipeline is not None:
             server.pipeline.stop()
         if server.scheduler is not None:

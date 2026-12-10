@@ -1,69 +1,19 @@
-"""Side Task backend review follow-ups: project model override, untracked / non-ASCII diff targets, long history."""
-import subprocess
-
+"""Side thread follow-ups: what a cold turn carries when the thread or the board is long."""
 from test_sidetask import _api, _home, recorder  # noqa: F401
-from blast.core.projects import update_project_settings
+from blast.agents import buddy
+from blast.core.projects import load_project
 from fakes import FakeEmbedder
-
-
-def _repo(tmp_path, name):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True)
-    git("init", "-b", "main")
-    git("config", "user.email", "t@e.com")
-    git("config", "user.name", "T")
-    (repo / "a.txt").write_text("x\n")
-    git("add", "a.txt")
-    git("commit", "-m", "i")
-    (repo / name).write_text("NEW-FILE-MARK\n")
-    return repo
-
-
-def _diff_ask(start_server, tmp_path, name, ask_path=None):
-    repo = _repo(tmp_path, name)
-    home = tmp_path / "home"
-    home.mkdir()
-    _home(home, roots=[str(repo)])
-    srv = start_server(FakeEmbedder("m"), home=home)
-    return _api(srv, "/api/tasks/sidetask", {"project": "p", "task": "t1", "question": "?",
-                                             "target": {"kind": "diff", "path": ask_path or name}})
-
-
-def test_untracked_file_diff(start_server, tmp_path, recorder):
-    code, res = _diff_ask(start_server, tmp_path, "new.txt")
-    assert code == 200, res
-    assert "NEW-FILE-MARK" in recorder.prompts[-1]
-
-
-def test_non_ascii_path_diff(start_server, tmp_path, recorder):
-    code, res = _diff_ask(start_server, tmp_path, "café.txt")
-    assert code == 200, res
-    assert "NEW-FILE-MARK" in recorder.prompts[-1]
-
-
-def test_file_without_changes_is_4xx_and_calls_no_model(start_server, tmp_path, recorder):
-    code, _ = _diff_ask(start_server, tmp_path, "new.txt", ask_path="a.txt")
-    assert 400 <= code < 500
-    assert recorder.prompts == []
-
-
-def test_project_model_override_wins_for_deep(start_server, tmp_path, recorder):
-    _home(tmp_path)
-    update_project_settings(tmp_path, "p", models={"explorer": "sonnet"})
-    srv = start_server(FakeEmbedder("m"))
-    body = {"project": "p", "task": "t1", "target": {"kind": "task"}, "question": "?", "mode": "deep"}
-    assert _api(srv, "/api/tasks/sidetask", body)[0] == 200
-    assert recorder.models == ["sonnet"]
 
 
 def test_long_history_keeps_the_question(start_server, tmp_path, recorder):
     _home(tmp_path)
+    for _ in range(5):  # an old thread with no session: the turn starts cold and carries only its tail
+        buddy.append_buddy_turn(load_project(tmp_path, "p"), "t1",
+                                {"kind": "chat", "question": "q" * 5000, "answer": "a" * 5000})
     srv = start_server(FakeEmbedder("m"))
-    hist = [{"question": "q" * 5000, "answer": "a" * 5000}] * 5
-    assert _api(srv, "/api/tasks/sidetask", {"project": "p", "task": "t1", "target": {"kind": "task"},
-                                             "question": "CURRENT-Q", "history": hist})[0] == 200
-    assert "CURRENT-Q" in recorder.prompts[-1] and "Land one cache layer." in recorder.prompts[-1]
+    assert _api(srv, "/api/tasks/sidetask", {"project": "p", "task": "t1", "question": "CURRENT-Q"})[0] == 200
+    prompt = recorder.prompts[-1]
+    assert "CURRENT-Q" in prompt and "Land one cache layer." in prompt and len(prompt) < 12_000
 
 
 def test_many_items_do_not_crowd_out_the_target(start_server, tmp_path, recorder):

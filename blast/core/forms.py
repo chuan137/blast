@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass, field, fields as dc_fields, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from .common import SUMMARY_MAX_CHARS, SUMMARY_POINT_MAX_CHARS, SUMMARY_TITLE_MAX_CHARS
+
 FIELD_TYPES = ("text", "choice", "number", "ref", "boolean", "role")
 # ``role``: a field another role resolves; the harness delegates it (docs/design/form-role-fields.md)
 ROLE = "role"
@@ -123,7 +125,7 @@ class Field:
     options: Tuple[str, ...] = ()  # choice fields
     halt_on: Tuple[str, ...] = ()  # choice fields: values that halt downstream route & wake director
     recommended: Optional[str] = None
-    background: str = ""  # choice fields: why it is asked, with evidence (file:line); Markdown
+    background: str = ""  # choice / boolean fields: why it is asked, or a todo's notes and command; Markdown
     option_notes: Optional[Dict[str, str]] = None  # choice fields: option -> its consequence, one line
     allow_other: bool = False  # choice fields: a person may answer with free text instead of an option
     required: bool = False
@@ -218,8 +220,13 @@ class Field:
                 raise ValueError(f"field {self.name!r}: tones must map options to pass, fail, warn or ''")
         elif (self.options and self.type != ROLE) or self.halt_on:
             raise ValueError(f"field {self.name!r}: only choice fields have options/halt_on")
-        if self.type != "choice" and (self.background or (self.option_notes and self.type != ROLE) or self.allow_other or self.tones is not None):
-            raise ValueError(f"field {self.name!r}: background, option_notes, allow_other and tones are for choice fields")
+        if self.type != "choice" and ((self.background and self.type != "boolean")
+                                      or (self.option_notes and self.type != ROLE)
+                                      or self.allow_other or self.tones is not None):
+            raise ValueError(f"field {self.name!r}: option_notes, allow_other and tones are for choice fields "
+                             f"(background also for boolean fields)")
+        if self.type == "boolean" and self.equals is not None and not isinstance(self.equals, bool):
+            raise ValueError(f"field {self.name!r}: equals of a boolean field is true or false, got {self.equals!r}")
         if self.type == "ref":
             if self.kind is not None and self.kind not in REF_KINDS:
                 raise ValueError(f"field {self.name!r}: kind must be one of {', '.join(REF_KINDS)}, got {self.kind!r}")
@@ -656,6 +663,137 @@ def apply_template_diff(base: Template, diff: Mapping[str, Any]) -> Tuple[Field,
 
 def _empty(v: Any) -> bool:
     return v is None or v == "" or v == []
+
+
+def _schema_fields(spec: Union["FormSpec", Template, Sequence[Field], None]) -> Tuple[Field, ...]:
+    if isinstance(spec, FormSpec):
+        return tuple(spec.schema() or ())
+    if isinstance(spec, Template):
+        return spec.fields
+    return tuple(map(_as_field, spec or ()))
+
+
+def checklist_complete(spec: Union["FormSpec", Template, Sequence[Field]], values: Mapping[str, Any]) -> bool:
+    """Whether a person's ticks and answers settle the form: it has a required input field, and every one is
+    filled (a boolean is ticked, ``equals`` holds). A form with nothing required is never settled by ticking."""
+    required = [f for f in _schema_fields(spec) if f.required and f.fill == "input" and f.type != ROLE]
+    for f in required:
+        v = values.get(f.name, f.value)
+        if _empty(v) or (f.type == "boolean" and f.equals is None and v is not True):
+            return False
+        if f.equals is not None and v != f.equals:
+            return False
+    return bool(required)
+
+
+def checklist_summary(spec: Union["FormSpec", Template, Sequence[Field]],
+                      values: Mapping[str, Any]) -> Dict[str, Any]:
+    """The ``{"title", "points"}`` of the REPORT a settled checklist writes, within the summary limits."""
+    def clip(text: str, limit: int) -> str:
+        text = " ".join(text.split())
+        return text if len(text) <= limit else text[:limit - 1] + "…"
+
+    flds = [f for f in _schema_fields(spec) if f.fill == "input" and f.type != ROLE]
+    boxes = [f for f in flds if f.type == "boolean"]
+    done = [f for f in boxes if values.get(f.name, f.value) is True]
+    answers = [(f, values.get(f.name, f.value)) for f in flds if f.type != "boolean"]
+    answers = [(f, v) for f, v in answers if not _empty(v)]
+    if boxes:
+        first = (done or boxes)[0]
+        title = f"完成 {len(done)}/{len(boxes)} 项待办：{first.label or first.name}"
+    else:
+        title = "已确认：" + "，".join(f"{f.name}={v}" for f, v in answers)
+    lines = [f"[x] {f.label or f.name}" for f in done]
+    lines += [f"{f.name}: {v['value'] if isinstance(v, Mapping) else v}" for f, v in answers]
+    title = clip(title, SUMMARY_TITLE_MAX_CHARS)
+    points: List[str] = []
+    room = SUMMARY_MAX_CHARS - len(title) - 40  # kept for the "N more" line
+    for i, line in enumerate(lines):
+        line = clip(line, SUMMARY_POINT_MAX_CHARS)
+        if len(line) > room:
+            points.append(f"… 另 {len(lines) - i} 项")
+            break
+        room -= len(line)
+        points.append(line)
+    return {"title": title, "points": points}
+
+
+TODO_KEYS = ("id", "text", "cmd", "background", "required", "type")
+TODO_TYPES = ("boolean", "text", "ref")
+
+
+def todo_fields(todos: Any) -> List[Dict[str, Any]]:
+    """``[{id, text, cmd?, background?, required?, type?}]`` as the person-filled fields of a checklist card:
+    a to-do is a boolean field (required: must be ticked), ``type`` text / ref a value to hand back."""
+    if not isinstance(todos, list) or not todos:
+        raise ValueError("todos must be a non-empty JSON array")
+    out: List[Dict[str, Any]] = []
+    for i, todo in enumerate(todos):
+        if not isinstance(todo, Mapping):
+            raise ValueError(f"todos[{i}] must be an object, got {todo!r}")
+        extra = sorted(set(todo) - set(TODO_KEYS))
+        if extra:
+            raise ValueError(f"todos[{i}]: unknown attributes {', '.join(extra)}")
+        name, text, kind = todo.get("id"), str(todo.get("text") or "").strip(), todo.get("type") or "boolean"
+        required = todo.get("required", True)
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"todos[{i}]: id is required")
+        if not text:
+            raise ValueError(f"todos[{i}] ({name}): text is required")
+        if kind not in TODO_TYPES:
+            raise ValueError(f"todos[{i}] ({name}): type must be one of {', '.join(TODO_TYPES)}")
+        if not isinstance(required, bool):
+            raise ValueError(f"todos[{i}] ({name}): required must be true or false")
+        check_reserved([name])
+        fld: Dict[str, Any] = {"name": name, "type": kind, "label": text, "fill": "input", "locked": False,
+                               "required": required}
+        if kind == "boolean":
+            if required:
+                fld["equals"] = True
+            notes = [str(todo.get("background") or "").strip()]
+            cmd = str(todo.get("cmd") or "").strip()
+            if cmd:
+                notes.append(f"```sh\n{cmd}\n```" if "\n" in cmd or "`" in cmd else f"`{cmd}`")
+            background = "\n".join(n for n in notes if n)
+            if background:
+                fld["background"] = background
+        elif todo.get("cmd") or todo.get("background"):
+            raise ValueError(f"todos[{i}] ({name}): cmd and background are for to-dos, not {kind} values")
+        Field.from_dict(fld)
+        out.append(fld)
+    names = [f["name"] for f in out]
+    if len(set(names)) != len(names):
+        raise ValueError("todos: ids must be unique")
+    return out
+
+
+ANSWER_KEYS = ("name", "type", "label", "required", "options", "kind")
+
+
+def answer_fields(raw: Any) -> List[Dict[str, Any]]:
+    """``blast bb ask --output-fields``: ``[{name, type?, label?, required?, options?, kind?}]``, the values a
+    card hands back, as fields the person fills (a ``human`` item has no output of its own)."""
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("output fields must be a non-empty JSON array")
+    out: List[Dict[str, Any]] = []
+    for i, f in enumerate(raw):
+        if not isinstance(f, Mapping) or not isinstance(f.get("name"), str):
+            raise ValueError(f"output fields[{i}] must be an object with a name, got {f!r}")
+        extra = sorted(set(f) - set(ANSWER_KEYS))
+        if extra:
+            raise ValueError(f"output fields[{i}]: unknown attributes {', '.join(extra)}")
+        if f.get("type") == ROLE:
+            raise ValueError(f"output fields[{i}]: a person fills no role field")
+        if not isinstance(f.get("required", False), bool):
+            raise ValueError(f"output fields[{i}]: required must be true or false")
+        check_reserved([f["name"]])
+        fld = {**f, "type": f.get("type") or "text", "fill": "input", "locked": False}
+        try:
+            Field.from_dict(fld)
+        except TypeError as e:
+            raise ValueError(f"output fields[{i}]: {e}")
+        out.append(fld)
+    return out
 
 
 def core_values(schema: Union[Template, Sequence[Union[Field, Mapping[str, Any]]]],

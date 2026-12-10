@@ -115,8 +115,8 @@ from .items import (
 from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
 from .items import BLOCKED_STATE, DONE as DONE_KEY, OPEN, RUNNING, STAGED
-from .forms import (LONG_TEXT_CHARS, ROLE, Field, FormRejected, FormSpec, core_values, file_value, resolve_next_value,
-                    text_too_long, validate_form)
+from .forms import (LONG_TEXT_CHARS, ROLE, Field, FormRejected, FormSpec, checklist_complete, checklist_summary,
+                    core_values, file_value, resolve_next_value, text_too_long, todo_fields, validate_form)
 
 log = logging.getLogger(__name__)
 
@@ -1763,6 +1763,7 @@ class BlackboardMixin:
         agent_run: Optional[Mapping[str, Optional[str]]] = None,
         retest: Optional[Sequence[str]] = None,
         answer: Optional[Sequence[str]] = None,
+        check: Optional[Mapping[str, Any]] = None,
     ) -> str:
         """End item ``key`` with a REPORT: its form is complete.
 
@@ -1802,6 +1803,11 @@ class BlackboardMixin:
         A ``summary`` the rules refuse is reported together with the form's problems. A text value of
         ``form`` over LONG_TEXT_CHARS is saved as ``refs/<task>/<key>-<n>-<NAME>.md`` (removed again when
         the write fails) and the REPORT keeps its file value.
+        A ``human`` item's report is read over the values already ticked on it (``check_human_item``).
+        ``check`` is that method's patch: while it leaves the checklist unsettled the one record written is
+        an ITEM_UPDATED, whose id is returned ("" when nothing changed); once settled, ``summary`` is
+        replaced by the checklist's.
+
         Returns the REPORT id."""
         bad_summary: Optional[str] = None
         try:
@@ -1818,9 +1824,26 @@ class BlackboardMixin:
         spilled: List[str] = []
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            nonlocal summary, bad_summary, form
             self._check_run(t, key, agent_run)
             item = self._item_of(t, key)
             st = item_state(t, key)
+            if check is not None:
+                if item.role != HUMAN_ROLE:
+                    raise ItemRejected(f"item {key!r} has role {item.role!r}: only a {HUMAN_ROLE!r} item can be checked")
+                stored = stored_state(folded(t)[key])
+                if stored != OPEN:
+                    raise ItemRejected(f"item {key!r} is {stored}: only an open item can be checked")
+                schema = report_schema(item, resolved_templates, defaults) or ()
+                merged = self._merge_checks(key, schema, folded(t)[key].get("form_values") or {}, check)
+                if not checklist_complete(schema, merged):
+                    if merged == (folded(t)[key].get("form_values") or {}):
+                        return []
+                    patch = self._event(state, task, ITEM_UPDATED, item=key,
+                                        changes={"form_values": merged or None}, author=author)
+                    self._apply(state, patch)
+                    return [patch]
+                summary, bad_summary, form = checklist_summary(schema, merged), None, merged
             if st in ("done", "dropped"):
                 raise ItemRejected(f"item {key!r} is already {st}")
             if st == "staged":
@@ -1862,6 +1885,9 @@ class BlackboardMixin:
                 raise ItemRejected(f"item {key!r}: a declined report takes no form values")
 
             cur = folded(t).get(key) or {}
+            # a settling check's form is already the merge: merging again would restore what it cleared
+            if item.role == HUMAN_ROLE and check is None and not declined and cur.get("form_values"):
+                form = {**cur["form_values"], **(form or {})}
             worker = not directs and item.role != HUMAN_ROLE
             queued = worker and bool(cur.get("queued"))
             followup = None
@@ -2003,12 +2029,97 @@ class BlackboardMixin:
             return writes
 
         try:
-            eid = self._write_items(task, build, committed=spilled.clear)[0]["id"]
+            written = self._write_items(task, build, committed=spilled.clear)
+            eid = written[0]["id"] if written else ""
         except BaseException:
             self._remove_refs(spilled)
             raise
         self._push_planned_learnings(pushed, task_id=task)
         return eid
+
+    @staticmethod
+    def _merge_checks(key: str, schema: Sequence[Field], current: Mapping[str, Any],
+                      patch: Mapping[str, Any]) -> Dict[str, Any]:
+        """``current`` with ``patch`` written over it; an empty value takes a field back. ItemRejected for
+        an unknown, locked or wrongly typed field."""
+        if not patch:
+            raise ItemRejected(f"item {key!r}: nothing to check")
+        by_name = {f.name: f for f in schema}
+        errors = [f"{n}: expected a boolean" for n, v in patch.items()
+                  if n in by_name and by_name[n].type == "boolean" and not isinstance(v, bool)]
+        try:
+            validate_form(schema, patch, filler="input", complete=False, spill=True)
+        except FormRejected as e:
+            errors += [x for x in e.errors if x not in errors]
+        if errors:
+            raise ItemRejected(f"item {key!r}: form refused: {'; '.join(errors)}")
+        merged = {**current, **patch}
+        return {n: v for n, v in merged.items() if v not in (None, "", [])}
+
+    def check_human_item(self, task: str, key: str, patch: Mapping[str, Any], *,
+                         roles: Mapping[str, RoleTraits], author: str = "human",
+                         templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        """Tick (or fill) fields of the open ``human`` item ``key``, under the task lock. While a required
+        field is still unmet the values are only stored (ITEM_UPDATED ``form_values``); the patch that
+        meets the last one writes the item's REPORT with a summary of its own, which ends the item and
+        routes it like any report. Returns ``{"settled", "form_values"}`` and, when settled,
+        ``report_id``. ItemRejected, writing nothing, for any other item or a value the form refuses."""
+        eid = self.report_item(task, key, "checklist", roles=roles, author=author, templates=templates,
+                               check=dict(patch))
+        t = self.get_blackboard_state()["tasks"][task]
+        values = dict(folded(t)[key].get("form_values") or {})
+        settled = any(e.get("id") == eid and e.get("action") == REPORT for e in t["entries"])
+        return {"settled": settled, "form_values": values, **({"report_id": eid} if settled else {})}
+
+    def upsert_human_todos(self, task: str, title: str, todos: Sequence[Mapping[str, Any]], *,
+                           roles: Mapping[str, RoleTraits], author: str = "human") -> Dict[str, Any]:
+        """Add ``todos`` (``forms.todo_fields``; a missing ``id`` is numbered) to the task's own open to-do
+        list, else start one: a top-level ``human`` item ``human-todos[-n]``. A to-do of an id already on
+        the list replaces its definition and keeps its tick. Returns ``{"key", "fields", "created"}``,
+        ``fields`` the ids given."""
+        if not isinstance(todos, list) or not todos or not all(isinstance(x, Mapping) for x in todos):
+            raise ValueError("todos must be a non-empty JSON array of objects")
+        templates = self._fleet_templates(None)
+        defaults = self.form_defaults()
+        if any(x.get("id") is not None and not isinstance(x["id"], str) for x in todos):
+            raise ValueError("todos: id must be a string")
+        out: Dict[str, Any] = {}
+
+        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            items, stored = items_of(t["entries"]), folded(t)
+            own = re.compile(r"^human-todos(-\d+)?$")
+            cur = next((it for k, it in reversed(list(items.items()))
+                        if own.match(k) and it.role == HUMAN_ROLE and not it.parent and not it.by
+                        and stored_state(stored[k]) == OPEN), None)
+            old = {f["name"]: f for f in (cur.form or {}).get("fields") or ()} if cur else {}
+            taken, n, named = set(old) | {x.get("id") for x in todos}, 0, []
+            for todo in todos:
+                if not todo.get("id"):
+                    n += 1
+                    while f"todo_{n}" in taken:
+                        n += 1
+                    todo = {**todo, "id": f"todo_{n}"}
+                named.append(todo)
+            new = todo_fields(named)
+            fields = list({**old, **{f["name"]: f for f in new}}.values())
+            out.update(fields=[f["name"] for f in new], created=cur is None)
+            if cur is not None:
+                out["key"] = cur.key
+                if fields == list(old.values()):
+                    return []
+                item = replace(cur, form=FormSpec.custom_wire(fields))
+                item_schema(item, templates)
+                return [self._put(state, task, ITEM, author=author, revises=True, **item.to_fields())]
+            i = 1
+            while (key := "human-todos" if i == 1 else f"human-todos-{i}") in items:
+                i += 1
+            out["key"] = key
+            item = Item(key=key, title=title, role=HUMAN_ROLE, next=DONE_KEY, form=FormSpec.custom_wire(fields))
+            return [self._put_item(state, task, it, author) for it in validate_add(
+                t, [item], roles=roles, from_handler=False, templates=templates, form_defaults=defaults)]
+
+        self._write_items(task, build)
+        return out
 
     def _save_text(self, stem: str, text: str, created: List[str]) -> str:
         """``text`` as ``<stem>.md`` under refs/; a different file already there is kept and the copy

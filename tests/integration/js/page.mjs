@@ -142,18 +142,13 @@ if (spec) {
 {
   const you = thread().querySelector('.msg.st-you');
   assert.equal(you.querySelector('.msg-actions'), null, 'no Resolve / Reject on the timeline');
-  assert.equal(you.querySelector('.msg-tools'), null, 'and no second reply button');
-  const btn = you.querySelector('.msg-main');
-  const replyCount = you.querySelector('.msg-replies .msg-reply-count');
-  assert.ok(!replyCount || /^\d+ messages?$/.test(replyCount.textContent.trim()), 'a waiting item shows its message count in the reply bar, or none yet');
+  assert.deepEqual([...you.querySelectorAll('.msg-tools button')].map((b) => b.dataset.act), ['quote', 'ask-buddy', 'open'], 'and no second reply button');
   const k = you.dataset.eid.replace('item:', '');
-  btn.dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  you.querySelector('.msg-main').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  assert.equal(w.location.hash, '#t_plan', 'a click on the main thread picks the card, it opens nothing');
+  you.querySelector('.msg-tools [data-act="open"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash, '#t_plan/' + k, 'the item thread opens');
-  const dockBox = w.document.querySelector('#item-dock textarea');
-  // a "Reply" link opens the thread with the cursor in the composer; a comment-count link just opens it
-  const focuses = !replyCount;
-  assert.ok(dockBox, 'the thread docks its composer');
-  assert.ok(!focuses || w.document.activeElement === dockBox, 'a Reply link puts the cursor in the composer');
+  assert.ok(w.document.querySelector('#item-dock textarea'), 'the thread docks its composer');
   w.closeItem(); await settle();
 }
 
@@ -210,7 +205,7 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
   for (const e of thread().querySelectorAll('.msg')) assert.ok(!(e.querySelector(':scope > .msg-tools') && e.querySelector('.msg-actions')), 'an item with its own buttons has no hover bar');
   const you = thread().querySelector('.msg.st-you');
   const k = you.dataset.eid.replace('item:', '');
-  you.querySelector('.msg-main').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  you.querySelector('.msg-tools [data-act="open"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash.split('?')[0], '#t_plan/' + k, 'the thread link opens the item');
   const box = w.document.querySelector('#item-dock textarea');
   assert.ok(box, 'the thread docks a composer');
@@ -286,21 +281,22 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
   };
   const cardReply = k => w.document.querySelector('#view-item [data-child="' + k + '"] [data-act="reply-to"]');
   assert.equal(target(), null);
-  await send('to the root');
-  assert.equal(posted.at(-1).item, 'audit');
+  // a branch has no default addressee: the reply waits until @ or a card's Reply picks one
+  await send('to nobody');
+  assert.equal(posted.length, 0);
+  assert.match(dock().querySelector('.cmp-err').textContent, /Use @ to pick/);
   await press(cardReply('audit/review'));
   assert.equal(target().dataset.target, 'audit/review');
-  assert.match(target().textContent, /Reply to Review the audit/);
+  assert.match(target().textContent, /@reviewer · audit\/review/);
   assert.equal(dock().querySelector('.cmp').dataset.draft, 't_plan:audit/review');
   assert.equal(w.document.activeElement, dock().querySelector('textarea'));
   await send('to the step');
   assert.equal(posted.at(-1).item, 'audit/review');
-  assert.equal(target(), null, 'sent: back to the root');
-  assert.equal(dock().querySelector('.cmp').dataset.draft, 't_plan:audit');
-  assert.equal(dock().querySelector('textarea').value, '');
+  assert.equal(target(), null, 'sent: no addressee again');
+  assert.equal(dock().querySelector('.cmp').dataset.draft, 't_plan:branch:audit');
   await press(cardReply('audit/review'));
   await press(target().querySelector('.cmp-x'));
-  assert.equal(target(), null, '× restores the root');
+  assert.equal(target(), null, '× clears the addressee');
   // [Discuss] on a step's question card folds that card and targets it
   await press(w.document.querySelector('#view-item [data-child="audit/port"] .qc-discuss'));
   assert.equal(target().dataset.target, 'audit/port');
@@ -316,7 +312,7 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
   assert.equal(w.location.hash.split('?')[0], '#t_plan/audit');
   assert.equal(target().dataset.target, 'audit/review');
   w.openItem('audit', { focus: true }); await settle();
-  assert.equal(target(), null);
+  assert.equal(target().dataset.target, 'audit', 'naming the root picks it as the addressee');
   w.fetch = realFetch;
   w.closeItem(); await settle();
   tPlan.items.splice(-2);

@@ -85,6 +85,11 @@ function AskRefs({ asks, ctx }) {
 export function StoryBlock({ model: m, ctx }) {
   // an open question is a card of its own: no avatar, name or chips, just the question and its options
   if (m.card) {
+    // already pinned on top (the same form twice would share its radio groups): one line that points there
+    if (m.pinned) {
+      return html`<div class="qc-solo bd-pinned-ref msg-muted" data-eid=${m.eid} data-pinned-ref=${m.card.item.key}>
+        ↑ ${m.card.item.title || m.card.item.key} · in the to-dos on top</div>`;
+    }
     return html`<div class="qc-solo" data-eid=${m.eid}>
       <${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${false} /></div>`;
   }

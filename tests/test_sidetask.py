@@ -1,18 +1,17 @@
-"""Side Task v1 backend: tasks/<T>/sidetasks.jsonl storage and GET/POST /api/tasks/sidetask (docs/design/sidetask.md).
+"""The side thread over HTTP: POST /api/tasks/sidetask is an alias of /api/tasks/buddy and keeps its turns in
+tasks/<T>/buddy.jsonl (docs/design/buddy-ui-plan.md Phase 2). The old sidetask calls keep working.
 
-The side thread is read-only with respect to the board: an ask never touches board.jsonl."""
+The thread is read-only with respect to the board: an ask never touches board.jsonl."""
 import json
-import subprocess
 import urllib.error
 import urllib.request
 
 import pytest
 
 from blast import BlastEngine, embeddings
+from blast.agents import buddy
 from blast.agents.traits import default_role_traits
-from blast.core.config import write_config
-from blast.core.projects import init_project
-from blast.pipeline import engines
+from blast.core.projects import init_project, update_project_settings
 from fakes import FakeEmbedder
 
 _DIRECT = embeddings._DIRECT
@@ -23,26 +22,25 @@ ANSWER = "ANSWER-MARK"
 
 
 class Recorder:
-    """Stands in for ClaudeCLIEngine: records the model each engine was built with and every prompt."""
+    """Stands in for the claude process of a Buddy turn: records every command's model and prompt."""
     models = []
     prompts = []
+    commands = []
 
-    def __init__(self, model=None, **kw):
-        self.model = model
-        self.name = f"claude:{model}"
-        self.last_cost = 0.0
-        Recorder.models.append(model)
-
-    def complete(self, system, prompt, **kw):
-        Recorder.prompts.append(prompt)
-        return ANSWER
+    @classmethod
+    def run(cls, cmd, cwd, env, timeout, cancel):
+        cls.commands.append(cmd)
+        cls.models.append(cmd[cmd.index("--model") + 1])
+        cls.prompts.append(cmd[cmd.index("-p") + 1])
+        sid = cmd[cmd.index("--resume" if "--resume" in cmd else "--session-id") + 1]
+        return json.dumps({"result": ANSWER, "session_id": sid}), "", 0
 
 
 @pytest.fixture
 def recorder(monkeypatch):
-    Recorder.models.clear()
-    Recorder.prompts.clear()
-    monkeypatch.setattr(engines, "ClaudeCLIEngine", Recorder)
+    for seen in (Recorder.models, Recorder.prompts, Recorder.commands):
+        seen.clear()
+    monkeypatch.setattr(buddy, "run_process", Recorder.run)  # before the server builds its runner
     return Recorder
 
 
@@ -77,7 +75,7 @@ def _home(tmp_path, roots=None, goal=GOAL):
 
 def _board(tmp_path):
     board = next(tmp_path.rglob("tasks/t1/board.jsonl"))
-    return board, board.with_name("sidetasks.jsonl")
+    return board, board.with_name("buddy.jsonl")
 
 
 def _lines(path):
@@ -113,15 +111,27 @@ def test_ask_appends_one_turn_and_never_touches_board_jsonl(start_server, tmp_pa
     assert "Why a cache?" in dumped and "And the size?" in dumped and ANSWER in dumped
 
 
-def test_multi_turn_history_is_sent_to_the_model(start_server, tmp_path, recorder):
+def test_the_second_ask_resumes_the_session(start_server, tmp_path, recorder):
     _home(tmp_path)
     srv = start_server(FakeEmbedder("served-model"))
-    history = [{"question": "PRIOR-QUESTION-MARK", "answer": "PRIOR-ANSWER-MARK"}]
-    code, res = _api(srv, "/api/tasks/sidetask", {"project": "p", "task": "t1", "target": {"kind": "task"},
-                                                  "question": "Follow-up?", "history": history})
+    body = {"project": "p", "task": "t1", "target": {"kind": "task"}, "question": "Follow-up?"}
+    first = _api(srv, "/api/tasks/sidetask", body)[1]
+    assert _api(srv, "/api/tasks/sidetask", body)[0] == 200
+    cmd = recorder.commands[-1]
+    assert cmd[cmd.index("--resume") + 1] == first["session_id"]
+    assert "<board_delta" in recorder.prompts[-1]
+
+
+def test_buddy_endpoint_lists_turns_and_running_state(start_server, tmp_path, recorder):
+    _home(tmp_path)
+    srv = start_server(FakeEmbedder("served-model"))
+    code, res = _api(srv, "/api/tasks/buddy", {"project": "p", "task": "t1", "question": "Hello?"})
     assert code == 200, res
-    prompt = recorder.prompts[-1]
-    assert "PRIOR-QUESTION-MARK" in prompt and "PRIOR-ANSWER-MARK" in prompt and "Follow-up?" in prompt
+    code, got = _get(srv, "/api/tasks/buddy?project=p&task=t1")
+    assert code == 200
+    assert got["running"] is None and got["board_seq"] == res["board_seq"]
+    assert [(t["kind"], t["question"]) for t in got["turns"]] == [("chat", "Hello?")]
+    assert _api(srv, "/api/tasks/buddy", {"project": "p", "task": "t1", "action": "digest"})[0] == 400
 
 
 def test_clear_empties_the_side_thread_and_keeps_the_board(start_server, tmp_path, recorder):
@@ -135,7 +145,7 @@ def test_clear_empties_the_side_thread_and_keeps_the_board(start_server, tmp_pat
 
     code, res = _api(srv, "/api/tasks/sidetask", {"project": "p", "task": "t1", "action": "clear"})
     assert code == 200, res
-    assert _lines(side) == []
+    assert [x["kind"] for x in _lines(side)] == ["cursor"]  # no turn left, only how far the board was seen
     assert board.read_bytes() == board_before
     code, got = _get(srv, "/api/tasks/sidetask?project=p&task=t1")
     assert code == 200 and "Clear me?" not in json.dumps(got, ensure_ascii=False)
@@ -161,46 +171,24 @@ def test_item_target_adds_the_item_brief_and_report(start_server, tmp_path, reco
     assert ITEM_GOAL in prompt and RESULT in prompt and GOAL in prompt
 
 
-def test_diff_target_adds_the_file_hunk(start_server, tmp_path, recorder):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True)
-    git("init", "-b", "main")
-    git("config", "user.email", "test@example.com")
-    git("config", "user.name", "Test")
-    (repo / "a.txt").write_text("base\n")
-    git("add", "a.txt")
-    git("commit", "-m", "init")
-    (repo / "a.txt").write_text("base\nDIFF-LINE-MARK\n")
-
-    home = tmp_path / "home"
-    home.mkdir()
-    _home(home, roots=[str(repo)])
-    srv = start_server(FakeEmbedder("served-model"), home=home)
-    code, res = _api(srv, "/api/tasks/sidetask", {"project": "p", "task": "t1",
-                                                  "target": {"kind": "diff", "path": "a.txt"},
-                                                  "question": "Is this safe?"})
+def test_diff_target_names_the_file_for_buddy_to_read(start_server, tmp_path, recorder):
+    _home(tmp_path)
+    srv = start_server(FakeEmbedder("served-model"))
+    body = {"project": "p", "task": "t1", "question": "Is this safe?"}
+    code, res = _api(srv, "/api/tasks/sidetask", {**body, "target": {"kind": "diff", "path": "src/a.txt"}})
     assert code == 200, res
-    assert "DIFF-LINE-MARK" in recorder.prompts[-1]
+    assert "src/a.txt" in recorder.prompts[-1]
+    assert _api(srv, "/api/tasks/sidetask", {**body, "target": {"kind": "diff"}})[0] == 400
 
 
-def test_fast_is_the_default_and_uses_haiku(start_server, tmp_path, recorder):
+def test_model_is_sonnet_unless_the_project_sets_buddy(start_server, tmp_path, recorder):
     _home(tmp_path)
     srv = start_server(FakeEmbedder("served-model"))
-    assert _api(srv, "/api/tasks/sidetask", {"project": "p", "task": "t1", "target": {"kind": "task"},
-                                             "question": "Default?"})[0] == 200
-    assert _api(srv, "/api/tasks/sidetask", {"project": "p", "task": "t1", "target": {"kind": "task"},
-                                             "question": "Fast?", "mode": "fast"})[0] == 200
-    assert recorder.models == ["haiku", "haiku"]
-
-
-def test_deep_uses_the_project_explorer_model(start_server, tmp_path, recorder):
-    _home(tmp_path)
-    write_config(tmp_path, {"roles": {"explorer": {"model": "opus"}}})
-    srv = start_server(FakeEmbedder("served-model"))
-    assert _api(srv, "/api/tasks/sidetask", {"project": "p", "task": "t1", "target": {"kind": "task"},
-                                             "question": "Deep?", "mode": "deep"})[0] == 200
-    assert recorder.models == ["opus"]
+    body = {"project": "p", "task": "t1", "question": "Which?", "mode": "deep"}  # the old mode is ignored
+    assert _api(srv, "/api/tasks/sidetask", body)[0] == 200
+    update_project_settings(tmp_path, "p", models={"buddy": "haiku"})
+    assert _api(srv, "/api/tasks/sidetask", body)[0] == 200
+    assert recorder.models == ["sonnet", "haiku"]
 
 
 @pytest.mark.parametrize("body", [

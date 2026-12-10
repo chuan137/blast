@@ -124,7 +124,7 @@ assert.equal(q('.th-deliverable'), null);
     assert.ok(o.querySelector('[data-field="verdict"]'), 'ready: form values on the output');
     assert.match(o.querySelector('.msg-head .msg-stats').textContent, /sonnet-5-5.*\$0\.500/, 'ready: the run\'s numbers on its head');
     o.querySelector('.msg-tools [data-act="session"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-    assert.deepEqual(copied.slice(0, 1), ['sid123456789'], 'the output offers its session');
+    assert.deepEqual(copied.slice(0, 1), ['claude --resume sid123456789'], 'the output offers its session');
   }
   // running turn 2: turn 1 stays unfolded above the reply, the live output is the Deliverable and no message yet
   {
@@ -192,7 +192,7 @@ assert.equal(q('.qc'), null);
 }
 // Form-to-fill schema strip is omitted from the root card (internal agent contract); done form chips stay semantic.
 {
-  const fields = [{ name: 'files', fill: 'creator' }, { name: 'verdict', type: 'choice', options: ['pass', 'fail'], required: true },
+  const fields = [{ name: 'files', fill: 'creator' }, { name: 'verdict', type: 'choice', options: ['pass', 'fail'], required: true, display: 'chip' },
     { name: 'pr' }, { name: 'note', fill: 'person' }];
   const withForm = (key, form) => ({ ...base, items: base.items.map(i => i.key === key ? { ...i, form } : i) });
   await draw(withForm('run', { fields, values: {} }), 'run');
@@ -286,7 +286,7 @@ assert.equal(q('.qc'), null);
   assert.equal(q('.th-deliverable'), null, 'a thread root has no Deliverable');
   const head = () => q('.msg.is-root');
   const noPlanner = (why) => {
-    assert.equal(head().querySelector('.msg-name').textContent, 'th', why + ': the container is marked by its branch key');
+    assert.equal(head().querySelector('.msg-id').textContent, 'th', why + ': the container is marked by its branch key');
     assert.ok(head().querySelector('.msg-avatar svg'), why + ': branch icon, not a role initial');
     assert.doesNotMatch(head().querySelector('.msg-head').textContent + head().querySelector('.msg-avatar').title, /planner/, why);
   };
@@ -294,15 +294,10 @@ assert.equal(q('.qc'), null);
   assert.equal(head().querySelectorAll('.msg-title').length, 1, 'one main line');
   assert.match(head().querySelector('.msg-main > .msg-title').textContent, /cache key is stale/, 'the takeaway is the main line');
   assert.equal(head().querySelector('.msg-head .msg-context').textContent, 'Fix the pipeline', 'the title is the head label');
-  assert.equal(head().querySelector('.msg-step.is-active').textContent, 'implementer · im');
+  assert.equal(head().querySelector('.msg-step'), null, 'a container shows its branch key only');
   const im = t.items.find((i) => i.key === 'im'), ex = t.items.find((i) => i.key === 'ex');
-  im.state = 'waiting'; ex.state = 'running';
+  im.state = 'waiting'; ex.state = 'done';
   await draw(t, 'th');
-  assert.equal(head().querySelector('.msg-step.is-active').textContent, 'explorer · ex', 'the label follows the active step');
-  ex.state = 'done';
-  await draw(t, 'th');
-  assert.equal(head().querySelector('.msg-step').textContent, 'explorer · ex', 'nothing active: the last settled step');
-  assert.equal(head().querySelector('.msg-step.is-active'), null);
   noPlanner('settled step');
   im.state = 'ready';
   await draw(t, 'th');

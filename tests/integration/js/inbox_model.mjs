@@ -88,3 +88,11 @@ test('waitLabel shows minutes, hours, days; blank when the start is unknown', ()
   assert.equal(L.waitLabel(1000 - 7300, 1000), '2h');
   assert.equal(L.waitLabel(1000 - 200000, 1000), '2d');
 });
+
+{
+  const { inboxRows: rowsOf } = await import(process.env.STATIC + '/app/lib/inbox.js');
+  const form = { fields: [{ name: 'a', type: 'boolean', label: 'A', fill: 'input', required: true },
+    { name: 'tag', type: 'text', label: 'Tag', fill: 'input', required: true }], values: {} };
+  const [row] = rowsOf({ id: 't9', waiting_on_person: ['h'], items: [{ key: 'h', role: 'human', state: 'waiting', stored: 'open', form }] });
+  assert.deepEqual([row.item, row.todos.map((t) => t.name), row.missing], ['h', ['a'], ['Tag']]);
+}

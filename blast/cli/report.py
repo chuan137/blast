@@ -18,7 +18,7 @@ from ..agents.traits import default_role_traits
 from ..core.common import (
     parse_ref, summary_title,
 )
-from ..core.forms import FormSpec, default_template_for, parse_form_doc
+from ..core.forms import FormSpec, default_template_for, parse_form_doc, answer_fields, todo_fields
 from ..core.items import (
     in_comment_turn,
     DROP,
@@ -35,7 +35,7 @@ from ..core.items import (
 
 
 from .common import CliError, _agent_run, _author, _derive_key, _json_arg, _read_stdin, _refs, _resolve_task, _split_ids, _summary, _tags, _text, _title_goal, _typed_for_a_person, _via
-from .views import _env_item, _item_hint, _roles, _wrote, _wrote_item
+from .views import _checklist_lines, _emit, _env_item, _item_hint, _roles, _wrote, _wrote_item
 
 
 def _check_flow_arg(args) -> None:
@@ -513,13 +513,77 @@ def cmd_ask(args, eng):
     question = (_text(" ".join(args.question)) if args.question else None) or ""
     if not question.strip():
         raise CliError("blast bb ask needs the question for a person")
-    fields = None
-    if getattr(args, "questions", None) is not None:
+    fields: List[Dict[str, Any]] = []
+    for flag, compile_ in (("questions", questions_to_fields), ("todos", todo_fields),
+                           ("output-fields", answer_fields)):
+        raw = getattr(args, flag.replace("-", "_"), None)
+        if raw is None:
+            continue
         try:
-            fields = questions_to_fields(json.loads(_text(args.questions) or ""))
+            fields += compile_(json.loads(_text(raw) or ""))
         except json.JSONDecodeError as e:
-            raise CliError(f"--questions is not valid JSON: {e}")
-    _ask_person(args, eng, tid, key, question, fields)
+            raise CliError(f"--{flag} is not valid JSON: {e}")
+        except ValueError as e:
+            raise CliError(f"--{flag}: {e}")
+    if len({f["name"] for f in fields}) != len(fields):
+        raise CliError("--questions, --todos and --output-fields: ids and names must be unique")
+    _ask_person(args, eng, tid, key, question, fields or None)
+
+
+def cmd_check(args, eng):
+    """A person ticks (or fills) fields of a ``human`` item (``BlackboardMixin.check_human_item``)."""
+    given, _, key = args.item_ref.partition("/")
+    if not given or not key:
+        raise CliError(f"bad item reference {args.item_ref!r}: use <task>/<item>")
+    tid = _resolve_task(eng, given)
+    item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
+    if item is None:
+        raise CliError(f"task {tid} has no item {key!r} (blast bb show {tid} lists the task)")
+    try:
+        schema = {f.name: f for f in item_schema(item, eng.fleet().templates()) or ()}
+    except ItemRejected as e:
+        raise CliError(str(e))
+    patch: Dict[str, Any] = {}
+    for pair in args.pairs:
+        name, sep, value = pair.partition("=")
+        kind = schema[name].type if name in schema else None
+        if kind == "boolean":
+            word = value.strip().lower() if sep else "true"
+            if word not in ("true", "false"):
+                raise CliError(f"{name} is a to-do: write {name}, {name}=true or {name}=false")
+            patch[name] = word == "true"
+            continue
+        if not sep:
+            if kind is not None:
+                raise CliError(f"{name} is no to-do: write {name}=VALUE")
+            value = "true"  # an unknown field: the engine refuses it
+        if kind == "number" and value:
+            try:
+                patch[name] = float(value) if "." in value else int(value)
+                continue
+            except ValueError:
+                pass
+        patch[name] = value
+    res = eng.check_human_item(tid, key, patch, roles=_roles(eng), author=_author(args, "human"))
+    if res["settled"]:
+        _wrote_item(args, eng, tid, res["report_id"], lambda t: _item_hint(t, key))
+        return
+    t = eng.get_blackboard_state()["tasks"][tid]
+    _emit(args, {"task": tid, "item": key, **res},
+          [f"checked {tid}/{key} (still open)"] + _checklist_lines(t, items_of(t["entries"])[key]))
+
+
+def cmd_todo(args, eng):
+    """A person adds one to-do to the task's own checklist (``upsert_human_todos``)."""
+    tid = _resolve_task(eng, args.task)
+    text = (_text(args.text) or "").strip()
+    if not text:
+        raise CliError("blast bb todo needs the to-do's text")
+    todo = {"text": text, **({"cmd": args.todo_cmd} if args.todo_cmd else {})}
+    res = eng.upsert_human_todos(tid, "待办清单", [todo], roles=_roles(eng), author=_author(args, "human"))
+    t = eng.get_blackboard_state()["tasks"][tid]
+    _emit(args, {"task": tid, **res},
+          [f"added {res['fields'][0]} to {tid}/{res['key']}"] + _checklist_lines(t, items_of(t["entries"])[res["key"]]))
 
 
 def _fill_from_artifacts(eng: BlastEngine, tid: str, key: str, form: Dict[str, Any]) -> None:

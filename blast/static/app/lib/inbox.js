@@ -1,6 +1,9 @@
 // "Waiting for you" rules, pure: what needs a person's hand, oldest wait first.
 // Four kinds: a finished task to merge, an open question card, a design document handed in, a blocked item to retry or drop.
 // A task that fits several kinds gets one row per kind. Each row names the card a click should land on (`target`).
+// A question that is a to-do list carries its unticked to-dos (`todos`), ticked from the row itself.
+
+import { checklistModel } from './cards.js';
 
 export const INBOX_KINDS = {
   merge: { label: 'Merge' },
@@ -48,7 +51,10 @@ export function inboxRows(task) {
   const base = { taskId: task.id, number: task.number, task: task.title || task.id };
   (task.waiting_on_person || []).forEach((key) => {
     const it = itemOf(task, key);
+    const list = checklistModel(it);
+    const missing = list ? list.extras.filter((f) => f.required && f.error).map((f) => f.label || f.name) : [];
     rows.push({ ...base, kind: 'ask', key: task.id + ':ask:' + key, title: it.title || key,
+      ...(list ? { item: key, todos: list.rows.filter((r) => !r.checked), missing } : null),
       note: oneLine(it.goal) || 'A question waits for your answer', since: num(it.added_at),
       target: { item: key, selector: '[data-card="' + key + '"]' } });
   });

@@ -5,7 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from ..core import (
     BlastEngine,
@@ -14,7 +14,7 @@ from ..core import (
 )
 from . import style
 from ..agents.prompting import (
-    ref_text, summary_lines,
+    ref_text, summary_lines, value_text,
 )
 from ..agents.runs import running_keys
 from ..agents.traits import AVAILABLE_ROLES_ENV, default_role_traits
@@ -27,8 +27,11 @@ from ..core.items import (
     RoleTraits,
     drained_waiting,
     is_director_item,
+    ItemRejected,
+    folded,
     held,
     idle,
+    item_schema,
     item_state,
     items_of,
     over_budget,
@@ -328,6 +331,34 @@ def _ltm_scope(eng: BlastEngine, scope: Optional[str], repo: Optional[str]) -> A
         return explicit_repo
     proj_repo: Any = p.repos if len(p.repos) > 1 else p.repo
     return explicit_repo if repo is not None else proj_repo
+
+
+def _checklist_lines(t: Dict[str, Any], item: Item, templates: Optional[Mapping[str, Any]] = None) -> List[str]:
+    """A ``human`` item's checklist as ``[x]`` / ``[ ]`` lines with each to-do's notes and command, then
+    the values it asks for and how to tick; [] for an item without a boolean field."""
+    if item.role != HUMAN_ROLE:
+        return []
+    try:
+        schema = [f for f in item_schema(item, templates) or () if f.fill == "input" and f.type != "role"]
+    except ItemRejected:
+        return []
+    if not any(f.type == "boolean" for f in schema):
+        return []
+    state = folded(t).get(item.key) or {}
+    values = state.get("form_values") or {}
+    out = []
+    for f in schema:
+        v = values.get(f.name, f.value)
+        extra = "" if f.required else ", optional"
+        if f.type == "boolean":
+            out.append(f"  {'[x]' if v is True else '[ ]'} {f.label or f.name}  ({f.name}{extra})")
+            out += [f"      {line}" for line in f.background.split("\n") if line and not line.startswith("```")]
+        else:
+            shown = "(unset)" if v in (None, "", []) else value_text(v)
+            out.append(f"  {f.name}{extra}: {shown}")
+    if state.get("state") == "open":
+        out.append(f"  tick: blast bb check {t['task']}/{item.key} FIELD  (a value: FIELD=VALUE)")
+    return out
 
 
 def _emit(args: argparse.Namespace, payload: Dict[str, Any], lines: List[str]) -> None:

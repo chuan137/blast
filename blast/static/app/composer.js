@@ -14,7 +14,7 @@
 //   status        { tone, text }: a line above the box (a question's state); Start fresh and Open session
 //                 sit on its right as icon buttons whose label shows on hover
 //   lead          nodes at the footer's left, after the triggers
-//   trail         nodes in the footer's right group, before the buttons (the Task Composer's play/pause)
+//   trail         nodes in the footer's right group, before the buttons (the Buddy dock's play/pause)
 //   placeholder, compact (one line: Enter sends), disabled, note (a line under the box), autoFocus,
 //   onEscape      Esc in the box (with no completion list open) calls this instead of leaving the box
 import { useState, useRef, useEffect } from 'preact/hooks';
@@ -97,7 +97,7 @@ export function Composer({ lead, trail, target, requireTarget, onPickTarget, onP
     }
     const btn = (buttons || []).find((b) => b.act === act);
     if (btn && btn.confirm && !confirmed) { setArmed({ key: draftKey, act: act }); return; }
-    const prefix = ctxList.map((c) => '@' + c.key).filter((tok) => !value.includes(tok)).join(' ');
+    const prefix = ctxList.map((c) => c.token || '@' + c.key).filter((tok) => !value.includes(tok)).join(' ');
     const fullText = prefix ? (value ? prefix + ' ' + value : prefix) : value;
     const out = onAction(act, act === 'session' ? '' : composeText(fullText, quote));
     const done = (ok) => {
@@ -196,16 +196,4 @@ export function Composer({ lead, trail, target, requireTarget, onPickTarget, onP
       })}
     </div>
   </div>`;
-}
-
-// The docked Task Composer (#item-dock on the Main Timeline): the box that messages the planner
-// and the play/pause drive control in its footer. model: lib/thread.js taskDockModel.
-export function TaskDock({ model, onDrive, ...composer }) {
-  const status = html`<span class="cmp-drive-s">${model.status}</span>`;   // inside the bar when there is no box
-  const drive = model.drive.map((d) => html`<button type="button" key=${d.act} data-act=${d.act} class=${cx('cmp-btn', d.kind === 'primary' ? 'is-primary' : 'is-ghost')}
-      onClick=${() => onDrive(d.change)}>${d.label}</button>`);
-  // no box to type in: the state on the left, its one control on the right
-  if (!model.input) return html`<div class="cmp cmp-drive-only">${status}<span class="cmp-gap"></span>${drive}</div>`;
-  // the box: pure message composer (task lifecycle controls live in the top task bar)
-  return html`<${Composer} ...${composer} status=${model.status ? { tone: 'dock', text: model.status } : null} buttons=${model.buttons} placeholder=${model.placeholder} />`;
 }

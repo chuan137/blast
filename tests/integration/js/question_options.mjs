@@ -30,9 +30,8 @@ assert.equal(radios.find(r => r.checked).value, 'fill_gaps', 'the recommended op
 const other = card.querySelector('input[name="env_other"]');
 assert.ok(other, 'an Other free-text input');
 
-// click an option: the body carries it
+// a single-choice card: one click on an option submits it
 await click(card.querySelector('input[value="override"]'));
-await click(card.querySelector('.qc-submit'));
 assert.deepEqual(sent.pop(), ['q', { form: { env: 'override' }, summary: 'env: override' }]);
 
 // Other chosen with no text blocks Submit; the text is then the answer

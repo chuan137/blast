@@ -73,7 +73,7 @@ await tick();
 assert.match(c.textContent, /demo\/project.json.*overrides defaults from.*settings.json/);
 assert.doesNotMatch(c.textContent, /Global defaults|Codex rates|Server \(read-only\)/);
 assert.deepEqual([...c.querySelectorAll('thead th')].map(th => th.textContent), ['Role', 'Model', 'Effort']);
-assert.equal(c.querySelectorAll('tbody tr').length, 6);
+assert.equal(c.querySelectorAll('tbody tr').length, 7);
 assert.deepEqual([...select(language).options].map(o => o.text), ['Global default (English)', '中文', 'English']);
 assert.deepEqual([...select(effort).options].map(o => o.text), ['Global default (medium)', 'low', 'medium', 'high']);
 const groups = node => [...node.querySelectorAll('optgroup')].map(g => [g.label, [...g.querySelectorAll('option')].map(o => o.value)]);

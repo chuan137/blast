@@ -23,6 +23,8 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..] [--group G]
     blast bb drop     [TASK] KEY.. --summary TITLE [--point ..]  cancel items and their dependants
     blast bb retry    [TASK] KEY                           run a blocked item again
+    blast bb check    TASK/KEY FIELD[=VALUE]..             tick a checklist; the last required field reports it
+    blast bb todo     TASK TEXT [--cmd CMD]                add a to-do to the task's own checklist
     blast set         [TASK] [--run running|paused|draft] [--director planner|chair|none] [--tier trivial|standard|complex] [--max-cost USD] [--max-attempts N]
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
     blast bb checkpoint [TASK] --summary TITLE [--point ...]
@@ -93,7 +95,7 @@ from .views import _env_item, _on_person, next_step  # noqa: F401  (_on_person r
 # An agent the scheduler runs ($BLAST_ITEM set) changes the plan only through its REPORT, so only
 # a director decides what runs next and when the task ends.
 PEOPLE_COMMANDS = ("add", "settle", "reject", "reply", "drop", "retry",
-                   "resolve", "merged")
+                   "resolve", "merged", "check", "todo")
 
 
 def _refuse_in_item_run(args) -> None:

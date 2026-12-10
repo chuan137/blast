@@ -443,11 +443,15 @@ def _entries(task: Mapping[str, Any]) -> Entries:
 
 def items_of(entries: Entries) -> Dict[str, Item]:
     """The items on the board by key, in board order. The first ITEM of a key wins:
-    ``validate_add`` never lets a later one differ."""
+    ``validate_add`` never lets a later one differ. Only an ITEM marked ``revises`` (a to-do list
+    that grew, ``upsert_human_todos``) replaces its form."""
     out: Dict[str, Item] = {}
     for rec in entries:
-        if rec.get("action") == ITEM and isinstance(rec.get("key"), str) and rec["key"] not in out:
-            out[rec["key"]] = Item.from_record(rec)
+        if rec.get("action") == ITEM and isinstance(rec.get("key"), str):
+            if rec["key"] not in out:
+                out[rec["key"]] = Item.from_record(rec)
+            elif rec.get("revises"):
+                out[rec["key"]] = replace(out[rec["key"]], form=rec.get("form"))
     return out
 
 
@@ -904,6 +908,8 @@ def _fold_into(items: Dict[str, ItemFields], rec: Mapping[str, Any],
     act = rec.get("action")
     if act == ITEM and isinstance(rec.get("key"), str) and rec["key"] not in items:
         items[rec["key"]] = Item.from_record(rec).to_state()
+    elif act == ITEM and rec.get("revises") and rec.get("key") in items:
+        items[rec["key"]]["form"] = rec.get("form")
     elif act == ITEM_UPDATED and rec.get("item") in items and isinstance(rec.get("changes"), dict):
         changes = rec["changes"]
         if causes is not None and "yielding" not in changes:
@@ -1259,7 +1265,8 @@ def unpatched(entries: Entries, *, director_roles: Iterable[str] = DIRECTOR_ROLE
 class Replay:
     """The stored state of a board's items as the transition table gives it: ``add`` applies
     ``next_state`` to each record, as the write paths do when they append it. The table's guard is
-    off (the records are on the board) and ITEM_UPDATED records are not read. ``items`` is what
+    off (the records are on the board). Of the ITEM_UPDATED records only those without a ``cause`` are
+    read: a person's ticks (``check_human_item``), which no message stands behind. ``items`` is what
     ``fold`` would give had every record got its patch; ``patches`` are those patches (``cause``,
     ``item``, ``changes``)."""
 
@@ -1277,6 +1284,8 @@ class Replay:
     def add(self, rec: Mapping[str, Any]) -> None:
         act = rec.get("action")
         if act == ITEM_UPDATED:
+            if not rec.get("cause") and rec.get("item") in self.items:
+                _merge(self.items[rec["item"]], rec.get("changes") or {})
             return
         if act == AGENT_STARTED:
             self.starts[rec.get("id")] = rec

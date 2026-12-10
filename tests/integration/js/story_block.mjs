@@ -31,25 +31,14 @@ const click = (el) => el.dispatchEvent(new dom.window.MouseEvent('click', { bubb
 
 // criterion 3: an open human item with a form is one inline card in the story block
 let sb = await draw(task, 'q');
-assert.match(sb.querySelector('.msg-chip.is-ask').textContent, /asks you/);
-assert.match(sb.querySelector('.msg-title').textContent, /Which port\?/);
-const card = sb.querySelector('.qc[data-card="q"]');
+assert.equal(sb, null, 'an open question is not a message: no avatar, name or chips');
+const card = c.querySelector('.qc-solo[data-eid="item:q"] .qc[data-card="q"]');
 assert.ok(card, 'the form card is drawn on the main timeline');
-assert.equal(card.querySelector('.qc-goal'), null, 'no duplicate goal line');
+assert.equal(card.querySelector('.qc-goal').textContent, 'Which port?', 'the standalone card states its question');
 assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-drop') && card.querySelector('.qc-foot .qc-discuss'), '[Submit], [Drop], and [Discuss]');
-assert.match(sb.getAttribute('style') || '', /--hue:/, 'StoryBlock sets --hue from the asking role for the card highlight');
-assert.match(sb.querySelector('.msg-replies .msg-reply-count').textContent, /2 messages/, 'the replies bar uses itemThread.messageCount');
 assert.equal(model(task, 'q').thread.label, '2 messages');
 assert.equal(L.itemThread(task, 'q').messageCount, 2);
 
-// the title opens the item's thread
-click(sb.querySelector('.msg-title'));
-assert.deepEqual(calls.pop(), ['open', 'q', undefined]);
-// the whole row opens it too, once: a click on the body, none on a control
-click(sb.querySelector('.msg-main'));
-assert.deepEqual(calls.splice(0), [['open', 'q', undefined]], 'the row opens the thread');
-click(sb.querySelector('.msg-title'));
-assert.equal(calls.splice(0).length, 1, 'the title click is not counted twice');
 // [Discuss] opens the thread and focuses its composer
 click(card.querySelector('.qc-discuss'));
 assert.deepEqual(calls.pop(), ['open', 'q', { focus: true }]);
@@ -175,27 +164,27 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(rev.querySelector('.msg-embedded'), null, 'a question card is not embedded in the top-level ancestor');
   assert.equal(rev.querySelector('.qc'), null);
   assert.ok(askIcon(rev).classList.contains('is-open'));
-  assert.match(askIcon(rev).textContent, /asks you/);
+  assert.match(askIcon(rev).textContent, /Use port 8080\?/);
   calls.length = 0;
   click(askIcon(rev));
   assert.deepEqual(calls, [['open', 'review/verify', { child: 'review/verify/ask' }]], 'the icon jumps to the direct parent thread');
-  // answered: a quiet icon
+  // answered: the main line drops the hint
   const yproc = JSON.parse(JSON.stringify(ytask));
   delete yproc._threadCounts;
   const procAsk = yproc.items.find(i => i.key === 'review/verify/ask');
   procAsk.state = 'done'; procAsk.stored = 'done'; procAsk.waits_for = null; procAsk.form.values = { port: '8080', answer: 'yes' };
   yproc.turns[0].entries.push({ id: 't44.5', seq: 5, timestamp: 1045, kind: 'msg', action: 'REPORT', author: 'human', item: 'review/verify/ask', summary: { title: 'answer: yes', points: [] } });
   const revProc = await draw(yproc, 'review');
-  assert.ok(askIcon(revProc).classList.contains('is-answered'));
+  assert.equal(askIcon(revProc), null);
   assert.equal(revProc.querySelector('.msg-embedded'), null);
   assert.equal(revProc.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer working…');
-  // a card the person dropped ("not now") is a closed icon and stays in its subthread; a director's own DROP of a stale card leaves neither
+  // a card the person dropped ("not now") leaves no hint and stays in its subthread; a director's own DROP of a stale card leaves neither
   const ydrop = JSON.parse(JSON.stringify(ytask));
   delete ydrop._threadCounts;
   const dropAsk = ydrop.items.find(i => i.key === 'review/verify/ask');
   dropAsk.state = 'dropped'; dropAsk.stored = 'dropped'; dropAsk.waits_for = null;
   ydrop.turns[0].entries.push({ id: 't44.6', seq: 6, timestamp: 1045, kind: 'msg', action: 'DROP', author: 'human', keys: ['review/verify/ask'], summary: { title: 'not now', points: [] } });
-  assert.ok(askIcon(await draw(ydrop, 'review')).classList.contains('is-closed'));
+  assert.equal(askIcon(await draw(ydrop, 'review')), null);
   const inThread = (t) => L.itemThread(t, 'review/verify').discussionBlocks.filter(b => b.kind === 'child').map(b => b.item.key);
   assert.deepEqual(inThread(ydrop), ['review/verify/ask']);
   const dc = document.createElement('div'); document.body.appendChild(dc);
@@ -226,7 +215,8 @@ assert.equal(sb.querySelector('.msg-diff'), null);
       turns: [{ entries: [JSON.parse(JSON.stringify(ytask.turns[0].entries[3]))] }],
       items: [{ key: 'planner', title: 'Plan', role: 'planner', state: 'waiting', after: [] }, ask] };
     assert.deepEqual(model(top, ask.key).asks, []);
-    assert.ok((await draw(top, ask.key)).querySelector('.qc[data-card="review/verify/ask"]'), 'top-level question keeps its card');
+    await draw(top, ask.key);
+    assert.ok(c.querySelector('.qc-solo .qc[data-card="review/verify/ask"]'), 'top-level question keeps its card');
   }
   // inside the parent worker's subthread, a settled/declined human child also shows no duplicate processing line above RunningOut
   const vTask = {
@@ -253,7 +243,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(ic.querySelectorAll('.msg-wait').length, 1, 'only the parent item RunningOut renders working…');
   assert.match(ic.querySelector('.is-output.is-running .msg-wait').textContent, /working…/);
   ui.clear(ic);
-  // once the ancestors finish, the answered icon stays and the card is read in the subthread
+  // once the ancestors finish, the card is still read in the subthread and the main line has no hint
   const ydone = JSON.parse(JSON.stringify(ytask));
   delete ydone._threadCounts;
   const askIt = ydone.items.find(i => i.key === 'review/verify/ask');
@@ -261,7 +251,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   ydone.items.find(i => i.key === 'review/verify').state = 'done';
   ydone.items.find(i => i.key === 'review').state = 'done';
   const revDone = await draw(ydone, 'review');
-  assert.ok(askIcon(revDone).classList.contains('is-answered'), 'the answered icon outlives its ancestors');
+  assert.equal(askIcon(revDone), null);
   assert.equal(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note'), null, 'no working note once child is done');
   // the count is the branch's cards: the answered question (neither step wrote a report in this fixture)
   assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 message/);
@@ -389,7 +379,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.match(el.querySelector('.msg-wait').textContent, /thinking…/);
   assert.match(el.querySelector('.msg-stats').textContent, /opus-4-6/);
 }
-// a role-less container on the main timeline: branch icon + title + its step, never the planner; the planner's
+// a role-less container on the main timeline: branch icon + title + its branch key, never the planner; the planner's
 // own report keeps the planner's mark
 {
   const ct = { id: 'tc', run: 'running', events: [], runs: [], items: [
@@ -404,19 +394,16 @@ assert.equal(sb.querySelector('.msg-diff'), null);
     const m = L.renderStoryBlock(ct, { it: ct.items[1], entries: [], runs: [] }).model;
     ui.renderStream(c, { taskId: 'tc', blocks: [{ key: 'th', kind: 'story', model: m }], emptyHtml: '', ctx }); await tick();
     const el = c.querySelector('.msg.is-item');
-    assert.equal(el.querySelector('.msg-name').textContent, 'th');
+    assert.equal(el.querySelector('.msg-id').textContent, 'th');
     assert.equal(el.querySelector('.msg-main > .msg-title').textContent, 'Fix the pipeline', 'no takeaway: the title is the main line');
     assert.ok(el.querySelector('.msg-avatar svg'), 'branch icon');
     assert.doesNotMatch(el.querySelector('.msg-head').textContent + el.querySelector('.msg-avatar').title, /planner/);
     assert.equal(el.querySelectorAll('.msg-title').length, 1);
-    return el.querySelector('.msg-step');
+    assert.equal(el.querySelector('.msg-step'), null, 'no step tag on a container');
   };
-  assert.equal((await drawRoot()).textContent, 'explorer · s1');
-  ct.items[2].state = 'done'; ct.items[3].state = 'running';
-  assert.equal((await drawRoot()).textContent, 'implementer · s2', 'the label follows the active step');
-  ct.items[3].state = 'done'; ct.items[1].state = 'done';
-  const done = await drawRoot();
-  assert.equal(done.textContent, 'done', 'all done, no step record');
+  await drawRoot();
+  ct.items[3].state = 'done'; ct.items[1].state = 'done'; ct.items[2].state = 'done';
+  await drawRoot();
   const reply = L.storyItems(ct).past.find((x) => x.kind === 'planner-reply');
   const out = L.renderMessage(reply.e, false);
   assert.equal(out.model ? out.model.speaker.name : out.speaker.name, 'planner', "the planner's own report keeps its mark");

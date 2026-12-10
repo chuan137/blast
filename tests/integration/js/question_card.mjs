@@ -27,14 +27,13 @@ const type = async (el, value) => { el.value = value; el.dispatchEvent(new dom.w
 await draw();
 const card = c.querySelector('.qc[data-card="q"]');
 assert.ok(card, 'an open human item with a form is one card');
-assert.equal(card.querySelector('.qc-goal'), null, 'the enclosing card shows the title: no second goal line');
+assert.equal(card.querySelector('.qc-goal').textContent, 'Which port?', 'a standalone card states its question');
 assert.match(c.querySelector('.msg.is-root .msg-title').textContent, /Which port\?/);
-const outOpen = card.closest('.msg.is-output.is-open');
-assert.ok(outOpen, 'after discussion finishes, the form card renders as a .msg.is-output.is-open Deliverable');
+const outOpen = card.closest('.qc-solo');
+assert.ok(outOpen, 'after discussion finishes, the form card renders as a standalone .qc-solo card');
 assert.equal(c.querySelector('.msg.is-root .qc'), null, 'the form card is no longer pinned inside the top Brief');
 assert.ok(c.querySelector('.th-convo .msg-divider').compareDocumentPosition(outOpen) & 4, 'the open card sits below the discussion divider');
 assert.ok(c.querySelector('.th-convo .msg.is-comment').compareDocumentPosition(outOpen) & 4, 'the open card sits at the bottom of the discussion timeline');
-assert.match(outOpen.getAttribute('style') || '', /--out-hue:/, 'card style echoes the asking item hue');
 assert.equal(card.querySelector('.qc-discuss'), null, 'in its own thread there is no Discuss');
 assert.ok(card.querySelector('.qc-drop'), 'Drop button is offered on the card');
 assert.equal(card.querySelector('.qc-decline'), null, 'there is no Decline any more');
@@ -94,7 +93,7 @@ assert.deepEqual(sent, [['q', { form: { proto: 'tcp', port: 8080, doc: 'docs/por
   assert.equal(c.querySelector('.qc'), null, 'form card is hidden while a comment awaits the agent');
   task.turns[0].entries = savedEntries;
   await draw();
-  assert.ok(c.querySelector('.th-convo .msg.is-output.is-open .qc'), 'form card returns at bottom once comment turn is done');
+  assert.ok(c.querySelector('.th-convo .qc-solo .qc'), 'form card returns at bottom once comment turn is done');
 }
 
 // a pure question has no fields: the note box is the answer, required; the agent's proposal prefills it
@@ -119,13 +118,8 @@ await draw();
 sent.length = 0;
 const appr = c.querySelector('.qc[data-card="q"]');
 appr.querySelector('input[type=radio][value="yes"]').dispatchEvent(new dom.window.Event('click', { bubbles: true }));
-appr.querySelector('input[type=radio][value="yes"]').dispatchEvent(new dom.window.Event('change', { bubbles: true }));
 await tick();
-await type(c.querySelector('.qc textarea[name="summary"]'), '');
-assert.ok(!c.querySelector('.qc-submit').disabled, 'an empty note does not block an approval');
-c.querySelector('.qc-submit').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-await tick();
-assert.deepEqual(sent, [['q', { form: { approved: 'yes' }, summary: 'approved: yes' }]]);
+assert.deepEqual(sent, [['q', { form: { approved: 'yes' }, summary: 'approved: yes' }]], 'a lone choice is confirmed by one click, with no note');
 q0.form.fields = saved;
 
 // once the item is done the interactive form card is gone: its Deliverable renders settled Q&A showing ONLY the

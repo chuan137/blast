@@ -8,6 +8,7 @@ import { Icon } from './icons.js';
 import { DaySep, Message, EventRow } from './blocks.js';
 import { StoryBlock, AgentCard } from './story.js';
 import { NeedsYou } from './right-timeline.js';
+import { BuddyTurn, BuddyPending } from './buddy-workspace.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const STATUS_MARK = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' };
@@ -218,7 +219,8 @@ function NeedsBlock({ model, ctx }) {
 }
 
 const KINDS = { sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, card: AgentCard,
-  needs: NeedsBlock, changes: ChangesCard };
+  needs: NeedsBlock, changes: ChangesCard,
+  buddy: BuddyTurn, 'buddy-pending': BuddyPending };
 
 export function Stream({ blocks, taskId, emptyHtml, ctx }) {
   if (!blocks.length) return html`<${Block} key="empty" html=${emptyHtml} />`;

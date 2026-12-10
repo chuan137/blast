@@ -25,6 +25,8 @@ from ..core.common import (
 from ..core.forms import type_label
 from ..core.runs import pair_runs
 from ..core.items import (
+    folded,
+    HUMAN_ROLE,
     DEFAULT_HARNESS_AUTHOR,
     Item,
     ItemRejected,
@@ -43,7 +45,7 @@ from ..core.items import (
 
 from .common import CliError, _flag, _is_open, _label, _resolve_task, _tags
 from . import views
-from .views import STATE_ORDER, _directs, _drained_waiting, _entry_body, _entry_line, _env_item, _handler_acts, _handler_word, _item_states, _last_hold, _last_of, _ltm_scope, _next_label, _on_person, _result_line, _started, _state_counts, _task_tags, _waits_for, _warn_unserved, next_step
+from .views import STATE_ORDER, _checklist_lines, _directs, _drained_waiting, _entry_body, _entry_line, _env_item, _handler_acts, _handler_word, _item_states, _last_hold, _last_of, _ltm_scope, _next_label, _on_person, _result_line, _started, _state_counts, _task_tags, _waits_for, _warn_unserved, next_step
 
 
 def cmd_ls(args, eng: BlastEngine) -> None:
@@ -460,6 +462,9 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         out += [""] + _blocked_lines(t, key)
     if fields:
         out += ["", "fields:"] + _field_lines(fields)
+    checklist = _checklist_lines(t, item, templates)
+    if checklist:
+        out += ["", "checklist:"] + checklist
     dl = diff_line(step_gits(t["entries"]).get(key))
     if records or dl:
         out += ["", "activity:"]
@@ -499,10 +504,11 @@ def _item_fields(t: Dict[str, Any], item: Item, templates: Optional[Mapping[str,
     except ItemRejected:
         return []
     reported = item_result(t, item.key)["form"]
+    ticked = (folded(t).get(item.key) or {}).get("form_values") or {} if item.role == HUMAN_ROLE else {}
     out = []
     for f in schema or ():
         output = f.fill == "output"
-        value = reported.get(f.name) if output else f.value
+        value = reported.get(f.name) if output else ticked.get(f.name, f.value)
         if value in ("", [], {}):
             value = None
         if output and value is None and f.value not in (None, "", []):
@@ -642,6 +648,8 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
         if notes:
             lines[-1] += style.paint(f"  ({'; '.join(notes)})", "yellow")
         out.extend(lines)
+        out += [" " * (rw + 2 + sw + 2) + line
+                for line in _checklist_lines(t, items_of(t["entries"])[it["key"]])]
         dl = diff_line(gits.get(it["key"]))
         after_own = True   # the last line printed is the item's or its own run's
         for row, e in zip(rows[it["key"]], own[it["key"]] if stream is not None else [None] * len(rows[it["key"]])):

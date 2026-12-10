@@ -78,6 +78,13 @@ Optional: `cause`, the id of the record that caused the change (in the same appe
 
 `changes` holds only the fields that changed. A field set to `null` is cleared.
 
+One patch has no `cause`: a person's tick on a `human` checklist (`check_human_item`,
+[buddy-ui.md](buddy-ui.md) §3.1) writes `form_values` with no message behind it. Replaying the
+table applies these cause-less patches as they are.
+
+A to-do list that grows (`upsert_human_todos`) appends an ITEM of the same key marked `revises`,
+which replaces the item's `form` and nothing else.
+
 Patches are not part of a task's record stream: `_load_blackboard` puts them in the task's
 `patches`, not in `entries` / `events`, and the dashboard's replay leaves them out of the `events`
 it sends. So `bb show --all`, the thread, the timeline and every reader of `entries` are unchanged.

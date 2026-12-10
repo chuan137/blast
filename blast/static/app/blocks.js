@@ -17,8 +17,8 @@ export function runTools({ quoteKey, askKey, replyKey, promptRef, promptTitle, s
   if (quoteKey && ctx && ctx.mentionItem) {
     tools.push({ icon: 'quote', title: 'Quote @' + quoteKey + ' as context', act: 'quote', onClick: () => ctx.mentionItem(quoteKey) });
   }
-  if (askKey && ctx && ctx.openSide) {
-    tools.push({ icon: 'help', title: 'Ask a side question about @' + askKey, act: 'side', onClick: () => ctx.openSide({ kind: 'item', item: askKey }) });
+  if (askKey && ctx && ctx.askBuddy) {
+    tools.push({ icon: 'help', title: 'Ask Buddy about @' + askKey, act: 'ask-buddy', onClick: () => ctx.askBuddy({ kind: 'item', item: askKey }) });
   }
   if (replyKey && ctx && ctx.replyTo) {
     tools.push({ icon: 'at', title: 'Reply to @' + replyKey, act: 'reply-to', onClick: () => ctx.replyTo(replyKey) });

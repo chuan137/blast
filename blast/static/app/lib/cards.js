@@ -1,11 +1,11 @@
 // The form card of a `role: human` work item (docs/design/work-item-forms.md §3.4): every open item a
-// person fills is one card whose fields come from the item's form schema (4 field types: text, choice,
-// number, ref). Pure functions of the server's item (`form.fields`, `form.values`) and the person's
+// person fills is one card whose fields come from the item's form schema (field types: text, choice,
+// number, ref; boolean fields make the card a checklist). Pure functions of the server's item (`form.fields`, `form.values`) and the person's
 // edits; the component (question-card.js) only draws the model and posts `submitBody`.
 
 import { isEmpty, isHumanInputField } from './fields.js';
 
-export const FIELD_TYPES = ['text', 'choice', 'number', 'ref'];
+export const FIELD_TYPES = ['text', 'choice', 'number', 'ref', 'boolean'];
 
 // An item that takes a card: a human item with a form (a pure question has zero fields), still open (or
 // submitted: shown read-only).
@@ -97,4 +97,69 @@ export function submitBody(model) {
   if (!summary) summary = Object.keys(form).map(function(k) { return k + ': ' + [].concat(form[k]).join(', '); }).join('; ');
   if (!summary) return null;
   return { form: form, summary: summary };
+}
+
+// ---- Checklist cards (docs/design/buddy-ui.md §3.1): a card with boolean fields. A tick is stored at once
+// (POST /api/items/check); the server writes the REPORT when the last required field is met.
+
+const inputFields = function(item) { return ((item.form && item.form.fields) || []).filter(isHumanInputField); };
+
+export function isChecklist(item) {
+  return hasCard(item) && inputFields(item).some(function(f) { return f.type === 'boolean'; });
+}
+
+// A to-do's background (forms.todo_fields): notes in Markdown, a command as a fenced block or a line of inline
+// code. The commands come out on their own so each gets a Copy button.
+export function splitCommands(background) {
+  const cmds = [];
+  const notes = String(background || '')
+    .replace(/```[\w-]*\n([\s\S]*?)\n?```/g, function(_, code) { cmds.push(code); return ''; })
+    .split('\n')
+    .filter(function(line) {
+      const m = /^\s*`([^`]+)`\s*$/.exec(line);
+      if (m) cmds.push(m[1]);
+      return !m;
+    }).join('\n').trim();
+  return { notes: notes, cmds: cmds };
+}
+
+// { open, goal, rows: [{ name, label, notes, cmds, required, checked }], extras: [{ ...field, value, error,
+// editable }], done, total, manual }. `ticks`: values sent but not yet read back; `edits`: typed, not sent.
+// `manual`: nothing is required, so ticking never settles the card and it keeps a Submit.
+export function checklistModel(item, edits, ticks) {
+  if (!isChecklist(item)) return null;
+  edits = edits || {};
+  const stored = Object.assign({}, (item.form && item.form.values) || {}, ticks || {});
+  const rows = [], extras = [];
+  let required = false;
+  inputFields(item).forEach(function(f) {
+    if (f.required) required = true;
+    if (f.type === 'boolean') {
+      const bg = splitCommands(f.background);
+      rows.push({ name: f.name, label: f.label || f.name, notes: bg.notes, cmds: bg.cmds, required: !!f.required,
+        checked: (stored[f.name] !== undefined ? stored[f.name] : f.value) === true });
+      return;
+    }
+    const value = Object.prototype.hasOwnProperty.call(edits, f.name) ? edits[f.name]
+      : !isEmpty(stored[f.name]) ? stored[f.name] : f.value !== undefined && f.value !== null ? f.value : '';
+    extras.push(Object.assign({}, f, { value: value, editable: item.state !== 'done' && !f.locked, error: fieldError(f, value) }));
+  });
+  return { open: item.state !== 'done', goal: item.goal || item.title || item.key, rows: rows, extras: extras,
+    done: rows.filter(function(r) { return r.checked; }).length, total: rows.length, manual: !required };
+}
+
+// The Submit body of a `manual` checklist, or null when nothing is ticked or filled or a value is invalid
+export function checklistSubmitBody(model) {
+  if (!model || !model.open || model.extras.some(function(f) { return f.error; })) return null;
+  const form = formValues({ fields: model.extras });
+  model.rows.forEach(function(r) { if (r.checked) form[r.name] = true; });
+  if (!Object.keys(form).length) return null;
+  const first = model.rows.find(function(r) { return r.checked; });
+  return { form: form, summary: model.done + '/' + model.total + ' to-dos done' + (first ? ': ' + first.label : '') };
+}
+
+// A decision card one click settles: its only input is a single-pick choice
+export function quickChoice(model) {
+  const f = model && model.fields.length === 1 ? model.fields[0] : null;
+  return f && f.type === 'choice' && !f.multi && f.editable ? f : null;
 }

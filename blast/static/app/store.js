@@ -96,3 +96,4 @@ export const notes = keyed('');           // composer draft key -> a line under 
 export const quotes = keyed(null);        // composer draft key -> { source, lines, text } quoted into the reply
 export const contexts = keyed([]);        // composer draft key -> [{ key, title }] items attached as context
 export const forms = keyed(null);         // item id -> { name: value } a person edited in the item's form card
+export const ticks = keyed(null);         // item id -> { name: value } sent to /api/items/check, not yet read back

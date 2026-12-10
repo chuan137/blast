@@ -101,7 +101,7 @@ def check_board(path: Path) -> List[str]:
     d_roles = _board_director_roles(path)
     out: List[str] = []
     for tid, records in read_tasks(path).items():
-        patches = [r for r in records if r.get("action") == ITEM_UPDATED]
+        patches = [r for r in records if r.get("action") == ITEM_UPDATED and r.get("cause")]  # no cause: a person's ticks
         if not patches:
             continue
         out += [f"{tid}: {rec.get('action')} {rec.get('id')} changed item {key!r} and wrote no patch"

@@ -137,6 +137,7 @@ def _run_server_main(tmp_path, monkeypatch, env_value):
             self.scheduler = None
             self.pipeline = None
             self.next_engine = None
+            self.buddy = server_mod.buddy.BuddyRunner(home)
 
         def serve_forever(self):
             raise KeyboardInterrupt
