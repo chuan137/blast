@@ -1205,13 +1205,40 @@ def test_a_comment_turn_may_not_report_or_use_the_peoples_commands(run, engine, 
                  ("bb", "report", "--blocked", "no")):
         code, _, err = run(*argv, item="a")
         assert code == 3 and "comment turn" in err
-    for argv in (("bb", "reply", "t1/a", "--summary", "x"), ("bb", "settle", "t1/a", "--note", "B"),
-                 ("bb", "drop", "t1", "a", "--reason", "x")):
+    for argv in (("bb", "reply", "t1/a", "--summary", "x"), ("bb", "drop", "t1", "a", "--reason", "x")):
         code, _, err = run(*argv)                                     # even without $BLAST_ITEM
         assert code == 3 and "comment turn" in err
     assert len(_entries(engine)) == before
     code, out, err = run("bb", "show", "t1", "--item", "a")
     assert code == 0, err
+
+
+def test_report_decline_closes_a_human_item_as_declined(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"), Item("q", "Which one?", "human"),
+                Item("r", "And this?", "human"))
+    before = len(_entries(engine))
+    code, _, err = run("bb", "report", "t1", "--item", "a", "--decline")
+    assert code == 3 and "may be declined" in err
+    code, _, err = run("bb", "report", "t1", "--item", "q", "--decline", item="a")  # an item run
+    assert code == 3 and "for people" in err
+    code, _, err = run("bb", "report", "t1", "--item", "q", "--decline", "--blocked", "no")
+    assert code == 2 and "--decline and --blocked" in err
+    assert len(_entries(engine)) == before
+
+    code, _, err = run("bb", "report", "t1", "--item", "q", "--decline")
+    assert code == 0, err
+    rep = [e for e in _entries(engine) if e.get("action") == "REPORT" and e.get("item") == "q"][-1]
+    assert rep["declined"] and rep["author"] == "human" and rep["summary"]["title"] == "Declined"
+    code, _, err = run("bb", "report", "t1", "--item", "r", "--decline", "--summary", "Not now.")
+    assert code == 0, err
+    rep = [e for e in _entries(engine) if e.get("action") == "REPORT" and e.get("item") == "r"][-1]
+    assert rep["declined"] and rep["summary"]["title"] == "Not now."
+
+
+def test_bb_settle_is_gone(run, capsys):
+    with pytest.raises(SystemExit) as e:
+        run("bb", "settle", "t1/q", "--note", "B")
+    assert e.value.code == 2
 
 
 def _start(engine, key, role="explorer"):

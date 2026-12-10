@@ -566,6 +566,11 @@ def cmd_report(args, eng):
     if in_comment_turn():
         raise CliError("blast bb report is refused in a comment turn ($BLAST_TURN=comment): it answers in its "
                        "final message and writes nothing to the board; only a person resolves the thread", code=3)
+    if args.decline and os.environ.get("BLAST_ITEM"):
+        raise CliError(f"blast bb report --decline is for people: an item run ($BLAST_ITEM={os.environ['BLAST_ITEM']}) "
+                       f"may not decline a question", code=3)
+    if args.decline and args.blocked is not None:
+        raise CliError("--decline and --blocked do not go together")
     if not key:
         raise CliError("blast bb report ends a work item: pass --item KEY (an item run has it in $BLAST_ITEM)")
     if os.environ.get("BLAST_ITEM") == key:  # an agent's run: a question's comment turn only talks
@@ -593,6 +598,8 @@ def cmd_report(args, eng):
     doc_summary = doc.pop("summary", None)
     form = {**doc, **given}
     text = _text(args.summary) if args.summary is not None else doc_summary
+    if args.decline and not (text or "").strip():
+        text = "Declined"
     if not (text or "").strip():
         raise CliError("blast bb report needs --summary TITLE or a <summary> section of --form - (or --blocked REASON when the item cannot be met)")
     summary = _summary(text, args.point)
@@ -614,7 +621,8 @@ def cmd_report(args, eng):
                           retry=_split_ids(args.retry), close=close, refs=_refs(eng, args.ref),
                           author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
                           else _author(args), form=form or None, next_=_next_arg(args.next),
-                          agent_run=_agent_run(), retest=_split_ids(args.retest), answer=_split_ids(args.answer))
+                          agent_run=_agent_run(), retest=_split_ids(args.retest), answer=_split_ids(args.answer),
+                          declined=args.decline)
     extra = _report_effects(eng, tid, eid) if directing else []
     if cur is not None and cur.role == HUMAN_ROLE:  # a person closes it: what happens next, not an agent's stop
         _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key), extra)

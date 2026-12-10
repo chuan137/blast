@@ -22,7 +22,7 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
   * Pick a ready item, discuss/answer a `human` card, approve/refuse an approval card, retry/drop a blocked item, or reply to an item.
 * **`<TASK>/<KEY>`**: Run `blast bb show --item` and read cited refs via `blast bb ref`.
   * If `worktree:` appears, `cd` there before editing (run `git worktree add` if missing).
-  * If waiting on a person, ask their decision and settle/approve (`reply` only discusses). Otherwise do the work and run `report`, `ask`, or `--blocked`.
+  * If waiting on a person, ask their decision and answer with `report`, or refuse to answer with `report --decline` (`reply` only discusses). Otherwise do the work and run `report`, `ask`, or `--blocked`.
 * **Anything else — new task**: Treat the whole text as what to do. Derive title and goal, pick shape (1-item, phased, or planner) and whether to opt out with `--no-worktree` (worktree is the default), then run `declare` or `add --new`. Ask one `AskUserQuestion` only if goal, shape, or worktree is unclear.
 </slash_command_dispatch>
 
@@ -86,7 +86,7 @@ git -C .worktrees/<TASK> diff && git worktree remove .worktrees/<TASK>
 * **Item scope**: Read the key from `$BLAST_ITEM` or `--item <KEY>`. **NEVER** write progress entries or decider checks; people commands (`add`, `approve`, `drop`) are refused inside runs.
 * **Single terminal write**: End every item with one call — `report` (auto-records diff; pass required `--field`s), `ask`, or `--blocked`.
 * **Question cards**: Pass `--questions` with `background` (`file:line`), 2–4 `options` with 1-line `note`, and `recommended` (Other is on by default). Use plain `ask` only for open-ended questions.
-* **`human` cards**: Run `reply` to discuss once, `report` to answer/settle, and `reply --mode reject` to refuse (`settle` / `approve` / `reject` are aliases).
+* **`human` cards**: Run `reply` to discuss once, `report` to answer, `report --decline` to decline answering, and `reply --mode reject` to refuse (`reject` is an alias).
 * **`reply` behavior**: Valid on non-dropped, non-planner items in open tasks. Discusses on asked/approval, unblocks blocked, reopens done (done dependants stay done), queues on running, and appends to unrun briefs.
 * **Reply sessions**: Resumes latest session without counting an attempt (`--fresh` starts new). Supports `@<KEY>` and `[[refs/<TASK>/<FILE>]]`.
 * **Post-report follow-up**: When a reply resumes your reported item, answer with a new `report` (supersedes prior), `ask`, or `--blocked`.
