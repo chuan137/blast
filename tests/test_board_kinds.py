@@ -118,7 +118,7 @@ def test_tags_are_replayed_from_task_updated(engine):
     t = engine.get_blackboard_state("t1")
     assert t["tags"] == ["b", "c"] and t["run"] == "running"
     last = [r for r in _board(engine) if r.get("action") == "TASK_UPDATED"][-1]
-    assert last["changes"] == {"run": "running"}
+    assert last["changes"] == {"run": "running", "max_cost_usd": 5.0}  # a started draft is capped
 
 
 def test_turn_context_for_prompts_has_messages_only(engine):

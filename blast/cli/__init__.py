@@ -6,8 +6,8 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb ls [--tag T ...]                    open tasks (with every given tag)
     blast bb watch [TASK ..] [--until-idle]      follow items: one line per change
     blast bb show [TASK]                        bounded context for the next turn + what to do next
-    blast bb link [TASK] [--blocks T] [--part-of T] [--relates T] [--unlink TYPE=T]   typed task links
-    blast bb declare TITLE [--goal ...] [--constraint ...] [--ref REF] [--tag ...] [--running [--max-cost 5]]
+    blast bb link [TASK] [--blocks T] [--relates T] [--unlink TYPE=T]   typed task links
+    blast bb declare TITLE [--goal ...] [--constraint ...] [--ref REF] [--tag ...] [--no-worktree] [--running] [--max-cost 5]
                      [--flow NAME] [--approve none|writes|all]
     blast bb resolve  [TASK] --summary TITLE [--point ...] --learning ... [--outcome RESOLVED] [--form -]
     blast bb report   [TASK] [--item KEY] --form -                        end a work item (REPORT): the form document on stdin
@@ -18,15 +18,15 @@ BlastEngine, so the item state machine and the cost cap still apply.
                       [--close STATUS [--learning ...]]                   a director's (planner's) REPORT
     blast bb show     [TASK] --item KEY                 one work item: its declaration, the reports it waits for
     blast bb reply    [TASK] [KEY] --summary TITLE [--point ...]  reply to an item (discuss one that waits for you;
-                                                           otherwise unblock, follow up)
-    blast bb reject   [TASK] [KEY] --reason ...            alias: bb reply --mode reject (it becomes blocked)
-    blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..] [--group G]
+                                                           otherwise unblock, follow up; --mode reject
+                                                           refuses it, so it becomes blocked)
+    blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..]
     blast bb drop     [TASK] KEY.. --summary TITLE [--point ..]  cancel items and their dependants
-    blast bb retry    [TASK] KEY                           run a blocked item again
+    blast bb retry    [TASK] KEY [--note TEXT]             run a blocked item again
     blast bb check    TASK/KEY FIELD[=VALUE]..             tick a checklist; the last required field reports it
     blast bb todo     TASK TEXT [--cmd CMD]                add a to-do to the task's own checklist
     blast set         [TASK] [--run running|paused|draft] [--director planner|chair|none] [--max-cost USD] [--max-attempts N]
-                      [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
+                      [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it)
     blast bb checkpoint [TASK] --summary TITLE [--point ...]
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
     blast bb ref      t12 | t12.3 | t12#2 | e_... | refs/<task>/<file> | <project>:<ref>
@@ -48,9 +48,9 @@ The project is --project, else $BLAST_PROJECT, else the registered project whose
 contains the current directory. bb commands refuse to run when none matches.
 TASK may be omitted when $BLAST_TASK is set or exactly one task is open. It is a task
 id (t12), a number (12 or #12) or words of the title.
-Item commands (reply, approve, reject, drop, retry) take TASK/KEY (t14/lru) for both; else
+Item commands (reply, drop, retry) take TASK/KEY (t14/lru) for both; else
 the first word is the TASK when written as one (t14, 14, #14) and the words the
-command needs follow it; every other word is a KEY. Without KEY, reply/approve/reject use
+command needs follow it; every other word is a KEY. Without KEY, reply uses
 the task's only item waiting on a person. Messages are
 numbered per task (t12.3); events (task updates, runs) separately (t12#2).
 --summary is a message's title (one line, max 160 chars), shown in bounded reads; each --point
@@ -94,7 +94,7 @@ from .views import _env_item, _on_person, next_step  # noqa: F401  (_on_person r
 # Commands a person (or their interactive session) uses to change a task's plan or close it.
 # An agent the scheduler runs ($BLAST_ITEM set) changes the plan only through its REPORT, so only
 # a director decides what runs next and when the task ends.
-PEOPLE_COMMANDS = ("add", "reject", "reply", "drop", "retry",
+PEOPLE_COMMANDS = ("add", "reply", "drop", "retry",
                    "resolve", "merged", "check", "todo")
 
 

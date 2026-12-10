@@ -30,6 +30,7 @@ from ..core.items import (
     DEFAULT_HARNESS_AUTHOR,
     Item,
     ItemRejected,
+    blocked_by_tasks,
     held,
     idle,
     item_state,
@@ -64,10 +65,9 @@ def cmd_ls(args, eng: BlastEngine) -> None:
         print(f"no {what} in project {eng.project_id}" + (f" tagged {', '.join(want)}" if want else "")
               + ("" if args.all else " (--all shows closed ones)"))
         return
-    if getattr(args, "attention", True):
-        attention = _attention_lines([t for t in tasks if _is_open(t)])
-        if attention:
-            print("\n".join([style.paint("blocked or waiting on a person:", "yellow", "bold")] + attention + [""]))
+    attention = _attention_lines([t for t in tasks if _is_open(t)])
+    if attention:
+        print("\n".join([style.paint("blocked or waiting on a person:", "yellow", "bold")] + attention + [""]))
     _warn_unserved(tasks)
     rows = [_ls_row(t) for t in tasks]
     widths = [max(len(r[i]) for r in rows) for i in range(4)]
@@ -208,7 +208,7 @@ def _watch_view(t: Dict[str, Any], home: Optional[Path] = None) -> Dict[str, Any
                     "reason": r["reason"], "result": line.split(": ", 1)[1] if line else None,
                     "result_id": line.split(" ")[1].rstrip(":") if line else None,
                     "waits": f"waits for {_waits_for(people[k], t)}" if k in people else None}
-    return {"label": _label(t), "run": t["run"], "outcome": t["outcome"], "held": held(t), "items": items}
+    return {"label": _label(t), "run": t["run"], "outcome": t["outcome"], "items": items}
 
 
 def _watch_events(before: Optional[Dict[str, Any]], now: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -230,6 +230,10 @@ def _watch_events(before: Optional[Dict[str, Any]], now: Dict[str, Any]) -> List
         if it["waits"] and not (old and old["waits"]):
             out.append({"event": "waiting", "task": task, "key": k, "for": it["waits"][len("waits for "):],
                         "title": it["title"]})
+    for k, old in old_items.items():
+        if k not in now["items"]:  # the view lists live items only: gone means dropped
+            out.append({"event": "state", "task": task, "key": k, "role": old["role"], "from": old["state"],
+                        "to": "dropped", "cost_usd": old["cost"]})
     if now["run"] == "closed" and (before is None or before["run"] != "closed"):
         out.append({"event": "resolved", "task": task, "outcome": now["outcome"]})
     return out
@@ -250,13 +254,16 @@ def _watch_line(ev: Dict[str, Any]) -> str:
 
 def _watch_idle(views: Dict[str, Dict[str, Any]]) -> tuple:
     """(idle, blocked or waiting 'task/key' list): nothing of the open tasks runs or is ready
-    (ready items of a held task do not count, nor do items waiting on a person)."""
+    (ready items count only on a running task, not a draft or paused one; items waiting on a
+    person do not count). Closed tasks are skipped."""
     busy, attention = False, []
     for v in views.values():
+        if v["run"] == "closed":
+            continue
         for k, it in v["items"].items():
             if it["state"] == "blocked" or it["waits"]:
                 attention.append(f"{v['label']}/{k}")
-            elif v["run"] != "closed" and (it["state"] == "running" or (it["state"] == "ready" and not v["held"])):
+            elif it["state"] == "running" or (it["state"] == "ready" and v["run"] == "running"):
                 busy = True
     return not busy, attention
 
@@ -269,7 +276,7 @@ def cmd_watch(args, eng: BlastEngine) -> None:
     else:
         ids = [k for k, t in state.items() if _is_open(t) and _started(t)]
         if not ids:
-            raise CliError(f"no open auto task in project {eng.project_id}; pass TASK (blast bb ls --all)")
+            raise CliError(f"no open started task in project {eng.project_id}; pass TASK (blast bb ls --all)")
     seen: Dict[str, Dict[str, Any]] = {}
     if not args.json:
         _warn_unserved([state[i] for i in ids if i in state])
@@ -304,9 +311,12 @@ def cmd_show(args, eng: BlastEngine) -> None:
     tid = _resolve_task(eng, given)
     key = key or _env_item(eng, tid, given)
     if key:
+        extra = [f for f, on in (("--full", args.full), ("--all", args.all), ("--ltm", args.ltm)) if on]
+        if extra:
+            raise CliError(f"{', '.join(extra)}: only for the task view, not for item {key!r}")
         _show_item(args, eng, tid, key)
         return
-    repo = _ltm_scope(eng, "project", args.repo)
+    repo = _ltm_scope(eng, "project", None)
     ctx = eng.get_task_turn_context(tid, repo=repo, include_ltm=args.ltm)
     board = eng.get_blackboard_state()["tasks"]
     t = board[tid]
@@ -332,6 +342,9 @@ def cmd_show(args, eng: BlastEngine) -> None:
         status,
         *style.wrap(ctx['goal'] or '-', "      ", "goal: "),
     ]
+    blockers = blocked_by_tasks(tid, board) if _is_open(t) else []
+    if blockers:
+        out.insert(2, "waits for: " + ", ".join(f"{b} (blocks)" for b in blockers))
     if t.get("flow"):
         out.append(f"flow: {t['flow']}")
     if ctx["constraints"]:
@@ -353,9 +366,6 @@ def cmd_show(args, eng: BlastEngine) -> None:
     entries = [] if stream else ctx["subsequent_entries"]
     if not stream:
         out.append("")
-    if args.last and len(entries) > args.last:
-        out.append(f"... {len(entries) - args.last} earlier entries hidden (--last 0 shows all)")
-        entries = entries[-args.last:]
     if not entries and not stream:
         out.append("(no entries since the checkpoint)")
     for e in entries:

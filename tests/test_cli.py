@@ -1,7 +1,8 @@
-import re
+import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -150,6 +151,41 @@ def test_checkpoint_updates_bounded_context(run, engine):
     assert "checkpoint" in out and "(no entries since the checkpoint)" in out
 
 
+def test_checkpoint_on_a_closed_task_is_refused_and_writes_nothing(run, engine):
+    tid = _declare(run)
+    assert run("bb", "resolve", tid, "--summary", "Done.")[0] == 0
+    before = engine.board_file(tid).read_bytes()
+    code, _, err = run("bb", "checkpoint", tid, "--summary", "Too late.")
+    assert code == 3 and "is closed (RESOLVED)" in err, err
+    assert engine.board_file(tid).read_bytes() == before
+
+
+@pytest.mark.parametrize("flag", [
+    ["--chosen", "t1.1"], ["--learnings", "[]"], ["--category", "decision"], ["--tag", "x"], ["--repo", "x"],
+])
+def test_resolve_removed_flags_are_rejected(run, engine, capsys, flag):
+    tid = _declare(run)
+    before = engine.board_file(tid).read_bytes()
+    with pytest.raises(SystemExit) as ex:
+        run("bb", "resolve", tid, "--summary", "Done.", *flag)
+    assert ex.value.code == 2
+    assert f"unrecognized arguments: {flag[0]}" in capsys.readouterr().err
+    assert engine.board_file(tid).read_bytes() == before
+
+
+@pytest.mark.parametrize("env, flags, author", [
+    (None, [], "human"), ("claude-planner", [], "claude-planner"), ("claude-planner", ["--author", "bo"], "bo"),
+])
+def test_resolve_author_defaults_to_human_in_a_terminal(run, engine, monkeypatch, env, flags, author):
+    tid = _declare(run)
+    if env:
+        monkeypatch.setenv("BLAST_AUTHOR", env)
+    code, _, err = run("bb", "resolve", tid, "--summary", "Done.", *flags)
+    assert code == 0, err
+    [res] = [e for e in _entries(engine) if e.get("action") == "RESOLVE_TASK"]
+    assert res["author"] == author
+
+
 # ---------------------------------------------------------------- hooks
 
 def _hook(run, name, payload):
@@ -296,13 +332,82 @@ def test_setup_claude_defaults_to_git_root_not_cwd(tmp_path, monkeypatch, capsys
     assert (other / ".claude" / "skills" / "blast" / "SKILL.md").is_file()
 
 
-def test_declare_reads_summary_from_file(run, tmp_path):
-    note = tmp_path / "note.md"
-    note.write_text("Headline from a file\nmore detail", encoding="utf-8")
-    code, out, _ = run("bb", "declare", "File summary", "--goal", "t", "--summary", f"@{note}", "--json")
-    assert code == 0
-    _, entry, _ = run("bb", "ref", json.loads(out)["id"])
-    assert "Headline from a file" in entry and f"@{note}" not in entry
+@pytest.mark.parametrize("flag", [
+    ["--auto"], ["--worktree"], ["--via", "x"], ["--task", "t9"], ["--summary", "s"], ["--point", "p"],
+])
+def test_declare_removed_flags_are_rejected(run, engine, capsys, flag):
+    with pytest.raises(SystemExit) as ex:
+        run("bb", "declare", "X", *flag)
+    assert ex.value.code == 2 and "unrecognized arguments" in capsys.readouterr().err
+    assert engine.get_blackboard_state()["tasks"] == {}
+
+
+def test_declare_in_an_item_run_drafts_but_does_not_start(run, engine):
+    code, _, err = run("bb", "declare", "Child", "--running", item="a")
+    assert code == 2 and "--running" in err
+    assert engine.get_blackboard_state()["tasks"] == {}
+    code, _, err = run("bb", "declare", "Child", item="a")
+    assert code == 0, err
+    assert engine.get_blackboard_state()["tasks"]["t1"]["run"] == "draft"
+
+
+@pytest.mark.parametrize("argv, why", [
+    (("set", "t1", "--run", "running"), "for people only"), (("bb", "msg", "t1", "Plan it."), "a person starts it"),
+])
+def test_an_item_run_cannot_start_a_draft(run, engine, argv, why):
+    assert run("bb", "declare", "Child", item="a")[0] == 0
+    before = len(engine.get_blackboard_state()["tasks"]["t1"]["entries"])
+    code, _, err = run(*argv, item="a")
+    assert code == 2 and why in err
+    t = engine.get_blackboard_state()["tasks"]["t1"]
+    assert (t["run"], len(t["entries"])) == ("draft", before)
+    assert run(*argv)[0] == 0  # a person can
+    # a running task takes a message from an item run; settings stay people-only
+    assert run(*argv, item="a")[0] == (2 if argv[0] == "set" else 0)
+
+
+def test_an_item_run_cannot_start_a_task_stopped_just_before_the_write(run, engine, monkeypatch):
+    method, argv = "message_planner", ("bb", "msg", "t1", "Plan it.")
+    assert run("bb", "declare", "Child", "--running")[0] == 0
+    write = getattr(engine, method)
+
+    def stopped_first(*args, **kwargs):  # a person sets it back to draft between the command and its write
+        monkeypatch.setattr(engine, method, write)
+        engine.set_task_settings("t1", {"run": "draft"})
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(engine, method, stopped_first)
+    code, _, err = run(*argv, item="a")
+    assert code == 2 and "a person starts it" in err
+    t = engine.get_blackboard_state()["tasks"]["t1"]
+    assert (t["run"], t["max_cost_usd"]) == ("draft", 5.0)
+
+
+def test_resuming_an_uncapped_task_adds_no_cap(run, engine):
+    from blast.dashboard import task_config
+    for title, tid in (("Set", "t1"), ("Dashboard", "t2")):
+        assert run("bb", "declare", title)[0] == 0
+        assert run("set", tid, "--run", "paused")[0] == 0
+    assert run("set", "t1", "--run", "running")[0] == 0
+    task_config(engine.project, "t2", state="resume")
+    for t in engine.get_blackboard_state()["tasks"].values():
+        assert t["run"] == "running" and t.get("max_cost_usd") is None
+
+
+@pytest.mark.parametrize("start", [
+    ("set", "t1", "--run", "running"), ("bb", "msg", "t1", "Plan it."), "dashboard",
+])
+@pytest.mark.parametrize("cap", [None, 2.0])
+def test_a_started_draft_has_a_spend_cap(run, engine, start, cap):
+    from blast.dashboard import task_config
+    assert run("bb", "declare", "Plain", *([] if cap is None else ["--max-cost", str(cap)]))[0] == 0
+    assert engine.get_blackboard_state()["tasks"]["t1"].get("max_cost_usd") == cap
+    if start == "dashboard":
+        task_config(engine.project, "t1", state="start")
+    else:
+        assert run(*start)[0] == 0
+    t = engine.get_blackboard_state()["tasks"]["t1"]
+    assert (t["run"], t["max_cost_usd"]) == ("running", cap or 5.0)
 
 
 # ---------------------------------------------------------------- work items: blast bb report / show
@@ -352,6 +457,27 @@ def test_worker_report_ends_its_item(run, engine):
     assert _state(engine, "a") == "done" and _state(engine, "b") == "ready"  # the dependant starts at once
     code, _, err = run("bb", "report", "--summary", "Again.", "--field", "findings=again", item="a")
     assert code == 3 and "item 'a' is already done" in err
+
+
+@pytest.mark.parametrize("flag", ["--full", "--all", "--ltm"])
+def test_show_item_view_refuses_task_view_flags(run, engine, flag):
+    _items_task(engine, Item("a", "A", "explorer"))
+    before = len(_entries(engine))
+    for argv, item in ((("t1/a",), None), (("t1", "--item", "a"), None), ((), "a")):
+        code, out, err = run("bb", "show", *argv, flag, item=item)
+        assert code == 2 and not out and flag in err and "task view" in err
+    assert len(_entries(engine)) == before
+    assert run("bb", "show", "t1/a")[0] == 0
+    code, out, err = run("bb", "show", "t1", flag)
+    assert code == 0 and out, err
+
+
+@pytest.mark.parametrize("argv", [("--last", "1"), ("--repo", "x")])
+def test_show_last_and_repo_are_gone(run, engine, argv):
+    _items_task(engine)
+    with pytest.raises(SystemExit) as exit_info:
+        run("bb", "show", "t1", *argv)
+    assert exit_info.value.code == 2
 
 
 def test_report_is_refused_in_a_questions_comment_turn(run, engine):
@@ -595,12 +721,12 @@ def _last(engine, action, tid="t1"):
 
 
 def test_declare_takes_approve_and_no_kind(run, engine):
-    code, out, err = run("bb", "declare", "Gated", "--auto", "--approve", "writes", "--json")
+    code, out, err = run("bb", "declare", "Gated", "--running", "--approve", "writes", "--json")
     assert code == 0, err
     t = engine.get_blackboard_state(json.loads(out)["task"])
     assert t["approve"] == "writes" and "kind" not in t
     with pytest.raises(SystemExit):
-        run("bb", "declare", "Custom", "--auto", "--kind", "custom")
+        run("bb", "declare", "Custom", "--kind", "custom")
     with pytest.raises(SystemExit):
         run("bb", "declare", "Bad", "--approve", "some")
 
@@ -615,7 +741,7 @@ def review_flow(monkeypatch):
 
 
 def test_declare_fixed_names_a_registered_flow_and_show_prints_it(run, engine, review_flow):
-    code, out, err = run("bb", "declare", "Fixed", "--auto", "--flow", "review", "--json")
+    code, out, err = run("bb", "declare", "Fixed", "--running", "--flow", "review", "--json")
     assert code == 0, err
     tid = json.loads(out)["task"]
     t = engine.get_blackboard_state(tid)
@@ -632,7 +758,7 @@ def test_declare_fixed_names_a_registered_flow_and_show_prints_it(run, engine, r
 ])
 def test_declare_refuses_an_unknown_flow(run, engine, review_flow,
                                                                                        argv, match):
-    code, _, err = run("bb", "declare", "Bad", "--auto", *argv)
+    code, _, err = run("bb", "declare", "Bad", *argv)
     assert code != 0 and match in err
     assert engine.get_blackboard_state()["tasks"] == {}
 
@@ -646,7 +772,7 @@ def test_declare_sees_flows_registered_by_the_modules_in_blast_flows(run, engine
     monkeypatch.syspath_prepend(str(mod.parent))
     monkeypatch.setenv("BLAST_FLOWS", "my_cli_flows")
     monkeypatch.setattr("blast.harness.flowspec.FLOWS", dict(FLOWS))   # the module registers here
-    code, out, err = run("bb", "declare", "Mine", "--auto", "--flow", "mine", "--json")
+    code, out, err = run("bb", "declare", "Mine", "--running", "--flow", "mine", "--json")
     assert code == 0, err
     assert "mine" not in FLOWS
     assert engine.get_blackboard_state(json.loads(out)["task"])["flow"] == "mine"
@@ -672,7 +798,7 @@ def test_person_answers_a_human_item_and_its_dependants_become_ready(run, engine
 
 def test_person_rejects_a_human_item(run, engine):
     _gated(engine, approve="none", items=[{"key": "q", "title": "Which size?", "role": "human"}])
-    code, _, err = run("bb", "reject", "--reason", "Ask me later.")
+    code, _, err = run("bb", "reply", "--mode", "reject", "--summary", "Ask me later.")
     assert code == 0, err
     assert _state(engine, "q") == "blocked"
 
@@ -685,7 +811,8 @@ def test_task_and_key_forms(run, engine):
     assert run("bb", "report", "t1", "--item", "approve-lru", "--summary", "approved", "--field", "approved=yes")[0] == 0
     assert run("bb", "report", "#1", "--item", "approve-compact", "--summary", "approved", "--field", "approved=yes")[0] == 0
     for argv in (("approve", "t1", "approve-lru"),                     # bb approve is gone (use bb report)
-                 ("reply", "t1", "x", "--summary", "s", "--answer")):  # so is reply --answer
+                 ("reply", "t1", "x", "--summary", "s", "--answer"),   # so is reply --answer
+                 ("reject", "t1", "approve-lru", "--reason", "no")):   # reject is gone too (use reply --mode reject)
         with pytest.raises(SystemExit) as ex:
             run("bb", *argv)
         assert ex.value.code == 2
@@ -699,14 +826,13 @@ def test_task_and_key_forms(run, engine):
 def test_person_adds_items_with_and_without_a_key(run, engine):
     _gated(engine, approve="all")
     code, out, err = run("bb", "add", "Check the LRU numbers twice", "--role", "reviewer", "--after", "lru",
-                         "--goal", "both runs", "--constraint", "a table", "--ref", "follow-up:t2",
-                         "--group", "review")
+                         "--goal", "both runs", "--constraint", "a table", "--ref", "follow-up:t2")
     assert code == 0, err
     rec = _last(engine, "ITEM")
     assert rec["key"] == "check-the-lru-numbers" and rec["author"] == "human" and "payload" not in rec
     assert (rec["title"], rec["goal"], rec["constraints"], rec["refs"]) == (
         "Check the LRU numbers twice", "both runs", ["a table"], [{"type": "task", "value": "t2", "relation": "follow-up"}])
-    assert (rec["after"], rec["group"], rec["model"]) == (["lru"], "review", None)
+    assert (rec["after"], rec["model"]) == (["lru"], None)
     assert "added item check-the-lru-numbers" in out and "next: check-the-lru-numbers starts when lru is done." in out
     code, _, err = run("bb", "add", "t1", "Check", "the", "LRU", "numbers", "twice", "--role", "reviewer")
     assert code == 0, err
@@ -735,7 +861,7 @@ def test_person_drops_and_retries_items(run, engine):
     _gated(engine, approve="none", items=[{"key": "a", "title": "A", "role": "explorer"},
                                           {"key": "b", "title": "B", "role": "explorer", "after": ["a"]},
                                           {"key": "c", "title": "C", "role": "explorer"}])
-    code, out, err = run("bb", "drop", "a", "--reason", "Not needed.")
+    code, out, err = run("bb", "drop", "a", "--summary", "Not needed.")
     assert code == 0, err
     assert _last(engine, "DROP")["keys"] == ["a", "b"] and "dropped: a, b" in out
     engine.block_item("t1", "c", "flaky")
@@ -746,7 +872,7 @@ def test_person_drops_and_retries_items(run, engine):
     before = engine.board_file("t1").read_bytes()
     code, _, err = run("bb", "retry", "c")
     assert code == 3 and "is open, not blocked" in err  # the table refuses it, speaking the stored state
-    code, _, err = run("bb", "drop", "t1/zz", "--reason", "x")
+    code, _, err = run("bb", "drop", "t1/zz", "--summary", "x")
     assert code == 3 and "has no item 'zz'" in err
     code, _, err = run("bb", "drop", "c")
     assert code == 2 and "needs --summary" in err
@@ -754,12 +880,12 @@ def test_person_drops_and_retries_items(run, engine):
     assert "prompt" not in _last(engine, "RETRY")
 
 
-def test_retry_with_prompt_stores_the_note_and_show_displays_it(run, engine):
+def test_retry_with_note_stores_the_note_and_show_displays_it(run, engine):
     _gated(engine, approve="none", items=[{"key": "c", "title": "C", "role": "explorer"}])
     engine.block_item("t1", "c", "blocked by mistake")
-    code, _, err = run("bb", "retry", "c", "--prompt", "")
-    assert code == 2 and "--prompt is empty" in err and _state(engine, "c") == "blocked"
-    code, out, err = run("bb", "retry", "t1/c", "--prompt", "The fixture exists; look in tests/data.")
+    code, _, err = run("bb", "retry", "c", "--note", "")
+    assert code == 2 and "--note is empty" in err and _state(engine, "c") == "blocked"
+    code, out, err = run("bb", "retry", "t1/c", "--note", "The fixture exists; look in tests/data.")
     assert code == 0, err
     rec = _last(engine, "RETRY")
     assert rec["prompt"] == "The fixture exists; look in tests/data." and _state(engine, "c") == "ready"
@@ -773,11 +899,29 @@ def test_retry_with_prompt_stores_the_note_and_show_displays_it(run, engine):
     assert "note: The fixture exists; look in tests/data." in out
 
 
+def test_drop_and_retry_refuse_removed_flags_and_long_titles(run, engine, capsys):
+    _gated(engine, approve="none", items=[{"key": "c", "title": "C", "role": "explorer"}])
+    engine.block_item("t1", "c", "flaky")
+    before = engine.board_file("t1").read_bytes()
+    for argv, flag in ((("bb", "drop", "c", "--reason", "x"), "--reason"),
+                       (("bb", "retry", "c", "--prompt", "x"), "--prompt")):
+        with pytest.raises(SystemExit) as exc:
+            run(*argv)
+        assert exc.value.code == 2
+        assert f"unrecognized arguments: {flag}" in capsys.readouterr().err
+    code, _, err = run("bb", "drop", "c", "--summary", "Too long. " * 20)
+    assert code != 0 and "160" in err, err
+    assert engine.board_file("t1").read_bytes() == before
+    code, _, err = run("bb", "drop", "c", "--summary", "x" * 160)
+    assert code == 0, err
+    assert _last(engine, "DROP")["summary"]["title"] == "x" * 160
+
+
 def test_dropping_a_running_item_says_the_run_is_stopped(run, engine):
     _gated(engine, approve="none")
     engine.start_run("t1", "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s"}, timeout=60,
                      author="claude-explorer", item="lru")
-    code, out, err = run("bb", "drop", "lru", "--reason", "Wrong idea.")
+    code, out, err = run("bb", "drop", "lru", "--summary", "Wrong idea.")
     assert code == 0, err
     assert "the scheduler stops the run of lru on its next scan" in out
 
@@ -789,10 +933,10 @@ def test_person_pauses_and_resumes_a_task_with_set(run, engine):
     assert _last(engine, "TASK_UPDATED")["reason"] == "Lunch." and "t1 is held: nothing new starts" in out
     assert _state(engine, "lru") == "waiting"
     before = engine.board_file("t1").read_bytes()
-    code, out, _ = run("set", "--run", "pause")  # already paused: nothing to write
+    code, out, _ = run("set", "--run", "paused")  # already paused: nothing to write
     assert code == 0 and out.startswith("no change")
     assert engine.board_file("t1").read_bytes() == before
-    code, out, err = run("set", "--run", "resume")
+    code, out, err = run("set", "--run", "running")
     assert code == 0, err
     assert _last(engine, "TASK_UPDATED")["changes"] == {"run": "running"} and _state(engine, "lru") == "ready"
     assert "The scheduler starts lru, compact on its next scan." in out
@@ -880,6 +1024,70 @@ def test_link_adds_typed_links_and_refuses_bad_ones(run, engine):
     assert code == 2
     code, _, _ = run("bb", "link", "t1", "--unlink", "relates=t2")
     assert code == 0 and engine.get_blackboard_state("t1")["links"] == [{"type": "blocks", "task": "t2"}]
+
+
+def test_link_refuses_a_blocks_cycle(run, engine):
+    _gated(engine, approve="none")
+    engine.declare_task("t2", "Other", author="human")
+    engine.declare_task("t3", "Third", author="human")
+    assert run("bb", "link", "t1", "--blocks", "t2")[0] == 0
+    assert run("bb", "link", "t2", "--blocks", "t3")[0] == 0
+    before = engine.board_file("t3").read_bytes()
+    code, _, err = run("bb", "link", "t3", "--blocks", "t1")
+    assert code == 2 and "cycle: t1 blocks t2 blocks t3" in err
+    assert engine.board_file("t3").read_bytes() == before
+    assert run("bb", "link", "t3", "--relates", "t1")[0] == 0
+    assert run("bb", "link", "t1", "--blocks", "t3")[0] == 0  # a second path, no cycle
+
+
+def test_show_names_the_tasks_that_hold_a_task_back(run, engine):
+    _gated(engine, approve="none")
+    engine.declare_task("t2", "Other", author="human")
+    assert "waits for" not in run("bb", "show", "t2")[1]
+    run("bb", "link", "t1", "--blocks", "t2")
+    code, out, err = run("bb", "show", "t2")
+    assert code == 0, err
+    assert "waits for: t1 (blocks)" in out
+    engine.resolve_task("t1", "Done", author="human")
+    assert "waits for" not in run("bb", "show", "t2")[1]
+
+
+def test_link_no_such_link_reason_alone_and_part_of(run, engine):
+    _gated(engine, approve="none")
+    engine.declare_task("t2", "Other", author="human")
+    code, out, _ = run("bb", "link", "t1", "--unlink", "blocks=t2")
+    assert code == 0 and out.strip() == "no change: no such link"
+    before = engine.board_file("t1").read_bytes()
+    code, _, err = run("bb", "link", "t1", "--reason", "why")
+    assert code == 2 and "--reason" in err
+    with pytest.raises(SystemExit) as e:
+        run("bb", "link", "t1", "--part-of", "t2")
+    assert e.value.code == 2
+    assert engine.board_file("t1").read_bytes() == before
+    # a part-of link already on a board is still shown, and can be removed
+    engine.link_task("t1", add=[{"type": "part-of", "task": "t2"}])
+    assert "t1 part-of t2" in run("bb", "link", "t1")[1]
+    assert run("bb", "link", "t1", "--unlink", "part-of=t2")[0] == 0
+    assert engine.get_blackboard_state("t1")["links"] == []
+
+
+def test_link_blocks_is_for_people(run, engine):
+    _gated(engine, approve="none")
+    engine.declare_task("t2", "Other", author="human")
+    run("bb", "link", "t1", "--blocks", "t2")
+    before = engine.board_file("t1").read_bytes()
+    for opt in (("--blocks", "t2"), ("--unlink", "blocks=t2")):
+        code, _, err = run("bb", "link", "t1", *opt, item="explorer")
+        assert code == 3 and "for people" in err, opt
+    assert engine.board_file("t1").read_bytes() == before
+    assert run("bb", "link", "t1", "--relates", "t2", item="explorer")[0] == 0
+    assert run("bb", "link", "t1", "--unlink", "relates=t2", item="explorer")[0] == 0
+
+
+def test_ref_points_a_task_item_to_show(run, engine):
+    _gated(engine, approve="none")
+    code, _, err = run("bb", "ref", "t1/explorer")
+    assert code == 2 and "blast bb show t1/explorer" in err
 
 
 def _every_state(engine):
@@ -988,7 +1196,7 @@ def test_show_on_a_task_driven_by_hand_without_items(run, engine):
 
 
 def test_declare_auto_and_show_lists_items(run, engine):
-    code, out, err = run("bb", "declare", "Pick a cache", "--goal", "land one", "--auto",
+    code, out, err = run("bb", "declare", "Pick a cache", "--goal", "land one", "--running",
                          "--max-cost", "2", "--json")
     assert code == 0, err
     tid = json.loads(out)["task"]
@@ -1017,28 +1225,71 @@ def test_people_commands_work_outside_an_item_run(run, engine):
 
 
 def test_add_new_files_a_one_item_task_with_the_planner_on_duty_and_runs_it_with_running(run, engine):
-    code, out, err = run("bb", "add", "--new", "Fix typo in README", "--role", "implementer", "--auto")
+    code, out, err = run("bb", "add", "--new", "Fix typo in README", "--role", "implementer", "--running")
     assert code == 0, err
     t = engine.get_blackboard_state("t1")
     assert t["run"] == "running" and "auto" not in t["tags"] and t["title"] == "Fix typo in README" and t["goal"] == ""
     assert t["director"] != "none"  # the planner is on duty by default
     [item] = [i for i in items_of(t["entries"]).values()]
     assert item.next != "done" and item.role == "implementer"
-    assert run("bb", "add", "--new", "Via running", "--role", "explorer", "--running")[0] == 0
-    assert engine.get_blackboard_state("t2")["run"] == "running"
     assert "task t1: Fix typo in README" in out and "added item fix-typo-in-readme" in out
     code, _, err = run("bb", "add", "--new", "Look around", "--role", "explorer")
     assert code == 0, err
-    assert engine.get_blackboard_state("t3")["run"] == "draft"
+    assert engine.get_blackboard_state("t2")["run"] == "draft"
 
 
 def test_add_task_flags_need_new(run, engine):
     engine.declare_task(None, title="Open", goal="x")
-    for flag in (["--auto"], ["--running"], ["--task-goal", "x"]):
-        code, _, err = run("bb", "add", "X", "--role", "explorer", *flag)
-        assert code == 2 and "goes with --new" in err, err
+    before = engine.board_file("t1").read_bytes()
+    for flag in ("--running", "--no-worktree"):
+        code, _, err = run("bb", "add", "X", "--role", "explorer", flag)
+        assert code == 2 and f"{flag} goes with --new" in err, err
+    assert engine.board_file("t1").read_bytes() == before
     code, _, err = run("bb", "add", "--new", "X", "--role", "explorer", "--after", "a")
     assert code == 2 and "--after" in err
+
+
+@pytest.mark.parametrize("flag", [
+    ["--via", "x"], ["--auto"], ["--task-goal", "x"], ["--max-cost", "1"], ["--approve", "all"], ["--tag", "x"],
+    ["--worktree"], ["--group", "g"], ["--parent", "p"], ["--template", "explorer@1"],
+])
+def test_add_removed_flags_are_rejected(run, engine, capsys, flag):
+    with pytest.raises(SystemExit) as ex:
+        run("bb", "add", "--new", "X", "--role", "explorer", *flag)
+    assert ex.value.code == 2
+    assert f"unrecognized arguments: {flag[0]}" in capsys.readouterr().err
+
+
+def test_add_new_with_a_refused_item_declares_no_task(run, engine):
+    code, _, err = run("bb", "add", "--new", "X", "--role", "explorer", "--next", "nowhere")
+    assert code == 3 and "unknown next" in err, err
+    assert engine.get_blackboard_state()["tasks"] == {}
+    code, out, err = run("bb", "ls", "--all")
+    assert code == 0 and "X" not in out, out
+
+
+def test_add_new_torn_after_its_first_record_leaves_no_task(run, engine, monkeypatch):
+    from blast.core import blackboard
+    real = blackboard.write_locked_many
+
+    def tear(f, entries):
+        real(f, entries[:1])  # TASK_CREATED reaches the disk, then the disk is full
+        raise OSError("disk full")
+
+    monkeypatch.setattr(blackboard, "write_locked_many", tear)
+    with contextlib.suppress(OSError):
+        assert run("bb", "add", "--new", "Torn", "--role", "explorer")[0] != 0
+    monkeypatch.undo()
+    code, out, err = run("bb", "ls", "--all")
+    assert code == 0 and "Torn" not in out, out
+    assert engine.get_blackboard_state()["tasks"] == {}
+
+
+def test_add_help_hides_under(run, capsys):
+    with pytest.raises(SystemExit):
+        run("bb", "add", "--help")
+    out = capsys.readouterr().out
+    assert "--new" in out and "--under" not in out
 
 
 def _git_root(path):
@@ -1060,16 +1311,12 @@ def test_worktree_flag_needs_a_git_root_and_shows_its_path(run, engine, tmp_path
         out = capsys.readouterr()
         return code, out.out, out.err
 
-    code, _, err = cli("bb", "declare", "X", "--goal", "y", "--worktree")
-    assert code == 2 and "not a git work tree" in err
     _git_root(plain)
-    code, out, err = cli("bb", "add", "--new", "Fix it", "--role", "implementer", "--worktree")
+    code, out, err = cli("bb", "add", "--new", "Fix it", "--role", "implementer")
     assert code == 0, err
     assert eng.get_blackboard_state("t1")["worktree"] is True
     code, out, err = cli("bb", "show", "t1")
     assert code == 0 and "worktree: .worktrees/t1 (branch blast/t1, made on its first run)" in out
-    code, _, err = cli("bb", "add", "t1", "More", "--role", "explorer", "--worktree")
-    assert code == 2 and "goes with --new" in err
 
 
 def test_worktree_is_the_default_with_opt_out_and_non_git_fallback(run, engine, tmp_path, capsys):
@@ -1128,6 +1375,11 @@ def test_a_person_s_words_typed_by_a_claude_session_record_who_typed_them(run, e
     """Inside an interactive Claude Code session a reply or a task written as a person records via="claude";
     --via names someone else or nobody; an agent run (BLAST_AUTHOR) writes as itself and gets none."""
     _items_task(engine, Item("a", "A", "explorer"), Item("b", "B", "explorer"))
+    code, out, err = run("bb", "declare", "From a plain terminal", "--json")
+    assert code == 0, err
+    created = next(e for e in engine.get_blackboard_state(json.loads(out)["task"])["entries"]
+                   if e.get("action") == "TASK_CREATED")
+    assert (created["author"], "via" in created) == ("human", False)
     assert run("bb", "reply", "t1/a", "--summary", "Plain.")[0] == 0
     assert "via" not in _entries(engine)[-1]
     monkeypatch.setenv("CLAUDECODE", "1")
@@ -1205,7 +1457,7 @@ def test_a_comment_turn_may_not_report_or_use_the_peoples_commands(run, engine, 
                  ("bb", "report", "--blocked", "no")):
         code, _, err = run(*argv, item="a")
         assert code == 3 and "comment turn" in err
-    for argv in (("bb", "reply", "t1/a", "--summary", "x"), ("bb", "drop", "t1", "a", "--reason", "x")):
+    for argv in (("bb", "reply", "t1/a", "--summary", "x"), ("bb", "drop", "t1", "a", "--summary", "x")):
         code, _, err = run(*argv)                                     # even without $BLAST_ITEM
         assert code == 3 and "comment turn" in err
     assert len(_entries(engine)) == before
@@ -1323,6 +1575,46 @@ def test_watch_reports_a_resolved_task(run, engine, monkeypatch):
     assert out.splitlines()[-1] == "t1 RESOLVED"
 
 
+def test_watch_until_idle_does_not_wait_for_the_ready_items_of_a_draft(run, engine, monkeypatch):
+    engine.declare_task(None, title="Pick a cache", goal="land one")
+    engine.add_items("t1", [Item("a", "Measure A", "explorer")], roles=ROLES)
+    assert _state(engine, "a") == "ready"
+    monkeypatch.setattr("blast.cli.time.sleep", lambda _: pytest.fail("watch kept polling a draft"))
+    code, out, err = run("bb", "watch", "t1", "--until-idle")
+    assert code == 0, (out, err)
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_watch_announces_a_dropped_item(run, engine, monkeypatch, as_json):
+    _two_items(engine)
+    _sleeping(monkeypatch, lambda: engine.drop_items("t1", ["a"], "Not needed."))
+    code, out, err = run("bb", "watch", "--interval", "0", *(["--json"] if as_json else []))
+    assert code == 0, err
+    if as_json:
+        assert {"event": "state", "task": "t1", "key": "a", "role": "explorer", "from": "ready", "to": "dropped",
+                "cost_usd": 0.0} in [json.loads(l) for l in out.splitlines()]
+    else:
+        assert out.splitlines().count("t1/a explorer ready->dropped $0.00") == 1
+
+
+def test_watch_until_idle_ignores_the_blocked_items_of_a_closed_task(run, engine):
+    _two_items(engine)
+    _start(engine, "b")
+    engine.block_item("t1", "b", "no benchmark exists")
+    engine.resolve_task("t1", "Dropped it.", outcome="ABANDONED")
+    code, out, err = run("bb", "watch", "t1", "--until-idle", "--interval", "0")
+    assert code == 0, (out, err)
+
+
+def test_watch_rejects_a_negative_interval_before_any_output(run, engine, capsys):
+    _two_items(engine)
+    with pytest.raises(SystemExit) as e:
+        run("bb", "watch", "--interval", "-1")
+    assert e.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "--interval" in captured.err
+
+
 # -- liveness: no server will run an auto task -------------------------------------------------
 
 def test_liveness_no_server_file(tmp_path):
@@ -1385,7 +1677,7 @@ def test_cli_replaces_scheduler_hint_with_server_warning(engine, capsys, monkeyp
         assert main(list(argv), engine=engine) == 0
         return capsys.readouterr().out
 
-    go("bb", "declare", "Audit", "--goal", "x", "--auto")
+    go("bb", "declare", "Audit", "--goal", "x", "--running")
     out = go("bb", "add", "t1", "go", "--role", "explorer")
     assert "start blast-server" in out and "on its next scan" not in out
     assert "warning: no blast-server is running" in go("bb", "ls")
@@ -1719,8 +2011,7 @@ def test_declare_drafts_by_default_and_auto_aliases_running(run, engine):
         assert "auto" not in t
         return t["run"]
     assert run("bb", "declare", "Draft", "--json")[0] == 0 and settings("t1") == "draft"
-    assert run("bb", "declare", "Driven", "--auto", "--json")[0] == 0 and settings("t2") == "running"
-    assert run("bb", "declare", "Started", "--running", "--json")[0] == 0 and settings("t3") == "running"
+    assert run("bb", "declare", "Started", "--running", "--json")[0] == 0 and settings("t2") == "running"
     with pytest.raises(SystemExit):  # --idle is gone: a draft is the default
         run("bb", "declare", "Old", "--idle", "--json")
 
@@ -1759,7 +2050,7 @@ def test_bb_msg_and_run_running_start_a_draft(run, engine):
     assert run("set", "t2", "--run", "running")[0] == 0 and settings("t2") == "running"
     run("bb", "declare", "Idle word", "--json")
     assert run("set", "t3", "--run", "running")[0] == 0 and settings("t3") == "running"
-    assert run("set", "t3", "--run", "idle")[0] == 0 and settings("t3") == "draft"  # idle: the old word
+    assert run("set", "t3", "--run", "draft")[0] == 0 and settings("t3") == "draft"
 
 
 def test_bb_msg_refuses_a_paused_task_and_empty_text(run, engine):
@@ -2059,3 +2350,54 @@ def test_add_field_prefills_a_boolean(run, engine):
                        "--form-json", form, "--field", "flag=false")
     assert code == 0, err
     assert items_of(_entries(engine))["gate"].form["flag"] is False
+
+
+@pytest.mark.parametrize("word", ["start", "resume", "pause", "hold", "idle", "stop"])
+def test_set_refuses_the_old_run_aliases(run, engine, word):
+    run("bb", "declare", "Plain", "--json")
+    before = engine.board_file("t1").read_bytes()
+    with pytest.raises(SystemExit) as exc:
+        run("set", "t1", "--run", word)
+    assert exc.value.code == 2 and engine.board_file("t1").read_bytes() == before
+
+
+def test_set_refuses_a_reason_with_nothing_to_change(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    before = engine.board_file("t1").read_bytes()
+    code, _, err = run("set", "t1", "--reason", "why")
+    assert code == 2 and "--reason" in err and engine.board_file("t1").read_bytes() == before
+
+
+def test_bb_set_is_gone(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    with pytest.raises(SystemExit) as exc:
+        run("bb", "set", "t1", "--tag", "x")
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("flags", [
+    ("--max-cost", "999"), ("--max-attempts", "9"), ("--tag", "x"), ("--untag", "x"), ("--director", "none"),
+    ("--run", "paused"), ("--test-cmd", "echo pwned"), ("--unset-test-cmd",), ("--env", "FOO=bar"),
+    ("--unset-env", "FOO"), ("--max-running", "50"), ("--unset-max-running",), ("--lang", "en"), ("--unset-lang",),
+    ("--model", "implementer=opus"), ("--effort", "implementer=high"), ("--fleet", "coding"), ("--unset-fleet",),
+])
+def test_set_writes_are_refused_in_an_item_run(run, engine, flags):
+    run("bb", "declare", "Plain", "--json")
+    project = run("set", "--project", "--json")[1]
+    before = engine.board_file("t1").read_bytes()
+    settings = run("set", "t1", "--json")[1]
+    code, _, err = run("set", *flags, item="impl")
+    assert code == 2 and "$BLAST_ITEM" in err
+    assert engine.board_file("t1").read_bytes() == before
+    assert run("set", "t1", "--json")[1] == settings and run("set", "--project", "--json")[1] == project
+
+
+def test_set_reads_in_an_item_run_and_a_person_still_writes(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    for argv in (("set",), ("set", "t1"), ("set", "--task", "t1"), ("set", "--project"), ("set", "--show-env")):
+        code, _, err = run(*argv, item="impl")
+        assert code == 0, err
+    assert run("set", "--lang", "en")[0] == 0
+    assert run("set", "t1", "--max-cost", "7", "--tag", "mine")[0] == 0
+    view = json.loads(run("set", "t1", "--json")[1])["settings"]
+    assert view["max_cost_usd"] == 7 and view["tags"] == ["mine"]

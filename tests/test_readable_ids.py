@@ -1,7 +1,7 @@
 """Readable ids (docs/design/board-messages-events.md) and task directories (projects.md §4.2).
 
-A task id is t<n>, claimed by creating tasks/t<n>/ (a declare takes the next number, or --task t<n>
-takes that one). Messages of task tN
+A task id is t<n>, claimed by creating tasks/t<n>/ (a declare takes the next number;
+a taken one is skipped). Messages of task tN
 are tN.1, tN.2, ... and events tN#1, tN#2, ...: two independent series without gaps."""
 import json
 import os
@@ -272,13 +272,6 @@ def test_cli_declares_numbered_tasks_and_finds_them(run, engine, tmp_path):
     assert code == 0 and "recorded t2.1 " in out
     assert engine.resolve_ref("t2.1")["record"]["action"] == "CHECKPOINT"
 
-    code, _, err = run("bb", "declare", "bad", "--task", "a.b")
-    assert code == 2 and "task id" in err
-    code, _, err = run("bb", "declare", "bad", "--task", "t1")  # taken
-    assert code == 2 and "already declared" in err
-    code, out, _ = run("bb", "declare", "Free", "--task", "t9", "--json")
-    assert code == 0 and json.loads(out)["task"] == "t9"
-
 
 def test_cli_ambiguous_title_lists_candidates(run, engine):
     engine.declare_task(None, title="Rename tasks")
@@ -299,9 +292,9 @@ def test_a_tag_change_that_changes_nothing_writes_nothing(engine):
 
 def test_cli_tag_accepts_numbers_and_titles(run, engine):
     engine.declare_task(None, title="Hand-written")
-    code, out, _ = run("bb", "set", "#1", "--tag", "mine")
+    code, out, _ = run("set", "#1", "--tag", "mine")
     assert code == 0 and "recorded t1#2 " in out
-    code, out, _ = run("bb", "set", "hand-written", "--tag", "other")
+    code, out, _ = run("set", "hand-written", "--tag", "other")
     assert code == 0 and "recorded t1#3 " in out
     code, out, _ = run("bb", "ls", "--tag", "mine")
     assert code == 0 and "t1  " in out and "[mine, other]" in out

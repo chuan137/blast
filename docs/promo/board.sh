@@ -12,7 +12,7 @@ L=docs/promo/landscape.md
 tid() { sed -nE 's/.*task (t[0-9]+):.*/\1/p' | head -1; }
 
 # ── 任务 A：定位与 README 首页（会改 README，所以用 worktree）──────────────
-A=$(blast bb declare "推广：定位与 README 首页" --tag promo --worktree --max-cost 4 \
+A=$(blast bb declare "推广：定位与 README 首页" --tag promo --max-cost 4 \
   --goal "让第一次来的人 10 秒内看懂 Blast 解决什么问题、和 Beads / claude-mem / taskops 等有什么不同。产出：一句话定位、对比表、精简后的 README 首页。" \
   --constraint "README 首页只放：定位、演示、快速开始、对比表；CLI 和 HTTP API 细节移到 docs/" \
   --constraint "对比要公平：只写对方 README 里能查到的事实，附链接" \
@@ -29,7 +29,7 @@ blast bb add "$A" "选定定位和主打差异点" --role human --key position -
 blast set "$A" --director none --run running
 
 # ── 任务 B：降低试用门槛（后续会改代码，用 worktree）────────────────────────
-B=$(blast bb declare "推广：降低试用门槛" --tag promo --worktree --max-cost 3 \
+B=$(blast bb declare "推广：降低试用门槛" --tag promo --max-cost 3 \
   --goal "让一个陌生的 Linux 或 macOS 用户 5 分钟内装好并看到 agent 在看板上干活。先审计，再按审计结果逐项修。" \
   --constraint "审计阶段只读，不改代码" | tid)
 [ -n "$B" ] || { echo "没拿到任务 id，停下"; exit 1; }; echo "B = $B"

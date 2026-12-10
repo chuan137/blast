@@ -33,16 +33,17 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
   * **Person (explicit opt-out)**: Declare, add steps, then set `--director none` and `--run running`. Planner never wakes.
   * **Interactive planner**: Run `blast bb msg` (`@<KEY>` cites reports). Planner adds steps, answers discussions, and **NEVER** closes unless asked.
   * **Autonomous planner**: Run with `--running`. Harness wakes planner on start, drain, and route stops; planner asks via `blast bb ask` before closing.
-  * **Quick 1-item**: Run `blast bb add --new` with `--running` (planner on duty by default; `--auto` aliases `--running`; add `blast set --director none` to opt out).
+  * **Quick 1-item**: Run `blast bb add --new` with `--running` (planner on duty by default; add `blast set --director none` to opt out).
 * **Field bounds**:
   * Cap `--goal` at `1500 chars` (paragraphs or `- ` bullets `≤ 400 chars`; move long specs to `--ref`).
   * Cap `--constraint` at `240 chars` per single-line entry (`1500 chars` total); put overflow in a file cited with `--ref`.
 * **Ref formats**: Use `t12` (task), `t12.3` / `t12#3` (record), `e_...` (memory), URL, file path, `pr:128` / `commit:<SHA>`, `spec:<PATH>` / `follow-up:t46`, or `<PROJECT>:t12`.
 * **Worktree policy**:
-  * **Default on**: `declare` and `add --new` run items in `.worktrees/<TASK>` on `blast/<TASK>` without any flag (`--worktree` is an accepted no-op). A project without a git root silently falls back to the checkout.
+  * **Default on**: `declare` and `add --new` run items in `.worktrees/<TASK>` on `blast/<TASK>` without any flag. A project without a git root silently falls back to the checkout.
   * Pass `--no-worktree` only for strictly read-only tasks (`--director none`) or explicit small checkout fixes. Planner **NEVER** sets worktree flags.
   * Review, commit, merge `blast/<TASK>`, and remove `.worktrees/<TASK>` manually; nothing auto-merges or cleans up.
 * **Approval gating**: Pass `--approve writes` / `all` on `declare` to gate items before execution.
+* **Task settings**: `add --new` takes only `--running` and `--no-worktree`. For a task goal or approval, `declare` then `add`. Set cost cap and tags on `declare`, or later with `blast set` (`--max-cost`, `--tag`).
 </planning_and_worktrees>
 
 <cli_reference>
@@ -50,7 +51,8 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 # Inspect and follow
 blast project show
 blast bb ls [--all] [--tag <TAG>] [--items]
-blast bb show <TASK> [--item <KEY>] [--full] [--all]
+blast bb show <TASK> [--full] [--all]
+blast bb show <TASK> --item <KEY>
 blast bb watch [<TASK> ...] [--until-idle] [--interval <SECS>] [--json]
 blast bb ref t12.3|e_...|refs/<TASK>/<FILE>
 blast mem query "<QUERY>" [--scope all]
@@ -72,7 +74,8 @@ blast bb report [<TASK>] [--item <KEY>] --blocked "<REASON>"
 blast bb ask "<CARD_TITLE>" --questions '[{"id":"<ID>","text":"<Q>","background":"<WHY + file:line>","options":[{"value":"<V>","note":"<1-LINE>"}],"recommended":"<V>"}]'
 blast bb report <TASK> --item <CARD_KEY> --summary "<ANSWER>" [--field <CHOICE>=yes]
 blast bb reply <TASK>/<KEY> --summary "<TEXT>" [--fresh] [--mode reject]
-blast bb drop|retry <TASK>/<KEY>
+blast bb drop <TASK>/<KEY>... --summary "<REASON>" [--point "<TEXT>"]...
+blast bb retry <TASK>/<KEY> [--note "<NOTE>"]
 
 # Manual checkpoints, merges, and worktree cleanup
 blast bb checkpoint <TASK> --summary "<TITLE>" [--point "<TEXT>"]...
@@ -83,10 +86,10 @@ git -C .worktrees/<TASK> diff && git worktree remove .worktrees/<TASK>
 </cli_reference>
 
 <item_execution_and_replies>
-* **Item scope**: Read the key from `$BLAST_ITEM` or `--item <KEY>`. **NEVER** write progress entries or decider checks; people commands (`add`, `approve`, `drop`) are refused inside runs.
+* **Item scope**: Read the key from `$BLAST_ITEM` or `--item <KEY>`. **NEVER** write progress entries or decider checks; people commands (`add`, `drop`) are refused inside runs.
 * **Single terminal write**: End every item with one call — `report` (auto-records diff; pass required `--field`s), `ask`, or `--blocked`.
 * **Question cards**: Pass `--questions` with `background` (`file:line`), 2–4 `options` with 1-line `note`, and `recommended` (Other is on by default). Use plain `ask` only for open-ended questions.
-* **`human` cards**: Run `reply` to discuss once, `report` to answer, `report --decline` to decline answering, and `reply --mode reject` to refuse (`reject` is an alias).
+* **`human` cards**: Run `reply` to discuss once, `report` to answer, `report --decline` to decline answering, and `reply --mode reject` to refuse.
 * **`reply` behavior**: Valid on non-dropped, non-planner items in open tasks. Discusses on asked/approval, unblocks blocked, reopens done (done dependants stay done), queues on running, and appends to unrun briefs.
 * **Reply sessions**: Resumes latest session without counting an attempt (`--fresh` starts new). Supports `@<KEY>` and `[[refs/<TASK>/<FILE>]]`.
 * **Post-report follow-up**: When a reply resumes your reported item, answer with a new `report` (supersedes prior), `ask`, or `--blocked`.

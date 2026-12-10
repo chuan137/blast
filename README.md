@@ -93,7 +93,7 @@ blast bb ls [--tag backlog]                    # open tasks, optionally filtered
 blast set t12 --tag backlog,ui                 # tags are labels: no turn, no reopening
 blast set t12 --run running --max-cost 5       # run state, cost cap, attempts, models (no option: show)
 blast bb show t12                              # the task, its items and a "next:" line
-blast bb report t12 --item audit --summary "16/16 repros pass" --handoff @report.md
+blast bb report t12 --item audit --summary "16/16 repros pass" --field findings="…"
 blast bb resolve t12 --summary "..." --learning "reusable fact"
 ```
 
