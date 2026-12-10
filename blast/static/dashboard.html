@@ -972,12 +972,16 @@
 
     /* One column (app/lib/layout.js isPhone): the list covers the page, or what it opened does.
        The hidden one is only invisible, so both keep their size and scroll position. */
-    #phone-back-btn, #waiting-section { display: none; }
+    #phone-back-btn, #phone-home, #phone-theme-btn { display: none; }
     body.is-phone #left-sidebar { position: absolute; inset: 0; width: 100% !important; margin-left: 0 !important; transition: none; z-index: 30; }
     body.is-phone:not(.phone-list) #left-sidebar, body.is-phone.phone-list #right-inspector, body.is-phone.phone-list main { visibility: hidden; }
     body.is-phone #left-resizer, body.is-phone #right-resizer, body.is-phone #sidebar-open-btn, body.is-phone #sidebar-hide-btn { display: none; }
     body.is-phone #phone-back-btn { display: inline-flex; flex-shrink: 0; }
-    body.is-phone #waiting-section:not(.is-empty) { display: block; flex-shrink: 0; max-height: 40%; overflow-y: auto; padding: 0 8px; border-bottom: 1px solid var(--border-subtle); }
+    body.is-phone #list-scroll.is-home > #phone-home { display: block; }
+    body.is-phone #list-scroll.is-home > :not(#phone-home) { display: none; }
+    /* the home already holds the board and the inbox */
+    body.is-phone #backlog-btn, body.is-phone #inbox-btn { display: none; }
+    body.is-phone #phone-theme-btn { display: inline-flex; margin-left: auto; }
     body.is-phone .ib-title, body.is-phone .ib-note, body.is-phone .task-row-title { white-space: normal; overflow-wrap: anywhere; }
     body.is-phone .task-row-top { align-items: flex-start; }
     body.is-phone .task-row-dot { margin-top: 5px; }
@@ -1009,9 +1013,11 @@
     body.is-phone #menu-lifecycle .cmp-btn { height: 40px; font-size: 13px; }
     /* 16px keeps iOS from zooming the page when a field takes focus */
     body.is-phone :is(input:not([type="checkbox"], [type="radio"]), textarea, select, [contenteditable="true"]) { font-size: 16px !important; }
-    /* touch has no hover: what it reveals is simply there */
+    /* touch has no hover: what it reveals is simply there, except a card's tools: only the picked card shows them */
     @media (hover: none) {
-      .msg > .msg-tools { display: flex; position: static; grid-column: 2; grid-row: 2; justify-self: start; flex-wrap: wrap; max-width: 100%; margin-top: 6px; box-shadow: none; }
+      .msg > .msg-tools { display: none; position: static; grid-column: 2; grid-row: 2; justify-self: start; flex-wrap: wrap; max-width: 100%; margin-top: 6px; box-shadow: none; }
+      .msg:hover > .msg-tools { display: none; }   /* a tap leaves :hover stuck on the card */
+      .msg:is(.is-inspected, [data-selected]) > .msg-tools, .msg > .msg-tools:focus-within { display: flex; }
       .msg-tools button { height: 32px; min-width: 32px; justify-content: center; }
       .msg > .msg-main > .msg-head .msg-stats { display: inline-flex; }
       body.is-phone .msg > .msg-main > .msg-head .msg-stats { order: 91; flex: 1 1 100%; justify-content: flex-start; margin-left: 0; padding-left: 0; }
@@ -1027,6 +1033,22 @@
     .bl-plan .bl-title { font-weight: 500; line-height: 1.45; }
     .bl-plan .bl-goal { margin-top: 3px; font-size: 12.5px; }
     .bl-plan .bl-foot { margin-top: 6px; min-height: 0; }
+    /* Phone: a Now card puts its start time and spend under the text; list rows give titles two lines */
+    body.is-phone .bl-sec { margin-bottom: 22px; }
+    body.is-phone .bl-now-card { grid-template-columns: 28px minmax(0, 1fr); gap: 4px 10px; padding: 12px 14px; border-radius: 12px; }
+    body.is-phone .bl-role { width: 28px; height: 28px; font-size: 12.5px; }
+    body.is-phone .bl-now-title { font-size: 14.5px; }
+    body.is-phone .bl-now-step { font-size: 13px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+    body.is-phone .bl-progress { margin-top: 8px; }
+    body.is-phone .bl-bar { flex: 1 1 auto; }
+    body.is-phone .bl-now-meta { grid-column: 2; flex-direction: row; align-items: baseline; gap: 10px; padding-top: 2px; }
+    body.is-phone .bl-row { gap: 10px; padding: 10px 12px; align-items: start; }
+    body.is-phone .bl-row-title { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+    body.is-phone .bl-attn-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+    body.is-phone .bl-outcome { margin-top: 1px; }
+    body.is-phone .bl-needs .ib-row { margin: 0; border: 0; border-radius: 0; background: transparent; padding: 10px 12px; align-items: flex-start; gap: 10px; }
+    body.is-phone .bl-needs > * + * { border-top: 1px solid var(--border-subtle); }
+    body.is-phone .bl-needs .ib-kind { width: auto; padding: 2px 8px; }
     body.view-settings #center-scroll > :has(> #view-settings) { padding: 12px 12px 40px; }
     .st .ts-hint { color: var(--text-sub); }
     .st-heading, .st-title { font-weight: 600; color: var(--text-main); }
@@ -1720,6 +1742,24 @@
     html.dark :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is([data-selected], .is-inspected) {
       box-shadow: 0 10px 28px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .1); }
     @media (prefers-reduced-motion: reduce) { :is(.stream, .th-view) .msg { transition: none; transform: none !important; } }
+    /* Phone: the file panel (Timeline / Files / Changes) is a bottom sheet: it slides up, takes the full width
+       and most of the height, and a strip of the thread stays above it (a tap there closes it) */
+    body.is-phone #right-inspector.is-overlay { position: fixed; top: auto; left: 0; right: 0; bottom: 0; width: 100% !important; max-width: none !important; min-width: 0 !important;
+      height: calc(100dvh - 56px); border-left: 0; border-radius: 16px 16px 0 0; z-index: 60;
+      box-shadow: 0 -12px 40px rgba(0, 0, 0, .35); animation: sheet-up .22s ease-out; }
+    @keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }
+    @media (prefers-reduced-motion: reduce) { body.is-phone #right-inspector.is-overlay { animation: none; } }
+    body.is-phone #right-inspector.is-overlay::before { content: ''; flex: none; align-self: center; width: 36px; height: 4px; margin: 6px 0 0; border-radius: 2px; background: var(--border-medium); }
+    body.is-phone #inspector-bar #window-controls > :not(#inspector-open-btn) { display: none; }
+    body.is-phone #inspector-wide-btn { display: none; }
+    /* Phone: a thread card gives its text the full width; the avatar moves into the head row */
+    body.is-phone #center-scroll > .max-w-4xl { padding: 12px 10px 32px; }
+    body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), body.is-phone .brief.msg { --gutter: 24px; display: flex; flex-direction: column; padding: 12px 14px; }
+    body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) > .msg-tools { order: 2; align-self: flex-start; }
+    body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) > .msg-gutter, body.is-phone .brief.msg > .msg-gutter { position: absolute; top: 12px; left: 14px; padding-top: 0; }
+    body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) > .msg-gutter::after { display: none; }
+    body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) > .msg-main > .msg-head, body.is-phone .brief.msg > .msg-main > .msg-head { min-height: 24px; padding-left: 32px; }
+    body.is-phone .msg:not(.is-compact) .msg-avatar { border-radius: 7px; font-size: 12px; }
     /* the picked main-thread card keeps its tools showing: the first one (act open) opens its messages */
     .msg.is-inspected > .msg-tools { display: flex; }
 
@@ -1868,6 +1908,9 @@
         <button id="inbox-btn" onclick="toggleInbox()" class="icon-btn" title="Waiting for you" aria-label="Waiting for you">
           <svg viewBox="0 0 24 24"><path d="M4 13l2-7h12l2 7v5H4z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg>
         </button>
+        <button id="phone-theme-btn" onclick="toggleTheme()" class="icon-btn" title="Day / night" aria-label="Toggle theme">
+          <svg id="phone-theme-icon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/></svg>
+        </button>
         <button id="settings-btn" onclick="toggleSettings()" class="icon-btn" title="Settings (click again or Esc to close)" aria-label="Settings">
           <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
         </button>
@@ -1880,13 +1923,9 @@
         </label>
       </div>
 
-      <!-- Phones only: what waits for you, pinned above the list -->
-      <div id="waiting-section" class="is-empty">
-        <div class="section-label"><span>Waiting for you</span></div>
-        <div id="waiting-list"></div>
-      </div>
-
       <div id="list-scroll" class="flex-1 overflow-y-auto px-2 pb-3">
+        <!-- Phones only: the home (app/backlog.js with the inbox in Needs you); a search shows the task list instead -->
+        <div id="phone-home"></div>
         <div class="section-label">
           <span>Tasks <span id="nav-count-tasks" class="count"></span></span>
           <span class="flex items-center gap-2">
@@ -3361,11 +3400,20 @@
       writeRoute(h);
     }
 
-    function renderWaiting() {
-      var box = document.getElementById('waiting-list'), section = document.getElementById('waiting-section');
-      var tasks = isPhoneNow() ? TASKS_DATA : [];
-      section.classList.toggle('is-empty', !collectInbox(tasks).length);
-      window.blastUI.renderInbox(box, { tasks: tasks, now: Date.now() / 1000, ctx: INBOX_CTX, onOpen: openInboxRow });
+    // A phone's home: the backlog overview (Now, Needs you with the inbox folded in, Just finished,
+    // Planning as Ready, Design, Idea). A search shows the task list in its place.
+    function renderPhoneHome() {
+      var box = document.getElementById('phone-home'), scroller = document.getElementById('list-scroll');
+      var on = isPhoneNow() && !(document.getElementById('search-input').value || '').trim();
+      scroller.classList.toggle('is-home', on);
+      if (!on) { window.blastUI.clear(box); return; }
+      window.blastUI.renderBacklog(box, {
+        tasks: TASKS_DATA,
+        phone: true,
+        inbox: { now: Date.now() / 1000, ctx: INBOX_CTX, onOpen: openInboxRow },
+        onConfig: saveTaskConfig,
+        onOpen: function(task) { selectTask(task.id); switchViewMode('THREAD'); },
+      });
     }
 
     // Leave the item route, back to the task's own (the caller renders).
@@ -3997,19 +4045,23 @@
       var tag = syncTagFilter();
       window.blastUI.renderBacklog(document.getElementById('view-backlog'), {
         tasks: tagFilterTasks(TASKS_DATA, tag),
-        onConfig: function(task, change) {
-          if (!isServerMode) { showToast('Settings need the live server'); return Promise.resolve(); }
-          return fetch('/api/tasks/config', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(Object.assign({ project: currentProjectId, task: task.id, author: 'human' }, change))
-          }).then(function(res) {
-            return res.json().catch(function() { return {}; }).then(function(body) {
-              if (!res.ok) throw new Error(body.error || 'Could not save');
-              loadLiveState();
-            });
-          });
-        },
+        phone: isPhoneNow(),
+        onConfig: saveTaskConfig,
         onOpen: function(task) { selectTask(task.id); switchViewMode('THREAD'); },
+      });
+    }
+
+    // A board change (a stage tag, Start) for one task; the promise fails with the server's reason
+    function saveTaskConfig(task, change) {
+      if (!isServerMode) { showToast('Settings need the live server'); return Promise.resolve(); }
+      return fetch('/api/tasks/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ project: currentProjectId, task: task.id, author: 'human' }, change))
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; }).then(function(body) {
+          if (!res.ok) throw new Error(body.error || 'Could not save');
+          loadLiveState();
+        });
       });
     }
 
@@ -4462,7 +4514,7 @@
       placeTopBarActions();
       fitVisibleHeight();
       layoutPanels('resize');
-      renderWaiting();
+      renderPhoneHome();
       // widened past a phone's list, which selects nothing: the thread needs a task
       if (!isPhoneNow() && !currentTaskId && TASKS_DATA.length) selectTask(topTaskId() || defaultTaskId());
     }
@@ -4490,6 +4542,7 @@
     function syncThemeIcon() {
       const dark = document.documentElement.classList.contains('dark');
       window.blastUI.renderThemeIcon(document.getElementById('theme-icon'), dark);
+      window.blastUI.renderThemeIcon(document.getElementById('phone-theme-icon'), dark);
     }
 
     function toggleTheme() {
@@ -4501,6 +4554,7 @@
 
     function handleSearch() {
       renderTasksList();
+      renderPhoneHome();
       renderFilesList();
     }
 
@@ -4812,7 +4866,7 @@
       tabsTaskId = null;
       tabsClosedForTask = null;
       renderTasksList();
-      renderWaiting();
+      renderPhoneHome();
       renderFilesList();
       renderTaskHeader();
       if (currentViewMode === 'SETTINGS') renderSettings();
@@ -4849,7 +4903,7 @@
           }
           FILES_DATA = data.files || {};
           renderTasksList();
-          renderWaiting();
+          renderPhoneHome();
           renderFilesList();
           renderTaskHeader();
           renderActiveView();

@@ -129,3 +129,17 @@ def test_a_dispatched_proposal_reaches_the_planner_with_its_refs(tmp_path, start
     ref = {"type": "file", "value": "docs/design/bar.md", "relation": "spec"}
     assert reply["refs"] == [ref]
     assert open_reply(state, "planner")["refs"] == [ref]  # what the planner's next run is given
+
+
+def test_the_phone_home_dismisses_a_finding(tmp_path, start_server):
+    node = _node_or_skip()
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    home.mkdir()
+    repo.mkdir()
+    init_project(home, "p", roots=[str(repo)])
+    eng = BlastEngine(str(home), project="p")
+    eng.declare_task("t1", "Release")
+    buddy.append_buddy_turn(eng.project, "t1", {"kind": "inspect", "answer": "drift",
+                                                "finding": {"severity": "warn", "title": "Doc lags behind"}})
+    _page(node, start_server(FakeEmbedder("m"), home=home), "phone")
+    assert buddy.open_findings(eng.project, "t1") == []

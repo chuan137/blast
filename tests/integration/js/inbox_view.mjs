@@ -81,3 +81,21 @@ test('a second click waits for the first send, so the last click is what is stor
   answer[1]({ ok: false, error: 'refused' }); await tick(); await draw();
   assert.match(c.textContent, /refused/);
 });
+
+test('a Buddy row is dismissed in place and is gone once the board no longer has the finding', async () => {
+  const c = document.getElementById('c');
+  const opened = [], settled = [];
+  const finding = { turn_id: 'b1', severity: 'warn', title: 'Doc lags behind', ts: 10 };
+  const ctx = { dismissFinding: (turn, taskId) => { settled.push([turn, taskId]); return Promise.resolve(true); } };
+  const draw = async (findings) => {
+    ui.renderInbox(c, { tasks: [task({ buddy_findings: findings })], now: 100, onOpen: (r) => opened.push(r), ctx });
+    await tick();
+  };
+  await draw([finding]);
+  c.querySelector('[data-kind="buddy"] [data-act="dismiss"]').click();
+  await tick();
+  assert.deepEqual(settled, [['b1', 't1']]);
+  assert.equal(opened.length, 0);
+  await draw([]);
+  assert.equal(c.querySelector('[data-kind="buddy"]'), null);
+});

@@ -203,3 +203,27 @@ test('a click on a card opens its task', () => {
   e.querySelector('[data-task="t118"]').dispatchEvent(event('click'));
   assert.deepEqual(opened, ['t118']);
 });
+
+test('Needs you draws a Buddy finding with its Dismiss; a paused task with a finding keeps its pause row', async () => {
+  const e = document.createElement('div');
+  document.body.appendChild(e);
+  const settled = [], opened = [];
+  const inbox = { now: 100, onOpen: (r) => opened.push(r),
+    ctx: { dismissFinding: (turn, taskId) => { settled.push([turn, taskId]); return Promise.resolve(true); } } };
+  const finding = { turn_id: 'b1', severity: 'warn', title: 'Doc lags behind', ts: 10 };
+  const draw = async (findings) => {
+    ui.renderBacklog(e, { tasks: [task({ id: 'p', run: 'paused', held: 'user: hold', buddy_findings: findings })],
+      phone: true, inbox, onConfig() {}, onOpen() {} });
+    await tick();
+  };
+  const needs = () => e.querySelector('[data-col="waiting"]');
+  await draw([finding]);
+  assert.match(needs().querySelector('[data-kind="buddy"]').textContent, /Doc lags behind/);
+  assert.ok(needs().querySelector('[data-task="p"]'), 'the pause is still listed');
+  needs().querySelector('[data-kind="buddy"] [data-act="dismiss"]').click();
+  await tick();
+  assert.deepEqual(settled, [['b1', 'p']]);
+  assert.equal(opened.length, 0);
+  await draw([]);
+  assert.equal(needs().querySelector('[data-kind="buddy"]'), null);
+});
