@@ -56,12 +56,17 @@ def _check_flow_arg(args) -> None:
 
 
 def _check_worktree_arg(args, eng: BlastEngine) -> None:
-    """Resolve ``args.worktree`` (None = on) to a bool: a project without a git root falls back to the checkout."""
+    """Resolve ``args.worktree`` (None = on) to a bool: a project without a git root falls back to the checkout,
+    with a warning on stderr."""
     if getattr(args, "worktree", None) is False:
         return
     from ..harness.worktree import is_git_worktree
     roots = list(eng.project.roots) if eng.project is not None else []
     args.worktree = bool(roots) and is_git_worktree(roots[0])
+    if not args.worktree:
+        why = f"project root {roots[0]} is not a git work tree" if roots else "there is no project root"
+        print(f"warning: no worktree, because {why}: the task runs in the project directory. "
+              "If that is intended, pass --no-worktree to drop this warning.", file=sys.stderr)
 
 
 def cmd_declare(args, eng: BlastEngine) -> None:

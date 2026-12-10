@@ -1353,6 +1353,34 @@ def test_worktree_is_the_default_with_opt_out_and_non_git_fallback(run, engine, 
     assert eng.get_blackboard_state("t5")["worktree"] is False
 
 
+def test_a_worktree_fallback_warns_on_stderr(run, engine, tmp_path, capsys):
+    from blast.core.projects import init_project
+    plain, repo = tmp_path / "plain3", _git_root(tmp_path / "repo3")
+    plain.mkdir()
+    cases = [  # project, roots, the reason the warning gives (None: a worktree is made)
+        ("noroot", [], "there is no project root"),
+        ("nogit", [str(plain)], f"project root {plain.resolve()} is not a git work tree"),
+        ("git", [str(repo)], None),
+    ]
+    commands = [("declare", "A", "--goal", "y"), ("add", "--new", "B", "--role", "implementer")]
+    for project, roots, why in cases:
+        init_project(engine.root, project, roots=roots)
+        eng = bound_engine(str(engine.root), embedder=FakeEmbedder(), project=project)
+        for command in commands:
+            for flag in ((), ("--no-worktree",)):
+                argv = ["bb", *command, *flag, "--json"]
+                code = main(argv, engine=eng)
+                out = capsys.readouterr()
+                assert code == 0, (project, argv, out.err)
+                tid = json.loads(out.out)["task"]
+                assert eng.get_blackboard_state(tid)["worktree"] is (why is None and not flag), (project, argv)
+                if why is None or flag:
+                    assert "worktree" not in out.err, (project, argv)
+                else:
+                    assert why in out.err and "runs in the project directory" in out.err, (project, argv)
+                    assert "--no-worktree" in out.err, (project, argv)
+
+
 def test_reply_is_accepted_on_any_open_item_and_takes_fresh(run, engine):
     _items_task(engine, Item("a", "A", "explorer"), Item("b", "B", "explorer", after=("a",)),
                 Item("c", "C", "explorer"))
