@@ -69,7 +69,7 @@ _KNOWN_ROLE_KEYS = frozenset({
 })
 _KNOWN_FLEET_KEYS = frozenset({
     "schema", "name", "version", "description", "extends", "director", "roles",
-    "routing_hints", "replace_routing_hints", "schema_version", "shared_fields", "tiers", "close_mode",
+    "routing_hints", "replace_routing_hints", "schema_version", "shared_fields", "close_mode",
 })
 
 _SCHEMA_FILES = {
@@ -236,7 +236,6 @@ class FleetDef:
     routing_hints: str = ""
     sources: Tuple[str, ...] = ()
     shared_fields: Tuple[Field, ...] = ()     # appended to every agent role's form, never to ``human``'s
-    tiers: Mapping[str, Any] = ()             # tier -> {"director": role|"none", "models": {role: model}}; {} derives them
     close_mode: str = "director"              # how a UI closes an open task: "director" (it writes the summary) or "direct"
 
     def __post_init__(self) -> None:
@@ -261,27 +260,6 @@ class FleetDef:
         """Role names that may direct a task (``kind == 'director'`` or ``can_direct == True``)."""
         out = [name for name, r in self.roles.items() if r.can_direct or r.kind == "director"]
         return tuple(out) if out else ("planner",)
-
-    def tier_presets(self) -> Dict[str, Dict[str, Any]]:
-        """Tier -> ``{"director", "models"}``: the fleet's declared ``tiers``, else derived from its roles.
-
-        Derived: ``standard`` runs the fleet's default director; ``trivial`` has no director and the first
-        writing worker on ``sonnet``; ``complex`` adds the first read-only worker on ``opus`` (a model a role
-        does not offer is left out)."""
-        if self.tiers:
-            return {k: {"director": v.get("director", "none"), "models": dict(v.get("models") or {})}
-                    for k, v in self.tiers.items()}
-        dirs = self.director_roles()
-        head = self.director if self.director and self.director != "none" else (dirs[0] if dirs else "none")
-        workers = self.worker_roles()
-        writer = next((n for n, r in workers.items() if r.writes), None)
-        reader = next((n for n, r in workers.items() if not r.writes), None)
-
-        def pick(role: Optional[str], model: str) -> Dict[str, str]:
-            return {role: model} if role and model in workers[role].models else {}
-        return {"trivial": {"director": "none", "models": pick(writer, "sonnet")},
-                "standard": {"director": head, "models": {}},
-                "complex": {"director": head, "models": pick(reader, "opus")}}
 
     def worker_roles(self) -> Dict[str, RoleDef]:
         """Roles scheduled as work items (``kind == 'worker'``)."""
@@ -345,7 +323,6 @@ class FleetDef:
             "sources": list(self.sources),
             "shared_fields": grouped_fields(self.shared_fields),
             "close_mode": self.close_mode,
-            "tiers": {k: dict(v) for k, v in self.tier_presets().items()},
         }
 
 
@@ -403,8 +380,6 @@ def make_fleet_snapshot(fleet: FleetDef) -> Dict[str, Any]:
         "shared_fields": [f.to_dict() for f in fleet.shared_fields],
         "roles": {name: _snapshot_role(role) for name, role in fleet.roles.items()},
     }
-    if fleet.tiers:  # absent keeps an older snapshot's digest
-        data["tiers"] = {k: dict(v) for k, v in fleet.tiers.items()}
     if fleet.close_mode != "director":
         data["close_mode"] = fleet.close_mode
     digest = make_fleet_snapshot_data_digest(data)
@@ -501,7 +476,6 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
             roles=roles,
             routing_hints=raw["routing_hints"],
             sources=tuple(raw["sources"]),
-            tiers=dict(raw.get("tiers") or {}),
             close_mode=raw.get("close_mode", "director"),
         )
     except (KeyError, TypeError, ValueError) as exc:
@@ -849,6 +823,7 @@ def _read_fleet_yaml(path: Path) -> Dict[str, Any]:
         return {}
     if not isinstance(raw, dict):
         raise FleetError(f"{path}: fleet.yaml must be a mapping")
+    raw.pop("tiers", None)  # removed key: manifests that still carry it load, and it is ignored
     if "schema" in raw:
         schema_id = raw.get("schema")
         if not isinstance(schema_id, str):
@@ -1102,8 +1077,6 @@ def _apply_manifest_and_dir(base: Optional[FleetDef], directory: Path, *,
     else:
         routing_hints = hints_raw or (base.routing_hints if base else "")
 
-    tiers = _parse_tiers(manifest.get("tiers"), directory / FLEET_MANIFEST) if "tiers" in manifest else (
-        dict(base.tiers) if base else {})
     close_mode = str(manifest["close_mode"]).strip() if "close_mode" in manifest else (base.close_mode if base else "director")
     if close_mode not in ("director", "direct"):
         raise FleetError(f"{directory / FLEET_MANIFEST}: close_mode must be 'director' or 'direct'")
@@ -1119,26 +1092,8 @@ def _apply_manifest_and_dir(base: Optional[FleetDef], directory: Path, *,
         sources=sources,
         shared_fields=_merge_fleet_shared(base.shared_fields if base else (), manifest.get("shared_fields"),
                                           directory / FLEET_MANIFEST, manifest.get("schema_version", 1)),
-        tiers=tiers,
         close_mode=close_mode,
     )
-
-
-def _parse_tiers(raw: Any, source: Path) -> Dict[str, Dict[str, Any]]:
-    """The ``tiers`` of a fleet manifest: ``{tier: {director: role|none, models: {role: model}}}``."""
-    if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        raise FleetError(f"{source}: tiers must be a mapping of tier -> {{director, models}}")
-    out: Dict[str, Dict[str, Any]] = {}
-    for tier, v in raw.items():
-        if not isinstance(v, dict) or set(v) - {"director", "models"}:
-            raise FleetError(f"{source}: tiers.{tier} must be a mapping with director and models")
-        models = v.get("models") or {}
-        if not isinstance(models, dict) or not all(isinstance(a, str) and isinstance(b, str) for a, b in models.items()):
-            raise FleetError(f"{source}: tiers.{tier}.models must map role -> model")
-        out[str(tier)] = {"director": str(v.get("director") or "none"), "models": dict(models)}
-    return out
 
 
 def _resolve_fleet_chain(name: str, dirs: Mapping[str, Path], stack: Tuple[str, ...] = ()) -> Tuple[FleetDef, List[Path]]:

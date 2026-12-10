@@ -4,13 +4,12 @@ from __future__ import annotations
 import argparse
 
 from ..core.common import TASK_APPROVE_MODES
-from ..core.settings import TIERS
 
 
 from .comm import cmd_ls, cmd_show, cmd_watch
 from .common import CLOSED
 from .hooks import hook_copilot_session_start, hook_session_start
-from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reject, cmd_reply, cmd_retry, cmd_settle
+from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reject, cmd_reply, cmd_retry
 from .misc import cmd_mem_query, cmd_mem_replace, cmd_mem_retire, cmd_mem_stale, cmd_ref, cmd_setup_claude, cmd_test_run
 from .project import cmd_project_add_repo, cmd_project_add_root, cmd_project_init, cmd_project_ls, cmd_project_show
 from .report import cmd_ask, cmd_check, cmd_todo, cmd_declare, cmd_report, cmd_resolve, cmd_yield
@@ -96,7 +95,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="which items a director (the planner) emits wait for a person's approval: "
                          "none (default), writes (items with a writing role), all")
-    sp.add_argument("--tier", choices=list(TIERS), help="cost tier: expands into director and models (trivial: no planner, implementer on sonnet; standard: today's defaults; complex: explorer on opus)")
     sp.add_argument("--worktree", action="store_const", const=True, dest="worktree", default=None,
                     help="run the task's items in their own git worktree, .worktrees/<task> on branch "
                          "blast/<task> (the default for a git project; kept for compatibility)")
@@ -133,6 +131,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--attach", nargs="?", const="", help=argparse.SUPPRESS)  # gone: refused with a hint
     sp.add_argument("--blocked", metavar="REASON",
                     help="write BLOCKED with this reason (text, -, or @file); --point adds details")
+    sp.add_argument("--decline", action="store_true",
+                    help="a person only, on a human item: decline to answer all questions on the card and resume the "
+                         "asking agent (--summary defaults to Declined)")
     sp.add_argument("--field", action="append", metavar="NAME=VALUE",
                     help="fill one short field of the item's form (repeatable); text over 300 chars is saved under "
                          "refs/ by itself")
@@ -244,20 +245,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session)")
     sp.set_defaults(fn=cmd_msg)
 
-    sp = bb.add_parser("settle", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb settle [TASK] [KEY] [--decline] [--note TEXT]",
-                       help="resolve or decline an item that waits for you",
-                       description="Resolve an item that waits for you, with --note as your conclusion (or --decline "
-                                   "to refuse answering all questions on a human card and resume the asking agent): "
-                                   "a human item is closed by a REPORT; "
-                                   "Replies only discuss; without KEY, the task's only item waiting on a person."
-                                   "\n\n" + ITEM_ARGS_RULE)
-    person_opts(sp, "[TASK] [KEY], or TASK/KEY")
-    sp.add_argument("--decline", action="store_true", help="decline to answer all questions on the card and resume the asking agent")
-    sp.add_argument("--note", help="your conclusion or decline note (text, -, or @file)")
-    sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
-    sp.set_defaults(fn=cmd_settle)
-
     sp = bb.add_parser("reject", parents=[common], formatter_class=item_cmds,
                        usage="blast bb reject [TASK] [KEY] --reason TEXT",
                        help="refuse a human item or an item waiting for approval (it becomes blocked)",
@@ -308,7 +295,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="with --new: the task's approve setting")
     sp.add_argument("--tag", action="append", help="with --new: task tag (repeatable or comma-separated)")
-    sp.add_argument("--tier", choices=list(TIERS), help="with --new: cost tier: expands into director and models (trivial: no planner, implementer on sonnet; standard: today's defaults; complex: explorer on opus)")
     sp.add_argument("--worktree", action="store_const", const=True, dest="worktree", default=None,
                     help="with --new: run it in its own git worktree (.worktrees/<task>, branch blast/<task>); "
                          "the default for a git project")
@@ -401,9 +387,6 @@ def build_parser() -> argparse.ArgumentParser:
                              "paused: nothing new starts, running items finish; draft: not started")
         sp.add_argument("--director",
                         help="the role that directs the task when it idles (e.g. planner, chair, custom director, or none)")
-        sp.add_argument("--tier", choices=list(TIERS),
-                        help="cost tier, sugar for --director and role models: trivial (no planner, implementer on sonnet), "
-                             "standard (planner, default models), complex (planner, explorer on opus)")
         sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
         sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
         if project_settings:

@@ -121,28 +121,6 @@ def cmd_msg(args, eng):
     _wrote(args, eng, tid, eid, [])
 
 
-def _person_report(args, eng, form: Optional[Dict[str, Any]], note: Optional[str], cmd: str,
-                   *, declined: bool = False) -> None:
-    """A person closes a ``human`` item: a REPORT of it (docs/design/work-item-forms.md §3.4), with
-    ``form`` filled in (or ``declined=True`` to decline all questions). There are no APPROVE / RESOLVE records."""
-    tid, words = _item_target(args, eng, args.words, need=0, most=1)
-    key = _person_key(eng, tid, words[0] if words else None, cmd)
-    it = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
-    if it is None or it.role != HUMAN_ROLE:
-        raise CliError(f"item {key!r} is no question for a person: only a {HUMAN_ROLE!r} item is closed this way")
-    author = _author(args, "human")
-    default_summary = "Declined" if declined else "resolved"
-    eid = eng.report_item(tid, key, _summary(note or default_summary, what="--note"),
-                          roles=_roles(eng), author=author, form=None if declined else form, declined=declined)
-    _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
-
-
-def cmd_settle(args, eng):
-    """Sugar: a person closes a ``human`` item with a note or --decline (a REPORT of it)."""
-    _person_report(args, eng, None, _text(args.note) if getattr(args, "note", None) else None, "settle",
-                   declined=bool(getattr(args, "decline", False)))
-
-
 def cmd_reject(args, eng):
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
     reason = _text(args.reason) or ""
@@ -235,7 +213,7 @@ def _add_new(args, eng: BlastEngine) -> None:
         eid = eng.declare_task(None, title=title, goal=_text(args.task_goal) or "", author=author,
                                tags=_tags(args.tag), run="running" if (args.auto or args.running) else None,
                                max_cost_usd=args.max_cost, approve=args.approve, worktree=args.worktree,
-                               via=_via(args, author), tier=args.tier)
+                               via=_via(args, author))
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
     tid = re.split(r"[.#]", eid, maxsplit=1)[0]

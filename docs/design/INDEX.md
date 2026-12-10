@@ -37,7 +37,6 @@
 | [Side Task (`sidetask`) — 已收口至 Buddy UI](sidetask.md) | v1 侧边问答归档说明，后续能力统一收口至 [buddy-ui.md](buddy-ui.md) | [DONE] | [blast/server.py](../../blast/server.py) · [blast/dashboard.py](../../blast/dashboard.py) |
 | [Step Outputs and Diff: Implementation Plan](step-outputs-and-diff-plan.md) | 按项捕获 diff 并在结果卡和检查器中展示 | [PARTIAL] | [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js) |
 | [Step Outputs and Diff](step-outputs-and-diff.md) | 单项与任务的改动范围、累计规则和结果呈现 | [PARTIAL] | [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/harness/gitstate.py](../../blast/harness/gitstate.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js) |
-| [Task-level cost tier: spec](task-cost-tiers.md) | 按任务成本档位展开 director 和角色模型 | [PARTIAL] | [blast/core/settings.py](../../blast/core/settings.py) · [blast/core/fleet.py](../../blast/core/fleet.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
 | [tester 与 TDD（t112，按实际实现记录 · as built）](tester-tdd.md) | tester 前置委派、冻结测试与 planner 指导 | [DONE] | [blast/core/delegation.py](../../blast/core/delegation.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/fleets/coding/roles/tester/role.yaml](../../blast/fleets/coding/roles/tester/role.yaml) |
 | [Turn Continuations & Multi-Turn Item Outputs](turn-continuations.md) | 挂起、恢复、回复及多回合输入的组合 | [DONE] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/agents/runner.py](../../blast/agents/runner.py) |
 | [Blast 工作项表单与 harness 驱动：实施计划](work-item-forms-plan.md) | 工作项表单、控制流和记录字段拆分的实施记录 | [DONE] | [blast/core/forms.py](../../blast/core/forms.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
@@ -80,7 +79,7 @@
 | 建立基础能力 | [PARTIAL] | 可写 Codex implementer、结构化结果桥、pipeline engine，领域配置与 StateSnap、Iceberg 演进和挖掘、销售与 Gmail 工作流。 | [领域插件与 Iceberg](domain-plugins-and-iceberg.md) |
 | 建立基础能力 | [PARTIAL] | 流程的崩溃回放；修复中断写入的 bb doctor；项目重命名、别名与删除，及两套项目读取投影的收敛。 | [Agent flows](agent-calls-and-flows.md) · [Item state](item-state.md#open-questions) · [Projects](projects.md) |
 | 后续增强 | [PARTIAL] | 选择提取 gate 的预筛选时机、bus 保留原则以及空 writer 结果如何进入训练数据。 | [提取流水线](extract-pipeline.md#open-questions) |
-| 后续增强 | [PARTIAL] | explore 后的 router、运行成本指标、混合 guidance 唤醒计数、常态化统计与无唤醒备注；另有失败后升级档位的指引及目标自动分档。 | [唤醒测量](planner-wake-metrics.md) · [成本档位](task-cost-tiers.md) |
+| 后续增强 | [PARTIAL] | explore 后的 router、运行成本指标、混合 guidance 唤醒计数、常态化统计与无唤醒备注。 | [唤醒测量](planner-wake-metrics.md) |
 | 后续增强 | [PARTIAL] | 分栏与行内高亮、大 diff 虚拟列表、逐项 worktree；表单的模板学习、动态协商、自动轮询与字段映射。 | [Diff](step-outputs-and-diff.md) · [Diff 计划](step-outputs-and-diff-plan.md) · [工作项表单](work-item-forms.md) |
 
 ## 本次修订明细
@@ -121,7 +120,6 @@
 | [sidetask](sidetask.md) | 0 | 2 |
 | [step-outputs-and-diff-plan](step-outputs-and-diff-plan.md) | 0 | 1 |
 | [step-outputs-and-diff](step-outputs-and-diff.md) | 0 | 2 |
-| [task-cost-tiers](task-cost-tiers.md) | 0 | 7 |
 | [tester-tdd](tester-tdd.md) | 0 | 3 |
 | turn-continuations-plan（已并入 [turn-continuations](turn-continuations.md)） | 1 | 0 |
 | [turn-continuations](turn-continuations.md) | 2 | 6 |

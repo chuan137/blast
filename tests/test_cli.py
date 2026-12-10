@@ -1205,13 +1205,40 @@ def test_a_comment_turn_may_not_report_or_use_the_peoples_commands(run, engine, 
                  ("bb", "report", "--blocked", "no")):
         code, _, err = run(*argv, item="a")
         assert code == 3 and "comment turn" in err
-    for argv in (("bb", "reply", "t1/a", "--summary", "x"), ("bb", "settle", "t1/a", "--note", "B"),
-                 ("bb", "drop", "t1", "a", "--reason", "x")):
+    for argv in (("bb", "reply", "t1/a", "--summary", "x"), ("bb", "drop", "t1", "a", "--reason", "x")):
         code, _, err = run(*argv)                                     # even without $BLAST_ITEM
         assert code == 3 and "comment turn" in err
     assert len(_entries(engine)) == before
     code, out, err = run("bb", "show", "t1", "--item", "a")
     assert code == 0, err
+
+
+def test_report_decline_closes_a_human_item_as_declined(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"), Item("q", "Which one?", "human"),
+                Item("r", "And this?", "human"))
+    before = len(_entries(engine))
+    code, _, err = run("bb", "report", "t1", "--item", "a", "--decline")
+    assert code == 3 and "may be declined" in err
+    code, _, err = run("bb", "report", "t1", "--item", "q", "--decline", item="a")  # an item run
+    assert code == 3 and "for people" in err
+    code, _, err = run("bb", "report", "t1", "--item", "q", "--decline", "--blocked", "no")
+    assert code == 2 and "--decline and --blocked" in err
+    assert len(_entries(engine)) == before
+
+    code, _, err = run("bb", "report", "t1", "--item", "q", "--decline")
+    assert code == 0, err
+    rep = [e for e in _entries(engine) if e.get("action") == "REPORT" and e.get("item") == "q"][-1]
+    assert rep["declined"] and rep["author"] == "human" and rep["summary"]["title"] == "Declined"
+    code, _, err = run("bb", "report", "t1", "--item", "r", "--decline", "--summary", "Not now.")
+    assert code == 0, err
+    rep = [e for e in _entries(engine) if e.get("action") == "REPORT" and e.get("item") == "r"][-1]
+    assert rep["declined"] and rep["summary"]["title"] == "Not now."
+
+
+def test_bb_settle_is_gone(run, capsys):
+    with pytest.raises(SystemExit) as e:
+        run("bb", "settle", "t1/q", "--note", "B")
+    assert e.value.code == 2
 
 
 def _start(engine, key, role="explorer"):
@@ -2002,67 +2029,6 @@ def test_a_persons_card_answer_may_exceed_300_chars(run, engine):
     assert code == 0, err
 
 
-# --- --tier: sugar over director + models, expanded at write time -------------------------------
-
-def _expected(tier):
-    from blast.core.settings import TIER_PRESETS
-    return TIER_PRESETS[tier]["director"], TIER_PRESETS[tier]["models"]
-
-
-@pytest.mark.parametrize("tier", ["trivial", "standard", "complex"])
-def test_declare_tier_expands_into_director_and_models(run, engine, tier):
-    code, out, err = run("bb", "declare", "Tiered", "--tier", tier, "--json")
-    assert code == 0, err
-    state = engine.get_blackboard_state(json.loads(out)["task"])
-    director, models = _expected(tier)
-    assert state["director"] == director and state["models"] == models
-    assert "tier" not in state  # sugar: never stored
-
-
-@pytest.mark.parametrize("tier", ["trivial", "standard", "complex"])
-def test_add_new_tier_expands_into_director_and_models(run, engine, tier):
-    code, out, err = run("bb", "add", "--new", "Tiered item", "--role", "implementer", "--tier", tier, "--json")
-    assert code == 0, err
-    tid = json.loads(out)["task"]
-    state = engine.get_blackboard_state(tid)
-    director, models = _expected(tier)
-    assert state["director"] == director and state["models"] == models
-
-
-@pytest.mark.parametrize("tier", ["trivial", "standard", "complex"])
-def test_set_tier_expands_into_director_and_models(run, engine, tier):
-    tid = _declare(run)
-    code, out, err = run("set", tid, "--tier", tier)
-    assert code == 0, err
-    state = engine.get_blackboard_state(tid)
-    director, models = _expected(tier)
-    assert state["director"] == director
-    assert all(state["models"].get(r) == m for r, m in models.items())
-
-
-@pytest.mark.parametrize("argv", [
-    ("bb", "declare", "Bad", "--tier", "huge"),
-    ("bb", "add", "--new", "Bad", "--role", "implementer", "--tier", "huge"),
-    ("set", "t1", "--tier", "huge"),
-])
-def test_unknown_tier_is_rejected_with_a_clear_error(run, capsys, argv):
-    with pytest.raises(SystemExit) as e:
-        run(*argv)
-    assert e.value.code == 2
-    err = capsys.readouterr().err
-    assert "--tier" in err and "huge" in err and "trivial" in err and "complex" in err
-
-
-def test_no_tier_leaves_settings_as_before(run, engine):
-    tid = _declare(run)
-    state = engine.get_blackboard_state(tid)
-    assert state["director"] is None and state["models"] == {}
-    code, _, err = run("set", tid, "--max-cost", "5")
-    assert code == 0, err
-    state = engine.get_blackboard_state(tid)
-    assert state["director"] is None and state["models"] == {}
-
-
 def test_cli_help_runs_without_name_error(tmp_path):
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
     for args in (["--help"], ["set", "--help"], ["bb", "declare", "--help"], ["bb", "add", "--help"]):
@@ -2070,7 +2036,6 @@ def test_cli_help_runs_without_name_error(tmp_path):
                                 capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, result.stderr
         assert "NameError" not in result.stderr
-    assert "--tier" in result.stdout
 
 
 def test_field_true_false_is_a_bool_only_for_boolean_fields(run, engine):

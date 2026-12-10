@@ -2,7 +2,7 @@
 
 A custom fleet whose director is ``lead`` (no ``planner``, ``chair`` or ``reviewer``) must run the
 whole task path: create the task, dispatch steps, wake its director, and close. The built-in
-``coding`` fleet must keep its step roles, tier presets and director behaviour unchanged.
+``coding`` fleet must keep its step roles, director behaviour unchanged.
 """
 import inspect
 import textwrap
@@ -19,7 +19,6 @@ from blast.core import items as core_items
 from blast.core.engine import BlastEngine
 from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
 from blast.core.items import DEFAULT_STEP_ROLES, Item
-from blast.core.settings import expand_tier
 from blast.core.projects import init_project
 from blast.harness import handlers
 
@@ -109,16 +108,6 @@ def test_historical_planner_and_chair_items_are_still_directors_in_coding_fleet(
     assert not core_items.is_director_item({"key": "impl", "role": "implementer"}, dirs)
 
 
-def test_coding_tier_presets_expand_as_before():
-    coding = builtin_coding_fleet()
-    dirs = coding.director_roles()
-    assert expand_tier("standard", director_roles=dirs, fleet=coding) == {"director": "planner", "models": {}}
-    assert expand_tier("complex", director_roles=dirs, fleet=coding) == {
-        "director": "planner", "models": {"explorer": "opus"}}
-    assert expand_tier("trivial", director_roles=dirs, fleet=coding) == {
-        "director": "none", "models": {"implementer": "sonnet"}}
-
-
 # -- custom fleet: director, steps and payload come from the fleet -----------------------------
 
 def test_custom_fleet_director_and_step_roles_come_from_its_definition(lead):
@@ -141,17 +130,6 @@ def test_custom_fleet_director_item_is_identified_by_its_fleets_director_roles(l
     dirs = lead.director_roles()
     assert core_items.is_director_item({"key": "lead", "role": "lead"}, dirs)
     assert not core_items.is_director_item({"key": "planner", "role": "planner"}, dirs)
-
-
-def test_custom_fleet_tier_presets_use_the_fleets_director_not_planner(lead):
-    out = expand_tier("standard", director_roles=lead.director_roles(), fleet=lead)
-    assert out["director"] == "lead"
-    assert out["models"] == {}
-
-
-def test_custom_fleet_tier_models_name_only_roles_the_fleet_has(lead):
-    out = expand_tier("trivial", director_roles=lead.director_roles(), fleet=lead)
-    assert set(out["models"]) <= set(lead.step_roles())
 
 
 def test_custom_fleet_role_traits_have_no_builtin_planner_entry(lead):

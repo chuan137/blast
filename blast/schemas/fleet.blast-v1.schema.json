@@ -19,7 +19,6 @@
     },
     "routing_hints": {"type": "string"},
     "replace_routing_hints": {"type": "boolean"},
-    "tiers": {"type": "object"},
     "close_mode": {"enum": ["director", "direct"]},
     "schema_version": {"enum": [1, 2]},
     "shared_fields": {

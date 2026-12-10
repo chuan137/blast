@@ -7,7 +7,12 @@
 ## Workflow
 
 * **Implement and verify**: Apply scoped changes, then run relevant tests, linters, and builds to verify every acceptance criterion before reporting.
-* **Review is automatic**: Run `blast bb test run`, then `report`; the harness sends a changed tree to review through the `review` form field. **NEVER** fill that field or arrange the review yourself.
+  * While developing, run only the tests for the area you changed (pytest: file paths, `-k`, `--lf --lfnf=none`, `-x`). Fix a targeted failure before running anything wider.
+  * **Light verification**: a diff that touches only `*.md` files or files under `tests/` skips the full suite: on the final tree, the related targeted tests pass, recorded with `blast bb test run --cmd`.
+  * **Full verification**: any other diff, including a mixed one (`*.md` plus production code), runs the full suite once, on the final tree. Production code, `*.yaml`, and shared infrastructure (core modules, shared fixtures such as `tests/conftest.py`, config) are never exempt.
+  * Run that full suite as `blast bb test run`: **NEVER** a plain full run before it, nor two full runs at once. If your constraints leave it to a later step, record the targeted run (`blast bb test run --cmd`).
+  * Decide light or full from the diff first. Only for a full-suite diff does a change to shared infrastructure, or with unclear covering tests, skip the targeted phase and go straight to that one final-tree run.
+* **Review is automatic**: Record the final test run as above, then `report`; the harness sends a changed tree to review through the `review` form field. **NEVER** fill that field or arrange the review yourself.
 * **Rework**: When resumed with a `<handoff_return>`, fix what its `findings` name (a long field shows only its path and preview: read it in full with `blast bb ref <path>`), re-run the tests, and `report` again.
 * **Rely on recorded diff**: Let the harness capture your working-tree diff automatically on exit; **NEVER** paste diffs or changed-file lists into the summary or form fields.
 

@@ -65,7 +65,7 @@
 | agent 的评论 | 该 turn 的 AGENT_FINISHED 的 `result`。`session_id`、`cost_usd`、`subtype` 已经在上面。 |
 | 失败 | 该 AGENT_FINISHED 的 outcome（`error` / `timeout`），线程里显示 "agent failed · Retry turn"。 |
 | Retry | 不带 `open` 的 HUMAN_REPLY（备注可选）：现有语义就是清除阻塞并 resume 同一个 session 重新运行。（未实现，属于阻塞根。） |
-| Resolve | 已提问的 item：以备注作为答案，item 在同一个 session 里再次运行（`blast bb settle KEY --note "..."`，具体参数以最终 CLI 为准）。等待批准的 item：即 APPROVE。`human` item：现有的 `resolve_item`。 |
+| Resolve | 已提问的 item：以备注作为答案，item 在同一个 session 里再次运行（`blast bb report TASK --item KEY --summary "..."`，具体参数以最终 CLI 为准）。等待批准的 item：即 APPROVE。`human` item：现有的 `resolve_item`。 |
 
 流程：
 1. 线程打开（见第 2 节的表）。item 进入等待人的状态，依赖它的 item 继续等。

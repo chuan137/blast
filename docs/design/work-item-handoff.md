@@ -64,7 +64,7 @@ blast bb yield --items '[{"key": "<ITEM_KEY>/<SUB_KEY>", "role": "<ROLE>", "titl
 blast bb ask "<TITLE>" --questions '[{"id": "<ID>", "text": "...", "background": "...", "options": [{"value": "...", "note": "..."}], "recommended": "..."}]'
 ```
 - `ask` 就是 yield 一个 `role: human, next: done` 的子项，也就是一张问题卡。
-- 人可以直接回答（对 human 项 `report`，或 `blast bb settle --note`），在子线程里先讨论（评论回合，不改变状态），或者拒绝回答（`--decline`，父项拿到 `declined: true`，不得重复追问）。
+- 人可以直接回答（对 human 项 `report`，或 `blast bb report --item KEY --summary`），在子线程里先讨论（评论回合，不改变状态），或者拒绝回答（`blast bb report --item KEY --decline`，父项拿到 `declined: true`，不得重复追问）。
 - planner 用同样的卡片请人确认设计或产品决定。卡片被 drop 表示人暂时不做这个决定，planner 不得改问或擅自按推荐默认值推进。
 - 等人期间不持写锁，避免长时间阻塞其他工作。
 

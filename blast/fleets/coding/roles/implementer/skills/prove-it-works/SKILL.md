@@ -18,7 +18,10 @@ description: >-
   * For bug fixes: reproduce the failure mode (or verify the exact failing input) and confirm the fixed code produces the expected output.
   * For state/UI/API changes: verify both the populated path and empty/error edge cases.
 * **Prefer permanent tests, allow temporary scripts**: Add targeted automated tests to the test suite when appropriate; if an ad-hoc verification script is needed, run it from `/tmp` so no scratch files leak into the working-tree diff.
-* **Re-run after final edit**: Run `blast bb test run` and any end-to-end check on the exact final tree. **NEVER** cite test output from before your last edit.
+* **Re-run after final edit**: While developing, run targeted tests only. Then run any end-to-end check and the final-tree verification below on the exact final tree. **NEVER** cite test output from before your last edit.
+  * **Light verification**: a diff that touches only `*.md` files or files under `tests/` skips the full suite: on the final tree, the related targeted tests pass, recorded with `blast bb test run --cmd`.
+  * **Full verification**: any other diff, including a mixed one (`*.md` plus production code), runs the full suite once, on the final tree. Production code, `*.yaml`, and shared infrastructure (core modules, shared fixtures such as `tests/conftest.py`, config) are never exempt.
+  * Run that full suite as one `blast bb test run` (no plain full run before it), unless your constraints leave it to a later step. Decide light or full from the diff first. Only for a full-suite diff does a change to shared infrastructure, or with unclear covering tests, skip the targeted phase and go straight to that one final-tree run.
 
 ## Failure Handling
 

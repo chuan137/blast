@@ -100,4 +100,21 @@ await type($('#item-dock input[name="todo"]'), 'verify prod');
 await click($('#item-dock .bd-add button'));
 const added = posts.pop();
 assert.deepEqual([added[0], added[1].todos], ['/api/tasks/todos', [{ text: 'verify prod' }]]);
+
+// one column: the list ticks the same to-dos, and what it opens still holds the pinned list and the dock
+const resize = async (width) => { w.innerWidth = width; w.dispatchEvent(new w.Event('resize')); await settle(); };
+await resize(390);
+assert.ok(w.document.body.classList.contains('is-phone'));
+w.phoneUp(); await settle(); await settle();
+assert.ok(w.document.body.classList.contains('phone-list'));
+await click($('#waiting-list .ib-todo input[name="c"]'));
+assert.deepEqual(posts.pop()[1].form, { c: true });
+await click($('#waiting-list .ib-row'));
+assert.ok(!w.document.body.classList.contains('phone-list'));
+assert.ok(!$('#view-pinned').classList.contains('hidden'));
+assert.ok($('#view-pinned [data-progress]'));
+assert.ok($('#item-dock textarea'));
+w.toggleViewMenu(); await settle();
+assert.ok(!$('#view-menu').classList.contains('hidden'));
+w.phoneUp(); await settle();
 console.log('WORKSPACE OK'); process.exit(0);

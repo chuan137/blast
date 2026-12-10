@@ -130,7 +130,9 @@ def test_coding_skills_live_under_their_role_directory():
 def test_coding_prompts_are_unchanged_from_the_flat_layout():
     fleet = builtin_coding_fleet()
     for role in ROLES:
-        if role == "planner":  # deliberately slimmed: low-frequency sections moved into skills (t110 p4)
+        # planner: slimmed, low-frequency sections moved into skills (t110 p4).
+        # implementer, tester: prompts changed to run targeted tests while developing (t144).
+        if role in ("planner", "implementer", "tester"):
             continue
         old = subprocess.run(["git", "show", f"{PRE_MIGRATION}:blast/fleets/coding/roles/prompts/{role}.md"],
                              cwd=ROOT, capture_output=True, text=True, check=True).stdout

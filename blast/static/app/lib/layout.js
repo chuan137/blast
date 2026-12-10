@@ -7,6 +7,18 @@ export const MIN_THREAD_WIDTH = 400;
 export const MIN_PANEL_WIDTH = 280;
 export const DEFAULT_PANEL_WIDTH = 420;
 export const OVERLAY_MARGIN = 48;  // what stays visible beside a panel floating over the thread
+export const PHONE_MAX_WIDTH = 760; // up to here the page is one column: the task list or what it opened
+
+export const isPhone = (windowWidth) => windowWidth <= PHONE_MAX_WIDTH;
+export const SHORT_HEIGHT = 520; // a phone this low has its soft keyboard up (or lies flat): long titles give up room
+
+// The height to hold the page to: a phone's soft keyboard covers the page without resizing it.
+// null: leave it to CSS (a wide window, no visualViewport, or pinch-zoomed).
+export const visibleHeight = (windowWidth, viewport) =>
+  (viewport && isPhone(windowWidth) && viewport.scale === 1 ? viewport.height : null);
+
+// Which of the two columns a phone shows. A bare URL is the list; any hash names something opened from it.
+export const phonePage = (hash) => (String(hash || '').replace(/^#/, '') ? 'detail' : 'list');
 
 // Width left over for a docked file panel once the thread has its minimum.
 export function panelRoom(windowWidth, withSidebar, sidebarWidth = SIDEBAR_WIDTH) {
@@ -25,6 +37,15 @@ export function planLayout(s, who) {
   let { sidebarOpen, panelOpen, overlay, panelAutoClosed, sidebarAutoCollapsed } = s;
   const fitsWith = (sidebar) => panelRoom(s.windowWidth, sidebar, s.sidebarWidth) >= MIN_PANEL_WIDTH;
   const canFoldSidebar = () => sidebarOpen && who !== 'user-sidebar';
+
+  // One column: the sidebar flags are the wide layout's and stay as they are (CSS picks the page).
+  // The panel stays closed unless the user opens it, and then floats.
+  if (isPhone(s.windowWidth)) {
+    const opened = panelOpen && (who === 'user-panel' || overlay);
+    return { sidebarOpen, panelOpen: opened, overlay: opened, sidebarAutoCollapsed,
+      panelAutoClosed: panelAutoClosed || (panelOpen && !opened),
+      panelWidth: Math.max(MIN_PANEL_WIDTH, Math.min(s.prefWidth, s.windowWidth - OVERLAY_MARGIN)) };
+  }
 
   if (!panelOpen && panelAutoClosed && who !== 'user-panel' &&
       (fitsWith(sidebarOpen) || (canFoldSidebar() && fitsWith(false)))) {

@@ -212,6 +212,30 @@ def test_task_fleet_snapshot_is_pinned_once_and_replayable(tmp_path):
     assert later.roles["base"].prompt == "first prompt"
 
 
+@pytest.mark.parametrize("schema_line", ["schema: fleet.blast/v1\n", ""])
+def test_leftover_tiers_key_in_a_manifest_is_ignored(tmp_path, schema_line):
+    clear_cache()
+    manifest = _make_yaml_fleet(tmp_path) / "fleet.yaml"
+    text = "".join(l for l in manifest.read_text(encoding="utf-8").splitlines(True) if not l.startswith("schema:"))
+    manifest.write_text(schema_line + text, encoding="utf-8")
+    plain = make_fleet_snapshot(load_fleet("yaml", tmp_path))
+    clear_cache()
+    manifest.write_text(schema_line + text + "tiers:\n  trivial: {director: none, models: {base: sonnet}}\n",
+                        encoding="utf-8")
+    assert make_fleet_snapshot(load_fleet("yaml", tmp_path)) == plain
+
+
+def test_leftover_tiers_key_in_an_old_snapshot_is_ignored():
+    snap = make_fleet_snapshot(builtin_coding_fleet())
+    assert "tiers" not in snap["fleet"]
+    old = json.loads(json.dumps(snap))
+    old["fleet"]["tiers"] = {"trivial": {"director": "none", "models": {"implementer": "sonnet"}}}
+    old["digest"] = make_fleet_snapshot_data_digest(old["fleet"])
+    restored, digest = fleet_from_snapshot(old)
+    assert digest == old["digest"]
+    assert "tiers" not in restored.to_dict()
+
+
 def test_versioned_yaml_rejects_invalid_schema_references_and_ambiguous_roles(tmp_path):
     clear_cache()
     fdir = _make_yaml_fleet(tmp_path)
