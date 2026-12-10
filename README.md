@@ -20,6 +20,37 @@ make install                        # the server as a launchd service: dashboard
                                     # (or in a terminal: uv run blast-server)
 ```
 
+## Testing and TDD
+
+Choose the smallest test that demonstrates the acceptance criterion. Reuse an existing case
+when it already exercises that behavior. Add coverage at another layer when that entry point
+has its own contract, such as a CLI exit code or HTTP status.
+
+| What changes | How to test it |
+| --- | --- |
+| An ID parser, validation rule, or state transition | Mark the test `unit`. Give the rule an input and assert the result. Parameterize boundary values and alternate spellings that exercise the same rule. |
+| Behavior exposed by the CLI, HTTP, or a public engine operation | Mark the test `feature`. Exercise the entry point and assert the output, status, or observable state. |
+| Behavior that requires a real model, Node.js, or OpenSSL | Mark it `integration`. This can also be a `feature` test. |
+| Board writes, item transitions, or replay | Write a minimal regression for the specific failure. At delivery, verify the default ten random walks and the fifty additional `extended` seeds. |
+
+**Planner.** Put the entry point, input, and expected result in the implementer item's constraints
+and include `--ref README.md`. For test-first behavior changes, set `--field tdd=tester`.
+The delegated tester inherits the parent brief. For an equivalent refactor or test cleanup,
+verify the existing behavior directly.
+
+**Tester.** Choose the layer, file, and case from the brief. For example, given two tasks whose
+titles contain `rename`, a CLI feature test can run `bb show rename` and assert exit code 2
+and both candidates on stderr. Keep case-folding and whitespace examples in the parser's unit
+tests. Confirm red with `blast bb test run --cmd "uv run pytest -q <file>::<test>"`.
+Record the failing assertion, the missing behavior, and the runner's `tests:` reference.
+Resolve setup or collection errors before reporting red.
+
+**Implementer.** Start by making that same test pass. Run affected neighboring tests during
+development. For delivery, record the default suite once on the final tree when full
+verification is required (`blast bb test run` with the project's default test command).
+For board writes, item transitions, or replay, also record the extended seeds with
+`blast bb test run --cmd "uv run pytest -m extended tests/test_item_shadow.py"`.
+
 ```bash
 uv run pytest                                  # default suite, including unclassified tests
 uv run pytest -m unit                          # rule and helper tests in the pilot
@@ -30,10 +61,8 @@ uv run pytest -m ""                             # everything
 ```
 
 The unit/feature pilot covers `tests/test_readable_ids.py` and `tests/test_item_shadow.py`.
-Use the default suite before delivery. For changes to board writes, item transitions, or replay,
-also run the extended seeds (`uv run pytest -m extended tests/test_item_shadow.py`).
 An explicit `-m` expression replaces the default marker filter.
-Integration tests skip when their prerequisite is missing; model tests run offline.
+Integration tests skip when their prerequisite is missing. Model tests run offline.
 
 ## Concepts
 
