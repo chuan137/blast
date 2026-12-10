@@ -41,7 +41,9 @@ uv run pytest -m unit
 uv run pytest -m "feature and not extended and not integration"
 uv run pytest -m "" tests/test_item_shadow.py  # all seeds and replay regressions
 uv run pytest -m integration tests/integration
-uv run pytest -m ""                            # all tests
+uv run --with pytest-xdist pytest -n 4 -m ""    # all tests, including integration and extended
 ```
 
-An explicit `-m` replaces the default filter. At `7a6e250`, 2,145 tests took 244 s serially and 64 s with four workers. If the scheduler’s parallel-child resume case fails, retain the failure and rerun its node ID serially.
+An explicit `-m` replaces the default filter. Full-suite timing on this machine: 2,272 tests in 54–55 s with four workers (previously 77 s). The earlier default-suite benchmark at `7a6e250` took 244 s serially and 64 s with four workers.
+
+Use `pytest.mark.usefixtures("reuse_coding_fleet")` for behavior tests that share the bundled role definitions. Fleet loading and hot-reload tests use the regular loader. If the scheduler’s parallel-child resume case fails, retain the failure and rerun its node ID serially.

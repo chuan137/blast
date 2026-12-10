@@ -1,9 +1,11 @@
 import threading
+from pathlib import Path
 
 import pytest
 
 import shadow
 from blast import BlastEngine
+from blast.core import fleet
 from blast.core.items import items_of, report_schema
 from blast.server import make_server
 from fakes import FakeAPI, FakeEmbedder, bound_engine
@@ -11,6 +13,24 @@ from fakes import FakeAPI, FakeEmbedder, bound_engine
 
 AGENT_RUN_ENV = ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP", "BLAST_TURN",
                  "BLAST_SESSION_ID", "BLAST_RUN_ID", "CLAUDECODE")
+
+
+@pytest.fixture(scope="session")
+def bundled_coding_fleet():
+    return fleet.builtin_coding_fleet()
+
+
+@pytest.fixture
+def reuse_coding_fleet(monkeypatch, bundled_coding_fleet):
+    """Reuse the installed role definitions in behavior tests with isolated project homes."""
+    load = fleet.load_fleet
+
+    def load_for_test(name=fleet.DEFAULT_FLEET, home=None, *, overlay_dirs=()):
+        if name != fleet.DEFAULT_FLEET or overlay_dirs or (home and (Path(home) / fleet.FLEETS_DIR_NAME).exists()):
+            return load(name, home, overlay_dirs=overlay_dirs)
+        return bundled_coding_fleet
+
+    monkeypatch.setattr(fleet, "load_fleet", load_for_test)
 
 
 @pytest.fixture(autouse=True)

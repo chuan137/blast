@@ -10,6 +10,9 @@ import shadow
 from blast.core.common import AGENT_FINISHED, AGENT_STARTED
 from blast.core.items import Item, ItemRejected, RoleTraits, fold, item_state
 
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+
 ROLES = {"explorer": RoleTraits(), "human": RoleTraits(), "planner": RoleTraits(directs="planned")}
 
 

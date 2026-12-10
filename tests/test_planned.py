@@ -16,6 +16,9 @@ from coding_roles import on_idle
 from blast.harness.scheduler import HANDLER_STEP, Scheduler
 from fakes import FakeEmbedder, bound_engine
 
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+
 DEAD = lambda pid: False  # noqa: E731
 # The fake runs record this test process's pid, which is alive: a scan must not finish a run as
 # dead (without its cost) between the run's REPORT and its own AGENT_FINISHED.

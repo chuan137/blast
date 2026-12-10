@@ -15,6 +15,9 @@ from blast.core.items import items_of, pending_reply
 from fakes import FakeEmbedder, bound_engine
 
 
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+
 def test_cli_module_entry_point(tmp_path):
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
     result = subprocess.run(

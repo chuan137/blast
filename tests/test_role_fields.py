@@ -17,6 +17,9 @@ from blast.harness.handlers import Wake
 from coding_roles import on_idle, on_route_stop
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+
 ROLES = {"implementer": RoleTraits(writes=True), "reviewer": RoleTraits(), "human": RoleTraits(),
          "planner": RoleTraits(directs="planned")}
 REVIEW = {"name": "review", "type": "role", "role": "reviewer", "when": "has_diff", "max_rounds": 3}

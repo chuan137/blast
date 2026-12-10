@@ -26,6 +26,9 @@ from blast.core.runs import pair_runs
 from blast.harness.scheduler import Scheduler
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, legacy_board
 
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+
 ALIVE = lambda pid: True  # noqa: E731
 DEAD = lambda pid: False  # noqa: E731
 

@@ -31,6 +31,9 @@ from blast.core import BlastEngine
 from blast.core.projects import init_project, load_project
 from fakes import FakeEmbedder, bound_engine
 
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+
 DEAD = lambda pid: False  # noqa: E731
 ROLES = {EXPLORER: RoleTraits(), IMPLEMENTER: RoleTraits(writes=True), REVIEWER: RoleTraits(),
          PLANNER: RoleTraits(directs="planned"), "human": RoleTraits()}
@@ -515,10 +518,12 @@ def test_only_a_blocks_link_holds_a_task_back_until_the_blocker_is_resolved(home
     _item_task(eng, "t18", title="B")
     _item_task(eng, "t22", title="C")
     eng.link_task("t13", add=[{"type": "blocks", "task": "t18"}, {"type": "relates", "task": "t22"}])
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD).subscribe(_spec(max_running=3, max_per_cwd=3))
+    runner = FakeRunner()
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=3, max_per_cwd=3))
     try:
         assert sorted(t for _, t in d.scan()) == ["t13", "t22"]  # t18 waits; relates holds nothing
     finally:
+        runner.release.set()
         d.stop()
 
 
