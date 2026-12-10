@@ -1723,7 +1723,7 @@
     body { -webkit-font-smoothing: antialiased; }
     body > div > aside:first-child { background: var(--bg-sidebar) !important; border-right: 0 !important; }
     body > div > aside:first-child input { background: var(--bg-surface); border-color: transparent; box-shadow: var(--shadow-card); border-radius: 8px; }
-    main > .bar { background: color-mix(in srgb, var(--bg-canvas) 85%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border-subtle); }
+    main > .bar { position: relative; z-index: 35; background: color-mix(in srgb, var(--bg-canvas) 85%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border-subtle); }
 
     :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg {
       background: var(--bg-surface); box-shadow: none; border-radius: 12px;
@@ -2098,6 +2098,23 @@
   </div>
 
 <!-- MODAL: CLOSE / RESOLVE TASK -->
+  <div id="modal-start-task" class="cm-backdrop hidden" onclick="if (event.target === this) closeModals()">
+    <div class="cm-card" role="dialog" aria-modal="true" aria-labelledby="modal-start-heading">
+      <div class="cm-head">
+        <div class="cm-title"><h3 id="modal-start-heading">Start task</h3><span id="modal-start-tid" class="cm-tid"></span></div>
+        <button type="button" class="cm-close" onclick="closeModals()" aria-label="Close">✕</button>
+      </div>
+      <label class="cm-field">
+        <span class="cm-label">Note to the planner (optional)</span>
+        <textarea id="modal-start-note" class="cm-input" placeholder="Anything to add before it starts…" onkeydown="if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing) { event.preventDefault(); submitStartTask(); }"></textarea>
+      </label>
+      <div class="cm-foot">
+        <button type="button" class="cmp-btn is-ghost" onclick="closeModals()">Cancel</button>
+        <button type="button" id="modal-start-submit" class="cmp-btn is-submit" onclick="submitStartTask()" title="⌘/Ctrl + Enter">▶ Start</button>
+      </div>
+    </div>
+  </div>
+
   <div id="modal-resolve-task" class="cm-backdrop hidden" onclick="if (event.target === this) closeModals()">
     <div class="cm-card" role="dialog" aria-modal="true" aria-labelledby="modal-resolve-heading">
       <div class="cm-head">
@@ -2396,7 +2413,8 @@
       var lifeEl = document.getElementById('task-lifecycle-actions');
       if (lifeEl) {
         lifeEl.innerHTML = '';
-        if (isServerMode && isPlanTask(task)) {
+        // a draft has no items yet, so it is not a plan task: it still needs Start
+        if (isServerMode && (isPlanTask(task) || task.run === 'draft')) {
           var dm = taskDockModel(task);
           (dm.drive || []).forEach(function(d) {
             var btn = document.createElement('button');
@@ -2404,7 +2422,7 @@
             btn.dataset.act = d.act;
             btn.className = 'cmp-btn' + (d.kind === 'primary' ? ' is-primary' : ' is-ghost');
             btn.textContent = d.label;
-            btn.onclick = function() { configTask(d.change).catch(function(err) { showToast(err.message); }); };
+            btn.onclick = function() { driveTask(d.change); };
             lifeEl.appendChild(btn);
           });
           if (task.run !== 'closed') {
@@ -3442,7 +3460,7 @@
 
     function overlayOpen() {
       return !document.getElementById('view-menu').classList.contains('hidden') ||
-        ['modal-resolve-task'].some(function(id) { return !document.getElementById(id).classList.contains('hidden'); }) ||
+        ['modal-resolve-task', 'modal-start-task'].some(function(id) { return !document.getElementById(id).classList.contains('hidden'); }) ||
         inspectorOverlay || !!(window.blastUI && window.blastUI.changesMenuOpen());
     }
 
@@ -3727,7 +3745,7 @@
       var draftKey = buddyDraftKey(task.id);
       dock.classList.remove('hidden');
       window.blastUI.renderBuddyDock(dock, {
-        model: isPlanTask(task) ? taskDockModel(task) : null, draftKey: draftKey, ctx: PINNED_CTX,
+        model: isPlanTask(task) || task.run === 'draft' ? taskDockModel(task) : null, draftKey: draftKey, ctx: PINNED_CTX,
         onPickQuote: mentionItem,
         candidates: function(trigger, query) {
           if (trigger === '@') {
@@ -3738,7 +3756,7 @@
           }
           return completionCandidates(task, FILES_DATA, trigger, query);
         },
-        onDrive: function(change) { configTask(change).catch(function(err) { showToast(err.message); }); },
+        onDrive: driveTask,
         onDispatch: function(act, text) { return sendPlannerMessage(task.id, act, text); },
         onAsk: function(text) {
           if (!String(text || '').trim()) { showToast('Write a question first'); return false; }
@@ -4704,6 +4722,39 @@
         : 'Record final findings or decision on closing task…';
     }
 
+    // Start / Pause / Resume from the top bar and the dock. Start first offers a note to the planner; a flow task
+    // or a person-directed one has no planner to tell, so it starts at once.
+    let startTaskId = null;
+    function driveTask(change) {
+      const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      if (task && change.state === 'start' && !task.flow && task.director !== 'none') { openStartModal(task); return; }
+      configTask(change).catch(function(err) { showToast(err.message); });
+    }
+
+    function openStartModal(task) {
+      const note = document.getElementById('modal-start-note');
+      if (startTaskId !== task.id) note.value = '';   // reopening the same task keeps what was typed
+      startTaskId = task.id;
+      document.getElementById('modal-start-tid').innerText = task.id;
+      document.getElementById('modal-start-submit').disabled = false;
+      document.getElementById('modal-start-task').classList.remove('hidden');
+      setTimeout(function() { note.focus(); }, 0);
+    }
+
+    // A message to a draft starts it and reaches the planner in one write; with no note, a plain start.
+    function submitStartTask() {
+      const button = document.getElementById('modal-start-submit');
+      if (button.disabled) return;
+      button.disabled = true;
+      const taskId = startTaskId, note = document.getElementById('modal-start-note').value.trim();
+      const started = note ? Promise.resolve(sendPlannerMessage(taskId, 'send', note))
+        : configTask({ state: 'start', task: taskId }).then(function() { return true; });
+      started.then(function(ok) {
+        button.disabled = false;
+        if (ok) { startTaskId = null; closeModals(); }
+      }).catch(function(err) { button.disabled = false; showToast(err.message); });
+    }
+
     function openResolveModal() {
       const task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
@@ -4719,6 +4770,7 @@
 
     function closeModals() {
       document.getElementById('modal-resolve-task').classList.add('hidden');
+      document.getElementById('modal-start-task').classList.add('hidden');
     }
 
     function setResolveStatus(status) {

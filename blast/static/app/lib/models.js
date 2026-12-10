@@ -48,7 +48,7 @@ export function planNext(task) {
   if ((task.runs || []).some(function(r) { return r.active; })) return '';
   if (task.run === 'draft') {
     var tid = escapeHtml(task.label || task.id || 'TASK');
-    return 'not started yet — set Run to Running in the Audit settings, or run <code>blast set ' + tid + ' --run running</code>';
+    return 'not started yet — press ▶ Start, or run <code>blast set ' + tid + ' --run running</code>';
   }
   var ready = its.filter(function(i) { return i.state === 'ready'; });
   if (ready.length) return 'the scheduler starts ' + ready.map(function(i) { return escapeHtml(i.key); }).join(', ');
