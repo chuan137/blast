@@ -209,7 +209,13 @@ director: planner
 roles:
   include: [planner, explorer, implementer, reviewer, security-auditor, compliance]
 
-routing_hints: |
+```
+
+```yaml
+# ~/.blast/fleets/my-saas/roles/planner/role.yaml
+schema: role.blast/v1
+name: planner
+extra_instructions: |
   Always schedule `security-auditor` after `implementer` for auth or payment changes.
 ```
 
@@ -269,7 +275,7 @@ Never modify files—only provide feedback.
 
 | 层级 | 继承 | 覆盖 | 新增 |
 |------|------|------|------|
-| Fleet | `extends: coding` | 新的 routing_hints | 新角色列表 |
+| Fleet | `extends: coding` | 新的角色指令 | 新角色列表 |
 | Role | `extends: reviewer` | 不同 models | 新表单字段 |
 | Prompt | (Markdown) | 完整替换 | - |
 

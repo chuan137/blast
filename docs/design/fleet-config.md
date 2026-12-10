@@ -17,7 +17,7 @@ Fleet configuration should make executable behavior explicit, schema-addressable
 ```text
 fleet.yaml
   schema
-  name + director + routing hints
+  name + director
   role IDs ───────────────┐
                           v
 roles/<role>/role.yaml  roles/<role>/prompt.md
@@ -75,6 +75,8 @@ form:
         required: true
         halt_on: [fail]
 ```
+
+A role can append a multiline `extra_instructions` string to its resolved prompt. Omit `prompt.path` on an overlay to extend the inherited prompt. An explicit prompt body replaces the inherited text before the local instructions are appended. Task snapshots pin the resulting prompt.
 
 There is one active source definition per fleet and role. Older source revisions remain in Git history; parallel version directories are not required. A task pins the fully resolved fleet and referenced prompt contents when it first starts. Later runs on that task use the pinned snapshot; new tasks use the current project configuration. A task without a snapshot (including a pre-existing task) is pinned on its first agent run.
 

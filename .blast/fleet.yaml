@@ -1,8 +1,3 @@
 schema: fleet.blast/v1
 name: blast
 extends: coding
-routing_hints: |
-  When planning a behavior change in Blast, read "Testing and TDD" in the worktree's root README.md.
-  On the implementer item, reference README.md and state the acceptance scenario in its constraints:
-  entry point, input, and observable result. Identify any verification needed for the affected subsystem.
-  For test-first work, set the item's tdd field to tester. The tester receives its goal, constraints, and refs.

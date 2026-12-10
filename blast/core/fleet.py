@@ -65,11 +65,11 @@ _KNOWN_ROLE_KEYS = frozenset({
     "name", "extends", "replace", "kind", "can_direct", "plannable", "description", "capabilities",
     "writes", "tools", "allowed", "models", "default_model", "effort", "timeout",
     "max_running", "max_per_cwd", "warm_start", "resume", "resume_within", "directs", "author",
-    "form", "yields_to", "freeze_diff", "label", "verdict_field",
+    "form", "yields_to", "freeze_diff", "label", "verdict_field", "extra_instructions",
 })
 _KNOWN_FLEET_KEYS = frozenset({
     "schema", "name", "version", "description", "extends", "director", "roles",
-    "routing_hints", "replace_routing_hints", "schema_version", "shared_fields", "close_mode",
+    "schema_version", "shared_fields", "close_mode",
 })
 
 _SCHEMA_FILES = {
@@ -226,14 +226,13 @@ class RoleDef:
 
 @dataclass(frozen=True)
 class FleetDef:
-    """Resolved fleet of roles, director setting, and planner routing hints."""
+    """Resolved fleet of roles and director settings."""
     name: str
     version: int = 1
     description: str = ""
     extends: Optional[str] = None
     director: str = "planner"
     roles: Mapping[str, RoleDef] = ()  # type: ignore[assignment]
-    routing_hints: str = ""
     sources: Tuple[str, ...] = ()
     shared_fields: Tuple[Field, ...] = ()     # appended to every agent role's form, never to ``human``'s
     close_mode: str = "director"              # how a UI closes an open task: "director" (it writes the summary) or "direct"
@@ -318,7 +317,6 @@ class FleetDef:
             "extends": self.extends,
             "director": self.director,
             "director_roles": list(self.director_roles()),
-            "routing_hints": self.routing_hints,
             "roles": {name: r.to_dict() for name, r in self.roles.items()},
             "sources": list(self.sources),
             "shared_fields": grouped_fields(self.shared_fields),
@@ -375,7 +373,6 @@ def make_fleet_snapshot(fleet: FleetDef) -> Dict[str, Any]:
         "description": fleet.description,
         "extends": fleet.extends,
         "director": fleet.director,
-        "routing_hints": fleet.routing_hints,
         "sources": list(fleet.sources),
         "shared_fields": [f.to_dict() for f in fleet.shared_fields],
         "roles": {name: _snapshot_role(role) for name, role in fleet.roles.items()},
@@ -416,6 +413,10 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
         prompt = value.get("prompt")
         if not isinstance(prompt, str) or value.get("prompt_hash") != hashlib.sha256(prompt.encode("utf-8")).hexdigest():
             raise FleetError(f"task fleet snapshot role {name!r} has an invalid prompt hash")
+        # Older pinned tasks kept director instructions at fleet level. Verify the
+        # original hash above before folding them into the restored role prompt.
+        if value.get("kind") == "director" and raw.get("routing_hints"):
+            prompt += "\n\n" + raw["routing_hints"]
         form_fields = value.get("form_fields")
         if not isinstance(form_fields, list):
             raise FleetError(f"task fleet snapshot role {name!r} has invalid form fields")
@@ -474,7 +475,6 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
             extends=raw.get("extends"),
             director=raw["director"],
             roles=roles,
-            routing_hints=raw["routing_hints"],
             sources=tuple(raw["sources"]),
             close_mode=raw.get("close_mode", "director"),
         )
@@ -778,6 +778,12 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     else:
         prompt = ""
 
+    extra = meta.get("extra_instructions", "")
+    if not isinstance(extra, str):
+        raise FleetError(f"{source}: role {name!r}: extra_instructions must be a string")
+    if extra.strip():
+        prompt = "\n\n".join(filter(None, (prompt, extra.strip())))
+
     role_def = RoleDef(
         name=name,
         kind=kind,
@@ -1068,15 +1074,6 @@ def _apply_manifest_and_dir(base: Optional[FleetDef], directory: Path, *,
     if director != "none" and director not in roles:
         raise FleetError(f"fleet {name!r}: director {director!r} is not an active role in this fleet")
 
-    hints_raw = str(manifest.get("routing_hints") or "").strip()
-    replace_hints = bool(manifest.get("replace_routing_hints", False))
-    if replace_hints:
-        routing_hints = hints_raw
-    elif base and base.routing_hints and hints_raw:
-        routing_hints = f"{base.routing_hints}\n\n{hints_raw}"
-    else:
-        routing_hints = hints_raw or (base.routing_hints if base else "")
-
     close_mode = str(manifest["close_mode"]).strip() if "close_mode" in manifest else (base.close_mode if base else "director")
     if close_mode not in ("director", "direct"):
         raise FleetError(f"{directory / FLEET_MANIFEST}: close_mode must be 'director' or 'direct'")
@@ -1088,7 +1085,6 @@ def _apply_manifest_and_dir(base: Optional[FleetDef], directory: Path, *,
         extends=extends,
         director=director,
         roles=roles,
-        routing_hints=routing_hints,
         sources=sources,
         shared_fields=_merge_fleet_shared(base.shared_fields if base else (), manifest.get("shared_fields"),
                                           directory / FLEET_MANIFEST, manifest.get("schema_version", 1)),

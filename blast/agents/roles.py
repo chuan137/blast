@@ -197,9 +197,7 @@ def _shared_summary(shared: Iterable[Field], defaults: Optional[Mapping[str, Any
 
 def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS, *, fleet: Optional[FleetDef] = None,
                form_defaults: Optional[Mapping[str, Any]] = None) -> str:
-    """The rules the board enforces on the planner's REPORT, as its system prompt states them:
-    the worker roles that run here (``limits.roles``), the item limits ``add`` enforces, and any
-    fleet-level ``routing_hints``, so it never writes a REPORT that is bound to be refused."""
+    """Describe the available worker roles, form fields, and board limits to the planner."""
     notes = fleet.role_notes() if fleet is not None else ROLE_NOTES
     templates = fleet.templates() if fleet is not None else BUILTIN_TEMPLATES
     shared = fleet.shared_fields if fleet is not None else SHARED_FIELDS
@@ -216,9 +214,6 @@ def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS, *, fleet: Optional[Flee
     common = _shared_summary(shared, form_defaults)
     if common:
         out += f"\n\n{common}"
-    hints = (fleet.routing_hints or "").strip() if fleet is not None else ""
-    if hints:
-        out += f"\n\nFleet routing hints:\n{hints}"
     return out
 
 
