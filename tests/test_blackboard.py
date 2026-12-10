@@ -20,6 +20,9 @@ from blast.dashboard import replay_blackboard
 from fakes import FakeEmbedder, bound_engine, reopen_task
 
 
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+
 @pytest.fixture
 def engine(tmp_path):
     return bound_engine(str(tmp_path), embedder=FakeEmbedder())

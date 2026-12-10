@@ -10,6 +10,9 @@ from blast.core.items import (
 )
 from fakes import FakeEmbedder, bound_engine
 
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+
 ROLES = {
     "explorer": RoleTraits(), "implementer": RoleTraits(writes=True), "reviewer": RoleTraits(),
     "human": RoleTraits(), "planner": RoleTraits(directs="planned"),

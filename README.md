@@ -20,13 +20,9 @@ make install                        # the server as a launchd service: dashboard
                                     # (or in a terminal: uv run blast-server)
 ```
 
-```bash
-uv run pytest                                    # self-contained tests
-uv run pytest -m integration tests/integration   # need the cached model, Node.js or OpenSSL
-uv run pytest -m ""                              # everything
-```
+## Testing and TDD
 
-Integration tests skip when their prerequisite is missing; model tests run offline.
+See the [test guide](tests/README.md) for test selection, TDD handoffs, and serial and parallel commands.
 
 ## Concepts
 

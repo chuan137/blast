@@ -365,13 +365,14 @@ def test_post_tasks_message_makes_the_planner_and_queues_the_message(start_serve
             if e["action"] == "HUMAN_REPLY"][-1]["fresh"] is True
 
 
-@pytest.mark.parametrize("body,code", [
-    ({"task": "t1"}, 400), ({"task": "t1", "text": "  "}, 400), ({"task": "t1", "text": "x", "fresh": "yes"}, 400),
-    ({"task": "t1", "text": "x", "refs": "t1"}, 400), ({"task": "t9", "text": "x"}, 404),
-])
-def test_post_tasks_message_refuses_bad_input(start_server, tmp_path, body, code):
+def test_post_tasks_message_refuses_bad_input(start_server, tmp_path):
     srv, _ = _task_server(start_server, tmp_path)
-    assert _api(srv, "/api/tasks/message", body)[0] == code
+    invalid_requests = [
+        ({"task": "t1"}, 400), ({"task": "t1", "text": "  "}, 400), ({"task": "t1", "text": "x", "fresh": "yes"}, 400),
+        ({"task": "t1", "text": "x", "refs": "t1"}, 400), ({"task": "t9", "text": "x"}, 404),
+    ]
+    for body, code in invalid_requests:
+        assert _api(srv, "/api/tasks/message", body)[0] == code, body
 
 
 def test_post_tasks_message_to_a_paused_task_is_409(start_server, tmp_path):

@@ -1,0 +1,5 @@
+schema: role.blast/v1
+name: tester
+extra_instructions: |
+  Follow "Testing and TDD" in tests/README.md. Select the smallest test
+  that demonstrates the acceptance criterion and run that case to confirm red.

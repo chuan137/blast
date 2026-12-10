@@ -58,7 +58,14 @@ def _make_saas_fleet(home: Path) -> Path:
         director: planner
         roles:
           include: [planner, explorer, implementer, reviewer, security-auditor, compliance]
-        routing_hints: |
+        """,
+    )
+    _write(
+        fdir / "roles/planner/role.yaml",
+        """
+        schema: role.blast/v1
+        name: planner
+        extra_instructions: |
           Always schedule `security-auditor` after `implementer` for auth or payment changes.
         """,
     )
@@ -187,6 +194,14 @@ def test_versioned_yaml_roles_resolve_prompts_and_invalidate_cache(tmp_path):
     changed = load_fleet("yaml", tmp_path)
     assert changed.roles["inherited"].prompt == "other prompt"
     assert changed.roles["inherited"].prompt_hash != inherited.prompt_hash
+
+    role_file = fdir / "roles" / "base.yaml"
+    role_file.write_text(role_file.read_text().replace("prompts/base.md", "prompts/next.md"))
+    new_prompt = fdir / "roles" / "prompts" / "next.md"
+    new_prompt.write_text("new target")
+    assert load_fleet("yaml", tmp_path).roles["inherited"].prompt == "new target"
+    new_prompt.write_text("edited new target")
+    assert load_fleet("yaml", tmp_path).roles["inherited"].prompt == "edited new target"
 
 
 def test_task_fleet_snapshot_is_pinned_once_and_replayable(tmp_path):
@@ -352,7 +367,7 @@ Write concise Markdown docs.
 
 # -- 3. Fleet inheritance, role extends, filtering, cycles -----------------------------------
 
-def test_fleet_inheritance_role_extends_and_routing_hints(tmp_path):
+def test_fleet_inheritance_role_extends_and_extra_instructions(tmp_path):
     clear_cache()
     _make_saas_fleet(tmp_path)
 
@@ -372,7 +387,38 @@ def test_fleet_inheritance_role_extends_and_routing_hints(tmp_path):
     assert sec.writes is False
     assert sec.halt_rules == {"verdict": ("fail",)}
     assert f.halt_rules()["risk"] == ("critical",)
-    assert "security-auditor" in f.routing_hints
+    assert f.roles["planner"].prompt.startswith(builtin_coding_fleet().roles["planner"].prompt + "\n\n")
+    assert "auth or payment changes" in f.roles["planner"].prompt
+
+
+def test_role_instructions_accumulate_across_project_overlays_and_pin(tmp_path):
+    base = _make_saas_fleet(tmp_path)
+    root = tmp_path / "repo"
+    _write(base / "roles/reviewer/role.yaml",
+           "schema: role.blast/v1\nname: reviewer\nextra_instructions: Check the release notes.")
+    _write(root / ".blast/roles/reviewer/role.yaml",
+           "schema: role.blast/v1\nname: reviewer\nextra_instructions: Check the project changelog.")
+    init_project(tmp_path, "sample", roots=[str(root)], fleet="my-saas")
+    fleet = load_project_fleet(tmp_path, "sample")
+    prompt = (builtin_coding_fleet().roles["reviewer"].prompt
+              + "\n\nCheck the release notes.\n\nCheck the project changelog.")
+    assert fleet.roles["reviewer"].prompt == prompt
+    snapshot = make_fleet_snapshot(fleet)
+    restored, _ = fleet_from_snapshot(snapshot)
+    assert restored.roles["reviewer"].prompt == prompt
+    assert "project changelog" not in restored.roles["planner"].prompt
+
+
+def test_old_snapshot_preserves_its_director_guidance():
+    fleet = builtin_coding_fleet()
+    snapshot = make_fleet_snapshot(fleet)
+    assert "routing_hints" not in snapshot["fleet"]
+    snapshot["fleet"]["routing_hints"] = "Read the pinned project brief."
+    snapshot["digest"] = make_fleet_snapshot_data_digest(snapshot["fleet"])
+    restored, digest = fleet_from_snapshot(snapshot)
+    assert digest == snapshot["digest"]
+    assert restored.roles["planner"].prompt == fleet.roles["planner"].prompt + "\n\nRead the pinned project brief."
+    assert restored.roles["tester"].prompt == fleet.roles["tester"].prompt
 
 
 def test_fleet_and_role_extends_cycle_detection(tmp_path):
@@ -496,7 +542,7 @@ def test_spec_from_role_and_dynamic_plan_rules(tmp_path):
     def flag_val(cmd: List[str], flag: str) -> str:
         return cmd[cmd.index(flag) + 1]
 
-    # Planner system prompt dynamically includes custom roles + form notes + routing_hints
+    # Planner system prompt dynamically includes custom roles + form notes + role instructions
     p_ctx = RunContext(
         home=tmp_path, project="saas", task="t1", role="planner", author="claude-planner",
         cwd=str(repo), work={"kind": "item", "item": "planner", "title": "Plan", "why": {"kind": "start"}},
@@ -505,7 +551,6 @@ def test_spec_from_role_and_dynamic_plan_rules(tmp_path):
     p_sys = flag_val(specs["planner"].command(p_ctx), "--append-system-prompt")
     assert "`security-auditor`" in p_sys
     assert "verdict(pass/fail)*" in p_sys
-    assert "Fleet routing hints:" in p_sys
     assert "auth or payment changes" in p_sys
     assert "`chair`" not in p_sys
 

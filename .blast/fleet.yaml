@@ -1,0 +1,3 @@
+schema: fleet.blast/v1
+name: blast
+extends: coding

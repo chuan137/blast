@@ -22,13 +22,20 @@ blast project init <PROJECT_ID> --root <ROOT>
 
 ## Fleet Setup
 
-* **Extend the active fleet** — Create or merge the project root's .blast/fleet.yaml. Preserve existing roles, routing hints, model settings and the active base fleet. For a default project, start with this manifest.
+* **Extend the active fleet** — Create or merge the project root's .blast/fleet.yaml. Preserve existing roles, role instructions, model settings and the active base fleet. For a default project, start with this manifest.
 
 ```yaml
 schema: fleet.blast/v1
 name: <PROJECT_ID>
 extends: coding
-routing_hints: |
+```
+
+* **Brief the project planner** — Append project guidance in .blast/roles/planner/role.yaml (use the active director's role name for a custom director).
+
+```yaml
+schema: role.blast/v1
+name: planner
+extra_instructions: |
   Read and follow <ABSOLUTE_PROJECT_RULES_PATH> before planning each turn.
   Include applicable rules and source paths in worker briefs, including allowed operations and evidence required.
   Assign authorized work to board items. Ask the person for decisions and operations reserved for them.

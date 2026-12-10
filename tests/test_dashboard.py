@@ -13,6 +13,9 @@ from blast.core.projects import Project, init_project
 from blast.core.settings import write_settings
 from fakes import FakeEmbedder, patches_for
 
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+
 DECLARE = {
     "id": "t1#1",
     "task": "t1",

@@ -121,7 +121,13 @@ roles:
 extends: coding  # 继承内置角色
 roles:
   include: [planner, explorer, implementer, reviewer, security-auditor]
-routing_hints: |            # 给导演的调度提示
+```
+
+```yaml
+# ~/.blast/fleets/security-first/roles/planner/role.yaml
+schema: role.blast/v1
+name: planner
+extra_instructions: |
   Always schedule `security-auditor` after `implementer`
   for auth or payment changes.
 ```
