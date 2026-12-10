@@ -77,7 +77,7 @@
 
 3. **Stage 0：0-Token 机械信号扫描器（`BuddySignalScanner`）**：
    - 在看板/Git 状态变化防抖（默认 `1.5s`）及周期健康检查 tick（默认 `60s`）时运行，纯本地计算、零模型开销，产出三类信号并按 `emitted_keys` 去重：
-     - **`milestone`（实质里程碑）**：扩展 `buddy.milestones`（`blast/agents/buddy.py:573`），覆盖 `(max(board_seq, gate_seq), len(records)]` 内的非人工项或清单结算 `REPORT`、`BLOCKED`、director `YIELD`、`CHECKPOINT`、`TASK_UPDATED.merge`、`DROP` 致 `drained_waiting`，以及任务结项记录（`RESOLVE_TASK` 或带 `close` 字段的 director `REPORT`）。`signal_key = f"milestone:{project}:{task}:{latest_record_id}"`。
+     - **`milestone`（实质里程碑）**：扩展 `buddy.milestones`（`blast/agents/buddy.py:573`），覆盖 `(max(board_seq, gate_seq), len(records)]` 内的非人工项或清单结算 `REPORT`、`BLOCKED`、director `YIELD`、`CHECKPOINT`、`TASK_UPDATED.merge`、`DROP` 致 `drained_waiting`。单独的结项记录（`RESOLVE_TASK` 或带 `close` 字段的 director `REPORT`）可供手动总结，不触发后台里程碑巡检。`signal_key = f"milestone:{project}:{task}:{latest_record_id}"`。
      - **`anomaly`（主动健康与进度异常）**：扫描所有未关闭任务：
        - `stalled`：`run == "running"` 且（活跃运行或看板最后一条记录）静默超过 `stall_secs`（默认 `1800s`），且无 `waiting_on_person`；
        - `retry_loop`：同一工作项累计 `BLOCKED` 或 `reviewer` 返回 `verdict in ("fail", "redesign")` 达 `>= 2` 次；
@@ -85,8 +85,8 @@
        - `worktree_overlap`：两个未合并活跃任务的累计非文档改动文件路径存在交集。
        - `signal_key` 绑定具体异常类型与锚点序号（如 `f"anomaly:{subkind}:{project}:{task}:{anchor}"`），状态未恶化时不重复告警。
      - **`doc_drift`（文档失步信号，分合并前收尾与合并后核查两拍）**：
-       - **合并前收尾（`pre_merge`）**：任务进入 `drained_waiting`（所有执行项已完成、等待人工验收/合并）且任务 `refs` 引用了 `docs/**/*.md`（或改动了 `docs/design/*.md` 关联的核心模块），但任务分支自身尚未修改对应文档 $\to$ 可在任务自己的 `.worktrees/<T>` 内直接执行 `maintain_docs`，让文档更新随任务 `Changes` 一并审查合并；
-       - **合并/结项后核查（`post_merge`）**：任务写入 `TASK_UPDATED.changes.merge` 或 `RESOLVE_TASK` 关闭时，若关联 `docs/**/*.md` 仍停留在合并前状态（如章节仍标 `[TODO]` 或 `INDEX.md` 未同步）$\to$ 只读巡检产出 `finding` + 一键新建文档同步任务的 `type: "task"` 原子提案（绝不直接写脏主工作树）。
+       - **合并前收尾（`pre_merge`）**：任务进入 `drained_waiting`（所有执行项已完成、等待人工验收/合并）且未修改的文档满足以下任一条件：它是仍有 `[TODO]` 的 `spec:` 引用，或它是提及本次改动模块的设计文档 $\to$ 可在任务自己的 `.worktrees/<T>` 内直接执行 `maintain_docs`，让文档更新随任务 `Changes` 一并审查合并；
+       - **合并/结项后核查（`post_merge`）**：任务写入 `TASK_UPDATED.changes.merge` 或 `RESOLVE_TASK` 关闭时，若任务规范或本次已修改的关联文档仍标有 `[TODO]`，或提及本次改动模块的设计文档尚未更新$\to$ 只读巡检产出 `finding` + 一键新建文档同步任务的 `type: "task"` 原子提案（绝不直接写脏主工作树）。
 
 4. **Stage 1：轻量门控路由（`BuddyGate`）**：
    - 默认采用轻量 `LLMEngine`（`claude:haiku`，可通过 `--buddy-gate <spec>` 配置；支持 `rules` 确定性规则门控用于离线测试或零成本运行）。

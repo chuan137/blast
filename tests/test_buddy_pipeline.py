@@ -80,6 +80,17 @@ def test_the_end_of_a_task_is_a_milestone(setup):
     assert closing in found
 
 
+def test_routine_close_with_background_references_does_not_wake_buddy(setup):
+    eng, _, repo, project, _, runner = setup
+    _worktree_task(eng, repo, refs=[{"type": "file", "value": "docs/reference.md"}])
+    (repo / "docs").mkdir()
+    (repo / "docs/reference.md").write_text("# Future work\n**[TODO]**\n")
+    pipeline = BuddyPipeline(runner, RulesBuddyGate())
+    pipeline.scanner.baseline(project, "t2", startup=True)
+    eng.resolve_task("t2", "done", author="human")
+    assert pipeline.scan(project, ["t2"]) == []
+
+
 def test_anomalies_are_found_once_and_not_replayed_after_clear(setup):
     eng, _, repo, project, _, runner = setup
     eng.declare_task("t2", title="a", goal="g", worktree=True, max_cost_usd=5)
@@ -174,7 +185,7 @@ def test_a_merge_that_is_history_does_not_hide_the_later_end_of_the_task(setup):
 def test_a_busy_tree_defers_without_holding_up_other_tasks(setup):
     eng, home, repo, project, fake, runner = setup
     wt = _worktree_task(eng, repo, refs=[{"type": "file", "value": "docs/a.md", "relation": "spec"}])
-    (repo / ".worktrees" / "t2" / "docs" / "a.md").write_text("old\n")
+    (repo / ".worktrees" / "t2" / "docs" / "a.md").write_text("**[TODO]**\n")
     clock = [100.0]
     pipeline = BuddyPipeline(runner, RulesBuddyGate(), clock=lambda: clock[0])
     watcher = BuddyPipelineWatcher(pipeline, spawn=lambda fn: fn())

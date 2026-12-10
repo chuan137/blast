@@ -227,7 +227,7 @@ class BuddySignalScanner:
 
     def _milestone(self, project: Project, t: _Task, state: Mapping[str, Any]) -> List[Dict[str, Any]]:
         seen = max(state["gate_seq"].get(t.id, 0), buddy.board_cursor(project, t.id) or 0)
-        found = buddy.milestones(project, t.id, seen)
+        found = buddy.milestones(project, t.id, seen, include_close=False)
         if not found:
             return []
         return [self._signal(project, t, "milestone", f"milestone:{project.id}:{t.id}:{found[-1][1]}",
@@ -297,8 +297,6 @@ class BuddySignalScanner:
                 return []
             phase, root = "post_merge", buddy.buddy_cwd(project, t.id, False)
             changed = _changed_files(t.entries)
-            stale = [d for d in related_docs(t.t.get("refs"), root, changed)
-                     if d not in changed or "[TODO]" in _text_of(Path(root) / d)]
             anchor = closing.get("id")
         else:
             if not t.t.get("worktree") or not drained_waiting(t.t, running_keys(t.entries),
@@ -306,8 +304,21 @@ class BuddySignalScanner:
                 return []
             phase, root = "pre_merge", buddy.buddy_cwd(project, t.id, True)
             changed = list(dict.fromkeys(_changed_files(t.entries) + _git_changed(root)))
-            stale = [d for d in related_docs(t.t.get("refs"), root, changed) if d not in changed]
             anchor = next((r.get("id") for r in reversed(t.entries) if r.get("action") == "REPORT"), None)
+        # A plain reference can be background reading. Look for an outstanding status in
+        # a task spec, or an untouched design document that names a changed module.
+        refs = [r for r in t.t.get("refs") or [] if isinstance(r, Mapping)]
+        specs = [r for r in refs if r.get("relation") == "spec"]
+        linked = related_docs([], root, changed)
+        stale = [d for d in linked if d not in changed]
+        status_docs = related_docs(specs, root, [])
+        if phase == "post_merge":
+            status_docs += [d for d in related_docs(refs, root, []) + linked if d in changed]
+        for doc in dict.fromkeys(status_docs):
+            if doc in stale or (phase == "pre_merge" and doc in changed):
+                continue
+            if "[TODO]" in _text_of(Path(root) / doc):
+                stale.append(doc)
         if not stale:
             return []
         return [self._signal(project, t, "doc_drift", f"doc_drift:{phase}:{project.id}:{t.id}:{anchor}",
@@ -414,7 +425,8 @@ class BuddyPipeline:
             return "none"
 
         def unread() -> List[Tuple[int, str]]:
-            return buddy.milestones(project, task, max(signal["from_seq"], buddy.board_cursor(project, task) or 0))
+            seen = max(signal["from_seq"], buddy.board_cursor(project, task) or 0)
+            return buddy.milestones(project, task, seen, include_close=False)
 
         milestone = signal["kind"] == "milestone"
         if milestone and not unread():  # a chat or an earlier signal's turn has covered it

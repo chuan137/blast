@@ -871,11 +871,11 @@ def _is_checklist(it: Any) -> bool:
         return False
 
 
-def milestones(project: Project, task: str, since_seq: int) -> List[Tuple[int, str]]:
+def milestones(project: Project, task: str, since_seq: int, *, include_close: bool = True) -> List[Tuple[int, str]]:
     """(seq, record id) of the milestones after ``since_seq``: a REPORT or BLOCKED of an agent's or a
     container item (or the REPORT that settled a to-do list), a YIELD of a director, a CHECKPOINT, a merge,
     a DROP that left the task waiting for a person, and the end of the task (RESOLVE_TASK, or a director's
-    REPORT with ``close``)."""
+    REPORT with ``close``) when include_close is set."""
     records = _records(project, task)
     if len(records) <= since_seq:
         return []
@@ -886,7 +886,7 @@ def milestones(project: Project, task: str, since_seq: int) -> List[Tuple[int, s
     for seq, r in enumerate(records[since_seq:], since_seq + 1):
         action, it = r.get("action"), items.get(r.get("item"))
         if action == "RESOLVE_TASK" or (action == "REPORT" and r.get("close")):
-            hit = True
+            hit = include_close
         elif action in ("REPORT", "BLOCKED"):
             hit = it is None or it.role != HUMAN_ROLE or (action == "REPORT" and _is_checklist(it))
         elif action == "YIELD":
