@@ -1,11 +1,16 @@
 // Backlog view: an overview read top-down. Now (running), Needs you (questions, blocked items, pauses),
 // Just finished (closed, newest first), then Planning: the idea/design/ready columns, where a drop is a tag change.
-// Props: { tasks, onConfig(task, change) -> Promise, onOpen(task) }.
+// Props: { tasks, onConfig(task, change) -> Promise, onOpen(task), phone, inbox }.
+// phone: one column, so Planning reads Ready, Design, Idea top-down (the most mature first).
+// inbox: { now, ctx, onOpen(row) } makes this the phone's home: Needs you then also lists what the
+// Waiting-for-you inbox holds (questions, blocked items, branches to merge, design docs), each task once.
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { BACKLOG_COLUMNS, groupBacklog, backlogCard, canDropOn, moveChange, startChange,
   nowCard, attentionReason, recentDone, doneCard } from './lib/backlog.js';
 import { relTime } from './lib/format.js';
+import { collectInbox } from './lib/inbox.js';
+import { InboxRow } from './inbox.js';
 
 const usd = (n) => '$' + (Math.round(n * 100) / 100).toString();
 const RECENT = 6;
@@ -88,7 +93,7 @@ function Card({ task, onStart, onOpen, onDragStart }) {
 const Head = ({ title, n, children }) => html`
   <header class="bl-sec-head"><h2>${title}</h2><span class="bl-count" data-count>${n}</span><span class="bl-sec-tools">${children}</span></header>`;
 
-export function Backlog({ tasks, onConfig, onOpen }) {
+export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null }) {
   const [error, setError] = useState('');
   const [over, setOver] = useState('');
   const [allDone, setAllDone] = useState(false);
@@ -105,6 +110,13 @@ export function Backlog({ tasks, onConfig, onOpen }) {
     if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', task.id); }
   };
   const plan = BACKLOG_COLUMNS.filter((c) => canDropOn(c.key));
+  if (phone) plan.reverse();
+  // The inbox's rows first, then the tasks that wait on you for a reason it has no row for (a pause)
+  const asks = inbox ? collectInbox(tasks) : [];
+  const asked = new Set(asks.map((r) => r.taskId));
+  const attn = groups.waiting.filter((t) => !asked.has(t.id));
+  const needs = asks.length + attn.length;
+  const at = (inbox && inbox.now) || Date.now() / 1000;
   return html`
     <div class="bl">
       ${error ? html`<div class="bl-error" data-error role="alert">${error}</div>` : null}
@@ -117,10 +129,12 @@ export function Backlog({ tasks, onConfig, onOpen }) {
           : html`<div class="bl-quiet">Nothing running</div>`}
       </section>
 
-      <section class=${'bl-sec bl-attn' + (groups.waiting.length ? ' has-items' : '')} data-col="waiting">
-        <${Head} title="Needs you" n=${groups.waiting.length} />
-        ${groups.waiting.length
-          ? html`<div class="bl-list">${groups.waiting.map((t) => html`<${AttentionRow} key=${t.id} task=${t} onOpen=${onOpen} />`)}</div>`
+      <section class=${'bl-sec bl-attn' + (needs ? ' has-items' : '')} data-col="waiting">
+        <${Head} title="Needs you" n=${needs} />
+        ${needs
+          ? html`<div class=${'bl-list' + (asks.length ? ' bl-needs' : '')}>
+              ${asks.map((r) => html`<${InboxRow} key=${r.key} r=${r} at=${at} onOpen=${inbox.onOpen} ctx=${inbox.ctx} />`)}
+              ${attn.map((t) => html`<${AttentionRow} key=${t.id} task=${t} onOpen=${onOpen} />`)}</div>`
           : html`<div class="bl-quiet is-ok">✓ Nothing blocked, nothing waiting on you</div>`}
       </section>
 
@@ -134,7 +148,7 @@ export function Backlog({ tasks, onConfig, onOpen }) {
       </section>
 
       <section class="bl-sec bl-plan">
-        <header class="bl-sec-head"><h2>Planning</h2><span class="bl-sec-tools bl-hint">Drag a card to change its stage</span></header>
+        <header class="bl-sec-head"><h2>Planning</h2>${phone ? null : html`<span class="bl-sec-tools bl-hint">Drag a card to change its stage</span>`}</header>
         <div class="bl-cols">
           ${plan.map((col) => html`
             <section key=${col.key} class=${'bl-col' + (over === col.key ? ' is-over' : '')} data-col=${col.key}
