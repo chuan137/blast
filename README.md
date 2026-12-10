@@ -21,11 +21,18 @@ make install                        # the server as a launchd service: dashboard
 ```
 
 ```bash
-uv run pytest                                    # self-contained tests
-uv run pytest -m integration tests/integration   # need the cached model, Node.js or OpenSSL
-uv run pytest -m ""                              # everything
+uv run pytest                                  # default suite, including unclassified tests
+uv run pytest -m unit                          # rule and helper tests in the pilot
+uv run pytest -m "feature and not extended and not integration"
+uv run pytest -m "" tests/test_item_shadow.py   # all 60 seeds and the regression cases
+uv run pytest -m integration tests/integration  # need the cached model, Node.js or OpenSSL
+uv run pytest -m ""                             # everything
 ```
 
+The unit/feature pilot covers `tests/test_readable_ids.py` and `tests/test_item_shadow.py`.
+Use the default suite before delivery. For changes to board writes, item transitions, or replay,
+also run the extended seeds (`uv run pytest -m extended tests/test_item_shadow.py`).
+An explicit `-m` expression replaces the default marker filter.
 Integration tests skip when their prerequisite is missing; model tests run offline.
 
 ## Concepts

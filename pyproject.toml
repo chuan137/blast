@@ -31,8 +31,11 @@ blast = ["static/*.html", "static/*.css", "static/app/*.js", "static/app/lib/*.j
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-m 'not integration'"
+addopts = "-m 'not integration and not extended'"
 markers = [
+    "unit: exercises an individual rule or helper",
+    "feature: exercises observable behavior through a component or user-facing entry point",
+    "extended: additional cases for broader exploration of the same behavior",
     "integration: requires external setup such as cached models, Node.js, or OpenSSL",
     "model: needs the real sentence-transformers model in the local cache",
     "no_auto_output_lang: the test fills output_lang itself (tests/conftest.py)",

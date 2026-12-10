@@ -25,12 +25,14 @@ def engine(tmp_path):
 
 # --------------------------------------------------------------------------- pure helpers
 
+@pytest.mark.unit
 def test_new_task_id_claims_the_next_number_with_mkdir(tmp_path):
     assert new_task_id(tmp_path / "tasks") == "t1" and (tmp_path / "tasks" / "t1").is_dir()
     (tmp_path / "tasks" / "t7").mkdir()
     assert new_task_id(tmp_path / "tasks") == "t8"
 
 
+@pytest.mark.unit
 def test_record_seq_parses_only_this_tasks_ids_of_one_kind():
     assert record_seq("t3", "t3.12", "msg") == 12
     assert record_seq("t3", "t3#12", "event") == 12
@@ -40,6 +42,7 @@ def test_record_seq_parses_only_this_tasks_ids_of_one_kind():
     assert record_seq("t3", None, "msg") is None
 
 
+@pytest.mark.unit
 def test_next_record_id_counts_each_kind_from_one():
     assert next_record_id("t1", [], "msg") == "t1.1"
     assert next_record_id("t1", [], "event") == "t1#1"
@@ -51,24 +54,33 @@ def test_next_record_id_counts_each_kind_from_one():
         next_record_id("t1", [], "note")
 
 
+MATCH_TASKS = {"t1": {"title": "Rename tasks", "number": 1},
+               "t2": {"title": "Rename jobs", "number": 2},
+               "t3": {"title": "Tag filters", "number": 3}}
 
-def test_match_task_rules():
-    tasks = {"t1": {"title": "Rename tasks", "number": 1}, "t2": {"title": "Rename jobs", "number": 2},
-             "t3": {"title": "Tag filters", "number": 3}}
-    for q in ("t1", "1", "#1", " #1 "):
-        assert match_task(q, tasks) == "t1", q
-    assert match_task("filters", tasks) == "t3" and match_task("#3", tasks) == "t3"
-    assert match_task("JOBS", tasks) == "t2"
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("query", "expected"), [
+    ("t1", "t1"), ("1", "t1"), ("#1", "t1"), (" #1 ", "t1"),
+    ("filters", "t3"), ("#3", "t3"), ("JOBS", "t2"),
+])
+def test_match_task_by_id_number_or_title(query, expected):
+    assert match_task(query, MATCH_TASKS) == expected
+
+
+@pytest.mark.unit
+def test_match_task_reports_ambiguous_and_unknown_queries():
     with pytest.raises(LookupError) as exc:
-        match_task("rename", tasks)
+        match_task("rename", MATCH_TASKS)
     msg = str(exc.value)
     assert "2 tasks match" in msg and "t1 'Rename tasks'" in msg and "t2 'Rename jobs'" in msg
     with pytest.raises(KeyError):
-        match_task("#9", tasks)
+        match_task("#9", MATCH_TASKS)
 
 
 # --------------------------------------------------------------------------- engine
 
+@pytest.mark.feature
 def test_message_ids_have_no_gaps_when_events_interleave(engine):
     assert engine.declare_task(None, title="Cache policy", run="running") == "t1#1"
     assert engine.tag_task("t1", add=["perf"]) == "t1#2"
@@ -86,6 +98,7 @@ def test_message_ids_have_no_gaps_when_events_interleave(engine):
     assert engine.get_blackboard_state("t2")["number"] == 2
 
 
+@pytest.mark.feature
 def test_task_t_n_claims_a_free_number_and_refuses_a_taken_one(engine):
     eid = engine.declare_task("t5", title="Claimed")
     assert eid == "t5#1"
@@ -101,12 +114,14 @@ def test_task_t_n_claims_a_free_number_and_refuses_a_taken_one(engine):
 
 @pytest.mark.parametrize("bad", ["a.b", "a#b", "x:y", "a/b", "12", "#3", " ", "t 1", "hand", "t_alpha1", "t0", "t01",
                                  "T1", "../t1", "t1/x"])
+@pytest.mark.feature
 def test_a_hand_written_task_id_is_refused_and_claims_nothing(engine, bad):
     with pytest.raises(ValueError):
         engine.declare_task(bad, title="bad")
     assert not list((engine.project_dir / "tasks").iterdir())
 
 
+@pytest.mark.feature
 def test_two_racing_declares_get_two_numbers(tmp_path):
     root = str(tmp_path)
     bound_engine(root, embedder=FakeEmbedder())  # registers the project
@@ -118,6 +133,7 @@ def test_two_racing_declares_get_two_numbers(tmp_path):
     assert all(tasks[t]["created_id"] == f"{t}#1" for t in tasks)
 
 
+@pytest.mark.feature
 def test_writes_on_two_tasks_do_not_wait_on_each_other(engine):
     import fcntl
     import threading
@@ -147,6 +163,7 @@ def test_writes_on_two_tasks_do_not_wait_on_each_other(engine):
     assert blocked.is_set()
 
 
+@pytest.mark.feature
 def test_refs_resolve_into_the_tasks_directory_and_traversal_is_refused(engine):
     engine.declare_task(None, title="one")
     engine.declare_task(None, title="two")
@@ -164,6 +181,7 @@ def test_refs_resolve_into_the_tasks_directory_and_traversal_is_refused(engine):
             engine.resolve_ref(bad)
 
 
+@pytest.mark.feature
 def test_resolve_ref_finds_messages_and_events(engine, tmp_path):
     engine.declare_task(None, title="x")
     engine.checkpoint_task("t1", "p")
@@ -175,6 +193,7 @@ def test_resolve_ref_finds_messages_and_events(engine, tmp_path):
     assert engine.resolve_ref(f"{pid}:t1.1")["project"] == pid
 
 
+@pytest.mark.feature
 def test_find_task_by_id_number_or_title(engine):
     engine.declare_task(None, title="Rename topics to tasks")    # t1
     engine.declare_task(None, title="Rename the queue to jobs")  # t2
@@ -219,6 +238,7 @@ def _run(target, args_list):
         assert p.exitcode == 0
 
 
+@pytest.mark.feature
 def test_concurrent_writers_get_gapless_unique_ids(engine, tmp_path):
     procs, per = 4, 6
     engine.declare_task(None, title="shared")
@@ -249,24 +269,24 @@ def run(engine, capsys, monkeypatch):
     return _run
 
 
+@pytest.mark.feature
 def test_cli_ls_shows_a_task_by_its_number(run, engine):
     engine.declare_task("t1", title="Claimed")
     code, out, _ = run("bb", "ls")
     assert out.startswith("t1  ") and "Claimed" in out
 
 
-def test_cli_declares_numbered_tasks_and_finds_them(run, engine, tmp_path):
+@pytest.mark.feature
+def test_cli_declares_numbered_tasks_and_finds_them(run, engine):
     engine.declare_task("t1", title="Written cache task")
     engine.checkpoint_task("t1", "LRU")
     code, out, _ = run("bb", "declare", "Readable ids", "--goal", "t", "--json")
     assert code == 0 and json.loads(out)["task"] == "t2" and json.loads(out)["id"] == "t2#1"
 
-    for query in ("t2", "#2", "2", "readable"):
-        code, out, _ = run("bb", "show", query)
-        assert code == 0 and out.startswith("# t2: Readable ids\n"), query
-    for query in ("t1", "#1", "1", "cache"):
-        code, out, _ = run("bb", "show", query)
-        assert code == 0 and out.startswith("# t1: Written cache task"), query
+    code, out, _ = run("bb", "show", "2")
+    assert code == 0 and out.startswith("# t2: Readable ids\n")
+    code, out, _ = run("bb", "show", "cache")
+    assert code == 0 and out.startswith("# t1: Written cache task\n")
 
     code, out, _ = run("bb", "checkpoint", "#2", "--summary", "measured")
     assert code == 0 and "recorded t2.1 " in out
@@ -280,6 +300,7 @@ def test_cli_declares_numbered_tasks_and_finds_them(run, engine, tmp_path):
     assert code == 0 and json.loads(out)["task"] == "t9"
 
 
+@pytest.mark.feature
 def test_cli_ambiguous_title_lists_candidates(run, engine):
     engine.declare_task(None, title="Rename tasks")
     engine.declare_task(None, title="Rename jobs")
@@ -287,6 +308,7 @@ def test_cli_ambiguous_title_lists_candidates(run, engine):
     assert code == 2 and "t1 'Rename tasks'" in err and "t2 'Rename jobs'" in err
 
 
+@pytest.mark.feature
 def test_a_tag_change_that_changes_nothing_writes_nothing(engine):
     engine.declare_task(None, title="x", tags=["a"])
     before = engine.board_file("t1").read_text()
@@ -297,6 +319,7 @@ def test_a_tag_change_that_changes_nothing_writes_nothing(engine):
     assert engine.board_file("t1").read_text() == before
 
 
+@pytest.mark.feature
 def test_cli_tag_accepts_numbers_and_titles(run, engine):
     engine.declare_task(None, title="Hand-written")
     code, out, _ = run("bb", "set", "#1", "--tag", "mine")
@@ -307,6 +330,7 @@ def test_cli_tag_accepts_numbers_and_titles(run, engine):
     assert code == 0 and "t1  " in out and "[mine, other]" in out
 
 
+@pytest.mark.feature
 def test_dashboard_actions_number_records_under_the_lock(engine):
     engine.declare_task(None, title="x")
     engine.checkpoint_task("t1", "first")
@@ -332,6 +356,7 @@ def _http(srv, path, body=None):
         return e.code, json.loads(e.read())
 
 
+@pytest.mark.feature
 def test_dashboard_routes_find_tasks_like_the_cli(start_server, engine, tmp_path):
     engine.declare_task(None, title="Hand cache")  # t1
     engine.declare_task(None, title="Rename tasks")  # t2

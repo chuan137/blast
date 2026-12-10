@@ -61,11 +61,20 @@ def _walk(engine, rng, steps):
     return tid
 
 
-@pytest.mark.parametrize("seed", range(60))
+# These ten walks cover all (old state, action, new state) triples and consecutive
+# actions that patched the same item in the 60 recorded walks.
+DEFAULT_SEEDS = {0, 1, 3, 11, 12, 25, 27, 32, 37, 45}
+
+
+@pytest.mark.parametrize("seed", [
+    seed if seed in DEFAULT_SEEDS else pytest.param(seed, marks=pytest.mark.extended)
+    for seed in range(60)
+])
+@pytest.mark.feature
 def test_random_walks_through_the_write_paths_agree(engine, seed):
     """Whatever order the write paths are called in, what they store is what the transition table gives."""
     tid = _walk(engine, random.Random(seed), 80)
-    assert shadow.check_board(engine.board_file("t1")) == []
+    # The autouse shadow_check fixture replays this board after the walk.
     t = engine.get_blackboard_state(tid)
     assert all(it.get("state") for it in fold(t["entries"] + t["patches"]).values())
 
@@ -109,6 +118,7 @@ def _both(records):
     return shadow.replay(records)["a"]["state"], _live(records)
 
 
+@pytest.mark.unit
 def test_known_case_a_reply_queued_on_a_run_that_then_reports_keeps_the_item_open():
     # docs/design/item-state.md, Consistency: a reply queued on a run that then reports. The stored
     # state (and the live reader) ignore that run's REPORT.
@@ -122,6 +132,7 @@ def test_known_case_a_reply_queued_on_a_run_that_then_reports_keeps_the_item_ope
     assert _both(blocked + turn[-1:]) == ("running", "running")
 
 
+@pytest.mark.unit
 def test_known_case_a_report_after_the_queued_on_run_ended_counts_at_once():
     # The stored state counts a REPORT written after the queued-on run ended at once: the run ends
     # before the REPORT, so the item is done -- the reply is settled by it.
@@ -131,6 +142,7 @@ def test_known_case_a_report_after_the_queued_on_run_ended_counts_at_once():
     assert _both(_records("ITEM", "start", "reply", "finish", "BLOCKED")) == ("blocked", "blocked")
 
 
+@pytest.mark.unit
 def test_a_reply_written_outside_a_run_is_no_known_case():
     records = _records("ITEM", "start", "finish", "reply", "REPORT")
     assert not shadow.queued_outcome(records, "a") and _both(records) == ("done", "done")
@@ -138,6 +150,7 @@ def test_a_reply_written_outside_a_run_is_no_known_case():
 
 # -- the check itself ---------------------------------------------------------------------------
 
+@pytest.mark.feature
 def test_the_check_reports_a_wrong_a_missing_and_a_disagreeing_patch(engine):
     engine.declare_task(None, title="T")
     engine.add_items("t1", [Item("a", "A", "explorer")], roles=ROLES)
@@ -152,6 +165,7 @@ def test_the_check_reports_a_wrong_a_missing_and_a_disagreeing_patch(engine):
     path.write_text(good)  # the board as written, for the check after the test
 
 
+@pytest.mark.unit
 def test_the_check_reports_a_record_the_tables_guard_would_refuse():
     records = [{"id": "t1.1", "kind": "msg", "action": "ITEM", "key": "a", "title": "a", "role": "explorer"},
                {"id": "t1#1", "kind": "event", "action": "ITEM_UPDATED", "item": "a", "changes": {"state": "open"}},
