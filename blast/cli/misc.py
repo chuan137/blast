@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Optional
@@ -22,6 +23,8 @@ from .views import _ltm_scope
 
 
 def cmd_ref(args, eng):
+    if re.fullmatch(r"t[1-9][0-9]*/[^/]+", args.ref):
+        raise CliError(f"ref does not take <task>/<item>: use blast bb show {args.ref}")
     try:
         res = eng.resolve_ref(args.ref)
     except ValueError as e:

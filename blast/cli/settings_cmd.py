@@ -1,6 +1,7 @@
 """blast CLI: settings_cmd commands (split out of blast/cli/__init__.py)."""
 from __future__ import annotations
 
+import os
 from typing import Any, Dict, List
 
 from ..core import (
@@ -21,9 +22,8 @@ from .common import CliError, _author, _resolve_task, _tags, _text
 from .views import _emit, _wrote
 
 
-_RUN_WORDS = {"running": RUN_RUNNING, "start": RUN_RUNNING, "resume": RUN_RUNNING,
-              "paused": RUN_PAUSED, "pause": RUN_PAUSED, "hold": RUN_PAUSED,
-              "draft": RUN_DRAFT, "idle": RUN_DRAFT, "stop": RUN_DRAFT, "closed": RUN_CLOSED}
+_RUN_WORDS = {"running": RUN_RUNNING, "paused": RUN_PAUSED, "draft": RUN_DRAFT,
+              "closed": RUN_CLOSED}  # closed: accepted here so the engine refuses it with a clear reason
 
 
 def _settings_view(eng: BlastEngine, tid: str) -> Dict[str, Any]:
@@ -42,6 +42,12 @@ def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
             f"  attempts  {attempts}",
             f"  director  {'none (a person)' if v.get('director') == 'none' else v.get('director') or 'planner (default)'}",
             f"  tags      {', '.join(v['tags']) or '(none)'}"]
+
+
+def _refuse_write_in_item_run() -> None:
+    item = os.environ.get("BLAST_ITEM")
+    if item:
+        raise CliError(f"blast set changes settings for people only: an item run ($BLAST_ITEM={item}) can read them")
 
 
 def cmd_set(args, eng):
@@ -70,6 +76,7 @@ def cmd_set(args, eng):
     if not pid:
         raise CliError("resolve a project before viewing or updating settings")
     if project_write:
+        _refuse_write_in_item_run()
         env = {}
         for assignment in args.env or ():
             name, sep, value = assignment.partition("=")
@@ -154,9 +161,12 @@ def cmd_task_set(args, eng):
                 raise CliError("--max-attempts takes a whole number, or 'each' for each item's own")
     add, remove = _tags(args.tag), _tags(args.untag)
     if not (changes or add or remove):
+        if args.reason is not None:
+            raise CliError("--reason explains a change: pass a setting or tag to change with it")
         view = _settings_view(eng, tid)
         _emit(args, {"task": tid, "settings": view}, _settings_lines(tid, view))
         return
+    _refuse_write_in_item_run()
     ids: List[str] = []
     try:
         if changes:

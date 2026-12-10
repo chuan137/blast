@@ -250,7 +250,7 @@ def test_a_custom_form_without_output_lang_reports_and_shows(tmp_path, capsys):
     old = {"fields": [{"name": "answer", "required": True}, {"name": "lang", "locked": True}]}
     e.add_items("t1", [Item("a", "A", EXPLORER, form=old)], roles=ROLES)
     e.report_item("t1", "a", "Done.", roles=ROLES, form={"answer": "yes"})
-    code, out, err = _cli(e, capsys, "bb", "show", "t1", "--item", "a", "--full")
+    code, out, err = _cli(e, capsys, "bb", "show", "t1", "--item", "a")
     assert code == 0 and "answer" in out and "output_lang" not in out, err
 
 

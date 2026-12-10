@@ -10,14 +10,21 @@ from .buddy_cmd import cmd_buddy_check, cmd_buddy_scan, cmd_buddy_status
 from .comm import cmd_ls, cmd_show, cmd_watch
 from .common import CLOSED
 from .hooks import hook_copilot_session_start, hook_session_start
-from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reject, cmd_reply, cmd_retry
+from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reply, cmd_retry
 from .misc import cmd_mem_query, cmd_mem_replace, cmd_mem_retire, cmd_mem_stale, cmd_ref, cmd_setup_claude, cmd_test_run
 from .project import cmd_project_add_repo, cmd_project_add_root, cmd_project_init, cmd_project_ls, cmd_project_show
 from .report import cmd_ask, cmd_check, cmd_todo, cmd_declare, cmd_report, cmd_resolve, cmd_yield
-from .settings_cmd import _RUN_WORDS, cmd_set, cmd_task_set
+from .settings_cmd import _RUN_WORDS, cmd_set
 
 
 # --------------------------------------------------------------------------- parser
+
+def _non_negative_seconds(text: str) -> float:
+    value = float(text)
+    if not value >= 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more, not {text}")
+    return value
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blast", description=__doc__.split("\n\n")[0],
@@ -34,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     REF_HELP = ("a typed ref (repeatable): t12 task, t12.3 record, e_... memory, https://... url, a path file, "
                 "pr:128, commit:SHA; prefix a relation: follow-up:t46, spec:docs/x.md")
 
-    def write_opts(sp, task=True, summary_required=True):
+    def write_opts(sp, task=True, summary_required=True, author_default="agent"):
         if task:
             sp.add_argument("task", nargs="?", help="t12, 12, #12, or title words (default: $BLAST_TASK or the only open task)")
         sp.add_argument("--summary", required=summary_required, metavar="TITLE",
@@ -44,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="one point of the summary (repeatable; max 300 chars each, 1500 with the title; "
                              "an agent item's REPORT: 300 with the title)")
         sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
-        sp.add_argument("--author", help="default $BLAST_AUTHOR or 'agent'")
+        sp.add_argument("--author", help=f"default $BLAST_AUTHOR or '{author_default}'")
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
 
@@ -58,54 +65,47 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = bb.add_parser("watch", parents=[common],
                        help="follow tasks: one line per item state change, report, blocked reason, ask")
-    sp.add_argument("tasks", nargs="*", metavar="TASK", help="tasks to follow (default: every open auto task)")
+    sp.add_argument("tasks", nargs="*", metavar="TASK", help="tasks to follow (default: every open started task)")
     sp.add_argument("--until-idle", action="store_true",
                     help="exit 0 once no watched item is running or ready; exit 4 if any is blocked or waits for a person")
-    sp.add_argument("--interval", type=float, default=2.0, metavar="SECONDS", help="poll period (default 2)")
+    sp.add_argument("--interval", type=_non_negative_seconds, default=2.0, metavar="SECONDS", help="poll period (default 2)")
     sp.set_defaults(fn=cmd_watch)
 
     sp = bb.add_parser("show", parents=[common], help="bounded context for the next turn, or one work item")
     sp.add_argument("task", nargs="?", help="a task, or TASK/ITEM for one of its work items")
     sp.add_argument("--item", help="show this work item: its declaration, the reports it waits for "
                                    "(default $BLAST_ITEM in an item run)")
-    sp.add_argument("--full", action="store_true", help="full summaries, not just headlines")
-    sp.add_argument("--last", type=int, default=0, help="only the last N records since the checkpoint")
+    sp.add_argument("--full", action="store_true", help="every record with its points, instead of the per-item stream")
     sp.add_argument("--all", action="store_true",
                     help="also show events (task updates, agent runs) between the messages")
-    sp.add_argument("--ltm", action="store_true", help="inject long-term memory (turn 1 only)")
-    sp.add_argument("--repo")
+    sp.add_argument("--ltm", action="store_true", help="also list the long-term memories of the project")
     sp.set_defaults(fn=cmd_show)
 
     sp = bb.add_parser("declare", parents=[common], help="declare a task")
     sp.add_argument("title")
-    sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session; '' for nobody)")
-    # inside a Claude Code session the author defaults to 'human': the goal is the person's, Claude typed it
-    sp.add_argument("--task", help="claim this task number, t<n>; refused when taken (default: the next free number)")
     sp.add_argument("--goal", help="what the task is for: the body under the title (text, -, or @file)")
     sp.add_argument("--constraint", action="append", help="a constraint or acceptance criterion (repeatable)")
     sp.add_argument("--tag", action="append", help="task tag (repeatable or comma-separated)")
-    sp.add_argument("--auto", action="store_true",
-                    help="alias of --running (there is no auto setting: a running task's planner is on duty)")
     sp.add_argument("--running", action="store_true",
                     help="start it at once: its items run and its planner is on duty (default: a draft, started by "
-                         "`blast set TASK --run running`, `blast bb msg` or the dashboard's Start)")
+                         "`blast set TASK --run running`, `blast bb msg` or the dashboard's Start); "
+                         "refused in an item run")
     sp.add_argument("--max-cost", type=float, metavar="USD",
-                    help="what all its agent runs may spend (default 5)")
+                    help="what all its agent runs may spend (default 5; a draft gets it when started)")
     sp.add_argument("--flow", metavar="NAME",
                     help="the registered flow the task runs instead of a planner (modules in $BLAST_FLOWS)")
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="which items a director (the planner) emits wait for a person's approval: "
                          "none (default), writes (items with a writing role), all")
-    sp.add_argument("--worktree", action="store_const", const=True, dest="worktree", default=None,
-                    help="run the task's items in their own git worktree, .worktrees/<task> on branch "
-                         "blast/<task> (the default for a git project; kept for compatibility)")
     sp.add_argument("--no-worktree", action="store_const", const=False, dest="worktree",
-                    help="opt out: run the task's items in the project checkout instead of a worktree")
-    write_opts(sp, task=False, summary_required=False)
+                    help="run the task's items in the project checkout (default for a git project: their own "
+                         "worktree, .worktrees/<task> on branch blast/<task>)")
+    sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
+    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
     sp.set_defaults(fn=cmd_declare)
 
     sp = bb.add_parser("resolve", parents=[common], help="close a task, pushing learnings to LTM")
-    write_opts(sp, summary_required=False)
+    write_opts(sp, summary_required=False, author_default="human")
     sp.add_argument("--form", metavar="-",
                     help="read a document from stdin: <summary> (line 1 the title, the other lines points; max 1500 "
                          "chars) and an optional <notes>, each tag on its own line; notes over 300 chars are saved "
@@ -113,12 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--attach", nargs="?", const="", help=argparse.SUPPRESS)  # gone: refused with a hint
     sp.add_argument("--outcome", default="RESOLVED", type=str.upper,
                     choices=["RESOLVED", "ABANDONED", "BUDGET_LIMITED"])
-    sp.add_argument("--chosen", help="winning idea message id (t12.3)")
     sp.add_argument("--learning", action="append", help="one distilled, reusable fact (repeatable)")
-    sp.add_argument("--learnings", help="JSON list (text, -, or @file) of {summary, category, tags, repo}")
-    sp.add_argument("--category", default="decision", help="category for --learning items (default decision)")
-    sp.add_argument("--tag", action="append", help="tag for --learning items")
-    sp.add_argument("--repo")
     sp.set_defaults(fn=cmd_resolve)
 
     sp = bb.add_parser("report", parents=[common],
@@ -231,7 +226,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--point", action="append", metavar="TEXT", help="a point of the reply (repeatable)")
     sp.add_argument("--fresh", action="store_true", help="start a new session instead of resuming the item's")
     sp.add_argument("--mode", choices=["comment", "reject"],
-                    help="comment: discuss, change nothing; reject: refuse (blocks a human item or an item awaiting approval)")
+                    help="comment: discuss, change nothing; reject: refuse a human item, which becomes blocked")
     sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
     sp.set_defaults(fn=cmd_reply)
 
@@ -246,35 +241,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session)")
     sp.set_defaults(fn=cmd_msg)
 
-    sp = bb.add_parser("reject", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb reject [TASK] [KEY] --reason TEXT",
-                       help="refuse a human item or an item waiting for approval (it becomes blocked)",
-                       description="HUMAN_REPLY with reject: the item is blocked with the reason; the task "
-                                   "goes stuck when idle. Without KEY, the task's only item waiting on a "
-                                   "person.\n\n" + ITEM_ARGS_RULE)
-    person_opts(sp, "[TASK] [KEY], or TASK/KEY", via=True)
-    sp.add_argument("--reason", help="why (text, -, or @file)")
-    sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
-    sp.set_defaults(fn=cmd_reject)
-
     sp = bb.add_parser("add", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb add [TASK] TITLE --role R [--key K] [--goal TEXT] [--constraint TEXT] [--ref REF] [--template T] "
+                       usage="blast bb add [TASK] TITLE --role R [--key K] [--goal TEXT] [--constraint TEXT] [--ref REF] "
                              "[--field K=V] [--form-json JSON] [--after K,..] [--next NEXT] [--staged]\n"
                              "       blast bb add --new TITLE --role R [--running] [--no-worktree]",
                        help="add a form work item (a person's; not gated by the task's approve setting)",
                        description="Add a form work item; the scheduler starts it through the gates like any item. "
-                                   "The role's default template is bound automatically unless --template or "
-                                   "--form-json sets one. Director roles (planner) are refused. Without --key, "
+                                   "The role's default template is bound automatically unless "
+                                   "--form-json sets a schema. Director roles (planner) are refused. Without --key, "
                                    "a key is made from the title.\n\nThe first word is the TASK when "
                                    "it is written as one (t14, 14 or #14) and a TITLE follows; "
                                    "without a TASK: $BLAST_TASK, else the only open task.")
-    person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="*", via=True)
+    person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="*")
     sp.add_argument("--role", required=True, help="explorer, implementer, tester, reviewer, chair, discussant, human, ...")
     sp.add_argument("--key", help="item key (default: from the title, made unique on the task)")
     sp.add_argument("--goal", help="what the item is for: the body under the title (text, -, or @file)")
     sp.add_argument("--constraint", action="append", help="a constraint or acceptance criterion (repeatable)")
     sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
-    sp.add_argument("--template", help="form template id (default: the role's built-in template, e.g. reviewer@1)")
     sp.add_argument("--form-json", metavar="JSON|@FILE|-",
                     help="creator-prefilled form values ({field: value}) or a custom schema ({fields: [...]})")
     sp.add_argument("--field", action="append", metavar="NAME=VALUE",
@@ -282,23 +265,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--next", help="default next sibling: a key, comma-separated keys, `done`, or a JSON choice mapping")
     sp.add_argument("--staged", action="store_true",
                     help="stage this item until an upstream item's `next` activates it")
-    sp.add_argument("--parent", help="parent container item key")
     sp.add_argument("--after", action="append", metavar="K[,K]", help="keys it waits for (repeat or comma-separate)")
-    sp.add_argument("--group", help="display-only group label")
-    sp.add_argument("--under", metavar="MSG", help="the message (t14.6) this item is a subthread of: a question "
-                    "for a person hangs under the proposal that raised it")
+    # the message (t14.6) this item is a subthread of; hidden: the engine and agents set it
+    sp.add_argument("--under", metavar="MSG", help=argparse.SUPPRESS)
     sp.add_argument("--new", action="store_true",
                     help="create a new task holding just this item; all words are the title")
-    sp.add_argument("--auto", action="store_true", help="with --new: alias of --running")
     sp.add_argument("--running", action="store_true", help="with --new: start the new task so agents run it")
-    sp.add_argument("--task-goal", help="with --new: the new task's goal (default: none, the title says it)")
-    sp.add_argument("--max-cost", type=float, metavar="USD", help="with --new: what its runs may spend")
-    sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
-                    help="with --new: the task's approve setting")
-    sp.add_argument("--tag", action="append", help="with --new: task tag (repeatable or comma-separated)")
-    sp.add_argument("--worktree", action="store_const", const=True, dest="worktree", default=None,
-                    help="with --new: run it in its own git worktree (.worktrees/<task>, branch blast/<task>); "
-                         "the default for a git project")
     sp.add_argument("--no-worktree", action="store_const", const=False, dest="worktree",
                     help="with --new: opt out of the worktree; run in the project checkout")
     sp.set_defaults(fn=cmd_add)
@@ -309,23 +281,22 @@ def build_parser() -> argparse.ArgumentParser:
                        description="DROP the items and every item that depends on them; the scheduler stops "
                                    "a running one.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] KEY..., or TASK/KEY ...", nargs="+")
-    sp.add_argument("--summary", "--reason", dest="reason", metavar="TITLE",
-                    help="why, the summary's title (text, -, or @file; --reason is the same flag)")
+    sp.add_argument("--summary", metavar="TITLE", help="required: why, the summary's title (text, -, or @file)")
     sp.add_argument("--point", action="append", metavar="TEXT", help="a point of the summary (repeatable)")
     sp.set_defaults(fn=cmd_drop)
 
     sp = bb.add_parser("retry", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb retry [TASK] KEY [--prompt TEXT]",
+                       usage="blast bb retry [TASK] KEY [--note TEXT]",
                        help="run a blocked item again (its attempt count restarts)",
                        description="RETRY a blocked item: the block is cleared and the attempt count "
-                                   "restarts. --prompt stores a note on the RETRY; it is appended to the "
+                                   "restarts. --note stores a note on the RETRY; it is appended to the "
                                    "first prompt of the item's next attempt as guidance from a person.\n\n"
                                    + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] KEY, or TASK/KEY", nargs="+")
-    sp.add_argument("--prompt", help="a note for the next attempt (text, -, or @file)")
+    sp.add_argument("--note", help="a note for the next attempt (text, -, or @file)")
     sp.set_defaults(fn=cmd_retry)
 
-    sp = bb.add_parser("checkpoint", parents=[common], help="replace prior turn context with a cumulative summary")
+    sp = bb.add_parser("checkpoint", parents=[common], help="record a cumulative summary of the task; bb show starts from it")
     write_opts(sp)
     sp.set_defaults(fn=cmd_checkpoint)
 
@@ -348,60 +319,51 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--author", help="default 'human'")
     sp.set_defaults(fn=cmd_merge)
 
-    sp = bb.add_parser("link", parents=[common], help="typed links to other tasks: blocks (holds the other back), part-of, relates")
+    sp = bb.add_parser("link", parents=[common], help="typed links to other tasks: blocks (holds the other back), relates")
     sp.add_argument("task", nargs="?", help="the task the link starts from (default: $BLAST_TASK or the only open task); no option: show its links")
     sp.add_argument("--blocks", action="append", metavar="TASK", help="this task blocks TASK: TASK does not start until this one is RESOLVED")
-    sp.add_argument("--part-of", action="append", metavar="TASK", dest="part_of", help="this task is part of TASK (display only)")
     sp.add_argument("--relates", action="append", metavar="TASK", help="this task relates to TASK (display only)")
     sp.add_argument("--unlink", action="append", metavar="TYPE=TASK", help="remove a link, e.g. blocks=t5")
     sp.add_argument("--reason", help="why (text, -, or @file)")
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
     sp.set_defaults(fn=cmd_link)
 
-    def add_set(parent, *, project_settings=False):
-        sp = parent.add_parser("set", parents=[] if project_settings else [common],
-                               help="show or update project and task settings" if project_settings
-                               else "show or update task settings")
-        sp.add_argument("task", nargs="?", help="t12, 12, #12, or title words (default: $BLAST_TASK or the only open task)")
-        if project_settings:
-            sp.add_argument("--json", action="store_true", help="machine-readable output")
-            sp.add_argument("--project", dest="project_sub", nargs="?", const="", metavar="ID",
-                            help="with no ID, select project settings; with an ID, select that project")
-            sp.add_argument("--task", dest="task_scope", nargs="?", const="", metavar="TASK",
-                            help="select task settings, optionally naming the task")
-            limit = sp.add_mutually_exclusive_group()
-            limit.add_argument("--max-running", type=int, metavar="N", help="maximum simultaneous agent runs in this project")
-            limit.add_argument("--unset-max-running", action="store_true", help="clear the project total limit")
-            sp.add_argument("--lang", help="set the project's default language for agent output")
-            sp.add_argument("--unset-lang", action="store_true", help="clear the project's default language")
-            sp.add_argument("--test-cmd", help="set the project's test command (run by blast bb test run)")
-            sp.add_argument("--unset-test-cmd", action="store_true", help="clear the project's test command")
-            sp.add_argument("--fleet", help="set the project's active fleet plugin")
-            sp.add_argument("--unset-fleet", action="store_true", help="reset the project's fleet to default (coding)")
-            sp.add_argument("--env", action="append", metavar="NAME=VALUE",
-                            help="set an environment variable inherited by project agents (repeatable)")
-            sp.add_argument("--unset-env", action="append", metavar="NAME",
-                            help="remove a project environment variable (repeatable)")
-            sp.add_argument("--show-env", action="store_true", help="show project environment variable values")
-        sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,draft}",
-                        help="running: the scheduler runs it (a draft with no items wakes its director once); "
-                             "paused: nothing new starts, running items finish; draft: not started")
-        sp.add_argument("--director",
-                        help="the role that directs the task when it idles (e.g. planner, chair, custom director, or none)")
-        sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
-        sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
-        if project_settings:
-            sp.add_argument("--effort", action="append", metavar="ROLE=LEVEL",
-                            help="project role effort: low, medium or high (ROLE= inherits global)")
-            sp.add_argument("--model", action="append", metavar="ROLE=MODEL", help="project role model (ROLE= inherits global)")
-        sp.add_argument("--tag", action="append", help="tag to add (repeatable or comma-separated)")
-        sp.add_argument("--untag", action="append", help="tag to remove (repeatable or comma-separated)")
-        sp.add_argument("--reason", help="why (text, -, or @file); the thread shows it")
-        sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
-        sp.set_defaults(fn=cmd_set if project_settings else cmd_task_set)
-
-    add_set(bb)
-    add_set(sub, project_settings=True)
+    sp = sub.add_parser("set", help="show or update project and task settings")
+    sp.add_argument("task", nargs="?", help="t12, 12, #12, or title words (default: $BLAST_TASK or the only open task)")
+    sp.add_argument("--json", action="store_true", help="machine-readable output")
+    sp.add_argument("--project", dest="project_sub", nargs="?", const="", metavar="ID",
+                    help="with no ID, select project settings; with an ID, select that project")
+    sp.add_argument("--task", dest="task_scope", nargs="?", const="", metavar="TASK",
+                    help="select task settings, optionally naming the task")
+    limit = sp.add_mutually_exclusive_group()
+    limit.add_argument("--max-running", type=int, metavar="N", help="maximum simultaneous agent runs in this project")
+    limit.add_argument("--unset-max-running", action="store_true", help="clear the project total limit")
+    sp.add_argument("--lang", help="set the project's default language for agent output")
+    sp.add_argument("--unset-lang", action="store_true", help="clear the project's default language")
+    sp.add_argument("--test-cmd", help="set the project's test command (run by blast bb test run)")
+    sp.add_argument("--unset-test-cmd", action="store_true", help="clear the project's test command")
+    sp.add_argument("--fleet", help="set the project's active fleet plugin")
+    sp.add_argument("--unset-fleet", action="store_true", help="reset the project's fleet to default (coding)")
+    sp.add_argument("--env", action="append", metavar="NAME=VALUE",
+                    help="set an environment variable inherited by project agents (repeatable)")
+    sp.add_argument("--unset-env", action="append", metavar="NAME",
+                    help="remove a project environment variable (repeatable)")
+    sp.add_argument("--show-env", action="store_true", help="show project environment variable values")
+    sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,draft}",
+                    help="running: the scheduler runs it (a draft with no items wakes its director once); "
+                         "paused: nothing new starts, running items finish; draft: not started")
+    sp.add_argument("--director",
+                    help="the role that directs the task when it idles (e.g. planner, chair, custom director, or none)")
+    sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
+    sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
+    sp.add_argument("--effort", action="append", metavar="ROLE=LEVEL",
+                    help="project role effort: low, medium or high (ROLE= inherits global)")
+    sp.add_argument("--model", action="append", metavar="ROLE=MODEL", help="project role model (ROLE= inherits global)")
+    sp.add_argument("--tag", action="append", help="tag to add (repeatable or comma-separated)")
+    sp.add_argument("--untag", action="append", help="tag to remove (repeatable or comma-separated)")
+    sp.add_argument("--reason", help="why (text, -, or @file); the thread shows it")
+    sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
+    sp.set_defaults(fn=cmd_set)
 
     sp = bb.add_parser("test", parents=[common], help="run the project's tests once per content; keep a structured ref")
     sp.add_argument("action", choices=["run"])
@@ -410,7 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--timeout", type=float, default=1800.0, help="seconds before the run is killed")
     sp.set_defaults(fn=cmd_test_run)
 
-    sp = bb.add_parser("ref", parents=[common], help="resolve board ids (t12.3, t12#2), e_ ids, refs/ files, or <project>:<ref>")
+    sp = bb.add_parser("ref", parents=[common], help="resolve task ids (t12), board ids (t12.3, t12#2), e_ ids, refs/ files, or <project>:<ref>")
     sp.add_argument("ref")
     sp.set_defaults(fn=cmd_ref, project_mode="optional")
 

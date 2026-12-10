@@ -554,6 +554,8 @@ class BlackboardMixin:
         worktree: bool = False,
         via: Optional[str] = None,
         run: Optional[str] = None,
+        items: Iterable[Union[Item, Mapping[str, Any]]] = (),
+        roles: Optional[Mapping[str, RoleTraits]] = None,
     ) -> str:
         """Initialize an exploration task. Task declaration is a bookend and does
         not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4).
@@ -580,7 +582,10 @@ class BlackboardMixin:
         board stores only the flag.
 
         ``via`` names who typed the task for ``author`` (an agent session writing a person's words);
-        it is stored only when given."""
+        it is stored only when given.
+
+        ``items`` (with ``roles``) are the task's first items, published whole with it. They are
+        validated once, before a task number is claimed: ItemRejected leaves no task."""
         if run is None:
             run = RUN_RUNNING if auto else RUN_DRAFT
         if run not in (RUN_DRAFT, RUN_RUNNING):
@@ -603,6 +608,9 @@ class BlackboardMixin:
         checked_summary = _require_summary(summary) if summary else None
         checked_refs = validate_refs(refs) if refs else None
         tags = [g for g in normalize_tags(tags) if g != AUTO_TAG]  # running is a setting, not a tag
+        batch = self._as_items(items)
+        first = validate_add({}, batch, roles=roles or {}, templates=self._fleet_templates(None),
+                             form_defaults=self.form_defaults()) if batch else []
 
         # The number is claimed with mkdir before anything is written: of two declares that want the
         # same number exactly one creates the directory (projects.md §4.2).
@@ -620,7 +628,11 @@ class BlackboardMixin:
                         return created["created_id"] or ""
                 raise TaskExistsError(f"task {task!r} is already declared") from None
 
-        with self._open_board(task) as f:
+        # With first items the board is written aside and linked into place whole: a torn append would
+        # leave a task without them. A link only creates a board, it never replaces one.
+        board = self.board_file(task)
+        staged = board.with_name(board.name + ".tmp")
+        with (open(staged, "w+", encoding="utf-8") if first else self._open_board(task)) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
                 state = self._load_for_write(f, task)
@@ -661,9 +673,20 @@ class BlackboardMixin:
                 if director is not None:
                     fields["director"] = director
                 entry = new_record(EVENT, TASK_CREATED, eid, task, **fields)
-                self._commit(f, state, entry)
                 d_roles = self._director_roles()
-                write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task, director_roles=d_roles), start), director_roles=d_roles)
+                settings = merge_settings(read_settings(self.project_dir, task, director_roles=d_roles), start)
+                if first:
+                    t = state["tasks"][task] = self._new_task_state(entry)
+                    apply_settings(t, settings)
+                    self._apply(state, entry)
+                    writes = [self._put_item(state, task, it, author) for it in first]
+                    self._commit_many(f, state, [entry] + self._item_effects(state, task, writes))
+                else:
+                    self._commit(f, state, entry)
+                write_settings(self.project_dir, task, settings, director_roles=d_roles)
+                if first:
+                    os.link(staged, board)  # published after its settings
+                    staged.unlink()
                 return eid
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
@@ -698,8 +721,8 @@ class BlackboardMixin:
                   author: str = "agent") -> Optional[str]:
         """Add and remove typed links from ``task`` to other tasks: a TASK_UPDATED event with the new
         ``links`` ({type, task}; type blocks, part-of or relates). Metadata like tags: no turn, works
-        on closed tasks. ``a`` links ``blocks`` ``b``: b does not start until a is RESOLVED. None when
-        nothing changes."""
+        on closed tasks. ``a`` links ``blocks`` ``b``: b does not start until a is RESOLVED, so a new
+        ``blocks`` link that closes a cycle is a ValueError. None when nothing changes."""
         add, remove = list(add or []), list(remove or [])
         if not add and not remove:
             raise ValueError("pass at least one link to add or remove")
@@ -707,6 +730,38 @@ class BlackboardMixin:
             if ln.get("type") not in LINK_TYPES:
                 raise ValueError(f"link type must be one of {', '.join(LINK_TYPES)}, got {ln.get('type')!r}")
             validate_task_id(ln.get("task"))
+        if not any(ln["type"] == "blocks" for ln in add):
+            return self._write_links(task, add, remove, summary, author)
+        # The cycle check reads other boards: before this task's board is locked (a writer never waits on
+        # a second board), under a project lock so two new blocks links cannot close a cycle between them.
+        with open(self._bound().dir / "links.lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                self._refuse_blocks_cycle(task, [ln["task"] for ln in add if ln["type"] == "blocks"])
+                return self._write_links(task, add, remove, summary, author)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+    def _refuse_blocks_cycle(self, task: str, targets: List[str]) -> None:
+        """ValueError when ``task`` blocking one of ``targets`` would close a cycle of ``blocks`` links.
+        A link ``task`` already has, and a link to itself, are left to the write."""
+        tasks = self.get_blackboard_state()["tasks"]
+        blocks = {k: [x["task"] for x in t.get("links") or [] if x["type"] == "blocks"] for k, t in tasks.items()}
+        for target in targets:
+            if target == task or target in blocks.get(task, []):
+                continue
+            paths, seen = [[target]], {target}
+            for path in paths:  # breadth first: grows while it is walked
+                for nxt in blocks.get(path[-1], []):
+                    if nxt == task:
+                        chain = " blocks ".join(path + [task])
+                        raise ValueError(f"{task} blocks {target} would make a cycle: {chain}")
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        paths.append(path + [nxt])
+
+    def _write_links(self, task: str, add: List[Dict[str, str]], remove: List[Dict[str, str]],
+                     summary: str, author: str) -> Optional[str]:
         with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -796,6 +851,9 @@ class BlackboardMixin:
                 state = self._load_for_write(f, task)
                 if task not in state["tasks"]:
                     raise ValueError(f"unknown task {task!r}")
+                t = state["tasks"][task]
+                if t["run"] == RUN_CLOSED:
+                    raise TaskClosedError(f"task {task!r} is closed ({t['outcome']})")
                 entry = self._msg(state, task, "CHECKPOINT", author=author, summary=summary,
                                   refs=validate_refs(refs))
                 self._commit(f, state, entry)
@@ -1056,7 +1114,7 @@ class BlackboardMixin:
 
     def message_planner(self, task: str, summary: Summary, *, author: str = "human", fresh: bool = False,
                         refs: Optional[List[Mapping[str, str]]] = None, role: Optional[str] = None,
-                        via: Optional[str] = None, side: Optional[str] = None) -> str:
+                        via: Optional[str] = None, side: Optional[str] = None, may_start: bool = True) -> str:
         """A person's message to ``task``'s director (docs/design/interactive-planner.md §3.2): in one
         append, the director item (key = role: ``role``, else the task's ``director``, else
         ``planner``) when the task has none yet, then a HUMAN_REPLY on it (``side="close"``: the structured close request). The item reopens (done or
@@ -1064,7 +1122,9 @@ class BlackboardMixin:
         paused task refuses it (resume it first). A draft starts: the same write puts a TASK_UPDATED
         ``run: running`` first. A ``director: none`` task, draft or running, gets its planner back in the same
         write (``director`` cleared), so ``is_directed_task`` holds afterwards. Returns the
-        HUMAN_REPLY id."""
+        HUMAN_REPLY id.
+
+        ``may_start=False`` (an item run) refuses a task that is not running, checked under the lock."""
         summary = _require_summary(summary)
         if side not in (None, "close"):
             raise ItemRejected(f"side must be 'close', got {side!r}")
@@ -1072,10 +1132,14 @@ class BlackboardMixin:
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             if t.get("run") == RUN_PAUSED:
                 raise ItemRejected(f"task {task!r} is paused: resume it before messaging its director")
+            if not may_start and self.run_state(t) != RUN_RUNNING:
+                raise ValueError(f"an item run cannot start task {task}: a person starts it")
             writes: List[Dict[str, Any]] = []
             changes: Dict[str, Any] = {}
             if self.run_state(t) == RUN_DRAFT:  # a message starts a draft (docs/design/interactive-planner.md §3.1)
                 changes["run"] = RUN_RUNNING
+                if t.get("max_cost_usd") is None:
+                    changes["max_cost_usd"] = new_task_max_cost(self.root)
             if t.get("director") == "none":
                 changes["director"] = None  # a message puts the planner on duty, draft or running
             if changes:
@@ -1151,11 +1215,7 @@ class BlackboardMixin:
                     raise TaskClosedError(f"task {task!r} is closed ({t['outcome']})")
                 writes = build(state, t)
                 if writes:  # each message, then the item state it changes
-                    d_roles = self._director_roles()
-                    out = [e for w in writes for e in [w] + self._set_item(state, task, w, director_roles=d_roles)]
-                    out += self._drop_unreachable(state, task, writes)
-                    out += self._delegate(state, task, writes)
-                    self._commit_many(f, state, out)
+                    self._commit_many(f, state, self._item_effects(state, task, writes))
                     if committed is not None:
                         committed()
                     for w in writes:  # a closing's copy is on the board; now the file says closed
@@ -1166,6 +1226,14 @@ class BlackboardMixin:
                 return writes
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
+
+    def _item_effects(self, state: Dict[str, Any], task: str,
+                      writes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """``writes`` with everything each causes, in the order to append."""
+        d_roles = self._director_roles()
+        out = [e for w in writes for e in [w] + self._set_item(state, task, w, director_roles=d_roles)]
+        out += self._drop_unreachable(state, task, writes)
+        return out + self._delegate(state, task, writes)
 
     @classmethod
     def _drop_unreachable(cls, state: Dict[str, Any], task: str,
@@ -1548,7 +1616,8 @@ class BlackboardMixin:
         starts). Returns the event's id (None: nothing changed, or no event asked for).
 
         Starting a draft (docs/design/interactive-planner.md §3.1): ``run: running`` puts the task's
-        director on duty (``on_idle`` wakes it); a ``director: none`` task is run by a person."""
+        director on duty (``on_idle`` wakes it); a ``director: none`` task is run by a person. A draft
+        started without a spend cap gets ``new_task_max_cost``."""
         d_roles = self._director_roles()
         changes = check_changes(changes, director_roles=d_roles, fleet=self.fleet())
         with self._open_board(task) as f:
@@ -1565,6 +1634,8 @@ class BlackboardMixin:
                 diff = {k: v for k, v in changes.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
                 if not diff:
                     return None
+                if (now["run"], diff.get("run")) == (RUN_DRAFT, RUN_RUNNING) and diff.get("max_cost_usd", now["max_cost_usd"]) is None:
+                    diff["max_cost_usd"] = new_task_max_cost(self.root)
                 entry = None
                 if event:  # the copy first, then the file: a crash between leaves the task as before
                     fields: Dict[str, Any] = {"author": author, "changes": diff}
@@ -1578,9 +1649,9 @@ class BlackboardMixin:
         return entry["id"] if entry else None
 
     def _settings_file(self, task: str, changes: Mapping[str, Any]) -> None:
-        """Write the ``run`` / ``director`` of ``changes`` to the settings file (the caller holds the board's LOCK_EX)."""
+        """Write the ``run`` / ``director`` / ``max_cost_usd`` of ``changes`` to the settings file (the caller holds the board's LOCK_EX)."""
         d_roles = self._director_roles()
-        diff = {k: v for k, v in changes.items() if k in ("run", "director")}
+        diff = {k: v for k, v in changes.items() if k in ("run", "director", "max_cost_usd")}
         write_settings(self.project_dir, task, merge_settings(read_settings(self.project_dir, task, director_roles=d_roles), diff), director_roles=d_roles)
 
     def _close_file(self, task: str, outcome: str) -> None:

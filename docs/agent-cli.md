@@ -3,7 +3,7 @@
 This guide covers three ways to work with the Blast board:
 
 - **Native**: the `/blast` skill inside Claude Code.
-- **Auto mode**: background agents in `blast-server` run tasks that are running (`blast set TASK --run running`).
+- **Background**: background agents in `blast-server` run tasks that are running (`blast set TASK --run running`).
 - **Wrapped**: `blast wrap -- claude` captures turns for long-term memory.
 
 You can combine them. A common setup has `blast-server` running in one
@@ -127,7 +127,7 @@ blast set --project --env NAME=VALUE            # inherited by project agents
 blast set --task                                # current task settings only
 blast set t15                                   # show the task's settings
 blast set --run paused                          # pause $BLAST_TASK or the only open task
-blast set t15 --run running                     # start it (also: declare --auto, add --new --auto)
+blast set t15 --run running                     # start it (also: declare --running, add --new --running)
 blast set t15 --run paused --reason "lunch"     # nothing new starts; running items finish
 blast set t15 --max-cost 8 --max-attempts 2     # cost cap, runs per item ('each': each item's own)
 blast set --project --effort planner=high      # low, medium or high; ROLE= restores inheritance
@@ -177,13 +177,13 @@ Agent models and timeouts: `--planner-model` (default `opus`),
 ```bash
 # A quick item: one worker; the planner stays on duty and wakes when items drain
 # (opt out with: blast set t15 --director none)
-blast bb add --new "Fix typo in README" --role implementer --auto
+blast bb add --new "Fix typo in README" --role implementer --running
 
 # A task the planner breaks down (budget in USD, optional approvals)
-blast bb declare "Add retry to uploads" --target "Uploads survive one 503" --auto --max-cost 5 --approve writes
+blast bb declare "Add retry to uploads" --goal "Uploads survive one 503" --running --max-cost 5 --approve writes
 
 # A plan you design: add the items first, then start the task last
-blast bb declare "Auth refactor" --target "Tokens parsed in one module"
+blast bb declare "Auth refactor" --goal "Tokens parsed in one module"
 blast bb add t15 "Map token handling" --role explorer --key map
 blast bb add t15 "Add parser" --role implementer --key parser --after map
 blast set t15 --run running
@@ -201,21 +201,23 @@ From Claude Code, `/blast <what to do>` chooses these flags for you.
 ```bash
 blast bb ls                         # blocked items and items waiting on you come first
 blast bb ls --items                 # under each task, one line per live item: state, role, key, title, elapsed (running), cost, reason (blocked); --json has item_list
-blast bb watch [TASK ...]            # follow open auto tasks: one flushed line per change (state old->new + cost, report headline, blocked reason, waits for a person, task resolved); quiet when nothing changes
+blast bb watch [TASK ...]            # follow open started tasks: one flushed line per change (state old->new + cost, report headline, blocked reason, waits for a person, task resolved); quiet when nothing changes
 blast bb watch --until-idle       # exit 0 when nothing runs or is ready, 4 if an item is blocked or waits for a person; --interval SECONDS (default 2), --json one object per line
 # bb ls, bb show, bb watch and blast set print `warning:` / the next-step hint "no blast-server ...: start (or restart) blast-server" when
 # $BLAST_HOME/server.json says no live server with agents runs (no file, dead pid, no scan for 60s, --no-agents) or it runs older code than the installed source
 blast bb show t15                   # item states, report headlines, spend
 blast bb report t15 --item parser --summary approved --field approved=yes   # approve an approval card
-blast bb reject t15/parser --reason "..."
+blast bb reply t15/parser --mode reject --summary "..."   # refuse a human item or an approval: it becomes blocked
 blast bb report t15 --item question --summary "..." --field FIELD=VALUE   # answer a person's question: the `human` item an agent's `bb ask` yields (the agent resumes with the answer); one --field per required form field
 blast bb reply t15/question --summary "..."   # only discusses: the asking agent comments, nothing closes
 blast bb retry t15/parser           # re-run a blocked item
-blast bb drop t15/parser --reason "..."       # cancel it and its dependants
+blast bb drop t15/parser --summary "..."      # cancel it and its dependants
 blast set t15 --run paused --reason "..."   # pause: nothing new starts
 blast set t15 --run running                 # resume
-blast set t15 --run draft                   # take it out of auto mode
+blast set t15 --run draft                   # back to draft: not started
 ```
+
+An item run (`$BLAST_ITEM` set) can only read settings: `blast set` refuses its project and task writes.
 
 When a worktree task finishes, its changes are left uncommitted. Merge them
 yourself:

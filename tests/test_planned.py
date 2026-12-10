@@ -650,7 +650,7 @@ def test_a_persons_drop_of_a_running_item_stops_the_run(home, monkeypatch):
         assert len(d.scan()) == 1
         assert _wait(lambda: len(d.live) == 1)
         [started] = _actions(eng, "t1", "AGENT_STARTED")
-        assert _cli(home, "drop", "t1/a", "--reason", "Wrong idea.") == 0
+        assert _cli(home, "drop", "t1/a", "--summary", "Wrong idea.") == 0
         d.scan()
         assert _wait(lambda: ("alpha", "t1", "a") not in d.running())
         assert _wait(lambda: not pid_alive(started["pid"]))
