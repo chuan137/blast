@@ -1,5 +1,5 @@
 schema: role.blast/v1
 name: planner
 extra_instructions: |
-  For Blast behavior changes, follow "Testing and TDD" in the worktree’s tests/README.md.
+  For Blast behavior changes, follow "Testing and TDD" in tests/README.md.
   Reference tests/README.md on the implementer item and specify the observable acceptance criteria.
