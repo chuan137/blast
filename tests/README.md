@@ -6,10 +6,34 @@ has its own contract, such as a CLI exit code or HTTP status.
 
 | What changes | How to test it |
 | --- | --- |
-| An ID parser, validation rule, or state transition | Mark the test `unit`. Give the rule an input and assert the result. Parameterize boundary values and alternate spellings that exercise the same rule. |
+| An ID parser, validation rule, or state transition | Mark the test `unit`. Give the rule an input and assert the result. Use a table for boundary values and alternate spellings. Choose how to execute its rows using the guidance below. |
 | Behavior exposed by the CLI, HTTP, or a public engine operation | Mark the test `feature`. Exercise the entry point and assert the output, status, or observable state. |
 | Behavior that requires a real model, Node.js, or OpenSSL | Mark it `integration`. This can also be a `feature` test. |
 | Board writes, item transitions, or replay | Write a minimal regression for the specific failure. At delivery, verify the default ten random walks and the fifty additional `extended` seeds. |
+
+## Data tables and fixture cost
+
+Use `@pytest.mark.parametrize` for cheap, independent examples of a rule. Each row
+gets its own pytest node ID and a fresh set of function-scoped fixtures.
+
+When rows repeat the same expensive setup (an engine, a Git commit, an HTTP server,
+or a subprocess), check what state each row needs. If every row can start from the
+same baseline, set it up once inside a test and loop over the table. Exercise the
+real entry point and check the outcome **inside the loop**. Include the input in
+assertion failures. For rejected writes, check the board, files, or other relevant
+side effects after **each** call. For CLI output, drain the capture for each row.
+See [read-only Git commands](test_code_cmd.py) and [rejected director reports](test_cli.py).
+
+Keep independent cases when a row changes state that the next row relies on, needs
+a fresh process or repository, or must be selectable for replay (such as a random
+seed). Keep subprocess creation inside the case when startup or shutdown is the
+behavior under test.
+
+When consolidating existing tests, compare the input rows, expected errors and
+outputs, and side-effect assertions before and after. Time the same group of tests
+on both revisions. Fewer collected cases alone tell us little about the time saved.
+
+## TDD workflow
 
 **Planner.** Put the entry point, input, and expected result in the implementer item's constraints
 and include `--ref tests/README.md`. For test-first behavior changes, set `--field tdd=tester`.
