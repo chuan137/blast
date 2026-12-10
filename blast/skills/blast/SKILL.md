@@ -39,7 +39,7 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
   * Cap `--constraint` at `240 chars` per single-line entry (`1500 chars` total); put overflow in a file cited with `--ref`.
 * **Ref formats**: Use `t12` (task), `t12.3` / `t12#3` (record), `e_...` (memory), URL, file path, `pr:128` / `commit:<SHA>`, `spec:<PATH>` / `follow-up:t46`, or `<PROJECT>:t12`.
 * **Worktree policy**:
-  * **Default on**: `declare` and `add --new` run items in `.worktrees/<TASK>` on `blast/<TASK>` without any flag. A project without a git root silently falls back to the checkout.
+  * **Default on**: `declare` and `add --new` run items in `.worktrees/<TASK>` on `blast/<TASK>` without any flag. A project without a git root falls back to the checkout with a warning on stderr; pass --no-worktree to opt out explicitly.
   * Pass `--no-worktree` only for strictly read-only tasks (`--director none`) or explicit small checkout fixes. Planner **NEVER** sets worktree flags.
   * Review, commit, merge `blast/<TASK>`, and remove `.worktrees/<TASK>` manually; nothing auto-merges or cleans up.
 * **Approval gating**: Pass `--approve writes` / `all` on `declare` to gate items before execution.
