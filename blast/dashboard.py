@@ -29,6 +29,7 @@ from .core.common import (
     task_label,
 )
 from .core.blackboard import apply_tag_change, normalize_tags
+from .core.config import new_task_max_cost
 from .core.errors import TaskClosedError
 from .core.settings import (RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
                             model_roles, read_settings, write_settings)
@@ -824,6 +825,8 @@ def task_config(project: Project, task: str, *, state: Optional[str] = None,
             diff = {k: v for k, v in want.items() if now.get(k) != v and not (v is None and now.get(k) in (None, {}))}
             if not diff:
                 raise ValueError("nothing to change")
+            if (now["run"], diff.get("run")) == (RUN_DRAFT, RUN_RUNNING) and diff.get("max_cost_usd", now["max_cost_usd"]) is None:
+                diff["max_cost_usd"] = new_task_max_cost(project.dir.parent.parent)
             fields = {"author": author, "changes": diff}
             note = {"start": "Started: the planner runs it", "pause": "Paused", "resume": "Resumed"}.get(state)
             if note:

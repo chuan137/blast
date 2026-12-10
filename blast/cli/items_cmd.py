@@ -1,6 +1,7 @@
 """blast CLI: items_cmd commands (split out of blast/cli/__init__.py)."""
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Dict, List, Optional
 
@@ -21,12 +22,12 @@ from ..core.items import (
 )
 
 
-from .common import CliError, _author, _derive_key, _label, _refs, _resolve_task, _split_ids, _summary, _tags, _text, _via
+from .common import CliError, _author, _derive_key, _label, _refs, _resolve_task, _split_ids, _summary, _text, _via
 from .report import _add_next_arg, _check_available, _check_worktree_arg, _form_arg, _new_item_fields, _parse_booleans
 from .views import _emit, _item_hint, _on_person, _roles, _task_hint, _waits_for, _wrote, _wrote_item
 
 
-# -- a person steers an item task: add, approve, reject, reply, drop, retry, hold, release ----
+# -- a person steers an item task: add, reply, drop, retry, hold, release ----
 
 ITEM_ARGS_RULE = (
     "TASK and KEY: TASK/KEY names both (t14/lru). Otherwise the first word is the TASK when it is "
@@ -115,23 +116,10 @@ def cmd_msg(args, eng):
     summary = _summary(text, args.point, what="message")
     try:
         eid = eng.message_planner(tid, summary, author=author, fresh=args.fresh, refs=_refs(eng, args.ref),
-                                  via=_via(args, author))
+                                  via=_via(args, author), may_start=not os.environ.get("BLAST_ITEM"))
     except (ItemRejected, TaskClosedError, ValueError) as e:
         raise CliError(str(e))
     _wrote(args, eng, tid, eid, [])
-
-
-def cmd_reject(args, eng):
-    tid, words = _item_target(args, eng, args.words, need=0, most=1)
-    reason = _text(args.reason) or ""
-    if not reason.strip():
-        raise CliError("blast bb reject needs --reason: why the item is refused")
-    key = _person_key(eng, tid, words[0] if words else None, "reject")
-    author = _author(args, "human")
-    eid = eng.reply_task(tid, _summary(reason, what="--reason"), author=author, refs=_refs(eng, args.ref),
-                         item=key, reject=True,
-                         via=_via(args, author))
-    _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
 def _entry_id(tid: str, ref: Optional[str]) -> Optional[str]:
@@ -147,12 +135,8 @@ def _add_item_dict(args, eng: BlastEngine, key: str, title: str, *, after: List[
     item: Dict[str, Any] = {
         "key": key, "title": title, "goal": _text(getattr(args, "goal", None)) or "",
         "constraints": list(getattr(args, "constraint", None) or []), "refs": _refs(eng, getattr(args, "ref", None)),
-        "role": args.role, "after": after, "group": args.group, "under": under,
+        "role": args.role, "after": after, "under": under,
     }
-    if getattr(args, "parent", None):
-        item["parent"] = args.parent
-    if getattr(args, "template", None):
-        item["template"] = args.template
     form = _form_arg(args, command=None)
     if form:
         _parse_booleans(args, form, _new_item_fields(eng, item, form))
@@ -168,12 +152,11 @@ def _add_item_dict(args, eng: BlastEngine, key: str, title: str, *, after: List[
 def cmd_add(args, eng):
     """A person adds an item; it runs through the gates like any other. Not gated by approve.
     With ``--new`` the words are the title of a new task that holds just this item;
-    ``--running`` (alias ``--auto``) starts the new task with the item already on it."""
+    ``--running`` starts the new task with the item already on it."""
     if args.new:
         return _add_new(args, eng)
-    for flag, value in (("--auto", args.auto), ("--running", args.running), ("--task-goal", args.task_goal), ("--max-cost", args.max_cost),
-                        ("--worktree", args.worktree is True)):
-        if value:
+    for flag, given in (("--running", args.running), ("--no-worktree", args.worktree is False)):
+        if given:
             raise CliError(f"{flag} goes with --new: it creates a new task for this item")
     tid, words = _item_target(args, eng, args.words, need=1, split=False)
     title = " ".join(words).strip()
@@ -210,17 +193,19 @@ def _add_new(args, eng: BlastEngine) -> None:
         validate_title(item["title"], "the item title")
         validate_goal(item.get("goal", ""))
         validate_constraints(item.get("constraints"))
-        eid = eng.declare_task(None, title=title, goal=_text(args.task_goal) or "", author=author,
-                               tags=_tags(args.tag), run="running" if (args.auto or args.running) else None,
-                               max_cost_usd=args.max_cost, approve=args.approve, worktree=args.worktree,
-                               via=_via(args, author))
+    except ValueError as e:
+        raise CliError(str(e))
+    try:
+        eid = eng.declare_task(None, title=title, author=author, run="running" if args.running else None,
+                               worktree=args.worktree, via=_via(args, author), items=[item], roles=roles)
+    except ItemRejected:
+        raise
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
     tid = re.split(r"[.#]", eid, maxsplit=1)[0]
     args.task = tid
-    eng.add_items(tid, [item], roles=roles, author=author)
     extra = [f"task {tid}: {title}", f"added item {key}"]
-    if args.auto or args.running:
+    if args.running:
         extra.append("started: the scheduler runs it")
     rec = next(e for e in reversed(eng.get_blackboard_state()["tasks"][tid]["entries"]) if e.get("key") == key)
     _wrote_item(args, eng, tid, rec["id"], lambda t: _item_hint(t, key), extra)
@@ -228,12 +213,12 @@ def _add_new(args, eng: BlastEngine) -> None:
 
 def cmd_drop(args, eng):
     tid, keys = _item_target(args, eng, args.words, need=1)
-    reason = _text(args.reason) or ""
-    if not reason.strip():
+    summary = _text(args.summary) or ""
+    if not summary.strip():
         raise CliError("blast bb drop needs --summary: why the items go")
     before = eng.get_blackboard_state()["tasks"][tid]
     running = running_keys(before["entries"])
-    eid = eng.drop_items(tid, keys, _summary(reason, args.point, what="--reason"), author=_author(args, "human"))
+    eid = eng.drop_items(tid, keys, _summary(summary, args.point), author=_author(args, "human"))
     if eid is None:
         _emit(args, {"id": None, "task": tid}, [f"no change: {', '.join(keys)} already dropped",
                                                 f"next: {_task_hint(before)}"])
@@ -249,9 +234,9 @@ def cmd_drop(args, eng):
 def cmd_retry(args, eng):
     tid, words = _item_target(args, eng, args.words, need=1, most=1)
     key = words[0]
-    note = _text(args.prompt) if args.prompt is not None else None
-    if args.prompt is not None and not (note or "").strip():
-        raise CliError("--prompt is empty: give the note for the next attempt, or leave --prompt out")
+    note = _text(args.note) if args.note is not None else None
+    if args.note is not None and not (note or "").strip():
+        raise CliError("--note is empty: give the note for the next attempt, or leave --note out")
     eid = eng.retry_item(tid, key, author=_author(args, "human"), prompt=note)
     extra = [f"{key}: block cleared, attempt count restarts"]
     if note:
@@ -267,9 +252,8 @@ def cmd_checkpoint(args, eng):
 
 
 def _links(args) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
-    """(add, remove) link specs from --blocks/--part-of/--relates and --unlink TYPE=TASK."""
-    add = [{"type": t, "task": v} for t, vals in (("blocks", args.blocks), ("part-of", args.part_of),
-                                                  ("relates", args.relates)) for v in vals or []]
+    """(add, remove) link specs from --blocks/--relates and --unlink TYPE=TASK."""
+    add = [{"type": t, "task": v} for t, vals in (("blocks", args.blocks), ("relates", args.relates)) for v in vals or []]
     remove = []
     for spec in args.unlink or []:
         typ, eq, other = spec.partition("=")
@@ -284,6 +268,11 @@ def cmd_link(args, eng):
     tid = _resolve_task(eng, args.task)
     author = _author(args, "human")
     add, remove = _links(args)
+    if os.environ.get("BLAST_ITEM") and any(ln["type"] == "blocks" for ln in add + remove):
+        raise CliError(f"blocks links are for people: an item run ($BLAST_ITEM={os.environ['BLAST_ITEM']}) "
+                       f"cannot hold a task back or release it (--relates is allowed)", code=3)
+    if args.reason is not None and not (add or remove):
+        raise CliError("--reason goes with a link to add or remove (--blocks, --relates, --unlink)")
     tasks = eng.get_blackboard_state()["tasks"]
     try:
         for ln in add + remove:
@@ -302,7 +291,8 @@ def cmd_link(args, eng):
     except ValueError as e:
         raise CliError(str(e))
     if eid is None:
-        _emit(args, {"id": None, "task": tid}, [f"no change: {tid} already has these links"])
+        why = "no such link" if remove and not add else f"{tid} already has these links"
+        _emit(args, {"id": None, "task": tid}, [f"no change: {why}"])
         return
     _wrote(args, eng, tid, eid)
 

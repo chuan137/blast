@@ -34,7 +34,7 @@ from ..core.items import (
 )
 
 
-from .common import CliError, _agent_run, _author, _derive_key, _json_arg, _read_stdin, _refs, _resolve_task, _split_ids, _summary, _tags, _text, _title_goal, _typed_for_a_person, _via
+from .common import CliError, _agent_run, _author, _derive_key, _read_stdin, _refs, _resolve_task, _split_ids, _summary, _tags, _text, _title_goal, _via
 from .views import _env_item, _item_hint, _roles, _wrote, _wrote_item
 
 
@@ -56,41 +56,28 @@ def _check_flow_arg(args) -> None:
 
 
 def _check_worktree_arg(args, eng: BlastEngine) -> None:
-    """Resolve ``args.worktree`` (None = flag not given, default on) to a bool.
-
-    An explicit ``--worktree`` needs the project root to be a git work tree: refuse it when filing.
-    The default (no flag) quietly falls back to no worktree when the project has no git root."""
-    wt = getattr(args, "worktree", None)
-    if wt is False:
+    """Resolve ``args.worktree`` (None = on) to a bool: a project without a git root falls back to the checkout."""
+    if getattr(args, "worktree", None) is False:
         return
     from ..harness.worktree import is_git_worktree
-    explicit = wt is True
     roots = list(eng.project.roots) if eng.project is not None else []
-    if not roots:
-        if explicit:
-            raise CliError("--worktree needs a project with a root directory (blast project add-root)")
-        args.worktree = False
-        return
-    if not is_git_worktree(roots[0]):
-        if explicit:
-            raise CliError(f"--worktree: {roots[0]} is not a git work tree")
-        args.worktree = False
-        return
-    args.worktree = True
+    args.worktree = bool(roots) and is_git_worktree(roots[0])
 
 
 def cmd_declare(args, eng: BlastEngine) -> None:
+    if args.running and os.environ.get("BLAST_ITEM"):
+        raise CliError("an item run cannot start a task: declare it without --running (a draft a person starts)")
     _check_flow_arg(args)
     _check_worktree_arg(args, eng)
-    author = _author(args, "human" if _typed_for_a_person() else None)
+    author = _author(args, "human")
     try:
         eid = eng.declare_task(
-            args.task or None, title=args.title, goal=_text(args.goal) or "",
+            None, title=args.title, goal=_text(args.goal) or "",
             constraints=args.constraint,
-            author=author, summary=_summary(_text(args.summary), args.point, required=False),
+            author=author,
             refs=_refs(eng, args.ref),
             tags=_tags(args.tag),
-            run="running" if (args.auto or args.running) else None, max_cost_usd=args.max_cost,
+            run="running" if args.running else None, max_cost_usd=args.max_cost,
             approve=args.approve, flow=args.flow, worktree=args.worktree,
             via=_via(args, author),
         )
@@ -101,23 +88,9 @@ def cmd_declare(args, eng: BlastEngine) -> None:
 
 
 def _learnings(args) -> List[Dict[str, Any]]:
-    items: List[Dict[str, Any]] = []
-    for s in args.learning or []:
-        items.append({"summary": _text(s)})
-    if getattr(args, "learnings", None):
-        loaded = _json_arg(args.learnings, "--learnings")
-        if not isinstance(loaded, list):
-            raise CliError("--learnings must be a JSON list of {summary, category?, tags?, repo?}")
-        for it in loaded:
-            items.append({"summary": it} if isinstance(it, str) else dict(it))
-    for it in items:
-        if not it.get("summary"):
-            raise CliError("every learning needs a summary")
-        it.setdefault("category", getattr(args, "category", "decision"))
-        if getattr(args, "repo", None):
-            it.setdefault("repo", args.repo)
-        if getattr(args, "tag", None):
-            it.setdefault("tags", list(args.tag))
+    items = [{"summary": _text(s), "category": "decision"} for s in args.learning or []]
+    if not all(it["summary"] for it in items):
+        raise CliError("every learning needs a summary")
     return items
 
 
@@ -148,8 +121,8 @@ def cmd_resolve(args, eng):
     doc = _doc_arg(args, ["summary", "notes"])
     text = _text(args.summary) if args.summary is not None else doc.get("summary")
     eid = eng.resolve_task(
-        tid, _summary(text, args.point), chosen_idea_id=args.chosen, outcome=args.outcome.upper(),
-        learnings=learnings or None, refs=_refs(eng, args.ref), author=_author(args), notes=doc.get("notes"),
+        tid, _summary(text, args.point), outcome=args.outcome.upper(),
+        learnings=learnings or None, refs=_refs(eng, args.ref), author=_author(args, "human"), notes=doc.get("notes"),
     )
     extra = [f"learnings -> long-term memory: {len(learnings)}"] if learnings else []
     _wrote(args, eng, tid, eid, extra)

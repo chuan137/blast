@@ -233,7 +233,7 @@ def test_a_message_starts_a_draft_and_puts_the_planner_on_duty(engine):
     assert t["run"] == "running" and not t["director"]  # director none is cleared
     assert read_settings(engine.project_dir, tid)["run"] == "running"
     started = [e for e in t["events"] if e["action"] == "TASK_UPDATED"]
-    assert [e["changes"] for e in started] == [{"run": "running", "director": None}]
+    assert [e["changes"] for e in started] == [{"run": "running", "max_cost_usd": 5.0, "director": None}]
     assert _wakes(engine, tid) == []  # the message is the wake
     engine.message_planner(tid, "More.")  # already running: no second TASK_UPDATED
     assert len([e for e in engine.get_blackboard_state(tid)["events"] if e["action"] == "TASK_UPDATED"]) == 1

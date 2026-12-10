@@ -58,7 +58,7 @@ DIRECTOR_ROLES = ("planner", "chair")  # the roles of a task's one persistent di
 HUMAN_ROLE = "human"
 DEFAULT_MAX_ATTEMPTS = 3
 
-AUTO_TAG = "auto"  # a retired tag: never a task tag (``blast bb declare --auto`` aliases ``--running``)
+AUTO_TAG = "auto"  # a retired tag: never a task tag (a task is started with ``blast bb declare --running``)
 CLOSED = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")  # the statuses that close a task
 DEFAULT_PLANNER_AUTHOR = "claude-planner"
 DEFAULT_HARNESS_AUTHOR = "blast"

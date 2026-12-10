@@ -468,11 +468,11 @@ blast bb add t12 --role reviewer --form-override '{
 # 查看工作项的表单（包括快照）
 blast bb show t12 --item i3 --form
 
-# 填写工作项（代理）
-blast bb set t12.i3 --verdict pass --findings "代码质量良好"
+# 提交工作项的表单（代理）
+blast bb report t12 --item i3 --summary "审查通过" --field verdict=pass --field findings="代码质量良好"
 
 # 验证形式（CLI 自动检查）
-blast bb set t12.i3 --verdict maybe  # ❌ 错误：must be in [pass, fail]
+blast bb report t12 --item i3 --summary "审查结果" --field verdict=maybe  # ❌ 错误：must be in [pass, fail]
 ```
 
 #### 表单与任务状态的关系

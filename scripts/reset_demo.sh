@@ -71,8 +71,8 @@ fi
 "${BLAST[@]}" project init "$PROJECT" --root "$REPO" --repo repo >/dev/null
 "${BLAST[@]}" bb declare "$TITLE" \
   --project "$PROJECT" \
-  --target "$TARGET" \
-  --tag auto --auto --max-cost 2 >/dev/null
+  --goal "$TARGET" \
+  --running --max-cost 2 >/dev/null
 
 echo "== done. task board:"
 "${BLAST[@]}" bb ls --project "$PROJECT" 2>/dev/null || true

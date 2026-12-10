@@ -12,7 +12,7 @@
 * **On-demand reads**: Query the board or memory only when the first prompt lacks needed details.
 
 ```bash
-blast bb show --full                    # item, form, upstream reports, task change total
+blast bb show                           # item, form, upstream reports, task change total
 blast bb ref <RECORD_ID>                # board record in full (e.g. earlier REPORT)
 blast bb ref refs/<TASK_ID>/<KEY>.diff  # step recorded diff
 blast bb ref refs/<TASK_ID>/<KEY>.tests.json  # step test run (blast bb test run)

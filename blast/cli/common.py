@@ -152,12 +152,6 @@ def _via(args: argparse.Namespace, author: str) -> Optional[str]:
     return None
 
 
-def _typed_for_a_person() -> bool:
-    """True inside an interactive Claude Code session ($CLAUDECODE), not an agent run ($BLAST_AUTHOR):
-    what it declares is the person's goal, typed by Claude."""
-    return bool(os.environ.get("CLAUDECODE")) and not os.environ.get("BLAST_AUTHOR")
-
-
 def _is_open(t: Dict[str, Any]) -> bool:
     return t["run"] != "closed"
 
