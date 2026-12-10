@@ -7,6 +7,8 @@
   * Use `"form": {"review": null}` only to waive review. To assign a reviewer, choose a role from the field’s declared options. File a `reviewer` step only for integration review across containers or a review with no implementer.
 * **Code changes: one implementer**. Schedule one code-writing step per goal with acceptance criteria in `goal` / `constraints`, including boundaries and failure cases.
   * Write test constraints as "targeted tests pass; the full suite runs once, on the delivered tree". **NEVER** require "all existing tests pass" of every step.
+  * **Prompt/doc steps** (only `*.md` or `tests/`): constrain to "targeted tests pass; no full suite" and allow updating directly affected prompt tests. Production code, `*.yaml`, or shared infrastructure needs the full suite.
+  * Rule-meaning changes keep review; `"review": null` only for comment, typo, or layout fixes.
 * **No tail review by a plain reviewer**: **NEVER** file an ordinary reviewer step as a last review; the writing step's built-in review covers the diff and the tester's tests.
 * **A writing step asks for guidance** (a `guide` sub-item wakes you): **MUST** call `blast:guide-answer` before answering it; **NEVER** drop an implementer that waits for an answer.
 * **Form-and-flow model**: Treat every work item as a harness-driven **form** (`role` binds its default template; customize via `template` / `template_diff` / `form`).
