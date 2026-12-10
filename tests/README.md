@@ -1,8 +1,18 @@
 # Testing and TDD
 
+## Director (planner) — scope the tester's assignment
+
+Put the test scope on the item the tester receives. For each acceptance criterion, name the entry point, inputs, observable result and cases to add or reuse. Specify the test layer, the case to run for red and the regressions to run after green. If broader verification is needed, say why and when. Include `--ref tests/README.md` and enable test-first work with `--field tdd=tester`.
+
 Reuse the smallest test that demonstrates the acceptance criterion. Use `unit` for rules and boundaries, `feature` for observable CLI, HTTP or engine behavior, and `integration` when a real model, Node.js or OpenSSL is required. The unit/feature pilot covers `test_readable_ids.py` and `test_item_shadow.py`.
 
-## Data tables and fixture cost
+For example, “test readable IDs” leaves the tester to guess. A scoped brief reads “For ambiguous IDs passed to `bb show`, add a feature case checking the failure exit code and both candidate titles on stderr. Run that case for red and the readable-ID module after green. Existing parser cases cover spelling variants.”
+
+## Tester — write the failing case
+
+Use the scoped brief to select or add the smallest case that demonstrates the missing behavior. Run `blast bb test run --cmd "uv run pytest -q <file>::<test>"`. Record the failing assertion and the runner’s `tests:` reference. If collection or import fails, fix the setup and rerun until the case reaches the assertion.
+
+### Data tables and fixture cost
 
 | Common mistake | Write this instead |
 | --- | --- |
@@ -33,17 +43,11 @@ def test_read_shared_repo(repo, capfd):
         assert expected in capfd.readouterr().out, args
 ```
 
-## TDD workflow
+## Implementer — verify green and regressions
 
-1. **Planner** puts the test scope on the item the tester receives. Name the entry point, cases and expected results, the test layer, the red target and the regression scope after green. Include `--ref tests/README.md` and enable test-first work with `--field tdd=tester`.
-2. **Tester** runs `blast bb test run --cmd "uv run pytest -q <file>::<test>"`. Record the assertion that fails on the missing behavior and the runner’s `tests:` reference.
-3. **Implementer** makes that case pass, then runs related tests. When full verification is required, record `blast bb test run` once on the final tree. For board writes, transitions or replay, also run `blast bb test run --cmd "uv run pytest -m extended tests/test_item_shadow.py"` (50 seeds beyond the default 10).
+Make the tester’s case pass, then run the regressions named in the brief. When full verification is required, record `blast bb test run` once on the final tree. For board writes, transitions or replay, also run `blast bb test run --cmd "uv run pytest -m extended tests/test_item_shadow.py"` (50 seeds beyond the default 10).
 
-For example, “test readable IDs” leaves the tester to guess. A scoped brief reads “For ambiguous IDs passed to `bb show`, add a feature case checking the failure exit code and both candidate titles on stderr. Run that case for red and the readable-ID module after green. Existing parser cases cover spelling variants.”
-
-A collection or import error is an environment failure. Confirm red by observing the expected behavior fail. During iteration, run the affected node or files; repeating the full suite at every handoff adds minutes to a feature.
-
-## Local commands
+## Tester and implementer — local commands
 
 ```bash
 uv run pytest                                  # default, including unclassified tests
@@ -57,7 +61,7 @@ uv run --with pytest-xdist pytest -n 4 -m ""    # all tests, including integrati
 
 An explicit `-m` replaces the default filter. Check the skip count when verifying integration coverage; the DOM tests need Node.js and jsdom, and the model tests need the cached model.
 
-## Measuring a speedup
+## Tester and implementer — measuring a speedup
 
 - Start with `uv run pytest -q --durations=0 <file>`. Separate setup, call and teardown; profile repeated calls when no single case dominates. In `test_cli.py`, seven role YAML texts were parsed 27,629 times. Caching their declared prompt paths cut 53 s to 23 s. Keep tests for editing the YAML, switching prompt paths and editing the new target.
 - Compare the same inputs, assertions, dependencies, worker count and selection on the same machine. When regrouping cases, compare data rows and per-row checks; a lower pytest count alone proves little. The 55-row fixture refactor took 4.85 s before and 1.27 s after (medians of three runs).
