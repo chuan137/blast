@@ -2,15 +2,13 @@
 
 ## Director (planner) — scope the tester's assignment
 
-Put the test scope on the item the tester receives. For each acceptance criterion, name the entry point, inputs, observable result and cases to add or reuse. Specify the test layer, the case to run for red and the regressions to run after green. If broader verification is needed, say why and when. Include `--ref tests/README.md` and enable test-first work with `--field tdd=tester`.
-
-Reuse the smallest test that demonstrates the acceptance criterion. Use `unit` for rules and boundaries, `feature` for observable CLI, HTTP or engine behavior, and `integration` when a real model, Node.js or OpenSSL is required. The unit/feature pilot covers `test_readable_ids.py` and `test_item_shadow.py`.
-
-For example, “test readable IDs” leaves the tester to guess. A scoped brief reads “For ambiguous IDs passed to `bb show`, add a feature case checking the failure exit code and both candidate titles on stderr. Run that case for red and the readable-ID module after green. Existing parser cases cover spelling variants.”
+Write the test scope on the item the tester receives. For the handoff steps and an example brief, see [scope-tester-work](../.blast/roles/planner/skills/scope-tester-work/SKILL.md).
 
 ## Tester — write the failing case
 
-Use the scoped brief to select or add the smallest case that demonstrates the missing behavior. Run `blast bb test run --cmd "uv run pytest -q <file>::<test>"`. Record the failing assertion and the runner’s `tests:` reference. If collection or import fails, fix the setup and rerun until the case reaches the assertion.
+Reuse the smallest test that demonstrates the acceptance criterion. Use `unit` for rules and boundaries, `feature` for observable CLI, HTTP or engine behavior, and `integration` when a real model, Node.js or OpenSSL is required. The unit/feature pilot covers `test_readable_ids.py` and `test_item_shadow.py`.
+
+Run `blast bb test run --cmd "uv run pytest -q <file>::<test>"`. Record the failing assertion and the runner’s `tests:` reference. If collection or import fails, fix the setup and rerun until the case reaches the assertion.
 
 ### Data tables and fixture cost
 
