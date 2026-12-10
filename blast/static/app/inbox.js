@@ -1,6 +1,7 @@
 // "Waiting for you" view: one row per thing a person must do, oldest wait first.
 // Props: { tasks, now (seconds), onOpen(row), ctx }. A row click opens its task at the card to act on; a to-do
-// row also ticks its to-dos in place: ctx.checkItem(itemKey, patch, taskId), ctx.copyText(text).
+// row also ticks its to-dos in place: ctx.checkItem(itemKey, patch, taskId), ctx.copyText(text). A Buddy row is
+// settled in place: ctx.dismissFinding(turnId, taskId).
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { ticks } from './store.js';
@@ -28,6 +29,17 @@ function Todos({ r, ctx }) {
   </div>`;
 }
 
+function Dismiss({ r, ctx }) {
+  const [busy, setBusy] = useState(false);
+  const dismiss = async (e) => {
+    e.stopPropagation();
+    setBusy(true);
+    try { await ctx.dismissFinding(r.turn, r.taskId); } finally { setBusy(false); }
+  };
+  return html`<span class="ib-actions" onKeyDown=${(e) => e.stopPropagation()}>
+    <button type="button" class="cmp-btn is-ghost" data-act="dismiss" disabled=${busy} onClick=${dismiss}>✓ 已知晓</button></span>`;
+}
+
 export function Inbox({ tasks, now, onOpen, ctx }) {
   const rows = collectInbox(tasks);
   const at = now || Date.now() / 1000;
@@ -42,6 +54,7 @@ export function Inbox({ tasks, now, onOpen, ctx }) {
             <span class="ib-title">${r.number ? html`<span class="ib-num">t${r.number}</span> ` : null}${r.title}</span>
             <span class="ib-note">${r.note}</span>
             ${r.todos ? html`<${Todos} r=${r} ctx=${ctx} />` : null}
+            ${r.kind === 'buddy' ? html`<${Dismiss} r=${r} ctx=${ctx} />` : null}
           </span>
           <span class="ib-wait" data-wait>${waitLabel(r.since, at)}</span>
         </div>`)}

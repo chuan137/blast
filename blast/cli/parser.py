@@ -6,6 +6,7 @@ import argparse
 from ..core.common import TASK_APPROVE_MODES
 
 
+from .buddy_cmd import cmd_buddy_check, cmd_buddy_scan, cmd_buddy_status
 from .comm import cmd_ls, cmd_show, cmd_watch
 from .common import CLOSED
 from .hooks import hook_copilot_session_start, hook_session_start
@@ -438,6 +439,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("summary", help="replacement memory text")
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
     sp.set_defaults(fn=cmd_mem_replace, project_mode="optional")
+
+    buddy = sub.add_parser("buddy", help="Buddy's background pipeline").add_subparsers(dest="cmd", required=True)
+    sp = buddy.add_parser("status", parents=[common], help="per task: watermarks, open findings, deferred signals")
+    sp.add_argument("task", nargs="?", help="only this task (default: every task)")
+    sp.set_defaults(fn=cmd_buddy_status)
+    sp = buddy.add_parser("scan", parents=[common],
+                          help="look for new signals (no model) and queue them for blast-server")
+    sp.add_argument("task", nargs="?", help="only this task (default: every task)")
+    sp.set_defaults(fn=cmd_buddy_scan)
+    sp = buddy.add_parser("check", parents=[common], help="run one Buddy turn on a task now (spends on a model)")
+    sp.add_argument("task", nargs="?", help="default: $BLAST_TASK or the only open task")
+    sp.add_argument("--mode", choices=("digest", "inspect", "maintain_docs"), default="inspect",
+                    help="default inspect")
+    sp.add_argument("--focus", default="", help="what to check or which document to update")
+    sp.set_defaults(fn=cmd_buddy_check)
 
     proj = sub.add_parser("project", help="projects: one blackboard each, shared LTM").add_subparsers(
         dest="cmd", required=True)

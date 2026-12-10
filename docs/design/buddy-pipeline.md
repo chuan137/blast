@@ -1,6 +1,6 @@
 # Buddy Pipeline：后台主动巡检循环、受控文档维护与原子化执行边界
 
-**[TODO]**
+**[DONE]**
 
 代码依据：[blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/agents/runner.py](../../blast/agents/runner.py) · [blast/bus.py](../../blast/bus.py) · [blast/pipeline/runner.py](../../blast/pipeline/runner.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py) · [blast/core/worktree_lock.py](../../blast/core/worktree_lock.py) · [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/harness/scheduler.py](../../blast/harness/scheduler.py) · [blast/harness/gitstate.py](../../blast/harness/gitstate.py) · [blast/core/forms.py](../../blast/core/forms.py) · [blast/server.py](../../blast/server.py) · [blast/dashboard.py](../../blast/dashboard.py) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) · [blast/static/app/lib/inbox.js](../../blast/static/app/lib/inbox.js)。
 
@@ -10,7 +10,7 @@
 
 ## 1. Problem
 
-**[TODO]**
+**[DONE]**
 
 [buddy-ui.md](buddy-ui.md)（`t147`）落地了单任务对话界面、可勾选待办与里程碑播报，但当前运行时（`blast/agents/buddy.py:52-70, 605-689`、`buddy_guard.py:111-122`）仍停留在“被动聊天机器人 + 无门控里程碑复述器”，存在三处架构缺口：
 
@@ -22,7 +22,7 @@
 
 ## 2. Core Model
 
-**[TODO]**
+**[DONE]**
 
 **一句话定义**：Blast 划分为**连续巡检与文档面（Buddy Pipeline）**与**原子执行面（Planner + Workers）**两个正交平面——Buddy 像 Learning Pipeline 一样在后台持续消费项目信号流、经轻量 Gate 触发主动问题排查并在任务工作树内受控维护 `<cwd>/docs/**/*.md` 活文档，而跨平面推进业务代码（或对已合并/已关闭任务发起后续修订）时只能向 Planner / 人输出**原子化的输入契约**。
 
@@ -46,18 +46,18 @@
 | 平面 / 组件 | 输入与输出契约 | 写权限边界 | 权威存储 |
 | --- | --- | --- | --- |
 | **Planner + Workers（原子执行面）** | **原子化（Atomic）**：每次运行消费单个工作项锁定的 `FormSpec` 输入与 `goal`/`constraints`，产出唯一终态记录（`REPORT` + 校验输出字段 + `gitsnap` diff、`ASK`、`YIELD` 或 `BLOCKED`）。 | Worker 在隔离 worktree 内改业务代码与测试；`Planner` `writes: false`，仅写看板编排记录。 | `tasks/<T>/board.jsonl`、`refs/<T>/*` |
-| **Buddy Pipeline（连续巡检与文档面）** | **流式双水位游标（Continuous）**：`gate_seq` 跟踪已扫描/门控位置，`board_seq` 跟踪会话实际已消费的 `<board_delta>` 位置；持续巡检进度、暴露问题（`<buddy_finding>`）并维护文档。 | **仅限启用了独立 worktree 的未关闭且未合并任务在 `.worktrees/<T>/docs/**/*.md` 内写入**（全程持有跨进程读写锁 `LOCK_EX`，与 `runner.run` 的 `LOCK_SH` 及 `commit_task`/`merge_task` 的 `LOCK_EX` 严格内核级互斥）+ 自身 `buddy.jsonl` / `buddy_state.json`。**严禁**写主工作树 `project.roots[0]`（含 `--no-worktree` 任务）、严禁改业务代码/测试/提示词、严禁执行写型 Git 或写 `board.jsonl`。 | `bus/buddy.signals.jsonl`、`bus/cursors/buddy.json`、`projects/<P>/buddy_state.json`、`tasks/<T>/buddy.jsonl` |
+| **Buddy Pipeline（连续巡检与文档面）** | **流式双水位游标（Continuous）**：`gate_seq` 跟踪已扫描/门控位置，`board_seq` 跟踪会话实际已消费的 `<board_delta>` 位置；持续巡检进度、暴露问题（`<buddy_finding>`）并维护文档。 | **仅限启用了独立 worktree 的未关闭且未合并任务在 `.worktrees/<T>/docs/**/*.md` 内写入**（全程持有跨进程读写锁 `LOCK_EX`，与 `runner.run` 的 `LOCK_SH` 及 `commit_task`/`merge_task` 的 `LOCK_SH` 严格内核级互斥）+ 自身 `buddy.jsonl` / `buddy_state.json`。**严禁**写主工作树 `project.roots[0]`（含 `--no-worktree` 任务）、严禁改业务代码/测试/提示词、严禁执行写型 Git 或写 `board.jsonl`。 | `bus/buddy.signals.jsonl`、`bus/cursors/buddy.json`、`projects/<P>/buddy_state.json`、`tasks/<T>/buddy.jsonl` |
 | **跨平面交接（Atomic Handoff）** | Buddy 将连续上下文收敛为三类**原子提案**：`dispatch`（发给当前未关闭任务 Planner 的指令 + `refs`）、`todos`（`role: human` 可勾选表单项）、`task`（新建独立任务的 `title`/`goal`/`constraints`/`refs`；已关闭任务仅允许输出 `task` 提案）。 | 仅在用户点击提案按钮（或显式调用 API）时经 `BlastEngine` 写入 `board.jsonl`。 | `POST /api/tasks/message`、`/api/tasks/todos`、`/api/tasks/declare` |
 
 ---
 
 ## 3. Mechanics
 
-**[TODO]**
+**[DONE]**
 
 ### 3.1 三阶段后台巡检流水线与双水位游标（Signal → Gate → Runner）
 
-**[TODO]**
+**[DONE]**
 
 复用 `blast/bus.py`（`LocalBus` / `Cursor`）与 `blast/pipeline/engines.py`（`LLMEngine`），与 [extract-pipeline.md](extract-pipeline.md) 同构，核心模块新建于 `blast/agents/buddy_pipeline.py`（遵守 `tests/test_module_boundaries.py`：除 `blast.agents` 内部模块外只依赖 `blast.core`、`blast.bus`、`blast.pipeline.engines`，绝不导入 `blast.harness` 或 `blast.flows`）：
 
@@ -106,7 +106,7 @@
 
 ### 3.2 受控文档维护、跨进程工作树锁与沙箱安全不变量
 
-**[TODO]**
+**[DONE]**
 
 1. **文档可写作用域不变量（严格限定 `.worktrees/<T>`，主工作树永远零写入）**：
    - `gitstate.py:268-269` 的 `merge_task` 在主工作树（`project.roots[0]`）存在任何未提交改动时会直接拒绝合并，且已合并且无活动 worktree 改动的任务，其 `Changes` 视图只展示合并提交 diff（`gitstate.py:190-193`）。
@@ -127,8 +127,8 @@
        2. **持 `LOCK_EX` 状态下**检查本任务（只要未关闭，含 `draft` / `paused`），并扫描 `$BLAST_HOME` 下所有项目（`list_projects(home)`）的其他可运行任务，是否存在 `write_holds`（`worktree_lock.py:73`；角色与 `halt_rules` 取自 `BlastEngine.task_fleet_snapshot`，holder 的 `cwd` 取自其最近一次 `AGENT_STARTED`）指向该 `cwd`（覆盖 `implementer` 已结束进程、正等待 `reviewer` 的跨回合持锁期）；若命中则释放 `LOCK_EX` 并降级/推迟。
        3. **持 `LOCK_EX` 状态下**复用 `blast/agents/runs.py: active_runs`（`runs.py:71`）检查所有项目的所有任务（不论 `run` 状态）：任一活跃运行的 `AGENT_STARTED.cwd` 经 `realpath` 规范化后等于该 `cwd`，且其角色 `writes` 为真，则同样释放 `LOCK_EX` 并降级/推迟。这覆盖未持 `LOCK_SH` 的活跃写运行（如升级前启动、仍在执行的进程），`write_holds` 只识别委派或让出中的写角色，不能替代本项。
        4. 全程持有 `LOCK_EX` 直至 Buddy 子进程退出且 `doc_edits` 快照采集完成。
-     - **人工 Commit / Merge 侧（`blast/harness/gitstate.py: commit_task, merge_task` 单次排他锁 `LOCK_EX`）**：
-       - `commit_task` 与 `merge_task`（由 `dashboard.py`、CLI `cmd_commit` 与 `cmd_merge` 统一传入 `home=eng.home`；`home is None` 时回退 `default_home()`）在操作目标 worktree 前非阻塞获取同一把 `cwd_tree_lock(home, worktree_cwd, exclusive=True)`；其中 `merge_task` 持锁后在脏 worktree 上调用内部不重复加锁的 `_commit_task_unlocked`，避免同进程二次 `flock` 自锁。若拿不到锁，立即抛出明确 `ValueError` 拒绝操作，杜绝提交半成品文档或在 Buddy 运行中 `git worktree remove` 删掉其工作目录。
+     - **Commit / Merge 侧（`blast/harness/gitstate.py: commit_task, merge_task` 单次共享锁 `LOCK_SH`）**：
+       - `commit_task` 与 `merge_task`（由 `dashboard.py`、CLI `cmd_commit` 与 `cmd_merge` 统一传入 `home=eng.home`；`home is None` 时回退 `default_home()`）在操作目标 worktree 前非阻塞获取同一把 `cwd_tree_lock(home, worktree_cwd, exclusive=False)`；其中 `merge_task` 持锁后在脏 worktree 上调用内部不重复加锁的 `_commit_task_unlocked`，整个合并只加一次锁。取共享锁是因为 `planner` 会在自己的 run 内执行 `blast bb commit` / `merge`，而 runner 正为该 run 持 `LOCK_SH`；因此 commit/merge 之间、commit/merge 与 Worker 之间不由此锁互斥。若 Buddy 正持 `LOCK_EX`，立即抛出明确 `ValueError` 拒绝操作，杜绝提交半成品文档或在 Buddy 运行中 `git worktree remove` 删掉其工作目录。
 
 3. **按权限档位同步生成命令配置（`TOOLS` / `ALLOWED` / `SYSTEM` / `hook`）**：
    - `ClaudeRuntime` 固定使用 `--permission-mode dontAsk`（`blast/agents/runtimes.py:93`），因此 `BuddyRunner.command` 按 `allow_doc_writes` 同步切换四处配置：
@@ -160,7 +160,7 @@
 
 ### 3.3 与原子执行面的交接契约、线程记录隔离及多表面投影
 
-**[TODO]**
+**[DONE]**
 
 1. **`buddy.jsonl` 记录分类、加锁单调编号与过滤隔离**：
    - 展示型回合记录：`TURN_KINDS = ("chat", "digest", "inspect", "doc_sync")`；控制型记录：`"cursor"`（会话基线水位）与 `"dismiss"`（消解巡检告警：`{"id", "ts", "kind": "dismiss", "turn_id": "<id>"}`）。
@@ -188,13 +188,13 @@
      - `Proposal` 支持 `dispatch`（`▶ 派工执行`）、`todos`（`+ 加入待办清单`）、`task`（`+ 新建任务` $\to$ `POST /api/tasks/declare`），任一提案执行成功后若所属回合含未结 `finding`，自动触发 `dismiss`。
    - **CLI 与 Server 入口**：
      - 新建 `blast/cli/buddy_cmd.py`，注册顶层 `blast buddy status | scan | check` 命令组；
-     - `blast-server`：启用 agents 且未传 `--no-buddy` 时启动 `BuddyPipelineWatcher`（`--buddy-gate` 默认 `claude:haiku`）；`POST /api/tasks/buddy` 支持 `action: "chat" | "clear" | "dismiss" | "check"`；新增 `POST /api/tasks/declare` 创建原子任务。
+     - `blast-server`：启用 agents 且未传 `--no-buddy` 时启动 `BuddyPipelineWatcher`（`--buddy-gate` 默认 `claude:haiku`）；`POST /api/tasks/buddy` 支持 `action: "chat" | "clear" | "dismiss" | "check"`；新增 `POST /api/tasks/declare` 创建原子任务（`draft`；项目首个 root 是 git 工作树时带独立 worktree，否则不带，与 CLI 默认一致）。
 
 ---
 
 ## 4. Scenarios
 
-**[TODO]**
+**[DONE]**
 
 ### Scenario 1：后台主动巡检捕获返工死循环，浮现全局 Inbox 并一键原子派工
 1. `t160` 的 `implementer` 连续第 2 次被 `reviewer` 打回（`verdict: fail`）。
@@ -214,7 +214,7 @@
 
 ## 5. Simplifications
 
-**[TODO]**
+**[DONE]**
 
 - **删除 `BuddyDigestWatcher`，由 `BuddyPipelineWatcher` 收口**：总结（`digest`）、巡检（`inspect`）与文档维护（`maintain_docs`）统一走 `Signal -> Gate -> BuddyRunner` 三阶段流水线。
 - **去掉 Buddy 的“只读”固定文案**：`buddy-workspace.js` 的标题与输入框占位符、`buddy.py` 与 `server.py` 的模块说明改为按权限档位描述。

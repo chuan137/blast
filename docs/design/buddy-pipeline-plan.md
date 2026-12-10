@@ -1,6 +1,6 @@
 # Buddy Pipeline — Implementation Plan
 
-**[TODO]**
+**[DONE]**
 
 配套设计规范：[buddy-pipeline.md](buddy-pipeline.md)。在 [buddy-ui-plan.md](buddy-ui-plan.md)（`t147` 已交付）基础上分三阶段演进，每阶段均可独立通过针对性 `pytest` 与分层边界测试（`tests/test_module_boundaries.py`），最终通过全量回归与多表面联调验收。
 
@@ -8,7 +8,7 @@
 
 ## Phase 1：内核级 `cwd` 读写锁、Fail-Closed 文档沙箱与结构化 Finding/Proposal 原语
 
-**[TODO]**
+**[DONE]**
 
 ### 改动范围
 - **跨进程 `cwd` 内核读写锁（覆盖 Scheduler、Runner、Buddy 与 Commit/Merge）**：
@@ -18,7 +18,7 @@
     - `scheduler` 的 `_start_item`、`_start_comment` 与 director 启动入口先检查 `is_cwd_exclusively_locked(self.home, cwd)`，忙则直接走 `_defer` 避免拉起线程空转；
     - `runner.run`（内部 `_run`）在 `base = gitsnap.tree(cwd)` **之前**获取 `cwd_tree_lock(home, cwd, exclusive=False)`（`LOCK_SH`）并持有至 `finish_run`（写入 `AGENT_FINISHED`）结束；若因极端竞态获取失败，在 `claim_run` 之前直接返回 `{"ran": False, "skipped": "cwd locked by buddy"}`（`Effect.from_run` 原生按 `skipped` 处理，不记 `error`、不写 `AGENT_STARTED`、不扣尝试次数）。
   - [blast/harness/gitstate.py](../../blast/harness/gitstate.py) · [blast/dashboard.py](../../blast/dashboard.py) · [blast/cli/items_cmd.py](../../blast/cli/items_cmd.py)：
-    - `commit_task` 与 `merge_task` 接收 `home: Optional[Path] = None`（`dashboard`、`cmd_commit` 与 `cmd_merge` 统一传入 `home`，未传时回退 `default_home()`），在操作目标 worktree 前非阻塞获取一次 `cwd_tree_lock(home, worktree_cwd, exclusive=True)`；`merge_task` 内部对脏 worktree 调用不重复加锁的 `_commit_task_unlocked` 防止同进程二次 `flock` 自锁。若锁忙则抛出 `ValueError` 拒绝操作。
+    - `commit_task` 与 `merge_task` 接收 `home: Optional[Path] = None`（`dashboard`、`cmd_commit` 与 `cmd_merge` 统一传入 `home`，未传时回退 `default_home()`），在操作目标 worktree 前非阻塞获取一次 `cwd_tree_lock(home, worktree_cwd, exclusive=False)`（`LOCK_SH`：只与 Buddy 的 `LOCK_EX` 互斥，agent run 内的 `bb commit` / `bb merge` 照常可用）；`merge_task` 内部对脏 worktree 调用不重复加锁的 `_commit_task_unlocked`，整个合并只加一次锁。若 Buddy 正持锁则抛出 `ValueError` 拒绝操作。
 - **`PreToolUse` Fail-Closed 文档沙箱**：
   - [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py)：
     - 新增 `doc_path_allowed(file_path: str, doc_root: str, cwd: str) -> bool`：
@@ -38,7 +38,7 @@
 ### 验收测试
 - 新增 `tests/test_buddy_doc_guard.py` 并扩展 `tests/test_buddy_runtime.py`：
   - 沙箱测试：放行 `<cwd>/docs/design/a.md`；拒绝 `docs/CLAUDE.md`、`docs/sub/claude.md`、`docs/AGENTS.md`、`docs/SKILL.md`、`docs/.hidden/a.md`、`docs/note.md -> ../CLAUDE.md` 叶子软链、`<cwd>/docs` 自身软链、`docs/` 内子目录软链逃逸、非 `.md` 文件、钩子坏输入异常（断言退出码均为 `2`）；验证 `blast bb ls` / `blast mem stale` 在 `ALLOWED` 与 `buddy_guard` 中均放行。
-  - 读写锁与竞态测试：`Buddy` 持 `LOCK_EX` 期间，`scheduler` 走 `_defer`、`runner.run` 返回 `ran=False, skipped=...`（`Effect.from_run` 为 `skipped`）且不写 `AGENT_STARTED`、`commit_task`/`merge_task`（含 `bb merge`）抛 `ValueError` 拒绝提交或删树；无锁冲突时脏 worktree 调 `merge_task` 自动提交并合并成功（验证无同进程二次 `flock` 自锁）；反之 `runner.run` 持 `LOCK_SH` 或 `delegating` 等待 `reviewer`（`write_holds`）期间 Buddy 降级只读；`paused` 任务存在未结 `write_holds` 时 Buddy 保持只读；看板上有未持 `LOCK_SH` 的活跃写运行（直接写入 `AGENT_STARTED`，含经软链指向同一 `cwd`、位于其他项目）时 Buddy 不开写档，已结束或只读角色的运行不阻止；`--no-worktree` 任务与活跃 `running` 队列中的日常 `chat` 保持只读不占 `LOCK_EX`。
+  - 读写锁与竞态测试：`Buddy` 持 `LOCK_EX` 期间，`scheduler` 走 `_defer`、`runner.run` 返回 `ran=False, skipped=...`（`Effect.from_run` 为 `skipped`）且不写 `AGENT_STARTED`、`commit_task`/`merge_task`（含 `bb merge`）抛 `ValueError` 拒绝提交或删树；无锁冲突时脏 worktree 调 `merge_task` 自动提交并合并成功（只加一次锁）；run 持 `LOCK_SH` 时 `commit_task`/`merge_task` 成功；反之 `runner.run` 持 `LOCK_SH` 或 `delegating` 等待 `reviewer`（`write_holds`）期间 Buddy 降级只读；`paused` 任务存在未结 `write_holds` 时 Buddy 保持只读；看板上有未持 `LOCK_SH` 的活跃写运行（直接写入 `AGENT_STARTED`，含经软链指向同一 `cwd`、位于其他项目）时 Buddy 不开写档，已结束或只读角色的运行不阻止；`--no-worktree` 任务与活跃 `running` 队列中的日常 `chat` 保持只读不占 `LOCK_EX`。
   - 记录与解析测试：`<buddy_finding>` 与 `<buddy_actions>` 正序/逆序解析；已关闭任务对新旧回合均过滤 `dispatch`/`todos` 仅留 `task`；`dismiss` 不进入 `buddy_turns` 与 `<previous_conversation>`；并发追加与 `clear` 后 ID 单调不重号。
 - 运行：`uv run pytest tests/test_buddy_doc_guard.py tests/test_buddy_runtime.py tests/test_worktree_lock.py tests/test_runs.py tests/test_scheduler.py tests/test_module_boundaries.py`
 
@@ -46,12 +46,12 @@
 
 ## Phase 2：三阶段后台巡检流水线、双水位游标与 `blast buddy` CLI
 
-**[TODO]**
+**[DONE]**
 
 ### 改动范围
 - **三阶段流水线与项目状态管理**：
   - [blast/agents/buddy.py](../../blast/agents/buddy.py)：扩展 `milestones()` 纳入 `RESOLVE_TASK` 及带 `close` 字段的 director `REPORT`。
-  - 新建 `blast/agents/buddy_pipeline.py`：
+  - 新建 [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py)：
     - 项目级状态存储 `projects/<P>/buddy_state.json`（以独立伴生锁文件 `projects/<P>/buddy_state.lock` 加 `flock(LOCK_EX)` 保护读-改-写与 `.tmp` 原子替换，持久化 `gate_seq`、`emitted_keys`、`deferred` 延迟队列）；
     - `BuddySignalScanner`：0-token 扫描产出 `milestone`（基于 `max(board_seq, gate_seq)`）、`anomaly`（`stalled`、`retry_loop`、`budget_high`、`worktree_overlap`）与 `doc_drift`（`pre_merge` 在 `drained_waiting` 触发 worktree 内文档同步，`post_merge` 在合并/关闭后触发只读核查 + `task` 提案），写入 `buddy.signals`；
     - `BuddyGate`（默认 `claude:haiku`，复用 `blast.pipeline.engines`）与 `RulesBuddyGate`：输出 `BuddyVerdict(keep, mode, focus, reason)`；**双水位保证**：`keep=False` 仅推进 `buddy_state.json` 中的 `gate_seq`，绝不改动 `buddy.jsonl` 的 `board_seq`；
@@ -71,7 +71,7 @@
 
 ## Phase 3：HTTP API、缓存外实时投影、Workspace 与全局 Inbox 联动
 
-**[TODO]**
+**[DONE]**
 
 ### 改动范围
 - **HTTP API 与 `/api/state` 实时投影**：

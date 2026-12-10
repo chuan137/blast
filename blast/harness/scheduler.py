@@ -50,7 +50,7 @@ from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.common import MSG
 from ..core.delegation import run_start
-from ..core.worktree_lock import write_holds
+from ..core.worktree_lock import is_cwd_exclusively_locked, write_holds
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
                           comment_responder, comment_work, comments_due, folded, held, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, ready_containers, why_idle)
@@ -99,6 +99,9 @@ AssignmentRunner = Callable[..., Dict[str, Any]]
 HANDLER_STEP = "task_handler"  # failure key of a task handler error
 WORKTREE_STEP = "worktree"     # failure key of a task worktree that could not be made
 DROPPED = "dropped"  # AGENT_FINISHED outcome of a run whose item was dropped while it ran
+
+
+BUDDY_HOLDS_TREE = "Buddy is writing documents in the working tree"
 
 
 def is_item_key(key: Any) -> bool:
@@ -879,6 +882,8 @@ class Scheduler:
         live = self._comment_live(project, task, spec.name, state["entries"], but=item.key)
         if live is not None:
             return self._defer(project, task, item.key, f"{spec.name} comment turn on {live} is running")
+        if is_cwd_exclusively_locked(self.home, cwd):
+            return self._defer(project, task, item.key, BUDDY_HOLDS_TREE)
         key: RunKey = (project, task, item.key)
         settings = load_project(self.home, project)
         if not self._reserve(key, spec, cwd, settings.max_running):
@@ -1013,6 +1018,8 @@ class Scheduler:
         live = self._role_live(project, task, spec.name, entries, but=root.key)
         if live is not None:
             return self._defer(project, task, root.key, f"a {spec.name} run is live on {task} ({live})")
+        if is_cwd_exclusively_locked(self.home, cwd):
+            return self._defer(project, task, root.key, BUDDY_HOLDS_TREE)
         self._deferred.pop((project, task, root.key), None)
         key: RunKey = (project, task, root.key)
         settings = load_project(self.home, project)

@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 from ..core import BlastEngine, config
 from ..core.items import COMMENT, ItemRejected
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
+from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import gitsnap, progress, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, last_session
@@ -310,12 +311,21 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
 
 def run(home: Path, project: str, assignment: RunAssignment, spec: RoleSpec, **kw: Any) -> Dict[str, Any]:
     """Execute scheduler-approved work (see ``_run``), tracking it as live on its cwd so overlapping
-    runs in one worktree are recorded as ``shared``."""
-    tok = _track(str(Path(assignment.cwd).expanduser().resolve()), writes=spec.writes)
+    runs in one worktree are recorded as ``shared``. The tree is held shared from before its first
+    snapshot until the run is finished; nothing starts while Buddy writes there."""
+    cwd = str(Path(assignment.cwd).expanduser().resolve())
+    lock = cwd_tree_lock(Path(home), cwd, exclusive=False)
+    try:
+        lock.__enter__()
+    except CwdLocked:
+        return {"project": project, "task": assignment.task, "role": spec.name, "ran": False,
+                "skipped": "cwd locked by buddy"}
+    tok = _track(cwd, writes=spec.writes)
     try:
         return _run(home, project, assignment, spec, _tok=tok, **kw)
     finally:
         _untrack(tok)
+        lock.__exit__(None, None, None)
 
 
 def _run(

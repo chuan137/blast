@@ -1,4 +1,5 @@
-"""PreToolUse hook of a Buddy turn: the one Bash command it may run is a single read-only one.
+"""PreToolUse hook of a Buddy turn: the one Bash command it may run is a single read-only one, and the
+only files it may write are the documents under its worktree's docs/ (``doc_path_allowed``).
 
 Allow rules such as ``Bash(git log:*)`` are text matches: they also pass ``git log --output=F`` and
 ``git branch -D x``. This script reads the whole command and exits 2 (deny) unless it is on the list.
@@ -10,10 +11,12 @@ Run by file path, so it imports only the standard library.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 import sys
-from typing import List
+from pathlib import Path
+from typing import Any, List, Mapping
 
 # long options of status|log|show|diff that write a file or run a command; git also takes abbreviations
 _GIT_UNSAFE = ("--output", "--ext-diff", "--textconv")
@@ -98,7 +101,8 @@ def bash_allowed(command: str) -> bool:
         return False
     if argv[:2] == ["blast", "code"]:
         return not repo_runs_programs([])  # its own allow list checks every argument (blast/cli/code.py)
-    if argv[:3] in (["blast", "bb", "show"], ["blast", "bb", "ref"], ["blast", "mem", "query"]):
+    if argv[:3] in (["blast", "bb", "show"], ["blast", "bb", "ls"], ["blast", "bb", "ref"], ["blast", "mem", "query"],
+                    ["blast", "mem", "stale"]):
         return True
     if argv[:1] != ["git"] or not _git_allowed(argv[1:]):
         return False
@@ -108,17 +112,73 @@ def bash_allowed(command: str) -> bool:
     return not repo_runs_programs(argv[1:n])
 
 
+# documents an agent takes as instructions: never written, wherever they sit under docs/
+_PROMPT_FILES = frozenset(("claude.md", "claude.local.md", "agents.md", "gemini.md", "skill.md", "protocol.md",
+                           "role.md"))
+DOC_TOOLS = ("Write", "Edit", "MultiEdit")
+
+
+def _doc_name(rel: Path) -> bool:
+    """``rel`` (relative to docs/) names a Markdown document that is neither hidden nor a prompt file."""
+    parts = rel.parts
+    return (bool(parts) and rel.suffix == ".md" and not any(p.startswith(".") for p in parts)
+            and parts[-1].casefold() not in _PROMPT_FILES)
+
+
+def doc_path_allowed(file_path: str, doc_root: str, cwd: str) -> bool:
+    """May a Buddy turn write ``file_path``? Only a ``.md`` document under ``<cwd>/docs`` reached through
+    no symlink (docs/design/buddy-pipeline.md §3.2)."""
+    if not file_path or not doc_root or not cwd:
+        return False
+    docs = Path(cwd) / "docs"
+    real_docs = Path(cwd).resolve() / "docs"
+    if docs.is_symlink() or Path(doc_root).resolve() != real_docs:
+        return False
+    target = Path(file_path)
+    if not target.is_absolute():
+        target = Path(cwd) / target
+    if ".." in target.parts:
+        return False
+    for base in (docs, Path(doc_root), real_docs):
+        if target.is_relative_to(base):
+            rel = target.relative_to(base)
+            break
+    else:
+        return False
+    here = base
+    for part in rel.parts:  # every existing directory below docs/, and the file itself
+        here = here / part
+        if here.is_symlink():
+            return False
+    real = target.resolve()
+    return _doc_name(rel) and real.is_relative_to(real_docs) and _doc_name(real.relative_to(real_docs))
+
+
+def tool_allowed(tool_name: str, tool_input: Mapping[str, Any], env: Mapping[str, str]) -> bool:
+    if tool_name == "Bash":
+        command = tool_input.get("command")
+        return isinstance(command, str) and bash_allowed(command)
+    if tool_name in DOC_TOOLS:
+        path = tool_input.get("file_path")
+        return isinstance(path, str) and doc_path_allowed(
+            path, env.get("BLAST_BUDDY_DOC_ROOT", ""), env.get("BLAST_BUDDY_CWD", ""))
+    return False
+
+
 def main() -> int:
+    """0 allows the tool call, 2 denies it. Anything that goes wrong denies: another exit code would let
+    the call through."""
     try:
         data = json.load(sys.stdin)
-        command = data["tool_input"]["command"]
-    except (ValueError, KeyError, TypeError):
-        command = None
-    if isinstance(command, str) and bash_allowed(command):
-        return 0
-    sys.stderr.write("Buddy is read-only: run one of blast bb show|ref, blast mem query, blast code, "
-                     "git [-C dir] status|log|show|diff|worktree list|branch (listing), without pipes or redirects. "
-                     "Git is also refused in a repository whose config runs filters or diff programs: use Read and Grep there.\n")
+        if tool_allowed(data["tool_name"], data["tool_input"], os.environ):
+            return 0
+        sys.stderr.write("Buddy may not do this. Bash: one of blast bb show|ls|ref, blast mem query|stale, blast "
+                         "code, git [-C dir] status|log|show|diff|worktree list|branch (listing), without pipes or "
+                         "redirects (Git is refused in a repository whose config runs filters or diff programs: use "
+                         "Read and Grep there). Writing: only docs/**/*.md of a task's worktree, when this turn "
+                         "has Edit and Write; never prompt files such as CLAUDE.md.\n")
+    except BaseException as e:  # noqa: B036 - fail closed
+        sys.stderr.write(f"Buddy guard failed, so the call is denied: {type(e).__name__}: {e}\n")
     return 2
 
 

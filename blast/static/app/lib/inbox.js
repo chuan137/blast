@@ -1,5 +1,6 @@
 // "Waiting for you" rules, pure: what needs a person's hand, oldest wait first.
-// Four kinds: a finished task to merge, an open question card, a design document handed in, a blocked item to retry or drop.
+// Five kinds: a finished task to merge, an open question card, a design document handed in, a blocked item to retry or drop,
+// and an open Buddy finding. A closed task only has the last.
 // A task that fits several kinds gets one row per kind. Each row names the card a click should land on (`target`).
 // A question that is a to-do list carries its unticked to-dos (`todos`), ticked from the row itself.
 
@@ -10,6 +11,7 @@ export const INBOX_KINDS = {
   ask: { label: 'Question' },
   design: { label: 'Design doc' },
   blocked: { label: 'Blocked' },
+  buddy: { label: 'Buddy' },
 };
 
 const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
@@ -46,9 +48,12 @@ const finishedAt = (task) => latest(task, (e) => e.action === 'REPORT');
 const oneLine = (s) => String(s || '').split(/\n/)[0].trim();
 
 export function inboxRows(task) {
-  if (!task || task.run === 'closed') return [];
-  const rows = [];
+  if (!task) return [];
   const base = { taskId: task.id, number: task.number, task: task.title || task.id };
+  const rows = (task.buddy_findings || []).map((f) => ({ ...base, kind: 'buddy', key: task.id + ':buddy:' + f.turn_id,
+    turn: f.turn_id, severity: f.severity, title: f.title, note: base.task, since: num(f.ts),
+    target: { item: null, selector: '[data-eid^="buddy:' + task.id + ':' + f.turn_id + ':"]' } }));
+  if (task.run === 'closed') return rows;
   (task.waiting_on_person || []).forEach((key) => {
     const it = itemOf(task, key);
     const list = checklistModel(it);

@@ -8,7 +8,7 @@ for (const k of ['Node', 'Element', 'HTMLElement', 'Text', 'MouseEvent', 'Event'
 const posts = [];
 let reply = { ok: true, body: { id: 'b2', ts: 20, kind: 'chat', question: 'q2', answer: 'fine' } };
 let turns = [{ id: 'b1', ts: 10, kind: 'digest', answer: 'all **green**', proposals: [
-  { type: 'dispatch', label: 'fix it', message: 'please fix' },
+  { type: 'dispatch', label: 'fix it', message: 'please fix', refs: ['docs/a.md'] },
   { type: 'todos', title: 'Release', items: [{ id: 'a', text: 'push' }] }] }];
 globalThis.fetch = (url, opt) => {
   if (opt) posts.push([url, JSON.parse(opt.body)]);
@@ -31,7 +31,7 @@ assert.deepEqual(blocks.map((b) => [b.kind, b.ts]), [['buddy', 10]]);
 
 // a digest card and its proposals, each used once
 const done = [];
-const ctx = { copyText() {}, canDispatch: true, dispatch: (m) => { done.push(m); return Promise.resolve(true); },
+const ctx = { copyText() {}, canDispatch: true, dispatch: (m, refs) => { done.push([m, refs]); return Promise.resolve(true); },
   addTodos: (title, items) => { done.push([title, items.length]); return Promise.resolve(true); } };
 const draw = async () => { ui.renderStream(c, { blocks: W.buddyBlocks('t1'), taskId: 't1', ctx, emptyHtml: '' }); await tick(); };
 await draw();
@@ -39,10 +39,44 @@ assert.match(c.textContent, /总结/);
 assert.equal(c.querySelector('strong').textContent, 'green');
 c.querySelector('[data-act="dispatch"]').click(); await tick();
 c.querySelector('[data-act="todos"]').click(); await tick();
-assert.deepEqual(done, ['please fix', ['Release', 1]]);
+assert.deepEqual(done, [['please fix', ['docs/a.md']], ['Release', 1]]);
 assert.ok(c.querySelector('[data-act="dispatch"]').disabled && c.querySelector('[data-act="todos"]').disabled);
 
+// background turns: their badge, finding, edited documents and task proposal; a proposal carried out dismisses
+const first = turns;
+turns = [
+  { id: 'b3', ts: 30, kind: 'inspect', answer: 'drift', finding: { severity: 'problem', title: 'Spec drifts' }, proposals: [
+    { type: 'dispatch', label: 'old', message: 'old' },
+    { type: 'task', label: 'new task', title: 'Update bar.md', goal: 'as built' }] },
+  { id: 'b4', ts: 40, kind: 'doc_sync', answer: 'synced', finding: { severity: 'warn', title: 'Index lags' },
+    doc_edits: [{ path: 'docs/design/foo.md', status: 'modified', added: 3, deleted: 1 }] }];
+await W.loadBuddy('p', 't9', redraw);
+const closed = { id: 't9', run: 'closed', buddy_findings: [{ turn_id: 'b3' }, { turn_id: 'b4' }] };
+const settled = [], declared = [];
+ctx.dismissFinding = (turn, task) => { settled.push([turn, task]); return Promise.resolve(true); };
+ctx.declareTask = (p) => { declared.push(p.title); return Promise.resolve(true); };
+const drawT9 = async (state) => { ui.renderStream(c, { blocks: W.buddyBlocks('t9', state), taskId: 't9', ctx, emptyHtml: '' }); await tick(); };
+await drawT9(closed);
+assert.equal(c.querySelectorAll('.stream > .msg').length, 2, 'cards are direct children of the stream');
+assert.match(c.textContent, /巡检[\s\S]*文档维护/);
+assert.match(c.querySelector('[data-doc]').textContent, /docs\/design\/foo\.md \+3 −1/);
+assert.equal(c.querySelector('[data-act="dispatch"]'), null, 'a closed task only offers a new task');
+assert.equal(c.querySelectorAll('[data-act="dismiss"]').length, 2);
+c.querySelector('[data-act="task"]').click(); await tick();
+assert.deepEqual([declared, settled], [['Update bar.md'], [['b3', 't9']]]);
+c.querySelectorAll('[data-finding="warn"] [data-act="dismiss"]')[0].click(); await tick();
+assert.deepEqual(settled[1], ['b4', 't9']);
+await drawT9({ ...closed, buddy_findings: [] });
+assert.equal(c.querySelector('[data-act="dismiss"]'), null, 'a settled finding has no button');
+assert.equal(c.querySelectorAll('[data-finding]').length, 2);
+
+// the dock's check button
+let checks = 0;
+ctx.checkBuddy = () => { checks += 1; return Promise.resolve(true); };
+
 // the dock: Enter asks Buddy, even for a closed task; dispatch only where the planner takes messages
+turns = first;
+await W.loadBuddy('p', 't1', redraw);
 const asked = [], dispatched = [], driven = [];
 const dock = async (model) => {
   ui.renderBuddyDock(d, { model, draftKey: 'buddy:t1', ctx, onAsk: (t) => { asked.push(t); return true; },
@@ -54,6 +88,8 @@ await dock({ input: false, status: 'Closed', drive: [{ act: 'resume', label: 'Re
 assert.equal(d.querySelector('[data-act="send"]'), null);
 d.querySelector('[data-act="resume"]').click();
 assert.deepEqual(driven, [{ state: 'resume' }]);
+d.querySelector('[data-act="check"]').click(); await tick();
+assert.equal(checks, 1);
 await type('what happened?');
 d.querySelector('textarea').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await tick();
 assert.deepEqual(asked, ['what happened?']);

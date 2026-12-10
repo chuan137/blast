@@ -1,9 +1,13 @@
-"""Buddy: a task's read-only adviser (docs/design/buddy-ui.md §3.2-3.3).
+"""Buddy: a task's adviser (docs/design/buddy-ui.md §3.2-3.3, buddy-pipeline.md §3).
 
 One thread per task in ``tasks/<T>/buddy.jsonl``, apart from ``board.jsonl``: a Buddy turn reads the board
-and the repository and writes only its own file, so it never wakes the scheduler. A ``chat`` turn answers a
-person; a ``digest`` turn sums up a board milestone (``BuddyDigestWatcher``). Both resume one claude session
-and are told only what the board gained since the last turn (``board_seq``: records of the board seen).
+and the repository and never writes the board, so it never wakes the scheduler. A ``chat`` turn answers a
+person; the background turns (``digest``, ``inspect``, ``doc_sync``) are run by the pipeline
+(``agents.buddy_pipeline``). All resume one claude session and are told only what the board gained since the
+last turn (``board_seq``: records of the board seen).
+
+A turn is read-only unless it may maintain documents (``BuddyRunner.doc_writes``): then it may edit
+``docs/**/*.md`` of the task's own worktree, holding that tree alone (``cwd_tree_lock``).
 """
 from __future__ import annotations
 
@@ -18,47 +22,73 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
+from ..core import BlastEngine
 from ..core.common import ITEM_UPDATED, apply_task_changes, iter_board_records, summary_points, summary_title
-from ..core.items import (DIRECTOR_ROLES, HUMAN_ROLE, drained_waiting, folded, item_schema, items_of,
-                          stored_state)
+from ..core.delegation import run_start
+from ..core.items import (DIRECTOR_ROLES, HUMAN_ROLE, drained_waiting, folded, is_runnable_task,
+                          item_schema, items_of, ready, stored_state)
 from ..core.projects import Project, list_projects, load_project
 from ..core.runs import item_gits
-from ..core.settings import RUN_RUNNING, apply_settings, read_settings
+from ..core.settings import RUN_CLOSED, RUN_RUNNING, apply_settings, read_settings
+from ..core.worktree_lock import CwdLocked, cwd_tree_lock, write_holds
+from . import gitsnap
 from .roles import role_env
 from .runner import RunContext, kill_group
-from .runs import running_keys
+from .runs import active_runs, running_keys
 from .runtimes import CLAUDE, is_codex, is_copilot
 
 log = logging.getLogger("blast.buddy")
 
 TARGET_KINDS = ("task", "item", "diff")
+TURN_KINDS = ("chat", "digest", "inspect", "doc_sync")  # the others are control records: cursor, dismiss
+SEVERITIES = ("info", "warn", "problem")
+OPEN_SEVERITIES = ("warn", "problem")  # a finding of these stays open until dismissed
+FINDING_TITLE_CHARS = 60
+PULSE_MAX_TASKS = 20
 DEFAULT_MODEL = "sonnet"
 TURN_TIMEOUT = 300.0
-DEBOUNCE_SECS = 1.5
-POLL_SECS = 0.5
 PROMPT_MAX_CHARS = 60_000
 HISTORY_MAX_CHARS = 6_000
 GUARD = Path(__file__).with_name("buddy_guard.py")
 
 TOOLS = "Read,Grep,Glob,Bash"
-ALLOWED = ["Read", "Grep", "Glob", "Bash(blast bb show:*)", "Bash(blast bb ref:*)", "Bash(blast mem query:*)",
-           "Bash(blast code:*)",
+ALLOWED = ["Read", "Grep", "Glob", "Bash(blast bb show:*)", "Bash(blast bb ls:*)", "Bash(blast bb ref:*)",
+           "Bash(blast mem query:*)", "Bash(blast mem stale:*)", "Bash(blast code:*)",
            *(f"Bash(git {pre}{sub}:*)" for pre in ("", "-C * ")
              for sub in ("status", "log", "show", "diff", "worktree", "branch"))]
+WRITE_TOOLS = TOOLS + ",Edit,Write"
+WRITE_ALLOWED = [*ALLOWED, "Edit", "Write"]
+HOOK_MATCHER = "Bash|Write|Edit|MultiEdit|NotebookEdit"
 
-SYSTEM = """You are Buddy, the read-only adviser of one task on a blast board. You answer the person and sum up \
-what happened. You can read files and run only: blast bb show|ref, blast mem query, blast code, and git \
-[-C dir] status|log|show|diff|worktree list|branch. One command at a time, no pipes. You change nothing: no \
-files, no board. The board is given to you as <board_snapshot>, later turns as <board_delta> (what is new since \
-your last turn). Check the repository when the board does not answer. Be brief and concrete.
+_SYSTEM_READS = """You can read files and run only: blast bb show|ls|ref, blast mem query|stale, blast code, and git \
+[-C dir] status|log|show|diff|worktree list|branch. One command at a time, no pipes."""
+
+_SYSTEM_BOARD = """The board is given to you as <board_snapshot>, later turns as <board_delta> (what is new since \
+your last turn); <project_pulse> lists the other open tasks of the project. Check the repository when the board \
+does not answer. Be brief and concrete.
+When you found something the person should look at, end your reply with
+<buddy_finding>{"severity": "info"|"warn"|"problem", "title": str}</buddy_finding>  (title under 60 characters).
 When there is something the person could do with one click, end your reply with
 <buddy_actions>[...]</buddy_actions>: a JSON array of
-{"type": "dispatch", "label": str, "message": str}  (an instruction for the planner), or
+{"type": "dispatch", "label": str, "message": str, "refs"?: [str]}  (an instruction for this task's planner), or
 {"type": "todos", "title": str, "items": [{"id": str, "text": str, "cmd"?: str, "required"?: bool}]}  (steps the
-person does by hand). Leave the block out otherwise."""
+person does by hand), or
+{"type": "task", "label": str, "title": str, "goal": str, "constraints"?: [str], "refs"?: [str]}  (a new task of
+its own; the only kind for a closed task).
+Leave a block out when you have nothing for it."""
+
+SYSTEM = ("You are Buddy, the adviser of one task on a blast board. You answer the person and sum up what "
+          "happened. In this turn you are read-only. " + _SYSTEM_READS + " You change nothing: no files, no board. "
+          + _SYSTEM_BOARD)
+WRITE_SYSTEM = ("You are Buddy, the adviser of one task on a blast board. You answer the person, sum up what "
+                "happened and keep the project's documents true. " + _SYSTEM_READS + " In this turn you may also "
+                "create and edit the project documents docs/**/*.md of your working directory, with Edit and Write; "
+                "leave the changes uncommitted. Never touch prompt files (CLAUDE.md, AGENTS.md, SKILL.md and the "
+                "like), code or tests, and never write the board. " + _SYSTEM_BOARD)
 
 # over the repository's config, for every git a turn runs
 GIT_CONFIG = (("core.fsmonitor", "false"), ("core.hooksPath", os.devnull), ("log.showSignature", "false"),
@@ -69,8 +99,21 @@ DIGEST_REQUEST = ("The board reached a milestone. Sum it up in 2-4 plain sentenc
                   "conclusion or blocker, and what happens next or which to-do waits for the person.")
 
 
+MODE_KINDS = {"digest": "digest", "inspect": "inspect", "maintain_docs": "doc_sync"}  # a patrol's turn kind
+PATROL_REQUESTS = {
+    "inspect": "The pipeline asks you to inspect this task. Check the points of the focus against the board and the "
+               "repository. Say in a few sentences what you found; report a real problem as a <buddy_finding>.",
+    "maintain_docs": "The pipeline asks you to bring the project documents of this task up to date with what was "
+                     "done: edit the documents of the focus under docs/, then say in a few sentences what changed.",
+}
+
+
 class BuddyError(RuntimeError):
     """The model run of a turn failed; nothing was written."""
+
+
+class TreeBusy(RuntimeError):
+    """A turn that has to write documents cannot hold its tree now."""
 
 
 # -- storage ----------------------------------------------------------------------------
@@ -116,9 +159,22 @@ def _thread(project: Project, task: str) -> List[Dict[str, Any]]:
     return _read_turns(f if f.exists() else _legacy_file(project, task))
 
 
+def _closed(project: Project, task: str) -> bool:
+    return read_settings(project.dir, task).get("run") == RUN_CLOSED
+
+
+def visible_proposals(proposals: List[Dict[str, Any]], closed: bool) -> List[Dict[str, Any]]:
+    """A closed task takes no instruction or to-do any more: only a new task can be proposed."""
+    return [p for p in proposals if p.get("type") == "task"] if closed else proposals
+
+
 def buddy_turns(project: Project, task: str) -> List[Dict[str, Any]]:
-    """The thread's turns; the old ``sidetasks.jsonl`` while there is no ``buddy.jsonl`` yet."""
-    return [t for t in _thread(project, task) if t["kind"] != "cursor"]
+    """The thread's turns (``TURN_KINDS``); the old ``sidetasks.jsonl`` while there is no ``buddy.jsonl`` yet."""
+    turns = [t for t in _thread(project, task) if t["kind"] in TURN_KINDS]
+    if turns and _closed(project, task):
+        turns = [{**t, "proposals": visible_proposals(t["proposals"], True)} if t.get("proposals") else t
+                 for t in turns]
+    return turns
 
 
 def board_cursor(project: Project, task: str) -> Optional[int]:
@@ -126,20 +182,69 @@ def board_cursor(project: Project, task: str) -> Optional[int]:
     return _last(_thread(project, task), "board_seq")
 
 
-def append_buddy_turn(project: Project, task: str, turn: Mapping[str, Any]) -> Dict[str, Any]:
-    """Append one turn (given an ``id`` and ``ts``). The first one carries the old side thread over."""
-    f = buddy_file(project, task)
-    old = [] if f.exists() else _read_turns(_legacy_file(project, task))
-    rec = {"id": f"b{len(_thread(project, task)) + 1}", "ts": time.time(), **turn}
-    with open(f, "a", encoding="utf-8") as fh:
+def _last_num(records: List[Dict[str, Any]]) -> int:
+    """The highest turn number the thread has used, counting what ``clear`` forgot (``last_num``)."""
+    nums = [len([r for r in records if "last_num" not in r])]
+    for r in records:
+        m = re.fullmatch(r"b(\d+)", str(r.get("id")))
+        nums += [int(m.group(1)) if m else 0, int(r.get("last_num") or 0)]
+    return max(nums)
+
+
+@contextmanager
+def _locked_thread(project: Project, task: str) -> Iterator[Any]:
+    """``buddy.jsonl`` open for appending, under its exclusive lock."""
+    with open(buddy_file(project, task), "a+", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
-        fh.write("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in [*old, rec]))
+        yield fh
+
+
+def _lines(records: List[Dict[str, Any]]) -> str:
+    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
+
+
+def append_buddy_turn(project: Project, task: str, turn: Mapping[str, Any]) -> Dict[str, Any]:
+    """Append one record (given an ``id`` and ``ts``). The first one carries the old side thread over."""
+    f = buddy_file(project, task)
+    with _locked_thread(project, task) as fh:
+        old = [] if os.fstat(fh.fileno()).st_size else _read_turns(_legacy_file(project, task))
+        records = old or _read_turns(f)
+        rec = {"id": f"b{_last_num(records) + 1}", "ts": time.time(), **turn}
+        fh.write(_lines([*old, rec]))
     return rec
 
 
-def buddy_clear(project: Project, task: str) -> None:
-    buddy_file(project, task).unlink(missing_ok=True)
-    _legacy_file(project, task).unlink(missing_ok=True)
+def buddy_clear(project: Project, task: str, board_seq: int) -> None:
+    """Forget the conversation, keeping where the board was read to and the turn numbers."""
+    f = buddy_file(project, task)
+    with _locked_thread(project, task) as fh:
+        num = _last_num(_read_turns(f) or _read_turns(_legacy_file(project, task)))
+        fh.truncate(0)
+        # its id takes no turn number: the next turn is the one after ``num``
+        fh.write(_lines([{"id": f"c{num}", "ts": time.time(), "kind": "cursor", "board_seq": board_seq,
+                          "last_num": num}]))
+        _legacy_file(project, task).unlink(missing_ok=True)
+
+
+# -- findings ---------------------------------------------------------------------------
+
+def open_findings(project: Project, task: str) -> List[Dict[str, Any]]:
+    """The ``warn`` / ``problem`` findings of the thread's turns that nobody has dismissed."""
+    records = _thread(project, task)
+    dismissed = {r.get("turn_id") for r in records if r["kind"] == "dismiss"}
+    return [{"turn_id": r.get("id"), "ts": r.get("ts"), "kind": r["kind"], **r["finding"]}
+            for r in records if r["kind"] in TURN_KINDS and r.get("id") not in dismissed
+            and (r.get("finding") or {}).get("severity") in OPEN_SEVERITIES]
+
+
+def dismiss_finding(project: Project, task: str, turn_id: str) -> Optional[Dict[str, Any]]:
+    """Settle the finding of turn ``turn_id``: the record written, None when it was dismissed before.
+    ValueError for a turn with no finding."""
+    if not any(r.get("id") == turn_id and r.get("finding") for r in _thread(project, task)):
+        raise ValueError(f"no finding on turn {turn_id!r}")
+    if any(r["kind"] == "dismiss" and r.get("turn_id") == turn_id for r in _thread(project, task)):
+        return None
+    return append_buddy_turn(project, task, {"kind": "dismiss", "turn_id": turn_id})
 
 
 def _last(turns: List[Dict[str, Any]], key: str) -> Any:
@@ -278,9 +383,31 @@ def _delta(records: List[Dict[str, Any]], since_seq: int, reach: int = 0) -> Tup
     return "\n\n".join(lines), covered
 
 
+def _pulse(project: Project, task: str) -> str:
+    """One line for each other open task of the project; '' when there is none."""
+    lines = []
+    for d in sorted(project.tasks_dir.glob("t*"), key=lambda p: (len(p.name), p.name), reverse=True):
+        if d.name == task or len(lines) >= PULSE_MAX_TASKS:
+            continue
+        try:
+            records = _records(project, d.name)
+            t = _task_of(project, d.name, records)
+            if not records or t.get("run") == RUN_CLOSED:
+                continue
+            fit = folded(t)
+            states = [stored_state(fit.get(k, {})) for k in items_of(t["entries"])]
+        except (OSError, ValueError) as e:  # one broken board must not stop the turn
+            log.warning("pulse %s:%s: %s", project.id, d.name, e)
+            continue
+        counts = ", ".join(f"{states.count(s)} {s}" for s in sorted(set(states)))
+        lines.append(_clip(f"{d.name} [{t['run']}] {t.get('title')}" + (f" ({counts})" if counts else ""), 200))
+    return "\n".join(lines)
+
+
 def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *, target: Optional[Mapping[str, Any]] = None,
                        question: Optional[str] = None,
-                       digest_of: Optional[List[Tuple[int, str]]] = None) -> Tuple[str, int, Optional[str]]:
+                       digest_of: Optional[List[Tuple[int, str]]] = None,
+                       patrol: Optional[Mapping[str, Any]] = None) -> Tuple[str, int, Optional[str]]:
     """(the prompt of one turn, the board_seq it covers, the milestone a digest is of: the latest of
     ``digest_of`` within that board_seq). ``since_seq`` None: a first turn, which gets the
     whole ``<board_snapshot>`` (and the thread so far); else only ``<board_delta>`` of the records after it,
@@ -305,8 +432,15 @@ def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *,
         parts.append(f'<board_delta from_seq="{since_seq}" to_seq="{covered}">\n{body}\n</board_delta>')
         seq = covered
     basis = next((rid for n, rid in reversed(digest_of or []) if n <= seq), None)
+    pulse = _pulse(project, task)
+    if pulse:
+        parts.append(f"<project_pulse>\n{pulse}\n</project_pulse>")
     if digest_of:
         parts.append(f'<digest_request basis="{basis}">\n{DIGEST_REQUEST}\n</digest_request>')
+    elif patrol:
+        facts = _json(patrol["signal"]) + "\n" if patrol.get("signal") else ""
+        parts.append(f'<patrol_request mode="{patrol["mode"]}">\n{PATROL_REQUESTS[patrol["mode"]]}\n'
+                     f'Focus: {patrol.get("focus") or "the state of the task"}\n{facts}</patrol_request>')
     else:
         kind = (target or {}).get("kind")
         if kind == "item":
@@ -329,36 +463,67 @@ def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *,
 
 # -- actions ----------------------------------------------------------------------------
 
-_ACTIONS_RE = re.compile(r"\s*<buddy_actions>(.*?)</buddy_actions>\s*\Z", re.S)
-
-
 def _text(v: Any) -> bool:
     return isinstance(v, str) and bool(v.strip())
 
 
+def _texts(v: Any) -> bool:
+    return isinstance(v, list) and all(_text(x) for x in v)
+
+
 def _proposal(p: Any) -> bool:
-    if not isinstance(p, dict):
+    if not isinstance(p, dict) or any(k in p and not _texts(p[k]) for k in ("refs", "constraints")):
         return False
     if p.get("type") == "dispatch":
         return _text(p.get("label")) and _text(p.get("message"))
+    if p.get("type") == "task":
+        return all(_text(p.get(k)) for k in ("label", "title", "goal"))
     items = p.get("items")
     return (p.get("type") == "todos" and _text(p.get("title")) and isinstance(items, list) and bool(items)
             and all(isinstance(i, dict) and _text(i.get("id")) and _text(i.get("text")) for i in items))
 
 
-def parse_actions(reply: str) -> Tuple[str, List[Dict[str, Any]]]:
-    """(the reply without its trailing ``<buddy_actions>`` block, the well-formed proposals of it)."""
-    m = _ACTIONS_RE.search(reply)
-    if m is None:
-        return reply.strip(), []
-    try:
-        found = json.loads(m.group(1))
-    except ValueError:
-        found = []
-    return reply[:m.start()].strip(), [p for p in found if _proposal(p)] if isinstance(found, list) else []
+def _trailing_block(text: str, tag: str) -> Optional[Tuple[str, Any]]:
+    """(``text`` before the ``<tag>`` block it ends with, the block's JSON or None); None without one."""
+    opening, closing = f"<{tag}>", f"</{tag}>"
+    if not text.endswith(closing):
+        return None
+    starts = [m.start() for m in re.finditer(re.escape(opening), text)]
+    if not starts:
+        return None
+    for start in starts:  # the answer, or the JSON, may mention the tag itself
+        try:
+            return text[:start].rstrip(), json.loads(text[start + len(opening):-len(closing)])
+        except ValueError:
+            continue
+    return text[:starts[-1]].rstrip(), None
+
+
+def parse_buddy_output(reply: str) -> Tuple[str, Optional[Dict[str, str]], List[Dict[str, Any]]]:
+    """(the reply without its trailing ``<buddy_finding>`` and ``<buddy_actions>`` blocks, in either order;
+    the finding or None; the well-formed proposals)."""
+    text, finding, proposals = reply.strip(), None, []
+    left = ["buddy_finding", "buddy_actions"]
+    while left:
+        found = next(((tag, hit) for tag in left for hit in [_trailing_block(text, tag)] if hit), None)
+        if found is None:
+            break
+        tag, (text, value) = found
+        left.remove(tag)
+        if tag == "buddy_actions":
+            proposals = [p for p in value if _proposal(p)] if isinstance(value, list) else []
+        elif isinstance(value, dict) and value.get("severity") in SEVERITIES and _text(value.get("title")):
+            finding = {"severity": value["severity"], "title": _clip(value["title"].strip(), FINDING_TITLE_CHARS)}
+    return text, finding, proposals
 
 
 # -- the runner -------------------------------------------------------------------------
+
+def _doc_edits(cwd: str, before: str) -> List[Dict[str, Any]]:
+    """The documents of ``cwd`` that changed since tree ``before``."""
+    snap = gitsnap.snapshot(cwd, before)
+    return [f for f in (snap[0]["files"] if snap else [])
+            if f["path"].startswith("docs/") and f["path"].endswith(".md")]
 
 def buddy_cwd(project: Project, task: str, worktree: bool) -> str:
     """The task's worktree when it is there, else the project's first root."""
@@ -404,7 +569,7 @@ class _TaskState:
     def __init__(self) -> None:
         self.lock = threading.Lock()  # one turn per task at a time
         self.mutex = threading.Lock()  # guards the fields below
-        self.running: Optional[str] = None  # "chat" | "digest"
+        self.running: Optional[str] = None  # "chat" | "digest" (any background turn)
         self.chats = 0  # chats waiting for the lock
         self.cancel = threading.Event()
 
@@ -440,32 +605,144 @@ class BuddyRunner:
         m = project.models.get("buddy")
         return m if m and not is_codex(m) and not is_copilot(m) else DEFAULT_MODEL
 
+    @contextmanager
+    def _task_lock(self, project: Project, task: str, *, wait: bool) -> Iterator[bool]:
+        """One turn per task between processes (``tasks/<T>/buddy.lock``); False when it is taken and
+        ``wait`` is off."""
+        with open(project.task_dir(task) / "buddy.lock", "a") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            except BlockingIOError:
+                yield False
+                return
+            yield True
+
+    @contextmanager
+    def doc_writes(self, project: Project, task: str, cwd: str, *, maintain: bool = False) -> Iterator[bool]:
+        """True while this turn may edit the documents of ``cwd``, which it then holds alone.
+
+        Only the own worktree of a task that is neither closed nor merged, so the main checkout is never
+        written. ``maintain``: a document turn; else a chat, which also stays read-only while the task has
+        work ready or running, so that it never holds that work back."""
+        lock = None
+        if self._may_maintain(project, task, cwd):
+            lock = cwd_tree_lock(self.home, cwd, exclusive=True)
+            try:
+                lock.__enter__()
+            except CwdLocked:
+                lock = None
+        if lock is None:
+            yield False
+            return
+        try:
+            # asked again under the lock: the task may have been closed or merged meanwhile
+            if self._may_maintain(project, task, cwd) and self._tree_free(project, task, cwd, maintain):
+                yield True
+                return
+        finally:
+            lock.__exit__(None, None, None)
+        yield False
+
+    def _may_maintain(self, project: Project, task: str, cwd: str) -> bool:
+        t = _task_of(project, task, _records(project, task))
+        if t.get("run") == RUN_CLOSED or t.get("merge") or not t.get("worktree"):
+            return False
+        roots = [Path(r).expanduser().resolve() for r in project.roots]
+        own = Path(cwd)
+        docs = own / "docs"
+        # no link on the way: a linked .worktrees or task directory may lead to any other checkout
+        return (any(own == r / ".worktrees" / task for r in roots) and os.path.realpath(own) == str(own)
+                and docs.is_dir() and not docs.is_symlink())
+
+    def _tree_free(self, project: Project, task: str, cwd: str, maintain: bool) -> bool:
+        """Under the exclusive lock: no live writing run of any task on ``cwd``, and no waiting writer
+        that keeps it (``write_holds``). False when a board cannot be read."""
+        real = os.path.realpath(cwd)
+
+        def here(path: Any) -> bool:
+            return bool(path) and os.path.realpath(path) == real
+
+        try:
+            for other in list_projects(self.home):
+                eng = BlastEngine(str(self.home), project=other.id)
+                for tid, state in eng.get_blackboard_state()["tasks"].items():
+                    own = (other.id, tid) == (project.id, task)
+                    entries = state["entries"]
+                    runs = active_runs(entries)
+                    snapshot = eng.task_fleet_snapshot(tid)
+                    fleet = snapshot[0] if snapshot else eng.fleet()
+                    # a role the fleet does not know may write
+                    writes = lambda role: bool(getattr(fleet.roles.get(role), "writes", True))
+                    if any(here(r["started"].get("cwd")) and writes(r["started"].get("role")) for r in runs):
+                        return False
+                    if own and not maintain and (runs or (is_runnable_task(state) and ready(
+                            state, director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules()))):
+                        return False
+                    if not (own or is_runnable_task(state)):
+                        continue
+                    holds = write_holds(folded(state), lambda r: r is not None and r != HUMAN_ROLE and writes(r),
+                                        fleet.halt_rules())
+                    if any(here((run_start(entries, holder)[1] or {}).get("cwd")) for holder, _ in holds):
+                        return False
+        except Exception:  # noqa: BLE001 - when in doubt, read-only
+            log.exception("buddy %s:%s: cannot tell whether %s is free", project.id, task, cwd)
+            return False
+        return True
+
     def command(self, project: Project, task: str, *, prompt: str, cwd: str, session_id: str,
-                resume: bool) -> Tuple[List[str], Dict[str, str]]:
+                resume: bool, allow_doc_writes: bool = False) -> Tuple[List[str], Dict[str, str]]:
         """The claude command and environment of one turn. ``kind: comment`` also makes the ``blast`` CLI
-        refuse board writes; the PreToolUse hook is what holds Bash to read-only commands."""
+        refuse board writes; the PreToolUse hook is what holds Bash to read-only commands and writes to
+        the documents."""
         ctx = RunContext(home=self.home, project=project.id, task=task, role="buddy", author="claude-buddy",
                          cwd=cwd, work={"kind": "comment"}, session_id=session_id, resume=resume,
                          model=self.model(project))
         guard = f"{shlex.quote(sys.executable)} {shlex.quote(str(GUARD))}"
-        hook = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": guard}]}]}}
-        system = SYSTEM + (f"\nAnswer in the language {project.lang!r}." if project.lang else "")
-        cmd = CLAUDE.build_command(ctx, prompt=prompt, system=system, tools=TOOLS, allowed=ALLOWED, hook=hook,
-                                   model=ctx.model, bin=self.claude_bin)
-        return cmd, git_env(role_env(ctx))
+        hook = {"hooks": {"PreToolUse": [{"matcher": HOOK_MATCHER, "hooks": [{"type": "command", "command": guard}]}]}}
+        system = WRITE_SYSTEM if allow_doc_writes else SYSTEM
+        system += f"\nAnswer in the language {project.lang!r}." if project.lang else ""
+        cmd = CLAUDE.build_command(ctx, prompt=prompt, system=system, hook=hook, model=ctx.model, bin=self.claude_bin,
+                                   tools=WRITE_TOOLS if allow_doc_writes else TOOLS,
+                                   allowed=WRITE_ALLOWED if allow_doc_writes else ALLOWED)
+        env = git_env(role_env(ctx))
+        for name in ("BLAST_BUDDY_CWD", "BLAST_BUDDY_DOC_ROOT"):
+            env.pop(name, None)
+        if allow_doc_writes:
+            env.update(BLAST_BUDDY_CWD=cwd, BLAST_BUDDY_DOC_ROOT=str(Path(cwd) / "docs"))
+        return cmd, env
 
-    def _turn(self, project: Project, task: str, cancel: threading.Event, **ask: Any) -> Optional[Dict[str, Any]]:
+    def _turn(self, project: Project, task: str, cancel: threading.Event, *, writes: Optional[bool] = None,
+              must_write: bool = False, main_checkout: bool = False, **ask: Any) -> Optional[Dict[str, Any]]:
         """Run one turn, resuming the thread's session when it was started in this cwd; a failed resume
-        starts over with the whole snapshot. The turn's fields (not yet written), None when cancelled."""
+        starts over with the whole snapshot. The turn's fields (not yet written), None when cancelled.
+        ``writes``: None for a read-only turn, else ``doc_writes``' ``maintain``. ``must_write``: raise
+        ``TreeBusy`` instead of running read-only. ``main_checkout``: run in the project's first root even
+        when the task's worktree is still there."""
+        worktree = not main_checkout and bool(_task_of(project, task, _records(project, task)).get("worktree"))
+        cwd = buddy_cwd(project, task, worktree)
+        if writes is None:
+            return self._run_turn(project, task, cancel, cwd, False, **ask)
+        with self.doc_writes(project, task, cwd, maintain=writes) as allowed:
+            if must_write and not allowed:
+                raise TreeBusy(cwd)
+            before = gitsnap.tree(cwd) if allowed else None
+            turn = self._run_turn(project, task, cancel, cwd, allowed, **ask)
+            if turn is not None and before:
+                edits = _doc_edits(cwd, before)
+                if edits:
+                    turn["doc_edits"] = edits
+            return turn
+
+    def _run_turn(self, project: Project, task: str, cancel: threading.Event, cwd: str, allow_doc_writes: bool,
+                  **ask: Any) -> Optional[Dict[str, Any]]:
         turns = _thread(project, task)
-        records = _records(project, task)
-        cwd = buddy_cwd(project, task, bool(_task_of(project, task, records).get("worktree")))
         sid, since = _last(turns, "session_id"), _last(turns, "board_seq")
         resume = bool(sid) and since is not None and _last(turns, "cwd") == cwd
         while True:
             prompt, seq, basis = build_buddy_prompt(project, task, since if resume else None, **ask)
             session = sid if resume else str(uuid.uuid4())
-            cmd, env = self.command(project, task, prompt=prompt, cwd=cwd, session_id=session, resume=resume)
+            cmd, env = self.command(project, task, prompt=prompt, cwd=cwd, session_id=session, resume=resume,
+                                    allow_doc_writes=allow_doc_writes)
             try:
                 done = self.run(cmd, cwd, env, self.timeout, cancel)
             except OSError as e:
@@ -478,11 +755,13 @@ class BuddyRunner:
             if not resume:
                 raise BuddyError(f"claude failed ({res.get('subtype')}): {str(res.get('result'))[-500:]}")
             resume = False
-        answer, proposals = parse_actions(str(res.get("result") or ""))
+        answer, finding, proposals = parse_buddy_output(str(res.get("result") or ""))
+        proposals = visible_proposals(proposals, _closed(project, task))
         total = res.get("total_cost_usd")  # the session's total so far
         total = float(total) if isinstance(total, (int, float)) else 0.0
         before = float(_last(turns, "session_cost_usd") or 0.0) if resume else 0.0
-        return {**({"basis_id": basis} if basis else {}), "answer": answer, "proposals": proposals, "board_seq": seq,
+        return {**({"basis_id": basis} if basis else {}), **({"finding": finding} if finding else {}),
+                "answer": answer, "proposals": proposals, "board_seq": seq,
                 "session_id": res.get("session_id") or session, "cwd": cwd, "model": self.model(project),
                 "cost_usd": max(0.0, total - before), "session_cost_usd": total}
 
@@ -497,23 +776,39 @@ class BuddyRunner:
         st = self._state(project, task)
         with st.mutex:
             st.chats += 1
-            if st.running == "digest":
+            if st.running not in (None, "chat"):  # a background turn
                 st.cancel.set()
         with st.lock:
             with st.mutex:
                 st.chats -= 1
                 st.running, st.cancel = "chat", threading.Event()
             try:
-                turn = self._turn(project, task, st.cancel, target=target, question=question)
-                if turn is None:
-                    raise BuddyError("the turn was cancelled")
-                return append_buddy_turn(project, task, {"kind": "chat", "target": target, "question": question, **turn})
+                with self._task_lock(project, task, wait=True):  # another process's turn ends first
+                    turn = self._turn(project, task, st.cancel, writes=False, target=target, question=question)
+                    if turn is None:
+                        raise BuddyError("the turn was cancelled")
+                    return append_buddy_turn(project, task,
+                                             {"kind": "chat", "target": target, "question": question, **turn})
             finally:
                 st.running = None
 
+    def may_maintain(self, project: Project, task: str) -> bool:
+        """Whether a document turn of ``task`` is possible at all (its tree may still be busy)."""
+        worktree = bool(_task_of(project, task, _records(project, task)).get("worktree"))
+        return self._may_maintain(project, task, buddy_cwd(project, task, worktree))
+
     def digest(self, project: Project, task: str, floor: int = 0) -> str:
-        """Sum up the milestones newer than the thread's ``board_seq`` (and ``floor``). "busy" (try again
-        later: a turn is running or a chat is waiting), "none" (nothing to sum up), "done" or "failed"."""
+        """Sum up the milestones newer than the thread's ``board_seq`` (and ``floor``). See ``patrol``."""
+        return self.patrol(project, task, "digest", floor=floor)
+
+    def patrol(self, project: Project, task: str, mode: str, *, floor: int = 0, focus: str = "",
+               signal: Optional[Mapping[str, Any]] = None) -> str:
+        """One background turn of ``mode`` (``MODE_KINDS``). "busy" (try again later: a turn is running, a
+        chat is waiting, or the tree of a document turn is taken), "none" (nothing to sum up), "done" or
+        "failed". A document turn of a task that can never write runs as an inspection. A turn on a
+        ``post_merge`` signal looks at the main checkout, where the merged work is."""
+        if mode not in MODE_KINDS:
+            raise ValueError(f"unknown mode {mode!r}: one of {', '.join(MODE_KINDS)}")
         st = self._state(project, task)
         if not st.lock.acquire(blocking=False):
             return "busy"
@@ -522,20 +817,38 @@ class BuddyRunner:
                 if st.chats:
                     return "busy"
                 st.running, st.cancel = "digest", threading.Event()
-            seen = max(floor, board_cursor(project, task) or 0)
-            found = milestones(project, task, seen)
-            if not found:
-                return "none"
-            try:
-                turn = self._turn(project, task, st.cancel, digest_of=found)
-            except BuddyError as e:
-                log.warning("digest %s:%s: %s", project.id, task, e)
-                return "failed"
-            if turn is None:
-                return "busy"
-            append_buddy_turn(project, task, {"kind": "digest", "from_seq": seen, **turn})
-            log.info("digest %s:%s basis=%s cost=$%.5f", project.id, task, turn["basis_id"], turn["cost_usd"])
-            return "done"
+            with self._task_lock(project, task, wait=False) as mine:
+                if not mine:
+                    return "busy"
+                if mode == "maintain_docs" and not self.may_maintain(project, task):
+                    mode = "inspect"
+                since = board_cursor(project, task)
+                if mode == "digest":
+                    since = max(floor, since or 0)
+                    found = milestones(project, task, since)
+                    if not found:
+                        return "none"
+                    ask: Dict[str, Any] = {"digest_of": found}
+                else:
+                    ask = {"patrol": {"mode": mode, "focus": focus, "signal": signal}}
+                    if mode == "maintain_docs":
+                        ask.update(writes=True, must_write=True)
+                if ((signal or {}).get("facts") or {}).get("phase") == "post_merge":
+                    ask["main_checkout"] = True
+                try:
+                    turn = self._turn(project, task, st.cancel, **ask)
+                except TreeBusy:
+                    return "busy"
+                except BuddyError as e:
+                    log.warning("%s %s:%s: %s", mode, project.id, task, e)
+                    return "failed"
+                if turn is None:
+                    return "busy"
+                extra = {**({"from_seq": since} if since is not None else {}), **({"focus": focus} if focus else {}),
+                         **({"signal_key": signal["signal_key"]} if signal else {})}
+                append_buddy_turn(project, task, {"kind": MODE_KINDS[mode], **extra, **turn})
+                log.info("%s %s:%s cost=$%.5f", mode, project.id, task, turn["cost_usd"])
+                return "done"
         finally:
             st.running = None
             st.lock.release()
@@ -544,21 +857,9 @@ class BuddyRunner:
         st = self._state(project, task)
         with st.mutex:
             st.cancel.set()
-        with st.lock:
-            buddy_clear(project, task)
+        with st.lock, self._task_lock(project, task, wait=True):
             # what was on the board stays summed up: only the conversation is forgotten
-            append_buddy_turn(project, task, {"kind": "cursor", "board_seq": len(_records(project, task))})
-
-    def ensure_cursor(self, project: Project, task: str, seq: int) -> None:
-        """Save where digests of ``task`` start from, so a restart finds it. Does nothing when the thread has
-        a cursor or a turn is running (the next look tries again)."""
-        st = self._state(project, task)
-        if st.lock.acquire(blocking=False):
-            try:
-                if board_cursor(project, task) is None:
-                    append_buddy_turn(project, task, {"kind": "cursor", "board_seq": seq})
-            finally:
-                st.lock.release()
+            buddy_clear(project, task, len(_records(project, task)))
 
 
 # -- milestones -------------------------------------------------------------------------
@@ -573,7 +874,8 @@ def _is_checklist(it: Any) -> bool:
 def milestones(project: Project, task: str, since_seq: int) -> List[Tuple[int, str]]:
     """(seq, record id) of the milestones after ``since_seq``: a REPORT or BLOCKED of an agent's or a
     container item (or the REPORT that settled a to-do list), a YIELD of a director, a CHECKPOINT, a merge,
-    and a DROP that left the task waiting for a person."""
+    a DROP that left the task waiting for a person, and the end of the task (RESOLVE_TASK, or a director's
+    REPORT with ``close``)."""
     records = _records(project, task)
     if len(records) <= since_seq:
         return []
@@ -583,7 +885,9 @@ def milestones(project: Project, task: str, since_seq: int) -> List[Tuple[int, s
     out = []
     for seq, r in enumerate(records[since_seq:], since_seq + 1):
         action, it = r.get("action"), items.get(r.get("item"))
-        if action in ("REPORT", "BLOCKED"):
+        if action == "RESOLVE_TASK" or (action == "REPORT" and r.get("close")):
+            hit = True
+        elif action in ("REPORT", "BLOCKED"):
             hit = it is None or it.role != HUMAN_ROLE or (action == "REPORT" and _is_checklist(it))
         elif action == "YIELD":
             hit = it is not None and it.role in DIRECTOR_ROLES
@@ -600,90 +904,3 @@ def milestones(project: Project, task: str, since_seq: int) -> List[Tuple[int, s
         if hit:
             out.append((seq, str(r.get("id"))))
     return out
-
-
-class BuddyDigestWatcher:
-    """Looks at every project's boards; ``DEBOUNCE_SECS`` after one grows, has the runner digest its new
-    milestones. Each task's start is saved in its thread (``ensure_cursor``), so a restart loses nothing. A task
-    first seen at startup starts from the end of its board, unless it is running: then all of it is new."""
-
-    def __init__(self, runner: BuddyRunner, *, debounce: float = DEBOUNCE_SECS, poll: float = POLL_SECS,
-                 spawn: Optional[Callable[[Callable[[], None]], None]] = None) -> None:
-        self.runner = runner
-        self.debounce = debounce
-        self.poll = poll
-        self.spawn = spawn or (lambda fn: threading.Thread(target=fn, name="blast-buddy-digest", daemon=True).start())
-        self._stamps: Optional[Dict[Tuple[str, str], Tuple[int, int]]] = None
-        self._floor: Dict[Tuple[str, str], int] = {}  # board_seq not to digest again
-        self._due: Dict[Tuple[str, str], float] = {}
-        self._inflight: set = set()
-        self._now = 0.0  # the last tick's clock
-        self._stop = threading.Event()
-        self._thread: Optional[threading.Thread] = None
-
-    def _boards(self) -> Dict[Tuple[str, str], Tuple[int, int]]:
-        out = {}
-        for p in list_projects(self.runner.home):
-            for board in p.tasks_dir.glob("t*/board.jsonl"):
-                try:
-                    st = board.stat()
-                except OSError:
-                    continue
-                out[(p.id, board.parent.name)] = (st.st_mtime_ns, st.st_size)
-        return out
-
-    def tick(self, now: Optional[float] = None) -> None:
-        now = self._now = time.monotonic() if now is None else now
-        stamps = self._boards()
-        for key, stamp in stamps.items():
-            first = self._stamps is None
-            if first or self._stamps.get(key) != stamp:
-                project = load_project(self.runner.home, key[0])
-                cursor = board_cursor(project, key[1])
-                if cursor is None:  # a board that appeared while watching is all new
-                    whole = not first or read_settings(project.dir, key[1]).get("run") == RUN_RUNNING
-                    cursor = 0 if whole else len(_records(project, key[1]))
-                    self.runner.ensure_cursor(project, key[1], cursor)
-                    self._floor.setdefault(key, cursor)
-                if not first or cursor < len(_records(project, key[1])):
-                    self._due.setdefault(key, now + self.debounce)  # not pushed back: PROGRESS never stops it
-        self._stamps = stamps
-        for key, due in list(self._due.items()):
-            if due <= now and key not in self._inflight:
-                del self._due[key]
-                self._inflight.add(key)
-                self.spawn(lambda key=key: self._digest(key))
-
-    def _digest(self, key: Tuple[str, str]) -> None:
-        pid, task = key
-        try:
-            project = load_project(self.runner.home, pid)
-            seq = len(_records(project, task))
-            outcome = self.runner.digest(project, task, self._floor.get(key, 0))
-            if outcome in ("busy", "done"):  # done: a long delta may have left milestones for another turn
-                self._due.setdefault(key, self._now + self.debounce)
-            elif outcome in ("none", "failed"):
-                self._floor[key] = seq  # one try per milestone
-        except Exception:  # noqa: BLE001 - one task's trouble must not stop the others
-            log.exception("digest %s:%s failed", pid, task)
-        finally:
-            self._inflight.discard(key)
-
-    def _loop(self) -> None:
-        while True:
-            try:
-                self.tick()
-            except Exception:  # noqa: BLE001
-                log.exception("buddy watcher tick failed")
-            if self._stop.wait(self.poll):
-                return
-
-    def start(self) -> "BuddyDigestWatcher":
-        self._thread = threading.Thread(target=self._loop, name="blast-buddy-watcher", daemon=True)
-        self._thread.start()
-        return self
-
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=2)

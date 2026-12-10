@@ -1,6 +1,6 @@
 // The served dashboard (JSDOM) against a running blast-server: what the CLI ticked shows in the Workspace and the
 // Inbox, and ticks made there are stored. test_buddy_surfaces.py runs it and reads the board with `bb show`.
-// env: STATIC, URL (the server), STEP ('tick' | 'finish').
+// env: STATIC, URL (the server), STEP ('tick' | 'finish' | 'finding' | 'dispatch').
 import { JSDOM } from 'jsdom';
 import assert from 'node:assert/strict';
 
@@ -34,7 +34,7 @@ const left = () => $$('#view-inbox [data-todo]').map((e) => e.dataset.todo);
 
 await until('the page booted', () => typeof w.switchViewMode === 'function' && $$('#view-thread *').length > 0);
 for (const k of Object.getOwnPropertyNames(w)) if (!(k in globalThis) && ['function', 'object'].includes(typeof w[k])) globalThis[k] = w[k];
-await until('the pinned to-dos', () => !!$('#view-pinned [data-progress]'));
+if (STEP === 'tick' || STEP === 'finish') await until('the pinned to-dos', () => !!$('#view-pinned [data-progress]'));
 
 if (STEP === 'tick') {
   assert.deepEqual(ticked(), ['d'], 'the CLI tick shows in the Workspace');
@@ -54,6 +54,26 @@ if (STEP === 'tick') {
   $('#item-dock [data-act="ask"]').click();
   await until('the answer in the stream', () => /STUB-ANSWER/.test($('#view-thread').textContent));
   assert.match($('#view-thread').textContent, /what is left\?/);
+} else if (STEP === 'dispatch') {
+  await until('the proposal in the stream', () => !!$('#view-thread [data-act="dispatch"]'));
+  $('#view-thread [data-act="dispatch"]').click();
+  await until('dispatched', () => $('#view-thread [data-act="dispatch"]').textContent.includes('已派工'));
+} else if (STEP === 'finding') {
+  const row = '#view-inbox [data-kind="buddy"]';
+  w.switchViewMode('INBOX');
+  await until('the finding of the closed task in the Inbox', () => !!$(row));
+  assert.equal($$(row).length, 1);
+  assert.match($(row).textContent, /Doc lags behind/);
+  assert.ok($(row + ' [data-act="dismiss"]'));
+  $(row).click();
+  await until('its card in the Workspace', () => !!$('#view-thread [data-finding]'));
+  const card = $('#view-thread [data-finding]').closest('.msg');
+  assert.match(card.textContent, /巡检/);
+  assert.deepEqual([...card.querySelectorAll('button[data-act]')].map((b) => b.dataset.act).filter((a) => ['dispatch', 'todos', 'task', 'dismiss'].includes(a)), ['dismiss', 'task']);
+  card.querySelector('[data-act="task"]').click();
+  await until('the finding settled', () => !$('#view-thread [data-finding] [data-act="dismiss"]'));
+  w.switchViewMode('INBOX');
+  await until('the Inbox row is gone', () => !$(row));
 } else {
   assert.deepEqual(ticked(), ['a', 'b', 'd']);
   w.switchViewMode('INBOX');

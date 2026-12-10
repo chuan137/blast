@@ -875,6 +875,7 @@
     .ib-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px; margin-bottom: 8px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; cursor: pointer; font-size: 13px; }
     .ib-row:hover { border-color: var(--border-medium); }
     .ib-kind { flex: none; width: 82px; text-align: center; font-size: 11.5px; font-weight: 600; padding: 2px 0; border-radius: 6px; border: 1px solid var(--accent-blue); color: var(--accent-blue); }
+    .ib-kind.is-buddy { border-color: var(--accent-purple); color: var(--accent-purple); }
     .ib-kind.is-ask { border-color: var(--accent-amber); color: var(--accent-amber); }
     .ib-kind.is-blocked { border-color: var(--accent-red, var(--accent-amber)); color: var(--accent-red, var(--accent-amber)); }
     .ib-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -1168,6 +1169,11 @@
     .item-dock > .bd-add { max-width: 864px; margin-left: auto; margin-right: auto; }
     .bd-filter { display: flex; gap: 4px; justify-content: flex-end; font-size: 12px; }
     .bd-filter button { color: var(--text-faint); border-radius: 6px; padding: 1px 8px; } .bd-filter button.is-active { color: var(--text-main); background: var(--bg-hover, rgba(127,127,127,.12)); }
+    .bd-finding { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-top: 6px; padding: 4px 8px; font-size: 12px;
+      border-left: 3px solid var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 10%, transparent); }
+    .bd-finding.is-problem { border-left-color: var(--accent-red, var(--accent-amber)); background: color-mix(in srgb, var(--accent-red, var(--accent-amber)) 10%, transparent); }
+    .bd-finding.is-info, .bd-finding.is-settled { border-left-color: var(--text-faint); background: transparent; color: var(--text-faint); }
+    .bd-docs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .ib-actions { display: block; margin-top: 4px; }
     .bd-proposals { margin-top: 6px; } .bd-proposal { display: flex; gap: 8px; align-items: center; margin-top: 4px; font-size: 12px; }
     .bd-wait { font-size: 13px; padding: 6px 0; } .bd-q { white-space: pre-wrap; }
     .qc-progress { font-size: 12px; color: var(--text-faint); }
@@ -2593,6 +2599,32 @@
       }).catch(function(err) { return { ok: false, error: 'Server error: ' + err.message }; });
     }
 
+    // Settle a Buddy finding (card, inbox row, or a proposal carried out)
+    function dismissFinding(turnId, taskId) {
+      return postJson('/api/tasks/buddy', { task: taskId || currentTaskId, action: 'dismiss', turn_id: turnId }).then(function(r) {
+        if (!r.ok) { showToast(r.b.error || 'Failed'); return false; }
+        return Promise.resolve(loadLiveState()).then(function() { return true; });
+      }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
+    }
+
+    // A Buddy task proposal: a new draft task
+    function declareTask(p) {
+      return postJson('/api/tasks/declare', { title: p.title, goal: p.goal, constraints: p.constraints, refs: p.refs }).then(function(r) {
+        if (!r.ok) { showToast(r.b.error || 'Failed'); return false; }
+        showToast('✓ task ' + r.b.task + ' created');
+        return Promise.resolve(loadLiveState()).then(function() { return true; });
+      }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
+    }
+
+    // The dock's [巡检]: one Buddy inspection of the task on screen, now
+    function checkBuddy() {
+      return postJson('/api/tasks/buddy', { task: currentTaskId, action: 'check', mode: 'inspect' }).then(function(r) {
+        if (!r.ok) { showToast(r.b.error || 'Failed'); return false; }
+        loadBuddyThread();
+        return Promise.resolve(loadLiveState()).then(function() { return true; });
+      }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
+    }
+
     function addTodos(title, todos) {
       var payload = { task: currentTaskId, todos: todos };
       if (title) payload.title = title;
@@ -2717,10 +2749,11 @@
     function dropItem(key, reason) { return itemComposerAction(currentTaskId, key, 'drop', reason); }
 
     // What a to-do row calls back into (the inbox view, and the phone list's "Waiting for you")
-    var INBOX_CTX = { checkItem: checkItem, copyText: function(t) { copyText(t); } };
+    var INBOX_CTX = { checkItem: checkItem, dismissFinding: dismissFinding, copyText: function(t) { copyText(t); } };
 
     // What the pinned region's cards call back into
     var PINNED_CTX = {
+      checkBuddy: checkBuddy,
       submitForm: submitForm,
       dropItem: dropItem,
       checkItem: checkItem,
@@ -2731,11 +2764,13 @@
 
     // What thread components call back into
     var STREAM_CTX = {
+      dismissFinding: dismissFinding,
+      declareTask: declareTask,
       submitForm: submitForm,
       checkItem: checkItem,
       addTodos: addTodos,
       canDispatch: true,
-      dispatch: function(message) { return sendPlannerMessage(currentTaskId, 'send', message); },
+      dispatch: function(message, refs) { return sendPlannerMessage(currentTaskId, 'send', message, refs); },
       dropItem: dropItem,
       openDiff: function(k, p) { openDiff(k, p); },
       copyText: function(t) { copyText(t); },
@@ -2753,7 +2788,8 @@
     // Buddy's turns, put into the stream by time: upTo(ts) adds those said before ts
     function buddyWeave(blocks, taskId) {
       var mine = window.blastUI.buddy.buddy.key === currentProjectId + '/' + taskId;
-      var left = mine ? window.blastUI.buddy.buddyBlocks(taskId) : [];
+      var state = TASKS_DATA.find(function(t) { return t.id === taskId; });
+      var left = mine ? window.blastUI.buddy.buddyBlocks(taskId, state) : [];
       var due = function(ts) { return !!left.length && left[0].ts <= ts; };
       return { due: due, upTo: function(ts) { while (due(ts)) { var b = left.shift(); blocks.add(b.key, b); } } };
     }
@@ -3701,11 +3737,11 @@
     }
 
     // POST /api/tasks/message: Send, or Start fresh (the planner begins a new session). True when the server took it.
-    function sendPlannerMessage(taskId, act, text) {
+    function sendPlannerMessage(taskId, act, text, refs) {
       if (!String(text || '').trim()) { showToast('Write a message first'); return false; }
       return fetch('/api/tasks/message', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project: currentProjectId, task: taskId, text: text, fresh: act === 'fresh', author: 'human' }),
+        body: JSON.stringify({ project: currentProjectId, task: taskId, text: text, refs: refs, fresh: act === 'fresh', author: 'human' }),
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) {
           if (res.ok) showToast('✓ message sent'); else showToast(b.error || 'Failed');
@@ -3995,7 +4031,7 @@
         var parts = row.target.selector.split(',');
         var el = document.querySelector('#view-pinned ' + parts.join(', #view-pinned ')) || document.querySelector('#view-thread ' + parts.join(', #view-thread '));
         if (el) { flashElement(el); return; }
-        if (++tries < 8) setTimeout(find, 150);
+        if (++tries < 20) setTimeout(find, 150);
       })();
     }
 

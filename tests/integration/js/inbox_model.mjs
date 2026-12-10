@@ -68,6 +68,16 @@ test('a closed or abandoned task gives no rows, even with a question card or a b
   }
 });
 
+test('an open Buddy finding is a row of its own; a closed task has only those', () => {
+  const findings = [{ turn_id: 'b3', ts: 90, severity: 'problem', title: 'Spec drifts' }];
+  const t = task({ buddy_findings: findings, blocked: ['b'], items: [{ key: 'b', state: 'blocked', added_at: 10 }] });
+  assert.deepEqual(kinds(L.inboxRows(t)), ['buddy', 'blocked']);
+  const [row] = L.inboxRows({ ...t, run: 'closed' });
+  assert.equal(L.inboxRows({ ...t, run: 'closed' }).length, 1);
+  assert.deepEqual([row.kind, row.title, row.turn, row.since], ['buddy', 'Spec drifts', 'b3', 90]);
+  assert.match(row.target.selector, /data-eid\^="buddy:t1:b3:"/);
+});
+
 test('rows sort oldest first, rows without a time last', () => {
   const mk = (id, since) => ({ taskId: id, kind: 'ask', since });
   const out = L.sortInbox([mk('c', null), mk('b', 30), mk('a', 10), mk('d', null)]);

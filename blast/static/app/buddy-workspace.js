@@ -1,6 +1,7 @@
 // Task Buddy Workspace (docs/design/buddy-ui.md §3): what sits on top of a task (the running agents, the open
 // to-dos and questions), the Buddy turns that run through the stream, and the one dock under it. Everything
 // here goes through the Phase 1/2 APIs; the Buddy thread is the server's, only what is in flight lives here.
+import { Fragment } from 'preact';
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { Message } from './blocks.js';
@@ -68,48 +69,83 @@ export function targetOf(contexts) {
 
 // ---- Turns in the stream --------------------------------------------------------------------------
 
-const BUDDY = { name: 'Buddy', hue: 'var(--accent-purple)', title: 'Buddy (read-only)' };
+const BUDDY = { name: 'Buddy', hue: 'var(--accent-purple)', title: 'Buddy' };
+const KIND_LABELS = { digest: '总结', inspect: '巡检', doc_sync: '文档维护' };
 const YOU = { person: true, name: 'You', title: 'You' };
 const rich = (s) => html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(String(s || '')))}></div>`;
 
-// A proposal's button: dispatch it to the planner, or put its to-dos on the board. Used once.
-function Proposal({ p, id, ctx }) {
+// What a proposal's button does: [label, label once used, the call]
+const PROPOSALS = {
+  dispatch: ['▶ 派工执行', '✓ 已派工', (p, ctx) => ctx.dispatch(p.message, p.refs)],
+  todos: ['+ 加入待办清单', '✓ 已加入待办', (p, ctx) => ctx.addTodos(p.title, p.items)],
+  task: ['+ 新建任务', '✓ 已新建任务', (p, ctx) => ctx.declareTask(p)],
+};
+
+// A proposal's button: dispatch it to the planner, put its to-dos on the board, or declare a task. Used once;
+// `onDone` runs after it succeeded.
+function Proposal({ p, id, ctx, onDone }) {
   const [busy, setBusy] = useState(false);
   const done = expand.get(id) === true;
   const dispatch = p.type === 'dispatch';
+  const [label, used, call] = PROPOSALS[p.type];
   const run = async () => {
     setBusy(true);
     try {
-      if (await (dispatch ? ctx.dispatch(p.message) : ctx.addTodos(p.title, p.items))) expand.set(id, true);
+      if (await call(p, ctx)) { expand.set(id, true); if (onDone) await onDone(); }
     } finally { setBusy(false); }
   };
-  const label = dispatch ? (done ? '✓ 已派工' : '▶ 派工执行') : (done ? '✓ 已加入待办' : '+ 加入待办清单');
+  const detail = dispatch ? p.message : p.type === 'task' ? p.goal : p.items.map((i) => i.text).join('\n');
   return html`<div class="bd-proposal">
     <button type="button" class="cmp-btn" data-act=${p.type} disabled=${busy || done || (dispatch && !ctx.canDispatch)}
-      title=${dispatch ? p.message : p.items.map((i) => i.text).join('\n')} onClick=${run}>${label}</button>
+      title=${detail} onClick=${run}>${done ? used : label}</button>
     <span class="bd-proposal-l">${dispatch ? p.label : p.title}</span></div>`;
 }
 
-// One turn of the thread (model: {turn, key}): a question and its answer, or a digest
-export function BuddyTurn({ model, ctx }) {
-  const t = model.turn;
-  const when = t.ts ? { time: fmtClock(t.ts), timeTitle: fmtFull(t.ts) } : {};
-  const answer = { speaker: BUDDY, eid: 'buddy:' + model.key, cls: cx('is-buddy', 'is-' + t.kind), ...when,
-    chips: t.kind === 'digest' ? [{ label: '总结' }] : [],
-    body: rich(t.answer),
-    attach: (t.proposals || []).length ? html`<div class="bd-proposals">${t.proposals.map((p, i) => html`<${Proposal} key=${i} p=${p}
-      id=${'buddy-done:' + model.key + ':' + i} ctx=${ctx} />`)}</div>` : null };
-  return html`<div class="bd-turn" data-turn-kind=${t.kind}>
-    ${t.kind === 'chat' ? html`<${Message} ctx=${ctx} model=${{ speaker: YOU, eid: 'buddy-q:' + model.key, cls: 'is-buddy', ...when, body: rich(t.question) }} />` : null}
-    <${Message} ctx=${ctx} model=${answer} />
+// A turn's finding; "已知晓" while it is open (`open`)
+function Finding({ finding, open, onDismiss }) {
+  const [busy, setBusy] = useState(false);
+  const dismiss = async () => {
+    setBusy(true);
+    try { await onDismiss(); } finally { setBusy(false); }
+  };
+  return html`<div class=${cx('bd-finding', 'is-' + finding.severity, !open && 'is-settled')} data-finding=${finding.severity}>
+    <span class="bd-finding-t">${finding.title}</span>
+    ${open ? html`<button type="button" class="cmp-btn is-ghost" data-act="dismiss" disabled=${busy} onClick=${dismiss}>✓ 已知晓</button>` : null}
   </div>`;
 }
 
-// The stream blocks of the thread, oldest first: [{ key, ts, kind: 'buddy', model }]
-export function buddyBlocks(task) {
+// One turn of the thread (model: {turn, key, task, open, closed}): a question and its answer, or a background turn.
+// The cards are direct children of the stream.
+export function BuddyTurn({ model, ctx }) {
+  const t = model.turn;
+  const when = t.ts ? { time: fmtClock(t.ts), timeTitle: fmtFull(t.ts) } : {};
+  // a closed task takes no instruction or to-do any more
+  const proposals = (t.proposals || []).filter((p) => PROPOSALS[p.type] && (!model.closed || p.type === 'task'));
+  const edits = t.doc_edits || [];
+  const dismiss = () => ctx.dismissFinding(t.id, model.task);
+  const attach = t.finding || edits.length || proposals.length ? html`
+    ${t.finding ? html`<${Finding} finding=${t.finding} open=${model.open} onDismiss=${dismiss} />` : null}
+    ${edits.length ? html`<div class="bd-docs">${edits.map((f) => html`<span key=${f.path} class="msg-chip" data-doc=${f.path}
+      title=${f.status}>${f.path} +${f.added || 0} −${f.deleted || 0}</span>`)}</div>` : null}
+    ${proposals.length ? html`<div class="bd-proposals">${proposals.map((p, i) => html`<${Proposal} key=${i} p=${p}
+      id=${'buddy-done:' + model.key + ':' + i} ctx=${ctx} onDone=${model.open ? dismiss : null} />`)}</div>` : null}` : null;
+  const answer = { speaker: BUDDY, eid: 'buddy:' + model.key, cls: cx('is-buddy', 'is-' + t.kind), ...when,
+    chips: KIND_LABELS[t.kind] ? [{ label: KIND_LABELS[t.kind] }] : [],
+    body: rich(t.answer), attach, attrs: { 'data-turn-kind': t.kind } };
+  return html`<${Fragment}>
+    ${t.kind === 'chat' ? html`<${Message} ctx=${ctx} model=${{ speaker: YOU, eid: 'buddy-q:' + model.key, cls: 'is-buddy', ...when, body: rich(t.question) }} />` : null}
+    <${Message} ctx=${ctx} model=${answer} />
+  <//>`;
+}
+
+// The stream blocks of the thread, oldest first: [{ key, ts, kind: 'buddy', model }].
+// `state` is the task as /api/state has it: its open findings, and whether it is closed.
+export function buddyBlocks(task, state) {
+  const open = new Set(((state && state.buddy_findings) || []).map((f) => f.turn_id));
+  const closed = !!state && state.run === 'closed';
   return buddy.turns.map((t) => {
     const key = task + ':' + (t.id || '') + ':' + (t.ts || '');
-    return { key: 'buddy:' + key, ts: t.ts || 0, kind: 'buddy', model: { turn: t, key } };
+    return { key: 'buddy:' + key, ts: t.ts || 0, kind: 'buddy', model: { turn: t, key, task, open: open.has(t.id), closed } };
   });
 }
 
@@ -117,7 +153,7 @@ export function buddyBlocks(task) {
 export function BuddyPending({ model }) {
   return html`<div class="bd-pending">
     ${model.pending.map((p) => html`<div key=${p.id} class="bd-wait"><span class="bd-q">${p.question}</span> <span class="msg-muted">Buddy is thinking…</span></div>`)}
-    ${model.running === 'digest' ? html`<div class="bd-wait msg-muted">Buddy is summing up…</div>` : null}
+    ${model.running === 'digest' ? html`<div class="bd-wait msg-muted">Buddy is working…</div>` : null}
     ${model.error ? html`<div class="bd-wait qc-err">${model.error}</div>` : null}
   </div>`;
 }
@@ -189,14 +225,20 @@ export function BuddyPinned({ task, threadOf, filter, onFilter, ctx }) {
 // Props: { model, draftKey, candidates, onPickQuote, onAsk(text), onDispatch(act, text), onDrive(change), ctx }
 export function BuddyDock({ model, onAsk, onDispatch, onDrive, ctx, ...composer }) {
   const [adding, setAdding] = useState(false);
+  const [checking, setChecking] = useState('');   // the task (its draft key) whose check is in flight
+  const check = async () => {
+    setChecking(composer.draftKey);
+    try { await ctx.checkBuddy(); } finally { setChecking(''); }
+  };
   const send = model && model.input ? [{ act: 'fresh', label: 'Start fresh', kind: 'ghost', title: 'Message the planner in a new session' },
     { act: 'send', label: '▶ 直接派工', kind: '', title: 'Send to the planner' }] : [];
   const trail = html`${model ? model.drive.map((d) => html`<button type="button" key=${d.act} data-act=${d.act} class="cmp-btn is-ghost"
     onClick=${() => onDrive(d.change)}>${d.label}</button>`) : null}`;
-  const lead = html`<button type="button" class="cmp-trig" data-act="add-todo" aria-expanded=${String(adding)} onClick=${() => setAdding(!adding)}>+ 待办</button>`;
+  const lead = html`<button type="button" class="cmp-trig" data-act="add-todo" aria-expanded=${String(adding)} onClick=${() => setAdding(!adding)}>+ 待办</button>
+    <button type="button" class="cmp-trig" data-act="check" title="让 Buddy 现在巡检这个任务" disabled=${checking === composer.draftKey} onClick=${check}>巡检</button>`;
   return html`${adding ? html`<${QuickTodo} ctx=${ctx} />` : null}
     <${Composer} ...${composer} lead=${lead} trail=${trail} status=${model && model.status ? { tone: 'dock', text: model.status } : null}
-      placeholder="问 Buddy…（只读，随时可问；@item 引用步骤）"
+      placeholder="问 Buddy…（随时可问；@item 引用步骤）"
       buttons=${send.concat([{ act: 'ask', label: 'Ask Buddy', kind: 'primary' }])}
       onAction=${(act, text) => (act === 'ask' ? onAsk(text) : onDispatch(act, text))} />`;
 }

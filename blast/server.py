@@ -45,9 +45,12 @@ Dashboard (one server serves every project of the home):
                                     one of the project's roots (or absolute inside one); hidden
                                     paths, binaries and files over 512 KB are refused
     GET  /api/tasks/buddy?project=ID&task=T  {"turns", "running": null|"chat"|"digest", "board_seq"}
-    POST /api/tasks/buddy          {"project", "task", "action"? ("chat"|"clear"), "question", "target"? ({"kind":
-                                   "task"|"item"|"diff", "item"?, "path"?})}: a read-only claude turn kept in the
-                                   task's buddy.jsonl (/api/tasks/sidetask is an alias)
+    POST /api/tasks/buddy          {"project", "task", "action"? ("chat"|"clear"|"dismiss"|"check"), "question",
+                                   "target"? ({"kind": "task"|"item"|"diff", "item"?, "path"?}), "turn_id"? (dismiss),
+                                   "mode"? (check: digest|inspect|maintain_docs)}: Buddy's thread of the task
+                                   (buddy.jsonl; /api/tasks/sidetask is an alias)
+    POST /api/tasks/declare        {"project", "title", "goal"?, "constraints"?, "refs"?}: a draft task with its
+                                   own worktree: {"status", "project", "task"}
     POST /api/tasks/todos          {"project", "task", "title"?, "todos": [{id?, text, cmd?, required?, type?}]}
     POST /api/items/check          {"project", "task", "item", "form": {field: value}}: tick a checklist
     POST /api/items/<reply|approve|resolve|reject|retry|retry-comment|drop>
@@ -97,7 +100,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from . import dashboard
-from .agents import buddy, proxycost
+from .agents import buddy, buddy_pipeline, proxycost
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .core import config, liveness
@@ -305,6 +308,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/tasks/commit-draft": self._task_commit_draft,
             "/api/tasks/sidetask": self._task_buddy,
             "/api/tasks/buddy": self._task_buddy,
+            "/api/tasks/declare": self._task_declare,
             "/api/tasks/commit": self._task_commit,
             "/api/tasks/merge": self._task_merge,
             "/api/tasks/config": self._task_config,
@@ -553,6 +557,8 @@ class _Handler(BaseHTTPRequestHandler):
         defaults = dashboard.model_defaults(specs) | p.models
         # scheduler: whether this server runs agents (Close asks the planner only then)
         tasks = [{**t, "model_defaults": defaults, "scheduler": sched is not None} for t in tasks]
+        # read outside the fold cache: the Buddy thread changes without the board
+        tasks = [{**t, "buddy_findings": buddy.open_findings(p, t["id"])} for t in tasks]
         for t in tasks:  # a run in flight: what the proxy has seen it spend so far
             run = t.get("active_run")
             lv = proxycost.live(srv.home, run) if run else None
@@ -859,28 +865,89 @@ class _Handler(BaseHTTPRequestHandler):
                          "turns": [t for t in buddy.buddy_turns(p, tid) if t["kind"] == "chat"]})
 
     def _task_buddy(self) -> None:
-        """A task's Buddy thread: action=chat (default; read-only, appended to buddy.jsonl) or clear.
+        """A task's Buddy thread: action=chat (default; appended to buddy.jsonl), clear, dismiss (the
+        finding of ``turn_id``, also on a closed task) or check (one background turn of ``mode``, now).
         POST /api/tasks/sidetask is the same call (its ``mode`` and ``history`` are ignored)."""
         b = self._body()
         if not isinstance(b, dict):
             raise HTTPError(400, "expected a JSON object")
         action = b.get("action") or "chat"
-        if action not in ("chat", "clear"):
-            raise HTTPError(400, "action must be chat or clear")
+        if action not in ("chat", "clear", "dismiss", "check"):
+            raise HTTPError(400, "action must be chat, clear, dismiss or check")
         p = self.server.project(b.get("project") or self._query("project"))
         tid = self._buddy_tid(p, b.get("task"))
         if action == "clear":
             self.server.buddy.clear(p, tid)
             self._json(200, {"status": "ok", "project": p.id})
-            return
+        elif action == "dismiss":
+            self._buddy_dismiss(p, tid, b.get("turn_id"))
+        elif action == "check":
+            self._buddy_check(p, tid, "inspect" if b.get("mode") is None else b["mode"])
+        else:
+            try:
+                turn = self.server.buddy.chat(p, tid, b.get("question"), b.get("target"))
+            except ValueError as e:
+                raise HTTPError(400, str(e))
+            except buddy.BuddyError as e:
+                raise HTTPError(502, str(e))
+            log.info("buddy %s:%s cost=$%.5f", p.id, tid, turn["cost_usd"])
+            self._json(200, {"status": "ok", "project": p.id, **turn})
+
+    def _buddy_dismiss(self, p: Project, tid: str, turn_id: Any) -> None:
+        if not isinstance(turn_id, str) or not turn_id:
+            raise HTTPError(400, "missing turn_id")
         try:
-            turn = self.server.buddy.chat(p, tid, b.get("question"), b.get("target"))
+            record = buddy.dismiss_finding(p, tid, turn_id)
         except ValueError as e:
             raise HTTPError(400, str(e))
+        self._json(200, {"status": "ok", "project": p.id, "dismissed": record is not None})
+
+    def _buddy_check(self, p: Project, tid: str, mode: Any) -> None:
+        if not isinstance(mode, str) or mode not in buddy.MODE_KINDS:
+            raise HTTPError(400, f"mode must be one of {', '.join(buddy.MODE_KINDS)}")
+        try:
+            outcome = self.server.buddy.patrol(p, tid, mode)
         except buddy.BuddyError as e:
             raise HTTPError(502, str(e))
-        log.info("buddy %s:%s cost=$%.5f", p.id, tid, turn["cost_usd"])
-        self._json(200, {"status": "ok", "project": p.id, **turn})
+        if outcome == "busy":
+            raise HTTPError(409, "another Buddy turn or an agent run holds the task; try again later")
+        if outcome == "failed":
+            raise HTTPError(502, "the Buddy turn failed; nothing was written")
+        turn = buddy.buddy_turns(p, tid)[-1] if outcome == "done" else None
+        self._json(200, {"status": "ok", "project": p.id, "outcome": outcome, "turn": turn})
+
+    def _task_declare(self) -> None:
+        """A new draft task with its own worktree (a Buddy ``task`` proposal): ``declare_task``."""
+        from .core import BlastEngine
+        b = self._body()
+        if not isinstance(b, dict):
+            raise HTTPError(400, "expected a JSON object")
+        pid = b.get("project") or self._query("project")
+        if pid is not None and not isinstance(pid, str):
+            raise HTTPError(400, "project must be a string")
+        p = self.server.project(pid)
+        title, goal = b.get("title"), b.get("goal")
+        if not isinstance(title, str) or not title.strip():
+            raise HTTPError(400, "missing title")
+        if goal is not None and not isinstance(goal, str):
+            raise HTTPError(400, "goal must be a string")
+        for name in ("constraints", "refs"):
+            if b.get(name) is not None and not isinstance(b[name], list):
+                raise HTTPError(400, f"{name} must be a list")
+        eng = BlastEngine(str(self.server.home), project=p.id)
+        # as ``blast task declare`` by default: a worktree only where the root is a git work tree
+        from .harness.worktree import is_git_worktree
+        roots = list(p.roots)
+        try:
+            eid = eng.declare_task(None, title, goal=goal or "", constraints=b.get("constraints"),
+                                   refs=[parse_ref(r) if isinstance(r, str) else r for r in b.get("refs") or []],
+                                   author=str(b.get("author") or "human"),
+                                   worktree=bool(roots) and is_git_worktree(roots[0]), run="draft")
+        except (ValueError, TypeError, KeyError) as e:
+            raise HTTPError(400, str(e))
+        tid = eid.split("#")[0]
+        log.info("declare %s:%s (record %s)", p.id, tid, eid)
+        self._json(200, {"status": "ok", "project": p.id, "task": tid})
 
     def _task_commit(self) -> None:
         b, p = self._task_body()
@@ -1161,6 +1228,8 @@ def read_only_rows(args: argparse.Namespace) -> List[Dict[str, Any]]:
         row("server.next_guess", "next guess engine", None if args.no_next_guess else args.next_guess, "flag"),
         row("server.embed_model", "embedding model", args.model, "flag"),
         row("server.embed_url", "embedding url", args.embed_url, "flag"),
+        row("server.no_buddy", "buddy pipeline off (--no-buddy)", bool(args.no_buddy), "flag"),
+        row("server.buddy_gate", "buddy gate engine", args.buddy_gate, "flag"),
         row("server.no_implementer", "implementer off (--no-implementer)", bool(args.no_implementer), "flag"),
     ]
     for name in ("BLAST_HOME", "BLAST_FLOWS", "BLAST_BUS_URL", "BLAST_NO_CAPTURE", "BLAST_LLM_BASE_URL"):
@@ -1206,6 +1275,11 @@ def build_parser() -> argparse.ArgumentParser:
                              "write long-term memories for the kept ones (blast/pipeline)")
     parser.add_argument("--next-guess", default="claude:haiku",
                         help="engine that guesses a card's next from a person's free text (default claude:haiku)")
+    parser.add_argument("--no-buddy", action="store_true",
+                        help="don't run Buddy's background pipeline (summaries, inspections, document upkeep)")
+    parser.add_argument("--buddy-gate", default=buddy_pipeline.DEFAULT_GATE,
+                        help="engine that gates the Buddy pipeline's signals, or 'rules' (no model; "
+                             "default claude:haiku)")
     parser.add_argument("--no-next-guess", action="store_true", help="never guess: free text leaves next empty")
     parser.add_argument("--learn-gate", default=None, help="gate engine (default claude:haiku)")
     parser.add_argument("--learn-writer", default=None, help="writer engine (default claude:sonnet)")
@@ -1259,7 +1333,11 @@ def main(argv=None) -> None:
     pinned = pinned_flags(args)
     server.pinned = pinned
     specs = agent_specs(args, cfg, home=home)
-    digests = None
+    try:
+        buddy_gate = None if args.no_buddy else buddy_pipeline.gate_from_spec(args.buddy_gate)
+    except ValueError as error:
+        parser.error(f"--buddy-gate: {error}")
+    watcher = None
     if specs:
         from .harness.flowspec import load_flow_modules
         from .harness.scheduler import Scheduler
@@ -1290,7 +1368,9 @@ def main(argv=None) -> None:
         server.scheduler.on_scan = on_scan
         liveness.write(home, agents=True, info={"pinned": pinned, "readonly": read_only_rows(args)})
         server.scheduler.start()
-        digests = buddy.BuddyDigestWatcher(server.buddy).start()  # spends on models, so only with agents on
+        if not args.no_buddy:  # spends on models, so only with agents on
+            pipeline = buddy_pipeline.BuddyPipeline(server.buddy, buddy_gate)
+            watcher = buddy_pipeline.BuddyPipelineWatcher(pipeline).start()
         log.info("agents: %s, watching every project's board", ", ".join(s.name for s in specs))
 
     if not args.no_next_guess:
@@ -1306,8 +1386,8 @@ def main(argv=None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        if digests is not None:
-            digests.stop()
+        if watcher is not None:
+            watcher.stop()
         if server.pipeline is not None:
             server.pipeline.stop()
         if server.scheduler is not None:

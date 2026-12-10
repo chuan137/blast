@@ -33,6 +33,8 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast mem stale | retire ID | replace ID TEXT
     blast code log|show|blame|diff|grep ...      read-only git (every argument checked)
+    blast buddy status [TASK] | scan [TASK]                 Buddy's pipeline: watermarks, findings; queue signals
+    blast buddy check [TASK] [--mode digest|inspect|maintain_docs] [--focus TEXT]   one Buddy turn now
     blast project init ID [--root DIR] [--repo R ...]
     blast set --project [--lang LANG | --unset-lang] [--env NAME=VALUE | --unset-env NAME | --show-env]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...]

@@ -948,7 +948,8 @@ def commit_task_action(project: Project, task: str, *, message: str = "", author
         raise ValueError(f"unknown task {task!r}")
     t = tasks[task]
     msg = (message or "").strip() or f"{task}: {t.get('title') or 'changes'}"
-    return commit_task(list(project.roots), task, bool(t.get("worktree")), msg)
+    return commit_task(list(project.roots), task, bool(t.get("worktree")), msg,
+                       home=project.dir.parent.parent)
 
 
 def merge_task_action(project: Project, task: str, *, message: str = "", keep_worktree: bool = False,
@@ -965,7 +966,7 @@ def merge_task_action(project: Project, task: str, *, message: str = "", keep_wo
     t = tasks[task]
     msg = (message or "").strip() or f"{task}: {t.get('title') or 'changes'}"
     rec = merge_task(list(project.roots), task, bool(t.get("worktree")),
-                     commit_message=msg, remove_worktree=not keep_worktree)
+                     commit_message=msg, remove_worktree=not keep_worktree, home=project.dir.parent.parent)
     eng.record_merge(task, rec["commit"], base=rec["base"] or "", branch=rec["branch"] or "",
                      from_sha=rec["from"] or "", author=author)
     return rec

@@ -1,8 +1,9 @@
 """Buddy runtime (docs/design/buddy-ui-plan.md Phase 2): the claude command of a turn, snapshot then delta,
-<buddy_actions>, the read-only Bash guard, the thread file and the digest watcher. No model is run."""
+<buddy_actions>, the read-only Bash guard, the thread file and the pipeline watcher. No model is run."""
 import json
 import os
 import subprocess
+import sys
 import threading
 
 import pytest
@@ -10,8 +11,17 @@ import pytest
 from blast import BlastEngine
 from blast.agents import buddy
 from blast.agents.buddy_guard import bash_allowed
+from blast.agents.buddy_pipeline import BuddyPipeline, BuddyPipelineWatcher, RulesBuddyGate
+from blast.agents.runner import RoleSpec, RunAssignment
+from blast.agents.runner import run as run_agent
 from blast.agents.traits import default_role_traits
 from blast.core.projects import init_project, load_project
+from blast.core.worktree_lock import cwd_tree_lock, is_cwd_exclusively_locked
+from blast.harness.calls import Effect
+from blast.harness import gitstate
+from blast.harness.gitstate import commit_task, merge_task
+from blast.harness.scheduler import Scheduler
+from test_scheduler import FakeRunner
 
 ACTIONS = [{"type": "dispatch", "label": "Do it", "message": "Fix store.py"},
            {"type": "todos", "title": "Release", "items": [{"id": "push", "text": "Push", "cmd": "git push"}]}]
@@ -110,7 +120,7 @@ def test_actions_become_proposals_and_leave_the_answer(setup):
     fake.answer = f"Here.\n<buddy_actions>{json.dumps(ACTIONS + [{'type': 'dispatch'}])}</buddy_actions>\n"
     turn = runner.chat(project, "t1", "?")
     assert turn["answer"] == "Here." and turn["proposals"] == ACTIONS
-    assert buddy.parse_actions("x\n<buddy_actions>nope</buddy_actions>") == ("x", [])
+    assert buddy.parse_buddy_output("x\n<buddy_actions>nope</buddy_actions>") == ("x", None, [])
 
 
 @pytest.mark.parametrize("command", [
@@ -248,8 +258,20 @@ def test_legacy_side_thread_is_read_and_carried_over(setup):
     assert buddy.buddy_turns(project, "t1") == []
 
 
+def _git_task(repo):
+    """A git repository with branch ``blast/t2`` and no worktree yet: where its worktree would be."""
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@e.com")
+    _git(repo, "config", "user.name", "T")
+    _git(repo, "commit", "-qm", "i", "--allow-empty")
+    _git(repo, "branch", "blast/t2")
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "exclude").write_text(".worktrees/\n")
+    return repo.resolve() / ".worktrees" / "t2"
+
+
 def _watch(runner):
-    watcher = buddy.BuddyDigestWatcher(runner, debounce=1.5, spawn=lambda fn: fn())
+    watcher = BuddyPipelineWatcher(BuddyPipeline(runner, RulesBuddyGate()), debounce=1.5, spawn=lambda fn: fn())
     watcher.tick(0)
     return watcher
 
@@ -311,3 +333,423 @@ def test_a_chat_preempts_a_running_digest_and_takes_over_its_records(setup):
     assert [t["kind"] for t in buddy.buddy_turns(project, "t1")] == ["chat"]
     assert turn["board_seq"] == len(buddy._records(project, "t1"))
     assert runner.digest(project, "t1") == "none"
+
+
+# -- the pipeline's primitives (docs/design/buddy-pipeline-plan.md Phase 1) --------------
+
+WRITES = {"roles": default_role_traits()}
+
+
+def _worktree_task(eng, repo, task="t2", **declare):
+    eng.declare_task(task, title="w", goal="g", worktree=True, **declare)
+    wt = (repo / ".worktrees" / task).resolve()
+    (wt / "docs").mkdir(parents=True)
+    return str(wt)
+
+
+def _writable(cmd):
+    tools = cmd[cmd.index("--tools") + 1].split(",")
+    assert ("Edit" in tools) == ("Write" in tools)
+    return "Write" in tools
+
+
+def _started(eng, task, cwd, role="implementer", pid=None):
+    eng.add_items(task, [{"key": "w", "title": "w", "role": role, "goal": "g", "next": "done"}],
+                  roles=_roles(), author="human")
+    return eng.claim_run(task, role, lambda *_: {"pid": pid or os.getpid(), "session_id": "s"}, timeout=600,
+                         cwd=cwd, item="w", validate=lambda t: True)
+
+
+def test_an_idle_chat_may_write_documents_and_records_them(setup):
+    eng, home, repo, project, fake, runner = setup
+    _git(repo, "init", "-q")
+    wt = _worktree_task(eng, repo)
+    _git(repo, "-C", wt, "init", "-q")
+    runner.chat(project, "t2", "one")
+    cmd, cwd, env = fake.calls[0]
+    assert cwd == wt and _writable(cmd)
+    assert cmd[cmd.index("--allowed-tools") + 1:cmd.index("--permission-mode")][-2:] == ["Edit", "Write"]
+    assert env["BLAST_BUDDY_CWD"] == wt and env["BLAST_BUDDY_DOC_ROOT"] == os.path.join(wt, "docs")
+    assert '"Bash|Write|Edit|MultiEdit|NotebookEdit"' in cmd[cmd.index("--settings") + 1]
+
+    def write(cmd, cwd, env, timeout, cancel):
+        assert is_cwd_exclusively_locked(home, cwd)  # held for the whole turn
+        with open(os.path.join(cwd, "docs", "a.md"), "w") as f:
+            f.write("x\n")
+        with open(os.path.join(cwd, "code.py"), "w") as f:
+            f.write("x\n")
+        return fake(cmd, cwd, env, timeout, cancel)
+
+    turn = buddy.BuddyRunner(home, run=write).chat(project, "t2", "two")
+    assert turn["doc_edits"] == [{"path": "docs/a.md", "status": "added", "added": 1, "deleted": 0}]
+    assert "--resume" in fake.calls[1][0] and not is_cwd_exclusively_locked(home, wt)
+
+
+def test_the_main_checkout_and_finished_tasks_are_never_writable(setup):
+    eng, home, repo, project, fake, runner = setup
+    runner.chat(project, "t1", "no worktree")
+    eng.declare_task("t2", title="w", goal="g", worktree=True)  # its directory is not there
+    runner.chat(project, "t2", "no directory")
+    _worktree_task(eng, repo, "t3")
+    eng.record_merge("t3", "abc", base="main", branch="blast/t3", from_sha="def", author="human")
+    runner.chat(project, "t3", "merged")
+    wt = _worktree_task(eng, repo, "t4")
+    eng.resolve_task("t4", "done", author="human")
+    runner.chat(project, "t4", "closed")
+    assert not any(_writable(c) for c, _, _ in fake.calls)
+    assert all("BLAST_BUDDY_CWD" not in env for _, _, env in fake.calls)
+    with runner.doc_writes(project, "t4", wt, maintain=True) as allowed:
+        assert not allowed
+
+
+@pytest.mark.parametrize("role,alive,writable", [("implementer", True, False), ("explorer", True, True),
+                                                 ("implementer", False, True)])
+def test_a_live_writing_run_anywhere_on_the_tree_keeps_buddy_off(setup, tmp_path, role, alive, writable):
+    eng, home, repo, project, fake, runner = setup
+    wt = _worktree_task(eng, repo)
+    link = tmp_path / "link"
+    link.symlink_to(wt)
+    init_project(home, "q", roots=[str(tmp_path)])
+    other = BlastEngine(home, project="q")
+    other.declare_task("t1", title="o", goal="g")
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    _started(other, "t1", str(link), role=role, pid=None if alive else dead.pid)
+    runner.chat(project, "t2", "?")
+    assert _writable(fake.calls[0][0]) == writable
+
+
+@pytest.mark.parametrize("state", ["draft", "paused"])
+def test_a_waiting_writer_keeps_buddy_off_also_when_paused(setup, state):
+    eng, _, repo, project, fake, runner = setup
+    wt = _worktree_task(eng, repo)
+    run = _started(eng, "t2", wt)
+    eng.yield_items("t2", "w", [{"key": "w/sub", "title": "s", "role": "reviewer", "goal": "g", "parent": "w"}],
+                    roles=_roles(), author="claude-implementer", summary="needs a review")
+    eng.finish_run("t2", run["id"], "ok")
+    from blast.dashboard import task_config
+    if state == "paused":
+        task_config(project, "t2", state="start")
+        task_config(project, "t2", state="pause")
+    with runner.doc_writes(project, "t2", wt, maintain=True) as allowed:
+        assert not allowed
+    runner.chat(project, "t2", "?")
+    assert not _writable(fake.calls[0][0])
+
+
+def test_a_chat_on_a_task_with_ready_work_stays_read_only_and_holds_nothing(setup):
+    eng, home, repo, project, fake, _ = setup
+    wt = _worktree_task(eng, repo)
+    eng.add_items("t2", [{"key": "a", "title": "a", "role": "explorer", "goal": "g", "next": "done"}],
+                  roles=_roles(), author="human")
+    from blast.dashboard import task_config
+    task_config(project, "t2", state="start")
+
+    def run(cmd, cwd, env, timeout, cancel):
+        assert not is_cwd_exclusively_locked(home, cwd)
+        return fake(cmd, cwd, env, timeout, cancel)
+
+    runner = buddy.BuddyRunner(home, run=run)
+    runner.chat(project, "t2", "?")
+    assert not _writable(fake.calls[0][0])
+    with runner.doc_writes(project, "t2", wt, maintain=True) as allowed:
+        assert allowed  # a document turn only needs the tree to be free
+
+
+def test_while_buddy_holds_the_tree_nothing_else_touches_it(setup):
+    eng, home, repo, project, _, _ = setup
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@e.com")
+    _git(repo, "config", "user.name", "T")
+    _git(repo, "commit", "-qm", "i", "--allow-empty")
+    eng.declare_task("t2", title="w", goal="g", worktree=True)
+    wt = str(repo / ".worktrees" / "t2")
+    _git(repo, "worktree", "add", "-q", "-b", "blast/t2", wt)
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "exclude").write_text(".worktrees/\n")
+    open(os.path.join(wt, "a.md"), "w").write("x\n")
+    eng.add_items("t2", [{"key": "a", "title": "a", "role": "explorer", "goal": "g", "next": "done"}],
+                  roles=_roles(), author="human")
+    roots = list(project.roots)
+    spec = RoleSpec(name="explorer", author="claude-explorer", command=lambda ctx: ["true"])
+    with cwd_tree_lock(home, wt, exclusive=True):
+        out = run_agent(home, "p", RunAssignment(task="t2", cwd=wt, work={"kind": "work"}, item="a"), spec)
+        assert out["ran"] is False and out["skipped"] and Effect.from_run(out).outcome == "skipped"
+        assert not [e for e in eng.get_blackboard_state("t2")["entries"] if e["action"] == "AGENT_STARTED"]
+        with pytest.raises(ValueError, match="in use"):
+            commit_task(roots, "t2", True, "m", home=home)
+        with pytest.raises(ValueError, match="in use"):
+            merge_task(roots, "t2", True, commit_message="m", home=home)
+        cli = subprocess.run([sys.executable, "-m", "blast.cli", "bb", "merge"],
+                             capture_output=True, text=True,
+                             env={**os.environ, "BLAST_HOME": str(home), "BLAST_PROJECT": "p", "BLAST_TASK": "t2", "BLAST_TURN": ""})
+        assert cli.returncode == 3 and "in use" in cli.stderr, cli.stderr
+        runner = FakeRunner()
+        scheduler = Scheduler(home, runner=runner, alive=lambda pid: False).subscribe(spec)
+        try:
+            from blast.dashboard import task_config
+            task_config(project, "t2", state="start")
+            effect = scheduler.submit("p", "t2", "explorer", item="a", cwd=wt).result(5)
+            assert effect.outcome == "deferred" and "Buddy" in effect.reason and not runner.calls
+        finally:
+            runner.release.set()
+            scheduler.stop()
+    assert os.path.isdir(wt)
+    # free again: one call commits the dirty worktree and merges it, without locking against itself
+    rec = merge_task(roots, "t2", True, commit_message="m", home=home)
+    assert rec["committed"] and rec["worktree_removed"] and (repo / "a.md").exists()
+
+
+def test_a_run_holds_the_tree_shared_until_it_is_finished(setup, monkeypatch):
+    eng, home, repo, project, _, runner = setup
+    wt = _worktree_task(eng, repo)
+    eng.add_items("t2", [{"key": "a", "title": "a", "role": "explorer", "goal": "g", "next": "done"}],
+                  roles=_roles(), author="human")
+    seen = []
+
+    def probe():
+        try:
+            with cwd_tree_lock(home, wt, exclusive=True):
+                seen.append("free")
+        except ValueError:
+            seen.append("held")
+
+    def popen(*args, **kw):
+        probe()
+        return subprocess.Popen(*args, **kw)
+
+    finish = BlastEngine.finish_run
+
+    def finish_run(self, *args, **kw):
+        probe()
+        return finish(self, *args, **kw)
+
+    monkeypatch.setattr(BlastEngine, "finish_run", finish_run)
+    spec = RoleSpec(name="explorer", author="claude-explorer", command=lambda ctx: ["true"])
+    out = run_agent(home, "p", RunAssignment(task="t2", cwd=wt, work={"kind": "work"}, item="a"), spec, popen=popen)
+    assert out["ran"] and seen == ["held", "held"]
+    probe()
+    assert seen[-1] == "free"
+    with cwd_tree_lock(home, wt, exclusive=False):  # an agent run that has not reached the board
+        with runner.doc_writes(project, "t2", wt, maintain=True) as allowed:
+            assert not allowed
+
+
+@pytest.mark.parametrize("linked", ["task", "parent", "docs", "no docs"])
+def test_only_a_physical_worktree_with_a_docs_directory_is_writable(setup, tmp_path, linked):
+    eng, _, repo, project, fake, runner = setup
+    eng.declare_task("t2", title="w", goal="g", worktree=True)
+    other = tmp_path / "other"  # say, another project's checkout
+    (other / "t2" / "docs").mkdir(parents=True)
+    own = repo / ".worktrees" / "t2"
+    if linked == "parent":
+        (repo / ".worktrees").symlink_to(other)
+    else:
+        own.parent.mkdir()
+        if linked == "task":
+            own.symlink_to(other / "t2")
+        else:
+            own.mkdir()
+            if linked == "docs":
+                (own / "docs").symlink_to(other / "t2" / "docs")
+    runner.chat(project, "t2", "?")
+    assert not _writable(fake.calls[0][0])
+
+
+@pytest.mark.parametrize("change", ["close", "merge"])
+def test_a_task_settled_while_the_lock_is_taken_stays_read_only(setup, monkeypatch, change):
+    eng, _, repo, project, _, runner = setup
+    wt = _worktree_task(eng, repo)
+    take = buddy.cwd_tree_lock
+
+    def settle_then_take(*args, **kw):
+        if change == "close":
+            eng.resolve_task("t2", "done", author="human")
+        else:
+            eng.record_merge("t2", "abc", base="main", branch="blast/t2", from_sha="def", author="human")
+        return take(*args, **kw)
+
+    monkeypatch.setattr(buddy, "cwd_tree_lock", settle_then_take)
+    with runner.doc_writes(project, "t2", wt, maintain=True) as allowed:
+        assert not allowed
+
+
+@pytest.mark.parametrize("worktree", [True, False])
+def test_a_refused_commit_or_merge_leaves_the_index_alone(setup, worktree):
+    _, home, repo, project, _, _ = setup
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@e.com")
+    _git(repo, "config", "user.name", "T")
+    (repo / "a.txt").write_text("x\n")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-qm", "i")
+    cwd = repo
+    if worktree:
+        cwd = repo / ".worktrees" / "t2"
+        _git(repo, "worktree", "add", "-q", "-b", "blast/t2", str(cwd))
+    index = repo / ".git" / ("worktrees/t2/index" if worktree else "index")
+    os.utime(cwd / "a.txt", (1, 1))  # a stale stat: a plain status would rewrite the index
+    before = index.read_bytes()
+    roots = list(project.roots)
+    with cwd_tree_lock(home, str(cwd), exclusive=True):
+        with pytest.raises(ValueError, match="in use"):
+            commit_task(roots, "t2", worktree, "m", home=home)
+        if worktree:
+            with pytest.raises(ValueError, match="in use"):
+                merge_task(roots, "t2", True, commit_message="m", home=home)
+    assert index.read_bytes() == before
+    _git(cwd, "status")  # the control
+    assert index.read_bytes() != before
+
+
+@pytest.mark.parametrize("appears", ["_lock_target", "cwd_tree_lock"])  # before or as the lock is taken
+@pytest.mark.parametrize("op", ["commit", "merge"])
+def test_a_worktree_made_while_locking_is_still_covered_by_the_lock(setup, monkeypatch, appears, op):
+    _, home, repo, project, _, _ = setup
+    wt = _git_task(repo)
+    orig = getattr(gitstate, appears)
+
+    def make_then(*args, **kw):
+        result = orig(*args, **kw)
+        _git(repo, "worktree", "add", "-q", str(wt), "blast/t2")
+        (wt / "a.txt").write_text("x\n")
+        return result
+
+    monkeypatch.setattr(gitstate, appears, make_then)
+    with cwd_tree_lock(home, str(wt), exclusive=True):  # Buddy's, on the tree to be
+        with pytest.raises(ValueError, match="in use"):
+            if op == "commit":
+                commit_task(list(project.roots), "t2", True, "m", home=home)
+            else:
+                merge_task(list(project.roots), "t2", True, commit_message="m", home=home)
+    assert wt.is_dir() and (wt / "a.txt").exists()
+
+
+@pytest.mark.parametrize("op", ["commit", "merge"])
+def test_a_checkout_other_than_the_locked_one_is_refused(setup, tmp_path, monkeypatch, op):
+    _, home, repo, _, _, _ = setup
+    _git_task(repo)
+    second = tmp_path / "second"
+    second.mkdir()
+    wt = _git_task(second)
+    orig = gitstate._lock_target
+
+    def make_then(*args):
+        result = orig(*args)  # the first root: no worktree anywhere yet
+        if not wt.is_dir():
+            _git(second, "worktree", "add", "-q", str(wt), "blast/t2")
+            (wt / "a.txt").write_text("x\n")
+            os.utime(wt / "a.txt", (1, 1))
+            _git(wt, "add", "a.txt")
+            os.utime(wt / "a.txt", (2, 2))  # stale: a plain status would rewrite the index
+            before.append(index.read_bytes())
+        return result
+
+    index = second / ".git" / "worktrees" / "t2" / "index"
+    before = []
+    monkeypatch.setattr(gitstate, "_lock_target", make_then)
+    roots = [str(repo), str(second)]
+    with cwd_tree_lock(home, str(wt), exclusive=True):  # Buddy's, on the other root's tree
+        with pytest.raises(ValueError, match="changed"):
+            if op == "commit":
+                commit_task(roots, "t2", True, "m", home=home)
+            else:
+                merge_task(roots, "t2", True, commit_message="m", home=home)
+        assert index.read_bytes() == before[0]
+
+
+def test_a_branch_without_a_worktree_still_merges(setup):
+    _, home, repo, project, _, _ = setup
+    wt = _git_task(repo)
+    _git(repo, "worktree", "add", "-q", str(wt), "blast/t2")
+    (wt / "a.txt").write_text("x\n")
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-qm", "work")
+    _git(repo, "worktree", "remove", str(wt))
+    merge_task(list(project.roots), "t2", True, home=home)
+    assert (repo / "a.txt").exists()
+
+
+def test_commit_and_merge_work_while_a_run_holds_the_tree(setup):
+    eng, home, repo, project, _, _ = setup
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@e.com")
+    _git(repo, "config", "user.name", "T")
+    _git(repo, "commit", "-qm", "i", "--allow-empty")
+    wt = str(repo / ".worktrees" / "t2")
+    _git(repo, "worktree", "add", "-q", "-b", "blast/t2", wt)
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "exclude").write_text(".worktrees/\n")
+    roots = list(project.roots)
+    with cwd_tree_lock(home, wt, exclusive=False):  # the agent run that asks for it
+        open(os.path.join(wt, "a.md"), "w").write("x\n")
+        assert commit_task(roots, "t2", True, "m", home=home)["commit"]
+        open(os.path.join(wt, "b.md"), "w").write("x\n")
+        rec = merge_task(roots, "t2", True, commit_message="m", home=home)
+    assert rec["committed"] and rec["worktree_removed"] and (repo / "b.md").exists()
+
+
+def test_a_digest_yields_to_another_process_holding_the_task(setup):
+    eng, home, _, project, fake, runner = setup
+    other = buddy.BuddyRunner(home, run=fake)
+    with other._task_lock(project, "t1", wait=False) as mine:
+        assert mine and runner.digest(project, "t1") == "busy" and fake.calls == []
+    assert runner.digest(project, "t1") == "done"
+
+
+FINDING = {"severity": "problem", "title": "Two failed reviews"}
+TASK = {"type": "task", "label": "New", "title": "Fix docs", "goal": "g", "refs": ["docs/a.md"]}
+
+
+@pytest.mark.parametrize("order", [("finding", "actions"), ("actions", "finding")])
+def test_finding_and_actions_are_parsed_in_either_order(order):
+    blocks = {"finding": f"<buddy_finding>{json.dumps(FINDING)}</buddy_finding>",
+              "actions": f"<buddy_actions>{json.dumps(ACTIONS + [TASK])}</buddy_actions>"}
+    reply = "About <buddy_actions> tags.\n" + "\n".join(blocks[k] for k in order)
+    assert buddy.parse_buddy_output(reply) == ("About <buddy_actions> tags.", FINDING, ACTIONS + [TASK])
+    assert buddy.parse_buddy_output("x\n" + blocks[order[0]])[0] == "x"
+
+
+def test_a_closed_task_keeps_only_task_proposals_and_findings_until_dismissed(setup):
+    eng, _, _, project, fake, runner = setup
+    fake.answer = (f"A\n<buddy_finding>{json.dumps(FINDING)}</buddy_finding>"
+                   f"<buddy_actions>{json.dumps(ACTIONS + [TASK])}</buddy_actions>")
+    old = runner.chat(project, "t1", "one")
+    assert old["proposals"] == ACTIONS + [TASK] and old["finding"] == FINDING
+    eng.resolve_task("t1", "done", author="human")
+    new = runner.chat(project, "t1", "two")
+    assert new["proposals"] == [TASK]
+    assert [t["proposals"] for t in buddy.buddy_turns(project, "t1")] == [[TASK], [TASK]]
+    assert [f["turn_id"] for f in buddy.open_findings(project, "t1")] == [old["id"], new["id"]]
+    assert buddy.dismiss_finding(project, "t1", old["id"])["turn_id"] == old["id"]
+    assert buddy.dismiss_finding(project, "t1", old["id"]) is None
+    with pytest.raises(ValueError):
+        buddy.dismiss_finding(project, "t1", "b99")
+    assert [f["turn_id"] for f in buddy.open_findings(project, "t1")] == [new["id"]]
+    assert [t["kind"] for t in buddy.buddy_turns(project, "t1")] == ["chat", "chat"]
+    prompt = buddy.build_buddy_prompt(project, "t1", None, question="?")[0]
+    assert "Q: two" in prompt and "dismiss" not in prompt
+
+
+def test_turn_numbers_never_repeat_across_appends_and_clear(setup):
+    eng, _, _, project, _, runner = setup
+    add = lambda n: buddy.append_buddy_turn(project, "t1", {"kind": "chat", "question": n, "answer": "a"})
+    threads = [threading.Thread(target=add, args=(n,)) for n in range(15)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(5)
+    assert sorted(int(t["id"][1:]) for t in buddy.buddy_turns(project, "t1")) == list(range(1, 16))
+    runner.clear(project, "t1")
+    runner.clear(project, "t1")
+    assert buddy.buddy_turns(project, "t1") == [] and buddy.board_cursor(project, "t1")
+    assert add("next")["id"] == "b16"
+
+
+def test_the_prompt_names_the_other_open_tasks(setup):
+    eng, _, _, project, fake, runner = setup
+    runner.chat(project, "t1", "alone")
+    assert "<project_pulse>" not in fake.prompt()
+    eng.declare_task("t2", title="OTHER-TITLE", goal="g")
+    runner.chat(project, "t1", "again")
+    assert "<project_pulse>\nt2 [draft] OTHER-TITLE\n</project_pulse>" in fake.prompt()

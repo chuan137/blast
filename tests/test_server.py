@@ -590,3 +590,97 @@ def test_memories_replace_anchors_the_new_memory_to_the_old_ones_repo_at_head(st
     assert code == 200
     new = eng._get_fold_cache()["memories"][res["id"]]
     assert new["payload"]["source"] == {"repo": str(repo), "commit": head, "task": "t3"}
+
+
+# -- Buddy ------------------------------------------------------------------------------------
+
+def _state_task(srv, tid):
+    with embeddings._DIRECT.open(srv.url + "/api/state", timeout=5) as r:
+        return next(t for t in json.loads(r.read())["tasks"] if t["id"] == tid)
+
+
+def _finding(srv, tid="t1", severity="problem"):
+    from blast.agents import buddy
+    from blast.core.projects import load_project, list_projects
+    project = load_project(srv.home, list_projects(srv.home)[0].id)
+    return buddy.append_buddy_turn(project, tid, {"kind": "inspect", "answer": "a", "proposals": [],
+                                                  "finding": {"severity": severity, "title": "Spec drifts"}})
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_state_follows_buddy_findings_while_the_board_stays(start_server, tmp_path, closed):
+    srv, eng = _task_server(start_server, tmp_path)
+    if closed:
+        eng.resolve_task("t1", "done", outcome="ABANDONED", author="human")
+    assert _state_task(srv, "t1")["buddy_findings"] == []  # fills the fold cache
+    board = eng.project.board_file("t1").read_bytes()
+    turn = _finding(srv)
+    [found] = _state_task(srv, "t1")["buddy_findings"]
+    assert (found["turn_id"], found["severity"], found["title"]) == (turn["id"], "problem", "Spec drifts")
+    body = {"task": "t1", "action": "dismiss", "turn_id": turn["id"]}
+    assert _api(srv, "/api/tasks/buddy", body) == (200, {"status": "ok", "project": eng.project.id, "dismissed": True})
+    assert _state_task(srv, "t1")["buddy_findings"] == []
+    assert _api(srv, "/api/tasks/buddy", body)[1]["dismissed"] is False
+    assert eng.project.board_file("t1").read_bytes() == board
+
+
+@pytest.mark.parametrize("body", [
+    {"action": "dismiss"}, {"action": "dismiss", "turn_id": "b9"}, {"action": "check", "mode": "nope"},
+    {"action": "other"},
+    {"action": "check", "mode": ["inspect"]}, {"action": "check", "mode": {"a": 1}}, {"action": "check", "mode": []},
+])
+def test_post_tasks_buddy_refuses_bad_input(start_server, tmp_path, body):
+    srv, _ = _task_server(start_server, tmp_path)
+    assert _api(srv, "/api/tasks/buddy", {"task": "t1", **body})[0] == 400
+
+
+@pytest.mark.parametrize("outcome,code", [("none", 200), ("done", 200), ("busy", 409), ("failed", 502)])
+def test_post_tasks_buddy_check_runs_a_patrol(start_server, tmp_path, outcome, code):
+    srv, _ = _task_server(start_server, tmp_path)
+    asked = []
+
+    def patrol(project, task, mode):
+        asked.append((task, mode))
+        if outcome == "done":
+            _finding(srv)
+        return outcome
+
+    srv.buddy.patrol = patrol
+    status, res = _api(srv, "/api/tasks/buddy", {"task": "t1", "action": "check"})
+    assert status == code, res
+    assert asked == [("t1", "inspect")]
+    if code == 200:
+        assert res["outcome"] == outcome and bool(res["turn"]) == (outcome == "done")
+
+
+def test_post_tasks_declare_makes_a_draft_task(start_server, tmp_path):
+    srv, eng = _task_server(start_server, tmp_path)
+    code, res = _api(srv, "/api/tasks/declare", {"title": "Update bar.md", "goal": "as built",
+                                                 "constraints": ["no code"], "refs": ["spec:docs/design/bar.md"]})
+    assert code == 200 and res == {"status": "ok", "project": eng.project.id, "task": "t2"}, res
+    t = _state_task(srv, "t2")
+    assert (t["title"], t["run"]) == ("Update bar.md", "draft")
+    created = eng.get_blackboard_state()["tasks"]["t2"]["entries"][0]
+    assert (created["author"], created["constraints"], created["refs"]) == (
+        "human", ["no code"], [{"type": "file", "value": "docs/design/bar.md", "relation": "spec"}])
+
+
+def test_post_tasks_declare_gives_a_git_project_a_worktree(start_server, tmp_path):
+    import subprocess
+    from blast.core.projects import init_project
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    home.mkdir()
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    init_project(home, "p", roots=[str(repo)])
+    srv = start_server(FakeEmbedder("served-model"), home=home)
+    code, res = _api(srv, "/api/tasks/declare", {"project": "p", "title": "Follow up"})
+    assert code == 200, res
+    eng = BlastEngine(str(home), project="p")
+    assert eng.get_blackboard_state()["tasks"][res["task"]]["entries"][0]["worktree"] is True
+
+
+@pytest.mark.parametrize("body", [{}, {"title": " "}, {"title": "x", "constraints": "a"}, {"title": "x", "goal": 1}])
+def test_post_tasks_declare_refuses_bad_input(start_server, tmp_path, body):
+    srv, _ = _task_server(start_server, tmp_path)
+    assert _api(srv, "/api/tasks/declare", body)[0] == 400

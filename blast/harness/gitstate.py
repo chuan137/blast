@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import re
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..agents.gitsnap import _git, head, tree
+from ..core.worktree_lock import cwd_tree_lock
 from .worktree import branch_name, worktree_path
 
 
@@ -230,12 +232,44 @@ def _run_git(cwd: str, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
 
 
-def commit_task(roots: List[str], task: str, worktree: bool, message: str) -> Dict[str, Any]:
+def _lock_target(roots: List[str], task: str, worktree: bool) -> Optional[str]:
+    """The checkout ``commit_task`` / ``merge_task`` work in, which they lock; None without a git root. A
+    task's worktree is named also before it is there, so that one made meanwhile is already locked. Found
+    without reading the index: a plain ``git status`` rewrites it, which must wait for the lock."""
+    git_roots = [r for r in (Path(x).expanduser().resolve() for x in roots)
+                 if r.is_dir() and _git(str(r), "rev-parse", "--show-toplevel")]
+    if not worktree:
+        return str(git_roots[0]) if git_roots else None
+    paths = [worktree_path(str(r), task) for r in git_roots]
+    return str(next((p for p in paths if p.is_dir()), paths[0])) if paths else None
+
+
+def _locked_roots(roots: List[str], task: str, worktree: bool, locked: Optional[str]) -> List[str]:
+    """The one root of the ``locked`` checkout, so that nothing under the lock can look at another one.
+    Refused, before anything reads an index, when ``_lock_target`` now names another checkout."""
+    if _lock_target(roots, task, worktree) != locked:
+        raise ValueError(f"the checkout of {task} changed while it was being locked; try again")
+    if locked is None:
+        return roots
+    return [str(Path(locked).parents[1]) if worktree else locked]  # <root>/.worktrees/<task>
+
+
+def commit_task(roots: List[str], task: str, worktree: bool, message: str, *,
+                home: Optional[Path] = None) -> Dict[str, Any]:
     """Stage all changes and commit in ``task``'s checkout (its worktree if ``worktree``, else the
-    project's git root). Raises ValueError on clean tree, missing checkout, or git failure."""
+    project's git root). Raises ValueError on clean tree, missing checkout, git failure, or while
+    Buddy writes in the tree: the lock is shared, so an agent may commit from within its own run."""
+    cwd = _lock_target(roots, task, worktree)
+    with cwd_tree_lock(home, cwd, exclusive=False) if cwd else nullcontext():
+        return _commit_task_unlocked(roots, task, worktree, message, cwd)
+
+
+def _commit_task_unlocked(roots: List[str], task: str, worktree: bool, message: str,
+                          locked: Optional[str]) -> Dict[str, Any]:
     msg = str(message or "").strip()
     if not msg:
         raise ValueError("commit message is required")
+    roots = _locked_roots(roots, task, worktree, locked)
     st = task_git_state(roots, task, worktree)
     cwd = st.get("path")
     if not cwd or not st.get("exists"):
@@ -253,14 +287,23 @@ def commit_task(roots: List[str], task: str, worktree: bool, message: str) -> Di
     return {"commit": sha, "branch": branch, "cwd": cwd, "message": msg}
 
 
-def merge_task(roots: List[str], task: str, worktree: bool, *,
-               commit_message: Optional[str] = None, remove_worktree: bool = True) -> Dict[str, Any]:
+def merge_task(roots: List[str], task: str, worktree: bool, *, commit_message: Optional[str] = None,
+               remove_worktree: bool = True, home: Optional[Path] = None) -> Dict[str, Any]:
     """Merge ``blast/<task>`` into the main checkout's current branch. If the worktree has
     uncommitted changes and ``commit_message`` is given, commits them first. Refuses if the main
     checkout is dirty; aborts cleanly on merge conflict. Returns ``merge_record`` fields plus
-    ``worktree_removed`` and optional ``committed`` sha."""
+    ``worktree_removed`` and optional ``committed`` sha. The worktree's lock is held shared for the whole merge: refused while Buddy writes there."""
+    cwd = _lock_target(roots, task, True) if worktree else None
+    with cwd_tree_lock(home, cwd, exclusive=False) if cwd else nullcontext():
+        return _merge_task_unlocked(roots, task, worktree, commit_message=commit_message,
+                                    remove_worktree=remove_worktree, locked=cwd)
+
+
+def _merge_task_unlocked(roots: List[str], task: str, worktree: bool, *, commit_message: Optional[str],
+                         remove_worktree: bool, locked: Optional[str]) -> Dict[str, Any]:
     if not worktree:
         raise ValueError("only worktree tasks have a branch to merge")
+    roots = _locked_roots(roots, task, True, locked)
     st = task_git_state(roots, task, True)
     root, base, branch = st.get("root"), st.get("base"), st.get("branch")
     if not root or not base or not branch:
@@ -271,7 +314,7 @@ def merge_task(roots: List[str], task: str, worktree: bool, *,
     if st.get("exists") and st.get("path") and _status_files(st["path"]):
         if not commit_message:
             raise ValueError(f"worktree for {task} has uncommitted changes; commit them first or pass a message")
-        committed = commit_task(roots, task, True, commit_message)["commit"]
+        committed = _commit_task_unlocked(roots, task, True, commit_message, locked)["commit"]
     # Verify the branch exists and has something to merge
     if _run_git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode != 0:
         raise ValueError(f"branch {branch!r} does not exist in {root}")

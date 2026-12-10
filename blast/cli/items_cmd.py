@@ -334,7 +334,7 @@ def cmd_commit(args, eng):
     roots = list(eng.project.roots) if eng.project is not None else []
     msg = (_text(args.message) or "").strip() or f"{tid}: {t.get('title') or 'changes'}"
     try:
-        rec = commit_task(roots, tid, bool(t.get("worktree")), msg)
+        rec = commit_task(roots, tid, bool(t.get("worktree")), msg, home=eng.root)
     except ValueError as e:
         raise CliError(str(e), code=3)
     if args.json:
@@ -354,7 +354,7 @@ def cmd_merge(args, eng):
     msg = (_text(args.message) or "").strip() or f"{tid}: {t.get('title') or 'changes'}"
     try:
         rec = merge_task(roots, tid, bool(t.get("worktree")),
-                         commit_message=msg, remove_worktree=not args.keep_worktree)
+                         commit_message=msg, remove_worktree=not args.keep_worktree, home=eng.root)
     except ValueError as e:
         raise CliError(str(e), code=3)
     eid = eng.record_merge(tid, rec["commit"], base=rec["base"] or "", branch=rec["branch"] or "",

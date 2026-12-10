@@ -1,13 +1,54 @@
-"""The working-tree write lock a waiting writer keeps (docs/design/form-role-fields.md §3.5). Pure
-functions over a task's folded items; the writer gate (same task) and the scheduler (other tasks on
-the same cwd) defer writers with them."""
+"""The two locks on a working tree.
+
+The write lock a waiting writer keeps (docs/design/form-role-fields.md §3.5): pure functions over a
+task's folded items; the writer gate (same task) and the scheduler (other tasks on the same cwd) defer
+writers with them. And ``cwd_tree_lock``, a file lock between processes (docs/design/buddy-pipeline.md
+§3.2): agent runs and commit/merge share a tree, Buddy's document writes need it alone."""
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable, List, Mapping, Optional, Set, Tuple
+import fcntl
+import hashlib
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Callable, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 
 from .delegation import Items, container_of, delegate_key, pending_fields
 from .items import (BLOCKED_STATE, DONE, DROPPED, HUMAN_ROLE, OPEN, RUNNING, STAGED, blocked_delegates, is_halted,
                     is_planned_item, route_targets, stored_state)
+from .projects import default_home
+
+
+class CwdLocked(ValueError):
+    """Another process holds the working tree."""
+
+
+def _cwd_lock_file(home: Optional[Path], cwd: str) -> Path:
+    root = Path(home) if home is not None else default_home()
+    return root / "locks" / f"cwd-tree-{hashlib.sha1(os.path.realpath(cwd).encode()).hexdigest()}.lock"
+
+
+@contextmanager
+def cwd_tree_lock(home: Optional[Path], cwd: str, *, exclusive: bool) -> Iterator[None]:
+    """Hold the tree at ``cwd``, shared or exclusive, without waiting: ``CwdLocked`` when it is taken.
+    A second exclusive take in one process is refused like another process's."""
+    path = _cwd_lock_file(home, cwd)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as fh:  # closing it releases the lock
+        try:
+            fcntl.flock(fh, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise CwdLocked(f"the working tree {cwd} is in use by another process (an agent run, "
+                            f"or Buddy writing documents); try again later") from None
+        yield
+
+
+def is_cwd_exclusively_locked(home: Path, cwd: str) -> bool:
+    try:
+        with cwd_tree_lock(home, cwd, exclusive=False):
+            return False
+    except CwdLocked:
+        return True
 
 
 def _under(items: Items, key: str, scope: str) -> bool:
