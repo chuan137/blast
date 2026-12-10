@@ -35,9 +35,11 @@ def test_read_shared_repo(repo, capfd):
 
 ## TDD workflow
 
-1. **Planner** records the entry point, input and expected result. Include `--ref tests/README.md` and enable test-first work with `--field tdd=tester`.
+1. **Planner** puts the test scope on the item the tester receives. Name the entry point, cases and expected results, the test layer, the red target and the regression scope after green. Include `--ref tests/README.md` and enable test-first work with `--field tdd=tester`.
 2. **Tester** runs `blast bb test run --cmd "uv run pytest -q <file>::<test>"`. Record the assertion that fails on the missing behavior and the runner’s `tests:` reference.
 3. **Implementer** makes that case pass, then runs related tests. When full verification is required, record `blast bb test run` once on the final tree. For board writes, transitions or replay, also run `blast bb test run --cmd "uv run pytest -m extended tests/test_item_shadow.py"` (50 seeds beyond the default 10).
+
+For example, “test readable IDs” leaves the tester to guess. A scoped brief reads “For ambiguous IDs passed to `bb show`, add a feature case checking the failure exit code and both candidate titles on stderr. Run that case for red and the readable-ID module after green. Existing parser cases cover spelling variants.”
 
 A collection or import error is an environment failure. Confirm red by observing the expected behavior fail. During iteration, run the affected node or files; repeating the full suite at every handoff adds minutes to a feature.
 

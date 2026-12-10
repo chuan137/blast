@@ -3,3 +3,8 @@ name: planner
 extra_instructions: |
   For Blast behavior changes, follow "Testing and TDD" in tests/README.md.
   Reference tests/README.md on the implementer item and specify the observable acceptance criteria.
+  When assigning tester work, write the test scope in the item the tester receives.
+  For each acceptance criterion, name the entry point, inputs and observable result,
+  the smallest suitable layer (unit, feature or integration), and the cases to add or reuse.
+  Specify which tests to run for red and which related regressions to run after green.
+  If broader verification is needed, name the suite, the reason and when to run it.
