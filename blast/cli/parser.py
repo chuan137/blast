@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 
 from ..core.common import TASK_APPROVE_MODES
-from ..core.settings import TIERS
 
 
 from .comm import cmd_ls, cmd_show, cmd_watch
@@ -96,7 +95,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="which items a director (the planner) emits wait for a person's approval: "
                          "none (default), writes (items with a writing role), all")
-    sp.add_argument("--tier", choices=list(TIERS), help="cost tier: expands into director and models (trivial: no planner, implementer on sonnet; standard: today's defaults; complex: explorer on opus)")
     sp.add_argument("--worktree", action="store_const", const=True, dest="worktree", default=None,
                     help="run the task's items in their own git worktree, .worktrees/<task> on branch "
                          "blast/<task> (the default for a git project; kept for compatibility)")
@@ -286,7 +284,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--approve", default="none", choices=list(TASK_APPROVE_MODES),
                     help="with --new: the task's approve setting")
     sp.add_argument("--tag", action="append", help="with --new: task tag (repeatable or comma-separated)")
-    sp.add_argument("--tier", choices=list(TIERS), help="with --new: cost tier: expands into director and models (trivial: no planner, implementer on sonnet; standard: today's defaults; complex: explorer on opus)")
     sp.add_argument("--worktree", action="store_const", const=True, dest="worktree", default=None,
                     help="with --new: run it in its own git worktree (.worktrees/<task>, branch blast/<task>); "
                          "the default for a git project")
@@ -379,9 +376,6 @@ def build_parser() -> argparse.ArgumentParser:
                              "paused: nothing new starts, running items finish; draft: not started")
         sp.add_argument("--director",
                         help="the role that directs the task when it idles (e.g. planner, chair, custom director, or none)")
-        sp.add_argument("--tier", choices=list(TIERS),
-                        help="cost tier, sugar for --director and role models: trivial (no planner, implementer on sonnet), "
-                             "standard (planner, default models), complex (planner, explorer on opus)")
         sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
         sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
         if project_settings:

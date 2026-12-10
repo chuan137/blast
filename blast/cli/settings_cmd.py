@@ -51,7 +51,7 @@ def cmd_set(args, eng):
             raise CliError("pass the task ID once")
         task = args.task_scope or task
     task_scope = bool(task) or args.task_scope is not None
-    task_flags = (args.run, args.director, args.tier, args.max_cost, args.max_attempts,
+    task_flags = (args.run, args.director, args.max_cost, args.max_attempts,
                   args.tag, args.untag, args.reason, args.author)
     project_scope = args.project_sub == "" or args.show_env
     project_write = (args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
@@ -142,8 +142,6 @@ def cmd_task_set(args, eng):
         changes["run"] = _RUN_WORDS[args.run]
     if args.director:
         changes["director"] = args.director
-    if args.tier:
-        changes["tier"] = args.tier
     if args.max_cost is not None:
         changes["max_cost_usd"] = args.max_cost
     if args.max_attempts is not None:

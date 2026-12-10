@@ -237,14 +237,3 @@ def test_a_message_starts_a_draft_and_puts_the_planner_on_duty(engine):
     assert _wakes(engine, tid) == []  # the message is the wake
     engine.message_planner(tid, "More.")  # already running: no second TASK_UPDATED
     assert len([e for e in engine.get_blackboard_state(tid)["events"] if e["action"] == "TASK_UPDATED"]) == 1
-
-
-
-def test_tier_expands_into_director_and_models_and_rejects_unknown():
-    from blast.core.settings import check_changes
-    assert check_changes({"tier": "trivial"}) == {"director": "none", "models": {"implementer": "sonnet"}}
-    assert check_changes({"tier": "standard"}) == {"director": "planner", "models": {}}
-    assert check_changes({"tier": "complex"})["models"] == {"explorer": "opus"}
-    with pytest.raises(ValueError, match="tier must be one of"):
-        check_changes({"tier": "huge"})
-    assert "tier" not in check_changes({"tier": "complex"})

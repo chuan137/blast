@@ -23,7 +23,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..] [--group G]
     blast bb drop     [TASK] KEY.. --summary TITLE [--point ..]  cancel items and their dependants
     blast bb retry    [TASK] KEY                           run a blocked item again
-    blast set         [TASK] [--run running|paused|draft] [--director planner|chair|none] [--tier trivial|standard|complex] [--max-cost USD] [--max-attempts N]
+    blast set         [TASK] [--run running|paused|draft] [--director planner|chair|none] [--max-cost USD] [--max-attempts N]
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it); also blast bb set
     blast bb checkpoint [TASK] --summary TITLE [--point ...]
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)

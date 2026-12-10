@@ -235,7 +235,7 @@ def _add_new(args, eng: BlastEngine) -> None:
         eid = eng.declare_task(None, title=title, goal=_text(args.task_goal) or "", author=author,
                                tags=_tags(args.tag), run="running" if (args.auto or args.running) else None,
                                max_cost_usd=args.max_cost, approve=args.approve, worktree=args.worktree,
-                               via=_via(args, author), tier=args.tier)
+                               via=_via(args, author))
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
     tid = re.split(r"[.#]", eid, maxsplit=1)[0]

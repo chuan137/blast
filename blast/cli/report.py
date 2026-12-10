@@ -92,7 +92,7 @@ def cmd_declare(args, eng: BlastEngine) -> None:
             tags=_tags(args.tag),
             run="running" if (args.auto or args.running) else None, max_cost_usd=args.max_cost,
             approve=args.approve, flow=args.flow, worktree=args.worktree,
-            via=_via(args, author), tier=args.tier,
+            via=_via(args, author),
         )
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))

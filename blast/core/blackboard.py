@@ -65,7 +65,7 @@ from .errors import (
     TaskExistsError,
 )
 from .config import new_task_max_cost
-from .settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, expand_tier, merge_settings, read_settings, write_settings
+from .settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings, read_settings, write_settings
 from .items import (
     AUTO_TAG,
     BLOCKED,
@@ -554,7 +554,6 @@ class BlackboardMixin:
         worktree: bool = False,
         via: Optional[str] = None,
         run: Optional[str] = None,
-        tier: Optional[str] = None,
     ) -> str:
         """Initialize an exploration task. Task declaration is a bookend and does
         not consume a numbered turn. Rejects duplicates unless exist_ok=True (R4).
@@ -588,12 +587,6 @@ class BlackboardMixin:
             raise ValueError(f"a task is declared draft or running, got run={run!r}")
         if auto and run != RUN_RUNNING:
             raise ValueError("an auto task is declared running")
-        tier_models: Dict[str, str] = {}
-        if tier is not None:  # sugar: expands into director + models, which are what gets stored
-            if director is not None:
-                raise ValueError("pass a tier or a director, not both")
-            expanded = expand_tier(tier, director_roles=self._director_roles(), fleet=self.fleet())
-            director, tier_models = expanded["director"], expanded["models"]
         allowed_directors = (*self._director_roles(), "none")
         if director is not None and director not in allowed_directors:
             raise ValueError(f"director must be one of {', '.join(allowed_directors)}, got {director!r}")
@@ -664,9 +657,6 @@ class BlackboardMixin:
                     start["director"] = director
                 if "max_cost_usd" in fields:
                     start["max_cost_usd"] = fields["max_cost_usd"]
-                if tier is not None:
-                    start["models"] = tier_models
-                    fields["models"] = dict(tier_models)
                 fields["run"] = start["run"]
                 if director is not None:
                     fields["director"] = director
