@@ -455,44 +455,45 @@ def test_director_report_round_trip(run, engine, tmp_path):
     assert stored["payload"]["source"]["item"] == "planner@t1.20"
 
 
-@pytest.mark.parametrize("args,code,message", [
-    (["--items", "[not json"], 2, "--items is not valid JSON"),
-    (["--items", '{"key": "a"}'], 2, "--items must be a JSON array"),
-    (["--items", "[]"], 2, "--items is an empty array"),
-    (["--items", "nope.json"], 2, "--items: no such file"),
-    (["--items", '["a"]'], 2, "--items[0] must be an object"),
-    (["--items", '[{"key": "a", "title": "A", "role": "explorer", "final": true}]'], 2,
-     "item 'a' has unknown field(s) final"),
-    (["--items", '[{"key": "a", "role": "explorer"}]'], 2, "item 'a' needs title"),
-    (["--items", '[{"key": "a", "title": "A", "goal": "G", "role": "explorer", "payload": {}}]'], 2,
-     "item 'a' has a payload"),
-    (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": "b"}]'], 2,
-     "after must be a list of item keys"),
-    (["--items", '[{"key": "a", "title": "A", "role": "wizard"}]'], 3, "item 'a' has unknown role 'wizard'"),
-    (["--items", '[{"key": "a", "title": "A", "role": "explorer", "model": "gpt"}]'], 3,
-     "configure role models in project settings"),
-    (["--items", '[{"key": "a@1", "title": "A", "role": "explorer"}]'], 3, "may not contain '@'"),
-    (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["x"]}]'], 3,
-     "waits for unknown item 'x'"),
-    (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["b"]}, '
-                 '{"key": "b", "title": "B", "role": "explorer", "after": ["a"]}]'], 3, "dependency cycle"),
-    (["--items", '[{"key": "old", "title": "Something else", "role": "explorer"}]'], 3,
-     "item 'old' is already on the board with different content"),
-    (["--items", '[{"key": "p2", "title": "Plan more", "role": "planner"}]'], 3,
-     "a director may not emit an item with director role 'planner'"),
-    ([], 3, "must carry items, retry or close"),
-    (["--retry", "old"], 3, "retry: item 'old' is ready, not blocked"),
-    (["--drop", "nope", "--close", "resolved"], 3, "drop: task has no item 'nope'"),
-    (["--close", "resolved", "--retry", "old"], 3, "a report that closes the task may not add or retry items"),
-    (["--learning", "x"], 2, "--learning goes with --close"),
-])
-def test_director_report_validation_errors_write_nothing(run, engine, args, code, message):
+def test_director_report_validation_errors_write_nothing(run, engine):
     _items_task(engine, Item("old", "Old", "explorer"))
     before = engine.board_file("t1").read_bytes()
-    got, _, err = run("bb", "report", "--summary", "Plan.", *args, item=PLANNER_KEY)
-    assert got == code and message in err, err
-    assert engine.board_file("t1").read_bytes() == before
-    assert not list(engine.refs_dir("t1").glob("*")) if engine.refs_dir("t1").exists() else True
+    invalid_reports = [
+        (["--items", "[not json"], 2, "--items is not valid JSON"),
+        (["--items", '{"key": "a"}'], 2, "--items must be a JSON array"),
+        (["--items", "[]"], 2, "--items is an empty array"),
+        (["--items", "nope.json"], 2, "--items: no such file"),
+        (["--items", '["a"]'], 2, "--items[0] must be an object"),
+        (["--items", '[{"key": "a", "title": "A", "role": "explorer", "final": true}]'], 2,
+         "item 'a' has unknown field(s) final"),
+        (["--items", '[{"key": "a", "role": "explorer"}]'], 2, "item 'a' needs title"),
+        (["--items", '[{"key": "a", "title": "A", "goal": "G", "role": "explorer", "payload": {}}]'], 2,
+         "item 'a' has a payload"),
+        (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": "b"}]'], 2,
+         "after must be a list of item keys"),
+        (["--items", '[{"key": "a", "title": "A", "role": "wizard"}]'], 3, "item 'a' has unknown role 'wizard'"),
+        (["--items", '[{"key": "a", "title": "A", "role": "explorer", "model": "gpt"}]'], 3,
+         "configure role models in project settings"),
+        (["--items", '[{"key": "a@1", "title": "A", "role": "explorer"}]'], 3, "may not contain '@'"),
+        (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["x"]}]'], 3,
+         "waits for unknown item 'x'"),
+        (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["b"]}, '
+                     '{"key": "b", "title": "B", "role": "explorer", "after": ["a"]}]'], 3, "dependency cycle"),
+        (["--items", '[{"key": "old", "title": "Something else", "role": "explorer"}]'], 3,
+         "item 'old' is already on the board with different content"),
+        (["--items", '[{"key": "p2", "title": "Plan more", "role": "planner"}]'], 3,
+         "a director may not emit an item with director role 'planner'"),
+        ([], 3, "must carry items, retry or close"),
+        (["--retry", "old"], 3, "retry: item 'old' is ready, not blocked"),
+        (["--drop", "nope", "--close", "resolved"], 3, "drop: task has no item 'nope'"),
+        (["--close", "resolved", "--retry", "old"], 3, "a report that closes the task may not add or retry items"),
+        (["--learning", "x"], 2, "--learning goes with --close"),
+    ]
+    for args, code, message in invalid_reports:
+        got, _, err = run("bb", "report", "--summary", "Plan.", *args, item=PLANNER_KEY)
+        assert got == code and message in err, (args, err)
+        assert engine.board_file("t1").read_bytes() == before, args
+        assert not any(engine.refs_dir("t1").glob("*")), args
 
 
 def test_director_report_long_notes_are_removed_when_refused(run, engine):

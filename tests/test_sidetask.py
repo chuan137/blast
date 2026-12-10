@@ -191,14 +191,7 @@ def test_model_is_sonnet_unless_the_project_sets_buddy(start_server, tmp_path, r
     assert recorder.models == ["sonnet", "haiku"]
 
 
-@pytest.mark.parametrize("body", [
-    {"task": "t9", "target": {"kind": "task"}, "question": "Unknown task?"},
-    {"task": "t1", "target": {"kind": "item", "item": "nope"}, "question": "Unknown item?"},
-    {"task": "t1", "target": {"kind": "task"}, "question": ""},
-    {"task": "t1", "target": {"kind": "task"}, "question": "   "},
-    {"task": "t1", "target": {"kind": "branch"}, "question": "Bad kind?"},
-], ids=["unknown-task", "unknown-item", "empty-question", "blank-question", "bad-kind"])
-def test_invalid_asks_are_4xx_and_write_nothing(start_server, tmp_path, recorder, body):
+def test_invalid_asks_are_4xx_and_write_nothing(start_server, tmp_path, recorder):
     _home(tmp_path)
     srv = start_server(FakeEmbedder("served-model"))
     board, side = _board(tmp_path)
@@ -209,8 +202,16 @@ def test_invalid_asks_are_4xx_and_write_nothing(start_server, tmp_path, recorder
     side_before = side.read_bytes()
     prompts_before = len(recorder.prompts)
 
-    code, res = _api(srv, "/api/tasks/sidetask", {"project": "p", **body})
-    assert 400 <= code < 500, res
-    assert side.read_bytes() == side_before
-    assert board.read_bytes() == board_before
-    assert len(recorder.prompts) == prompts_before
+    invalid_requests = [
+        {"task": "t9", "target": {"kind": "task"}, "question": "Unknown task?"},
+        {"task": "t1", "target": {"kind": "item", "item": "nope"}, "question": "Unknown item?"},
+        {"task": "t1", "target": {"kind": "task"}, "question": ""},
+        {"task": "t1", "target": {"kind": "task"}, "question": "   "},
+        {"task": "t1", "target": {"kind": "branch"}, "question": "Bad kind?"},
+    ]
+    for body in invalid_requests:
+        code, res = _api(srv, "/api/tasks/sidetask", {"project": "p", **body})
+        assert 400 <= code < 500, (body, res)
+        assert side.read_bytes() == side_before, body
+        assert board.read_bytes() == board_before, body
+        assert len(recorder.prompts) == prompts_before, body

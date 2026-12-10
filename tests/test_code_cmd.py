@@ -71,20 +71,21 @@ def test_shell_syntax_is_literal_because_no_shell_runs(repo, args, capfd):
     assert not (repo / "pwned").exists()
 
 
-@pytest.mark.parametrize("args,expect", [
-    (["log", "--oneline", "-n", "5"], "first"),
-    (["log", "-1", "--format=%s", "--", "a.txt"], "first"),
-    (["log", "-Shello", "--stat"], "a.txt"),
-    (["show", "--stat", "HEAD"], "a.txt"),
-    (["diff", "-U1", "HEAD"], "+world"),
-    (["diff", "--name-only"], "a.txt"),
-    (["blame", "-L", "1,1", "a.txt"], "hello"),
-    (["grep", "-ni", "HELLO"], "a.txt:1:hello"),
-    (["grep", "-C2", "-e", "world", "--", "a.txt"], "world"),
-])
-def test_reading_works(repo, args, expect, capfd):
-    assert main(["code", *args]) == 0
-    assert expect in capfd.readouterr().out
+def test_reading_works(repo, capfd):
+    commands = [
+        (["log", "--oneline", "-n", "5"], "first"),
+        (["log", "-1", "--format=%s", "--", "a.txt"], "first"),
+        (["log", "-Shello", "--stat"], "a.txt"),
+        (["show", "--stat", "HEAD"], "a.txt"),
+        (["diff", "-U1", "HEAD"], "+world"),
+        (["diff", "--name-only"], "a.txt"),
+        (["blame", "-L", "1,1", "a.txt"], "hello"),
+        (["grep", "-ni", "HELLO"], "a.txt:1:hello"),
+        (["grep", "-C2", "-e", "world", "--", "a.txt"], "world"),
+    ]
+    for args, expect in commands:
+        assert main(["code", *args]) == 0, args
+        assert expect in capfd.readouterr().out, args
 
 
 def test_repository_external_diff_is_not_run(repo, monkeypatch, capfd):

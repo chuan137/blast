@@ -112,13 +112,16 @@ def test_task_t_n_claims_a_free_number_and_refuses_a_taken_one(engine):
     assert engine.declare_task("t2", title="a gap") == "t2#1"
 
 
-@pytest.mark.parametrize("bad", ["a.b", "a#b", "x:y", "a/b", "12", "#3", " ", "t 1", "hand", "t_alpha1", "t0", "t01",
-                                 "T1", "../t1", "t1/x"])
 @pytest.mark.feature
-def test_a_hand_written_task_id_is_refused_and_claims_nothing(engine, bad):
-    with pytest.raises(ValueError):
-        engine.declare_task(bad, title="bad")
-    assert not list((engine.project_dir / "tasks").iterdir())
+def test_a_hand_written_task_id_is_refused_and_claims_nothing(engine):
+    invalid_ids = [
+        "a.b", "a#b", "x:y", "a/b", "12", "#3", " ", "t 1", "hand", "t_alpha1", "t0", "t01",
+        "T1", "../t1", "t1/x",
+    ]
+    for bad in invalid_ids:
+        with pytest.raises(ValueError):
+            engine.declare_task(bad, title="bad")
+        assert not list((engine.project_dir / "tasks").iterdir()), bad
 
 
 @pytest.mark.feature
