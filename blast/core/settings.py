@@ -98,8 +98,8 @@ def model_roles(fleet: Any = None) -> Dict[str, tuple]:
     """role -> the models selectable for it: the fleet's roles, or the built-in roles."""
     if fleet is not None:
         return fleet.model_roles()
-    from .items import DEFAULT_STEP_ROLES  # the board's role table; imported late, this module stands alone otherwise
-    return {**{name: tuple(r.models) for name, r in DEFAULT_STEP_ROLES.items()}, "planner": ("haiku", "sonnet", "opus", "codex")}
+    from .fleet import builtin_coding_fleet
+    return builtin_coding_fleet().model_roles()
 
 
 def check_role_models(models: Mapping[str, Any], fleet: Any = None) -> Dict[str, str]:

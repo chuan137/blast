@@ -4,7 +4,8 @@ import json
 from blast.agents import REVIEWER, REVIEWER_AUTHOR
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CLAUDE, CODEX, COPILOT, COPILOT_TOOLS, CopilotRuntime, is_copilot, runtime_for
-from blast.core.items import DEFAULT_STEP_ROLES, model_allowed
+from blast.core.fleet import builtin_coding_fleet
+from blast.core.items import model_allowed
 from blast.core.settings import model_roles
 from fakes import reviewer_spec
 
@@ -24,8 +25,9 @@ def test_runtime_for_picks_copilot_only_for_its_alias():
 
 def test_only_non_writing_reviewer_admits_copilot():
     assert "copilot" in model_roles()["reviewer"] and "copilot" not in model_roles()["implementer"]
-    assert model_allowed("copilot:gpt-5", DEFAULT_STEP_ROLES["reviewer"].models)
-    assert not model_allowed("copilot:gpt-5", DEFAULT_STEP_ROLES["implementer"].models)
+    workers = builtin_coding_fleet().worker_roles()
+    assert model_allowed("copilot:gpt-5", workers["reviewer"].models)
+    assert not model_allowed("copilot:gpt-5", workers["implementer"].models)
     assert not model_allowed("copilot:", ("copilot",))
 
 

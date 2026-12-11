@@ -35,7 +35,7 @@ from ..core.items import (
     item_state,
     items_of,
     over_budget,
-    waits_on_person,
+    board,
     why_idle,
 )
 
@@ -109,7 +109,8 @@ def _waits_for(it: Item, t: Dict[str, Any]) -> str:
 
 def _on_person(t: Dict[str, Any]) -> List[Item]:
     """The items of ``t`` waiting on a person, in board order."""
-    return [it for k, it in items_of(t["entries"]).items() if waits_on_person(t, k)]
+    b = board(t)
+    return [it for k, it in items_of(t["entries"]).items() if b.on_person(k)]
 
 
 def _last_hold(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -239,7 +240,7 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
                 f"(why: stuck) when nothing else on {tid} runs.")
     if st == "running":
         return f"{key} is running."
-    if waits_on_person(t, key):
+    if board(t).on_person(key):
         discuss = f"blast bb reply {tid}/{key} --summary \"...\" discusses it (the agent answers with a comment)"
         return (f"{key} waits for an answer: {discuss}; blast bb report {tid} --item {key} --summary \"...\" [--field "
                 f"NAME=VALUE] closes it (or blast bb reply {tid}/{key} --mode reject --summary \"...\").")

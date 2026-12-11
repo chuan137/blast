@@ -44,7 +44,6 @@ from .core.items import (
     AUTO_TAG,
     drained_waiting,
     is_director_item,
-    DEFAULT_STEP_ROLES,
     board,
     folded,
     held,

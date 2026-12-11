@@ -18,7 +18,7 @@ from blast.agents.traits import fleet_role_traits
 from blast.core import items as core_items
 from blast.core.engine import BlastEngine
 from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
-from blast.core.items import DEFAULT_STEP_ROLES, Item
+from blast.core.items import Item
 from blast.core.projects import init_project
 from blast.harness import handlers
 
@@ -92,8 +92,7 @@ def _ctx(tmp_path, role, item, work=None):
 
 def test_builtin_coding_step_roles_equal_the_legacy_default_step_roles():
     fleet = builtin_coding_fleet()
-    assert fleet.step_roles() == DEFAULT_STEP_ROLES
-    assert set(fleet.step_roles()) == {"explorer", "implementer", "tester", "reviewer", "chair", "discussant"}
+    assert set(fleet.worker_roles()) == {"explorer", "implementer", "tester", "reviewer", "chair", "discussant"}
 
 
 def test_builtin_coding_director_roles_keep_planner_and_chair():
@@ -113,8 +112,8 @@ def test_historical_planner_and_chair_items_are_still_directors_in_coding_fleet(
 def test_custom_fleet_director_and_step_roles_come_from_its_definition(lead):
     assert lead.director == "lead"
     assert lead.director_roles() == ("lead",)
-    assert set(lead.step_roles()) == {"scout", "builder"}
-    assert lead.step_roles()["builder"].writes is True and lead.step_roles()["scout"].writes is False
+    assert set(lead.worker_roles()) == {"scout", "builder"}
+    assert lead.worker_roles()["builder"].writes is True and lead.worker_roles()["scout"].writes is False
 
 
 def test_custom_fleet_payload_for_the_frontend_names_its_own_director_and_roles(lead):

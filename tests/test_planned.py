@@ -508,7 +508,7 @@ def _answer(eng, d, key, approved):
 
 
 def test_approve_writes_mounts_a_human_approval_item_that_holds_a_writer_until_it_says_yes(home):
-    from blast.core.items import idle, waits_on_person
+    from blast.core.items import board, idle
     eng = _eng(home)
     eng.declare_task(None, title="Gated writes", auto=True, approve="writes")
 
@@ -529,7 +529,7 @@ def test_approve_writes_mounts_a_human_approval_item_that_holds_a_writer_until_i
         assert not [i for i in _actions(eng, "t1", "ITEM") if i["key"] == "approve-a"]
         _settle(d)
         state = _task(eng)
-        assert item_state(state, "fix") == "staged" and waits_on_person(state, "approve-fix")
+        assert item_state(state, "fix") == "staged" and board(state).on_person("approve-fix")
         assert not idle(state) and "fix" not in agents.log and len(_wakes(eng)) == 1
         _answer(eng, d, "approve-fix", "yes")
         assert _scan_until(d, lambda: _status(eng) == "RESOLVED")

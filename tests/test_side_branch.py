@@ -2,7 +2,7 @@
 import pytest
 
 from blast.core.items import (
-    Item, ItemRejected, RoleTraits, blocked_items, fold, is_sub_item, item_state, items_of, ready, why_idle,
+    Item, ItemRejected, RoleTraits, fold, is_sub_item, item_state, items_of, ready, why_idle,
     yield_return,
 )
 from blast.harness.handlers import Wake, challenges
@@ -104,7 +104,7 @@ def test_a_blocked_child_returns_to_its_parent_and_wakes_nobody(engine):
     engine.block_item("t1", "sub", "no network")
     assert [i.key for i in ready(t(engine))] == ["p"]
     assert yield_return(t(engine), "p") == {"sub": {"blocked": True, "reason": "no network"}}
-    assert blocked_items(t(engine)) == [] and on_route_stop(t(engine)) is None
+    assert why_idle(t(engine)).blocked == () and on_route_stop(t(engine)) is None
     report(engine, "p", IMPL)
     assert why_idle(t(engine)).kind == "drained"
     assert not isinstance(on_idle(t(engine)), Wake)  # every route reached done

@@ -32,12 +32,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from ..core.fleet import FleetDef, RoleDef
+from ..core.fleet import FleetDef, RoleDef, builtin_coding_fleet
 from ..core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS, Field, apply_form_defaults
 from ..core.projects import project_env, project_form_defaults
 from ..core.items import TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
-from ..core.items import DEFAULT_PLAN_LIMITS, PlanLimits, limits_for_roles
 from ..core.runs import RUN_ID_ENV, turn_of
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
@@ -195,20 +194,21 @@ def _shared_summary(shared: Iterable[Field], defaults: Optional[Mapping[str, Any
     return f"Shared form fields (all roles): {', '.join(tags)}{descriptions}" if tags else ""
 
 
-def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS, *, fleet: Optional[FleetDef] = None,
+def plan_rules(roles: Optional[Mapping[str, Any]] = None, *, fleet: Optional[FleetDef] = None,
                form_defaults: Optional[Mapping[str, Any]] = None) -> str:
     """Describe the available worker roles, form fields, and board limits to the planner."""
+    role_map = roles if roles is not None else (fleet or builtin_coding_fleet()).worker_roles()
     notes = fleet.role_notes() if fleet is not None else ROLE_NOTES
     templates = fleet.templates() if fleet is not None else BUILTIN_TEMPLATES
     shared = fleet.shared_fields if fleet is not None else SHARED_FIELDS
-    roles = "\n".join(
-        f"- `{name}` (models: {', '.join(spec.models)}; {'writes files' if spec.writes else 'read-only'}): "
+    role_lines = "\n".join(
+        f"- `{name}` (models: {', '.join(spec.models or ())}; {'writes files' if spec.writes else 'read-only'}): "
         f"{notes.get(name, ROLE_NOTES.get(name, ''))}{_role_form_note(name, templates, shared)}".rstrip()
-        for name, spec in limits.roles.items())
-    if not roles:
-        roles = ("- none: no worker role runs on this server, so an agent item would never start. "
-                 "You can only close the task, or ask a person with `blast bb ask`.")
-    out = (f"Item roles (* = required output field, [input] = input field):\n{roles}\n\n"
+        for name, spec in role_map.items())
+    if not role_lines:
+        role_lines = ("- none: no worker role runs on this server, so an agent item would never start. "
+                      "You can only close the task, or ask a person with `blast bb ask`.")
+    out = (f"Item roles (* = required output field, [input] = input field):\n{role_lines}\n\n"
            f"Limits: at most {ITEM_LIMITS.items} items per task and {ITEM_LIMITS.directors} planner items; "
            f"one item with a writing role runs at a time.")
     common = _shared_summary(shared, form_defaults)
@@ -217,7 +217,7 @@ def plan_rules(limits: PlanLimits = DEFAULT_PLAN_LIMITS, *, fleet: Optional[Flee
     return out
 
 
-def director_system(ctx: RunContext, role_def: RoleDef, limits: PlanLimits,
+def director_system(ctx: RunContext, role_def: RoleDef, roles: Mapping[str, Any],
                     fleet: Optional[FleetDef] = None) -> str:
     """The system prompt of any director role (built-in ``planner`` or custom fleet director)."""
     ident = (f"You are {ctx.author}, the {role_def.name} for blast task {ctx.task}. You run headless: nobody will "
@@ -226,12 +226,12 @@ def director_system(ctx: RunContext, role_def: RoleDef, limits: PlanLimits,
         xml_section("identity", ident),
         xml_section("role_instructions", role_def.prompt, role=role_def.name),
         xml_section("board_protocol", read_prompt("PROTOCOL.md")),
-        xml_section("board_rules", plan_rules(limits, fleet=fleet,
+        xml_section("board_rules", plan_rules(roles, fleet=fleet,
                                               form_defaults=project_form_defaults(Path(ctx.home), ctx.project))),
     ])
 
 
-def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS,
+def planner_system(ctx: RunContext, roles: Optional[Mapping[str, Any]] = None,
                    fleet: Optional[FleetDef] = None) -> str:
     role_name = ctx.role or "director"
     ident = (f"You are {ctx.author}, the {role_name} for blast task {ctx.task}. You run headless: nobody will "
@@ -240,7 +240,7 @@ def planner_system(ctx: RunContext, limits: PlanLimits = DEFAULT_PLAN_LIMITS,
         xml_section("identity", ident),
         xml_section("role_instructions", read_prompt("planner", "ROLE.md"), role="planner"),
         xml_section("board_protocol", read_prompt("PROTOCOL.md")),
-        xml_section("board_rules", plan_rules(limits, fleet=fleet,
+        xml_section("board_rules", plan_rules(roles, fleet=fleet,
                                               form_defaults=project_form_defaults(Path(ctx.home), ctx.project))),
     ])
 
@@ -272,7 +272,7 @@ def spec_from_role(
     claude_bin: str = "claude",
     comment_budget: float = COMMENT_BUDGET_USD,
     step_roles: Optional[Iterable[str]] = None,
-    limits: Optional[PlanLimits] = None,
+    roles: Optional[Mapping[str, Any]] = None,
     **kw: Any,
 ) -> RoleSpec:
     """Build a ``RoleSpec`` for any declarative ``RoleDef`` (worker or director)."""
@@ -286,21 +286,24 @@ def spec_from_role(
     tools, allowed = _tools_for_role(role_def)
 
     if role_def.kind == "director":
-        base_limits = limits if limits is not None else (
-            PlanLimits(roles=fleet.step_roles()) if fleet is not None else DEFAULT_PLAN_LIMITS)
-        eff_limits = limits_for_roles(step_roles, base_limits)
+        base_roles = roles if roles is not None else (fleet or builtin_coding_fleet()).worker_roles()
+        if step_roles is not None:
+            wanted = {n.strip() for n in step_roles if n and n.strip()}
+            eff_roles = {k: v for k, v in base_roles.items() if k in wanted}
+        else:
+            eff_roles = dict(base_roles)
 
         def command(ctx: RunContext) -> List[str]:
             if is_comment_turn(ctx):
                 return comment_command(ctx, role=role_def.name, model=ctx.model or eff_model,
                                        claude_bin=claude_bin, budget=comment_budget)
             return claude_command(ctx, role=role_def.name, prompt=director_prompt(ctx),
-                                  system=director_system(ctx, role_def, eff_limits, fleet=fleet),
+                                  system=director_system(ctx, role_def, eff_roles, fleet=fleet),
                                   tools=tools, allowed=allowed, model=ctx.model or eff_model,
                                   claude_bin=claude_bin)
 
         def env(ctx: RunContext) -> Dict[str, str]:
-            return {**role_env(ctx), AVAILABLE_ROLES_ENV: ",".join(eff_limits.roles)}
+            return {**role_env(ctx), AVAILABLE_ROLES_ENV: ",".join(eff_roles)}
 
         kw.setdefault("directs", role_def.directs or "planned")
         return RoleSpec(

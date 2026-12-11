@@ -34,7 +34,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 from ..core.common import TITLE_MAX_CHARS, summary_title
 from ..core.runs import pair_runs
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
-                          blocked_items, consecutive_auto_wakes, dead_ends, routes_done, folded, idle, is_comment_run, is_directed_task, observed_cursor,
+                          consecutive_auto_wakes, dead_ends, routes_done, folded, idle, is_comment_run, is_directed_task, observed_cursor,
                           halts, is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
                           why_idle, is_guide_item, is_sub_item, report_origin)
 from .flowspec import FLOWS, Flow, next_items
@@ -357,7 +357,7 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
     entries = task.get("entries") or ()
     why: Dict[str, Any] = {"kind": "route_stop", "basis_id": stops[-1]["id"],
                            "stops": [{"key": s["key"], "kind": s["kind"]} for s in stops],
-                           "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in blocked_items(task)]}
+                           "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in why_idle(task).blocked]}
     ends = [s["key"] for s in stops if s["kind"] == "dead_end"]
     if ends:
         why["dead_ends"] = ends

@@ -75,7 +75,7 @@ from .items import (
     halts,
     is_guide_item,
     is_planned_item,
-    pending_reply,
+    open_reply,
     DEFAULT_HARNESS_AUTHOR,
     DROP,
     HUMAN_REPLY,
@@ -90,7 +90,7 @@ from .items import (
     RoleTraits,
     comment_due,
     is_comment_run,
-    root_kind,
+    waits_how,
     dependants,
     unreachable_staged,
     fold,
@@ -1027,7 +1027,7 @@ class BlackboardMixin:
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             target = self._item_of(t, item)  # ItemRejected for an unknown key
             thread = target.role is None and not reject  # a role-less thread root: nobody runs it
-            root = root_kind(t, item) is not None
+            root = waits_how(folded(t).get(item) or {}) is not None
             discuss = thread or ((not reject) and (root if open is None else bool(open)))
             found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
                      if not r.startswith("@")]
@@ -1351,7 +1351,7 @@ class BlackboardMixin:
         a person's message it has not read is to be answered first."""
         items = folded(t)
         cur = items[key]
-        if pending_reply(t, key) is not None:
+        if open_reply(t, key, pending_only=True) is not None:
             return {"release": True}
         rec = next(r for r in t["entries"] if r.get("id") == cur["delegating"])
         if rec.get("action") != REPORT:
@@ -1600,7 +1600,7 @@ class BlackboardMixin:
             st = item_state(t, key)
             if st in ("done", "dropped", "blocked"):
                 raise ItemRejected(f"item {key!r} is {st}: there is no comment turn to retry")
-            if root_kind(t, key) is None:
+            if waits_how(folded(t).get(key) or {}) is None:
                 raise ItemRejected(f"item {key!r} does not wait for a person: it has no comment turns")
             runs = [r for r in pair_runs(t["entries"], item=key) if is_comment_run(r["started"])]
             if runs and runs[-1]["finished"] is None:

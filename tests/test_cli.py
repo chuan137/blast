@@ -12,7 +12,7 @@ import pytest
 from blast import BlastEngine
 from blast.agents.prompting import item_work
 from blast.cli import _on_person, build_parser, main
-from blast.core.items import items_of, pending_reply
+from blast.core.items import items_of
 from fakes import FakeEmbedder, bound_engine
 
 

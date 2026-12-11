@@ -13,9 +13,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
-from ..core.fleet import FleetDef, load_project_fleet
-from ..core.items import DEFAULT_STEP_ROLES, HUMAN_ROLE, PLAN_ROLES_ENV, RoleTraits
-from . import PLANNER
+from ..core.fleet import FleetDef, builtin_coding_fleet, load_project_fleet
+from ..core.items import PLAN_ROLES_ENV, RoleTraits
 
 # Set in a director run's environment: the worker roles the server actually runs, comma-separated.
 AVAILABLE_ROLES_ENV = PLAN_ROLES_ENV
@@ -24,12 +23,7 @@ AVAILABLE_ROLES_ENV = PLAN_ROLES_ENV
 def default_role_traits(available: Optional[Iterable[str]] = None) -> Dict[str, RoleTraits]:
     """The built-in roles and their traits. ``available`` limits the worker roles to those named
     (a server that runs only some workers); the planner and ``human`` are always included."""
-    keep = None if available is None else set(available)
-    out: Dict[str, RoleTraits] = {name: RoleTraits(writes=r.writes, models=frozenset(r.models), freeze_diff=r.freeze_diff)
-                                  for name, r in DEFAULT_STEP_ROLES.items() if keep is None or name in keep}
-    out[PLANNER] = RoleTraits(directs="planned")
-    out[HUMAN_ROLE] = RoleTraits()
-    return out
+    return builtin_coding_fleet().role_traits(available)
 
 
 def fleet_role_traits(fleet: FleetDef, available: Optional[Iterable[str]] = None) -> Dict[str, RoleTraits]:

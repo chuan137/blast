@@ -52,8 +52,9 @@ from ..core.common import MSG
 from ..core.delegation import run_start
 from ..core.worktree_lock import is_cwd_exclusively_locked, write_holds
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
-                          comment_responder, comment_work, comments_due, folded, held, idle, is_comment_run, is_runnable_task,
-                          item_state, items_of, ready, ready_containers, why_idle)
+                          comment_due, comment_responder, comment_work, folded, held, idle, is_comment_run, is_runnable_task,
+                          item_state, items_of, ready, why_idle)
+from ..core.items import board as items_board
 from ..core.fleet import FleetDef, builtin_coding_fleet, load_project_fleet
 from ..core.projects import list_projects, load_project, project_form_defaults
 from ..core.runs import pair_runs
@@ -692,7 +693,9 @@ class Scheduler:
                 state, running = tended
                 fleet = self._fleet_for(project.id, task)
                 items = ready(state, running, director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules())
-                questions = comments_due(state, running, self._director_role(project.id, task))
+                d_role = self._director_role(project.id, task)
+                questions = [it for k, it in items_of(state["entries"]).items()
+                             if comment_due(state, k, running, d_role)]
                 if not items and not questions:
                     continue
                 where = self._task_cwd(project.id, task, state, cwd) if state.get("worktree") else cwd
@@ -782,7 +785,7 @@ class Scheduler:
         closed = 0
         for _ in range(32):  # nesting is bounded (ItemLimits.depth)
             running = self._running(project, task, state["entries"])
-            found = [it for it in ready_containers(state, running)]
+            found = items_board(state, running).ready_containers()
             if not found:
                 break
             done_here = 0

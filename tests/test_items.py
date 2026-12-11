@@ -5,8 +5,8 @@ from fakes import patches_for
 
 from blast.core.common import AGENT_FINISHED, summary_of, AGENT_STARTED, MESSAGE_ACTIONS
 from blast.core.items import (
-    Item, ItemLimits, ItemRejected, RoleTraits, comment_due, comment_responder, comment_role, comment_work, comments_due, dependants,
-    held, idle, item_state, items_of, open_reply, over_budget, ready, validate_add, waits_on_person, why_idle,
+    Item, ItemLimits, ItemRejected, RoleTraits, board, comment_due, comment_responder, comment_work, dependants,
+    held, idle, item_state, items_of, open_reply, over_budget, ready, validate_add, why_idle,
 )
 
 ROLES = {
@@ -154,14 +154,14 @@ def _comment(b, key="q", outcome=None):
 
 def test_a_reply_on_a_question_makes_one_comment_turn_due():
     b = _question()
-    assert comment_role(b.entries, "q") == "planner" and not comment_due(b.task, "q")
+    assert comment_responder(b.entries, "q") == "planner" and not comment_due(b.task, "q")
     b.reply("q", "Use 9443.", open=True)
-    assert comment_due(b.task, "q") and [it.key for it in comments_due(b.task)] == ["q"]
+    assert comment_due(b.task, "q") and [k for k in items_of(b.entries) if comment_due(b.task, k)] == ["q"]
     assert not comment_due(b.task, "q", running={"q"})  # its turn is reserved or live
     _comment(b)
     assert not comment_due(b.task, "q") and not comment_due(b.task, "q", running={"q"})
     b.finish("q", "ok")
-    assert not comment_due(b.task, "q") and comments_due(b.task) == []
+    assert not comment_due(b.task, "q") and [k for k in items_of(b.entries) if comment_due(b.task, k)] == []
 
 
 def test_replies_written_during_a_turn_are_the_next_turns_batch():
@@ -190,10 +190,10 @@ def test_no_comment_turn_on_a_done_dropped_blocked_or_unasked_question():
 def test_a_question_no_item_asked_is_answered_by_the_default_role():
     b = Board().add("CHECKPOINT", summary="findings", refs=["refs/t1.1.md"]).item("deck", role="human", under="t1.1")
     b.reply("deck", "Short?", open=True)
-    assert comment_role(b.entries, "deck") is None and not comment_due(b.task, "deck")
+    assert comment_responder(b.entries, "deck") is None and not comment_due(b.task, "deck")
     assert comment_responder(b.entries, "deck", "planner") == "planner"
     assert comment_due(b.task, "deck", default_role="planner")
-    assert [it.key for it in comments_due(b.task, default_role="planner")] == ["deck"]
+    assert [k for k in items_of(b.entries) if comment_due(b.task, k, default_role="planner")] == ["deck"]
     work = comment_work(b.task, "deck")
     assert (work["by"], work["under"], work["under_refs"]) == (None, "t1.1", ["refs/t1.1.md"])
     asked = _question().item("r", role="human", by="ghost")  # ``by`` names no item: no asker either
@@ -252,11 +252,11 @@ def test_ready_skips_running_items():
 
 def test_waits_on_person_needs_dependencies_done():
     b = Board().item("a").item("q", role="human", after=["a"])
-    assert not waits_on_person(b.task, "q")
+    assert not board(b.task).on_person("q")
     b.report("a")
-    assert waits_on_person(b.task, "q")
+    assert board(b.task).on_person("q")
     b.add("HUMAN_REPLY", item="q", text="ok", reject=False)
-    assert not waits_on_person(b.task, "q")
+    assert not board(b.task).on_person("q")
 
 
 def test_idle_empty_task_and_busy_tasks():
@@ -278,7 +278,7 @@ def test_person_item_keeps_task_from_idle_once_dependencies_are_done():
 @pytest.mark.parametrize("gated", [{"role": "human"}])
 def test_person_item_with_blocked_dependency_does_not_keep_task_from_idle(gated):
     b = Board().item("a").blocked("a").item("g", after=["a"], **{"role": "explorer", **gated})
-    assert state(b, "g") == "waiting" and not waits_on_person(b.task, "g")
+    assert state(b, "g") == "waiting" and not board(b.task).on_person("g")
     assert idle(b.task)
     assert why_idle(b.task).kind == "stuck"
 

@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, FrozenSet, Mapping, Optional, Sequence
 from ..agents.limits import DEFAULT_MAX_ATTEMPTS
 from ..agents.runner import RUN_RESULT_MAX_CHARS
 from ..core.items import (HUMAN_ROLE, Item, RoleTraits, comment_due, comment_responder, folded, held, items_of,
-                          over_budget, pending_reply, ready, yield_return,
+                          over_budget, open_reply, ready, yield_return,
                           handoff_return)
 from ..core.common import error_title
 from ..core.worktree_lock import held_by, write_holds
@@ -260,7 +260,7 @@ def item_retry_gate(default_attempts: Optional[Callable[[], Optional[int]]] = No
         # run of the item has started since (``pending_reply``: the stored ``reply`` with no run after it)
         # a resume after a yield is no attempt either (``yield_return``)
         attempts = int(fit.get("attempts") or 0)
-        if (attempts >= limit and pending_reply(t, item.key) is None and yield_return(t, item.key) is None
+        if (attempts >= limit and open_reply(t, item.key, pending_only=True) is None and yield_return(t, item.key) is None
                 and handoff_return(t, item.key) is None):
             return deny(failed_item_reason(entries, item.key, attempts))
         return ALLOWED

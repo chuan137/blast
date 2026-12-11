@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Sequence
 from blast.core.common import ITEM_UPDATED, iter_board_records
 from blast.core.fleet import load_project_fleet
 from blast.core.items import (
-    DIRECTOR_ROLES, HUMAN_REPLY, ITEM, ItemRejected, Replay, is_comment_run, item_changes, replay, unpatched,  # noqa: F401
+    DIRECTOR_ROLES, HUMAN_REPLY, ITEM, ItemRejected, Replay, is_comment_run, item_changes, unpatched,  # noqa: F401
 )
 from blast.core.items import _fold_into
 from blast.core.runs import pair_runs

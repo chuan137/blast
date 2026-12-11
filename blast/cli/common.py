@@ -18,9 +18,7 @@ from ..core.common import (
     validate_summary,
 )
 from ..core.runs import RUN_ID_ENV
-from ..core.items import (
-    blocked_items,
-)
+from ..core.items import why_idle
 from ..core.projects import (
     NoProjectError,
     default_home,
@@ -190,7 +188,7 @@ def _flag(t: Dict[str, Any]) -> str:
     BUDGET_LIMITED)."""
     if t["run"] == "closed":
         return t["outcome"] or "closed"
-    return "blocked" if blocked_items(t) else t["run"]
+    return "blocked" if why_idle(t).blocked else t["run"]
 
 
 def _agent_run() -> Optional[Dict[str, Optional[str]]]:

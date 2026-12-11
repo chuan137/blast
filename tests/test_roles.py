@@ -20,7 +20,7 @@ from blast.agents.roles import (
 from blast.agents.runner import RunContext
 from blast.agents.prompting import item_work, worker_prompt
 from blast.cli import main
-from blast.core.items import DROP, Item, PlanLimits, RoleTraits, StepRole, items_of, retry_note
+from blast.core.items import DROP, Item, RoleTraits, items_of, retry_note
 from blast.core.projects import add_root
 from blast.harness.hooks import hook_stop
 from blast.harness.scheduler import Scheduler
@@ -291,13 +291,13 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
 
 
 def test_planner_system_prompt_states_the_enforced_limits():
-    limits = PlanLimits(roles={"explorer": StepRole(models=("haiku",), writes=False)})
-    text = plan_rules(limits)
+    roles = {"explorer": RoleTraits(models=("haiku",), writes=False)}
+    text = plan_rules(roles)
     assert "at most 50 items per task and 10 planner items" in text
     assert "`explorer` (models: haiku; read-only)" in text and "`human`" not in text
     assert "Form `explorer@1`: findings*" in text
     assert "implementer" not in text and "stage" not in text
-    system = flag(planner_spec(limits=limits).command(ctx()), "--append-system-prompt")
+    system = flag(planner_spec(roles=roles).command(ctx()), "--append-system-prompt")
     assert "at most 50 items" in system and "blast bb report --summary" in system and "bb plan" not in system
     # a question for a person uses `blast bb ask`, never adding a `human` item directly
     assert "blast bb ask" in system and "`human`" not in system

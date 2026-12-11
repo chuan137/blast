@@ -19,8 +19,8 @@ from blast.agents.runtimes import (CLAUDE, CODEX, CODEX_RATES, ClaudeRuntime, Co
                                    codex_rates, codex_rules, is_codex, runtime_for)
 from blast.agents.traits import default_role_traits
 from blast.core import config
-from blast.core.items import (DEFAULT_STEP_ROLES, Item, ItemRejected, model_allowed, over_budget, run_cost,
-                             validate_add)
+from blast.core.fleet import builtin_coding_fleet
+from blast.core.items import Item, ItemRejected, model_allowed, over_budget, run_cost, validate_add
 from blast.core.projects import add_root
 from blast.core.settings import check_role_models, model_roles
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec, role_spec
@@ -60,7 +60,7 @@ def test_codex_is_accepted_on_every_read_only_role_and_in_settings():
             assert check_role_models({role: name}) == {role: name}
             key = f"roles.{role}.model"
             assert config.check_config_changes({key: name}) == {key: name}
-    for role, r in DEFAULT_STEP_ROLES.items():
+    for role, r in builtin_coding_fleet().worker_roles().items():
         assert ("codex" in r.models) == (not r.writes), role
 
 

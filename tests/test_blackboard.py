@@ -1004,8 +1004,8 @@ def test_message_planner_creates_the_planner_lazily_and_makes_it_ready(engine):
     assert (reply["id"], reply["action"], reply["item"], reply["fresh"]) == (rid, "HUMAN_REPLY", "planner", True)
     assert reply["refs"] == [{"type": "file", "value": "docs/x.md"}]
     assert item_state(t, "planner") == "ready"
-    from blast.core.items import pending_reply
-    assert pending_reply(t, "planner")["reply"] == rid
+    from blast.core.items import open_reply
+    assert open_reply(t, "planner", pending_only=True)["reply"] == rid
     engine.message_planner(tid, "And the second thing.")       # the item is there: one ITEM only
     t = engine.get_blackboard_state(tid)
     assert [e["key"] for e in t["entries"] if e["action"] == "ITEM"] == ["planner"]

@@ -40,7 +40,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from .forms import Field, Template, check_reserved, grouped_fields, merge_shared_fields
-from .items import HUMAN_ROLE, RoleTraits, StepRole, model_allowed
+from .items import HUMAN_ROLE, RoleTraits, model_allowed
 
 DEFAULT_FLEET = "coding"
 BUILTIN_FLEETS_DIR = Path(__file__).resolve().parent.parent / "fleets"
@@ -180,9 +180,6 @@ class RoleDef:
     def to_template(self) -> Template:
         return Template(self.name, self.form_version, self.form_fields)
 
-    def to_step_role(self) -> StepRole:
-        return StepRole(models=self.models, writes=self.writes, freeze_diff=self.freeze_diff)
-
     def to_traits(self) -> RoleTraits:
         return RoleTraits(
             directs=self.directs,
@@ -263,10 +260,6 @@ class FleetDef:
     def worker_roles(self) -> Dict[str, RoleDef]:
         """Roles scheduled as work items (``kind == 'worker'``)."""
         return {name: r for name, r in self.roles.items() if r.kind == "worker"}
-
-    def step_roles(self) -> Dict[str, StepRole]:
-        """Worker role -> ``StepRole`` mapping (models and writes)."""
-        return {name: r.to_step_role() for name, r in self.roles.items() if r.kind == "worker"}
 
     def role_traits(self, available: Optional[Iterable[str]] = None) -> Dict[str, RoleTraits]:
         """Role -> ``RoleTraits`` mapping for ``validate_add`` / ``report_item`` / scheduler.

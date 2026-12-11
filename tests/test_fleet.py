@@ -33,7 +33,7 @@ from blast.core.fleet import (
     parse_role_markdown,
 )
 from blast.core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS
-from blast.core.items import DEFAULT_STEP_ROLES, Item, ItemRejected, is_halted, ready
+from blast.core.items import Item, ItemRejected, is_halted, ready
 from blast.core.projects import ProjectError, init_project, load_project, update_project_settings
 from blast.dashboard import fold_blackboard
 from blast.harness.hooks import hook_stop
@@ -289,7 +289,8 @@ def test_builtin_coding_fleet_matches_legacy_defaults():
     assert fleet.name == "coding"
     assert fleet.director == "planner"
     assert list(fleet.roles) == ["planner", "explorer", "implementer", "tester", "reviewer", "chair", "discussant"]
-    assert fleet.step_roles() == DEFAULT_STEP_ROLES
+    assert set(fleet.worker_roles()) == {"explorer", "implementer", "tester", "reviewer", "chair", "discussant"}
+    assert fleet.worker_roles()["implementer"].writes and not fleet.worker_roles()["explorer"].writes
     assert set(fleet.templates()) == set(BUILTIN_TEMPLATES)
     assert fleet.director_roles() == ("planner", "chair")
     assert fleet.halt_rules() == {"criteria": ("unclear",), "verdict": ("fail", "redesign")}

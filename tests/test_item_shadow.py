@@ -118,7 +118,7 @@ def _live(records):
 
 def _both(records):
     """(stored state, live reader): the live readers read the stored fold, so the two agree."""
-    return shadow.replay(records)["a"]["state"], _live(records)
+    return shadow.Replay().feed(records).items["a"]["state"], _live(records)
 
 
 @pytest.mark.unit
@@ -141,7 +141,7 @@ def test_known_case_a_report_after_the_queued_on_run_ended_counts_at_once():
     # before the REPORT, so the item is done -- the reply is settled by it.
     records = _records("ITEM", "start", "reply", "finish", "REPORT")
     assert _both(records) == ("done", "done")
-    assert shadow.replay(records)["a"].get("reply") is None  # the reply is settled by the REPORT
+    assert shadow.Replay().feed(records).items["a"].get("reply") is None  # the reply is settled by the REPORT
     assert _both(_records("ITEM", "start", "reply", "finish", "BLOCKED")) == ("blocked", "blocked")
 
 

@@ -15,7 +15,7 @@ from blast.agents.runs import last_session
 from blast.core import gittree
 from blast.core.common import AGENT_STARTED
 from blast.core.items import (
-    Item, RoleTraits, folded, handoff_return, items_of, open_reply, pending_reply, yield_return,
+    Item, RoleTraits, folded, handoff_return, items_of, open_reply, yield_return,
 )
 from blast.harness.runs import attempts_for_item
 from fakes import FakeEmbedder, bound_engine
@@ -171,7 +171,7 @@ def test_a_reply_turn_hit_by_an_infra_failure_is_still_the_reply_turn(engine):
 
     t = _state(engine)
     assert open_reply(t, "work")["reply"] == reply
-    assert pending_reply(t, "work") is not None  # the retry is the reply's turn again
+    assert open_reply(t, "work", pending_only=True) is not None  # the retry is the reply's turn again
     assert item_work(items_of(t["entries"])["work"], t)["reply"]["reply"] == reply
 
 

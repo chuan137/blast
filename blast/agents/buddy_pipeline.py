@@ -29,8 +29,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from ..bus import BusError, Cursor, LocalBus
-from ..core.items import (DIRECTOR_ROLES, DONE, DROPPED, drained_waiting, folded, items_of, run_cost,
-                          stored_state, waits_on_person)
+from ..core.items import (DIRECTOR_ROLES, DONE, DROPPED, board, drained_waiting, folded, items_of, run_cost,
+                          stored_state)
 from ..core.projects import Project, list_projects, load_project
 from ..core.runs import item_gits
 from ..core.settings import RUN_CLOSED, RUN_RUNNING, read_settings
@@ -301,8 +301,9 @@ class BuddySignalScanner:
         out = [signal("blocked", r.get("id"), item=r.get("item"))
                for r in t.records[seen:] if r.get("action") == "BLOCKED"]
         if t.t.get("run") == RUN_RUNNING:
+            b = board(t.t)
             out += [signal("waiting_human", k, item=k) for k in t.items
-                    if not TODOS_RE.match(k) and waits_on_person(t.t, k)]
+                    if not TODOS_RE.match(k) and b.on_person(k)]
         if not t.merge and drained_waiting(t.t, running_keys(t.entries), director_roles=DIRECTOR_ROLES):
             anchor = next((r.get("id") for r in reversed(t.entries) if r.get("action") == "REPORT"), None)
             out.append(signal("drained_waiting", anchor))
@@ -344,7 +345,8 @@ class BuddySignalScanner:
 
     @staticmethod
     def _waits(t: _Task) -> bool:
-        return (any(waits_on_person(t.t, k) for k in t.items)
+        b = board(t.t)
+        return (any(b.on_person(k) for k in t.items)
                 or drained_waiting(t.t, running_keys(t.entries), director_roles=DIRECTOR_ROLES))
 
     def _overlaps(self, project: Project, loaded: Mapping[str, _Task]) -> List[Dict[str, Any]]:
@@ -503,7 +505,7 @@ class BuddyPipeline:
             return False
         t = buddy._task_of(project, task, buddy._records(project, task))
         if sub == "waiting_human":
-            return key not in items_of(t["entries"]) or not waits_on_person(t, key)
+            return key not in items_of(t["entries"]) or not board(t).on_person(key)
         it = folded(t).get(key)
         return it is None or stored_state(it) in (DONE, DROPPED)
 

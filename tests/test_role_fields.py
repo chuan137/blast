@@ -10,7 +10,7 @@ from blast.core import gittree
 from blast.core.errors import TaskClosedError
 from blast.core.forms import Field, FormRejected, validate_form
 from blast.core.items import (
-    Item, ItemRejected, RoleTraits, fold, handoff_return, idle, item_state, items_of, replay,
+    Item, ItemRejected, Replay, RoleTraits, board, fold, handoff_return, idle, item_state, items_of,
     why_idle,
 )
 from blast.harness.handlers import Wake
@@ -212,8 +212,7 @@ def test_a_container_reviews_once_after_every_step(engine, repo):
     change(engine, "impl-2", repo, "3\n")
     review(engine, "feat/review", repo, PASS)
     assert item_state(t(engine), "impl-1") == item_state(t(engine), "impl-2") == "done"
-    from blast.core.items import ready_containers
-    assert [c.key for c in ready_containers(t(engine))] == ["feat"]
+    assert [c.key for c in board(t(engine)).ready_containers()] == ["feat"]
     engine.report_item("t1", "feat", "closed", roles=ROLES, returns={})
     assert fit(engine, "after")["state"] == "open"
 
@@ -266,7 +265,7 @@ def test_both_sides_resume_their_own_session_through_the_runner(tmp_path, repo):
     assert "<handoff_return>" in seen[3][3] and "reported again" in seen[3][3]
     assert third["work"]["handoff"] == ["impl/review"] and fourth["work"]["handoff"] == ["impl"]
     assert item_state(t(e), "impl") == "done" and fit(e, "impl")["attempts"] == 1
-    assert replay(t(e)["entries"]) == fold(t(e)["entries"] + t(e)["patches"])
+    assert Replay().feed(t(e)["entries"]).items == fold(t(e)["entries"] + t(e)["patches"])
 
 
 def test_long_findings_travel_by_reference_through_the_delegation(engine, repo):
