@@ -1,10 +1,13 @@
 import http.client
 import json
+import signal
 import socket
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from unittest.mock import Mock
 
 import pytest
 
@@ -601,6 +604,23 @@ def test_wrap_chains_through_the_base_url_but_not_in_forward_mode(tmp_path, monk
         with pytest.raises(RuntimeError):
             px.wrap(["claude"], None, env=env, **kwargs)
     assert seen == ["http://localhost:6655", px.ANTHROPIC_URL, "https://u.example"]
+
+
+def test_wrap_finishes_cleanup_when_sigint_arrives_during_proxy_shutdown(monkeypatch):
+    from blast.extract import proxy as px
+
+    extractor = Mock(session_id="test-session")
+    proxy = Mock(url="http://127.0.0.1:12345", upstream=px.ANTHROPIC_URL)
+    proxy.shutdown.side_effect = lambda: signal.raise_signal(signal.SIGINT)
+    monkeypatch.setattr(px, "start_proxy", lambda *args, **kwargs: proxy)
+    previous_sigint = signal.getsignal(signal.SIGINT)
+
+    assert px.wrap([sys.executable, "-c", "raise SystemExit(7)"], extractor) == 7
+
+    proxy.server_close.assert_called_once_with()
+    extractor.close.assert_called_once_with()
+    extractor.session_ended.assert_called_once_with(returncode=7)
+    assert signal.getsignal(signal.SIGINT) is previous_sigint
 
 
 def _nested_env(monkeypatch, port=45555):

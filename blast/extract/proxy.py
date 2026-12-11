@@ -404,10 +404,19 @@ def wrap(cmd: Sequence[str], extractor: Extractor, *, upstream: Optional[str] = 
             except KeyboardInterrupt:  # the agent got the same SIGINT; let it decide
                 continue
     finally:
-        proxy.shutdown()
-        proxy.server_close()
-        extractor.close()
-        extractor.session_ended(returncode=rc)
+        # The child has left the foreground. Finish recording its session even
+        # if another Ctrl-C arrives while the proxy's serving thread stops.
+        on_main_thread = threading.current_thread() is threading.main_thread()
+        if on_main_thread:
+            previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            proxy.shutdown()
+            proxy.server_close()
+            extractor.close()
+            extractor.session_ended(returncode=rc)
+        finally:
+            if on_main_thread:
+                signal.signal(signal.SIGINT, previous_sigint)
     return rc
 
 
