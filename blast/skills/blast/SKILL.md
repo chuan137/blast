@@ -1,7 +1,6 @@
 ---
 name: blast
-description: Plan and run work on the Blast board — list open tasks, inspect a task (`show`), pick an item to work on or reply to, file a quick item, break a feature into work items with dependencies that background agents run, or take a deliberation turn. Invoke with `/blast`, `/blast show <task>`, `/blast <task>/<item>`, or `/blast <what to do>` to file a new task.
-argument-hint: "[show <task> | <task>/<item> | status | <what to do>]"
+description: Plan and run work on the Blast board. Use /blast to inspect tasks, file work with dependencies, answer human cards, report an item, or verify and deliver a task.
 allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bash(blast project:*), Bash(blast setup:*), Bash(uv run blast:*)
 ---
 
@@ -11,8 +10,8 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 * **Project resolution**: Resolve via `--project <ID>` → `$BLAST_PROJECT` → cwd's registered project. Verify with `blast project show`; **NEVER** use `--project` to bypass an unregistered cwd.
 * **ID syntax**: Use `t12` (`12` / `#12` / title words) for tasks, `t12/<KEY>` for items, `t12.3` for messages, and `t12#2` for events.
 * **Citations**: Cite messages (`t12.3` or `<PROJECT>:t12.3`), **NEVER** events. Pair IDs with titles for humans (`t12 "Title"`).
-* **Roles**: Use `explorer` (read), `implementer` (write; on unless `--no-implementer`), `reviewer`, and `human` (question/approval card). Agents only run `run=running` tasks.
-* **Retired commands**: **NEVER** run `record`, `check`, `decide`, or `extend`. Use work items, `checkpoint`, and `merged`.
+* **Roles**: Use roles from the project's active fleet. The coding fleet includes explorer, implementer, tester and reviewer. A human item waits for a person.
+* **Command discovery**: Use `blast --help`, `blast bb --help`, then the subcommand's `--help` for the installed version's options and forms. Use `blast autocompletion zsh --install` to enable shell completion.
 </scope_and_rules>
 
 <slash_command_dispatch>
@@ -41,7 +40,7 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 * **Worktree policy**:
   * **Default on**: `declare` and `add --new` run items in `.worktrees/<TASK>` on `blast/<TASK>` without any flag. A project without a git root falls back to the checkout with a warning on stderr; pass --no-worktree to opt out explicitly.
   * Pass `--no-worktree` only for strictly read-only tasks (`--director none`) or explicit small checkout fixes. Planner **NEVER** sets worktree flags.
-  * Review, commit, merge `blast/<TASK>`, and remove `.worktrees/<TASK>` manually; nothing auto-merges or cleans up.
+  * Review the task diff before delivery. Use `blast bb commit` to checkpoint the checkout in git, or `blast bb merge` for an authorized merge. Use `bb merged` to record an already completed manual merge.
 * **Approval gating**: Pass `--approve writes` / `all` on `declare` to gate items before execution.
 * **Task settings**: `add --new` takes only `--running` and `--no-worktree`. For a task goal or approval, `declare` then `add`. Set cost cap and tags on `declare`, or later with `blast set` (`--max-cost`, `--tag`).
 </planning_and_worktrees>
@@ -68,7 +67,7 @@ blast set <TASK> [--run draft|running|paused] [--director none|planner] [--max-c
 blast bb msg <TASK> "<TEXT>" [--fresh] [--ref <REF>]...
 
 # Execute, answer, reply, and manage items
-blast bb report [<TASK>] [--item <KEY>] --form - [--ref <REF>]... <<'EOF'   # one <NAME> ... </NAME> section per field, <summary> included
+blast bb report [<TASK>] [--item <KEY>] --form - [--ref <REF>]...   # one <NAME> ... </NAME> section per field, <summary> included
 blast bb report [<TASK>] [--item <KEY>] --summary "<TITLE>" [--point "<TEXT>"]... [--field <NAME>=<VALUE>]...   # short values only
 blast bb report [<TASK>] [--item <KEY>] --blocked "<REASON>"
 blast bb ask "<CARD_TITLE>" --questions '[{"id":"<ID>","text":"<Q>","background":"<WHY + file:line>","options":[{"value":"<V>","note":"<1-LINE>"}],"recommended":"<V>"}]'
@@ -77,17 +76,24 @@ blast bb reply <TASK>/<KEY> --summary "<TEXT>" [--fresh] [--mode reject]
 blast bb drop <TASK>/<KEY>... --summary "<REASON>" [--point "<TEXT>"]...
 blast bb retry <TASK>/<KEY> [--note "<NOTE>"]
 
-# Manual checkpoints, merges, and worktree cleanup
+# Children, human checklists and task dependencies
+blast bb yield <TASK> --items <JSON_OR_FILE>
+blast bb todo <TASK> "<TEXT>"
+blast bb check <TASK>/<KEY> <FIELD>[=<VALUE>]
+blast bb link <TASK> --blocks <OTHER_TASK>
+
+# Verification and delivery
+blast bb test run [--cmd "<COMMAND>"] [--force]
 blast bb checkpoint <TASK> --summary "<TITLE>" [--point "<TEXT>"]...
+blast bb commit <TASK> -m "<MESSAGE>"
+blast bb merge <TASK> [--keep-worktree]
 blast bb merged <TASK> [--commit <SHA>]
-git worktree add .worktrees/<TASK> -b blast/<TASK>
-git -C .worktrees/<TASK> diff && git worktree remove .worktrees/<TASK>
 ```
 </cli_reference>
 
 <item_execution_and_replies>
 * **Item scope**: Read the key from `$BLAST_ITEM` or `--item <KEY>`. **NEVER** write progress entries or decider checks; people commands (`add`, `drop`) are refused inside runs.
-* **Single terminal write**: End every item with one call — `report` (auto-records diff; pass required `--field`s), `ask`, or `--blocked`.
+* **Single terminal write**: Use `bb yield --items` to wait for child forms and resume. End the item with `report` (auto-records diff; pass required `--field`s), `ask`, or `--blocked`.
 * **Question cards**: Pass `--questions` with `background` (`file:line`), 2–4 `options` with 1-line `note`, and `recommended` (Other is on by default). Use plain `ask` only for open-ended questions.
 * **`human` cards**: Run `reply` to discuss once, `report` to answer, `report --decline` to decline answering, and `reply --mode reject` to refuse.
 * **`reply` behavior**: Valid on non-dropped, non-planner items in open tasks. Discusses on asked/approval, unblocks blocked, reopens done (done dependants stay done), queues on running, and appends to unrun briefs.

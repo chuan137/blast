@@ -15,7 +15,8 @@ File-backed shared memory and blackboard for multi-agent workflows.
 ./setup.sh                          # uv sync + download all-MiniLM-L6-v2 into the HF cache
 uv tool install --editable .        # puts `blast` on PATH (inside this repo: uv run blast)
 blast project init blast            # register the repo (once)
-blast setup claude                  # /blast skill, permissions, BLAST_HOME / BLAST_PROJECT
+blast setup claude                  # install /blast and /blast-create-fleet for Claude
+blast autocompletion zsh --install  # enable Tab completion for new zsh sessions
 make install                        # the server as a launchd service: dashboard at http://127.0.0.1:8765
                                     # (or in a terminal: uv run blast-server)
 ```

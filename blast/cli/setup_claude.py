@@ -103,10 +103,13 @@ def setup_claude(project_dir: Optional[str] = None, user: bool = False,
         legacy_dir = base / "skills" / LEGACY_SKILL_NAME
         if legacy_dir.exists():
             shutil.rmtree(legacy_dir, ignore_errors=True)
-        dest = base / "skills" / SKILL_NAME / "SKILL.md"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(SKILL_SRC, dest)
-        lines.append(f"skill    {dest}  (/blast)")
+        for name in (SKILL_NAME, "blast-create-fleet"):
+            src = SKILL_SRC.parent.parent / name / "SKILL.md"
+            dest = base / "skills" / name / "SKILL.md"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.resolve() != src.resolve():
+                shutil.copyfile(src, dest)
+            lines.append(f"skill    {dest}  (/{name})")
         settings_path = base / "settings.json"
         save_settings(settings_path, merge_settings(load_settings(settings_path), exe))
         lines.append(f"perms    {settings_path}  blast commands allowed")
@@ -117,7 +120,7 @@ def uninstall_claude(project_dir: Optional[str] = None, user: bool = False) -> L
     """Remove `/blast` skill, permissions, legacy hooks, and BLAST_* env from `.claude` (or `~/.claude`)."""
     base = _base_dir(project_dir, user)
     lines: List[str] = []
-    for name in (SKILL_NAME, LEGACY_SKILL_NAME):
+    for name in (SKILL_NAME, "blast-create-fleet", LEGACY_SKILL_NAME):
         skill_dir = base / "skills" / name
         if skill_dir.exists():
             shutil.rmtree(skill_dir, ignore_errors=True)

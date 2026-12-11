@@ -8,6 +8,7 @@ from ..core.common import TASK_APPROVE_MODES
 
 from .buddy_cmd import cmd_buddy_chat, cmd_buddy_check, cmd_buddy_scan, cmd_buddy_status
 from .comm import cmd_ls, cmd_show, cmd_watch
+from .completion import cmd_autocompletion
 from .common import CLOSED
 from .hooks import hook_copilot_session_start, hook_session_start
 from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reply, cmd_retry
@@ -32,6 +33,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--home", help="blast home (default $BLAST_HOME, else ~/.blast)")
     p.add_argument("--project", help="project id (default $BLAST_PROJECT, else the project whose root holds cwd)")
     sub = p.add_subparsers(dest="group", required=True)
+
+    completion = sub.add_parser("autocompletion", help="generate or install zsh completion")
+    completion.add_argument("shell", choices=["zsh"], nargs="?", default="zsh")
+    completion.add_argument("--install", action="store_true", help="enable completion in your .zshrc")
+    completion.add_argument("--complete", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+    completion.set_defaults(fn=cmd_autocompletion, no_engine=True)
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="machine-readable output")
