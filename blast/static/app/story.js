@@ -93,8 +93,7 @@ export function StoryBlock({ model: m, ctx }) {
   const badge = m.mark && m.st !== 'done' && !m.running && !(m.ask && m.st === 'you') ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
   const hasReplyBar = !turnCard && !!(th && (th.label || th.note || th.blocked));
   const inBar = !!(ctx.selectItem && hasReplyBar);
-  const diff = m.diff ? html`<button type="button" class=${cx('msg-diff', inBar && 'in-bar')} data-diff=${m.diff.item} title="Open this diff in the Changes tab"
-    onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null;
+  const diff = m.diff ? html`<${DiffPill} diff=${m.diff} inBar=${inBar} onOpen=${ctx.openDiff} />` : null;
   const attach = (hasAttachFields(m.fields) || (m.files && m.files.length) || (diff && !inBar)) ? html`<div class="msg-attach">
     <${CompactFields} rows=${m.fields} ctx=${ctx} /><${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${inBar ? null : diff}</div>` : null;
   const hasQa = !!(m.qaAnswers && m.qaAnswers.length) || !!m.declined || !!m.dropped;
@@ -150,4 +149,9 @@ export function AgentCard({ model: m, ctx }) {
     ${m.outHtml ? html`<div class="ac-out msg-text is-full" dangerouslySetInnerHTML=${raw(m.outHtml)}></div>` : null}
     <${FileLinks} files=${m.files} cls="ac-files" ctx=${ctx} />
   </article>`;
+}
+
+export function DiffPill({ diff, inBar, onOpen, title = 'Open this diff in the Changes tab' }) {
+  return html`<button type="button" class=${cx('msg-diff', inBar && 'in-bar')} data-diff=${diff.item} title=${title}
+    onClick=${() => onOpen(diff.item)}>± ${diff.files} · <span class="dv-a">+${diff.added}</span> <span class="dv-d">−${diff.deleted}</span></button>`;
 }

@@ -107,7 +107,7 @@ function result(w, id) {
   assert.match(text(card.querySelector('.msg-main')), /Already done upstream/);
   assert.equal(card.querySelectorAll('[class^="sr-"]').length, 0, 'N=0 and nothing to link: no footer, no chips');
 }
-// ---- 4. closed after a merge: the merge card stays, read-only, after the Result ----------------------------
+// ---- 4. closed after a merge: the merge card stays read-only in the main timeline ----------------------------
 {
   const t = state.tasks.find(x => x.id === 't_close');
   t.merge = { commit: 'abcdef1234567', branch: 'blast/t_close', base: 'main' };
@@ -116,12 +116,14 @@ function result(w, id) {
   const w = await open('#t_close');
   const stream = w.document.querySelector('#view-thread .stream');
   assert.equal(stream.querySelectorAll('.msg.is-result').length, 1);
-  assert.equal(stream.querySelector('[data-changes-card]'), null);
-  w.openDiff(''); await settle();
-  const card = w.document.querySelector('#right-changes [data-changes-card="t_close"]');
+  const card = stream.querySelector('[data-changes-card="t_close"]');
   assert.ok(card, 'the merge card stays on a closed task');
   assert.match(text(card), /Merged into main/);
   assert.match(text(card), /abcdef1/);
+  const pill = card.querySelector('.msg-diff');
+  assert.match(text(pill), /± 3/);
+  click(w, pill); await settle();
+  assert.equal(w.document.querySelector('#right-changes [data-changes-card]'), null);
   assert.ok(w.document.querySelector('#right-changes .dv-file'));
   for (const act of ['close', 'commit', 'merge']) assert.equal(card.querySelector(`[data-act="${act}"]`), null, 'read-only: no ' + act);
   delete t.merge; Object.assign(TOTAL, live); delete TOTAL.base;

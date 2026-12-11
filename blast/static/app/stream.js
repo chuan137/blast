@@ -7,6 +7,7 @@ import { Block } from './html-bridge.js';
 import { messages } from './lib/models.js';
 import { DaySep, Message, EventRow } from './blocks.js';
 import { StoryBlock, AgentCard, ReplyBar } from './story.js';
+import { DeliveryCard } from './delivery.js';
 import { NeedsYou } from './right-timeline.js';
 import { BuddyTurn, BuddyPending } from './buddy-workspace.js';
 import { expand, drafts } from './store.js';
@@ -59,7 +60,7 @@ export function Conv({ model: m, ctx }) {
 }
 
 const KINDS = { conv: Conv, sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, card: AgentCard,
-  needs: NeedsBlock,
+  needs: NeedsBlock, delivery: DeliveryCard,
   buddy: BuddyTurn, 'buddy-pending': BuddyPending };
 
 export function Stream({ blocks, taskId, emptyHtml, ctx }) {

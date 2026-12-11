@@ -1374,7 +1374,7 @@
     body.is-phone main:has(.item-dock:not(.hidden)) > #jump-latest { bottom: 60px; }
     body.is-phone main:has(.item-dock:not(.hidden)) > #conv-ticker { bottom: 96px; }
     .cmp-strip { border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); margin-bottom: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, .04); }
-    /* Delivery actions above the file diffs in the Changes inspector. */
+    /* Task-wide delivery actions in the main timeline. */
     .cmp-strip.is-delivery { margin: 12px 0 8px; border: 0; border-radius: 12px; box-shadow: none; }
     .cmp-strip.is-delivery .dlv-head { padding: 16px 20px 16px 16px; gap: 14px; min-height: 0; }
     .cmp-strip.is-delivery .dlv-glyph { width: var(--gutter, 32px); height: var(--gutter, 32px); border-radius: 999px; font-size: 14px;
@@ -3073,6 +3073,13 @@
       });
       flush();
       turns.upTo(Infinity);
+      if (hasChanges(task) && showChangesCard(task, total)) {
+        blocks.add('delivery', { kind: 'delivery', model: Object.assign(changesCardModel(task, total), {
+          onDraft: function() { return draftCommitMessage(task.id); },
+          onCommit: function(msg) { return taskGitAction(task.id, 'commit', msg); },
+          onMerge: function(msg) { return taskGitAction(task.id, 'merge', msg); },
+        }) });
+      }
       if (result && !grouped.resultOwner) blocks.add('p:' + result.key, mark(result.out, result.key));
       // a question whose message is not drawn here stays a block of its own
       Object.keys(story.nested).forEach(function(k) { if (!placed[k]) story.future = story.future.concat(story.nested[k]); });
@@ -3656,11 +3663,6 @@
         if (ch.source && !run) fetchChanges(task.id, ch.source);
         window.blastUI.renderChanges(document.getElementById('right-changes'), {
           data: ch.source ? run : ch.total, items: diffItems(task, ch, run), source: ch.source,
-          delivery: !ch.source && showChangesCard(task, ch.total) ? Object.assign(changesCardModel(task, ch.total), {
-            onDraft: function() { return draftCommitMessage(task.id); },
-            onCommit: function(msg) { return taskGitAction(task.id, 'commit', msg); },
-            onMerge: function(msg) { return taskGitAction(task.id, 'merge', msg); },
-          }) : null,
           onAsk: function(path) { askAbout({ kind: 'diff', path: path }); },
           focus: ch.focus, taskId: task.id, sub: document.getElementById('inspector-sub-changes'),
           onPick: function(src) { ch.source = src; ch.focus = { path: '', seq: ch.focus.seq }; syncRoute(); renderActiveView(); },

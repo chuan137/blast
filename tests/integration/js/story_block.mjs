@@ -256,7 +256,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   // the count is the branch's cards: the answered question (neither step wrote a report in this fixture)
   assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 message/);
 }
-// ChangesCard lifecycle: Attention Needed -> inline commit message -> Processing -> Result
+// DeliveryCard lifecycle: Attention Needed -> inline commit message -> Processing -> Result
 {
   let resolveCommit;
   const commitCalls = [];
@@ -267,12 +267,12 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   }, { source: 'worktree', state: 'active', branch: 'blast/t64', base: 'main', dirty: true, uncommitted: 1, ahead: 0,
     files: [{ path: 'src/a.py', status: 'modified', added: 5, deleted: 1 }], added: 5, deleted: 1 });
   const renderDlv = async (extra = {}) => {
-    ui.renderChanges(c, { taskId: 't64', delivery: {
+    ui.renderStream(c, { taskId: 't64', ctx, blocks: [{ key: 'delivery', kind: 'delivery', model: {
       ...baseModel, ...extra,
       onCommit: (msg) => { commitCalls.push(msg); return new Promise(r => { resolveCommit = r; }); },
       onMerge: () => Promise.resolve({ ok: true, commit: 'deadbeef1234', branch: 'blast/t64', base: 'main' }),
       onClose: () => Promise.resolve({ ok: true }),
-    } });
+    } }] });
     await tick();
     return c.querySelector('.dlv-card');
   };
@@ -290,16 +290,16 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(dlv.querySelector('[data-dlv-processing]'), null);
   assert.match(dlv.querySelector('[data-dlv-result="commit"]').textContent, /Committed abc1234 on blast\/t64/);
 }
-// ChangesCard draft: loading, fill, keep what the person typed, Redraft, fallback, keys, no draft for a clean merge
+// DeliveryCard draft: loading, fill, keep what the person typed, Redraft, fallback, keys, no draft for a clean merge
 {
   const drafts = [];
   const commits = [];
   const draw = async (taskId, extra = {}) => {
-    ui.renderChanges(c, { taskId, delivery: {
+    ui.renderStream(c, { taskId, ctx, blocks: [{ key: 'delivery', kind: 'delivery', model: {
       taskId, dirty: true, canCommit: true, canMerge: true, files: [], defaultMessage: 'fallback title',
       onDraft: () => new Promise(r => { drafts.push(r); }),
       onCommit: (msg) => { commits.push(msg); return Promise.resolve({ ok: true, commit: 'abc1234', message: msg }); }, ...extra,
-    } });
+    } }] });
     await tick();
     return c.querySelector('.dlv-card');
   };
