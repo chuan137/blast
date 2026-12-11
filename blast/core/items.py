@@ -231,7 +231,17 @@ def directors_of(task: Mapping[str, Any], *extra: str) -> Tuple[str, ...]:
     return tuple(dict.fromkeys((*(task.get("director_roles") or DIRECTOR_ROLES), *extra)))
 
 def is_director_item(item: Any, director_roles: Iterable[str]) -> bool:
-    return _get(item, "role") in director_roles and _get(item, "key") == _get(item, "role")
+    return _get(item, "role") in director_roles and not _get(item, "parent")
+
+def director_keys(entries: Entries, role: str) -> Set[str]:
+    """Top-level turns across all generations of the board format."""
+    return {r["key"] for r in entries if r.get("action") == ITEM and is_director_item(r, (role,))}
+
+def director_trigger(rec: Mapping[str, Any], role: str) -> bool:
+    """An original turn declaration or a wake of the legacy singleton."""
+    return ((rec.get("action") == WAKE and rec.get("item") == role)
+            or (rec.get("action") == ITEM and not rec.get("revises") and bool(rec.get("why"))
+                and is_director_item(rec, (role,))))
 
 def is_guide_item(items: Mapping[str, Any], item: Any, director_roles: Iterable[str] = DIRECTOR_ROLES) -> bool:
     roles = tuple(director_roles)
@@ -279,9 +289,12 @@ def report_origin(entries: Entries, rid: Optional[str]) -> Optional[str]:
 def consecutive_auto_wakes(entries: Entries, key: str) -> int:
     n = 0
     for r in reversed(entries):
-        if r.get("action") == HUMAN_REPLY and not r.get("agent"):
+        if (r.get("action") == HUMAN_REPLY and r.get("item") == key
+                and not r.get("open") and not r.get("agent")):
             break
-        if r.get("action") == WAKE and r.get("item") == key:
+        if director_trigger(r, key):
+            if (r.get("why") or {}).get("kind") == "message":
+                break
             n += 1
     return n
 
@@ -406,7 +419,10 @@ def is_comment_run(started: Mapping[str, Any]) -> bool:
 
 def observed_cursor(entries: Sequence[Mapping[str, Any]], role: str) -> int:
     from .runs import pair_runs
-    for run in reversed(pair_runs(list(entries), item=role)):
+    keys = director_keys(entries, role) or {role}
+    for run in reversed(pair_runs(list(entries))):
+        if run["started"].get("item") not in keys:
+            continue
         if not is_comment_run(run["started"]) and (run["finished"] or {}).get("outcome") == "ok":
             return run["start_idx"]
     return -1
@@ -835,11 +851,13 @@ def dead_ends(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> List
     entries = list(task.get("entries") or ())
     at, directors, items = {r.get("id"): i for i, r in enumerate(entries)}, tuple(director_roles), folded(task)
 
+    turns = {k for k, it in items.items() if is_director_item(it, directors)}
+
     def answered(it: Mapping[str, Any]) -> bool:
         i = at.get(report_origin(entries, it.get("result")))
         return i is not None and any(
             (r.get("action") == HUMAN_REPLY and not r.get("agent"))
-            or (r.get("action") in (REPORT, BLOCKED) and r.get("item") in directors)
+            or (r.get("action") in (REPORT, BLOCKED) and r.get("item") in turns)
             for r in entries[i + 1:]
         )
 
@@ -851,7 +869,7 @@ def dead_ends(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> List
 
 def routes_done(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> bool:
     every = folded(task)
-    items = {k: it for k, it in every.items() if not is_sub_item(every, k, director_roles)}
+    items = {k: it for k, it in every.items() if not is_director_item(it, director_roles) and not is_sub_item(every, k, director_roles)}
     ends = any(not it.get("parent") and stored_state(it) == DONE and DONE in _as_keys(it.get("next_chosen"))
                for it in items.values())
     return ends and not dead_ends(task, director_roles=director_roles) and all(
@@ -1240,15 +1258,9 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
     parents = {k: v.parent for k, v in every.items()}
     if max((depth_of(parents, k) for k in new), default=0) > limits.depth:
         raise ItemRejected(f"items nest at most {limits.depth} deep")
-    if len(board_items) + len(new) > limits.items:
-        raise ItemRejected(f"a task holds at most {limits.items} items")
     d_roles = [r for r, tr in roles.items() if tr.directs]
-    directors = sum(
-        1 for it in (*board_items.values(), *new.values())
-        if it.role in roles and roles[it.role].directs and not is_guide_item(every, it, d_roles)
-    )
-    if directors > limits.directors:
-        raise ItemRejected(f"a task holds at most {limits.directors} items with a director role")
+    if sum(not is_director_item(it, d_roles) for it in every.values()) > limits.items:
+        raise ItemRejected(f"a task holds at most {limits.items} items")
     return list(new.values())
 
 def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool, guide: bool = False) -> None:

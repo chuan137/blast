@@ -400,11 +400,12 @@ def test_add_rejects_over_the_item_limit():
         add(b, mk("c"), mk("d"), limits=ItemLimits(items=3))
 
 
-def test_add_rejects_over_the_director_limit():
+def test_director_history_does_not_consume_worker_capacity():
     b = Board().item("p1", role="planner")
-    with pytest.raises(ItemRejected, match="director"):
-        add(b, mk("p2", role="planner"), from_handler=True, limits=ItemLimits(directors=1))
-    assert keys(add(b, mk("w"), limits=ItemLimits(directors=1))) == ["w"]
+    for i in range(55):
+        b.item(f"planner@{i}", role="planner")
+    assert keys(add(b, mk("p2", role="planner"), from_handler=True)) == ["p2"]
+    assert keys(add(b, mk("w"), limits=ItemLimits(items=1))) == ["w"]
 
 
 def test_default_limits_are_50_and_10():
@@ -552,7 +553,9 @@ def test_consecutive_auto_wakes_count_since_a_persons_message():
     w = lambda key="planner": {"action": "WAKE", "item": key}  # noqa: E731
     entries = [w(), {"action": "REPORT", "item": "planner"}, w(), w("chair")]
     assert consecutive_auto_wakes(entries, "planner") == 2 and consecutive_auto_wakes(entries, "chair") == 1
-    entries.append({"action": "HUMAN_REPLY", "item": "a"})           # a person's message anywhere resets it
+    entries.append({"action": "HUMAN_REPLY", "item": "a"})           # unrelated replies do not reset it
+    assert consecutive_auto_wakes(entries, "planner") == 2
+    entries.append({"action": "HUMAN_REPLY", "item": "planner"})
     assert consecutive_auto_wakes(entries, "planner") == 0
     entries += [{"action": "HUMAN_REPLY", "item": "q", "agent": True}, w()]  # an agent's comment does not
     assert consecutive_auto_wakes(entries, "planner") == 1
