@@ -39,12 +39,19 @@ Both series are per task and independent. The id field is `id` (replaces `entry_
 REPORT, BLOCKED, YIELD, HUMAN_REPLY, CHECKPOINT, RESOLVE_TASK (carries the `outcome` and the conclusion; Task state and settings below), and the
 work-item messages ITEM, DROP, RETRY, WAKE, DELEGATE and PROGRESS (the set is `MESSAGE_ACTIONS` in `blast/core/common.py`).
 
-`WAKE` is the harness's turn for the task's director: `item` is the director's key (`planner` or `chair`),
-`author` is `blast`, `why` is `{kind, blocked, dead_ends, challenged, basis_id}`, `final` is true for an
-over-budget closing turn, and the `summary` names the reason. A person's counterpart is `HUMAN_REPLY` on the
-same item (`blast bb msg`, `POST /api/tasks/message`). Both write the director's ITEM first when the task has
-none yet, in the same locked write, and both reopen it to `ready`. A `WAKE` whose `basis_id` the director's
-last `WAKE` already has writes nothing. `why.kind` is `start`, `drained`, `stuck` or `over_budget`, and `guidance` for worker guide requests, from
+Each director instruction and autonomous wake writes one top-level `ITEM` with a role-scoped key such as
+`planner@3`. The user instruction itself is the Markdown `input_prompt`, with attribution in `author`
+and `why = {kind: "message", fresh, via?, reply_to?, side?}`. A structured close uses `side: "close"`.
+The ITEM id is the message id returned by the API and recorded in the run's `work.from`. Worker replies,
+comments and discussions still use `HUMAN_REPLY`. Historical singleton director `HUMAN_REPLY` and
+`WAKE` records replay in place.
+
+An autonomous turn records its context under `why` including `basis_id`, blocked items, dead ends,
+challenges and guide requests where applicable. A mandatory budget turn has `final: true`. The task
+write lock protects number allocation, duplicate basis detection, admission and closure. An obsolete
+proposal writes nothing. See [the queue and close rules](interactive-planner.md).
+
+`why.kind` is `start`, `drained`, `stuck` or `over_budget`, and `guidance` for worker guide requests, from
 `on_idle`; `route_stop` from `on_route_stop` (a branch stopped while the task still runs, `basis_id` the
 stop's record); or `thread_reply` (with `scope`: the thread root's key) when a person replies on a `role: None`
 thread root of a directed task, so the director's answer and the steps it adds with that `parent` stay in
@@ -54,7 +61,7 @@ the thread. A `role: None` thread root stays open across such stops, closes only
 The turn-based kinds (PROPOSE, SPIKE_RESULT, CRITIQUE, DECIDER_CHECK, COMPACT_SUMMARY), the
 ASK / APPROVE / RESOLVE / HOLD / RELEASE records and the TASK_SETTINGS and HARNESS_STEP events are
 not written and not read: `new_record` refuses them and no reader folds them.
-Required: `id`, `task`, `kind`, `action`, `author`, `timestamp`. Messages that carry an outcome or note (`REPORT`, `RESOLVE_TASK`, `BLOCKED`, `HUMAN_REPLY`, `DROP`, `CHECKPOINT`, `YIELD`) carry a structured `summary: {"title": str, "points": List[str]}` (`title` required single-line headline; `points` optional list of bullet points, default `[]`). `ITEM` carries the same top-level declaration fields as `TASK_CREATED` (`title`, `goal`, `constraints`, optional `refs`), plus optional top-level `why` on director items (no `payload`). The [typed reference contract](projects.md#typed-refs) applies to these records. Links (`TASK_UPDATED.changes.links`) remain task-to-task scheduling edges (`{"type": "blocks"|..., "task": id}`).
+Required: `id`, `task`, `kind`, `action`, `author`, `timestamp`. Messages that carry an outcome or note (`REPORT`, `RESOLVE_TASK`, `BLOCKED`, `HUMAN_REPLY`, `DROP`, `CHECKPOINT`, `YIELD`) carry a structured `summary: {"title": str, "points": List[str]}` (`title` required single-line headline; `points` optional list of bullet points, default `[]`). `ITEM` carries `input_prompt`, optional `input_form`, `output_form` and `refs`, plus optional top-level `why` on director items (no `payload`). The [typed reference contract](projects.md#typed-refs) applies to these records. Links (`TASK_UPDATED.changes.links`) remain task-to-task scheduling edges (`{"type": "blocks"|..., "task": id}`).
 
 ### Events (`kind: "event"`)
 

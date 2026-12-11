@@ -8,7 +8,7 @@
 Implementation plan: [branch-routing-and-waterfall-plan.md](branch-routing-and-waterfall-plan.md).
 
 > **Scope note — what `main` already has (unchanged here):**
-> Persistent single `planner` item (`claude --resume` session continuity), `WAKE` / `HUMAN_REPLY` (`blast bb msg` & `#item-dock` Task Composer), typed worker `form` templates + `staged` / `next` edges, `parent` / `yield` items, unified Main Timeline `StoryBlock` ↔ `ItemView` Subthread (`work-item-ui-unification.md`), and the drained `ChangesCard`.
+> Per-turn director items with session continuity, message and autonomous turns (`blast bb msg` & `#item-dock` Task Composer), typed worker `form` templates + `staged` / `next` edges, `parent` / `yield` items, unified Main Timeline `StoryBlock` ↔ `ItemView` Subthread (`work-item-ui-unification.md`), and the drained `ChangesCard`.
 > **Everything in this document is newly introduced from the `cc-tasks/t8` review.**
 
 ---
@@ -55,7 +55,7 @@ Implementation plan: [branch-routing-and-waterfall-plan.md](branch-routing-and-w
 | `blast bb declare "Title" [--goal ...]` | `{"run": "draft"}` | Nothing runs while in `draft` (zero `draft` vs `auto` contradiction). |
 | `blast bb declare ... --running` *(alias `--auto`)* | `{"run": "running"}` | Starts immediately with `director` defaulting to `"planner"`. |
 | `blast set <task> --run running` / `▶ Start` | `{"run": "running"}` | Starts task; if 0 items and `director != "none"`, `on_idle(start)` wakes Planner and keeps routing subsequent steps. |
-| `blast bb msg <task> "..."` / Task Composer | `{"run": "running"}` on a `draft` | Transitions `draft → running`; on a draft or running task it also promotes `director: "none"` to `"planner"` in the same write. Ensures `ITEM(key="planner")`, and appends `HUMAN_REPLY`. |
+| `blast bb msg <task> "..."` / Task Composer | `{"run": "running"}` on a `draft` | Transitions `draft → running`; on a draft or running task it also promotes `director: "none"` to `"planner"` in the same write. Appends a top-level director ITEM with `why.kind = "message"` and the next numbered key. |
 | `blast bb add --new "Title" --role R [--running]` | `{"run": "draft" \| "running", "director": "none"}` | Standalone 1-form task (`--auto` accepted as CLI alias for `--running`): item defaults to `next: "done"`, `director` is `"none"`. Runs 1 worker with `0` Planner items and `$0.00` Planner spend (`N = 0` clean). |
 | `blast set <task> --director none` | `{"director": "none"}` | Person-directed override: ready worker forms and deterministic `next` chains run under `running`, then park at `Wait` without waking a director. |
 
@@ -131,9 +131,8 @@ While sibling threads remain active, `_check_director_report` permits a summary-
 
 **[DONE]**
 
-1. **Planner `REPORT` visibility on Main Timeline (`board.js:445`):**
-   - **Visible (`logic: false`):** replies to `HUMAN_REPLY`, `--close` reports, `blast bb ask` cards, and `WAKE` turns that post a standalone synthesis/hold `REPORT` with **no** item plumbing (`spawned.length === 0` and no `RETRY`/`DROP`).
-   - **Folded as `.is-logic` (`logic: true`, toggleable via `P`):** mechanical `WAKE` turns that dispatched, retried, or dropped items (`spawned.length > 0` or `RETRY`/`DROP` without `--close`), since the thread cards already reflect those updates.
+1. **Planner reports on the main timeline**
+   Each top-level director turn owns one visible item card, including a turn that dispatched, retried or dropped work. A closing turn owns the result. See [the unified view](work-item-ui-unification.md).
 2. **Right Timeline & CLI `blast bb show` (`parent` parity):**
    - Right Timeline (`nestRows`) already indents `parent` threads with collapsible `▾`/`▸` toggles; extend `rowVerdict` to include `recommendation` (`proceed` / `rework` / `stop`) alongside `verdict` (`pass` / `fail`).
    - CLI `blast bb show` (`_items_block`) orders items topologically and indents `parent` children (`  ↳ `) directly under their parent item, and checks `is_directed_task(t)` (matching `models.js:planNext`) before saying the Planner runs next.

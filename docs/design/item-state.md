@@ -113,7 +113,7 @@ They do take event numbers: the events after an item write are numbered past its
 | `comment_seen` | the last comment a comment turn has answered | comment turn start: `comment`; REPORT, a comment RETRY, any RETRY of a `human` item (null) |
 | `comment_run` | AGENT_STARTED id of the open comment turn, or null | comment turn start; its finish (null) |
 | `comment_failed` | the failed comment turn's AGENT_FINISHED id, or null | a comment turn that fails; one that ends ok, a comment RETRY (null) |
-| `yields` | int: YIELDs of the item (a director's turn budget) | YIELD (+1); WAKE and the finish of a run a director's reply is queued on (null) |
+| `yields` | int: YIELDs of the item (a director's turn budget) | YIELD (+1). Legacy WAKE and the finish of a run a director's reply is queued on (null) |
 | `yielding` | the YIELD no run has resumed from yet, or null | YIELD; the next non-comment run start, a REPORT or BLOCKED not of a run a reply is queued on, WAKE, DROP (null) |
 
 `state` is one function of the other fields (`items.stored_state`), first match wins: `done` (`result`; a
@@ -175,7 +175,7 @@ write path. A write that the table refuses raises `ItemRejected`, as the guards 
 | reply (`reject`) | a `human` item | nothing: the BLOCKED written with it moves the item |
 | RETRY | `blocked` | `state: open`, `block: null`, `attempts: 0`; `reply` stays; a `human` item: `comment_seen: null` |
 | RETRY (`comment`) | waits for a person, no comment turn running | `comment_seen: null`, `comment_failed: null` |
-| WAKE (a director) | any | `result` / `reply` / `yields` / `yielding: null`, `attempts: 0`, `wake`, `final` |
+| WAKE (legacy singleton only) | any | `result` / `reply` / `yields` / `yielding: null`, `attempts: 0`, `wake`, `final` |
 | DROP | any but `done`, `dropped` | `state: dropped`, `yielding: null`; nothing moves it afterwards |
 | run dropped / dead (scheduler) | `running` | as run finish with outcome `dropped` |
 

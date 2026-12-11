@@ -45,7 +45,7 @@ See git history before the `work-items` merge.
 
 An item has a task-local key, role, parent and dependencies. A role-less container groups a branch. An item record declares work, and `ITEM_UPDATED` carries changes to its stored fields. A ready item is eligible for admission. See [Item state](item-state.md#item-fields) for field ownership and [Work-item forms](work-item-forms.md) for how reports route work.
 
-An ITEM declares a Markdown `input_prompt`, optional `input_form` and `output_form` sections, and typed `refs`. The first nonempty prompt line supplies the headline. Creator values stay locked. The executor supplies the output, including when a person answers a card. Task metadata retains its own title, goal and constraints. The reader folds old item declarations and flat forms in memory. A new task message still goes to the persistent director described in [Interactive planner](interactive-planner.md).
+An ITEM declares a Markdown `input_prompt`, optional `input_form` and `output_form` sections, and typed `refs`. The first nonempty prompt line supplies the headline. Creator values stay locked. The executor supplies the output, including when a person answers a card. Task metadata retains its own title, goal and constraints. The reader folds old item declarations and flat forms in memory. Each task message or autonomous wake creates a distinct top-level director item as described in [Interactive planner](interactive-planner.md).
 
 ## Board records
 
@@ -69,7 +69,7 @@ The scheduler scans runnable tasks and dispatches ready items through the admiss
 
 **[DONE]**
 
-见 [持续 director、on_idle 和分支唤醒](interactive-planner.md)。
+见 [每轮独立的 director、on_idle 和分支唤醒](interactive-planner.md)。
 
 ## People
 
@@ -81,7 +81,7 @@ The scheduler scans runnable tasks and dispatches ready items through the admiss
 
 **[DONE]**
 
-见 [持续 director 项及其消息、唤醒和结项](interactive-planner.md)。
+见 [每轮独立的 director 项及其消息、唤醒和结项](interactive-planner.md)。
 
 ## Flows
 
@@ -120,7 +120,7 @@ resolved; the rest can wait.
 | # | Issue | Blocks | What to do |
 |---|---|---|---|
 | 1 | `running` is not board state. It comes from `active_runs` with `pid_alive`, which only works on the scheduler's machine. | independent workers | Now: `ready` and `idle` take the set of running keys as an argument and read nothing else outside the board. Later a `CLAIM` lease supplies that set. |
-| 2 | A `close` while other items run. | — | Resolved: only the task handler adds a director, only on idle, so nothing else runs when a director closes. |
+| 2 | A `close` while other items run. | — | Ordinary director closure waits for queued instructions. A mandatory budget close records cancellations. |
 | 3 | Keys have no reserved separator for a task. | cross-task `after` | Now: `add` rejects `:` in keys, so `task:key` stays free. |
 | 4 | "Agents never call `add`": output is only accepted in the REPORT that ends the run. | mid-run publishing | Later: relax the rule. `add` already validates, so it is a new caller, not a new path. |
 | 5 | The task handler fires only on idle; nothing reacts to a single record. | event-driven work | Later: triggers. They call `add` and need no change here. |
@@ -134,7 +134,7 @@ Rules that keep the swarm possible while building work items:
 - `ready`, `idle`, `why_idle` and the gates read only their arguments. Process state (`Slots`,
   PID checks) stays in the scheduler.
 - `add` is the only way to create items, whoever calls it.
-- Only the task handler adds director items.
+- Task messages and harness wakes create top-level director items under the task lock.
 - Runs are keyed by item key, so a claim can attach to an item later without a schema change.
 
 ## No job database

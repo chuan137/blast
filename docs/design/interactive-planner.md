@@ -62,7 +62,7 @@ Ordinary director closure is refused under the write lock while accepted instruc
 
 `on_idle` runs only when the whole task is idle, so a slow item or an open approval card on one thread must not stall routing on another. While the task is **not** idle, the scheduler also calls `on_route_stop(state)`:
 
-- An **unseen route stop** is a worker item whose `parent` is `None` or an `open` `role: None` thread root, whose latest terminal `REPORT` / `BLOCKED` lands after the director's latest non-comment `AGENT_STARTED`, and which is `blocked`, a failed review (`challenges`), a dead end (prefilled `next` resolved empty), or `done` with empty `next_chosen` and no item waiting on it (`after`).
+- An **unseen route stop** is a worker item whose `parent` is `None` or an `open` `role: None` thread root, whose latest terminal `REPORT` / `BLOCKED` lands after the start of the director's latest successful non-comment run, and which is `blocked`, a failed review (`challenges`), a dead end (prefilled `next` resolved empty), or `done` with empty `next_chosen` and no item waiting on it (`after`).
 - When the task `is_directed_task`, the director is not active, `not over_budget`, and `consecutive_auto_wakes < max_directors`, it returns `Wake(role, why.kind="route_stop", basis_id=<latest stop record>)`. Stops the director has already seen never re-wake it.
 
 #### Thread roots (`role: None`): close and reopen (`items.ready_containers`, `validate_add`)

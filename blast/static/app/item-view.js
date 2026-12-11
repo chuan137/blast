@@ -359,6 +359,8 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
   const st = item.state === 'done' ? 'done' : root ? threadStoryState(task, item) : storyState(item);
   const tone = STATE_TONE[st] || '';
   const inp = itemIO(item);
+  const questions = !item.parent && isDirector(item.role, task)
+    ? itemsOf(task).filter(it => it.parent === item.key && it.role === 'human') : [];
   const card = thread.card || {};
   const asker = human ? askerOf(task, item) : null;
   const by = root ? '' : item.role;
@@ -382,6 +384,9 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
     title: take ? { html: take.titleHtml } : { text: inp.headline },
     body: html`<${MessageSource} source=${messageSource(task, item)} ctx=${ctx} /><${InputPrompt} io=${inp} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
       <${InputForm} io=${inp} ctx=${ctx} />
+      ${questions.map(q => html`<div key=${q.key} class="msg-muted">
+        <a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(q.key)}>${itemHeadline(q)}</a> · ${q.output?.title || q.result || (q.waits_for === 'answer' ? 'Waiting for your answer' : q.state)}
+      </div>`)}
       ${root ? html`<${ThreadOutcome} item=${item} take=${take} st=${st} ctx=${ctx} />` : null}
       ${!root && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
       ${onShowCard ? html`<div class="msg-out is-discussing"><span class="msg-muted">Discussing in thread…</span> <button type="button" class="msg-sys-btn" data-act="show-card" onClick=${onShowCard}>Show question card</button></div>` : null}`,
