@@ -9,7 +9,7 @@ why:
   guidance: A worker yielded to you for design guidance (below) and waits, keeping its session.
 report:
   start: >-
-    Plan the work as form items (`title`, `goal`, `constraints`, `role`, `next`, `staged` where needed). End with one
+    Plan the work as form items (`input_prompt`, `role`, `next`, `staged` where needed). End with one
     REPORT: `blast bb report --summary "..." --items '[...]'`, or `--close RESOLVED|ABANDONED` if there is nothing to do.
   drained: >-
     Judge the reports against the task's goal. End with one REPORT: `--close RESOLVED` when the goal is met, `--items`

@@ -420,7 +420,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         text = summary_title((rec or {}).get("summary"))
         points = summary_points((rec or {}).get("summary"))
-        out.append({"key": key, "title": it.title, "goal": it.goal, "constraints": list(it.constraints),
+        out.append({"key": key, "title": it.title, "goal": it.input_prompt, "constraints": [],
                     "refs": [dict(r) for r in it.refs], **({"why": dict(it.why)} if it.why else {}),
                     "role": it.role, "model": it.model, "after": list(it.after),
                     "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "by": it.by, "under": it.under,

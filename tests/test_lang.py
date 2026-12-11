@@ -50,6 +50,8 @@ def test_a_form_without_output_lang_still_validates():
 
 
 def _input(work, name):
+    if "input_form" in work:
+        return work["input_form"]["values"].get(name)
     return next((f["value"] for f in work["form_inputs"] if f["name"] == name), None)
 
 
@@ -147,10 +149,10 @@ def _work(tmp_path, role, key, item_lang, proj_lang, **add):
 
 
 def _check_blocks(work, p, lang):
-    assert _input(work, "lang") == lang and "lang" not in [f["name"] for f in work["form_outputs"]]
+    assert _input(work, "lang") == lang and "lang" not in [f["name"] for f in work["output_form"]["fields"]]
     assert f"Form inputs (locked):\n- lang: {lang} — Language" in p
     assert "含义：Required language" in p
-    assert "<form_outputs>" in p and "`output_lang` (text, required, matches `lang`)" in p
+    assert "<output_form>" in p and "`output_lang` (text, required, matches `lang`)" in p
     assert "<language>" not in p and "<own_form>" not in p and "`lang` (text" not in p
 
 
@@ -192,8 +194,8 @@ def test_comment_turn_inherits_the_asking_items_lang(tmp_path):
     work = _comment(tmp_path, "en")
     assert _input(work, "lang") == "en"
     p = comment_prompt(_ctx(tmp_path, work, EXPLORER, "h"))
-    assert "<form_inputs>" in p and "- lang: en — " in p and "lang: zh" not in p and "<language>" not in p
-    assert "<form_inputs>" not in comment_prompt(_ctx(tmp_path, work, EXPLORER, "h", resume=True))
+    assert "<input_form>" in p and "- lang: en — " in p and "lang: zh" not in p and "<language>" not in p
+    assert "<input_form>" not in comment_prompt(_ctx(tmp_path, work, EXPLORER, "h", resume=True))
 
 
 def test_comment_turn_without_an_asker_falls_back_to_the_default(tmp_path):
@@ -214,7 +216,7 @@ def test_planner_board_rules_summarise_the_shared_fields(tmp_path):
 def test_protocols_hold_one_generic_form_rule():
     from blast.agents.prompting import read_prompt
     protocol, worker = read_prompt("PROTOCOL.md"), read_prompt("WORKER.md")
-    assert "<form_inputs>" in protocol and "<form_outputs>" in protocol
+    assert "<input_form>" in protocol and "<output_form>" in protocol
     for text in (protocol, worker):
         assert "Language" not in text and "`lang`" not in text
 

@@ -20,7 +20,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb reply    [TASK] [KEY] --summary TITLE [--point ...]  reply to an item (discuss one that waits for you;
                                                            otherwise unblock, follow up; --mode reject
                                                            refuses it, so it becomes blocked)
-    blast bb add      [TASK] TITLE --role R [--goal ...] [--constraint ...] [--ref REF] [--key K] [--after K,..]
+    blast bb add      [TASK] (TITLE | --input-prompt TEXT) --role R [--input-form JSON] [--output-form JSON] [--ref REF] [--key K] [--after K,..]
     blast bb drop     [TASK] KEY.. --summary TITLE [--point ..]  cancel items and their dependants
     blast bb retry    [TASK] KEY [--note TEXT]             run a blocked item again
     blast bb check    TASK/KEY FIELD[=VALUE]..             tick a checklist; the last required field reports it

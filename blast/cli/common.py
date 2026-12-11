@@ -14,7 +14,7 @@ from ..core import (
     normalize_tags,
 )
 from ..core.common import (
-    TITLE_MAX_CHARS, parse_ref, split_summary, summary_of, task_label,
+    parse_ref, split_summary, summary_of, task_label,
     validate_summary,
 )
 from ..core.runs import RUN_ID_ENV
@@ -118,19 +118,6 @@ def _refs(eng: Optional[BlastEngine], values: Optional[List[str]]) -> List[Dict[
                 except ValueError as e:
                     raise CliError(f"--ref: {e}")
     return out
-
-
-def _title_goal(text: str) -> tuple:
-    """(title, goal) of free text a person typed as one thing (a question): text that fits a title is the
-    title alone; else the title is its first line, cut at a sentence or a word, and the goal the whole text."""
-    text = (text or "").strip()
-    if "\n" not in text and len(text) <= TITLE_MAX_CHARS:
-        return text, ""
-    first = text.splitlines()[0].strip()
-    if len(first) > TITLE_MAX_CHARS:
-        m = re.search(r"[.!?](?=\s)", first[:TITLE_MAX_CHARS])
-        first = first[:m.end()] if m and m.start() >= 16 else first[:TITLE_MAX_CHARS - 1].rsplit(" ", 1)[0] + "…"
-    return first, text
 
 
 def _author(args: argparse.Namespace, default: Optional[str] = None) -> str:

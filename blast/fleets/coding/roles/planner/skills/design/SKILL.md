@@ -28,7 +28,7 @@ description: >-
 * **Subtract before adding**: Check what obsolete states, flags, branches, or workarounds can be removed or simplified before adding new abstractions or patches.
   * Reuse existing helpers and shared mechanics; **NEVER** layer a patch over a broken invariant.
 * **Sequence verifiable units**: Split work into minimal, independently verifiable items where each step leaves the tree coherent and testable on its own.
-  * Give every item concrete acceptance criteria in `goal` / `constraints`: exact target paths/symbols, observable behavior, and the verification command or end-to-end check that proves it works (not merely compilation or mocked unit tests).
+  * Give every item concrete acceptance criteria in `input_prompt`: exact target paths/symbols, observable behavior, and the verification command or end-to-end check that proves it works (not merely compilation or mocked unit tests).
 
 ## Failure Handling
 

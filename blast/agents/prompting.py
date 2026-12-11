@@ -158,7 +158,7 @@ def comment_prompt(ctx: RunContext) -> str:
             lines += [f"Attached to it: `{r['value']}`, read it with `blast bb ref {r['value']}`."
                       for r in work.get("under_refs") or () if isinstance(r, Mapping) and r.get("value")]
         blocks.append(xml_section("thread_context", lines, untrusted=True, item=key))
-        blocks += _untrusted(("form_inputs", form_input_lines(work.get("form_inputs"))))
+        blocks += _untrusted(("input_form", form_input_lines(work.get("form_inputs"))))
     unanswered = list(reply.get("earlier") or []) + [reply]
     lines = ["New comment:" if len(unanswered) == 1 else "New comments, oldest first:"]
     for c in unanswered:
@@ -190,7 +190,7 @@ def task_lines(task_id: str, task: Mapping[str, Any]) -> List[str]:
 
 
 def declaration_lines(goal: Any, constraints: Any, refs: Any) -> List[str]:
-    """The declaration a task and an item share (docs/design/work-item-forms.md §4): ``Goal:``,
+    """The task declaration (docs/design/work-item-forms.md §4): ``Goal:``,
     ``Constraints:`` and ``Refs:``, each only when set."""
     out: List[str] = []
     if str(goal or "").strip():
@@ -198,10 +198,14 @@ def declaration_lines(goal: Any, constraints: Any, refs: Any) -> List[str]:
     cons = [c for c in thaw(constraints) or [] if str(c).strip()]
     if cons:
         out += ["Constraints:"] + [f"- {c}" for c in cons]
+    return out + ref_lines(refs)
+
+
+def ref_lines(refs: Any) -> List[str]:
     refs = [r for r in thaw(refs) or [] if isinstance(r, Mapping)]
-    if refs:
-        out += ["Refs (`blast bb ref <value>` reads a record, task or file):"] + [f"- {ref_text(r)}" for r in refs]
-    return out
+    if not refs:
+        return []
+    return ["Refs (`blast bb ref <value>` reads a record, task or file):"] + [f"- {ref_text(r)}" for r in refs]
 
 
 def _report_head(a: Mapping[str, Any]) -> str:
@@ -327,14 +331,13 @@ def reply_lines(reply: Any, resumed: bool) -> List[str]:
 
 def yield_lines(yielded: Mapping[str, Any], resumed: bool, info: Optional[Mapping[str, Any]] = None) -> List[str]:
     """The return of a ``yield`` (``core.items.yield_return``), by child key, each ``{summary, refs, form}``
-    under the child's title (``info``: ``_yield_info``). Fresh, each child also carries its goal and choices."""
+    under the child headline. Fresh runs get full prompts and choices."""
     yielded, info = thaw(yielded) or {}, thaw(info) or {}
     children, shown = info.get("children") or {}, {}
     for key, result in yielded.items():
         child = children.get(key) or {}
-        head = {"title": child["title"]} if child.get("title") else {}
-        if not resumed:
-            head.update({k: child[k] for k in ("goal", "choices") if child.get(k)})
+        fields = ("title",) if resumed else ("input_prompt", "choices")
+        head = {k: child[k] for k in fields if child.get(k)}
         shown[key] = {**head, **result}
     yid = f" ({info['id']})" if info.get("id") else ""
     out = [f"Your yield{yid} is done. Results by child key:" if resumed else
@@ -362,11 +365,21 @@ def form_input_lines(inputs: Any) -> List[str]:
 
 
 def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[str], List[str]]:
-    """``<form_inputs>`` and ``<form_outputs>`` of a run's first prompt, each [] when empty."""
-    outputs = form_output_lines(work.get("form_outputs"), work.get("next"), document)
+    """Keep instructions, supplied values and the executable report contract distinct."""
+    prompt = work.get("input_prompt") or work.get("title")
+    inputs = thaw(work.get("input_form")) or {}
+    values = inputs.get("values", {})
+    locked = form_input_lines([{**field, "value": values[field["name"]]} for field in inputs.get("fields", ())
+                               if values.get(field["name"]) not in (None, "", [])])
+    refs = ref_lines(work.get("refs"))
+    # The run-specific output selection excludes disabled delegates.
+    fields = [f for f in (work.get("output_form") or {}).get("fields", ())
+              if f.get("type") != "role" or values.get(f["name"])]
+    outputs = form_output_lines(fields, work.get("next"), document)
     descriptions = [f"- {name}: {text}" for name, text in (work.get("field_descriptions") or {}).items()]
-    return (_untrusted(("field_descriptions", descriptions), ("form_inputs", form_input_lines(work.get("form_inputs")))),
-            [xml_section("form_outputs", outputs)] if outputs else [])
+    return (_untrusted(("input_prompt", [prompt] if prompt else []), ("field_descriptions", descriptions),
+                       ("input_form", locked + refs)),
+            [xml_section("output_form", outputs, untrusted=True)] if outputs else [])
 
 
 def before_lines(before: Any) -> List[str]:
@@ -411,10 +424,8 @@ def worker_prompt(ctx: RunContext) -> str:
         cont = _continuation_blocks(work, handoff=handoff)
         if cont:
             return "\n\n".join(cont)
-    decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
     inputs, outputs = _form_blocks(work)
-    blocks = _untrusted(("task_context", task_lines(ctx.task, work.get("task") or {})),
-                        ("item_declaration", ["This item:"] + decl if decl else []))
+    blocks = _untrusted(("task_context", task_lines(ctx.task, work.get("task") or {})))
     blocks += inputs + _untrusted(("upstream_reports", after_lines(work.get("after"))),
                                   ("before_reports", before_lines(work.get("before")) if work.get("before") else []))
     blocks += outputs + _untrusted(("retry_guidance", retry_lines(work.get("retry_note"))),
@@ -423,7 +434,7 @@ def worker_prompt(ctx: RunContext) -> str:
                                    ("person_reply", reply_lines(work.get("reply"), False)),
                                    ("yield_return", yield_lines(yielded, False, work.get("yield_info")) if yielded is not None else []))
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
-                                              title=work.get("title") or "", details="\n\n".join(blocks))
+                                              details="\n\n".join(blocks))
 
 
 def material_lines(materials: Any) -> List[str]:
@@ -546,7 +557,7 @@ def director_prompt(ctx: RunContext) -> str:
 
 
 __all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "form_input_lines", "form_output_lines",
-           "declaration_lines", "decision_materials", "material_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_text",
+           "declaration_lines", "decision_materials", "material_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_lines", "ref_text",
            "summary_lines", "doc_example", "value_text",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",
            "task_lines", "task_total", "thaw", "total_line", "worker_prompt", "worker_system", "xml_section"]

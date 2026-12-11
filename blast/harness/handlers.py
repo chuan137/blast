@@ -246,7 +246,7 @@ def unobserved_guides(task: Mapping[str, Any], role: str, *,
             continue
         it = items.get(r.get("key")) or {}
         if it.get("role") == role and is_guide_item(items, it, director_roles) and stored_state(it) == OPEN:
-            out.append({"key": it["key"], "parent": it.get("parent"), "title": it.get("title") or ""})
+            out.append({"key": it["key"], "parent": it.get("parent"), "title": Item.from_record(it).title})
     return out
 
 

@@ -426,13 +426,15 @@ def test_a_waiting_writer_keeps_buddy_off_also_when_paused(setup, state):
     eng, _, repo, project, fake, runner = setup
     wt = _worktree_task(eng, repo)
     run = _started(eng, "t2", wt)
-    eng.yield_items("t2", "w", [{"key": "w/sub", "title": "s", "role": "reviewer", "goal": "g", "parent": "w"}],
-                    roles=_roles(), author="claude-implementer", summary="needs a review")
+    eng.yield_items("t2", "w", [{"key": "w/sub", "input_prompt": "Inspect the change", "role": "explorer", "parent": "w"}],
+                    roles=_roles(), author="claude-implementer", summary="needs investigation")
     eng.finish_run("t2", run["id"], "ok")
     from blast.dashboard import task_config
     if state == "paused":
         task_config(project, "t2", state="start")
         task_config(project, "t2", state="pause")
+    from blast.core.items import item_state
+    assert item_state(eng.get_blackboard_state("t2"), "w") == "waiting"
     with runner.doc_writes(project, "t2", wt, maintain=True) as allowed:
         assert not allowed
     runner.chat(project, "t2", "?")

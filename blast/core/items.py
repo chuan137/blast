@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Mapp
 
 from .common import (
     AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED, summary_points, summary_text, summary_title,
-    item_headline, legacy_item_prompt, validate_constraints, validate_goal, validate_refs, validate_title,
+    item_headline, legacy_item_prompt, validate_input_prompt, validate_refs,
 )
 from .forms import (
     ARTIFACT_REF_RE, ROLE, Field, FormRejected, FormSpec, apply_form_defaults, check_reserved,
@@ -55,10 +55,10 @@ class ItemRejected(ValueError):
 
 
 @dataclass(frozen=True)
-class Item:
-    """One unit of work on a task, as stored in an ITEM message."""
+class _ItemFields:
+    """Canonical declaration shared by the constructor and dataclasses.replace."""
     key: str
-    title: str
+    input_prompt: str
     role: Optional[str]
     model: Optional[str] = None
     after: Tuple[str, ...] = ()
@@ -71,36 +71,53 @@ class Item:
     next: Any = None
     template: Optional[str] = None
     template_diff: Optional[Dict[str, Any]] = None
-    form: Optional[Dict[str, Any]] = None
+    input_form: Optional[Dict[str, Any]] = None
+    output_form: Optional[Dict[str, Any]] = None
     staged: bool = False
-    goal: str = ""
-    constraints: Tuple[str, ...] = ()
     refs: Tuple[Dict[str, str], ...] = field(default=(), compare=False)
     why: Optional[Dict[str, Any]] = field(default=None, compare=False)
 
-    @property
-    def input_prompt(self) -> str:
-        return legacy_item_prompt(self.title, self.goal, self.constraints)
+
+class Item(_ItemFields):
+    """One canonical work item. Legacy constructor and log inputs are folded only at this boundary."""
+    def __init__(self, key: str, title: Optional[str] = None, role: Optional[str] = None, *,
+                 input_prompt: Optional[str] = None, goal: str = "", constraints: Sequence[str] = (),
+                 form: Optional[Dict[str, Any]] = None, input_form: Optional[Dict[str, Any]] = None,
+                 output_form: Optional[Dict[str, Any]] = None, **fields: Any):
+        if title is not None or goal or constraints:
+            if not isinstance(title or "", str) or not isinstance(goal, str):
+                raise ItemRejected(f"item {key!r}: title and goal must be text")
+            legacy = legacy_item_prompt(title or "", goal, constraints)
+            if input_prompt is not None and input_prompt != legacy:
+                raise ItemRejected(f"item {key!r}: input_prompt conflicts with title, goal or constraints")
+            input_prompt = legacy
+        if form is not None:
+            split = FormSpec.parse(fields.get("template"), fields.get("template_diff"), form, role=role).split()
+            if (input_form is not None or output_form is not None) and (
+                FormSpec.combine(input_form, output_form) != FormSpec.combine(*split)
+            ):
+                raise ItemRejected(f"item {key!r}: form conflicts with input_form or output_form")
+            input_form, output_form = split
+        super().__init__(key=key, role=role, input_prompt=input_prompt or "",
+                         input_form=input_form, output_form=output_form, **fields)
 
     @property
-    def input_form(self):
-        return _spec(self).split()[0]
+    def title(self) -> str:
+        return item_headline(self.input_prompt, self.key)
 
     @property
-    def output_form(self):
-        return _spec(self).split()[1]
+    def form(self) -> Optional[Dict[str, Any]]:
+        return FormSpec.combine(self.input_form, self.output_form)
+
+    def with_form(self, form: Dict[str, Any]) -> "Item":
+        return replace(self, input_form=None, output_form=None, form=form)
 
     @classmethod
     def from_record(cls, rec: Mapping[str, Any]) -> "Item":
-        # Keep legacy writes until all consumers accept split forms.
-        if "input_prompt" in rec:
-            prompt = rec["input_prompt"]
-            title = item_headline(prompt, rec["key"])
-            rec = {**rec, "title": title, "goal": prompt[len(title):].strip() if prompt.startswith(title) else prompt,
-                   "form": FormSpec.combine(rec.get("input_form"), rec.get("output_form"))}
         mx = rec.get("max_attempts")
         return cls(
-            key=rec.get("key"), title=rec.get("title") or "", role=rec.get("role"), model=rec.get("model"),
+            key=rec.get("key"), title=rec.get("title"), role=rec.get("role"), model=rec.get("model"),
+            input_prompt=rec.get("input_prompt"), input_form=rec.get("input_form"), output_form=rec.get("output_form"),
             after=tuple(rec.get("after") or ()), max_attempts=DEFAULT_MAX_ATTEMPTS if mx is None else mx,
             final=bool(rec.get("final")), group=rec.get("group"), by=rec.get("by") or None,
             under=rec.get("under") or None, parent=rec.get("parent") or None, next=rec.get("next"),
@@ -112,16 +129,14 @@ class Item:
 
     def to_fields(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {
-            "key": self.key, "title": self.title, "role": self.role, "model": self.model,
+            "key": self.key, "input_prompt": self.input_prompt, "role": self.role, "model": self.model,
             "after": list(self.after), "max_attempts": self.max_attempts, "final": self.final, "group": self.group,
         }
-        if self.constraints:
-            out["constraints"] = list(self.constraints)
         if self.refs:
             out["refs"] = [dict(r) for r in self.refs]
         if self.why:
             out["why"] = dict(self.why)
-        for name in ("goal", "by", "under", "parent", "next", "template", "template_diff", "form"):
+        for name in ("by", "under", "parent", "next", "template", "template_diff", "input_form", "output_form"):
             val = getattr(self, name)
             if val not in (None, "", {}):
                 out[name] = val
@@ -289,7 +304,8 @@ def items_of(entries: Entries) -> Dict[str, Item]:
             if key not in out:
                 out[key] = Item.from_record(rec)
             elif rec.get("revises"):
-                out[key] = replace(out[key], form=rec.get("form"))
+                revision = Item.from_record(rec)
+                out[key] = replace(out[key], input_form=revision.input_form, output_form=revision.output_form)
     return out
 
 def _rfind(entries: Entries, pred: Callable[[Mapping[str, Any]], bool]) -> int:
@@ -428,7 +444,7 @@ def comment_work(task: Mapping[str, Any], key: str, templates: Optional[Mapping[
     return {
         "report": report.get("id"), "report_refs": list(report.get("refs") or ()),
         "kind": COMMENT, "item": key, "root": waits_how(folded(task).get(key) or {}),
-        "title": it.title, "question": it.title, "by": by,
+        "title": it.title, "question": it.input_prompt, "by": by,
         "under": it.under, "under_refs": list(under.get("refs") or ()),
         "reply": open_comment(entries, key),
         "form_inputs": _comment_inputs((it, items.get(by) if by else None), templates, shared_fields, form_defaults),
@@ -475,7 +491,8 @@ def _fold_into(items: Dict[str, ItemFields], rec: Mapping[str, Any],
         if rec["key"] not in items:
             items[rec["key"]] = Item.from_record(rec).to_fields()
         elif rec.get("revises"):
-            items[rec["key"]]["form"] = rec.get("form")
+            revision = Item.from_record(rec)
+            items[rec["key"]].update(input_form=revision.input_form, output_form=revision.output_form)
     elif act == ITEM_UPDATED and rec.get("item") in items and isinstance(rec.get("changes"), dict):
         changes = rec["changes"]
         if causes is not None and "yielding" not in changes:
@@ -1070,6 +1087,35 @@ def _safe_schema(item: Item, templates: Optional[Mapping[str, Any]] = None,
     except (ItemRejected, ValueError):
         return ()
 
+def project_output(report: Optional[Mapping[str, Any]], git: Any, declined: bool) -> Dict[str, Any]:
+    """Output envelope for the selected report or block, separate from its form values."""
+    rec = report or {}
+    return {"title": summary_title(rec.get("summary")) or None, "points": summary_points(rec.get("summary")),
+            "refs": rec.get("refs") or [], "git": git, "declined": bool(declined or rec.get("declined")),
+            "items": rec.get("items") or [], "close": rec.get("close")}
+
+
+def project_forms(schema: Sequence[Field], values: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Project creator configuration and executor results without echoing inputs from old reports."""
+    from .delegation import field_role
+    inputs: Dict[str, Any] = {"fields": [], "values": {}}
+    outputs: Dict[str, Any] = {"fields": [], "values": dict(values or {})}
+    for f in schema:
+        definition = {**f.to_dict(), "fill": f.fill}
+        if f.fill == "input":
+            inputs["fields"].append({**definition, "locked": True})
+            if f.value is not None:
+                inputs["values"][f.name] = f.value
+            outputs["values"].pop(f.name, None)
+        else:
+            outputs["fields"].append(definition)
+            if f.type == ROLE:
+                inputs["values"][f.name] = field_role(f)
+            elif f.value is not None:
+                outputs["values"].setdefault(f.name, f.value)
+    return {"input_form": inputs, "output_form": outputs}
+
+
 def approval_values(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
     return next(({f.name: "yes"} for f in _safe_schema(item, templates) if f.type == "choice" and "yes" in f.options), None)
 
@@ -1090,10 +1136,8 @@ def report_schema(item: Item, templates: Optional[Mapping[str, Any]] = None,
 def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None,
               form_defaults: Optional[Mapping[str, Any]] = None) -> Item:
     """Validate and bind ``item``'s form/template according to its role."""
-    if item.form is not None and not isinstance(item.form, Mapping):
-        raise ItemRejected(f"item {item.key!r}: form must be an object, got {type(item.form).__name__}")
-    spec = _spec(item)
     try:
+        spec = _spec(item)
         check_reserved(spec.reserved_names())
         if spec.conflicts:
             raise ValueError("form.fields is a whole schema; it takes no template or template_diff")
@@ -1117,7 +1161,7 @@ def bind_form(item: Item, templates: Optional[Mapping[str, Any]] = None,
         return bound
     taken = {f.name: f.value for old, f in zip(schema, with_form_defaults(bound.key, schema, form_defaults))
              if f.value != old.value}
-    return replace(bound, form=_spec(bound).with_values(taken)) if taken else bound
+    return bound.with_form(_spec(bound).with_values(taken)) if taken else bound
 
 def depth_of(parents: Mapping[str, Optional[str]], key: str) -> int:
     n, seen = 1, {key}
@@ -1228,9 +1272,7 @@ def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool, g
     if it.key in it.after:
         raise ItemRejected(f"item {it.key!r} waits for itself")
     try:
-        validate_title(it.title, "the item title")
-        validate_goal(it.goal)
-        validate_constraints(it.constraints)
+        validate_input_prompt(it.input_prompt)
         validate_refs(it.refs)
     except ValueError as e:
         raise ItemRejected(f"item {it.key!r}: {e}")
@@ -1347,7 +1389,7 @@ def _yield_info(task: Mapping[str, Any], key: str, yielded: Mapping[str, Any]) -
     items = items_of(entries)
     delegates = {r.get("item") for r in entries if r.get("action") == DELEGATE and r.get("delegated_for")}
     children = {
-        k: {"title": items[k].title, "goal": items[k].goal,
+        k: {"title": items[k].title, "input_prompt": items[k].input_prompt,
             "choices": {f.name: list(f.options) for f in _safe_schema(items[k]) if f.options}}
         for k in yielded if k in items
     }
@@ -1355,15 +1397,6 @@ def _yield_info(task: Mapping[str, Any], key: str, yielded: Mapping[str, Any]) -
         "id": rec.get("id"), "children": children,
         "omitted": any(it.parent == key and k not in yielded and k not in delegates for k, it in items.items()),
     }
-
-def _form_outputs(item: Item, templates: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
-    from .delegation import field_role
-    schema = _safe_schema(item, templates)
-    given = {f["name"] for f in locked_inputs(schema)}
-    return [
-        f.to_dict() for f in schema
-        if f.fill == "output" and not (f.is_locked and f.name in given) and not (f.type == ROLE and not field_role(f))
-    ]
 
 def _reply(task: Mapping[str, Any], key: str, reports: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     from .blackboard import _reply_refs
@@ -1446,7 +1479,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         rec = reports.get(key) if state == "done" else blocks.get(key) if state == "blocked" else None
         git = gits.get(key) if state == "done" else None
         items_summary.append({
-            "key": key, "title": it["title"], "role": it.get("role"), "after": list(it.get("after") or ()),
+            "key": key, "title": item_headline(it["input_prompt"], key), "role": it.get("role"), "after": list(it.get("after") or ()),
             "state": state, "result": headline(rec.get("summary")) if rec else None, **({"git": git} if git else {}),
         })
     reply = _reply(task, item.key, reports)
@@ -1460,11 +1493,11 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         )
         keys = [k for k in dict.fromkeys(keys) if isinstance(k, str) and k != item.key]
         materials = decision_materials(task, keys[-budgets[0]:], gits, read_ref, task_id or task.get("id"), budgets)
-    prefilled = _spec(item).prefilled()
-    schema = with_form_defaults(item.key, _safe_schema(item, templates), form_defaults)
+    schema = _safe_schema(item, templates, form_defaults)
+    prefilled = _spec(item).prefilled() if schema else {}
     return {
-        "kind": "item", "entry": None, "item": item.key, "title": item.title, "goal": item.goal,
-        "constraints": list(item.constraints), "refs": [dict(r) for r in item.refs],
+        "kind": "item", "entry": None, "item": item.key, "title": item.title, "input_prompt": item.input_prompt,
+        **project_forms(schema, woken.get("form_values")), "refs": [dict(r) for r in item.refs],
         "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,
         **({"why": dict(wake)} if wake else {}),
         "after": [report(k) for k in upstream], "before": before,
@@ -1479,9 +1512,8 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
         "total": task_total(gits), "yielded": yielded,
         **({"yield_info": _yield_info(task, item.key, yielded)} if yielded is not None else {}),
-        "reported": item.key in reports, "form_inputs": locked_inputs(_safe_schema(item, templates, form_defaults)),
+        "reported": item.key in reports, "next": item.next,
         "field_descriptions": {f.name: f.instructions(prefilled, form_defaults) for f in schema},
-        "form_outputs": _form_outputs(item, templates), "next": item.next,
     }
 
 def _cut(text: str, limit: int, ref: str) -> str:

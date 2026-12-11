@@ -312,11 +312,14 @@ def _entry_body(e: Dict[str, Any]) -> List[str]:
     out = []
     points = summary_lines(e.get("summary"))[1:]  # the entry line already shows the title
     out += [f"    {p}" for p in points]
-    if e.get("goal") and e.get("action") in ("TASK_CREATED", "ITEM"):
+    if e.get("action") == "ITEM":
+        prompt_lines = Item.from_record(e).input_prompt.strip().splitlines()
+        out += ["    " + line for line in prompt_lines[1:]]
+    if e.get("goal") and e.get("action") == "TASK_CREATED":
         out.append("    goal: " + str(e["goal"]).replace("\n", "\n    "))
     if e.get("data"):
         out.append(f"    data: {json.dumps(e['data'], sort_keys=True)}")
-    if e.get("constraints"):
+    if e.get("constraints") and e.get("action") == "TASK_CREATED":
         out.append(f"    constraints: {'; '.join(e['constraints'])}")
     if e.get("action") == "TASK_CREATED" and e.get("tags"):
         out.append(f"    tags: {', '.join(e['tags'])}")

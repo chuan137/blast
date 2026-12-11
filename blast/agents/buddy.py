@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 from ..core import BlastEngine
 from ..core.common import ITEM_UPDATED, apply_task_changes, iter_board_records, summary_points, summary_title
 from ..core.delegation import run_start
-from ..core.items import (DIRECTOR_ROLES, HUMAN_ROLE, drained_waiting, folded, is_runnable_task,
+from ..core.items import (DIRECTOR_ROLES, HUMAN_ROLE, Item, drained_waiting, folded, is_runnable_task,
                           item_schema, items_of, ready, stored_state)
 from ..core.projects import Project, list_projects, load_project
 from ..core.runs import item_gits
@@ -333,7 +333,7 @@ def _fallback_hint(project: Project, task: str, task_state: Mapping[str, Any]) -
     if task_state.get("run") == RUN_CLOSED:
         return None
     zh = str(project.lang or "").lower().startswith("zh")
-    titles = {i["key"]: i.get("title") for i in task_state.get("items") or ()}
+    titles = {i["key"]: i.get("headline") or i.get("title") for i in task_state.get("items") or ()}
 
     def hint(kind: str, anchor: str, text: str, items: List[str]) -> Dict[str, Any]:
         return {"source": "fallback", "id": f"fallback:{kind}:{task}:{anchor}", "kind": kind, "text": text,
@@ -464,7 +464,7 @@ def _delta_line(r: Mapping[str, Any]) -> Optional[str]:
         return None
     head = " ".join(str(x) for x in (action, r.get("id"), item, f"by {r.get('author')}") if x)
     if action == "ITEM":
-        return f"{head} role={r.get('role')}: {r.get('title')}\n{r.get('goal') or ''}".rstrip()
+        return f"{head} role={r.get('role')}: {Item.from_record(r).input_prompt}"
     lines = [head, *_summary_lines(r.get("summary"))]
     if r.get("form_values") or r.get("form"):
         lines.append("form: " + _json(r.get("form_values") or r.get("form")))
@@ -573,7 +573,7 @@ def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *,
                 raise ValueError(f"unknown item {target.get('item')!r}")
             report = next((r for r in reversed(t["entries"])
                            if r.get("action") in ("REPORT", "BLOCKED") and r.get("item") == it.key), None)
-            lines = [f"The question is about item {it.key}: {it.title}", f"Brief: {_clip(it.goal or '', 1500)}"]
+            lines = [f"The question is about item {it.key}: {it.input_prompt}"]
             if report:
                 lines += ["Report:", *_summary_lines(report.get("summary"))]
             parts.append("\n".join(lines))

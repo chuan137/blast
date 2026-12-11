@@ -597,7 +597,7 @@ def test_end_to_end_custom_role_hook_halt_and_dashboard(tmp_path):
     # item_work exposes custom role's form fields
     comp_item = Item.from_record(next(e for e in state["entries"] if e.get("key") == "comp"))
     work = item_work(comp_item, state, templates=fleet.templates())
-    assert [f["name"] for f in work["form_outputs"]] == ["risk", "notes", "output_lang"]  # ``lang`` is a creator input
+    assert [f["name"] for f in work["output_form"]["fields"]] == ["risk", "notes", "output_lang"]  # ``lang`` is a creator input
 
     # Stop hook enforces custom role's required fields
     env = {"BLAST_HOME": str(tmp_path), "BLAST_PROJECT": "saas", "BLAST_TASK": "t1", "BLAST_ITEM": "comp"}

@@ -1,5 +1,5 @@
 """The generation-2 record schemas (projects-plan.md Phase 3, rows 3.9-3.12; work-item-forms.md §4,
-projects.md §4.8): tasks and items declare title / goal / constraints / refs, an ITEM has no payload and
+projects.md §4.8): tasks retain title / goal / constraints, items declare input_prompt, an ITEM has no payload and
 carries ``why`` only on a director item, message summaries are {title, points}, refs are typed."""
 import io
 
@@ -92,9 +92,9 @@ def test_new_record_needs_a_structured_summary_on_messages_that_say_something():
     assert rec["summary"] == {"title": "Done", "points": []} and rec["refs"] == [{"type": "record", "value": "t1.1"}]
 
 
-# -- the declaration a task and an item share ------------------------------------------------
+# -- legacy declarations ------------------------------------------------
 
-def test_an_item_declares_like_a_task_and_has_no_payload_target_or_summary():
+def test_legacy_item_records_accept_declarations_without_payload_target_or_summary():
     rec = new_record(MSG, "ITEM", "t1.1", "t1", author="a", key="k", title=" Do it ", goal="", constraints=[], refs=[])
     assert rec["title"] == "Do it" and "goal" not in rec and "constraints" not in rec and "refs" not in rec
     for gone in ("payload", "target", "summary"):
@@ -108,7 +108,7 @@ def test_an_item_declares_like_a_task_and_has_no_payload_target_or_summary():
 
 def test_item_fields_carry_why_only_on_a_director_item_and_refs_only_when_set():
     plain = Item("a", "Measure", "explorer", goal="the RSS", constraints=("a number",)).to_fields()
-    assert (plain["title"], plain["goal"], plain["constraints"]) == ("Measure", "the RSS", ["a number"])
+    assert plain["input_prompt"] == "Measure\n\nthe RSS\n\n- a number"
     assert "why" not in plain and "refs" not in plain and "payload" not in plain
     why = {"kind": "start", "blocked": [], "basis_id": "t1#1"}
     director = Item("planner@init", "Plan the task", "planner", why=why,
@@ -207,8 +207,9 @@ def test_items_json_refuses_a_payload_and_takes_the_declaration(run, engine):
                        '"constraints": ["c"], "refs": [{"type": "task", "value": "t2", "relation": "follow-up"}]}]')
     assert code == 0, err
     rec = _last(engine, "ITEM")
-    assert (rec["title"], rec["goal"], rec["constraints"], rec["refs"]) == (
-        "A", "g", ["c"], [{"type": "task", "value": "t2", "relation": "follow-up"}])
+    assert not {"title", "goal", "constraints", "form"}.intersection(rec)
+    assert (rec["input_prompt"], rec["refs"]) == (
+        "A\n\ng\n\n- c", [{"type": "task", "value": "t2", "relation": "follow-up"}])
 
 
 # -- goal and constraints readability checks -------------------------------------------------

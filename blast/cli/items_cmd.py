@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ..core import (
     BlastEngine,
@@ -12,17 +12,17 @@ from ..core import (
 )
 from ..agents.runs import running_keys
 from ..core.common import (
-    validate_constraints, validate_goal, validate_title,
+    item_headline, legacy_item_prompt, validate_constraints, validate_goal, validate_input_prompt, validate_title,
 )
+from ..core.forms import FormSpec
 from ..core.items import (
     in_comment_turn,
-    HUMAN_ROLE,
     ItemRejected,
     items_of,
 )
 
 
-from .common import CliError, _author, _derive_key, _label, _refs, _resolve_task, _split_ids, _summary, _text, _via
+from .common import CliError, _author, _derive_key, _json_arg, _label, _refs, _resolve_task, _split_ids, _summary, _text, _via
 from .report import _add_next_arg, _check_available, _check_worktree_arg, _form_arg, _new_item_fields, _parse_booleans
 from .views import _emit, _item_hint, _on_person, _roles, _task_hint, _waits_for, _wrote, _wrote_item
 
@@ -130,16 +130,53 @@ def _entry_id(tid: str, ref: Optional[str]) -> Optional[str]:
     return ref if "." in ref else f"{tid}.{ref}"
 
 
-def _add_item_dict(args, eng: BlastEngine, key: str, title: str, *, after: List[str],
+def _add_prompt(args, words: List[str]) -> tuple[str, str]:
+    """Normalize once, before allocating a task or item key. Keep the legacy flag bounds."""
+    title = " ".join(words).strip()
+    if args.input_prompt is not None:
+        if title or args.goal is not None or args.constraint:
+            raise CliError("--input-prompt replaces TITLE, --goal and --constraint")
+        prompt = validate_input_prompt(_text(args.input_prompt))
+        return item_headline(prompt, args.key or "item"), prompt
+    if not title:
+        raise CliError("blast bb add needs a TITLE or --input-prompt")
+    try:
+        title = validate_title(title, "the item title")
+        goal = validate_goal(_text(args.goal))
+        constraints = validate_constraints(args.constraint)
+    except ValueError as e:
+        if args.new:
+            raise CliError(str(e))
+        raise ItemRejected(str(e))
+    return title, legacy_item_prompt(title, goal, constraints)
+
+
+def _add_item_dict(args, eng: BlastEngine, key: str, prompt: str, *, after: List[str],
                    under: Optional[str]) -> Dict[str, Any]:
     item: Dict[str, Any] = {
-        "key": key, "title": title, "goal": _text(getattr(args, "goal", None)) or "",
-        "constraints": list(getattr(args, "constraint", None) or []), "refs": _refs(eng, getattr(args, "ref", None)),
+        "key": key, "input_prompt": prompt, "refs": _refs(eng, args.ref),
         "role": args.role, "after": after, "under": under,
     }
+    for name in ("input_form", "output_form"):
+        raw = getattr(args, name)
+        if raw is not None:
+            flag = "--" + name.replace("_", "-")
+            data = _json_arg(raw, flag)
+            if not isinstance(data, dict):
+                raise CliError(f"{flag} must be a JSON object")
+            item[name] = data
     form = _form_arg(args, command=None)
     if form:
-        _parse_booleans(args, form, _new_item_fields(eng, item, form))
+        fields = _new_item_fields(eng, item, form)
+        _parse_booleans(args, form, fields)
+        if "fields" in form and args.field:
+            # --field overrides belong to the custom schema's prefills, not beside the schema.
+            names = {pair.partition("=")[0].strip() for pair in args.field}
+            unknown = names - fields.keys()
+            if unknown:
+                raise CliError(f"--field: unknown custom field(s) {', '.join(sorted(unknown))}")
+            overrides = {name: form.pop(name) for name in names}
+            form = FormSpec.parse(None, None, form).with_values(overrides)
         item["form"] = form
     nxt = _add_next_arg(getattr(args, "next", None))
     if nxt is not None:
@@ -158,13 +195,11 @@ def cmd_add(args, eng):
     for flag, given in (("--running", args.running), ("--no-worktree", args.worktree is False)):
         if given:
             raise CliError(f"{flag} goes with --new: it creates a new task for this item")
-    tid, words = _item_target(args, eng, args.words, need=1, split=False)
-    title = " ".join(words).strip()
-    if not title:
-        raise CliError("blast bb add needs a TITLE: one line for people (the rest goes in --goal and --constraint)")
+    tid, words = _item_target(args, eng, args.words, need=0 if args.input_prompt is not None else 1, split=False)
+    title, prompt = _add_prompt(args, words)
     t = eng.get_blackboard_state()["tasks"][tid]
     key = args.key or _derive_key(title, items_of(t["entries"]))
-    item = _add_item_dict(args, eng, key, title, after=_split_ids(args.after), under=_entry_id(tid, args.under))
+    item = _add_item_dict(args, eng, key, prompt, after=_split_ids(args.after), under=_entry_id(tid, args.under))
     roles = _roles(eng)
     _check_available([item], roles, eng)
     added = eng.add_items(tid, [item], roles=roles, author=_author(args, "human"))
@@ -178,23 +213,15 @@ def cmd_add(args, eng):
 
 def _add_new(args, eng: BlastEngine) -> None:
     """``blast bb add --new TITLE --role R [--running]``: a new task with one item."""
-    title = " ".join(args.words or []).strip()
-    if not title:
-        raise CliError("blast bb add --new needs a TITLE: one line for people")
+    title, prompt = _add_prompt(args, args.words or [])
     if args.after or args.under:
         raise CliError("--after and --under name things of the same task; a new task has none yet")
     author = _author(args, "human")
     roles = _roles(eng)
     key = args.key or _derive_key(title, {})
-    item = _add_item_dict(args, eng, key, title, after=[], under=None)
+    item = _add_item_dict(args, eng, key, prompt, after=[], under=None)
     _check_available([item], roles, eng)
     _check_worktree_arg(args, eng)
-    try:
-        validate_title(item["title"], "the item title")
-        validate_goal(item.get("goal", ""))
-        validate_constraints(item.get("constraints"))
-    except ValueError as e:
-        raise CliError(str(e))
     try:
         eid = eng.declare_task(None, title=title, author=author, run="running" if args.running else None,
                                worktree=args.worktree, via=_via(args, author), items=[item], roles=roles)

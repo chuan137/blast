@@ -145,8 +145,8 @@ def build_parser() -> argparse.ArgumentParser:
                                    "keys separated by commas, `done`, or '' for nobody (default: the creator's prefilled next)")
     sp.add_argument("--items", metavar="JSON|FILE|-",
                     help="director only: a JSON array of form items to add (inline, a file, or - for stdin); "
-                         "fields key, title, goal, constraints, refs, role, model, after, next, staged, template, "
-                         "template_diff, form, parent, max_attempts, group")
+                         "fields key, input_prompt, input_form, output_form, refs, role, model, after, next, staged, template, "
+                         "template_diff, parent, max_attempts, group")
     sp.add_argument("--drop", action="append", metavar="KEY[,KEY]",
                     help="director only: drop these items and their dependants (repeat or comma-separate)")
     sp.add_argument("--retry", action="append", metavar="KEY[,KEY]",
@@ -168,7 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("task", nargs="?", help="default: $BLAST_TASK")
     sp.add_argument("--item", help="the item key (default $BLAST_ITEM)")
     sp.add_argument("--items", required=True, metavar="JSON|FILE|-",
-                    help="a JSON array of child items: key, title, goal, constraints, refs, role, template, form, "
+                    help="a JSON array of child items: key, input_prompt, input_form, output_form, refs, role, template, "
                          "next (default done), after, ...")
     sp.add_argument("--summary", metavar="TITLE", help="why it yields, one line (text, -, or @file)")
     sp.add_argument("--point", action="append", metavar="TEXT", help="a point of the summary (repeatable)")
@@ -249,19 +249,26 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_msg)
 
     sp = bb.add_parser("add", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb add [TASK] TITLE --role R [--key K] [--goal TEXT] [--constraint TEXT] [--ref REF] "
-                             "[--field K=V] [--form-json JSON] [--after K,..] [--next NEXT] [--staged]\n"
-                             "       blast bb add --new TITLE --role R [--running] [--no-worktree]",
+                       usage="blast bb add [TASK] (TITLE | --input-prompt TEXT) --role R [--key K] [--goal TEXT] [--constraint TEXT] [--ref REF] "
+                             "[--input-form JSON] [--output-form JSON] [--field K=V] [--form-json JSON] [--after K,..] [--next NEXT] [--staged]\n"
+                             "       blast bb add --new (TITLE | --input-prompt TEXT) --role R [--running] [--no-worktree]",
                        help="add a form work item (a person's; not gated by the task's approve setting)",
                        description="Add a form work item; the scheduler starts it through the gates like any item. "
                                    "The role's default template is bound automatically unless "
-                                   "--form-json sets a schema. Director roles (planner) are refused. Without --key, "
-                                   "a key is made from the title.\n\nThe first word is the TASK when "
-                                   "it is written as one (t14, 14 or #14) and a TITLE follows; "
+                                   "custom fields are given with --input-form, --output-form or --form-json. "
+                                   "Director roles (planner) are refused. Without --key, "
+                                   "a key is made from the headline.\n\nThe first word is the TASK when "
+                                   "it is written as one (t14, 14 or #14) and a title or --input-prompt follows; "
                                    "without a TASK: $BLAST_TASK, else the only open task.")
     person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="*")
     sp.add_argument("--role", required=True, help="explorer, implementer, tester, reviewer, chair, discussant, human, ...")
     sp.add_argument("--key", help="item key (default: from the title, made unique on the task)")
+    sp.add_argument("--input-prompt", metavar="TEXT|@FILE|-",
+                    help="complete Markdown instruction. Its first nonempty line supplies the headline")
+    sp.add_argument("--input-form", metavar="JSON|@FILE|-",
+                    help="structured creator inputs with optional fields and values")
+    sp.add_argument("--output-form", metavar="JSON|@FILE|-",
+                    help="structured output fields for the executor")
     sp.add_argument("--goal", help="what the item is for: the body under the title (text, -, or @file)")
     sp.add_argument("--constraint", action="append", help="a constraint or acceptance criterion (repeatable)")
     sp.add_argument("--ref", action="append", metavar="REF", help=REF_HELP)
@@ -276,7 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
     # the message (t14.6) this item is a subthread of; hidden: the engine and agents set it
     sp.add_argument("--under", metavar="MSG", help=argparse.SUPPRESS)
     sp.add_argument("--new", action="store_true",
-                    help="create a new task holding just this item; all words are the title")
+                    help="create a new task holding just this item; use the supplied title or the prompt headline")
     sp.add_argument("--running", action="store_true", help="with --new: start the new task so agents run it")
     sp.add_argument("--no-worktree", action="store_const", const=False, dest="worktree",
                     help="with --new: opt out of the worktree; run in the project checkout")

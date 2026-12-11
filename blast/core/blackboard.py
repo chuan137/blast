@@ -31,7 +31,6 @@ from .common import (
     LINK_TYPES,
     REPORT_SUMMARY_MAX_CHARS,
     SUMMARY_MAX_CHARS,
-    TITLE_MAX_CHARS,
     apply_task_changes,
     file_ref,
     merge_refs,
@@ -226,11 +225,11 @@ def event_text(rec: Dict[str, Any]) -> str:
 
 def entry_text(rec: Dict[str, Any]) -> str:
     """The record's full text: a message's ``summary`` (its title, then its points as a list), an ITEM's
-    ``title`` (it declares, it says nothing), or an event's one-line description."""
+    headline, or an event's one-line description."""
     if rec.get("kind") == EVENT:
         return event_text(rec)
     if rec.get("action") == "ITEM":
-        return str(rec.get("title") or "")
+        return Item.from_record(rec).title
     return summary_text(rec.get("summary"))
 
 
@@ -287,10 +286,10 @@ def mount_approval(it: Item) -> List[Item]:
     the item itself, staged, and the ``human`` approval item ``approve-<key>`` beside it, which waits for
     what ``it`` waits for and whose ``next`` is ``{yes: <it>, no: empty}``. Answering ``yes`` activates
     ``it``; ``no`` leaves the route without a successor, which wakes the planner."""
-    ask = Item(key=f"approve-{it.key}", title=f"Approve {it.key}: {it.title}", role=HUMAN_ROLE,
+    ask = Item(key=f"approve-{it.key}", input_prompt=f"Approve {it.key}: {it.title}", role=HUMAN_ROLE,
                after=it.after, parent=it.parent, by=it.by, under=it.under, group=it.group,
                next={"yes": it.key, "no": None},
-               form=FormSpec.custom_wire([
+               output_form=FormSpec.custom_wire([
                    {"name": "approved", "type": "choice", "label": f"Run {it.key}?", "options": ["yes", "no"],
                     "required": True, "fill": "output", "core": True}]))
     return [replace(it, staged=True), ask]
@@ -1110,7 +1109,7 @@ class BlackboardMixin:
             if have.role != role:
                 raise ItemRejected(f"item {role!r} is a {have.role!r} item, not the task's {role}")
             return []
-        it = Item(key=role, role=role, title=role.title())
+        it = Item(key=role, role=role, input_prompt=role.title())
         new = validate_add(t, [it], roles={role: RoleTraits(directs="planned")}, from_handler=True,
                            templates=self._fleet_templates(None), form_defaults=self.form_defaults())
         return [self._put_item(state, task, x, author) for x in new]
@@ -1294,11 +1293,10 @@ class BlackboardMixin:
                 source = items_of(t["entries"])[served]
                 schema = report_schema(source, self._fleet_templates(None), self.form_defaults()) or ()
                 f = next(x for x in schema if x.name == name)
-                title = f"{name}: {source.title}"
-                brief = (dict(goal=source.goal or f.description or f.label, constraints=source.constraints, refs=source.refs)
-                         if f.phase == "before" else dict(goal=f.description or f.label))  # a before delegate works from the parent's brief
-                new = bind_form(Item(key=key, title=title[:TITLE_MAX_CHARS], role=items[served]["form_values"][name]["role"],
-                                     parent=key[: -len(name) - 1], by=served, **brief),
+                before = f.phase == "before"
+                prompt = source.input_prompt if before else f"{name}: {source.title}\n\n{f.description or f.label}".rstrip()
+                new = bind_form(Item(key=key, input_prompt=prompt, role=items[served]["form_values"][name]["role"],
+                                     parent=key[: -len(name) - 1], by=served, refs=source.refs if before else ()),
                                 self._fleet_templates(None), self.form_defaults())
                 put(self._put_item(state, task, new, DEFAULT_HARNESS_AUTHOR))
                 rounds, handoff = 1, None
@@ -1491,7 +1489,7 @@ class BlackboardMixin:
             elif isinstance(it, Mapping):
                 out.append(Item.from_record(it))
             else:
-                raise ItemRejected(f"an item must be an object with key, title and role, got {it!r}")
+                raise ItemRejected(f"an item must be an object with key, input_prompt and role, got {it!r}")
         return out
 
     def add_items(self, task: str, items: Iterable[Union[Item, Mapping[str, Any]]], *,
@@ -2176,14 +2174,14 @@ class BlackboardMixin:
                 out["key"] = cur.key
                 if fields == list(old.values()):
                     return []
-                item = replace(cur, form=FormSpec.custom_wire(fields))
+                item = cur.with_form(FormSpec.custom_wire(fields))
                 item_schema(item, templates)
                 return [self._put(state, task, ITEM, author=author, revises=True, **item.to_fields())]
             i = 1
             while (key := "human-todos" if i == 1 else f"human-todos-{i}") in items:
                 i += 1
             out["key"] = key
-            item = Item(key=key, title=title, role=HUMAN_ROLE, next=DONE_KEY, form=FormSpec.custom_wire(fields))
+            item = Item(key=key, input_prompt=title, role=HUMAN_ROLE, next=DONE_KEY, output_form=FormSpec.custom_wire(fields))
             return [self._put_item(state, task, it, author) for it in validate_add(
                 t, [item], roles=roles, from_handler=False, templates=templates, form_defaults=defaults)]
 
@@ -2266,10 +2264,9 @@ class BlackboardMixin:
             if declined:
                 formd = {}
             else:
-                filler = "output"
                 values = dict(form or {})
                 try:
-                    formd, _warnings = validate_form(schema, values, filler=filler, file_exists=file_exists,
+                    formd, _warnings = validate_form(schema, values, filler="output", file_exists=file_exists,
                                                      spill=True)
                 except FormRejected as e:
                     raise ItemRejected(f"item {key!r}: form refused: {FormRejected([*summary_errors, *e.errors])}")

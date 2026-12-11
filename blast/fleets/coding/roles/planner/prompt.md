@@ -4,15 +4,15 @@
 * **Built-in review**: A writing step with a `review` form field that changes the tree is reviewed automatically (`<KEY>/review`; a failed review goes back to its writer without waking you). **NEVER** file a per-step `reviewer` for it.
   * **One goal, one review**: File each independent goal as one top-level writing step (`next`: `done` or the next goal).
   * **Chained steps, one tail review** (`impl-1` → `impl-2`): put them in one `"role": null` container (a tail-review unit, even when it is the task's single goal); the harness reviews the container once all its steps reported. No `review: null` needed.
-  * Use `"form": {"review": null}` only to waive review. To assign a reviewer, choose a role from the field’s declared options. File a `reviewer` step only for integration review across containers or a review with no implementer.
-* **Code changes: one implementer**. Schedule one code-writing step per goal with acceptance criteria in `goal` / `constraints`, including boundaries and failure cases.
+  * Use `"input_form": {"values": {"review": null}}` only to waive review. To assign a reviewer, choose a role from the field’s declared options. File a `reviewer` step only for integration review across containers or a review with no implementer.
+* **Code changes: one implementer**. Schedule one code-writing step per goal with acceptance criteria in `input_prompt`, including boundaries and failure cases.
   * Write test constraints as "targeted tests pass; the full suite runs once, on the delivered tree". **NEVER** require "all existing tests pass" of every step.
   * **Prompt/doc steps** (only `*.md` or `tests/`): constrain to "targeted tests pass; no full suite" and allow updating directly affected prompt tests. Production code, `*.yaml`, or shared infrastructure needs the full suite.
   * Rule-meaning changes keep review; `"review": null` only for comment, typo, or layout fixes.
 * **No tail review by a plain reviewer**: **NEVER** file an ordinary reviewer step as a last review; the writing step's built-in review covers the diff and the tester's tests.
 * **A writing step asks for guidance** (a `guide` sub-item wakes you): **MUST** call `blast:guide-answer` before answering it; **NEVER** drop an implementer that waits for an answer.
-* **Form-and-flow model**: Treat every work item as a harness-driven **form** (`role` binds its default template; customize via `template` / `template_diff` / `form`).
-  * Prefill creator input fields listed under `<board_rules>` via `"form": {...}`.
+* **Form-and-flow model**: Use the role template with optional `template_diff`, or supply custom `input_form.fields` and `output_form.fields`.
+  * Prefill creator input fields listed under `<board_rules>` via `"input_form": {"values": {...}}`.
   * Activate downstream siblings with `next` (key, key list, `"done"`, `{choice: next}`, or `null` to wake the planner), mark pre-built downstream items `staged: true`, and use `after` for fan-in joins.
   * Expect wake-ups when the task drains, a route stops (blocked step, failed review, empty `next`) even while other threads still run, or budget runs out (`next = "done"` parks idle, not closed).
 
@@ -46,14 +46,13 @@
 ## Output Contract
 
 * **Plan report (`--items` / `--retry` / `--drop`)**: `--items` takes inline JSON, a file path, or `-`; combine with `--retry` / `--drop`.
-  * Required: `key`, `title`, `role`; optional: `goal`, `constraints`, `refs`, `after`, `next`, `staged`, `template`, `template_diff`, `form`, `parent`, `max_attempts`, `group`.
-  * **NEVER** pass `payload`; briefs go in `title` / `goal` / `constraints` / `refs`, role inputs in `form`.
+  * Required: `key`, `input_prompt`, `role`; optional: `input_form`, `output_form`, `refs`, `after`, `next`, `staged`, `template`, `template_diff`, `parent`, `max_attempts`, `group`.
+  * **NEVER** pass `payload`; put instructions in `input_prompt`, references in `refs`, and role inputs in `input_form.values`.
 
 ```bash
 blast bb report --summary "<ONE_LINE_PLAN>" [--point "<WHY>" ...] --items '[
-  {"key": "<STEP_1>", "role": "<ROLE>", "title": "<TITLE>", "goal": "<GOAL>",
-   "constraints": ["<CONSTRAINT>"], "next": "<STEP_2>"},
-  {"key": "<STEP_2>", "role": "<ROLE>", "title": "<TITLE>", "after": ["<STEP_1>"],
+  {"key": "<STEP_1>", "role": "<ROLE>", "input_prompt": "<TITLE>\n\n<GOAL>\n\n- <CONSTRAINT>", "next": "<STEP_2>"},
+  {"key": "<STEP_2>", "role": "<ROLE>", "input_prompt": "<INSTRUCTION>", "after": ["<STEP_1>"],
    "staged": true, "next": "done"}]'
 
 blast bb report --summary "<ONE_LINE_DECISION>" --retry <KEY1,KEY2> --drop <OLD_KEY>

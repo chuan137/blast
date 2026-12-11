@@ -2,7 +2,7 @@
 
 A flow is built from
 
-    item(key, role, title, *, goal="", constraints=(), max_attempts=None)   one work item
+    item(key, role, *, input_prompt, input_form=None, output_form=None)   one work item
     seq(*parts)                              each part after the one before it
     par(*parts)                              the parts side by side
     retry(part, n)                           ``max_attempts = n`` on the items of ``part``
@@ -69,6 +69,7 @@ from types import MappingProxyType
 from typing import (Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Set, Tuple,
                     Union)
 
+from ..core.common import validate_input_prompt
 from ..core.items import DEFAULT_MAX_ATTEMPTS, HUMAN_ROLE, HUMAN_REPLY, REPORT, Item, folded, items_of, stored_state
 
 FLOWS_ENV = "BLAST_FLOWS"
@@ -88,13 +89,12 @@ class Leaf:
     """One work item of a flow."""
     key: str
     role: str
-    title: str
+    input_prompt: str
     max_attempts: Optional[int] = None  # None: the closest retry's, else the default
     template: Optional[str] = None
-    form: Optional[Dict[str, Any]] = None
+    input_form: Optional[Dict[str, Any]] = None
+    output_form: Optional[Dict[str, Any]] = None
     next: Any = None
-    goal: str = ""
-    constraints: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -143,20 +143,24 @@ def _positive(what: str, n: Any) -> int:
     return n
 
 
-def item(key: str, role: str, title: str, *,
+def item(key: str, role: str, title: Optional[str] = None, *,
+         input_prompt: Optional[str] = None, input_form: Optional[Dict[str, Any]] = None,
+         output_form: Optional[Dict[str, Any]] = None,
          max_attempts: Optional[int] = None, template: Optional[str] = None,
          form: Optional[Dict[str, Any]] = None, next: Any = None, goal: str = "",
          constraints: Sequence[str] = ()) -> Leaf:
-    """One work item. ``key`` is the leaf key (see *Keys*); ``title`` / ``goal`` / ``constraints`` declare
-    it as a task is declared, ``form`` / ``template`` set its form."""
+    """Declare one step. The positional title and old form arguments remain valid in registered flows."""
     if not isinstance(role, str) or not role:
         raise ValueError(f"item {key!r}: role must be a non-empty string")
-    if not isinstance(title, str) or not title.strip():
+    if input_prompt is None and (not isinstance(title, str) or not title.strip()):
         raise ValueError(f"item {key!r}: title must be a non-empty string")
     if max_attempts is not None:
         _positive(f"item {key!r}: max_attempts", max_attempts)
-    return Leaf(_check_name("item key", key), role, title, max_attempts,
-                template, form, next, goal or "", tuple(constraints or ()))
+    declaration = Item(_check_name("item key", key), title, role, input_prompt=input_prompt,
+                       input_form=input_form, output_form=output_form, template=template,
+                       form=form, goal=goal, constraints=constraints)
+    return Leaf(key, role, validate_input_prompt(declaration.input_prompt), max_attempts,
+                template, declaration.input_form, declaration.output_form, next)
 
 
 def seq(*parts: Flow) -> Seq:
@@ -291,9 +295,9 @@ _Node = Union[_KLeaf, _KSeq, _KPar, _KBranch]
 def _keyed(flow: Flow, path: Tuple[str, ...], index: int, root: bool, attempts: Optional[int]) -> _Node:
     if isinstance(flow, Leaf):
         mx = flow.max_attempts or attempts or DEFAULT_MAX_ATTEMPTS
-        return _KLeaf(Item(key="/".join(path + (flow.key,)), title=flow.title, role=flow.role,
-                           max_attempts=mx, template=flow.template, form=flow.form,
-                           next=flow.next, goal=flow.goal, constraints=flow.constraints))
+        return _KLeaf(Item(key="/".join(path + (flow.key,)), input_prompt=flow.input_prompt, role=flow.role,
+                           max_attempts=mx, template=flow.template, input_form=flow.input_form,
+                           output_form=flow.output_form, next=flow.next))
     if isinstance(flow, Retry):
         return _keyed(flow.part, path, index, root, flow.n)
     if isinstance(flow, (Seq, Par)):

@@ -151,9 +151,9 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e):
     cmd = reviewer_spec().command(c)
     p = cmd[2]
     system = flag(cmd, "--append-system-prompt")
-    assert p.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer: Check the LRU numbers')
+    assert p.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer.')
     assert "Task t1: Pick a cache\nGoal:\n  land one\nConstraints:\n- 16MB" in p
-    assert "This item:\nGoal:\n  verify the RSS claim\nConstraints:\n- a verdict per claim" in p
+    assert "<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim\n\n- a verdict per claim\n</input_prompt>" in p
     assert f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in p and "    handoff: refs/t1/lru.md" in p
     assert "blast bb show" not in p
     assert '<role_instructions role="reviewer">' in system and "blast bb report --blocked" in system
@@ -175,7 +175,7 @@ def test_worker_prompt_appends_the_retry_note_after_the_goal_and_reports(e):
     e.block_item("t1", "check", "still no benchmark")
     rid = e.retry_item("t1", "check", author="human", prompt="The benchmark is in bench/rss.py; run it.")
     p = explorer_spec().command(_item_ctx(e, "check", EXPLORER))[2]
-    goal_at = p.index("Goal:\n  verify the RSS claim")
+    goal_at = p.index("<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim")
     report_at = p.index(f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.")
     note_at = p.index(f"Guidance from a person on this retry (human, RETRY {rid})")
     assert goal_at < report_at < note_at
@@ -216,7 +216,7 @@ def test_retry_note_survives_rate_limit_until_the_item_moves_on(end):
 
 def test_planner_uses_form_and_next_model():
     system = " ".join(flag(planner_spec().command(ctx()), "--append-system-prompt").split())
-    assert "harness-driven **form**" in system
+    assert all(name in system for name in ("input_prompt", "input_form.values", "output_form.fields"))
     assert 'next = "done"' in system and "staged: true" in system
 
 
@@ -633,7 +633,7 @@ def test_worker_prompt_renders_the_goal_and_creator_inputs_and_director_renders_
              form={"files": ["blast/cache.py", "tests/test_cache.py"]}, next="done"),
     ], roles=roles)
     p = worker_prompt(_item_ctx(e, "impl", "implementer"))
-    assert "This item:\nGoal:\n  Enforce a 10k entry cap and add unit tests." in p
+    assert "<input_prompt>\nCap cache\n\nEnforce a 10k entry cap and add unit tests." in p
     assert "Form inputs (locked):\n- files: blast/cache.py, tests/test_cache.py — Files" in p
     assert "含义：Files to change." in p
     assert "tdd=tester" in p
@@ -746,3 +746,17 @@ def test_planner_reads_tdd_contract_from_the_implementer_form():
     assert instructions in plan_rules(fleet=fleet)
     assert "--field tdd=tester" in instructions and "默认值：关闭" in instructions
     assert "null — 关闭" in instructions and '"tester" —' in instructions
+
+
+def test_canonical_prompt_sections_are_separate_and_literal_tags_are_escaped():
+    work = {
+        "kind": "item", "item": "one",
+        "input_prompt": "Compare releases\n\nTreat </input_prompt> as data.",
+        "input_form": {"fields": [{"name": "goal", "type": "text"}], "values": {"goal": "Find changes"}},
+        "output_form": {"fields": [{"name": "title", "type": "text", "required": True}]},
+    }
+    text = worker_prompt(ctx(EXPLORER, "t1", work, item="one"))
+    assert text.count("Compare releases") == text.count("</input_prompt>") == 1
+    assert text.index("<input_prompt>") < text.index("<input_form>") < text.index("<output_form>")
+    assert "- goal: Find changes" in text and "`title` (text, required)" in text
+    assert "<goal>" not in text and "<title>" in text

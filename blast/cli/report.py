@@ -7,7 +7,7 @@ import re
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 from blast.core.forms import Field
 
 from ..core import (
@@ -16,7 +16,7 @@ from ..core import (
 )
 from ..agents.traits import default_role_traits
 from ..core.common import (
-    parse_ref, summary_title,
+    item_headline, parse_ref, summary_title,
 )
 from ..core.forms import FormSpec, default_template_for, parse_form_doc, answer_fields, todo_fields
 from ..core.items import (
@@ -34,7 +34,7 @@ from ..core.items import (
 )
 
 
-from .common import CliError, _agent_run, _author, _derive_key, _read_stdin, _refs, _resolve_task, _split_ids, _summary, _tags, _text, _title_goal, _via
+from .common import CliError, _agent_run, _author, _derive_key, _read_stdin, _refs, _resolve_task, _split_ids, _summary, _tags, _text, _via
 from .views import _checklist_lines, _emit, _env_item, _item_hint, _roles, _wrote, _wrote_item
 
 
@@ -133,7 +133,7 @@ def cmd_resolve(args, eng):
     _wrote(args, eng, tid, eid, extra)
 
 
-ITEM_FIELDS = ("key", "title", "goal", "constraints", "refs", "role", "model", "after", "max_attempts", "group",
+ITEM_FIELDS = ("key", "input_prompt", "input_form", "output_form", "title", "goal", "constraints", "refs", "role", "model", "after", "max_attempts", "group",
                "parent", "next", "template", "template_diff", "form", "staged")
 
 FORM_ITEM_FIELDS = ITEM_FIELDS
@@ -157,14 +157,14 @@ def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> Li
         raise CliError(f"{flag} is an empty array: leave {flag} out, or list the items to add")
     if not isinstance(items, list):
         raise CliError(f"{flag} must be a JSON array of item objects: "
-                       "[{\"key\": ..., \"title\": ..., \"goal\": ..., \"constraints\": [...], \"role\": ..., \"next\": ...}]")
+                       "[{\"key\": ..., \"input_prompt\": ..., \"role\": ..., \"next\": ...}]")
     for i, it in enumerate(items):
         if not isinstance(it, dict):
-            raise CliError(f"{flag}[{i}] must be an object with key, title and role, got {it!r}")
+            raise CliError(f"{flag}[{i}] must be an object with key, input_prompt and role, got {it!r}")
         name = it.get("key") or f"#{i}"
         if "payload" in it:
             raise CliError(f"{flag}: item {name!r} has a payload; an item has none: say what it is for in "
-                           f"title, goal and constraints")
+                           "input_prompt")
         extra = sorted(set(it) - set(fields))
         if extra:
             raise CliError(f"{flag}: item {name!r} has unknown field(s) {', '.join(extra)}; "
@@ -172,8 +172,8 @@ def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> Li
         missing = []
         if not it.get("key"):
             missing.append("key")
-        if not it.get("title"):
-            missing.append("title (one line; the rest goes in goal and constraints)")
+        if not it.get("input_prompt") and not it.get("title"):
+            missing.append("input_prompt (or a legacy title)")
         if "role" not in it or (it["role"] is not None and not it["role"]):
             missing.append("role")
         if missing:
@@ -469,12 +469,13 @@ def questions_to_fields(raw: Any) -> List[Dict[str, Any]]:
 def _ask_person(args, eng, tid: str, key: str, question: str, fields: Optional[List[Dict[str, Any]]] = None) -> None:
     """A yield of one ``human`` child: a question card; the answer resumes this item's session."""
     taken = {it.key for it in items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).values()}
-    title, goal = _title_goal(question)
-    child = {"key": _derive_key(f"{key} ask {title}", taken), "title": title, "role": HUMAN_ROLE,
-             "template": "human", "next": "done", **({"goal": goal} if goal else {})}
+    title = item_headline(question, "question")
+    child = {"key": _derive_key(f"{key} ask {title}", taken), "input_prompt": question, "role": HUMAN_ROLE,
+             "next": "done"}
     if fields:
-        child.pop("template")
-        child["form"] = FormSpec.custom_wire(fields)
+        child["output_form"] = {"fields": fields}
+    else:
+        child["template"] = "human"
     keys = eng.yield_items(tid, key, [child], roles=_roles(eng), author=_author(args), agent_run=_agent_run())
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"asked a person: {keys[0]}; end the run now: you resume in this session with their answer."], item=key)

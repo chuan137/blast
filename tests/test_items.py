@@ -644,3 +644,13 @@ def test_item_prompt_migration_preserves_markdown_and_enforces_only_new_write_li
     for invalid in ("   ", "a" * 4001, None):
         with pytest.raises(ValueError, match="input_prompt"):
             validate_input_prompt(invalid)
+
+
+def test_old_and_new_item_inputs_must_agree():
+    old = {"title": "A", "goal": "G", "form": {"fields": [{"name": "title"}]}}
+    item = Item("a", **old, input_prompt="A\n\nG", output_form={"fields": [{"name": "title"}]})
+    assert item == Item.from_record(item.to_fields())
+    with pytest.raises(ItemRejected, match="conflicts"):
+        Item("a", **old, input_prompt="B")
+    with pytest.raises(ItemRejected, match="conflicts"):
+        Item("a", **old, input_form={"values": {"lang": "en"}})

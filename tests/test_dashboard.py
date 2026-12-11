@@ -545,7 +545,7 @@ def test_state_exposes_items_and_idle(server, home):
         f.writelines(json.dumps(r) + "\n" for r in records)
     t = task(server)
     assert [(i["key"], i["state"], i["result"], i["goal"], i["constraints"], i["refs"]) for i in t["items"]] == [
-        ("a", "blocked", "dead end", "map repo", ["report path"], [{"type": "task", "value": "t9", "relation": "follow-up"}])]
+        ("a", "blocked", "dead end", "Do a\n\nmap repo\n\n- report path", [], [{"type": "task", "value": "t9", "relation": "follow-up"}])]
     assert "payload" not in t["items"][0] and "why" not in t["items"][0]
     assert "kind" not in t and t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []
     assert t["blocked"] == ["a"] and t["items"][0]["result_points"] == []  # a blocked item waits for a retry or a drop
@@ -1061,7 +1061,7 @@ def test_items_view_carries_parent_next_form_yields_and_the_stored_state(tmp_pat
     assert (pick["parent"], pick["next"], pick["yields"], pick["stored"]) == ("box", "done", 0, "open")
     assert items["box"]["parent"] is None
     names = [f["name"] for f in pick["form"]["fields"]]
-    assert names == [] and pick["form"]["values"] == {} and pick["title"] == "Which port?" and pick["goal"] == ""
+    assert names == [] and pick["form"]["values"] == {} and pick["title"] == "Which port?" and pick["goal"] == "Which port?"
 
 
 def test_item_report_submits_a_person_form_and_refuses_a_bad_one(tmp_path, start_server):

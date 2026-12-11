@@ -83,7 +83,7 @@ def test_implementer_waits_for_its_tester_and_starts_after_it_passes(engine, rep
     assert item_state(t(engine), "impl") == "waiting" and fit(engine, "impl")["turns"] == 0
     assert ready_keys(engine) == ["impl/tdd"]
     assert [a for a in item_work(helper, t(engine))["after"]] == []
-    assert (helper.goal, helper.constraints) == ("cap at 10", ("11th call raises",))
+    assert helper.input_prompt == "do impl\n\ncap at 10\n\n- 11th call raises"
     rid = run_tester(engine, repo, 1, {})
     assert ready_keys(engine) == ["impl"]
     work = item_work(items_of(t(engine)["entries"])["impl"], t(engine))

@@ -434,7 +434,7 @@ def test_add_items_writes_one_item_per_new_key_and_is_idempotent(engine):
     assert engine.add_items(tid, [_it("a"), _it("b", after=("a",))], roles=ITEM_ROLES) == ["a", "b"]
     t = engine.get_blackboard_state(tid)
     a = t["entries"][-2]
-    assert a["action"] == "ITEM" and a["title"] == "do a" and "summary" not in a and a["author"] == "agent"
+    assert a["action"] == "ITEM" and a["input_prompt"] == "do a" and "summary" not in a and a["author"] == "agent"
     assert list(items_of(t["entries"])) == ["a", "b"]
     assert _patch(engine, tid, a["id"]) == {"a": {"state": "open", "attempts": 0, "turns": 0, "cost_usd": 0.0}}
     assert all(p["kind"] == "event" and p["action"] == "ITEM_UPDATED" and p["author"] == "agent" for p in t["patches"])
@@ -448,7 +448,7 @@ def test_add_items_rejects_without_writing(engine):
     before = _bytes(engine)
     with pytest.raises(ItemRejected, match="director"):
         engine.add_items(tid, [_it("ok"), _it("p", "planner")], roles=ITEM_ROLES)
-    with pytest.raises(ItemRejected, match="title"):
+    with pytest.raises(ItemRejected, match="input_prompt"):
         engine.add_items(tid, [Item(key="x", title=" ", role="explorer")], roles=ITEM_ROLES)
     assert _bytes(engine) == before
 
@@ -999,7 +999,7 @@ def test_message_planner_creates_the_planner_lazily_and_makes_it_ready(engine):
                                  refs=[{"type": "file", "value": "docs/x.md"}])
     t = engine.get_blackboard_state(tid)
     item_rec, reply = t["entries"][-2:]
-    assert (item_rec["action"], item_rec["key"], item_rec["role"], item_rec["title"]) == (
+    assert (item_rec["action"], item_rec["key"], item_rec["role"], item_rec["input_prompt"]) == (
         "ITEM", "planner", "planner", "Planner")
     assert (reply["id"], reply["action"], reply["item"], reply["fresh"]) == (rid, "HUMAN_REPLY", "planner", True)
     assert reply["refs"] == [{"type": "file", "value": "docs/x.md"}]

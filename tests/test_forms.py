@@ -265,13 +265,13 @@ def test_choice_mapped_next_follows_the_form_answer():
 
 # -- the item declaration is its own record fields -------------------------------------------
 
-def test_an_item_declares_title_goal_constraints_and_refs_at_the_top_level():
+def test_an_item_folds_legacy_declaration_into_a_prompt_preserving_refs():
     it = Item.from_record({"key": "a", "role": "explorer", "title": "Find the leak", "goal": "in pool.py",
                            "constraints": ["no new deps"], "refs": [{"type": "file", "value": "pool.py"}]})
-    assert it.to_fields() | {} == {"key": "a", "title": "Find the leak", "goal": "in pool.py",
-                                  "constraints": ["no new deps"], "refs": [{"type": "file", "value": "pool.py"}],
-                                  "role": "explorer", "model": None, "after": [], "max_attempts": 3,
-                                  "final": False, "group": None}
+    assert it.to_fields() == {"key": "a", "input_prompt": "Find the leak\n\nin pool.py\n\n- no new deps",
+                              "refs": [{"type": "file", "value": "pool.py"}],
+                              "role": "explorer", "model": None, "after": [], "max_attempts": 3,
+                              "final": False, "group": None}
     bare = Item.from_record({"key": "b", "role": "explorer", "title": "T"}).to_fields()
     assert not {"goal", "constraints", "refs", "why", "payload"} & set(bare)
     assert expand_record({"kind": "msg", "action": "ITEM", "key": "a", "goal": "G\nmore"}).get("title") is None

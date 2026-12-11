@@ -12,13 +12,13 @@ from __future__ import annotations
 import json
 import os
 import sys
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from ..agents import EXPLORER, PLANNER
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine, delegation, gittree
 from ..core.forms import RESERVED_FIELDS
-from ..core.items import HUMAN_ROLE, RoleTraits, blocked_delegates, folded, in_comment_turn, item_schema, items_of, stored_state, waits_how
+from ..core.items import HUMAN_ROLE, RoleTraits, blocked_delegates, folded, in_comment_turn, items_of, report_schema, stored_state
 
 
 def _input(stdin) -> Dict[str, Any]:
@@ -43,11 +43,12 @@ def _report_command(item: Any, templates: Optional[Mapping[str, Any]] = None) ->
     resolved schema)."""
     from ..agents.prompting import doc_example
     try:
-        fields = item_schema(item, templates) or ()
+        fields = report_schema(item, templates) or ()
     except ValueError:
         fields = ()
     return "\n".join(doc_example([f.to_dict() for f in fields
-                                  if f.fill == "output" and f.required and f.name not in RESERVED_FIELDS]))
+                                  if f.fill == "output" and f.required and f.name not in RESERVED_FIELDS
+                                  and not (f.is_locked and f.value not in (None, "", []))]))
 
 
 def _frozen_note(t: Dict[str, Any], key: str, roles: Mapping[str, RoleTraits]) -> str:

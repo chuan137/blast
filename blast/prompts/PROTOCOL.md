@@ -27,7 +27,7 @@ blast mem query "<QUERY>"               # long-term memory
   * Resume this same session automatically with `{child key: {summary, refs, form}}` once yielded children finish.
 
 ```bash
-blast bb yield --items '[{"key": "<ITEM_KEY>/<SUB_KEY>", "role": "<ROLE>", "title": "<TITLE>", "goal": "<GOAL>", "constraints": ["<CONSTRAINT>"]}]'
+blast bb yield --items '[{"key": "<ITEM_KEY>/<SUB_KEY>", "role": "<ROLE>", "input_prompt": "<TITLE>\n\n<GOAL>\n\n- <CONSTRAINT>"}]'
 ```
 
 * **Ask a person (`ask`)**: Yield a question card when human input unblocks choices, unclear requirements, design approval, credentials, or human-only steps.
@@ -62,14 +62,14 @@ blast bb ask "<QUESTION>"
 * **Summary (`<summary>`)**: Required; line 1 is the title (`max 160 chars`, direct takeaway), each further line one point (why, evidence, remaining work; each `max 300 chars`). A director's `report` and commands without a form document take `--summary` / `--point` (and `--field NAME=VALUE`).
   * **NEVER** repeat item title, role, state, record id, or author in the title.
   * **NEVER** put lists in the title; move list items into points.
-* **Forms (`<form_inputs>` / `<form_outputs>`)**: Honor every locked input in `<form_inputs>` and **NEVER** change one; fill every required field of `<form_outputs>` the way that block states before `blast bb report`.
+* **Forms (`<input_form>` / `<output_form>`)**: Honor every locked input in `<input_form>` and **NEVER** change one; fill every required field of `<output_form>` the way that block states before `blast bb report`.
 * **Refs (`--ref`)**: Pass repeatable `--ref <REF>` to cite tasks (`t46`), records (`t46.2`), memories (`e_...`), URLs, file paths, or prefixed relations (`pr:128`, `commit:c053ee5`, `follow-up:t46`).
 * **Overflow evidence**: Put logs, raw outputs, or analysis that fits no other field in the optional `notes` field; cite a file already under `refs/` with `--ref`.
   * **NEVER** paste diffs or changed file lists; the harness records diffs automatically.
 * **Item declarations (`--items / yield`)**: Declare each item with concrete field bounds.
-  * `title` — single scannable line (`max 120 chars`; target `≤ 80 chars`).
-  * `goal` — concise context/instructions (`max 1500 chars`; paragraphs or `- ` bullets `max 400 chars` each; put long specs in a `refs` file).
-  * `constraints` — single-line checkable acceptance criteria (`max 240 chars` each; `max 1500 chars` total).
+  * `input_prompt` — Markdown instruction, up to 4,000 characters. Start with a short headline, then explain the goal, constraints and acceptance criteria. Link longer specs in `refs`.
+  * `input_form.values` — typed, read-only creator inputs and delegation choices.
+  * `output_form.fields` — custom fields the executor fills. For a role template, use its existing fields. Submit results through the normal report form.
   * `refs` — optional typed source refs (`type`: `file / task / record / memory / pr / commit / url`):
 
 ```json

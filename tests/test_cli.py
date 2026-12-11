@@ -595,7 +595,7 @@ def test_director_report_validation_errors_write_nothing(run, engine):
         (["--items", '["a"]'], 2, "--items[0] must be an object"),
         (["--items", '[{"key": "a", "title": "A", "role": "explorer", "final": true}]'], 2,
          "item 'a' has unknown field(s) final"),
-        (["--items", '[{"key": "a", "role": "explorer"}]'], 2, "item 'a' needs title"),
+        (["--items", '[{"key": "a", "role": "explorer"}]'], 2, "item 'a' needs input_prompt"),
         (["--items", '[{"key": "a", "title": "A", "goal": "G", "role": "explorer", "payload": {}}]'], 2,
          "item 'a' has a payload"),
         (["--items", '[{"key": "a", "title": "A", "role": "explorer", "after": "b"}]'], 2,
@@ -667,7 +667,7 @@ def test_show_a_worker_item(run, engine):
     assert code == 0, err
     assert out.startswith("# t1 item b: Use A\n")
     assert "role explorer, state ready, template explorer@1, after a, max_attempts 3" in out
-    assert "Goal:\n  compare with A\nConstraints:\n- a table\nRefs" in out and "- t2 (task, follow-up)" in out
+    assert "Input Prompt:\nUse A\n\ncompare with A\n\n- a table\n\nInput Form:" in out and "- t2 (task, follow-up)" in out
     assert f"- `a` (REPORT {rep['id']}):\n" in out
     assert "    A uses 12 MB.\n    - Measured with bench/rss.py.\n    lang: en\n    findings: 12 MB\n    output_lang: en\n" in out
     assert "docs/log.md" in out
@@ -834,8 +834,8 @@ def test_person_adds_items_with_and_without_a_key(run, engine):
     assert code == 0, err
     rec = _last(engine, "ITEM")
     assert rec["key"] == "check-the-lru-numbers" and rec["author"] == "human" and "payload" not in rec
-    assert (rec["title"], rec["goal"], rec["constraints"], rec["refs"]) == (
-        "Check the LRU numbers twice", "both runs", ["a table"], [{"type": "task", "value": "t2", "relation": "follow-up"}])
+    assert rec["input_prompt"] == "Check the LRU numbers twice\n\nboth runs\n\n- a table"
+    assert rec["refs"] == [{"type": "task", "value": "t2", "relation": "follow-up"}]
     assert (rec["after"], rec["model"]) == (["lru"], None)
     assert "added item check-the-lru-numbers" in out and "next: check-the-lru-numbers starts when lru is done." in out
     code, _, err = run("bb", "add", "t1", "Check", "the", "LRU", "numbers", "twice", "--role", "reviewer")
@@ -1900,10 +1900,10 @@ def test_ask_questions_builds_a_card_with_background_options_and_other(run, engi
     code, out, err = run("bb", "ask", "Env semantics", "--questions", json.dumps(qs), item="w")
     assert code == 0, err
     [q] = [v for v in items_of(_entries(engine)).values() if v.role == "human"]
-    [fld] = q.form["fields"]
+    [fld] = q.output_form["fields"]
     assert fld["background"].startswith("runner inherits") and fld["options"] == ["fill_gaps", "override"]
     assert fld["option_notes"] == {"fill_gaps": "keep the shell's values"} and fld["allow_other"] is True
-    assert fld["recommended"] == "fill_gaps" and fld["fill"] == "output" and fld["required"] is True
+    assert fld["recommended"] == "fill_gaps" and fld.get("fill", "output") == "output" and fld["required"] is True
 
 
 def test_ask_questions_refuses_a_question_without_background_options_or_recommendation(run, engine):
@@ -1950,11 +1950,11 @@ def test_show_explorer_item_fields(run, engine):
     _items_task(engine, Item("a", "Measure A", "explorer", goal="find it", constraints=("a table", "cite"),
                              refs=({"type": "file", "value": "x.py"},)))
     _, out, _ = run("bb", "show", "t1/a")
-    assert "Goal:\n  find it\nConstraints:\n- a table\n- cite" in out
-    assert "fields:\n  findings (output, " in out and "(unset)" in out
+    assert "Input Prompt:\nMeasure A\n\nfind it\n\n- a table\n- cite" in out
+    assert "Output Form:\n  findings (output, " in out and "(unset)" in out
     _, js, _ = run("bb", "show", "t1/a", "--json")
     d = json.loads(js)
-    assert d["title"] == "Measure A" and d["goal"] == "find it" and d["constraints"] == ["a table", "cite"]
+    assert d["headline"] == "Measure A" and d["input_prompt"] == "Measure A\n\nfind it\n\n- a table\n- cite"
     assert d["refs"][0]["value"] == "x.py" and d["state"] == "ready" and "work" in d
     f = _fields(d)["findings"]
     assert f["kind"] == "output" and isinstance(f["required"], bool) and f["value"] is None
@@ -1962,7 +1962,7 @@ def test_show_explorer_item_fields(run, engine):
     _, out, _ = run("bb", "show", "t1/a")
     assert "Report skeleton" not in out and "Form outputs" not in out
     assert "prompt (" not in out and "\nprompt:\n" not in out
-    assert "fields:\n  findings (output, " in out and "12 MB" in out
+    assert "Output Form:\n  findings (output, " in out and "12 MB" in out
     assert "activity:\n" in out and "REPORT" in out and "Done." in out and "- Measured 12 MB." in out
     run("bb", "reply", "t1/a", "--summary", "Double check peak memory.")
     _, out, _ = run("bb", "show", "t1/a")
@@ -1991,14 +1991,14 @@ def test_show_explorer_item_fields(run, engine):
 def test_show_role_items_list_required_and_optional(run, engine, role):
     _items_task(engine, Item("w", "Work", role, goal="do it", constraints=("ok",)))
     _, out, _ = run("bb", "show", "t1/w")
-    assert "fields:\n" in out and "(output, required" in out or "(output, optional" in out
+    assert "Output Form:\n" in out and ("(output, required" in out or "(output, optional" in out)
     _, js, _ = run("bb", "show", "t1/w", "--json")
     fields = json.loads(js)["fields"]
     assert fields and all(f["kind"] in ("input", "output") and isinstance(f["required"], bool) for f in fields)
     assert any(f["kind"] == "output" for f in fields)
     if role == "implementer":
         assert _fields(json.loads(js))["pr"]["required"] is False
-    assert f"Goal:\n  do it" in out
+    assert "Input Prompt:\nWork\n\ndo it" in out
 
 
 def test_show_planner_item_declaration_and_fields(run, engine):
@@ -2007,9 +2007,9 @@ def test_show_planner_item_declaration_and_fields(run, engine):
     assert out.startswith(f"# t1 item {PLANNER_KEY}: Plan the task")
     _, js, _ = run("bb", "show", "t1/" + PLANNER_KEY, "--json")
     d = json.loads(js)
-    for k in ("title", "goal", "constraints", "refs", "fields", "directs", "work"):
+    for k in ("headline", "input_prompt", "input_form", "output_form", "refs", "fields", "directs", "work"):
         assert k in d
-    assert d["title"] == "Plan the task"
+    assert d["headline"] == "Plan the task"
 
 
 def test_a_harness_blocked_planner_shows_its_error_report_and_flags_the_task_blocked(run, engine):
@@ -2381,7 +2381,7 @@ def test_add_field_prefills_a_boolean(run, engine):
     code, _, err = run("bb", "add", "t1", "Gate", "--role", "explorer", "--key", "gate",
                        "--form-json", form, "--field", "flag=false")
     assert code == 0, err
-    assert items_of(_entries(engine))["gate"].form["flag"] is False
+    assert items_of(_entries(engine))["gate"].input_form["values"]["flag"] is False
 
 
 @pytest.mark.parametrize("word", ["start", "resume", "pause", "hold", "idle", "stop"])
@@ -2433,3 +2433,61 @@ def test_set_reads_in_an_item_run_and_a_person_still_writes(run, engine):
     assert run("set", "t1", "--max-cost", "7", "--tag", "mine")[0] == 0
     view = json.loads(run("set", "t1", "--json")[1])["settings"]
     assert view["max_cost_usd"] == 7 and view["tags"] == ["mine"]
+
+
+def test_add_canonical_io_show_and_report(run, engine):
+    engine.declare_task("t1", title="Task")
+    prompt = "# Check summary\n\nRead the release notes."
+    inputs = {"fields": [{"name": "goal", "type": "text"}], "values": {"goal": "Check spelling"}}
+    outputs = {"fields": [{"name": "title", "type": "text", "required": True}]}
+    code, _, err = run("bb", "add", "t1", "--input-prompt", "-", "--role", "explorer",
+                       "--input-form", json.dumps(inputs), "--output-form", json.dumps(outputs), stdin=prompt)
+    assert code == 0, err
+    item = _last(engine, "ITEM")
+    assert item["key"] == "check-summary" and item["input_prompt"] == prompt
+    assert not set(item) & {"title", "goal", "constraints", "form"}
+    code, _, err = run("bb", "report", "--summary", "Reviewed.", "--field", "title=Launch", item="check-summary")
+    assert code == 0, err
+    code, out, err = run("bb", "show", "t1/check-summary")
+    assert code == 0, err
+    assert out.index("Input Prompt:") < out.index("Input Form:") < out.index("Output Form:")
+    assert "Check spelling" in out and "Launch" in out
+    code, out, err = run("bb", "show", "t1/check-summary", "--json")
+    assert code == 0, err
+    view = json.loads(out)
+    assert view["headline"] == "Check summary" and view["input_prompt"] == prompt
+    assert view["input_form"]["values"] == {"goal": "Check spelling"}
+    assert view["output_form"]["values"] == {"title": "Launch"}
+    assert view["output"]["title"] == "Reviewed." and not view["output"]["declined"]
+
+
+def test_add_new_uses_prompt_headline_without_changing_task_schema(run, engine):
+    code, _, err = run("bb", "add", "--new", "--input-prompt", "x" * 4001, "--role", "explorer")
+    assert code == 2 and "4000" in err
+    assert engine.get_blackboard_state()["tasks"] == {}
+    prompt = "## Check spelling\n\nRead all docs."
+    code, _, err = run("bb", "add", "--new", "--input-prompt", prompt, "--role", "explorer", "--no-worktree")
+    assert code == 0, err
+    assert _last(engine, "TASK_CREATED")["title"] == "Check spelling"
+    assert _last(engine, "ITEM")["input_prompt"] == prompt
+
+
+def test_add_rejects_mixed_instructions_and_malformed_sections(run, engine):
+    engine.declare_task("t1", title="Task")
+    for args, hint in [(["--goal", "legacy"], "--goal"), (["--input-form", "1"], "JSON object"),
+                       (["--output-form", "{"], "not valid JSON")]:
+        code, _, err = run("bb", "add", "t1", "--input-prompt", "A", "--role", "explorer", *args)
+        assert code == 2 and hint in err
+    assert not items_of(_entries(engine))
+
+
+def test_director_and_child_json_accept_canonical_inputs(run, engine):
+    _items_task(engine)
+    items = [{"key": "inspect", "role": "explorer", "input_prompt": "Inspect", "input_form": {"values": {"lang": "en"}}}]
+    code, _, err = run("bb", "report", "--summary", "Inspect it.", "--items", json.dumps(items), item=PLANNER_KEY)
+    assert code == 0, err
+    child = {"key": "inspect/confirm", "role": "human", "input_prompt": "Confirm?",
+             "output_form": {"fields": [{"name": "approved", "type": "boolean"}]}}
+    code, _, err = run("bb", "yield", "--items", json.dumps([child]), item="inspect")
+    assert code == 0, err
+    assert _last(engine, "ITEM")["output_form"]["fields"][0]["name"] == "approved"

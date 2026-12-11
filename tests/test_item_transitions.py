@@ -191,7 +191,7 @@ def test_fold_merges_the_patches_in_board_order():
                patch(4, {"state": "open"}, key="b")]
     got = fold(entries)
     assert list(got) == ["a", "b"]
-    assert got["a"] == {"key": "a", "title": "A", "role": "explorer", "model": None, "after": ["z"],
+    assert got["a"] == {"key": "a", "input_prompt": "A", "role": "explorer", "model": None, "after": ["z"],
                         "max_attempts": 3, "final": False, "group": None,
                         "state": "open", "run": "t1#9", "attempts": 1, "ask": "t1.3"}
     assert got["b"]["state"] == "open" and got["b"]["role"] == "human"
@@ -214,7 +214,7 @@ def test_fold_keeps_fields_it_does_not_know_and_skips_what_names_no_item():
                msg("ITEM", "t1.2", key="a", title="again", role="human")]  # the first ITEM of a key wins
     got = fold(entries)
     assert list(got) == ["a"]
-    assert got["a"]["later_field"] == {"x": 1} and got["a"]["title"] == "A" and got["a"]["state"] == "open"
+    assert got["a"]["later_field"] == {"x": 1} and got["a"]["input_prompt"] == "A" and got["a"]["state"] == "open"
 
 
 def test_fold_of_an_item_without_patches_has_no_state():

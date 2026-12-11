@@ -74,8 +74,8 @@ def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     ctx = _item_ctx(engine, tmp_path)
     cmd = reviewer_spec().command(ctx)
     prompt, system = cmd[2], cmd[cmd.index("--append-system-prompt") + 1]
-    assert prompt.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer: Check the LRU numbers')
-    assert "Goal:\n  verify the RSS claim\nConstraints:\n- a verdict per claim" in prompt
+    assert prompt.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer.')
+    assert "<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim\n\n- a verdict per claim\n</input_prompt>" in prompt
     assert f"`lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in prompt and "    refs: t1.1 (record)" in prompt
     assert cmd[cmd.index("--session-id") + 1] == "sid-1"
     assert "--strict-mcp-config" in cmd and "--plugin-dir" not in cmd

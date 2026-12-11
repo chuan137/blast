@@ -1,7 +1,7 @@
 ## Scope and Inputs
 
 * **Form ownership**: Fill only this item's own form fields. **MUST NOT** modify the form schema.
-* **Read provided inputs**: Use the prompt's task declaration, item `Goal` / `Constraints` / `Refs`, `Form inputs`, upstream `after` commits, and returned `yield` results (`{child key: {summary, refs, form}}`).
+* **Read provided inputs**: Use the prompt's task declaration, item `<input_prompt>`, locked values and refs in `<input_form>`, upstream `after` commits, and returned `yield` results (`{child key: {summary, refs, form}}`).
   * **NEVER** redo completed upstream work.
   * Treat each upstream `diff:` ref (`blast bb ref refs/<TASK_ID>/<KEY>.diff`) as ground truth for code changes; an upstream `tests:` ref (`blast bb ref refs/<TASK_ID>/<KEY>.tests.json`) is the test evidence.
 

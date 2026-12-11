@@ -259,3 +259,17 @@ def test_http_todos_and_check(tmp_path, start_server):
     code, res = call("/api/items/check", {**base, "item": "human-todos", "form": {"b": True, "c": True}})
     assert code == 200 and res["settled"] is True and res["id"] == res["report_id"], res
     assert served()["state"] == "done"
+
+
+def test_human_checklist_keeps_creator_context_out_of_answers(eng):
+    item = {"key": "ops", "input_prompt": "Ship", "role": "human",
+            "input_form": {"fields": [{"name": "goal", "required": True}], "values": {"goal": "release"}},
+            "output_form": {"fields": todo_fields(THREE[:2])}}
+    eng.add_items("t1", [item], roles=ROLES)
+    with pytest.raises(ItemRejected, match="locked"):
+        check(eng, {"goal": "edit"})
+    assert not check(eng, {"a": True})["settled"]
+    result = check(eng, {"b": True})
+    report = next(r for r in task(eng)["entries"] if r["id"] == result["report_id"])
+    assert report["summary"]["points"] == ["[x] seed vault", "[x] push"]
+    assert "goal" not in report["summary"]["title"]

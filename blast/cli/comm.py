@@ -13,7 +13,7 @@ from ..core import (
 )
 from . import style
 from ..agents.prompting import (
-    after_lines, declaration_lines, item_line, item_work, ref_text, retry_lines,
+    after_lines, item_line, item_work, ref_lines, ref_text, retry_lines,
     diff_line, step_gits, summary_lines, task_total, total_line, value_text,
 )
 from ..harness import gitstate
@@ -23,21 +23,18 @@ from ..core.common import (
     split_summary, summary_title,
 )
 from ..core.forms import type_label
-from ..core.runs import pair_runs
+from ..core.runs import item_gits, pair_runs
 from ..core.items import (
-    folded,
-    HUMAN_ROLE,
     DEFAULT_HARNESS_AUTHOR,
     Item,
-    ItemRejected,
     blocked_by_tasks,
+    folded,
     held,
     idle,
     item_state,
-    item_result,
-    item_schema,
     items_of,
     over_budget,
+    project_output,
     run_cost,
     run_costs,
     why_idle,
@@ -415,13 +412,17 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     state = next(it["state"] for it in work["items"] if it["key"] == key)
     directs = _directs(t, key, eng)
     nxt = next_step(t, None, key)
-    fields = _item_fields(t, item, templates=templates)
+    fields = _item_fields(work)
     records = [e for e in t["entries"]
                if e.get("action") in _ITEM_RECORDS | {"YIELD", "DELEGATE"} and key in _record_keys(e)]
     prompt_run, prompt_ref, prompt = _recorded_prompt(eng, t["entries"], key)
     if args.json:
+        action = {"done": "REPORT", "blocked": "BLOCKED"}.get(state)
+        report = (_last_of(t, action, key) if action else None) or {}
+        output = project_output(report, item_gits(t["entries"]).get(key), bool(folded(t)[key].get("declined")))
         print(json.dumps({"task": tid, "item": key, "state": state, "directs": directs, "work": work,
-                          "title": item.title, "goal": item.goal, "constraints": list(item.constraints),
+                          "headline": item.title, "input_prompt": item.input_prompt,
+                          "input_form": work["input_form"], "output_form": work["output_form"], "output": output,
                           "refs": [dict(r) for r in item.refs], "fields": fields, "records": records,
                           "prompt_ref": prompt_ref, "prompt": prompt, "next": nxt},
                          indent=2, default=str))
@@ -457,24 +458,25 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         out.append(f"spend: ${run_cost(t['entries']):.2f}" + (f" of ${cap:.2f}" if cap is not None else " (no budget)"))
         others = [it for it in work["items"] if it["key"] != key]
         out += ["", "items:" if others else "items: none yet"] + [item_line(it) for it in others]
-        decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
-        if decl:
-            out += [""] + decl
-    else:
-        decl = declaration_lines(work.get("goal"), work.get("constraints"), work.get("refs"))
-        if decl:
-            out += [""] + decl
+    out += ["", "Input Prompt:", *style.wrap(item.input_prompt)]
+    inputs = [f for f in fields if f["kind"] == "input"]
+    values = work["input_form"]["values"]
+    roles = [f"  {f['name']} (delegation): {values[f['name']] or 'disabled'}"
+             for f in fields if f["type"] == "role" and f["name"] in values]
+    refs = ref_lines(work.get("refs"))
+    if inputs or roles or refs or work["after"]:
+        out += ["", "Input Form:", *_field_lines(inputs), *roles, *refs]
+    if not directs:
         out += [""] + after_lines(work["after"])
         guidance = retry_lines(work.get("retry_note"))
         if guidance:
             out += [""] + guidance
     if state == "blocked":
         out += [""] + _blocked_lines(t, key)
-    if fields:
-        out += ["", "fields:"] + _field_lines(fields)
+    outputs = [f for f in fields if f["kind"] == "output"]
     checklist = _checklist_lines(t, item, templates)
-    if checklist:
-        out += ["", "checklist:"] + checklist
+    if outputs or checklist:
+        out += ["", "Output Form:"] + (["checklist:", *checklist] if checklist else _field_lines(outputs))
     dl = diff_line(step_gits(t["entries"]).get(key))
     if records or dl:
         out += ["", "activity:"]
@@ -505,27 +507,18 @@ def _blocked_lines(t: Dict[str, Any], key: str) -> List[str]:
     return out
 
 
-def _item_fields(t: Dict[str, Any], item: Item, templates: Optional[Mapping[str, Any]] = None) -> List[Dict[str, Any]]:
-    """Every field of the item's form (its template, with the creator's diff and prefill): ``name``,
-    ``kind`` (``output`` when the item's run fills it, else ``input``), ``type``, ``required`` and
-    ``value`` (the creator's prefill, or the latest REPORT's value; None when unset)."""
-    try:
-        schema = item_schema(item, templates)
-    except ItemRejected:
-        return []
-    reported = item_result(t, item.key)["form"]
-    ticked = (folded(t).get(item.key) or {}).get("form_values") or {} if item.role == HUMAN_ROLE else {}
-    out = []
-    for f in schema or ():
-        output = f.fill == "output"
-        value = reported.get(f.name) if output else ticked.get(f.name, f.value)
-        if value in ("", [], {}):
-            value = None
-        if output and value is None and f.value not in (None, "", []):
-            value = f.value
-        out.append({"name": f.name, "kind": "output" if output else "input", "type": f.type,
-                    "required": bool(f.required), "value": value, **({"label": f.label} if f.label else {})})
-    return out
+def _item_fields(work: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """CLI field rows in template order, with the same values as the run's I/O projection."""
+    fields = {}
+    for kind in ("input", "output"):
+        form = work[kind + "_form"]
+        for f in form["fields"]:
+            name = f["name"]
+            value = form["values"].get(name)
+            fields[name] = {"name": name, "kind": kind, "type": f["type"],
+                            "required": bool(f.get("required")), "value": None if value in ("", [], {}) else value,
+                            **({"label": f["label"]} if f.get("label") else {})}
+    return [fields[name] for name in work["field_descriptions"]]
 
 
 def _field_lines(fields: List[Dict[str, Any]]) -> List[str]:
@@ -558,11 +551,8 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _declared(it: Item) -> Dict[str, Any]:
-    """An item as `show --json` gives it: the declaration a task carries too (``title``, ``goal``,
-    ``constraints``, ``refs``; empty ones included, as on the task), then the rest of its fields."""
-    out = it.to_state()
-    return {"key": out.pop("key"), "title": out.pop("title"), "goal": out.pop("goal", ""),
-            "constraints": out.pop("constraints", []), "refs": out.pop("refs", []), **out}
+    """The canonical declaration, including a compact display headline."""
+    return {"headline": it.title, "refs": [], **it.to_fields()}
 
 
 def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = None) -> List[str]:
@@ -654,7 +644,7 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
         role = f"{it['role'] or '-':<{rw}}"
         first = f"  {style.paint(role, 'magenta')}  {style.state(it['state'], sw)}  {style.paint('[' + it['key'] + ']', 'dim')} "
         arrow = "  " * (depth[it["key"]] - 1) + "↳ " if depth[it["key"]] else ""
-        lines = style.wrap(arrow + it["title"], indent + " " * (len(it["key"]) + 3), first)
+        lines = style.wrap(arrow + it["headline"], indent + " " * (len(it["key"]) + 3), first)
         if notes:
             lines[-1] += style.paint(f"  ({'; '.join(notes)})", "yellow")
         out.extend(lines)

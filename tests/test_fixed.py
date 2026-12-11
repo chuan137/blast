@@ -315,3 +315,12 @@ def test_a_scheduler_restarted_mid_flow_continues_to_resolved(home, branchy):
     assert late.log == [ELSE_C, "d"]
     assert [i["key"] for i in _actions(eng, "t1", "ITEM")] == ["a", ELSE_C, "d"]
     assert _no_handler_errors(eng)
+
+
+def test_flow_items_share_the_canonical_declaration():
+    legacy = item("scan", EXPLORER, "Scan", goal="Measure", constraints=["Read only"], form={"files": ["a"]})
+    step = item("scan", EXPLORER, input_prompt="Scan\n\nMeasure\n\n- Read only",
+                input_form={"values": {"files": ["a"]}})
+    assert legacy == step
+    result, = next_items(step, {"entries": []})
+    assert result.input_prompt == step.input_prompt and result.input_form == step.input_form

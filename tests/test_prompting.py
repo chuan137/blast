@@ -274,7 +274,7 @@ def _continuing(e, resume, reported, handoff):
         reported=reported,
         yielded={"impl/try": {"summary": {"title": "Tried.", "points": []}, "refs": [], "form": {}}},
         yield_info={"id": "t1.9", "omitted": False, "children": {
-            "impl/try": {"title": "Try LRU", "goal": "Measure it.", "choices": {"verdict": ["pass", "fail"]}}}},
+            "impl/try": {"title": "Try LRU", "input_prompt": "Try LRU\n\nMeasure it.", "choices": {"verdict": ["pass", "fail"]}}}},
         reply={"text": "Keep going.", "pending": True, "ran": True},
         handoff={"impl/review": {"form": {"findings": "bug"}}} if handoff else None)
     return worker_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="implementer", author="a",
@@ -286,7 +286,7 @@ def _continuing(e, resume, reported, handoff):
 @pytest.mark.parametrize("handoff", [True, False])
 def test_continuation_prompts(e, resume, reported, handoff):
     out = _continuing(e, resume, reported, handoff)
-    assert "<turn_action>" not in out and '"title": "Try LRU"' in out and "Keep going." in out
+    assert "<turn_action>" not in out and "Try LRU" in out and "Keep going." in out
     assert ("<handoff_return>" in out) == handoff
     assert ("Measure it." in out) == (not resume) and ('"choices"' in out) == (not resume)
     assert ("Your yield (t1.9) is done." in out) == resume
@@ -326,7 +326,7 @@ def test_yield_info_names_the_returned_children_and_does_not_count_a_delegate_as
                 "goal": "Measure."}]
     t = {"entries": entries, "patches": patches_for(entries)}
     info = _yield_info(t, "c", {"a": {}})
-    assert info["children"]["a"]["title"] == "Try it" and info["children"]["a"]["goal"] == "Measure."
+    assert info["children"]["a"]["title"] == "Try it" and info["children"]["a"]["input_prompt"] == "Try it\n\nMeasure."
     assert info["omitted"] is False and _yield_info(t, "c", {})["omitted"] is True
 
 
