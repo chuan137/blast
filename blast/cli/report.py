@@ -450,7 +450,7 @@ def questions_to_fields(raw: Any) -> List[Dict[str, Any]]:
             raise CliError(f"--questions[{i}] ({qid or '?'}): recommended must be one of the options")
         fld: Dict[str, Any] = {"name": qid, "type": "choice", "label": str(q["text"]).strip(),
                                "background": str(q["background"]).strip(), "options": values, "recommended": rec,
-                               "required": True, "fill": "input"}
+                               "required": True, "fill": "output"}
         if notes:
             fld["option_notes"] = notes
         if q.get("allow_other", True):

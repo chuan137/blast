@@ -340,7 +340,7 @@ def _checklist_lines(t: Dict[str, Any], item: Item, templates: Optional[Mapping[
     if item.role != HUMAN_ROLE:
         return []
     try:
-        schema = [f for f in item_schema(item, templates) or () if f.fill == "input" and f.type != "role"]
+        schema = [f for f in item_schema(item, templates) or () if f.fill == "output" and f.type != "role"]
     except ItemRejected:
         return []
     if not any(f.type == "boolean" for f in schema):

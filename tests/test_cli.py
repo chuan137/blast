@@ -1863,7 +1863,7 @@ def test_show_prints_each_steps_diff_and_the_task_total(run, engine):
 
 def test_report_refuses_record_fields_in_the_form(run, engine):
     _items_task(engine, Item("a", "Measure A", "explorer"))
-    for flag, val in (("--form-json", '{"summary": "x"}'), ("--field", "refs=a.md"), ("--field", "goal=g")):
+    for flag, val in (("--form-json", '{"summary": "x"}'), ("--field", "refs=a.md"), ("--field", "input_prompt=g")):
         code, _, err = run("bb", "report", "--summary", "Done.", flag, val, item="a")
         assert code == 3 and "reserved record field" in err, err
     assert not [e for e in _entries(engine) if e["action"] == "REPORT"]
@@ -1903,7 +1903,7 @@ def test_ask_questions_builds_a_card_with_background_options_and_other(run, engi
     [fld] = q.form["fields"]
     assert fld["background"].startswith("runner inherits") and fld["options"] == ["fill_gaps", "override"]
     assert fld["option_notes"] == {"fill_gaps": "keep the shell's values"} and fld["allow_other"] is True
-    assert fld["recommended"] == "fill_gaps" and fld["fill"] == "input" and fld["required"] is True
+    assert fld["recommended"] == "fill_gaps" and fld["fill"] == "output" and fld["required"] is True
 
 
 def test_ask_questions_refuses_a_question_without_background_options_or_recommendation(run, engine):

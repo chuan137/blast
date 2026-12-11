@@ -500,7 +500,7 @@ def test_a_container_keeps_its_returns_as_is_even_for_a_child_keyed_like_a_recor
 
 def test_a_new_item_cannot_carry_a_record_field_in_its_form():
     from blast.core.items import bind_form
-    for name in ("goal", "summary", "refs"):
+    for name in ("input_prompt", "summary", "refs"):
         with pytest.raises(ItemRejected, match=f"{name}: reserved"):
             bind_form(mk("a", form={"fields": [{"name": name}]}))
         with pytest.raises(ItemRejected, match=f"{name}: reserved"):

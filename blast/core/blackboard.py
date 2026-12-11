@@ -292,7 +292,7 @@ def mount_approval(it: Item) -> List[Item]:
                next={"yes": it.key, "no": None},
                form=FormSpec.custom_wire([
                    {"name": "approved", "type": "choice", "label": f"Run {it.key}?", "options": ["yes", "no"],
-                    "required": True, "fill": "input", "core": True}]))
+                    "required": True, "fill": "output", "core": True}]))
     return [replace(it, staged=True), ask]
 
 
@@ -2117,7 +2117,7 @@ class BlackboardMixin:
         errors = [f"{n}: expected a boolean" for n, v in patch.items()
                   if n in by_name and by_name[n].type == "boolean" and not isinstance(v, bool)]
         try:
-            validate_form(schema, patch, filler="input", complete=False, spill=True)
+            validate_form(schema, patch, filler="output", complete=False, spill=True)
         except FormRejected as e:
             errors += [x for x in e.errors if x not in errors]
         if errors:
@@ -2266,7 +2266,7 @@ class BlackboardMixin:
             if declined:
                 formd = {}
             else:
-                filler = "input" if item.role == HUMAN_ROLE else "output"
+                filler = "output"
                 values = dict(form or {})
                 try:
                     formd, _warnings = validate_form(schema, values, filler=filler, file_exists=file_exists,

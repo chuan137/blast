@@ -1023,7 +1023,7 @@ class BuddyRunner:
 
 def _is_checklist(it: Any) -> bool:
     try:
-        return any(f.type == "boolean" and f.fill == "input" for f in item_schema(it) or ())
+        return any(f.type == "boolean" and f.fill == "output" for f in item_schema(it) or ())
     except ValueError:
         return False
 

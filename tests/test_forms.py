@@ -137,7 +137,7 @@ def test_form_doc_refuses_what_it_would_have_to_guess(doc, message):
 
 
 def test_reserved_record_fields_are_refused_with_a_hint():
-    for name, hint in (("goal", "item goal"), ("summary", "--summary"), ("refs", "--ref")):
+    for name, hint in (("input_prompt", "item input_prompt"), ("summary", "--summary"), ("refs", "--ref")):
         with pytest.raises(ValueError, match=hint):
             check_reserved([Field("ok"), {"name": name}])
         with pytest.raises(ValueError, match=name):

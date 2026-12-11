@@ -1054,7 +1054,7 @@ def yield_return(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:
 # -- form binding and validate_add ----------------------------------------------------------
 
 def _spec(item: Item) -> FormSpec:
-    return FormSpec.parse(item.template, item.template_diff, item.form)
+    return FormSpec.parse(item.template, item.template_diff, item.form, role=item.role)
 
 def item_schema(item: Item, templates: Optional[Mapping[str, Any]] = None) -> Optional[Tuple[Field, ...]]:
     try:

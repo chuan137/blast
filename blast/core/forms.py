@@ -1,9 +1,9 @@
 """Work-item forms: field model, built-in templates, validation and ``next`` resolution
 (docs/design/work-item-forms.md section 4).
 
-Every work item carries one form. An input provider (planner or parent agent) fills the locked input
+An input provider (planner or parent agent) fills the locked input
 fields (``files``, ``topic``) when it adds the item, optionally edits the template's fields
-(recorded by ``diff_template``), and the executing agent fills the rest and reports it. This module
+(recorded by ``diff_template``), and the executor fills the output fields. This module
 is pure data: it does not read the board and the scheduler does not look inside a form.
 """
 from __future__ import annotations
@@ -74,7 +74,7 @@ FILLERS = ("input", "output")
 _LEGACY_FILLERS = {"creator": "input", "person": "input", "agent": "output"}
 DISPLAYS = ("body", "compact", "chip")
 TONES = ("pass", "fail", "warn", "")  # "": neutral
-RESERVED_FIELDS = ("title", "goal", "constraints", "summary", "refs")
+RESERVED_FIELDS = ("input_prompt", "summary", "refs")
 PROSE_WALL_CHARS = 350
 STUB_POINTER_CHARS = 160
 _STUB_POINTER_RE = re.compile(r"\bsee\s+(the\s+)?(attach\w*|ref\w*|above|below|report|summary)\b", re.I)
@@ -86,7 +86,7 @@ _STRUCTURED_TEXT_RE = re.compile(r"(?:^|\n)\s*(?:[-*+]|\d+[.)]|#{1,6}|[|])\s")
 
 
 def check_reserved(fields: Sequence[Any]) -> None:
-    """Refuse record fields in a form: ``title`` / ``goal`` / ``constraints`` live on the ITEM, ``summary``
+    """Refuse record fields in a form: ``input_prompt`` lives on the ITEM, ``summary``
     on the REPORT, ``refs`` on either."""
     for f in fields or ():
         name = f.get("name") if isinstance(f, Mapping) else getattr(f, "name", f)
@@ -95,7 +95,7 @@ def check_reserved(fields: Sequence[Any]) -> None:
 
 
 def _reserved_msg(name: str) -> str:
-    use = {"title": "the item title", "goal": "the item goal (--goal)", "constraints": "--constraint",
+    use = {"input_prompt": "the item input_prompt",
            "summary": "--summary / --point", "refs": "--ref"}[name]
     return f"{name}: reserved record field, not a form field; use {use}"
 
@@ -674,9 +674,9 @@ def _schema_fields(spec: Union["FormSpec", Template, Sequence[Field], None]) -> 
 
 
 def checklist_complete(spec: Union["FormSpec", Template, Sequence[Field]], values: Mapping[str, Any]) -> bool:
-    """Whether a person's ticks and answers settle the form: it has a required input field, and every one is
+    """Whether a person's ticks and answers settle the form: it has a required output field, and every one is
     filled (a boolean is ticked, ``equals`` holds). A form with nothing required is never settled by ticking."""
-    required = [f for f in _schema_fields(spec) if f.required and f.fill == "input" and f.type != ROLE]
+    required = [f for f in _schema_fields(spec) if f.required and f.fill == "output" and f.type != ROLE]
     for f in required:
         v = values.get(f.name, f.value)
         if _empty(v) or (f.type == "boolean" and f.equals is None and v is not True):
@@ -693,7 +693,7 @@ def checklist_summary(spec: Union["FormSpec", Template, Sequence[Field]],
         text = " ".join(text.split())
         return text if len(text) <= limit else text[:limit - 1] + "…"
 
-    flds = [f for f in _schema_fields(spec) if f.fill == "input" and f.type != ROLE]
+    flds = [f for f in _schema_fields(spec) if f.fill == "output" and f.type != ROLE]
     boxes = [f for f in flds if f.type == "boolean"]
     done = [f for f in boxes if values.get(f.name, f.value) is True]
     answers = [(f, values.get(f.name, f.value)) for f in flds if f.type != "boolean"]
@@ -745,7 +745,7 @@ def todo_fields(todos: Any) -> List[Dict[str, Any]]:
         if not isinstance(required, bool):
             raise ValueError(f"todos[{i}] ({name}): required must be true or false")
         check_reserved([name])
-        fld: Dict[str, Any] = {"name": name, "type": kind, "label": text, "fill": "input", "locked": False,
+        fld: Dict[str, Any] = {"name": name, "type": kind, "label": text, "fill": "output",
                                "required": required}
         if kind == "boolean":
             if required:
@@ -772,7 +772,7 @@ ANSWER_KEYS = ("name", "type", "label", "required", "options", "kind")
 
 def answer_fields(raw: Any) -> List[Dict[str, Any]]:
     """``blast bb ask --output-fields``: ``[{name, type?, label?, required?, options?, kind?}]``, the values a
-    card hands back, as fields the person fills (a ``human`` item has no output of its own)."""
+    card hands back, as output fields the person fills."""
     if not isinstance(raw, list) or not raw:
         raise ValueError("output fields must be a non-empty JSON array")
     out: List[Dict[str, Any]] = []
@@ -787,7 +787,7 @@ def answer_fields(raw: Any) -> List[Dict[str, Any]]:
         if not isinstance(f.get("required", False), bool):
             raise ValueError(f"output fields[{i}]: required must be true or false")
         check_reserved([f["name"]])
-        fld = {**f, "type": f.get("type") or "text", "fill": "input", "locked": False}
+        fld = {**f, "type": f.get("type") or "text", "fill": "output"}
         try:
             Field.from_dict(fld)
         except TypeError as e:
