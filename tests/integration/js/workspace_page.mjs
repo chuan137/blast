@@ -1,4 +1,4 @@
-// The page around the Task Buddy Workspace (dashboard.html): the pinned to-dos over the thread, ticks from there
+// The page around the Task Buddy Workspace (dashboard.html): the to-dos in the thread, ticks from there
 // and from the inbox, the dock that asks Buddy or dispatches to the planner, and the ? that tags it.
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
@@ -14,7 +14,7 @@ const state = { files: {}, tasks: [{ id: 't1', number: 1, label: 't1', title: 'R
   turns: [{ entries: [{ id: 't1.1', seq: 1, timestamp: 100, kind: 'msg', action: 'ITEM', author: 'claude-planner', item: 'todos', key: 'todos', title: 'To-dos', role: 'human' },
     { id: 't1.2', seq: 2, timestamp: 300, kind: 'msg', action: 'CHECKPOINT', author: 'claude-planner', summary: { title: 'Later checkpoint', points: [] } }] }] }] };
 const posts = [];
-const turns = [{ id: 'b1', ts: 200, kind: 'digest', answer: 'Between the two records.', proposals: [] }];
+const turns = [{ id: 'b1', ts: 200, kind: 'chat', question: 'status?', answer: 'Between the two records.', proposals: [] }];
 
 const htmlText = fs.readFileSync(S + '/dashboard.html', 'utf8');
 globalThis.window = {};
@@ -54,28 +54,27 @@ const $ = (s) => w.document.querySelector(s), $$ = (s) => [...w.document.querySe
 const click = async (el) => { el.click(); await settle(); };
 const type = async (el, v) => { el.value = v; el.dispatchEvent(new w.Event('input', { bubbles: true })); await settle(); };
 
-// pinned on top, once: the thread only points at it
-assert.equal($('#view-pinned [data-progress]').textContent, '0/3');
+// the actionable form appears once in the main thread
+assert.equal($('#view-thread [data-progress]').textContent, '0/3');
 assert.equal($$('input[name="a"]').length, 1, 'one copy of the form on the page');
-assert.ok($('#view-thread [data-pinned-ref="todos"]'));
+assert.equal($('#view-pinned'), null);
 assert.equal($('#side-btn'), null);
 
 // Buddy's turn sits between the board's records by time, and the filter leaves only the turns
 const text = $('#view-thread').textContent;
 assert.ok(text.includes('Between the two records.') && text.indexOf('Between the two records.') < text.indexOf('Later checkpoint'), 'woven in by time');
-await click($('#view-pinned [data-filter="buddy"]'));
+await click($('#item-dock [data-filter="buddy"]'));
 assert.doesNotMatch($('#view-thread').textContent, /Later checkpoint/);
 assert.match($('#view-thread').textContent, /Between the two records/);
-await click($('#view-pinned [data-filter="all"]'));
+await click($('#item-dock [data-filter="all"]'));
 
 // a tick posts at once, and the board read back holds it
-await click($('#view-pinned input[name="a"]'));
+await click($('#view-thread input[name="a"]'));
 assert.deepEqual(posts.pop(), ['/api/items/check', { project: 'demo', author: 'human', task: 't1', item: 'todos', form: { a: true } }]);
-assert.equal($('#view-pinned [data-progress]').textContent, '1/3');
+assert.equal($('#view-thread [data-progress]').textContent, '1/3');
 
 // the inbox ticks the same list in place
 w.switchViewMode('INBOX'); await settle();
-assert.ok($('#view-pinned').classList.contains('hidden'));
 await click($('#view-inbox .ib-todo input[name="b"]'));
 assert.deepEqual(posts.pop()[1].form, { b: true });
 assert.deepEqual($$('#view-inbox [data-todo]').map((e) => e.dataset.todo), ['c']);
@@ -101,7 +100,7 @@ await click($('#item-dock .bd-add button'));
 const added = posts.pop();
 assert.deepEqual([added[0], added[1].todos], ['/api/tasks/todos', [{ text: 'verify prod' }]]);
 
-// one column: the list ticks the same to-dos, and what it opens still holds the pinned list and the dock
+// one column: the list ticks the same to-dos, and what it opens still shows the checklist and the dock
 const resize = async (width) => { w.innerWidth = width; w.dispatchEvent(new w.Event('resize')); await settle(); };
 await resize(390);
 assert.ok(w.document.body.classList.contains('is-phone'));
@@ -111,8 +110,7 @@ await click($('#phone-home .ib-todo input[name="c"]'));
 assert.deepEqual(posts.pop()[1].form, { c: true });
 await click($('#phone-home .ib-row'));
 assert.ok(!w.document.body.classList.contains('phone-list'));
-assert.ok(!$('#view-pinned').classList.contains('hidden'));
-assert.ok($('#view-pinned [data-progress]'));
+assert.ok($('#view-thread [data-progress]'));
 assert.ok($('#item-dock textarea'));
 w.toggleViewMenu(); await settle();
 assert.ok(!$('#view-menu').classList.contains('hidden'));

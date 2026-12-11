@@ -1,5 +1,7 @@
 # Buddy UI：单一对话入口、事件驱动总结与原生可勾选待办
 
+当前界面只展示主动问答。自动总结、巡检和文档维护的记录供后台使用，历史设计中的报告卡、巡检按钮和 Inbox 提示已撤下。
+
 **[DONE]**
 
 代码依据：[blast/core/forms.py](../../blast/core/forms.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/dashboard.py](../../blast/dashboard.py) · [blast/server.py](../../blast/server.py) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) · [blast/static/app/question-card.js](../../blast/static/app/question-card.js) · [blast/static/app/inbox.js](../../blast/static/app/inbox.js)。
@@ -24,7 +26,7 @@
 
 **[DONE]**
 
-**一句话定义**：每个任务以 **Task Buddy Workspace** 为唯一交互主界面——上方置顶**看板原生的可勾选待办与实时运行条**，下方由**带增量看板游标的持久化 Buddy 会话**承接日常对话、关键节点总结/巡检与一键原子化派工；跨任务 `Inbox` 直接投影同一批待办复选框（后台三阶段主动巡检循环与受控 `docs/**/*.md` 文档维护扩展见 [buddy-pipeline.md](buddy-pipeline.md)）。
+**一句话定义**：每个任务以 **Task Buddy Workspace** 为唯一交互主界面——主线内展示**看板原生的可勾选待办与运行状态**，下方由**带增量看板游标的持久化 Buddy 会话**承接日常对话、关键节点总结/巡检与一键原子化派工；跨任务 `Inbox` 直接投影同一批待办复选框（后台三阶段主动巡检循环与受控 `docs/**/*.md` 文档维护扩展见 [buddy-pipeline.md](buddy-pipeline.md)）。
 
 ```text
 ┌─ Global: Waiting for you (Inbox) ──┬─ Task Buddy Workspace (#view-thread + #item-dock) ──────────┐
@@ -41,7 +43,7 @@
 
 | 实体 / 层 | 权威数据源 | 职责与边界 |
 | --- | --- | --- |
-| **Human Checklist（待办清单）** | `board.jsonl`（`role: human` 工作项，`boolean` 输入字段 + `ITEM_UPDATED.form_values`） | 唯一待办实体。支持增量勾选持久化；满足全部必填条件时零打字自动写入 `REPORT` 推进调度；同步投影至任务置顶区、全局 `Inbox` 与 CLI `bb show`。 |
+| **Human Checklist（待办清单）** | `board.jsonl`（`role: human` 工作项，`boolean` 输入字段 + `ITEM_UPDATED.form_values`） | 唯一待办实体。支持增量勾选持久化；满足全部必填条件时零打字自动写入 `REPORT` 推进调度；同步投影至任务主线、全局 `Inbox` 与 CLI `bb show`。 |
 | **Buddy Session（任务参谋会话）** | `tasks/<T>/buddy.jsonl`（独立于 `board.jsonl` 折叠与写锁） | 持有持久化可恢复 `session_id` 与看板观察游标 `board_seq`。执行即时响应的 **`chat`** 与后台事件驱动回合（基础里程碑 **`digest`** 已落地；三阶段门控巡检 **`inspect`** 与受控 **`docs/**/*.md` 文档维护**见 [buddy-pipeline.md](buddy-pipeline.md)）。绝不改写业务代码或直接写 `board.jsonl`。 |
 | **Action Escalation（原子派工/落单）** | 用户点击 Buddy 动作按钮，或输入框显式选 `▶ 直接派工` | 经 `/api/tasks/message`（唤醒 `planner`）、`/api/tasks/todos`（写入 `role: human` 待办项）或扩展的新建任务提案（[buddy-pipeline.md](buddy-pipeline.md) §3.3）落入 `board.jsonl`。 |
 
@@ -75,7 +77,7 @@
    - **一键单选快捷确认**：仅含单个 `choice` 字段且无其他必填项的 `human` 决策卡，在 UI 中支持一键点选即提交（自动以所选值生成 `summary`），保留可选展开备注框。
 
 3. **多表面一致性（Task Workspace / Global Inbox / CLI）**：
-   - **Task Buddy Workspace 置顶区**：固定展示当前任务所有 `open` 的 `role: human` 卡片（待办清单与决策卡），不再被长对话淹没；刚结算的清单折叠为时间线中的一条完成记录。
+   - **任务主线**：待办清单与决策卡在所属工作项或对话里展示；刚结算的清单折叠为时间线中的一条完成记录。
    - **Global `Inbox`（`inbox.js`、`lib/inbox.js`）**：`waiting_on_person` 中的清单型 `human` 项直接展开未勾选条目复选框与复制命令按钮，支持跨任务原地点击 `/api/items/check`。
    - **CLI `blast bb show <TASK>`**：对含 `boolean` 字段的 `human` 项按 `form_values` 渲染 `[x]` / `[ ]` 清单行与 `blast bb check <TASK>/<ITEM> <FIELD>` 提示。
 
@@ -107,12 +109,12 @@ Buddy 是每个任务的持久化参谋会话，存储在 `tasks/<T>/buddy.jsonl
 
 ### 3.3 双层在线机制：0-Token 实时状态条 + 事件驱动后台回合
 
-**[DONE]**（`BuddyLiveStrip` 与里程碑 `BuddyDigestWatcher` 已落地；后台触发与路由由 `Signal -> Gate -> Runner` 三阶段流水线定义，见 [buddy-pipeline.md](buddy-pipeline.md) §3.1。）
+**[DONE]**（主线状态与里程碑 `BuddyDigestWatcher` 已落地；后台触发与路由由 `Signal -> Gate -> Runner` 三阶段流水线定义，见 [buddy-pipeline.md](buddy-pipeline.md) §3.1。）
 
 Buddy 不采用轮询死循环，而是通过双层机制实现“全程在线、知晓并总结板上一切关键动作”：
 
-1. **第 1 层：0-Token 实时状态条（`BuddyLiveStrip`，SSE / 状态直出）**：
-   - 置顶显示当前任务正在运行的 agent 角色、工作项标题、最新 `PROGRESS` 步数/耗时及累计改动文件数（如 `⚡ implementer · netappsd 改造 · 第 8 步 · 3 files`），无任何大模型调用开销。
+1. **第 1 层：0-Token 主线状态（SSE / 状态直出）**：
+   - 对话内的运行显示在卡片底部消息栏，其他运行显示在主线状态行。
 
 2. **第 2 层：关键节点自动总结（`digest` 回合）**：
    - **触发与路由**：由 [buddy-pipeline.md](buddy-pipeline.md) §3.1 唯一定义（信号种类、`BuddyGate` 过滤、水位与去重），本文不另行规定。
@@ -134,7 +136,7 @@ Buddy 不采用轮询死循环，而是通过双层机制实现“全程在线�
 2. **结构化行动建议（`proposals` 一键落地）**：
    - Buddy 在回答或总结中识别出可执行动作时，可附带结构化建议块（后端解析为消息的 `proposals` 数组，正文不露原始 JSON）：
      - **`dispatch`（一键派工）**：`{type: "dispatch", label: "派工：改为 env 注入渲染 harvest.yml", message: "<提炼好的执行目标、授权 worktree 与验收标准>"}` $\to$ 点击按钮直接调用 `/api/tasks/message` 唤醒 `planner`（按钮变为已派工状态）；
-     - **`todos`（一键生成待办）**：`{type: "todos", title: "qa-de-1 发布验证步骤", items: [{id, text, cmd, required}]}` $\to$ 点击按钮直接调用 `/api/tasks/todos` 在置顶区生成可勾选待办清单。
+     - **`todos`（一键生成待办）**：`{type: "todos", title: "qa-de-1 发布验证步骤", items: [{id, text, cmd, required}]}` $\to$ 点击按钮直接调用 `/api/tasks/todos` 在主线生成可勾选待办清单。
 
 ---
 
@@ -154,8 +156,7 @@ Buddy 不采用轮询死循环，而是通过双层机制实现“全程在线�
 4. 用户勾下最后第 3 项 $\to$ 后端检测到全部必做项为 `True`，**立即自动生成完成摘要写入 `REPORT`**，该待办卡结为 `done` 并唤醒 `planner` 进入线上只读验证阶段，全程零文字输入。
 
 ### Scenario 3：空状态与纯自动任务
-- 任务尚无待办且无运行中 worker 时，置顶区安静隐藏（零空白占位盒）；
-- 无人介入的纯自动任务跑至 `drained_waiting` 时，Buddy 自动输出一段验收总结，下方衔接现有 `ChangesCard`（`Review` / `Commit` / `Merge`）。
+- 无人介入的纯自动任务跑至 `drained_waiting` 时，Buddy 自动输出一段验收总结，用户在右侧 Changes 查看文件差异、提交或合并。
 
 ---
 

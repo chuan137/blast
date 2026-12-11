@@ -1,7 +1,4 @@
-// One commit-style Result card for every resolved task (docs/design/step-outputs-and-diff.md, Result card):
-// a planner --close and a RESOLVE_TASK (a person's, or blast's) draw the same .msg.is-result at the bottom of
-// the storyline, in three parts: header (RESULT + status chips + time), summary, one compact footer (diff stat +
-// the diff stat that opens the task diff, file links). N=0 and nothing to link renders no footer.
+// A resolved task ends in one ordinary work item card. Turn details open in the item thread.
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
@@ -65,30 +62,13 @@ function result(w, id) {
   assert.ok(asked.some(u => /api\/diff\?.*task=t_close/.test(u) && !/item=/.test(u)), 'the viewed task fetches its total lazily');
   assert.ok(![...stream.querySelectorAll('.msg:not(.is-result)')].some(m => /cache now fits/.test(m.textContent)),
     'the close is not a second, plain message');
-  const parts = [...card.querySelector('.msg-main').children].map(c => c.className.split(' ')[0]).filter(c => /^(msg-head|msg-title|msg-text|msg-attach)/.test(c));
-  assert.deepEqual(parts, ['msg-head', 'msg-title', 'msg-attach'], 'header → headline (this close has no points) → attachments (the one footer)');
-  assert.match(text(card.querySelector('.msg-main')), /Tree-pair diffs for every step/);
-  assert.deepEqual([...card.querySelectorAll('.msg-head .msg-chip:not(.is-tag)')].map(text), ['review: pass', 'unmerged'], 'chips sit in the header');
-  assert.ok(card.querySelector('.msg-head .msg-chip.is-review.is-pass'));
-  assert.ok(card.querySelector('.msg-head .msg-time'), 'timestamp in the header');
-  const foot = card.querySelector('.sr-foot');
-  const stat = text(foot.querySelector('.sr-stat'));
-  assert.match(stat, /±\s*3 files\s*blast\/t_close\s*\+50 −6/, 'compact stat reads the task total: ' + stat);
-  assert.equal(foot.querySelector('.sr-review'), null, 'no separate Review changes button: the stat opens the diff');
-  for (const gone of ['.sr-changes', '.sr-deliv', '.sr-file', '.sr-field', '.sr-handoff', '.sr-label', '.sr-more']) assert.equal(card.querySelector(gone), null, gone + ' is gone');
-  assert.deepEqual([...foot.querySelectorAll('.file-link')].map(text), ['refs/t_close.32-handoff.md'], 'its own handoff, inline');
-  assert.equal(card.querySelector('.msg-head .file-link'), null, 'no file links on the head');
-  // the stat opens the task diff
-  click(w, foot.querySelector('.sr-stat')); await settle();
-  assert.equal(w.eval('rightTab'), 'changes');
-  assert.equal(w.eval('CHANGES.t_close.source'), '', 'the task total');
-  // the stat opens the whole task diff
-  const calls = [], real = w.openDiff;
-  w.openDiff = (src, path) => { calls.push([src, path]); real(src, path); };
-  w.eval("CHANGES.t_close.source = 'impl'");
-  click(w, w.document.querySelector('.msg.is-result .sr-stat')); await settle();
-  assert.deepEqual(calls, [['', undefined]], 'openDiff(task total), no file');
-  assert.equal(w.eval('CHANGES.t_close.source'), '');
+  assert.match(text(card.querySelector('.msg-head')), /planner/i);
+  assert.match(text(card.querySelector('.msg-title')), /Tree-pair diffs for every step/);
+  assert.equal(card.querySelector('.msg-replies'), null);
+  click(w, card); await settle();
+  assert.equal(w.eval('currentItemKey'), 'planner@close');
+  assert.match(text(w.document.querySelector('#view-item')), /Tree-pair diffs for every step/);
+  assert.ok(w.document.querySelector('#view-item [data-card="planner@close:1"]'));
 }
 
 // ---- 1b. while the total loads: the steps' recorded summaries ---------------------------------------------
@@ -115,8 +95,9 @@ function result(w, id) {
   assert.equal(card.querySelector('.sr-review'), null, 'no "Review changes"');
   assert.ok(!/\+0/.test(card.textContent), 'no +0 −0');
   assert.equal(card.querySelector('.sr-field'), null, 'no findings stack');
-  assert.deepEqual([...card.querySelectorAll('.sr-foot .file-link')].map(text), ['refs/t_docs.12-handoff.md'], 'the footer is just the doc links');
-  assert.equal(card.querySelector('.sr-foot .msg-btn'), null);
+  assert.equal(card.querySelector('.msg-replies'), null);
+  assert.doesNotMatch(text(card), /Details/i);
+  assert.deepEqual([...card.querySelectorAll('.msg-files .file-link')].map(text), ['refs/t_docs.12-handoff.md']);
 }
 
 // ---- 3. nothing but the words: the summary alone ------------------------------------------------------------
@@ -135,13 +116,43 @@ function result(w, id) {
   const w = await open('#t_close');
   const stream = w.document.querySelector('#view-thread .stream');
   assert.equal(stream.querySelectorAll('.msg.is-result').length, 1);
-  const card = stream.querySelector('[data-changes-card="t_close"]');
+  assert.equal(stream.querySelector('[data-changes-card]'), null);
+  w.openDiff(''); await settle();
+  const card = w.document.querySelector('#right-changes [data-changes-card="t_close"]');
   assert.ok(card, 'the merge card stays on a closed task');
   assert.match(text(card), /Merged into main/);
   assert.match(text(card), /abcdef1/);
-  assert.ok(card.querySelector('[data-act="review"]'));
+  assert.ok(w.document.querySelector('#right-changes .dv-file'));
   for (const act of ['close', 'commit', 'merge']) assert.equal(card.querySelector(`[data-act="${act}"]`), null, 'read-only: no ' + act);
-  assert.ok(stream.querySelector('.msg.is-result').compareDocumentPosition(card) & w.Node.DOCUMENT_POSITION_FOLLOWING, 'Result first');
   delete t.merge; Object.assign(TOTAL, live); delete TOTAL.base;
+}
+{
+  const w = await open('#t_request');
+  const stream = w.document.querySelector('#view-thread .stream');
+  const conv = stream.querySelector('.msg.conv');
+  assert.match(text(conv), /Close this task as RESOLVED/);
+  assert.ok(conv.matches('.is-result'));
+  assert.match(text(conv.querySelector('.msg-head')), /planner/i);
+  assert.ok(conv.querySelector('.msg-context'));
+  assert.equal(conv.querySelector('.msg-replies'), null);
+  assert.doesNotMatch(text(conv), /\d+ messages/);
+  assert.equal(conv.querySelector('.conv-word'), null);
+  click(w, conv.querySelector('.msg-title')); await settle();
+  assert.equal(w.eval('currentItemKey'), 'planner');
+  assert.ok(w.document.querySelector('#view-item [data-card="planner:2"]'));
+  assert.equal(blastUI.store.expand.peek('prior:t_request:planner:2'), true);
+  assert.match(text(w.document.querySelector('#view-item')), /Close this task as RESOLVED/);
+  assert.equal(stream.querySelectorAll('.is-result').length, 1);
+  assert.equal(text(stream).split('Tree-pair diffs for every step').length, 2);
+  assert.equal(stream.querySelector('[data-changes-card]'), null);
+}
+{
+  const review = state.tasks.find(t => t.id === 't_close').items.find(it => it.key === 'rev');
+  review.form.values.verdict = 'fail';
+  const w = await open('#t_close');
+  const card = w.document.querySelector('.is-result');
+  assert.equal(card.querySelector('.msg-embedded'), null);
+  assert.match(text(card.querySelector('.msg-head')), /review: fail/);
+  assert.equal(text(card).split('review: fail').length, 2);
 }
 console.log('RESULT OK'); process.exit(0);

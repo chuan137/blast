@@ -30,17 +30,17 @@ globalThis.fetch = served;
 const sleep = () => new Promise((r) => setTimeout(r, 20));
 const until = async (what, ok) => { for (let i = 0; i < 500; i++) { if (ok()) return; await sleep(); } assert.fail('never: ' + what); };
 const $ = (s) => w.document.querySelector(s), $$ = (s) => [...w.document.querySelectorAll(s)];
-const ticked = () => $$('#view-pinned .qc-check input').filter((i) => i.checked).map((i) => i.name);
+const ticked = () => $$('#view-thread .qc-check input').filter((i) => i.checked).map((i) => i.name);
 const left = () => $$('#view-inbox [data-todo]').map((e) => e.dataset.todo);
 
 await until('the page booted', () => typeof w.switchViewMode === 'function' && $$(STEP === 'phone' ? '#phone-home *' : '#view-thread *').length > 0);
 for (const k of Object.getOwnPropertyNames(w)) if (!(k in globalThis) && ['function', 'object'].includes(typeof w[k])) globalThis[k] = w[k];
-if (STEP === 'tick' || STEP === 'finish') await until('the pinned to-dos', () => !!$('#view-pinned [data-progress]'));
+if (STEP === 'tick' || STEP === 'finish') await until('the main-thread to-dos', () => !!$('#view-thread [data-progress]'));
 
 if (STEP === 'tick') {
   assert.deepEqual(ticked(), ['d'], 'the CLI tick shows in the Workspace');
-  $('#view-pinned input[name="a"]').click();
-  await until('a stored', () => ticked().includes('a') && $('#view-pinned [data-progress]').textContent === '2/4');
+  $('#view-thread input[name="a"]').click();
+  await until('a stored', () => ticked().includes('a') && $('#view-thread [data-progress]').textContent === '2/4');
 
   w.switchViewMode('INBOX');
   await until('the Inbox lists only what is still unticked', () => left().join() === 'b,c');
@@ -57,10 +57,8 @@ if (STEP === 'tick') {
   assert.match($('#view-thread').textContent, /what is left\?/);
 } else if (STEP === 'phone') {
   const row = '#phone-home [data-col="waiting"] [data-kind="buddy"]';
-  await until('the finding in Needs you', () => !!$(row));
-  assert.match($(row).textContent, /Doc lags behind/);
-  $(row + ' [data-act="dismiss"]').click();
-  await until('the row is gone', () => !$(row));
+  await until('phone home loaded', () => !!$('#phone-home [data-col]'));
+  assert.equal($(row), null);
 } else if (STEP === 'dispatch') {
   await until('the proposal in the stream', () => !!$('#view-thread [data-act="dispatch"]'));
   $('#view-thread [data-act="dispatch"]').click();
@@ -68,19 +66,9 @@ if (STEP === 'tick') {
 } else if (STEP === 'finding') {
   const row = '#view-inbox [data-kind="buddy"]';
   w.switchViewMode('INBOX');
-  await until('the finding of the closed task in the Inbox', () => !!$(row));
-  assert.equal($$(row).length, 1);
-  assert.match($(row).textContent, /Doc lags behind/);
-  assert.ok($(row + ' [data-act="dismiss"]'));
-  $(row).click();
-  await until('its card in the Workspace', () => !!$('#view-thread [data-finding]'));
-  const card = $('#view-thread [data-finding]').closest('.msg');
-  assert.match(card.textContent, /巡检/);
-  assert.deepEqual([...card.querySelectorAll('button[data-act]')].map((b) => b.dataset.act).filter((a) => ['dispatch', 'todos', 'task', 'dismiss'].includes(a)), ['dismiss', 'task']);
-  card.querySelector('[data-act="task"]').click();
-  await until('the finding settled', () => !$('#view-thread [data-finding] [data-act="dismiss"]'));
-  w.switchViewMode('INBOX');
-  await until('the Inbox row is gone', () => !$(row));
+  await until('inbox loaded', () => !!$('#view-inbox .ib'));
+  assert.equal($(row), null);
+  assert.equal($('#view-thread [data-finding]'), null);
 } else {
   assert.deepEqual(ticked(), ['a', 'b', 'd']);
   w.switchViewMode('INBOX');
@@ -88,7 +76,7 @@ if (STEP === 'tick') {
   $('#view-inbox input[name="c"]').click();
   await until('the to-do row is gone', () => !$('#view-inbox [data-kind="ask"]'));   // a git project then asks to merge
   w.switchViewMode('THREAD');
-  await until('nothing pinned', () => !$('#view-pinned [data-progress]'));
+  await until('checklist settled', () => !$('#view-thread [data-progress]'));
 }
 console.log('SURFACES OK');
 process.exit(0);

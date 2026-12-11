@@ -3,7 +3,6 @@
 // open/closed choices and the reply being typed in the store, and call back for anything
 // that reaches the server.
 import { html } from './html.js';
-import { expand } from './store.js';
 import { Icon } from './icons.js';
 import { Message, SpeakerName, runTools } from './blocks.js';
 import { fmtClock } from './lib/index.js';
@@ -35,25 +34,12 @@ function Actions({ actions: a, ctx }) {
   </div>`;
 }
 
-// The Result's one footer row: the compact diff stat, which opens the task diff (only with a diff), then file links inline.
-// Nothing at all when there is neither (N=0, no documents).
-function ResultFoot({ res: r, ctx }) {
-  const c = r.changes;
-  if (!c && !r.files.length) return null;
-  const meta = c ? [c.files, c.branch].filter(Boolean) : [];
-  return html`<div class="sr-foot">
-    ${c ? html`<button type="button" class="sr-stat" title="Open the task diff in the Changes tab" onClick=${() => ctx.openDiff('')}>
-      <span class="sr-seg">±</span>${meta.map((x) => html`<span key=${x} class="sr-seg">${x}</span>`)}<span class="sr-seg"><span class="dv-a">+${c.added}</span> <span class="dv-d">−${c.deleted}</span></span></button>` : null}
-    ${r.files.length ? html`<${FileLinks} files=${r.files} cls="sr-files" ctx=${ctx} />` : null}
-  </div>`;
-}
-
 // The Slack-style reply bar under an item's summary: participant mini-avatars, "N replies", last time, and live status.
-function ReplyBar({ th, onOpen }) {
+export function ReplyBar({ th, onOpen, expanded }) {
   if (!th || (!th.label && !th.note && !th.blocked)) return null;
   const people = th.people || [];
   const tip = 'Open the thread' + (th.lastTs ? ' · last reply ' + fmtClock(th.lastTs) : '');
-  return html`<button type="button" class=${cx('msg-replies', th.blocked && 'is-blocked')} title=${tip} onClick=${(e) => { e.stopPropagation(); if (onOpen) onOpen(e); }}>
+  return html`<button type="button" class=${cx('msg-replies', th.blocked && 'is-blocked')} title=${tip} aria-expanded=${expanded} onClick=${(e) => { e.stopPropagation(); if (onOpen) onOpen(e); }}>
     ${people.length ? html`<span class="msg-reply-avatars" aria-hidden="true">${people.slice(0, 4).map((p, i) => html`
       <span key=${(p.name || '') + i} class=${cx('msg-reply-av', !p.person && p.name === th.busy && 'is-busy')} style=${'--hue: ' + (p.person ? 'var(--person)' : p.hue)} title=${p.name}>
         ${p.person ? (p.name === 'you' ? html`<${Icon} name="person" />` : String(p.name || '?').slice(0, 2).toUpperCase()) : String(p.name || '?').charAt(0).toUpperCase()}
@@ -85,11 +71,6 @@ function AskRefs({ asks, ctx }) {
 export function StoryBlock({ model: m, ctx }) {
   // an open question is a card of its own: no avatar, name or chips, just the question and its options
   if (m.card) {
-    // already pinned on top (the same form twice would share its radio groups): one line that points there
-    if (m.pinned) {
-      return html`<div class="qc-solo bd-pinned-ref msg-muted" data-eid=${m.eid} data-pinned-ref=${m.card.item.key}>
-        ↑ ${m.card.item.title || m.card.item.key} · in the to-dos on top</div>`;
-    }
     return html`<div class="qc-solo" data-eid=${m.eid}>
       <${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${false} /></div>`;
   }
@@ -103,23 +84,22 @@ export function StoryBlock({ model: m, ctx }) {
   if (m.bad) chips.push({ label: m.bad, cls: 'is-bad' });
   chips.push(...statusChips(m.fields));
   // on the main thread a running step with nothing said yet gets the same block as a thread with messages
-  const solo = !!(ctx.selectItem && m.running && !m.runningText && !m.result && !(m.thread && (m.thread.label || m.thread.note)));
-  const th = solo ? { key: m.key, label: '', lastTs: 0, busy: speaker.name, note: speaker.name + ' working',
+  // A turn opens the same thread at a specific record. Its item-wide reply count is out of scope.
+  const turnCard = !!m.thread?.replyTo;
+  const solo = !!(ctx.selectItem && m.running && !m.runningText && !(m.thread && (m.thread.label || m.thread.note)));
+  const th = solo && !turnCard ? { key: m.key, label: '', lastTs: 0, busy: speaker.name, note: speaker.name + ' working',
     people: [{ name: speaker.name, hue: speaker.hue, person: false }] } : m.thread;
-  if (m.res) m.res.chips.forEach((x) => chips.push({ label: x.label, code: x.sha, cls: cx('is-' + x.kind, x.cls), tip: x.tip }));
   // a running item says so once, in its `working` chip (models.js tag): no dots badge beside it; an open question already shows `asks you`
   const badge = m.mark && m.st !== 'done' && !m.running && !(m.ask && m.st === 'you') ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
-  const hasReplyBar = !!(th && (th.label || th.note || th.blocked));
-  const inBar = !!(ctx.selectItem && !m.result && hasReplyBar);
+  const hasReplyBar = !turnCard && !!(th && (th.label || th.note || th.blocked));
+  const inBar = !!(ctx.selectItem && hasReplyBar);
   const diff = m.diff ? html`<button type="button" class=${cx('msg-diff', inBar && 'in-bar')} data-diff=${m.diff.item} title="Open this diff in the Changes tab"
     onClick=${() => ctx.openDiff(m.diff.item)}>± ${m.diff.files} · <span class="dv-a">+${m.diff.added}</span> <span class="dv-d">−${m.diff.deleted}</span></button>` : null;
-  const attach = (hasAttachFields(m.fields) || (m.files && m.files.length) || (diff && !inBar) || m.res) ? html`<div class="msg-attach">
-    <${CompactFields} rows=${m.fields} ctx=${ctx} /><${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${inBar ? null : diff}${m.res ? html`<${ResultFoot} res=${m.res} ctx=${ctx} />` : null}</div>` : null;
+  const attach = (hasAttachFields(m.fields) || (m.files && m.files.length) || (diff && !inBar)) ? html`<div class="msg-attach">
+    <${CompactFields} rows=${m.fields} ctx=${ctx} /><${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${inBar ? null : diff}</div>` : null;
   const hasQa = !!(m.qaAnswers && m.qaAnswers.length) || !!m.declined || !!m.dropped;
-  const usePreview = !m.result && !m.card && (m.bodyHtml || hasQa || m.processing || m.running || (m.bodyFields && m.bodyFields.length));
-  const body = m.result ? html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}<${BodyFields} rows=${m.bodyFields} ctx=${ctx} />`
-    : m.card ? html`<div class="msg-text is-full msg-card"><${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${true} /></div>`
-    : usePreview ? html`<div class="msg-thread-preview">
+  const usePreview = !m.card && (m.bodyHtml || hasQa || m.processing || m.running || (m.bodyFields && m.bodyFields.length));
+  const body = usePreview ? html`<div class="msg-thread-preview">
       ${m.dropped ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Dropped</b>${m.dropped.reason ? html`<span class="msg-qa-k">: ${m.dropped.reason}</span>` : null}</span></div>`
         : m.declined ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-declined="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Declined</b></span></div>`
         : hasQa ? html`<div class="msg-text is-full msg-qa-list">${m.qaAnswers.map((a) => html`<span key=${a.name} class="msg-qa-chip" data-qa=${a.name}><i class="msg-qa-ok" aria-hidden="true">✓</i><span class="msg-qa-k">${a.name}:</span> ${a.file ? html`<b class="msg-qa-v">${String(a.file.preview || '').split('\n')[0]}</b> <${RefChip} r=${{ type: 'file', value: a.file.value }} ctx=${ctx} />` : html`<b class="msg-qa-v">${a.value}</b>`}</span>`)}</div>` : null}
@@ -129,22 +109,27 @@ export function StoryBlock({ model: m, ctx }) {
       ${m.running && !solo && !(inBar && th.busy) ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || 'working…'}</span></div>` : null}
     </div>`
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
-  const openThread = () => (th && !solo && (th.label || th.reply) ? ctx.openItem(th.key, th.reply ? { focus: !th.label } : undefined) : ctx.openItem(m.key));
+  const threadKey = th?.key || m.key;
+  const openThread = threadKey ? () => ctx.openItem(threadKey, th?.replyTo ? { turn: th.turn, replyTo: th.replyTo } : th?.reply ? { focus: !th.label } : undefined) : null;
   const extra = [];
   // the main thread picks a card on click; its messages open from this tool (or the replies row, a double click, Enter)
-  if (ctx.selectItem) extra.push({ icon: 'messages', title: 'Open the messages (Enter)', act: 'open', onClick: openThread });
+  if (openThread && ctx.selectItem && !turnCard) extra.push({ icon: 'messages', title: 'Open the messages (Enter)', act: 'open', onClick: openThread });
   if (m.acts && m.acts.reply) extra.push({ icon: 'reply', label: 'Reply in thread', act: 'reply', onClick: () => ctx.openItem(m.thread ? m.thread.key : m.key, { focus: true }) });
   const tools = runTools({ quoteKey: m.mentionKey, askKey: m.mentionKey, promptRef: m.acts && m.acts.prompt, sessionCmd: m.acts && m.acts.session, extra }, ctx);
   const model = {
     speaker, statKey: m.key, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
-    cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.result && 'is-result', m.logic && 'is-logic', inBar && 'has-bar', inBar && th.blocked && 'has-blocked-child', m.cls),
-    attrs: { title: m.tip, ...(m.attrs || {}) }, badge, chips,
+    cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.logic && 'is-logic', inBar && 'has-bar', inBar && th.blocked && 'has-blocked-child', m.cls),
+    attrs: { title: m.tip, ...(m.attrs || {}), ...(turnCard ? {
+      tabIndex: 0, role: 'link', onKeyDown: e => {
+        if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); openThread(); }
+      },
+    } : {}) }, badge, chips,
     label: m.label,
-    title: m.title ? { text: m.title, html: m.titleHtml || null, onOpen: ctx.selectItem ? null : () => ctx.openItem(m.key) } : null,
+    title: m.title ? { text: m.title, html: m.titleHtml || null, onOpen: ctx.selectItem ? null : openThread } : null,
     onOpen: openThread,
-    onSelect: ctx.selectItem ? () => ctx.selectItem(m.key) : null,  // the main thread: a click picks the card, its thread opens on purpose
-    bodyHtml: m.result ? m.bodyHtml : '', body, attach, tools,
-    children: html`${!m.result && hasReplyBar ? html`<${ReplyBar} th=${th} onOpen=${openThread} />` : null}
+    onSelect: m.key && ctx.selectItem && !turnCard ? () => ctx.selectItem(m.key) : null,  // the main thread: a click picks the card, its thread opens on purpose
+    body, attach, tools,
+    children: html`${hasReplyBar ? html`<${ReplyBar} th=${th} onOpen=${openThread} />` : null}
       ${inBar ? diff : null}
       ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
       ${asks.length ? html`<${AskRefs} asks=${asks} ctx=${ctx} />` : null}

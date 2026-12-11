@@ -3,7 +3,7 @@
 // the members of a story (board.js storyItems) into `{kind: 'conv'}` entries.
 
 import { entriesOf, eventsOf, itemsOf, isCommentRun, isDirectorItem, activePlanRuns, sourcesSince } from './board.js';
-import { speakerModel } from './models.js';
+import { speakerModel, workTurnThread } from './models.js';
 import { cleanLead, renderLead, renderInline, summaryText, summaryTitle } from './text.js';
 import { fmtClock, fmtFull, isOpen } from './format.js';
 
@@ -181,13 +181,17 @@ export function convState(task, c) {
   return task.run === 'running' && (queued || owed) ? 'waiting' : 'done';
 }
 
-// The active runs of a conversation, as `liveRows` keys them
-export function convRunKeys(task, conv) {
+// The active runs owned by a conversation
+function convRuns(task, conv) {
   return activePlanRuns(task).map(function(x) { return x.run; }).filter(function(run) {
     return conv.starts.some(function(s) {
       return s.item === run.item && Math.abs((s.timestamp || 0) - (run.started_at || 0)) < 2;
     });
-  }).map(function(run) { return (run.item || '') + ':' + (run.started_at || 0); });
+  });
+}
+
+export function convRunKeys(task, conv) {
+  return convRuns(task, conv).map(run => (run.item || '') + ':' + (run.started_at || 0));
 }
 
 // The story with each conversation's blocks and lines moved into one `{kind: 'conv', ts, conv, members}`
@@ -226,7 +230,8 @@ export function groupConversations(task, story) {
   });
   found.convs.forEach(function(c) { past.push(entry[c.id]); });
   past.sort(function(a, b) { return (a.ts - b.ts) || (a.n - b.n); });
-  return { story: Object.assign({}, story, { past: past, future: future, nested: nested }), convs: found.convs };
+  const closing = story.closing && (story.closing.report || story.closing.resolve);
+  return { resultOwner: closing && found.owner[closing.id], story: Object.assign({}, story, { past: past, future: future, nested: nested }), convs: found.convs };
 }
 
 // The conversations that turned done since `prev` ({id: state}; null on the first look, which reports
@@ -252,19 +257,34 @@ export function convResult(task, conv) {
 }
 
 // The model the Conv component draws; `members` are the stream blocks the page built for the entries
-export function renderConv(task, conv, members) {
+export function renderConv(task, conv, members, closing) {
   const st = convState(task, conv), work = convHandler(conv);
   const need = convItems(task, work).filter(function(i) {
     return i.state !== 'done' && i.state !== 'dropped' && (i.waits_for || i.state === 'blocked');
   })[0];
   const result = st === 'done' ? convResult(task, work) : '';
+  const recipient = conv.root.action === 'HUMAN_REPLY' && itemsOf(task).find(it =>
+    it.key === conv.root.item && isDirectorItem(it, task));
+  const instruction = recipient ? { text: convTitle(conv), tip: summaryText(conv.root.summary) } : null;
+  if (closing || (recipient && !work.items.length && !work.watched.length)) {
+    const thread = closing ? closing.thread : workTurnThread(task, recipient, conv.root);
+    const handledWith = work === conv ? '' : convTitle(work);
+    return { kind: 'story', model: {
+      key: recipient?.key, speaker: recipient && speakerModel({ author: recipient.role }), title: result,
+      meta: fmtClock(conv.root.timestamp), running: st === 'running', ...closing,
+      thread, handledWith, tip: handledWith ? 'Handled together with “' + handledWith + '”' : undefined, eid: 'conv:' + conv.id, cls: closing ? 'conv is-result' : 'conv', st, label: instruction,
+      attrs: { 'data-conv-state': st, 'data-conv-items': conv.items.join(' ') },
+      anchors: [...new Set(conv.words.concat(work.reports).map(e => e.id).concat(closing?.anchors || []))],
+    } };
+  }
   return { kind: 'conv', model: {
     id: conv.id, eid: 'conv:' + conv.id, st: st, task: task, items: conv.items.slice(),
     // closed, the container answers for the records of the blocks it hides (deep links)
     anchors: conv.words.map(function(w) { return w.id; }).concat(...members.map(function(m) { return (m.model && (m.model.anchors || [m.model.eid])) || []; })).filter(Boolean),
-    speaker: speakerModel(conv.root), time: fmtClock(conv.root.timestamp), timeTitle: fmtFull(conv.root.timestamp),
+    instruction,
+    speaker: speakerModel(recipient ? { author: recipient.role } : conv.root), time: fmtClock(conv.root.timestamp), timeTitle: fmtFull(conv.root.timestamp),
     words: conv.words.map(function(w) { return { id: w.id, html: renderLead(cleanLead(summaryText(w.summary))) }; }),
-    runKeys: convRunKeys(task, work),
+    busy: [...new Set(convRuns(task, work).map(run => run.role || run.author || 'agent'))].join(', '),
     need: need ? { key: need.key, title: need.title || need.key } : null,
     resultHtml: result ? renderInline(result) : '',
     handledWith: work === conv ? '' : convTitle(work),

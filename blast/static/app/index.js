@@ -61,8 +61,7 @@ window.blastUI = {
   // The thread view of one item (#<task>/<item>): the thread, its docked composer, the crumb in the
   // center bar, and the right panel's Timeline tab
   renderItemView(container, props) { render(html`<${ItemView} ...${props} />`, container); },
-  // Task Buddy Workspace (app/buddy-workspace.js): the pinned region, the dock, and the thread's calls
-  renderBuddyPinned(container, props) { render(html`<${workspace.BuddyPinned} ...${props} />`, container); },
+  // Task Buddy Workspace (app/buddy-workspace.js): the dock and the thread's calls
   renderBuddyDock(container, props) { render(html`<${workspace.BuddyDock} ...${props} />`, container); },
   buddy: workspace,
   renderComposer(container, props) { render(html`<${Composer} ...${props} />`, container); },

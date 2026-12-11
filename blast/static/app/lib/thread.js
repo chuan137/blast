@@ -706,7 +706,7 @@ export function composerModel(task, it, thread) {
     placeholder: 'The ' + directorOf(task) + ' is blocked: retry or drop it (optional note)…', root: false, needNote: false,
     buttons: [{ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason): the harness plans anew' },
               { act: 'retry', label: 'Retry', kind: 'primary', title: 'Run the item again with a fresh attempt count (the text is a note)' }] };
-  if (isDirector(it.role, task)) return { visible: false, reason: 'The ' + directorOf(task) + "'s item takes no replies: message it from the timeline.", buttons: [] };
+  if (isDirector(it.role, task) && task.run === 'paused') return { visible: false, reason: 'Resume the task to reply.', buttons: [] };
   const human = it.role === 'human';
   // a form card (a field a person fills) submits and closes it (question-card.js)
   const card = human && !!(it.form && (it.form.fields || []).some(function(x) { return x.type ? isHumanInputField(x) : legacyAsksPerson(x); }));
@@ -714,7 +714,7 @@ export function composerModel(task, it, thread) {
   const ran = !!(thread && thread.turns.length);
   const command = thread ? resumeCommand(thread) : '';
   const b = [];
-  if (it.state !== 'done') b.push({ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason)' });
+  if (it.state !== 'done' && !isDirector(it.role, task)) b.push({ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason)' });
   // a root waits for a person (a question): Reply is a comment, Resolve closes it with a note
   const root = human || !!it.waits_for;
   const proposal = root && thread ? thread.proposal : '';
@@ -1104,9 +1104,10 @@ export function threadArtifacts(it, thread) {
 // next turn (the one whose prompt carries it). null when no turn holds it (still pending, an agent's comment).
 export function turnOfEntry(task, key, e) {
   if (!e || isAgentReply(e)) return null;
-  const t = itemThread(task, key).turns.find(e.action === 'HUMAN_REPLY'
-    ? function(x) { return x.start.seq > e.seq; }
-    : function(x) { return x.records.some(function(r) { return r.id === e.id; }); });
+  const turns = itemThread(task, key).turns;
+  const t = e.action === 'HUMAN_REPLY'
+    ? turns.find(x => x.start.work?.from?.includes(e.id)) || turns.find(x => x.start.seq > e.seq)
+    : turns.find(x => x.records.some(r => r.id === e.id));
   return t ? t.n : null;
 }
 

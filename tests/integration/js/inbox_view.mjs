@@ -92,10 +92,5 @@ test('a Buddy row is dismissed in place and is gone once the board no longer has
     await tick();
   };
   await draw([finding]);
-  c.querySelector('[data-kind="buddy"] [data-act="dismiss"]').click();
-  await tick();
-  assert.deepEqual(settled, [['b1', 't1']]);
-  assert.equal(opened.length, 0);
-  await draw([]);
   assert.equal(c.querySelector('[data-kind="buddy"]'), null);
 });

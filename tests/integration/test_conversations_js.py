@@ -154,7 +154,7 @@ def test_messages_read_by_one_run_keep_their_own_cards():
     got = js(b.task(), GROUPS)
     assert got["convs"] == [[m1, "done", [r1], [m1]], [m2, "done", [], [m2]], [m3, "done", [r2], [m3]]]
     told = js(b.task(), "L.groupConversations(task, L.storyItems(task)).convs.map(c => L.renderConv(task, c, []).model)"
-                        ".map(m => [m.handledWith, m.resultHtml])")
+                        ".map(m => [m.handledWith, m.title])")
     assert told[1] == ["three", "planner done"] and told[2] == ["", "planner done"]
 
 

@@ -6,7 +6,7 @@
 
 ## 插入层
 
-`storyItems` 之后，`groupConversations` 把属于某个容器的块和行从 `past`、`future`、`nested` 里移出，放进一个 `{kind: 'conv'}`。容器的时间是起始消息的时间，所以它不挪动。被 Result 卡覆盖（`covered`）的块留在原处。
+`storyItems` 之后，`groupConversations` 把属于某个容器的块和行从 `past`、`future`、`nested` 里移出，放进一个 `{kind: 'conv'}`。容器的时间是起始消息的时间，所以它不挪动。关闭报告按记录 ID 归入触发它的容器。结尾卡复用工作项的角色卡片，默认显示 Planner（或任务指定的 director）、状态和结论；触发关闭的指令摘要位于结论下方，Planner 执行的轮次与普通 worker 共用工作项卡片，单轮卡片省略整条线程的消息数，点击卡片直接打开该工作项子线程并定位到报告所属轮次。没有执行工作项的手动关闭直接显示总结和相关文件。找不到所属对话时，同一张结尾卡显示在主线末尾。
 
 ## 什么能开容器
 
@@ -40,13 +40,13 @@
 |---|---|---|
 | `you` | 有 item 等人 | 高亮，加跳到该问题的链接 |
 | `blocked` | 有 item 或 director blocked | 高亮 |
-| `running` | 有在跑的运行 | 一行当前活动（`liveRows`，每秒刷新） |
+| `running` | 有在跑的运行 | 普通 Item 的底部消息栏显示执行角色和运行状态 |
 | `waiting` | 任务在 `running`，且有排队 item、未读消息、未处理的 WAKE，或有 director 还没看过的 worker 结果且 WAKE 还会来（别的 worker 在跑或排队，或任务刚 idle） | `waiting for its turn` |
 | `done` | 其他，或任务已关闭 | director 最后一条 REPORT 的标题，没有则取最后一条 agent REPORT |
 
-收起时只显示人的话和这一行。可回复或有成员的容器都能展开（没有成员时按钮是 `Reply`）。展开后显示成员卡片和一个回复框；回复带 `reply_to`，回到本容器。
+发给 director 的指令以接收角色具名，指令摘要复用普通工作项的提示行。单轮卡片点击后进入子线程，可读原文和后续回复。可回复或有成员的容器都能展开（没有成员时按钮是 `Reply`）。展开后显示成员卡片和一个回复框；回复带 `reply_to`，回到本容器。
 
-底部状态行：有运行时显示 `X working`（plan 任务与其他任务一致）。
+主线底部状态行只显示尚未归入对话的运行。
 
 harness 不会再唤醒 director 时（连续唤醒到上限，或任务 idle 而 `on_idle` 不返回 Wake），`items_view` 给任务记 `wakes_stopped`，有未看结果的容器随即结束为 `done`。
 
@@ -54,7 +54,7 @@ harness 不会再唤醒 director 时（连续唤醒到上限，或任务 idle �
 
 主线上 planner 和 Buddy 一样：思考过程只是临时一行。只改界面，看板记录照常写入。
 
-- planner 运行中没有思考卡。当前活动只有一行，新活动替换旧活动，运行结束即消失：运行属于容器时是容器的当前活动行，否则是底部状态行（`renderPlanTail` 显示最新一条 PROGRESS）。
+- planner 运行中没有思考卡。当前活动只有一行，新活动替换旧活动，运行结束即消失：运行属于容器时由底部消息栏显示状态，其余运行使用主线底部状态行（`renderPlanTail` 显示最新一条 PROGRESS）。
 - planner 的 PROGRESS 记录不进主线。
 - 派出 agent item 的 REPORT 是派工说明，即使由人的消息触发也按 `logic` 隐藏（按 P 可看），也不作容器结果。它建的 item 照常归入容器。
 - 照常显示：对人类消息的讨论型回复、只提出问题的 REPORT 和问题卡、close 报告。
@@ -67,7 +67,7 @@ harness 不会再唤醒 director 时（连续唤醒到上限，或任务 idle �
 
 ## Buddy
 
-`buddy.jsonl` 的每条 chat 是一个问答容器（`buddyConversation`，`.conv-box`）。不写 `board.jsonl`。digest 和 inspect 不变。
+`buddy.jsonl` 的每条 chat 显示为一张问答卡。后台 digest、inspect 和 doc_sync 报告保留在记录中，主线、Inbox 和手机待办只展示与用户直接交互的内容。
 
 ## 已知限制
 

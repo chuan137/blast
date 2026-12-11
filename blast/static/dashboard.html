@@ -556,10 +556,10 @@
     .msg-embedded { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--border-subtle); }
     .msg-embedded > .msg { margin-left: 0; margin-right: 0; }
     /* conversation containers (docs/design/conversation-containers.md) */
-    .msg.conv, .conv-box { border: 1px solid var(--border-subtle); border-radius: 8px; }
-    .msg.conv.st-you, .msg.conv.st-blocked { border-color: var(--accent-amber); }
+    .conv-box { border: 1px solid var(--border-subtle); border-radius: 8px; }
+    .msg.conv.st-you, .msg.conv.st-blocked { border: 1px solid var(--accent-amber); }
     .conv-box { display: flex; flex-direction: column; }
-    .conv-toggle { padding: 0; border: 0; background: none; cursor: pointer; }
+    .stream .msg.conv .msg.is-result:not(.is-compact) { margin: 8px 0 0; background: transparent; padding-inline: 0; }
     .conv-need { margin-top: 6px; }
     .msg-ask-refs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .msg-ask-ref { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 6px;
@@ -1188,20 +1188,11 @@
     .dv-ask { font-size: 12px; color: var(--text-sub); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 1px 8px; background: transparent; cursor: pointer; }
     .dv-ask:hover { color: var(--text-main); background: var(--bg-hover, rgba(127,127,127,.12)); }
     /* ---- Task Buddy Workspace (app/buddy-workspace.js) and checklist cards (app/question-card.js) ---- */
-    #view-pinned { position: sticky; top: 0; z-index: 5; }
-    .bd-top { max-height: 45vh; overflow-y: auto; background: var(--bg-canvas); border-bottom: 1px solid var(--border-subtle); padding: 6px 0; margin-bottom: 8px; }
-    .bd-live { font-size: 12px; color: var(--text-sub); padding: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bd-note, .bd-proposal-l { color: var(--text-faint); }
-    .bd-todo-card { margin-top: 6px; } .bd-todo-t { font-size: 13px; font-weight: 600; }
+    .bd-proposal-l { color: var(--text-faint); }
     .bd-add { display: flex; gap: 6px; margin: 4px 0; } .bd-add input { flex: 1; min-width: 0; }
     .item-dock > .bd-add { max-width: 864px; margin-left: auto; margin-right: auto; }
     .bd-filter { display: flex; gap: 4px; justify-content: flex-end; font-size: 12px; }
     .bd-filter button { color: var(--text-faint); border-radius: 6px; padding: 1px 8px; } .bd-filter button.is-active { color: var(--text-main); background: var(--bg-hover, rgba(127,127,127,.12)); }
-    .bd-finding { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-top: 6px; padding: 4px 8px; font-size: 12px;
-      border-left: 3px solid var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 10%, transparent); }
-    .bd-finding.is-problem { border-left-color: var(--accent-red, var(--accent-amber)); background: color-mix(in srgb, var(--accent-red, var(--accent-amber)) 10%, transparent); }
-    .bd-finding.is-info, .bd-finding.is-settled { border-left-color: var(--text-faint); background: transparent; color: var(--text-faint); }
-    .bd-docs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .ib-actions { display: block; margin-top: 4px; }
     .bd-proposals { margin-top: 6px; } .bd-proposal { display: flex; gap: 8px; align-items: center; margin-top: 4px; font-size: 12px; }
     .bd-wait { font-size: 13px; padding: 6px 0; } .bd-q { white-space: pre-wrap; }
     .qc-progress { font-size: 12px; color: var(--text-faint); }
@@ -1362,12 +1353,12 @@
     /* the docked composer & delivery card (Review / Commit / Merge / Close) */
     .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 16px 14px; }
     .cmp-strip { border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); margin-bottom: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, .04); }
-    /* in the stream the card is built like a message: white 12px box with no outline, a 32px round badge in the gutter, text starting where a message's text does */
-    .cmp-strip.is-in-stream { margin: 12px 0 8px; border: 0; border-radius: 12px; box-shadow: none; }
-    .cmp-strip.is-in-stream .dlv-head { padding: 16px 20px 16px 16px; gap: 14px; min-height: 0; }
-    .cmp-strip.is-in-stream .dlv-glyph { width: var(--gutter, 32px); height: var(--gutter, 32px); border-radius: 999px; font-size: 14px;
+    /* Delivery actions above the file diffs in the Changes inspector. */
+    .cmp-strip.is-delivery { margin: 12px 0 8px; border: 0; border-radius: 12px; box-shadow: none; }
+    .cmp-strip.is-delivery .dlv-head { padding: 16px 20px 16px 16px; gap: 14px; min-height: 0; }
+    .cmp-strip.is-delivery .dlv-glyph { width: var(--gutter, 32px); height: var(--gutter, 32px); border-radius: 999px; font-size: 14px;
       background: color-mix(in srgb, currentColor 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent); }
-    .cmp-strip.is-in-stream .dlv-title { font-size: 13px; }
+    .cmp-strip.is-delivery .dlv-title { font-size: 13px; }
     /* state reads from the round glyph in the head (.dlv-glyph); a colored left border would bend with the corner radius */
     .dlv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; font-size: 13px; min-height: 44px; }
     .dlv-glyph { width: 22px; height: 22px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center;
@@ -1381,9 +1372,6 @@
     .dlv-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-width: 0; }
     .dlv-title { font-weight: 600; font-size: 13.5px; color: var(--text-main); }
     .dlv-sub { font-size: 12px; color: var(--text-sub); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .dlv-stat-btn { display: inline-flex; align-items: center; gap: 5px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--border-subtle);
-      background: var(--bg-canvas); font-size: 12px; color: var(--text-sub); cursor: pointer; }
-    .dlv-stat-btn:hover { background: var(--bg-elevated); color: var(--text-main); border-color: var(--border-medium); }
     .dlv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
     .dlv-actions .cmp-btn.is-active { border-color: var(--accent-blue); color: var(--accent-blue); }
     .dlv-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 12px; border-top: 1px solid var(--border-subtle); font-size: 12.5px; }
@@ -1406,21 +1394,8 @@
       background: var(--bg-surface); color: var(--text-main); font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; outline: none; }
     .dlv-draft, .dlv-hint { font-size: 11.5px; color: var(--text-faint); }
     .dlv-msg-in:focus { border-color: var(--accent-blue); }
-    .cmp-strip-chev { width: 12px; text-align: center; color: var(--text-faint); font-size: 11px; flex-shrink: 0; }
     .cmp-strip-t { font-weight: 600; color: var(--text-main); }
-    .cmp-strip-stat { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .cmp-strip-stat .dv-a { color: var(--diff-add-fg); }
-    .cmp-strip-stat .dv-d { color: var(--diff-del-fg); }
     .cmp-strip-state { font-size: 11px; color: var(--text-faint); }
-    .cmp-strip-files { border-top: 1px solid var(--border-subtle); max-height: 200px; overflow-y: auto; padding: 4px 0; }
-    .cmp-strip-file { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 10px; text-align: left; font-size: 12px; cursor: pointer; color: var(--text-sub); }
-    .cmp-strip-file:hover { background: var(--bg-elevated); color: var(--text-main); }
-    .cmp-strip-st { width: 14px; text-align: center; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; font-weight: 600; flex-shrink: 0; color: var(--text-faint); }
-    .cmp-strip-st.is-added { color: var(--diff-add-fg); }
-    .cmp-strip-st.is-deleted { color: var(--diff-del-fg); }
-    .cmp-strip-st.is-modified { color: var(--accent-amber); }
-    .cmp-strip-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--text-main); white-space: nowrap; flex-shrink: 0; }
-    .cmp-strip-dir { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
     .cmp-drive-s { color: var(--text-faint); font-size: 11.5px; margin-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .cmp-drive-only { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 8px 6px 12px; }
     .cmp-drive-only .cmp-drive-s { margin-left: 0; font-size: 12px; }
@@ -1840,7 +1815,7 @@
     .stream button.msg-replies :is(.msg-reply-count, .msg-reply-note, .msg-reply-state) { font-size: 12px; font-weight: 400; color: var(--text-faint);
       background: none; padding: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
     .stream button.msg-replies .msg-reply-state em { font-style: normal; color: var(--accent-amber); }
-    .stream button.msg-replies .msg-reply-time, .stream button.msg-replies .msg-reply-note.is-live { display: none; }
+    .stream button.msg-replies .msg-reply-time, .stream button.msg-replies:has(.msg-reply-av.is-busy) .msg-reply-note.is-live { display: none; }
     .stream button.msg-replies.is-blocked .msg-reply-note { display: none; }
     .stream button.msg-replies .msg-reply-chev { flex: none; width: 6px; height: 6px; margin: 0 2px 0 auto; opacity: 1; font-size: 0;
       border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; transform: rotate(45deg); }
@@ -2036,7 +2011,6 @@
               </div>
             </div>
           </div>
-          <div id="view-pinned" class="hidden"></div>
           <div id="view-thread"></div>
           <div id="view-timeline" class="hidden"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
@@ -2657,28 +2631,11 @@
       }).catch(function(err) { return { ok: false, error: 'Server error: ' + err.message }; });
     }
 
-    // Settle a Buddy finding (card, inbox row, or a proposal carried out)
-    function dismissFinding(turnId, taskId) {
-      return postJson('/api/tasks/buddy', { task: taskId || currentTaskId, action: 'dismiss', turn_id: turnId }).then(function(r) {
-        if (!r.ok) { showToast(r.b.error || 'Failed'); return false; }
-        return Promise.resolve(loadLiveState()).then(function() { return true; });
-      }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
-    }
-
     // A Buddy task proposal: a new draft task
     function declareTask(p) {
       return postJson('/api/tasks/declare', { title: p.title, goal: p.goal, constraints: p.constraints, refs: p.refs }).then(function(r) {
         if (!r.ok) { showToast(r.b.error || 'Failed'); return false; }
         showToast('✓ task ' + r.b.task + ' created');
-        return Promise.resolve(loadLiveState()).then(function() { return true; });
-      }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
-    }
-
-    // The dock's [巡检]: one Buddy inspection of the task on screen, now
-    function checkBuddy() {
-      return postJson('/api/tasks/buddy', { task: currentTaskId, action: 'check', mode: 'inspect' }).then(function(r) {
-        if (!r.ok) { showToast(r.b.error || 'Failed'); return false; }
-        loadBuddyThread();
         return Promise.resolve(loadLiveState()).then(function() { return true; });
       }).catch(function(err) { showToast('Server error: ' + err.message); return false; });
     }
@@ -2719,25 +2676,12 @@
 
     function buddyFilter() { return window.blastUI.store.expand.peek('buddy:only') === true ? 'buddy' : 'all'; }
 
-    // The pinned region over the main thread: running agents, open to-dos and questions, the stream filter
-    function renderPinned() {
-      var host = document.getElementById('view-pinned');
-      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
-      var on = !!task && !currentItemKey && currentViewMode === 'THREAD' && isServerMode;
-      host.classList.toggle('hidden', !on);
-      if (!on) { window.blastUI.clear(host); return; }
-      window.blastUI.renderBuddyPinned(host, { task: task, ctx: PINNED_CTX, filter: buddyFilter(),
-        threadOf: function(k) { return itemThread(task, k); },
-        onFilter: function(v) { window.blastUI.store.expand.set('buddy:only', v === 'buddy'); renderActiveView(); } });
-    }
-
     function renderActiveView() {
       var itask = currentItemKey ? TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) : null;
       var itemOpen = !!(itask && isPlanTask(itask) && itemByKey(itask, currentItemKey));
       if (!itemOpen) currentItemKey = null;
       if (currentTaskId && window.blastUI.buddy.buddy.key !== currentProjectId + '/' + currentTaskId) loadBuddyThread();
       syncItemMode(itemOpen);
-      renderPinned();
       if (itemOpen) { renderItemView(itask); syncJumpLatest(); return; }
       if (currentViewMode === 'THREAD') { renderThread(); renderBuddyDock(); }
       else if (currentViewMode === 'TIMELINE') renderTimeline();
@@ -2807,22 +2751,9 @@
     function dropItem(key, reason) { return itemComposerAction(currentTaskId, key, 'drop', reason); }
 
     // What a to-do row calls back into (the inbox view, and the phone list's "Waiting for you")
-    var INBOX_CTX = { checkItem: checkItem, dismissFinding: dismissFinding, copyText: function(t) { copyText(t); } };
+    var INBOX_CTX = { checkItem: checkItem, copyText: function(t) { copyText(t); } };
 
-    // What the pinned region's cards call back into
-    var PINNED_CTX = {
-      checkBuddy: checkBuddy,
-      submitForm: submitForm,
-      dropItem: dropItem,
-      checkItem: checkItem,
-      addTodos: addTodos,
-      copyText: function(t) { copyText(t); },
-      openItem: function(k, opts) { openItem(k, opts); },
-    };
-
-    // What thread components call back into
     var STREAM_CTX = {
-      dismissFinding: dismissFinding,
       declareTask: declareTask,
       submitForm: submitForm,
       checkItem: checkItem,
@@ -2856,8 +2787,8 @@
     function drawStream(container, task, blocks) {
       var b = window.blastUI.buddy.buddy;
       if (b.key === currentProjectId + '/' + task.id) {
-        if (b.pending.length || b.error || b.running === 'digest') {
-          blocks.add('buddy-pending', { kind: 'buddy-pending', model: { pending: b.pending, running: b.running, error: b.error } });
+        if (b.pending.length || b.error) {
+          blocks.add('buddy-pending', { kind: 'buddy-pending', model: { pending: b.pending, error: b.error } });
         }
         if (buddyFilter() === 'buddy') blocks.list = blocks.list.filter(function(x) { return x.kind === 'buddy' || x.kind === 'buddy-pending'; });
       }
@@ -3014,15 +2945,9 @@
       var grouped = groupConversations(task, storyItems(task));
       var story = grouped.story, placed = {};
       announceConversations(task, grouped.convs);
-      var onTop = {};
-      if (isServerMode) window.blastUI.buddy.pinnedItems(task).forEach(function(i) { onTop[i.key] = 1; });
-      var storyBlock = function(b) {
-        var out = renderStoryBlock(task, b);
-        if (out && out.model && out.model.card && onTop[out.model.card.item.key]) out.model.pinned = true;
-        return out;
-      };
       // the Result and changes cards read their numbers from the Changes total once loaded
       var ch = CHANGES[task.id], total = ch && ch.total && !ch.total.error ? ch.total : null;
+      var result = renderResultCard(task, story, total);
       var mark = function(out, key) {
         if (seen && !seen[key]) { fresh++; out = markNew(out); }
         nextSeen[key] = 1;
@@ -3043,7 +2968,7 @@
       var drawEntry = function(it) {
         var out, key;
         if (it.kind === 'block') {
-          out = storyBlock(it); key = 'item:' + it.it.key;
+          out = renderStoryBlock(task, it); key = 'item:' + it.it.key;
         } else if (it.kind === 'quiet') {
           out = renderQuietRow(task, it.e); key = it.e.id;
         } else if (it.kind === 'planner-msg' || it.kind === 'planner-reply') {
@@ -3075,7 +3000,7 @@
             var d = drawEntry(m);
             return Object.assign({ key: 'p:' + d.key }, mark(d.out, d.key));
           });
-          blocks.add('p:conv:' + it.conv.id, mark(renderConv(task, it.conv, members), 'conv:' + it.conv.id));
+          blocks.add('p:conv:' + it.conv.id, mark(renderConv(task, it.conv, members, it.conv === grouped.resultOwner ? result.out.model : null), 'conv:' + it.conv.id));
           return;
         }
         // the questions a message or item raised, drawn where it is even when another card covers it
@@ -3083,7 +3008,7 @@
           if (!under || !story.nested[under]) return;
           placed[under] = 1;
           story.nested[under].forEach(function(qb) {
-            blocks.add('q:' + qb.it.key, mark(storyBlock(qb), 'item:' + qb.it.key));
+            blocks.add('q:' + qb.it.key, mark(renderStoryBlock(task, qb), 'item:' + qb.it.key));
           });
         };
         var under = it.kind === 'block' ? 'item:' + it.it.key : (it.kind === 'planner-reply' || it.kind === 'entry') ? 'msg:' + it.e.id : '';
@@ -3097,8 +3022,7 @@
       });
       flush();
       turns.upTo(Infinity);
-      var result = renderResultCard(task, story, total);
-      if (result) blocks.add('p:' + result.key, mark(result.out, result.key));
+      if (result && !grouped.resultOwner) blocks.add('p:' + result.key, mark(result.out, result.key));
       // a question whose message is not drawn here stays a block of its own
       Object.keys(story.nested).forEach(function(k) { if (!placed[k]) story.future = story.future.concat(story.nested[k]); });
       if (story.future.length) {  // what waits for a person, then what the plan does next, below the present
@@ -3109,20 +3033,8 @@
         var planned = future.filter(function(b) { return !needsAttention(b); });
         waiting.concat(planned).forEach(function(b, i) {
           if (planned.length && i === waiting.length) blocks.add('planned-sep', { kind: 'sep', model: { label: 'Planned', cls: 'is-plan' } });
-          blocks.add('f:' + b.it.key, mark(storyBlock(b), 'item:' + b.it.key));
+          blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b), 'item:' + b.it.key));
         });
-      }
-      if (showChangesCard(task, total)) {
-        var cm = changesCardModel(task, total);
-        blocks.add('changes-card', { kind: 'changes', model: Object.assign({}, cm, {
-          canCommit: isServerMode && cm.canCommit,
-          canMerge: isServerMode && cm.canMerge,
-          onReview: function() { openDiff(''); },
-          onDraft: isServerMode ? function() { return draftCommitMessage(task.id); } : null,
-          onCommit: isServerMode ? function(msg) { return taskGitAction(task.id, 'commit', msg); } : null,
-          onMerge: isServerMode ? function(msg) { return taskGitAction(task.id, 'merge', msg); } : null,
-          onOpenFile: function(path) { openDiff('', path); },
-        }) });
       }
       // a conversation shows its own runs' activity; the others' is on the status line
       var inConv = [].concat.apply([], grouped.convs.map(function(c) { return convRunKeys(task, c); }));
@@ -3205,6 +3117,7 @@
     }
 
     var focusComposerOnce = false;  // the next item view puts the cursor in its composer
+    var itemReplyOrigin = null;
     var focusTurnOnce = null;       // { id: '<task>/<root>', item, n }: the next view of that thread shows this turn
     var focusChildOnce = null;      // { id: '<task>/<root>', child }: the next view of that thread shows this step's last card
     var replyTargets = {};          // '<task>/<root>' -> the step below the root the composer replies to (default: the root)
@@ -3285,6 +3198,7 @@
     function openItem(key, opts) {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
+      itemReplyOrigin = opts && opts.replyTo ? { project: currentProjectId, task: task.id, item: key, record: opts.replyTo } : null;
       focusComposerOnce = !!(opts && opts.focus);
       var root = branchRoot(task, key), id = task.id + '/' + root;
       var child = (opts && opts.child) || (root !== key && !(opts && opts.turn) ? key : null);
@@ -3519,6 +3433,7 @@
       document.getElementById('right-changes').classList.toggle('hidden', !changes);
       if (!on) {
         itemViewState.key = null;
+        itemReplyOrigin = null;
         // the main timeline keeps the Buddy dock: renderBuddyDock draws or clears it
         var keepDock = currentViewMode === 'THREAD';
         ['view-item', 'item-dock', 'item-crumb'].concat(rtOn ? [] : ['right-tabs', 'right-timeline', 'right-changes']).forEach(function(id) {
@@ -3648,6 +3563,11 @@
         if (ch.source && !run) fetchChanges(task.id, ch.source);
         window.blastUI.renderChanges(document.getElementById('right-changes'), {
           data: ch.source ? run : ch.total, items: diffItems(task, ch, run), source: ch.source,
+          delivery: !ch.source && showChangesCard(task, ch.total) ? Object.assign(changesCardModel(task, ch.total), {
+            onDraft: function() { return draftCommitMessage(task.id); },
+            onCommit: function(msg) { return taskGitAction(task.id, 'commit', msg); },
+            onMerge: function(msg) { return taskGitAction(task.id, 'merge', msg); },
+          }) : null,
           onAsk: function(path) { askAbout({ kind: 'diff', path: path }); },
           focus: ch.focus, taskId: task.id, sub: document.getElementById('inspector-sub-changes'),
           onPick: function(src) { ch.source = src; ch.focus = { path: '', seq: ch.focus.seq }; syncRoute(); renderActiveView(); },
@@ -3776,7 +3696,8 @@
       var draftKey = buddyDraftKey(task.id);
       dock.classList.remove('hidden');
       window.blastUI.renderBuddyDock(dock, {
-        model: isPlanTask(task) || task.run === 'draft' ? taskDockModel(task) : null, draftKey: draftKey, ctx: PINNED_CTX,
+        model: isPlanTask(task) || task.run === 'draft' ? taskDockModel(task) : null, draftKey: draftKey, ctx: STREAM_CTX, filter: buddyFilter(),
+        onFilter: function(v) { window.blastUI.store.expand.set('buddy:only', v === 'buddy'); renderActiveView(); },
         onPickQuote: mentionItem,
         candidates: function(trigger, query) {
           if (trigger === '@') {
@@ -3887,6 +3808,8 @@
       var req = composerRequest(act, text, { open: !!(comp && comp.root), needNote: !!(comp && comp.needNote) });
       if (!req && act === 'resolve') { notes.set(draftKey, 'Write your answer first: the item runs again with it.'); return false; }
       if (!req) { showToast(act === 'reject' ? 'Write the reason first' : 'Write a reply first'); return false; }
+      if (req.endpoint === 'reply' && itemReplyOrigin && itemReplyOrigin.project === currentProjectId &&
+          itemReplyOrigin.task === taskId && itemReplyOrigin.item === key) req.body.reply_to = itemReplyOrigin.record;
       notes.delete(draftKey);
       return fetch('/api/items/' + req.endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -4127,11 +4050,17 @@
     function openInboxRow(row) {
       selectTask(row.taskId);
       switchViewMode('THREAD');
+      if (row.target.tab === 'changes') { openDiff(''); return; }
+      if (row.target.tab === 'files') {
+        if (!rightInspectorOpen) toggleRightInspector();
+        rightTab = 'files'; syncRoute(); renderActiveView(); return;
+      }
       var tries = 0;
       (function find() {   // the thread draws a moment after the switch: look a few times
         var parts = row.target.selector.split(',');
-        var el = document.querySelector('#view-pinned ' + parts.join(', #view-pinned ')) || document.querySelector('#view-thread ' + parts.join(', #view-thread '));
+        var el = document.querySelector('#view-thread ' + parts.join(', #view-thread '));
         if (el) { flashElement(el); return; }
+        if (row.target.item) { openItem(row.target.item); return; }
         if (++tries < 20) setTimeout(find, 150);
       })();
     }

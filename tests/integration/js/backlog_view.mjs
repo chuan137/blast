@@ -218,12 +218,6 @@ test('Needs you draws a Buddy finding with its Dismiss; a paused task with a fin
   };
   const needs = () => e.querySelector('[data-col="waiting"]');
   await draw([finding]);
-  assert.match(needs().querySelector('[data-kind="buddy"]').textContent, /Doc lags behind/);
-  assert.ok(needs().querySelector('[data-task="p"]'), 'the pause is still listed');
-  needs().querySelector('[data-kind="buddy"] [data-act="dismiss"]').click();
-  await tick();
-  assert.deepEqual(settled, [['b1', 'p']]);
-  assert.equal(opened.length, 0);
-  await draw([]);
   assert.equal(needs().querySelector('[data-kind="buddy"]'), null);
+  assert.ok(needs().querySelector('[data-task="p"]'));
 });

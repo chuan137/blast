@@ -36,7 +36,7 @@ test('a finished worktree task not merged yet is a merge row; merged, closed or 
   const rows = L.inboxRows(task(fin));
   assert.deepEqual(kinds(rows), ['merge']);
   assert.equal(rows[0].since, 70);
-  assert.match(rows[0].target.selector, /data-changes-card/);
+  assert.equal(rows[0].target.tab, 'changes');
   assert.deepEqual(L.inboxRows(task({ ...fin, merge: { commit: 'abc' } })), []);
   assert.deepEqual(L.inboxRows(task({ ...fin, run: 'closed' })), []);
   assert.deepEqual(L.inboxRows(task({ ...fin, items: [{ key: 'a', state: 'running' }] })), []);
@@ -71,11 +71,8 @@ test('a closed or abandoned task gives no rows, even with a question card or a b
 test('an open Buddy finding is a row of its own; a closed task has only those', () => {
   const findings = [{ turn_id: 'b3', ts: 90, severity: 'problem', title: 'Spec drifts' }];
   const t = task({ buddy_findings: findings, blocked: ['b'], items: [{ key: 'b', state: 'blocked', added_at: 10 }] });
-  assert.deepEqual(kinds(L.inboxRows(t)), ['buddy', 'blocked']);
-  const [row] = L.inboxRows({ ...t, run: 'closed' });
-  assert.equal(L.inboxRows({ ...t, run: 'closed' }).length, 1);
-  assert.deepEqual([row.kind, row.title, row.turn, row.since], ['buddy', 'Spec drifts', 'b3', 90]);
-  assert.match(row.target.selector, /data-eid\^="buddy:t1:b3:"/);
+  assert.deepEqual(kinds(L.inboxRows(t)), ['blocked']);
+  assert.deepEqual(L.inboxRows({ ...t, run: 'closed' }), []);
 });
 
 test('rows sort oldest first, rows without a time last', () => {

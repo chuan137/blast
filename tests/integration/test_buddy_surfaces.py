@@ -108,8 +108,7 @@ def test_a_post_merge_finding_is_the_same_on_cli_workspace_and_inbox(tmp_path, s
 
     assert findings()["t1"] == ["Doc lags behind"]
     _page(node, srv, "finding")
-    assert findings() == {"t1": [], "t2": []}
-    assert eng.get_blackboard_state()["tasks"]["t2"]["title"] == "Update bar.md"
+    assert findings() == {"t1": ["Doc lags behind"]}
 
 
 def test_a_dispatched_proposal_reaches_the_planner_with_its_refs(tmp_path, start_server):
@@ -120,7 +119,7 @@ def test_a_dispatched_proposal_reaches_the_planner_with_its_refs(tmp_path, start
     init_project(home, "p", roots=[str(repo)])
     eng = BlastEngine(str(home), project="p")
     eng.declare_task("t1", "Release")
-    buddy.append_buddy_turn(eng.project, "t1", {"kind": "inspect", "answer": "drift", "proposals": [
+    buddy.append_buddy_turn(eng.project, "t1", {"kind": "chat", "question": "What needs fixing?", "answer": "drift", "proposals": [
         {"type": "dispatch", "label": "fix", "message": "Fix the drift", "refs": ["spec:docs/design/bar.md"]}]})
     _page(node, start_server(FakeEmbedder("m"), home=home), "dispatch")
 
@@ -142,4 +141,4 @@ def test_the_phone_home_dismisses_a_finding(tmp_path, start_server):
     buddy.append_buddy_turn(eng.project, "t1", {"kind": "inspect", "answer": "drift",
                                                 "finding": {"severity": "warn", "title": "Doc lags behind"}})
     _page(node, start_server(FakeEmbedder("m"), home=home), "phone")
-    assert buddy.open_findings(eng.project, "t1") == []
+    assert [f["title"] for f in buddy.open_findings(eng.project, "t1")] == ["Doc lags behind"]

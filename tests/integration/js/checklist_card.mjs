@@ -42,7 +42,7 @@ const ctx = { copyText: (t) => copied.push(t), dropItem: () => true, openItem() 
   checkItem: (key, patch, taskId) => { checks.push([key, patch, taskId]); return Promise.resolve({ ...answer, refreshed: new Promise(() => {}) }); },
   addTodos: (title, todos) => { sent.push(['todos', title, todos]); return Promise.resolve(true); } };
 const c = document.getElementById('c');
-const draw = async (it) => { ui.renderBuddyPinned(c, { task: { ...task, items: [it] }, threadOf: () => null, filter: 'all', ctx }); await tick(); };
+const draw = async (it) => { ui.renderStream(c, { taskId: task.id, blocks: [{ key: it.key, kind: 'story', model: { card: { task, item: it } } }], ctx }); await tick(); };
 const $ = (s) => c.querySelector(s);
 
 answer = { ok: false, error: 'item is done' };
@@ -77,15 +77,5 @@ assert.equal($('textarea[name="summary"]'), null, 'the note box is folded');
 $('input[value="a"]').click(); await tick();
 assert.deepEqual(sent.pop(), ['q', { form: { env: 'a' }, summary: 'env: a' }]);
 
-// the quick-add line
-const input = $('input[name="todo"]');
-input.value = 'write the seed';
-input.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await tick();
-$('.bd-add button').click(); await tick();
-assert.deepEqual(sent.pop(), ['todos', '', [{ text: 'write the seed' }]]);
-
-// nothing open, nothing running, nothing said: no box at all
-ui.renderBuddyPinned(c, { task, threadOf: () => null, filter: 'all', ctx }); await tick();
-assert.equal(c.innerHTML, '');
 console.log('CHECKLIST OK');
 process.exit(0);

@@ -113,7 +113,7 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null }
   if (phone) plan.reverse();
   // The inbox's rows first, then the tasks that wait on you for a reason it has no row for (a pause)
   const asks = inbox ? collectInbox(tasks) : [];
-  const asked = new Set(asks.filter((r) => r.kind !== 'buddy').map((r) => r.taskId));  // a finding is no wait: a pause still shows
+  const asked = new Set(asks.map((r) => r.taskId));
   const attn = groups.waiting.filter((t) => !asked.has(t.id));
   const needs = asks.length + attn.length;
   const at = (inbox && inbox.now) || Date.now() / 1000;

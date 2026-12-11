@@ -676,7 +676,7 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
 
 def test_item_composer_offers_the_buttons_the_state_allows():
     """Reply on every open state; Start fresh once the item has run; Drop until done; Reject when it waits on a person. Hidden on a
-    closed task, a dropped item, a director item and an answered human item."""
+    closed task, a dropped item and an answered human item."""
     res = _run_node("""
 const open = {run: 'running'}, closed = {run: 'closed', outcome: 'RESOLVED'};
 const ran = {turns: [{sid: 's1', cwd: '/r', resumeFailed: false}]}, never = {turns: []};
@@ -706,7 +706,7 @@ console.log(JSON.stringify(out));
     assert res["asked"] == ["drop", "resolve", "reply*"]
     assert res["human"] == ["drop", "reject", "resolve", "reply*"]
     assert res["humanDone"].startswith("hidden") and res["dropped"].startswith("hidden")
-    assert res["director"].startswith("hidden") and "planner" in res["director"]
+    assert res["director"] == ["fresh", "reply*"]
     assert res["closed"].startswith("hidden") and "closed" in res["closed"]
     assert res["placeholders"] == ["Reply to clear the block…", "Follow up: the item reopens…", "Reply: queued until this turn ends…"]
     assert res["requests"] == [
@@ -1773,7 +1773,7 @@ const impl = { key: 'impl', role: 'implementer', state: 'done' };
 const task = (entries, items = [planner, impl]) => ({ id: 't1', run: 'closed', outcome: 'RESOLVED', items, turns: [{ entries }], events: [], runs: [] });
 const resolve = (seq, title, refs = []) => e(seq, 'RESOLVE_TASK', { outcome: 'RESOLVED', summary: S(title), refs: refs.map(value => ({ type: 'record', value })) });
 const pick = t => { const s = storyItems(t), c = s.closing, m = renderResultCard(t, s, null).out.model;
-  return { title: m.title, report: c.report ? c.report.id : '', block: c.block ? c.block.it.key : '', chips: m.res.chips.map(c => c.label),
+  return { title: m.title, report: c.report ? c.report.id : '', block: c.block ? c.block.it.key : '', tag: m.tag,
     twice: s.past.filter(x => !x.covered && x.e && c.report && x.e.id === c.report.id).length }; };
 const work = e(1, 'REPORT', { item: 'impl', summary: S('Step done.') });
 console.log(JSON.stringify({
@@ -1790,12 +1790,12 @@ console.log(JSON.stringify({
   open: storyItems({ ...task([work]), run: 'running' }).closing,
 }));
 """)
-    assert res["persistent"] == {"title": "All shipped.", "report": "t1.2", "block": "", "chips": [], "twice": 0}
+    assert res["persistent"] == {"title": "All shipped.", "report": "t1.2", "block": "", "tag": "Resolved", "twice": 0}
     assert res["dashboard"]["title"] == "Planner conclusion." and res["dashboard"]["report"] == "t1.3", "routing replies are skipped"
     assert res["child"]["title"] == "From the branch." and res["child"]["report"] == "t1.1"
     assert res["fallback"]["title"] == "Step done." and res["fallback"]["block"] == "impl"
     assert res["words"]["title"] == "Done by hand." and res["words"]["report"] == ""
-    assert res["bare"] == {"title": "Result", "report": "", "block": "", "chips": ["resolved"], "twice": 0}
+    assert res["bare"] == {"title": "Resolved", "report": "", "block": "", "tag": "", "twice": 0}
     assert res["open"] is None
 
 
@@ -2007,7 +2007,7 @@ console.log(JSON.stringify({ out, toasts }));
     assert "without a whole-task summary" in res["toasts"][-1]
 
 
-def test_result_card_shows_its_close_report_with_the_real_author_and_kind():
+def test_result_card_shows_the_director_for_both_a_close_report_and_a_direct_resolve():
     res = _node_json(r"""
 const e = (seq, action, o) => ({ id: 't1.' + seq, seq, timestamp: seq, kind: 'msg', action, ...o });
 const S = title => ({ title, points: [] });
@@ -2024,8 +2024,8 @@ const m = t => renderResultCard(t, storyItems(t), null).out.model;
 console.log(JSON.stringify({ title: m(closed).title, tag: m(closed).tag, name: m(closed).speaker.name,
   plainTag: m(plain).tag, plainName: m(plain).speaker.name, saidTag: m(said).tag }));
 """)
-    assert res["title"] == "Whole task shipped." and res["tag"] == "closed" and res["name"] == "planner"
-    assert res["plainName"] == "You" and res["plainTag"] == "closed" and res["saidTag"] == "report"
+    assert res["title"] == "Whole task shipped." and res["tag"] == "Resolved" and res["name"] == "planner"
+    assert res["plainName"] == "planner" and res["plainTag"] == "Resolved" and res["saidTag"] == "Resolved"
 
 
 def test_dashboard_one_column_rules_for_phones():

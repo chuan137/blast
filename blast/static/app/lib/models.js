@@ -4,7 +4,7 @@
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-import { OUTCOME_ICON, fmtSpan, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
+import { OUTCOME_ICON, fmtSpan, turnOfEntry, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
 import { formShowVal, formTone, isEmpty, isFileValue, isShort, isHumanInputField, resultRows, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
 import { hasCard, cardOpen } from './cards.js';
 import { LEGACY_RESULT_FIELD } from './legacy-fields.js';
@@ -62,7 +62,10 @@ export function planNext(task) {
 // (`item:started_at`) whose activity a conversation already shows.
 export function renderPlanTail(task, inConv) {
   const runs = activePlanRuns(task);
-  if (runs.length) return workingRow(runs.map(function(x) { return x.run; }), directorActivity(task, inConv || []));
+  if (runs.length) {
+    const visible = runs.map(x => x.run).filter(r => !(inConv || []).includes((r.item || '') + ':' + (r.started_at || 0)));
+    return visible.length ? workingRow(visible, directorActivity(task, inConv || [])) : '';
+  }
   if (!isOpen(task)) return '';
   var next = planNext(task);
   var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
@@ -537,6 +540,12 @@ export function changesCardModel(task, total) {
     canReview: n > 0, canCommit: canCommit, canMerge: canMerge, primaryAct: primaryAct,
   };
 }
+// A work item's ordinary messages link, focused on the turn that handled this record.
+export function workTurnThread(task, item, entry) {
+  const thread = threadLink(task, item) || { key: item.key, label: 'Messages' };
+  return { ...thread, turn: turnOfEntry(task, item.key, entry), replyTo: entry.id };
+}
+
 // The one Result card of a closed task, whatever closed it (data: storyItems(task).closing, board.js):
 // { key, out: the stream block }, null while the task is open. total: the Changes total (null while it loads).
 export function renderResultCard(task, story, total) {
@@ -548,25 +557,19 @@ export function renderResultCard(task, story, total) {
   var from = rep || res || {};
   var head = cleanLead(summaryTitle(said));
   var parts = resultParts(task, total, entryFiles(from), status);
-  if (!said && status === 'RESOLVED') parts.chips.push({ kind: 'status', label: statusLabel(status).toLowerCase(), cls: 'is-pass' });
   var stamp = (res || from).timestamp;
   var it = rep && rep.item ? itemByKey(task, rep.item) : null;
-  var fields = !it ? [] : (rep.form ? reportFieldRows(it, rep) : fieldRows(it)).filter(function(r) { return isBodyField(r.f); });
-  // a card that takes a block's place keeps its anchors, its thread and what hangs on it
-  var key = b ? 'item:' + b.it.key : 'result:' + (from.id || task.id);
-  var kind = from.action === 'CHECKPOINT' ? 'checkpoint' : rep && !rep.close ? 'report' : 'closed';
-  var model = {
-    st: 'done', ready: false, result: true, logic: false, hue: 'var(--accent-green)',
-    key: (it && it.key) || '', eid: b ? key : from.id || '',
-    tip: 'Result · ' + statusLabel(status), speaker: speakerModel(from),
-    anchors: b ? (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }) : [from.id || ''],
-    running: false, mark: '✓', stateTip: 'Result', title: head || 'Result', role: '', model: '',
-    ask: null, tag: head ? kind : '', bad: '', meta: stamp ? fmtClock(stamp) : '', metaTip: from.author || '',
-    bodyHtml: head ? pointsHtml(summaryPoints(said)) : '', bodyFields: fields, answer: null, actions: null, diff: null, files: [], thread: null,
-    embedded: b ? (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb).model; }) : [],
-    asks: b ? askRefs(b) : [], card: null, acts: null, res: parts,
-  };
-  return { key: key, out: { kind: 'story', model: model } };
+  const review = parts.chips.find(chip => chip.kind === 'review' && ['is-fail', 'is-warn'].includes(chip.cls));
+  const key = b ? 'item:' + b.it.key : 'result:' + (from.id || task.id);
+  const outcome = statusLabel(status);
+  return { key, out: { kind: 'story', model: {
+    key: it?.key, eid: b ? key : from.id || '', cls: 'is-result', st: 'done',
+    speaker: speakerModel({ author: directorOf(task) }), title: head || outcome,
+    tag: head ? outcome : '', bad: review?.label || '', meta: stamp ? fmtClock(stamp) : '',
+    anchors: b ? (b.priorEntries || []).concat(b.entries).map(e => e.id || '') : [from.id || ''],
+    bodyHtml: !it && head ? pointsHtml(summaryPoints(said)) : '', files: it ? [] : parts.files,
+    thread: it ? workTurnThread(task, it, rep) : null,
+  } } };
 }
 
 // The agent behind a question item: the director item whose report proposed it (``by``), its role,

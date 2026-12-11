@@ -331,6 +331,17 @@ def result_state():
         rec(C, 33, "msg", "RESOLVE_TASK", 33.5, author="claude-planner", outcome="RESOLVED",
             summary="Tree-pair diffs for every step; the cache now fits.", refs=[{"type": "record", "value": "t_close.32"}])])
 
+    # The same close, requested by a person and read by the persistent planner.
+    conversation = json.loads(json.dumps(recs).replace("t_close", "t_request").replace("planner@close", "planner"))
+    start = next(i for i, r in enumerate(conversation) if r["id"] == "t_request#30")
+    request = rec("t_request", 29, "msg", "HUMAN_REPLY", 29, item="planner", author="human",
+                  summary="Close this task as RESOLVED", card=True)
+    conversation[start]["work"] = {"from": [request["id"]]}
+    earlier = ran("t_request", 24, "planner", "planner", 24, said=[
+        rec("t_request", 26, "msg", "REPORT", 27, item="planner", author="claude-planner", summary="Prior round.")])
+    conversation[start:start] = [*earlier, request]
+    recs.extend(conversation)
+
     D = "t_docs"
     recs += [rec(D, 1, "event", "TASK_CREATED", 100, author="human", number=2, title="Survey caches", tags=["auto"]),
              item(D, 2, "scan", "explorer", title="Survey cache options")]
