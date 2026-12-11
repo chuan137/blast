@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Mapp
 
 from .common import (
     AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED, summary_points, summary_text, summary_title,
-    validate_constraints, validate_goal, validate_refs, validate_title,
+    item_headline, legacy_item_prompt, validate_constraints, validate_goal, validate_refs, validate_title,
 )
 from .forms import (
     ARTIFACT_REF_RE, ROLE, Field, FormRejected, FormSpec, apply_form_defaults, check_reserved,
@@ -78,8 +78,26 @@ class Item:
     refs: Tuple[Dict[str, str], ...] = field(default=(), compare=False)
     why: Optional[Dict[str, Any]] = field(default=None, compare=False)
 
+    @property
+    def input_prompt(self) -> str:
+        return legacy_item_prompt(self.title, self.goal, self.constraints)
+
+    @property
+    def input_form(self):
+        return _spec(self).split()[0]
+
+    @property
+    def output_form(self):
+        return _spec(self).split()[1]
+
     @classmethod
     def from_record(cls, rec: Mapping[str, Any]) -> "Item":
+        # Keep legacy writes until all consumers accept split forms.
+        if "input_prompt" in rec:
+            prompt = rec["input_prompt"]
+            title = item_headline(prompt, rec["key"])
+            rec = {**rec, "title": title, "goal": prompt[len(title):].strip() if prompt.startswith(title) else prompt,
+                   "form": FormSpec.combine(rec.get("input_form"), rec.get("output_form"))}
         mx = rec.get("max_attempts")
         return cls(
             key=rec.get("key"), title=rec.get("title") or "", role=rec.get("role"), model=rec.get("model"),

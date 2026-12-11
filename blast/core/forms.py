@@ -1014,19 +1014,96 @@ def resolve_next_value(default_next: Any, form_values: Mapping[str, Any], explic
 
 @dataclass(frozen=True)
 class FormSpec:
-    """The three form keys of an item (``template``, ``template_diff``, ``form``) read as one thing.
+    """Bind the two ITEM form sections through the same schema as legacy ``form`` records.
 
-    The stored ``form`` is either a whole custom schema ``{"fields": [...]}`` or the creator's prefilled
-    values for ``template``; ``parse`` is the only place that tells them apart. ``parse`` refuses nothing,
-    so any stored record reads; ``schema`` reports what is wrong."""
+    A custom schema declares fields. A template stores only creator prefills beside its diff.
+    ``split`` upgrades legacy records in memory. ``combine`` reconstructs the binding payload.
+    """
     template: Optional[str]
     diff: Optional[Mapping[str, Any]]
     form: Any  # the stored value, as is
     is_custom: bool
+    role: Optional[str] = None
 
     @classmethod
-    def parse(cls, template: Optional[str], template_diff: Optional[Mapping[str, Any]], form: Any) -> "FormSpec":
-        return cls(template, template_diff, form, isinstance(form, Mapping) and "fields" in form)
+    def parse(cls, template: Optional[str], template_diff: Optional[Mapping[str, Any]], form: Any,
+              role: Optional[str] = None) -> "FormSpec":
+        return cls(template, template_diff, form, isinstance(form, Mapping) and "fields" in form, role)
+
+    @staticmethod
+    def combine(input_form: Any, output_form: Any) -> Optional[Dict[str, Any]]:
+        """Read the two ITEM sections into the binding format shared with legacy records."""
+        fields: Dict[str, Dict[str, Any]] = {}
+        values: Dict[str, Any] = {}
+        version = None
+        for direction, section in (("input", input_form), ("output", output_form)):
+            if section is None:
+                continue
+            if not isinstance(section, Mapping) or set(section) - {"schema_version", "fields", "values"}:
+                raise ValueError(f"{direction}_form must be an object with fields or values")
+            raw, bound = section.get("fields", []), section.get("values", {})
+            if not isinstance(raw, list):
+                raise ValueError(f"{direction}_form.fields must be a list of fields")
+            if not isinstance(bound, Mapping):
+                raise ValueError(f"{direction}_form.values must be an object")
+            if values.keys() & bound.keys():
+                raise ValueError("the same value cannot be bound in both input_form and output_form")
+            values.update(bound)
+            if raw:
+                current = section.get("schema_version", 1)
+                if version is not None and current != version:
+                    raise ValueError("input_form and output_form must use the same schema_version")
+                version = current
+            for field in raw:
+                if not isinstance(field, Mapping) or not isinstance(field.get("name"), str):
+                    raise ValueError(f"{direction}_form field needs a name")
+                name = field["name"]
+                if name in fields:
+                    raise ValueError(f"duplicate form field {name!r}")
+                if field.get("fill", direction) != direction:
+                    raise ValueError(f"{name}: fill conflicts with {direction}_form")
+                fields[name] = {**field, "fill": direction}
+                if direction == "input":
+                    fields[name]["locked"] = True
+        if not fields:
+            if any(section and "fields" in section for section in (input_form, output_form)):
+                raise ValueError("form.fields must be a non-empty list of fields")
+            return values or None  # template prefills
+        if version == 2:
+            return {"schema_version": 2, "fields": list(fields.values()), "values": values}
+        if version != 1:
+            raise ValueError(f"unknown form schema version {version!r}")
+        for name, value in values.items():
+            if name not in fields:
+                raise ValueError(f"{name}: not a field of this form")
+            if fields[name].get("value", value) != value:
+                raise ValueError(f"{name}: conflicting prefilled values")
+            fields[name]["value"] = value
+        return FormSpec.custom_wire(list(fields.values()))
+
+    def split(self) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Store only declared fields and explicit prefills. Template definitions stay in the fleet."""
+        if not self.is_custom:
+            return ({"values": self.form} if self.form is not None else None), None
+        try:
+            fields, values = self.schema(), self.prefilled()
+        except ValueError:
+            # Keep malformed legacy data readable. Binding still refuses invalid definitions.
+            return None, self.form
+        sections: Dict[str, Dict[str, Any]] = {"input": {}, "output": {}}
+        for field, raw in zip(fields or (), self.form["fields"]):
+            definition = {**raw, "fill": field.fill}
+            definition.pop("value", None)
+            if field.locked is None:
+                definition.pop("locked", None)
+            section = sections[field.fill]
+            section.setdefault("fields", []).append(definition)
+            if self.form.get("schema_version") == 2:
+                section["schema_version"] = 2
+            if field.name in values:
+                target = sections["input"] if field.type == ROLE else section
+                target.setdefault("values", {})[field.name] = values[field.name]
+        return sections["input"] or None, sections["output"] or None
 
     @staticmethod
     def custom_wire(fields: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
@@ -1039,6 +1116,16 @@ class FormSpec:
         return self.is_custom and bool(self.template or self.diff)
 
     def schema(self, templates: Optional[Mapping[str, Template]] = None) -> Optional[Tuple[Field, ...]]:
+        fields = self._bound_fields(templates)
+        if self.role != "human" or not fields:
+            return fields
+        # Early human cards omitted locked=False on unbound questions. Explicitly
+        # locked fields and bound context stay inputs. Field maps legacy person to unlocked input.
+        return tuple(replace(f, fill="output", locked=None)
+                     if f.fill == "input" and (f.locked is False or (f.locked is None and f.value is None))
+                     else f for f in fields)
+
+    def _bound_fields(self, templates: Optional[Mapping[str, Template]]) -> Optional[Tuple[Field, ...]]:
         """The custom fields, else the template's with the diff and prefilled values applied; None when
         there is neither. ValueError says what does not read."""
         if self.is_custom:
@@ -1047,9 +1134,14 @@ class FormSpec:
                 raise ValueError("form.fields must be a non-empty list of fields")
             try:
                 version = self.form.get("schema_version", 1)
+                values = self.prefilled()
+                if version == 1 and values:
+                    # v1 embeds prefills in the declaration. Bind them through the same
+                    # type and delegation checks as v2, before inputs become locked.
+                    raw = [{k: v for k, v in f.items() if k != "value"} for f in raw]
                 fields = tuple(Field.from_dict(f, schema_version=version) for f in raw)
-                return prefill_schema(fields, self.prefilled()) if version == 2 else fields
-            except (TypeError, ValueError) as e:
+                return prefill_schema(fields, values)
+            except (TypeError, ValueError, AttributeError, KeyError) as e:
                 raise ValueError(f"invalid form field: {e}")
         if not self.template:
             return None
@@ -1072,7 +1164,8 @@ class FormSpec:
                 if not isinstance(values, Mapping):
                     raise ValueError("form.values must be an object")
                 return dict(values)
-            return {f["name"]: f["value"] for f in self.form.get("fields") or () if f.get("value") is not None}
+            return {f["name"]: f["value"] for f in self.form.get("fields") or ()
+                    if "value" in f and (f["value"] is not None or f.get("type") == ROLE)}
         return dict(self.form or {})
 
     def with_values(self, taken: Mapping[str, Any]) -> Dict[str, Any]:

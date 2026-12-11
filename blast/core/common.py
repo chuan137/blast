@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import IO, Any, Dict, Iterable, Iterator, List, Mapping, Optional, Set
+from typing import IO, Any, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set
 
 log = logging.getLogger(__name__)
 
@@ -105,7 +105,8 @@ SUMMARY_TITLE_MAX_CHARS = 160
 SUMMARY_POINT_MAX_CHARS = 300
 SUMMARY_MAX_CHARS = 1500  # title and points together
 REPORT_SUMMARY_MAX_CHARS = 300  # the same total for an agent item's REPORT
-TITLE_MAX_CHARS = 120  # a task's or an item's title
+TITLE_MAX_CHARS = 120  # task title or item headline
+INPUT_PROMPT_MAX_CHARS = 4000
 GOAL_MAX_CHARS = 1500  # a task's or an item's goal in all
 GOAL_PARAGRAPH_MAX_CHARS = 400  # one prose paragraph or list item in a goal
 CONSTRAINT_MAX_CHARS = 240  # one constraint (single line)
@@ -413,6 +414,25 @@ def merge_refs(*groups: Iterable[Mapping[str, str]]) -> List[Dict[str, str]]:
 def ref_values(refs: Any, *types: str) -> List[str]:
     """The values of ``refs`` (of the given ``types``, or all)."""
     return [str(r.get("value")) for r in refs or () if isinstance(r, Mapping) and (not types or r.get("type") in types)]
+
+
+def validate_input_prompt(prompt: Any) -> str:
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("input_prompt is required and must be non-empty text")
+    if len(prompt) > INPUT_PROMPT_MAX_CHARS:
+        raise ValueError(f"input_prompt is {len(prompt)} chars (max {INPUT_PROMPT_MAX_CHARS})")
+    return prompt
+
+
+def item_headline(prompt: str, fallback: str) -> str:
+    line = next((s.strip() for s in prompt.splitlines() if s.strip()), "")
+    line = re.sub(r"^(?:(?:#{1,6}|[-*+•]|\d+[.)])(?:\s+|$))+", "", line)
+    return line[:TITLE_MAX_CHARS].rstrip() or fallback
+
+
+def legacy_item_prompt(title: str, goal: str, constraints: Sequence[str]) -> str:
+    bullets = "\n".join(f"- {c}" for c in constraints)
+    return "\n\n".join(s for s in (title, goal, bullets) if s)
 
 
 def validate_title(title: Any, what: str = "title") -> str:
@@ -749,8 +769,13 @@ def new_record(kind: str, action: str, rid: str, task: str, **fields: Any) -> Di
 
 
 def _check_declaration(action: str, rec: Dict[str, Any]) -> None:
-    """The declaration both a TASK_CREATED and an ITEM carry at the top level: ``title`` (one line),
-    ``goal`` (text, may be empty) and ``constraints`` (a list of strings). An ITEM has no payload."""
+    """Validate current item prompts, historical declarations and task metadata."""
+    if action == "ITEM" and "input_prompt" in rec:
+        validate_input_prompt(rec["input_prompt"])
+        for name in ("title", "goal", "constraints", "form", "payload", "target"):
+            if name in rec:
+                raise ValueError(f"an ITEM with input_prompt has no {name}")
+        return
     what = "the task title" if action == TASK_CREATED else "the item title"
     rec["title"] = validate_title(rec.get("title"), what)
     goal = validate_goal(rec.get("goal", ""))

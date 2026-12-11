@@ -631,3 +631,16 @@ def test_is_halted_reads_only_halt_rules_and_defaults_to_the_coding_fleet():
     # a historical record without a schema or rules
     assert is_halted(done(verdict="fail"))
     assert not is_halted(done(risk="critical"))
+
+
+def test_item_prompt_migration_preserves_markdown_and_enforces_only_new_write_limits():
+    from blast.core.common import item_headline, validate_input_prompt
+    old = Item.from_record({"key": "a", "title": "Measure", "goal": "G" * 4100, "constraints": ["One", "Two"]})
+    assert old.input_prompt == "Measure\n\n" + "G" * 4100 + "\n\n- One\n- Two"
+    assert item_headline("\n  ## - Measure\nmore", "a") == "Measure"
+    assert item_headline("1. " + "x" * 121, "a") == "x" * 120
+    assert item_headline("###", "a") == "a"
+    assert validate_input_prompt("a" * 4000) == "a" * 4000
+    for invalid in ("   ", "a" * 4001, None):
+        with pytest.raises(ValueError, match="input_prompt"):
+            validate_input_prompt(invalid)
