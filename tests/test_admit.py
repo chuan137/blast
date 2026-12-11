@@ -121,7 +121,7 @@ def test_item_gates_order_and_first_verdict_wins():
 
 def _question_board():
     """Planner items ``p`` (done, asked ``q``) and ``p2``; question ``q`` with a reply; explorer ``x``."""
-    return [_rec("p", "planner"), {"action": "REPORT", "kind": "msg", "item": "p"}, _rec("p2", "planner"),
+    return [_rec("p", "planner"), {"id": "t1.2", "action": "REPORT", "kind": "msg", "item": "p"}, _rec("p2", "planner"),
             _rec("q", "human", by="p"), _rec("x", "explorer"),
             {"action": "HUMAN_REPLY", "kind": "msg", "item": "q", "text": "9443", "open": True, "id": "t1.9"}]
 

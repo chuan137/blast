@@ -1408,14 +1408,14 @@ def test_a_started_draft_wakes_its_planner_once_then_waits(home):
         d.scan()
         assert runner.calls == []  # a draft runs nothing
         eng.set_task_settings("t1", {"run": "running"})  # Start: the planner is on duty (director default)
-        assert _wait(lambda: (d.scan() or True) and item_state(eng.get_blackboard_state("t1"), PLANNER) == "done")
+        assert _wait(lambda: (d.scan() or True) and item_state(eng.get_blackboard_state("t1"), "planner@1") == "done")
         for _ in range(3):
             d.scan()
     finally:
         d.stop()
     state = eng.get_blackboard_state("t1")
-    assert [c[4].item for c in runner.calls] == [PLANNER]  # one step
-    assert len([e for e in state["entries"] if e.get("action") == "WAKE"]) == 1
+    assert [c[4].item for c in runner.calls] == ["planner@1"]  # one step
+    assert len([e for e in state["entries"] if e.get("action") == "ITEM" and e.get("why")]) == 1
     assert state["run"] == "running"  # never back to draft
 
 
@@ -1457,7 +1457,7 @@ def test_a_thread_root_stays_open_when_its_step_stops_and_the_planner_is_woken_w
         d.scan()
         state = eng.get_blackboard_state("t1")
         assert item_state(state, "th") != "done"                            # next: null keeps the root open
-        [wake] = _actions(eng, "t1", "WAKE")
+        [wake] = [e for e in _actions(eng, "t1", "ITEM") if e.get("why")]
         assert wake["why"]["kind"] == "route_stop" and wake["why"]["basis_id"] == stop
         assert wake["why"]["stops"] == [{"key": "ex", "kind": "stopped"}]
     finally:

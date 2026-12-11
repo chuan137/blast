@@ -93,12 +93,12 @@ MESSAGE_ACTIONS = frozenset({
 ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
 # Required fields per kind, beyond what new_record always sets (id, task, kind, action, timestamp).
 REQUIRED_FIELDS = {MSG: ("author",), EVENT: ()}
-# Per-action required fields of messages beyond ``author`` (and ``summary``, SUMMARY_ACTIONS). A WAKE is the
+# Per-action required fields of messages beyond ``author`` (and ``summary``, SUMMARY_ACTIONS). A legacy WAKE is the
 # harness waking a task's director item (docs/design/interactive-planner.md §3.2): ``item``, ``why`` and an
 # optional ``final``.
 MESSAGE_FIELDS = {"WAKE": ("item", "why")}
 # The messages that say something carry a structured ``summary`` {"title", "points"} (work-item-forms.md §4).
-# An ITEM declares (``title``, ``goal``, ``constraints``) instead and has no summary.
+# An ITEM declares input_prompt and has no summary.
 SUMMARY_ACTIONS = frozenset({"REPORT", "RESOLVE_TASK", "BLOCKED", "HUMAN_REPLY", "DROP", "CHECKPOINT", "YIELD", "DELEGATE",
                              "RETRY", "WAKE", "PROGRESS"})
 SUMMARY_TITLE_MAX_CHARS = 160

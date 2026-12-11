@@ -1,15 +1,14 @@
 """The task-level idle step: one function, ``on_idle(task)``, decides how a task starts, continues and ends.
 
 The scheduler calls it only when the task is idle (``blast.core.items.idle``): nothing running, ready or
-waiting for a person. It returns ``Wake`` (wake the task's one director item), ``Close`` to resolve the
+waiting for a person. It returns ``Wake`` (wake the task's next director turn), ``Close`` to resolve the
 task, ``Wait`` (nothing until a person acts), or, for a flow, a batch of items to add. The scheduler's
 ``apply`` writes the result; a function that raises or returns a result ``apply`` rejects is logged as a
 handler error, and the task is skipped until a newer record lands on it. Design:
 docs/design/interactive-planner.md §3.3.
 
 It is pure: it reads its arguments and returns a value. A task with a ``flow`` runs that registered flow
-(``blast.harness.flowspec``, no director). Any other task has one persistent director item (key = its
-role, ``planner`` or ``chair``), which only a directed task's idle step wakes (``is_directed_task``); a
+(``blast.harness.flowspec``, no director). Any other task has a sequence of top-level director turns, which only a directed task's idle step wakes (``is_directed_task``); a
 person's message wakes it on any task (``message_planner``). No task is closed here behind a person's
 back. The rows, first match wins (``why_idle`` says which):
 
@@ -32,11 +31,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from ..core.common import TITLE_MAX_CHARS, summary_title
-from ..core.runs import pair_runs
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
-                          consecutive_auto_wakes, dead_ends, routes_done, folded, idle, is_comment_run, is_directed_task, observed_cursor,
+                          consecutive_auto_wakes, dead_ends, routes_done, folded, idle, board, is_directed_task, observed_cursor,
                           halts, is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
-                          why_idle, is_guide_item, is_sub_item, report_origin)
+                          why_idle, unobserved_guides, is_director_item, DIRECTOR_ROLES, is_sub_item, report_origin)
 from .flowspec import FLOWS, Flow, next_items
 
 RESOLVED, ABANDONED, BUDGET_LIMITED = "RESOLVED", "ABANDONED", "BUDGET_LIMITED"
@@ -60,9 +58,9 @@ class Wait:
 
 @dataclass(frozen=True)
 class Wake:
-    """Wake the task's director item ``role`` (created on first use): a WAKE message with ``why``
+    """Create a new director ITEM for ``role`` with ``why``
     (``kind``, ``blocked``, ``basis_id``, ``dead_ends``, ``challenged``) and ``final`` (over budget:
-    its report must close the task). ``summary`` is the WAKE's one-line title."""
+    its report must close the task). ``summary`` is the turn's prompt."""
     role: str
     why: Dict[str, Any] = field(default_factory=dict)
     final: bool = False
@@ -81,7 +79,8 @@ _TITLES = {
 
 
 def challenges(task: Mapping[str, Any],
-               halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> List[Dict[str, str]]:
+               halt_rules: Optional[Mapping[str, Sequence[str]]] = None, *,
+               director_roles: Sequence[str] = DIRECTOR_ROLES) -> List[Dict[str, str]]:
     """The halting reports still standing (failed reviews, ...), each as ``{"item", "summary"}`` (the
     summary's title): a REPORT whose form hits ``halt_rules`` (``items.halts``). One is answered by a
     later ITEM under the same ``parent`` (fix work was added), by a RETRY of the item that made it, or
@@ -92,7 +91,7 @@ def challenges(task: Mapping[str, Any],
     for e in task.get("entries") or ():
         action, key = e.get("action"), str(e.get("item"))
         if action == "ITEM" and not e.get("revises"):
-            if not is_sub_item(items, e.get("key")):
+            if not is_director_item(e, director_roles) and not is_sub_item(items, e.get("key"), director_roles):
                 for k in [k for k in standing if (items.get(k) or {}).get("parent") == e.get("parent")]:
                     del standing[k]
         elif action == "RETRY":
@@ -118,7 +117,7 @@ def director_role(task: Mapping[str, Any], default: Optional[str] = None, *,
     if task.get("director") in dirs:
         return task["director"]
     default = default or (dirs[0] if dirs else "")
-    roles = {it.role for it in items_of(task.get("entries") or ()).values()}
+    roles = {it.role for it in items_of(task.get("entries") or ()).values() if not it.parent}
     if default in roles:
         return default
     return next((r for r in dirs if r != default and r in roles), default)
@@ -131,12 +130,12 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
             halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> Result:
     """What an idle ``task`` needs next (module doc: the table). ``why`` defaults to ``why_idle(task)``.
 
-    A plain task waits for a person unless it is directed (``is_directed_task``); then it wakes its one
+    A plain task waits for a person unless directed. A directed task starts a new
     director item (``role``: the task's ``director``, else the fleet's default director passed in) with its ``why``, ``final``
     when over budget. ``max_directors`` caps the wakes in a row without a person's message
     (``consecutive_auto_wakes``): at the cap the task waits (over budget: closes BUDGET_LIMITED). It may
-    not exceed ``ItemLimits.directors``. A director item that is blocked, or still open (it yielded and
-    waits on its children), is not woken.
+    not exceed ``ItemLimits.directors``. The latest blocked turn waits for intervention. A running or
+    ready turn takes precedence over an autonomous wake.
 
     A task with a ``flow`` looks it up in ``flows`` (default: ``flowspec.FLOWS``, read at each call); an
     unknown name or a predicate that raises is a handler error (it raises)."""
@@ -152,22 +151,23 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
     entries = task.get("entries") or ()
     role = director_role(task, role, director_roles=director_roles)
     directed = is_directed_task(task)
-    failed = next((b for b in why.blocked if b.role == role), None)
+    view = board(task, director_roles=director_roles, halt_rules=halt_rules)
+    latest = next(reversed(view.directors), None)
+    failed = next((b for b in why.blocked if b.role == role and (latest is None or latest == b.key)), None)
     if failed is not None:  # waits for a person whatever the budget (docs/design/blocked-item-report.md)
         reason = (failed.reason or "no reason given").splitlines()[0].rstrip(".")
         return Wait(f"Director blocked; reply, retry, or drop. {failed.key} ({role}): {reason}.")
     kind = why.kind
     ends = dead_ends(task, director_roles=director_roles)
-    challenged = challenges(task, halt_rules)
+    challenged = challenges(task, halt_rules, director_roles=director_roles)
     if kind == "drained" and (ends or challenged):
         kind = "stuck"  # the route stopped without a successor, or a review failed: a decision is needed
     if not directed:
         return Wait(_interactive_reason(task, why, kind, ends, challenged, director_roles, role))
     if kind == "drained" and routes_done(task, director_roles=director_roles):
         return Wait("All routes finished; review changes and close or add next step.")
-    mine = folded(task).get(role)
-    if mine is not None and stored_state(mine) != DONE:
-        return Wait(f"Director {role} is {stored_state(mine)}; waiting for it to finish its turn.")
+    if not view.can_wake(role):
+        return Wait(f"Director {role} is open or running, waiting for it to finish its turn.")
     if kind in ("drained", "stuck") and not has_unobserved_input(task, role, director_roles=director_roles):
         # same board the planner already answered (e.g. it dropped the items itself): not a new turn
         return Wait(f"No new worker report since the {role}'s last turn; message it or add the next step.")
@@ -231,25 +231,6 @@ def has_unobserved_input(task: Mapping[str, Any], role: str, *,
     return False
 
 
-def unobserved_guides(task: Mapping[str, Any], role: str, *,
-                      director_roles: Sequence[str]) -> List[Dict[str, Any]]:
-    """The guide requests (``is_guide_item``: a worker yielded to ``role``) created after ``role``'s
-    observation cursor that are still open: what a worker waits on the director for. A director that
-    never ran sees them all. ``{"key", "parent", "title"}`` each, in board order. A request made before
-    the director's last ok run started was in its prompt: it is not woken again for it."""
-    entries = list(task.get("entries") or ())
-    cursor = _observed_cursor(entries, role)
-    items = folded(task)
-    out: List[Dict[str, Any]] = []
-    for r in entries[cursor + 1:]:
-        if r.get("action") != "ITEM":
-            continue
-        it = items.get(r.get("key")) or {}
-        if it.get("role") == role and is_guide_item(items, it, director_roles) and stored_state(it) == OPEN:
-            out.append({"key": it["key"], "parent": it.get("parent"), "title": Item.from_record(it).title})
-    return out
-
-
 def _guide_why(why: Dict[str, Any], guides: Sequence[Mapping[str, Any]]) -> str:
     """Put ``guides`` into the wake reason ``why`` (kind ``guidance``); returns the wake's title."""
     if why.get("kind") in (None, "drained", "stuck") and not (why.get("blocked") or why.get("dead_ends") or why.get("challenged")):
@@ -257,15 +238,6 @@ def _guide_why(why: Dict[str, Any], guides: Sequence[Mapping[str, Any]]) -> str:
     why["guides"] = [dict(g) for g in guides]
     title = "Guide the worker: " + ", ".join(g["parent"] for g in guides)
     return title if len(title) <= TITLE_MAX_CHARS else title[:TITLE_MAX_CHARS - 1].rsplit(",", 1)[0] + "…"
-
-
-def _last_director_start(entries: Sequence[Mapping[str, Any]], role: str) -> int:
-    """Board index of the director's latest AGENT_STARTED that is not a comment turn; -1 if it never ran."""
-    for i in range(len(entries) - 1, -1, -1):
-        r = entries[i]
-        if r.get("action") == "AGENT_STARTED" and r.get("item") == role and not is_comment_run(r):
-            return i
-    return -1
 
 
 def _holds(items: Mapping[str, Mapping[str, Any]], key: str) -> bool:
@@ -289,10 +261,10 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
     ``dead_end`` | ``stopped`` | ``halted``), in board order of their records."""
     entries = list(task.get("entries") or ())
     role = role or director_role(task, director_roles=director_roles)
-    since = _last_director_start(entries, role)
+    since = observed_cursor(entries, role)
     items = folded(task)
     waits = waited_on(items)
-    failed = {c["item"] for c in challenges(task, halt_rules)}
+    failed = {c["item"] for c in challenges(task, halt_rules, director_roles=director_roles)}
     ends = set(dead_ends(task, director_roles=director_roles))
     at = {r.get("id"): i for i, r in enumerate(entries)}
     # a step a delegate completed stopped when the delegate reported, not when it did
@@ -340,8 +312,7 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
     if task.get("flow") or not is_directed_task(task) or idle(task, running, director_roles=director_roles, halt_rules=halt_rules) or over_budget(task):
         return None
     role = director_role(task, role, director_roles=director_roles)
-    mine = folded(task).get(role)
-    if role in running or (mine is not None and stored_state(mine) != DONE):
+    if not board(task, running, director_roles=director_roles, halt_rules=halt_rules).can_wake(role):
         return None
     if consecutive_auto_wakes(task.get("entries") or (), role) >= max_directors:
         return None
@@ -361,7 +332,7 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
     ends = [s["key"] for s in stops if s["kind"] == "dead_end"]
     if ends:
         why["dead_ends"] = ends
-    challenged = [c for c in challenges(task, halt_rules) if c["item"] in {s["key"] for s in stops}]
+    challenged = [c for c in challenges(task, halt_rules, director_roles=director_roles) if c["item"] in {s["key"] for s in stops}]
     if challenged:
         why["challenged"] = challenged
     title = "Route the stopped step: " + ", ".join(s["key"] for s in stops)

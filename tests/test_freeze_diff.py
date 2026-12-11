@@ -81,7 +81,7 @@ def impl_run(e, repo, sid="s-impl"):
 
 
 def wakes(e):
-    return [r for r in t(e)["entries"] if r.get("action") == "WAKE"]
+    return [r for r in t(e)["entries"] if r.get("action") == "ITEM" and r.get("why")]
 
 
 def setup(engine, repo, **kw):
@@ -184,9 +184,9 @@ def ask_guide(engine, run):
 
 def planner_answers(engine, **kw):
     engine.wake_director("t1", "planner", {"kind": "guidance", "basis_id": "g"})
-    run = engine.start_run("t1", "planner", lambda *_: {"session_id": "p"}, timeout=60, item="planner")
-    engine.report_item("t1", "planner", "criteria revised", roles=ROLES, answer=["impl/design"],
-                       agent_run={"run_id": run["id"], "item": "planner"}, **kw)
+    run = engine.start_run("t1", "planner", lambda *_: {"session_id": "p"}, timeout=60, item=wakes(engine)[-1]["key"])
+    engine.report_item("t1", wakes(engine)[-1]["key"], "criteria revised", roles=ROLES, answer=["impl/design"],
+                       agent_run={"run_id": run["id"], "item": wakes(engine)[-1]["key"]}, **kw)
     engine.finish_run("t1", run["id"], "ok")
 
 
@@ -198,7 +198,7 @@ def test_a_retest_reopens_the_same_tester_in_its_session_and_the_baseline_moves(
     helper = fit(engine, "impl/tdd")
     assert helper["rounds"] == 2 and helper["handoff"] and item_state(t(engine), "impl/tdd") == "ready"
     assert item_state(t(engine), "impl") == "waiting"  # the implementer waits for the rewritten tests
-    assert sorted(items_of(t(engine)["entries"])) == ["impl", "impl/design", "impl/tdd", "planner"]  # the same item, no tdd2
+    assert sorted(items_of(t(engine)["entries"])) == ["impl", "impl/design", "impl/tdd", "planner@1"]  # the same item, no tdd2
     seen = []
 
     def command(ctx):
@@ -257,4 +257,4 @@ def test_a_retest_needs_a_guide_answer_and_a_settled_freeze_delegate(engine, rep
     with pytest.raises(ItemRejected, match="nothing to retest"):
         planner_answers(engine, retest=["nope"])
     with pytest.raises(ItemRejected, match="goes with --answer"):
-        engine.report_item("t1", "planner", "x", roles=ROLES, retest=["tdd"], items=[])
+        engine.report_item("t1", wakes(engine)[-1]["key"], "x", roles=ROLES, retest=["tdd"], items=[])

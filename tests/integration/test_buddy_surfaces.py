@@ -13,7 +13,7 @@ from blast import BlastEngine
 from blast.agents import buddy, buddy_pipeline
 from blast.agents.traits import default_role_traits
 from blast.cli import main
-from blast.core.items import open_reply
+from blast.core.items import item_work, items_of
 from blast.core.projects import init_project
 
 from conftest import FakeEmbedder
@@ -125,10 +125,10 @@ def test_a_dispatched_proposal_reaches_the_planner_with_its_refs(tmp_path, start
     _page(node, start_server(FakeEmbedder("m"), home=home), "dispatch")
 
     state = eng.get_blackboard_state()["tasks"]["t1"]
-    reply = next(e for e in state["entries"] if e["action"] == "HUMAN_REPLY")
+    turn = items_of(state["entries"])["planner@1"]
     ref = {"type": "file", "value": "docs/design/bar.md", "relation": "spec"}
-    assert reply["refs"] == [ref]
-    assert open_reply(state, "planner")["refs"] == [ref]  # what the planner's next run is given
+    assert turn.why["kind"] == "message" and list(turn.refs) == [ref]
+    assert item_work(turn, state)["reply"]["refs"] == [ref]  # what the planner's next run is given
 
 
 def test_the_phone_home_dismisses_a_finding(tmp_path, start_server):

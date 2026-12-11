@@ -145,8 +145,8 @@ def _planner_items(eng, task="t1"):
 
 
 def _wakes(eng, task="t1"):
-    """The harness's WAKEs of the task's one planner item: one per autonomous planner turn."""
-    return _actions(eng, task, "WAKE")
+    """Autonomous planner turns in board order."""
+    return [r for r in _planner_items(eng, task) if r["why"]["kind"] != "message"]
 
 
 def _no_handler_errors(eng, task="t1"):
@@ -181,16 +181,15 @@ def test_each_idle_kind_wakes_the_planner_with_the_right_why(home):
         assert _wait(lambda: _status(eng) == "BUDGET_LIMITED")
     finally:
         d.stop()
-    [planner] = _planner_items(eng)
-    assert planner["key"] == PLANNER
+    assert len(_planner_items(eng)) == 3
     start, stuck, final = _wakes(eng)
     created = eng.get_blackboard_state("t1")["entries"][0]["id"]
-    assert {w["item"] for w in (start, stuck, final)} == {PLANNER}
+    assert [w["key"] for w in (start, stuck, final)] == ["planner@1", "planner@2", "planner@3"]
     assert start["why"] == {"kind": "start", "blocked": [], "basis_id": created} and not start["final"]
     assert not stuck["final"] and stuck["why"]["kind"] == "stuck"
     assert stuck["why"]["blocked"] == [{"key": "a", "reason": "the API is down", "role": EXPLORER}]
     assert final["final"] and final["why"]["kind"] == "over_budget"
-    assert agents.log == [PLANNER, "a", PLANNER, "c", PLANNER]
+    assert agents.log == ["planner@1", "a", "planner@2", "c", "planner@3"]
     assert _no_handler_errors(eng)
 
 
@@ -215,8 +214,8 @@ def test_declared_auto_task_runs_to_resolved_with_a_fake_planner(home):
         assert _wait(lambda: _status(eng) == "RESOLVED")
     finally:
         d.stop()
-    assert len(_planner_items(eng)) == 1 and [w["why"]["kind"] for w in _wakes(eng)] == ["start", "drained"]
-    assert agents.log == [PLANNER, "a", "b", PLANNER, PLANNER]      # the drained turn asks, then closes
+    assert len(_planner_items(eng)) == 2 and [w["why"]["kind"] for w in _wakes(eng)] == ["start", "drained"]
+    assert agents.log == ["planner@1", "a", "b", "planner@2", "planner@2"]      # the drained turn asks, then closes
     [resolved] = _actions(eng, "t1", "RESOLVE_TASK")
     assert resolved["outcome"] == "RESOLVED" and resolved["summary"]["title"] == "Both done."
     assert _no_handler_errors(eng)
@@ -248,8 +247,8 @@ def test_stuck_planner_retries_the_blocked_item_and_its_dependants_run(home):
         assert _wait(lambda: _status(eng) == "RESOLVED")
     finally:
         d.stop()
-    assert len(_planner_items(eng)) == 1 and len(_wakes(eng)) == 3
-    assert agents.log == [PLANNER, "a", PLANNER, "a", "b", "c", PLANNER, PLANNER]
+    assert len(_planner_items(eng)) == 3 and len(_wakes(eng)) == 3
+    assert agents.log == ["planner@1", "a", "planner@2", "a", "b", "c", "planner@3", "planner@3"]
     assert seen["waiting"] == {"b": "waiting", "c": "waiting"}
     assert seen["blocked"] == [{"key": "a", "reason": "flaky network", "role": EXPLORER}]
     assert [r["item"] for r in _actions(eng, "t1", "RETRY")] == ["a"]
@@ -278,10 +277,10 @@ def test_stuck_planner_replaces_the_blocked_item_which_is_dropped_with_its_depen
         assert _wait(lambda: _status(eng) == "RESOLVED")
     finally:
         d.stop()
-    assert len(_planner_items(eng)) == 1
-    assert agents.log == [PLANNER, "a", PLANNER, "a2", "b2", PLANNER, PLANNER]
+    assert len(_planner_items(eng)) == 3
+    assert agents.log == ["planner@1", "a", "planner@2", "a2", "b2", "planner@3", "planner@3"]
     entries = eng.get_blackboard_state("t1")["entries"]
-    i = [n for n, e in enumerate(entries) if e.get("action") == "REPORT" and e.get("item") == PLANNER][1]
+    i = [n for n, e in enumerate(entries) if e.get("action") == "REPORT" and e.get("item", "").startswith("planner@")][1]
     report, drop, a2, b2 = entries[i:i + 4]          # one append: REPORT, DROP, then the new ITEMs
     assert report["items"] == ["a2", "b2"]
     assert drop["action"] == "DROP" and drop["keys"] == ["a", "b"]
@@ -315,8 +314,8 @@ def test_over_budget_starts_no_more_work_and_a_final_planner_closes(home):
         d.stop()
     start, final = _wakes(eng)
     assert final["final"] and final["why"]["kind"] == "over_budget"
-    workers = [k for k in agents.log if k != PLANNER]
-    assert len(workers) == 2 and agents.log[-1] == PLANNER
+    workers = [k for k in agents.log if not k.startswith("planner@")]
+    assert len(workers) == 2 and agents.log[-1] == "planner@2"
     left = ({"a", "b", "c"} - set(workers)).pop()       # never started: the task was over budget
     assert left not in agents.log and _actions(eng, "t1", "RESOLVE_TASK")[0]["outcome"] == "BUDGET_LIMITED"
 
@@ -335,12 +334,12 @@ def test_a_blocked_planner_leaves_the_task_open_and_a_retry_resumes_it(home):
 
     d, agents = _scheduler(home, act)
     try:
-        assert _scan_until(d, lambda: item_state(_task(eng), PLANNER) == "blocked")
+        assert _scan_until(d, lambda: item_state(_task(eng), "planner@1") == "blocked")
         _settle(d)
         assert len(_planner_items(eng)) == 1 and len(agents.log) == 1 and len(_wakes(eng)) == 1
         assert _status(eng) == "OPEN" and _actions(eng, "t1", "RESOLVE_TASK") == []
-        eng.retry_item("t1", PLANNER, author="person")
-        assert folded(_task(eng))[PLANNER]["attempts"] == 0  # a fresh attempt count
+        eng.retry_item("t1", "planner@1", author="person")
+        assert folded(_task(eng))["planner@1"]["attempts"] == 0  # a fresh attempt count
         assert _scan_until(d, lambda: _status(eng) == "ABANDONED")
     finally:
         d.stop()
@@ -363,12 +362,12 @@ def test_a_blocked_final_planner_waits_without_another_wake(home):
 
     d, agents = _scheduler(home, act)
     try:
-        assert _scan_until(d, lambda: len(_wakes(eng)) == 2 and item_state(_task(eng), PLANNER) == "blocked")
+        assert _scan_until(d, lambda: len(_wakes(eng)) == 2 and item_state(_task(eng), "planner@2") == "blocked")
         _settle(d)
     finally:
         d.stop()
     start, final = _wakes(eng)
-    assert final["final"] and agents.log == [PLANNER, "a", PLANNER]
+    assert final["final"] and agents.log == ["planner@1", "a", "planner@2"]
     assert _status(eng) == "OPEN" and _actions(eng, "t1", "RESOLVE_TASK") == []
     assert _no_handler_errors(eng)
 
@@ -379,7 +378,7 @@ def test_the_wake_cap_parks_the_task_and_a_persons_message_lifts_it(home):
 
     def act(run):
         if run.role == PLANNER:   # never closes: one more item every round
-            turns = [r for r in _actions(run.eng, run.task, "REPORT") if r["item"] == PLANNER]
+            turns = [r for r in _actions(run.eng, run.task, "REPORT") if r["item"].startswith("planner@")]
             return run.report("One more.", items=_items((f"w{len(turns) + 1}",)))
         return run.report()
 
@@ -387,11 +386,11 @@ def test_the_wake_cap_parks_the_task_and_a_persons_message_lifts_it(home):
     try:
         assert _scan_until(d, lambda: _reported(eng, "w3"))
         _settle(d)
-        assert len(_wakes(eng)) == 3 and len(_planner_items(eng)) == 1
+        assert len(_wakes(eng)) == 3 and len(_planner_items(eng)) == 3
         assert _status(eng) == "OPEN" and _actions(eng, "t1", "RESOLVE_TASK") == []
         eng.message_planner("t1", "Keep going.")                       # a person steps in: the count restarts
         assert _scan_until(d, lambda: len(_wakes(eng)) == 4)                # w4, then a wake again
-        assert _reported(eng, "w4") and agents.log.count(PLANNER) >= 4   # 3 wakes, then the reply turn
+        assert _reported(eng, "w4") and "planner@4" in agents.log   # 3 wakes, then the reply turn
     finally:
         d.stop()
     assert _no_handler_errors(eng)
@@ -433,10 +432,10 @@ def test_a_replay_after_a_crash_finds_the_planner_ready_and_does_not_fire_again(
         assert _scan_until(second, lambda: _status(eng) == "RESOLVED")   # it asks, then the resume closes
     finally:
         second.stop()
-    assert agents.log == [PLANNER, PLANNER] and len(calls) == 1 and len(_planner_items(eng)) == 1
+    assert agents.log == ["planner@1", "planner@1"] and len(calls) == 1 and len(_planner_items(eng)) == 1
     assert _no_handler_errors(eng)
 
-    # What apply does with a replay today: nothing is written; the scheduler notes the handler error in memory.
+    # What apply does with a replay today: nothing is written; the scheduler records no failure.
     eng.declare_task(None, title="Apply", auto=True)
     wake = Wake(role=PLANNER, why={"kind": "start", "blocked": [], "basis_id": "t2#1"}, summary="Plan the task")
     third = Scheduler(home, alive=DEAD)
@@ -446,7 +445,7 @@ def test_a_replay_after_a_crash_finds_the_planner_ready_and_does_not_fire_again(
     finally:
         third.stop()
     assert _actions(eng, "t2", "HARNESS_STEP") == []
-    assert ("alpha", "t2", HANDLER_STEP) in third._failed
+    assert ("alpha", "t2", HANDLER_STEP) not in third._failed
 
 
 # -- run_once -----------------------------------------------------------------------------------
@@ -535,8 +534,8 @@ def test_approve_writes_mounts_a_human_approval_item_that_holds_a_writer_until_i
         assert _scan_until(d, lambda: _status(eng) == "RESOLVED")
     finally:
         d.stop()
-    assert len(_planner_items(eng)) == 1 and len(_wakes(eng)) == 2
-    assert agents.log == [PLANNER, "a", "fix", PLANNER, PLANNER]
+    assert len(_planner_items(eng)) == 2 and len(_wakes(eng)) == 2
+    assert agents.log == ["planner@1", "a", "fix", "planner@2", "planner@2"]
 
 
 def test_approve_all_a_no_leaves_the_route_to_the_planner_and_a_yes_runs_the_other(home):
@@ -556,7 +555,7 @@ def test_approve_all_a_no_leaves_the_route_to_the_planner_and_a_yes_runs_the_oth
     try:
         assert _scan_until(d, lambda: len(_actions(eng, "t1", "ITEM")) == 5)
         _settle(d)
-        assert agents.log == [PLANNER]                                  # both wait for a person
+        assert agents.log == ["planner@1"]                                  # both wait for a person
         _answer(eng, d, "approve-a", "no")
         _answer(eng, d, "approve-b", "yes")
         assert _scan_until(d, lambda: _status(eng) == "ABANDONED")
@@ -588,8 +587,8 @@ def test_a_gated_item_whose_dependency_is_blocked_lets_the_task_go_stuck_without
         assert _scan_until(d, lambda: _status(eng) == "ABANDONED")
     finally:
         d.stop()
-    assert len(_planner_items(eng)) == 1
-    assert agents.log == [PLANNER, "a", PLANNER]
+    assert len(_planner_items(eng)) == 2
+    assert agents.log == ["planner@1", "a", "planner@2"]
     assert seen["why"]["kind"] == "stuck" and [b["key"] for b in seen["why"]["blocked"]] == ["a"]
 
 
@@ -627,7 +626,7 @@ def test_hold_starts_nothing_new_and_keeps_the_handler_quiet_until_release(home)
         for g in gates.values():
             g.set()
         d.stop()
-    assert len(_planner_items(eng)) == 1 and len(_wakes(eng)) == 2
+    assert len(_planner_items(eng)) == 2 and len(_wakes(eng)) == 2
 
 
 def _cli(home, *argv):
@@ -691,15 +690,15 @@ def test_a_persons_retry_of_a_blocked_item_restarts_its_attempt_count(home, monk
 
 
 
-# -- the one persistent planner (docs/design/interactive-planner.md §3.2) ---------------------------
+# -- independent planner turns (docs/design/interactive-planner.md §3.2) ---------------------------
 
 def test_an_interactive_task_runs_the_planner_only_on_a_persons_message(home):
     eng = _eng(home)
     eng.declare_task(None, title="Talk", run="running", director="none")  # a person directs it
 
     def act(run):
-        assert run.role != PLANNER or run.why == {}                    # a reply turn: no wake reason
-        if run.role == PLANNER and len(_actions(run.eng, run.task, "HUMAN_REPLY")) == 1:
+        assert run.role != PLANNER or run.why["kind"] == "message"
+        if run.role == PLANNER and run.item == "planner@1":
             return run.report("Option B is simpler.")                  # discussion only
         if run.role == PLANNER:
             return run.report("Exploring.", items=_items(("explore",)))
@@ -711,16 +710,16 @@ def test_an_interactive_task_runs_the_planner_only_on_a_persons_message(home):
         assert agents.log == [] and _planner_items(eng) == []          # N = 0: no planner until spoken to
         eng.message_planner("t1", "Compare A and B.")
         eng.set_task_settings("t1", {"director": "none"})              # a message hands the planner duty: the person takes it back
-        assert _scan_until(d, lambda: _reported(eng, PLANNER))
+        assert _scan_until(d, lambda: _reported(eng, "planner@1"))
         _settle(d)
-        assert agents.log == [PLANNER] and _status(eng) == "OPEN"
+        assert agents.log == ["planner@1"] and _status(eng) == "OPEN"
         eng.message_planner("t1", "Go with B: explore it.")
         eng.set_task_settings("t1", {"director": "none"})
         assert _scan_until(d, lambda: _reported(eng, "explore"))
         _settle(d)
     finally:
         d.stop()
-    assert agents.log == [PLANNER, PLANNER, "explore"] and len(_planner_items(eng)) == 1
+    assert agents.log == ["planner@1", "planner@2", "explore"] and len(_planner_items(eng)) == 2
     assert _wakes(eng) == [] and _status(eng) == "OPEN"                # drained: it waits, never closes
     assert _no_handler_errors(eng)
 
@@ -745,5 +744,5 @@ def test_handing_the_direction_to_the_planner_wakes_the_same_planner_on_a_draine
     finally:
         d.stop()
     [w] = _wakes(eng)
-    assert w["item"] == PLANNER and w["why"]["kind"] == "drained"
-    assert agents.log == [PLANNER, "explore", PLANNER, PLANNER] and len(_planner_items(eng)) == 1
+    assert w["key"] == "planner@2" and w["why"]["kind"] == "drained"
+    assert agents.log == ["planner@1", "explore", "planner@2", "planner@2"] and len(_planner_items(eng)) == 2

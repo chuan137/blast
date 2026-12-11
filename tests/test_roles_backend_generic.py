@@ -181,10 +181,10 @@ def test_custom_fleet_task_runs_end_to_end_without_planner_or_chair(tmp_path, le
     engine.add_items("t1", [Item("scan", "Scan the code", "scout"),
                             Item("build", "Build the change", "builder", after=("scan",))], roles=roles)
     entries = engine.get_blackboard_state()["tasks"]["t1"]["entries"]
-    assert any(e.get("action") == "ITEM" and e.get("key") == "lead" and e.get("role") == "lead" for e in entries)
+    assert any(e.get("action") == "ITEM" and e.get("key") == "lead@1" and e.get("role") == "lead" for e in entries)
     assert not any(e.get("role") in ("planner", "chair", "reviewer") for e in entries if e.get("action") == "ITEM")
 
-    engine.report_item("t1", "lead", "Planned the scan and the build.", roles=roles)
+    engine.report_item("t1", "lead@1", "Planned the scan and the build.", roles=roles)
     engine.report_item("t1", "scan", "Found the entry point.", roles=roles)
     engine.report_item("t1", "build", "Built the change.", roles=roles)
     task = engine.get_blackboard_state()["tasks"]["t1"]
@@ -192,7 +192,7 @@ def test_custom_fleet_task_runs_end_to_end_without_planner_or_chair(tmp_path, le
 
     assert engine.wake_director("t1", "lead", {"kind": "drained"}) is not None
     later = engine.get_blackboard_state()["tasks"]["t1"]["entries"]
-    assert any(e.get("action") == "WAKE" and e.get("item") == "lead" for e in later)
+    assert any(e.get("action") == "ITEM" and e.get("key") == "lead@2" for e in later)
     assert not any(e.get("action") == "WAKE" and e.get("item") == "planner" for e in later)
 
     engine.resolve_task("t1", "Scanned and built.", outcome="RESOLVED")

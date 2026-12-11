@@ -126,8 +126,8 @@ def test_a_follow_up_on_a_stop_the_director_answered_is_not_new_again(engine):
 
     def planner_turn():
         engine.wake_director("t1", "planner", {"kind": "drained"})
-        run = engine.start_run("t1", "planner", lambda *_: {"session_id": "p"}, timeout=60, item="planner")
-        engine.report_item("t1", "planner", "nothing to add", roles=ROLES)
+        run = engine.start_run("t1", "planner", lambda *_: {"session_id": "p"}, timeout=60, item="planner@1")
+        engine.report_item("t1", "planner@1", "nothing to add", roles=ROLES)
         engine.finish_run("t1", run["id"], "ok")
 
     report(engine, "ex")

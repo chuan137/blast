@@ -520,10 +520,22 @@ class Scheduler:
                 _tlog(logging.INFO, project, task, "task handler waits: %s", result.reason)
                 return False
             if isinstance(result, Wake):
+                fleet = self._fleet_for(project, task)
+
+                def current(t: Dict[str, Any]) -> bool:
+                    # Re-evaluate the exact trigger after racing board writes.
+                    if self._on_idle_custom:
+                        return True
+                    opts = dict(director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules())
+                    handler = default_on_idle if idle(t, **opts) else on_route_stop
+                    proposal = handler(t, role=result.role, **opts)
+                    return (isinstance(proposal, Wake) and proposal.role == result.role
+                            and proposal.why == result.why and proposal.final == result.final)
+
                 wid = eng.wake_director(task, result.role, result.why, final=result.final,
-                                        summary=result.summary or None, author=DEFAULT_HARNESS_AUTHOR)
+                                        summary=result.summary or None, author=DEFAULT_HARNESS_AUTHOR, validate=current)
                 if wid is None:
-                    raise HandlerError(f"the {result.role} was already woken for this board state")
+                    return False
                 _tlog(logging.INFO, project, task, "task handler woke %s (%s)", result.role,
                       result.why.get("kind"))
                 return True
@@ -904,6 +916,14 @@ class Scheduler:
             # deterministic gates, given what runs then (excluding its own reservation).
             def validate_run(t: Dict[str, Any]) -> bool:
                 if t.get("run") == "closed" or not _same_item(items_of(t["entries"]).get(item.key), item):
+                    return False
+                # The start is the observation cursor. Rebuild stale director prompts
+                # before they could consume results or guide requests they never saw.
+                if spec.directs and any(
+                    r.get("action") in ("REPORT", "BLOCKED") or
+                    (r.get("action") == "ITEM" and r.get("parent") and r.get("role") == spec.name)
+                    for r in t["entries"][len(state["entries"]):]
+                ):
                     return False
                 others = self._running(project, task, t["entries"], but=item.key)
                 return (run_item_gates(self._item_gates(project, task), item, t, frozenset(others)).allowed

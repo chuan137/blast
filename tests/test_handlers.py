@@ -144,7 +144,7 @@ def test_auto_start_wakes_the_planner():
                        final=False, summary="Plan the task")
 
 
-def test_auto_drained_wakes_the_same_planner():
+def test_auto_drained_wakes_the_same_role():
     b = auto().planned().item("a").report("a")
     res = fire(b)
     assert isinstance(res, Wake) and res.role == "planner" and not res.final
@@ -224,14 +224,14 @@ def test_the_wake_cap_may_not_exceed_what_add_allows(limit):
 
 
 def test_the_director_role_is_a_parameter():
-    res = fire(auto(), role="lead")
+    res = fire(auto(), role="lead", director_roles=("lead",))
     assert res.role == "lead"
     b = auto().item("lead", role="lead").blocked("lead", "stuck")
-    assert isinstance(fire(b, role="lead"), Wait)
+    assert isinstance(fire(b, role="lead", director_roles=("lead",)), Wait)
     # A blocked `planner` is just a worker to a handler whose director is `lead`.
     b = auto().item("planner", role="planner").item("w").report("w").blocked("planner")
     b.item("lead", role="lead").report("lead")
-    assert fire(b, role="lead").role == "lead"
+    assert fire(b, role="lead", director_roles=("lead",)).role == "lead"
 
 
 def test_a_task_with_a_director_setting_wakes_it():
@@ -254,9 +254,9 @@ def test_a_new_auto_task_wakes_its_planner_on_the_board(tmp_path):
     assert isinstance(res, Wake) and res.role == "planner"
     wid = eng.wake_director("t1", res.role, res.why, final=res.final, summary=res.summary)
     state = eng.get_blackboard_state()["tasks"]["t1"]
-    assert [e["action"] for e in state["entries"]][1:] == ["ITEM", "WAKE"]
-    assert [it.key for it in ready(state)] == ["planner"]
-    assert items_of(state["entries"])["planner"].template == "planner@1"
+    assert [e["action"] for e in state["entries"]][1:] == ["ITEM"]
+    assert [it.key for it in ready(state)] == ["planner@1"]
+    assert items_of(state["entries"])["planner@1"].template == "planner@1"
     # the same basis wakes nothing twice
     assert eng.wake_director("t1", res.role, res.why) is None and wid
 
@@ -480,7 +480,7 @@ def test_t94_a_failed_planner_run_does_not_consume_the_input():
     assert isinstance(fire(b), Wake)
     b = auto().planned().item("a").report("a")
     _start(b, outcome=None)  # started, never finished
-    assert isinstance(fire(b), Wake)
+    assert isinstance(fire(b), Wait)
 
 
 def test_t94_a_report_landing_during_the_planners_run_stays_pending():
@@ -569,3 +569,13 @@ def test_t94_a_waiting_report_after_a_drained_wake_does_not_wake_again():
     _start(b).report("planner")  # the planner's text-only waiting REPORT
     for _ in range(5):
         assert isinstance(fire(b), Wait)
+
+
+def test_a_director_turn_is_not_replacement_work_for_a_failed_review():
+    from blast.harness.handlers import challenges
+
+    b = auto().item("review", role="reviewer").add("REPORT", item="review", summary="fix", form={"verdict": "fail"})
+    b.item("planner@1", role="planner")
+    assert [c["item"] for c in challenges(b.task)] == ["review"]
+    b.item("fix", role="implementer")
+    assert challenges(b.task) == []

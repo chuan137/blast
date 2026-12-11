@@ -509,11 +509,21 @@ def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[st
     return blocks + inputs + outputs
 
 
+def _guide_lines(why: Mapping[str, Any]) -> List[str]:
+    guides = why.get("guides") or []
+    if not guides:
+        return []
+    return ["Requests for guidance (answer with `blast bb report --answer KEY`):"] + [
+        f"- `{g.get('key')}` from `{g.get('parent')}`: {g.get('title') or '(no title)'}" for g in guides
+    ]
+
+
 def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapping[str, Any]) -> str:
     """A planner turn that answers a person's message (not an autonomous WAKE). Resumed, the session knows
     the task: the message and the items that reported since its last turn. Fresh: everything."""
     me = ctx.item or work.get("item")
     why = work.get("why") or {}
+    guides = _untrusted(("guide_requests", _guide_lines(why)))
     close = " A person requested that you close this task." if why.get("side") == "close" else ""
     if ctx.resume and (reply.get("ran") or why.get("kind") == "message"):
         blocks = _continuation_blocks(work)
@@ -527,12 +537,12 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
             blocks = _untrusted(("person_reply", reply_lines(reply, True)))
         by_key = {it.get("key"): it for it in thaw(work.get("items") or []) if it.get("key") != me}
         delta = [by_key[k] for k in thaw(work.get("changed") or []) if k in by_key]
-        return "\n\n".join(blocks + _untrusted(
+        return "\n\n".join(blocks + guides + _untrusted(
             ("retry_guidance", retry_lines(work.get("retry_note"))),
             ("changed_items", ["Items that changed since your last turn:"] + [item_line(it) for it in delta]
              + [total_line(work.get("total")) or ""] if delta else []),
             ("decision_materials", material_lines(work.get("materials")))))
-    blocks = _director_blocks(ctx, work, reply=reply)
+    blocks = _director_blocks(ctx, work, reply=reply) + guides
     required = _data("planner", "wake.yaml")["answer"] + close
     return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, role=ctx.role or me, kind="message",
                                                          details="\n\n".join(blocks), required=required)
@@ -562,11 +572,10 @@ def director_prompt(ctx: RunContext) -> str:
             wake.append(head + ", ".join(fmt(r) for r in rows))
     for head, rows, fmt in (
             ("Blocked items:", why.get("blocked"), lambda b: f"- `{b.get('key')}` ({b.get('role')}): {b.get('reason') or 'no reason given'}"),
-            ("Requests for guidance (answer with `blast bb report --answer KEY`):", guides,
-             lambda g: f"- `{g.get('key')}` from `{g.get('parent')}`: {g.get('title') or '(no title)'}"),
             ("Failed reviews:", why.get("challenged"), lambda c: f"- `{c.get('item')}`: {c.get('summary') or '(no summary)'}")):
         if rows:
             wake += [head] + [fmt(r) for r in rows]
+    wake += _guide_lines(why)
     required = data["final"] if final else data["report"].get(kind, data["report"]["drained"])
     if guides and not final and kind != "guidance":
         required += " " + data["guides"]

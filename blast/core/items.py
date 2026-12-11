@@ -344,6 +344,8 @@ def _settled(entries: Entries, key: str, i: int) -> bool:
 
 def _reply_bundle(rec: Mapping[str, Any], earlier: Optional[List[Dict[str, Any]]] = None, **extra: Any) -> Dict[str, Any]:
     brief = {"reply": rec.get("id"), "author": rec.get("author"), "text": summary_text(rec.get("summary"))}
+    if rec.get("side"):
+        brief["side"] = rec["side"]
     if earlier is None:
         return brief
     return {**brief, "fresh": bool(rec.get("fresh")), "refs": list(rec.get("refs") or ()), "earlier": earlier, **extra}
@@ -372,6 +374,9 @@ def start_sources(task: Mapping[str, Any], key: str, *, reply: Optional[str] = N
     entries = task.get("entries") or ()
     at = {r.get("id"): i for i, r in enumerate(entries)}
     found: Set[int] = set()
+    if not resume and not reply:
+        found.update(i for i, r in enumerate(entries) if r.get("action") == ITEM and r.get("key") == key
+                     and not r.get("revises") and (r.get("why") or {}).get("kind") == "message")
     if reply in at:
         dead = {r.get("started") for r in entries if r.get("action") == AGENT_FINISHED and is_infra_failure(r)}
         found.update(_earlier_replies(entries, key, at[reply], dead=dead), [at[reply]])
@@ -426,6 +431,25 @@ def observed_cursor(entries: Sequence[Mapping[str, Any]], role: str) -> int:
         if not is_comment_run(run["started"]) and (run["finished"] or {}).get("outcome") == "ok":
             return run["start_idx"]
     return -1
+
+def unobserved_guides(task: Mapping[str, Any], role: str, *,
+                      director_roles: Sequence[str]) -> List[Dict[str, Any]]:
+    """The guide requests (``is_guide_item``: a worker yielded to ``role``) created after ``role``'s
+    observation cursor that are still open: what a worker waits on the director for. A director that
+    never ran sees them all. ``{"key", "parent", "title"}`` each, in board order. A request made before
+    the director's last ok run started was in its prompt: it is not woken again for it."""
+    entries = list(task.get("entries") or ())
+    cursor = observed_cursor(entries, role)
+    items = folded(task)
+    out: List[Dict[str, Any]] = []
+    for r in entries[cursor + 1:]:
+        if r.get("action") != "ITEM":
+            continue
+        it = items.get(r.get("key")) or {}
+        if it.get("role") == role and is_guide_item(items, it, director_roles) and stored_state(it) == OPEN:
+            out.append({"key": it["key"], "parent": it.get("parent"), "title": Item.from_record(it).title})
+    return out
+
 
 def comment_due(task: Mapping[str, Any], key: str, running: Iterable[str] = (),
                 default_role: Optional[str] = None) -> bool:
@@ -869,7 +893,8 @@ def dead_ends(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> List
 
 def routes_done(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> bool:
     every = folded(task)
-    items = {k: it for k, it in every.items() if not is_director_item(it, director_roles) and not is_sub_item(every, k, director_roles)}
+    items = {k: it for k, it in every.items()
+             if not is_director_item(it, director_roles) and not is_sub_item(every, k, director_roles)}
     ends = any(not it.get("parent") and stored_state(it) == DONE and DONE in _as_keys(it.get("next_chosen"))
                for it in items.values())
     return ends and not dead_ends(task, director_roles=director_roles) and all(
@@ -877,7 +902,7 @@ def routes_done(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> bo
     )
 
 def drained_waiting(task: Mapping[str, Any], running: Iterable[str] = (), *, director_roles: Iterable[str]) -> bool:
-    if not is_runnable_task(task) or not idle(task, running):
+    if not is_runnable_task(task) or not idle(task, running, director_roles=director_roles):
         return False
     has_workers = any(not is_director_item(it, director_roles) for it in items_of(task.get("entries") or ()).values())
     return has_workers and why_idle(task).kind == "drained" and (
@@ -922,6 +947,41 @@ class _Board:
         self.director_roles, self.halt_rules = tuple(director_roles), halt_rules
         self.done = {k for k, it in self.items.items() if stored_state(it) == DONE}
 
+        self.directors = {k: it for k, it in self.items.items() if is_director_item(it, self.director_roles)}
+        self.director_running = any(it.get("run") or k in self.running for k, it in self.directors.items())
+        self.director_queue = self._director_queue()
+
+    def _director_queue(self) -> List[str]:
+        """Order by the event that made a turn eligible, including delayed yield returns."""
+        order = {k: -1 for k, it in self.directors.items() if stored_state(it) == OPEN and self._ready(it)}
+        if not order:
+            return []
+        for i, rec in enumerate(self.task.get("entries") or ()):
+            act = rec.get("action")
+            key = rec.get("key") if act == ITEM else rec.get("item")
+            if key in order and (
+                (act == ITEM and not rec.get("revises")) or act == WAKE
+                or (act == RETRY and not rec.get("comment"))
+                or (act == HUMAN_REPLY and not rec.get("open") and not rec.get("agent"))
+            ):
+                order[key] = i
+            if act in (REPORT, BLOCKED, DROP) or (
+                act == HUMAN_REPLY and not rec.get("open") and not rec.get("agent")
+            ):
+                for child in rec.get("keys") or [key]:
+                    parent = (self.items.get(child) or {}).get("parent")
+                    if parent in order and self.directors[parent].get("yielding"):
+                        order[parent] = i
+        return sorted(order, key=lambda k: (not self.directors[k].get("final"), order[k]))
+
+    def can_wake(self, role: str) -> bool:
+        if self.director_running or role in self.running:
+            return False
+        if any(self.directors[k].get("final") or not self.over_budget for k in self.director_queue):
+            return False
+        latest = next(reversed(self.directors.values()), {})
+        return stored_state(latest) != BLOCKED_STATE
+
     def state(self, key: str) -> ItemState:
         it = self.items[key]
         st = stored_state(it, running=key in self.running or bool(it.get("run")))
@@ -929,6 +989,11 @@ class _Board:
             return st
         if key in self.running or it.get("run"):
             return "running"
+        # Pausing stops admission but must not hide accepted turns from the close guard.
+        if self.held:
+            return "waiting"
+        if key in self.directors:
+            return "ready" if not self.director_running and self.director_queue[:1] == [key] else "waiting"
         return "ready" if st == OPEN and self._ready(it) else "waiting"
 
     def _ready(self, it: ItemFields) -> bool:
@@ -937,7 +1002,7 @@ class _Board:
             it.get("delegating") and not blocked_delegates(self.items, it.get("key"))
         ) or is_guide_item(self.items, it, self.director_roles):
             return False
-        return (self._deps_done(it) and it.get("role") != HUMAN_ROLE and not self.held
+        return (self._deps_done(it) and it.get("role") != HUMAN_ROLE
                 and (self._children_settled(it) or self._person_spoke(it)))
 
     def _person_spoke(self, it: ItemFields) -> bool:
@@ -1413,9 +1478,15 @@ def _yield_info(task: Mapping[str, Any], key: str, yielded: Mapping[str, Any]) -
 def _reply(task: Mapping[str, Any], key: str, reports: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     from .blackboard import _reply_refs
     got = open_reply(task, key)
-    if got is None:
-        return None
     entries = task.get("entries") or ()
+    if got is None:
+        rec = next((r for r in entries if r.get("action") == ITEM and r.get("key") == key
+                    and (r.get("why") or {}).get("kind") == "message"), None)
+        if rec is None:
+            return None
+        got = {"reply": rec["id"], "text": rec["input_prompt"], "author": rec["author"],
+               "pending": True, "ran": False, "refs": list(rec.get("refs") or ()), "earlier": [],
+               "fresh": bool(rec["why"].get("fresh")), "side": rec["why"].get("side")}
     items, gits = items_of(entries), step_gits(entries)
     refs = list(dict.fromkeys(
         [r for e in got["earlier"] + [got] for r in _reply_refs(e.get("text") or "", items)]
@@ -1470,7 +1541,13 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     woken = b.items.get(item.key) or {}
     wake = woken.get("wake") or item.why
     yielded = yield_return(task, item.key)
-    last_start = observed_cursor(entries, item.key)
+    # A queued message may be the first run to observe a worker's guide request.
+    # Include it even when the wake was proposed before the guide arrived.
+    if wake and not item.parent and item.role and not item.final:
+        guides = unobserved_guides(task, item.role, director_roles=directors_of(task, item.role))
+        if guides:
+            wake = {**wake, "guides": guides}
+    last_start = observed_cursor(entries, item.role if wake and not item.parent else item.key)
     changed = list(dict.fromkeys(
         r["item"] for r in entries[last_start + 1:]
         if r.get("action") in (REPORT, BLOCKED) and r.get("item") and r["item"] != item.key
@@ -1495,6 +1572,8 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             "state": state, "result": headline(rec.get("summary")) if rec else None, **({"git": git} if git else {}),
         })
     reply = _reply(task, item.key, reports)
+    if yielded is not None and reply and (item.why or {}).get("kind") == "message":
+        reply.update(pending=False, ran=True)
     materials: List[Dict[str, Any]] = []
     if read_ref is not None and (wake or item.why or (reply or {}).get("pending")):
         wk = thaw(wake) or {}

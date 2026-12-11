@@ -96,6 +96,8 @@ from .items import (
     folded,
     DIRECTOR_ROLES,
     directors_of,
+    director_trigger,
+    consecutive_auto_wakes,
     WAKE,
     item_schema,
     report_schema,
@@ -125,7 +127,7 @@ _SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 Summary = Union[str, Mapping[str, Any]]
 
 
-_ITEM_TOKEN = re.compile(r"(?<![\w@])@([A-Za-z0-9][\w.-]*)")
+_ITEM_TOKEN = re.compile(r"(?<![\w@])@([A-Za-z0-9][\w.@-]*)")
 _REF_TOKEN = re.compile(r"\[\[([^\[\]\n]+?)\]\]")
 
 
@@ -991,7 +993,8 @@ class BlackboardMixin:
     def reply_task(self, task: str, summary: Summary, *, item: str, author: str = "human",
                    refs: Optional[List[Mapping[str, str]]] = None, reject: bool = False, fresh: bool = False,
                    roles: Optional[Mapping[str, RoleTraits]] = None, via: Optional[str] = None,
-                   open: Optional[bool] = None, mode: Optional[str] = None, reply_to: Optional[str] = None) -> str:
+                   open: Optional[bool] = None, mode: Optional[str] = None, reply_to: Optional[str] = None,
+                   may_start: bool = True) -> str:
         """A person's HUMAN_REPLY on item ``item`` of ``task`` (docs/design/item-threads.md, Reply semantics).
 
         ``open``: the reply only discusses (docs/design/question-thread-plan.md): it is a comment in
@@ -1014,8 +1017,7 @@ class BlackboardMixin:
         the one way to say what the reply does (docs/design/work-item-forms.md §3.4): ``"comment"``
         (``open=True``: discuss, change nothing) or ``"reject"`` (``reject=True``); it is recorded as
         ``mode`` on the record. ``reply_to`` (stored only when given): the id of the record the person replies
-        to. Returns the HUMAN_REPLY id."""
-        summary = _require_summary(summary)
+        to. Returns the new director ITEM id for instructions or the HUMAN_REPLY id for discussion."""
         if mode is not None:
             if mode not in ("comment", "reject"):
                 raise ItemRejected(f"reply mode must be 'comment' or 'reject', got {mode!r}")
@@ -1024,30 +1026,36 @@ class BlackboardMixin:
             reject, open = mode == "reject", (True if mode == "comment" else open)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            target = self._item_of(t, item)  # ItemRejected for an unknown key
+            roles = self._director_roles()
+            existing = items_of(t["entries"]).get(item)
+            if not reject and not open and (is_director_item(existing, roles) or (not existing and item in roles)):
+                return self._message_turn(state, task, t, summary, author, fresh, refs,
+                                          existing.role if existing else item, via, None, may_start, reply_to)
+            target = self._item_of(t, item)
+            body = _require_summary(summary)
             thread = target.role is None and not reject  # a role-less thread root: nobody runs it
             root = waits_how(folded(t).get(item) or {}) is not None
             discuss = thread or ((not reject) and (root if open is None else bool(open)))
-            found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
+            found = [parse_ref(r) for r in _reply_refs(summary_text(body), items_of(t["entries"]))
                      if not r.startswith("@")]
             extra = {**({"via": via} if via else {}), **({"reply_to": reply_to} if reply_to else {})}
             if author == "human" or via:
-                extra["card"] = True  # a person's message written by a board that groups them (conv.js)
+                extra["card"] = True
             if mode:
                 extra["mode"] = mode
             if discuss:
                 extra["open"] = True  # the thread goes on: only Resolve changes the item
             writes = [self._put(state, task, HUMAN_REPLY, author=author, item=item,
-                                reject=bool(reject), fresh=bool(fresh), summary=summary,
+                                reject=bool(reject), fresh=bool(fresh), summary=body,
                                 refs=merge_refs(validate_refs(refs), found), **extra)]
             if reject:
                 writes.append(self._put(state, task, BLOCKED, author=author, item=item,
-                                        summary=summary))
+                                        summary=body))
             if thread:
                 writes += self._wake_for_thread(state, task, t, item, writes[0], author)
             return writes
 
-        return self._write_items(task, build)[0]["id"]
+        return next(w["id"] for w in self._write_items(task, build) if w["action"] in (ITEM, HUMAN_REPLY))
 
     def fleet(self) -> Any:
         """The active ``FleetDef`` for this engine's project (built-in ``coding`` when unbound)."""
@@ -1080,116 +1088,105 @@ class BlackboardMixin:
     def _wake_for_thread(self, state: Dict[str, Any], task: str, t: Dict[str, Any], root: str,
                          reply: Dict[str, Any], author: str) -> List[Dict[str, Any]]:
         """A person spoke inside thread root ``root`` (docs/design/branch-routing-and-waterfall.md §3.3C):
-        the WAKE of the task's director scoped to it (``why.scope``), so its answer and the steps it adds
+        a director turn scoped to it (``why.scope``), so its answer and the steps it adds
         with ``parent: root`` stay in that thread. Nothing when a person directs the task (``director:
         none``) or the director is busy (running or blocked): then the reply is only the thread's comment."""
         if t.get("director") == "none" or self.run_state(t) == RUN_CLOSED:
             return []
         d_roles = self._director_roles()
         role = t.get("director") if t.get("director") in d_roles else self._default_director()
-        mine = folded(t).get(role)
-        if mine is not None and (stored_state(mine) not in (OPEN, DONE_KEY) or mine.get("run")):
+        if (not items_board(t, director_roles=d_roles).can_wake(role)
+                or consecutive_auto_wakes(t["entries"], role) >= DEFAULT_ITEM_LIMITS.directors):
             return []
-        writes = self._ensure_director(state, task, t, role, DEFAULT_HARNESS_AUTHOR)
         why = {"kind": "thread_reply", "scope": root, "basis_id": reply["id"],
                "reply": summary_text(reply.get("summary")), "by": author}
-        writes.append(self._put(state, task, WAKE, author=DEFAULT_HARNESS_AUTHOR, item=role, why=why,
-                                final=False, summary=summary_of(f"Answer the reply in thread {root}")))
-        return writes
+        return [self._director_turn(state, task, t, role, DEFAULT_HARNESS_AUTHOR,
+                                    f"Answer the reply in thread {root}", why)]
 
-    def _ensure_director(self, state: Dict[str, Any], task: str, t: Dict[str, Any], role: str,
-                         author: str) -> List[Dict[str, Any]]:
-        """The ITEM of ``task``'s one director item (key and role ``role``) when it is not on the board
-        yet (docs/design/interactive-planner.md §3.2), folded into ``state``; [] when it is."""
-        d_roles = self._director_roles()
-        if role not in d_roles:
-            raise ItemRejected(f"director must be one of {', '.join(d_roles)}, got {role!r}")
-        have = items_of(t["entries"]).get(role)
-        if have is not None:
-            if have.role != role:
-                raise ItemRejected(f"item {role!r} is a {have.role!r} item, not the task's {role}")
-            return []
-        it = Item(key=role, role=role, input_prompt=role.title())
-        new = validate_add(t, [it], roles={role: RoleTraits(directs="planned")}, from_handler=True,
-                           templates=self._fleet_templates(None), form_defaults=self.form_defaults())
-        return [self._put_item(state, task, x, author) for x in new]
+    def _director_turn(self, state: Dict[str, Any], task: str, t: Dict[str, Any], role: str, author: str,
+                       prompt: str, why: Dict[str, Any], *, final: bool = False,
+                       refs: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:
+        """Allocate under the task write lock. Dropped keys remain reserved."""
+        roles = self._director_roles()
+        if role not in roles:
+            raise ItemRejected(f"director must be one of {', '.join(roles)}, got {role!r}")
+        prefix = role + "@"
+        numbers = (k[len(prefix):] for k in items_of(t["entries"]) if k.startswith(prefix))
+        number = 1 + max((int(n) for n in numbers if n.isdecimal()), default=0)
+        turn = Item(key=f"{prefix}{number}", role=role, input_prompt=prompt,
+                    why=why, final=final, refs=tuple(refs))
+        [bound] = validate_add(t, [turn], roles={r: RoleTraits(directs="planned") for r in roles},
+                               from_handler=True, templates=self._fleet_templates(None),
+                               form_defaults=self.form_defaults())
+        return self._put_item(state, task, bound, author)
 
     def message_planner(self, task: str, summary: Summary, *, author: str = "human", fresh: bool = False,
                         refs: Optional[List[Mapping[str, str]]] = None, role: Optional[str] = None,
                         via: Optional[str] = None, side: Optional[str] = None, may_start: bool = True,
                         reply_to: Optional[str] = None) -> str:
-        """A person's message to ``task``'s director (docs/design/interactive-planner.md §3.2): in one
-        append, the director item (key = role: ``role``, else the task's ``director``, else
-        ``planner``) when the task has none yet, then a HUMAN_REPLY on it (``side="close"``: the structured close request). The item reopens (done or
-        blocked), queues the message behind a run in flight, or is ready to run it. A closed or
-        paused task refuses it (resume it first). A draft starts: the same write puts a TASK_UPDATED
-        ``run: running`` first. A ``director: none`` task, draft or running, gets its planner back in the same
-        write (``director`` cleared), so ``is_directed_task`` holds afterwards. Returns the
-        HUMAN_REPLY id.
+        """Append one message turn and return its ITEM id, starting a draft atomically."""
+        def build(state, t):
+            return self._message_turn(state, task, t, summary, author, fresh, refs, role, via,
+                                      side, may_start, reply_to)
+        return next(w["id"] for w in self._write_items(task, build) if w["action"] == ITEM)
 
-        ``reply_to`` (stored only when given): the id of the record the message replies to.
-
-        ``may_start=False`` (an item run) refuses a task that is not running, checked under the lock."""
-        summary = _require_summary(summary)
+    def _message_turn(self, state: Dict[str, Any], task: str, t: Dict[str, Any], summary: Summary,
+                      author: str, fresh: bool, refs: Optional[List[Mapping[str, str]]], role: Optional[str],
+                      via: Optional[str], side: Optional[str], may_start: bool,
+                      reply_to: Optional[str]) -> List[Dict[str, Any]]:
         if side not in (None, "close"):
             raise ItemRejected(f"side must be 'close', got {side!r}")
-
-        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            if t.get("run") == RUN_PAUSED:
-                raise ItemRejected(f"task {task!r} is paused: resume it before messaging its director")
-            if not may_start and self.run_state(t) != RUN_RUNNING:
-                raise ValueError(f"an item run cannot start task {task}: a person starts it")
-            writes: List[Dict[str, Any]] = []
-            changes: Dict[str, Any] = {}
-            if self.run_state(t) == RUN_DRAFT:  # a message starts a draft (docs/design/interactive-planner.md §3.1)
-                changes["run"] = RUN_RUNNING
-                if t.get("max_cost_usd") is None:
-                    changes["max_cost_usd"] = new_task_max_cost(self.root)
-            if t.get("director") == "none":
-                changes["director"] = None  # a message puts the planner on duty, draft or running
-            if changes:
-                started = self._event(state, task, TASK_UPDATED, author=author, changes=changes,
-                                      reason="Started by a message" if "run" in changes
-                                      else "Planner put on duty by a message")
-                self._apply(state, started)
-                writes.append(started)
-            d_roles = self._director_roles()
-            who = role or (t.get("director") if t.get("director") in d_roles else None) or self._default_director()
-            writes += self._ensure_director(state, task, t, who, DEFAULT_HARNESS_AUTHOR)
-            found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
-                     if not r.startswith("@")]
-            extra = {**({"via": via} if via else {}), **({"side": side} if side else {}),
-                     **({"reply_to": reply_to} if reply_to else {}),
-                     **({"card": True} if author == "human" or via else {})}  # as in reply_item
-            writes.append(self._put(state, task, HUMAN_REPLY, author=author, item=who, reject=False,
-                                    fresh=bool(fresh), summary=summary,
-                                    refs=merge_refs(validate_refs(refs), found), **extra))
-            return writes
-
-        return next(w["id"] for w in self._write_items(task, build) if w.get("action") == HUMAN_REPLY)
+        prompt = summary if isinstance(summary, str) else summary_text(_require_summary(summary))
+        if t.get("run") == RUN_PAUSED:
+            raise ItemRejected(f"task {task!r} is paused: resume it before messaging its director")
+        if not may_start and self.run_state(t) != RUN_RUNNING:
+            raise ValueError(f"an item run cannot start task {task}: a person starts it")
+        writes: List[Dict[str, Any]] = []
+        changes: Dict[str, Any] = {}
+        if self.run_state(t) == RUN_DRAFT:  # a message starts a draft (docs/design/interactive-planner.md §3.1)
+            changes["run"] = RUN_RUNNING
+            if t.get("max_cost_usd") is None:
+                changes["max_cost_usd"] = new_task_max_cost(self.root)
+        if t.get("director") == "none":
+            changes["director"] = None  # a message puts the planner on duty, draft or running
+        if changes:
+            started = self._event(state, task, TASK_UPDATED, author=author, changes=changes,
+                                  reason="Started by a message" if "run" in changes
+                                  else "Planner put on duty by a message")
+            self._apply(state, started)
+            writes.append(started)
+        d_roles = self._director_roles()
+        who = role or (t.get("director") if t.get("director") in d_roles else None) or self._default_director()
+        found = [parse_ref(r) for r in _reply_refs(prompt, items_of(t["entries"])) if not r.startswith("@")]
+        why = {"kind": "message", "fresh": bool(fresh)}
+        why.update({k: v for k, v in (("via", via), ("side", side), ("reply_to", reply_to)) if v})
+        writes.append(self._director_turn(state, task, t, who, author, prompt, why,
+                                          refs=merge_refs(validate_refs(refs), found)))
+        return writes
 
     def wake_director(self, task: str, role: str, why: Mapping[str, Any], *, final: bool = False,
-                      summary: Optional[Summary] = None, author: str = DEFAULT_HARNESS_AUTHOR) -> Optional[str]:
-        """The harness wakes ``task``'s director (an ``auto`` task's ``on_idle`` result ``Wake``): in one
-        append, the director item (key = ``role``) when the task has none yet, then a WAKE on it with
-        ``why`` (``kind``, ``blocked``, ``basis_id``, ...) and ``final``. A done director reopens. A wake
-        whose ``basis_id`` the director's last WAKE already has writes nothing (None). Returns the WAKE id."""
+                      summary: Optional[Summary] = None, author: str = DEFAULT_HARNESS_AUTHOR,
+                      validate: Optional[Callable[[Dict[str, Any]], bool]] = None) -> Optional[str]:
+        """Recheck a proposed automatic turn under LOCK_EX. Stale proposals are harmless."""
         why = dict(why or {})
-        text = _require_summary(summary or f"Wake the {role}: {why.get('kind') or 'start'}")
+        if role not in self._director_roles() or why.get("kind") == "message":
+            raise ItemRejected(f"invalid director wake for {role!r}")
+        text = summary_text(_require_summary(summary or f"Wake the {role}: {why.get('kind') or 'start'}"))
 
-        def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            last = next((r for r in reversed(t["entries"]) if r.get("action") == WAKE and r.get("item") == role),
-                        None)
-            if last is not None and why.get("basis_id") is not None and \
-                    (last.get("why") or {}).get("basis_id") == why["basis_id"]:
+        def build(state, t):
+            board = items_board(t, director_roles=self._director_roles())
+            if not board.can_wake(role) or consecutive_auto_wakes(t["entries"], role) >= DEFAULT_ITEM_LIMITS.directors:
                 return []
-            writes = self._ensure_director(state, task, t, role, author)
-            writes.append(self._put(state, task, WAKE, author=author, item=role, why=why, final=bool(final),
-                                    summary=text))
-            return writes
+            last = next((r for r in reversed(t["entries"]) if director_trigger(r, role)
+                         and (r.get("why") or {}).get("kind") != "message"), None)
+            basis = why.get("basis_id")
+            if basis and last and (last.get("why") or {}).get("basis_id") == basis:
+                return []
+            return [self._director_turn(state, task, t, role, author, text, why, final=bool(final))]
 
-        writes = self._write_items(task, build)
-        return next((w["id"] for w in writes if w.get("action") == WAKE), None)
+        writes = self._write_items(task, build, validate=lambda t: is_directed_task(t) and
+                                   (validate is None or validate(t)))
+        return writes[0]["id"] if writes else None
 
     # -- work items (ITEM / REPORT / BLOCKED / DROP / RETRY / APPROVE / HOLD / RELEASE) --------
     # docs/design/work-items.md. Validation is in blast.core.items; these methods apply it to
@@ -1539,6 +1536,8 @@ class BlackboardMixin:
     def _drop_set(t: Dict[str, Any], keys: Iterable[str]) -> List[str]:
         """``keys`` and their dependants that are neither done nor dropped yet, in board order."""
         named = set(keys)
+        if not named:
+            return []
         named |= dependants(t, named)
         every = folded(t)  # the guide requests of a dropped item go with it (nobody is left to answer for)
         named |= {k for k, it in every.items() if it.get("parent") in named and is_guide_item(every, it)}
@@ -2075,6 +2074,13 @@ class BlackboardMixin:
                                         templates=resolved_templates, form_defaults=defaults):
                     writes.append(self._put_item(state, task, it, author))
             if closing:
+                if item.final or cur.get("final"):
+                    turns = items_board(t, director_roles=self._director_roles()).directors
+                    cancelled = [k for k, it in turns.items() if k != key and k not in drop_names
+                                 and stored_state(it) == OPEN]
+                    if cancelled:
+                        writes.append(self._put(state, task, DROP, author=author, keys=cancelled,
+                                                summary=summary_of("Cancelled by mandatory budget closure")))
                 # a task that closes drops the staged branch items nothing activated (work-item-forms.md §3.2)
                 left = [k for k, v in folded(t).items() if stored_state(v) == STAGED and k not in activates]
                 left += [w["key"] for w in writes if w.get("action") == ITEM and w.get("staged")
@@ -2423,10 +2429,19 @@ class BlackboardMixin:
         cur = folded(t).get(key) or {}
         # a reply turn (a person's message the run answers, not one queued behind it) may only
         # discuss; a turn the harness woke must move the task (interactive-planner.md §3.2)
-        answering = bool(cur.get("reply")) and not cur.get("queued")
+        wake = cur.get("wake") or item.why or {}
+        answering = wake.get("kind") == "message" or (bool(cur.get("reply")) and not cur.get("queued"))
+        final = item.final or cur.get("final")
+        if closing and not final:
+            view = items_board(t, director_roles=directors_of(t, *(r for r, tr in roles.items() if tr.directs)))
+            pending = [k for k in view.director_queue if k != key]
+            if cur.get("queued"):
+                pending.append(key)
+            if pending:
+                raise ItemRejected(f"cannot close with queued instructions: {', '.join(pending)}. "
+                                   "Report without closing and let the queue continue.")
         # a woken turn may hold (a summary-only REPORT) while other work still runs, or answer a
         # person's reply in a thread (docs/design/branch-routing-and-waterfall.md §3.3B, §3.3C)
-        wake = cur.get("wake") or {}
         # a drained / stuck wake may also end waiting: a text-only REPORT with nothing new to add; the task
         # stays running and the planner is not woken again until new input arrives (t94)
         holding = bool(wake) and (wake.get("kind") in ("thread_reply", "drained", "stuck")
@@ -2435,7 +2450,7 @@ class BlackboardMixin:
             raise ItemRejected(f"the report of director item {key!r} must carry items, retry or close "
                                f"(a text-only report answers a person's message only, or holds while "
                                f"other items still run, or waits after a drained / stuck wake)")
-        if (closing and closing[0] == "RESOLVED" and cur.get("wake") and not answering
+        if (closing and closing[0] == "RESOLVED" and wake and not answering
                 and not BlackboardMixin._asked_since_wake(t, key)):
             raise ItemRejected(
                 f"director item {key!r} was woken by the harness, not asked by a person: it may not close "
@@ -2451,7 +2466,8 @@ class BlackboardMixin:
             if traits is not None and traits.directs:
                 raise ItemRejected(f"item {it.key!r}: a director may not emit an item with director role "
                                    f"{it.role!r}; the task handler adds the next director when the task is idle")
-        states = {k: item_state(t, k) for k in items_of(t["entries"])}
+        status = items_board(t, director_roles=directors_of(t, item.role))
+        states = {k: status.state(k) for k in status.items}
         for k in retry:
             if k not in states:
                 raise ItemRejected(f"retry: task has no item {k!r}")
@@ -2512,9 +2528,13 @@ class BlackboardMixin:
                 if item is not None:
                     if t["run"] == RUN_CLOSED:
                         raise TaskClosedError(f"task {task!r} is closed ({t['outcome']})")
-                    st = item_state(t, self._item_of(t, item).key)
+                    assigned = self._item_of(t, item)
+                    view = items_board(t, director_roles=self._director_roles())
+                    st = view.state(assigned.key)
                     if st in ("done", "dropped", "blocked"):
                         raise ItemRejected(f"item {item!r} is {st}")
+                    if item in view.directors and (st != "ready" or (view.over_budget and not view.items[item].get("final"))):
+                        return None
                 # the id the AGENT_STARTED below will get (the lock is held): the process is told it
                 fields = launch({**t, "run_id": self._next_id(state, task, EVENT)}, {task: t})
                 if fields is None:
