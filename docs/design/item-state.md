@@ -83,7 +83,7 @@ One patch has no `cause`: a person's tick on a `human` checklist (`check_human_i
 table applies these cause-less patches as they are.
 
 A to-do list that grows (`upsert_human_todos`) appends an ITEM of the same key marked `revises`,
-which replaces the item's `form` and nothing else.
+which replaces the form declaration (`input_form` and `output_form`, historically `form`) and preserves the prompt and saved progress.
 
 Patches are not part of a task's record stream: `_load_blackboard` puts them in the task's
 `patches`, not in `entries` / `events`, and the dashboard's replay leaves them out of the `events`

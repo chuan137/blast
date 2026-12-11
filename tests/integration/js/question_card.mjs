@@ -27,7 +27,8 @@ const type = async (el, value) => { el.value = value; el.dispatchEvent(new dom.w
 await draw();
 const card = c.querySelector('.qc[data-card="q"]');
 assert.ok(card, 'an open human item with a form is one card');
-assert.equal(card.querySelector('.qc-goal').textContent, 'Which port?', 'a standalone card states its question');
+assert.equal(card.querySelector('.qc-goal'), null, 'the thread already shows the prompt above the form');
+assert.equal(c.querySelector('.msg.is-root .msg-title').textContent, 'Which port?');
 assert.match(c.querySelector('.msg.is-root .msg-title').textContent, /Which port\?/);
 const outOpen = card.closest('.qc-solo');
 assert.ok(outOpen, 'after discussion finishes, the form card renders as a standalone .qc-solo card');

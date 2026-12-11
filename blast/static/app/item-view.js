@@ -9,18 +9,17 @@ import { html } from './html.js';
 import { expand } from './store.js';
 import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
-import { FileLinks, RefChips } from './file-link.js';
-import { Constraints } from './chrome.js';
-import { HumanCard } from './question-card.js';
+import { FileLinks } from './file-link.js';
+import { InputPrompt, InputForm, OutputForm } from './item-io.js';
 import { Message, runTools } from './blocks.js';
-import { BodyFields, CompactFields, StoredFile, hasAttachFields, statusChips } from './field-value.js';
+import { statusChips } from './field-value.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline, branchThread, personDrop,
-  headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, cardModel, humanAnswerParts,
+  headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, generatedSummary, itemIO, itemHeadline,
   messages as messageLabel, summaryText, summaryTitle, entriesOf, lastOf,
   composerModel, containerSpeaker, isThreadRoot, threadStoryState, threadTakeaway, runResumeCommand,
-  showVal, isEmpty, isFileValue, isShort, isHumanInputField, fieldRows, reportFieldRows, isCompactField, isDirector,
+  fieldRows, reportFieldRows, isDirector,
 } from './lib/index.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -29,7 +28,11 @@ const lead = (s) => renderLead(cleanLead(String(s || '').trim()));
 const STATE_TONE = { blocked: 'amber', you: 'amber', running: 'blue', done: 'green' };
 
 // A step's diff: one click opens it in the Changes tab (the one diff view, app/changes.js)
-function DiffLink({ git, item, ctx }) {
+function DiffLink({ git, item, ctx, turn }) {
+  if (turn && git?.turn_diff_ref && git.turn_files !== 0) {
+    return html`<button type="button" class="msg-diff" data-diff=${item} title="Open this turn’s diff"
+      onClick=${() => ctx.openFile(git.turn_diff_ref)}>± turn ${turn} · ${plural(git.turn_files, 'file')}</button>`;
+  }
   if (!git || !git.diff_ref || !(git.files || []).length || !item) return null;
   return html`<button type="button" class="msg-diff" data-diff=${item} title="Open this diff in the Changes tab"
     onClick=${() => ctx.openDiff(item)}>± ${plural(git.files.length, 'file')} · <span class="dv-a">+${git.added || 0}</span> <span class="dv-d">−${git.deleted || 0}</span></button>`;
@@ -95,8 +98,8 @@ function Turn({ card, open = false, label = null, of, attrs, ctx }) {
   const out = rep ? outcomeOf(rep.summary) : null;
   const stop = t.blocked ? outcomeOf(t.blocked.summary) : null;
   const outputRows = reportFieldRows(item, rep);
-  const git = t.git || (card.latest ? item.git : null);
-  const hasAttach = hasAttachFields(outputRows) || files.length || (git && (git.files || []).length);
+  const git = card.latest ? (t.git || item.git) : t.git?.turn_diff_ref && t.git.turn_files !== 0 ? t.git : null;
+  const hasAttach = files.length || (git && (git.files || []).length);
   const model = {
     speaker: sp, statKey: itemKey, label, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', 'is-output', t.blocked ? 'is-blocked' : rep && 'is-done'),
     attrs: { ...attrs, 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
@@ -106,10 +109,10 @@ function Turn({ card, open = false, label = null, of, attrs, ctx }) {
     bodyHtml: out ? out.bodyHtml : '',
     body: html`
       ${stop ? html`<${BlockedNote} html=${stop.bodyHtml} />` : null}
-      <${BodyFields} rows=${outputRows} ctx=${ctx} />
+      <${OutputForm} rows=${outputRows} ctx=${ctx} />
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${t.outcome === 'ran' && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}`,
-    attach: hasAttach ? html`<div class="msg-attach"><${CompactFields} rows=${outputRows} ctx=${ctx} /><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} item=${itemKey} ctx=${ctx} /></div>` : null,
+    attach: hasAttach ? html`<div class="msg-attach"><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} turn=${t.n} item=${itemKey} ctx=${ctx} /></div>` : null,
     stats: turnMeta(t) || null,
     tools: turnTools(t, t.sid, open ? itemKey : '', ctx),
   };
@@ -172,88 +175,11 @@ function Record({ e, item, replyKey = '', label = null, of, attrs, ctx }) {
     chips: [{ label: String(e.action || '').toLowerCase() }, ...statusChips(rows)], attrs, headExtra: of,
     tools: runTools({ replyKey }, ctx),
     cls: e.action === 'BLOCKED' ? 'is-blocked' : '', title: mainLine(out), bodyHtml: out.bodyHtml };
-  if (rows.length) model.body = html`<${BodyFields} rows=${rows} ctx=${ctx} />`;
-  if (files.length || hasAttachFields(rows)) {
-    model.attach = html`<div class="msg-attach"><${CompactFields} rows=${rows} ctx=${ctx} /><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /></div>`;
+  if (rows.length) model.body = html`<${OutputForm} rows=${rows} ctx=${ctx} />`;
+  if (files.length) {
+    model.attach = html`<div class="msg-attach"><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /></div>`;
   }
   return html`<${Message} model=${model} ctx=${ctx} />`;
-}
-
-// The item's declaration. Agent locked fields live in the right Input card; human forms stay unchanged.
-function inputOf(item) {
-  const locked = item.role === 'human' ? fieldRows(item, true).filter(({ f }) => !isHumanInputField(f))
-    .map(({ f, value }) => ({ name: f.label || f.name, value })) : [];
-  return { first: String(item.title || item.key).trim(), body: String(item.goal || '').trim(),
-    constraints: (item.constraints || []).map((c) => String(c).trim()).filter(Boolean),
-    refs: (item.refs || []).filter((r) => r && typeof r === 'object' && r.value), locked };
-}
-
-// Read-only settled Q&A for a `role: human` form item in its subthread: renders each question's prompt, background,
-// and ONLY the selected option(s) (with option note / recommended badge, or custom `other` text) or non-choice answer,
-// plus any explicit user note.
-function HumanAnswers({ fields, noteText, ctx }) {
-  if (!fields || !fields.length) return null;
-  const multiQ = fields.length > 1;
-  const renderAnswer = (f) => {
-    if (f.type === 'choice') {
-      const picked = Array.isArray(f.value) ? f.value : f.value !== undefined && f.value !== null && f.value !== '' ? [f.value] : [];
-      const opts = f.options || [];
-      const chosenOpts = opts.filter((o) => picked.indexOf(o) >= 0);
-      const notes = f.option_notes || {};
-      const offList = picked.filter((x) => opts.indexOf(x) < 0);
-      if (!chosenOpts.length && !offList.length) return html`<div class="msg-muted">No answer</div>`;
-      return html`<div class="th-qa-opts">
-        ${chosenOpts.map((o) => html`<div key=${o} class="th-qa-opt is-picked">
-          <span class="th-qa-mark is-picked" aria-hidden="true">✓</span>
-          <span class="qc-ot">
-            <span class="qc-oh">
-              <span class="qc-ov">${o}</span>
-              ${f.recommended === o ? html`<span class="qc-rec">recommended</span>` : null}
-            </span>
-            ${notes[o] ? html`<span class="qc-note" dangerouslySetInnerHTML=${raw(renderInline(notes[o]))}></span>` : null}
-          </span>
-        </div>`)}
-        ${offList.map((val) => html`<div key=${'other:' + val} class="th-qa-opt is-picked is-other">
-          <span class="th-qa-mark is-picked" aria-hidden="true">✓</span>
-          <span class="qc-ot">
-            <span class="qc-oh">
-              <span class="qc-ov">${val}</span>
-              <span class="th-qa-chosen">other</span>
-            </span>
-          </span>
-        </div>`)}
-      </div>`;
-    }
-    if (isEmpty(f.value)) return html`<div class="msg-muted">No answer</div>`;
-    if (isFileValue(f.value)) {
-      return html`<div class="th-qa-ans">
-        <span class="th-qa-mark is-picked" aria-hidden="true">✓</span>
-        <div class="th-qa-ans-v"><${StoredFile} value=${f.value} ctx=${ctx} /></div>
-      </div>`;
-    }
-    const val = showVal(f.value);
-    const isLong = f.type === 'text' && (val.length > 40 || val.indexOf('\n') >= 0);
-    return html`<div class="th-qa-ans">
-      <span class="th-qa-mark is-picked" aria-hidden="true">✓</span>
-      ${isLong
-        ? html`<div class="th-qa-ans-v msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(val))}></div>`
-        : html`<div class="th-qa-ans-v">${val}</div>`}
-    </div>`;
-  };
-  return html`<div class="th-qa">
-    ${fields.map((f, idx) => html`<div key=${f.name} class=${cx('th-qa-item', multiQ && 'is-step')} data-field=${f.name} data-type=${f.type}>
-      <div class="th-qa-q">
-        ${multiQ ? html`<span class="qc-step">${idx + 1}</span>` : null}
-        <span class="th-qa-l" dangerouslySetInnerHTML=${raw(renderInline(f.label || f.name))}></span>
-      </div>
-      ${f.background ? html`<div class="qc-bg rich" data-bg=${f.name} dangerouslySetInnerHTML=${raw(renderRich(f.background))}></div>` : null}
-      ${renderAnswer(f)}
-    </div>`)}
-    ${noteText ? html`<div class="th-qa-note">
-      <div class="th-qa-note-l">Note</div>
-      <div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(noteText))}></div>
-    </div>` : null}
-  </div>`;
 }
 
 function PriorAttempt({ t, itemKey, taskId }) {
@@ -287,34 +213,6 @@ function statParts(parts) {
   return ps.length ? ps.map((p, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${p}<//>`) : null;
 }
 
-// The declared goal body directly under the title (same plain style as the main timeline; no boxed BRIEF chrome).
-// File refs live in the right inspector's Input card; non-file refs (URLs, records) stay here if present.
-// A long goal of a finished item folds quietly with an inline toggle so the eye lands on the thread/output.
-function Brief({ inp, itemKey, taskId, done, ctx }) {
-  const inlineRefs = (inp.refs || []).filter((r) => r && r.type !== 'file');
-  const len = (inp.body || '').length + inp.constraints.join('').length;
-  const long = len > 320 || (inp.body || '').split('\n').length > 4;
-  const key = 'brief:' + taskId + ':' + itemKey;
-  const stored = expand.get(key);
-  const folded = done && long && !stored;
-  return html`<div class=${cx('th-card-in', folded && 'is-folded')}>
-    <div class="th-card-in-body">
-    ${inp.body ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(cleanLead(inp.body)))}></div>` : null}
-    ${inp.constraints.length ? html`<div class="th-card-cons"><span class="th-card-k">Constraints</span>
-      <ol class="goal-constraints"><${Constraints} list=${inp.constraints} /></ol></div>` : null}
-    ${inlineRefs.length ? html`<div class="th-card-refs"><span class="th-card-k">Refs</span><${RefChips} refs=${inlineRefs} ctx=${ctx} /></div>` : null}
-    ${inp.locked.map((f) => {
-      if (isFileValue(f.value)) return html`<div key=${f.name} class="th-card-sec"><div class="th-card-k">${f.name}</div><${StoredFile} value=${f.value} ctx=${ctx} /></div>`;
-      const v = showVal(f.value);
-      return isShort(v, 60)
-        ? html`<div key=${f.name} class="th-card-kv"><span class="th-card-k">${f.name}</span><span class="th-card-v" dangerouslySetInnerHTML=${raw(renderInline(v))}></span></div>`
-        : html`<div key=${f.name} class="th-card-sec"><div class="th-card-k">${f.name}</div><div class="th-card-v msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(v))}></div></div>`;
-    })}
-    </div>
-    ${done && long ? html`<button type="button" class="th-fold-btn" title=${folded ? 'Show the full goal' : 'Fold the goal'} onClick=${() => expand.set(key, !stored)}>${folded ? '▸ show more' : '▾ show less'}</button>` : null}
-  </div>`;
-}
-
 // The item's output / resolution. With no Deliverable yet (`!inStream`: a waiting/dropped status) it sits inside
 // `ItemFullCard`; once there is one (`inStream`, including an open `HumanCard` not currently in discussion) it
 // renders as its own `.msg.is-output` row — right below the Brief when nothing else is in the thread, or at its
@@ -336,13 +234,12 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
   const files = rep ? entryFiles(rep).map(ctx.fileModel) : out && out.e ? entryFiles(out.e).map(ctx.fileModel) : [];
   const git = (pt && pt.git) || item.git;
   const sid = pt ? pt.sid : '';
-  const rid = (rep && rep.id) || (out && out.e && out.e.id) || '';
   const finishTs = open ? (item.added_at || 0) : pt && pt.finish && pt.finish.timestamp ? pt.finish.timestamp : (out && out.e && out.e.timestamp) || (rep && rep.timestamp) || 0;
   const model = pt && pt.model;
   const turns = item.turns || thread.turns.length;
   const cost = typeof item.cost_usd === 'number' && item.cost_usd > 0 ? '$' + item.cost_usd.toFixed(3) : pt && pt.cost !== null && pt.cost !== undefined ? '$' + pt.cost.toFixed(3) : '';
-  const files_ = (human && files.length) || (git && (git.files || []).length) ? html`<div class="msg-attach">
-    ${human ? html`<${FileLinks} files=${files} cls="msg-files" ctx=${ctx} />` : null}<${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
+  const files_ = files.length || (git && (git.files || []).length) ? html`<div class="msg-attach">
+    <${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
   const sp = human && open
     ? { person: false, name: (asker && asker.role) || item.added_by || 'agent', hue: askerHue, title: (asker && asker.role) || item.added_by || 'agent' }
     : human
@@ -372,31 +269,28 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     const sum = out && out.kind === 'turn' && out.turn.report ? out.turn.report.summary
       : !human && out && out.e && summaryTitle(out.e.summary) ? out.e.summary : null;
     const oc = sum ? outcomeOf(sum) : null;
-    const text = oc ? '' : out ? (out.kind === 'turn' ? '' : out.text) : item.result;
+    const text = oc ? '' : out ? (out.kind === 'turn' ? '' : out.text) : item.output?.title || item.result;
     const stats = statParts(human
       ? [out && out.author ? (card.declined || item.declined ? 'declined by ' : 'answered by ') + out.author : '']
       : [model, cost, pt && pt.secs !== null ? pt.secs + 's' : '', turns > 1 ? plural(turns, 'turn') : '']);
-    const repForQa = (out && out.e) || (text ? { summary: { title: text }, declined: !!item.declined } : item.declined ? { declined: true } : null);
-    const qa = human ? humanAnswerParts(item, repForQa) : null;
-    if (qa && qa.declined) {
-      const noteText = qa.autoSummary ? '' : String(text || '').trim();
+    const declined = human && (card.declined || item.output?.declined || item.declined || outputReport?.declined);
+    const noteText = generatedSummary(outputRows, text, declined) ? '' : String(text || '').trim();
+    if (declined) {
       return wrap('is-done is-declined', null, html`
         <div class="th-qa-declined" data-declined="1">
           <span class="msg-qa-chip is-declined"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Declined</b></span>
           ${noteText ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(noteText))}></div>` : null}
         </div>${files_}`, stats);
     }
-    const cm = human && hasForm ? cardModel(item) : null;
-    if (cm && cm.fields.length) {
-      const noteText = qa && qa.autoSummary ? '' : String(text || '').trim();
+    if (human && outputRows.length) {
       return wrap('is-done', null, html`
-        <${HumanAnswers} fields=${cm.fields} noteText=${noteText} ctx=${ctx} />${files_}`, stats);
+        <${OutputForm} answers rows=${outputRows} noteText=${noteText} ctx=${ctx} />${files_}`, stats);
     }
     return wrap('is-done', null, html`
       ${question && oc && oc.title ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(oc.title))}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
       ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
-      ${!human ? html`<${BodyFields} rows=${outputRows} ctx=${ctx} /><${CompactFields} rows=${outputRows} ctx=${ctx} />` : null}${files_}`, stats, !human ? statusChips(outputRows) : null, mainLine(oc));
+      ${!human ? html`<${OutputForm} rows=${outputRows} ctx=${ctx} />` : null}${files_}`, stats, !human ? statusChips(outputRows) : null, mainLine(oc));
   }
   if (st === 'blocked') {
     // the BLOCKED of this turn, else the item's last BLOCKED (the harness writes it outside a run turn
@@ -418,9 +312,10 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     // the question and its options; once answered it becomes an ordinary message (the `done` branch below)
     if (inStream) {
       return html`<div class="qc-solo" ...${{ ...attrs, ...(pt ? { 'data-turn': pt.n } : null) }}>
-        <${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${!discussable} hideGoal=${false} /></div>`;
+        <${OutputForm} mode="editable" task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${!discussable} hideGoal=${!question} />
+        ${question ? html`<${InputForm} io=${itemIO(item)} ctx=${ctx} />` : null}</div>`;
     }
-    return wrap('is-open', null, html`<${HumanCard} task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${!discussable} hideGoal=${true} />`, null, [{ label: 'asks you', cls: 'is-ask' }]);
+    return wrap('is-open', null, html`<${OutputForm} mode="editable" task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${!discussable} hideGoal=${true} />`, null, [{ label: 'asks you', cls: 'is-ask' }]);
   }
   if (open || item.waits_for) {
     return wrap('is-waiting', null, html`<div class="msg-muted">Waiting for your answer…</div>`);
@@ -463,7 +358,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
   const root = isThreadRoot(item);   // role-less: headed as a container and reads as its thread
   const st = item.state === 'done' ? 'done' : root ? threadStoryState(task, item) : storyState(item);
   const tone = STATE_TONE[st] || '';
-  const inp = inputOf(item);
+  const inp = itemIO(item);
   const card = thread.card || {};
   const asker = human ? askerOf(task, item) : null;
   const by = root ? '' : item.role;
@@ -480,12 +375,13 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
   if (!root && !human && includeOutput && st === 'done') chips.push(...statusChips(fieldRows(item)));
   const take = root ? takeawayOf(task, item, st) : null;
   const model = {
-    speaker, statKey: item.key, label: take ? { text: inp.first, tip: inp.first } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
+    speaker, statKey: item.key, label: take ? { text: inp.headline, tip: inp.headline } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
     timeTitle: item.added_at ? fmtFull(item.added_at) : '', badge, chips,
     tools: runTools({ askKey: item.key, replyKey: task.run !== 'closed' && composerModel(task, item, null).visible ? item.key : '' }, ctx),
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
-    title: take ? { html: take.titleHtml } : { text: inp.first },
-    body: html`${inp.body || inp.constraints.length || (inp.refs || []).some((r) => r && r.type !== 'file') || inp.locked.length ? html`<${Brief} inp=${inp} itemKey=${item.key} taskId=${task.id} done=${st === 'done'} ctx=${ctx} />` : null}
+    title: take ? { html: take.titleHtml } : { text: inp.headline },
+    body: html`<${InputPrompt} io=${inp} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
+      <${InputForm} io=${inp} ctx=${ctx} />
       ${root ? html`<${ThreadOutcome} item=${item} take=${take} st=${st} ctx=${ctx} />` : null}
       ${!root && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
       ${onShowCard ? html`<div class="msg-out is-discussing"><span class="msg-muted">Discussing in thread…</span> <button type="button" class="msg-sys-btn" data-act="show-card" onClick=${onShowCard}>Show question card</button></div>` : null}`,
@@ -502,7 +398,7 @@ function RunningOut({ t, item, open = false, ctx, inStream, sp, of = null, attrs
     ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}`;
   if (!inStream) return html`<div class="msg-out is-running">${inner}</div>`;
   const stats = t && t.model;
-  const model = { speaker: sp, cls: 'is-output is-running', title: { text: item.title || item.key }, time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
+  const model = { speaker: sp, cls: 'is-output is-running', title: { text: itemHeadline(item) }, time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
     attrs: { ...attrs, ...(t ? { 'data-turn': t.n } : null) }, headExtra: of,
     tools: turnTools(t, t && t.sid, open ? item.key : '', ctx) };
   return html`<${TurnMessage} t=${t} model=${model} ctx=${ctx} />`;
@@ -513,7 +409,7 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
   const { item, itemKey } = card;
   const child = itemKey !== root;
   const open = task.run !== 'closed';
-  const label = item.title || itemKey;
+  const label = itemHeadline(item);
   const canReply = open && composerModel(task, item, null).visible;
   const replyKey = canReply && item.role !== null ? itemKey : '';
   const ctxLabel = child ? { text: label, tip: label } : null;

@@ -1,3 +1,4 @@
+import { itemIO } from './item-io.js';
 import { asField, legacyEntry, legacySummaryTarget, withLegacy } from './legacy-fields.js';
 export const isFileValue = (v) => !!v && typeof v === 'object' && !Array.isArray(v) && v.type === 'file' && typeof v.value === 'string';
 // A `type: role` field's value: pending {role}, or resolved {role, item, report, tree, ...the delegate's core fields}.
@@ -7,8 +8,6 @@ const showRole = (v) => !v.item ? v.role + ' (pending)'
   : [v.item].concat(Object.keys(v).filter((k) => !['role', 'item', 'report', 'tree'].includes(k)).map((k) => showVal(v[k]))).join(' · ');
 export const showVal = (v) => Array.isArray(v) ? v.map(showVal).join(', ') : isFileValue(v) ? v.value : isRoleValue(v) ? showRole(v) : typeof v === 'object' && v ? JSON.stringify(v) : String(v);
 export const isEmpty = (v) => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
-export const isInputField = (f) => ['input', 'creator', 'person'].includes(f.fill);
-export const isHumanInputField = (f) => f.fill === 'output' || f.fill === 'person' || (f.fill === 'input' && !f.locked);
 export const isLocked = (f) => f.locked !== undefined ? !!f.locked : f.fill === 'input' || f.fill === 'creator';
 export const isShort = (v, limit = 40) => showVal(v).length <= limit && !showVal(v).includes('\n');
 
@@ -61,17 +60,15 @@ export function resultRows(item) {
 
 export { showVal as formShowVal };
 
+export function formRows({ fields, values }) {
+  const schema = new Map(fields.map(f => [f.name, f]));
+  return Object.entries(values).filter(([, value]) => !isEmpty(value))
+    .map(([name, value]) => ({ f: schema.get(name) || { name }, value }));
+}
+
 export function fieldRows(item, input = false) {
-  const form = item.form || {}, values = form.values || {}, fields = form.fields || [];
-  if (input) {
-    return fields.filter(isLocked).map((f) => ({
-      f, value: !isEmpty(f.value) ? f.value : values[f.name],
-    })).filter(({ value }) => !isEmpty(value));
-  }
-  const schema = new Map(fields.map((f) => [f.name, f]));
-  return Object.entries(values).map(([name, value]) => ({
-    f: schema.get(name) || { name }, value,
-  })).filter(({ f, value }) => !isLocked(f) && !isEmpty(value));
+  const io = itemIO(item);
+  return formRows(input ? io.inputForm : io.outputForm);
 }
 
 export function isCompactField(f) {
@@ -82,7 +79,6 @@ export function isCompactField(f) {
 }
 
 export const isBodyField = (f) => withLegacy(f).display === 'body';
-export const isOutputField = (f) => !['body', 'chip', 'hidden'].includes(withLegacy(f).display);
 
 // The name a field is labelled with: the field it summarizes, else its own.
 export const fieldLabel = (f) => withLegacy(f).summary_of || f.name;
@@ -96,5 +92,15 @@ export const isSummarized = (f, fields) => (fields || []).some((x) => withLegacy
   || (!f.type && legacySummaryTarget(f.name));
 
 export function reportFieldRows(item, report) {
-  return fieldRows({ form: { ...item.form, values: report && report.form || {} } });
+  return formRows(itemIO(item, report || null).outputForm);
+}
+
+// A synthesized answer summary should not repeat the fields it came from.
+export function generatedSummary(rows, title, declined) {
+  const text = String(title || '').trim();
+  if (declined) return !text || /^declined(\s+to\s+answer)?\.?$/i.test(text);
+  if (!rows.length) return false;
+  const labels = rows.map(({ f, value }) => f.name + ': ' + showVal(value));
+  return !text || text === labels[0] || text === showVal(rows[0].value)
+    || text === labels.join(' · ') || text === labels.join('; ');
 }

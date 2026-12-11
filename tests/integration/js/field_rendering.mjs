@@ -44,18 +44,21 @@ async function draw(role) {
 for (const [role, , values, chip, cls] of cases) {
   await draw(role);
   for (const view of [main, thread]) {
-    if (chip) assert.ok(view.querySelector('[data-field="' + chip + '"].is-' + cls), role + ': semantic chip in both views');
-    for (const name of ['arguments', 'rationale', 'dissent', 'topic', 'files']) {
-      assert.equal(view.querySelector('[data-field="' + name + '"]'), null, name + ': no detailed field outside the panel');
+    if (chip === 'pr' && view === thread) assert.ok(view.querySelector('[data-field="pr"] .ref-chip.is-pr'));
+    else if (chip) assert.ok(view.querySelector('[data-field="' + chip + '"].is-' + cls), role + ': semantic chip in both views');
+    for (const name of ['arguments', 'rationale', 'dissent']) {
+      assert.equal(!!view.querySelector('[data-field="' + name + '"]'), view === thread && name in values, name + ': full output belongs in the thread');
     }
+    for (const name of ['topic', 'files']) assert.equal(!!view.querySelector('[data-input="' + name + '"]'), name in values);
     if (values.findings) assert.equal(view.querySelector('.msg-body-field[data-field="findings"]').textContent.trim(),
       L.renderRich(values.findings).replace(/<[^>]+>/g, '').trim(), 'findings remain message content in both views');
     if (values.findings && view.querySelector('.msg-outcomes')) assert.ok(view.querySelector('[data-field="findings"]').compareDocumentPosition(view.querySelector('.msg-outcomes')) & 4, 'outcome metadata follows findings');
   }
   assert.equal(main.querySelector('.msg-thread-preview .msg-chip'), null, 'outcome chips never mix with main message content');
-  if (values.tests) for (const view of [main, thread]) {
-    assert.equal(view.querySelector('.msg-outcomes [data-field="tests"] .msg-field-preview').textContent, values.tests.split('\n')[0], 'legacy tests use their verbatim first line, not invented counts');
-    assert.doesNotMatch(view.querySelector('.msg-outcomes').textContent, /8 passed/);
+  if (values.tests) {
+    assert.equal(main.querySelector('.msg-outcomes [data-field="tests"] .msg-field-preview').textContent, values.tests.split('\n')[0]);
+    assert.doesNotMatch(main.querySelector('.msg-outcomes').textContent, /8 passed/);
+    assert.match(thread.querySelector('[data-field="tests"]').textContent, /8 passed/);
   }
   if (role === 'discussant') {
     assert.equal(main.querySelector('.msg-field-preview').textContent, values.stance.split('\n')[0]);
@@ -63,7 +66,7 @@ for (const [role, , values, chip, cls] of cases) {
   }
   const outNames = [...panel.querySelectorAll('.rt-out .rt-field')].map(n => n.dataset.field);
   const inNames = [...panel.querySelectorAll('.rt-ctx .rt-field')].map(n => n.dataset.field);
-  assert.deepEqual(outNames, L.fieldRows(L.itemByKey(task, keyOf(role))).filter(r => !['findings', 'recommendation'].includes(r.f.name)).map(r => r.f.name));
+  assert.deepEqual(outNames, L.fieldRows(L.itemByKey(task, keyOf(role))).map(r => r.f.name));
   assert.deepEqual(inNames, L.fieldRows(L.itemByKey(task, keyOf(role)), true).map(r => r.f.name));
 }
 for (const [role, name, value, cls] of [
@@ -85,7 +88,7 @@ assert.equal(main.querySelector('.msg-chip.is-pr code').textContent, '128');
 await draw('reviewer');
 const row = name => panel.querySelector('.rt-field[data-field="' + name + '"]');
 const head = name => row(name).querySelector('button');
-assert.equal(row('findings'), null, 'findings are not duplicated in Output');
+assert.ok(row('findings'), 'the inspector includes body fields');
 assert.equal(main.querySelector('.msg-head .msg-chip[data-field="verdict"]'), null, 'verdict without display:chip is not shown in the header');
 main.querySelector('.msg-attach .msg-diff').click();
 head('verdict').click();
@@ -123,7 +126,7 @@ await tick();
 row('files').querySelector('.file-link').click();
 assert.equal(files.at(-1), 'calc.py', 'expanded ref fields use the existing file viewer');
 await draw('reviewer');
-assert.equal(row('findings'), null);
+assert.ok(row('findings'));
 assert.equal(head('verdict').getAttribute('aria-expanded'), 'true', 'expansion survives switching items');
 await draw('implementer');
 assert.equal(head('tests').getAttribute('aria-expanded'), 'false', 'an explicit tests fold survives switching items');
@@ -137,7 +140,10 @@ expand.delete('field:tFields:implementer:tests');
 const savedTests = implementer.form.values.tests;
 implementer.form.values.test_stats = '8 passed, 0 failed';
 await draw('implementer');
-for (const view of [main, thread]) {
+assert.match(thread.querySelector('[data-field="tests"]').textContent, /node field_rendering.mjs/);
+assert.match(thread.querySelector('[data-field="test_stats"]').textContent, /8 passed/);
+{
+  const view = main;
   assert.match(view.querySelector('.msg-outcomes [data-field="test_stats"]').textContent, /8 passed, 0 failed/);
   assert.equal(view.querySelector('.msg-outcomes [data-field="tests"]'), null, 'explicit stats replace the summarized preview, not the detailed tests');
 }
@@ -199,8 +205,8 @@ for (const [scope, openKey] of [['task Output', ''], ['item Output', 'explorer']
 }
 const all = L.outputContext(task, '', artifacts).filter(r => r.kind === 'field');
 assert.ok(all.some(r => r.item === 'discussant' && r.name === 'arguments'), 'main-view Output retains every item detail with attribution');
-assert.ok(!all.some(r => r.name === 'findings'), 'task-wide Output also excludes findings');
-assert.ok(!all.some(r => r.name === 'recommendation'), 'task-wide Output excludes chip fields');
+assert.ok(all.some(r => r.name === 'findings'), 'task-wide Output includes findings');
+assert.ok(all.some(r => r.name === 'recommendation'), 'task-wide Output includes chip fields');
 ui.renderRightTimeline(panel, { taskId: task.id, openKey: '', rows: [], context: [], outputs: all, onOpenFile: ctx.openFile });
 await tick();
 assert.equal(panel.querySelector('.rt-field[data-item="reviewer"][data-field="verdict"] button').getAttribute('aria-expanded'), 'true');
@@ -236,9 +242,9 @@ assert.equal(panel.querySelector('.rt-io-card'), null);
     assert.deepEqual(out.filter(o => o.kind === 'file').map(o => o.path), files);
   }
   const diff = n => io(pick(n)).out.find(o => o.kind === 'diff');
-  assert.equal(diff(1).cumulative, true);
+  assert.equal(diff(1), undefined, 'historical turn cannot use the mutable item-level diff');
   assert.equal(diff(2).path, 'refs/tR/impl.turn-2.diff');
-  assert.equal(diff(3).cumulative, true, 'a run that changed nothing does not claim the earlier turn diff');
+  assert.equal(diff(3), undefined, 'a run that changed nothing does not claim the earlier turn diff');
   const reply = cards.find(c => c.kind === 'reply');
   assert.deepEqual(io({ turn: null, card: reply }), { input: [], out: [] }, 'a reply has no prompt and no diff');
   assert.equal(L.inputContext(rounds, 'impl').filter(c => c.kind === 'prompt').length, 3, 'nothing picked: every prompt');
@@ -250,8 +256,7 @@ assert.equal(panel.querySelector('.rt-io-card'), null);
     panel.querySelector('.rt-out .is-diff').click();
     return panel.querySelector('.rt-out .is-diff').textContent;
   };
-  assert.match(await draw(1), /cumulative/);
-  assert.equal(opened.at(-1), 'item:impl');
+  assert.equal(L.outputContext(rounds, 'impl', [])[0].kind, 'diff', 'whole item still has its cumulative diff');
   assert.doesNotMatch(await draw(2), /cumulative/);
   assert.equal(opened.at(-1), 'refs/tR/impl.turn-2.diff');
 }
@@ -260,9 +265,30 @@ assert.equal(panel.querySelector('.rt-io-card'), null);
   const legacy = { key: 'old', state: 'done', form: { values: { findings: 'f', recommendation: 'stop', scope: 's', tests: 't', test_stats: '1 passed' } } };
   const t = { id: 'tL', items: [legacy], events: [], turns: [], refs: [] };
   const out = L.outputContext(t, 'old', []);
-  assert.deepEqual(out.map(r => [r.name, !!r.summarized]), [['tests', true], ['test_stats', false]]);
+  assert.deepEqual(out.map(r => [r.name, !!r.summarized]), [['findings', false], ['recommendation', false], ['scope', false], ['tests', true], ['test_stats', false]]);
   const rows = L.fieldRows(legacy);
   assert.deepEqual(rows.filter(r => L.isBodyField(r.f)).map(r => r.f.name), ['findings']);
   assert.deepEqual(L.dropSummarized(rows.filter(r => L.isCompactField(r.f))).map(r => r.f.name), ['recommendation', 'test_stats']);
+}
+// A current dashboard projection has neither the legacy title nor the combined form.
+{
+  const review = L.itemByKey(task, 'reviewer');
+  review.headline = 'Check bounds';
+  review.input_prompt = '# Check bounds\n\nLook at **zero**.';
+  review.input_form = { fields: [{ name: 'lang', type: 'text', fill: 'input' }], values: { lang: 'Python' } };
+  review.output_form = review.form;
+  delete review.title;
+  delete review.form;
+  await draw('reviewer');
+  assert.equal(main.querySelector('.msg-context').textContent, review.headline);
+  assert.equal(thread.querySelector('.msg.is-root .msg-title').textContent, review.headline);
+  assert.equal(thread.textContent.split(review.headline).length, 2, 'one instruction headline');
+  assert.match(thread.querySelector('.th-card-in').textContent, /Look at zero/);
+  for (const view of [main, thread]) assert.match(view.querySelector('[data-input="lang"]').textContent, /Python/);
+  assert.deepEqual([...panel.querySelectorAll('.rt-sec span:first-child')].map(e => e.textContent),
+    ['Input Prompt', 'Input Form', 'Output Form']);
+  assert.match(panel.querySelector('.rt-instruction').textContent, /Look at zero/);
+  assert.match(panel.querySelector('[data-field="lang"]').textContent, /Python/);
+  assert.equal(panel.querySelector('.rt-out [data-field="lang"]'), null);
 }
 console.log('FIELD RENDERING OK');

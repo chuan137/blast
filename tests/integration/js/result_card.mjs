@@ -150,7 +150,7 @@ function result(w, id) {
 }
 {
   const review = state.tasks.find(t => t.id === 't_close').items.find(it => it.key === 'rev');
-  review.form.values.verdict = 'fail';
+  review.output_form.values.verdict = 'fail';
   const w = await open('#t_close');
   const card = w.document.querySelector('.is-result');
   assert.equal(card.querySelector('.msg-embedded'), null);

@@ -3,6 +3,7 @@
 // A task that fits several kinds gets one row per kind. Each row names the card a click should land on (`target`).
 // A question that is a to-do list carries its unticked to-dos (`todos`), ticked from the row itself.
 
+import { itemHeadline } from './item-io.js';
 import { checklistModel } from './cards.js';
 import { taskLastActivity } from './board.js';
 
@@ -46,15 +47,15 @@ export function inboxRows(task) {
     const it = itemOf(task, key);
     const list = checklistModel(it);
     const missing = list ? list.extras.filter((f) => f.required && f.error).map((f) => f.label || f.name) : [];
-    rows.push({ ...base, kind: 'ask', key: task.id + ':ask:' + key, title: it.title || key,
+    rows.push({ ...base, kind: 'ask', key: task.id + ':ask:' + key, title: itemHeadline(it),
       ...(list ? { item: key, todos: list.rows.filter((r) => !r.checked), missing } : null),
-      note: oneLine(it.goal) || 'A question waits for your answer', since: num(it.added_at),
+      note: oneLine(it.input_prompt || it.goal) || 'A question waits for your answer', since: num(it.added_at),
       target: { item: key, selector: '[data-card="' + key + '"]' } });
   });
   (task.blocked || []).forEach((key) => {
     const it = itemOf(task, key);
     const at = latest(task, (e) => e.action === 'BLOCKED' && e.item === key);
-    rows.push({ ...base, kind: 'blocked', key: task.id + ':blocked:' + key, title: it.title || key,
+    rows.push({ ...base, kind: 'blocked', key: task.id + ':blocked:' + key, title: itemHeadline(it),
       note: oneLine(it.result) || 'Blocked: retry or drop it', since: at !== null ? at : num(it.added_at),
       target: { item: key, selector: '[data-card="' + key + '"], [data-card-item="' + key + '"]' } });
   });

@@ -6,9 +6,9 @@ import { html } from './html.js';
 import { Icon } from './icons.js';
 import { Message, SpeakerName, runTools } from './blocks.js';
 import { fmtClock } from './lib/index.js';
-import { FileLinks, RefChip } from './file-link.js';
-import { HumanCard } from './question-card.js';
-import { BodyFields, CompactFields, hasAttachFields, statusChips } from './field-value.js';
+import { FileLinks } from './file-link.js';
+import { InputPrompt, InputForm, OutputForm } from './item-io.js';
+import { CompactFields, hasAttachFields, statusChips } from './field-value.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -72,7 +72,7 @@ export function StoryBlock({ model: m, ctx }) {
   // an open question is a card of its own: no avatar, name or chips, just the question and its options
   if (m.card) {
     return html`<div class="qc-solo" data-eid=${m.eid}>
-      <${HumanCard} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${false} /></div>`;
+      <${OutputForm} mode="editable" inputs=${html`<${InputForm} io=${m.io} ctx=${ctx} density="compact" />`} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${false} /></div>`;
   }
   const embedded = m.embedded || [];
   const asks = m.asks || [];
@@ -96,14 +96,14 @@ export function StoryBlock({ model: m, ctx }) {
   const diff = m.diff ? html`<${DiffPill} diff=${m.diff} inBar=${inBar} onOpen=${ctx.openDiff} />` : null;
   const attach = (hasAttachFields(m.fields) || (m.files && m.files.length) || (diff && !inBar)) ? html`<div class="msg-attach">
     <${CompactFields} rows=${m.fields} ctx=${ctx} /><${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${inBar ? null : diff}</div>` : null;
-  const hasQa = !!(m.qaAnswers && m.qaAnswers.length) || !!m.declined || !!m.dropped;
+  const hasQa = !!(m.answers && m.answers.length) || !!m.declined || !!m.dropped;
   const usePreview = !m.card && (m.bodyHtml || hasQa || m.processing || m.running || (m.bodyFields && m.bodyFields.length));
   const body = usePreview ? html`<div class="msg-thread-preview">
       ${m.dropped ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Dropped</b>${m.dropped.reason ? html`<span class="msg-qa-k">: ${m.dropped.reason}</span>` : null}</span></div>`
         : m.declined ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-declined="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Declined</b></span></div>`
-        : hasQa ? html`<div class="msg-text is-full msg-qa-list">${m.qaAnswers.map((a) => html`<span key=${a.name} class="msg-qa-chip" data-qa=${a.name}><i class="msg-qa-ok" aria-hidden="true">✓</i><span class="msg-qa-k">${a.name}:</span> ${a.file ? html`<b class="msg-qa-v">${String(a.file.preview || '').split('\n')[0]}</b> <${RefChip} r=${{ type: 'file', value: a.file.value }} ctx=${ctx} />` : html`<b class="msg-qa-v">${a.value}</b>`}</span>`)}</div>` : null}
+        : hasQa ? html`<${OutputForm} mode="compact" answers rows=${m.answers} ctx=${ctx} />` : null}
       ${m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
-      <${BodyFields} rows=${m.bodyFields} ctx=${ctx} />
+      <${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />
       ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}
       ${m.running && !solo && !(inBar && th.busy) ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || 'working…'}</span></div>` : null}
     </div>`
@@ -123,11 +123,12 @@ export function StoryBlock({ model: m, ctx }) {
         if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); openThread(); }
       },
     } : {}) }, badge, chips,
-    label: m.label,
+    label: m.io ? null : m.label,
+    headExtra: m.io && m.label ? html`<span class="msg-context" title=${m.label.tip}><${InputPrompt} io=${m.io} density="compact" /></span>` : null,
     title: m.title ? { text: m.title, html: m.titleHtml || null, onOpen: ctx.selectItem ? null : openThread } : null,
     onOpen: openThread,
     onSelect: m.key && ctx.selectItem && !turnCard ? () => ctx.selectItem(m.key) : null,  // the main thread: a click picks the card, its thread opens on purpose
-    body, attach, tools,
+    body: html`<${InputForm} io=${m.io} ctx=${ctx} density="compact" />${body}`, attach, tools,
     children: html`${hasReplyBar ? html`<${ReplyBar} th=${th} onOpen=${openThread} />` : null}
       ${inBar ? diff : null}
       ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}

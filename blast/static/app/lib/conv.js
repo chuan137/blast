@@ -2,6 +2,7 @@
 // said and what it set off, as one block. Pure functions of the board data: `groupConversations` moves
 // the members of a story (board.js storyItems) into `{kind: 'conv'}` entries.
 
+import { itemHeadline } from './item-io.js';
 import { entriesOf, eventsOf, itemsOf, isCommentRun, isDirectorItem, activePlanRuns, sourcesSince } from './board.js';
 import { speakerModel, workTurnThread } from './models.js';
 import { cleanLead, renderLead, renderInline, summaryText, summaryTitle } from './text.js';
@@ -285,7 +286,7 @@ export function renderConv(task, conv, members, closing) {
     speaker: speakerModel(recipient ? { author: recipient.role } : conv.root), time: fmtClock(conv.root.timestamp), timeTitle: fmtFull(conv.root.timestamp),
     words: conv.words.map(function(w) { return { id: w.id, html: renderLead(cleanLead(summaryText(w.summary))) }; }),
     busy: [...new Set(convRuns(task, work).map(run => run.role || run.author || 'agent'))].join(', '),
-    need: need ? { key: need.key, title: need.title || need.key } : null,
+    need: need ? { key: need.key, title: itemHeadline(need) } : null,
     resultHtml: result ? renderInline(result) : '',
     handledWith: work === conv ? '' : convTitle(work),
     canReply: isOpen(task) && task.director !== 'none',

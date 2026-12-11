@@ -53,7 +53,7 @@ ui.renderRightTimeline(panel, { taskId: base.id, openKey: 'a', rows: [],
   context: L.inputContext(base, 'a'), outputs: L.outputContext(base, 'a', []), onOpenFile() {} });
 await tick();
 const findingsRow = panel.querySelector('.rt-field[data-field="findings"]');
-assert.equal(findingsRow, null, 'findings are not duplicated in Output');
+assert.ok(findingsRow, 'full Output includes body fields');
 assert.equal(out.querySelector('.th-next'), null);
 
 // prior attempts fold above the Deliverable and are not counted as messages

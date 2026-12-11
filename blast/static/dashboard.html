@@ -30,7 +30,6 @@
   <link rel="modulepreload" href="/static/app/task-settings.js">
   <link rel="modulepreload" href="/static/app/settings-page.js">
   <link rel="modulepreload" href="/static/app/memory-panel.js">
-  <link rel="modulepreload" href="/static/app/backlog.js">
   <link rel="modulepreload" href="/static/app/buddy-workspace.js">
   <link rel="modulepreload" href="/static/app/blocks.js">
   <link rel="modulepreload" href="/static/app/chrome.js">
@@ -42,18 +41,19 @@
   <link rel="modulepreload" href="/static/app/html-bridge.js">
   <link rel="modulepreload" href="/static/app/html.js">
   <link rel="modulepreload" href="/static/app/icons.js">
-  <link rel="modulepreload" href="/static/app/inbox.js">
   <link rel="modulepreload" href="/static/app/index.js">
   <link rel="modulepreload" href="/static/app/item-view.js">
+  <link rel="modulepreload" href="/static/app/item-io.js">
+  <link rel="modulepreload" href="/static/app/lib/item-io.js">
   <link rel="modulepreload" href="/static/app/question-card.js">
   <link rel="modulepreload" href="/static/app/right-timeline.js">
   <link rel="modulepreload" href="/static/app/changes.js">
+  <link rel="modulepreload" href="/static/app/delivery.js">
   <link rel="modulepreload" href="/static/app/store.js">
   <link rel="modulepreload" href="/static/app/story.js">
   <link rel="modulepreload" href="/static/app/stream.js">
   <link rel="modulepreload" href="/static/app/tasks-list.js">
   <link rel="modulepreload" href="/static/app/timeline.js">
-  <link rel="modulepreload" href="/static/app/lib/backlog.js">
   <link rel="modulepreload" href="/static/app/lib/board.js">
   <link rel="modulepreload" href="/static/app/lib/cards.js">
   <link rel="modulepreload" href="/static/app/lib/fields.js">
@@ -62,7 +62,6 @@
   <link rel="modulepreload" href="/static/app/lib/format.js">
   <link rel="modulepreload" href="/static/app/lib/fleet.js">
   <link rel="modulepreload" href="/static/app/lib/layout.js">
-  <link rel="modulepreload" href="/static/app/lib/inbox.js">
   <link rel="modulepreload" href="/static/app/lib/index.js">
   <link rel="modulepreload" href="/static/app/lib/text.js">
   <link rel="modulepreload" href="/static/app/lib/thread.js">
@@ -1898,6 +1897,14 @@
     #center-bar .status-quiet.is-busy:not(.s-blocked) :is(#task-status-text, #task-status-text + .sep) { display: none; }
     #center-bar .status-quiet.is-busy .dot { background: var(--accent-blue); animation: task-row-pulse 2.4s ease-in-out infinite; }
     @media (prefers-reduced-motion: reduce) { .task-row-dot.is-running, #center-bar .status-quiet.is-busy .dot { animation: none; } }
+    .io-input { margin: 5px 0; overflow-wrap: anywhere; }
+    .io-input.is-compact { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; color: var(--text-sub); font-size: 12px; }
+    .io-input.is-compact .th-card-kv { max-width: 100%; margin: 0; }
+    .io-input .th-card-v { min-width: 0; }
+    .rt-instruction { min-width: 0; padding: 4px 8px; overflow-wrap: anywhere; }
+    .rt-instruction summary { cursor: pointer; color: var(--text-sub); }
+    .rt-instruction summary::before { content: '▸ '; }
+    .rt-instruction[open] summary::before { content: '▾ '; }
   </style>
   <!-- after the page rules, as the Play CDN placed it: utilities such as .hidden must beat component rules like .icon-btn -->
   <link rel="stylesheet" href="/static/tailwind.css">
@@ -2737,7 +2744,7 @@
       var store = window.blastUI.store, draftKey = buddyDraftKey(task.id);
       var it = target.item ? itemByKey(task, target.item) : null;
       var tag = target.kind === 'diff' ? { key: 'diff:' + target.path, token: 'diff:' + target.path, path: target.path }
-        : { key: target.item, title: (it && it.title) || target.item };
+        : { key: target.item, title: (it && (it.headline || it.title)) || target.item };
       var cur = store.contexts.peek(draftKey) || [];
       if (!cur.some(function(c) { return c.key === tag.key; })) store.contexts.set(draftKey, cur.concat([tag]));
       if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
@@ -3597,7 +3604,7 @@
       var cur = window.blastUI.store.contexts.peek(draftKey) || [];
       if (!cur.some(function(c) { return c.key === key; })) {
         var it = (task.items || []).find(function(x) { return x.key === key; });
-        window.blastUI.store.contexts.set(draftKey, cur.concat([{ key: key, title: (it && it.title) || key }]));
+        window.blastUI.store.contexts.set(draftKey, cur.concat([{ key: key, title: (it && (it.headline || it.title)) || key }]));
       }
       focusDockComposer();
     }
@@ -3724,7 +3731,7 @@
         var g = it.git;
         return !!(g && g.diff_ref && ((g.files || []).length || g.added || g.deleted));
       }).map(function(it) {
-        return { item: it.key, title: it.title || it.key, files: (it.git.files || []).length, added: it.git.added || 0, deleted: it.git.deleted || 0 };
+        return { item: it.key, title: it.headline || it.title || it.key, files: (it.git.files || []).length, added: it.git.added || 0, deleted: it.git.deleted || 0 };
       });
     }
 
@@ -3771,17 +3778,17 @@
           requireTarget: explicit,
           onPickTarget: explicit ? replyTo : null,
           target: to && (explicit || branchTargets.length === 1 || target !== it.key) ? { key: target, role: toRole,
-            display: to.role === null ? directorOf(task) : '', label: to.role === null ? directorOf(task) : (to.title || target),
+            display: to.role === null ? directorOf(task) : '', label: to.role === null ? directorOf(task) : (to.headline || to.title || target),
             tone: to.state === 'blocked' || to.waits_for ? 'warn' : '',
             onClear: explicit ? function() { setReplyTarget(task.id, it.key, null); renderActiveView(); } : null } : null,
           candidates: function(trigger, query) {
             if (explicit && trigger === '@') {
               var q = String(query || '').toLowerCase();
               return branchTargets.filter(function(x) {
-                return !q || x.key.toLowerCase().indexOf(q) !== -1 || x.role.toLowerCase().indexOf(q) !== -1 || x.title.toLowerCase().indexOf(q) !== -1;
+                return !q || x.key.toLowerCase().indexOf(q) !== -1 || x.role.toLowerCase().indexOf(q) !== -1 || (x.headline || x.title || x.key).toLowerCase().indexOf(q) !== -1;
               }).map(function(x) {
                 var isPlanner = isDirector(x.role, task) && x.key === it.key;
-                return { value: '@' + (isPlanner ? x.role : x.key), key: x.key, label: isPlanner ? x.role : x.key, hint: isPlanner ? x.title : (x.role ? x.role + ' · ' : '') + x.title };
+                return { value: '@' + (isPlanner ? x.role : x.key), key: x.key, label: isPlanner ? x.role : x.key, hint: (isPlanner || !x.role ? '' : x.role + ' · ') + (x.headline || x.title || x.key) };
               });
             }
             return completionCandidates(task, FILES_DATA, trigger, query);
@@ -4449,7 +4456,7 @@
       const refItem = (curTask && refEntry && refEntry.item) ? itemByKey(curTask, refEntry.item) : null;
 
       const sig = JSON.stringify([key, currentTaskId, file.content, file.line, file.lang, file.rel, file.project_file,
-        refEntry && [refEntry.id, refEntry.author, refEntry.timestamp], refItem && [refItem.role, refItem.title], !!window.hljs]);
+        refEntry && [refEntry.id, refEntry.author, refEntry.timestamp], refItem && [refItem.role, refItem.headline || refItem.title], !!window.hljs]);
       if (!opened && !fromFetch && sig === prevSig) { shownSig = sig; return; }
       metaRow.classList.remove('is-merged');  // set below only when the document's own head carries the metadata
 
@@ -4474,7 +4481,7 @@
           if (prose) {
             const role = (refItem && refItem.role) || (refEntry && refEntry.author) || 'agent';
             const hue = ROLE_HUE[role] || 'var(--text-sub)';
-            const docTitle = refItem ? (refItem.title || refItem.key) : cleanLead(summaryTitle(refEntry && refEntry.summary));
+            const docTitle = refItem ? (refItem.headline || refItem.title || refItem.key) : cleanLead(summaryTitle(refEntry && refEntry.summary));
             const headEl = document.createElement('div');
             headEl.className = 'doc-head';
             // the one metadata line, essentials only: file, who wrote it, when (the file panel's meta row is hidden)

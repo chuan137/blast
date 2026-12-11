@@ -23,7 +23,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 **[DONE]**
 
 整个系统分成严格独立的两层：
-- **数据层（表单 Form）**：工作项按角色定义的业务输入和输出。创建者先填好锁定的输入字段（如 `files`、`topic`），执行者填完剩下的输出字段（如 `findings`、`verdict`、`pr`）。`title`、`goal`、`constraints`（在 `TASK_CREATED` 与 `ITEM` 顶层）、`summary` 和 `refs`（在 `REPORT` 等记录顶层）是记录字段，不在表单里（§4「记录字段与表单字段」）。
+- **数据层**　创建者在 `input_prompt` 中说明任务，在 `input_form` 中绑定只读输入（如 `files`、`topic`）。执行者填写 `output_form`（如 `findings`、`verdict`、`pr` 或人工回答）。报告摘要和资源引用各有独立的记录字段（§4「记录字段与表单字段」）。
 - **控制层（信封 Envelope）**：harness 调度唯一关心的图结构字段——`key`、`parent`、`after`、`next`、`role`、`state`。harness 对表单里的业务内容完全无感知。
 
 一个工作项在运行时，只面对一个问题：**“我的表填完了吗？”** 由此导出全部的三个动作：
@@ -83,10 +83,11 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 **[DONE]**
 
-有了 `yield` 和表单，“让人介入”不再需要特殊机制——**提问、审批、外部手工操作，全部是一个 `role: human` 的工作项（一张含 `input` 字段的表单卡片）**：
+提问、审批和外部手工操作都使用 `role: human` 工作项。人是该项的执行者，填写 `output_form`。
 
 - **提问 / 审批**：agent 做到一半需要人拍板，就 `yield` 一个 `role: human, next: done` 的子项（CLI 保留 `blast bb ask` 作为语法糖）。人填完卡片提交（即对该 `human` 项执行 `report`），子项 `done`，父项自动恢复老 session 接着干。任务级的 `approve` 设置（`writes` / `all`）沿用同一机制：由 harness 自动为对应项挂载一个 `role: human` 审批项。
-- **问题卡的结构与拒绝回答（Decline）**：一张卡 = 项的 `title` / `goal` / `constraints` + 表单 `input` 组里的字段 + 一个固定的说明框，说明框写入本次 `REPORT` 的顶层 `summary`（单行填 `summary.title`、`points: []`；多行时首行为 `summary.title`，其余要点行入 `summary.points`）。说明框留空时，卡片用第一个已答字段生成 `summary.title`（如 `approved: yes`）；`blast bb ask` 建的纯提问没有角色字段（零字段表单），提交答案时说明框必填。快捷的 Approve / Resolve 按钮直接提交，`summary` 默认为 `{"title": "approved", "points": []}` / `{"title": "resolved", "points": []}`。卡片上的按钮已改为 **Drop**（“先不做”，见 work-item-ui-unification.md）；经 API / CLI 仍可一键拒绝回答卡上全部问题（`POST /api/items/report` 传 `declined: true` / CLI `blast bb report <task> --item <item> --decline`）：此时跳过输入字段的必填校验，写入 `REPORT(declined=True, form={}, summary=说明框内容或 "Declined")`；对于 `next: "done"` 的提问子项，项正常结为 `done` 并把 `{declined: true, summary, refs, form: {}}` 作为 `yield_return` 交回发起提问的父项 session（prompt 明确指示不得重复追问同一问题，按默认推荐推进或停下汇报）；对于 `next: {yes: ..., no: null}` 审批卡，空表单映射落空（`next_chosen = null`），停下交由 director 处理，绝不误判为通过；在自主唤醒回合中，`declined` 的提问卡不视为人类确认结项（`_asked_since_wake` 为假）。
+- **问题卡的结构与拒绝回答（Decline）**：一张卡 = 项的 `input_prompt` + 只读上下文 + `output_form` 中的待答字段 + 一个固定的说明框，说明框写入本次 `REPORT` 的顶层 `summary`（单行填 `summary.title`、`points: []`；多行时首行为 `summary.title`，其余要点行入 `summary.points`）。说明框留空时，卡片用第一个已答字段生成 `summary.title`（如 `approved: yes`）；`blast bb ask` 建的纯提问没有角色字段（零字段表单），提交答案时说明框必填。快捷的 Approve / Resolve 按钮直接提交，`summary` 默认为 `{"title": "approved", "points": []}` / `{"title": "resolved", "points": []}`。卡片上的按钮已改为 **Drop**（“先不做”，见 work-item-ui-unification.md）；经 API / CLI 仍可一键拒绝回答卡上全部问题（`POST /api/items/report` 传 `declined: true` / CLI `blast bb report <task> --item <item> --decline`）：此时跳过输出字段的必填校验，写入 `REPORT(declined=True, form={}, summary=说明框内容或 "Declined")`；对于 `next: "done"` 的提问子项，项正常结为 `done` 并把 `{declined: true, summary, refs, form: {}}` 作为 `yield_return` 交回发起提问的父项 session（prompt 明确指示不得重复追问同一问题，按默认推荐推进或停下汇报）；对于 `next: {yes: ..., no: null}` 审批卡，空表单映射落空（`next_chosen = null`），停下交由 director 处理，绝不误判为通过；在自主唤醒回合中，`declined` 的提问卡不视为人类确认结项（`_asked_since_wake` 为假）。
+- **待办进度**　`bb check` 和 `/api/items/check` 以 `filler="output"` 增量校验，只保存已填进度。最后一项必填要求满足后自动写 REPORT。没有必填项时由人显式提交。
 - **子线程讨论与单飞约束（Comment Turn）**：人如果还没想好、点击 `[Discuss]` 在子线程里发评论（`REPLY, mode: comment`），`human` 项保持 `open`；讨论回合进行中（刚点 `[Discuss]` 待发首评、评论排队待答或评论回合运行中）界面收起待填卡片，避免遮挡对话；评论回合结束后若项仍未结项，同一张卡片移至子线程讨论时间线最下方（与 `REPORT` 交付卡同级的 `.msg.is-output` 抬升卡片样式，左侧 3px 色条取发起项角色色 `--hue`）。因为评论回合与父项恢复共用同一个 session，调度器保证**同一 session 同一时刻只跑一个（single-flight）**，避免两者撞车。
 - **一个角色只填自己的表**：子项不替父项填表，评论回合的 agent 也绝不替人提交人工输入。评论回合可以输出 `<resolution>...</resolution>` 作为建议预填到卡片的说明框，但必须由人点确认才真正提交。评论回合也不再承诺“resolve 后 planner 会补项”，只说明结果会交给 harness。
 
@@ -100,7 +101,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 **[DONE]**
 
-表模板（每个角色一张：角色字段，agent 角色另加 fleet 的 `shared_fields`）放在 config 或项目配置里，换 workspace 或任务性质只需换模板。**每个带 `role` 的工作项强制带一张表**：创建者（planner、父 agent、CLI 或 flow）建项时可显式指定 `template`、`template_diff` 或自定义 `form`；未显式指定时，引擎自动按 `role` 绑定并固化对应的模板版本（如 `implementer@1`、`reviewer@1`），并在建项时校验创建者预填字段（如 `files`、`topic`）；若该 `role` 无对应模板且未提供自定义 `form`，直接拒写。仅无 `role` 的纯结构容器不挂表单（输出为 `returns`）。执行的 agent 只填表、不改表结构。
+每个带角色的工作项在创建时绑定表单。创建者可指定 `template` 和 `template_diff`，或在 `input_form.fields` 与 `output_form.fields` 中声明自定义字段。自定义字段和模板不可混用。未指定字段时，引擎按角色绑定模板版本（如 `implementer@1`），校验预填值。找不到模板且未指定自定义字段时拒绝写入。无角色容器通过 `returns` 汇总输出。执行者只提交值，不改字段定义。
 
 - **6 种字段类型**：`text`、`choice`（带 `options` / `recommended`）、`number`、`ref`（`file` / `record` / `url` / `pr` / `commit`）、`boolean`（只收布尔值；CLI `--field` 仅对 `boolean` 字段把 `true` / `false` 解析为布尔）、`role`（见下条）；支持 `multi`。
 - **`role` 字段**：声明 `role`（目标角色，必填，不得为 director）、`when`（可选，`has_diff`：本项改动了工作树才生效）、`max_rounds`（默认 5）。agent 不能填；创建者可预填 `null` 免审，或 `{"role": "<other>"}` 换角色。未决值为 `{"role": R}`，已决值为 `{role, item, report, tree, <子项的 core 字段>}`，由 harness 回填（§3.5）。
@@ -110,8 +111,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 - **值校验**：交卷时 `matches: <字段名>` 要求值等于同一表单中另一字段的非空值（目标为空则跳过），`equals: <值>` 要求值等于定值。`matches` 指向自身或不存在的字段，定义非法。
 - **落盘与展示属性**：`inline: true` 的文本值永不存为 refs 文件（带 `matches` / `equals` 的字段本就如此，只有 `matches` 的目标需要声明）。`display`（`body` / `compact` / `chip`）、`summary_of: <字段名>`、`tones: {选项: pass|fail|warn|""}` 只供展示层使用。角色与 fleet 定义里 `summary_of` 须指向存在字段。看板的线程结果取 `core` 字段。
 - **Fleet `shared_fields`**：fleet 声明的字段合入每个 agent 角色（含 director）的模板，`human` 不含；`extends` 时子 fleet 同名覆写父，角色自身的同名字段优先。`coding` fleet 将 `lang` 放入 `input` 组，将 `output_lang` 放入 `output` 组（`required`，`matches: lang`），`BUILTIN_TEMPLATES` 带同样两项。
-- **`form_defaults`**：`apply_form_defaults()` 只给尚无值的输入字段绑定默认值，调用方显式预填优先。建项时写入 `ITEM.form`；早先未落盘默认值的项在读取时补齐。配置（`settings.json` / `project.json` 的 `lang`）只经 `project_form_defaults()` 转成 `form_defaults`。
-- **输入与输出**：prompt 中已有值的字段列在 `<form_inputs>`（带 `label`），待 agent 填的字段列在 `<form_outputs>`（带 `matches` / `equals` 提示），同一字段不重复出现。worker 与 director 首轮都注入两块；评论回合只注入 `<form_inputs>`，来自问题项与提问项 `by`，再按 `form_defaults` 兜底。Harness 与协议不认识任何具体字段名。完整合同见 [`form-contracts-and-lang.md`](form-contracts-and-lang.md)。
+- **`form_defaults`**：`apply_form_defaults()` 只给尚无值的输入字段绑定默认值，调用方显式预填优先。建项时写入 `ITEM.input_form.values`；早先未落盘默认值的项在读取时补齐。配置（`settings.json` / `project.json` 的 `lang`）只经 `project_form_defaults()` 转成 `form_defaults`。
+- **输入与输出**　worker 与 director 的提示词在 `<input_prompt>` 中提供指令，在 `<input_form>` 中列出绑定输入，在 `<output_form>` 中说明输出字段和 `matches` / `equals` 等校验规则。评论回合复用人工卡和提问项的输入，不替人作答。语言字段见 [表单与语言](form-contracts-and-lang.md)。
 - **版本与校验**：
   - 每次 `report` 强制通过表单校验并产出该表的一个不可变快照；重试或追问后重跑，追加新版本，下游默认读取最新版。
   - 看板在写入时做统一 schema 校验：检查 `key` 合法性、角色与模型、同级作用域、无环、`next` 合法性、表单类型与必填项（所有对应填表方的 `required` 字段缺填一律拒写）、以及任务总项数、嵌套深度、`max_yields` 和单次 `yield` 数量上限。
@@ -120,21 +121,25 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 **[DONE]**
 
-任务声明（`TASK_CREATED` / `TASK_UPDATED`）与工作项（`ITEM`）共享**完全对称的顶层声明三件套**：`title`、`goal`、`constraints`；所有带产出说明的消息记录（`REPORT`、`RESOLVE_TASK`、`BLOCKED`、`HUMAN_REPLY`、`DROP`、`CHECKPOINT`、`YIELD`）共享同一结构化 **`summary`** 与 `refs`。它们都是**记录字段**，每个事实只在记录顶层存一处；表单只放角色字段与 `shared_fields`；**`ITEM` 不再有 `payload` 字段**。
+任务声明保留 `title`、`goal`、`constraints`。工作项将自然语言指令集中在 `input_prompt`，按填写方分开结构化字段。消息的 `summary` 和 `refs` 仍在记录顶层。
 
 | 字段 | 类型 | 所在记录 | 谁写 | 说明 |
 | --- | --- | --- | --- | --- |
-| `title` | `str`（必填，单行，≤120 字） | `TASK_CREATED`、`ITEM` | 创建者 | 面向人的短标题；列表、时间线抬头与 `bb ls` / `bb show` 直接读取，不再从 `goal` 首行拆分。 |
-| `goal` | `str`（可选，默认 `""`，总长 ≤1500 字，单段/单条 ≤400 字） | `TASK_CREATED`、`ITEM` | 创建者 | 目标正文与背景说明（支持 Markdown 段落与 `- ` 列表；长规格放文件并通过 `--ref` 引用）。标题自解释时可留空。 |
-| `constraints` | `List[str]`（可选，默认 `[]`，单行且 ≤240 字/条，总长 ≤1500 字） | `TASK_CREATED`、`ITEM` | 创建者 | 结构化的约束与验收标准列表（每条一行、支持行内 Markdown）。空列表时不渲染该区块。 |
+| `title` | `str`（必填，单行，≤120 字） | `TASK_CREATED` | 创建者 | 任务标题。 |
+| `goal` | `str`（可选，默认 `""`，总长 ≤1500 字，单段/单条 ≤400 字） | `TASK_CREATED` | 创建者 | 目标正文与背景说明（支持 Markdown 段落与 `- ` 列表；长规格放文件并通过 `--ref` 引用）。标题自解释时可留空。 |
+| `constraints` | `List[str]`（可选，默认 `[]`，单行且 ≤240 字/条，总长 ≤1500 字） | `TASK_CREATED` | 创建者 | 结构化的约束与验收标准列表（每条一行、支持行内 Markdown）。空列表时不渲染该区块。 |
 | `why` | `object`（仅 director 项） | `ITEM`（`planner` / `chair`） | harness | 调度器唤醒 director 的原因（`kind`、`blocked`、`basis_id` 等），直接置于顶层，非 director 项不出现。 |
 | `summary` | `{"title": str, "points": List[str]}` | `REPORT`、`RESOLVE_TASK`、`BLOCKED`、`HUMAN_REPLY`、`DROP`、`CHECKPOINT`、`YIELD` | 写记录的一方 | `title`（必填，单行，≤160 字）为结论抬头，用于主时间线 `↳` 行与 `bb show` 紧凑视图；`points`（可选，默认 `[]`，单条 ≤300 字，总字符 ≤1500）为结构化要点列表，用于 Subthread 展开态、`Result` 卡、`bb show --full` 及下游 prompt。 |
 | `refs` | 结构化引用列表 | `TASK_CREATED`、`ITEM` 及消息 | 写记录的一方 | 类型、解析和跨项目标识见[项目引用](projects.md#typed-refs)。 |
-| `form` | `object` | `ITEM`（schema 与预填值）、`REPORT`（填好的快照） | 创建者预填，执行者填写 | `--field NAME=VALUE`、`--form-json`；问题卡里的角色字段 |
+| `input_prompt` | Markdown 文本（必填，≤4,000 字） | `ITEM` | 创建者 | 列表标题取首个非空行，去掉标题或列表标记，截至 120 字符，空值回退到 key。 |
+| `input_form` | `{fields?, values?}` | `ITEM` | 创建者 | 自定义输入定义和绑定值，包含委派开关。 |
+| `output_form` | `{fields?, values?}` | `ITEM` | 创建者 | 自定义输出定义及预填答案。角色字段由 harness 结算。 |
+| `form` | `object` | `REPORT` | 执行者与 harness | 本轮表单值快照。API 按字段归属将创建者输入和执行结果分开投影。 |
 
-- **Task 与 Item 顶层对称**：`blast bb declare TITLE [--goal TEXT] [--constraint TEXT]... [--ref REF]...` 与 `blast bb add [TASK] TITLE --role R [--goal TEXT] [--constraint TEXT]... [--ref REF]...` 使用完全一致的参数与顶层 JSON key（`title`、`goal`、`constraints`、`refs`）；`--items` JSON 数组中的每一项也使用顶层 `title`、`goal`、`constraints`、`refs`（拒绝 `payload`）。
+- **创建工作项**　`blast bb add TASK --role R --input-prompt TEXT [--input-form JSON] [--output-form JSON]` 与 `--items` 使用同一契约。自定义表单沿用 schema v1 / v2 的字段语法。模板项只保存模板引用、变更和预填值。
+- **兼容读取**　旧 CLI 参数和历史 ITEM 的 `title`、`goal`、`constraints` 按标题、正文、约束列表的顺序合成 Markdown，历史正文不截断。旧 `form` 由 `FormSpec` 按填写方拆分。旧 human 卡中 `fill="person"`、显式解锁的输入、早期未绑定且未指定锁定状态的问题转为输出。已锁定的上下文保留为输入。历史日志无需改写。
 - **一条命令写两类字段**：`blast bb report --form -` 从 stdin 读一份标签分节文档（每个字段一节 `<NAME>` … `</NAME>`，标签独占一行，原文不转义，不按 XML 解析）：`<summary>` 节写记录字段（首行为 `summary.title`，其余非空行去掉前导列表符号后落入 `summary.points`），其余节写表单字段；短值可简写为 `--summary` / `--point` / `--field NAME=VALUE` / `--form-json`，覆盖顺序为文档 → `--form-json` → `--field`。`--ref` 写记录字段，在 CLI 边界把简写如 `t46`、`t46.2`、`e_...`、`https://...`、`docs/design/x.md`、`follow-up:t46`、`pr:128` 解析为 `{"type", "value", "relation"?}`。`blast bb resolve` 也收 `--form -`（`<summary>`、`<notes>`）；`--blocked REASON` 可附加 `--point`。
-- **保留名**：模板、项目模板覆写、`template_diff`、自定义 `form.fields` 以及 `report` 提交的表单值都不得使用 `title`、`goal`、`constraints`、`summary`、`refs`，写入时拒绝，并提示改用对应的记录字段参数。
+- **保留名**　模板、项目覆写、`template_diff`、自定义字段和报告表单值不得占用 `input_prompt`、`summary`、`refs`。`title`、`goal`、`constraints` 可以用作角色字段名。
 - **`REPORT.form` 只含表单字段**（角色字段与 `shared_fields`）：创建者预填值叠加执行者填的值，形成不可变快照。`next` 的 `{choice: next}` 映射因此只在角色字段里找选项值，不会误读记录字段。
 - **项的结果只有一种形状**：`{summary: {title, points}, refs, form}`（交给 agent 的 prompt 里另加 `git`）。上游 `after` 项的结果、`yield` 返回给父项的结果、无 `role` 容器的 `returns`（`{child_key: {summary, refs, form}}`）都用它。纯提问的回答只在 `summary` 里，所以返回值必须带上 `summary`。
 - **零字段表单**：`human@1` 没有任何字段，report 时 `form` 为 `{}`，结果完全由 `summary` 和 `refs` 承载；看板、CLI 和 prompt 照常显示，只是没有字段行。`planner@1` 没有角色字段，只有 fleet 的 `shared_fields`。
@@ -149,9 +154,9 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 - `explorer`：`findings`（必填，`text`）、可选 `recommendation`（`choice`）。
 - `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填），必填的 `tests`（最终代码的测试命令、计数、结果或未运行原因）、可选 `test_stats: text`（一行真实测试结果与观测计数），以及 `review`（`type: role`，`role: reviewer`，`when: has_diff`，`max_rounds: 5`）。角色的 `yields_to` 为 `[explorer, human]`。
 - `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（`text`；通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`），以及可选 `tests` / `test_stats`（已核实的上游测试证据与一行统计）。
-- `test_stats` 不推断未知计数或把未运行检查记为通过；无测试运行时写明原因。不改写旧记录，不要求回填该可选字段；默认模板展开时包含新字段，自定义 `form.fields` 不自动添加（`shared_fields` 同样不添加）。主线尾部优先显示 stats，旧报告则只展示 `tests` 首行预览，详细记录仍在 Output，见 [字段呈现合同](work-item-ui-unification.md#33-agent-表单字段与右栏-inputoutput)。
+- `test_stats` 不推断未知计数或把未运行检查记为通过；无测试运行时写明原因。不改写旧记录，不要求回填该可选字段；默认模板展开时包含新字段，自定义表单不自动添加（`shared_fields` 同样不添加）。主线尾部优先显示 stats，旧报告则只展示 `tests` 首行预览，详细记录仍在 Output，见 [字段呈现合同](work-item-ui-unification.md#33-agent-表单字段与右栏-inputoutput)。
 - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
-- `human`：人工表单字段放入 `input` 组，统一渲染成问题卡（§3.4）；`human@1` 本身没有字段，纯提问就是零字段表单。
+- `human` 的问题、待办及补充回答放入 `output_form`，只读上下文放入 `input_form`。默认 `human@1` 没有字段，纯提问用摘要作答。
 
 ---
 
@@ -193,9 +198,9 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 **[DONE]**
 
-- **Task 与 Item 声明完全对称**：`TASK_CREATED` 与 `ITEM` 统一使用顶层 `title`、`goal`、`constraints`；删掉 Task 的 `target` 字段、`ITEM.payload`（director 的 `why` 提到顶层 `why`）、CLI `--payload` 参数，以及 `goal_title()` 首行拆标题逻辑。
+- **工作项声明**　只保存完整 `input_prompt`，紧凑标题由 `item_headline()` 派生。任务级声明独立保留。
 - **产出摘要结构化**：记录文字统一为 `summary: {"title": str, "points": List[str]}`，删掉 `question`、`reason`、`text` 别名与 `TEXT_FIELD`；主时间线与 `bb show` 直接展示 `summary.title`，展开视图渲染 `summary.points`，删掉 UI 里的 `expandClauses()` 正则拆行、`dropTitleLead` 与 `payload.{target,success}` 去重/兼容补丁。
-- **记录字段不进表单**：`title`、`goal`、`constraints`、`summary`、`refs` 只存记录顶层（§4「记录字段与表单字段」），写入时拒绝它们进入 `form`。
+- **记录字段**　`input_prompt`、`summary`、`refs` 只存记录顶层（§4「记录字段与表单字段」）。
 - **运行日志不进 UI**：`AGENT_FINISHED.data.result` 仅作底层日志；评论回合结束时由 runner 正式写一条 agent 的 `REPLY (mode: comment)` 消息到看板。
 
 ### 6.2 合并与删除

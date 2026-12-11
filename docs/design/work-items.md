@@ -45,6 +45,8 @@ See git history before the `work-items` merge.
 
 An item has a task-local key, role, parent and dependencies. A role-less container groups a branch. An item record declares work, and `ITEM_UPDATED` carries changes to its stored fields. A ready item is eligible for admission. See [Item state](item-state.md#item-fields) for field ownership and [Work-item forms](work-item-forms.md) for how reports route work.
 
+An ITEM declares a Markdown `input_prompt`, optional `input_form` and `output_form` sections, and typed `refs`. The first nonempty prompt line supplies the headline. Creator values stay locked. The executor supplies the output, including when a person answers a card. Task metadata retains its own title, goal and constraints. The reader folds old item declarations and flat forms in memory. A new task message still goes to the persistent director described in [Interactive planner](interactive-planner.md).
+
 ## Board records
 
 **[DONE]**

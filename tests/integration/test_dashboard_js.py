@@ -410,7 +410,7 @@ def test_the_inspector_has_two_quiet_tiers_and_no_legacy_diff_toolbar():
     # keys: j k , . for the diff only through changesKeyTarget; [ ] stay the sidebar / panel toggles
     assert "['j', 'k', ',', '.'].indexOf(e.key) < 0" in html
     assert "closest('input, select, textarea, [contenteditable=\"\"], [contenteditable=\"true\"]')" in html
-    assert "else if (e.key === '[') toggleLeftSidebar();" in html and "else if (e.key === ']' && !['HOME', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) toggleRightInspector();" in html
+    assert "else if (e.key === '[') toggleLeftSidebar();" in html and "else if (e.key === ']' && !['INBOX', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) toggleRightInspector();" in html
     assert "e.key === '['" not in js and "'['" not in js and "']'" not in js
     # the row reuses the page's primitives, no new button dialect
     for prim in ("project-pick sub-pick", "class=${'icon-btn ' + cls}", "btn('sub-src-prev'", "btn('sub-file-next'", "icon-btn sub-more", "menu-wrap sub-pop",
@@ -1663,7 +1663,7 @@ console.log(JSON.stringify({
   submitBody: body,
   procPastKinds: sProc.past.map(b => b.kind + ':' + (b.it ? b.it.key : '')),
   procLine: mProc.processing,
-  procQa: mProc.qaAnswers,
+  procQa: mProc.answers.map(({ f, value }) => ({ name: f.name, value })),
   procBodyHtml: mProc.bodyHtml,
   settledPast: sSettled.past.filter(b => b.kind === 'block').map(b => b.it.key),
   settledProc: mSettled.processing,

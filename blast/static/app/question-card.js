@@ -145,7 +145,7 @@ export function HumanCard(props) {
   return isChecklist(props.item) ? html`<${ChecklistCard} ...${props} />` : html`<${QuestionCard} ...${props} />`;
 }
 
-function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false }) {
+function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false, inputs = null }) {
   const id = task.id + ':' + item.key;
   const [refused, setRefused] = useState('');
   const [settled, setSettled] = useState(false);
@@ -184,7 +184,8 @@ function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false }) 
     } finally { setSubmitting(false); }
   };
   return html`<section class=${cx('qc', 'qc-list', settled && 'is-settled')} data-card=${item.key}>
-    ${hideGoal ? null : html`<div class="qc-goal">${model.goal}</div>`}
+    ${hideGoal ? null : html`<div class="qc-goal" dangerouslySetInnerHTML=${raw(renderRich(model.goal))}></div>`}
+    ${inputs}
     <div class="qc-progress" data-progress>${model.done}/${model.total}</div>
     ${model.rows.map((r) => html`<div key=${r.name} class=${cx('qc-check', r.checked && 'is-on')} data-field=${r.name} data-type="boolean">
       <label class="qc-check-l"><input type="checkbox" name=${r.name} checked=${r.checked} disabled=${busy || settled}
@@ -210,7 +211,7 @@ function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false }) 
   </section>`;
 }
 
-function QuestionCard({ task, item, thread, ctx, inThread = false, hideGoal = false }) {
+function QuestionCard({ task, item, thread, ctx, inThread = false, hideGoal = false, inputs = null }) {
   const id = task.id + ':' + item.key;
   const [submitting, setSubmitting] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
@@ -242,7 +243,8 @@ function QuestionCard({ task, item, thread, ctx, inThread = false, hideGoal = fa
     send(submitBody(cardModel(item, '', Object.assign({}, mine, { [quick.name]: o }))));
   };
   return html`<section class=${cx('qc', busy && 'is-submitting')} data-card=${item.key} aria-busy=${busy ? 'true' : null}>
-    ${hideGoal ? null : html`<div class="qc-goal">${model.goal}</div>`}
+    ${hideGoal ? null : html`<div class="qc-goal" dangerouslySetInnerHTML=${raw(renderRich(model.goal))}></div>`}
+    ${inputs}
     ${model.fields.map((f, idx) => html`<div key=${f.name} class=${cx('qc-f', multiQ && 'is-step', f.error && 'has-error')} data-field=${f.name} data-type=${f.type}>
       <label class="qc-l">${multiQ ? html`<span class="qc-step">${idx + 1}</span>` : null}<span>${f.label || f.name}</span>${f.required ? html`<span class="qc-req" title="Required">*</span>` : null}
         ${f.prefilled ? html`<span class="qc-pre" title="The agent proposed this: edit it, then submit">proposed by the agent</span>` : null}</label>

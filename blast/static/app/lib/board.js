@@ -200,7 +200,7 @@ export function isHaltedItem(it) {
   if (!it) return false;
   if (it.state === 'blocked') return true;
   if (it.state !== 'done') return false;
-  if (formHalts(it.form)) return true;
+  if (formHalts(it.output_form || it.form)) return true;
   if (itemNextTargets(it.next).length === 0) return false;
   // next_chosen === 'done' is a deliberate stop, not a halt (items.py is_halted: any non-empty next_chosen)
   var ch = it.next_chosen;

@@ -30,6 +30,8 @@ Nov 21, 2026
 
 **[DONE]**
 
+**统一读路径**　`lib/item-io.js` 的 `itemIO(item, report?)` 提供指令、表单、产出和编辑状态。主时间线、子页和右栏使用相同的 Item 和轮次。主线通过 `InputPrompt`、`InputForm` 和 `OutputForm` 紧凑展示标题、非空输入和结果，子页展示完整内容。Changes Diff 使用同一 key 与派生标题。单个持久 planner 保留原会话分组。
+
 0. **一个消息骨架，回答优先**：
    - 主线卡、Thread 内的轮次 / 子项 / 回复 / 未开始卡、`role: null` 容器卡都是无框透明底的 `.msg` 行：头像 + 第 1 行（角色、任务轻标签、时间等元信息）+ 第 2 行主行（`.msg-title`）+ 正文与附件。只有开放的问题卡（`.is-open`）和 `blocked`（`.is-blocked` / `.st-blocked` / `.st-you`）有琥珀语义底色；任务目标卡 `.brief.msg` 保留底色。
    - **已产出（`done` / `blocked`）**：主行是回答结论（report / block 的 `summary.title`，主线带 verdict 图标），正文只放其余 points 与正文字段，不重复结论；任务名 / 步骤名退为头部淡色标签 `.msg-context`（限宽省略，hover 显示全名）。
@@ -50,7 +52,7 @@ Nov 21, 2026
      - **无进行中讨论时**：主页在 `StoryBlock` 输出位渲染 `<HumanCard />`（含 `[Submit]`、`[Drop]`、`[Discuss]`）；子页将 `<HumanCard />`（含 `[Submit]`、`[Drop]`）作为 `.msg.is-output.is-open` 交付卡渲染——`0` 条讨论时紧跟顶部 `ItemFullCard`（`.th-deliverable`），已有讨论回复后则沉到 `.th-convo` 讨论时间线最下方（紧接最新 Agent 评论回复之后、Composer 之上）。
      - **讨论进行中（`Discuss` 激活未发首评，或 `commentInFlight` 等待/执行 Agent 评论回复）**：子页收起 `<HumanCard />`（首次点 `[Discuss]` 未发消息时提供轻量 `Show form` 切换），主页在 `commentInFlight` 期间同样收起表单并展示回复动态，避免陈旧大卡片霸屏。
    - **未回答（`open`）且无表单（`!hasCard(item)`）**：主页展示目标正文（点击整行进入并聚焦 Composer），子页展示 `Waiting for your answer…`，通过底部 Composer 完成讨论或结项。
-   - **已结项（`done`：已提交答案或 `declined`）**：与普通 Agent 工作项统一——主页主楼为 `<asker> asked <title>`，下方 `.msg-thread-preview` 展示紧凑已选答案胶囊（`.msg-qa-chip`）或 `Declined` 标记及用户补充说明；子页在原输出位（无前置讨论时位于 `.th-deliverable`，有前置讨论时按 `seq` 留在卡片流中）渲染 `.msg.is-output.is-done`：正常回答时 `HumanAnswers` **仅展示已选中的选项**（含对应说明与 `other` 自定义输入，不再罗列未选中的干扰项）与用户补充说明；`declined` 时展示 `Declined` 状态与可选说明。
+   - **已结项（`done`：已提交答案或 `declined`）**：与普通 Agent 工作项统一——主页主楼为 `<asker> asked <title>`，下方 `.msg-thread-preview` 展示紧凑已选答案胶囊（`.msg-qa-chip`）或 `Declined` 标记及用户补充说明；子页在原输出位（无前置讨论时位于 `.th-deliverable`，有前置讨论时按 `seq` 留在卡片流中）渲染 `.msg.is-output.is-done`：正常回答时 `OutputForm` **仅展示已选中的选项**（含对应说明与 `other` 自定义输入，不再罗列未选中的干扰项）与用户补充说明；`declined` 时展示 `Declined` 状态与可选说明。
 3. **跨视图计数一致（单一事实源 `branchThread`）**：
    - 根节点的 `threadCounts().count` 取 `branchThread(task, R).messageCount`，主页底栏 `<n> messages` 与子页分割线 `── <n> messages ──` 是同一个数。`itemThread(task, key)` 仍是每个 item 的素材来源。
    - 只有真正的失败重试进入 prior attempts（不计数）；没有 `REPORT` 的正常 `yield` 轮不出卡，它派出的子项卡就是其内容。
@@ -88,7 +90,7 @@ Nov 21, 2026
 
 **[DONE]**
 
-统一使用 `StoryBlock` 外壳（顶层独立渲染，带 `parent` 的卡在根 R 的 Thread 中，顶层父项只放图标），顶行左侧显示发起角色（`askerOf`，按 `it.by || it.parent` 解析：`implementer asks you` / 已完成时 `implementer asked`）+ 标题（`goal` 首行）：
+统一使用 `StoryBlock` 外壳（顶层独立渲染，带 `parent` 的卡在根 R 的 Thread 中，顶层父项只放图标），顶行左侧显示发起角色（`askerOf`，按 `it.by || it.parent` 解析：`implementer asks you` / 已完成时 `implementer asked`）+ 标题（`input_prompt` 首个非空行）：
 
 #### 状态 A1：未回答（`open`）且带表单（`hasCard(item)`）—— 内联渲染 `HumanCard`
 
@@ -115,9 +117,9 @@ Nov 21, 2026
 ```text
 [I] implementer  asks you  10:05 PM
     Should we drop legacy TASK_SETTINGS migration?
-    Target / extra context from payload (only if distinct from title)…
+    Additional instruction text…
 ```
-- 若 `goal` 有正文说明，在 `.msg-thread-preview` 展示首段摘要；点击整行进入 Subthread View 并聚焦底部 Composer 完成回复或结项（有回复时下方同位置显示 `.msg-replies`）。
+- 若 `input_prompt` 有正文说明，在 `.msg-thread-preview` 展示首段摘要；点击整行进入 Subthread View 并聚焦底部 Composer 完成回复或结项（有回复时下方同位置显示 `.msg-replies`）。
 
 #### 状态 B：已结项（`done`，已回答或 `declined`）—— 与普通工作项完全统一
 
@@ -136,15 +138,15 @@ Nov 21, 2026
 **[DONE]**
 
 - `lib/fields.js` 统一值格式化、空值、锁定判断与字段分类。`app/field-value.js` 的 `FieldValue` 分 `compact` 和 `full`；不解析 `tests` 计数，也不新增标签页。
-- `compact`：choice 按选项值上色（`pass`/`proceed` 绿、`fail` 粉、`rework`/`stop` 琥珀）；`changed_mind=yes` 琥珀、`no` 中性。`stance`/`decision` 只取首行，以 CSS 省略号截长；PR 为 chip。`findings` 是产出正文，在主线和 Deliverable 中完整展示富文本证据；值为 file 变体（`{type: 'file', value: 'refs/...'}`，见 work-item-forms.md §4 联合类型）时，各视图只显示可点击的文件链接，不展开全文。历史 turn 只读取自己的 REPORT.form，不能借用最新一轮的字段值。其他详细字段不在 Agent 主线或当前 Deliverable 内展开。
+- `compact`：choice 按选项值上色（`pass`/`proceed` 绿、`fail` 粉、`rework`/`stop` 琥珀）；`changed_mind=yes` 琥珀、`no` 中性。`stance`/`decision` 只取首行，以 CSS 省略号截长；PR 为 chip。`findings` 是产出正文，在主线和 Deliverable 中完整展示富文本证据；值为 file 变体（`{type: 'file', value: 'refs/...'}`，见 work-item-forms.md §4 联合类型）时，各视图只显示可点击的文件链接，不展开全文。历史 turn 只读取自己的 REPORT.form，不能借用最新一轮的字段值。其他详细字段在子页完整呈现。
 - `CompactFields` 的 `.msg-outcomes` 位于正文后的尾部：无底色、无边框、小号常规字重，语义色与淡色文字混合；主线、Deliverable 和历史 turn 一致。右栏 `FieldValue mode=full` 保持原有完整值和 choice 样式。
 - implementer/reviewer 的默认模板包含可选 `test_stats: text`；模型填写一行真实测试结果与观测计数，未运行时说明原因。主线与 Deliverable 尾部优先显示 `test_stats`；缺失时只展示 `tests` 首行原文预览，不推断或合成统计。完整 `tests` 保留在 Output；不改写旧项或 REPORT 记录，也不要求旧报告回填 stats。绑定默认模板的项随模板展开新可选字段，自定义 `form.fields` 不自动添加。reviewer 的 `tests` 也可选，记录已核实的上游测试证据。
-- 右栏 Timeline 已有的 Input/Output 卡片追加 `kind: field` 行：字段名 + 首行预览，空字段无行。锁定字段属于 Input，非锁定字段属于 Output，但 `findings`、`recommendation`、`scope` 不在 Output 显示（选中项和主线汇总一致），Input 与主线结论展示不变；文件、prompt、upstream 与 Diff 行保留既有打开行为。
+- 右栏按 Input Prompt、Input Form、Output Form 分区，空区块隐藏。输入区提供指令、提示词快照、引用、依赖和锁定值。输出区展示本轮全部已填写字段，包括正文与状态字段，并保留文件与 Diff 入口。
 - 点击字段行在面板内展开全文：text 使用 `renderRich`，choice 保留语义 chip，ref 复用既有引用和文件预览组件。字段行不触发文件打开；只有展开的文件链接触发它。
 - 支持同时展开多个字段，状态用 `expand` 的 `field:<task>:<item>:<name>` 键保存；切换主线/子页或刷新时不串项。主线右栏汇集各项输出字段并标注来源，选中工作项时只显示该项字段。
 - 主线点击右栏 Timeline 的工作项行只选中、高亮并滚动定位该项，右栏切换到该项的 Input/Output，URL 仍为主线。子项在主线没有独立消息时定位其可见父项，详情仍属于选中的子项。已在子页时点击 Timeline 行打开该项所在的 Thread（子项则定位并闪烁它的卡）；消息标题与回复入口保持显式进入子页的行为。
 - 选中项的 `tests` 详情默认展开，完整显示命令、结果与无法运行的原因；主线未选中项时默认折叠。用户显式展开/折叠的保存状态优先于默认值；旧报告缺少字段 schema 时仍显示其保存的 `tests` 值。
-- 开放 `HumanCard` 和已提交 `HumanAnswers` 的内容及交互不变。运行头像保持 `--hue` 角色色，减少动态效果时禁用 halo 动画但保留静态环；亮暗主题共用现有 token。
+- 开放 `HumanCard` 和已提交 `OutputForm` 的内容及交互不变。运行头像保持 `--hue` 角色色，减少动态效果时禁用 halo 动画但保留静态环；亮暗主题共用现有 token。
 
 ---
 
@@ -180,9 +182,9 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 
 **[DONE]**
 
-- 无底色的 `.msg` 行：角色头像、角色名（`role: null` 根改用容器标识，见 §4.6）、建项时间、分组标签、淡色声明行（`after …`、`template …`）、主行与 Goal/Constraints/非文件 Refs。长目标在完成后默认折叠。
+- 无底色的 `.msg` 行：角色头像、角色名（`role: null` 根改用容器标识，见 §4.6）、建项时间、分组标签、淡色声明行（`after …`、`template …`）、主行、完整 Markdown 指令、锁定输入和引用。已在标题出现的首行只展示一次。长指令在完成后默认折叠。
 - R 尚无任何产出卡时，等待状态（`Waiting for…` / `Staged…` / `Dropped`）留在主楼内。
-- `role: null` 根：有结论时主行是最新子步结论、标题退为头部标签；主楼是 Brief + `ThreadOutcome`（其余 points 与汇总 Diff），没有自己的产出卡。
+- `role: null` 根：有结论时主行是最新子步结论、标题退为头部标签；主楼展示输入和 `ThreadOutcome`（其余 points 与汇总 Diff），没有自己的产出卡。
 
 ### 4.2 卡片流（`branchThread(task, R)`）
 
@@ -233,7 +235,7 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 | Input 其余行 | `after`、refs、锁定字段：item 的当前值（没有按轮快照） |
 | Output 字段与文件 | 该轮自己的 `REPORT.form` 与记录文件，不借用最新轮；运行中的轮次为空 |
 | Output（回复 / 问题卡） | 答案记录携带的字段与文件 |
-| Diff | 本轮写了 `turn_diff_ref`（`turn_files` 非 0）就打开它；否则打开 item 的 diff 并标注 `cumulative`（累计）；回复、问题、记录卡没有 |
+| Diff | 本轮写了 `turn_diff_ref`（`turn_files` 非 0）就打开它；否则不显示单轮 Diff。累计 Diff 从 Item 汇总和 Changes 打开 |
 
 - 限制：连续轮次的 `diff_ref` 是累计且同一文件被覆盖，所以这类轮次没有单轮 diff。
 

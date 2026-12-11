@@ -619,7 +619,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   await tick();
   const secs = [...rt.querySelectorAll('.rt-sec')].map(e => e.textContent.replace(/\s+/g, ' ').trim());
   assert.equal(secs.length, 1);
-  assert.match(secs[0], /^Output\s*1$/);
+  assert.match(secs[0], /^Output Form\s*1$/);
   assert.equal(rt.querySelectorAll('.rt-art').length, 1, 'only this item artifacts shown');
   assert.ok(!/Other task artifacts/.test(rt.textContent));
   // nothing of its own: card is hidden

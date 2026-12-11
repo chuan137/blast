@@ -418,13 +418,8 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         person = plain.on_person(key)
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         output = project_output(rec, git.get(key), bool(fit.get("declined")))
-        # Keep the existing web client readable until the shared components ship.
-        io = _form_view(it, fit, templates)
-        legacy = {"fields": io["input_form"]["fields"] + io["output_form"]["fields"],
-                  "values": dict(fit.get("form_values") or {})} if io["has_form"] else None
-        out.append({"key": key, "title": it.title, "goal": it.input_prompt, "constraints": [],
-                    "form": legacy, "headline": it.title, "input_prompt": it.input_prompt,
-                    "output": output, **io,
+        out.append({"key": key, "headline": it.title, "input_prompt": it.input_prompt,
+                    "output": output, **_form_view(it, fit, templates),
                     "refs": [dict(r) for r in it.refs], **({"why": dict(it.why)} if it.why else {}),
                     "role": it.role, "model": it.model, "after": list(it.after),
                     "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "by": it.by, "under": it.under,

@@ -5,6 +5,7 @@
 //   (inputContext), outputs (outputContext), artifacts (fallback when outputs is omitted),
 //   taskId, openKey, summary (timelineSummary), onOpen(key), onOpenFile(path), onOpenDiff(itemKey) }
 import { html } from './html.js';
+import { renderRich } from './lib/text.js';
 import { Icon } from './icons.js';
 import { expand } from './store.js';
 import { FieldValue } from './field-value.js';
@@ -101,9 +102,13 @@ function FieldRow({ row, taskId, openKey, onOpenFile }) {
   </div>`;
 }
 
-function inputRows(list, onOpen, onOpenFile, scope) {
-  return html`<div class="rt-sec"><span>Input</span><span>${list.length}</span></div>
+function inputRows(list, onOpen, onOpenFile, scope, title) {
+  return html`<div class="rt-sec"><span>${title}</span><span>${list.length}</span></div>
     <div class="rt-arts rt-ctx">${list.map((c) => {
+      if (c.kind === 'instruction') return html`<details class="rt-instruction">
+        <summary class="truncate">${c.text.trim().split('\n')[0]}</summary>
+        <div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: renderRich(c.text) }}></div></details>`;
+      if (c.ref) return html`<${RefChip} key=${c.ref.type + ':' + c.ref.value} r=${c.ref} />`;
       if (c.kind === 'field') return html`<${FieldRow} key=${'field:' + c.item + ':' + c.name} row=${c} ...${scope} onOpenFile=${onOpenFile} />`;
       if (c.kind === 'after') {
         return html`<button type="button" key=${'after:' + c.key} class="rt-art is-after" title=${'Upstream item: ' + c.label}
@@ -119,7 +124,7 @@ function inputRows(list, onOpen, onOpenFile, scope) {
 }
 
 function outputRows(list, onOpenFile, onOpenDiff, scope) {
-  return html`<div class="rt-sec"><span>Output</span><span>${list.length}</span></div>
+  return html`<div class="rt-sec"><span>${scope.openKey ? 'Output Form' : 'Output'}</span><span>${list.length}</span></div>
     <div class="rt-arts rt-out">${list.map((o) => {
       if (o.kind === 'field') return html`<${FieldRow} key=${'field:' + o.item + ':' + o.name} row=${o} ...${scope} onOpenFile=${onOpenFile} />`;
       if (o.kind === 'diff') {   // path: one run's own diff file; else the item's (or task's) diff in Changes
@@ -149,10 +154,13 @@ function fallbackOutputs(artifacts, openKey) {
 }
 
 function ioCard(context, outList, onOpen, onOpenFile, onOpenDiff, scope) {
-  const inList = context || [];
-  if (!inList.length && !outList.length) return null;
+  const prompt = c => c.kind === 'instruction' || c.kind === 'prompt';
+  const prompts = (context || []).filter(prompt);
+  const inList = (context || []).filter(c => !prompt(c));
+  if (!inList.length && !outList.length && !prompts.length) return null;
   return html`<section class="rt-io-card">
-    ${inList.length ? html`<div class="rt-io-part">${inputRows(inList, onOpen, onOpenFile, scope)}</div>` : null}
+    ${prompts.length ? html`<div class="rt-io-part">${inputRows(prompts, onOpen, onOpenFile, scope, 'Input Prompt')}</div>` : null}
+    ${inList.length ? html`<div class="rt-io-part">${inputRows(inList, onOpen, onOpenFile, scope, scope.openKey ? 'Input Form' : 'Input')}</div>` : null}
     ${outList.length ? html`<div class="rt-io-part">${outputRows(outList, onOpenFile, onOpenDiff, scope)}</div>` : null}
   </section>`;
 }

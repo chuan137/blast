@@ -213,7 +213,7 @@ export function stepSource(items, source, dir) {
 const sourceTitle = (items, src) => {
   if (!src) return 'Task total';
   const it = (items || []).find((i) => i.item === src);
-  return (it && (it.title || it.item)) || src;
+  return (it && (it.headline || it.title || it.item)) || src;
 };
 
 
@@ -254,7 +254,7 @@ export function DvSub({ steps, source, files, cur, data, wrap, allOpen, menu, on
       <span class="sub-pick-t">${sourceTitle(steps, source)}</span>${ico(null, ...I.chev)}
       <select aria-label="Diff source" value=${source || ''} onChange=${(e) => onPick(e.target.value)}>
         <option value="" selected=${!source}>Task total</option>
-        ${steps.map((i) => html`<option key=${i.item} value=${i.item} selected=${source === i.item}>${i.title || i.item}  +${i.added} −${i.deleted}</option>`)}
+        ${steps.map((i) => html`<option key=${i.item} value=${i.item} selected=${source === i.item}>${i.headline || i.title || i.item}  +${i.added} −${i.deleted}</option>`)}
       </select>
     </label>
     ${steps.length ? html`

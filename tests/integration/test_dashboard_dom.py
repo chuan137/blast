@@ -363,7 +363,7 @@ def result_state():
             if it["key"] == "impl":
                 it["git"] = recs[[r.get("id") for r in recs].index("t_close#11")]["data"]["git"]
             if it["key"] in forms:
-                it["form"] = {"fields": (it.get("form") or {}).get("fields") or [], "values": forms[it["key"]]}
+                it["output_form"]["values"] = forms[it["key"]]
     return state
 
 

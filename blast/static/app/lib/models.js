@@ -1,11 +1,12 @@
 // Thread model builders: turn board data into the plain models the stream components draw.
 // Pure apart from `fileModel`, which the page owns (it knows the open project) and injects.
 
+import { itemHeadline, itemIO } from './item-io.js';
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
 import { OUTCOME_ICON, fmtSpan, turnOfEntry, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
-import { formShowVal, formTone, isEmpty, isFileValue, isShort, isHumanInputField, resultRows, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
+import { formShowVal, formTone, isShort, generatedSummary, resultRows, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
 import { hasCard, cardOpen } from './cards.js';
 import { LEGACY_RESULT_FIELD } from './legacy-fields.js';
 import { isDirector, directorOf, verdictField } from './fleet.js';
@@ -81,7 +82,6 @@ export function renderPlanTail(task, inConv) {
 // rendered inline as a tiny icon right before the `↳` output text on the main timeline. null when none.
 export { formShowVal, formTone };
 export function storyOutcome(it) {
-  if (!it.form) return null;
   var rows = fieldRows(it);
   for (var i = 0; i < rows.length; i++) {
     var s = formShowVal(rows[i].value);
@@ -104,7 +104,7 @@ function prependOutcome(html, out) {
 // The icons of a block's branch questions
 function askRefs(b) {
   return (b.asks || []).map(function(a) {
-    return { key: a.it.key, parent: a.it.parent, state: a.state, title: a.it.title || a.it.key };
+    return { key: a.it.key, parent: a.it.parent, state: a.state, title: itemHeadline(a.it) };
   });
 }
 
@@ -178,7 +178,7 @@ export function renderStoryBlock(task, b) {
     body = '';   // discussing in thread: hide the form card while the agent answers
   } else if (question && !card) {
     // an open question without a form: its goal (the title is already the headline)
-    var goal = String(it.goal || '').trim();
+    var goal = String(it.input_prompt ? it.input_prompt.trim().split('\n').slice(1).join('\n') : it.goal || '').trim();
     body = goal ? head(goal) : '';
   } else if (st === 'you' && it.question) {
     body = '<span class="msg-asks"><b>Asks:</b> ' + head(it.question) + '</span>';
@@ -236,7 +236,8 @@ export function renderStoryBlock(task, b) {
   } else if (!question) {
     said = st === 'done' && rep ? rep.summary : st === 'blocked' && blk ? blk.summary : null;
   }
-  var name = it.title || it.key, label = null, titleHtml = '', mainLine = name;
+  if (!said && !question && !root && (st === 'done' || st === 'blocked')) said = it.output;
+  var name = itemHeadline(it), label = null, titleHtml = '', mainLine = name;
   var concl = said ? headline(said) : null;
   if (concl && concl.title) {
     mainLine = concl.title;
@@ -248,7 +249,10 @@ export function renderStoryBlock(task, b) {
   var fields = compact && (st === 'done' || rep) ? outputRows.filter(function(r) { return isCompactField(r.f); }) : [];
   var bodyFields = !question && (st === 'done' || rep) ? outputRows.filter(function(r) { return isBodyField(r.f); }) : [];
   if (outcome && body && !compact && !titleHtml) body = prependOutcome(body, outcome);
-  var qa = question && st === 'done' ? humanAnswerParts(it, rep) : null;
+  var { inputForm, refs } = itemIO(it);
+  var answers = question && st === 'done' ? outputRows.filter(r => it.output_form || r.f.fill === 'output') : [];
+  var declined = question && !!(it.output?.declined || it.declined || rep?.declined);
+  var generated = question && st === 'done' && generatedSummary(answers, summaryTitle(rep?.summary) || it.output?.title || it.result, declined);
   var dropDrop = question && it.state === 'dropped' ? B.personDrop(task, it.key) : null;
   var dropped = dropDrop ? { reason: String(summaryTitle(dropDrop.summary) || '').trim() } : null;
   var processing = commentBusy ? ((asker && asker.role) || 'agent') + ' replying…' : '';
@@ -271,8 +275,8 @@ export function renderStoryBlock(task, b) {
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
       verb: st === 'done' || dropped ? 'asked' : 'asks you' } : null,
     tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
-    meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: qa && qa.autoSummary ? '' : body, answer: answer,
-    qaAnswers: qa ? qa.answers : null, declined: !!(qa && qa.declined), dropped: dropped, processing: processing,
+    meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: generated ? '' : body, answer: answer,
+    io: { headline: name, inputForm, refs }, answers: answers, declined: declined, dropped: dropped, processing: processing,
     actions: actionsModel,
     diff: root ? threadDiff(it) : it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
@@ -391,7 +395,7 @@ function reviewChip(task) {
     .sort(function(a, b) { return (at[a.key] || 0) - (at[b.key] || 0); }).pop();
   if (!rv) return null;
   var res = coreResult(rv), tone = formTone(res.f, res.v);
-  return { kind: 'review', label: 'review: ' + res.v, cls: tone ? 'is-' + tone : '', tip: rv.title || rv.key };
+  return { kind: 'review', label: 'review: ' + res.v, cls: tone ? 'is-' + tone : '', tip: itemHeadline(rv) };
 }
 
 // The parts around the Result's summary. own: the closing record's files (its handoff); status: how it closed.
@@ -428,34 +432,6 @@ export function resultParts(task, total, own, status) {
 function pointsHtml(pts) {
   return pts.length ? renderRich(pts.map(function(p) { return p.charAt(0) === '>' ? p : '- ' + p; }).join('\n')) : '';
 }
-// Structured person-filled answers (or declined status) on a settled `role: human` card, plus whether `rep.summary` was auto-built.
-export function humanAnswerParts(it, rep) {
-  if (!it || it.role !== 'human') return null;
-  if (it.declined || (rep && rep.declined)) {
-    var decTitle = rep ? String(summaryTitle(rep.summary) || '').trim() : String(it.result || '').trim();
-    var autoDec = !decTitle || /^declined(\s+to\s+answer)?\.?$/i.test(decTitle);
-    return { answers: [], declined: true, autoSummary: autoDec };
-  }
-  if (!it.form || !it.form.values) return null;
-  var vals = it.form.values, fields = it.form.fields || [], byName = {};
-  fields.forEach(function(f) { byName[f.name] = f; });
-  var answers = [];
-  fields.forEach(function(f) {
-    if (!isHumanInputField(f)) return;
-    var v = vals[f.name];
-    if (isEmpty(v)) return;
-    answers.push({ name: f.name, label: f.label || f.name, value: formShowVal(v), ...(isFileValue(v) ? { file: v } : {}) });
-  });
-  if (!answers.length) return null;
-  var rawTitle = rep ? String(summaryTitle(rep.summary) || '').trim() : '';
-  var firstAuto = answers[0].name + ': ' + answers[0].value;
-  var autoSingle = rawTitle === firstAuto || (answers.length === 1 && rawTitle === answers[0].value);
-  var autoJoined = answers.map(function(a) { return a.name + ': ' + a.value; }).join(' · ');
-  var autoLegacy = answers.map(function(a) { return a.name + ': ' + a.value; }).join('; ');
-  var autoSummary = !rawTitle || autoSingle || rawTitle === autoJoined || rawTitle === autoLegacy;
-  return { answers: answers, autoSummary: autoSummary };
-}
-
 // Whether the changes card shows: while nothing runs, a live worktree (dirty or unmerged commits, with files: a closed or merged task edited again, a paused task),
 // or without one the merge / commit the task ended in (kept for good, closed or not).
 export function showChangesCard(task, total) {
@@ -640,7 +616,7 @@ export function itemActionsModel(task, it) {
 export function renderQuietRow(task, e) {
   var what;
   if (e.action === 'DROP') {
-    what = 'dropped ' + (e.keys || []).map(function(k) { var i = itemByKey(task, k); return '<b>' + escapeHtml(i ? i.title || k : k) + '</b>'; }).join(', ');
+    what = 'dropped ' + (e.keys || []).map(function(k) { var i = itemByKey(task, k); return '<b>' + escapeHtml(i ? itemHeadline(i) : k) + '</b>'; }).join(', ');
   }
   var reason = summaryText(e.summary);
   return eventRow({

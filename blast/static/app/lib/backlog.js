@@ -1,5 +1,6 @@
 // Backlog view rules, pure: which column a task sits in, what its card shows, which tag change a drop sends.
 // Columns idea/design/ready go by the maturity tag; running/waiting/done go by task state and win over tags.
+import { itemHeadline } from './item-io.js';
 import { ROLE_HUE } from './models.js';
 
 export const BACKLOG_COLUMNS = [
@@ -98,7 +99,7 @@ export function tagFilterTasks(tasks, tag) {
 
 function itemTitle(task, key) {
   const it = (task.items || []).find((i) => i.key === key);
-  return it ? (it.title || key) : (key || '');
+  return it ? itemHeadline(it) : (key || '');
 }
 
 // A running task: who works on which item, since when, and how far its items are
