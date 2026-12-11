@@ -317,7 +317,10 @@ def _roll_up_threads(items: List[Dict[str, Any]], entries: List[Dict[str, Any]],
         if it.get("role"):
             continue
         desc = below(it["key"])
-        it["thread_git"] = task_total({c["key"]: c["git"] for c in desc if c.get("git")})
+        # an item's ``git`` lists its files as records; ``task_total`` takes paths
+        it["thread_git"] = task_total({c["key"]: {**c["git"], "files": [
+            f.get("path") if isinstance(f, dict) else f for f in c["git"].get("files") or []]}
+            for c in desc if c.get("git")})
         found = [(reported.get(c["key"], -1), _core_result(c, stored)) for c in desc if c.get("state") == "done"]
         found = sorted((x for x in found if x[1]), key=lambda x: x[0])
         it["thread_verdict"], it["thread_verdict_field"] = found[-1][1] if found else (None, None)
