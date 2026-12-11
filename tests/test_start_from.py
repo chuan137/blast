@@ -6,7 +6,7 @@ import pytest
 
 from blast.agents import runner as agent_runner
 from blast.agents.runner import RoleSpec, RunAssignment
-from blast.core.items import HUMAN_ROLE, Item, RoleTraits, folded, item_work, items_of
+from blast.core.items import HUMAN_ROLE, Item, RoleTraits, folded, item_work, items_of, start_sources
 from blast.core.projects import add_root
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 from test_server import _api, _task_server
@@ -33,7 +33,7 @@ def _start(board, key):
     e, home, cwd = board
     t = _task(e)
     item = items_of(t["entries"])[key]
-    spec = RoleSpec(name=item.role, author=f"claude-{item.role}", timeout=30.0, warm_start=False,
+    spec = RoleSpec(name=item.role, author=f"claude-{item.role}", timeout=30.0, directs=ROLES[item.role].directs,
                     command=lambda ctx: [sys.executable, "-c", "print('{}')"])
     agent_runner.run(home, TEST_PROJECT, RunAssignment(task="t1", cwd=cwd, work=item_work(item, t), item=key), spec)
     return [r for r in _task(e)["entries"] if r.get("action") == "AGENT_STARTED" and r.get("item") == key][-1]["work"]
@@ -52,25 +52,56 @@ def _ask(e, key, card, author):
 def test_a_message_that_starts_a_run_is_its_source(board):
     e = board[0]
     first = e.message_planner("t1", "Plan it.")
-    work = _start(board, "planner")
-    assert work["from"] == [first] and "reply" not in work  # the first turn: no reply turn, still an attempt
-    assert folded(_task(e))["planner"]["attempts"] == 1
+    work = _start(board, "planner@1")
+    assert work["from"] == [first] and "reply" not in work
+    e.report_item("t1", "planner@1", "Done.", roles=ROLES)
     again = e.message_planner("t1", "And more.")
-    work = _start(board, "planner")
-    assert work["from"] == [again] and work["reply"] == again
-    assert folded(_task(e))["planner"]["attempts"] == 1
+    work = _start(board, "planner@2")
+    assert work["from"] == [again] and "reply" not in work
+    assert all(folded(_task(e))[f"planner@{n}"]["attempts"] == 1 for n in (1, 2))
+    starts = [r for r in _task(e)["entries"] if r["action"] == "AGENT_STARTED"]
+    assert [s["resumed"] for s in starts] == [False, True]
+    assert starts[0]["session_id"] == starts[1]["session_id"]
 
 
-def test_queued_messages_are_all_sources_in_order(board):
+def test_queued_messages_have_one_source_per_turn(board):
     e = board[0]
     e.message_planner("t1", "Plan it.")
-    run = _claim(board, "planner", "planner")
-    ids = [e.message_planner("t1", f"m{i}") for i in range(7)]  # more than the prompt's earlier replies
+    run = _claim(board, "planner@1", "planner")
+    ids = [e.message_planner("t1", f"m{i}") for i in range(7)]
+    e.report_item("t1", "planner@1", "Done.", roles=ROLES)
     e.finish_run("t1", run["id"], "ok", session_id="s")
-    dead = _claim(board, "planner", "planner")  # a run that saw nothing
-    e.finish_run("t1", dead["id"], "abandoned", session_id="s")
-    work = _start(board, "planner")
-    assert work["from"] == ids and work["reply"] == ids[-1]
+    for n, rid in enumerate(ids, 2):
+        key = f"planner@{n}"
+        work = _start(board, key)
+        assert work["from"] == [rid] and "reply" not in work
+        e.report_item("t1", key, "Done.", roles=ROLES)
+
+
+def test_legacy_queued_replies_remain_sources_after_a_dead_run():
+    ids = [f"t1.{i}" for i in range(3, 10)]
+    entries = [{"action": "HUMAN_REPLY", "item": "planner", "id": rid} for rid in ids]
+    entries += [{"action": "AGENT_STARTED", "item": "planner", "id": "run"},
+                {"action": "AGENT_FINISHED", "started": "run", "outcome": "abandoned"},
+                {"action": "HUMAN_REPLY", "item": "planner", "id": "last"}]
+    assert start_sources({"entries": entries}, "planner", reply="last") == ids + ["last"]
+
+
+def test_new_message_while_waiting_does_not_redirect_a_late_answer(board):
+    e = board[0]
+    e.message_planner("t1", "Plan it.")
+    run = _claim(board, "planner@1", "planner")
+    _ask(e, "planner@1", "q", "claude-planner")
+    e.finish_run("t1", run["id"], "ok", session_id="original")
+    rid = e.message_planner("t1", "Independent question.", fresh=True)
+    assert _start(board, "planner@2")["from"] == [rid]
+    e.report_item("t1", "planner@2", "Answered.", roles=ROLES)
+    answer = e.report_item("t1", "q", "yes", roles=ROLES, author="human")
+    work = _start(board, "planner@1")
+    assert work["from"] == [answer] and work["yielded"] == ["q"]
+    _, second, continuation = [r for r in _task(e)["entries"] if r["action"] == "AGENT_STARTED"]
+    assert not second["resumed"] and second["session_id"] != "original"
+    assert continuation["resumed"] and continuation["session_id"] == "original"
 
 
 def test_a_resume_names_only_the_answer_of_its_own_yield(board):
@@ -78,11 +109,11 @@ def test_a_resume_names_only_the_answer_of_its_own_yield(board):
     e.message_planner("t1", "Plan it.")
     answers = []
     for card in ("q1", "q2"):
-        run = _claim(board, "planner", "planner")
-        _ask(e, "planner", card, "claude-planner")
+        run = _claim(board, "planner@1", "planner")
+        _ask(e, "planner@1", card, "claude-planner")
         e.finish_run("t1", run["id"], "ok", session_id="s")
         answers.append(e.report_item("t1", card, "yes", roles=ROLES, author="human"))
-        work = _start(board, "planner")
+        work = _start(board, "planner@1")
         assert work["from"] == [answers[-1]], card
     assert work["yielded"] == ["q1", "q2"]
 
@@ -102,7 +133,7 @@ def test_a_workers_ask_names_the_record_that_settled_it(board, how):
 def test_a_run_no_person_triggered_has_no_source(board):
     e = board[0]
     e.wake_director("t1", "planner", {"kind": "stuck", "basis_id": "t1.1"})
-    assert "from" not in _start(board, "planner")
+    assert "from" not in _start(board, "planner@1")
     e.add_items("t1", [Item("work", "work", "explorer")], roles=ROLES)
     assert "from" not in _start(board, "work")
 
@@ -113,8 +144,8 @@ def test_reply_to_is_written_only_when_given(board):
     second = e.message_planner("t1", "Yes.", reply_to=first)
     third = e.reply_task("t1", "Also.", item="planner", reply_to=second)
     got = {r["id"]: r for r in _task(e)["entries"]}
-    assert "reply_to" not in got[first]
-    assert got[second]["reply_to"] == first and got[third]["reply_to"] == second
+    assert "reply_to" not in got[first]["why"]
+    assert got[second]["why"]["reply_to"] == first and got[third]["why"]["reply_to"] == second
 
 
 def test_the_message_and_reply_apis_take_reply_to(start_server, tmp_path):
@@ -127,4 +158,4 @@ def test_the_message_and_reply_apis_take_reply_to(start_server, tmp_path):
         ids.append(res["id"])
         assert _api(srv, path, {"task": "t1", "reply_to": 3, **body})[0] == 400, path
     got = {r["id"]: r for r in eng.get_blackboard_state()["tasks"]["t1"]["entries"]}
-    assert "reply_to" not in got[first["id"]] and [got[i]["reply_to"] for i in ids] == [first["id"]] * 2
+    assert "reply_to" not in got[first["id"]]["why"] and [got[i]["why"]["reply_to"] for i in ids] == [first["id"]] * 2

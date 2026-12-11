@@ -12,7 +12,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..core import BlastEngine
-from ..core.items import is_comment_run
+from ..core.items import director_keys, is_comment_run
 from ..core.runs import Run, pair_runs
 from . import proxycost
 from .runtimes import runtime_for
@@ -81,9 +81,35 @@ def running_keys(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
             if isinstance(r["started"].get("item"), str)}
 
 
+def _director_history(entries: Sequence[Dict[str, Any]], role: str, item: str) -> Tuple[Set[str], int]:
+    """Earlier turns eligible for inheritance, bounded by the last fresh instruction.
+
+    Filter by declaration as well as start: an old human card can resume its own
+    session after the boundary without reintroducing that session to new turns.
+    """
+    keys = director_keys(entries, role)
+    if item not in keys:
+        return set(), 0
+    eligible: Set[str] = set()
+    since = 0
+    for i, rec in enumerate(entries):
+        if rec.get("action") == "ITEM" and rec.get("key") in keys and not rec.get("revises"):
+            if (rec.get("why") or {}).get("fresh"):
+                eligible.clear()
+                since = i
+            if rec["key"] == item:
+                break
+            eligible.add(rec["key"])
+        elif (rec.get("action") == "HUMAN_REPLY" and rec.get("item") in keys
+              and rec.get("fresh") and not rec.get("open")):
+            eligible = {rec["item"]}
+            since = i
+    return eligible, since
+
+
 def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str], *,
                  max_age: Optional[float] = None, model: Optional[str] = None,
-                 item: Optional[str] = None, failed: bool = False,
+                 item: Optional[str] = None, failed: bool = False, director: bool = False,
                  now: Optional[float] = None, runtime: Optional[str] = None) -> Optional[Tuple[str, int]]:
     """(session_id, runs in that session) to resume for ``role`` in ``cwd``, or None.
 
@@ -99,30 +125,37 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
     resume only a session of this runtime (``run_runtime``): a Claude session is never resumed on
     Codex, nor the other way round; a latest run on another runtime means a fresh session.
 
+    With ``director``, retries get their own session. For an item's first run, search
+    earlier top-level turns of that role for the latest compatible successful session.
+
     Comment turns (``work.kind == "comment"``) are passed over: they answer a person in a session
     they resume (the item's own when they resumed it), and a failed or fresh one must not make the
     role's or the item's next run start fresh or resume another session.
     """
     runs = pair_runs(entries)
+    inherit = director and item is not None and not any(
+        r["started"].get("item") == item and not is_comment_run(r["started"]) for r in runs)
+    eligible, since = _director_history(entries, role, item) if inherit and item else (set(), 0)
+    seen: Set[str] = set()
     for run in reversed(runs):
-        s, f = run["started"], run["finished"]
-        if s.get("role") != role or s.get("cwd") != cwd or (item is not None and s.get("item") != item):
+        s, f = run["started"], run["finished"] or {}
+        if s.get("role") != role or s.get("cwd") != cwd or is_comment_run(s):
             continue
-        if is_comment_run(s):
-            continue
-        if not failed and (f is None or f.get("outcome") != "ok"):
-            return None
-        f = f or {}
-        if max_age is not None:
-            finished_at = f.get("timestamp")
-            if not isinstance(finished_at, (int, float)) or (time.time() if now is None else now) - finished_at > max_age:
-                return None
-        if model is not None and s.get("model") != model:
-            return None
-        if runtime is not None and run_runtime(s) != runtime:
-            return None
         sid = f.get("session_id") or s.get("session_id")
-        if not sid:
+        if inherit:
+            if run["start_idx"] < since or s.get("item") not in eligible or not sid or sid in seen:
+                continue
+            seen.add(sid)
+        elif item is not None and s.get("item") != item:
+            continue
+        finished_at = f.get("timestamp")
+        if (not sid or ((inherit or not failed) and f.get("outcome") != "ok")
+                or (max_age is not None and (not isinstance(finished_at, (int, float))
+                    or (time.time() if now is None else now) - finished_at > max_age))
+                or (model is not None and s.get("model") != model)
+                or (runtime is not None and run_runtime(s) != runtime)):
+            if inherit:
+                continue
             return None
         rounds = sum(1 for r in runs
                      if sid in (r["started"].get("session_id"), (r["finished"] or {}).get("session_id")))

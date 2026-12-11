@@ -191,13 +191,13 @@ def test_worker_prompt_appends_the_retry_note_after_the_goal_and_reports(e):
 def test_planner_receives_manual_retry_guidance(e, reply, resume):
     e.declare_task(None, title="Recover the build", auto=True)
     e.wake_director("t1", PLANNER, {"kind": "start"})
-    e.block_item("t1", PLANNER, "missing build log")
+    e.block_item("t1", "planner@1", "missing build log")
     note = "Use the archived build log."
-    rid = e.retry_item("t1", PLANNER, author="human", prompt=note)
-    work = dict(_item_ctx(e, PLANNER, PLANNER).work)
+    rid = e.retry_item("t1", "planner@1", author="human", prompt=note)
+    work = dict(_item_ctx(e, "planner@1", PLANNER).work)
     if reply:
         work["reply"] = {"text": "Please continue.", "pending": True, "ran": True}
-    prompt = planner_prompt(ctx(work=work, item=PLANNER, resume=resume))
+    prompt = planner_prompt(ctx(work=work, item="planner@1", resume=resume))
     assert f"Guidance from a person on this retry (human, RETRY {rid})" in prompt
     assert prompt.count(note) == 1
     assert note in prompt.split("<retry_guidance>", 1)[1].split("</retry_guidance>", 1)[0]
@@ -293,7 +293,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
 def test_planner_system_prompt_states_the_enforced_limits():
     roles = {"explorer": RoleTraits(models=("haiku",), writes=False)}
     text = plan_rules(roles)
-    assert "at most 50 items per task and 10 planner items" in text
+    assert "at most 50 items per task excluding top-level director turns, 10 consecutive automatic wakes per director" in text
     assert "`explorer` (models: haiku; read-only)" in text and "`human`" not in text
     assert "Form `explorer@1`: findings*" in text
     assert "implementer" not in text and "stage" not in text
@@ -435,6 +435,17 @@ def test_item_hook_lets_a_blocked_or_dropped_item_stop(tmp_path, e, capsys):
     assert hook_stop(EXPLORER, io.StringIO("{}"), {**_env(tmp_path, "t1"), "BLAST_ITEM": "b"}) is None
     e.drop_items("t1", ["c"], "not needed")
     assert hook_stop(EXPLORER, io.StringIO("{}"), {**_env(tmp_path, "t1"), "BLAST_ITEM": "c"}) is None
+
+
+def test_planner_hook_distinguishes_a_message_from_a_final_turn(tmp_path, e):
+    e.declare_task(None, title="Chat", auto=True)
+    env = {**_env(tmp_path, "t1"), "BLAST_ITEM": "planner@1"}
+    e.message_planner("t1", "What changed?")
+    assert "summary-only REPORT" in json.loads(hook_stop(PLANNER, io.StringIO("{}"), env))["reason"]
+    e.report_item("t1", "planner@1", "Explained.", roles=ITEM_ROLES)
+    e.wake_director("t1", PLANNER, {"kind": "over_budget"}, final=True)
+    env["BLAST_ITEM"] = "planner@2"
+    assert "--close BUDGET_LIMITED" in json.loads(hook_stop(PLANNER, io.StringIO("{}"), env))["reason"]
 
 
 def test_planner_item_hook_is_the_same_rule(tmp_path, e):

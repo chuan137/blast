@@ -374,7 +374,8 @@ def _run(
 
         reply = work.get("reply") if assignment.item else None
         comment = is_comment(work) and reply is not None
-        turn = comment or bool(reply and reply.get("pending") and reply.get("ran"))
+        message = (work.get("why") or {}).get("kind") == "message"
+        turn = comment or bool(not message and reply and reply.get("pending") and reply.get("ran"))
         yielded = work.get("yielded") is not None and not comment
         handoff = work.get("handoff") is not None and not comment
         cannot_resume = None
@@ -388,11 +389,11 @@ def _run(
                 cannot_resume = (f"question {assignment.item}: the item that asked it ({by}) has no "
                                  f"session of {spec.name} in {cwd} to resume; reply with fresh to start a new session")
             resume = sess is not None
-        elif spec.directs and assignment.item and (turn or (spec.name == "planner" and not (yielded or handoff))):
-            # Replies, retries and autonomous wakes belong to the same director item's session.
+        elif spec.directs and assignment.item and (turn or not (yielded or handoff)):
+            # Continuations stay with their item. A new director turn may inherit an earlier session.
             sess = (None if fresh or not spec.warm_start
                     else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
-                                      max_age=spec.resume_within, runtime=rt.name,
+                                      director=not turn, max_age=spec.resume_within, runtime=rt.name,
                                       model=(assignment.model or spec.model) if spec.resume_within is not None else None))
             resume = sess is not None
         elif turn or yielded or handoff:  # a continuation (a reply turn, a resume after a yield or a delegation): the item's

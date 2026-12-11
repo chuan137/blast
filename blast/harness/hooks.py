@@ -88,6 +88,10 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
     if traits is not None and traits.directs:
         ends = ("`blast bb report --summary \"TITLE\" [--point \"...\"]` with `--items '[...]'`, `--retry KEY` or "
                 "`--close STATUS` (or `blast bb report --blocked \"...\"` if you cannot decide)")
+        if item.final or fit.get("final"):
+            ends = '`blast bb report --summary "TITLE" --close BUDGET_LIMITED`'
+        elif (item.why or {}).get("kind") == "message" or (fit.get("reply") and not fit.get("queued")):
+            ends += ". A summary-only REPORT is valid when answering a person"
     else:
         ends = ("the report below when its success criterion is met (the diff is recorded for you), or "
                 "`blast bb yield` (or `blast bb ask \"...\"` for a person) when the form needs other results first, or "

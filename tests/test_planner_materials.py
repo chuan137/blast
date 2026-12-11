@@ -136,16 +136,16 @@ def test_resume_reply_turn_adds_only_items_changed_since_last_start(e):
     _two(e)
     e.message_planner("t1", "Start.")
     rep(e, "audit", "Audit before the turn.")
-    s0 = e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner")
-    e.report_item("t1", "planner", "Filed.", roles=ROLES)
+    s0 = e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner@1")
+    e.report_item("t1", "planner@1", "Filed.", roles=ROLES)
     e.finish_run("t1", s0["id"], "ok")
     rep(e, "impl", "Swapped after.", )
     e.message_planner("t1", "Ready?")
     t = _state(e)
-    work = item_work(items_of(t["entries"])["planner"], t, read_ref=reader, task_id="t1")
-    work = RunAssignment(task="t1", cwd="/c", work=work, item="planner").work
+    work = item_work(items_of(t["entries"])["planner@2"], t, read_ref=reader, task_id="t1")
+    work = RunAssignment(task="t1", cwd="/c", work=work, item="planner@2").work
     ctx = RunContext(home=Path("/h"), project="p", task="t1", role="planner", author="a", cwd="/c", work=work,
-                     session_id="s", resume=True, item="planner")
+                     session_id="s", resume=True, item="planner@2")
     out = director_prompt(ctx)
     sec = out[out.index("<decision_materials"):out.index("</decision_materials>")]
     assert "Swapped after." in sec and "Audit before the turn." not in sec
@@ -153,16 +153,16 @@ def test_resume_reply_turn_adds_only_items_changed_since_last_start(e):
 
 def _materials(e):
     t = _state(e)
-    return item_work(items_of(t["entries"])["planner"], t, read_ref=reader, task_id="t1")
+    return item_work(items_of(t["entries"])["planner@2"], t, read_ref=reader, task_id="t1")
 
 
 def test_failed_planner_run_does_not_advance_the_changed_boundary(e):
     _two(e)
     e.message_planner("t1", "Start.")
-    s0 = e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner")
+    s0 = e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner@1")
     e.finish_run("t1", s0["id"], "ok")
     rep(e, "audit", "Audit missed by a failed turn.")
-    s1 = e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner")
+    s1 = e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner@1")
     e.finish_run("t1", s1["id"], "error")
     rep(e, "impl", "Swapped later.")
     e.message_planner("t1", "Ready?")
@@ -175,15 +175,15 @@ def test_failed_planner_run_does_not_advance_the_changed_boundary(e):
 def test_comment_run_does_not_advance_the_changed_boundary(e):
     _two(e)
     e.message_planner("t1", "Start.")
-    s0 = e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner")
+    s0 = e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner@1")
     e.finish_run("t1", s0["id"], "ok")
     rep(e, "audit", "Audit after the last real turn.")
     t = _state(e)
-    c = {"id": "t1#c1", "action": "AGENT_STARTED", "kind": "event", "item": "planner", "author": "a",
+    c = {"id": "t1#c1", "action": "AGENT_STARTED", "kind": "event", "item": "planner@1", "author": "a",
          "work": {"kind": "comment"}}
     f = {"id": "t1#c1f", "action": "AGENT_FINISHED", "kind": "event", "started": "t1#c1", "outcome": "ok"}
     t["entries"] = list(t["entries"]) + [c, f]
-    work = item_work(items_of(t["entries"])["planner"], t, read_ref=reader, task_id="t1")
+    work = item_work(items_of(t["entries"])["planner@1"], t, read_ref=reader, task_id="t1")
     assert work["changed"] == ["audit"]
 
 

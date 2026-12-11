@@ -209,8 +209,11 @@ def plan_rules(roles: Optional[Mapping[str, Any]] = None, *, fleet: Optional[Fle
         role_lines = ("- none: no worker role runs on this server, so an agent item would never start. "
                       "You can only close the task, or ask a person with `blast bb ask`.")
     out = (f"Item roles (* = required output field, [input] = input field):\n{role_lines}\n\n"
-           f"Limits: at most {ITEM_LIMITS.items} items per task and {ITEM_LIMITS.directors} planner items; "
-           f"one item with a writing role runs at a time.")
+           f"Limits: at most {ITEM_LIMITS.items} items per task excluding top-level director turns, "
+           f"{ITEM_LIMITS.directors} consecutive automatic wakes per director, "
+           "one item with a writing role runs at a time.\n"
+           "Answer only your assigned turn. If queued instructions prevent closing, report without closing "
+           "and wait for a new close request. A final budget turn still must close.")
     common = _shared_summary(shared, form_defaults)
     if common:
         out += f"\n\n{common}"

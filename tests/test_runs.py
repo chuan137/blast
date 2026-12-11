@@ -376,7 +376,7 @@ def test_planner_session_after_an_overnight_rate_limit(tmp_path, engine, project
     from blast.agents import runs
 
     tid = _task(engine)
-    engine.wake_director(tid, "planner", {"kind": "start"})
+    engine.add_items(tid, [Item("planner", "Plan", "planner")], roles=PLAN_ROLES, from_handler=True)
     cwd = str(project_root)
     started = engine.claim_run(tid, "planner", _launch(session_id="previous"), cwd=cwd,
                                item="planner", validate=lambda t: True, timeout=60, model="opus")
@@ -384,7 +384,7 @@ def test_planner_session_after_an_overnight_rate_limit(tmp_path, engine, project
     monkeypatch.setattr(runs, "time", SimpleNamespace(time=lambda: started["timestamp"] + 86400))
     work = {"kind": "item"}
     if reply:
-        rid = engine.message_planner(tid, "Continue.", fresh=fresh)
+        rid = "t44.legacy"  # historical HUMAN_REPLY targeting the singleton
         work["reply"] = {"reply": rid, "pending": True, "ran": True, "fresh": fresh}
     assignment = RunAssignment(task=tid, cwd=cwd, work=work, item="planner", model="opus")
     spec = replace(_spec("print('{}')"), name="planner", directs="planned", max_rounds_per_session=1)
@@ -392,6 +392,48 @@ def test_planner_session_after_an_overnight_rate_limit(tmp_path, engine, project
     assert result["outcome"] == "ok"
     assert result["resumed"] is (not fresh)
     assert (result["session_id"] == "previous") is (not fresh)
+
+
+@pytest.mark.parametrize("role", ["planner", "chair"])
+def test_director_session_respects_fresh_boundary_and_late_continuations(role):
+    entries = []
+
+    def declare(key, **why):
+        entries.append({"action": "ITEM", "key": key, "role": role, "why": why})
+
+    def ran(key, sid, outcome="ok", kind="item"):
+        rid = str(len(entries))
+        entries.extend([{"action": "AGENT_STARTED", "id": rid, "role": role, "item": key, "work": {"kind": kind},
+                         "cwd": "/repo", "model": "opus", "session_id": sid},
+                        {"action": "AGENT_FINISHED", "started": rid, "outcome": outcome, "timestamp": 10}])
+
+    def session(item, cwd="/repo", **options):
+        result = last_session(entries, role, cwd, item=item, director=True, failed=True, **options)
+        return result[0] if result else None
+
+    declare(role)  # legacy singleton
+    ran(role, "before")
+    entries.append({"action": "ITEM", "key": "guide", "role": role, "parent": "worker"})
+    ran("guide", "child")
+    ran(role, "comment-session", kind="comment")
+    declare("first", kind="message")
+    assert session("first", runtime="claude", max_age=5, model="opus", now=13) == "before"
+    assert session("first", runtime="codex") is None
+    assert session("first", model="sonnet") is None
+    assert session("first", max_age=5, now=16) is None
+    assert session("first", cwd="/moved") is None
+    ran("first", "before")
+    declare("reset", kind="message", fresh=True)
+    assert session("reset") is None
+    ran("reset", "new", outcome="error")
+    assert session("reset") == "new"  # retry
+    declare("follow", kind="message")
+    assert session("follow") is None  # failed fresh run cannot revive 'before'
+    ran("follow", "after")
+    ran("first", "before")  # late answer to the original human card
+    declare("wake", kind="drained")
+    assert session("wake") == "after"
+    assert session("first") == "before"
 
 
 def test_run_start_commit_failure_reaps_spawned_process(tmp_path, engine, project_root, monkeypatch):

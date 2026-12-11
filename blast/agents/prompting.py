@@ -306,6 +306,8 @@ def reply_lines(reply: Any, resumed: bool) -> List[str]:
         return []
     who = f" ({reply['author']})" if reply.get("author") else ""
     out: List[str] = []
+    if reply.get("side") == "close":
+        out.append("A person requested that you close this task.")
     if reply.get("earlier"):
         out.append("Earlier replies on this item" + (" since its last run:" if reply.get("ran") else ":"))
         out += _discussion(reply["earlier"], "") + [""]
@@ -492,19 +494,37 @@ def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[st
     blocks = _untrusted(("task_context", task_ctx))
     for tag, lines in middle:
         blocks += [xml_section(tag, lines, untrusted=True, **({"kind": kind} if tag == "wake_reason" else {}))]
+    if (work.get("why") or {}).get("kind") == "message":
+        # The instruction itself is already in input_prompt, including on a resumed session.
+        who = (reply or {}).get("author") or "a person"
+        person = [f"Message from {who} in input_prompt."] + expanded_lines((reply or {}).get("expanded"))
+    else:
+        person = reply_lines(reply, False) if reply else []
     blocks += _untrusted(("task_items", [l for l in item_lines if l]),
                          ("retry_guidance", retry_lines(work.get("retry_note"))),
-                         ("person_reply", reply_lines(reply, False) if reply else []),
+                         ("person_reply", person),
                          ("decision_materials", material_lines(work.get("materials"))))
+    if work.get("yielded") is not None:
+        blocks += _untrusted(("yield_return", yield_lines(work["yielded"], False, work.get("yield_info"))))
     return blocks + inputs + outputs
 
 
 def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapping[str, Any]) -> str:
     """A planner turn that answers a person's message (not an autonomous WAKE). Resumed, the session knows
     the task: the message and the items that reported since its last turn. Fresh: everything."""
-    me, yielded = ctx.item or work.get("item"), thaw(work.get("yielded"))
-    if ctx.resume and reply.get("ran"):
-        blocks = _continuation_blocks(work) or _untrusted(("person_reply", reply_lines(reply, True)))
+    me = ctx.item or work.get("item")
+    why = work.get("why") or {}
+    close = " A person requested that you close this task." if why.get("side") == "close" else ""
+    if ctx.resume and (reply.get("ran") or why.get("kind") == "message"):
+        blocks = _continuation_blocks(work)
+        if why.get("kind") == "message":
+            # A shared session must still be told which item owns this turn.
+            assignment = f"Answer this message as {ctx.role} on item `{me}`.{close}"
+            blocks.insert(0, xml_section("assignment", assignment, task=ctx.task, item=me, role=ctx.role, kind="message"))
+            blocks += _untrusted(("input_prompt", [work["input_prompt"]]),
+                                 ("references", expanded_lines(reply.get("expanded"))))
+        elif not blocks:
+            blocks = _untrusted(("person_reply", reply_lines(reply, True)))
         by_key = {it.get("key"): it for it in thaw(work.get("items") or []) if it.get("key") != me}
         delta = [by_key[k] for k in thaw(work.get("changed") or []) if k in by_key]
         return "\n\n".join(blocks + _untrusted(
@@ -513,10 +533,9 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
              + [total_line(work.get("total")) or ""] if delta else []),
             ("decision_materials", material_lines(work.get("materials")))))
     blocks = _director_blocks(ctx, work, reply=reply)
-    if yielded is not None:
-        blocks += _untrusted(("yield_return", yield_lines(yielded, False, work.get("yield_info"))))
+    required = _data("planner", "wake.yaml")["answer"] + close
     return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, role=ctx.role or me, kind="message",
-                                                         details="\n\n".join(blocks), required=_data("planner", "wake.yaml")["answer"])
+                                                         details="\n\n".join(blocks), required=required)
 
 
 def director_prompt(ctx: RunContext) -> str:
@@ -524,9 +543,9 @@ def director_prompt(ctx: RunContext) -> str:
     spend, and what its REPORT must contain."""
     work = ctx.work or {}
     reply = thaw(work.get("reply"))
-    if reply and reply.get("text") and reply.get("pending"):
-        return _director_reply_prompt(ctx, work, reply)
     why = thaw(work.get("why")) or {}
+    if why.get("kind") == "message" or (reply and reply.get("text") and reply.get("pending")):
+        return _director_reply_prompt(ctx, work, reply or {})
     kind: str = why.get("kind") or "start"
     final = bool(work.get("final")) or kind == "over_budget"
     data = _data("planner", "wake.yaml")

@@ -10,9 +10,9 @@ why:
 report:
   start: >-
     Plan the work as form items (`input_prompt`, `role`, `next`, `staged` where needed). End with one
-    REPORT: `blast bb report --summary "..." --items '[...]'`, or `--close RESOLVED|ABANDONED` if there is nothing to do.
+    REPORT: `blast bb report --summary "..." --items '[...]'`, or ask for confirmation before closing as RESOLVED.
   drained: >-
-    Judge the reports against the task's goal. End with one REPORT: `--close RESOLVED` when the goal is met, `--items`
+    Judge the reports against the task's goal. End with one REPORT: `--close RESOLVED` only with confirmation from a person on this turn, `--items`
     for the work still needed, or `--close ABANDONED` when it cannot be met. If nothing new is needed, post a
     summary-only REPORT that says what the task waits for (nothing is blocked here, so nothing is dropped).
   stuck: >-
@@ -35,11 +35,12 @@ report:
     key, so they stay in that thread. Do not `--close` unless asked.
 final: >-
   This item is final: your REPORT must close the task, `--close BUDGET_LIMITED`, or `--close RESOLVED` if the goal is
-  already met. `--items` and `--retry` are refused.
+  already met and a person confirmed on this turn. `--items` and `--retry` are refused.
 answer: >-
   A person is messaging you; this turn answers them. A discussion-only REPORT is valid: `blast bb report --summary
   "..." --point "..."` with no `--items`, `--retry` or `--close` when the answer is all they need. Otherwise plan the
   next step as the person asks. Do not `--close` unless they asked you to (or this item is final).
+  If close is refused because messages are queued, finish with a summary and wait for a new close request.
 guides: >-
   This wake also carries requests for guidance: answer them in your REPORT with `--answer <REQUEST_KEY>` (the summary
   says continue + direction, or stop and report); do not drop a worker that waits for an answer.

@@ -146,7 +146,7 @@ def test_upstream_results_and_yield_returns_share_one_shape():
 
 # -- planner reply turns (docs/design/interactive-planner.md §4) -------------------------------------
 
-def _planner_ctx(e, resume, text, ran=True):
+def _planner_ctx(e, resume, text, side=None):
     """A planner whose first turn ran, then ``impl`` reported, then a person messaged it."""
     from pathlib import Path
 
@@ -155,15 +155,15 @@ def _planner_ctx(e, resume, text, ran=True):
     e.declare_task(None, title="Pick a cache")
     e.add_items("t1", [Item("impl", "Swap the cache", "implementer"), Item("audit", "Audit it", EXPLORER)], roles=ROLES)
     e.message_planner("t1", "Start with the audit.")
-    if ran:
-        e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner")
-        e.report_item("t1", "planner", "Filed the audit.", roles=ROLES)
+    run = e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner@1")
+    e.report_item("t1", "planner@1", "Filed the audit.", roles=ROLES)
+    e.finish_run("t1", run["id"], "ok")
     e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES, form={"tests": "pytest: 1 passed", "approach": "reuse", "approach_reason": "fits"})
-    e.message_planner("t1", text)
+    e.message_planner("t1", text, side=side)
     t = e.get_blackboard_state()["tasks"]["t1"]
-    work = RunAssignment(task="t1", cwd="/c", work=item_work(items_of(t["entries"])["planner"], t), item="planner").work
+    work = RunAssignment(task="t1", cwd="/c", work=item_work(items_of(t["entries"])["planner@2"], t), item="planner@2").work
     return RunContext(home=Path("/h"), project="p", task="t1", role="planner", author="a", cwd="/c", work=work,
-                      session_id="sid", resume=resume, item="planner")
+                      session_id="sid", resume=resume, item="planner@2")
 
 
 def test_resumed_planner_reply_turn_sends_the_message_and_what_changed_since(e):
@@ -186,6 +186,16 @@ def test_fresh_planner_reply_turn_sends_the_whole_task_and_allows_a_discussion_o
     assert "Pick a cache" in out and "`impl`" in out and "`audit`" in out
     assert "Is the cache change ready?" in out
     assert "discussion-only REPORT is valid" in out
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_message_turn_owns_its_prompt_references_and_close_request(e, resume):
+    from blast.agents.prompting import director_prompt
+    text = "Wrap up @impl."
+    out = director_prompt(_planner_ctx(e, resume, text, side="close"))
+    assert 'item="planner@2"' in out and 'kind="message"' in out
+    assert out.count(text) == 1 and "`@impl`" in out and "Swapped to LRU." in out
+    assert "requested that you close this task" in out
 
 
 def test_worker_system_prompt_says_a_new_report_supersedes_the_earlier_one():
@@ -337,7 +347,7 @@ def test_a_merged_wake_tells_the_planner_to_answer_with_answer_not_item_or_drop(
     why = {"kind": "route_stop", "stops": [{"key": "ex", "kind": "dead_end"}],
            "guides": [{"key": "impl/design", "parent": "impl", "title": "how?"}]}
     ctx = RunContext(home=Path("/h"), project="p", task="t1", role="planner", author="a", cwd="/c",
-                     work={"why": why, "task": {}, "items": []}, session_id="sid", resume=False, item="planner")
+                     work={"why": why, "task": {}, "items": []}, session_id="sid", resume=False, item="planner@2")
     out = director_prompt(ctx)
     assert "--answer <REQUEST_KEY>" in out
     assert "--item <REQUEST_KEY>" not in out and "--drop <WORKER_KEY>" not in out
