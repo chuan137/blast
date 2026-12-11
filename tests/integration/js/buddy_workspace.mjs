@@ -89,7 +89,7 @@ await p;
 assert.deepEqual(posts.pop(), ['/api/tasks/buddy', { project: 'p', task: 't1', question: 'q2', target: { kind: 'task' } }]);
 assert.deepEqual([W.buddy.pending.length, W.buddy.turns.length], [0, 2]);
 await draw();
-const cards = c.querySelectorAll('.stream > .msg, .stream > .conv-box > .msg');
+const cards = c.querySelectorAll('.stream > .msg');
 assert.equal(cards.length, 2);
 assert.match(cards[0].textContent, /all green/);
 assert.match(cards[1].textContent, /q2/);

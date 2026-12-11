@@ -59,14 +59,9 @@ export function planNext(task) {
   return '';
 }
 
-// The end of the stream: who is working, else what the open task waits for. `inConv`: the runs
-// (`item:started_at`) whose activity a conversation already shows.
-export function renderPlanTail(task, inConv) {
+export function renderPlanTail(task) {
   const runs = activePlanRuns(task);
-  if (runs.length) {
-    const visible = runs.map(x => x.run).filter(r => !(inConv || []).includes((r.item || '') + ':' + (r.started_at || 0)));
-    return visible.length ? workingRow(visible, directorActivity(task, inConv || [])) : '';
-  }
+  if (runs.length) return workingRow(runs.map(x => x.run), directorActivity(task));
   if (!isOpen(task)) return '';
   var next = planNext(task);
   var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
@@ -124,16 +119,16 @@ export function renderStoryBlock(task, b) {
   // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
   // keep it as 'blocked' so the story shows what it hit instead of striking it through.
   if (st === 'dropped' && blk) st = 'blocked';
-  // a planner turn that closed the task (a reopened task still shows it) is not routing
-  var isLogic = isDirector(role, task) && st === 'done' && !((rep && rep.close) || it.final);
+  var isLogic = role === 'logic';
+  var isDirectorTurn = B.isDirectorItem(it, task);
   var isReady = st === 'planned' && it.state === 'ready';
   var isStaged = st === 'planned' && it.state === 'staged';
   var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
   // planned work says whether it is ready, waiting or staged; the rest says how it stands
-  var plannedTag = isReady ? 'ready' : isStaged ? 'staged' : 'waiting';   // whether it can start now
+  var plannedTag = it.queued ? 'queued' : isReady ? 'ready' : isStaged ? 'staged' : 'waiting';   // whether it can start now
   var tag = { blocked: 'blocked', dropped: 'dropped', running: '', done: '',
     planned: plannedTag }[st];   // running shows its live indicator in the reply preview area; an item that waits for a person says so with its ! marker alone
-  var stateTip = { planned: isReady ? 'Ready' : isStaged ? 'Staged' : 'Planned', running: 'Working', done: 'Done',
+  var stateTip = { planned: it.queued ? 'Queued' : isReady ? 'Ready' : isStaged ? 'Staged' : 'Planned', running: 'Working', done: 'Done',
     blocked: 'Blocked', dropped: 'Dropped',
     you: 'Needs your answer' }[st] || st;
 
@@ -156,7 +151,7 @@ export function renderStoryBlock(task, b) {
     var latest = B.threadTakeaway(task, it);   // an open thread: its latest step's takeaway
     body = latest ? titleOf(latest.summary) : '';
   } else if (st === 'running') {
-    var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action]; }));
+    var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action] && e.action !== 'WAKE' && !(isDirectorTurn && e.action === 'PROGRESS'); }));
     body = note ? escapeHtml(noTitle(summaryTitle(note.summary))) : '';
     // a reopened item (a reply or resume) keeps its prior report above the live indicator until a newer note replaces it
     if (!note && rep && !isLogic) { body = titleOf(rep.summary); files = entryFiles(rep); }
@@ -195,14 +190,14 @@ export function renderStoryBlock(task, b) {
     runs.forEach(function(r) {
       if (r.finished_at && r.started_at) { secs += r.finished_at - r.started_at; timed = true; }
     });
-    meta.push(fmtClock(b.firstStart || runs[0].started_at || run.started_at));   // first run: where the block sits   // the row shows only the time; the rest is its hover
+    meta.push(fmtClock((isDirectorTurn && it.added_at) || b.firstStart || runs[0].started_at || run.started_at));   // first run: where the block sits   // the row shows only the time; the rest is its hover
     // the head's numbers (blocks.js `stats`), next to the time: model · cost · duration · attempts, the order of a turn's own line
     if (run && runModelName(run)) stats.push(runModelName(run));
     // the item's cost comes from the stored fold (the total across its attempts), not summed from runs here
     if (typeof it.cost_usd === 'number' && it.cost_usd > 0) stats.push('$' + it.cost_usd.toFixed(3));
     if (timed && fmtSpan(secs)) stats.push(fmtSpan(secs));
     if (runs.length > 1) stats.push(runs.length + ' attempts');
-  } else if (b.ts && (b.threadStart || (st !== 'planned' && st !== 'you'))) {
+  } else if (b.ts && (isDirectorTurn || b.threadStart || (st !== 'planned' && st !== 'you'))) {
     meta.push(fmtClock(b.ts));   // no run of its own (a report written outside a run): when it said it
   }
   var bad = run && run.outcome && run.outcome !== 'ok' && st !== 'done';
@@ -237,7 +232,8 @@ export function renderStoryBlock(task, b) {
     said = st === 'done' && rep ? rep.summary : st === 'blocked' && blk ? blk.summary : null;
   }
   if (!said && !question && !root && (st === 'done' || st === 'blocked')) said = it.output;
-  var name = itemHeadline(it), label = null, titleHtml = '', mainLine = name;
+  const instruction = isDirectorTurn && !it.why && lastOf((b.priorEntries || []).concat(b.entries).filter(e => e.action === 'HUMAN_REPLY' && !e.agent));
+  var name = (instruction && summaryTitle(instruction.summary)) || itemHeadline(it), label = null, titleHtml = '', mainLine = name;
   var concl = said ? headline(said) : null;
   if (concl && concl.title) {
     mainLine = concl.title;
@@ -267,7 +263,8 @@ export function renderStoryBlock(task, b) {
   return { kind: 'story', model: {
     st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: root ? 'var(--text-sub)' : ROLE_HUE[speaker] || 'var(--text-faint)',
     container: root ? containerSpeaker(task, it, st) : null,
-    key: it.key, eid: 'item:' + it.key, tip: tip, anchors: (b.priorEntries || []).concat(b.entries).map(function(e) { return e.id || ''; }),
+    key: it.key, eid: 'item:' + it.key, tip: tip, anchors: [it.added_id, ...(b.priorEntries || []).concat(b.entries).map(e => e.id)].filter(Boolean),
+    source: isDirectorTurn ? messageSource(task, it) : null,
     running: st === 'running', mark: mark, stateTip: stateTip,
     title: mainLine, titleHtml: titleHtml, label: label,
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
@@ -538,12 +535,14 @@ export function renderResultCard(task, story, total) {
   const review = parts.chips.find(chip => chip.kind === 'review' && ['is-fail', 'is-warn'].includes(chip.cls));
   const key = b ? 'item:' + b.it.key : 'result:' + (from.id || task.id);
   const outcome = statusLabel(status);
+  const turn = b && B.isDirectorItem(b.it, task) ? renderStoryBlock(task, b).model : null;
   return { key, out: { kind: 'story', model: {
+    ...turn,
     key: it?.key, eid: b ? key : from.id || '', cls: 'is-result', st: 'done',
     speaker: speakerModel({ author: directorOf(task) }), title: head || outcome,
-    tag: head ? outcome : '', bad: review?.label || '', meta: stamp ? fmtClock(stamp) : '',
-    anchors: b ? (b.priorEntries || []).concat(b.entries).map(e => e.id || '') : [from.id || ''],
-    bodyHtml: !it && head ? pointsHtml(summaryPoints(said)) : '', files: it ? [] : parts.files,
+    tag: head ? outcome : '', bad: review?.label || '', meta: turn?.meta || (stamp ? fmtClock(stamp) : ''),
+    anchors: turn?.anchors || (b ? (b.priorEntries || []).concat(b.entries).map(e => e.id || '') : [from.id || '']),
+    bodyHtml: turn?.bodyHtml || (!it && head ? pointsHtml(summaryPoints(said)) : ''), files: it ? [] : parts.files,
     thread: it ? workTurnThread(task, it, rep) : null,
   } } };
 }
@@ -770,12 +769,12 @@ export function renderEventGroup(entries) {
   });
 }
 
-// What a running director is at, outside any conversation: its latest progress note ('' without one)
-function directorActivity(task, inConv) {
+// What a running director is at: its latest progress note ('' without one)
+function directorActivity(task) {
   var note = '';
   activePlanRuns(task).forEach(function(x) {
     var run = x.run, it = itemByKey(task, run.item);
-    if (!it || !B.isDirectorItem(it, task) || inConv.indexOf((run.item || '') + ':' + (run.started_at || 0)) >= 0) return;
+    if (!it || !B.isDirectorItem(it, task)) return;
     var last = lastOf(timelineOf(task).filter(function(e) { return e.item === run.item && (e.timestamp || 0) >= (run.started_at || 0); }), 'PROGRESS');
     if (last) note = String(summaryTitle(last.summary) || '').trim();
   });
@@ -817,3 +816,18 @@ export function renderLiveTail(task) {
   });
 }
 
+
+// A Buddy chat turn as a conversation (it is never on the board; buddy.jsonl is its whole record)
+export function buddyConversation(taskId, turn) {
+  const key = taskId + ':' + (turn.id || '') + ':' + (turn.ts || '');
+  return { id: 'buddy:' + key, key: key, ts: turn.ts || 0, question: turn.question || '', answer: turn.answer || '',
+    st: turn.answer ? 'done' : 'running' };
+}
+
+export function messageSource(task, it) {
+  if (it.why?.kind !== 'message') return null;
+  const { via, reply_to } = it.why;
+  const target = reply_to && B.entriesOf(task).find(e => e.id === reply_to);
+  const key = target && (target.item || target.key);
+  return { author: it.added_by === 'human' ? 'You' : it.added_by, via, replyTo: reply_to, key };
+}

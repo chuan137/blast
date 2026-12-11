@@ -10,13 +10,13 @@ import { expand } from './store.js';
 import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
 import { FileLinks } from './file-link.js';
-import { InputPrompt, InputForm, OutputForm } from './item-io.js';
+import { MessageSource, InputPrompt, InputForm, OutputForm } from './item-io.js';
 import { Message, runTools } from './blocks.js';
 import { statusChips } from './field-value.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline, branchThread, personDrop,
-  headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, generatedSummary, itemIO, itemHeadline,
+  messageSource, headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, generatedSummary, itemIO, itemHeadline,
   messages as messageLabel, summaryText, summaryTitle, entriesOf, lastOf,
   composerModel, containerSpeaker, isThreadRoot, threadStoryState, threadTakeaway, runResumeCommand,
   fieldRows, reportFieldRows, isDirector,
@@ -326,7 +326,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     return wrap('is-dropped', null, drop ? html`<span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Dropped</b>${why ? html`<span class="msg-qa-k">: ${why}</span>` : null}</span>`
       : html`<div class="msg-muted">Dropped</div>`);
   }
-  return wrap('is-waiting', null, html`<div class="msg-muted">${item.state === 'staged' ? 'Staged · waiting for upstream step…' : st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`);
+  return wrap('is-waiting', null, html`<div class="msg-muted">${item.queued ? 'Queued for the next turn…' : item.state === 'staged' ? 'Staged · waiting for upstream step…' : st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`);
 }
 
 // The thread root (docs/design/work-item-ui-unification.md §4.1): header + goal matching the main timeline's
@@ -380,7 +380,7 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
     tools: runTools({ askKey: item.key, replyKey: task.run !== 'closed' && composerModel(task, item, null).visible ? item.key : '' }, ctx),
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
     title: take ? { html: take.titleHtml } : { text: inp.headline },
-    body: html`<${InputPrompt} io=${inp} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
+    body: html`<${MessageSource} source=${messageSource(task, item)} ctx=${ctx} /><${InputPrompt} io=${inp} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
       <${InputForm} io=${inp} ctx=${ctx} />
       ${root ? html`<${ThreadOutcome} item=${item} take=${take} st=${st} ctx=${ctx} />` : null}
       ${!root && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}

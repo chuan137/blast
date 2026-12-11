@@ -7,7 +7,7 @@ import { Icon } from './icons.js';
 import { Message, SpeakerName, runTools } from './blocks.js';
 import { fmtClock } from './lib/index.js';
 import { FileLinks } from './file-link.js';
-import { InputPrompt, InputForm, OutputForm } from './item-io.js';
+import { MessageSource, InputPrompt, InputForm, OutputForm } from './item-io.js';
 import { CompactFields, hasAttachFields, statusChips } from './field-value.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -128,7 +128,7 @@ export function StoryBlock({ model: m, ctx }) {
     title: m.title ? { text: m.title, html: m.titleHtml || null, onOpen: ctx.selectItem ? null : openThread } : null,
     onOpen: openThread,
     onSelect: m.key && ctx.selectItem && !turnCard ? () => ctx.selectItem(m.key) : null,  // the main thread: a click picks the card, its thread opens on purpose
-    body: html`<${InputForm} io=${m.io} ctx=${ctx} density="compact" />${body}`, attach, tools,
+    body: html`<${MessageSource} source=${m.source} ctx=${ctx} /><${InputForm} io=${m.io} ctx=${ctx} density="compact" />${body}`, attach, tools,
     children: html`${hasReplyBar ? html`<${ReplyBar} th=${th} onOpen=${openThread} />` : null}
       ${inBar ? diff : null}
       ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}

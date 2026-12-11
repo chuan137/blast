@@ -6,7 +6,7 @@ import { Composer } from './composer.js';
 import { drafts, expand } from './store.js';
 import { fmtClock, fmtFull } from './lib/format.js';
 import { renderRich } from './lib/text.js';
-import { buddyConversation } from './lib/conv.js';
+import { buddyConversation } from './lib/models.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const raw = (markup) => ({ __html: markup });

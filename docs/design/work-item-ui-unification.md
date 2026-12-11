@@ -30,7 +30,7 @@ Nov 21, 2026
 
 **[DONE]**
 
-**统一读路径**　`lib/item-io.js` 的 `itemIO(item, report?)` 提供指令、表单、产出和编辑状态。主时间线、子页和右栏使用相同的 Item 和轮次。主线通过 `InputPrompt`、`InputForm` 和 `OutputForm` 紧凑展示标题、非空输入和结果，子页展示完整内容。Changes Diff 使用同一 key 与派生标题。单个持久 planner 保留原会话分组。
+**统一读路径**　`lib/item-io.js` 的 `itemIO(item, report?)` 提供指令、表单、产出和编辑状态。主时间线、子页和右栏使用相同的 Item 和轮次。主线通过 `InputPrompt`、`InputForm` 和 `OutputForm` 紧凑展示标题、非空输入和结果，子页展示完整内容。Changes Diff 使用同一 key 与派生标题。每条新指令与自主唤醒各有一张顶层 director 卡。旧单例在主线上保留一张卡，历史指令和报告仍可在线程内查看，详见[主线上的指令与回复](conversation-containers.md)。
 
 0. **一个消息骨架，回答优先**：
    - 主线卡、Thread 内的轮次 / 子项 / 回复 / 未开始卡、`role: null` 容器卡都是无框透明底的 `.msg` 行：头像 + 第 1 行（角色、任务轻标签、时间等元信息）+ 第 2 行主行（`.msg-title`）+ 正文与附件。只有开放的问题卡（`.is-open`）和 `blocked`（`.is-blocked` / `.st-blocked` / `.st-you`）有琥珀语义底色；任务目标卡 `.brief.msg` 保留底色。
@@ -218,7 +218,7 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 
 **[DONE]**
 
-- 默认发给 R。`role` 非空直接回复 R；`role: null` 沿用唤醒 planner 的逻辑。
+- 默认发给 R。顶层 director 的执行指令创建新 Item，`why.reply_to` 记录来源。普通 worker 的回复仍发给 R。`role: null` 沿用唤醒 planner 的逻辑。
 - 非根卡头的 `Reply`（问题卡的 `Discuss`）把目标临时设为该子项，Composer 顶部显示 `Reply to <子项> ×`；发送成功或点 `×` 恢复 R。按钮、placeholder、草稿键（`<task>:<target>`）与状态行都随目标走。
 - 状态行 `.cmp-top` 只表达实时管线状态（`composerStatus`）。表单型开放 `human` 项主按钮为 `[Comment]`，正式提交走卡片上的 `[Submit]`。
 

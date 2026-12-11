@@ -223,7 +223,7 @@ export function detourParents(task) {
   var entryItem = {}, wakes = [];
   entriesOf(task).forEach(function(e) {
     if (e && e.id && typeof e.item === 'string') entryItem[e.id] = e.item;
-    if (e && e.action === 'WAKE') wakes.push(e);
+    if (e && (e.action === 'WAKE' || (e.action === 'ITEM' && e.why))) wakes.push(e);
   });
   var detour = {};
   var rootAnchor = function(k) {
@@ -286,7 +286,7 @@ export function detourParents(task) {
     // 4. Explicit WAKE unblock naming the halted item right before this chain was added
     if (!anchor && typeof c0.added_at === 'number') {
       var wake = wakes.filter(function(w) { return typeof w.timestamp === 'number' && w.timestamp <= c0.added_at; }).pop();
-      var title = wake && wake.summary && typeof wake.summary === 'object' ? String(wake.summary.title || '') : '';
+      var title = wake?.input_prompt || wake?.summary?.title || '';
       var m = /^Unblock the task:\s*(\S+)/.exec(title);
       var wk = m && m[1].replace(/[,;]+$/, '');
       if (wk && byKey[wk] && !byKey[wk].parent && idx[wk] < i0 && isHaltedItem(byKey[wk])) anchor = wk;
@@ -358,16 +358,13 @@ export function logicalItemOrder(task, list, detours) {
   return out;
 }
 
-// Where a question item hangs as a subthread: 'msg:<id>' for the message it is under (``under``) — including a
-// persistent director's REPORT rendered as its own planner-reply — or 'item:<key>' for a legacy director block
-// whose report is folded into it. Worker items stay cards of their own (null).
 export function subthreadOf(task, it) {
   if (!it || !it.under || it.role !== 'human') return null;
   var e = entriesOf(task).find(function(x) { return x.id === it.under; });
   if (e && !FOLDED[e.action] && e.action !== 'ITEM' && e.kind !== 'event') return 'msg:' + e.id;
-  if (e && e.action === 'REPORT' && isDirectorItem(itemByKey(task, e.item), task)) return 'msg:' + e.id;
+  if (e?.item && itemByKey(task, e.item)) return 'item:' + e.item;
   var by = it.by && itemByKey(task, it.by);
-  if (by && !isDirectorItem(by, task)) return 'item:' + it.by;
+  if (by) return 'item:' + it.by;
   return null;
 }
 
@@ -377,9 +374,8 @@ export function isCommentRun(r) {
   return !!(r && r.work && r.work.kind === 'comment');
 }
 
-// The task's persistent director item (key = role): its turns are chat lines on the main timeline, not a card
 export function isDirectorItem(it, task) {
-  return !!it && isDirector(it.role, task) && it.key === it.role;
+  return !!it && isDirector(it.role, task) && !it.parent;
 }
 
 // A role-less thread root (docs/design/branch-routing-and-waterfall.md §2, stage C): structure no agent runs;
@@ -438,31 +434,15 @@ export function branchRoot(task, key) {
   var cur = byKey[key], root = key, steps = 0;
   while (cur && cur.parent && byKey[cur.parent] && cur.parent !== cur.key && steps++ < 50) {
     var p = byKey[cur.parent];
-    if (isDirector(p.role, task)) break;   // director (persistent or per-wake) never swallows yielded cards
+    if (isDirectorItem(p, task)) break;   // director (persistent or per-wake) never swallows yielded cards
     root = p.key;
     cur = p;
   }
   return root;
 }
 
-// The seq of the first record that tells what a run answers (`work.from`, `card`): Infinity on a board
-// without one. What was written before it stays shown as it was.
-export function sourcesSince(task) {
-  return entriesOf(task).concat(eventsOf(task)).reduce(function(min, r) {
-    return r.card || ((r.work || {}).from || []).length ? Math.min(min, r.seq || 0) : min;
-  }, Infinity);
-}
-
-// The seq `e` is dated by: its turn's AGENT_STARTED when `key` wrote it during a run, else its own
-function turnSeq(task, key, e) {
-  var seq = e.seq || 0, events = eventsOf(task);
-  var start = lastOf(events.filter(function(s) { return s.item === key && (s.seq || 0) <= seq; }), 'AGENT_STARTED');
-  var over = start && events.some(function(f) { return f.action === 'AGENT_FINISHED' && f.started === start.id && (f.seq || 0) < seq; });
-  return start && !over ? start.seq || 0 : seq;
-}
-
 export function storyItems(task) {
-  var byKey = {}, used = {}, past = [], future = [], nested = {}, embedded = {}, asks = {}, directors = [], n = 0;
+  var byKey = {}, used = {}, past = [], future = [], nested = {}, embedded = {}, asks = {}, n = 0;
   // turns: the item's comment turns; they own the entries they write but are no attempt and date nothing
   itemsOf(task).forEach(function(it) { byKey[it.key] = { kind: 'block', it: it, runs: [], turns: [], entries: [], embedded: [], asks: [] }; });
   var runs = (task.runs || []).slice().sort(function(a, b) { return (a.started_at || 0) - (b.started_at || 0); });
@@ -479,6 +459,7 @@ export function storyItems(task) {
     if (e.action === 'ITEM') { used[e.id] = 1; return; }
     var b = typeof e.item === 'string' && byKey[e.item];
     if (b && (FOLDED[e.action] || (e.action === 'WAKE' && isDirectorItem(b.it, task)))) { b.entries.push(e); used[e.id] = 1; return; }
+    if (b && e.action === 'PROGRESS') { b.entries.push(e); used[e.id] = 1; return; }
     var owner = null;
     Object.keys(byKey).some(function(k) {
       return byKey[k].runs.concat(byKey[k].turns).some(function(r) { if (within(r, e)) { owner = byKey[k]; return true; } });
@@ -487,7 +468,6 @@ export function storyItems(task) {
   });
   Object.keys(byKey).forEach(function(k) {
     var b = byKey[k], st = threadStoryState(task, b.it);
-    if (isDirectorItem(b.it, task)) { directors.push(b); return; }
     if (isThreadRoot(b.it) && !b.runs.length) {
       // a thread root runs nothing itself: it sits (and shows its time) at its thread's first run, so an
       // active thread is in the story, not under Planned, even while its steps wait for another turn
@@ -551,6 +531,12 @@ export function storyItems(task) {
     // a question under a message hangs after that message via `under`
     var parent = subthreadOf(task, b.it);
     if (parent) { (nested[parent] = nested[parent] || []).push(b); return; }
+    if (isDirectorItem(b.it, task)) {
+      // A message has its own place on the timeline even before the scheduler admits it.
+      b.ts = b.it.added_at || b.ts || 0;
+      past.push(b);
+      return;
+    }
     if (b.runs.length) {
       if (retriedAfterLastRun) { future.push(b); return; }
     } else if (b.threadStart) {
@@ -562,48 +548,6 @@ export function storyItems(task) {
   });
   Object.keys(embedded).forEach(function(k) { if (byKey[k]) byKey[k].embedded = embedded[k]; });
   Object.keys(asks).forEach(function(k) { if (byKey[k]) byKey[k].asks = asks[k]; });
-  // The director's turns, chronological: what a person said (planner-msg) and what it answered
-  // (planner-reply, with the items it planned since the last reply). Harness WAKEs stay in the log,
-  // not in the main chat stream; a planner-reply not answering a person's message is marked `logic`
-  // so it hides by default and reveals on P (show-logic). Worker items stay cards of their own.
-  var since = sourcesSince(task);
-  directors.forEach(function(d) {
-    var spawned = itemsOf(task).filter(function(w) { return w.by === d.it.key && !isDirectorItem(w, task); });
-    var replies = d.entries.filter(function(e) { return e.action === 'REPORT'; });
-    var lastTrigger = null, sinceTs = -Infinity;
-    // the RETRY / DROP the director wrote in one turn are folded onto their items; they still make it plumbing
-    var plumbing = entriesOf(task).filter(function(x) { return x.action === 'RETRY' || x.action === 'DROP'; });
-    d.entries.forEach(function(e) {
-      var ts = e.timestamp || 0;
-      if (e.action === 'WAKE') { lastTrigger = 'WAKE'; return; }
-      if (e.action === 'YIELD' || e.action === 'DELEGATE') return;
-      var sourced = turnSeq(task, d.it.key, e) >= since;   // its turn follows the rules for new records
-      // the director's progress notes are its thinking: the one activity line shows them while it runs
-      if (e.action === 'PROGRESS' && (sourced || d.runs.some(function(r) { return r.active && within(r, e); }))) return;
-      if (e.action === 'HUMAN_REPLY') { lastTrigger = 'HUMAN_REPLY'; past.push({ kind: 'planner-msg', ts: ts, e: e, it: d.it }); }
-      else if (e.action === 'REPORT') {
-        // `under` names the report that planned an item; an ITEM is stamped just after it, so its time would
-        // give it to the next report
-        var mine = spawned.filter(function(w) {
-          if (sourced && w.under) return w.under === e.id;
-          var at = w.added_at || 0, next = replies.filter(function(r) { return (r.timestamp || 0) >= at; })[0];
-          return next === e;
-        }).map(function(w) { return w.key; });
-        var retried = plumbing.some(function(x) {
-          var xt = x.timestamp || 0;
-          return x.author === e.author && xt > sinceTs && xt <= ts;
-        });
-        // a turn that put agents to work only explains the dispatch, even when a person's message set it off
-        var dispatch = sourced && spawned.some(function(w) { return w.role !== 'human' && mine.indexOf(w.key) >= 0; });
-        // signal vs plumbing (docs/design/branch-routing-and-waterfall.md §3.4): an answer to a person, a --close
-        // and a standalone synthesis / hold note show; a turn that only dispatched, retried or dropped items folds
-        // into the logic lines (P), since the item cards already show what it did
-        past.push({ kind: 'planner-reply', ts: ts, e: e, it: d.it, spawned: mine,
-          logic: !e.close && (dispatch || (lastTrigger !== 'HUMAN_REPLY' && (mine.length > 0 || retried))) });
-        lastTrigger = null; sinceTs = ts;
-      } else past.push({ kind: 'entry', ts: ts, e: e });
-    });
-  });
   timelineOf(task).forEach(function(e) {
     if (used[e.id] || e.action === 'TASK_CREATED') return;
     past.push({ kind: QUIET[e.action] ? 'quiet' : 'entry', ts: e.timestamp || 0, e: e });
@@ -641,17 +585,16 @@ function taskClosing(task, story) {
   var reports = ents.filter(function(e) { return e.action === 'REPORT'; });
   var report = reports.filter(function(e) { return e.close && (!resolve || hasRef(resolve.refs, e.id)); }).pop();
   if (!report && (!resolve || isGenericClose(resolve.summary))) {
-    var chat = {};   // the persistent director's replies: whether each is routing only
-    story.past.forEach(function(x) { if (x.kind === 'planner-reply') chat[x.e.id] = x.logic; });
     report = reports.filter(function(e) {
       var it = e.item && itemByKey(task, e.item);
       if (!it || it.role === 'human' || it.role === 'logic' || isGenericClose(e.summary)) return false;
-      if (e.id in chat) return !chat[e.id];
-      return !isDirector(it.role, task) || !!(e.close || it.final);
+      if (!isDirectorItem(it, task) || e.close || it.final) return true;
+      // A dispatch note cannot replace the last substantive result on generic closure.
+      return !itemsOf(task).some(child => child.by === it.key && (child.under === e.id || (!child.under && child.added_at === e.timestamp)));
     }).pop();
   }
   var b = report && report.item ? story.byKey[report.item] : null;
-  if (b && (isDirectorItem(b.it, task) || (lastOf(b.entries, 'REPORT') || {}).id !== report.id)) b = null;
+  if (b && (lastOf(b.entries, 'REPORT') || {}).id !== report.id) b = null;
   return { resolve: resolve, report: report || null, block: b };
 }
 
@@ -692,7 +635,7 @@ export function itemActions(it, task) {
   // an item that waits for a person is a thread root: Reply is a comment, Resolve closes it with a note
   if (it.waits_for === 'answer') return ['reply', 'resolve', 'reject'];
   // a blocked planner takes no replies: Retry it (a fresh attempt count) or Drop it
-  if (it.state === 'blocked' && isDirector(it.role, task)) return ['retry', 'drop'];
+  if (it.state === 'blocked' && isDirectorItem(it, task)) return ['retry', 'drop'];
   if (it.state === 'blocked') return ['reply', 'drop'];
   return [];
 }

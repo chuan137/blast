@@ -387,8 +387,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   await drawRoot();
   ct.items[3].state = 'done'; ct.items[1].state = 'done'; ct.items[2].state = 'done';
   await drawRoot();
-  const reply = L.storyItems(ct).past.find((x) => x.kind === 'planner-reply');
-  const out = L.renderMessage(reply.e, false);
-  assert.equal(out.model ? out.model.speaker.name : out.speaker.name, 'planner', "the planner's own report keeps its mark");
+  const reply = L.storyItems(ct).byKey.planner;
+  assert.equal(L.renderStoryBlock(ct, reply).model.role, 'planner', "the planner's own report keeps its mark");
 }
 console.log('STORY OK');

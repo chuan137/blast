@@ -48,13 +48,6 @@ function Row({ r, onOpen, fold }) {
   if (r.kind === 'group') {
     return html`<div class="rt-group" title="Feature group"><span class="rt-group-n">${r.name}</span><span class="rt-group-c">${r.count}</span></div>`;
   }
-  if (r.kind === 'plan') {
-    return html`<div class="rt-row is-plan" data-key=${r.key} role="button" tabindex="0"
-      onClick=${() => onOpen(r.key)} onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(r.key); }}>
-      <span class="rt-glyph is-done" aria-hidden="true"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" /><path d="M5.2 8.2l1.9 1.9 3.7-3.9" /></svg></span>
-      <span class="rt-title">${r.text}</span>
-    </div>`;
-  }
   const active = r.st === 'running' || r.st === 'blocked' || (r.question && r.st !== 'done' && r.st !== 'dropped');
   return html`<div class=${cx('rt-row', r.open && 'is-open', r.st === 'done' && 'is-done', active && 'is-active', r.st === 'planned' && 'is-planned', r.depth && 'is-nested', r.detour && 'is-detour')}
     style=${r.depth ? '--depth: ' + r.depth : null} role="button" tabindex="0" data-key=${r.key} data-depth=${r.depth || 0}

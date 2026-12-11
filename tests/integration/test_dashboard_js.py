@@ -1469,7 +1469,7 @@ def _node_json(script):
     return json.loads(out)
 
 
-def test_planner_turns_are_chronological_chat_blocks_and_workers_stay_cards():
+def test_legacy_director_is_one_block_and_workers_stay_cards():
     task = {"id": "t1", "runs": [{"item": "explore", "role": "explorer", "started_at": 16, "finished_at": 18, "outcome": "ok"}], "items": [
         {"key": "planner", "role": "planner", "title": "planner", "state": "done", "after": []},
         {"key": "explore", "role": "explorer", "title": "Explore", "state": "done", "after": [], "by": "planner", "under": "t1.3", "added_at": 12},
@@ -1485,25 +1485,22 @@ def test_planner_turns_are_chronological_chat_blocks_and_workers_stay_cards():
     res = _node_json(f"""
 const s = storyItems({json.dumps(task)});
 console.log(JSON.stringify({{past: s.past.map(x => x.kind + ':' + (x.e ? x.e.action : x.it.key)),
-  logic: s.past.filter(x => x.kind === 'planner-reply').map(x => !!x.logic),
-  spawned: s.past.filter(x => x.kind === 'planner-reply').map(x => x.spawned),
+  history: s.byKey.planner.entries.map(e => e.id),
   future: s.future.map(b => b.it.key),
   nested: Object.fromEntries(Object.entries(s.nested).map(([k, v]) => [k, v.map(b => b.it.key)]))}}));
 """)
-    assert res["past"] == ["planner-msg:HUMAN_REPLY", "planner-reply:REPORT", "block:explore", "planner-reply:REPORT"]
-    assert res["logic"] == [False, True]   # answering a person stays visible; autonomous WAKE report is logic (hidden until P)
-    assert res["spawned"] == [["explore"], ["fix", "q1"]]   # each item belongs to the planner reply that created it
-    assert set(res["future"]) == {"fix", "ask-done"}   # planner-yielded human card surfaces at top level, never swallowed by embedded['planner']
-    assert res["nested"] == {"msg:t1.4": ["q1"]}   # human questions hang only under the specific planner-reply message, not every turn
+    assert res["past"] == ["block:planner", "block:explore"]
+    assert res["history"] == ["t1.1", "t1.3", "t1.2", "t1.4", "t1.5"]
+    assert set(res["future"]) == {"fix", "ask-done"}
+    assert res["nested"] == {"item:planner": ["q1"]}
 
-    # A running planner adds no card to the thread: its activity is the one status line
     task["items"][0]["state"] = "running"
     task["runs"].append({"item": "planner", "role": "planner", "model": "claude-opus-4-6", "started_at": 25, "active": True})
     res2 = _node_json(f"""
 const t = {json.dumps(task)};
 console.log(JSON.stringify({{kinds: storyItems(t).past.map(x => x.kind), tail: renderPlanTail(t).model.labelHtml}}));
 """)
-    assert res2["kinds"] == ["planner-msg", "planner-reply", "block", "planner-reply"]
+    assert res2["kinds"] == ["block", "block"]
     assert res2["tail"] == "<b>planner</b> working"
 
 
@@ -1601,10 +1598,11 @@ console.log(JSON.stringify({{
         ["review1/run-tests", 1, False],
         ["fix1", 1, True],
         ["review1b", 1, True],
+        ["planner", 0, False],
         ["phase2", 0, False],
         ["review2", 0, False],
     ]
-    assert res["rows"][5][3:] == ["planned", "staged"]
+    assert res["rows"][6][3:] == ["planned", "staged"]
     assert res["p2In"] == [["after", "review1b", "next"]]
     assert res["endRows"] == [["r", 0, False], ["f", 1, True], ["ok1", 0, False], ["ok2", 0, False]]
 
@@ -1676,7 +1674,7 @@ console.log(JSON.stringify({
         "form": {"mechanism": "sidecar", "action": "new PROGRESS action", "interval": "600s"},
         "summary": "mechanism: sidecar",
     }
-    assert res["procPastKinds"] == ["block:ask-cp"]
+    assert res["procPastKinds"] == ["block:planner", "block:ask-cp"]
     assert res["procLine"] == ""
     assert [(a["name"], a["value"]) for a in res["procQa"]] == [
         ("mechanism", "sidecar"), ("action", "new PROGRESS action"), ("interval", "600s"),
@@ -1790,7 +1788,7 @@ console.log(JSON.stringify({
   open: storyItems({ ...task([work]), run: 'running' }).closing,
 }));
 """)
-    assert res["persistent"] == {"title": "All shipped.", "report": "t1.2", "block": "", "tag": "Resolved", "twice": 0}
+    assert res["persistent"] == {"title": "All shipped.", "report": "t1.2", "block": "planner", "tag": "Resolved", "twice": 0}
     assert res["dashboard"]["title"] == "Planner conclusion." and res["dashboard"]["report"] == "t1.3", "routing replies are skipped"
     assert res["child"]["title"] == "From the branch." and res["child"]["report"] == "t1.1"
     assert res["fallback"]["title"] == "Step done." and res["fallback"]["block"] == "impl"
@@ -1867,7 +1865,7 @@ const out = t => {{
 console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dumps(done)}) }}));
 """)
     live, done = res["live"], res["done"]
-    assert live["past"] == ["th"] and live["future"] == [], "an active thread is in the story, not under Planned"
+    assert live["past"] == ["planner", "th"] and live["future"] == [], "an active thread is in the story, not under Planned"
     assert live["ts"] == 10 and live["st"] == "running" and live["role"] == ""
     assert live["container"]["name"] == "th" and "planner" not in json.dumps(live["container"])
     assert "the cache key" in live["title"].lower()  # the explorer's takeaway, rendered as a lead
@@ -1888,9 +1886,7 @@ console.log(JSON.stringify([card.running, card.tag, card.thread && card.thread.b
     assert res == [False, "waiting", ""]
 
 
-def test_planner_wake_turns_fold_only_when_they_plumb_items():
-    """A WAKE turn that dispatched, retried or dropped items is logic (P); a standalone hold / synthesis note, a
-    --close and an answer to a person show."""
+def test_legacy_planner_wake_reports_remain_on_the_original_item():
     entries = [_msg(1, action="ITEM", key="planner", title="planner", role="planner", author="human"),
                _msg(2, action="WAKE", item="planner", author="blast", why="idle"),
                _msg(3, action="REPORT", item="planner", author="claude-planner", summary=S("added fix")),
@@ -1908,9 +1904,9 @@ def test_planner_wake_turns_fold_only_when_they_plumb_items():
     t = {"id": "t1", "run": "running", "events": [], "runs": [], "turns": [{"entries": entries}], "items": items}
     res = _run_node(f"""
 const s = storyItems({json.dumps(t)});
-console.log(JSON.stringify(s.past.filter(x => x.kind === 'planner-reply').map(x => !!x.logic)));
+console.log(JSON.stringify(s.byKey.planner.entries.filter(e => e.action === 'REPORT').map(e => e.summary.title)));
 """)
-    assert res == [True, False, True, False, False]
+    assert res == ["added fix", "holding: waiting on deploy", "retried fix", "all done", "because"]
 
 
 def test_a_row_verdict_falls_back_to_the_recommendation():

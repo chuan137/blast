@@ -131,15 +131,15 @@ function result(w, id) {
 {
   const w = await open('#t_request');
   const stream = w.document.querySelector('#view-thread .stream');
-  const conv = stream.querySelector('.msg.conv');
-  assert.match(text(conv), /Close this task as RESOLVED/);
-  assert.ok(conv.matches('.is-result'));
-  assert.match(text(conv.querySelector('.msg-head')), /planner/i);
-  assert.ok(conv.querySelector('.msg-context'));
-  assert.equal(conv.querySelector('.msg-replies'), null);
-  assert.doesNotMatch(text(conv), /\d+ messages/);
-  assert.equal(conv.querySelector('.conv-word'), null);
-  click(w, conv.querySelector('.msg-title')); await settle();
+  assert.equal(stream.querySelectorAll('[data-eid="item:planner"]').length, 1);
+  const card = stream.querySelector('[data-eid="item:planner"]');
+  assert.match(text(card), /Close this task as RESOLVED/);
+  assert.ok(card.matches('.is-result'));
+  assert.match(text(card.querySelector('.msg-head')), /planner/i);
+  assert.ok(card.querySelector('.msg-context'));
+  assert.equal(card.querySelector('.msg-replies'), null);
+  assert.doesNotMatch(text(card), /\d+ messages/);
+  click(w, card.querySelector('.msg-title')); await settle();
   assert.equal(w.eval('currentItemKey'), 'planner');
   assert.ok(w.document.querySelector('#view-item [data-card="planner:2"]'));
   assert.equal(blastUI.store.expand.peek('prior:t_request:planner:2'), true);

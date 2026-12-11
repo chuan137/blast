@@ -116,3 +116,13 @@ function SubmittedFields({ fields, noteText, ctx }) {
     </div>` : null}
   </div>`;
 }
+
+// A reply links to the original item and leaves both turns in the timeline.
+export function MessageSource({ source, ctx }) {
+  if (!source) return null;
+  const { author, via, replyTo, key } = source;
+  return html`<div class="msg-muted msg-source">${author}${via ? ' via ' + via : ''}
+    ${replyTo && key ? html`<button type="button" class="msg-btn" title=${replyTo}
+      onClick=${e => { e.stopPropagation(); ctx.openItem(key, { replyTo }); }}>In reply to ${key}</button>`
+      : replyTo ? ' · in reply to ' + replyTo : null}</div>`;
+}
