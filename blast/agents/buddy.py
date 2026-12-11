@@ -6,7 +6,8 @@ person; the background turns (``digest``, ``inspect``, ``doc_sync``) are run by 
 (``agents.buddy_pipeline``). All resume one claude session and are told only what the board gained since the
 last turn (``board_seq``: records of the board seen). A background turn on signals may answer
 ``<buddy_silent/>``: only a ``cursor`` record is written. Findings that share an ``issue_key`` are one problem
-(``open_findings``).
+(``open_findings``). ``next_hint`` projects the one next-step hint of a task from the latest background turn,
+else from the board alone.
 
 A turn is read-only unless it may maintain documents (``BuddyRunner.doc_writes``): then it may edit
 ``docs/**/*.md`` of the task's own worktree, holding that tree alone (``cwd_tree_lock``).
@@ -47,6 +48,7 @@ log = logging.getLogger("blast.buddy")
 
 TARGET_KINDS = ("task", "item", "diff")
 TURN_KINDS = ("chat", "digest", "inspect", "doc_sync")  # the others are control records: cursor, dismiss
+HINT_KINDS = TURN_KINDS[1:]  # the background turns: the latest one is the task's next-step hint
 SEVERITIES = ("info", "warn", "problem", "resolved")
 OPEN_SEVERITIES = ("warn", "problem")  # in rising order; a finding of these stays open until settled
 SILENT_RE = re.compile(r"^[ \t]*<buddy_silent\s*/>[ \t]*$|<buddy_silent\s*/>\s*\Z", re.M)
@@ -108,6 +110,10 @@ DIGEST_REQUEST = ("The board reached a milestone. Sum it up in 2-4 plain sentenc
 SILENT_NOTE = ("When there is nothing worth telling the person, end your reply with <buddy_silent/> and leave "
                "out the finding and the actions: nothing is shown.")
 MODE_KINDS = {"digest": "digest", "inspect": "inspect", "maintain_docs": "doc_sync"}  # a patrol's turn kind
+NEXT_STEP_NOTE = ("The task is at a turning point (its work is drained, merged or closed). Read the implementation "
+                  "plan its refs name, if any, and look for stages still marked [TODO] (such as a Phase B). Then "
+                  "tell the person the next step in 1-2 sentences (merge, close, the next stage), with one matching "
+                  "proposal in <buddy_actions> (task, dispatch or todos; only a task when the task is closed).")
 PATROL_REQUESTS = {
     "inspect": "The pipeline asks you to inspect this task. Check the points of the focus against the board and the "
                "repository. Say in a few sentences what you found; report a real problem as a <buddy_finding>.",
@@ -276,13 +282,82 @@ def open_findings(project: Project, task: str) -> List[Dict[str, Any]]:
 
 
 def dismiss_finding(project: Project, task: str, turn_id: str) -> Optional[Dict[str, Any]]:
-    """Settle the finding of turn ``turn_id``: the record written, None when it was dismissed before.
-    ValueError for a turn with no finding."""
-    if not any(r.get("id") == turn_id and r.get("finding") for r in _thread(project, task)):
-        raise ValueError(f"no finding on turn {turn_id!r}")
+    """Settle the finding and the hint of turn ``turn_id``: the record written, None when it was dismissed
+    before. ValueError for a turn that is neither a background one nor has a finding."""
+    if not any(r.get("id") == turn_id and (r.get("finding") or r["kind"] in HINT_KINDS)
+               for r in _thread(project, task)):
+        raise ValueError(f"no finding or background turn {turn_id!r}")
     if any(r["kind"] == "dismiss" and r.get("turn_id") == turn_id for r in _thread(project, task)):
         return None
     return append_buddy_turn(project, task, {"kind": "dismiss", "turn_id": turn_id})
+
+
+# -- the next-step hint -----------------------------------------------------------------
+
+def _outdates_hint(r: Mapping[str, Any]) -> bool:
+    """Whether the board record changes what a person should do next. Closing the task does not: what a
+    patrol said of the next stage still holds."""
+    action = r.get("action")
+    if action == "TASK_UPDATED":
+        return bool((r.get("changes") or {}).get("merge"))
+    if action == "REPORT":
+        return not r.get("close")
+    return action in ("ITEM", "BLOCKED", "RETRY", "DROP")
+
+
+def _patrol_hint(project: Project, task: str, task_state: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The hint of the latest background turn; None when there is none, a person dismissed it, or the board
+    has moved past it. An older turn never comes back."""
+    records = _thread(project, task)
+    turn = next((r for r in reversed(records) if r["kind"] in HINT_KINDS), None)
+    if turn is None or any(r["kind"] == "dismiss" and r.get("turn_id") == turn.get("id") for r in records):
+        return None
+    seen = turn.get("board_seq")
+    # the fold's records carry their board position (``seq``, from 0)
+    later = [*(task_state.get("events") or ()), *(e for t in task_state.get("turns") or () for e in t["entries"])]
+    if seen is not None and any(r.get("seq", -1) >= seen and _outdates_hint(r) for r in later):
+        return None
+    proposals = visible_proposals(turn.get("proposals") or [], task_state.get("run") == RUN_CLOSED)
+    edits = turn.get("doc_edits") or []
+    text = (str(turn.get("answer") or "").strip() or (turn.get("finding") or {}).get("title")
+            or next((p.get("label") or p.get("title") for p in proposals), ""))
+    if not (text or proposals or edits):
+        return None
+    return {"source": "patrol", "id": turn.get("id"), "turn_id": turn.get("id"), "text": text,
+            "proposals": proposals, "doc_edits": edits}
+
+
+def _fallback_hint(project: Project, task: str, task_state: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The hint the board alone gives, with no model: a blocked item, a question for the person, a drained
+    branch to merge. ``id`` stays the same while the same thing is open."""
+    if task_state.get("run") == RUN_CLOSED:
+        return None
+    zh = str(project.lang or "").lower().startswith("zh")
+    titles = {i["key"]: i.get("title") for i in task_state.get("items") or ()}
+
+    def hint(kind: str, anchor: str, text: str, items: List[str]) -> Dict[str, Any]:
+        return {"source": "fallback", "id": f"fallback:{kind}:{task}:{anchor}", "kind": kind, "text": text,
+                "items": items, "proposals": [], "doc_edits": []}
+
+    for kind, field, zh_text, en_text in (
+            ("blocked", "blocked", "有工作项受阻，请重试或丢弃：", "Blocked, retry or drop: "),
+            ("waiting", "waiting_on_person", "有问题等你回答：", "Waiting for your answer: ")):
+        keys = list(task_state.get(field) or ())
+        if keys:
+            names = ("、" if zh else ", ").join(f"{titles.get(k) or k} ({k})" for k in keys)
+            return hint(kind, ",".join(keys), (zh_text if zh else en_text) + names, keys)
+    if task_state.get("drained_waiting") and task_state.get("worktree") and not task_state.get("merge"):
+        last = next((e.get("id") for t in reversed(task_state.get("turns") or []) for e in reversed(t["entries"])
+                     if e.get("action") == "REPORT"), "")
+        return hint("merge", str(last), f"工作已完成，分支 blast/{task} 尚未合并：查看改动后合并。" if zh else
+                    f"The work is done and branch blast/{task} is not merged: review the changes and merge.", [])
+    return None
+
+
+def next_hint(project: Project, task: str, task_state: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The one next step to show for ``task`` (``task_state``: its fold, ``dashboard.fold_blackboard``):
+    the latest background judgement (``source`` "patrol"), else what the board says ("fallback"), else None."""
+    return _patrol_hint(project, task, task_state) or _fallback_hint(project, task, task_state)
 
 
 def _last(turns: List[Dict[str, Any]], key: str) -> Any:
@@ -483,6 +558,11 @@ def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *,
             if known:
                 parts.append("<open_findings>\n" + "\n".join(known) + "\n</open_findings>")
             facts += SILENT_NOTE + "\n"
+        turning = t.get("merge") or t.get("run") == RUN_CLOSED or any(
+            f.get("subkind") == "drained_waiting" or f.get("phase") in ("pre_merge", "post_merge")
+            for f in (s.get("facts") or {} for s in (patrol.get("signal") or {}).get("signals") or ()))
+        if turning:
+            facts += NEXT_STEP_NOTE + "\n"
         parts.append(f'<patrol_request mode="{patrol["mode"]}">\n{PATROL_REQUESTS[patrol["mode"]]}\n'
                      f'Focus: {patrol.get("focus") or "the state of the task"}\n{facts}</patrol_request>')
     else:

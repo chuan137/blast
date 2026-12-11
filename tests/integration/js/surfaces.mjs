@@ -13,7 +13,7 @@ await import(STATIC + '/app/index.js');
 const blastUI = globalThis.window.blastUI;
 const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).pop();
 const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
-const dom = new JSDOM(body, { url: BASE + '/?project=p', runScripts: 'dangerously', pretendToBeVisual: true,
+const dom = new JSDOM(body, { url: BASE + '/?project=p' + (STEP === 'phone' ? '' : '#t1'), runScripts: 'dangerously', pretendToBeVisual: true,
   beforeParse(w) {
     globalThis.window = w; globalThis.document = w.document;
     if (STEP === 'phone') Object.defineProperty(w, 'innerWidth', { value: 390 });

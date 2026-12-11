@@ -91,7 +91,7 @@ def test_a_post_merge_finding_is_the_same_on_cli_workspace_and_inbox(tmp_path, s
     (repo / "docs" / "design" / "bar.md").write_text("# Bar\n\n**[TODO]**\n")
     init_project(home, "p", roots=[str(repo)])
     eng = BlastEngine(str(home), project="p")
-    eng.declare_task("t1", "Build bar", refs=[{"type": "file", "value": "docs/design/bar.md"}])
+    eng.declare_task("t1", "Build bar", refs=[{"type": "file", "value": "docs/design/bar.md", "relation": "spec"}])
     srv = start_server(FakeEmbedder("m"), home=home)
     srv.buddy = buddy.BuddyRunner(home, run=_claude_finds)
     pipeline = buddy_pipeline.BuddyPipeline(srv.buddy, buddy_pipeline.RulesBuddyGate())
@@ -99,6 +99,7 @@ def test_a_post_merge_finding_is_the_same_on_cli_workspace_and_inbox(tmp_path, s
     eng.resolve_task("t1", "done", author="human")
     pipeline.scan(eng.project)
     pipeline.consume()
+    pipeline.retry_deferred()
 
     def findings():
         capsys.readouterr()

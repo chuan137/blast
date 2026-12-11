@@ -9,6 +9,7 @@ const box = (name) => ({ name, type: 'boolean', label: 'Do ' + name, fill: 'inpu
 const values = {};
 const state = { files: {}, tasks: [{ id: 't1', number: 1, label: 't1', title: 'Release', goal: 'ship', kind: 'plan', run: 'running', tags: [],
   constraints: [], refs: [], files: [], events: [], runs: [], blocked: [], waiting_on_person: ['todos'], director: 'planner',
+  overview_section: 'waiting', inbox_completion: [],
   items: [{ key: 'todos', title: 'To-dos', role: 'human', state: 'waiting', stored: 'open', waits_for: 'answer', after: [], parent: null,
     attempts: 0, turns: 0, cost_usd: 0, yields: 0, form: { fields: [box('a'), box('b'), box('c')], values } }],
   turns: [{ entries: [{ id: 't1.1', seq: 1, timestamp: 100, kind: 'msg', action: 'ITEM', author: 'claude-planner', item: 'todos', key: 'todos', title: 'To-dos', role: 'human' },
