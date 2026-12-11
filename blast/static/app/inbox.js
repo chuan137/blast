@@ -1,4 +1,4 @@
-// "Waiting for you" view: one row per thing a person must do, oldest wait first.
+// "Waiting for you" view: one row per thing a person must do.
 // Props: { tasks, now (seconds), onOpen(row), ctx }. A row click opens its task at the card to act on; a to-do
 // row also ticks its to-dos in place: ctx.checkItem(itemKey, patch, taskId), ctx.copyText(text).
 import { useState } from 'preact/hooks';

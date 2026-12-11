@@ -78,7 +78,7 @@ export function isPlanTask(t) { return isAutoParent(t) || itemsOf(t).length > 0 
 // A task's messages (what agents and people said), in board order
 export function entriesOf(t) {
   var out = [];
-  t.turns.forEach(function(tn) { tn.entries.forEach(function(e) { out.push(e); }); });
+  (t.turns || []).forEach(function(tn) { (tn.entries || []).forEach(function(e) { out.push(e); }); });
   return out.sort(function(a, b) { return (a.seq || 0) - (b.seq || 0); });
 }
 

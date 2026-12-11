@@ -12,12 +12,13 @@ const ui = globalThis.window.blastUI;
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const task = (over = {}) => ({ id: 't1', number: 1, title: 'T', tags: [], run: 'draft', blocked: [], waiting_on_person: [], items: [], turns: [], ...over });
 
-test('rows show kind, title, note and wait, oldest first; a click hands the row to onOpen', async () => {
+test('rows show kind, title, note and wait in activity order; a click hands the row to onOpen', async () => {
   const c = document.getElementById('c');
   const opened = [];
   const tasks = [
     task({ id: 't2', number: 2, blocked: ['b'], items: [{ key: 'b', title: 'Build', state: 'blocked', added_at: 900 }] }),
-    task({ id: 't1', waiting_on_person: ['q'], items: [{ key: 'q', title: 'Pick', goal: 'Which?', state: 'open', added_at: 100 }] }),
+    task({ id: 't1', waiting_on_person: ['q'], items: [{ key: 'q', title: 'Pick', goal: 'Which?', state: 'open', added_at: 100 }],
+      events: [{ seq: 2, action: 'TASK_UPDATED', timestamp: 950 }] }),
   ];
   ui.renderInbox(c, { tasks, now: 1000 + 7200, onOpen: (r) => opened.push(r) });
   await tick();

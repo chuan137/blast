@@ -5,7 +5,8 @@ import { html } from './html.js';
 import { BACKLOG_COLUMNS, groupBacklog, backlogCard, canDropOn, moveChange, startChange,
   nowCard, attentionReason, recentDone, doneCard } from './lib/backlog.js';
 import { relTime } from './lib/format.js';
-import { collectInbox } from './lib/inbox.js';
+import { inboxRows, sortInbox } from './lib/inbox.js';
+import { taskLastActivity } from './lib/board.js';
 import { InboxRow } from './inbox.js';
 
 const usd = (n) => '$' + (Math.round(n * 100) / 100).toString();
@@ -107,11 +108,11 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null, 
   };
   const plan = BACKLOG_COLUMNS.filter((c) => canDropOn(c.key));
   if (phone) plan.reverse();
-  // The inbox's rows first, then the tasks that wait on you for a reason it has no row for (a pause)
-  const asks = inbox ? collectInbox(tasks) : [];
+  const asks = inbox ? groups.waiting.flatMap(inboxRows) : [];
   const asked = new Set(asks.map((r) => r.taskId));
   const attn = groups.waiting.filter((t) => !asked.has(t.id));
-  const needs = asks.length + attn.length;
+  const waiting = sortInbox([...asks, ...attn.map((task) => ({ task, activityAt: taskLastActivity(task) }))]);
+  const needs = waiting.length;
   const at = (inbox && inbox.now) || Date.now() / 1000;
   return html`
     <div class="bl">
@@ -121,7 +122,10 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null, 
       ${page !== 'planning' ? html`<section class="bl-sec bl-now" data-col="running">
         <${Head} title="Now" n=${groups.running.length} />
         ${groups.running.length
-          ? groups.running.map((t) => html`<${NowCard} key=${t.id} task=${t} onOpen=${onOpen} />`)
+          ? groups.running.map((t) => html`<div key=${t.id}>
+              <${NowCard} task=${t} onOpen=${onOpen} />
+              ${inbox ? inboxRows(t).map((r) => html`<${InboxRow} key=${r.key} r=${r} at=${at} onOpen=${inbox.onOpen} ctx=${inbox.ctx} />`) : null}
+            </div>`)
           : html`<div class="bl-quiet">Nothing running</div>`}
       </section>
 
@@ -129,8 +133,9 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null, 
         <${Head} title="Needs you" n=${needs} />
         ${needs
           ? html`<div class=${'bl-list' + (asks.length ? ' bl-needs' : '')}>
-              ${asks.map((r) => html`<${InboxRow} key=${r.key} r=${r} at=${at} onOpen=${inbox.onOpen} ctx=${inbox.ctx} />`)}
-              ${attn.map((t) => html`<${AttentionRow} key=${t.id} task=${t} onOpen=${onOpen} />`)}</div>`
+              ${waiting.map((r) => r.kind
+                ? html`<${InboxRow} key=${r.key} r=${r} at=${at} onOpen=${inbox.onOpen} ctx=${inbox.ctx} />`
+                : html`<${AttentionRow} key=${r.task.id} task=${r.task} onOpen=${onOpen} />`)}</div>`
           : html`<div class="bl-quiet is-ok">✓ Nothing blocked, nothing waiting on you</div>`}
       </section>
 

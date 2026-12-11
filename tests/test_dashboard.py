@@ -481,6 +481,31 @@ def test_replay_of_a_task_without_items(home):
     assert t["blocked"] == []
 
 
+def test_state_moves_running_task_to_merge_inbox_after_report(server, home):
+    p = P(home)
+    write_settings(home, "t1", {"run": "running", "director": "none"})
+    created = {**DECLARE, "worktree": True}
+    work = item(1, "a")
+
+    def replay(*records):
+        write_board(p, "t1", "".join(json.dumps(r) + "\n" for r in [created, *with_patches(list(records))]))
+        t = task(server)
+        assert t["run"] == "running"
+        return t["overview_section"], t["inbox_completion"]
+
+    report = msg(2, "REPORT", item="a", summary={"title": "Implemented"})
+    assert replay(work) == ("running", [])
+    assert replay(work, report) == ("waiting", ["merge"])
+    assert replay(work, report, msg(3, "HUMAN_REPLY", summary={"title": "Thanks"})) == ("waiting", ["merge"])
+    assert replay(work, report, item(3, "follow-up")) == ("running", [])
+    assert replay(work, report, item(3, "q", role="human")) == ("waiting", [])
+    assert replay(work, report, item(3, "q", role="human"), item(4, "follow-up")) == ("running", [])
+    assert replay(work, report, event(4, "TASK_UPDATED", changes={"merge": {"commit": "abc"}})) == ("running", [])
+    write_settings(home, "t1", {"run": "closed", "outcome": "RESOLVED"})
+    t = task(server)
+    assert (t["overview_section"], t["inbox_completion"]) == ("done", [])
+
+
 def test_replay_lists_blocked_items_with_their_points(home):
     """docs/design/blocked-item-report.md §3: ``blocked`` lists the live blocked items, and each item
     carries its BLOCKED/REPORT points as ``result_points``; a dropped or retried item is not listed."""

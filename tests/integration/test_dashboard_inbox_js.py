@@ -30,7 +30,7 @@ def _run(script):
     assert res.returncode == 0, res.stdout + res.stderr
 
 
-def test_inbox_rules_collect_four_kinds_and_sort_oldest_first():
+def test_inbox_rules_collect_four_kinds_and_sort_by_activity():
     _run("inbox_model.mjs")
 
 

@@ -22,6 +22,7 @@ export function maturityTag(task) {
 }
 
 export function backlogColumn(task) {
+  if (task.overview_section !== undefined) return task.overview_section || maturityTag(task) || 'idea';
   if (task.run === 'closed') return 'done';
   if (task.run === 'running') return 'running';
   if ((task.waiting_on_person || []).length || (task.blocked || []).length || task.run === 'paused') return 'waiting';
@@ -118,6 +119,9 @@ export function attentionReason(task) {
   const q = task.waiting_on_person || [], b = task.blocked || [];
   if (q.length) return { kind: 'question', label: 'Question', detail: q.map((k) => itemTitle(task, k)).join(' · ') };
   if (b.length) return { kind: 'blocked', label: 'Blocked', detail: b.map((k) => itemTitle(task, k)).join(' · ') };
+  const completion = task.inbox_completion || [];
+  if (completion.includes('merge')) return { kind: 'merge', label: 'Merge', detail: '' };
+  if (completion.includes('design')) return { kind: 'design', label: 'Design doc', detail: '' };
   if (task.run === 'paused') return { kind: 'paused', label: 'Paused', detail: task.held && task.held !== 'Paused' ? task.held : '' };
   return null;
 }

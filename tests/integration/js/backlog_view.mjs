@@ -97,6 +97,41 @@ test('the running card shows who works on which item and how far it is', () => {
   assert.match(t, /2 of 5 items/);
 });
 
+test('a running-enabled task awaiting merge appears only in Needs you', () => {
+  const e = document.createElement('div');
+  const ready = task({ id: 't155', number: 155, run: 'running',
+    overview_section: 'waiting', inbox_completion: ['merge'] });
+  let opened;
+  ui.renderBacklog(e, { tasks: [ready], page: 'home', onOpen() {},
+    inbox: { onOpen(row) { opened = row.target; } } });
+  assert.equal(e.querySelector('[data-col="running"] [data-count]').textContent.trim(), '0');
+  assert.equal(e.querySelector('[data-col="waiting"] [data-count]').textContent.trim(), '1');
+  e.querySelector('[data-col="waiting"] [data-kind="merge"]').click();
+  assert.deepEqual(opened, { item: null, tab: 'changes' });
+});
+
+test('Needs you sorts paused tasks and inbox rows together by last activity', () => {
+  const e = document.createElement('div');
+  const paused = task({ id: 'p', run: 'paused', events: [{ seq: 2, timestamp: 200 }] });
+  const merge = task({ id: 'm', overview_section: 'waiting', inbox_completion: ['merge'],
+    turns: [{ entries: [report(100, 'Implemented')] }] });
+  ui.renderBacklog(e, { tasks: [merge, paused], page: 'home', onOpen() {}, inbox: { onOpen() {} } });
+  const rows = [...e.querySelectorAll('[data-col="waiting"] .bl-list > div')];
+  assert.deepEqual(rows.map((r) => r.dataset.task || r.dataset.row), ['p', 'm:merge']);
+});
+
+test('a task that can progress stays in Now with its question inline', () => {
+  const e = document.createElement('div');
+  const working = task({ id: 't155', run: 'running', overview_section: 'running',
+    waiting_on_person: ['q'], items: [{ key: 'q', title: 'Pick a name' }] });
+  let opened;
+  ui.renderBacklog(e, { tasks: [working], page: 'home', onOpen() {},
+    inbox: { onOpen(row) { opened = row.target.item; } } });
+  e.querySelector('[data-col="running"] [data-kind="ask"]').click();
+  assert.equal(opened, 'q');
+  assert.equal(e.querySelector('[data-col="waiting"] [data-count]').textContent.trim(), '0');
+});
+
 test('Needs you says why: a question, a blocked item or a pause; empty, it says nothing waits', () => {
   assert.match(card('t113').textContent, /Question/);
   const e = document.createElement('div');

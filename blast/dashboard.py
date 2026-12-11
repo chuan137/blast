@@ -32,7 +32,7 @@ from .core.blackboard import apply_tag_change, normalize_tags
 from .core.config import new_task_max_cost
 from .core.errors import TaskClosedError
 from .core.settings import (RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
-                            model_roles, read_settings, write_settings)
+                            model_roles, read_settings, settings_path, write_settings)
 from .core.fleet import FleetDef, load_project_fleet
 from .core.forms import core_values
 from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
@@ -188,6 +188,35 @@ def _closing(records: Sequence[Mapping[str, Any]]) -> bool:
     return out
 
 
+def _overview(task: Mapping[str, Any]) -> Dict[str, Any]:
+    """Derive the home section and completion actions from the same folded task."""
+    run = task["run"]
+    if run == "closed":
+        return {"overview_section": "done", "inbox_completion": []}
+
+    needs_person = bool(task["waiting_on_person"] or task["blocked"])
+    items = task["items"]
+    can_progress = task["active_run"] or any(item["state"] == "ready" for item in items)
+    finished = not task["active_run"] and (
+        task["drained_waiting"] or (items and all(item["state"] == "done" for item in items))
+    )
+    completion = []
+    if not needs_person and finished:
+        if task["worktree"] and not task.get("merge"):
+            completion.append("merge")
+        if "design" in task["tags"]:
+            completion.append("design")
+
+    section = None
+    if run == "running" and can_progress:
+        section = "running"
+    elif needs_person or completion or run == "paused":
+        section = "waiting"
+    elif run == "running":
+        section = "running"
+    return {"overview_section": section, "inbox_completion": completion}
+
+
 def fold_blackboard(project: Project, only: str | None = None) -> Tuple[List[Dict[str, Any]], set[str]]:
     """The tasks of ``replay_blackboard`` and the refs their entries cite (what files can be opened).
     ``only`` folds just that task's board."""
@@ -243,6 +272,7 @@ def fold_blackboard(project: Project, only: str | None = None) -> Tuple[List[Dic
         t["runs"] = runs_summary(t["events"])
         t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
         t.update(items_view(t.pop("records"), t, t["run"], fleet=fleet))
+        t.update(_overview(t))
         t["model_roles"] = {role: list(ms) for role, ms in fleet.model_roles().items()}  # the choices for t["models"]
         t["director_roles"] = list(d_roles)
         t["fleet_roles"] = {n: {"label": r.display_name, "verdict_field": r.verdict} for n, r in fleet.roles.items()}
@@ -569,22 +599,23 @@ _fold_cache: Dict[str, Tuple[Tuple[Any, ...], List[Dict[str, Any]], set[str]]] =
 
 
 def fold_signature(project: Project) -> Tuple[Any, ...]:
-    """What the fold depends on: each task board's modification time and size, in number order, plus
+    """What the fold depends on: each task board and settings file, in number order, plus
     the project's active fleet identity so fleet edits refresh the cache."""
     fleet = _project_fleet(project)
     sig: List[Any] = [("fleet", fleet.name, tuple((n, r.form_version, r.models, r.can_direct) for n, r in fleet.roles.items()))]
     for tid in task_ids(project):
-        try:
-            st = project.board_file(tid).stat()
-            sig.append((tid, st.st_mtime_ns, st.st_size))
-        except OSError:
-            sig.append((tid, 0, 0))
+        for path in (project.board_file(tid), settings_path(project.dir, tid)):
+            try:
+                st = path.stat()
+                sig.append((path, st.st_mtime_ns, st.st_size))
+            except OSError:
+                sig.append((path, 0, 0))
     return tuple(sig)
 
 
 def cached_fold(project: Project) -> Tuple[List[Dict[str, Any]], set[str]]:
-    """``fold_blackboard``, remembered until a task board's size or modification time changes, or a
-    task directory appears.
+    """``fold_blackboard``, remembered until a task board or settings file changes, a task
+    directory appears, or the fleet changes.
 
     Several requests read the same boards (the page load asks three times); only the first
     replays them. The result is shared: callers must not change it."""

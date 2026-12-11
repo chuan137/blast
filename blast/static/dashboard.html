@@ -279,7 +279,7 @@
       color: var(--text-faint); background: color-mix(in srgb, var(--text-faint) 14%, transparent); }
     .task-row-dot.dot-draft { box-shadow: inset 0 0 0 1.5px var(--text-faint); }
     .task-row-dot.dot-running { background: var(--accent-blue); }
-    .task-row-dot.dot-paused { background: var(--accent-amber); }
+    .task-row-dot.dot-paused, .task-row-dot.dot-waiting { background: var(--accent-amber); }
     /* blocked: the paused amber plus a ring, so a task that waits for a retry or drop stands out */
     .task-row-dot.dot-blocked { background: var(--accent-amber); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-amber) 35%, transparent); }
     .task-row-dot.dot-resolved { background: var(--accent-green); }
@@ -880,7 +880,7 @@
     body:is(.view-audit, .view-settings, .view-home, .view-backlog, .view-inbox) #task-brief { display: none; }
     body:is(.view-home, .view-backlog, .view-inbox) #task-bar-context > :not(#task-title-text),
     body:is(.view-home, .view-backlog, .view-inbox) #view-menu-wrap { display: none; }
-    /* "Waiting for you" view (app/inbox.js): one row per thing a person must do, oldest wait first */
+    /* "Waiting for you" view (app/inbox.js): one row per thing a person must do */
     .ib-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px; margin-bottom: 8px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; cursor: pointer; font-size: 13px; }
     .ib-row:hover { border-color: var(--border-medium); }
     .ib-kind { flex: none; width: 82px; text-align: center; font-size: 11.5px; font-weight: 600; padding: 2px 0; border-radius: 6px; border: 1px solid var(--accent-blue); color: var(--accent-blue); }
@@ -2235,7 +2235,8 @@
         waitsTitle: waits.length ? 'Waits for you: ' + waits.join(', ') : '',
         runningTitle: t.active_run ? t.active_run.role + ' working' : '',
         mode: t.run === 'closed' ? 'closed · ' + t.outcome :
-          isBlocked(t) ? 'blocked' : t.held ? 'held' : t.run === 'running' ? 'auto' : '',
+          isBlocked(t) ? 'blocked' : t.held ? 'held' : t.overview_section === 'waiting' ? taskStateLabel(t) :
+          t.run === 'running' ? 'auto' : '',
         items: (t.items || []).length,
         links: taskLinkChips(t),
         last: last,

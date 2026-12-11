@@ -1,4 +1,4 @@
-// "Waiting for you" rules (lib/inbox.js): the four kinds, one row per kind, oldest wait first, click targets.
+// "Waiting for you" rules: row kinds, activity order and click targets.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -31,26 +31,22 @@ test('a blocked item is a row, waiting since its BLOCKED record', () => {
   assert.match(rows[0].target.selector, /"b"/);
 });
 
-test('a finished worktree task not merged yet is a merge row; merged, closed or unfinished ones are not', () => {
-  const fin = { worktree: true, items: [done()], turns: [{ entries: [rep(1, 70)] }] };
+test('a merge action opens Changes and uses the last report time', () => {
+  const fin = { inbox_completion: ['merge'], turns: [{ entries: [rep(1, 70)] }] };
   const rows = L.inboxRows(task(fin));
   assert.deepEqual(kinds(rows), ['merge']);
   assert.equal(rows[0].since, 70);
   assert.equal(rows[0].target.tab, 'changes');
-  assert.deepEqual(L.inboxRows(task({ ...fin, merge: { commit: 'abc' } })), []);
-  assert.deepEqual(L.inboxRows(task({ ...fin, run: 'closed' })), []);
-  assert.deepEqual(L.inboxRows(task({ ...fin, items: [{ key: 'a', state: 'running' }] })), []);
 });
 
-test('a design task finished but still open is a design row; closed or untagged ones are not', () => {
-  const fin = { tags: ['design'], items: [done()], turns: [{ entries: [rep(1, 80)] }] };
-  assert.deepEqual(kinds(L.inboxRows(task(fin))), ['design']);
-  assert.deepEqual(L.inboxRows(task({ ...fin, run: 'closed' })), []);
-  assert.deepEqual(L.inboxRows(task({ ...fin, tags: ['ready'] })), []);
+test('a design action opens Files', () => {
+  const [row] = L.inboxRows(task({ inbox_completion: ['design'], items: [done()] }));
+  assert.equal(row.kind, 'design');
+  assert.equal(row.target.tab, 'files');
 });
 
 test('a task that fits several kinds gets one row per kind', () => {
-  const t = task({ tags: ['design'], worktree: true, items: [done()], turns: [{ entries: [rep(1, 5)] }] });
+  const t = task({ inbox_completion: ['merge', 'design'] });
   assert.deepEqual(kinds(L.inboxRows(t)).sort(), ['design', 'merge']);
   const u = task({ waiting_on_person: ['q'], blocked: ['b'], items: [{ key: 'q', state: 'open' }, { key: 'b', state: 'blocked' }] });
   assert.deepEqual(kinds(L.inboxRows(u)).sort(), ['ask', 'blocked']);
@@ -75,16 +71,17 @@ test('an open Buddy finding is a row of its own; a closed task has only those', 
   assert.deepEqual(L.inboxRows({ ...t, run: 'closed' }), []);
 });
 
-test('rows sort oldest first, rows without a time last', () => {
+test('rows fall back to newest wait start first, rows without a time last', () => {
   const mk = (id, since) => ({ taskId: id, kind: 'ask', since });
-  const out = L.sortInbox([mk('c', null), mk('b', 30), mk('a', 10), mk('d', null)]);
-  assert.deepEqual(out.map((r) => r.taskId), ['a', 'b', 'c', 'd']);
+  const out = L.sortInbox([mk('c', null), mk('a', 10), mk('b', 30), mk('d', null)]);
+  assert.deepEqual(out.map((r) => r.taskId), ['b', 'a', 'c', 'd']);
 });
 
-test('collectInbox gathers every task, sorted; nothing to do gives an empty list', () => {
+test('a later board action moves an older wait to the front without resetting its wait time', () => {
   const a = task({ id: 'a', waiting_on_person: ['q'], items: [{ key: 'q', state: 'open', added_at: 200 }] });
-  const b = task({ id: 'b', blocked: ['x'], items: [{ key: 'x', state: 'blocked', added_at: 100 }] });
-  assert.deepEqual(L.collectInbox([a, b]).map((r) => r.taskId), ['b', 'a']);
+  const b = task({ id: 'b', blocked: ['x'], items: [{ key: 'x', state: 'blocked', added_at: 100 }],
+    turns: [{ entries: [{ seq: 1, action: 'HUMAN_REPLY', timestamp: 300 }] }] });
+  assert.deepEqual(L.collectInbox([a, b]).map((r) => [r.taskId, r.since]), [['b', 100], ['a', 200]]);
   assert.deepEqual(L.collectInbox([task()]), []);
 });
 
