@@ -74,6 +74,14 @@ export function firstLine(text) {
 // comment; `started` names the turn, `resolution` is its suggestion for the person's form).
 export function isAgentReply(e) { return !!e && e.action === 'HUMAN_REPLY' && !!e.agent; }
 
+// A provider can return an error message in a successfully delivered result envelope.
+function runFailure(finish) {
+  const data = finish.data || {};
+  const reason = typeof data.result === 'string' ? data.result.trim() : '';
+  return { outcome: finish.outcome || 'error', subtype: data.subtype === 'success' ? '' : data.subtype || '',
+    ...(reason ? { reason } : {}) };
+}
+
 // A comment turn as a thread block: running, a comment (ok), or failed (outcome, subtype). The comment is the
 // agent's REPLY record.
 function commentModel(start, finish, n, reply) {
@@ -86,8 +94,8 @@ function commentModel(start, finish, n, reply) {
     n: n, id: start.id, start: start, finish: finish, reply: replyOfStart(start), written: reply || null,
     author: start.role || start.author || 'agent', ts: reply ? reply.timestamp || 0 : finish && finish.timestamp ? finish.timestamp : start.timestamp || 0,
     startTs: start.timestamp || 0, running: !finish && !reply, ok: ok, text: x.body, resolution: x.resolution,
-    failure: failed ? { outcome: finish.outcome === 'ok' ? 'empty' : finish.outcome || 'error', subtype: data.subtype || '',
-      reason: finish.outcome === 'ok' ? 'the agent gave no comment' : '' } : null,
+    failure: failed ? (finish.outcome === 'ok' ? { outcome: 'empty', subtype: '', reason: 'the agent gave no comment' }
+      : runFailure(finish)) : null,
     resumeFailed: failed && data.subtype === 'resume_failed',
     cost: finish && typeof finish.cost_usd === 'number' ? finish.cost_usd : null, sid: (finish && finish.session_id) || start.session_id || '',
   };
@@ -108,7 +116,7 @@ function turnModel(start, finish, records, n, afterYield) {
   const data = (finish && finish.data) || {};
   const report = lastAction(records, 'REPORT'), blocked = lastAction(records, 'BLOCKED'), yieldRec = lastAction(records, 'YIELD');
   const failure = finish && finish.outcome && finish.outcome !== 'ok'
-    ? { outcome: finish.outcome, subtype: data.subtype || '' } : null;
+    ? runFailure(finish) : null;
   const reply = replyOfStart(start);
   const outcome = !finish ? 'running' : report ? 'done' : yieldRec ? 'yielded' : blocked ? 'blocked' : failure ? failure.outcome : 'ran';
   return {
@@ -1298,7 +1306,7 @@ function roundOutput(task, key, sel) {
 // The one line a folded turn shows: its outcome's headline.
 export function turnHeadline(t) {
   const e = t.report || t.blocked;
-  return e ? summaryTitle(e.summary) : t.failure ? splitSummary(String(t.failure.subtype || '').trim()).head : '';
+  return e ? summaryTitle(e.summary) : t.failure ? splitSummary(String(t.failure.reason || t.failure.subtype || '').trim()).head : '';
 }
 
 // ---- Route ----------------------------------------------------------------------------------------

@@ -412,11 +412,11 @@ export function containerStep(task, it) {
   return last ? { key: last.item, role: byKey[last.item].role, active: false } : null;
 }
 
-// A thread root reads as its thread: running while a step under it runs or is ready; else its own state
+// A thread root reads as its thread: running while a step under it runs; else its own state
 export function threadStoryState(task, it) {
   var st = storyState(it);
   if (!isThreadRoot(it) || st === 'done' || st === 'dropped') return st;
-  return descendantsOf(task, it.key).some(function(d) { return d.state === 'running' || d.state === 'ready'; }) ? 'running' : st;
+  return descendantsOf(task, it.key).some(function(d) { return d.state === 'running'; }) ? 'running' : st;
 }
 
 // The latest settled takeaway in a thread root's thread: the newest REPORT one of its steps wrote (null: none yet)
@@ -490,7 +490,7 @@ export function storyItems(task) {
     if (isDirectorItem(b.it, task)) { directors.push(b); return; }
     if (isThreadRoot(b.it) && !b.runs.length) {
       // a thread root runs nothing itself: it sits (and shows its time) at its thread's first run, so an
-      // active thread is in the story, not under Planned, and reads as running while a step runs or is ready
+      // active thread is in the story, not under Planned, even while its steps wait for another turn
       var under = {};
       descendantsOf(task, k).forEach(function(d) { under[d.key] = 1; });
       var first = runs.filter(function(r) { return under[r.item] && !isCommentRun(r); })[0];

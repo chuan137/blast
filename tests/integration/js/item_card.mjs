@@ -61,8 +61,32 @@ th = await draw(base, 'retry');
 assert.equal(th.messageCount, 0);
 assert.equal(c.querySelectorAll('.th-deliverable > .msg-priors .th-prior').length, 1);
 assert.match(q('.th-prior').textContent, /turn 1 · error/);
+q('.th-prior .th-fold').click();
+await tick();
+assert.ok(q('.th-prior-body'));
+assert.doesNotMatch(q('.th-prior-body').textContent, /\berror\b/i);
 assert.equal(q('.msg-divider'), null);
 assert.match(q('.th-deliverable > .msg.is-output.is-done').textContent, /Second try worked/);
+
+// A failed run can arrive in a "success" envelope and leave the item ready to retry.
+const limited = structuredClone(base);
+const worker = L.itemByKey(limited, 'run');
+worker.state = 'ready';
+const reason = "You've hit your 5-hour limit · resets 12:30pm (Europe/Berlin)";
+limited.events.push({ id: 't1#13', seq: 13, kind: 'event', action: 'AGENT_FINISHED',
+  started: 't1#12', outcome: 'error', timestamp: 1302, data: { subtype: 'success', result: reason, billing_error: true, returncode: 1 } });
+limited.events.find(e => e.id === 't1#12').prompt_ref = 'refs/t1/run-prompt.md';
+await draw(limited, worker.key);
+const toggle = q('.th-turn-toggle');
+assert.match(q('.msg-fail').textContent, /Exit code 1/);
+assert.equal(q('[data-act="prompt"], .msg-prompt'), null);
+toggle.click(); await tick();
+assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+assert.equal(q('.msg-fail'), null);
+toggle.click(); await tick();
+assert.ok(q('.msg-fail').textContent.includes(reason));
+assert.match(q('.msg.is-turn .msg-head').textContent, /turn 1 · error/);
+assert.doesNotMatch(q('.msg-fail').textContent, /success|\berror\b/i);
 
 // blocked, waiting, dropped, running, start (0 messages): a blocked or running output is the Deliverable below the
 // Brief; a status with no output yet (waiting, dropped, not started) stays on the card
@@ -79,7 +103,7 @@ assert.match(q('.msg.is-root .msg-out').textContent, /Dropped/);
 assert.equal(q('.th-deliverable'), null);
 await draw(base, 'run');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.th-deliverable > .msg.is-output.is-running .msg-head .msg-stats').textContent, /sonnet-5-5 · turn 1/);
+assert.match(q('.th-deliverable > .msg.is-output.is-running .msg-head .msg-stats').textContent, /sonnet-5-5/);
 assert.match(q('.th-deliverable > .msg.is-output.is-running .msg-wait').textContent, /working…/);
 await draw(base, 'start');
 assert.equal(q('.msg-divider'), null);
@@ -402,7 +426,13 @@ assert.equal(q('.qc'), null);
   assert.match(cards[1].querySelector('.msg-context').textContent, /Review/);
   assert.equal(cards[0].querySelector('.msg-context'), null, 'the root\'s own cards carry no step label');
   assert.equal(c.querySelector('.is-folded, .is-child, .th-nest, .th-deliverable'), null);
-  assert.equal(cards[1].querySelectorAll('.th-prior').length, 1);
+  const prior = cards[1].previousElementSibling.querySelector('.th-fold');
+  cards[1].querySelector('.th-turn-toggle').click();
+  prior.click();
+  await tick();
+  assert.equal(prior.getAttribute('aria-expanded'), 'true');
+  assert.match(q('.th-prior-body').textContent, /No diagnostic message was recorded/);
+  assert.equal(cards[1].querySelector('.th-turn-toggle').getAttribute('aria-expanded'), 'false');
   assert.equal(c.querySelectorAll('.th-prior').length, 1);
   assert.equal(q('.msg-divider').textContent.trim(), '8 messages');
   assert.equal(L.threadCounts(t).impl.count, 8);

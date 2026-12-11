@@ -37,9 +37,15 @@ function DiffLink({ git, item, ctx }) {
 
 function Failure({ t }) {
   const f = t.failure;
+  const reason = f.reason && f.reason.toLowerCase() !== f.outcome.toLowerCase() ? f.reason : '';
+  const subtype = f.subtype && f.subtype !== f.outcome && f.subtype !== reason ? f.subtype : '';
+  const code = t.finish?.data?.returncode;
   return html`<div class="msg-fail">
-    <div class="msg-fail-h"><b>${f.outcome}</b>${f.subtype ? html` · <span class="mono">${f.subtype}</span>` : null}
-      ${t.resumeFailed ? html` · no session could be resumed and no agent started` : null}</div>
+    ${reason ? html`<div class="msg-fail-reason">${reason}</div>` : null}
+    ${subtype ? html`<div class="msg-fail-h mono">${subtype}</div>` : null}
+    ${t.resumeFailed ? html`<div class="msg-fail-hint">No session could be resumed and no agent started.</div>` : null}
+    ${!reason && !subtype && !t.resumeFailed ? html`<div class="msg-fail-hint">No diagnostic message was recorded.</div>` : null}
+    ${Number.isInteger(code) ? html`<div class="msg-fail-hint">Exit code ${code}</div>` : null}
     ${t.resumeFailed ? html`<div class="msg-fail-hint">Start fresh opens a new session with your reply.</div>` : null}
   </div>`;
 }
@@ -65,30 +71,26 @@ function BlockedNote({ html: body }) {
   return html`<div class="msg-text is-full msg-blocked"><b>Blocked</b>${body ? html` · <span dangerouslySetInnerHTML=${raw(body)}></span>` : null}</div>`;
 }
 
-// Opens the prompt this turn received, in the file panel (used inside expanded prior attempts)
-function PromptLink({ t, ctx }) {
-  const ref = t && t.start && t.start.prompt_ref;
-  if (!ref) return null;
-  return html`<button type="button" class="msg-sys-btn msg-prompt" data-prompt=${ref} title=${'Open the prompt of turn ' + t.n + ': ' + ref}
-    onClick=${(e) => { e.stopPropagation(); ctx.openFile(ref); }} onKeyDown=${(e) => e.stopPropagation()}>prompt</button>`;
+function turnTools(t, sid, replyKey, ctx) {
+  return runTools({ replyKey, sessionCmd: runResumeCommand({ session_id: sid, cwd: t && t.cwd }) }, ctx);
 }
 
-// Hover toolbar actions for a turn card: @ reply-to + >_ open prompt + copy session
-function turnTools(t, sid, replyKey, ctx) {
-  const ref = t && t.start && t.start.prompt_ref;
-  return runTools({
-    replyKey,
-    promptRef: ref,
-    promptTitle: ref ? 'Open the prompt of turn ' + t.n + ': ' + ref : '',
-    sessionCmd: runResumeCommand({ session_id: sid, cwd: t && t.cwd }),
-  }, ctx);
+// Keep each run's disclosure stable across live updates, including when a running turn finishes.
+function TurnMessage({ t, model, ctx }) {
+  if (!t) return html`<${Message} model=${model} ctx=${ctx} />`;
+  const key = 'turn:' + t.id;
+  const open = expand.get(key) !== false;
+  const label = ['turn ' + t.n, t.failure?.outcome, t.kind === 'restart' ? 'restart' : t.kind === 'reply' ? 'reply turn' : ''].filter(Boolean).join(' · ');
+  const disclosure = html`<button type="button" class="msg-chip th-turn-toggle" aria-expanded=${open} onClick=${() => expand.set(key, !open)}>
+    <span aria-hidden="true">${open ? '▾' : '▸'}</span> ${label}</button>`;
+  return html`<${Message} ctx=${ctx} model=${{ ...model, headExtra: html`${disclosure}${model.headExtra}`,
+    ...(!open && { title: null, body: null, bodyHtml: '', attach: null }) }} />`;
 }
 
 // One settled (or failed) run as its own card; the failed attempts before it stay light, on top of it
-function Turn({ card, taskId, open = false, label = null, of, attrs, ctx }) {
+function Turn({ card, open = false, label = null, of, attrs, ctx }) {
   const t = card.turn, item = card.item, itemKey = card.itemKey;
   const sp = speakerModel({ author: t.role || t.author });
-  const kindTag = t.kind === 'reply' ? 'reply turn' : t.kind === 'restart' ? 'restart' : '';
   const rep = t.report, files = rep ? entryFiles(rep).map(ctx.fileModel) : [];
   const out = rep ? outcomeOf(rep.summary) : null;
   const stop = t.blocked ? outcomeOf(t.blocked.summary) : null;
@@ -98,11 +100,11 @@ function Turn({ card, taskId, open = false, label = null, of, attrs, ctx }) {
   const model = {
     speaker: sp, statKey: itemKey, label, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', 'is-output', t.blocked ? 'is-blocked' : rep && 'is-done'),
     attrs: { ...attrs, 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
-    chips: [{ label: 'turn ' + t.n + (kindTag ? ' · ' + kindTag : '') }, ...statusChips(outputRows)],
+    chips: statusChips(outputRows),
     headExtra: of,
     title: mainLine(stop || out),
     bodyHtml: out ? out.bodyHtml : '',
-    body: html`<${Priors} turns=${card.priors} itemKey=${itemKey} taskId=${taskId} ctx=${ctx} />
+    body: html`
       ${stop ? html`<${BlockedNote} html=${stop.bodyHtml} />` : null}
       <${BodyFields} rows=${outputRows} ctx=${ctx} />
       ${t.failure ? html`<${Failure} t=${t} />` : null}
@@ -111,7 +113,7 @@ function Turn({ card, taskId, open = false, label = null, of, attrs, ctx }) {
     stats: turnMeta(t) || null,
     tools: turnTools(t, t.sid, open ? itemKey : '', ctx),
   };
-  return html`<${Message} model=${model} ctx=${ctx} />`;
+  return html`<${TurnMessage} t=${t} model=${model} ctx=${ctx} />`;
 }
 
 function Reply({ r, item, keys, label = null, of, attrs, ctx }) {
@@ -254,20 +256,19 @@ function HumanAnswers({ fields, noteText, ctx }) {
   </div>`;
 }
 
-function PriorAttempt({ t, itemKey, taskId, ctx }) {
+function PriorAttempt({ t, itemKey, taskId }) {
   const key = 'prior:' + taskId + ':' + itemKey + ':' + t.n;
   const open = !!expand.get(key);
   const word = t.failure && t.outcome === t.failure.outcome ? t.failure.outcome : OUTCOME_WORD[t.outcome] || t.outcome;
   const e = t.report || t.blocked;
   return html`<div class=${cx('th-prior', open && 'is-open')} data-prior=${t.n} data-turn=${t.n} data-card=${itemKey + ':' + t.n}>
-    <div class="th-fold" role="button" tabindex="0" title=${open ? 'Fold this attempt' : 'Show this attempt'} onClick=${() => expand.set(key, !open)}
-      onKeyDown=${(ev) => { if (ev.key === 'Enter') expand.set(key, !open); }}>
+    <button type="button" class="th-fold" aria-expanded=${open} title=${open ? 'Fold this attempt' : 'Show this attempt'} onClick=${() => expand.set(key, !open)}>
       <span class="th-chev">${open ? '▾' : '▸'}</span>
       <span class="msg-muted">turn ${t.n} · ${word} · ${fmtClock(t.ts)}</span>
-      ${turnHeadline(t) ? html`<span class="th-fold-pv">— ${turnHeadline(t)}</span>` : null}
-    </div>
+      ${!t.failure && turnHeadline(t) ? html`<span class="th-fold-pv">— ${turnHeadline(t)}</span>` : null}
+    </button>
     ${open ? html`<div class="th-prior-body">
-      <${PromptLink} t=${t} ctx=${ctx} />
+      ${turnMeta(t) ? html`<div class="msg-muted">${turnMeta(t)}</div>` : null}
       ${e ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(summaryText(e.summary)))}></div>` : null}
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${!e && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}
@@ -275,9 +276,9 @@ function PriorAttempt({ t, itemKey, taskId, ctx }) {
   </div>`;
 }
 
-function Priors({ turns, itemKey, taskId, ctx }) {
+function Priors({ turns, itemKey, taskId }) {
   if (!(turns || []).length) return null;
-  return html`<div class="msg-priors">${turns.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${itemKey} taskId=${taskId} ctx=${ctx} />`)}</div>`;
+  return html`<div class="msg-priors">${turns.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${itemKey} taskId=${taskId} />`)}</div>`;
 }
 
 // Inline operational facts for `.msg-head .msg-stats` (shown on hover, matching the main timeline).
@@ -365,7 +366,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
       attrs: { ...attrs, ...(pt ? { 'data-turn': pt.n } : null) },
       headExtra: of || headTags ? html`${of}${headTags}` : null, body: inner,
       tools: turnTools(pt, sid, task.run !== 'closed' ? item.key : '', ctx) };
-    return html`<${Message} model=${model} ctx=${ctx} />`;
+    return html`<${TurnMessage} t=${pt} model=${model} ctx=${ctx} />`;
   };
   if (st === 'done') {
     const sum = out && out.kind === 'turn' && out.turn.report ? out.turn.report.summary
@@ -492,20 +493,19 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-function RunningOut({ t, item, open = false, ctx, inStream, sp, of = null, attrs = null, priors = null }) {
+function RunningOut({ t, item, open = false, ctx, inStream, sp, of = null, attrs = null }) {
   useTick(1000);
   const w = t && t.ts ? workingLine(t.ts, Date.now() / 1000) : { text: 'working…' };
   const note = t && t.notes && t.notes.length ? t.notes[t.notes.length - 1] : null;
   const inner = html`
-    ${priors}
     <div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${w.text}</span></div>
     ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}`;
   if (!inStream) return html`<div class="msg-out is-running">${inner}</div>`;
-  const stats = statParts([t && t.model, t ? 'turn ' + t.n : '']);
+  const stats = t && t.model;
   const model = { speaker: sp, cls: 'is-output is-running', title: { text: item.title || item.key }, time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
     attrs: { ...attrs, ...(t ? { 'data-turn': t.n } : null) }, headExtra: of,
     tools: turnTools(t, t && t.sid, open ? item.key : '', ctx) };
-  return html`<${Message} model=${model} ctx=${ctx} />`;
+  return html`<${TurnMessage} t=${t} model=${model} ctx=${ctx} />`;
 }
 
 // One card of the branch (lib/thread.js branchThread). A card of a step below the root names that step.
@@ -522,11 +522,11 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
   const attrs = { 'data-card': card.id, ...(child ? { 'data-child': itemKey } : null), ...(selected ? { 'data-selected': 'true' } : null) };
   if (card.kind === 'turn') {
     const t = card.turn;
-    if (t.report || t.blocked || t.finish) return html`<${Turn} card=${card} taskId=${task.id} open=${!!replyKey} label=${ctxLabel} of=${null} attrs=${attrs} ctx=${ctx} />`;
+    const priors = html`<${Priors} turns=${card.priors} itemKey=${itemKey} taskId=${task.id} />`;
+    if (t.report || t.blocked || t.finish) return html`${priors}<${Turn} card=${card} open=${!!replyKey} label=${ctxLabel} of=${null} attrs=${attrs} ctx=${ctx} />`;
     const role = item.role || t.role || 'agent';
     const sp = { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: t.model || role };
-    return html`<${RunningOut} t=${t} item=${item} open=${!!replyKey} ctx=${ctx} inStream=${true} sp=${sp} of=${null} attrs=${attrs}
-      priors=${html`<${Priors} turns=${card.priors} itemKey=${itemKey} taskId=${task.id} ctx=${ctx} />`} />`;
+    return html`${priors}<${RunningOut} t=${t} item=${item} open=${!!replyKey} ctx=${ctx} inStream=${true} sp=${sp} of=${null} attrs=${attrs} />`;
   }
   if (card.kind === 'question') {
     const th = card.thread, open = cardOpen(item);
@@ -590,7 +590,7 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
     || (only.kind === 'turn' && pt && only.turn.n === pt.n
       && (!!(pt.report || pt.blocked || !pt.finish) || item.state === 'done' || item.state === 'blocked')));
   const deliverable = single ? html`<div class="th-deliverable">
-      <${Priors} turns=${only.priors} itemKey=${item.key} taskId=${task.id} ctx=${ctx} />
+      <${Priors} turns=${only.priors} itemKey=${item.key} taskId=${task.id} />
       <${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${true} attrs=${{ 'data-card': only.id, ...(selected === only.id ? { 'data-selected': 'true' } : null) }} />
     </div>` : null;
   const pick = (e) => {

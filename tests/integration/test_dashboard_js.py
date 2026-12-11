@@ -660,7 +660,7 @@ console.log(JSON.stringify({{fix: view('fix'), flaky: view('flaky'), fresh: view
         "exhausted", "reply:", "session:turn 3 · no session could be resumed", "turn3:reply:error",
         "event:human retried the item:try once more"]
     f1, f2, f3 = flaky["turns"]
-    assert f1["failure"] == {"outcome": "error", "subtype": "error_during_execution"}
+    assert f1["failure"] == {"outcome": "error", "subtype": "error_during_execution", "reason": "connection refused"}
     assert f2["failure"]["outcome"] == "timeout" and f3["resumeFailed"] and not f1["resumeFailed"]
     assert flaky["header"]["meta"] == "3 turns · $0.030 · session sess-f2"  # a turn that resumed nothing names no session
     assert fresh["blocks"] == ["reply:pending:waiting for its turn"] and fresh["header"]["meta"] == "0 turns"
@@ -898,11 +898,11 @@ console.log(JSON.stringify({{
   link: threadLink(t, it),
 }}));
 """)
-    assert res["blocks"] == ["reply", "comment:ok", "reply", "comment:failed:timeout:success", "reply", "comment:failed:error:resume_failed"]
+    assert res["blocks"] == ["reply", "comment:ok", "reply", "comment:failed:timeout:", "reply", "comment:failed:error:resume_failed"]
     assert res["turns"] == 0                       # a comment turn is not a run: no session divider, no turn card
     ok, f1, f2 = res["c"]
     assert ok["text"] == "Because 80 needs root." and ok["resolution"] == "Use 8080."   # the tag is not in the body
-    assert f1["reason"] == "" and not f1["latest"] and f2["latest"] and f2["resumeFailed"]
+    assert f1["reason"] == "timed out after 300s\nsecond line" and not f1["latest"] and f2["latest"] and f2["resumeFailed"]
     assert res["proposal"] == "Use 8080." and res["failed"] is True and res["running"] is False
     assert res["status"]["text"] == "Unresolved · the agent could not answer · retry or write again"
     assert "fresh:Start fresh" in res["composer"] and res["composer"][-1] == "reply:Reply"   # a lost session offers Start fresh
@@ -1875,6 +1875,17 @@ console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dum
     assert live["label"] == "1 message" and live["n"] == 2   # the timeline counts the branch's cards: the explorer's report
     assert done["st"] == "done" and "Cache key fixed" in done["title"] and done["outcome"] == "pass"
     assert done["n"] == 2, "the close REPORT is no synthetic extra message"
+
+
+def test_thread_waits_when_its_worker_is_ready_to_retry():
+    task = _thread_root_task(child_state="ready", root_state="waiting")
+    task["runs"][-1].update(finished_at=30, outcome="error", active=False)
+    res = _run_node(f"""
+const t = {json.dumps(task)};
+const card = renderStoryBlock(t, storyItems(t).byKey.th).model;
+console.log(JSON.stringify([card.running, card.tag, card.thread && card.thread.busy]));
+""")
+    assert res == [False, "waiting", ""]
 
 
 def test_planner_wake_turns_fold_only_when_they_plumb_items():
