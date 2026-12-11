@@ -1207,6 +1207,12 @@
     .bd-filter { display: flex; gap: 4px; justify-content: flex-end; font-size: 12px; }
     .bd-filter button { color: var(--text-faint); border-radius: 6px; padding: 1px 8px; } .bd-filter button.is-active { color: var(--text-main); background: var(--bg-hover, rgba(127,127,127,.12)); }
     .bd-proposals { margin-top: 6px; } .bd-proposal { display: flex; gap: 8px; align-items: center; margin-top: 4px; font-size: 12px; }
+    .bd-hint { max-width: 864px; margin: 0 auto 6px; padding: 4px 8px; border: 1px solid var(--border-subtle); border-radius: 8px; font-size: 12px; color: var(--text-sub); }
+    .bd-hint-row { display: flex; gap: 8px; align-items: flex-start; }
+    .bd-hint-text { flex: 1; min-width: 0; text-align: left; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+    .bd-hint-text.is-open { display: block; max-height: 30vh; overflow-y: auto; white-space: pre-wrap; }
+    .bd-hint-x { color: var(--text-faint); padding: 0 4px; }
+    .bd-hint-acts { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; } .bd-hint-acts .bd-proposal { margin-top: 4px; } .bd-hint-acts > .cmp-btn { margin-top: 4px; }
     .bd-wait { font-size: 13px; padding: 6px 0; } .bd-q { white-space: pre-wrap; }
     .qc-progress { font-size: 12px; color: var(--text-faint); }
     .qc-check { padding: 4px 0; } .qc-check-l, .ib-todo label { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
@@ -2838,6 +2844,7 @@
       mentionItem: function(k) { mentionItem(k); },
       configTask: function(change) { return configTask(change); },
       askBuddy: function(t) { askAbout(t); },
+      focusComposer: function() { focusDockComposer(); },
     };
 
     // Buddy's turns, put into the stream by time: upTo(ts) adds those said before ts
@@ -3826,6 +3833,7 @@
       var draftKey = buddyDraftKey(task.id);
       setDockView(currentProjectId + '/' + task.id);
       window.blastUI.renderBuddyDock(dock, {
+        task: task,
         model: isPlanTask(task) || task.run === 'draft' ? taskDockModel(task) : null, draftKey: draftKey, ctx: STREAM_CTX, filter: buddyFilter(),
         onFilter: function(v) { window.blastUI.store.expand.set('buddy:only', v === 'buddy'); renderActiveView(); },
         onPickQuote: mentionItem,

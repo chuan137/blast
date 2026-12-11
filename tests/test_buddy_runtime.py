@@ -755,3 +755,50 @@ def test_the_prompt_names_the_other_open_tasks(setup):
     eng.declare_task("t2", title="OTHER-TITLE", goal="g")
     runner.chat(project, "t1", "again")
     assert "<project_pulse>\nt2 [draft] OTHER-TITLE\n</project_pulse>" in fake.prompt()
+
+
+def _state(**extra):
+    items = [{"key": "impl", "title": "Step impl"}, {"key": "ask", "title": "Which cache?"}]
+    return {"run": "running", "worktree": True, "merge": None, "drained_waiting": False, "blocked": [],
+            "waiting_on_person": [], "items": items, "events": [],
+            "turns": [{"turn": 1, "entries": [{"id": "t1.5", "action": "REPORT", "seq": 4}]}], **extra}
+
+
+def test_next_hint_falls_back_to_the_board_without_a_model(setup):
+    _, _, _, project, fake, _ = setup
+    for state, kind, named in (({"blocked": ["impl"], "waiting_on_person": ["ask"]}, "blocked", "Step impl"),
+                               ({"waiting_on_person": ["ask"]}, "waiting", "Which cache?"),
+                               ({"drained_waiting": True}, "merge", "blast/t1")):
+        hint = buddy.next_hint(project, "t1", _state(**state))
+        assert (hint["source"], hint["kind"]) == ("fallback", kind) and named in hint["text"], kind
+        assert hint["id"] == buddy.next_hint(project, "t1", _state(**state))["id"], kind
+    for state in ({}, {"drained_waiting": True, "merge": {"commit": "c"}}, {"drained_waiting": True, "worktree": False},
+                  {"run": "closed", "drained_waiting": True}):
+        assert buddy.next_hint(project, "t1", _state(**state)) is None, state
+    assert fake.calls == []
+
+
+def test_next_hint_is_the_latest_background_turn_until_dismissed_or_outdated(setup):
+    _, _, _, project, _, _ = setup
+    turn = {"kind": "inspect", "answer": "Merge it.", "proposals": [TASK, ACTIONS[0]], "board_seq": 5}
+    old = buddy.append_buddy_turn(project, "t1", {**turn, "answer": "Old."})
+    new = buddy.append_buddy_turn(project, "t1", turn)
+    buddy.append_buddy_turn(project, "t1", {"kind": "chat", "answer": "hi", "proposals": [], "board_seq": 5})
+    hint = buddy.next_hint(project, "t1", _state())
+    assert (hint["turn_id"], hint["text"], hint["proposals"]) == (new["id"], "Merge it.", turn["proposals"])
+    closing = {"action": "REPORT", "close": True, "seq": 5}
+    assert buddy.next_hint(project, "t1", _state(run="closed", events=[closing]))["proposals"] == [TASK]
+    merged = {"action": "TASK_UPDATED", "changes": {"merge": {"commit": "c"}}, "seq": 5}
+    assert buddy.next_hint(project, "t1", _state(events=[merged])) is None
+    assert buddy.dismiss_finding(project, "t1", new["id"])["turn_id"] == new["id"]
+    assert buddy.next_hint(project, "t1", _state()) is None   # the older one stays gone
+    assert old["id"] != new["id"]
+
+
+def test_patrols_at_a_turning_point_are_asked_for_the_next_step(setup):
+    _, _, _, project, _, _ = setup
+    for facts, asked in (({"subkind": "drained_waiting"}, True), ({"phase": "post_merge"}, True),
+                         ({"subkind": "blocked"}, False)):
+        signal = {"lane": "inspect", "signals": [{"facts": facts}]}
+        prompt = buddy.build_buddy_prompt(project, "t1", None, patrol={"mode": "inspect", "signal": signal})[0]
+        assert (buddy.NEXT_STEP_NOTE in prompt) is asked, facts

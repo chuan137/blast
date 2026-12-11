@@ -98,6 +98,52 @@ reply = { ok: false, body: { error: 'claude failed' } };
 await W.askBuddy({ project: 'p', task: 't1', question: 'q3', target: { kind: 'task' }, redraw });
 assert.deepEqual([W.buddy.error, ui.store.drafts.peek('buddy:t1')], ['claude failed', 'q3']);
 
+// the next-step hint above the composer: nothing without one; [×] dismisses a patrol one on the server
+const used = [];
+const hctx = { ...ctx, openDiff: (k) => used.push(['diff', k]), focusComposer: () => used.push(['focus']),
+  declareTask: (p) => { used.push(['task', p.title]); return Promise.resolve(true); } };
+const hinted = async (task) => {
+  ui.renderBuddyDock(d, { task, model: null, draftKey: 'buddy:t1', ctx: hctx, onAsk() {}, onDispatch() {}, onDrive() {} });
+  await tick();
+};
+const act = (name) => d.querySelector('[data-act="' + name + '"]');
+await hinted({ id: 't1', buddy_hint: null });
+assert.equal(d.querySelector('[class^="bd-hint"]'), null);
+const patrol = { id: 't1', run: 'running', worktree: true, drained_waiting: true, merge: null, buddy_hint: { source: 'patrol',
+  id: 'b9', turn_id: 'b9', text: 'Start Phase B.', doc_edits: [], proposals: [{ type: 'task', label: 'next', title: 'Phase B', goal: 'g' }] } };
+await hinted(patrol);
+assert.equal(d.querySelectorAll('.bd-hint').length, 1);
+assert.ok(d.querySelector('.bd-hint').compareDocumentPosition(d.querySelector('textarea')) & Node.DOCUMENT_POSITION_FOLLOWING);
+assert.match(d.querySelector('.bd-hint').textContent, /Start Phase B\./);
+act('review-changes').click(); act('task').click(); await tick();
+ui.store.drafts.delete('buddy:t1');
+act('ask-next').click();
+assert.deepEqual(used, [['diff', ''], ['task', 'Phase B'], ['focus']]);
+assert.equal(ui.store.drafts.peek('buddy:t1'), '下一步该怎么做？');
+reply = { ok: false, body: { error: 'no such turn' } };
+act('dismiss-hint').click(); await tick();
+assert.ok(d.querySelector('.bd-hint'), 'a refused dismiss brings the hint back');
+assert.match(d.querySelector('.bd-hint').textContent, /no such turn/);
+posts.length = 0;
+reply = { ok: true, body: { status: 'ok', dismissed: true } };
+act('dismiss-hint').click(); await tick();
+assert.equal(d.querySelector('.bd-hint'), null);
+assert.deepEqual(posts, [['/api/tasks/buddy', { project: 'p', task: 't1', action: 'dismiss', turn_id: 'b9' }]]);
+// a fallback hint is only folded away here; a new one (another id) shows again
+const fallback = (id) => ({ ...patrol, buddy_hint: { source: 'fallback', id, kind: 'merge', text: 'Not merged.', items: [], proposals: [], doc_edits: [] } });
+posts.length = 0;
+await hinted(fallback('fallback:merge:t1:t1.5'));
+assert.ok(act('review-changes'));
+assert.equal(act('ask-next'), null);
+act('dismiss-hint').click(); await tick();
+await hinted(fallback('fallback:merge:t1:t1.5'));
+assert.equal(d.querySelector('.bd-hint'), null);
+assert.deepEqual(posts, []);
+await hinted(fallback('fallback:merge:t1:t1.9'));
+assert.ok(d.querySelector('.bd-hint'));
+await draw();
+assert.doesNotMatch(c.textContent, /Start Phase B|Not merged/);
+
 // ? on a card asks Buddy about that item
 const { runTools } = await import(S + '/app/blocks.js');
 const opened = [];

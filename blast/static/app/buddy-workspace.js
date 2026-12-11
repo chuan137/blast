@@ -140,12 +140,57 @@ export function QuickTodo({ ctx }) {
     <button type="submit" class="cmp-btn" disabled=${busy || !text.trim()}>+ 新增待办</button></form>`;
 }
 
+// ---- The next-step hint above the composer --------------------------------------------------------
+
+const NEXT_QUESTION = '下一步该怎么做？';
+
+// The task's one `buddy_hint` (/api/state), or nothing. [×] dismisses a patrol hint on the server and only
+// folds a fallback one away here; both go at once. Props: { task, draftKey, ctx }
+export function BuddyHint({ task, draftKey, ctx }) {
+  const [error, setError] = useState('');
+  const [open, setOpen] = useState(false);
+  const hint = task && task.buddy_hint;
+  if (!hint) return null;
+  const id = buddy.key + ':' + hint.id, gone = 'buddy-hint:' + id;
+  if (expand.get(gone) === true) return null;
+  const dismiss = async () => {
+    expand.set(gone, true);
+    setError('');
+    if (!hint.turn_id) return;
+    const [project] = buddy.key.split('/');
+    const r = await post('/api/tasks/buddy', { project, task: task.id, action: 'dismiss', turn_id: hint.turn_id })
+      .catch((e) => ({ ok: false, b: { error: String(e.message || e) } }));
+    if (r.ok) return;
+    expand.set(gone, false);   // the server still has it
+    setError(r.b.error || 'Failed');
+  };
+  const ask = () => {
+    if (!drafts.peek(draftKey)) drafts.set(draftKey, NEXT_QUESTION);
+    ctx.focusComposer();
+  };
+  const edits = (hint.doc_edits || []).map((e) => e.path);
+  const unmerged = task.worktree && !task.merge && (hint.kind === 'merge' || task.drained_waiting || task.run === 'closed');
+  const proposals = (hint.proposals || []).filter((p) => PROPOSALS[p.type]);
+  const text = hint.text || (edits.length ? 'Buddy 更新了文档：' + edits.join('、') : '');
+  return html`<div class="bd-hint" data-hint=${hint.source}>
+    <div class="bd-hint-row">
+      <button type="button" class=${cx('bd-hint-text', open && 'is-open')} title=${text} aria-expanded=${String(open)} onClick=${() => setOpen(!open)}>${text}</button>
+      <button type="button" class="bd-hint-x" data-act="dismiss-hint" aria-label="关闭提示" title="关闭提示" onClick=${dismiss}>×</button>
+    </div>
+    ${error ? html`<div class="qc-err">${error}</div>` : null}
+    <div class="bd-hint-acts">
+      ${unmerged || edits.length ? html`<button type="button" class="cmp-btn" data-act="review-changes" onClick=${() => ctx.openDiff('')}>${unmerged ? '查看/合并改动' : '查看改动'}</button>` : null}
+      ${proposals.map((p, i) => html`<${Proposal} key=${id + ':' + i} p=${p} id=${'buddy-done:' + id + ':' + i} ctx=${ctx} />`)}
+      ${hint.kind === 'merge' ? null : html`<button type="button" class="cmp-btn is-ghost" data-act="ask-next" onClick=${ask}>问 Buddy</button>`}
+    </div></div>`;
+}
+
 // ---- The dock -------------------------------------------------------------------------------------
 
 // The one box under the main thread. Enter asks Buddy, whatever the task is doing; `dispatch` is the
 // planner's model (lib/thread.js taskDockModel), null for a task without one.
-// Props: { model, draftKey, candidates, onPickQuote, onAsk(text), onDispatch(act, text), onDrive(change), ctx }
-export function BuddyDock({ model, onAsk, onDispatch, onDrive, ctx, filter, onFilter, ...composer }) {
+// Props: { task (its buddy_hint shows above the box), model, draftKey, candidates, onPickQuote, onAsk(text), onDispatch(act, text), onDrive(change), ctx }
+export function BuddyDock({ task, model, onAsk, onDispatch, onDrive, ctx, filter, onFilter, ...composer }) {
   const [adding, setAdding] = useState(false);
   const send = model && model.input ? [{ act: 'fresh', label: 'Start fresh', kind: 'ghost', title: 'Message the planner in a new session' },
     { act: 'send', label: '▶ 直接派工', kind: '', title: 'Send to the planner' }] : [];
@@ -155,6 +200,7 @@ export function BuddyDock({ model, onAsk, onDispatch, onDrive, ctx, filter, onFi
   return html`${onFilter && (filter === 'buddy' || buddy.turns.length || buddy.pending.length) ? html`<div class="bd-filter" role="group" aria-label="Filter the stream">${[['all', 'All'], ['buddy', 'Buddy']].map(([v, label]) => html`
       <button type="button" key=${v} data-filter=${v} class=${cx(filter === v && 'is-active')} aria-pressed=${String(filter === v)} onClick=${() => onFilter(v)}>${label}</button>`)}</div>` : null}
     ${adding ? html`<${QuickTodo} ctx=${ctx} />` : null}
+    <${BuddyHint} key=${task && task.buddy_hint && task.id + ':' + task.buddy_hint.id} task=${task} draftKey=${composer.draftKey} ctx=${ctx} />
     <${Composer} ...${composer} lead=${lead} trail=${trail} status=${model && model.status ? { tone: 'dock', text: model.status } : null}
       placeholder="问 Buddy…（随时可问；@item 引用步骤）"
       buttons=${send.concat([{ act: 'ask', label: 'Ask Buddy', kind: 'primary' }])}

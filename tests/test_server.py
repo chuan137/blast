@@ -625,6 +625,20 @@ def test_state_follows_buddy_findings_while_the_board_stays(start_server, tmp_pa
     assert eng.project.board_file("t1").read_bytes() == board
 
 
+def test_state_buddy_hint_goes_with_its_dismiss(start_server, tmp_path):
+    srv, eng = _task_server(start_server, tmp_path)
+    assert _state_task(srv, "t1")["buddy_hint"] is None  # fills the fold cache
+    from blast.agents import buddy
+    from blast.core.projects import load_project
+    turn = buddy.append_buddy_turn(load_project(srv.home, eng.project.id), "t1",
+                                   {"kind": "inspect", "answer": "Start Phase B.", "proposals": []})
+    hint = _state_task(srv, "t1")["buddy_hint"]
+    assert (hint["source"], hint["turn_id"], hint["text"]) == ("patrol", turn["id"], "Start Phase B.")
+    body = {"task": "t1", "action": "dismiss", "turn_id": turn["id"]}
+    assert _api(srv, "/api/tasks/buddy", body)[1]["dismissed"] is True
+    assert _state_task(srv, "t1")["buddy_hint"] is None
+
+
 @pytest.mark.parametrize("body", [
     {"action": "dismiss"}, {"action": "dismiss", "turn_id": "b9"}, {"action": "check", "mode": "nope"},
     {"action": "other"},

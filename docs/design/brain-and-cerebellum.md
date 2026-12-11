@@ -2,7 +2,7 @@
 
 **[PARTIAL]**
 
-实施顺序见 [brain-and-cerebellum-plan.md](brain-and-cerebellum-plan.md)。现行流水线见 [buddy-pipeline.md](buddy-pipeline.md)，主线容器见 [conversation-containers.md](conversation-containers.md)。本文描述目标行为；Phase A（§3.1）已实现，Phase B 尚未实现。两份现行文档描述当前代码。
+实施顺序见 [brain-and-cerebellum-plan.md](brain-and-cerebellum-plan.md)。现行流水线见 [buddy-pipeline.md](buddy-pipeline.md)，主线容器见 [conversation-containers.md](conversation-containers.md)。本文描述目标行为；Phase A（§3.1）已实现；Phase B 中只实现了下一步提示（§3.2 前两节），其余尚未实现。两份现行文档描述当前代码。
 
 代码依据（行号为 Phase A 实施前的代码）：[blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/server.py](../../blast/server.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/static/app/lib/conv.js](../../blast/static/app/lib/conv.js) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js)。
 
@@ -131,6 +131,39 @@
 其他 finding 由后续回合的 `resolved` 或人的 `已知晓` 关闭。
 
 ### 3.2 Phase B：单入口
+
+**[PARTIAL]**
+
+#### 下一步提示（后端）
+
+**[DONE]**
+
+`/api/state` 每个任务带 `buddy_hint`（至多一条，无则 `null`），由 `buddy.next_hint` 在 fold 缓存之外计算。
+
+| `source` | 来源 | 字段 |
+| --- | --- | --- |
+| `patrol` | 最新一个后台回合（`digest` / `inspect` / `doc_sync`） | `id`、`turn_id`、`text`、`proposals`、`doc_edits` |
+| `fallback` | 看板状态，不调用模型：受阻项 → 待回答项 → drained 且分支未合并 | `id`、`kind`（`blocked` / `waiting` / `merge`）、`items`、`text`、`proposals`、`doc_edits` |
+
+- 对后台回合发 `action: "dismiss"`（`turn_id`）后提示立即消失，该回合的 finding 一并关闭；更早的回合不再冒出。此后仍可能给出 `fallback`。
+- 回合之后看板新增 `ITEM`、`REPORT`（结项除外）、`BLOCKED`、`RETRY`、`DROP` 或合并记录，该提示过期。
+- `fallback` 没有服务端消解，界面按 `id` 临时收起。
+- drained、合并后或已结项的巡检，提示词要求读 refs 里的实施计划，找剩余 `[TODO]` 阶段，用 1–2 句说出下一步并附一个提案。
+
+#### 下一步提示（界面）
+
+**[DONE]**
+
+`BuddyDock` 在输入框正上方画一条 `BuddyHint`（`app/buddy-workspace.js`）；`buddy_hint` 为 `null` 时不产生任何 DOM。巡检回合不进主线对话流。
+
+- 正文最多两行，点击展开全文。
+- 按钮：
+  - “查看/合并改动”：分支未合并，且为 `merge` 兜底、drained 或已结项时出现，打开 `Changes`。只改了文档时显示“查看改动”。
+  - 提案按钮：与 Buddy 回合里的相同（派工、加待办、新建任务），各用一次。
+  - “问 Buddy”：输入框为空时填入“下一步该怎么做？”并聚焦，不自动发送。`merge` 兜底不显示。
+- `[×]`：`patrol` 提示发 `dismiss`，失败则提示条回来；`fallback` 提示按 `id` 在本浏览器收起。
+
+#### 单一发送与问题卡
 
 **[TODO]**
 

@@ -559,7 +559,8 @@ class _Handler(BaseHTTPRequestHandler):
         # scheduler: whether this server runs agents (Close asks the planner only then)
         tasks = [{**t, "model_defaults": defaults, "scheduler": sched is not None} for t in tasks]
         # read outside the fold cache: the Buddy thread changes without the board
-        tasks = [{**t, "buddy_findings": buddy.open_findings(p, t["id"])} for t in tasks]
+        tasks = [{**t, "buddy_findings": buddy.open_findings(p, t["id"]),
+                  "buddy_hint": buddy.next_hint(p, t["id"], t)} for t in tasks]
         for t in tasks:  # a run in flight: what the proxy has seen it spend so far
             run = t.get("active_run")
             lv = proxycost.live(srv.home, run) if run else None

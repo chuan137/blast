@@ -69,7 +69,7 @@
 | 采集总线协议、消费游标 | [Event bus](extract-pipeline.md#event-bus) |
 | 记忆来源、过期判断与修订 | [Freshness mechanics](ltm-freshness.md#mechanics) |
 | Buddy 三阶段后台巡检、文档写边界与原子化行动提案 | [Buddy Pipeline](buddy-pipeline.md#3-mechanics) · [Buddy UI](buddy-ui.md#3-mechanics) |
-| 大脑与小脑分工、巡检触发与冷却、动作放行与撤销（Phase A [DONE]，Phase B [TODO]） | [Brain & Cerebellum](brain-and-cerebellum.md#3-mechanics) |
+| 大脑与小脑分工、巡检触发与冷却、动作放行与撤销（Phase A [DONE]，Phase B [PARTIAL]） | [Brain & Cerebellum](brain-and-cerebellum.md#3-mechanics) |
 
 ## 待办与未决事项
 
@@ -82,7 +82,7 @@
 | 先定协议 | [PARTIAL] | 集中调度已有工作树隔离；跨任务 after、公开 ready 队列、独立 worker 领取租约、通用触发器、运行中发布、派生索引、人工提醒及 deliberation task kind 仍是扩展。 | [嵌套项](nested-work-items.md) · [Swarm](work-items.md#swarm) |
 | 先定协议 | [TODO] | 档案记录与归属、读取视图、阶段驱动、CLI、dashboard 及首份档案。自动建任务的预算归属、混合提交去重、人工合并识别和文档状态读取方式待定。 | [档案计划](dossiers-plan.md) |
 | 建立基础能力 | [DONE] | Phase A：收窄巡检触发、合批冷却、沉默、finding 合并。 | [大脑与小脑](brain-and-cerebellum.md) · [实施计划](brain-and-cerebellum-plan.md) |
-| 建立基础能力 | [TODO] | Phase B（依赖 Phase A）：Buddy 单入口、按可撤销性放行、撤销与撤销率降级。 | [大脑与小脑](brain-and-cerebellum.md) · [实施计划](brain-and-cerebellum-plan.md) |
+| 建立基础能力 | [PARTIAL] | Phase B（依赖 Phase A）：下一步提示条（B0、B0.1）已实现；Buddy 单入口、按可撤销性放行、撤销与撤销率降级未实现。 | [大脑与小脑](brain-and-cerebellum.md) · [实施计划](brain-and-cerebellum-plan.md) |
 | 建立基础能力 | [DONE] | Buddy 后台主动巡检流水线（0-token 信号扫描 + 轻量 `BuddyGate` + 深查）、工作树写锁避让下的 `<cwd>/docs/**/*.md` 文档维护、`<buddy_finding>` 全局 Inbox 投影与 `task` 原子提案落地。 | [Buddy Pipeline](buddy-pipeline.md) · [实施计划](buddy-pipeline-plan.md) |
 | 建立基础能力 | [PARTIAL] | worker 地图、checkpoint 后决策轨迹、按作用域自动检索记忆；补齐 CLI、worker 和 planner 的一致性及空场景验收。 | [上下文模型](context-loader.md) · [实施计划](context-loader-plan.md) |
 | 建立基础能力 | [PARTIAL] | 可写 Codex implementer、结构化结果桥、pipeline engine，领域配置与 StateSnap、Iceberg 演进和挖掘、销售与 Gmail 工作流。 | [领域插件与 Iceberg](domain-plugins-and-iceberg.md) |

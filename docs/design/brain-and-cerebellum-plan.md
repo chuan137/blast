@@ -95,11 +95,37 @@ pytest -q
 
 ## Phase B：单入口、出口规则与学习
 
-**[TODO]**
+**[PARTIAL]**
 
-前置：Phase A 合入；`conv.js` 的对话容器（`t153`）已在主线。
+前置：Phase A 合入；`conv.js` 的对话容器（`t153`）已在主线。B0 与 B0.1 已实现，B1 与 B2 未实现。
+
+### B0 下一步提示：后端投影
+
+**[DONE]**
+
+契约见[设计 §3.2](brain-and-cerebellum.md#下一步提示后端)。改动：`buddy.py`（`next_hint`、`dismiss_finding`、巡检提示词 `NEXT_STEP_NOTE`）、`server.py`（`/api/state` 的 `buddy_hint`）。
+
+验收：
+
+```bash
+uv run pytest tests/test_buddy_runtime.py tests/test_server.py tests/test_module_boundaries.py -q
+```
+
+### B0.1 下一步提示：界面
+
+**[DONE]**
+
+契约见[设计 §3.2](brain-and-cerebellum.md#下一步提示界面)。改动：`app/buddy-workspace.js`（`BuddyHint`）、`dashboard.html`（传入 `task`、`ctx.focusComposer`、样式）。
+
+验收：
+
+```bash
+uv run pytest -m integration tests/integration/test_dashboard_dom.py -q
+```
 
 ### B1 放行规则与学习（后端）
+
+**[TODO]**
 
 | 文件 | 符号 | 改动 |
 | --- | --- | --- |
@@ -138,6 +164,8 @@ pytest tests/test_buddy_policy.py tests/test_buddy_runtime.py tests/test_server.
 ```
 
 ### B2 单入口界面
+
+**[TODO]**
 
 | 文件 | 符号 | 改动 |
 | --- | --- | --- |
