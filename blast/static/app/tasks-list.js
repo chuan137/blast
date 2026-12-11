@@ -42,8 +42,8 @@ export function TaskRow({ row, onSelect, shortAge }) {
       </div>
       ${meta || row.runningTitle ? html`
         <div class="task-row-meta">
-          ${meta}
-          ${row.runningTitle ? html`<span class="task-row-running">${meta ? ' · ' : ''}${row.runningTitle}</span>` : null}
+          ${meta ? html`<span class="task-row-facts">${meta}${row.runningTitle ? ' · ' : ''}</span>` : null}${row.runningTitle
+            ? html`<span class="task-row-running">${row.runningTitle}</span>` : null}
         </div>` : null}
       ${row.links && row.links.length ? html`
         <div class="task-row-links">

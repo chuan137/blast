@@ -340,4 +340,31 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
   w.closeItem(); await settle();
   tPlan.items.pop();
 }
+{
+  // The phone composer opens explicitly and keeps its draft while collapsed.
+  w.innerWidth = 390;
+  w.syncPhonePage();
+  w.openItem('audit'); await settle();
+  const dock = w.document.getElementById('item-dock');
+  const toggle = w.document.getElementById('phone-composer-toggle');
+  const box = () => dock.querySelector('textarea');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(w.getComputedStyle(dock).display, 'none');
+  toggle.click();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(w.document.activeElement, box());
+  box().value = 'Still writing';
+  box().dispatchEvent(new w.Event('input', { bubbles: true }));
+  await settle();
+  toggle.click();
+  assert.equal(w.getComputedStyle(dock).display, 'none');
+  toggle.click();
+  assert.equal(box().value, 'Still writing');
+  toggle.click();
+  w.openItem('audit', { focus: true }); await settle();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(w.document.activeElement, box());
+  w.closeItem(); await settle();
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+}
 console.log('PAGE OK'); process.exit(0);

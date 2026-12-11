@@ -1028,10 +1028,16 @@
       .msg:is(.is-inspected, [data-selected]) > .msg-tools, .msg > .msg-tools:focus-within { display: flex; }
       .msg-tools button { height: 32px; min-width: 32px; justify-content: center; }
       .msg > .msg-main > .msg-head .msg-stats { display: inline-flex; }
-      body.is-phone .msg > .msg-main > .msg-head .msg-stats { order: 91; flex: 1 1 100%; justify-content: flex-start; margin-left: 0; padding-left: 0; }
       .msg-details, .msg-reply-chev, .evt.is-expandable .evt-chev, .msg-time.is-hover { opacity: 1; }
       .msg-time.is-hover { display: block; }
     }
+    body.is-phone :is(.msg-details, .msg-via, .msg-reply-time, .msg-gutter .msg-time, .ac-meta, .bl-num, .task-row-facts),
+    body.is-phone .task-row-meta:not(:has(.task-row-running)),
+    body.is-phone .ac-head > .ac-model:not(svg + .ac-model),
+    body.is-phone .msg > .msg-main > .msg-head .msg-stats,
+    body.is-phone .msg:is(.is-reply, .is-ready) > .msg-main > .msg-head > .msg-chip.is-tag,
+    body.is-phone .task-row-links .link-chip:not(.is-held),
+    body.is-phone .task-row-links:not(:has(.is-held)) { display: none; }
 
     /* Planning: three quiet columns */
     .bl-plan .bl-col { background: transparent; border: 0; padding: 0; min-height: 60px; }
@@ -1041,7 +1047,7 @@
     .bl-plan .bl-title { font-weight: 500; line-height: 1.45; }
     .bl-plan .bl-goal { margin-top: 3px; font-size: 12.5px; }
     .bl-plan .bl-foot { margin-top: 6px; min-height: 0; }
-    /* Phone: a Now card puts its start time and spend under the text; list rows give titles two lines */
+    /* Phone: give task titles room and surface spend only when it is over budget. */
     body.is-phone .bl-sec { margin-bottom: 22px; }
     body.is-phone .bl-now-card { grid-template-columns: 28px minmax(0, 1fr); gap: 4px 10px; padding: 12px 14px; border-radius: 12px; }
     body.is-phone .bl-role { width: 28px; height: 28px; font-size: 12.5px; }
@@ -1049,10 +1055,15 @@
     body.is-phone .bl-now-step { font-size: 13px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
     body.is-phone .bl-progress { margin-top: 8px; }
     body.is-phone .bl-bar { flex: 1 1 auto; }
-    body.is-phone .bl-now-meta { grid-column: 2; flex-direction: row; align-items: baseline; gap: 10px; padding-top: 2px; }
+    body.is-phone .bl-now-meta { grid-column: 2; }
+    body.is-phone :is(.bl-now-meta, .bl-done-row) .bl-since,
+    body.is-phone .bl-cost:not(.is-over),
+    body.is-phone .bl-now-meta:not(:has(.is-over)),
+    body.is-phone .bl-foot:not(:has(.is-over, .bl-start)) { display: none; }
     body.is-phone .bl-row { gap: 10px; padding: 10px 12px; align-items: start; }
     body.is-phone .bl-row-title { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
     body.is-phone .bl-attn-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+    body.is-phone .bl-done-row { grid-template-columns: 18px minmax(0, 1fr); }
     body.is-phone .bl-outcome { margin-top: 1px; }
     body.is-phone .bl-needs .ib-row { margin: 0; border: 0; border-radius: 0; background: transparent; padding: 10px 12px; align-items: flex-start; gap: 10px; }
     body.is-phone .bl-needs > * + * { border-top: 1px solid var(--border-subtle); }
@@ -1354,6 +1365,14 @@
     .cmp-err { font-size: 12px; color: var(--accent-amber); }
     /* the docked composer & delivery card (Review / Commit / Merge / Close) */
     .item-dock { flex-shrink: 0; border-top: 1px solid var(--border-subtle); background: var(--bg-canvas); padding: 10px 16px 14px; }
+    .phone-composer-toggle { display: none; }
+    body.is-phone .item-dock:not(.is-expanded) { display: none; }
+    body.is-phone .item-dock:not(.hidden) + .phone-composer-toggle {
+      display: block; flex-shrink: 0; min-height: 44px; margin-left: auto; padding: 0 16px;
+      color: var(--accent-blue); font-size: 13px; font-weight: 600;
+    }
+    body.is-phone main:has(.item-dock:not(.hidden)) > #jump-latest { bottom: 60px; }
+    body.is-phone main:has(.item-dock:not(.hidden)) > #conv-ticker { bottom: 96px; }
     .cmp-strip { border: 1px solid var(--border-medium); border-radius: 10px; background: var(--bg-surface); margin-bottom: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0, 0, 0, .04); }
     /* Delivery actions above the file diffs in the Changes inspector. */
     .cmp-strip.is-delivery { margin: 12px 0 8px; border: 0; border-radius: 12px; box-shadow: none; }
@@ -1735,7 +1754,6 @@
     /* Phone: a thread card gives its text the full width; the avatar moves into the head row */
     body.is-phone #center-scroll > .max-w-4xl { padding: 12px 10px 32px; }
     body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), body.is-phone .brief.msg { --gutter: 24px; display: flex; flex-direction: column; padding: 12px 14px; }
-    body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) > .msg-tools { order: 2; align-self: flex-start; }
     body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) > .msg-gutter, body.is-phone .brief.msg > .msg-gutter { position: absolute; top: 12px; left: 14px; padding-top: 0; }
     body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) > .msg-gutter::after { display: none; }
     body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) > .msg-main > .msg-head, body.is-phone .brief.msg > .msg-main > .msg-head { min-height: 24px; padding-left: 32px; }
@@ -1822,6 +1840,8 @@
     .stream button.msg-replies .msg-reply-chev { flex: none; width: 6px; height: 6px; margin: 0 2px 0 auto; opacity: 1; font-size: 0;
       border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; transform: rotate(45deg); }
     .stream .msg:is(:hover, :focus-within) button.msg-replies .msg-reply-chev { transform: translateX(2px) rotate(45deg); }
+    body.is-phone .msg > .msg-tools,
+    body.is-phone .msg .msg-reply-chev { display: none; }
     .msg-reply-av.is-busy { position: relative; z-index: 1; }
     .msg-reply-av.is-busy::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
       box-shadow: 0 0 0 1px currentColor; animation: msg-halo 1.6s ease-out infinite; }
@@ -2025,6 +2045,8 @@
       </div>
       <!-- the open item's composer, docked under its thread -->
       <div id="item-dock" class="item-dock hidden"></div>
+      <button id="phone-composer-toggle" class="phone-composer-toggle" type="button" aria-controls="item-dock"
+        aria-expanded="false" onclick="togglePhoneComposer()">Write a message</button>
       <button id="conv-ticker" type="button" class="jump-latest conv-ticker hidden"><span></span></button>
       <button id="jump-latest" type="button" class="jump-latest hidden" onclick="jumpToLatest()">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg><span></span>
@@ -2698,8 +2720,7 @@
       if (!cur.some(function(c) { return c.key === tag.key; })) store.contexts.set(draftKey, cur.concat([tag]));
       if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
       else renderActiveView();
-      var box = document.querySelector('#item-dock textarea');
-      if (box) box.focus();
+      focusDockComposer();
     }
 
     function buddyFilter() { return window.blastUI.store.expand.peek('buddy:only') === true ? 'buddy' : 'all'; }
@@ -3337,6 +3358,42 @@
     function isPhoneNow() { return isPhone(window.innerWidth); }
     function onPhoneList() { return isPhoneNow() && phonePage(window.location.hash) === 'list'; }
 
+    function setPhoneComposerExpanded(expanded) {
+      var dock = document.getElementById('item-dock');
+      var toggle = document.getElementById('phone-composer-toggle');
+      var scroller = document.getElementById('center-scroll');
+      var atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2;
+      if (!expanded && isPhoneNow() && !dock.classList.contains('hidden') && dock.contains(document.activeElement)) {
+        toggle.focus({ preventScroll: true });
+      }
+      dock.classList.toggle('is-expanded', expanded);
+      toggle.setAttribute('aria-expanded', String(expanded));
+      toggle.textContent = expanded ? 'Hide message box' : 'Write a message';
+      if (atBottom) scroller.scrollTop = scroller.scrollHeight;
+    }
+
+    function setDockView(key) {
+      var dock = document.getElementById('item-dock');
+      if (dock.dataset.view !== key) {
+        dock.dataset.view = key;
+        dock.classList.toggle('hidden', !key);
+        setPhoneComposerExpanded(false);
+      }
+    }
+
+    function focusDockComposer() {
+      var box = document.querySelector('#item-dock:not(.hidden) textarea');
+      if (!box) return;
+      if (isPhoneNow()) setPhoneComposerExpanded(true);
+      box.focus();
+    }
+
+    function togglePhoneComposer() {
+      var toggle = document.getElementById('phone-composer-toggle');
+      if (toggle.getAttribute('aria-expanded') === 'true') setPhoneComposerExpanded(false);
+      else focusDockComposer();
+    }
+
     // Show the column the URL names; the list comes back where it was left.
     function syncPhonePage() {
       var body = document.body, scroller = document.getElementById('list-scroll');
@@ -3475,7 +3532,7 @@
           if (id === 'item-dock' && keepDock) return;
           window.blastUI.clear(document.getElementById(id));
         });
-        if (!keepDock) document.getElementById('item-dock').classList.add('hidden');
+        if (!keepDock) setDockView('');
         hideQuotePop();
       }
     }
@@ -3491,7 +3548,7 @@
         var it = (task.items || []).find(function(x) { return x.key === key; });
         window.blastUI.store.contexts.set(draftKey, cur.concat([{ key: key, title: (it && it.title) || key }]));
       }
-      box.focus();
+      focusDockComposer();
     }
 
     var ITEM_CTX = {
@@ -3507,7 +3564,7 @@
       checkItem: checkItem,
       mentionItem: mentionItem,
       selectCard: selectCard,
-      focusComposer: function() { var box = document.querySelector('#item-dock textarea'); if (box) box.focus(); },
+      focusComposer: focusDockComposer,
       submitForm: submitForm,
       dropItem: dropItem,
     };
@@ -3658,12 +3715,12 @@
       window.blastUI.renderItemView(document.getElementById('view-item'), {
         task: task, item: it, thread: thread, composerReason: comp.visible ? '' : comp.reason, selected: sel ? sel.id : '', ctx: ITEM_CTX });
       var dock = document.getElementById('item-dock');
-      dock.classList.toggle('hidden', !comp.visible);
+      setDockView(comp.visible ? currentProjectId + '/' + id : '');
       if (comp.visible) {
         var draftKey = target ? task.id + ':' + target : task.id + ':branch:' + it.key;
         var toRole = to ? (to.role === null ? directorOf(task) : to.role) : '';
         window.blastUI.renderComposer(dock, {
-          draftKey: draftKey, buttons: comp.buttons, placeholder: comp.placeholder, autoFocus: focusComposerOnce,
+          draftKey: draftKey, buttons: comp.buttons, placeholder: comp.placeholder,
           status: to ? composerStatus(to, toThread, task) : null,
           requireTarget: explicit,
           onPickTarget: explicit ? replyTo : null,
@@ -3698,8 +3755,7 @@
       }
       if (focusComposerOnce) {
         focusComposerOnce = false;
-        var box = dock.querySelector('textarea, [contenteditable="true"]');
-        if (box) box.focus();  // the composer was already drawn (same draft): focus it here
+        focusDockComposer();
       }
       window.blastUI.renderItemCrumb(document.getElementById('item-crumb'), { title: header.title, onBack: closeItem });
       renderRightPanel(task, it.key, thread, sel);
@@ -3726,10 +3782,10 @@
       var dock = document.getElementById('item-dock');
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || currentItemKey || currentViewMode !== 'THREAD' || !isServerMode) {
-        dock.classList.add('hidden'); window.blastUI.clear(dock); return;
+        setDockView(''); window.blastUI.clear(dock); return;
       }
       var draftKey = buddyDraftKey(task.id);
-      dock.classList.remove('hidden');
+      setDockView(currentProjectId + '/' + task.id);
       window.blastUI.renderBuddyDock(dock, {
         model: isPlanTask(task) || task.run === 'draft' ? taskDockModel(task) : null, draftKey: draftKey, ctx: STREAM_CTX, filter: buddyFilter(),
         onFilter: function(v) { window.blastUI.store.expand.set('buddy:only', v === 'buddy'); renderActiveView(); },
@@ -3905,8 +3961,7 @@
         window.blastUI.store.quotes.set(draftKey, { source: pendingQuote.source, lines: pendingQuote.lines, text: pendingQuote.text });
         window.getSelection().removeAllRanges();
         hideQuotePop();
-        var box = document.querySelector('#item-dock textarea');
-        if (box) box.focus();
+        focusDockComposer();
       });
       document.addEventListener('mouseup', function() { setTimeout(syncQuotePop, 0); });
       document.getElementById('inspector-scroll').addEventListener('scroll', hideQuotePop, { passive: true });
