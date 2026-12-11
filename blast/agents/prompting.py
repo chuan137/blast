@@ -82,7 +82,7 @@ def ref_text(ref: Any) -> str:
 
 
 def retry_lines(note: Any) -> List[str]:
-    """The worker-prompt section with the note a person left on the item's retry."""
+    """The prompt section with the note a person left on the item's retry."""
     note = thaw(note)
     if not note or not note.get("prompt"):
         return []
@@ -481,7 +481,9 @@ def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[st
     blocks = _untrusted(("task_context", task_ctx))
     for tag, lines in middle:
         blocks += [xml_section(tag, lines, untrusted=True, **({"kind": kind} if tag == "wake_reason" else {}))]
-    blocks += _untrusted(("task_items", [l for l in item_lines if l]), ("person_reply", reply_lines(reply, False) if reply else []),
+    blocks += _untrusted(("task_items", [l for l in item_lines if l]),
+                         ("retry_guidance", retry_lines(work.get("retry_note"))),
+                         ("person_reply", reply_lines(reply, False) if reply else []),
                          ("decision_materials", material_lines(work.get("materials"))))
     return blocks + inputs + outputs
 
@@ -495,6 +497,7 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
         by_key = {it.get("key"): it for it in thaw(work.get("items") or []) if it.get("key") != me}
         delta = [by_key[k] for k in thaw(work.get("changed") or []) if k in by_key]
         return "\n\n".join(blocks + _untrusted(
+            ("retry_guidance", retry_lines(work.get("retry_note"))),
             ("changed_items", ["Items that changed since your last turn:"] + [item_line(it) for it in delta]
              + [total_line(work.get("total")) or ""] if delta else []),
             ("decision_materials", material_lines(work.get("materials")))))

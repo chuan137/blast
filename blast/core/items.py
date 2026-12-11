@@ -2189,12 +2189,14 @@ def _reply(task: Mapping[str, Any], key: str, reports: Mapping[str, Mapping[str,
 
 
 def retry_note(entries: Iterable[Mapping[str, Any]], key: str) -> Optional[Dict[str, Any]]:
-    """The note a person left on the latest RETRY of ``key`` (``prompt``, the RETRY's id and author), when no
-    BLOCKED of the item came after it; None otherwise."""
+    """Guidance for the current retry. A failed run can try again with the same note until the
+    item reports, yields, blocks or is dropped. A later plain RETRY supersedes a noted retry."""
     for rec in reversed(list(entries)):
+        if rec.get("action") == DROP and key in (rec.get("keys") or []):
+            return None
         if rec.get("item") != key:
             continue
-        if rec.get("action") == BLOCKED:
+        if rec.get("action") in (REPORT, YIELD, BLOCKED):
             return None
         if rec.get("action") == RETRY and not rec.get("comment"):  # a comment turn's RETRY is no note
             text = rec.get("prompt")

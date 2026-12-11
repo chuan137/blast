@@ -20,7 +20,7 @@ from blast.agents.roles import (
 from blast.agents.runner import RunContext
 from blast.agents.prompting import item_work, worker_prompt
 from blast.cli import main
-from blast.core.items import Item, PlanLimits, RoleTraits, StepRole, items_of
+from blast.core.items import DROP, Item, PlanLimits, RoleTraits, StepRole, items_of, retry_note
 from blast.core.projects import add_root
 from blast.harness.hooks import hook_stop
 from blast.harness.scheduler import Scheduler
@@ -184,6 +184,34 @@ def test_worker_prompt_appends_the_retry_note_after_the_goal_and_reports(e):
     assert p.replace(retry_block, "") == plain  # only the note added
     e.block_item("t1", "check", "blocked again")  # a later BLOCKED retires the note
     assert item_work(items_of(_board(e)["entries"])["check"], _board(e))["retry_note"] is None
+
+
+@pytest.mark.parametrize(("reply", "resume"), [(False, False), (True, False), (True, True)],
+                         ids=["wake", "fresh-reply", "resumed-reply"])
+def test_planner_receives_manual_retry_guidance(e, reply, resume):
+    e.declare_task(None, title="Recover the build", auto=True)
+    e.wake_director("t1", PLANNER, {"kind": "start"})
+    e.block_item("t1", PLANNER, "missing build log")
+    note = "Use the archived build log."
+    rid = e.retry_item("t1", PLANNER, author="human", prompt=note)
+    work = dict(_item_ctx(e, PLANNER, PLANNER).work)
+    if reply:
+        work["reply"] = {"text": "Please continue.", "pending": True, "ran": True}
+    prompt = planner_prompt(ctx(work=work, item=PLANNER, resume=resume))
+    assert f"Guidance from a person on this retry (human, RETRY {rid})" in prompt
+    assert prompt.count(note) == 1
+    assert note in prompt.split("<retry_guidance>", 1)[1].split("</retry_guidance>", 1)[0]
+
+
+@pytest.mark.parametrize("end", ["REPORT", "YIELD", "BLOCKED", "DROP", "RETRY"])
+def test_retry_note_survives_rate_limit_until_the_item_moves_on(end):
+    entries = [{"id": "t1.2", "action": "RETRY", "item": PLANNER, "prompt": "Use the log."},
+               {"id": "t1#3", "action": "AGENT_STARTED", "item": PLANNER},
+               {"action": "AGENT_FINISHED", "started": "t1#3", "outcome": "error", "data": {"billing_error": True}},
+               {"action": "REPORT", "item": "another-item"}]
+    assert retry_note(entries, PLANNER)["prompt"] == "Use the log."
+    final = {"action": DROP, "keys": [PLANNER]} if end == DROP else {"action": end, "item": PLANNER}
+    assert retry_note([*entries, final], PLANNER) is None
 
 
 def test_planner_uses_form_and_next_model():
@@ -549,7 +577,7 @@ def test_worker_prompt_carries_a_reply_with_its_tokens_expanded(e):
 
 def test_stop_hook_lets_an_item_that_yielded_stop_while_its_children_run():
     from blast.harness.hooks import item_owed
-    from blast.core.items import Item, RoleTraits
+    from blast.core.items import DROP, Item, RoleTraits
     from fakes import FakeEmbedder, bound_engine
     import tempfile
     eng = bound_engine(tempfile.mkdtemp(), embedder=FakeEmbedder())
