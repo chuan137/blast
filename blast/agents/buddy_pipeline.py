@@ -6,8 +6,12 @@
 
 Two watermarks per task: ``gate_seq`` (here, in ``projects/<P>/buddy_state.json``) is how far the board was
 scanned and gated; ``board_seq`` (in the thread) is how far the model has read it. A dropped signal moves
-only ``gate_seq``, so the next turn still gets every record. A signal whose turn cannot run now (the tree
-is taken) waits in ``deferred``; the bus cursor moves on.
+only ``gate_seq``, so the next turn still gets every record.
+
+Signals are ``attention`` (a block, a card waiting for a person, a drained task), ``anomaly`` and
+``doc_drift``. The kept ones are queued in ``deferred``, one batch per task and lane, and the bus cursor
+moves on; a batch runs as one turn, ``COOLDOWN_SECS`` after the task's last one unless it is urgent, and
+waits longer while the tree is taken.
 """
 from __future__ import annotations
 
@@ -49,7 +53,10 @@ RETRY_SECS = 2.0
 RETRY_MAX_SECS = 60.0
 EMITTED_MAX = 2000
 BUDGET_SHARE = 0.8
-REPEATS = 2  # failures of one item that make a retry loop
+REPEATS = 3  # failures of one item that make a retry loop
+COOLDOWN_SECS = 180.0  # between two background turns of one task
+URGENT = ("blocked", "waiting_human")  # the attention that does not wait out the cooldown
+TODOS_RE = re.compile(r"^human-todos(-\d+)?$")  # a person's own list is no question
 DOC_RE = re.compile(r"^docs/.+\.md$")
 
 GATE_SYSTEM = """You route the signals of a task board to Buddy, the task's adviser. Decide whether this signal \
@@ -58,6 +65,42 @@ Modes: "digest" (sum up what happened for the person), "inspect" (check a proble
 (update the project documents under docs/).
 Answer with JSON only: {"keep": bool, "mode": "digest|inspect|maintain_docs", "focus": "<one sentence: what to \
 check or which document to update>", "reason": "<20 words at most>"}"""
+
+
+# -- batches ----------------------------------------------------------------------------
+
+def _subkind(signal: Mapping[str, Any]) -> Optional[str]:
+    return (signal.get("facts") or {}).get("subkind")
+
+
+def _post_merge(signal: Mapping[str, Any]) -> bool:
+    return (signal.get("facts") or {}).get("phase") == "post_merge"
+
+
+def _lane(signal: Mapping[str, Any]) -> str:
+    """Which of its task's batches a gated signal joins: a looping item has a turn of its own, and a
+    ``post_merge`` turn reads the main checkout, so neither is mixed with the others."""
+    if _subkind(signal) == "retry_loop":
+        return f"retry:{signal['facts'].get('item')}"
+    if _post_merge(signal):
+        return "post_merge"
+    return "maintain_docs" if (signal.get("verdict") or {}).get("mode") == "maintain_docs" else "inspect"
+
+
+def _urgent(signal: Mapping[str, Any]) -> bool:
+    return _subkind(signal) in URGENT or _post_merge(signal)
+
+
+def _merge(batches: Dict[Tuple[str, str], Dict[str, Any]], batch: Dict[str, Any]) -> None:
+    have = batches.setdefault((batch["task"], batch["lane"]), batch)
+    if have is not batch:
+        have["signals"] += batch["signals"]
+        have["attempts"] = max(have["attempts"], batch["attempts"])
+        have["next_try_at"] = min(have["next_try_at"], batch["next_try_at"])
+
+
+def _find(s: Mapping[str, Any], task: str, lane: str) -> Optional[Dict[str, Any]]:
+    return next((d for d in s["deferred"] if (d["task"], d["lane"]) == (task, lane)), None)
 
 
 # -- project state ----------------------------------------------------------------------
@@ -74,7 +117,16 @@ class PipelineState:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
-        return {"gate_seq": {}, "start_seq": {}, "emitted_keys": [], "deferred": [], **data}
+        out = {"gate_seq": {}, "start_seq": {}, "emitted_keys": [], "deferred": [], "last_turn_at": {}, **data}
+        batches: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for d in out["deferred"]:
+            if "signal" in d:  # an entry of one signal, as written before batches
+                sig = d["signal"]
+                d = {"task": sig["task"], "lane": _lane(sig), "signals": [sig],
+                     "attempts": d["attempts"], "next_try_at": d["next_try_at"]}
+            _merge(batches, d)
+        out["deferred"] = list(batches.values())
+        return out
 
     @contextmanager
     def edit(self) -> Iterator[Dict[str, Any]]:
@@ -151,7 +203,7 @@ def _task_ids(project: Project) -> List[str]:
 
 
 class BuddySignalScanner:
-    """Mechanical signals of a project's boards: ``milestone``, ``anomaly`` and ``doc_drift``. Each has a
+    """Mechanical signals of a project's boards: ``attention``, ``anomaly`` and ``doc_drift``. Each has a
     ``signal_key``; a key in ``emitted_keys`` is not emitted again, whatever the thread forgot."""
 
     def __init__(self, *, stall_secs: float = STALL_SECS, clock: Callable[[], float] = time.time) -> None:
@@ -173,7 +225,8 @@ class BuddySignalScanner:
             s["start_seq"].setdefault(task, seq)
 
     def scan(self, project: Project, tasks: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-        """The new signals of ``tasks`` (default: all). Nothing is marked emitted: see ``emit``."""
+        """The new signals of ``tasks`` (default: all). Nothing is marked emitted: see ``emit``. Also closes
+        the retry findings of the items that have passed (``_resolve_retries``)."""
         every = _task_ids(project)
         wanted = every if tasks is None else [t for t in every if t in tasks]
         for task in wanted:
@@ -191,8 +244,9 @@ class BuddySignalScanner:
             if t is None:
                 continue
             try:
-                out += self._milestone(project, t, state)
+                self._resolve_retries(project, t)
                 if not t.closed:
+                    out += self._attention(project, t, state)
                     out += self._anomalies(project, t)
                 out += self._doc_drift(project, t, state)
             except Exception:  # noqa: BLE001
@@ -200,6 +254,18 @@ class BuddySignalScanner:
         out += [s for s in self._overlaps(project, loaded) if s["task"] in wanted]
         seen = set(state["emitted_keys"])
         return [s for s in out if s["signal_key"] not in seen]
+
+    def _resolve_retries(self, project: Project, t: _Task) -> None:
+        """A ``resolve`` record for each open ``retry:{item}`` finding whose item is done or dropped: a passing
+        REPORT is no signal, so no model turn would say so. An item under review is not done yet."""
+        looping = [k for k in (f.get("issue_key") for f in buddy.open_findings(project, t.id))
+                   if k and k.startswith("retry:")]
+        if not looping:
+            return
+        fit = folded(t.t)
+        over = [k for k in looping if (it := fit.get(k[len("retry:"):])) and stored_state(it) in (DONE, DROPPED)]
+        if over:
+            buddy.append_buddy_turn(project, t.id, {"kind": "resolve", "issue_keys": over})
 
     def emit(self, project: Project, signals: List[Dict[str, Any]],
              publish: Optional[Callable[[Dict[str, Any]], Any]] = None) -> List[Dict[str, Any]]:
@@ -225,13 +291,22 @@ class BuddySignalScanner:
         return {"signal_key": key, "project": project.id, "task": t.id, "kind": kind,
                 "from_seq": min(from_seq, len(t.records)), "to_seq": len(t.records), "facts": facts}
 
-    def _milestone(self, project: Project, t: _Task, state: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    def _attention(self, project: Project, t: _Task, state: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        """What may need a person: a new block, a card that waits for one, a drained task."""
+        def signal(sub: str, anchor: Any, **facts: Any) -> Dict[str, Any]:
+            return self._signal(project, t, "attention", f"attention:{sub}:{project.id}:{t.id}:{anchor}",
+                                {"subkind": sub, **facts})
+
         seen = max(state["gate_seq"].get(t.id, 0), buddy.board_cursor(project, t.id) or 0)
-        found = buddy.milestones(project, t.id, seen, include_close=False)
-        if not found:
-            return []
-        return [self._signal(project, t, "milestone", f"milestone:{project.id}:{t.id}:{found[-1][1]}",
-                             {"milestones": [rid for _, rid in found]}, seen)]
+        out = [signal("blocked", r.get("id"), item=r.get("item"))
+               for r in t.records[seen:] if r.get("action") == "BLOCKED"]
+        if t.t.get("run") == RUN_RUNNING:
+            out += [signal("waiting_human", k, item=k) for k in t.items
+                    if not TODOS_RE.match(k) and waits_on_person(t.t, k)]
+        if not t.merge and drained_waiting(t.t, running_keys(t.entries), director_roles=DIRECTOR_ROLES):
+            anchor = next((r.get("id") for r in reversed(t.entries) if r.get("action") == "REPORT"), None)
+            out.append(signal("drained_waiting", anchor))
+        return out
 
     def _anomaly(self, project: Project, t: _Task, sub: str, anchor: Any, facts: Dict[str, Any]) -> Dict[str, Any]:
         return self._signal(project, t, "anomaly", f"anomaly:{sub}:{project.id}:{t.id}:{anchor}",
@@ -338,8 +413,9 @@ class RulesBuddyGate:
 
     def __call__(self, project: Project, signal: Mapping[str, Any]) -> Dict[str, Any]:
         facts = signal.get("facts") or {}
-        if signal["kind"] == "milestone":
-            return _verdict(True, "digest", "", "milestone")
+        if signal["kind"] in ("attention", "milestone"):  # "milestone": still on the bus of an upgrade
+            focus = " ".join(str(v) for v in (facts.get("subkind"), facts.get("item")) if v)
+            return _verdict(True, "inspect", f"attention {focus}", "attention")
         if signal["kind"] == "anomaly":
             return _verdict(True, "inspect", f"anomaly {facts.get('subkind')}", "anomaly")
         docs = ", ".join(facts.get("docs") or [])
@@ -416,60 +492,121 @@ class BuddyPipeline:
         return self.scanner.emit(project, self.scanner.scan(project, tasks),
                                  lambda sig: self._publish(SIGNALS, "signal.detected", sig))
 
-    def process(self, signal: Mapping[str, Any], *, attempts: int = 0) -> str:
-        """Stages 1 and 2 of one signal: "none", "skipped" by the gate, "deferred", "done" or "failed".
-        A signal that comes from ``deferred`` carries its verdict and is not gated again."""
+    def _stale(self, project: Project, signal: Mapping[str, Any]) -> bool:
+        """Whether what ``signal`` reports needs no turn any more."""
+        task, sub, key = signal["task"], _subkind(signal), (signal.get("facts") or {}).get("item")
+        # a chat or an earlier turn has read that far
+        if signal["kind"] in ("attention", "milestone") and (
+                buddy.board_cursor(project, task) or 0) >= signal["to_seq"]:
+            return True
+        if sub not in ("waiting_human", "retry_loop"):
+            return False
+        t = buddy._task_of(project, task, buddy._records(project, task))
+        if sub == "waiting_human":
+            return key not in items_of(t["entries"]) or not waits_on_person(t, key)
+        it = folded(t).get(key)
+        return it is None or stored_state(it) in (DONE, DROPPED)
+
+    def enqueue(self, signal: Mapping[str, Any]) -> str:
+        """Stage 1: gate one signal and put it in its task's batch: "none", "skipped" or "queued"."""
         project, task = load_project(self.home, signal["project"]), signal["task"]
         state = PipelineState(project)
         if not project.board_file(task).exists():
             return "none"
-
-        def unread() -> List[Tuple[int, str]]:
-            seen = max(signal["from_seq"], buddy.board_cursor(project, task) or 0)
-            return buddy.milestones(project, task, seen, include_close=False)
-
-        milestone = signal["kind"] == "milestone"
-        if milestone and not unread():  # a chat or an earlier signal's turn has covered it
+        if any(x["signal_key"] == signal["signal_key"] for d in state.read()["deferred"] for x in d["signals"]):
+            return "queued"  # read from the bus again: it was gated before
+        if self._stale(project, signal):
             state.advance(task, signal["to_seq"])
             return "none"
-        verdict = signal.get("verdict")
-        if verdict is None:
-            verdict = self.gate(project, signal)
-            state.advance(task, signal["to_seq"])
-            self._publish(EVENTS, "gate.decided", {"signal_key": signal["signal_key"], "project": project.id,
-                                                   "task": task, **verdict})
+        verdict = self.gate(project, signal)
+        state.advance(task, signal["to_seq"])
+        self._publish(EVENTS, "gate.decided", {"signal_key": signal["signal_key"], "project": project.id,
+                                               "task": task, **verdict})
         if not verdict["keep"]:
             return "skipped"
-        mode = verdict["mode"]
-        if mode == "maintain_docs" and (signal.get("facts") or {}).get("phase") == "post_merge":
-            mode = "inspect"
-        facts = {k: v for k, v in signal.items() if k != "verdict"}
-        while True:
-            outcome = self.runner.patrol(project, task, mode, floor=signal["from_seq"], focus=verdict["focus"],
-                                         signal=facts)
-            # a long delta takes several digests
-            if not (mode == "digest" and outcome == "done" and any(n <= signal["to_seq"] for n, _ in unread())):
-                break
-        if outcome == "busy":
-            entry = {"signal": {**signal, "verdict": verdict}, "attempts": attempts + 1,
-                     "next_try_at": self.clock() + min(RETRY_SECS * 2 ** attempts, RETRY_MAX_SECS)}
+        # a digest sums up milestones, which what needs attention may not have
+        if verdict["mode"] == "digest" or signal["kind"] == "attention":
+            verdict = {**verdict, "mode": "inspect"}
+        queued = {**signal, "verdict": verdict}
+        lane = _lane(queued)
+        with state.edit() as s:
+            batch = _find(s, task, lane)
+            if batch is None:
+                due = self.clock() if _urgent(queued) else self._cooled_at(s, task)
+                s["deferred"].append({"task": task, "lane": lane, "signals": [queued], "attempts": 0,
+                                      "next_try_at": due})
+            else:
+                batch["signals"].append(queued)
+                if _urgent(queued) and not batch["attempts"]:  # a busy tree keeps its backoff
+                    batch["next_try_at"] = self.clock()
+        return "queued"
+
+    def _cooled_at(self, state: Mapping[str, Any], task: str) -> float:
+        last = state["last_turn_at"].get(task)
+        return self.clock() if last is None else max(self.clock(), last + COOLDOWN_SECS)
+
+    def run_batch(self, project: Project, task: str, lane: str) -> str:
+        """Stage 2, one turn for the batch of ``(task, lane)``: "none", "deferred" (not due, or the turn
+        cannot run now), "done" or "failed". It leaves the queue only once it is handled."""
+        state = PipelineState(project)
+        batch = _find(state.read(), task, lane)
+        if batch is None:
+            return "none"
+        if batch["next_try_at"] > self.clock():
+            return "deferred"
+        taken = [x["signal_key"] for x in batch["signals"]]
+        live = [x for x in batch["signals"]
+                if project.board_file(task).exists() and not self._stale(project, x)]
+        keys = [x["signal_key"] for x in live]
+        until = self._cooled_at(state.read(), task)
+        if live and until > self.clock() and not any(map(_urgent, live)):
             with state.edit() as s:
-                s["deferred"] = [d for d in s["deferred"]
-                                 if d["signal"]["signal_key"] != signal["signal_key"]] + [entry]
-            outcome = "deferred"
-        self._publish(EVENTS, f"turn.{outcome}", {"signal_key": signal["signal_key"], "project": project.id,
-                                                  "task": task, "mode": mode})
+                _find(s, task, lane)["next_try_at"] = until
+            return "deferred"
+        mode = "maintain_docs" if lane == "maintain_docs" else "inspect"
+        outcome = "none"
+        if live:
+            focus = "; ".join(dict.fromkeys(x["verdict"]["focus"] for x in live if x["verdict"]["focus"]))
+            facts = {"project": project.id, "task": task, "lane": lane, "signal_keys": keys,
+                     "signals": [{k: x.get(k) for k in ("signal_key", "kind", "from_seq", "to_seq", "facts")}
+                                 for x in live]}
+            try:
+                outcome = self.runner.patrol(project, task, mode, floor=min(x["from_seq"] for x in live),
+                                             focus=focus, signal=facts)
+            except Exception:  # noqa: BLE001 - one task's trouble must not stop the others
+                log.exception("buddy batch %s:%s %s failed", project.id, task, lane)
+                outcome = "failed"
+        with state.edit() as s:
+            batch = _find(s, task, lane)
+            if batch is not None and outcome == "busy":
+                batch["signals"] = [x for x in batch["signals"] if x["signal_key"] not in set(taken) - set(keys)]
+                batch["next_try_at"] = self.clock() + min(RETRY_SECS * 2 ** batch["attempts"], RETRY_MAX_SECS)
+                batch["attempts"] += 1
+                outcome = "deferred"
+            elif batch is not None:
+                batch["signals"] = [x for x in batch["signals"] if x["signal_key"] not in taken]
+                batch["attempts"] = 0
+                if not batch["signals"]:
+                    s["deferred"].remove(batch)
+            if outcome in ("done", "silent", "failed"):
+                s["last_turn_at"][task] = self.clock()
+        if outcome != "none":
+            self._publish(EVENTS, f"turn.{outcome}", {"signal_keys": keys, "project": project.id, "task": task,
+                                                      "mode": mode})
         return outcome
 
-    def _safely(self, signal: Mapping[str, Any], attempts: int = 0) -> str:
-        try:
-            return self.process(signal, attempts=attempts)
-        except Exception:  # noqa: BLE001 - one task's trouble must not stop the others
-            log.exception("buddy signal %s failed", signal.get("signal_key"))
-            return "failed"
+    def process(self, signal: Mapping[str, Any]) -> str:
+        """Both stages of one signal: ``enqueue``'s "none" or "skipped", else ``run_batch``'s outcome."""
+        outcome = self.enqueue(signal)
+        if outcome != "queued":
+            return outcome
+        queued = PipelineState(load_project(self.home, signal["project"])).read()["deferred"]
+        lane = next(d["lane"] for d in queued
+                    if any(x["signal_key"] == signal["signal_key"] for x in d["signals"]))
+        return self.run_batch(load_project(self.home, signal["project"]), signal["task"], lane)
 
     def consume(self, stop: Optional[threading.Event] = None) -> None:
-        """Handle the signals past the bus cursor, which moves on after each, also past a deferred one."""
+        """Queue the signals past the bus cursor, which then moves past them all."""
         try:
             events, _ = self.bus.read(SIGNALS, self.cursor.load() or 0)
         except BusError as e:  # the channel was cut or replaced: emitted_keys keeps it from repeating
@@ -478,28 +615,34 @@ class BuddyPipeline:
         for ev in events:
             if stop is not None and stop.is_set():
                 return
-            self._safely(ev.data)
-            self.cursor.save(ev.id)
+            try:
+                self.enqueue(ev.data)
+            except Exception:  # noqa: BLE001 - one task's trouble must not stop the others
+                log.exception("buddy signal %s failed", ev.data.get("signal_key"))
+        if events:
+            self.cursor.save(events[-1].id)
 
     def retry_deferred(self, stop: Optional[threading.Event] = None) -> None:
-        """Run the deferred signals that are due; one leaves the queue only once it is handled."""
+        """Run the queued batches that are due."""
         for project in list_projects(self.home):
             state = PipelineState(project)
-            for d in state.read()["deferred"] if state.path.exists() else []:
+            queued = state.read()["deferred"] if state.path.exists() else []
+            # a document turn reads the board too and would cover what the inspection is for
+            order = {"inspect": 0, "maintain_docs": 2}
+            for d in sorted(queued, key=lambda d: order.get(d["lane"], 1)):
                 if stop is not None and stop.is_set():
                     return
-                if d["next_try_at"] > self.clock() or self._safely(d["signal"], d["attempts"]) == "deferred":
-                    continue  # busy again: ``process`` has put it back with a later time
-                with state.edit() as s:
-                    s["deferred"] = [x for x in s["deferred"]
-                                     if x["signal"]["signal_key"] != d["signal"]["signal_key"]]
+                try:
+                    self.run_batch(project, d["task"], d["lane"])
+                except Exception:  # noqa: BLE001
+                    log.exception("buddy batch %s:%s %s failed", project.id, d["task"], d["lane"])
 
     def check(self, project: Project, task: str, mode: str = "inspect", focus: str = "") -> str:
         """One turn a person asked for: no signal, no gate. ``BuddyRunner.patrol``'s outcome."""
         return self.runner.patrol(project, task, mode, focus=focus)
 
     def pending(self) -> bool:
-        """Whether a signal is unread on the bus or a deferred one is due."""
+        """Whether a signal is unread on the bus or a queued batch is due."""
         now = self.clock()
         return self.bus.head(SIGNALS) != (self.cursor.load() or 0) or any(
             d["next_try_at"] <= now for p in list_projects(self.home) for d in PipelineState(p).read()["deferred"])
@@ -507,7 +650,7 @@ class BuddyPipeline:
 
 class BuddyPipelineWatcher:
     """Scans a task ``debounce`` after its board grows and every task each ``health`` seconds, then has the
-    signals and the deferred ones handled off the watching thread."""
+    signals queued and the due batches run off the watching thread."""
 
     def __init__(self, pipeline: BuddyPipeline, *, debounce: float = DEBOUNCE_SECS, poll: float = POLL_SECS,
                  health: float = HEALTH_SECS, spawn: Optional[Callable[[Callable[[], None]], None]] = None) -> None:
@@ -565,8 +708,8 @@ class BuddyPipelineWatcher:
 
     def _work(self) -> None:
         try:
-            self.pipeline.retry_deferred(self._stop)
             self.pipeline.consume(self._stop)
+            self.pipeline.retry_deferred(self._stop)
         except Exception:  # noqa: BLE001
             log.exception("buddy pipeline failed")
         finally:

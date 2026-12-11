@@ -210,39 +210,39 @@ def test_each_batch_of_a_long_digest_names_a_milestone_it_holds(setup, monkeypat
         assert f"CHECKPOINT {turn['basis_id']} " in prompt  # the record itself is in this batch
 
 
-def test_a_first_milestone_survives_a_restart_before_its_digest(setup):
+def test_a_first_block_survives_a_restart_before_its_turn(setup):
     eng, _, _, project, fake, runner = setup
     watcher = _watch(runner)
     eng.declare_task("t2", title="New", goal="g")
-    eng.checkpoint_task("t2", "FIRST-MARK", author="human")
+    _blocked(eng, "first", "FIRST-MARK", task="t2")
     watcher.tick(10)  # seen, still inside the debounce when the server stops
     assert fake.calls == [] and buddy.buddy_turns(project, "t2") == []
-    eng.checkpoint_task("t1", "WHILE-DOWN-MARK", author="human")  # t1 had no thread either
+    _blocked(eng, "down", "WHILE-DOWN-MARK")  # t1 had no thread either
     watcher = _watch(buddy.BuddyRunner(runner.home, run=fake))
     watcher.tick(2)
     prompts = "".join(fake.prompt(i) for i in range(len(fake.calls)))
     assert len(fake.calls) == 2 and "FIRST-MARK" in prompts and "WHILE-DOWN-MARK" in prompts
 
 
-def test_a_running_task_first_seen_at_startup_is_digested(setup):
+def test_a_running_task_first_seen_at_startup_is_inspected(setup):
     eng, home, _, project, fake, runner = setup
     from blast.dashboard import task_config
+    _blocked(eng, "stuck", "STUCK-MARK")
     task_config(project, "t1", state="start")
     watcher = _watch(runner)
     watcher.tick(2)
-    assert len(fake.calls) == 1 and "LRU-RESULT-MARK" in fake.prompt()
+    assert len(fake.calls) == 1 and "STUCK-MARK" in fake.prompt()
 
 
-def test_a_restarted_watcher_digests_what_came_while_it_was_down(setup):
+def test_a_restarted_watcher_inspects_what_came_while_it_was_down(setup):
     eng, _, _, project, fake, runner = setup
     runner.chat(project, "t1", "before")
-    _item(eng, "next")
-    eng.report_item("t1", "next", "WHILE-DOWN-MARK", roles=_roles(), form={"findings": "y"})
+    _blocked(eng, "next", "WHILE-DOWN-MARK")
     watcher = _watch(runner)
     watcher.tick(2)
     assert len(fake.calls) == 2 and "WHILE-DOWN-MARK" in fake.prompt()
     _settle(watcher, 10)
-    watcher = _watch(runner)  # again: nothing is summed up twice
+    watcher = _watch(runner)  # again: nothing is inspected twice
     watcher.tick(2)
     assert len(fake.calls) == 2
 
@@ -281,34 +281,36 @@ def _settle(watcher, at):
     watcher.tick(at + 2)
 
 
-def test_watcher_digests_each_milestone_once_and_never_writes_the_board(setup):
+def _blocked(eng, key, reason, task="t1"):
+    eng.add_items(task, [{"key": key, "title": key, "role": "explorer", "goal": "g", "next": "done"}],
+                  roles=_roles(), author="human")
+    eng.block_item(task, key, reason, author="human")
+
+
+def test_watcher_inspects_what_needs_attention_once_and_never_writes_the_board(setup):
     eng, _, _, project, fake, runner = setup
     watcher = _watch(runner)
     _settle(watcher, 10)
-    assert fake.calls == []  # what was there before is not summed up
+    assert fake.calls == []  # what was there before is history
 
     eng.upsert_human_todos("t1", "Steps", [{"id": "a", "text": "A"}, {"id": "b", "text": "B"}], roles=_roles())
-    key = next(r["key"] for r in buddy._records(project, "t1") if r.get("action") == "ITEM" and r.get("role") == "human")
-    eng.check_human_item("t1", key, {"a": True}, roles=_roles())
-    _settle(watcher, 20)
-    assert fake.calls == []  # a new to-do and a half-ticked list are no milestone
-
     _item(eng, "next")
     eng.report_item("t1", "next", "DONE-MARK", roles=_roles(), form={"findings": "y"})
+    eng.checkpoint_task("t1", "M", author="human")
+    _settle(watcher, 20)
+    assert fake.calls == []  # a to-do list, a report and a checkpoint need nobody
+
+    _blocked(eng, "stuck", "STUCK-MARK")
     board = _board(project)
     watcher.tick(30)
     watcher.tick(31)
     assert fake.calls == []  # still inside the debounce
     watcher.tick(32)
     _settle(watcher, 40)
-    assert len(fake.calls) == 1 and "<digest_request" in fake.prompt()
-    assert [t["kind"] for t in buddy.buddy_turns(project, "t1")] == ["digest"]
+    assert len(fake.calls) == 1 and "<patrol_request" in fake.prompt() and "STUCK-MARK" in fake.prompt()
+    assert [t["kind"] for t in buddy.buddy_turns(project, "t1")] == ["inspect"]
     assert _board(project) == board
     assert runner.digest(project, "t1") == "none"
-
-    eng.check_human_item("t1", key, {"b": True}, roles=_roles())  # the list settles: its REPORT counts
-    _settle(watcher, 50)
-    assert len(fake.calls) == 2 and "<board_delta" in fake.prompt()
 
 
 def test_a_chat_preempts_a_running_digest_and_takes_over_its_records(setup):

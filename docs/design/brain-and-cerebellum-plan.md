@@ -1,6 +1,6 @@
 # Brain & Cerebellum — Implementation Plan
 
-**[TODO]**
+**[PARTIAL]**
 
 契约见 [brain-and-cerebellum.md](brain-and-cerebellum.md)。Phase A 与 Phase B 分开交付，Phase A 先行。
 
@@ -8,7 +8,7 @@
 
 ## Phase A：巡检克制（纯后端，零前端改动）
 
-**[TODO]**
+**[DONE]**
 
 前置：无。分层不变：`blast.agents` 只依赖 `blast.core`、`blast.bus`、`blast.pipeline.engines`。
 

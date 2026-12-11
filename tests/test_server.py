@@ -654,6 +654,22 @@ def test_post_tasks_buddy_check_runs_a_patrol(start_server, tmp_path, outcome, c
         assert res["outcome"] == outcome and bool(res["turn"]) == (outcome == "done")
 
 
+def test_post_tasks_buddy_check_has_no_silent_turn(start_server, tmp_path, monkeypatch):
+    from blast.agents import buddy
+    monkeypatch.setattr(buddy, "buddy_cwd", lambda *_: str(tmp_path))  # the test project has no root
+    srv, _ = _task_server(start_server, tmp_path)
+    prompts = []
+
+    def run(cmd, cwd, env, timeout, cancel):
+        prompts.append(cmd[cmd.index("-p") + 1])
+        return json.dumps({"result": "A\n<buddy_silent/>", "session_id": "s", "total_cost_usd": 0.01}), "", 0
+
+    srv.buddy.run = run
+    status, res = _api(srv, "/api/tasks/buddy", {"task": "t1", "action": "check"})
+    assert status == 200 and res["outcome"] == "done" and res["turn"]["kind"] == "inspect", res
+    assert "<buddy_silent/>" not in prompts[0]
+
+
 def test_post_tasks_declare_makes_a_draft_task(start_server, tmp_path):
     srv, eng = _task_server(start_server, tmp_path)
     code, res = _api(srv, "/api/tasks/declare", {"title": "Update bar.md", "goal": "as built",

@@ -6,7 +6,7 @@
 
 相关：[buddy-ui.md](buddy-ui.md)（Task Buddy Workspace 界面与原生可勾选待办）、[extract-pipeline.md](extract-pipeline.md)（总线游标与两阶段 Gate/Writer 流水线）、[work-item-forms.md](work-item-forms.md)（Planner 与 Worker 的原子表单契约）、[form-role-fields.md](form-role-fields.md)（工作树写锁）、[dossiers-plan.md](dossiers-plan.md)（跨任务演进与 as-built 文档对齐）。
 
-本文描述当前代码。巡检触发、合批与冷却、沉默、finding 合并，以及后续的单入口与动作放行，其目标行为由 [brain-and-cerebellum.md](brain-and-cerebellum.md)（`[TODO]`，[实施计划](brain-and-cerebellum-plan.md)）定义，实现后回写本文。
+本文描述当前代码。巡检触发、合批与冷却、沉默、finding 合并已按 [brain-and-cerebellum.md](brain-and-cerebellum.md) Phase A 落地（[实施计划](brain-and-cerebellum-plan.md)）；后续的单入口与动作放行（Phase B，`[TODO]`）实现后回写本文。
 
 ---
 
@@ -41,7 +41,7 @@
 │          ▲                            ▼              │ 确认 │               YIELD / CHECKPOINT / MERGE)│
 │          │ bus: buddy.signals   [dispatch|todos|task]│      └────────────────────┬─────────────────────┘
 │  Stage 0: BuddySignalScanner (0-token 机械扫描:       │◄──────────────────────────┘
-│           milestone / anomaly / doc_drift)           │     读取原子看板记录、跨进程工作树锁与 Git 状态
+│           attention / anomaly / doc_drift)           │     读取原子看板记录、跨进程工作树锁与 Git 状态
 └──────────────────────────────────────────────────────┘
 ```
 
@@ -61,30 +61,35 @@
 
 **[DONE]**
 
-> Phase A 将收窄下列触发条件（含 `retry_loop` 阈值 2 → 3）并加入合批与冷却，见 [brain-and-cerebellum.md §3.1](brain-and-cerebellum.md#31-phase-a巡检克制)。
+> 触发收窄、合批与冷却的设计依据见 [brain-and-cerebellum.md §3.1](brain-and-cerebellum.md#31-phase-a巡检克制)。
 
 复用 `blast/bus.py`（`LocalBus` / `Cursor`）与 `blast/pipeline/engines.py`（`LLMEngine`），与 [extract-pipeline.md](extract-pipeline.md) 同构，核心模块新建于 `blast/agents/buddy_pipeline.py`（遵守 `tests/test_module_boundaries.py`：除 `blast.agents` 内部模块外只依赖 `blast.core`、`blast.bus`、`blast.pipeline.engines`，绝不导入 `blast.harness` 或 `blast.flows`）：
 
 1. **总线通道、消费游标与项目级持久化状态（`buddy_state.json`）**：
-   - 输入通道：`buddy.signals`，事件类型 `signal.detected`，携带确定性幂等键 `signal_key`、`project`、`task`、`kind`（`milestone` | `anomaly` | `doc_drift`）、`from_seq`、`to_seq` 与结构化证据 `facts`。
-   - 总线游标：`$BLAST_HOME/bus/cursors/buddy.json`（`Cursor(home, "buddy", "buddy.signals")`）。**总线游标永不因单个任务 `cwd` 繁忙而阻塞**：处理完或转入延迟队列后立即推进 `Cursor`，避免一个任务的写锁卡死同 home 下其他任务或项目的信号消费。
+   - 输入通道：`buddy.signals`，事件类型 `signal.detected`，携带确定性幂等键 `signal_key`、`project`、`task`、`kind`（`attention` | `anomaly` | `doc_drift`）、`from_seq`、`to_seq` 与结构化证据 `facts`。
+   - 总线游标：`$BLAST_HOME/bus/cursors/buddy.json`（`Cursor(home, "buddy", "buddy.signals")`）。**总线游标永不因单个任务 `cwd` 繁忙而阻塞**：本次读到的信号全部入队（或丢弃）后一次性推进 `Cursor`，避免一个任务的写锁卡死同 home 下其他任务或项目的信号消费。
    - 项目级流水线状态文件：`$BLAST_HOME/projects/<P>/buddy_state.json`，由独立伴生锁文件 `$BLAST_HOME/projects/<P>/buddy_state.lock`（`fcntl.flock(LOCK_EX)`）保护读-改-写与 `.tmp` 原子替换，独立于可被用户 `clear` 的 `tasks/<T>/buddy.jsonl`，持久化保存：
      - `gate_seq: {task_id: int}`：每个任务已由 Stage 0/1 评估过的最新 `board.jsonl` 记录序号；
      - `emitted_keys: [signal_key, ...]`（有界环形集合，如最近 2000 条）：防止重启或 `buddy.jsonl` 清空后重复发射同一历史信号；
-     - `deferred: [{signal_dict, attempts, next_try_at}, ...]`：因目标 `cwd` 正被 Worker 占用而暂缓的 `maintain_docs` 信号队列，在后续 watcher tick 写锁释放后自动重入执行。
+     - `deferred: [{task, lane, signals, attempts, next_try_at}, ...]`：唯一的待执行队列，每个 `(task, lane)` 一批（旧的单信号条目读作单元素批次）；
+     - `last_turn_at: {task_id: ts}`：该任务最近一个后台回合结束的时间，用于冷却。
    - **首见任务的起始水位**（沿用 `BuddyDigestWatcher.tick`）：启动时首次见到且 `run != "running"` 的任务，`gate_seq` 直接置为看板末尾，不为历史记录补发信号、不产生模型花费；运行中任务与监听期间新建的任务从 `0` 开始。
 
 2. **双水位不变量（`gate_seq` vs `board_seq`）**：
    - **`board_seq`（会话上下文水位，存于 `tasks/<T>/buddy.jsonl`）**：**仅**在 `BuddyRunner` 真正把 `[since_seq, covered]` 区间的记录喂给 Claude 会话（`<board_snapshot>` 或 `<board_delta>`）并完成回合时才推进（外加任务首次初始化时的起始水位或用户显式 `clear` 重置会话时的基线水位）。
-   - **`gate_seq`（门控巡检水位，存于 `buddy_state.json`）**：Stage 0 从 `max(board_seq, gate_seq)` 之后扫描新里程碑；当 Stage 1 `BuddyGate` 判定 `keep: false` 短路跳过时，**只推进 `gate_seq = to_seq`，绝不写 `buddy.jsonl` 推进 `board_seq`**。
+   - **`gate_seq`（门控巡检水位，存于 `buddy_state.json`）**：Stage 0 从 `max(board_seq, gate_seq)` 之后扫描新增 `BLOCKED`；当 Stage 1 `BuddyGate` 判定 `keep: false` 短路跳过时，**只推进 `gate_seq = to_seq`，绝不写 `buddy.jsonl` 推进 `board_seq`**。
    - **效果**：当用户随后开口提问（`chat`）或后续信号触发 `keep: true` 时，`BuddyRunner` 仍从上次真实会话的 `board_seq` 组装 `<board_delta>`，确保可恢复 Claude 会话**不漏看任何一条中间看板记录**。
 
 3. **Stage 0：0-Token 机械信号扫描器（`BuddySignalScanner`）**：
    - 在看板/Git 状态变化防抖（默认 `1.5s`）及周期健康检查 tick（默认 `60s`）时运行，纯本地计算、零模型开销，产出三类信号并按 `emitted_keys` 去重：
-     - **`milestone`（实质里程碑）**：扩展 `buddy.milestones`（`blast/agents/buddy.py:573`），覆盖 `(max(board_seq, gate_seq), len(records)]` 内的非人工项或清单结算 `REPORT`、`BLOCKED`、director `YIELD`、`CHECKPOINT`、`TASK_UPDATED.merge`、`DROP` 致 `drained_waiting`。单独的结项记录（`RESOLVE_TASK` 或带 `close` 字段的 director `REPORT`）可供手动总结，不触发后台里程碑巡检。`signal_key = f"milestone:{project}:{task}:{latest_record_id}"`。
+     - **`attention`（可能需要人）**：只有三种 `subkind`，仅扫描未关闭任务。常规 `REPORT`、`CHECKPOINT`、`YIELD`、`DROP`、结项和合并记录本身不触发回合。
+       - `blocked`：`(max(board_seq, gate_seq), len(records)]` 内新增的 `BLOCKED` 记录，锚点为记录 id；
+       - `waiting_human`：`run == "running"` 且工作项 `waits_on_person` 为真（`human-todos[-n]` 清单除外），锚点为工作项 key；
+       - `drained_waiting`：任务 `drained_waiting` 且未合并，锚点为最后一条 `REPORT` id。
+       - `signal_key = f"attention:{subkind}:{project}:{task}:{anchor}"`。`buddy.milestones` 只服务人工发起的 `digest`（`blast buddy check --mode digest`、`action: "check"`）。
      - **`anomaly`（主动健康与进度异常）**：扫描所有未关闭任务：
        - `stalled`：`run == "running"` 且（活跃运行或看板最后一条记录）静默超过 `stall_secs`（默认 `1800s`），且无 `waiting_on_person`；
-       - `retry_loop`：同一工作项累计 `BLOCKED` 或 `reviewer` 返回 `verdict in ("fail", "redesign")` 达 `>= 2` 次；
+       - `retry_loop`：同一工作项累计 `BLOCKED` 或 `reviewer` 返回 `verdict in ("fail", "redesign")` 达 `REPEATS = 3` 次；
        - `budget_high`：累计花费 `spent_usd >= 0.8 * max_cost_usd` 且仍有未完成项；
        - `worktree_overlap`：两个未合并活跃任务的累计非文档改动文件路径存在交集。
        - `signal_key` 绑定具体异常类型与锚点序号（如 `f"anomaly:{subkind}:{project}:{task}:{anchor}"`），状态未恶化时不重复告警。
@@ -99,9 +104,18 @@
      ```json
      {"keep": true, "mode": "digest|inspect|maintain_docs", "focus": "<一句话指明核查点或待同步文档>", "reason": "<20词以内理由>"}
      ```
+   - `rules` 门控对 `attention` 固定返回 `inspect`（focus 写明 `subkind` 与工作项）。门控返回 `digest`，或信号是 `attention` 时，流水线一律改为 `inspect`：`waiting_human` 没有里程碑记录，`digest` 回合会返回 `none` 而丢掉它。
    - 当 `keep: false` 时，仅更新 `buddy_state.json` 中的 `gate_seq = to_seq` 并向 `buddy.events` 发布 `gate.decided`，零重型会话开销。
 
-5. **Stage 2：深查与文档维护运行器（`BuddyRunner`）**：
+5. **合批与冷却（`BuddyPipeline.enqueue` / `run_batch`）**：
+   - **入队**（`consume`）：逐条过门控（推进 `gate_seq`、发 `gate.decided`），保留的按 `(task, lane)` 并入 `deferred`。`lane` 为 `inspect`、`maintain_docs`、`post_merge`（读主工作树，不与前两者混合）或 `retry:{item}`（每个反复失败的项单独一个回合）。
+   - **执行**（`retry_deferred`）：到期的批次各跑一个回合，`<patrol_request>` 带整批 `facts`，落盘记录带 `signal_keys`。执行前丢掉过期信号（`attention` 的 `to_seq` 已被 `board_seq` 覆盖、`waiting_human` 的项已不在等人、`retry_loop` 的项已通过或丢弃）；整批为空则不跑。
+   - **冷却**：`COOLDOWN_SECS = 180.0`。回合结束（`done`、`silent`、`failed`）时更新 `last_turn_at`，同一任务的下一个批次最早在其 180s 后执行，期间新信号并入。
+   - **豁免**：含 `blocked`、`waiting_human` 或 `post_merge` 信号的批次立即执行；人工 `chat`、`check` 不经过队列。
+   - 目标写锁被占用时批次留在队列，按指数退避重试（`2s` 起，上限 `60s`）；退避中的批次不因紧急信号提前。
+   - 事件 `turn.deferred|done|silent|failed` 发布到 `buddy.events`，带 `signal_keys`。`blast buddy status` 按批次列出队列。
+
+6. **Stage 2：深查与文档维护运行器（`BuddyRunner`）**：
    - 按 `mode` 执行针对性回合（落盘 `kind` 分别为 `"digest"`、`"inspect"`、`"doc_sync"`），与用户主动 `"chat"` 通过**跨进程任务锁 `$BLAST_HOME/projects/<P>/tasks/<T>/buddy.lock`（`fcntl.flock`）**保证同一任务在 `blast-server` 与 CLI `blast buddy check` 之间严格单飞，杜绝并发 `--resume` 同一 `session_id`。
    - **会话连续性**：Claude Code CLI 每次调用显式传入本轮 `--tools`、`--allowed-tools` 与 `--append-system-prompt`，因此在**同一 `cwd`** 下只读回合（`digest` / `inspect`）与可写文档回合（`chat` / `doc_sync`）可直接 `--resume` 同一 `session_id`；仅当 `cwd` 变化或 `--resume` 报错时才回退冷启动并注入完整 `<board_snapshot>`。
    - **交互优先抢占**：进程内用户 `chat` 到达时立即取消在途后台回合；跨进程场景下后台回合以非阻塞 `LOCK_NB` 获取 `buddy.lock`（拿不到则让路重排），而 `chat` 阻塞等待锁释放并一并吸收最新 `<board_delta>`。
@@ -166,23 +180,35 @@
 
 **[DONE]**
 
-> finding 的 `issue_key` 合并与 `<buddy_silent/>` 属 [Phase A](brain-and-cerebellum.md#31-phase-a巡检克制)；提案按可撤销性自动放行（Server 写 `board.jsonl`，取代下表“仅在用户点击时写入”）属 [Phase B](brain-and-cerebellum.md#33-phase-b出口规则)。两者尚未实现。
+> 提案按可撤销性自动放行（Server 写 `board.jsonl`，取代 §2 表中“仅在用户点击时写入”）属 [Phase B](brain-and-cerebellum.md#33-phase-b出口规则)，尚未实现。
 
 1. **`buddy.jsonl` 记录分类、加锁单调编号与过滤隔离**：
-   - 展示型回合记录：`TURN_KINDS = ("chat", "digest", "inspect", "doc_sync")`；控制型记录：`"cursor"`（会话基线水位）与 `"dismiss"`（消解巡检告警：`{"id", "ts", "kind": "dismiss", "turn_id": "<id>"}`）。
-   - `buddy_turns(project, task)` **仅返回 `kind in TURN_KINDS` 的记录**，确保 `dismiss` 与 `cursor` 绝不混入前端对话流或 `<previous_conversation>` 提示词。
+   - 展示型回合记录：`TURN_KINDS = ("chat", "digest", "inspect", "doc_sync")`；控制型记录：`"cursor"`（会话基线水位与沉默回合）、`"dismiss"`（人消解巡检告警：`{"id", "ts", "kind": "dismiss", "turn_id": "<id>"}`）与 `"resolve"`（扫描器消解返工告警：`issue_keys`）。
+   - `buddy_turns(project, task)` **仅返回 `kind in TURN_KINDS` 的记录**，确保 `dismiss`、`resolve` 与 `cursor` 绝不混入前端对话流或 `<previous_conversation>` 提示词。
    - **加锁单调唯一 ID**：`append_buddy_turn` 必须**先获取 `buddy.jsonl` 的 `fcntl.flock(LOCK_EX)`**，再读取文件尾部最大序号 `seq_num`（`clear` 写入的 `cursor` 记录保留 `"last_num": seq_num`，使 `clear` 之后新回合继续单调递增如 `b15` $\to$ `b16`，永不重号或误消解新条目）。
 
 2. **顺序无关的结构化尾部解析（`<buddy_finding>` 与 `<buddy_actions>`）**：
    - `parse_buddy_output(reply)` 以顺序无关方式剥离回复尾部的 `<buddy_finding>...</buddy_finding>` 与 `<buddy_actions>...</buddy_actions>`（二者任意先后或单独出现均可解析）：
-     - `finding`：`{"severity": "info|warn|problem", "title": "<60字以内摘要>"}`。凡 `severity in ("warn", "problem")` 且未被后续 `kind == "dismiss"` 消解的回合，构成 `open_findings(project, task)`。
+     - `finding`：`{"severity": "info|warn|problem|resolved", "title": "<60字以内摘要>", "issue_key"?: "kebab-slug", "supersedes"?: ["issue_key 或 turn_id"]}`。`open_findings(project, task)` 按问题合并，规则见下条。
      - `proposals`（三类原子契约）：
        - `dispatch`：`{"type": "dispatch", "label": str, "message": str, "refs"?: [str]}`（仅未关闭任务保留）；
        - `todos`：`{"type": "todos", "title": str, "items": [{"id", "text", "cmd"?, "required"?}]}`（仅未关闭任务保留）；
        - `task`：`{"type": "task", "label": str, "title": str, "goal": str, "constraints"?: [str], "refs"?: [str]}`（所有任务可用）。
      - **已关闭任务提案过滤不变量（写入时 + 读取/渲染时双重过滤）**：当目标任务 `run == "closed"` 时，不仅生成回合时剔除 `dispatch` 与 `todos`，`GET /api/tasks/buddy` 返回时及前端 `BuddyTurn` 渲染时同样对已关闭任务过滤掉历史遗留的 `dispatch` 与 `todos` 提案（仅保留 `type == "task"` 与 `[✓ 已知晓]`），确保任务关闭前生成的旧提案在关闭后也不会被误点触发 `409 TaskClosedError`。
 
-3. **多表面实时投影与缓存一致性（CLI / Task Workspace / Global Inbox）**：
+3. **finding 按问题合并（`open_findings`）**：按记录顺序折叠，对外字段与 `turn_id` 语义不变。
+   - 先移除 `supersedes` 点名的问题；点名不存在的键是空操作。
+   - 键为 `issue_key`，缺省用 `turn_id`（无键的旧记录行为不变）。
+   - `warn` / `problem` 覆盖同键旧条目；`info` 或 `resolved` 移除同键条目。
+   - 人 `dismiss` 过的键，同级或更低级别的复述保持关闭；级别升高重新打开。已知晓的级别在重开后仍保留（之后经 `info` / `supersedes` 移除，同级复述仍保持关闭），只有 `resolved` 清除此记忆。
+   - 带 `signal` 的巡检提示词注入 `<open_findings>`（`issue_key`、`severity`、`title`），让模型复用旧键。
+   - `retry:{item}` 批次的 finding，`issue_key` 由代码固定为 `retry:{item}`。每次扫描时，若该项已 `done`（review 已通过、委派项都已结束）或 `dropped`，向 `buddy.jsonl` 追加 `kind: "resolve"`，不跑模型回合；已关闭任务同样处理。
+
+4. **沉默回合（`<buddy_silent/>`）**：带 `signal` 的后台回合没有值得说的内容时以 `<buddy_silent/>` 结尾（须独占一行或位于回复末尾；句子里提到不算）。`chat` 与人工 `check` 的提示词不含此选项。
+   - 回复含标记且无 finding、提案、`doc_edits`：不写展示回合，只追加 `kind: "cursor"` 记录（`board_seq`、`session_id`、`cwd`、`cost_usd`、`session_cost_usd`、`signal_keys`），发 `turn.silent`。费用记在该记录上，`buddy_turns` 看不到。
+   - 其他情况剥掉标记，按常规落盘。
+
+5. **多表面实时投影与缓存一致性（CLI / Task Workspace / Global Inbox）**：
    - **`/api/state` 缓存外实时注入（解决 `cached_fold` 不感知 `buddy.jsonl` 问题）**：
      - `dashboard.cached_fold(project)` 继续只按 `board.jsonl` 与 `fleet` 缓存重型看板折叠结果；
      - 在 `blast/server.py` 的 `_state`（`GET /api/state`）构造任务列表时，在 `cached_fold` 结果之上轻量拷贝附加每个任务（含已关闭任务）最新的 `buddy_findings = buddy.open_findings(project, t["id"])`。因此 `dismiss` 或新 `inspect` 写入 `buddy.jsonl` 触发 `/api/live` SSE（`buddy.signature`）后，前端拉取 `/api/state` 立即拿到最新 `buddy_findings`，零缓存陈旧问题。
@@ -203,7 +229,7 @@
 **[DONE]**
 
 ### Scenario 1：后台主动巡检捕获返工死循环，浮现全局 Inbox 并一键原子派工
-1. `t160` 的 `implementer` 连续第 2 次被 `reviewer` 打回（`verdict: fail`）。
+1. `t160` 的 `implementer` 第 3 次被 `reviewer` 打回（`verdict: fail`）；前两次不出声。
 2. `BuddySignalScanner` 0-token 捕获 `anomaly:retry_loop` 写入 `buddy.signals`；`BuddyGate` 判定 `{"keep": true, "mode": "inspect", "focus": "核对两次 review fail 与 spec 约束偏差"}`。
 3. `BuddyRunner` 读取 `<board_delta>`、`<project_pulse>`、`refs/t160/*.diff` 与关联 `docs/design/*.md`，输出 `inspect` 回合：附 `<buddy_finding>{"severity": "problem", "title": "implementer 两次返工均遗漏 spec §3.2 空输入契约"}</buddy_finding>` 及 `dispatch` 提案。
 4. 全局 `Inbox` 立即出现 `[Buddy] t160 · implementer 两次返工均遗漏 spec §3.2 空输入契约`；用户点击 `[▶ 派工执行]`，指令发给 `planner` 且该告警自动写入 `dismiss` 从 `Inbox` 消失。
@@ -222,6 +248,6 @@
 
 **[DONE]**
 
-- **删除 `BuddyDigestWatcher`，由 `BuddyPipelineWatcher` 收口**：总结（`digest`）、巡检（`inspect`）与文档维护（`maintain_docs`）统一走 `Signal -> Gate -> BuddyRunner` 三阶段流水线。
+- **删除 `BuddyDigestWatcher`，由 `BuddyPipelineWatcher` 收口**：后台巡检（`inspect`）与文档维护（`maintain_docs`）统一走 `Signal -> Gate -> BuddyRunner` 三阶段流水线；总结（`digest`）只在人工 `check` 时运行。
 - **去掉 Buddy 的“只读”固定文案**：`buddy-workspace.js` 的标题与输入框占位符、`buddy.py` 与 `server.py` 的模块说明改为按权限档位描述。
 - **不造平行工作树或自动 Git 提交器**：文档直改严格限定在未合并任务既有的 `.worktrees/<T>` 内（直接复用现有 `Changes` 审查与合并链路），合并后的文档修订统一走一键新建原子任务（`POST /api/tasks/declare`），保持主工作树永远干净。
