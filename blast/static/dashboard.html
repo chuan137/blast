@@ -346,7 +346,6 @@
     .msg + .msg { margin-top: 12px; }  /* room between items so each title starts a new block */
     .msg.is-cont { margin-top: 0; padding-top: 1px; padding-bottom: 1px; }
     .msg:hover, .msg:focus-within { background: color-mix(in srgb, var(--bg-elevated) 55%, transparent); }
-    .msg.is-inspected { background: color-mix(in srgb, var(--accent-blue) 7%, var(--bg-surface)); }
     .brief.msg { background: var(--bg-elevated); padding-top: 10px; padding-bottom: 10px; border-radius: 10px; }
     .msg.st-you:not(:has(.qc)), .msg.st-blocked { background: color-mix(in srgb, var(--accent-amber) 7%, transparent); }
     .msg.st-you:not(.is-root):not(:has(.qc)):hover, .msg.st-blocked:not(.is-root):hover { background: color-mix(in srgb, var(--accent-amber) 12%, transparent); }
@@ -618,7 +617,7 @@
     .msg-sys-why { max-width: 60ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .msg-sys-btn { color: var(--accent-blue); font-weight: 600; }
     .msg-sys-btn:hover { text-decoration: underline; text-underline-offset: 2px; }
-    /* Planned work is one quiet line; staged items read as a muted/dashed blueprint; logic steps dissolve once work steps exist (View menu, P) */
+    /* Planned work is one quiet line; staged items read as a muted/dashed blueprint; logic steps dissolve once work steps exist (View menu, L) */
     .msg.st-planned > .msg-main > .msg-text:not(.msg-card), .msg.st-planned > .msg-main > .msg-thread-preview { display: none; }
     .msg.st-planned .msg-title { color: var(--text-sub); font-weight: 450; }
     .msg.is-staged { opacity: .72; }
@@ -1733,14 +1732,25 @@
     /* the person's own messages are plain cards (their avatar is amber); the amber card is kept for what waits on them */
     :is(.stream, .th-view) .msg.st-you:not(:has(.qc)):not(.is-cont):not(.is-compact), :is(.stream, .th-view) .msg.st-you:not(.is-root):not(:has(.qc)):hover { background: var(--bg-surface); }
     .brief.msg { background: var(--bg-surface); box-shadow: none; border: 1px solid var(--border-subtle); }
-    /* the selected card (sub thread: [data-selected]; main thread: .is-inspected): lifted off the canvas by its shadow alone */
-    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) { transition: box-shadow .22s ease, transform .22s ease, background-color .15s ease; }
-    :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is([data-selected], .is-inspected) {
-      background: var(--bg-surface); transform: translateY(-1px);
-      box-shadow: 0 8px 24px rgba(28, 25, 23, .12), 0 2px 6px rgba(28, 25, 23, .08); }
-    html.dark :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is([data-selected], .is-inspected) {
-      box-shadow: 0 10px 28px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .1); }
-    @media (prefers-reduced-motion: reduce) { :is(.stream, .th-view) .msg { transition: none; transform: none !important; } }
+    :is(.stream, .th-view) {
+      --selected-card-shadow: 0 14px 32px rgba(28, 25, 23, .19), 0 4px 10px rgba(28, 25, 23, .11);
+    }
+    html.dark :is(.stream, .th-view) {
+      --selected-card-shadow: 0 16px 36px rgba(0, 0, 0, .65), 0 4px 12px rgba(0, 0, 0, .38);
+    }
+    :is(.stream, .th-view) :is(.msg, [data-card]) { transition: box-shadow .22s ease, transform .22s ease, background-color .15s ease; }
+    :is(.stream, .th-view):not(:has([tabindex="-1"]:focus-visible)) :is(.msg.is-inspected, [data-card][data-selected]),
+    :is(.stream > .msg, .th-view > .msg, .th-view [data-card])[tabindex="-1"]:focus-visible {
+      z-index: 1;
+      outline: none;
+      border-radius: 10px;
+      background: var(--bg-surface);
+      transform: translateY(-4px);
+      box-shadow: var(--selected-card-shadow);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      :is(.stream, .th-view) :is(.msg, [data-card]) { transition: none; transform: none !important; }
+    }
     /* Phone: the file panel (Timeline / Files / Changes) is a bottom sheet: it slides up, takes the full width
        and most of the height, and a strip of the thread stays above it (a tap there closes it) */
     body.is-phone #right-inspector.is-overlay { position: fixed; top: auto; left: 0; right: 0; bottom: 0; width: 100% !important; max-width: none !important; min-width: 0 !important;
@@ -1853,7 +1863,8 @@
     .stream .msg.has-blocked-child > .msg-main > .msg-embedded { display: none; }
 
     /* a drop is bookkeeping: one gray line, not a card */
-    :is(.stream, .th-view) .msg.is-drop:not(.is-cont):not(.is-compact) { background: none; box-shadow: none; transform: none; padding-top: 2px; padding-bottom: 2px; }
+    :is(.stream, .th-view) .msg.is-drop:not(.is-cont):not(.is-compact) { padding-top: 2px; padding-bottom: 2px; }
+    :is(.stream, .th-view) .msg.is-drop:not(.is-cont):not(.is-compact):not(:focus-visible):not(.is-inspected, [data-selected]) { background: none; box-shadow: none; transform: none; }
     .msg.is-drop > .msg-gutter { visibility: hidden; height: 0; overflow: hidden; }
     .msg.is-drop > .msg-main { display: flex; align-items: baseline; gap: 8px; }
     .msg.is-drop > .msg-main > .msg-head > :not(.msg-name) { display: none; }
@@ -1905,7 +1916,7 @@
         <button id="home-btn" onclick="openBoardPage('HOME')" class="icon-btn" style="margin-left:auto" title="Home" aria-label="Home">
           <svg viewBox="0 0 24 24"><path d="M4 13l2-7h12l2 7v5H4z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg>
         </button>
-        <button id="backlog-btn" onclick="openBoardPage('BACKLOG')" class="icon-btn" title="Plan / Design" aria-label="Plan / Design">
+        <button id="backlog-btn" onclick="openBoardPage('BACKLOG')" class="icon-btn" title="Plan / Design (P)" aria-label="Plan / Design" aria-keyshortcuts="P">
           <svg viewBox="0 0 24 24"><rect x="4" y="5" width="4.5" height="14" rx="1"/><rect x="10" y="5" width="4.5" height="9" rx="1"/><rect x="16" y="5" width="4" height="12" rx="1"/></svg>
         </button>
         <button id="phone-theme-btn" onclick="toggleTheme()" class="icon-btn" title="Day / night" aria-label="Toggle theme">
@@ -1983,7 +1994,7 @@
             <button id="mode-btn-thread" class="menu-item is-active" role="menuitemradio" onclick="switchViewMode('THREAD'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Deliberation</span><span class="kbd">1</span></button>
             <button id="mode-btn-timeline" class="menu-item" role="menuitemradio" onclick="switchViewMode('TIMELINE'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Timeline</span><span class="kbd">2</span></button>
             <button id="mode-btn-audit" class="menu-item" role="menuitemradio" onclick="switchViewMode('AUDIT'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Audit</span><span class="kbd">3</span></button>
-            <button id="mode-btn-logic" class="menu-item" role="menuitemcheckbox" onclick="toggleShowLogic(); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Planner steps</span><span class="kbd">P</span></button>
+            <button id="mode-btn-logic" class="menu-item" role="menuitemcheckbox" onclick="toggleShowLogic(); closeViewMenu()" aria-keyshortcuts="L"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Planner steps</span><span class="kbd">L</span></button>
             <div class="menu-sep"></div>
             <div class="menu-label">Task</div>
             <div id="task-lifecycle-actions" onclick="closeViewMenu()"></div>
@@ -1992,7 +2003,7 @@
             <!-- Phones only: what the top bar has no room for -->
             <div class="phone-only">
               <div class="menu-sep"></div>
-              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleInbox()"><span>Waiting for you</span></button>
+              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleInbox()" aria-keyshortcuts="M"><span>Waiting for you</span><span class="kbd">M</span></button>
               <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleRightInspector()"><span>File panel</span></button>
               <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleTheme()"><span>Toggle theme</span></button>
             </div>
@@ -2366,7 +2377,7 @@
 
     // Select Active Task. keepItem: the route chose the task and the item to open in it.
     function selectTask(tid, keepItem) {
-      if (tid !== currentTaskId || !keepItem) inspectedItemKey = null;
+      if (tid !== currentTaskId || !keepItem) setInspectedItem(null);
       currentTaskId = tid;
       if (!keepItem) {
         currentItemKey = null;
@@ -2741,7 +2752,7 @@
       else if (currentViewMode === 'BACKLOG') renderBacklog();
       else if (currentViewMode === 'INBOX') renderInbox();
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
-      if (inspectedItemKey && (!task || !itemByKey(task, inspectedItemKey))) inspectedItemKey = null;
+      if (inspectedItemKey && (!task || !itemByKey(task, inspectedItemKey))) setInspectedItem(null);
       renderRightPanel(task, inspectedItemKey, null);
       highlightInspectedItem(false);
       syncJumpLatest();
@@ -3027,7 +3038,8 @@
           key = it.e.id;
           out = renderMessage(it.e, false, null, { model: entryModel(task, it.e) });
           out.model.plannerKind = it.kind;
-          // a click opens the planner's thread at the turn that read this message, or wrote this reply
+          out.model.onSelect = function() { selectStreamItem(it.it.key, it.e.id); };
+          // A double click opens the planner's thread at the turn that read this message or wrote this reply.
           out.model.onOpen = (function(k, e) {
             return function() { openItem(k, { turn: turnOfEntry(task, k, e) }); };
           })(it.it.key, it.e);
@@ -3135,6 +3147,12 @@
     // under it (app/composer.js), and the right panel to a Timeline tab (app/right-timeline.js).
     let currentItemKey = null;
     let inspectedItemKey = null;
+    let inspectedEntryId = null;
+
+    function setInspectedItem(key, entryId = null) {
+      inspectedItemKey = key;
+      inspectedEntryId = entryId;
+    }
     let rightTab = 'timeline';   // 'timeline' | 'files' | 'changes': the right panel's tab, on the main thread and on an item's
     var itemViewState = { key: null, blocks: 0 };
 
@@ -3169,7 +3187,7 @@
       currentItemKey = r.item && itemByKey(task, r.item) ? toBranchRoot(task, r.item) : null;
       if (task.id !== currentTaskId) selectTask(task.id, true);
       else {
-        if (leftItem && !currentItemKey) inspectedItemKey = leftItem;
+        if (leftItem && !currentItemKey) setInspectedItem(leftItem);
         renderActiveView();
         if (leftItem && !currentItemKey) scrollToTimelineItem(leftItem);
       }
@@ -3273,7 +3291,7 @@
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key)) { showToast('This item is no longer available'); return; }
       if (currentItemKey || isPhoneNow()) { openItem(key); return; }
-      inspectedItemKey = key;
+      setInspectedItem(key);
       if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
       else renderActiveView();
       highlightInspectedItem(true);
@@ -3281,26 +3299,39 @@
 
     // A click on a main-thread card picks it, as a click does in a sub thread: the card lifts, the right panel shows its step.
     // Its thread opens on purpose: the messages tool on the card, its replies row, a double click, Enter or →.
-    function selectStreamItem(key) {
+    function selectStreamItem(key, entryId) {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key) || currentItemKey) return;
-      if (isPhoneNow()) { openItem(key); return; }  // one column: the right panel is not there to show the pick
-      inspectedItemKey = key;
+      if (isPhoneNow() && !entryId) { openItem(key); return; }
+      setInspectedItem(key, entryId);
       renderRightPanel(task, key, null);
       highlightInspectedItem(false);
     }
-    // j / k: pick the next / previous card on the main thread
+    // j / k: move between visible cards in the active thread.
     function stepStreamSelection(dir) {
-      var cards = Array.prototype.filter.call(document.querySelectorAll('#view-thread .stream .msg.is-selectable'), function(el) {
-        return el.offsetParent !== null && !el.parentElement.closest('.msg');
+      var selector = currentItemKey ? '#view-item .th-view > .msg, #view-item .th-view [data-card]' : '#view-thread .stream > .msg';
+      var cards = Array.prototype.filter.call(document.querySelectorAll(selector), function(el) {
+        return el.getClientRects().length > 0;
       });
-      if (!cards.length) return;
-      var at = cards.findIndex(function(el) { return el.classList.contains('is-inspected'); });
+      if (!cards.length) return false;
+      var at = cards.indexOf(document.activeElement);
+      if (at < 0) at = cards.findIndex(function(el) { return el.matches('.is-inspected, [data-selected]'); });
       var next = cards[at < 0 ? (dir > 0 ? 0 : cards.length - 1) : Math.min(cards.length - 1, Math.max(0, at + dir))];
-      next.click();
+      if (next.hasAttribute('data-card') || (!isPhoneNow() && next.classList.contains('is-selectable'))) next.click();
+      next.tabIndex = -1;
+      next.focus({ preventScroll: true });
       next.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      return true;
     }
     function openSelectedStreamItem() {
+      var focusedCard = document.activeElement.matches('#view-thread .stream > .msg') && document.activeElement;
+      if (focusedCard) {
+        var action = focusedCard.querySelector(':scope > .msg-tools > [data-act="open"]');
+        if (action) action.click();
+        else if (focusedCard.classList.contains('is-clickable')) focusedCard.click();
+        else return false;
+        return true;
+      }
       var btn = document.querySelector('#view-thread .stream .msg.is-inspected > .msg-tools > [data-act="open"]');
       if (!btn) return false;
       btn.click();
@@ -3311,7 +3342,9 @@
       document.querySelectorAll('#view-thread .msg.is-inspected').forEach(function(el) { el.classList.remove('is-inspected'); });
       if (!inspectedItemKey || currentItemKey) return;
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
-      var it = task && itemByKey(task, inspectedItemKey), el = null;
+      var selectedEntry = inspectedEntryId && document.getElementById('entry-' + inspectedEntryId);
+      var it = task && itemByKey(task, inspectedItemKey);
+      var el = selectedEntry && selectedEntry.closest('#view-thread .msg');
       while (it && !el) {
         el = document.querySelector('#view-thread [data-eid="item:' + it.key + '"]');
         if (!el) {
@@ -3488,7 +3521,7 @@
     function closeItem() {
       var key = currentItemKey;
       if (!key) return;
-      inspectedItemKey = key;
+      setInspectedItem(key);
       leaveItemRoute();
       renderActiveView();
       scrollToTimelineItem(key);
@@ -5076,15 +5109,25 @@
       else if (e.key === 'Escape' && window.blastUI.changesMenuOpen()) window.blastUI.changesKey('Escape');
       else if (e.key === 'Escape') { closeViewMenu(); closeModals(); dismissInspectorOverlay(); }
       else if (changesKeyTarget(e) && window.blastUI.changesKey(e.key)) e.preventDefault();
-      else if (onMainThread() && (e.key === 'j' || e.key === 'k') && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); stepStreamSelection(e.key === 'j' ? 1 : -1); }
+      else if ((currentItemKey ? !overlayOpen() : onMainThread()) && (e.key === 'j' || e.key === 'k') && !e.metaKey && !e.ctrlKey && !e.altKey &&
+               !e.isComposing && !e.target.closest('select, [contenteditable]:not([contenteditable="false"])') &&
+               stepStreamSelection(e.key === 'j' ? 1 : -1)) e.preventDefault();
       else if (onMainThread() && (e.key === 'Enter' || e.key === 'ArrowRight') && !e.target.closest('button, a, [role="button"]') && openSelectedStreamItem()) e.preventDefault();
       else if (e.key === '[') toggleLeftSidebar();
       else if (e.key === ']' && !['HOME', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) toggleRightInspector();
       else if (e.key === 't' || e.key === 'T') toggleTheme();
-      else if (e.key === 'p' || e.key === 'P') toggleShowLogic();
       else if (e.key === '1') switchViewMode('THREAD');
       else if (e.key === '2') switchViewMode('TIMELINE');
       else if (e.key === '3') switchViewMode('AUDIT');
+      else if (['m', 'M', 'p', 'P', 'l', 'L'].includes(e.key) &&
+               !e.ctrlKey && !e.metaKey && !e.altKey &&
+               !e.repeat && !e.isComposing && !overlayOpen() &&
+               !e.target.closest('select, [contenteditable]:not([contenteditable="false"])')) {
+        e.preventDefault();
+        if (e.key.toLowerCase() === 'm') toggleInbox();
+        else if (e.key.toLowerCase() === 'l') toggleShowLogic();
+        else openBoardPage('BACKLOG');
+      }
     });
 
     // Initial Load
