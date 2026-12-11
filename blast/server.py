@@ -63,7 +63,7 @@ Dashboard (one server serves every project of the home):
                                    read-only, never commits
     POST /api/tasks/message        {"project", "task", "text" ({"title", "points"} or a note), "fresh"?, "refs"?,
                                     "author"?, "reply_to"? (the record replied to)}
-                                   -> a person's message to the task's planner (made on the first one)
+                                   -> a new director item, returning the record id and item key
     POST /api/tasks/config         {"project", "task", "state"? ("start"|"pause"|"resume"), "max_cost_usd"?,
                                     "max_attempts"? (number or null), "models"? ({role: model}),
                                     "director"? ("planner"|"chair"|"none"),
@@ -789,13 +789,10 @@ class _Handler(BaseHTTPRequestHandler):
     def _task_message(self) -> None:
         """A person's message to the task's planner: the same engine call and refusals as blast bb msg."""
         from .core import BlastEngine, TaskClosedError
-        from .core.common import summary_of, validate_summary
         from .core.items import ItemRejected
         b, p = self._task_body()
         text = b.get("text")
-        if isinstance(text, str):
-            text = text.strip()
-        if not text:
+        if not text or isinstance(text, str) and not text.strip():
             raise HTTPError(400, "missing text")
         if not isinstance(text, (str, dict)):
             raise HTTPError(400, "text must be a string or {title, points}")
@@ -810,18 +807,19 @@ class _Handler(BaseHTTPRequestHandler):
         author = str(b.get("author") or "human")
         eng = BlastEngine(str(self.server.home), project=p.id)
         try:
-            summary = validate_summary(text if isinstance(text, dict) else summary_of(text))
-            eid = eng.message_planner(b["task"], summary, author=author, fresh=bool(b.get("fresh")), side=b.get("side"),
+            eid = eng.message_planner(b["task"], text, author=author, fresh=bool(b.get("fresh")), side=b.get("side"),
                                       reply_to=reply_to, refs=[parse_ref(r) if isinstance(r, str) else r for r in refs or []])
         except (TaskClosedError, ItemRejected) as e:
             self._json(409, {"status": "refused", "error": str(e)})
             return
         except (ValueError, KeyError) as e:
             raise HTTPError(400, str(e))
-        log.info("message %s:%s (record %s)", p.id, b["task"], eid)
+        # A concurrent message can be newer. Match the id returned by the locked append.
+        key = next(r["key"] for r in reversed(eng.get_blackboard_state(b["task"])["entries"]) if r["id"] == eid)
+        log.info("message %s:%s/%s (record %s)", p.id, b["task"], key, eid)
         if self.server.scheduler is not None:
             self.server.scheduler.poke()
-        self._json(200, {"status": "ok", "project": p.id, "id": eid})
+        self._json(200, {"status": "ok", "project": p.id, "id": eid, "item": key})
 
     @staticmethod
     def _reply_to(b: Dict[str, Any]) -> Optional[str]:
@@ -1101,6 +1099,8 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, str(e))
         t = eng.get_blackboard_state()["tasks"][tid]
         rec = next((e for e in reversed(t["entries"]) if e.get("id") == eid), None) if eid else None
+        if action == "reply" and rec and rec.get("action") == "ITEM":
+            key = checked["item"] = rec["key"]
         try:
             nxt = _item_hint(t, key)
         except Exception:  # noqa: BLE001

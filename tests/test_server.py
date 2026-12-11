@@ -356,13 +356,30 @@ def test_post_tasks_message_makes_the_planner_and_queues_the_message(start_serve
     assert code == 200 and res["status"] == "ok", res
     entries = eng.get_blackboard_state()["tasks"]["t1"]["entries"]
     reply = next(e for e in entries if e["id"] == res["id"])
-    assert (reply["action"], reply["item"], reply["author"]) == ("HUMAN_REPLY", "planner", "human")
-    assert reply["summary"]["title"] == "Plan the cache."
-    assert any(e["action"] == "ITEM" and e["key"] == "planner" for e in entries)
-    code, res = _api(srv, "/api/tasks/message", {"task": "t1", "text": "again", "fresh": True})
-    assert code == 200
-    assert [e for e in eng.get_blackboard_state()["tasks"]["t1"]["entries"]
-            if e["action"] == "HUMAN_REPLY"][-1]["fresh"] is True
+    assert (reply["action"], reply["key"], reply["author"]) == ("ITEM", "planner@1", "human")
+    assert reply["key"] == res["item"]
+    assert reply["input_prompt"] == "Plan the cache.\nUse 8080."
+    assert reply["why"]["kind"] == "message" and reply["refs"][0]["value"] == "t1#1"
+    assert not any(e["action"] == "HUMAN_REPLY" for e in entries)
+    code, second = _api(srv, "/api/tasks/message",
+                        {"task": "t1", "text": "again", "fresh": True, "reply_to": res["id"]})
+    assert code == 200 and second["item"] == "planner@2"
+    turn = next(e for e in eng.get_blackboard_state("t1")["entries"] if e["id"] == second["id"])
+    assert turn["why"]["fresh"] is True and turn["why"]["reply_to"] == res["id"]
+
+
+def test_direct_reply_targets_new_director_turn_and_explicit_comment_stays_local(start_server, tmp_path):
+    srv, eng = _task_server(start_server, tmp_path)
+    code, first = _api(srv, "/api/items/reply", {"task": "t1", "item": "planner", "summary": "First"})
+    assert code == 200 and first["item"] == "planner@1"
+    body = {"task": "t1", "item": first["item"], "summary": "Next", "reply_to": first["id"]}
+    code, second = _api(srv, "/api/items/reply", body)
+    assert code == 200 and second["item"] == "planner@2"
+    assert second["entry"]["why"]["reply_to"] == first["id"]
+    code, comment = _api(srv, "/api/items/reply", {**body, "mode": "comment"})
+    assert code == 200 and comment["entry"]["action"] == "HUMAN_REPLY"
+    assert comment["entry"]["item"] == first["item"] and comment["entry"]["open"]
+    assert len([r for r in eng.get_blackboard_state("t1")["entries"] if r["action"] == "ITEM"]) == 2
 
 
 def test_post_tasks_message_refuses_bad_input(start_server, tmp_path):
@@ -387,7 +404,7 @@ def test_post_tasks_message_side_close_is_a_structured_close_request(start_serve
     code, res = _api(srv, "/api/tasks/message", {"task": "t1", "text": "Wrap it up.", "side": "close"})
     assert code == 200 and res["status"] == "ok", res
     reply = next(e for e in eng.get_blackboard_state()["tasks"]["t1"]["entries"] if e["id"] == res["id"])
-    assert (reply["action"], reply["side"]) == ("HUMAN_REPLY", "close")
+    assert (reply["action"], reply["why"]["side"]) == ("ITEM", "close")
     with embeddings._DIRECT.open(srv.url + "/api/state", timeout=5) as r:
         [t] = json.loads(r.read())["tasks"]
     assert t["closing"] is True

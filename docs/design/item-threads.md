@@ -44,7 +44,7 @@ Item replies, comment turns, planner messages and nested item views are implemen
 | blocked | clears the block | resumes the session |
 | running | queued | starts when the run ends; that run's REPORT does not close the item |
 | done | follow-up: the item reopens | resumes the session; the new REPORT supersedes the old one |
-| director item (`planner` / `chair`) | same rules as any item: done or blocked reopens it, running queues the message. A task-level message (`blast bb msg`, `POST /api/tasks/message`) creates the item on first use | the turn resumes the director's session |
+| top-level director (`planner` / `chair`) | an instruction creates a numbered item, just like `blast bb msg` or `POST /api/tasks/message`. Explicit comments stay in the target thread | the new item may resume a compatible session of that role |
 | dropped, closed or paused task | refused | - |
 
 - A comment turn writes nothing but its comment (the agent's HUMAN_REPLY); a person closes the thread. See `question-thread-plan.md`.
@@ -73,7 +73,8 @@ Item replies, comment turns, planner messages and nested item views are implemen
 
 | Record | Change |
 |---|---|
-| HUMAN_REPLY | allowed on blocked, done, running, waiting and ready items too. New field `fresh`. `refs` is filled from the text's tokens, after the caller's refs: `@item` is stored as `"@KEY"` when KEY is an item of the task (otherwise ignored), `[[ref]]` as its inner text. |
+| ITEM | a new director instruction stores its text in `input_prompt`, attribution in `author` and message metadata in `why`. Its record id identifies the source of the run. |
+| HUMAN_REPLY | worker replies allowed on blocked, done, running, waiting and ready items too. New field `fresh`. `refs` is filled from the text's tokens, after the caller's refs: `@item` is stored as `"@KEY"` when KEY is an item of the task (otherwise ignored), `[[ref]]` as its inner text. |
 | AGENT_STARTED | `work.reply` (the HUMAN_REPLY id) on a reply turn. |
 | AGENT_STARTED | `work.from` (t153): the ids of the people's records that triggered the run, in board order; absent when none did. |
 | HUMAN_REPLY | optional `reply_to` (t153): the id of the record the person replies to (`reply_to` on `POST /api/tasks/message` and `/api/items/reply`). |
@@ -117,13 +118,11 @@ Nothing else changes. RETRY stays for the CLI and the planner; the dashboard sto
   retry gate lets a pending reply through whatever the attempt count, so a reply on an item whose
   restarts ran out starts a turn instead of a new harness BLOCKED.
 
-### Continuation turns (yield return, reply, wake)
+### Continuation turns (yield return, reply, handoff)
 
 **[DONE]**
 
-A reply turn is one kind of continuation turn. The others: the resume after a `blast bb yield`
-(the item's stored `yielding` is set and its children have settled: item-state.md) and a
-director's wake. One pipeline handles them, so inputs that arrive together are all delivered:
+An item resumes after its yielded children settle, on a worker reply or on a review handoff. A new director instruction or wake creates a separate item. An earlier director waiting for a human card retains its thread and rejoins the queue when answered. Legacy singleton replies and wakes still resume in place. See [interactive planner](interactive-planner.md).
 
 - **Inputs combine.** A reply written while the item waits on its yielded children (or queued on
   the run that then yields) is not a separate turn: once the children settle, one run starts with

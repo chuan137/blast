@@ -584,8 +584,18 @@ def test_director_report_round_trip(run, engine, tmp_path):
     assert stored["payload"]["source"]["item"] == "planner@t1.20"
 
 
+def test_start_wake_requires_an_action_without_other_work(run, engine):
+    _items_task(engine)
+    before = engine.board_file("t1").read_bytes()
+    code, _, err = run("bb", "report", "--summary", "Plan.", item=PLANNER_KEY)
+    assert code == 3 and "must carry items, retry or close" in err
+    assert engine.board_file("t1").read_bytes() == before
+
+
 def test_director_report_validation_errors_write_nothing(run, engine):
-    _items_task(engine, Item("old", "Old", "explorer"))
+    engine.declare_task(None, title="Pick a cache", run="running")
+    engine.message_planner("t1", "Plan or close.")
+    engine.add_items("t1", [Item("old", "Old", "explorer")], roles=ROLES)
     before = engine.board_file("t1").read_bytes()
     invalid_reports = [
         (["--items", "[not json"], 2, "--items is not valid JSON"),
@@ -612,14 +622,13 @@ def test_director_report_validation_errors_write_nothing(run, engine):
          "item 'old' is already on the board with different content"),
         (["--items", '[{"key": "p2", "title": "Plan more", "role": "planner"}]'], 3,
          "a director may not emit an item with director role 'planner'"),
-        ([], 3, "must carry items, retry or close"),
         (["--retry", "old"], 3, "retry: item 'old' is ready, not blocked"),
         (["--drop", "nope", "--close", "resolved"], 3, "drop: task has no item 'nope'"),
         (["--close", "resolved", "--retry", "old"], 3, "a report that closes the task may not add or retry items"),
         (["--learning", "x"], 2, "--learning goes with --close"),
     ]
     for args, code, message in invalid_reports:
-        got, _, err = run("bb", "report", "--summary", "Plan.", *args, item=PLANNER_KEY)
+        got, _, err = run("bb", "report", "--summary", "Plan.", *args, item="planner@1")
         assert got == code and message in err, (args, err)
         assert engine.board_file("t1").read_bytes() == before, args
         assert not any(engine.refs_dir("t1").glob("*")), args
@@ -701,7 +710,7 @@ def test_show_a_planner_item(run, engine):
 def test_show_without_an_item_on_a_running_task_points_at_items(run, engine):
     _items_task(engine, Item("a", "A", "explorer"))
     code, out, _ = run("bb", "show")
-    assert code == 0 and "next: running task, items: 2 ready." in out and "bb plan" not in out.split("next:")[1]
+    assert code == 0 and "next: running task, items: 1 ready." in out and "bb plan" not in out.split("next:")[1]
 
 
 # ---------------------------------------------------------------- people: add, approve, reject, reply,
@@ -796,7 +805,7 @@ def test_person_answers_a_human_item_and_its_dependants_become_ready(run, engine
     assert code == 0, err
     assert _last(engine, "REPORT")["item"] == "q"
     assert _state(engine, "q") == "done" and _state(engine, "go") == "ready"
-    assert "next: q is done. running task, items: 1 ready, 2 done. The scheduler starts go on its next scan." in out
+    assert "next: q is done. running task, items: 1 ready, 1 done. The scheduler starts go on its next scan." in out
     assert run("bb", "report", "t1", "--item", "q", "--summary", "again")[0] != 0                  # already done
 
 
@@ -1119,7 +1128,7 @@ def test_ls_lists_what_needs_a_person_first_and_counts_items(run, engine):
                          "  t1/approve-fix  waits for an answer           Approve fix: Fix the cache",
                          "  t1/blk          blocked: no benchmark exists  Blocked item"]
     row = next(line for line in lines if line.startswith("t1 "))
-    assert "blocked  running 1/8, ready 1/8, waiting 2/8, blocked 1/8, done 1/8, dropped 1/8  $0.00/$5.00" in row
+    assert "blocked  running 1/7, ready 1/7, waiting 2/7, blocked 1/7, dropped 1/7  $0.00/$5.00" in row
     assert "Pick a cache" in row
     assert any(line.startswith("t2 ") and "draft" in line for line in lines)
     data = {t["label"]: t for t in json.loads(run("bb", "ls", "--json")[1])}
@@ -1165,7 +1174,7 @@ def test_show_prints_the_items_of_a_task(run, engine):
     assert "  explorer     dropped  [drp] Dropped item\n" in out
     assert "  implementer  staged   [fix] Fix the cache" in out
     assert "  human        waiting  [approve-fix] Approve fix: Fix the cache" in out
-    assert "next: running task, items: 1 running, 1 ready, 2 waiting, 1 blocked, 1 done, 1 dropped. " \
+    assert "next: running task, items: 1 running, 1 ready, 2 waiting, 1 blocked, 1 dropped. " \
            "Waiting for you: t1/approve-fix (an answer)" in out
     data = json.loads(run("bb", "show", "t1", "--json")[1])["items"]
     assert {i["key"]: i["state"] for i in data["items"]}["approve-fix"] == "waiting" and data["approve"] == "writes"
@@ -2064,12 +2073,29 @@ def test_bb_msg_makes_the_planner_and_messages_it(run, engine):
     code, out, err = run("bb", "msg", "t1", "Plan the cache.", "--ref", "t1#1")
     assert code == 0, err
     entries = engine.get_blackboard_state()["tasks"]["t1"]["entries"]
-    reply = [e for e in entries if e["action"] == "HUMAN_REPLY"][-1]
-    assert (reply["item"], reply["summary"]["title"], bool(reply.get("fresh"))) == ("planner", "Plan the cache.", False)
-    assert "recorded" in out and "next:" in out
-    code, _, _ = run("bb", "msg", "t1", "Start over", "--fresh")
-    assert code == 0 and [e for e in engine.get_blackboard_state()["tasks"]["t1"]["entries"]
-                          if e["action"] == "HUMAN_REPLY"][-1]["fresh"] is True
+    reply = next(e for e in entries if e["action"] == "ITEM")
+    assert (reply["key"], reply["input_prompt"], reply["why"]["fresh"]) == ("planner@1", "Plan the cache.", False)
+    assert "recorded" in out and "planner@1" in out and "next:" in out
+    code, out, err = run("bb", "msg", "t1", "Start over", "--fresh", "--via", "proxy", "--json")
+    assert code == 0, err
+    second = json.loads(out)["record"]
+    assert second["key"] == "planner@2" and second["why"]["fresh"] is True and second["why"]["via"] == "proxy"
+    code, out, err = run("bb", "show", "t1", "--json")
+    assert code == 0, err
+    turns = json.loads(out)["items"]["items"]
+    assert [turn["state"] for turn in turns] == ["ready", "waiting"]
+    assert turns[1]["queued"] and not turns[1]["after"]
+
+
+def test_bb_director_reply_alias_and_numbered_turn_preserve_markdown(run, engine):
+    run("bb", "declare", "Plain")
+    prompt = "# Topic\n\n- Detail\n" + "x" * 1700
+    for i, target in enumerate(("planner", "planner@1"), 1):
+        code, out, err = run("bb", "reply", f"t1/{target}", "--summary", prompt, "--point", "Last", "--json")
+        assert code == 0, err
+        record = json.loads(out)["record"]
+        assert record["key"] == f"planner@{i}" and record["input_prompt"] == prompt + "\n- Last"
+    assert all(r["action"] != "HUMAN_REPLY" for r in engine.get_blackboard_state("t1")["entries"])
 
 
 def test_bb_msg_and_run_running_start_a_draft(run, engine):
@@ -2109,7 +2135,7 @@ def test_ls_surfaces_a_drained_interactive_task_as_waiting_on_you(run, engine):
     engine.declare_task(None, title="Pick a cache", goal="land one", run="running", director="none")
     engine.message_planner("t1", {"title": "Plan it", "points": []})  # puts the planner on duty
     engine.add_items("t1", [Item("a", "A", "explorer")], roles=ROLES, author="planner")
-    engine.report_item("t1", "planner", "planned", roles=ROLES)
+    engine.report_item("t1", "planner@1", "planned", roles=ROLES)
     engine.report_item("t1", "a", "done a", roles=ROLES, form={"findings": "x"})
     engine.set_task_settings("t1", {"director": "none"})  # the person takes the chair back
     code, out, _ = run("bb", "ls")
@@ -2244,9 +2270,9 @@ def test_document_sections_take_the_field_type(run, engine):
 def test_a_planner_writes_long_text_as_the_notes_field(run, engine):
     engine.declare_task(None, title="Pick a cache", goal="land one", run="running")
     engine.message_planner("t1", {"title": "Plan it", "points": []})
-    code, _, err = run("bb", "report", "--summary", "Planned.", "--field", "notes=" + _LONG, item="planner")
+    code, _, err = run("bb", "report", "--summary", "Planned.", "--field", "notes=" + _LONG, item="planner@1")
     assert code == 0, err
-    assert _last_report(engine)["form"]["notes"]["value"] == "refs/t1/planner-1-notes.md"
+    assert _last_report(engine)["form"]["notes"]["value"] == "refs/t1/planner@1-1-notes.md"
 
 
 @pytest.mark.parametrize("doc, message", [

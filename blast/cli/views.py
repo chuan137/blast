@@ -56,7 +56,7 @@ def _roles(eng: Optional[BlastEngine] = None) -> Dict[str, RoleTraits]:
 def _directs(t: Dict[str, Any], key: str, eng: Optional[BlastEngine] = None) -> bool:
     item = items_of(t["entries"]).get(key)
     traits = eng.fleet().role_traits() if eng is not None else default_role_traits()
-    return item is not None and bool((traits.get(item.role) or RoleTraits()).directs)
+    return item is not None and is_director_item(item, [role for role, trait in traits.items() if trait.directs])
 
 
 def _item_next(t: Dict[str, Any], key: Optional[str]) -> str:
@@ -83,11 +83,10 @@ STATE_ORDER = ("running", "ready", "waiting", "blocked", "done", "dropped")
 
 
 def _item_states(t: Dict[str, Any], workers: bool = False) -> Dict[str, str]:
-    """{key: state} of every item of ``t``, with its running items; ``workers`` leaves out the task's
-    persistent director item (progress reads over worker items only)."""
-    running = running_keys(t["entries"])
-    return {k: item_state(t, k, running) for k, it in items_of(t["entries"]).items()
-            if not (workers and is_director_item(it, directors_of(t)))}
+    """Fold once for all rows, excluding top-level director turns from worker progress."""
+    roles = directors_of(t)
+    view = board(t, running_keys(t["entries"]), director_roles=roles)
+    return {k: view.state(k) for k, it in view.items.items() if not (workers and is_director_item(it, roles))}
 
 
 def _state_counts(states: Dict[str, str]) -> str:
@@ -194,6 +193,7 @@ def _task_hint(t: Dict[str, Any], hints: bool = False) -> str:
     states = _item_states(t, workers=True)
     where = ", ".join(f"{sum(1 for s in states.values() if s == st)} {st}" for st in STATE_ORDER
                       if st in states.values())
+    where = where or "no worker items"
     out = f"running task, items: {where}." if started else f"items: {where}."
     person = _on_person(t)
     if person:
@@ -240,7 +240,10 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
                 f"(why: stuck) when nothing else on {tid} runs.")
     if st == "running":
         return f"{key} is running."
-    if board(t).on_person(key):
+    view = board(t, running_keys(t["entries"]), director_roles=directors_of(t))
+    if st == "waiting" and key in view.director_queue:
+        return f"{key} is queued for the next available director run."
+    if view.on_person(key):
         discuss = f"blast bb reply {tid}/{key} --summary \"...\" discusses it (the agent answers with a comment)"
         return (f"{key} waits for an answer: {discuss}; blast bb report {tid} --item {key} --summary \"...\" [--field "
                 f"NAME=VALUE] closes it (or blast bb reply {tid}/{key} --mode reject --summary \"...\").")
@@ -290,6 +293,8 @@ def _entry_line(e: Dict[str, Any]) -> str:
     tag = ""
     if act == "RESOLVE_TASK":
         tag = f"[{e.get('outcome')}] "
+    elif act == "ITEM" and (e.get("why") or {}).get("kind") == "message":
+        tag = f"[{e['key']}] "
     links = e.get("links") or []
     if links:
         link_text = ", ".join(f"{link['relation']} {link['id']}" for link in links)

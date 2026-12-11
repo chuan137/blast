@@ -17,10 +17,10 @@
 **[DONE]**
 
 - 按任务的创建时间，把任务分到上面三次合并划出的四个时段。
-- **planner 运行**：`AGENT_STARTED` 中角色为 planner（或 chair）、且不是评论回合的运行。它包括自动唤醒（`WAKE`），也包括人发给 planner 的消息和收尾时起草提交信息等运行。
-- **工作项**：`ITEM` 中角色不是 director、不是 `human` 的项（含 role 字段委派出来的 review 子项）。
-- **成本**：`AGENT_FINISHED.cost_usd`，按运行的角色归到 planner 或 worker。
-- **唤醒原因**：`WAKE.why.kind`（`start`、`route_stop`、`stuck`、`drained`、`over_budget`）。
+- **planner 运行**：`AGENT_STARTED` 中角色为 planner（或 chair）、排除评论和 guide 子项的运行。它包括自动唤醒（独立轮次的 `ITEM` 或旧 `WAKE`），也包括人发给 planner 的消息和收尾时起草提交信息等运行。
+- **工作项**：`ITEM` 中排除顶层 director、容器和 `human` 的项（含 role 字段委派出来的 review 子项）。
+- **成本**：`AGENT_FINISHED.cost_usd`，按上述运行分类归到 planner 或 worker。
+- **唤醒原因**　统计顶层 director 首次声明的 `ITEM.why.kind`，排除 `message`、guide 子项和修订记录。旧日志继续统计 `WAKE.why.kind`（`start`、`route_stop`、`stuck`、`drained`、`over_budget`）。
 
 ## 3. 结果
 

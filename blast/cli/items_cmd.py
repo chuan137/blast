@@ -24,7 +24,7 @@ from ..core.items import (
 
 from .common import CliError, _author, _derive_key, _json_arg, _label, _refs, _resolve_task, _split_ids, _summary, _text, _via
 from .report import _add_next_arg, _check_available, _check_worktree_arg, _form_arg, _new_item_fields, _parse_booleans
-from .views import _emit, _item_hint, _on_person, _roles, _task_hint, _waits_for, _wrote, _wrote_item
+from .views import _directs, _emit, _item_hint, _on_person, _roles, _task_hint, _waits_for, _wrote, _wrote_item
 
 
 # -- a person steers an item task: add, reply, drop, retry, hold, release ----
@@ -93,33 +93,43 @@ def _person_key(eng: BlastEngine, tid: str, key: Optional[str], cmd: str) -> str
                    f"(blast bb {cmd} {label}/KEY):\n" + "\n".join(lines))
 
 
+def _message_prompt(text: str, points: Optional[List[str]]) -> str:
+    """Keep Markdown intact. Only explicit --point arguments become bullets."""
+    if not text.strip():
+        raise CliError("message is required")
+    return validate_input_prompt(text + "".join(f"\n- {p.strip()}" for p in points or () if p.strip()))
+
+
 def cmd_reply(args, eng):
-    """Reply to an item (HUMAN_REPLY). On an item that waits for a person (a
-    ``human`` item) it discusses (``open``: the agent answers with a comment, nothing changes);
-    otherwise it clears a block, follows up or adds to the brief."""
+    """Reply to an item, or submit another instruction to a top-level director."""
     tid, words = _item_target(args, eng, args.words, need=0, most=1)
-    summary = _summary(_text(args.summary), args.point)
     key = _person_key(eng, tid, words[0] if words else None, "reply")
     author = _author(args, "human")
+    mode = getattr(args, "mode", None)
+    text = _text(args.summary)
+    fleet = eng.fleet()
+    director = not mode and (key in fleet.director_roles() or _directs(eng.get_blackboard_state(tid), key, eng))
+    summary = _message_prompt(text, args.point) if director else _summary(text, args.point)
     eid = eng.reply_task(tid, summary, author=author, refs=_refs(eng, args.ref), item=key,
-                         fresh=args.fresh, roles=eng.fleet().role_traits(), via=_via(args, author),
-                         mode=getattr(args, "mode", None))
-    _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
+                         fresh=args.fresh, roles=fleet.role_traits(), via=_via(args, author),
+                         mode=mode, may_start=not os.environ.get("BLAST_ITEM"))
+    if director:
+        _wrote(args, eng, tid, eid)
+    else:
+        _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key))
 
 
 def cmd_msg(args, eng):
-    """``blast bb msg TASK TEXT``: a person's message to the task's planner (HUMAN_REPLY on the
-    planner item, made on the first message); it wakes the planner whatever the task's ``auto``."""
+    """Submit one instruction as an independent director turn."""
     tid = _resolve_task(eng, args.task)
     author = _author(args, "human")
-    text = _text(args.text)
-    summary = _summary(text, args.point, what="message")
+    prompt = _message_prompt(_text(args.text), args.point)
     try:
-        eid = eng.message_planner(tid, summary, author=author, fresh=args.fresh, refs=_refs(eng, args.ref),
+        eid = eng.message_planner(tid, prompt, author=author, fresh=args.fresh, refs=_refs(eng, args.ref),
                                   via=_via(args, author), may_start=not os.environ.get("BLAST_ITEM"))
     except (ItemRejected, TaskClosedError, ValueError) as e:
         raise CliError(str(e))
-    _wrote(args, eng, tid, eid, [])
+    _wrote(args, eng, tid, eid)
 
 
 def _entry_id(tid: str, ref: Optional[str]) -> Optional[str]:

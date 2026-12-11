@@ -686,7 +686,8 @@ def test_item_reply_refuses_a_settled_human_item_and_a_dropped_item_but_takes_a_
                   roles={**_ROLES, "planner": RoleTraits(directs="planned")}, from_handler=True)
     code, res = _act(srv, "reply", item="plan", summary="hi")
     assert code == 200  # a message to the director (interactive-planner.md §3.2)
-    n += 2  # the ITEM and the HUMAN_REPLY
+    assert _last(eng)["key"] == "planner@1"
+    n += 3  # original ITEM, draft start, new instruction ITEM
     eng.drop_items("t1", ["later"], "x")
     n += 1
     code, res = _act(srv, "reply", item="later", summary="hi")
@@ -1439,3 +1440,48 @@ def test_item_projection_is_identical_for_old_and_new_human_cards():
     assert projected["input_form"]["values"] == {"topic": "cache"}
     assert projected["output_form"]["values"] == {"title": "Chosen name"}
     assert projected["output"]["title"] == "Selected" and projected["output"]["points"] == ["A"]
+
+
+def test_dashboard_maps_each_turn_to_its_message_and_tracks_closing_until_settlement():
+    from blast.dashboard import items_view
+
+    def view(*records):
+        return items_view(with_patches(list(records)), {"run": "running"}, "running")
+
+    first = item(1, "planner@1", role="planner", why={"kind": "message"}, author="human")
+    close = item(2, "planner@2", role="planner", author="human",
+                 why={"kind": "message", "side": "close", "reply_to": first["id"], "via": "proxy"})
+    pending = view(first, close)
+    assert pending["closing"] and pending["work_item_counts"] == {"done": 0, "total": 0}
+    a, b = pending["items"]
+    assert a["state"] == "ready" and b["state"] == "waiting" and b["queued"]
+    assert b["added_id"] == close["id"] and b["added_by"] == "human" and b["why"] == close["why"]
+    report = msg(3, "REPORT", item="planner@1", summary={"title": "Plan.", "points": []})
+    assert view(first, close, report)["closing"]
+    assert not view(first, close, report, msg(4, "REPORT", item="planner@2",
+                                             summary={"title": "No close.", "points": []}))["closing"]
+    assert not view(first, close, msg(3, "DROP", keys=["planner@2"]))["closing"]
+
+
+def test_dashboard_legacy_close_does_not_leak_into_later_wake():
+    from blast.dashboard import items_view
+    records = [item(1, "planner", role="planner"), msg(2, "HUMAN_REPLY", item="planner", side="close")]
+    assert items_view(with_patches(records), {}, "running")["closing"]
+    records.extend([msg(3, "REPORT", item="planner"), msg(4, "WAKE", item="planner", why={"kind": "stuck"})])
+    assert not items_view(with_patches(records), {}, "running")["closing"]
+
+
+def test_planner_wake_statistics_count_both_formats_without_messages_or_guides(tmp_path):
+    from scripts.planner_wakes import task_stats
+    path = tmp_path / "board.jsonl"
+    records = [DECLARE, msg(1, "WAKE", item="planner", why={"kind": "start"}),
+               item(2, "planner@1", role="planner", why={"kind": "message"}),
+               item(3, "planner@2", role="planner", why={"kind": "stuck"}),
+               item(4, "guide", role="planner", parent="impl", why={"kind": "guide"}),
+               item(5, "impl", role="implementer"),
+               event(6, "AGENT_STARTED", role="planner", item="planner@2"),
+               event(7, "AGENT_STARTED", role="planner", item="guide")]
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    stats = task_stats(str(path))
+    assert stats["wakes"] == {"start": 1, "stuck": 1}
+    assert stats["items"] == 2 and stats["planner_runs"] == stats["worker_runs"] == 1

@@ -178,15 +178,12 @@ def _project_fleet(project: Project) -> FleetDef:
     return load_project_fleet(home, project=project)
 
 
-def _closing(records: Sequence[Mapping[str, Any]]) -> bool:
-    """A close request (HUMAN_REPLY ``side: close``) is out; no close REPORT or RESOLVE_TASK followed it."""
-    out = False
-    for r in records:
-        if r.get("side") == "close" and r.get("action") == "HUMAN_REPLY":
-            out = True
-        elif r.get("action") == "RESOLVE_TASK" or (r.get("action") == "REPORT" and r.get("close")):
-            out = False
-    return out
+def _closing(records: Sequence[Mapping[str, Any]], stored: Mapping[str, Mapping[str, Any]]) -> bool:
+    """Track only outstanding requests. A later turn cannot inherit an old close."""
+    requests = {r["id"] for r in records if r.get("action") == "HUMAN_REPLY" and r.get("side") == "close"}
+    return any(stored_state(it) in ("open", "running")
+               and ((it.get("why") or {}).get("side") == "close" or it.get("reply") in requests)
+               for it in stored.values())
 
 
 def _overview(task: Mapping[str, Any]) -> Dict[str, Any]:
@@ -264,7 +261,6 @@ def fold_blackboard(project: Project, only: str | None = None) -> Tuple[List[Dic
         t["number"] = task_number(t["id"])
         t["label"] = task_label(t["id"])
         messages = t.pop("messages")
-        t["closing"] = t["run"] != "closed" and _closing(messages)  # a close request is out, unanswered
         t["turns"] = [{"turn": 1, "entries": messages}] if messages else []  # one group: no record carries a turn
         t["total_turns"] = len(t["turns"])
         t["total_entries"] = len(messages)
@@ -300,7 +296,7 @@ def _form_view(it: Any, fit: Dict[str, Any], templates: Optional[Mapping[str, An
 
 
 def work_item_counts(items: List[Dict[str, Any]], director_roles: Optional[Sequence[str]] = None) -> Dict[str, int]:
-    """``{"done", "total"}`` over the task's worker items: the director item (the planner) and dropped
+    """``{"done", "total"}`` over the task's worker items: top-level director turns and dropped
     items are left out, so progress reads ``N/M done``."""
     work = [i for i in items
             if not is_director_item(i, director_roles if director_roles is not None else DIRECTOR_ROLES)
@@ -391,7 +387,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     h_rules = fleet.halt_rules() if fleet is not None else None
     templates = fleet.templates() if fleet is not None else None
     if not items:
-        return {"items": [], "waiting_on_person": [], "blocked": [], "held": None, "idle": None, "drained_waiting": False,
+        return {"items": [], "closing": False, "waiting_on_person": [], "blocked": [], "held": None, "idle": None, "drained_waiting": False,
                 "wakes_stopped": False, "work_item_counts": work_item_counts([], d_roles)}
     running = running_keys(entries)
     bkw: Dict[str, Any] = {}
@@ -402,12 +398,11 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     with_runs, plain = board(task, running, **bkw), board(task, (), **bkw)  # one pass each, not one per item
     stored = folded(task)
     last: Dict[tuple, Dict[str, Any]] = {}
-    added: Dict[str, Any] = {}  # when each item was planned (its first ITEM record)
-    added_by: Dict[str, Any] = {}  # and who wrote that record
+    added: Dict[str, Dict[str, Any]] = {}  # the declaration, unaffected by later revisions
+    queued = set(with_runs.director_queue)
     for r in entries:
         if r.get("action") == "ITEM" and isinstance(r.get("key"), str) and not r.get("revises"):
-            added.setdefault(r["key"], r.get("timestamp"))
-            added_by.setdefault(r["key"], r.get("author"))
+            added.setdefault(r["key"], r)
         if r.get("action") in ("REPORT", "BLOCKED") and isinstance(r.get("item"), str):
             last[(r["action"], r["item"])] = r
     git = item_gits(entries)  # each item's cumulative git summary (the reader step_gits and the CLI use)
@@ -418,12 +413,15 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         person = plain.on_person(key)
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
         output = project_output(rec, git.get(key), bool(fit.get("declined")))
+        declaration = added.get(key, {})
         out.append({"key": key, "headline": it.title, "input_prompt": it.input_prompt,
                     "output": output, **_form_view(it, fit, templates),
                     "refs": [dict(r) for r in it.refs], **({"why": dict(it.why)} if it.why else {}),
                     "role": it.role, "model": it.model, "after": list(it.after),
-                    "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "by": it.by, "under": it.under,
-                    "state": state,
+                    "group": it.group, "final": it.final, "by": it.by, "under": it.under,
+                    "added_at": declaration.get("timestamp"), "added_by": declaration.get("author"),
+                    "added_id": declaration.get("id"), "state": state,
+                    **({"queued": True} if state == "waiting" and key in queued else {}),
                     "waits_for": "answer" if person else None,  # only a ``human`` item waits for a person
                     "result": output["title"], "result_points": output["points"],
                     "attempts": int(fit.get("attempts") or 0), "turns": int(fit.get("turns") or 0),
@@ -438,7 +436,8 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
                  if r.get("action") == TASK_UPDATED and (r.get("changes") or {}).get("run")), None)
     closed = meta.get("run") == "closed"
     is_idle = meta.get("run") != "closed" and idle(task, running, **bkw)
-    return {"items": out, "drained_waiting": meta.get("run") != "closed" and drained_waiting(task, running, director_roles=d_roles if d_roles is not None else DIRECTOR_ROLES),
+    return {"items": out, "closing": not closed and _closing(entries, stored),
+            "drained_waiting": meta.get("run") != "closed" and drained_waiting(task, running, director_roles=d_roles if d_roles is not None else DIRECTOR_ROLES),
             "wakes_stopped": meta.get("run") != "closed" and _wakes_stopped(task, fleet, is_idle),
             "work_item_counts": work_item_counts(out, d_roles), "waiting_on_person": [] if closed else [i["key"] for i in out if i["waits_for"]],
             "blocked": [] if closed else [i["key"] for i in out if i["state"] == "blocked"],  # each waits for a retry or a drop

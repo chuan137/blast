@@ -39,18 +39,25 @@ def task_stats(path: str) -> dict | None:
     runs = [r for r in recs if r.get("action") == "AGENT_STARTED" and (r.get("work") or {}).get("kind") != "comment"]
     if not runs:
         return None
-    role_of = {r["id"]: r.get("role") for r in runs}
+    children = {r.get("key") for r in recs if r.get("action") == "ITEM" and r.get("parent")}
+    director_runs = {r["id"] for r in runs if r.get("role") in DIRECTORS and r.get("item") not in children}
     cost = collections.Counter()
     for r in recs:
         if r.get("action") == "AGENT_FINISHED":
-            cost["planner" if role_of.get(r.get("started")) in DIRECTORS else "worker"] += r.get("cost_usd") or 0
+            cost["planner" if r.get("started") in director_runs else "worker"] += r.get("cost_usd") or 0
     items = {r.get("key") or r.get("item") for r in recs
-             if r.get("action") == "ITEM" and r.get("role") not in (None, "human", *DIRECTORS)}
-    wakes = collections.Counter((r.get("why") or {}).get("kind") or "?" for r in recs if r.get("action") == "WAKE")
+             if r.get("action") == "ITEM" and r.get("role") not in (None, "human")
+             and (r.get("role") not in DIRECTORS or r.get("parent"))}
+    wakes = collections.Counter()
+    for r in recs:
+        kind = (r.get("why") or {}).get("kind")
+        if r.get("action") == "WAKE" or (r.get("action") == "ITEM" and r.get("role") in DIRECTORS
+                                        and not r.get("parent") and not r.get("revises") and kind and kind != "message"):
+            wakes[kind or "?"] += 1
     return {
         "period": period(created), "items": len(items),
-        "planner_runs": sum(1 for r in runs if r.get("role") in DIRECTORS),
-        "worker_runs": sum(1 for r in runs if r.get("role") not in DIRECTORS),
+        "planner_runs": len(director_runs),
+        "worker_runs": len(runs) - len(director_runs),
         "planner_cost": cost["planner"], "worker_cost": cost["worker"], "wakes": wakes,
     }
 

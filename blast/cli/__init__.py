@@ -70,8 +70,8 @@ Author defaults to $BLAST_AUTHOR (else "agent"): the agent that decides or resol
 A running task (--running, alias --auto) runs work items (docs/design/work-items.md):
 records on the task (ITEM, REPORT, BLOCKED, ...) that the scheduler starts when they are ready.
 Each item is one agent run, with the item key in $BLAST_ITEM, that ends with blast bb report
-(or blast bb report --blocked). The planner is the director item: its REPORT adds items,
-retries blocked ones, or closes the task.
+(or blast bb report --blocked). Each planner instruction or wake creates one director item. Its REPORT
+can answer a message, add items, retry blocked ones or close the task.
 Exit codes: 0 ok, 2 bad input, 3 refused by the turn or item rules; nothing was written
 (read the message and the "next:" line).
 """

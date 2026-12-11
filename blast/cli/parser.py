@@ -224,8 +224,8 @@ def build_parser() -> argparse.ArgumentParser:
                                    "discusses: the agent answers with one comment and nothing changes; resolve "
                                    "it with blast bb report --item KEY --summary. Otherwise it clears a block, reopens a done item, is "
                                    "queued on a running one and adds to the brief of one that has not run. "
-                                   "Refused on dropped items, on planner items that do not wait for you and on a "
-                                   "closed task. [[REF]] in the text is recorded as a typed ref. Without KEY, "
+                                   "Replying to a director (planner or planner@N) creates a new turn. "
+                                   "Closed tasks refuse replies. [[REF]] in the text is recorded as a typed ref. Without KEY, "
                                    "the task's only item waiting on a person.\n\n" + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] [KEY], or TASK/KEY", via=True)
     sp.add_argument("--summary", required=True, metavar="TITLE",
@@ -238,7 +238,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_reply)
 
     sp = bb.add_parser("msg", parents=[common],
-                       help="message a task's planner (it plans, adds items or answers; works on any running task)")
+                       help="start a new director turn (also starts a draft task)")
     sp.add_argument("task", help="t12, 12, #12, or title words")
     sp.add_argument("text", help="the message (text, -, or @file)")
     sp.add_argument("--point", action="append", help="a detail under the message (repeatable)")

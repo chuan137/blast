@@ -27,6 +27,8 @@ from ..core.runs import item_gits, pair_runs
 from ..core.items import (
     DEFAULT_HARNESS_AUTHOR,
     Item,
+    board,
+    directors_of,
     blocked_by_tasks,
     folded,
     held,
@@ -97,11 +99,12 @@ def _ls_items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     if not _started(t) and not items_of(t["entries"]):
         return {}
     states = _item_states(t, workers=True)
+    rows = _item_rows(t)
     return {"items": {st: sum(1 for s in states.values() if s == st) for st in STATE_ORDER if st in states.values()},
             "held": held(t), "drained_waiting": _drained_waiting(t),
             "waiting_on_person": [it.key for it in _on_person(t)],
-            "blocked": [k for k, s in states.items() if s == "blocked"],
-            "item_list": _item_rows(t)}
+            "blocked": [r["key"] for r in rows if r["state"] == "blocked"],
+            "item_list": rows}
 
 
 def _item_rows(t: Dict[str, Any], now: Optional[float] = None, home: Optional[Path] = None) -> List[Dict[str, Any]]:
@@ -113,10 +116,10 @@ def _item_rows(t: Dict[str, Any], now: Optional[float] = None, home: Optional[Pa
     entries = t["entries"]
     runs = pair_runs(entries)
     costs = run_costs(entries)
-    active = running_keys(entries)
+    view = board(t, running_keys(entries), director_roles=directors_of(t))
     rows = []
     for k, it in items_of(entries).items():
-        st = item_state(t, k, active)
+        st = view.state(k)
         if st == "dropped":
             continue
         mine = [r for r in runs if r["started"].get("item") == k]
@@ -537,7 +540,9 @@ def _field_lines(fields: List[Dict[str, Any]]) -> List[str]:
 def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     """The items of ``t`` for `show --json`: each with its state and result, plus held, spend
     and why the task is idle."""
-    states = _item_states(t)
+    view = board(t, running_keys(t["entries"]), director_roles=directors_of(t))
+    states = {k: view.state(k) for k in view.items}
+    queued = set(view.director_queue)
     person = {it.key: _waits_for(it, t) for it in _on_person(t)}
     hold = _last_hold(t) if held(t) else None
     running = running_keys(t["entries"])
@@ -546,6 +551,7 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
             "cost_usd": round(run_cost(t["entries"]), 4), "max_cost_usd": t.get("max_cost_usd"),
             "idle": why_idle(t).kind if is_idle else None,
             "items": [_declared(it) | {"state": states[k], "waits_for": person.get(k),
+                                       **({"queued": True} if states[k] == "waiting" and k in queued else {}),
                                        "result": _result_line(t, k, states[k])}
                       for k, it in items_of(t["entries"]).items()]}
 
@@ -639,6 +645,8 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
             notes.append(f"after {', '.join(it['after'])}")
         if it["waits_for"]:
             notes.append(f"waits for {it['waits_for']}")
+        if it.get("queued"):
+            notes.append("queued")
         if it["group"]:
             notes.append(f"group {it['group']}")
         role = f"{it['role'] or '-':<{rw}}"
