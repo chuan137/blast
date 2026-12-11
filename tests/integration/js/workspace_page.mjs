@@ -23,7 +23,7 @@ const blastUI = globalThis.window.blastUI;
 const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).pop();
 const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
 const json = (b) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(b))) });
-const dom = new JSDOM(body, { url: 'http://localhost/?project=demo', runScripts: 'dangerously', pretendToBeVisual: true,
+const dom = new JSDOM(body, { url: 'http://localhost/?project=demo#t1', runScripts: 'dangerously', pretendToBeVisual: true,
   beforeParse(w) {
     globalThis.window = w; globalThis.document = w.document;
     for (const k of ['Node', 'Element', 'HTMLElement', 'Text', 'MouseEvent', 'Event']) globalThis[k] = w[k];
@@ -73,12 +73,12 @@ await click($('#view-thread input[name="a"]'));
 assert.deepEqual(posts.pop(), ['/api/items/check', { project: 'demo', author: 'human', task: 't1', item: 'todos', form: { a: true } }]);
 assert.equal($('#view-thread [data-progress]').textContent, '1/3');
 
-// the inbox ticks the same list in place
-w.switchViewMode('INBOX'); await settle();
-await click($('#view-inbox .ib-todo input[name="b"]'));
+// The Home inbox ticks the same list in place.
+await click($('#home-btn'));
+await click($('#view-home .bl-attn .ib-todo input[name="b"]'));
 assert.deepEqual(posts.pop()[1].form, { b: true });
-assert.deepEqual($$('#view-inbox [data-todo]').map((e) => e.dataset.todo), ['c']);
-w.switchViewMode('THREAD'); await settle();
+assert.deepEqual($$('#view-home .bl-attn [data-todo]').map((e) => e.dataset.todo), ['c']);
+w.selectTask('t1'); await settle();
 
 // ? tags the dock; Enter-style Ask goes to Buddy about that item, never to the planner
 w.eval('STREAM_CTX').askBuddy({ kind: 'item', item: 'todos' }); await settle();

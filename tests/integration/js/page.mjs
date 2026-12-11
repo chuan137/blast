@@ -17,7 +17,7 @@ const json = body => Promise.resolve({ ok: true, status: 200, json: () => Promis
 const page = htmlText.replace(/<script[\s\S]*?<\/script>/g, (m) => (/^<script>\s*\n\s*\/\/ Filled|JAVASCRIPT APPLICATION/.test(m) ? m : m)).trim();
 const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).pop();
 const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
-const dom = new JSDOM(body, { url: 'http://localhost/?project=demo', runScripts: 'dangerously', pretendToBeVisual: true,
+const dom = new JSDOM(body, { url: 'http://localhost/?project=demo#t_plan', runScripts: 'dangerously', pretendToBeVisual: true,
   beforeParse(w) {
     globalThis.window = w; globalThis.document = w.document;
     for (const k of ['Node','Element','HTMLElement','Text','MouseEvent','Event']) globalThis[k] = w[k];

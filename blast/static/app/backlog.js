@@ -1,9 +1,5 @@
-// Backlog view: an overview read top-down. Now (running), Needs you (questions, blocked items, pauses),
-// Just finished (closed, newest first), then Planning: the idea/design/ready columns, where a drop is a tag change.
-// Props: { tasks, onConfig(task, change) -> Promise, onOpen(task), phone, inbox }.
-// phone: one column, so Planning reads Ready, Design, Idea top-down (the most mature first).
-// inbox: { now, ctx, onOpen(row) } makes this the phone's home: Needs you then also lists what the
-// Waiting-for-you inbox holds (questions, blocked items, branches to merge, design docs), each task once.
+// Home shows active work, the inbox, and recent completions. Plan / Design uses the same
+// task model for the Idea, Design, and Ready columns.
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { BACKLOG_COLUMNS, groupBacklog, backlogCard, canDropOn, moveChange, startChange,
@@ -93,7 +89,7 @@ function Card({ task, onStart, onOpen, onDragStart }) {
 const Head = ({ title, n, children }) => html`
   <header class="bl-sec-head"><h2>${title}</h2><span class="bl-count" data-count>${n}</span><span class="bl-sec-tools">${children}</span></header>`;
 
-export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null }) {
+export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null, page }) {
   const [error, setError] = useState('');
   const [over, setOver] = useState('');
   const [allDone, setAllDone] = useState(false);
@@ -122,7 +118,7 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null }
       ${error ? html`<div class="bl-error" data-error role="alert">${error}</div>` : null}
       ${tasks.length ? null : html`<div class="bl-empty" data-empty>No tasks yet</div>`}
 
-      <section class="bl-sec bl-now" data-col="running">
+      ${page !== 'planning' ? html`<section class="bl-sec bl-now" data-col="running">
         <${Head} title="Now" n=${groups.running.length} />
         ${groups.running.length
           ? groups.running.map((t) => html`<${NowCard} key=${t.id} task=${t} onOpen=${onOpen} />`)
@@ -145,10 +141,10 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null }
         ${done.length
           ? html`<div class="bl-list">${(allDone ? done : done.slice(0, RECENT)).map((t) => html`<${DoneRow} key=${t.id} task=${t} onOpen=${onOpen} />`)}</div>`
           : html`<div class="bl-quiet">Nothing finished yet</div>`}
-      </section>
+      </section>` : null}
 
-      <section class="bl-sec bl-plan">
-        <header class="bl-sec-head"><h2>Planning</h2>${phone ? null : html`<span class="bl-sec-tools bl-hint">Drag a card to change its stage</span>`}</header>
+      ${page !== 'home' ? html`<section class="bl-sec bl-plan">
+        ${page || phone ? null : html`<header class="bl-sec-head"><h2>Planning</h2><span class="bl-sec-tools bl-hint">Drag a card to change its stage</span></header>`}
         <div class="bl-cols">
           ${plan.map((col) => html`
             <section key=${col.key} class=${'bl-col' + (over === col.key ? ' is-over' : '')} data-col=${col.key}
@@ -165,6 +161,6 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null }
                   onStart=${(x) => send(x, startChange(x))} />`)}
             </section>`)}
         </div>
-      </section>
+      </section>` : null}
     </div>`;
 }

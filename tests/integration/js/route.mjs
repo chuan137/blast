@@ -58,18 +58,37 @@ w = await open('#nope');
 assert.equal(w.eval('currentTaskId'), top, 'unknown task: the first one');
 assert.equal(w.location.hash, '#' + top);
 
-// selecting writes the hash; Back returns to the earlier task
+// Home is the bare desktop URL. Planning has its own reloadable route.
 w = await open('');
-assert.equal(w.location.hash, '#' + top, 'no hash: the shown task is written');
+const columns = view => [...w.document.querySelectorAll(`#${view} [data-col]`)].map(el => el.dataset.col);
+assert.equal(w.location.hash, '');
+assert.equal(w.eval('currentViewMode'), 'HOME');
+assert.deepEqual(columns('view-home'), ['running', 'waiting', 'done']);
+w.document.getElementById('backlog-btn').click();
+assert.equal(w.location.hash, '#?view=backlog');
+assert.deepEqual(columns('view-backlog'), ['idea', 'design', 'ready']);
+w = await open(w.location.hash);
+assert.equal(w.eval('currentViewMode'), 'BACKLOG');
+w.document.getElementById('home-btn').click();
 w.selectTask(pick); await settle();
-assert.equal(w.location.hash, '#' + pick, 'selecting a task writes it');
+assert.equal(w.location.hash, '#' + pick, 'selecting a task from Home opens its thread');
 w.history.back(); await new Promise(r => setTimeout(r, 50)); await settle();
-assert.equal(w.eval('currentTaskId'), top, 'Back selects the earlier task');
+assert.equal(w.eval('currentViewMode'), 'HOME', 'Back returns to Home');
 w.history.forward(); await new Promise(r => setTimeout(r, 50)); await settle();
-assert.equal(w.eval('currentTaskId'), pick, 'Forward selects it again');
+assert.equal(w.eval('currentViewMode'), 'THREAD');
+assert.equal(w.eval('currentTaskId'), pick, 'Forward selects the task again');
 w.location.hash = '#' + withItems.id + '/' + it; await settle();
 assert.equal(w.eval('currentTaskId'), withItems.id, 'a hash change selects the task');
 assert.equal(w.eval('currentItemKey'), it);
+// The phone list uses the same home sections and Back returns there from Plan / Design.
+w = await open('', 390);
+assert.deepEqual(columns('phone-home'), ['running', 'waiting', 'done']);
+w.document.getElementById('backlog-btn').click();
+assert.deepEqual(columns('view-backlog'), ['ready', 'design', 'idea']);
+w.phoneBack(); await new Promise(r => setTimeout(r, 50)); await settle();
+assert.equal(w.location.hash, '');
+assert.ok(w.document.body.classList.contains('phone-list'));
+
 // Timeline selection inspects a main-view item without changing its route; subviews still switch threads.
 w = await open('#' + withItems.id);
 const timelineRows = () => [...w.document.querySelectorAll('#right-timeline .rt-row[data-key]')];
@@ -142,10 +161,22 @@ assert.equal(w.eval('currentViewMode'), 'THREAD');
 assert.ok(w.document.querySelector('#center-bar #settings-title.hidden'));
 assert.ok(w.document.querySelector('#center-bar #task-bar-context:not(.hidden)'));
 w = await open('#' + pick);
+const inspector = w.document.getElementById('right-inspector');
+if (inspector.classList.contains('hidden')) w.toggleRightInspector();
+assert.ok(!inspector.classList.contains('hidden'));
 w.document.getElementById('settings-btn').click(); await settle();
 assert.equal(w.location.hash, '#' + pick + '?view=settings', 'the gear opens the settings page and writes the URL');
+assert.ok(inspector.classList.contains('hidden'), 'Settings uses the file panel space');
+w.document.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: ']', bubbles: true }));
+assert.ok(inspector.classList.contains('hidden'));
 w.document.getElementById('settings-btn').click(); await settle();
 assert.equal(w.location.hash, '#' + pick, 'clicking the gear again closes settings');
+assert.ok(!inspector.classList.contains('hidden'), 'closing Settings restores the file panel');
+w.document.getElementById('settings-btn').click(); await settle();
+w.document.querySelector('#nav-view-tasks .task-row.is-active').click(); await settle();
+assert.equal(w.eval('currentViewMode'), 'THREAD', 'selecting a task leaves Settings');
+assert.equal(w.eval('currentTaskId'), pick);
+assert.equal(w.location.hash, '#' + pick);
 // openDiff: one route into the Changes tab. It opens a closed panel, widens it to a reading width, renders every
 // file at once (no per-file click), focuses the named file and writes source + file into the URL; reload restores it.
 w = await open('#t_plan', 1600);
