@@ -219,7 +219,9 @@
      - `BuddyTurn` 渲染回合语义徽标（`总结` / `巡检` / `文档维护`）、`finding` 标题栏 + `[✓ 已知晓]` 按钮，以及 `doc_edits` 文档变更徽标；
      - `Proposal` 支持 `dispatch`（`▶ 派工执行`）、`todos`（`+ 加入待办清单`）、`task`（`+ 新建任务` $\to$ `POST /api/tasks/declare`），任一提案执行成功后若所属回合含未结 `finding`，自动触发 `dismiss`。
    - **CLI 与 Server 入口**：
-     - 新建 `blast/cli/buddy_cmd.py`，注册顶层 `blast buddy status | scan | check` 命令组；
+     - 新建 `blast/cli/buddy_cmd.py`，注册顶层 `blast buddy status | scan | check | chat` 命令组；
+       - `blast buddy chat [task] "问题" [--json]`：单次问答（无 REPL），走 `BuddyRunner.chat`，与网页共用同一份 `buddy.jsonl` 线程。任务缺省取 `$BLAST_TASK` 或唯一未关闭任务；只给一个参数时它是问题。问题支持 `-`（stdin）和 `@file`。
+       - 输出回答、`finding`、建议动作（只展示不执行）和 `doc_edits` 的 `+增/-删` 行数；`--json` 打印完整回合对象。退出码：空问题等非法请求为 2，模型调用失败为 1，两者都不写入。
      - `blast-server`：启用 agents 且未传 `--no-buddy` 时启动 `BuddyPipelineWatcher`（`--buddy-gate` 默认 `claude:haiku`）；`POST /api/tasks/buddy` 支持 `action: "chat" | "clear" | "dismiss" | "check"`；新增 `POST /api/tasks/declare` 创建原子任务（`draft`；项目首个 root 是 git 工作树时带独立 worktree，否则不带，与 CLI 默认一致）。
 
 ---

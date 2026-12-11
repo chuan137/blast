@@ -6,7 +6,7 @@ import argparse
 from ..core.common import TASK_APPROVE_MODES
 
 
-from .buddy_cmd import cmd_buddy_check, cmd_buddy_scan, cmd_buddy_status
+from .buddy_cmd import cmd_buddy_chat, cmd_buddy_check, cmd_buddy_scan, cmd_buddy_status
 from .comm import cmd_ls, cmd_show, cmd_watch
 from .common import CLOSED
 from .hooks import hook_copilot_session_start, hook_session_start
@@ -416,6 +416,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="default inspect")
     sp.add_argument("--focus", default="", help="what to check or which document to update")
     sp.set_defaults(fn=cmd_buddy_check)
+    sp = buddy.add_parser("chat", parents=[common], help="ask Buddy one question about a task (spends on a model)")
+    sp.add_argument("words", nargs="+", metavar="ARG",
+                    help="[task] question; the question may be - (stdin) or @file; "
+                         "task default: $BLAST_TASK or the only open task")
+    sp.set_defaults(fn=cmd_buddy_chat)
 
     proj = sub.add_parser("project", help="projects: one blackboard each, shared LTM").add_subparsers(
         dest="cmd", required=True)
