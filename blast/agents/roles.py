@@ -368,7 +368,8 @@ def specs_for_fleet(
         if mr is not None:
             kw["max_running"] = mr
         rw = v.get(f"roles.{rdef.name}.resume_within")
-        if rw is not None:
+        # An existing task may have pinned the former one-hour planner default.
+        if rw is not None or (rdef.name == "planner" and rdef.resume_within == 3600):
             kw["resume_within"] = rw
         return kw
 

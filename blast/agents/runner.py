@@ -388,8 +388,8 @@ def _run(
                 cannot_resume = (f"question {assignment.item}: the item that asked it ({by}) has no "
                                  f"session of {spec.name} in {cwd} to resume; reply with fresh to start a new session")
             resume = sess is not None
-        elif turn and spec.directs:  # a planner reply turn: its session while it is warm (resume_within), unless fresh;
-            # a cold or lost session starts a new one that is handed the whole task
+        elif spec.directs and assignment.item and (turn or (spec.name == "planner" and not (yielded or handoff))):
+            # Replies, retries and autonomous wakes belong to the same director item's session.
             sess = (None if fresh or not spec.warm_start
                     else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
                                       max_age=spec.resume_within, runtime=rt.name,

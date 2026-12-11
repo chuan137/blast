@@ -368,6 +368,32 @@ print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.02,
     assert finished["data"]["session_total_cost_usd"] == 0.02
 
 
+@pytest.mark.parametrize(("reply", "fresh"), [(False, False), (True, False), (True, True)],
+                         ids=["wake", "reply", "fresh-reply"])
+def test_planner_session_after_an_overnight_rate_limit(tmp_path, engine, project_root, monkeypatch, reply, fresh):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from blast.agents import runs
+
+    tid = _task(engine)
+    engine.wake_director(tid, "planner", {"kind": "start"})
+    cwd = str(project_root)
+    started = engine.claim_run(tid, "planner", _launch(session_id="previous"), cwd=cwd,
+                               item="planner", validate=lambda t: True, timeout=60, model="opus")
+    engine.finish_run(tid, started["id"], "error", data={"billing_error": True})
+    monkeypatch.setattr(runs, "time", SimpleNamespace(time=lambda: started["timestamp"] + 86400))
+    work = {"kind": "item"}
+    if reply:
+        rid = engine.message_planner(tid, "Continue.", fresh=fresh)
+        work["reply"] = {"reply": rid, "pending": True, "ran": True, "fresh": fresh}
+    assignment = RunAssignment(task=tid, cwd=cwd, work=work, item="planner", model="opus")
+    spec = replace(_spec("print('{}')"), name="planner", directs="planned", max_rounds_per_session=1)
+    result = agent_runner.run(tmp_path, TEST_PROJECT, assignment, spec)
+    assert result["outcome"] == "ok"
+    assert result["resumed"] is (not fresh)
+    assert (result["session_id"] == "previous") is (not fresh)
+
+
 def test_run_start_commit_failure_reaps_spawned_process(tmp_path, engine, project_root, monkeypatch):
     tid = _task(engine)
     assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"})

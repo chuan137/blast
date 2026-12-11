@@ -90,7 +90,7 @@ Instead of minting `planner@init`, `planner@replan-2`, `planner@unblock-3`, a ta
    - **Per-turn `yields` counter**: because `planner` persists across the life of a task, its `yields` count resets on each new `HUMAN_REPLY` or `WAKE` turn so `max_yields` (default 5) bounds one turn's delegation loop rather than permanently capping a long-lived task.
    - **Final wake (`over_budget`)**: must close; on a bare final wake that is `--close BUDGET_LIMITED` (`RESOLVED` needs the person's confirmation, as above).
 4. **Session continuity**:
-   - The `planner` item resumes its latest Claude session across both human messages and autonomous wakes while within `PLANNER_RESUME_WITHIN` (3600s), unless `fresh: true` was requested or the last run failed.
+   - The planner resumes its item's latest session for the same runtime across messages, wakes and retries, including after rate limits. By default the session has no age or turn-count limit. A person can request a fresh session or set an explicit age limit with `roles.planner.resume_within`.
    - A person's message does **not** count toward `max_attempts` or the autonomous wake cap (`DEFAULT_LIMITS.directors = 10` applies only to consecutive `WAKE`s without an intervening human message).
 
 ### 3.3 Scheduler and Planner Coordination (`harness/scheduler.py`, `harness/handlers.py`)

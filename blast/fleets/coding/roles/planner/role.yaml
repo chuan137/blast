@@ -16,7 +16,6 @@ timeout: 600
 max_running: 1
 max_per_cwd: 1
 warm_start: true
-resume_within: 3600
 author: claude-planner
 form:
   schema_version: 2

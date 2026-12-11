@@ -97,9 +97,9 @@ def test_planner_command_is_isolated_and_read_only():
     assert planner_spec().name == PLANNER
 
 
-def test_planner_resumes_only_a_recent_session():
+def test_planner_resumes_without_an_age_limit():
     spec = planner_spec()
-    assert spec.warm_start is True and spec.resume_within == 3600.0
+    assert spec.warm_start is True and spec.resume_within is None
     cmd = spec.command(ctx(resume=True))
     assert flag(cmd, "--resume") == "sid" and "--session-id" not in cmd
 

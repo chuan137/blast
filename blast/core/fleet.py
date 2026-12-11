@@ -740,7 +740,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     if not isinstance(warm_start, bool):
         raise FleetError(f"{source}: role {name!r}: warm_start must be true or false")
     resume_within = meta["resume_within"] if "resume_within" in meta else (
-        inherit.resume_within if inherit else (3600.0 if kind == "director" else None))
+        inherit.resume_within if inherit else (3600.0 if kind == "director" and name != "planner" else None))
     if resume_within is not None and not isinstance(resume_within, bool):
         resume_within = float(resume_within)
 
