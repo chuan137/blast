@@ -48,6 +48,8 @@ from .core.items import (
     board,
     folded,
     held,
+    DEFAULT_LIMITS,
+    consecutive_auto_wakes,
     idle,
     item_schema,
     items_of,
@@ -326,6 +328,20 @@ def _roll_up_threads(items: List[Dict[str, Any]], entries: List[Dict[str, Any]],
         it["thread_verdict"], it["thread_verdict_field"] = found[-1][1] if found else (None, None)
 
 
+def _wakes_stopped(task: Mapping[str, Any], fleet: Optional[FleetDef], idle_now: bool) -> bool:
+    """Whether the harness will not wake the director for what it has not seen: woken the most times
+    in a row, or the task is idle and ``on_idle`` waits or closes instead."""
+    from .harness.handlers import Wake, director_role, on_idle
+    roles = fleet.director_roles() if fleet is not None else DIRECTOR_ROLES
+    default = getattr(fleet, "director", "none")
+    default = default if default != "none" else tuple(roles)[0]
+    role = director_role(task, default, director_roles=roles)
+    if task.get("flow") or consecutive_auto_wakes(task["entries"], role) >= DEFAULT_LIMITS.directors:
+        return True
+    return idle_now and not isinstance(on_idle(task, role=role, director_roles=roles,
+                                               halt_rules=fleet.halt_rules() if fleet is not None else None), Wake)
+
+
 def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optional[str] = None, *,
                fleet: Optional[FleetDef] = None) -> Dict[str, Any]:
     """A task's work items for the dashboard (docs/design/work-items.md, Reading the board):
@@ -341,14 +357,14 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     patches = [r for r in records if r.get("action") == "ITEM_UPDATED"]
     entries = [r for r in records if r.get("action") != "ITEM_UPDATED"]
     task = {"entries": entries, "patches": patches, "max_cost_usd": meta.get("max_cost_usd"), "run": run,
-            "director": meta.get("director")}  # drained_waiting reads who directs the task
+            "director": meta.get("director"), "flow": meta.get("flow")}  # who directs the task
     items = items_of(entries)
     d_roles = fleet.director_roles() if fleet is not None else None
     h_rules = fleet.halt_rules() if fleet is not None else None
     templates = fleet.templates() if fleet is not None else None
     if not items:
         return {"items": [], "waiting_on_person": [], "blocked": [], "held": None, "idle": None, "drained_waiting": False,
-                "work_item_counts": work_item_counts([], d_roles)}
+                "wakes_stopped": False, "work_item_counts": work_item_counts([], d_roles)}
     running = running_keys(entries)
     bkw: Dict[str, Any] = {}
     if d_roles is not None:
@@ -395,6 +411,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
     closed = meta.get("run") == "closed"
     is_idle = meta.get("run") != "closed" and idle(task, running, **bkw)
     return {"items": out, "drained_waiting": meta.get("run") != "closed" and drained_waiting(task, running, director_roles=d_roles if d_roles is not None else DIRECTOR_ROLES),
+            "wakes_stopped": meta.get("run") != "closed" and _wakes_stopped(task, fleet, is_idle),
             "work_item_counts": work_item_counts(out, d_roles), "waiting_on_person": [] if closed else [i["key"] for i in out if i["waits_for"]],
             "blocked": [] if closed else [i["key"] for i in out if i["state"] == "blocked"],  # each waits for a retry or a drop
             "held": (hold.get("reason") or "Paused") if held(task) and hold else None,

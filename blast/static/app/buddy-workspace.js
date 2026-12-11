@@ -12,6 +12,7 @@ import { useTick } from './hooks.js';
 import { activePlanRuns, itemByKey, itemsOf, timelineOf } from './lib/board.js';
 import { fmtClock, fmtFull } from './lib/format.js';
 import { renderRich, summaryTitle } from './lib/text.js';
+import { buddyConversation } from './lib/conv.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const raw = (markup) => ({ __html: markup });
@@ -132,10 +133,12 @@ export function BuddyTurn({ model, ctx }) {
   const answer = { speaker: BUDDY, eid: 'buddy:' + model.key, cls: cx('is-buddy', 'is-' + t.kind), ...when,
     chips: KIND_LABELS[t.kind] ? [{ label: KIND_LABELS[t.kind] }] : [],
     body: rich(t.answer), attach, attrs: { 'data-turn-kind': t.kind } };
-  return html`<${Fragment}>
-    ${t.kind === 'chat' ? html`<${Message} ctx=${ctx} model=${{ speaker: YOU, eid: 'buddy-q:' + model.key, cls: 'is-buddy', ...when, body: rich(t.question) }} />` : null}
+  if (t.kind !== 'chat') return html`<${Message} ctx=${ctx} model=${answer} />`;
+  // a question and its answer are one conversation
+  return html`<div class="conv-box" data-conv-state=${buddyConversation(model.task, t).st}>
+    <${Message} ctx=${ctx} model=${{ speaker: YOU, eid: 'buddy-q:' + model.key, cls: 'is-buddy', ...when, body: rich(t.question) }} />
     <${Message} ctx=${ctx} model=${answer} />
-  <//>`;
+  </div>`;
 }
 
 // The stream blocks of the thread, oldest first: [{ key, ts, kind: 'buddy', model }].
@@ -144,8 +147,8 @@ export function buddyBlocks(task, state) {
   const open = new Set(((state && state.buddy_findings) || []).map((f) => f.turn_id));
   const closed = !!state && state.run === 'closed';
   return buddy.turns.map((t) => {
-    const key = task + ':' + (t.id || '') + ':' + (t.ts || '');
-    return { key: 'buddy:' + key, ts: t.ts || 0, kind: 'buddy', model: { turn: t, key, task, open: open.has(t.id), closed } };
+    const c = buddyConversation(task, t);
+    return { key: c.id, ts: c.ts, kind: 'buddy', model: { turn: t, key: c.key, task, open: open.has(t.id), closed } };
   });
 }
 

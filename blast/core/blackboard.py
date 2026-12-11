@@ -992,7 +992,7 @@ class BlackboardMixin:
     def reply_task(self, task: str, summary: Summary, *, item: str, author: str = "human",
                    refs: Optional[List[Mapping[str, str]]] = None, reject: bool = False, fresh: bool = False,
                    roles: Optional[Mapping[str, RoleTraits]] = None, via: Optional[str] = None,
-                   open: Optional[bool] = None, mode: Optional[str] = None) -> str:
+                   open: Optional[bool] = None, mode: Optional[str] = None, reply_to: Optional[str] = None) -> str:
         """A person's HUMAN_REPLY on item ``item`` of ``task`` (docs/design/item-threads.md, Reply semantics).
 
         ``open``: the reply only discusses (docs/design/question-thread-plan.md): it is a comment in
@@ -1014,7 +1014,8 @@ class BlackboardMixin:
         who typed the reply for ``author``, e.g. an agent session writing a person's words. ``mode`` is
         the one way to say what the reply does (docs/design/work-item-forms.md §3.4): ``"comment"``
         (``open=True``: discuss, change nothing) or ``"reject"`` (``reject=True``); it is recorded as
-        ``mode`` on the record. Returns the HUMAN_REPLY id."""
+        ``mode`` on the record. ``reply_to`` (stored only when given): the id of the record the person replies
+        to. Returns the HUMAN_REPLY id."""
         summary = _require_summary(summary)
         if mode is not None:
             if mode not in ("comment", "reject"):
@@ -1030,7 +1031,9 @@ class BlackboardMixin:
             discuss = thread or ((not reject) and (root if open is None else bool(open)))
             found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
                      if not r.startswith("@")]
-            extra = {"via": via} if via else {}
+            extra = {**({"via": via} if via else {}), **({"reply_to": reply_to} if reply_to else {})}
+            if author == "human" or via:
+                extra["card"] = True  # a person's message written by a board that groups them (conv.js)
             if mode:
                 extra["mode"] = mode
             if discuss:
@@ -1114,7 +1117,8 @@ class BlackboardMixin:
 
     def message_planner(self, task: str, summary: Summary, *, author: str = "human", fresh: bool = False,
                         refs: Optional[List[Mapping[str, str]]] = None, role: Optional[str] = None,
-                        via: Optional[str] = None, side: Optional[str] = None, may_start: bool = True) -> str:
+                        via: Optional[str] = None, side: Optional[str] = None, may_start: bool = True,
+                        reply_to: Optional[str] = None) -> str:
         """A person's message to ``task``'s director (docs/design/interactive-planner.md §3.2): in one
         append, the director item (key = role: ``role``, else the task's ``director``, else
         ``planner``) when the task has none yet, then a HUMAN_REPLY on it (``side="close"``: the structured close request). The item reopens (done or
@@ -1123,6 +1127,8 @@ class BlackboardMixin:
         ``run: running`` first. A ``director: none`` task, draft or running, gets its planner back in the same
         write (``director`` cleared), so ``is_directed_task`` holds afterwards. Returns the
         HUMAN_REPLY id.
+
+        ``reply_to`` (stored only when given): the id of the record the message replies to.
 
         ``may_start=False`` (an item run) refuses a task that is not running, checked under the lock."""
         summary = _require_summary(summary)
@@ -1153,7 +1159,9 @@ class BlackboardMixin:
             writes += self._ensure_director(state, task, t, who, DEFAULT_HARNESS_AUTHOR)
             found = [parse_ref(r) for r in _reply_refs(summary_text(summary), items_of(t["entries"]))
                      if not r.startswith("@")]
-            extra = {**({"via": via} if via else {}), **({"side": side} if side else {})}
+            extra = {**({"via": via} if via else {}), **({"side": side} if side else {}),
+                     **({"reply_to": reply_to} if reply_to else {}),
+                     **({"card": True} if author == "human" or via else {})}  # as in reply_item
             writes.append(self._put(state, task, HUMAN_REPLY, author=author, item=who, reject=False,
                                     fresh=bool(fresh), summary=summary,
                                     refs=merge_refs(validate_refs(refs), found), **extra))

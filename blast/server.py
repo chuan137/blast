@@ -56,13 +56,14 @@ Dashboard (one server serves every project of the home):
     POST /api/items/<reply|approve|resolve|reject|retry|retry-comment|drop>
                                    {"project", "task", "item", "summary"? (reply, report: {"title", "points"} or a note,
                                     whose line 1 is the title), "reason"? (reject, drop),
-                                    "note"? (retry, resolve), "open"? (reply: a comment on a thread root), "author"?}  -> same core calls and refusals as
+                                    "note"? (retry, resolve), "open"? (reply: a comment on a thread root), "reply_to"? (reply), "author"?}  -> same core calls and refusals as
                                    blast bb reply|approve|reject|retry|drop; a refusal is a 409 with "next"
     POST /api/tasks/resolve        {"project", "task", "outcome"?, "summary"? ({"title", "points"} or a note), "author"?}
     POST /api/tasks/commit-draft   {"project", "task"}: {"message", "source": "llm"|"template", "error"?};
                                    read-only, never commits
     POST /api/tasks/message        {"project", "task", "text" ({"title", "points"} or a note), "fresh"?, "refs"?,
-                                    "author"?}  -> a person's message to the task's planner (made on the first one)
+                                    "author"?, "reply_to"? (the record replied to)}
+                                   -> a person's message to the task's planner (made on the first one)
     POST /api/tasks/config         {"project", "task", "state"? ("start"|"pause"|"resume"), "max_cost_usd"?,
                                     "max_attempts"? (number or null), "models"? ({role: model}),
                                     "director"? ("planner"|"chair"|"none"),
@@ -804,12 +805,13 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "refs must be a list")
         if b.get("side") not in (None, "close"):
             raise HTTPError(400, "side must be 'close'")
+        reply_to = self._reply_to(b)
         author = str(b.get("author") or "human")
         eng = BlastEngine(str(self.server.home), project=p.id)
         try:
             summary = validate_summary(text if isinstance(text, dict) else summary_of(text))
             eid = eng.message_planner(b["task"], summary, author=author, fresh=bool(b.get("fresh")), side=b.get("side"),
-                                      refs=[parse_ref(r) if isinstance(r, str) else r for r in refs or []])
+                                      reply_to=reply_to, refs=[parse_ref(r) if isinstance(r, str) else r for r in refs or []])
         except (TaskClosedError, ItemRejected) as e:
             self._json(409, {"status": "refused", "error": str(e)})
             return
@@ -819,6 +821,14 @@ class _Handler(BaseHTTPRequestHandler):
         if self.server.scheduler is not None:
             self.server.scheduler.poke()
         self._json(200, {"status": "ok", "project": p.id, "id": eid})
+
+    @staticmethod
+    def _reply_to(b: Dict[str, Any]) -> Optional[str]:
+        """The optional ``reply_to`` of a person's message: the id of the record it replies to."""
+        v = b.get("reply_to")
+        if v is not None and not (isinstance(v, str) and v.strip()):
+            raise HTTPError(400, "reply_to must be a record id")
+        return v
 
     def _resolve(self) -> None:
         b, p = self._task_body()
@@ -1024,6 +1034,9 @@ class _Handler(BaseHTTPRequestHandler):
                     raise HTTPError(400, "mode must be comment or reject")
                 if mode and "mode" in inspect.signature(eng.reply_task).parameters:
                     extra["mode"] = mode
+                reply_to = self._reply_to(b)
+                if reply_to:
+                    extra["reply_to"] = reply_to
                 eid = eng.reply_task(tid, text("summary", True), author=author, item=key,
                                      fresh=bool(b.get("fresh")), roles=fleet_roles, **extra)
             elif action == "report":

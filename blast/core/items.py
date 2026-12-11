@@ -508,9 +508,14 @@ def is_infra_failure(finished: Mapping[str, Any]) -> bool:
     return bool((finished.get("data") or {}).get("billing_error") or finished.get("outcome") == "abandoned")
 
 
+def _dead_starts(entries: Entries) -> Set[str]:
+    """The ids of the AGENT_STARTEDs whose run ended in an infrastructure failure: they observed nothing."""
+    return {r.get("started") for r in entries if r.get("action") == AGENT_FINISHED and is_infra_failure(r)}
+
+
 def _last_live_start(entries: Entries, key: str) -> int:
     """Like ``_last_start``, skipping runs that ended in an infrastructure failure: they observed nothing."""
-    dead = {r.get("started") for r in entries if r.get("action") == AGENT_FINISHED and is_infra_failure(r)}
+    dead = _dead_starts(entries)
     for i in range(len(entries) - 1, -1, -1):
         r = entries[i]
         if r.get("action") == AGENT_STARTED and r.get("item") == key and not is_comment_run(r) \
@@ -546,19 +551,55 @@ def _reply_prompt(entries: Entries, key: str, i: int) -> Dict[str, Any]:
                            "fresh": bool(reply.get("fresh")), "refs": list(reply.get("refs") or []),
                            "pending": i > last_start, "ran": _last_start(entries[:i], key) >= 0,
                            "earlier": []}
-    earlier: List[Dict[str, Any]] = []
+    out["earlier"] = [{"reply": r.get("id"), "author": r.get("author"), "text": summary_text(r.get("summary"))}
+                      for r in (entries[j] for j in _earlier_replies(entries, key, i)[-EARLIER_REPLIES:])]
+    return out
+
+
+def _earlier_replies(entries: Entries, key: str, i: int, dead: Iterable[str] = ()) -> List[int]:
+    """The positions of the unsettled replies of the item before reply ``i``, oldest first: those since
+    its last run (a run in ``dead`` does not count) or RETRY."""
+    found: List[int] = []
     for j in range(i - 1, -1, -1):
         r = entries[j]
         if r.get("item") != key:
             continue
         act = r.get("action")
-        if (act == AGENT_STARTED and not is_comment_run(r)) or (act == RETRY and not r.get("comment")):
+        if (act == AGENT_STARTED and not is_comment_run(r) and r.get("id") not in dead) \
+                or (act == RETRY and not r.get("comment")):
             break
         if act == HUMAN_REPLY and not r.get("reject") and not r.get("open") and not _settled(entries, key, j):
-            earlier.append({"reply": r.get("id"), "author": r.get("author"),
-                            "text": summary_text(r.get("summary"))})
-    out["earlier"] = list(reversed(earlier[:EARLIER_REPLIES]))
-    return out
+            found.append(j)
+    return found[::-1]
+
+
+def start_sources(task: Mapping[str, Any], key: str, *, reply: Optional[str] = None,
+                  resume: bool = False) -> List[str]:
+    """The ids of the people's records that trigger a run of item ``key``, in board order
+    (``AGENT_STARTED.work.from``). ``reply``: the pending reply the run reads, counted with every unsettled
+    reply before it. ``resume``: the run resumes from the item's ``yielding`` YIELD, counted with the record
+    by which a person last settled each of that YIELD's children (a report or rejection on a ``human`` item,
+    an answer, or a drop)."""
+    entries = _entries(task)
+    at = {r.get("id"): i for i, r in enumerate(entries)}
+    found: Set[int] = set()
+    if reply in at:
+        found.update(_earlier_replies(entries, key, at[reply], _dead_starts(entries)), [at[reply]])
+    y = at.get((folded(task).get(key) or {}).get("yielding")) if resume else None
+    if y is not None:
+        items = items_of(entries)
+        humans = {k for k in entries[y].get("children") or () if k in items and items[k].role == HUMAN_ROLE}
+        kids = set(entries[y].get("children") or ())
+        settled: Dict[str, int] = {}
+        for i in range(y + 1, len(entries)):
+            r = entries[i]
+            act, child = r.get("action"), r.get("item")
+            if child in humans and (act == REPORT or (act == HUMAN_REPLY and not r.get("open") and not r.get("agent"))):
+                settled[child] = i
+            elif act == DROP and r.get("author") == HUMAN_ROLE:
+                settled.update({k: i for k in r.get("keys") or () if k in kids})
+        found.update(settled.values())
+    return [entries[i]["id"] for i in sorted(found)]
 
 
 def open_reply(task: Mapping[str, Any], key: str) -> Optional[Dict[str, Any]]:

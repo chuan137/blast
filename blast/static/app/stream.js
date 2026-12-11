@@ -8,7 +8,9 @@ import { Icon } from './icons.js';
 import { DaySep, Message, EventRow } from './blocks.js';
 import { StoryBlock, AgentCard } from './story.js';
 import { NeedsYou } from './right-timeline.js';
-import { BuddyTurn, BuddyPending } from './buddy-workspace.js';
+import { BuddyTurn, BuddyPending, liveRows } from './buddy-workspace.js';
+import { expand, drafts } from './store.js';
+import { useTick } from './hooks.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const STATUS_MARK = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' };
@@ -218,7 +220,54 @@ function NeedsBlock({ model, ctx }) {
   return html`<div class="needs-wrap"><${NeedsYou} needs=${model} onOpen=${ctx.openItem} /></div>`;
 }
 
-const KINDS = { sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, card: AgentCard,
+// The one line of a running conversation: what its agents are at now (liveRows, ticking)
+function Activity({ model: m }) {
+  useTick(1000);
+  const rows = liveRows(m.task, Date.now() / 1000).filter((r) => m.runKeys.includes(r.key));
+  if (!rows.length) return html`<div class="msg-wait conv-now"><${Icon} name="dots" /> <span class="msg-muted">working…</span></div>`;
+  const r = rows[rows.length - 1];
+  const secs = r.secs === null ? '' : r.secs >= 60 ? Math.floor(r.secs / 60) + 'm' : r.secs + 's';
+  return html`<div class="msg-wait conv-now"><${Icon} name="dots" /> <span><b>${r.role}</b>${r.title ? ' · ' + r.title : ''}${secs ? ' · ' + secs : ''}${rows.length > 1 ? ' · +' + (rows.length - 1) : ''}${r.note ? html`<span class="msg-muted"> — ${r.note}</span>` : null}</span></div>`;
+}
+
+// A reply to the conversation (POST /api/tasks/message with reply_to)
+function ConvReply({ model: m, ctx }) {
+  const key = m.eid;
+  const [text, setText] = useState(drafts.peek(key) || '');
+  const send = async (e) => {
+    e.preventDefault();
+    if (text.trim() && await ctx.replyConv(m.task.id, m.id, text)) { drafts.delete(key); setText(''); }
+  };
+  return html`<form class="bd-add conv-reply" onSubmit=${send}>
+    <input class="qc-in" type="text" name="reply" value=${text} placeholder="Reply…"
+      onInput=${(e) => { drafts.set(key, e.target.value); setText(e.target.value); }} />
+    <button type="submit" class="cmp-btn" disabled=${!text.trim()}>Reply</button></form>`;
+}
+
+// What a person said and what it set off (lib/conv.js renderConv): their words, then one line for how it
+// stands; the blocks it holds show when opened.
+export function Conv({ model: m, ctx }) {
+  const open = expand.get(m.eid) === true;
+  const status = m.st === 'running' ? html`<${Activity} model=${m} />`
+    : m.st === 'waiting' ? html`<div class="msg-wait conv-now"><span class="msg-muted">waiting for its turn</span></div>`
+    : m.need ? html`<button type="button" class="msg-ask-ref is-open conv-need" onClick=${() => ctx.openItem(m.need.key)}>
+        <i aria-hidden="true">!</i><span class="msg-ask-q">${m.need.title}</span><span class="msg-ask-go">${m.st === 'you' ? 'Answer' : 'Blocked'} ›</span></button>`
+    : m.st === 'blocked' ? html`<div class="msg-wait conv-now">blocked</div>`
+    : m.resultHtml ? html`<div class="msg-text is-full conv-result">✓ <span dangerouslySetInnerHTML=${{ __html: m.resultHtml }}></span></div>` : null;
+  const model = {
+    speaker: m.speaker, eid: m.eid, anchors: open ? [] : m.anchors, time: m.time, timeTitle: m.timeTitle,
+    cls: cx('conv', 'st-' + m.st, open && 'conv-open'),
+    attrs: { 'data-conv-state': m.st, 'data-conv-items': m.items.join(' ') },
+    body: html`${m.handledWith ? html`<div class="msg-muted conv-with">handled together with “${m.handledWith}”</div>` : null}${m.words.map((w) => html`<div key=${w.id} class="msg-text is-full conv-word" id=${open ? 'entry-' + w.id : null} dangerouslySetInnerHTML=${{ __html: w.html }}></div>`)}${status}`,
+    children: html`${m.members.length || m.canReply ? html`<button type="button" class="msg-replies conv-toggle" aria-expanded=${String(open)}
+        onClick=${(e) => { e.stopPropagation(); expand.set(m.eid, !open); }}>${open ? 'Hide thread' : m.members.length ? 'Show thread' : 'Reply'}</button>` : null}
+      ${open ? html`<div class="msg-embedded">${m.members.map((b) => h(KINDS[b.kind] || Block, KINDS[b.kind] ? { key: b.key, model: b.model, ctx } : { key: b.key, html: b.html }))}
+        ${m.canReply ? html`<${ConvReply} model=${m} ctx=${ctx} />` : null}</div>` : null}`,
+  };
+  return html`<${Message} model=${model} ctx=${ctx} />`;
+}
+
+const KINDS = { conv: Conv, sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, card: AgentCard,
   needs: NeedsBlock, changes: ChangesCard,
   buddy: BuddyTurn, 'buddy-pending': BuddyPending };
 

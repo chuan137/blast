@@ -29,7 +29,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from ..core import BlastEngine, config
-from ..core.items import COMMENT, ItemRejected
+from ..core.items import COMMENT, ItemRejected, start_sources
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import gitsnap, progress, proxycost
@@ -431,6 +431,11 @@ def _run(
             fields["work"]["yielded"] = sorted(work["yielded"])
         if handoff:
             fields["work"]["handoff"] = sorted(work["handoff"])
+        if assignment.item and not comment:  # the people's records this run answers (work.reply marks the attempt)
+            pending = reply["reply"] if reply and reply.get("pending") else None
+            sources = start_sources(t, assignment.item, reply=pending, resume=yielded)
+            if sources:
+                fields["work"]["from"] = sources
         if work.get("failed"):
             fields["work"]["failed"] = list(work["failed"])
         model = assignment.model or spec.model

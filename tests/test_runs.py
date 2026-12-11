@@ -795,7 +795,7 @@ def test_block_reply_report_follow_up_report_in_one_session(engine, turns):
     reports = [e for e in t["entries"] if e["action"] == "REPORT"]
     assert [r["summary"]["title"] for r in reports] == ["report 1", "report 2"]
     assert [r.get("work") for r in _runs(engine, tid)] == [
-        {"kind": "item"}, {"kind": "item", "reply": r1}, {"kind": "item", "reply": r2}]
+        {"kind": "item"}, {"kind": "item", "reply": r1, "from": [r1]}, {"kind": "item", "reply": r2, "from": [r2]}]
     assert attempts_for_item(t["entries"], "work") == 1
 
 
@@ -850,7 +850,7 @@ def test_a_reply_queued_during_a_run_starts_a_turn_when_it_ends(engine, turns):
     second = run("report")
     assert second["resumed"] is True and second["session_id"] == first["session_id"]
     assert "and z" in seen[1][2]
-    assert _runs(engine, tid)[-1]["work"] == {"kind": "item", "reply": reply["id"]}
+    assert _runs(engine, tid)[-1]["work"] == {"kind": "item", "reply": reply["id"], "from": [reply["id"]]}
     assert item_state(_state(engine, tid), "work") == "done"
 
 

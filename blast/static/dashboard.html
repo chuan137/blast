@@ -25,6 +25,7 @@
   <link rel="modulepreload" href="/static/app/inbox.js">
   <link rel="modulepreload" href="/static/app/backlog.js">
   <link rel="modulepreload" href="/static/app/lib/inbox.js">
+  <link rel="modulepreload" href="/static/app/lib/conv.js">
   <link rel="modulepreload" href="/static/app/lib/backlog.js">
   <link rel="modulepreload" href="/static/app/task-settings.js">
   <link rel="modulepreload" href="/static/app/settings-page.js">
@@ -554,6 +555,12 @@
     .msg-asks b { font-weight: 600; }
     .msg-embedded { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--border-subtle); }
     .msg-embedded > .msg { margin-left: 0; margin-right: 0; }
+    /* conversation containers (docs/design/conversation-containers.md) */
+    .msg.conv, .conv-box { border: 1px solid var(--border-subtle); border-radius: 8px; }
+    .msg.conv.st-you, .msg.conv.st-blocked { border-color: var(--accent-amber); }
+    .conv-box { display: flex; flex-direction: column; }
+    .conv-toggle { padding: 0; border: 0; background: none; cursor: pointer; }
+    .conv-need { margin-top: 6px; }
     .msg-ask-refs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .msg-ask-ref { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 6px;
       border: 1px solid var(--border-subtle); font-size: var(--fs-meta); color: var(--text-faint); cursor: pointer; }
@@ -735,6 +742,7 @@
       gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--bg-surface); color: var(--text-main); font-size: 12px;
       box-shadow: 0 0 0 1px var(--border-subtle), 0 8px 24px rgba(0, 0, 0, .25); }
     .jump-latest.hidden { display: none; }
+    .conv-ticker { bottom: 52px; max-width: 80%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .jump-latest svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
     /* Timeline and audit views: same quiet language, no boxes */
@@ -2040,6 +2048,7 @@
       </div>
       <!-- the open item's composer, docked under its thread -->
       <div id="item-dock" class="item-dock hidden"></div>
+      <button id="conv-ticker" type="button" class="jump-latest conv-ticker hidden"><span></span></button>
       <button id="jump-latest" type="button" class="jump-latest hidden" onclick="jumpToLatest()">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg><span></span>
       </button>
@@ -2829,6 +2838,7 @@
       // opts.focus: put the cursor in the thread's composer (Reply in thread, Answer, Reject…, Drop…)
       openItem: function(k, opts) { openItem(k, opts); },
       selectItem: function(k) { selectStreamItem(k); },
+      replyConv: function(taskId, recordId, text) { return sendPlannerMessage(taskId, 'send', text, undefined, recordId); },
       mentionItem: function(k) { mentionItem(k); },
       configTask: function(change) { return configTask(change); },
       askBuddy: function(t) { askAbout(t); },
@@ -3001,7 +3011,9 @@
 
       var blocks = newStreamBlocks(), fresh = 0;
       // what waits for you is flagged in the task list and on its row in the right timeline, not repeated here
-      var story = storyItems(task), placed = {};
+      var grouped = groupConversations(task, storyItems(task));
+      var story = grouped.story, placed = {};
+      announceConversations(task, grouped.convs);
       var onTop = {};
       if (isServerMode) window.blastUI.buddy.pinnedItems(task).forEach(function(i) { onTop[i.key] = 1; });
       var storyBlock = function(b) {
@@ -3027,27 +3039,13 @@
         pend = [];
       };
       var turns = buddyWeave(blocks, task.id);
-      story.past.forEach(function(it) {
+      // one story entry as its stream block: { key, out }
+      var drawEntry = function(it) {
         var out, key;
-        if (it.ts && turns.due(it.ts)) { flush(); turns.upTo(it.ts); }
-        if (it.kind === 'entry' && it.e.kind === 'event' && it.e.id && !(it.e.reason || '').trim()) { pend.push(it.e); return; }
-        flush();
-        // the questions a message or item raised, drawn where it is even when another card covers it
-        var drawNested = function(under) {
-          if (!under || !story.nested[under]) return;
-          placed[under] = 1;
-          story.nested[under].forEach(function(qb) {
-            blocks.add('q:' + qb.it.key, mark(storyBlock(qb), 'item:' + qb.it.key));
-          });
-        };
-        var under = it.kind === 'block' ? 'item:' + it.it.key : (it.kind === 'planner-reply' || it.kind === 'entry') ? 'msg:' + it.e.id : '';
-        if (it.covered) { drawNested(under); return; }
         if (it.kind === 'block') {
           out = storyBlock(it); key = 'item:' + it.it.key;
         } else if (it.kind === 'quiet') {
           out = renderQuietRow(task, it.e); key = it.e.id;
-        } else if (it.kind === 'planner-running') {
-          out = renderPlannerRunning(task, it); key = 'item:' + it.it.key + ':running';
         } else if (it.kind === 'planner-msg' || it.kind === 'planner-reply') {
           // the planner's chat: a person's message and its reply (the items it planned follow as cards)
           key = it.e.id;
@@ -3065,6 +3063,33 @@
           if (e.kind === 'event') out = renderEventRow(e);
           else out = renderMessage(e, false, null, { model: entryModel(task, e) });
         }
+        return { key: key, out: out };
+      };
+      story.past.forEach(function(it) {
+        var out, key;
+        if (it.ts && turns.due(it.ts)) { flush(); turns.upTo(it.ts); }
+        if (it.kind === 'entry' && it.e.kind === 'event' && it.e.id && !(it.e.reason || '').trim()) { pend.push(it.e); return; }
+        flush();
+        if (it.kind === 'conv') {
+          var members = it.members.map(function(m) {
+            var d = drawEntry(m);
+            return Object.assign({ key: 'p:' + d.key }, mark(d.out, d.key));
+          });
+          blocks.add('p:conv:' + it.conv.id, mark(renderConv(task, it.conv, members), 'conv:' + it.conv.id));
+          return;
+        }
+        // the questions a message or item raised, drawn where it is even when another card covers it
+        var drawNested = function(under) {
+          if (!under || !story.nested[under]) return;
+          placed[under] = 1;
+          story.nested[under].forEach(function(qb) {
+            blocks.add('q:' + qb.it.key, mark(storyBlock(qb), 'item:' + qb.it.key));
+          });
+        };
+        var under = it.kind === 'block' ? 'item:' + it.it.key : (it.kind === 'planner-reply' || it.kind === 'entry') ? 'msg:' + it.e.id : '';
+        if (it.covered) { drawNested(under); return; }
+        var drawn = drawEntry(it);
+        out = drawn.out; key = drawn.key;
         blocks.add(key ? 'p:' + key : 'x', key ? mark(out, key) : out);
         // the questions this message (or the director item's folded report) raised: story blocks like any item,
         // right after it, each opening its thread
@@ -3099,7 +3124,9 @@
           onOpenFile: function(path) { openDiff('', path); },
         }) });
       }
-      blocks.add('tail', renderPlanTail(task));
+      // a conversation shows its own runs' activity; the others' is on the status line
+      var inConv = [].concat.apply([], grouped.convs.map(function(c) { return convRunKeys(task, c); }));
+      blocks.add('tail', renderPlanTail(task, inConv));
 
       drawStream(container, task, blocks);
       streamState.seen[task.id] = nextSeen;
@@ -3114,6 +3141,23 @@
         streamState.pendingNew += fresh;
       }
       syncJumpLatest();
+    }
+
+    // The ticker: each conversation that finished is named once (lib/conv.js createTicker); a click jumps to it
+    var convStates = {}, convTold = {}, convTicker = null;
+    function announceConversations(task, convs) {
+      var found = finishedConversations(task, convs, convStates[task.id] || null, convTold[task.id] || (convTold[task.id] = {}));
+      convStates[task.id] = found.states;
+      var el = document.getElementById('conv-ticker');
+      convTicker = convTicker || createTicker({
+        show: function(conv, dismiss) {
+          el.querySelector('span').textContent = '✓ ' + convTitle(conv);
+          el.classList.remove('hidden');
+          el.onclick = function() { scrollToTimelineItem('conv:' + conv.id); dismiss(); };
+        },
+        hide: function() { el.classList.add('hidden'); },
+      }, window);
+      convTicker.push(task.id, found.done);
     }
 
     // ---- The thread view of one item: #<task>/<item> (docs/design/item-threads.md, Dashboard) -----
@@ -3438,7 +3482,9 @@
 
     // Back on the timeline: put the item the thread was opened from where the reader can see it.
     function scrollToTimelineItem(key) {
-      var el = document.querySelector('[data-eid="item:' + key + '"]');  // back where the item sits on the timeline
+      var eid = String(key).indexOf('conv:') === 0 ? key : 'item:' + key;
+      // back where the item sits on the timeline: its own card, else the closed conversation that holds it
+      var el = document.querySelector('[data-eid="' + eid + '"]') || document.querySelector('[data-conv-items~="' + key + '"]');
       var sc = document.getElementById('center-scroll');
       if (el) sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 64;  // below the Needs you banner
     }
@@ -3788,11 +3834,11 @@
     }
 
     // POST /api/tasks/message: Send, or Start fresh (the planner begins a new session). True when the server took it.
-    function sendPlannerMessage(taskId, act, text, refs) {
+    function sendPlannerMessage(taskId, act, text, refs, replyTo) {
       if (!String(text || '').trim()) { showToast('Write a message first'); return false; }
       return fetch('/api/tasks/message', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project: currentProjectId, task: taskId, text: text, refs: refs, fresh: act === 'fresh', author: 'human' }),
+        body: JSON.stringify({ project: currentProjectId, task: taskId, text: text, refs: refs, fresh: act === 'fresh', reply_to: replyTo, author: 'human' }),
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) {
           if (res.ok) showToast('✓ message sent'); else showToast(b.error || 'Failed');

@@ -75,6 +75,9 @@ Item replies, comment turns, planner messages and nested item views are implemen
 |---|---|
 | HUMAN_REPLY | allowed on blocked, done, running, waiting and ready items too. New field `fresh`. `refs` is filled from the text's tokens, after the caller's refs: `@item` is stored as `"@KEY"` when KEY is an item of the task (otherwise ignored), `[[ref]]` as its inner text. |
 | AGENT_STARTED | `work.reply` (the HUMAN_REPLY id) on a reply turn. |
+| AGENT_STARTED | `work.from` (t153): the ids of the people's records that triggered the run, in board order; absent when none did. |
+| HUMAN_REPLY | optional `reply_to` (t153): the id of the record the person replies to (`reply_to` on `POST /api/tasks/message` and `/api/items/reply`). |
+| HUMAN_REPLY | `card: true` on a person's message (t153): the dashboard tells it from older records ([conversation-containers](conversation-containers.md)). |
 
 Nothing else changes. RETRY stays for the CLI and the planner; the dashboard stops writing it.
 
@@ -94,6 +97,10 @@ Nothing else changes. RETRY stays for the CLI and the planner; the dashboard sto
 - A reply turn is a run for a pending reply on an item that has run before. Its AGENT_STARTED carries
   `work.reply`. A reply on an item that never ran is read by a normal first run: no `work.reply`, and
   it counts as an attempt.
+- `work.from` (`items.start_sources`) says which records a run answers. It never counts for attempts;
+  `work.reply` does. It holds the pending reply and every unsettled reply before it, on the first run
+  too. On the resume after a YIELD it also holds, per child of that YIELD, the record by which a person
+  last answered, rejected or dropped it. Comment turns carry only `work.reply`.
 - Session: a reply turn resumes the item's latest session, whatever that run's outcome: the thread is
   that session. `fresh` starts a new one. The cap on rounds per session does not apply to reply turns.
 - If the session cannot be resumed, the turn fails and lands in the thread like any failed run, where
