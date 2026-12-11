@@ -4,7 +4,9 @@ One thread per task in ``tasks/<T>/buddy.jsonl``, apart from ``board.jsonl``: a 
 and the repository and never writes the board, so it never wakes the scheduler. A ``chat`` turn answers a
 person; the background turns (``digest``, ``inspect``, ``doc_sync``) are run by the pipeline
 (``agents.buddy_pipeline``). All resume one claude session and are told only what the board gained since the
-last turn (``board_seq``: records of the board seen).
+last turn (``board_seq``: records of the board seen). A background turn on signals may answer
+``<buddy_silent/>``: only a ``cursor`` record is written. Findings that share an ``issue_key`` are one problem
+(``open_findings``).
 
 A turn is read-only unless it may maintain documents (``BuddyRunner.doc_writes``): then it may edit
 ``docs/**/*.md`` of the task's own worktree, holding that tree alone (``cwd_tree_lock``).
@@ -45,8 +47,9 @@ log = logging.getLogger("blast.buddy")
 
 TARGET_KINDS = ("task", "item", "diff")
 TURN_KINDS = ("chat", "digest", "inspect", "doc_sync")  # the others are control records: cursor, dismiss
-SEVERITIES = ("info", "warn", "problem")
-OPEN_SEVERITIES = ("warn", "problem")  # a finding of these stays open until dismissed
+SEVERITIES = ("info", "warn", "problem", "resolved")
+OPEN_SEVERITIES = ("warn", "problem")  # in rising order; a finding of these stays open until settled
+SILENT_RE = re.compile(r"^[ \t]*<buddy_silent\s*/>[ \t]*$|<buddy_silent\s*/>\s*\Z", re.M)
 FINDING_TITLE_CHARS = 60
 PULSE_MAX_TASKS = 20
 DEFAULT_MODEL = "sonnet"
@@ -71,7 +74,10 @@ _SYSTEM_BOARD = """The board is given to you as <board_snapshot>, later turns as
 your last turn); <project_pulse> lists the other open tasks of the project. Check the repository when the board \
 does not answer. Be brief and concrete.
 When you found something the person should look at, end your reply with
-<buddy_finding>{"severity": "info"|"warn"|"problem", "title": str}</buddy_finding>  (title under 60 characters).
+<buddy_finding>{"severity": "info"|"warn"|"problem"|"resolved", "title": str, "issue_key"?: str,
+"supersedes"?: [str]}</buddy_finding>  (title under 60 characters; issue_key: a kebab-case slug that names the
+problem, the same one each time you speak of it; "resolved": the problem of that key is gone; supersedes:
+issue_keys or turn ids this finding replaces).
 When there is something the person could do with one click, end your reply with
 <buddy_actions>[...]</buddy_actions>: a JSON array of
 {"type": "dispatch", "label": str, "message": str, "refs"?: [str]}  (an instruction for this task's planner), or
@@ -99,6 +105,8 @@ DIGEST_REQUEST = ("The board reached a milestone. Sum it up in 2-4 plain sentenc
                   "conclusion or blocker, and what happens next or which to-do waits for the person.")
 
 
+SILENT_NOTE = ("When there is nothing worth telling the person, end your reply with <buddy_silent/> and leave "
+               "out the finding and the actions: nothing is shown.")
 MODE_KINDS = {"digest": "digest", "inspect": "inspect", "maintain_docs": "doc_sync"}  # a patrol's turn kind
 PATROL_REQUESTS = {
     "inspect": "The pipeline asks you to inspect this task. Check the points of the focus against the board and the "
@@ -229,12 +237,42 @@ def buddy_clear(project: Project, task: str, board_seq: int) -> None:
 # -- findings ---------------------------------------------------------------------------
 
 def open_findings(project: Project, task: str) -> List[Dict[str, Any]]:
-    """The ``warn`` / ``problem`` findings of the thread's turns that nobody has dismissed."""
-    records = _thread(project, task)
-    dismissed = {r.get("turn_id") for r in records if r["kind"] == "dismiss"}
-    return [{"turn_id": r.get("id"), "ts": r.get("ts"), "kind": r["kind"], **r["finding"]}
-            for r in records if r["kind"] in TURN_KINDS and r.get("id") not in dismissed
-            and (r.get("finding") or {}).get("severity") in OPEN_SEVERITIES]
+    """The open ``warn`` / ``problem`` findings of the thread, one per problem: its ``issue_key``, else its turn.
+    The records are folded in order: a finding first drops what it ``supersedes``, then replaces the one of its
+    key, which ``info`` and ``resolved`` only remove. A dismissed key reopens only on a higher severity; the
+    dismissed level is kept until the problem is resolved (by a finding, or by a ``resolve`` record)."""
+    out: Dict[str, Dict[str, Any]] = {}  # by key
+    dismissed: Dict[str, int] = {}  # key -> the highest level a person has dismissed
+    of_turn: Dict[Any, Tuple[str, str]] = {}  # turn id -> (key, severity) of its finding
+    level = OPEN_SEVERITIES.index
+    for r in _thread(project, task):
+        if r["kind"] == "dismiss" and r.get("turn_id") in of_turn:
+            key, severity = of_turn[r["turn_id"]]
+            if severity in OPEN_SEVERITIES:
+                dismissed[key] = max(level(severity), dismissed.get(key, 0))
+                if key in out and level(out[key]["severity"]) <= dismissed[key]:
+                    del out[key]
+        elif r["kind"] == "resolve":
+            for key in r.get("issue_keys") or ():
+                out.pop(key, None)
+                dismissed.pop(key, None)
+        finding = r.get("finding") if r["kind"] in TURN_KINDS else None
+        if not finding:
+            continue
+        for name in finding.get("supersedes") or ():
+            for key in [k for k, f in out.items() if name in (k, f["turn_id"])]:
+                del out[key]
+        key, severity = finding.get("issue_key") or r.get("id"), finding.get("severity")
+        of_turn[r.get("id")] = (key, severity)
+        if severity == "resolved":
+            dismissed.pop(key, None)
+        if severity not in OPEN_SEVERITIES:
+            out.pop(key, None)
+        elif key in out or level(severity) > dismissed.get(key, -1):  # reopening keeps what was dismissed
+            out.pop(key, None)  # the latest word goes last
+            out[key] = {"turn_id": r.get("id"), "ts": r.get("ts"), "kind": r["kind"],
+                        **{k: v for k, v in finding.items() if k != "supersedes"}}
+    return list(out.values())
 
 
 def dismiss_finding(project: Project, task: str, turn_id: str) -> Optional[Dict[str, Any]]:
@@ -439,6 +477,12 @@ def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *,
         parts.append(f'<digest_request basis="{basis}">\n{DIGEST_REQUEST}\n</digest_request>')
     elif patrol:
         facts = _json(patrol["signal"]) + "\n" if patrol.get("signal") else ""
+        if facts:
+            known = [_json({"issue_key": f.get("issue_key") or f["turn_id"], "severity": f["severity"],
+                            "title": f["title"]}) for f in open_findings(project, task)]
+            if known:
+                parts.append("<open_findings>\n" + "\n".join(known) + "\n</open_findings>")
+            facts += SILENT_NOTE + "\n"
         parts.append(f'<patrol_request mode="{patrol["mode"]}">\n{PATROL_REQUESTS[patrol["mode"]]}\n'
                      f'Focus: {patrol.get("focus") or "the state of the task"}\n{facts}</patrol_request>')
     else:
@@ -499,7 +543,7 @@ def _trailing_block(text: str, tag: str) -> Optional[Tuple[str, Any]]:
     return text[:starts[-1]].rstrip(), None
 
 
-def parse_buddy_output(reply: str) -> Tuple[str, Optional[Dict[str, str]], List[Dict[str, Any]]]:
+def parse_buddy_output(reply: str) -> Tuple[str, Optional[Dict[str, Any]], List[Dict[str, Any]]]:
     """(the reply without its trailing ``<buddy_finding>`` and ``<buddy_actions>`` blocks, in either order;
     the finding or None; the well-formed proposals)."""
     text, finding, proposals = reply.strip(), None, []
@@ -514,7 +558,20 @@ def parse_buddy_output(reply: str) -> Tuple[str, Optional[Dict[str, str]], List[
             proposals = [p for p in value if _proposal(p)] if isinstance(value, list) else []
         elif isinstance(value, dict) and value.get("severity") in SEVERITIES and _text(value.get("title")):
             finding = {"severity": value["severity"], "title": _clip(value["title"].strip(), FINDING_TITLE_CHARS)}
+            if _text(value.get("issue_key")):
+                finding["issue_key"] = value["issue_key"].strip()
+            names = value.get("supersedes")
+            names = [n.strip() for n in names if _text(n)] if isinstance(names, list) else []
+            if names:
+                finding["supersedes"] = names
     return text, finding, proposals
+
+
+def _strip_silent(text: str) -> Tuple[str, bool]:
+    """(``text`` without its ``<buddy_silent/>`` markers, whether it had one). A marker is on a line of its own
+    or ends the text; one mentioned inside a sentence stays."""
+    out, n = SILENT_RE.subn("", text.strip())
+    return out.strip(), bool(n)
 
 
 # -- the runner -------------------------------------------------------------------------
@@ -755,12 +812,23 @@ class BuddyRunner:
             if not resume:
                 raise BuddyError(f"claude failed ({res.get('subtype')}): {str(res.get('result'))[-500:]}")
             resume = False
-        answer, finding, proposals = parse_buddy_output(str(res.get("result") or ""))
+        reply, signal = str(res.get("result") or ""), (ask.get("patrol") or {}).get("signal")
+        silent = False
+        if signal:  # only such a turn was told about the marker: before and after the trailing blocks
+            reply, silent = _strip_silent(reply)
+        answer, finding, proposals = parse_buddy_output(reply)
+        if signal:
+            answer, again = _strip_silent(answer)
+            silent = silent or again
+            lane = str(signal.get("lane") or "")
+            if finding and lane.startswith("retry:"):
+                finding["issue_key"] = lane  # the scanner settles it by this key
         proposals = visible_proposals(proposals, _closed(project, task))
         total = res.get("total_cost_usd")  # the session's total so far
         total = float(total) if isinstance(total, (int, float)) else 0.0
         before = float(_last(turns, "session_cost_usd") or 0.0) if resume else 0.0
         return {**({"basis_id": basis} if basis else {}), **({"finding": finding} if finding else {}),
+                **({"silent": True} if silent else {}),
                 "answer": answer, "proposals": proposals, "board_seq": seq,
                 "session_id": res.get("session_id") or session, "cwd": cwd, "model": self.model(project),
                 "cost_usd": max(0.0, total - before), "session_cost_usd": total}
@@ -804,9 +872,10 @@ class BuddyRunner:
     def patrol(self, project: Project, task: str, mode: str, *, floor: int = 0, focus: str = "",
                signal: Optional[Mapping[str, Any]] = None) -> str:
         """One background turn of ``mode`` (``MODE_KINDS``). "busy" (try again later: a turn is running, a
-        chat is waiting, or the tree of a document turn is taken), "none" (nothing to sum up), "done" or
-        "failed". A document turn of a task that can never write runs as an inspection. A turn on a
-        ``post_merge`` signal looks at the main checkout, where the merged work is."""
+        chat is waiting, or the tree of a document turn is taken), "none" (nothing to sum up), "done",
+        "silent" (a turn on signals with nothing to show: only a ``cursor`` record) or "failed". A document turn of a task that can never write runs as an inspection. A turn on a
+        ``post_merge`` batch looks at the main checkout, where the merged work is. ``signal``: the batch the
+        pipeline runs (``lane``, ``signal_keys``, ``signals``)."""
         if mode not in MODE_KINDS:
             raise ValueError(f"unknown mode {mode!r}: one of {', '.join(MODE_KINDS)}")
         st = self._state(project, task)
@@ -833,7 +902,7 @@ class BuddyRunner:
                     ask = {"patrol": {"mode": mode, "focus": focus, "signal": signal}}
                     if mode == "maintain_docs":
                         ask.update(writes=True, must_write=True)
-                if ((signal or {}).get("facts") or {}).get("phase") == "post_merge":
+                if (signal or {}).get("lane") == "post_merge":
                     ask["main_checkout"] = True
                 try:
                     turn = self._turn(project, task, st.cancel, **ask)
@@ -845,10 +914,18 @@ class BuddyRunner:
                 if turn is None:
                     return "busy"
                 extra = {**({"from_seq": since} if since is not None else {}), **({"focus": focus} if focus else {}),
-                         **({"signal_key": signal["signal_key"]} if signal else {})}
-                append_buddy_turn(project, task, {"kind": MODE_KINDS[mode], **extra, **turn})
-                log.info("%s %s:%s cost=$%.5f", mode, project.id, task, turn["cost_usd"])
-                return "done"
+                         **({"signal_keys": signal["signal_keys"]} if signal else {})}
+                outcome = "done"
+                if turn.pop("silent", False) and not (turn.get("finding") or turn["proposals"]
+                                                      or turn.get("doc_edits")):
+                    outcome = "silent"
+                    kept = ("board_seq", "session_id", "cwd", "cost_usd", "session_cost_usd")
+                    append_buddy_turn(project, task, {"kind": "cursor", **{k: turn[k] for k in kept},
+                                                      "signal_keys": signal["signal_keys"]})
+                else:
+                    append_buddy_turn(project, task, {"kind": MODE_KINDS[mode], **extra, **turn})
+                log.info("%s %s:%s %s cost=$%.5f", mode, project.id, task, outcome, turn["cost_usd"])
+                return outcome
         finally:
             st.running = None
             st.lock.release()

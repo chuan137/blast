@@ -4,6 +4,8 @@
 
 配套设计规范：[buddy-pipeline.md](buddy-pipeline.md)。在 [buddy-ui-plan.md](buddy-ui-plan.md)（`t147` 已交付）基础上分三阶段演进，每阶段均可独立通过针对性 `pytest` 与分层边界测试（`tests/test_module_boundaries.py`），最终通过全量回归与多表面联调验收。
 
+> 本文记录当时交付的范围。其中的触发与队列行为已由 [brain-and-cerebellum-plan.md](brain-and-cerebellum-plan.md) Phase A 调整（`milestone` 信号改为 `attention`，按任务合批并冷却，支持沉默回合与按 `issue_key` 合并 finding）；现行规范以 [buddy-pipeline.md](buddy-pipeline.md) 为准。
+
 ---
 
 ## Phase 1：内核级 `cwd` 读写锁、Fail-Closed 文档沙箱与结构化 Finding/Proposal 原语

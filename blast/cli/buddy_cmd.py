@@ -26,8 +26,9 @@ def cmd_buddy_status(args, eng: BlastEngine) -> None:
         rows.append({"task": task, "records": len(buddy._records(project, task)),
                      "gate_seq": state["gate_seq"].get(task), "board_seq": buddy.board_cursor(project, task),
                      "findings": buddy.open_findings(project, task),
-                     "deferred": [d["signal"]["signal_key"] for d in state["deferred"]
-                                  if d["signal"]["task"] == task]})
+                     "deferred": [{"lane": d["lane"], "signal_keys": [x["signal_key"] for x in d["signals"]],
+                                   "attempts": d["attempts"], "next_try_at": d["next_try_at"]}
+                                  for d in state["deferred"] if d["task"] == task]})
     if args.json:
         print(json.dumps({"project": project.id, "tasks": rows}, ensure_ascii=False))
         return
@@ -39,8 +40,8 @@ def cmd_buddy_status(args, eng: BlastEngine) -> None:
               f"board_seq={seen(r['board_seq'])}  findings={len(r['findings'])}  deferred={len(r['deferred'])}")
         for f in r["findings"]:
             print(f"  [{f['severity']}] {f['turn_id']} {f['title']}")
-        for key in r["deferred"]:
-            print(f"  deferred {key}")
+        for d in r["deferred"]:
+            print(f"  deferred {d['lane']}: {', '.join(d['signal_keys'])}")
 
 
 def cmd_buddy_scan(args, eng: BlastEngine) -> None:

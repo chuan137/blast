@@ -2,6 +2,8 @@
 
 **[DONE]**（由 `t147` 完整交付，合并提交 `4002401`；后续后台三阶段巡检流水线与受控文档维护计划见 [buddy-pipeline-plan.md](buddy-pipeline-plan.md)。）
 
+> Phase 2 所述 `BuddyDigestWatcher` 的里程碑自动总结已被后台流水线取代，常规 `REPORT` / `CHECKPOINT` 不再触发回合；现行触发规则见 [buddy-pipeline.md](buddy-pipeline.md) §3.1。
+
 配套设计规范：[buddy-ui.md](buddy-ui.md)。每个阶段均可独立通过 `pytest` 与 Dashboard 端到端校验（`verify-blast` 沙箱）交付。
 
 ---

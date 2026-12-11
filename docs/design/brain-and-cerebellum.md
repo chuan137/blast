@@ -1,16 +1,16 @@
 # 大脑与小脑：Buddy 与 Planner + Workers 的分工
 
-**[TODO]**
+**[PARTIAL]**
 
-实施顺序见 [brain-and-cerebellum-plan.md](brain-and-cerebellum-plan.md)。现行流水线见 [buddy-pipeline.md](buddy-pipeline.md)，主线容器见 [conversation-containers.md](conversation-containers.md)。本文描述目标行为；两份现行文档描述当前代码。
+实施顺序见 [brain-and-cerebellum-plan.md](brain-and-cerebellum-plan.md)。现行流水线见 [buddy-pipeline.md](buddy-pipeline.md)，主线容器见 [conversation-containers.md](conversation-containers.md)。本文描述目标行为；Phase A（§3.1）已实现，Phase B 尚未实现。两份现行文档描述当前代码。
 
-代码依据（行号为当前代码）：[blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/server.py](../../blast/server.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/static/app/lib/conv.js](../../blast/static/app/lib/conv.js) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js)。
+代码依据（行号为 Phase A 实施前的代码）：[blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/server.py](../../blast/server.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/static/app/lib/conv.js](../../blast/static/app/lib/conv.js) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js)。
 
 ---
 
 ## 1. Problem
 
-**[TODO]**
+**[PARTIAL]**
 
 任务 `t153` 的 `buddy.jsonl` 前 22 个后台回合历时 87 分钟，花费 $1.49；整个任务共 28 个回合、$2.16。前 22 回合中 16 个来自 `milestone`，6 个来自 `retry_loop`，同一个 review 失败结论被里程碑巡检和异常巡检先后复述 2–3 遍。根因都在流水线上：
 
@@ -28,7 +28,7 @@
 
 ## 2. Core Model
 
-**[TODO]**
+**[PARTIAL]**
 
 **一句话**：Buddy 是大脑，决定“要不要出声、对人说什么、下一步提什么”；Planner + Workers 是小脑，把已经决定的事按 DAG 做完，常规返工自己消化。
 
@@ -64,7 +64,7 @@
 
 ### 3.1 Phase A：巡检克制
 
-**[TODO]**
+**[DONE]**
 
 #### 触发条件
 
@@ -231,7 +231,7 @@
 
 ## 4. Scenarios
 
-**[TODO]**
+**[PARTIAL]**
 
 1. **正常任务（Phase A）**：explorer、implementer、reviewer 依次一次通过。过程中没有后台回合；`drained_waiting` 时跑一个 `inspect`，若引用的 spec 滞后再跑一个 `maintain_docs`。
 2. **返工（Phase A）**：review 第 1、2 次失败不出声。第 3 次触发 `retry_loop`，记 `issue_key: "retry:impl"`。第 4、5 次发生在 180s 内，合成一个回合，覆盖同一条 finding；`Inbox` 始终只有一行。第 6 次通过时，扫描器写 `resolve`，该行消失；任务里其余项仍在跑，没有额外回合。
@@ -244,7 +244,7 @@
 
 ## 5. Simplifications
 
-**[TODO]**
+**[PARTIAL]**
 
 Phase A 删除：
 
