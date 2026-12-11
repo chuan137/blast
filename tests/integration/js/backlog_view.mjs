@@ -102,11 +102,13 @@ test('a running-enabled task awaiting merge appears only in Needs you', () => {
   const ready = task({ id: 't155', number: 155, run: 'running',
     overview_section: 'waiting', inbox_completion: ['merge'] });
   let opened;
-  ui.renderBacklog(e, { tasks: [ready], page: 'home', onOpen() {},
+  ui.renderBacklog(e, { tasks: [ready], page: 'inbox', onOpen() {},
     inbox: { onOpen(row) { opened = row.target; } } });
   assert.equal(e.querySelector('[data-col="running"] [data-count]').textContent.trim(), '0');
   assert.equal(e.querySelector('[data-col="waiting"] [data-count]').textContent.trim(), '1');
-  e.querySelector('[data-col="waiting"] [data-kind="merge"]').click();
+  const row = e.querySelector('[data-col="waiting"] .bl-attn-row.is-merge');
+  assert.equal(row.querySelector('.bl-reason').textContent, 'Merge');
+  row.click();
   assert.deepEqual(opened, { item: null, tab: 'changes' });
 });
 
@@ -115,9 +117,9 @@ test('Needs you sorts paused tasks and inbox rows together by last activity', ()
   const paused = task({ id: 'p', run: 'paused', events: [{ seq: 2, timestamp: 200 }] });
   const merge = task({ id: 'm', overview_section: 'waiting', inbox_completion: ['merge'],
     turns: [{ entries: [report(100, 'Implemented')] }] });
-  ui.renderBacklog(e, { tasks: [merge, paused], page: 'home', onOpen() {}, inbox: { onOpen() {} } });
+  ui.renderBacklog(e, { tasks: [merge, paused], page: 'inbox', onOpen() {}, inbox: { onOpen() {} } });
   const rows = [...e.querySelectorAll('[data-col="waiting"] .bl-list > div')];
-  assert.deepEqual(rows.map((r) => r.dataset.task || r.dataset.row), ['p', 'm:merge']);
+  assert.deepEqual(rows.map((r) => r.dataset.task), ['p', 'm']);
 });
 
 test('a task that can progress stays in Now with its question inline', () => {
@@ -125,7 +127,7 @@ test('a task that can progress stays in Now with its question inline', () => {
   const working = task({ id: 't155', run: 'running', overview_section: 'running',
     waiting_on_person: ['q'], items: [{ key: 'q', title: 'Pick a name' }] });
   let opened;
-  ui.renderBacklog(e, { tasks: [working], page: 'home', onOpen() {},
+  ui.renderBacklog(e, { tasks: [working], page: 'inbox', onOpen() {},
     inbox: { onOpen(row) { opened = row.target.item; } } });
   e.querySelector('[data-col="running"] [data-kind="ask"]').click();
   assert.equal(opened, 'q');
@@ -144,18 +146,22 @@ test('Needs you says why: a question, a blocked item or a pause; empty, it says 
   assert.match(f.querySelector('[data-col="waiting"]').textContent, /Nothing blocked/);
 });
 
-test('Just finished lists closed tasks newest first, six at most until Show all', async () => {
+test('Just finished lists closed tasks newest first, six more per click', async () => {
   const e = document.createElement('div');
   document.body.appendChild(e);
-  const closed = Array.from({ length: 8 }, (_, i) => task({ id: 'c' + i, number: i, run: 'closed', outcome: 'RESOLVED',
+  const closed = Array.from({ length: 14 }, (_, i) => task({ id: 'c' + i, number: i, run: 'closed', outcome: 'RESOLVED',
     events: [{ timestamp: 1000 + i }] }));
   ui.renderBacklog(e, { tasks: closed, onConfig() {}, onOpen() {} });
   const ids = () => [...e.querySelectorAll('[data-col="done"] [data-task]')].map((x) => x.dataset.task);
-  assert.deepEqual(ids(), ['c7', 'c6', 'c5', 'c4', 'c3', 'c2']);
-  assert.equal(e.querySelector('[data-col="done"] [data-count]').textContent.trim(), '8');
+  assert.deepEqual(ids(), ['c13', 'c12', 'c11', 'c10', 'c9', 'c8']);
+  assert.equal(e.querySelector('[data-col="done"] [data-count]').textContent.trim(), '14');
   e.querySelector('.bl-more').dispatchEvent(event('click'));
   await tick();
-  assert.equal(ids().length, 8);
+  assert.equal(ids().length, 12);
+  e.querySelector('.bl-more').click();
+  await tick();
+  assert.equal(ids().length, 14);
+  assert.equal(e.querySelector('.bl-more'), null);
 });
 
 test('a card shows title, goal, blocker, spend against cap and the newest report title', () => {

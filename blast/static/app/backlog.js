@@ -1,11 +1,11 @@
-// Home shows active work, the inbox, and recent completions. Plan / Design uses the same
+// Inbox shows active work, items that need attention, and recent completions. Plan / Design uses the same
 // task model for the Idea, Design, and Ready columns.
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { BACKLOG_COLUMNS, groupBacklog, backlogCard, canDropOn, moveChange, startChange,
   nowCard, attentionReason, recentDone, doneCard } from './lib/backlog.js';
 import { relTime } from './lib/format.js';
-import { inboxRows, sortInbox } from './lib/inbox.js';
+import { INBOX_KINDS, inboxRows, sortInbox } from './lib/inbox.js';
 import { taskLastActivity } from './lib/board.js';
 import { InboxRow } from './inbox.js';
 
@@ -47,9 +47,9 @@ function NowCard({ task, onOpen }) {
     </div>`;
 }
 
-function AttentionRow({ task, onOpen }) {
+function AttentionRow({ task, reason, onOpen }) {
   const c = backlogCard(task);
-  const r = attentionReason(task) || { kind: 'blocked', label: 'Waiting', detail: '' };
+  const r = reason || { kind: 'blocked', label: 'Waiting', detail: '' };
   return html`
     <div class=${'bl-row bl-attn-row is-' + r.kind} ...${open(task, onOpen)}>
       <span class="bl-reason">${r.label}</span>
@@ -93,7 +93,7 @@ const Head = ({ title, n, children }) => html`
 export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null, page }) {
   const [error, setError] = useState('');
   const [over, setOver] = useState('');
-  const [allDone, setAllDone] = useState(false);
+  const [doneLimit, setDoneLimit] = useState(RECENT);
   const groups = groupBacklog(tasks);
   const done = recentDone(groups.done);
   const byId = {};
@@ -133,22 +133,24 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null, 
         <${Head} title="Needs you" n=${needs} />
         ${needs
           ? html`<div class=${'bl-list' + (asks.length ? ' bl-needs' : '')}>
-              ${waiting.map((r) => r.kind
-                ? html`<${InboxRow} key=${r.key} r=${r} at=${at} onOpen=${inbox.onOpen} ctx=${inbox.ctx} />`
-                : html`<${AttentionRow} key=${r.task.id} task=${r.task} onOpen=${onOpen} />`)}</div>`
+              ${waiting.map((r) => {
+                if (r.kind && r.kind !== 'merge') return html`<${InboxRow} key=${r.key} r=${r} at=${at} onOpen=${inbox.onOpen} ctx=${inbox.ctx} />`;
+                const task = r.taskId ? byId[r.taskId] : r.task;
+                const reason = r.kind ? { kind: r.kind, label: INBOX_KINDS[r.kind].label, detail: r.note } : attentionReason(task);
+                return html`<${AttentionRow} key=${r.key || task.id} task=${task} reason=${reason} onOpen=${r.kind ? () => inbox.onOpen(r) : onOpen} />`;
+              })}</div>`
           : html`<div class="bl-quiet is-ok">✓ Nothing blocked, nothing waiting on you</div>`}
       </section>
 
       <section class="bl-sec bl-recent" data-col="done">
-        <${Head} title="Just finished" n=${done.length}>
-          ${done.length > RECENT ? html`<button type="button" class="text-btn bl-more" onClick=${() => setAllDone(!allDone)}>${allDone ? 'Show less' : 'Show all ' + done.length}</button>` : null}
-        </${Head}>
+        <${Head} title="Just finished" n=${done.length} />
         ${done.length
-          ? html`<div class="bl-list">${(allDone ? done : done.slice(0, RECENT)).map((t) => html`<${DoneRow} key=${t.id} task=${t} onOpen=${onOpen} />`)}</div>`
+          ? html`<div class="bl-list">${done.slice(0, doneLimit).map((t) => html`<${DoneRow} key=${t.id} task=${t} onOpen=${onOpen} />`)}</div>`
           : html`<div class="bl-quiet">Nothing finished yet</div>`}
+        ${doneLimit < done.length ? html`<button type="button" class="text-btn bl-more" onClick=${() => setDoneLimit(n => n + RECENT)}>Load more</button>` : null}
       </section>` : null}
 
-      ${page !== 'home' ? html`<section class="bl-sec bl-plan">
+      ${page !== 'inbox' ? html`<section class="bl-sec bl-plan">
         ${page || phone ? null : html`<header class="bl-sec-head"><h2>Planning</h2><span class="bl-sec-tools bl-hint">Drag a card to change its stage</span></header>`}
         <div class="bl-cols">
           ${plan.map((col) => html`

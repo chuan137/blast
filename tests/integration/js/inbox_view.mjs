@@ -1,4 +1,4 @@
-// "Waiting for you" view in a DOM (jsdom): rows with kind label, title, note, wait; click opens; empty state.
+// Inbox action rows in the board view, including checklist interactions.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -9,6 +9,9 @@ globalThis.document = dom.window.document;
 for (const k of ['Node', 'Element', 'HTMLElement', 'Text', 'MouseEvent', 'Event']) globalThis[k] = dom.window[k];
 await import(process.env.STATIC + '/app/index.js');
 const ui = globalThis.window.blastUI;
+const drawInbox = (container, { tasks, now, onOpen, ctx }) => ui.renderBacklog(container, {
+  tasks, page: 'inbox', onOpen() {}, inbox: { now, onOpen, ctx },
+});
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const task = (over = {}) => ({ id: 't1', number: 1, title: 'T', tags: [], run: 'draft', blocked: [], waiting_on_person: [], items: [], turns: [], ...over });
 
@@ -20,7 +23,7 @@ test('rows show kind, title, note and wait in activity order; a click hands the 
     task({ id: 't1', waiting_on_person: ['q'], items: [{ key: 'q', title: 'Pick', goal: 'Which?', state: 'open', added_at: 100 }],
       events: [{ seq: 2, action: 'TASK_UPDATED', timestamp: 950 }] }),
   ];
-  ui.renderInbox(c, { tasks, now: 1000 + 7200, onOpen: (r) => opened.push(r) });
+  drawInbox(c, { tasks, now: 1000 + 7200, onOpen: (r) => opened.push(r) });
   await tick();
   const rows = [...c.querySelectorAll('[data-row]')];
   assert.deepEqual(rows.map((r) => r.dataset.kind), ['ask', 'blocked']);
@@ -33,14 +36,6 @@ test('rows show kind, title, note and wait in activity order; a click hands the 
   assert.equal(opened[0].kind, 'blocked');
 });
 
-test('with nothing to do the empty state shows', async () => {
-  const c = document.getElementById('c');
-  ui.renderInbox(c, { tasks: [task()], now: 1, onOpen() {} });
-  await tick();
-  assert.ok(c.querySelector('[data-empty]'));
-  assert.equal(c.querySelectorAll('[data-row]').length, 0);
-});
-
 test('a to-do list is ticked and copied from the row, without opening the task', async () => {
   const c = document.getElementById('c');
   const opened = [], checks = [], copied = [];
@@ -49,7 +44,7 @@ test('a to-do list is ticked and copied from the row, without opening the task',
     form: { fields: [todo('a'), todo('b')], values: { a: true } } }] });
   const ctx = { copyText: (t) => copied.push(t),
     checkItem: (key, patch, taskId) => { checks.push([taskId, key, patch]); return Promise.resolve({ ok: true, refreshed: new Promise(() => {}) }); } };
-  ui.renderInbox(c, { tasks: [list('t1'), list('t2')], now: 1, onOpen: (r) => opened.push(r), ctx });
+  drawInbox(c, { tasks: [list('t1'), list('t2')], now: 1, onOpen: (r) => opened.push(r), ctx });
   await tick();
   assert.deepEqual([...c.querySelectorAll('[data-todo]')].map((e) => e.dataset.todo), ['b', 'b'], 'only unticked to-dos, per task');
   const row = c.querySelector('[data-row="t2:ask:h"]');
@@ -69,7 +64,7 @@ test('a second click waits for the first send, so the last click is what is stor
   const tasks = [task({ id: 't9', waiting_on_person: ['h'], items: [{ key: 'h', title: 'Release', role: 'human', state: 'waiting', stored: 'open',
     form: { fields: [box, { ...box, name: 'b' }], values: {} } }] })];
   const ctx = { copyText() {}, checkItem: (key, patch) => { sent.push(patch); return new Promise((done) => answer.push(done)); } };
-  const draw = async () => { ui.renderInbox(c, { tasks, now: 1, onOpen() {}, ctx }); await tick(); };
+  const draw = async () => { drawInbox(c, { tasks, now: 1, onOpen() {}, ctx }); await tick(); };
   const input = () => c.querySelector('input[name="a"]');
   await draw();
   input().click(); await draw();
@@ -81,17 +76,4 @@ test('a second click waits for the first send, so the last click is what is stor
   assert.equal(input().checked, false, 'the first answer does not take back the later click');
   answer[1]({ ok: false, error: 'refused' }); await tick(); await draw();
   assert.match(c.textContent, /refused/);
-});
-
-test('a Buddy row is dismissed in place and is gone once the board no longer has the finding', async () => {
-  const c = document.getElementById('c');
-  const opened = [], settled = [];
-  const finding = { turn_id: 'b1', severity: 'warn', title: 'Doc lags behind', ts: 10 };
-  const ctx = { dismissFinding: (turn, taskId) => { settled.push([turn, taskId]); return Promise.resolve(true); } };
-  const draw = async (findings) => {
-    ui.renderInbox(c, { tasks: [task({ buddy_findings: findings })], now: 100, onOpen: (r) => opened.push(r), ctx });
-    await tick();
-  };
-  await draw([finding]);
-  assert.equal(c.querySelector('[data-kind="buddy"]'), null);
 });

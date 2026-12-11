@@ -876,10 +876,10 @@
        full and its constraints folded. A rule under it sets it apart from the work that follows. */
     .brief { margin-bottom: 16px; user-select: text; }
     .brief.hidden, .brief.is-item-hidden { display: none; }
-    body:is(.view-audit, .view-settings, .view-home, .view-backlog, .view-inbox) #task-brief { display: none; }
-    body:is(.view-home, .view-backlog, .view-inbox) #task-bar-context > :not(#task-title-text),
-    body:is(.view-home, .view-backlog, .view-inbox) #view-menu-wrap { display: none; }
-    /* "Waiting for you" view (app/inbox.js): one row per thing a person must do */
+    body:is(.view-audit, .view-settings, .view-inbox, .view-backlog) #task-brief { display: none; }
+    body:is(.view-inbox, .view-backlog) #task-bar-context > :not(#task-title-text),
+    body:is(.view-inbox, .view-backlog) #view-menu-wrap { display: none; }
+    /* Inbox action rows */
     .ib-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px; margin-bottom: 8px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; cursor: pointer; font-size: 13px; }
     .ib-row:hover { border-color: var(--border-medium); }
     .ib-kind { flex: none; width: 82px; text-align: center; font-size: 11.5px; font-weight: 600; padding: 2px 0; border-radius: 6px; border: 1px solid var(--accent-blue); color: var(--accent-blue); }
@@ -891,8 +891,7 @@
     .ib-num, .ib-wait { color: var(--text-faint); font-variant-numeric: tabular-nums; }
     .ib-note { color: var(--text-faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ib-wait { flex: none; font-size: 12px; }
-    .ib-empty { color: var(--text-faint); font-size: 13px; padding: 12px 0; }
-    /* Home and Plan / Design share the task board styles. */
+    /* Inbox and Plan / Design share the task board styles. */
     .bl-cols { display: grid; grid-template-columns: repeat(3, minmax(200px, 1fr)); gap: 12px; align-items: start; }
     body.view-backlog #center-scroll > :has(> #view-backlog) { max-width: none; padding: 12px 12px 40px; }
     .bl-col { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 10px; padding: 8px; min-height: 120px; }
@@ -957,6 +956,7 @@
     .bl-row { display: grid; align-items: center; gap: 14px; padding: 11px 16px; font-size: 13.5px; cursor: pointer; }
     .bl-row + .bl-row { border-top: 1px solid var(--border-subtle); }
     .bl-row:hover { background: color-mix(in srgb, var(--text-faint) 6%, transparent); }
+    .bl-needs > .ib-row + .bl-row { border-top: 1px solid var(--border-subtle); }
     .bl-row-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text-primary, inherit); }
     .bl-row-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); font-size: 13px; }
     .bl-done-row { grid-template-columns: 18px minmax(0, 5fr) minmax(0, 6fr) 72px 64px; }
@@ -971,6 +971,7 @@
     .bl-attn-row.is-question .bl-reason { color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 12%, transparent); }
     .bl-attn-row.is-blocked .bl-reason { color: var(--accent-pink); background: color-mix(in srgb, var(--accent-pink) 12%, transparent); }
     .bl-attn-row.is-paused .bl-reason { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 14%, transparent); }
+    .bl-attn-row.is-merge .bl-reason { color: var(--accent-purple); background: color-mix(in srgb, var(--accent-purple) 12%, transparent); }
     @media (max-width: 760px) {
       .bl-done-row { grid-template-columns: 18px minmax(0, 1fr) auto; }
       .bl-attn-row { grid-template-columns: 76px minmax(0, 1fr) auto; }
@@ -980,15 +981,15 @@
 
     /* One column (app/lib/layout.js isPhone): the list covers the page, or what it opened does.
        The hidden one is only invisible, so both keep their size and scroll position. */
-    #phone-back-btn, #phone-home, #phone-theme-btn { display: none; }
+    #phone-back-btn, #phone-inbox, #phone-theme-btn { display: none; }
     body.is-phone #left-sidebar { position: absolute; inset: 0; width: 100% !important; margin-left: 0 !important; transition: none; z-index: 30; }
     body.is-phone:not(.phone-list) #left-sidebar, body.is-phone.phone-list #right-inspector, body.is-phone.phone-list main { visibility: hidden; }
     body.is-phone #left-resizer, body.is-phone #right-resizer, body.is-phone #sidebar-open-btn, body.is-phone #sidebar-hide-btn { display: none; }
     body.is-phone #phone-back-btn { display: inline-flex; flex-shrink: 0; }
-    body.is-phone #list-scroll.is-home > #phone-home { display: block; }
-    body.is-phone #list-scroll.is-home > :not(#phone-home) { display: none; }
+    body.is-phone #list-scroll.is-inbox > #phone-inbox { display: block; }
+    body.is-phone #list-scroll.is-inbox > :not(#phone-inbox) { display: none; }
     /* The phone home is the sidebar itself. */
-    body.is-phone #home-btn, body:is(.view-home, .view-backlog, .view-settings) #inspector-open-btn { display: none; }
+    body.is-phone #inbox-btn, body:is(.view-inbox, .view-backlog, .view-settings) #inspector-open-btn { display: none; }
     body.is-phone #backlog-btn { margin-left: auto; }
     body.is-phone #phone-theme-btn { display: inline-flex; }
     body.is-phone .ib-title, body.is-phone .ib-note, body.is-phone .task-row-title { white-space: normal; overflow-wrap: anywhere; }
@@ -1913,10 +1914,10 @@
           <select id="project-select" onchange="selectProject(this)" aria-label="Switch project"></select>
         </label>
         <span id="server-status-pill" class="hidden w-1.5 h-1.5 rounded-full bg-emerald-500" title="Live: updates as agents write"></span>
-        <button id="home-btn" onclick="openBoardPage('HOME')" class="icon-btn" style="margin-left:auto" title="Home" aria-label="Home">
+        <button id="inbox-btn" onclick="openBoardPage('INBOX')" class="icon-btn" style="margin-left:auto" title="Inbox (M)" aria-label="Inbox" aria-keyshortcuts="M">
           <svg viewBox="0 0 24 24"><path d="M4 13l2-7h12l2 7v5H4z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg>
         </button>
-        <button id="backlog-btn" onclick="openBoardPage('BACKLOG')" class="icon-btn" title="Plan / Design (P)" aria-label="Plan / Design" aria-keyshortcuts="P">
+        <button id="backlog-btn" onclick="openBoardPage('BACKLOG')" class="icon-btn" title="Plan / Design" aria-label="Plan / Design">
           <svg viewBox="0 0 24 24"><rect x="4" y="5" width="4.5" height="14" rx="1"/><rect x="10" y="5" width="4.5" height="9" rx="1"/><rect x="16" y="5" width="4" height="12" rx="1"/></svg>
         </button>
         <button id="phone-theme-btn" onclick="toggleTheme()" class="icon-btn" title="Day / night" aria-label="Toggle theme">
@@ -1935,8 +1936,8 @@
       </div>
 
       <div id="list-scroll" class="flex-1 overflow-y-auto px-2 pb-3">
-        <!-- Phones only: the home (app/backlog.js with the inbox in Needs you); a search shows the task list instead -->
-        <div id="phone-home"></div>
+        <!-- Phones only: the Inbox (app/backlog.js); a search shows the task list instead -->
+        <div id="phone-inbox"></div>
         <div class="section-label">
           <span>Tasks <span id="nav-count-tasks" class="count"></span></span>
           <span class="flex items-center gap-2">
@@ -2003,7 +2004,7 @@
             <!-- Phones only: what the top bar has no room for -->
             <div class="phone-only">
               <div class="menu-sep"></div>
-              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleInbox()" aria-keyshortcuts="M"><span>Waiting for you</span><span class="kbd">M</span></button>
+              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openBoardPage('INBOX')" aria-keyshortcuts="M"><span>Inbox</span><span class="kbd">M</span></button>
               <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleRightInspector()"><span>File panel</span></button>
               <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleTheme()"><span>Toggle theme</span></button>
             </div>
@@ -2047,9 +2048,8 @@
           <div id="view-thread"></div>
           <div id="view-timeline" class="hidden"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
-          <div id="view-home" class="hidden"></div>
-          <div id="view-backlog" class="hidden"></div>
           <div id="view-inbox" class="hidden"></div>
+          <div id="view-backlog" class="hidden"></div>
           <section id="view-settings" class="hidden" aria-labelledby="settings-title"></section>
           <div id="view-item" class="hidden"></div>
         </div>
@@ -2381,13 +2381,13 @@
       currentTaskId = tid;
       if (!keepItem) {
         currentItemKey = null;
-        if (['HOME', 'BACKLOG', 'INBOX', 'SETTINGS'].includes(currentViewMode)) {
+        if (['INBOX', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) {
           writeRoute(itemRoute(tid, null));
           switchViewMode('THREAD');
         } else writeRoute(routeFor(tid, null));
       }
       renderTasksList();
-      if (!['HOME', 'BACKLOG', 'INBOX'].includes(currentViewMode)) renderTaskHeader();
+      if (!['INBOX', 'BACKLOG'].includes(currentViewMode)) renderTaskHeader();
       renderActiveView();
       populateInspectorFiles();
       loadChanges();   // the viewed task's Changes total (the Result card's numbers)
@@ -2595,13 +2595,19 @@
     // Switch View Mode (Thread / Timeline / Audit)
     var viewBeforeSettings = 'THREAD';  // where closing the settings page goes back to
     function toggleSettings() { if (currentViewMode === 'SETTINGS') closeSettings(); else switchViewMode('SETTINGS'); }
-    function toggleInbox() { if (currentViewMode === 'INBOX') switchViewMode(viewBeforeSettings || 'THREAD'); else switchViewMode('INBOX'); }
     function boardRoute(mode) {
-      return mode === 'HOME' ? '' : '#' + routeQuery(mode, 'timeline', null);
+      return mode === 'INBOX' ? '' : '#' + routeQuery(mode, 'timeline', null);
     }
 
     function openBoardPage(mode) {
       currentItemKey = null;
+      if (mode === 'INBOX' && isPhoneNow()) {
+        var search = document.getElementById('search-input');
+        if (search.value) {
+          search.value = '';
+          handleSearch();
+        }
+      }
       writeRoute(boardRoute(mode));
       switchViewMode(mode);
     }
@@ -2609,37 +2615,35 @@
 
     function switchViewMode(mode, fromRoute) {
       if (currentItemKey && !fromRoute) leaveItemRoute();
-      var pageModes = ['SETTINGS', 'HOME', 'BACKLOG', 'INBOX'];
+      var pageModes = ['SETTINGS', 'INBOX', 'BACKLOG'];
       if (pageModes.indexOf(mode) >= 0 && pageModes.indexOf(currentViewMode) < 0) viewBeforeSettings = currentViewMode;
       currentViewMode = mode;
       renderTasksList();
       // a reload or a shared URL stays on this page; from the phone's list a page is a step of its own, Back returns
       if (!fromRoute) {
-        if (mode === 'HOME' || mode === 'BACKLOG') writeRoute(boardRoute(mode), true);
+        if (mode === 'INBOX' || mode === 'BACKLOG') writeRoute(boardRoute(mode), true);
         else if (!onPhoneList() && currentTaskId) syncRoute();
         else if (pageModes.includes(mode)) writeRoute('#' + routeQuery(mode, 'timeline', null));
       }
       const settings = mode === 'SETTINGS';
       document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the audit and settings pages have no goal above them
       document.body.classList.toggle('view-settings', settings);
-      document.body.classList.toggle('view-home', mode === 'HOME');
-      document.body.classList.toggle('view-backlog', mode === 'BACKLOG');
       document.body.classList.toggle('view-inbox', mode === 'INBOX');
+      document.body.classList.toggle('view-backlog', mode === 'BACKLOG');
       document.getElementById('backlog-btn').classList.toggle('is-active', mode === 'BACKLOG');
-      document.getElementById('home-btn').classList.toggle('is-active', mode === 'HOME');
+      document.getElementById('inbox-btn').classList.toggle('is-active', mode === 'INBOX');
       document.getElementById('settings-btn').classList.toggle('is-active', settings);
       document.getElementById('task-bar-context').classList.toggle('hidden', settings);
-      if (mode === 'HOME' || mode === 'BACKLOG') {
-        var title = mode === 'HOME' ? 'Home' : 'Plan / Design';
+      if (mode === 'INBOX' || mode === 'BACKLOG') {
+        var title = mode === 'INBOX' ? 'Inbox' : 'Plan / Design';
         var heading = document.getElementById('task-title-text');
         heading.textContent = title;
         heading.title = title;
         document.title = title + ' · BLAST';
       }
-      if (mode === 'INBOX') document.getElementById('task-title-text').textContent = 'Waiting for you';
       if (pageModes.indexOf(mode) < 0 && currentTaskId) renderTaskHeader();
       document.getElementById('settings-title').classList.toggle('hidden', !settings);
-      ['thread', 'timeline', 'audit', 'settings', 'home', 'backlog', 'inbox'].forEach(function(m) {
+      ['thread', 'timeline', 'audit', 'settings', 'inbox', 'backlog'].forEach(function(m) {
         const on = m.toUpperCase() === mode;
         const btn = document.getElementById('mode-btn-' + m);  // the settings page has no entry in the view menu
         if (btn) btn.classList.toggle('is-active', on);
@@ -2748,9 +2752,8 @@
       else if (currentViewMode === 'TIMELINE') renderTimeline();
       else if (currentViewMode === 'AUDIT') renderAudit();
       else if (currentViewMode === 'SETTINGS') renderSettings();
-      else if (currentViewMode === 'HOME') renderHome(document.getElementById('view-home'));
+      else if (currentViewMode === 'INBOX') renderInbox(document.getElementById('view-inbox'));
       else if (currentViewMode === 'BACKLOG') renderBacklog();
-      else if (currentViewMode === 'INBOX') renderInbox();
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (inspectedItemKey && (!task || !itemByKey(task, inspectedItemKey))) setInspectedItem(null);
       renderRightPanel(task, inspectedItemKey, null);
@@ -2812,7 +2815,7 @@
     // A form card's Drop ("not now"): the item is dropped with the person's reason; the planner that yielded it stops and waits
     function dropItem(key, reason) { return itemComposerAction(currentTaskId, key, 'drop', reason); }
 
-    // What a to-do row calls back into (the inbox view, and the phone list's "Waiting for you")
+    // Actions shared by desktop and phone Inbox rows
     var INBOX_CTX = { checkItem: checkItem, copyText: function(t) { copyText(t); } };
 
     var STREAM_CTX = {
@@ -3377,7 +3380,7 @@
     function readRouteView() {
       var v = parseRouteView(window.location.hash);
       readRouteTab(v);
-      if (!window.location.hash && !isPhoneNow()) return 'HOME';
+      if (!window.location.hash && !isPhoneNow()) return 'INBOX';
       return v.view === 'settings' ? 'SETTINGS' : v.view === 'backlog' ? 'BACKLOG' : v.view === 'inbox' ? 'INBOX' : v.view === 'audit' ? 'AUDIT' : v.view === 'timeline' ? 'TIMELINE' : 'THREAD';
     }
 
@@ -3490,19 +3493,19 @@
       writeRoute(h);
     }
 
-    // A search replaces the phone home with the task list.
-    function renderPhoneHome() {
-      var box = document.getElementById('phone-home'), scroller = document.getElementById('list-scroll');
+    // A search replaces the phone inbox with the task list.
+    function renderPhoneInbox() {
+      var box = document.getElementById('phone-inbox'), scroller = document.getElementById('list-scroll');
       var on = isPhoneNow() && !(document.getElementById('search-input').value || '').trim();
-      scroller.classList.toggle('is-home', on);
+      scroller.classList.toggle('is-inbox', on);
       if (!on) { window.blastUI.clear(box); return; }
-      renderHome(box);
+      renderInbox(box);
     }
 
-    function renderHome(box) {
+    function renderInbox(box) {
       window.blastUI.renderBacklog(box, {
         tasks: TASKS_DATA,
-        page: 'home',
+        page: 'inbox',
         phone: isPhoneNow(),
         inbox: { now: Date.now() / 1000, ctx: INBOX_CTX, onOpen: openInboxRow },
         onConfig: saveTaskConfig,
@@ -4164,16 +4167,6 @@
       });
     }
 
-    // "Waiting for you": what needs a person across all tasks; a click opens the task at the card to act on
-    function renderInbox() {
-      window.blastUI.renderInbox(document.getElementById('view-inbox'), {
-        tasks: TASKS_DATA,
-        now: Date.now() / 1000,
-        ctx: INBOX_CTX,
-        onOpen: openInboxRow,
-      });
-    }
-
     function openInboxRow(row) {
       selectTask(row.taskId);
       switchViewMode('THREAD');
@@ -4581,7 +4574,7 @@
     function renderInspectorLayout() {
       const inspector = document.getElementById('right-inspector');
       const resizer = document.getElementById('right-resizer');
-      const showPanel = rightInspectorOpen && !['HOME', 'BACKLOG', 'SETTINGS'].includes(currentViewMode);
+      const showPanel = rightInspectorOpen && !['INBOX', 'BACKLOG', 'SETTINGS'].includes(currentViewMode);
       inspector.classList.toggle('hidden', !showPanel);
       inspector.classList.toggle('is-overlay', showPanel && inspectorOverlay);
       if (resizer) resizer.classList.toggle('hidden', !showPanel || inspectorOverlay);
@@ -4620,7 +4613,7 @@
       syncPhonePage();
       fitVisibleHeight();
       layoutPanels('resize');
-      renderPhoneHome();
+      renderPhoneInbox();
       if (previousPhone !== null && wasPhone !== previousPhone && !window.location.hash) {
         var mode = readRouteView();
         if (mode !== currentViewMode) switchViewMode(mode);
@@ -4663,7 +4656,7 @@
 
     function handleSearch() {
       renderTasksList();
-      renderPhoneHome();
+      renderPhoneInbox();
       renderFilesList();
     }
 
@@ -5009,9 +5002,9 @@
       tabsTaskId = null;
       tabsClosedForTask = null;
       renderTasksList();
-      renderPhoneHome();
+      renderPhoneInbox();
       renderFilesList();
-      if (!['HOME', 'BACKLOG', 'INBOX'].includes(currentViewMode)) renderTaskHeader();
+      if (!['INBOX', 'BACKLOG'].includes(currentViewMode)) renderTaskHeader();
       renderActiveView();
       populateInspectorFiles();
       loadLiveState();
@@ -5040,17 +5033,17 @@
               else seedPhoneHistory();
             }
             // a step's URL was already replaced by its root's, query and all
-            if (currentTaskId && !['HOME', 'BACKLOG'].includes(bootViewMode) && !(route && currentItemKey && route.item !== currentItemKey)) writeRoute(routeFor(currentTaskId, currentItemKey), true);  // an unknown or missing task: the URL names the one shown
+            if (currentTaskId && !['INBOX', 'BACKLOG'].includes(bootViewMode) && !(route && currentItemKey && route.item !== currentItemKey)) writeRoute(routeFor(currentTaskId, currentItemKey), true);  // an unknown or missing task: the URL names the one shown
           } else if (!onPhoneList() && !TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
             currentTaskId = topTaskId() || defaultTaskId();
           }
           FILES_DATA = data.files || {};
           renderTasksList();
-          renderPhoneHome();
+          renderPhoneInbox();
           renderFilesList();
           if (firstLoad && bootViewMode !== 'THREAD' && !currentItemKey) switchViewMode(bootViewMode);
           else {
-            if (!['HOME', 'BACKLOG', 'INBOX'].includes(currentViewMode)) renderTaskHeader();
+            if (!['INBOX', 'BACKLOG'].includes(currentViewMode)) renderTaskHeader();
             renderActiveView();
           }
           loadBuddyThread();
@@ -5114,19 +5107,18 @@
                stepStreamSelection(e.key === 'j' ? 1 : -1)) e.preventDefault();
       else if (onMainThread() && (e.key === 'Enter' || e.key === 'ArrowRight') && !e.target.closest('button, a, [role="button"]') && openSelectedStreamItem()) e.preventDefault();
       else if (e.key === '[') toggleLeftSidebar();
-      else if (e.key === ']' && !['HOME', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) toggleRightInspector();
+      else if (e.key === ']' && !['INBOX', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) toggleRightInspector();
       else if (e.key === 't' || e.key === 'T') toggleTheme();
       else if (e.key === '1') switchViewMode('THREAD');
       else if (e.key === '2') switchViewMode('TIMELINE');
       else if (e.key === '3') switchViewMode('AUDIT');
-      else if (['m', 'M', 'p', 'P', 'l', 'L'].includes(e.key) &&
+      else if (['m', 'M', 'l', 'L'].includes(e.key) &&
                !e.ctrlKey && !e.metaKey && !e.altKey &&
                !e.repeat && !e.isComposing && !overlayOpen() &&
                !e.target.closest('select, [contenteditable]:not([contenteditable="false"])')) {
         e.preventDefault();
-        if (e.key.toLowerCase() === 'm') toggleInbox();
-        else if (e.key.toLowerCase() === 'l') toggleShowLogic();
-        else openBoardPage('BACKLOG');
+        if (e.key.toLowerCase() === 'm') openBoardPage('INBOX');
+        else toggleShowLogic();
       }
     });
 

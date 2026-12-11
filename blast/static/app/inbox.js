@@ -1,11 +1,9 @@
-// "Waiting for you" view: one row per thing a person must do.
-// Props: { tasks, now (seconds), onOpen(row), ctx }. A row click opens its task at the card to act on; a to-do
-// row also ticks its to-dos in place: ctx.checkItem(itemKey, patch, taskId), ctx.copyText(text).
+// Inbox action rows open the relevant task or let someone tick a checklist in place.
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { ticks } from './store.js';
 import { applyCheck, Commands } from './question-card.js';
-import { INBOX_KINDS, collectInbox, waitLabel } from './lib/inbox.js';
+import { INBOX_KINDS, waitLabel } from './lib/inbox.js';
 
 function Todos({ r, ctx }) {
   const [refused, setRefused] = useState('');
@@ -28,7 +26,7 @@ function Todos({ r, ctx }) {
   </div>`;
 }
 
-// One row: what waits, on which task, for how long. Also drawn by the phone home's "Needs you" (backlog.js).
+// One row: what waits, on which task, for how long.
 export function InboxRow({ r, at, onOpen, ctx }) {
   return html`
     <div class="ib-row" data-row=${r.key} data-kind=${r.kind} role="button" tabIndex="0"
@@ -40,15 +38,5 @@ export function InboxRow({ r, at, onOpen, ctx }) {
         ${r.todos ? html`<${Todos} r=${r} ctx=${ctx} />` : null}
       </span>
       <span class="ib-wait" data-wait>${waitLabel(r.since, at)}</span>
-    </div>`;
-}
-
-export function Inbox({ tasks, now, onOpen, ctx }) {
-  const rows = collectInbox(tasks);
-  const at = now || Date.now() / 1000;
-  return html`
-    <div class="ib">
-      ${rows.length ? null : html`<div class="ib-empty" data-empty>Nothing waits for you</div>`}
-      ${rows.map((r) => html`<${InboxRow} key=${r.key} r=${r} at=${at} onOpen=${onOpen} ctx=${ctx} />`)}
     </div>`;
 }

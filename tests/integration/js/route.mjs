@@ -58,36 +58,47 @@ w = await open('#nope');
 assert.equal(w.eval('currentTaskId'), top, 'unknown task: the first one');
 assert.equal(w.location.hash, '#' + top);
 
-// Home is the bare desktop URL. Planning has its own reloadable route.
+// Inbox is the bare desktop URL. Planning has its own reloadable route.
 w = await open('');
 const columns = view => [...w.document.querySelectorAll(`#${view} [data-col]`)].map(el => el.dataset.col);
+const shortcut = key => w.document.body.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles: true }));
 assert.equal(w.location.hash, '');
-assert.equal(w.eval('currentViewMode'), 'HOME');
-assert.deepEqual(columns('view-home'), ['running', 'waiting', 'done']);
+assert.equal(w.eval('currentViewMode'), 'INBOX');
+assert.deepEqual(columns('view-inbox'), ['running', 'waiting', 'done']);
 w.document.getElementById('backlog-btn').click();
 assert.equal(w.location.hash, '#?view=backlog');
 assert.deepEqual(columns('view-backlog'), ['idea', 'design', 'ready']);
 w = await open(w.location.hash);
 assert.equal(w.eval('currentViewMode'), 'BACKLOG');
-w.document.getElementById('home-btn').click();
+shortcut('m');
+assert.equal(w.eval('currentViewMode'), 'INBOX');
 w.selectTask(pick); await settle();
-assert.equal(w.location.hash, '#' + pick, 'selecting a task from Home opens its thread');
+assert.equal(w.location.hash, '#' + pick, 'selecting a task from Inbox opens its thread');
 w.history.back(); await new Promise(r => setTimeout(r, 50)); await settle();
-assert.equal(w.eval('currentViewMode'), 'HOME', 'Back returns to Home');
+assert.equal(w.eval('currentViewMode'), 'INBOX', 'Back returns to Inbox');
 w.history.forward(); await new Promise(r => setTimeout(r, 50)); await settle();
 assert.equal(w.eval('currentViewMode'), 'THREAD');
 assert.equal(w.eval('currentTaskId'), pick, 'Forward selects the task again');
+shortcut('p');
+assert.equal(w.eval('currentViewMode'), 'THREAD', 'p no longer opens Plan / Design');
+w = await open('#?view=inbox');
+assert.equal(w.eval('currentViewMode'), 'INBOX', 'old Inbox links open the board');
 w.location.hash = '#' + withItems.id + '/' + it; await settle();
 assert.equal(w.eval('currentTaskId'), withItems.id, 'a hash change selects the task');
 assert.equal(w.eval('currentItemKey'), it);
-// The phone list uses the same home sections and Back returns there from Plan / Design.
+// The phone list uses the same Inbox sections and Back returns there from Plan / Design.
 w = await open('', 390);
-assert.deepEqual(columns('phone-home'), ['running', 'waiting', 'done']);
+assert.deepEqual(columns('phone-inbox'), ['running', 'waiting', 'done']);
 w.document.getElementById('backlog-btn').click();
 assert.deepEqual(columns('view-backlog'), ['ready', 'design', 'idea']);
 w.phoneBack(); await new Promise(r => setTimeout(r, 50)); await settle();
 assert.equal(w.location.hash, '');
 assert.ok(w.document.body.classList.contains('phone-list'));
+const search = w.document.getElementById('search-input');
+search.value = 'query';
+w.handleSearch();
+shortcut('m');
+assert.deepEqual(columns('phone-inbox'), ['running', 'waiting', 'done'], 'm returns from phone search to Inbox');
 
 // Timeline selection inspects a main-view item without changing its route; subviews still switch threads.
 w = await open('#' + withItems.id);

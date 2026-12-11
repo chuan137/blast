@@ -1,4 +1,4 @@
-"""The "Waiting for you" view: the pure collect/sort rules (lib/inbox.js) run under Node,
+"""The Inbox action rows: the pure collect/sort rules (lib/inbox.js) run under Node,
 the view runs in jsdom (needs `npm install` in tests/integration/js; without it that test skips)."""
 import os
 import re
@@ -34,7 +34,7 @@ def test_inbox_rules_collect_four_kinds_and_sort_by_activity():
     _run("inbox_model.mjs")
 
 
-def test_inbox_view_draws_rows_and_empty_state():
+def test_inbox_action_rows_open_tasks_and_update_checklists():
     if not (JS / "node_modules" / "jsdom").exists():
         pytest.skip("jsdom is not installed: run `npm install` in tests/integration/js")
     _run("inbox_view.mjs")

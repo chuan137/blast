@@ -13,7 +13,7 @@ await import(STATIC + '/app/index.js');
 const blastUI = globalThis.window.blastUI;
 const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).pop();
 const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
-const dom = new JSDOM(body, { url: BASE + '/?project=p', runScripts: 'dangerously', pretendToBeVisual: true,
+const dom = new JSDOM(body, { url: BASE + '/?project=p' + (STEP === 'phone' ? '' : '#t1'), runScripts: 'dangerously', pretendToBeVisual: true,
   beforeParse(w) {
     globalThis.window = w; globalThis.document = w.document;
     if (STEP === 'phone') Object.defineProperty(w, 'innerWidth', { value: 390 });
@@ -33,7 +33,7 @@ const $ = (s) => w.document.querySelector(s), $$ = (s) => [...w.document.querySe
 const ticked = () => $$('#view-thread .qc-check input').filter((i) => i.checked).map((i) => i.name);
 const left = () => $$('#view-inbox [data-todo]').map((e) => e.dataset.todo);
 
-await until('the page booted', () => typeof w.switchViewMode === 'function' && $$(STEP === 'phone' ? '#phone-home *' : '#view-thread *').length > 0);
+await until('the page booted', () => typeof w.switchViewMode === 'function' && $$(STEP === 'phone' ? '#phone-inbox *' : '#view-thread *').length > 0);
 for (const k of Object.getOwnPropertyNames(w)) if (!(k in globalThis) && ['function', 'object'].includes(typeof w[k])) globalThis[k] = w[k];
 if (STEP === 'tick' || STEP === 'finish') await until('the main-thread to-dos', () => !!$('#view-thread [data-progress]'));
 
@@ -56,8 +56,8 @@ if (STEP === 'tick') {
   await until('the answer in the stream', () => /STUB-ANSWER/.test($('#view-thread').textContent));
   assert.match($('#view-thread').textContent, /what is left\?/);
 } else if (STEP === 'phone') {
-  const row = '#phone-home [data-col="waiting"] [data-kind="buddy"]';
-  await until('phone home loaded', () => !!$('#phone-home [data-col]'));
+  const row = '#phone-inbox [data-col="waiting"] [data-kind="buddy"]';
+  await until('phone home loaded', () => !!$('#phone-inbox [data-col]'));
   assert.equal($(row), null);
 } else if (STEP === 'dispatch') {
   await until('the proposal in the stream', () => !!$('#view-thread [data-act="dispatch"]'));
@@ -66,7 +66,7 @@ if (STEP === 'tick') {
 } else if (STEP === 'finding') {
   const row = '#view-inbox [data-kind="buddy"]';
   w.switchViewMode('INBOX');
-  await until('inbox loaded', () => !!$('#view-inbox .ib'));
+  await until('inbox loaded', () => !!$('#view-inbox [data-col]'));
   assert.equal($(row), null);
   assert.equal($('#view-thread [data-finding]'), null);
 } else {

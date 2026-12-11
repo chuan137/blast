@@ -73,11 +73,11 @@ await click($('#view-thread input[name="a"]'));
 assert.deepEqual(posts.pop(), ['/api/items/check', { project: 'demo', author: 'human', task: 't1', item: 'todos', form: { a: true } }]);
 assert.equal($('#view-thread [data-progress]').textContent, '1/3');
 
-// The Home inbox ticks the same list in place.
-await click($('#home-btn'));
-await click($('#view-home .bl-attn .ib-todo input[name="b"]'));
+// The Inbox inbox ticks the same list in place.
+await click($('#inbox-btn'));
+await click($('#view-inbox .ib-todo input[name="b"]'));
 assert.deepEqual(posts.pop()[1].form, { b: true });
-assert.deepEqual($$('#view-home .bl-attn [data-todo]').map((e) => e.dataset.todo), ['c']);
+assert.deepEqual($$('#view-inbox [data-todo]').map((e) => e.dataset.todo), ['c']);
 w.selectTask('t1'); await settle();
 
 // ? tags the dock; Enter-style Ask goes to Buddy about that item, never to the planner
@@ -106,9 +106,9 @@ await resize(390);
 assert.ok(w.document.body.classList.contains('is-phone'));
 w.phoneUp(); await settle(); await settle();
 assert.ok(w.document.body.classList.contains('phone-list'));
-await click($('#phone-home .ib-todo input[name="c"]'));
+await click($('#phone-inbox .ib-todo input[name="c"]'));
 assert.deepEqual(posts.pop()[1].form, { c: true });
-await click($('#phone-home .ib-row'));
+await click($('#phone-inbox .ib-row'));
 assert.ok(!w.document.body.classList.contains('phone-list'));
 assert.ok($('#view-thread [data-progress]'));
 assert.ok($('#item-dock textarea'));
