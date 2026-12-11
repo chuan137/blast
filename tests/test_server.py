@@ -518,7 +518,7 @@ def test_api_items_report_accepts_declined_on_multi_question_human_card(tmp_path
     assert code == 200, res
     state = json.loads(embeddings._DIRECT.open(srv.url + "/api/state?project=p", timeout=5).read())
     ask_it = next(i for i in state["tasks"][0]["items"] if i["key"] == "ask-multi")
-    assert ask_it["state"] == "done" and ask_it.get("declined") is True and ask_it["form"]["values"] == {}
+    assert ask_it["state"] == "done" and ask_it.get("declined") is True and ask_it["output_form"]["values"] == {}
 
 
 def _get(srv, path):

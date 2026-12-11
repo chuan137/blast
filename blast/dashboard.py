@@ -14,7 +14,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .core import compact_record, entry_text, iter_board_records, summary_of, summary_points, summary_title, validate_summary, write_locked
+from .core import compact_record, entry_text, iter_board_records, summary_of, validate_summary, write_locked
 from .core.common import (
     EVENT,
     ITEM_UPDATED,
@@ -51,6 +51,8 @@ from .core.items import (
     consecutive_auto_wakes,
     idle,
     item_schema,
+    project_forms,
+    project_output,
     items_of,
     stored_state,
     waits_how,
@@ -288,16 +290,13 @@ def fold_blackboard(project: Project, only: str | None = None) -> Tuple[List[Dic
     return tasks_list, referenced_files
 
 
-def _form_view(it: Any, fit: Dict[str, Any], templates: Optional[Mapping[str, Any]] = None) -> Optional[Dict[str, Any]]:
-    """The item's form for the card (docs/design/work-item-forms.md §4): its schema (``fields``, each as
-    ``Field.to_dict``) and the latest REPORT's ``values``; None for an item without a form."""
+def _form_view(it: Any, fit: Dict[str, Any], templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """The same resolved input and output definitions used in item_work."""
     try:
         schema = item_schema(it, templates)
     except ValueError:
-        return None
-    if schema is None:
-        return None
-    return {"fields": [f.to_dict() for f in schema], "values": dict(fit.get("form_values") or {})}
+        schema = None
+    return {"has_form": schema is not None, **project_forms(schema or (), fit.get("form_values"))}
 
 
 def work_item_counts(items: List[Dict[str, Any]], director_roles: Optional[Sequence[str]] = None) -> Dict[str, int]:
@@ -313,8 +312,8 @@ def _core_result(item: Mapping[str, Any],
                  stored: Mapping[str, Mapping[str, Any]]) -> Optional[Tuple[Any, Optional[Dict[str, Any]]]]:
     """``(value, field meta)`` of the step's result, or None when it has none: the first filled ``core``
     field of its form; without a form (legacy records) the ``verdict`` value, with no meta."""
-    form = item.get("form")
-    if form is None:
+    form = item["output_form"]
+    if not form["fields"]:
         value = (stored.get(item["key"], {}).get("form_values") or {}).get("verdict")
         return (value, None) if value else None
     for name, value in core_values(form["fields"], form["values"]).items():
@@ -418,21 +417,26 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         state = with_runs.state(key)
         person = plain.on_person(key)
         rec = last.get(("REPORT", key)) if state == "done" else last.get(("BLOCKED", key)) if state == "blocked" else None
-        text = summary_title((rec or {}).get("summary"))
-        points = summary_points((rec or {}).get("summary"))
+        output = project_output(rec, git.get(key), bool(fit.get("declined")))
+        # Keep the existing web client readable until the shared components ship.
+        io = _form_view(it, fit, templates)
+        legacy = {"fields": io["input_form"]["fields"] + io["output_form"]["fields"],
+                  "values": dict(fit.get("form_values") or {})} if io["has_form"] else None
         out.append({"key": key, "title": it.title, "goal": it.input_prompt, "constraints": [],
+                    "form": legacy, "headline": it.title, "input_prompt": it.input_prompt,
+                    "output": output, **io,
                     "refs": [dict(r) for r in it.refs], **({"why": dict(it.why)} if it.why else {}),
                     "role": it.role, "model": it.model, "after": list(it.after),
                     "group": it.group, "final": it.final, "added_at": added.get(key), "added_by": added_by.get(key), "by": it.by, "under": it.under,
                     "state": state,
                     "waits_for": "answer" if person else None,  # only a ``human`` item waits for a person
-                    "result": text or None, "result_points": points,
+                    "result": output["title"], "result_points": output["points"],
                     "attempts": int(fit.get("attempts") or 0), "turns": int(fit.get("turns") or 0),
                     "cost_usd": float(fit.get("cost_usd") or 0.0),
                     "resolved": fit.get("resolved"), **({"declined": True} if fit.get("declined") else {}),
                     "parent": it.parent, "next": it.next, "next_chosen": fit.get("next_chosen"),
                     "yields": int(fit.get("yields") or 0), "stored": stored_state(fit),
-                    "template": it.template, "form": _form_view(it, fit, templates),
+                    "template": it.template,
                     "git": git.get(key)})
     _roll_up_threads(out, entries, stored)
     hold = next((r for r in reversed(entries)

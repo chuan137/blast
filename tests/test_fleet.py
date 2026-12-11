@@ -625,7 +625,7 @@ def test_end_to_end_custom_role_hook_halt_and_dashboard(tmp_path):
     t_view = tasks[0]
     assert "security-auditor" in t_view["model_roles"]
     comp_view = next(i for i in t_view["items"] if i["key"] == "comp")
-    assert comp_view["form"]["values"]["risk"] == "critical"
+    assert comp_view["output_form"]["values"]["risk"] == "critical"
 
     # Deleting the custom fleet later must NOT crash historical board replay!
     import shutil

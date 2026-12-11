@@ -544,8 +544,8 @@ def test_state_exposes_items_and_idle(server, home):
     with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
         f.writelines(json.dumps(r) + "\n" for r in records)
     t = task(server)
-    assert [(i["key"], i["state"], i["result"], i["goal"], i["constraints"], i["refs"]) for i in t["items"]] == [
-        ("a", "blocked", "dead end", "Do a\n\nmap repo\n\n- report path", [], [{"type": "task", "value": "t9", "relation": "follow-up"}])]
+    assert [(i["key"], i["state"], i["result"], i["input_prompt"], i["refs"]) for i in t["items"]] == [
+        ("a", "blocked", "dead end", "Do a\n\nmap repo\n\n- report path", [{"type": "task", "value": "t9", "relation": "follow-up"}])]
     assert "payload" not in t["items"][0] and "why" not in t["items"][0]
     assert "kind" not in t and t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []
     assert t["blocked"] == ["a"] and t["items"][0]["result_points"] == []  # a blocked item waits for a retry or a drop
@@ -1060,8 +1060,8 @@ def test_items_view_carries_parent_next_form_yields_and_the_stored_state(tmp_pat
     pick = items["pick"]
     assert (pick["parent"], pick["next"], pick["yields"], pick["stored"]) == ("box", "done", 0, "open")
     assert items["box"]["parent"] is None
-    names = [f["name"] for f in pick["form"]["fields"]]
-    assert names == [] and pick["form"]["values"] == {} and pick["title"] == "Which port?" and pick["goal"] == "Which port?"
+    names = [f["name"] for f in pick["output_form"]["fields"]]
+    assert names == [] and pick["output_form"]["values"] == {} and pick["headline"] == "Which port?" and pick["input_prompt"] == "Which port?"
 
 
 def test_item_report_submits_a_person_form_and_refuses_a_bad_one(tmp_path, start_server):
@@ -1075,7 +1075,7 @@ def test_item_report_submits_a_person_form_and_refuses_a_bad_one(tmp_path, start
     assert (rec["action"], rec["item"], rec["summary"]) == ("REPORT", "pick", {"title": "Use 8080.", "points": []})
     code, state = call(srv, "GET", "/api/state")
     pick = next(i for i in state["tasks"][0]["items"] if i["key"] == "pick")
-    assert pick["state"] == "done" and pick["form"]["values"] == {} and pick["result"] == "Use 8080."
+    assert pick["state"] == "done" and pick["output_form"]["values"] == {} and pick["result"] == "Use 8080."
     assert _act(srv, "report", item="pick", summary="again")[0] == 409
 
 
@@ -1419,3 +1419,23 @@ def test_second_merge_replaces_the_recorded_merge(git_project):
     assert tot["commit"] == rec2["commit"] and "c2.txt" in {f["path"] for f in tot["files"]}
     assert eng.record_merge("t1", rec2["commit"]) is None  # same commit: no new record
     assert len([e for e in _board(srv) if (e.get("changes") or {}).get("merge")]) == 2
+
+
+def test_item_projection_is_identical_for_old_and_new_human_cards():
+    from blast.dashboard import items_view
+    context = {"name": "topic", "fill": "input", "value": "cache"}
+    answer = {"name": "title", "type": "text", "fill": "input", "locked": False}
+    legacy = item(1, "q", role="human", goal="Choose", form={"fields": [context, answer]})
+    current = {k: v for k, v in legacy.items() if k not in ("title", "goal", "form")}
+    current.update(input_prompt="Do q\n\nChoose", input_form={"fields": [{"name": "topic"}], "values": {"topic": "cache"}},
+                   output_form={"fields": [{"name": "title", "type": "text"}]})
+    report = msg(2, "REPORT", item="q", summary={"title": "Selected", "points": ["A"]},
+                 form={"topic": "cache", "title": "Chosen name"})
+    def view(record):
+        return items_view(with_patches([record, report]), {})["items"][0]
+
+    projected = view(current)
+    assert projected == view(legacy)
+    assert projected["input_form"]["values"] == {"topic": "cache"}
+    assert projected["output_form"]["values"] == {"title": "Chosen name"}
+    assert projected["output"]["title"] == "Selected" and projected["output"]["points"] == ["A"]

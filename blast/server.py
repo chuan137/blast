@@ -617,7 +617,7 @@ class _Handler(BaseHTTPRequestHandler):
         if t is None:
             raise HTTPError(404, f"unknown task {ident!r}")
         directors = set(t.get("director_roles") or DIRECTORS)
-        items = [{"item": i["key"], "title": i["title"], "files": len(g.get("files") or []),
+        items = [{"item": i["key"], "title": i["headline"], "files": len(g.get("files") or []),
                   "added": g.get("added", 0), "deleted": g.get("deleted", 0), "diff_ref": g.get("diff_ref"),
                   "shared": bool(g.get("shared")), "stat": g.get("stat")}
                  for i in t.get("items") or [] for g in [i.get("git") or {}]

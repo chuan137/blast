@@ -249,9 +249,9 @@ def test_http_todos_and_check(tmp_path, start_server):
     assert code == 200 and res["key"] == "human-todos", res
     code, res = call("/api/items/check", {**base, "item": "human-todos", "form": {"a": True}})
     assert code == 200 and res["settled"] is False and res["form_values"] == {"a": True}, res
-    assert served()["state"] == "waiting" and served()["form"]["values"] == {"a": True}
+    assert served()["state"] == "waiting" and served()["output_form"]["values"] == {"a": True}
     call("/api/tasks/todos", {**base, "todos": [{"id": "c", "text": "three"}]})
-    assert [f["name"] for f in served()["form"]["fields"]] == ["a", "b", "c"]
+    assert [f["name"] for f in served()["output_form"]["fields"]] == ["a", "b", "c"]
     assert call("/api/items/check", {**base, "item": "human-todos", "form": {"zz": True}})[0] == 409
     assert call("/api/items/check", {**base, "item": "human-todos"})[0] == 400
     assert call("/api/tasks/todos", base)[0] == 400
