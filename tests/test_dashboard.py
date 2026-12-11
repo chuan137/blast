@@ -1305,6 +1305,19 @@ def test_ui_start_of_empty_draft_runs_it_and_writes_no_start_wake(server, home):
     assert "WAKE" not in (home / "tasks" / "t1" / "board.jsonl").read_text()  # on_idle wakes the directed task
 
 
+@pytest.mark.parametrize("wakes,stopped", [(1, False), (10, True)], ids=["a-wake-is-due", "woken-too-often"])
+def test_items_view_says_when_no_wake_will_come(wakes, stopped):
+    """A conversation waiting for the director must end once the harness will not wake it again."""
+    from blast.dashboard import items_view
+    records = [item(1, "planner", role="planner"), item(2, "impl", role="implementer"),
+               *[msg(10 + n, "WAKE", item="planner", why={"basis_id": f"x{n}"}) for n in range(wakes)],
+               event(1, "AGENT_STARTED", role="implementer", item="impl", pid=1, session_id="s", model="m"),
+               msg(50, "REPORT", item="impl", summary={"title": "built", "points": []}),
+               event(2, "AGENT_FINISHED", started="t1#1", outcome="ok", cost_usd=0.1)]
+    view = items_view(with_patches(records), {"director": None}, "running")
+    assert view["wakes_stopped"] is stopped
+
+
 def test_items_view_rolls_up_a_thread_roots_diff_and_terminal_verdict():
     """branch-routing-and-waterfall.md §3.3A: a role-less root carries its thread's diff stats and the
     verdict of its latest done step; its own ``git`` stays empty so task totals count each step once."""

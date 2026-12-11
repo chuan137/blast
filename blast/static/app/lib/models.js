@@ -58,9 +58,12 @@ export function planNext(task) {
   return '';
 }
 
-// The end of the stream, when no agent is running: what the open task waits for.
-export function renderPlanTail(task) {
-  if (activePlanRuns(task).length || !isOpen(task)) return '';
+// The end of the stream: who is working, else what the open task waits for. `inConv`: the runs
+// (`item:started_at`) whose activity a conversation already shows.
+export function renderPlanTail(task, inConv) {
+  const runs = activePlanRuns(task);
+  if (runs.length) return workingRow(runs.map(function(x) { return x.run; }), directorActivity(task, inConv || []));
+  if (!isOpen(task)) return '';
   var next = planNext(task);
   var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
   var untagged = task.run === 'draft';
@@ -281,24 +284,6 @@ export function renderStoryBlock(task, b) {
       prompt: promptRef,
       session: question ? asker.session : st !== 'running' ? runResumeCommand(run) : '',
     },
-  } };
-}
-
-// Live card on the main timeline while a director (planner / chair) is thinking, matching running worker cards.
-export function renderPlannerRunning(task, b) {
-  var it = b.it || {}, run = b.run || null;
-  var role = (run && run.role) || it.role || directorOf(task);
-  var model = run ? runModelName(run) : '';
-  var ts = (run && run.started_at) || b.ts || 0;
-  var tip = ['Thinking', it.key, run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
-  return { kind: 'story', model: {
-    st: 'running', ready: false, staged: false, result: false, res: null, logic: false,
-    hue: ROLE_HUE[role] || 'var(--text-faint)', key: it.key || role, eid: 'item:' + (it.key || role) + ':running',
-    tip: tip, anchors: [], running: true, runningText: 'thinking…', mark: '', stateTip: 'Thinking',
-    title: '', role: role, model: model, ask: null, tag: '', bad: '',
-    meta: ts ? fmtClock(ts) : '', stats: model, bodyHtml: '', answer: null,
-    qaAnswers: null, processing: '', actions: null, diff: null, files: [], thread: null, outcome: null,
-    embedded: [], asks: [], card: null, acts: null,
   } };
 }
 
@@ -806,21 +791,38 @@ export function renderEventGroup(entries) {
   });
 }
 
+// What a running director is at, outside any conversation: its latest progress note ('' without one)
+function directorActivity(task, inConv) {
+  var note = '';
+  activePlanRuns(task).forEach(function(x) {
+    var run = x.run, it = itemByKey(task, run.item);
+    if (!it || !B.isDirectorItem(it, task) || inConv.indexOf((run.item || '') + ':' + (run.started_at || 0)) >= 0) return;
+    var last = lastOf(timelineOf(task).filter(function(e) { return e.item === run.item && (e.timestamp || 0) >= (run.started_at || 0); }), 'PROGRESS');
+    if (last) note = String(summaryTitle(last.summary) || '').trim();
+  });
+  return note;
+}
+
+// "X working": the runs in progress, timed from the earliest, and what the director is at
+function workingRow(runs, note) {
+  var first = runs[0], since = Math.min.apply(null, runs.map(function(r) { return r.started_at || Infinity; }));
+  var who = runs.map(function(r) { return '<b>' + escapeHtml(r.role || r.author || 'agent') + '</b>'; }).join(', ');
+  return eventRow({
+    cls: 'is-live is-working', icon: 'dots',
+    title: [first.author, first.session_id ? 'session ' + first.session_id : '', first.started].filter(Boolean).join(' · '),
+    label: who + ' working',
+    headHtml: (since < Infinity ? '<span data-since="' + since + '" data-prefix="started ">started ' + relTime(since) + '</span>' : '')
+      + (note ? ' · ' + renderInline(note) : ''),
+    expandable: false,
+  });
+}
+
 // While a task is open, the stream ends in a "typing" line: whose move it is.
 // When an agent run is in progress on it (task.active_run, from AGENT_STARTED
 // without AGENT_FINISHED), the line names it and its dots pulse.
 export function renderLiveTail(task) {
   var run = task.active_run;
-  if (run) {
-    var who = run.role || run.author || 'agent';
-    return eventRow({
-      cls: 'is-live is-working', icon: 'dots',
-      title: [run.author, run.session_id ? 'session ' + run.session_id : '', run.started].filter(Boolean).join(' · '),
-      label: '<b>' + escapeHtml(who) + '</b> working',
-      headHtml: run.started_at ? '<span data-since="' + run.started_at + '" data-prefix="started ">started ' + relTime(run.started_at) + '</span>' : '',
-      expandable: false,
-    });
-  }
+  if (run) return workingRow([run]);
   if (!isOpen(task)) return '';
   var last = null, lastTs = 0;
   timelineOf(task).forEach(function(e) {

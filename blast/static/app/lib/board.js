@@ -445,6 +445,22 @@ export function branchRoot(task, key) {
   return root;
 }
 
+// The seq of the first record that tells what a run answers (`work.from`, `card`): Infinity on a board
+// without one. What was written before it stays shown as it was.
+export function sourcesSince(task) {
+  return entriesOf(task).concat(eventsOf(task)).reduce(function(min, r) {
+    return r.card || ((r.work || {}).from || []).length ? Math.min(min, r.seq || 0) : min;
+  }, Infinity);
+}
+
+// The seq `e` is dated by: its turn's AGENT_STARTED when `key` wrote it during a run, else its own
+function turnSeq(task, key, e) {
+  var seq = e.seq || 0, events = eventsOf(task);
+  var start = lastOf(events.filter(function(s) { return s.item === key && (s.seq || 0) <= seq; }), 'AGENT_STARTED');
+  var over = start && events.some(function(f) { return f.action === 'AGENT_FINISHED' && f.started === start.id && (f.seq || 0) < seq; });
+  return start && !over ? start.seq || 0 : seq;
+}
+
 export function storyItems(task) {
   var byKey = {}, used = {}, past = [], future = [], nested = {}, embedded = {}, asks = {}, directors = [], n = 0;
   // turns: the item's comment turns; they own the entries they write but are no attempt and date nothing
@@ -550,6 +566,7 @@ export function storyItems(task) {
   // (planner-reply, with the items it planned since the last reply). Harness WAKEs stay in the log,
   // not in the main chat stream; a planner-reply not answering a person's message is marked `logic`
   // so it hides by default and reveals on P (show-logic). Worker items stay cards of their own.
+  var since = sourcesSince(task);
   directors.forEach(function(d) {
     var spawned = itemsOf(task).filter(function(w) { return w.by === d.it.key && !isDirectorItem(w, task); });
     var replies = d.entries.filter(function(e) { return e.action === 'REPORT'; });
@@ -560,9 +577,15 @@ export function storyItems(task) {
       var ts = e.timestamp || 0;
       if (e.action === 'WAKE') { lastTrigger = 'WAKE'; return; }
       if (e.action === 'YIELD' || e.action === 'DELEGATE') return;
+      var sourced = turnSeq(task, d.it.key, e) >= since;   // its turn follows the rules for new records
+      // the director's progress notes are its thinking: the one activity line shows them while it runs
+      if (e.action === 'PROGRESS' && (sourced || d.runs.some(function(r) { return r.active && within(r, e); }))) return;
       if (e.action === 'HUMAN_REPLY') { lastTrigger = 'HUMAN_REPLY'; past.push({ kind: 'planner-msg', ts: ts, e: e, it: d.it }); }
       else if (e.action === 'REPORT') {
+        // `under` names the report that planned an item; an ITEM is stamped just after it, so its time would
+        // give it to the next report
         var mine = spawned.filter(function(w) {
+          if (sourced && w.under) return w.under === e.id;
           var at = w.added_at || 0, next = replies.filter(function(r) { return (r.timestamp || 0) >= at; })[0];
           return next === e;
         }).map(function(w) { return w.key; });
@@ -570,20 +593,16 @@ export function storyItems(task) {
           var xt = x.timestamp || 0;
           return x.author === e.author && xt > sinceTs && xt <= ts;
         });
+        // a turn that put agents to work only explains the dispatch, even when a person's message set it off
+        var dispatch = sourced && spawned.some(function(w) { return w.role !== 'human' && mine.indexOf(w.key) >= 0; });
         // signal vs plumbing (docs/design/branch-routing-and-waterfall.md §3.4): an answer to a person, a --close
         // and a standalone synthesis / hold note show; a turn that only dispatched, retried or dropped items folds
         // into the logic lines (P), since the item cards already show what it did
         past.push({ kind: 'planner-reply', ts: ts, e: e, it: d.it, spawned: mine,
-          logic: lastTrigger !== 'HUMAN_REPLY' && !e.close && (mine.length > 0 || retried) });
+          logic: !e.close && (dispatch || (lastTrigger !== 'HUMAN_REPLY' && (mine.length > 0 || retried))) });
         lastTrigger = null; sinceTs = ts;
       } else past.push({ kind: 'entry', ts: ts, e: e });
     });
-    var activeRun = d.runs.filter(function(r) { return r.active; }).pop() || null;
-    if (activeRun || d.it.state === 'running') {
-      var lastTs = entriesOf(task).reduce(function(m, e) { return Math.max(m, e.timestamp || 0); }, d.it.added_at || 0);
-      var rts = (activeRun && activeRun.started_at) || lastTs;
-      past.push({ kind: 'planner-running', ts: rts, it: d.it, run: activeRun });
-    }
   });
   timelineOf(task).forEach(function(e) {
     if (used[e.id] || e.action === 'TASK_CREATED') return;

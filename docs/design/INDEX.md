@@ -1,6 +1,6 @@
 # 设计文档索引
 
-审计基线为 `4002401`。本目录收录 40 篇已提交的设计与实施计划，排除 `*.draft.md`。整体状态计入文档保留的后续功能，具体已交付范围见各章节。
+审计基线为 `4002401`。本目录收录 41 篇已提交的设计与实施计划，排除 `*.draft.md`。整体状态计入文档保留的后续功能，具体已交付范围见各章节。
 
 ## 文档导航
 
@@ -18,6 +18,7 @@
 | [CLI simplification: a small `blast bb` and a `blast task` group](cli-simplification.md) | 将任务命令分组并统一人的答复入口的迁移提案 | [PARTIAL] | [blast/cli/parser.py](../../blast/cli/parser.py) · [blast/cli/items_cmd.py](../../blast/cli/items_cmd.py) |
 | [Board as Context Loader — Implementation Plan](context-loader-plan.md) | 任务地图、决策轨迹、记忆检索及一致性验收 | [PARTIAL] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/cli/comm.py](../../blast/cli/comm.py) |
 | [Board as Context Loader: Unified Task Context & Memory Assembly](context-loader.md) | 定义每次运行加载哪些任务、上游与长期记忆信息 | [PARTIAL] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/core/engine.py](../../blast/core/engine.py) |
+| [主线对话容器](conversation-containers.md) | 主线上人的消息与它引发的动作归为一个容器，完成提示与 Buddy 问答 | [DONE] | [blast/static/app/lib/conv.js](../../blast/static/app/lib/conv.js) · [blast/static/app/stream.js](../../blast/static/app/stream.js) · [blast/static/dashboard.html](../../blast/static/dashboard.html) |
 | [Domain Plugins, Codex Runtime, and Iceberg State Snapshots](domain-plugins-and-iceberg.md) | 运行时适配、领域配置及非 Git 状态快照的扩展设计 | [PARTIAL] | [blast/agents/runtimes.py](../../blast/agents/runtimes.py) · [blast/core/projects.py](../../blast/core/projects.py) · [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) |
 | [档案（dossier）：跨任务改动的跟踪与驱动](dossiers-plan.md) | 跨任务档案的归属、阶段、跟踪与驱动规则 | [TODO] | [blast/core/projects.py](../../blast/core/projects.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
 | [Extractor, two-stage pipeline and event bus](extract-pipeline.md) | 从模型交互提取回合并通过事件总线写入记忆 | [PARTIAL] | [blast/extract/extractor.py](../../blast/extract/extractor.py) · [blast/bus.py](../../blast/bus.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py) |

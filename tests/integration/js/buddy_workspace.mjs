@@ -57,7 +57,7 @@ ctx.dismissFinding = (turn, task) => { settled.push([turn, task]); return Promis
 ctx.declareTask = (p) => { declared.push(p.title); return Promise.resolve(true); };
 const drawT9 = async (state) => { ui.renderStream(c, { blocks: W.buddyBlocks('t9', state), taskId: 't9', ctx, emptyHtml: '' }); await tick(); };
 await drawT9(closed);
-assert.equal(c.querySelectorAll('.stream > .msg').length, 2, 'cards are direct children of the stream');
+assert.equal(c.querySelectorAll('.stream > .msg, .stream > .conv-box > .msg').length, 2, 'cards are direct children of the stream');
 assert.match(c.textContent, /巡检[\s\S]*文档维护/);
 assert.match(c.querySelector('[data-doc]').textContent, /docs\/design\/foo\.md \+3 −1/);
 assert.equal(c.querySelector('[data-act="dispatch"]'), null, 'a closed task only offers a new task');
@@ -108,7 +108,7 @@ await p;
 assert.deepEqual(posts.pop(), ['/api/tasks/buddy', { project: 'p', task: 't1', question: 'q2', target: { kind: 'task' } }]);
 assert.deepEqual([W.buddy.pending.length, W.buddy.turns.length], [0, 2]);
 await draw();
-const cards = c.querySelectorAll('.stream > .msg');
+const cards = c.querySelectorAll('.stream > .msg, .stream > .conv-box > .msg');
 assert.equal(cards.length, 3);
 assert.match(cards[0].textContent, /all green/);
 assert.match(cards[1].textContent, /q2/);

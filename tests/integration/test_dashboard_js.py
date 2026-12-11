@@ -1496,19 +1496,15 @@ console.log(JSON.stringify({{past: s.past.map(x => x.kind + ':' + (x.e ? x.e.act
     assert set(res["future"]) == {"fix", "ask-done"}   # planner-yielded human card surfaces at top level, never swallowed by embedded['planner']
     assert res["nested"] == {"msg:t1.4": ["q1"]}   # human questions hang only under the specific planner-reply message, not every turn
 
-    # When planner is actively running, storyItems appends a planner-running block that renders as a thinking card
+    # A running planner adds no card to the thread: its activity is the one status line
     task["items"][0]["state"] = "running"
     task["runs"].append({"item": "planner", "role": "planner", "model": "claude-opus-4-6", "started_at": 25, "active": True})
     res2 = _node_json(f"""
 const t = {json.dumps(task)};
-const s = storyItems(t);
-const pr = s.past.find(x => x.kind === 'planner-running');
-const m = pr ? renderPlannerRunning(t, pr).model : null;
-console.log(JSON.stringify({{last: s.past[s.past.length - 1].kind, m}}));
+console.log(JSON.stringify({{kinds: storyItems(t).past.map(x => x.kind), tail: renderPlanTail(t).model.labelHtml}}));
 """)
-    assert res2["last"] == "planner-running"
-    assert res2["m"]["st"] == "running" and res2["m"]["running"] is True and res2["m"]["runningText"] == "thinking…"
-    assert res2["m"]["role"] == "planner" and res2["m"]["stats"] == "opus-4-6" and res2["m"]["title"] == ""
+    assert res2["kinds"] == ["planner-msg", "planner-reply", "block", "planner-reply"]
+    assert res2["tail"] == "<b>planner</b> working"
 
 
 def test_planner_is_not_counted_in_done_total_and_task_dock_model_follows_the_single_run_axis():
@@ -1680,7 +1676,7 @@ console.log(JSON.stringify({
         "form": {"mechanism": "sidecar", "action": "new PROGRESS action", "interval": "600s"},
         "summary": "mechanism: sidecar",
     }
-    assert res["procPastKinds"] == ["block:ask-cp", "planner-running:planner"]
+    assert res["procPastKinds"] == ["block:ask-cp"]
     assert res["procLine"] == ""
     assert [(a["name"], a["value"]) for a in res["procQa"]] == [
         ("mechanism", "sidecar"), ("action", "new PROGRESS action"), ("interval", "600s"),
