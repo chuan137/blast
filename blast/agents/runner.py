@@ -23,13 +23,15 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from ..core import BlastEngine, config
+from ..core.home_policy import home_policy
 from ..core.items import COMMENT, ItemRejected, start_sources
+from ..core.sandbox import SandboxPolicy
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import gitsnap, progress, proxycost
@@ -422,6 +424,18 @@ def _run(
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}, "fleet_digest": fleet_digest,
                                   "prompt_hash": role_def.prompt_hash, "form_version": role_def.form_version}
+        policy = SandboxPolicy.for_role(role_def, comment=is_comment(work))
+        try:
+            access = home_policy(home, project, task, spec.name, t["run_id"])
+        except (ValueError, OSError) as exc:
+            box.update(ctx=ctx, spawn_error=SpawnFailed(f"invalid sandbox.json: {exc}"))
+            return fields
+        fields["sandbox_policy"] = replace(policy, blast_home=access).snapshot()
+        if access.mode != "trusted":
+            box.update(ctx=ctx, spawn_error=SpawnFailed(
+                f"BLAST_HOME mode {access.mode!r} requires isolation and a board gateway; "
+                f"{rt.name} cannot enforce this policy. No process started."))
+            return fields
         if base:  # the tree before the process started, taken by the runner (never by the agent)
             fields["base_tree"] = base
         if work.get("entry"):

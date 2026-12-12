@@ -101,7 +101,8 @@ def bash_allowed(command: str) -> bool:
         return False
     if argv[:2] == ["blast", "code"]:
         return not repo_runs_programs([])  # its own allow list checks every argument (blast/cli/code.py)
-    if argv[:3] in (["blast", "bb", "show"], ["blast", "bb", "ls"], ["blast", "bb", "ref"], ["blast", "mem", "query"],
+    if argv[:3] in (["blast", "bb", "show"], ["blast", "bb", "ls"], ["blast", "bb", "ref"], ["blast", "bb", "refs"],
+                    ["blast", "mem", "query"],
                     ["blast", "mem", "stale"]):
         return True
     if argv[:1] != ["git"] or not _git_allowed(argv[1:]):
@@ -172,7 +173,7 @@ def main() -> int:
         data = json.load(sys.stdin)
         if tool_allowed(data["tool_name"], data["tool_input"], os.environ):
             return 0
-        sys.stderr.write("Buddy may not do this. Bash: one of blast bb show|ls|ref, blast mem query|stale, blast "
+        sys.stderr.write("Buddy may not do this. Bash: one of blast bb show|ls|ref|refs, blast mem query|stale, blast "
                          "code, git [-C dir] status|log|show|diff|worktree list|branch (listing), without pipes or "
                          "redirects (Git is refused in a repository whose config runs filters or diff programs: use "
                          "Read and Grep there). Writing: only docs/**/*.md of a task's worktree, when this turn "

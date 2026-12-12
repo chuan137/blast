@@ -107,6 +107,38 @@ def _declare(run, budget=3):
     return json.loads(out)["task"]
 
 
+def test_refs_task_directory_and_short_reads(run, engine, monkeypatch):
+    _declare(run)
+    assert run("bb", "refs", "--json")[:2] == (0, "[]\n")
+    _declare(run)
+    monkeypatch.setenv("BLAST_TASK", "t1")
+    root = engine.refs_dir("t1")
+    (root / "spec").mkdir(parents=True)
+    body = "# Plan\n\n" + "detail " * 100
+    (root / "spec/plan.md").write_text(body)
+    (root / "empty").touch()
+    other = engine.refs_dir("t2")
+    other.mkdir(exist_ok=True)
+    (other / "plan.md").write_text("other")
+    (root / "link").symlink_to(other / "plan.md")
+    code, out, _ = run("bb", "refs", "--json", item="worker")
+    assert code == 0
+    rows = json.loads(out)
+    assert [r["name"] for r in rows] == ["empty", "spec/plan.md"]
+    assert rows[1]["summary"].startswith("# Plan detail") and len(rows[1]["summary"]) <= 120
+    assert run("bb", "refs", "plan.md", item="worker")[:2] == (0, body + "\n")
+    assert run("bb", "refs", "refs/t1/spec/plan.md")[:2] == (0, body + "\n")
+    assert run("bb", "refs", "t2", "plan.md")[:2] == (0, "other\n")
+    assert run("bb", "refs", "plan.md", "--json") == run("bb", "ref", "refs/t1/spec/plan.md", "--json")
+    for bad in ("link", "../board.jsonl", str(other / "plan.md"), "missing"):
+        assert run("bb", "refs", bad)[0] == 2
+    (root / "plan.md").write_text("top")
+    code, _, err = run("bb", "refs", "plan.md")
+    assert code == 2 and "./spec/plan.md" in err
+    assert run("bb", "refs", "./plan.md")[:2] == (0, "top\n")
+    assert run("bb", "refs", "spec/plan.md")[:2] == (0, body + "\n")
+
+
 def test_task_required_when_ambiguous(run):
     _declare(run)
     _declare(run)
@@ -2517,3 +2549,97 @@ def test_director_and_child_json_accept_canonical_inputs(run, engine):
     code, _, err = run("bb", "yield", "--items", json.dumps([child]), item="inspect")
     assert code == 0, err
     assert _last(engine, "ITEM")["output_form"]["fields"][0]["name"] == "approved"
+
+
+def test_refs_run_context_counts_only_cli_reads(run, engine, monkeypatch):
+    _items_task(engine, Item("a", "Read", "explorer"))
+    root = engine.refs_dir("t1")
+    root.mkdir(exist_ok=True)
+    (root / "plan.md").write_text("计划\n")
+    monkeypatch.setenv("BLAST_TASK", "t1")
+    monkeypatch.setenv("BLAST_PROJECT", engine.project_id)
+    monkeypatch.delenv("BLAST_RUN_ID", raising=False)
+    sid = engine.claim_run("t1", "explorer", lambda *_: {"pid": 0}, timeout=60, item="a",
+                           validate=lambda t: True)["id"]
+    before = engine.board_file("t1").read_bytes()
+    assert run("bb", "refs", "plan.md")[0] == 0  # manual
+    monkeypatch.setenv("BLAST_RUN_ID", sid)
+    assert run("bb", "refs", item="a")[0] == 0
+    assert run("bb", "refs", "--json", item="a")[0] == 0
+    assert run("bb", "refs", "plan.md", item="a")[:2] == (0, "计划\n")
+    assert run("bb", "ref", "refs/t1/plan.md", "--json", item="a")[0] == 0
+    assert run("bb", "refs", "missing", item="a")[0] == 2
+    assert run("bb", "ref", "t1", item="a")[0] == 0
+    assert engine.board_file("t1").read_bytes() == before
+    fid = engine.finish_run("t1", sid, "timeout", data={"seconds": 60})
+    assert engine.resolve_ref(fid)["record"]["data"] == {
+        "seconds": 60, "context": {"refs_listed": 2, "refs_read": [
+            {"path": "refs/t1/plan.md", "reads": 2, "chars": 3}]}}
+    retry = engine.start_run("t1", "explorer", lambda *_: {"pid": 0}, timeout=60, item="a")["id"]
+    assert run("bb", "refs", "plan.md", item="a")[0] == 0  # stale run
+    monkeypatch.setenv("BLAST_RUN_ID", retry)
+    assert run("bb", "refs", item="a")[0] == 0
+    end = engine.finish_run("t1", retry, "ok")
+    assert engine.resolve_ref(end)["record"]["data"]["context"] == {"refs_listed": 1, "refs_read": []}
+    assert not list(root.parent.glob(".context-*"))
+
+
+def test_refs_run_context_tolerates_damaged_log(run, engine, monkeypatch):
+    _declare(run)
+    sid = engine.start_run("t1", "explorer", lambda *_: {"pid": 0}, timeout=60)["id"]
+    journal = engine.task_dir("t1") / f".context-{sid}.jsonl"
+    journal.write_bytes(b'broken\n')
+    monkeypatch.setenv("BLAST_TASK", "t1")
+    monkeypatch.setenv("BLAST_PROJECT", engine.project_id)
+    monkeypatch.setenv("BLAST_RUN_ID", sid)
+    assert run("bb", "refs", "--json")[:2] == (0, "[]\n")
+    end = engine.finish_run("t1", sid, "abandoned")
+    assert engine.resolve_ref(end)["record"]["data"]["context"] == {
+        "refs_listed": 1, "refs_read": [], "incomplete": True}
+    assert not journal.exists()
+
+
+def test_refs_unavailable_journal_does_not_break_reads_or_finish(run, engine, monkeypatch):
+    _declare(run)
+    sid = engine.start_run("t1", "explorer", lambda *_: {"pid": 0}, timeout=60)["id"]
+    journal = engine.task_dir("t1") / f".context-{sid}.jsonl"
+    journal.unlink()
+    monkeypatch.setenv("BLAST_TASK", "t1")
+    monkeypatch.setenv("BLAST_PROJECT", engine.project_id)
+    monkeypatch.setenv("BLAST_RUN_ID", sid)
+    assert run("bb", "refs", "--json")[:2] == (0, "[]\n")
+    assert not journal.exists()
+    end = engine.finish_run("t1", sid, "error", data={"returncode": 7})
+    assert engine.resolve_ref(end)["record"]["data"] == {"returncode": 7}
+
+
+@pytest.mark.parametrize("comment", [False, True])
+def test_scheduled_sandbox_policy(run, engine, monkeypatch, comment):
+    from blast.core.sandbox import SandboxPolicy
+
+    _items_task(engine, Item("a", "Read", "explorer"))
+    engine.declare_task(None, title="Another task", goal="unrelated")
+    monkeypatch.setenv("BLAST_PROJECT", engine.project_id)
+    role = engine.fleet().roles["explorer"]
+    policy = SandboxPolicy.for_role(role, comment=comment).snapshot()
+    sid = engine.start_run("t1", "explorer", lambda *_: {"pid": 0, "sandbox_policy": policy},
+                           timeout=60, item="a")["id"]
+    monkeypatch.setenv("BLAST_TASK", "t1")
+    monkeypatch.setenv("BLAST_RUN_ID", sid)
+    before = engine.board_file("t1").read_bytes()
+    assert run("bb", "refs", item="a")[0] == 0
+    code, _, err = run("bb", "report", "t2", "--summary", "Wrong task", item="a")
+    assert code == 3 and "run's task" in err
+    for cmd in (("bb", "commit"), ("bb", "merge"), ("bb", "test", "run", "--cmd", "refs"),
+                ("bb", "checkpoint", "--summary", "unexpected"), ("mem", "retire", "e_unknown")):
+        code, _, err = run(*cmd, item="a")
+        assert code == 3 and "sandbox policy" in err, err
+    assert engine.board_file("t1").read_bytes() == before
+    code, _, err = run("bb", "report", "--summary", "Done.", "--field", "findings=done", item="a")
+    if comment:
+        assert code == 3 and "sandbox policy" in err
+        assert engine.board_file("t1").read_bytes() == before
+    else:
+        assert code == 0, err
+    engine.finish_run("t1", sid, "ok")
+    assert run("bb", "commit", item="a")[0] == 3

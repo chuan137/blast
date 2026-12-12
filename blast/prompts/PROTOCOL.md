@@ -13,6 +13,8 @@
 
 ```bash
 blast bb show                           # item, form, upstream reports, task change total
+blast bb refs                           # list all files in this task with short previews
+blast bb refs <FILE>                    # read by name, e.g. design.md (relative path if ambiguous)
 blast bb ref <RECORD_ID>                # board record in full (e.g. earlier REPORT)
 blast bb ref refs/<TASK_ID>/<KEY>.diff  # step recorded diff
 blast bb ref refs/<TASK_ID>/<KEY>.tests.json  # step test run (blast bb test run)

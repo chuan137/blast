@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import (IO, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
                     TypedDict, Union)
 
-from . import delegation, gittree
+from . import delegation, gittree, run_context
 from .projects import Project, project_form_defaults
 from .runs import OUTCOMES, item_base_tree, pair_runs
 from .common import (
@@ -1449,6 +1449,10 @@ class BlackboardMixin:
             cls._commit_many(f, state, [entry] + patches)
         else:
             cls._commit(f, state, entry)
+        if entry["action"] == AGENT_STARTED:
+            run_context.start(Path(f.name), entry["id"])
+        else:
+            run_context.discard(Path(f.name), entry["started"])
 
     @staticmethod
     def _item_of(t: Dict[str, Any], key: str) -> Item:
@@ -2643,6 +2647,9 @@ class BlackboardMixin:
                 }
                 if cost_usd is not None:
                     fields["cost_usd"] = cost_usd
+                context = run_context.summary(Path(f.name), started)
+                if context is not None:
+                    data = {**(data or {}), "context": context}
                 if data:
                     fields["data"] = data
                 entry = self._event(state, task, AGENT_FINISHED, **fields)

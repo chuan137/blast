@@ -45,6 +45,7 @@
   <link rel="modulepreload" href="/static/app/item-view.js">
   <link rel="modulepreload" href="/static/app/item-io.js">
   <link rel="modulepreload" href="/static/app/lib/item-io.js">
+  <link rel="modulepreload" href="/static/app/policy-card.js">
   <link rel="modulepreload" href="/static/app/question-card.js">
   <link rel="modulepreload" href="/static/app/right-timeline.js">
   <link rel="modulepreload" href="/static/app/changes.js">
@@ -873,6 +874,11 @@
     body:is(.view-inbox, .view-backlog) #task-bar-context > :not(#task-title-text),
     body:is(.view-inbox, .view-backlog) #view-menu-wrap { display: none; }
     /* Inbox action rows */
+    .policy-card { display: grid; gap: 7px; padding: 14px; margin: 8px 0; border-radius: 9px; background: var(--bg-surface); border: 1px solid var(--border-medium); border-left: 3px solid var(--accent-amber); font-size: 13px; overflow-wrap: anywhere; }
+    .policy-meta, .policy-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .policy-meta span, .policy-card small { color: var(--text-faint); }
+    .policy-card code { white-space: pre-wrap; unicode-bidi: isolate; }
+    .policy-reason { white-space: pre-wrap; }
     .ib-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px; margin-bottom: 8px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; cursor: pointer; font-size: 13px; }
     .ib-row:hover { border-color: var(--border-medium); }
     .ib-kind { flex: none; width: 82px; text-align: center; font-size: 11.5px; font-weight: 600; padding: 2px 0; border-radius: 6px; border: 1px solid var(--accent-blue); color: var(--accent-blue); }
@@ -2696,6 +2702,12 @@
         .then(function(res) { return res.json().catch(function() { return {}; }).then(function(b) { return { ok: res.ok, b: b }; }); });
     }
 
+    async function decidePolicy(task, request, decision) {
+      var result = await postJson('/api/policy/decide', { task: task, request: request, decision: decision });
+      await loadLiveState();
+      if (!result.ok) throw new Error(result.b.error || 'Decision refused');
+    }
+
     // A checklist tick (card or inbox row): POST /api/items/check; `refreshed` resolves once the board is read again
     function checkItem(key, patch, taskId) {
       return postJson('/api/items/check', { task: taskId || currentTaskId, item: key, form: patch }).then(function(r) {
@@ -2823,12 +2835,12 @@
     function dropItem(key, reason) { return itemComposerAction(currentTaskId, key, 'drop', reason); }
 
     // Actions shared by desktop and phone Inbox rows
-    var INBOX_CTX = { checkItem: checkItem, copyText: function(t) { copyText(t); } };
+    var INBOX_CTX = { decidePolicy: decidePolicy, checkItem: checkItem, copyText: function(t) { copyText(t); } };
 
     var STREAM_CTX = {
       declareTask: declareTask,
       submitForm: submitForm,
-      checkItem: checkItem,
+      decidePolicy: decidePolicy, checkItem: checkItem,
       addTodos: addTodos,
       canDispatch: true,
       dispatch: function(message, refs) { return sendPlannerMessage(currentTaskId, 'send', message, refs); },
@@ -2864,6 +2876,9 @@
         }
         if (buddyFilter() === 'buddy') blocks.list = blocks.list.filter(function(x) { return x.kind === 'buddy' || x.kind === 'buddy-pending'; });
       }
+      window.blastUI.lib.policyRequests(task).forEach(function(request) {
+        if (request.status === 'pending') blocks.add('policy:' + request.id, { kind: 'policy', model: request });
+      });
       window.blastUI.renderStream(container, {
         blocks: blocks.list, taskId: task.id, ctx: STREAM_CTX,
         emptyHtml: '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>',
@@ -3589,7 +3604,7 @@
       retryComment: function(k) { return itemComposerAction(currentTaskId, k || currentItemKey, 'retry_comment', ''); },
       replyTo: replyTo,
       askBuddy: function(t) { askAbout(t); },
-      checkItem: checkItem,
+      decidePolicy: decidePolicy, checkItem: checkItem,
       mentionItem: mentionItem,
       selectCard: selectCard,
       focusComposer: focusDockComposer,

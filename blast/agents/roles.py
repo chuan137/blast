@@ -32,46 +32,40 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from ..core.fleet import FleetDef, RoleDef, builtin_coding_fleet
+from ..core.fleet import CAPABILITY_PRESETS, FleetDef, RoleDef, builtin_coding_fleet
 from ..core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS, Field, apply_form_defaults
 from ..core.projects import project_env, project_form_defaults
 from ..core.items import TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.runs import RUN_ID_ENV, turn_of
+from ..core.sandbox import SandboxPolicy
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
 from .runtimes import ClaudeRuntime, runtime_for
 from .traits import AVAILABLE_ROLES_ENV
 
-READ_ONLY_TOOLS = "Bash,Read,Grep,Glob"
-PLANNER_TOOLS = EXPLORER_TOOLS = READ_ONLY_TOOLS
-# The planner reads the board and ends with one REPORT, or yields / asks a person.
-PLANNER_ALLOWED = ["Bash(blast bb report:*)", "Bash(blast bb ask:*)", "Bash(blast bb yield:*)",
-                   "Bash(blast bb show:*)", "Bash(blast bb ref:*)",
-                   "Bash(blast bb ls:*)", "Bash(blast bb commit:*)", "Bash(blast bb merge:*)",
-                   "Bash(blast mem query:*)", "Bash(blast code:*)", "Read", "Grep", "Glob"]
-EXPLORER_ALLOWED = ["Bash", "Read", "Grep", "Glob"]
 
-# The implementer changes the working tree: file tools and any command (tests, builds).
-IMPLEMENTER_TOOLS = "Bash,Read,Grep,Glob,Edit,Write"
-IMPLEMENTER_ALLOWED = ["Bash", "Read", "Grep", "Glob", "Edit", "Write"]
+def _claude_tools(policy: SandboxPolicy) -> Tuple[str, List[str]]:
+    tools = ["Bash", "Read", "Grep", "Glob"]
+    if policy.workspace_write:
+        tools.extend(["Edit", "Write"])
+    if policy.general_shell:
+        return ",".join(tools), tools
+    allowed = [f"Bash(blast bb {op}:*)" for op in policy.board_ops]
+    allowed.extend(f"Bash(blast mem {op}:*)" for op in policy.memory_ops)
+    if policy.code_tool:
+        allowed.append("Bash(blast code:*)")
+    return ",".join(tools), allowed + tools[1:]
 
-REVIEWER_ALLOWED = ["Bash(blast bb:*)", "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
 
-# Semantic capability presets translated into Claude tool flags (Codex uses its sandbox).
-CAPABILITY_TOOLS: Dict[str, Tuple[str, List[str]]] = {
-    "director": (PLANNER_TOOLS, list(PLANNER_ALLOWED)),
-    "reviewer": (READ_ONLY_TOOLS, list(REVIEWER_ALLOWED)),
-    "read-only": (EXPLORER_TOOLS, list(EXPLORER_ALLOWED)),
-    "workspace-write": (IMPLEMENTER_TOOLS, list(IMPLEMENTER_ALLOWED)),
-    "custom": (READ_ONLY_TOOLS, list(EXPLORER_ALLOWED)),
-}
-
-# A comment turn (a person's reply on a question) reads and answers once and never changes the
-# board: read-only board commands, no ``blast bb report``.
-COMMENT_ALLOWED = ["Bash(blast bb show:*)", "Bash(blast bb ref:*)", "Bash(blast bb ls:*)",
-                   "Bash(blast mem query:*)", "Read", "Grep", "Glob"]
+# Compatibility names for callers that inspect the built-in Claude presets.
+CAPABILITY_TOOLS = {name: _claude_tools(SandboxPolicy.preset(name)) for name in CAPABILITY_PRESETS}
+PLANNER_TOOLS, PLANNER_ALLOWED = CAPABILITY_TOOLS["director"]
+EXPLORER_TOOLS, EXPLORER_ALLOWED = CAPABILITY_TOOLS["read-only"]
+IMPLEMENTER_TOOLS, IMPLEMENTER_ALLOWED = CAPABILITY_TOOLS["workspace-write"]
+READ_ONLY_TOOLS, REVIEWER_ALLOWED = CAPABILITY_TOOLS["reviewer"]
+_, COMMENT_ALLOWED = _claude_tools(SandboxPolicy.comment())
 COMMENT_BUDGET_USD = 1.00
 
 ROLE_NOTES = {
@@ -255,7 +249,7 @@ def planner_prompt(ctx: RunContext) -> str:
 
 
 def _tools_for_role(role_def: RoleDef) -> Tuple[str, List[str]]:
-    preset_tools, preset_allowed = CAPABILITY_TOOLS.get(role_def.capabilities, CAPABILITY_TOOLS["read-only"])
+    preset_tools, preset_allowed = _claude_tools(SandboxPolicy.for_role(role_def))
     tools = ",".join(role_def.tools) if role_def.tools is not None else preset_tools
     allowed = list(role_def.allowed) if role_def.allowed is not None else list(preset_allowed)
     return tools, allowed

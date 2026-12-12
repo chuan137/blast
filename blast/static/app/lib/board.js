@@ -89,7 +89,7 @@ export function isRunEvent(e) { return e.action === 'AGENT_STARTED' || e.action 
 
 // Messages and the events worth a line (runs show as their own cards), in board order
 export function timelineOf(t) {
-  return entriesOf(t).concat(eventsOf(t).filter(function(e) { return !isRunEvent(e); }))
+  return entriesOf(t).concat(eventsOf(t).filter(function(e) { return !isRunEvent(e) && !/^POLICY_/.test(e.action); }))
     .sort(function(a, b) { return (a.seq || 0) - (b.seq || 0); });
 }
 

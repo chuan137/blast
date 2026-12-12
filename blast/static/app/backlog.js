@@ -109,7 +109,9 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null, 
   };
   const plan = BACKLOG_COLUMNS.filter((c) => canDropOn(c.key));
   if (phone) plan.reverse();
-  const asks = inbox ? groups.waiting.flatMap(inboxRows) : [];
+  // An active run can need a decision even while its task stays in Now.
+  const asks = inbox ? tasks.flatMap(t => groups.waiting.includes(t)
+    ? inboxRows(t) : inboxRows(t).filter(r => r.kind === 'policy')) : [];
   const asked = new Set(asks.map((r) => r.taskId));
   const attn = groups.waiting.filter((t) => !asked.has(t.id));
   const waiting = sortInbox([...asks, ...attn.map((task) => ({ task, activityAt: taskLastActivity(task) }))]);
@@ -135,7 +137,7 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null, 
         ${groups.running.length
           ? groups.running.map((t) => html`<div key=${t.id}>
               <${NowCard} task=${t} onOpen=${onOpen} />
-              ${inbox ? inboxRows(t).map((r) => html`<${InboxRow} key=${r.key} r=${r} at=${at} onOpen=${inbox.onOpen} ctx=${inbox.ctx} />`) : null}
+              ${inbox ? inboxRows(t).filter(r => r.kind !== 'policy').map((r) => html`<${InboxRow} key=${r.key} r=${r} at=${at} onOpen=${inbox.onOpen} ctx=${inbox.ctx} />`) : null}
             </div>`)
           : html`<div class="bl-quiet">Nothing running</div>`}
       </section>

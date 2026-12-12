@@ -1,3 +1,5 @@
+import { PolicyCard } from './policy-card.js';
+import { policyRequests } from './lib/inbox.js';
 // The thread view of one item (docs/design/work-item-ui-unification.md §4): the item as one card (ItemFullCard),
 // then the cards of its branch — runs, replies, the agent's comments, questions. The page docks the composer under it.
 //
@@ -503,6 +505,8 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
   return html`<div class="th-view" key=${task.id + '/' + item.key} onClick=${pick}>
     <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} includeOutput=${!produced && !hideOpenCard}
       onShowCard=${discussDraft ? () => expand.delete(discussKey) : null} />
+    ${policyRequests(task).filter(r => r.item === item.key).map(r =>
+      html`<${PolicyCard} key=${r.id} taskId=${task.id} request=${r} ctx=${ctx} />`)}
     ${deliverable}
     <div class="th-convo">
       ${branch.messageCount > 0 ? html`<${ReplyCount} n=${branch.messageCount} />` : null}
