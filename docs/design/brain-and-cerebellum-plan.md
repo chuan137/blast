@@ -97,7 +97,7 @@ pytest -q
 
 **[PARTIAL]**
 
-前置：Phase A 合入；`conv.js` 的对话容器（`t153`）已在主线。B0 与 B0.1 已实现，B1 与 B2 未实现。
+前置：Phase A、[统一 Item 输入输出](item-io-unification-plan.md)和[每轮一个 director Item](per-turn-director-items-plan.md)已合入。B0 与 B0.1 已实现，B1 与 B2 未实现。
 
 ### B0 下一步提示：后端投影
 
@@ -127,59 +127,77 @@ uv run pytest -m integration tests/integration/test_dashboard_dom.py -q
 
 **[TODO]**
 
-| 文件 | 符号 | 改动 |
-| --- | --- | --- |
-| `blast/agents/buddy_policy.py`（新建，测试 `tests/test_buddy_policy.py`） | `decide`、`apply`、`undo`、`PolicyStore` | 纯判断、写入、撤销、`buddy_policy.json` |
-| `blast/agents/buddy.py` | `_proposal`、`_SYSTEM_BOARD` | 接受 `answer` 类型与 `category` / `est_cost_usd` / `issue_key`；改 docstring 中“永不写看板”为“模型进程永不写” |
-| `blast/core/blackboard.py` | `message_planner` | 记 `buddy_turn`、`category`；记录字段登记以 `tests/test_record_schema.py` 为准 |
-| 同上 | `report_item` | 接受 `via`、`buddy_turn`，写到问题项的 `REPORT` 上 |
-| 同上 | 撤销写入（新方法）、`_write_items` | 一次加锁写 `revokes` 消息与 `DROP`；锁内核对级联集合；撤销后新建的归属项同批 `DROP` |
-| `blast/core/items.py` | 归属闭包、`_drop_set` 所用级联的预览 | 供撤销计算范围 |
-| `blast/core/items.py` | `consecutive_auto_wakes` | `author == "claude-buddy"` 的消息不清零 |
-| `blast/agents/prompting.py` | planner 的消息渲染 | 标明来自 Buddy 及授权范围 |
-| `blast/cli/items_cmd.py` | `cmd_merge` | item 运行读到自动放行消息时拒绝 |
-| `blast/server.py` | `_task_buddy`、流水线装配 | `action: "confirm" \| "undo"`；仅 Server 执行自动放行，CLI `buddy check` 不放行 |
-| `blast/agents/buddy_pipeline.py` | `_anomalies` | 放行后增量超 $3 的 `budget_high` |
+范围为 t158 后端。遵循[设计 §3.2–3.4](brain-and-cerebellum.md#3-mechanics)。以下按依赖顺序实施，每步包含对应测试。B1 可独立验证 API，B2 接入撤销入口前，正常用户流程保留人工确认。
+
+#### B1.1 判断与动作契约
+
+- `blast/agents/buddy.py` 的 `_SYSTEM_BOARD`、`_proposal` 接受 `answer`、证据和放行字段；保留 `visible_proposals` 的关闭过滤。模型只提案。Server 从已保存回合按原序号取动作，不能信任客户端重传的类别、成本或目标。
+- 新建 `blast/agents/buddy_policy.py` 和 `tests/test_buddy_policy.py`。纯函数 `decide` 按 §3.3 判断，返回放行或需确认及原因。按任务汇总未结束的预估占用，排队、运行和等待续跑都算，避免重复扣同一次放行。已失效的动作直接丢弃。
+- `PolicyStore` 按 §3.4 保存项目级滑动窗口。以任务和放行记录 id 去重。核心层只接收数据与校验函数，保持 `tests/test_module_boundaries.py` 的依赖方向。
+
+#### B1.2 在现有看板写入路径放行
+
+- `blast/core/blackboard.py` 的 `message_planner` / `_message_turn` 传递来源到 `why`，由 `_director_turn` 分配 key。复用现有顶层队列、重试、恢复与准入。自动路径禁用草稿自启，不能隐式把 `director=none` 改回在岗，遇到该设置转人工确认。
+- `report_item` 复用 `_check_envelope` 和实际结算路径预演问题卡的输出、路由和依赖。只在原卡写一条带来源的 `REPORT`，保持原提问项按回答事件续跑。人亲自交表仍署名 human。
+- `apply` 在 `_write_items` 锁内按最新状态复核去重、任务、额度、目标和副作用，失败不写半套记录。扩展 `tests/test_record_schema.py` 覆盖 `ITEM.why`、`REPORT` 及旧记录读取。
+- `blast/core/items.py` 的 `consecutive_auto_wakes` 区分自动与人工消息。核对 `start_sources`、`blast/agents/runner.py` 的 `work.from`，在 `blast/agents/prompting.py` 的 `director_prompt` 及续跑上下文传递授权范围。`blast/cli/items_cmd.py` 的 `cmd_merge` 拒绝自动授权下的合并。
+
+#### B1.3 撤销与并发
+
+- `blast/core/items.py` 计算 §3.3 的归属闭包。结合运行来源、`ITEM.by`、`under` 对应的报告和子项关系；`work.from` 只记录触发来源，不能单独证明全部产出归属。混合来源、缺少证据均要求确认。
+- `blackboard.py` 新增持锁撤销路径。复用 `_drop_set` 计算完整级联，确认时在锁内重算并比对，变化时返回新列表。排队中的派工项本身也要取消。已完成项保留，运行中项沿用 `blast/harness/scheduler.py` 的 `_stop_dropped`。
+- 撤销标记按 §3.3 与 DROP 一次追加。禁止通过普通 `reply_task` 给 director 发更正指令。检查 `items.py` 的状态转换、`open_comment`、`start_sources`、队列及唤醒计数都忽略只读标记；代交更正由 `item_work` 和提示词显式读取。
+- 在 `_write_items` 中覆盖报告建项、yield、委派和 guide 请求。撤销先写时，迟到的归属项同批丢弃或拒绝已失效的提交，不能短暂进入可运行队列。建项先写时，撤销重读后涵盖它。
+
+#### B1.4 Server 与学习
+
+- `blast/server.py` 的 `_task_buddy` 增加 `confirm`、`undo`。确认按回合和提案定位，撤销按 `release_id` 定位，返回执行结果或待确认范围。仅 Server 装配自动放行，CLI `buddy check` 不写放行。
+- 看板提交成功后再写 `buddy.jsonl` 和 `buddy_policy.json`。用放行记录与撤销标记补齐中断的投影，恢复时不重派、不重复计数。清空聊天不清除授权历史。跨任务更新项目窗口使用同一伴生锁。
+- `blast/agents/buddy_pipeline.py` 的 `_anomalies` 按放行记录去重增量超 $3 的 `budget_high`。同步 [buddy-pipeline.md](buddy-pipeline.md) 中放行边界与状态。
 
 边界用例：
 
-- §3.3 七个条件逐一取反都转确认；`est_cost_usd` 缺失、非数值、负数都转确认。
+- §3.3 条件 1–7 逐一取反，代交另测条件 8；`est_cost_usd` 缺失、非数值、负数都转确认。
 - 同一 `issue_key` 第二次转确认。
 - 审批卡、`human-todos` 永不代交；无 `evidence` 的 `fact` 不代交。
 - 预算：上限 $5、剩余 $1、预计 $3 转确认；剩余不足 20% 转确认；两个未结束放行的预估之和超过可用额度时第二个转确认。
-- 代交：表单不合 schema 不写入；原卡已回答或已 drop 时丢弃动作、不记放行；容器归属两种情形（卡已在容器 / 不在）。
-- 撤销：planner 未启动、运行中、混合消息、项已完成、重复撤销。
+- 代交：表单不合 schema 不写入；原卡已回答或已 drop 时丢弃动作、不记放行；原卡 key 不变，另一条指令先排队时，原提问项按回答事件顺序续跑。
+- 撤销：派工排队、运行中、混合来源、项已完成、重复撤销。只读标记不新增 director、评论运行或队列位置。
 - 撤销范围：后续人工指令建的依赖项使整批转确认；确认时集合变化则重列。
-- 撤销与建项并发的两种顺序，以及 yield 子项、WAKE 续跑建的项。
+- 撤销与建项并发的两种顺序，以及 yield 子项、独立自主唤醒和旧 WAKE 历史。
 - 代交会激活已有项时转确认：卡的 `next` 指向 staged 兄弟项；`next` 为 `{choice: next}` 映射且所选值命中 staged 项；提问项以外有项 `after` 该卡。三者都不写 `REPORT`、目标项保持原状态。预演后锁内新出现这类依赖时同样不写。
-- 代交只让提问项继续时：撤销发更正回复，提问项续跑所建的项按范围规则 drop，提问项保留。
-- 连续自动放行不抬高唤醒上限。
+- 代交只让提问项继续时：撤销后续跑读到更正，提问项续跑所建的项按范围规则 drop，提问项保留。
+- 连续自动放行不抬高唤醒上限。覆盖 planner、chair、guide、历史单例、重试、重启和人工指令重置。
+- 并发确认同一提案只执行一次；看板写完、学习窗口更新前中断，重启后补齐一次。
 - 近 5 次撤 2 次降级；确认执行滑出后恢复。
 - `closed` 任务只剩 `task` 提案（`visible_proposals`）。
 
 验收：
 
 ```bash
-pytest tests/test_buddy_policy.py tests/test_buddy_runtime.py tests/test_server.py tests/test_record_schema.py tests/test_module_boundaries.py -q
+uv run pytest tests/test_blackboard.py tests/test_item_transitions.py tests/test_handlers.py tests/test_start_from.py -q
+uv run pytest tests/test_buddy_policy.py tests/test_buddy_runtime.py tests/test_server.py tests/test_record_schema.py tests/test_module_boundaries.py -q
 ```
 
 ### B2 单入口界面
 
 **[TODO]**
 
-| 文件 | 符号 | 改动 |
-| --- | --- | --- |
-| `blast/static/app/buddy-workspace.js` | `BuddyDock`、`PROPOSALS`、`BuddyTurn` | 单一发送；直发按钮只作降级；已放行显示“撤销” |
-| `blast/static/app/lib/conv.js` | `conversations`（含 `isAnswer`）、`buddyConversation` | 按 `buddy_turn` 把 Buddy 回合作容器头，不重复出卡；接受代交的 `REPORT` |
-| `blast/static/app/question-card.js` | 问题卡 | 回填 `answer` 推荐 |
-| `blast/static/dashboard.html` | `PINNED_CTX`、底栏装配 | 接线与 Buddy 可用性判断 |
-| `docs/design/conversation-containers.md`、`buddy-ui.md` | — | 随实现更新 |
+依赖 B1 的确认、撤销及来源投影。沿用[主线上的指令与回复](conversation-containers.md)，不恢复对话分组。
+
+| 文件 | 改动与验收 |
+| --- | --- |
+| `blast/static/dashboard.html` 的 `renderBuddyDock`、`STREAM_CTX` 和 `blast/server.py` | 传递服务端可用性和确认、撤销动作。Buddy 可用时底栏只有一个发送入口；禁用、无 agents 或请求失败时保留草稿，提供直发与新会话，不自动重发。 |
+| `blast/static/app/buddy-workspace.js` | `BuddyDock`、`PROPOSALS`、`BuddyTurn` 和 `BuddyHint` 共用同一放行结果。显示确认、已放行、撤销、级联确认与已撤销。聊天清空后仍可从原 Item 查看和撤销。 |
+| `blast/dashboard.py`、`blast/static/app/lib/board.js`、`lib/models.js`、`story.js`、`stream.js` | 核对来源投影。`storyItems` 每个顶层指令只出一张卡；`messageSource` 保留署名、转述与跳转。`buddyConversation` 只呈现聊天，动作链接到对应 Item。保留旧单例、guide 归属及完成提示去重。 |
+| `blast/static/app/question-card.js` 的 `HumanCard` | 问题立即可答；推荐值不覆盖人的编辑。代交结果显示在原卡，审批和清单只给建议。 |
+| `docs/design/conversation-containers.md`、`buddy-ui.md`、`brain-and-cerebellum.md` 与索引 | 核对实际行为后同步状态。确认撤销入口可用后接通 Server 自动放行。 |
 
 验收：
 
 ```bash
-pytest tests/integration/test_conversations_js.py tests/integration/test_buddy_surfaces.py -q
-pytest -q
+uv run pytest -m integration tests/integration/test_conversations_js.py tests/integration/test_buddy_surfaces.py tests/integration/test_dashboard_dom.py -q
+uv run pytest -q
 ```
 
-另在浏览器核对主时间线、Subthread、`Inbox`、`Changes` 四处，分别用有放行记录和空任务两份快照。
+另在浏览器核对主时间线、Subthread、`Inbox`、`Changes` 四处，共用有放行记录和空任务两份快照，对照 `blast bb show`。有记录时核对排队、代交、撤销后的 key、署名、父子关系和数量，Changes 保留已完成改动。空任务不产生占位卡或撤销按钮。

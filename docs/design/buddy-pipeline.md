@@ -6,7 +6,7 @@
 
 相关：[buddy-ui.md](buddy-ui.md)（Task Buddy Workspace 界面与原生可勾选待办）、[extract-pipeline.md](extract-pipeline.md)（总线游标与两阶段 Gate/Writer 流水线）、[work-item-forms.md](work-item-forms.md)（Planner 与 Worker 的原子表单契约）、[form-role-fields.md](form-role-fields.md)（工作树写锁）、[dossiers-plan.md](dossiers-plan.md)（跨任务演进与 as-built 文档对齐）。
 
-本文描述当前代码。巡检触发、合批与冷却、沉默、finding 合并已按 [brain-and-cerebellum.md](brain-and-cerebellum.md) Phase A 落地（[实施计划](brain-and-cerebellum-plan.md)）；后续的单入口与动作放行（Phase B，`[TODO]`）实现后回写本文。
+本文描述当前代码。巡检触发、合批与冷却、沉默、finding 合并已按 [brain-and-cerebellum.md](brain-and-cerebellum.md) Phase A 落地（[实施计划](brain-and-cerebellum-plan.md)）；Phase B `[PARTIAL]` 已实现下一步提示（B0、B0.1），动作放行和单入口仍待实现。
 
 ---
 
@@ -211,7 +211,7 @@
 5. **多表面实时投影与缓存一致性（CLI / Task Workspace / Global Inbox）**：
    - **`/api/state` 缓存外实时注入（解决 `cached_fold` 不感知 `buddy.jsonl` 问题）**：
      - `dashboard.cached_fold(project)` 继续只按 `board.jsonl` 与 `fleet` 缓存重型看板折叠结果；
-     - 在 `blast/server.py` 的 `_state`（`GET /api/state`）构造任务列表时，在 `cached_fold` 结果之上轻量拷贝附加每个任务（含已关闭任务）最新的 `buddy_findings = buddy.open_findings(project, t["id"])`。因此 `dismiss` 或新 `inspect` 写入 `buddy.jsonl` 触发 `/api/live` SSE（`buddy.signature`）后，前端拉取 `/api/state` 立即拿到最新 `buddy_findings`，零缓存陈旧问题。
+     - 在 `blast/server.py` 的 `_state`（`GET /api/state`）构造任务列表时，在 `cached_fold` 结果之上轻量拷贝附加每个任务（含已关闭任务）最新的 `buddy_findings = buddy.open_findings(project, t["id"])` 和 `buddy_hint = buddy.next_hint(p, t["id"], t)`。因此 `dismiss` 或新 `inspect` 写入 `buddy.jsonl` 触发 `/api/live` SSE（`buddy.signature`）后，前端拉取 `/api/state` 立即拿到最新 `buddy_findings`，零缓存陈旧问题。
    - **Global `Inbox`（`blast/static/app/lib/inbox.js` · `inbox.js`）**：
      - `INBOX_KINDS` 新增 `buddy: { label: 'Buddy' }`；
      - `inboxRows(task)` 现对已关闭任务直接 `return []`；改为先将 `task.buddy_findings` 映射为 `kind: 'buddy'` 待处理行（展示告警标题、支持原地 `[✓ 已知晓]` 消解或点击跳至对应任务 Buddy 卡片 `[data-eid="buddy:..."]`）。

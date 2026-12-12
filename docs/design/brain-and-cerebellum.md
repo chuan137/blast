@@ -2,9 +2,9 @@
 
 **[PARTIAL]**
 
-实施顺序见 [brain-and-cerebellum-plan.md](brain-and-cerebellum-plan.md)。现行流水线见 [buddy-pipeline.md](buddy-pipeline.md)，主线容器见 [conversation-containers.md](conversation-containers.md)。本文描述目标行为；Phase A（§3.1）已实现；Phase B 中只实现了下一步提示（§3.2 前两节），其余尚未实现。两份现行文档描述当前代码。
+实施顺序见 [brain-and-cerebellum-plan.md](brain-and-cerebellum-plan.md)。现行流水线见 [buddy-pipeline.md](buddy-pipeline.md)，主线指令与回复见 [conversation-containers.md](conversation-containers.md)。本文描述目标行为；Phase A（§3.1）已实现；Phase B 中只实现了下一步提示（§3.2 前两节），其余尚未实现。两份现行文档描述当前代码。
 
-代码依据（行号为 Phase A 实施前的代码）：[blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/server.py](../../blast/server.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/static/app/lib/conv.js](../../blast/static/app/lib/conv.js) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js)。
+代码依据（行号为 Phase A 实施前的代码）：[blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/server.py](../../blast/server.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/static/app/lib/board.js](../../blast/static/app/lib/board.js) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js)。
 
 ---
 
@@ -56,7 +56,7 @@
 2. Buddy 模型进程保持现有沙箱（`buddy_guard.py`）。写看板的是 Server 进程里的确定性代码。
 3. Buddy 不可用时（`--no-buddy`、未启用 agents、回合失败），问题卡和直发 planner 照常可用。
 
-两个阶段：**Phase A** 只改后台巡检的克制程度（纯后端）；**Phase B** 改人机入口和动作放行（顺接 `t153` 对话容器）。
+两个阶段：**Phase A** 只改后台巡检的克制程度（纯后端）；**Phase B** 改人机入口和动作放行（沿用[每轮一个 director Item](per-turn-director-items-plan.md)的调度和展示规则）。
 
 ---
 
@@ -187,15 +187,16 @@
 
 | | 派工（`dispatch`） | 代交问题卡（`answer`，仅 `fact`） |
 | --- | --- | --- |
-| 写入调用 | `message_planner`（`blackboard.py:1118`） | `report_item`（`blackboard.py:1812`），与现行 `action: "report"` 相同 |
-| 看板记录 | director 项上的 `HUMAN_REPLY` | 问题项上的 `REPORT` |
-| 校验 | 任务状态 | 问题项的表单 schema；`next` 用建卡时预填值，不做 `guess_next` |
-| 关联字段 | `via: "buddy"`、`buddy_turn` | `item`（目标卡）、`via: "buddy"`、`buddy_turn`；`author = "claude-buddy"` |
-| 容器归属 | 以该 Buddy 回合作容器头开新容器（`via` 使其带 `card`） | 沿用“问题卡回答”规则：归问题项所在容器；没有则以该 Buddy 回合开新容器 |
+| 写入调用 | `message_planner` → `_message_turn` → `_director_turn` | `report_item`，沿用人工卡的表单与路由校验 |
+| 放行记录 | 新顶层 `ITEM`，`why.kind = "message"`，正文进 `input_prompt`，引用进 `refs` | 原问题项的 `REPORT`，保留原 key 和提问关系 |
+| 来源字段 | 放在 `ITEM.why` 中 | 放在 `REPORT` 上 |
+| 调度 | 持锁按角色分配新 key，立即可见，按任务串行排队 | 只允许原提问项续跑，按回答事件重新排队 |
 
-原卡在代交前已被人回答或 drop 时，`report_item` 在看板锁内拒绝（`already done` / `already dropped`）。Server 丢弃该动作，不记放行，也不计撤销率。人点确认提交的问题卡走现行表单路径，`author` 仍是人。
+两条自动放行路径的来源字段均含 `via: "buddy"`、`buddy_turn`、提案序号、`category`、`issue_key`、`est_cost_usd`、放行时花费和 `auto`。以任务内持久化的 Buddy 回合 id 和原提案序号去重，重放返回原结果。放行记录的看板 id 是 `release_id`。Item key 用于定位卡片，不能区分同一项的多次续跑。
 
-`conv.js` 的 `isAnswer`（`:42-43`）现只认人写的回答，需接受带 `via: "buddy"` 的 `REPORT`。`chat` 回合本身仍不写 `board.jsonl`。
+原卡在代交前已被人回答或 drop 时，`report_item` 在看板锁内拒绝（`already done` / `already dropped`）。Server 丢弃该动作，不记放行，也不计撤销率。人确认执行时保留回合和提案关联，标记 `auto: false`，缺失的估价不补零。人提交问题卡走现行表单路径，`author` 仍是人。
+
+Buddy 对话保存在 `buddy.jsonl`。主线只渲染一次每个 Item，Buddy 回合链接到派工项或已回答的原卡。来源和授权范围随 Item 展示；Subthread、CLI 与 Changes 沿用相同的 key。普通聊天不写看板，历史单例和旧回复保持原样。
 
 ### 3.3 Phase B：出口规则
 
@@ -213,46 +214,45 @@
 
 自动放行须**全部**满足，任一缺失或字段非法即转确认：
 
-1. 动作是 `dispatch` 或 `fact` 类 `answer`。
-2. `run == "running"`，未关闭、未合并。
-3. `0 ≤ est_cost_usd ≤ 3`，且不超过可用额度。可用额度 = `max_cost_usd` − 已花费 − 未结束放行的 `est_cost_usd` 之和（planner 尚未读完，或还有归属于它的未完成项，即为未结束）。
+1. 动作是 `probe`、`change`、`test` 类的 `dispatch`，或有证据的 `fact` 类 `answer`。
+2. `run == "running"`，未关闭、未合并。自动派工还要求 director 在岗，不能覆盖人的 `director=none` 设置。
+3. `0 ≤ est_cost_usd ≤ 3`，且不超过可用额度。可用额度 = `max_cost_usd` − 已花费 − 未结束放行的 `est_cost_usd` 之和（派工项排队或未结束、代交后的续跑尚未结束，或还有归属于它的未完成项，即为未结束）。
 4. 任务设有 `max_cost_usd`，且 `max_cost_usd` − 已花费 ≥ 20% 上限。
 5. `change` / `test` 要求任务有独立 worktree。
 6. 该 `issue_key` 未自动放行过（防止“巡检 → 派工 → 受阻 → 巡检”自激）。
 7. 该类别未被降级（§3.4）。
-8. `answer` 还要求：代交只让提问项继续。`report_item` 会按卡的 `next` 在同一次追加里激活 staged 兄弟项（REPORT 的 `activates`，`blackboard.py:1850-1858`、`2031-2032`），`after` 含该卡的已有项也会随之就绪。预演结果里 `activates` 非空，或提问项以外还有未完成项在等这张卡，即转确认。该条件在写入的看板锁内复核。
+8. `answer` 还要求：代交只让提问项继续。`report_item` 会按卡的 `next` 在同一次追加里激活 staged 兄弟项（REPORT 的 `activates`，按 `_check_envelope` 的结果判断），`after` 含该卡的已有项也会随之就绪。预演结果里 `activates` 非空，或提问项以外还有未完成项在等这张卡，即转确认。该条件在写入的看板锁内复核。
 
 放行写入（路径见 §3.2）：
 
-- `author = "claude-buddy"`，`via = "buddy"`。`consecutive_auto_wakes`（`items.py:368`）不得把它当作人的回复而清零。
+- 自动放行时 `author = "claude-buddy"`，`via = "buddy"`。`consecutive_auto_wakes` 对自动派工跳过计数且不清零，保留人工指令重置计数的规则。
 - `buddy.jsonl` 记 `kind: "release"`（看板记录 id、`category`、`issue_key`、放行时花费、是否自动），界面显示“已自动派工 · 撤销”。
 - 消息正文声明授权范围：只在 worktree 内查、改、测。读到自动放行消息的运行执行 `blast bb merge` 会被 CLI 拒绝。
 - `est_cost_usd` 是放行门槛，不是硬上限。放行后增量花费超过 $3 时发一次 `budget_high`（锚点为 release id）；硬上限仍是 `max_cost_usd`。
 
-撤销（`POST /api/tasks/buddy`，`action: "undo"`，`release_id`）是**一次看板写入**：在同一把看板锁内追加带 `revokes: <放行记录 id>` 的消息，并按下述规则追加 `DROP`。已关闭任务拒绝撤销。
+撤销（`POST /api/tasks/buddy`，`action: "undo"`，`release_id`）在同一把看板锁内记录 `revokes: <放行记录 id>` 和必要的 `DROP`。已关闭任务拒绝撤销。撤销标记采用放行目标线程上的只读 `HUMAN_REPLY`，带 `open: true` 和 `revokes`。折叠时单独识别这类记录，即使目标已完成或已丢弃也只记历史，不重开、不触发评论、不创建新指令、不改变队列和唤醒计数。代交的更正见下文。
 
-**归属**：以下闭包内、且只来自本次放行的工作项归属于它。
+**归属**以放行记录和具体运行的因果关系判断：
 
-- `AGENT_STARTED.work.from` 含放行记录的运行所建的项（撤销消息不算另一条指令）。
-- 这些项的 yield 子项、委派项和引导请求。
-- director 因这些项的 `YIELD` 或 `WAKE` 续跑时所建的项。
+- 派工从新建的 director Item 起算。排队中的项也在撤销范围内；重试、恢复与 yield 返回沿用同一 key。
+- 代交从读取该问题 `REPORT` 的续跑起算。原问题卡、原提问项和此前建的项均保留。
+- 用 `start_sources` / `AGENT_STARTED.work.from` 确认运行来源，通过 `by`、`under` 对应的报告及父子、委派、guide 关系追踪新增工作。自主唤醒有独立的 Item，仅在来源全部归属本次放行时纳入。历史 `WAKE` 只读兼容。
+- 混有独立指令、其他结果或来源不全时列为待确认。共享会话、同一角色、相邻时间或仅有 `after` 依赖都不能证明归属。重试或重开的旧项不算新增项。
 
-运行同时读了别的指令或别的项的结果时，它建的项归属不明确。被放行重试或重开的旧项不算归属。
-
-**丢弃范围**：`drop_items` 会级联到依赖项、引导请求和委托项（`blackboard.py:1516-1549`），所以先算出完整级联集合，再在锁内核对：
+**丢弃范围**：`drop_items` 会级联到依赖项、引导请求和委托项（`_drop_set`），所以先算出完整级联集合，再在锁内核对：
 
 | 状态 | 处理 |
 | --- | --- |
 | 级联集合全部归属本次放行 | 直接 `DROP`；在跑的运行由 `Scheduler._stop_dropped` 终止 |
 | 含归属不明确或别人的项（例如后来的人工指令建的依赖项） | 一个都不 drop；列出完整级联集合，人确认后再 drop 所列项。确认时集合已变则重新列出 |
 | 项已完成 | 不能 drop；改动留在未合并的 worktree，列出供人在 `Changes` 处置 |
-| 尚无项 | 只写撤销消息 |
+| 没有可丢弃项 | 只记撤销，已完成的改动仍可查看 |
 
 **与创建并发**：建项也在同一把看板锁内。撤销先落盘时，之后写入的归属项（planner 仍在跑）在同一次追加里被 `DROP`；归属不明确的项不自动丢，补进待确认列表。建项先落盘时，撤销能看到它。两种顺序都不漏。
 
-撤销代交的答案：条件 8 保证它没有直接激活已有项。撤销向提问项发更正回复；读了该 `REPORT` 的续跑所建的项（含 yield 子项）归属本次放行，丢弃范围按同一规则处理。提问项本身不 drop。
+撤销代交的答案：条件 8 保证它没有直接激活已有项。更正附在原提问项的上下文中，未消费的答案标为已撤销，后续读取同时带上更正，不向 director 另派一轮；读了该 `REPORT` 的续跑所建的项（含 yield 子项）归属本次放行，丢弃范围按同一规则处理。提问项本身不 drop。
 
-重复撤销是空操作。
+混合归属时先返回待确认范围，确认前不写撤销标记、不计撤销率。已落盘的撤销重复提交是空操作。
 
 ### 3.4 Phase B：按撤销率学习
 
@@ -269,9 +269,9 @@
 1. **正常任务（Phase A）**：explorer、implementer、reviewer 依次一次通过。过程中没有后台回合；`drained_waiting` 时跑一个 `inspect`，若引用的 spec 滞后再跑一个 `maintain_docs`。
 2. **返工（Phase A）**：review 第 1、2 次失败不出声。第 3 次触发 `retry_loop`，记 `issue_key: "retry:impl"`。第 4、5 次发生在 180s 内，合成一个回合，覆盖同一条 finding；`Inbox` 始终只有一行。第 6 次通过时，扫描器写 `resolve`，该行消失；任务里其余项仍在跑，没有额外回合。
 3. **无话可说（Phase A）**：`worktree_overlap` 的文件改动经查互不相关。回复 `<buddy_silent/>`：对话流不变，`board_seq` 前进，事件为 `turn.silent`。
-4. **自动放行与撤销（Phase B）**：人对 Buddy 说“补上空输入的测试”。Buddy 提 `category: "test"`、`est_cost_usd: 1`；Server 写入消息，容器里先是这句话，再是 planner 和 implementer 的动作。人点撤销，归属于它的未完成项被 drop，`test` 记一次撤销。若人后来另派的项依赖它们，先列出级联范围请人确认。
+4. **自动放行与撤销（Phase B）**：人对 Buddy 说“补上空输入的测试”。Buddy 提 `category: "test"`、`est_cost_usd: 1`；Server 创建一张排队中的 director 卡，Buddy 回合链接到它。执行后可从该卡查看 implementer 的工作。人点撤销，归属于它的未完成项被 drop，`test` 记一次撤销。若人后来另派的项依赖它们，先列出级联范围请人确认。
 5. **降级（Phase B）**：`change` 近 5 次被撤 2 次，下一次 `change` 显示确认按钮。
-6. **空状态**：没有信号、没有 finding、没有放行记录时，界面与现在相同。
+6. **空状态**：没有信号、没有 finding、没有放行记录时，不显示提示条、放行状态或撤销按钮。
 
 ---
 
