@@ -16,6 +16,8 @@ Nov 20, 2026 · @Chuan Miao
 
 例如，Reviewer 的 `verdict` 决定流程是否继续，适合用枚举。Implementer 想说明为什么扩展现有实现，可以写进可选的 `notes`。Reviewer 结合代码和测试独立判断设计是否合理。
 
+**Form 表达工作契约，refs 引用工作产物，Git 记录执行事实。** 交付链接放在报告的 `refs` 中。Harness 已记录的 diff 和表单已经引用的文件无需再次填写。展示时按工作项或回合合并引用，保留回合 diff 与工作项累计 diff 的区别。
+
 ## 1. 为什么要重写这套模型
 
 过去 Blast 里，“谁来推进流程、什么时候改计划、怎么让人介入”散落在好几套机制里：任务类型（`planned` / `manual` / `fixed`）、`ASK`、`APPROVE`、`RESOLVE`、`GOAL_PROPOSAL`，以及各种自由文本。
@@ -109,10 +111,10 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 **[DONE]**
 
-每个带角色的工作项在创建时绑定表单。创建者可指定 `template` 和 `template_diff`，或在 `input_form.fields` 与 `output_form.fields` 中声明自定义字段。自定义字段和模板不可混用。未指定字段时，引擎按角色绑定模板版本（如 `implementer@1`），校验预填值。找不到模板且未指定自定义字段时拒绝写入。无角色容器通过 `returns` 汇总输出。执行者只提交值，不改字段定义。
+每个带角色的工作项在创建时绑定表单。创建者可指定 `template` 和 `template_diff`，或在 `input_form.fields` 与 `output_form.fields` 中声明自定义字段。自定义字段和模板不可混用。未指定字段时，引擎按角色绑定模板版本（如 `implementer@2`），校验预填值。找不到模板且未指定自定义字段时拒绝写入。无角色容器通过 `returns` 汇总输出。执行者只提交值，不改字段定义。
 
 - **6 种字段类型**：`text`、`choice`（带 `options` / `recommended`）、`number`、`ref`（`file` / `record` / `url` / `pr` / `commit`）、`boolean`（只收布尔值；CLI `--field` 仅对 `boolean` 字段把 `true` / `false` 解析为布尔）、`role`（见下条）；支持 `multi`。
-- **`role` 字段**：声明 `role`（目标角色，必填，不得为 director）、`when`（可选，`has_diff`：本项改动了工作树才生效）、`max_rounds`（默认 5）。agent 不能填；创建者可预填 `null` 免审，或 `{"role": "<other>"}` 换角色。未决值为 `{"role": R}`，已决值为 `{role, item, report, tree, <子项的 core 字段>}`，由 harness 回填（§3.5）。
+- **角色委派**。在 schema v2 中，`default` 或 `options` 里的 `role:名称` 表示由相应角色填写。输入侧在执行前委派，输出侧默认在报告后委派。创建者可在允许的选项中指定角色或用 `null` 关闭。执行者不能直接填写。Harness 回填委派结果，详见[委派流程](form-role-fields.md)。
 - **联合类型**：`type` 也可以是变体列表 `[{base: {约束: 参数}}]`，如 `findings` 的 `[{"text": {"len_lt": 200}}, {"file": {"exists_in": "refs"}}]`（显示为 `text(len_lt=200) | file(exists_in=refs)`）。`base` 为 `text`（值是字符串）或 `file`（值是 `{"type": "file", "value": "refs/<task>/<file>"}`）；值按形状匹配变体，且该变体的约束全部成立才接受，否则拒写并列出原因。约束是 harness 函数（`blast/core/forms.py` `CONSTRAINTS`）：`len_lt: n`（仅 `text`，长度 `< n`）、`exists_in: refs`（仅 `file`，文件须在项目的 `refs/` 中存在，由引擎在写入时检查）。定义中出现未知 base、未知约束、约束用错 base 或参数非法时，字段定义本身非法（`ValueError`）。内置模板不再使用联合类型，保留解析只为读旧快照。界面对 file 值显示 preview 与全文链接。
 - **长文本落 refs**：`text` 值是任意长度的字符串，或 `{"type": "file", "value": "refs/...", "preview": 首段≤200字, "chars": N}`。REPORT 写入时（任一入口）超过 300 字（`LONG_TEXT_CHARS`）的值由引擎存为 `refs/<task>/<key>-<n>-<NAME>.md`，表单只存 file 值；写入被拒时删除。`lang` / `output_lang` 除外，创建者预填值不动。`summary` 的错误与字段错误在同一次拒绝里列出。`explorer`、`implementer`、`reviewer`、`planner` 模板有可选 `notes`（`text`）。
 - **字段权限与约束**：配置将字段分组到 `input` 和 `output`，不再在字段上声明 `fill`；`label`（提示语）、`required`（提交必填）、`locked`（锁定后不可改，输入字段默认锁定）。
@@ -160,7 +162,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 - `planner`：无角色字段（`planner@1` 只有 `shared_fields`）。
 - `explorer`：`findings`（必填，`text`）、可选 `recommendation`（`choice`）。
-- `implementer`：`files`（创建者指定的目标文件）、交付 PR 时加 `pr`（`ref: pr`，必填），必填的 `tests`（最终代码的测试命令、计数、结果或未运行原因）、可选 `test_stats: text`（一行真实测试结果与观测计数），以及 `review`（`type: role`，`role: reviewer`，`when: has_diff`，`max_rounds: 5`）。角色的 `yields_to` 为 `[explorer, human]`。
+- `implementer@2`：创建者可用 `files` 指定目标文件，按需用 `tdd=tester` 启用测试先行。报告必须填写 `tests`（最终验证命令、计数、结果或未运行原因），可用 `test_stats` 概括结果。通过报告的 `--ref pr:128` 或 `--ref commit:abc1234` 引用已有交付物。可选的 `notes` 说明不明显的设计取舍、约束和遗留风险。默认在有 diff 时委派 `reviewer` 审查，最多 5 轮。实现者可向 `explorer`、`planner` 或 `human` 求助。
 - `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（`text`；通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`），以及可选 `tests` / `test_stats`（已核实的上游测试证据与一行统计）。
 - `test_stats` 不推断未知计数或把未运行检查记为通过；无测试运行时写明原因。不改写旧记录，不要求回填该可选字段；默认模板展开时包含新字段，自定义表单不自动添加（`shared_fields` 同样不添加）。主线尾部优先显示 stats，旧报告则只展示 `tests` 首行预览，详细记录仍在 Output，见 [字段呈现合同](work-item-ui-unification.md#33-agent-表单字段与右栏-inputoutput)。
 - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。

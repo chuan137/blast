@@ -199,8 +199,8 @@ class Field:
                 raise ValueError(f"field {self.name!r}: on_halt must be one of {', '.join(ROLE_ON_HALT)}, got {self.on_halt!r}")
             if self.phase == "before" and self.when is not None:
                 raise ValueError(f"field {self.name!r}: a before field has no diff to wait for, so no when")
-            if self.required or self.multi or self.fill != "output":
-                raise ValueError(f"role field {self.name!r} takes no required, multi or fill")
+            if self.required or self.multi or (self.fill == "input" and self.phase != "before"):
+                raise ValueError(f"role field {self.name!r} takes no required or multi and must run before implementation when used as input")
         elif (self.role is not None or self.when is not None or self.max_rounds != 5
               or self.phase != "after" or self.on_halt != "resume"):
             raise ValueError(f"field {self.name!r}: only role fields have role/when/max_rounds/phase/on_halt")
@@ -265,6 +265,10 @@ class Field:
                 raise ValueError("options must be a list")
             if "multi" in d or "value" in d:
                 raise ValueError("use type: [T] for a list and default for a schema default")
+            if "type" not in d:
+                d = _infer_role(d)
+            if d.get("type") == ROLE and d.get("fill") == "input":
+                d = {"phase": "before", **d}
             if d.get("type") == ROLE and ("role" in d or not d.get("options")):
                 raise ValueError("a role field declares its allowed roles in options")
         known = {f.name for f in dc_fields(cls)}
@@ -346,6 +350,21 @@ class Field:
                 continue
             out[f.name] = list(v) if isinstance(v, tuple) else v
         return out
+
+
+def _infer_role(field: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Decode role:NAME in untyped v2 declarations. Keep stored schemas and explicit types literal."""
+    default = field.get("default")
+    options = field.get("options") or []
+    values = [o.get("value") if isinstance(o, Mapping) else o for o in options]
+    names = values + ([default] if default is not None else [])
+    if not any(isinstance(v, str) and v.startswith("role:") for v in names):
+        return field
+    if not all(isinstance(v, str) and re.fullmatch(r"role:[a-z][a-z0-9_-]{0,63}", v) for v in names):
+        raise ValueError(f"{field.get('name')}: use role:NAME consistently for delegation options and defaults")
+    roles = [{**o, "value": v[5:]} if isinstance(o, Mapping) else v[5:] for o, v in zip(options, values)]
+    return {**field, "type": ROLE, "options": roles or [default[5:]],
+            "default": default[5:] if default else None}
 
 
 def grouped_fields(fields: Sequence[Field]) -> Dict[str, List[Dict[str, Any]]]:
@@ -897,6 +916,8 @@ def validate_form(schema: Union[Template, Sequence[Field]], values: Mapping[str,
             elif v is None:
                 form[name] = {ROLE: None}  # switched off for this item
             elif f.options:
+                if isinstance(v, str):
+                    v = v.removeprefix("role:")
                 if isinstance(v, str) and v in f.options:
                     form[name] = v
                 else:

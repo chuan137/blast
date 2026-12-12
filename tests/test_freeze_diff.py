@@ -21,7 +21,7 @@ ROLES = {
     "tester": RoleTraits(writes=True, freeze_diff=True), "reviewer": RoleTraits(), "human": RoleTraits(),
     "planner": RoleTraits(directs="planned"),
 }
-OK = {"tests": "ok", "approach": "reuse", "approach_reason": "x"}
+OK = {"tests": "ok"}
 
 
 @pytest.fixture
@@ -115,8 +115,7 @@ def test_the_cli_refuses_with_exit_code_3(engine, repo, tmp_path, monkeypatch, c
                  "BLAST_RUN_ID": run["id"], "BLAST_PROJECT": TEST_PROJECT}.items():
         monkeypatch.setenv(k, v)
     try:
-        code = main(["bb", "report", "--summary", "done", "--field", "tests=ok", "--field", "approach=reuse",
-                     "--field", "approach_reason=x"])
+        code = main(["bb", "report", "--summary", "done", "--field", "tests=ok"])
     except SystemExit as e:
         code = e.code
     assert code == 3 and "froze" in capsys.readouterr().err
@@ -160,6 +159,9 @@ def test_the_freeze_covers_the_later_writers_of_the_container_not_the_tester(eng
 
 def test_the_review_delegate_is_given_the_testers_diff_and_report(engine, repo):
     run = setup(engine, repo)
+    impl = item_work(items_of(t(engine)["entries"])["impl"], t(engine))
+    assert impl["input_form"]["values"]["tdd"]["item"] == "impl/tdd"
+    assert "tdd" not in impl["output_form"]["values"]
     (repo / "cap.py").write_text("LIMIT = 10\n")
     engine.report_item("t1", "impl", "done", roles=ROLES, form=OK, agent_run={"run_id": run["id"], "item": "impl"})
     engine.finish_run("t1", run["id"], "ok", data={"git": {

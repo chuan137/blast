@@ -85,6 +85,19 @@ L.itemByKey(task, 'implementer').form.values.pr = 'https://github.com/example/de
 await draw('implementer');
 assert.equal(main.querySelector('.msg-chip.is-pr a').href, 'https://github.com/example/demo/pull/128');
 assert.equal(main.querySelector('.msg-chip.is-pr code').textContent, '128');
+const implReport = task.turns[0].entries.find(e => e.item === 'implementer');
+implReport.refs = [{ type: 'pr', value: 'https://github.com/example/demo/pull/128' },
+  { type: 'commit', value: 'abc1234' }, { type: 'commit', value: 'abc1234' }];
+await draw('implementer');
+for (const view of [main, thread, panel]) {
+  assert.equal(view.querySelectorAll('.ref-chip.is-commit').length, 1, 'a report commit appears once');
+}
+assert.equal(main.querySelectorAll('.ref-chip.is-pr').length, 1, 'a legacy PR field already represents its ref');
+delete L.itemByKey(task, 'implementer').form.values.pr;
+await draw('implementer');
+for (const view of [main, thread, panel]) {
+  assert.equal(view.querySelector('.ref-chip.is-pr').href, 'https://github.com/example/demo/pull/128');
+}
 await draw('reviewer');
 const row = name => panel.querySelector('.rt-field[data-field="' + name + '"]');
 const head = name => row(name).querySelector('button');
@@ -228,7 +241,8 @@ assert.equal(panel.querySelector('.rt-io-card'), null);
     turns: [{ entries: [
       msg(2, 'REPORT', { form: { tests: 'round one' }, refs: [{ type: 'file', value: 'refs/tR/one.md' }] }),
       msg(5, 'HUMAN_REPLY', { author: 'human' }),
-      msg(8, 'REPORT', { form: { tests: 'round two' } }),
+      msg(8, 'REPORT', { form: { tests: 'round two' }, refs: [
+        { type: 'commit', value: 'abc1234' }, { type: 'file', value: 'refs/tR/impl.turn-2.diff' }] }),
       msg(12, 'REPORT', { form: { tests: 'round three' }, refs: [{ type: 'file', value: 'refs/tR/three.md' }] }),
     ] }],
     events: [
@@ -245,6 +259,8 @@ assert.equal(panel.querySelector('.rt-io-card'), null);
     assert.deepEqual(out.filter(o => o.kind === 'field').map(o => o.value), [value]);
     assert.deepEqual(out.filter(o => o.kind === 'file').map(o => o.path), files);
   }
+  assert.deepEqual(io(pick(2)).out.filter(o => o.kind === 'ref').map(o => o.ref.value), ['abc1234']);
+  assert.ok(!io(pick(3)).out.some(o => o.kind === 'ref'));
   const diff = n => io(pick(n)).out.find(o => o.kind === 'diff');
   assert.equal(diff(1), undefined, 'historical turn cannot use the mutable item-level diff');
   assert.equal(diff(2).path, 'refs/tR/impl.turn-2.diff');
@@ -290,7 +306,7 @@ assert.equal(panel.querySelector('.rt-io-card'), null);
   assert.match(thread.querySelector('.th-card-in').textContent, /Look at zero/);
   for (const view of [main, thread]) assert.match(view.querySelector('[data-input="lang"]').textContent, /Python/);
   assert.deepEqual([...panel.querySelectorAll('.rt-sec span:first-child')].map(e => e.textContent),
-    ['Input Prompt', 'Input Form', 'Output Form']);
+    ['Input Prompt', 'Input Form', 'Output Form', 'References']);
   assert.match(panel.querySelector('.rt-instruction').textContent, /Look at zero/);
   assert.match(panel.querySelector('[data-field="lang"]').textContent, /Python/);
   assert.equal(panel.querySelector('.rt-out [data-field="lang"]'), null);

@@ -305,8 +305,8 @@ def test_form_fields_are_grouped_and_do_not_repeat_their_direction():
     assert [f["name"] for f in definition["shared_fields"]["input"]] == ["lang"]
     assert [f["name"] for f in definition["shared_fields"]["output"]] == ["output_lang"]
     fields = definition["roles"]["implementer"]["form"]["fields"]
-    assert [f["name"] for f in fields["input"]] == ["files"]
-    assert [f["name"] for f in fields["output"]][0] == "approach"
+    assert [f["name"] for f in fields["input"]] == ["files", "tdd"]
+    assert "notes" in {f["name"] for f in fields["output"]}
     assert all("fill" not in f for group in fields.values() for f in group)
 
     _, parsed = _parse_form({"schema_version": 2, "fields": {

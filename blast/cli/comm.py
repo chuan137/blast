@@ -465,7 +465,7 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     inputs = [f for f in fields if f["kind"] == "input"]
     values = work["input_form"]["values"]
     roles = [f"  {f['name']} (delegation): {values[f['name']] or 'disabled'}"
-             for f in fields if f["type"] == "role" and f["name"] in values]
+             for f in fields if f["kind"] == "output" and f["type"] == "role" and f["name"] in values]
     refs = ref_lines(work.get("refs"))
     if inputs or roles or refs or work["after"]:
         out += ["", "Input Form:", *_field_lines(inputs), *roles, *refs]

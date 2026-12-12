@@ -46,8 +46,27 @@ snapshots retain their existing semantics.
   carries its own value. Choice and role options accept `{value, description}` entries.
 - `type: [ref]` accepts an array of references. Set `kind: file` to specify file references.
 - A role field accepts a role name from its options or JSON null to disable delegation.
-  For example, `--field tdd=tester` enables test-first implementation and
-  `--form-json '{"review":null}'` disables the review delegate.
+  In schema v2, omit `type` and use `role:NAME` in the default or options. Use this
+  prefix consistently across all options and any non-null default. An input delegate
+  runs before implementation. An output delegate normally runs after the report.
+  Explicit `type: role` declarations with plain role names remain valid.
+
+```yaml
+fields:
+  input:
+    - name: tdd
+      options: [role:tester]
+      on_halt: stop
+  output:
+    - name: review
+      default: role:reviewer
+      when: has_diff
+```
+
+Here TDD is off by default. Both `--field tdd=tester` and `--field tdd=role:tester`
+enable it. Keep field descriptions focused on what the delegate provides.
+Use report refs for delivery links such as `pr:128` and `commit:abc1234`.
+The harness records diffs automatically.
 
 The fleet remains an index of active roles:
 

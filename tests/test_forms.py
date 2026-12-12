@@ -51,13 +51,14 @@ def test_field_round_trips_through_a_dict_with_only_non_defaults():
 def test_builtin_templates_hold_role_fields_only():
     assert set(BUILTIN_TEMPLATES) == {"planner", "explorer", "implementer", "tester", "reviewer", "chair", "discussant", "human"}
     for t in BUILTIN_TEMPLATES.values():
-        assert t.version == 1 and not set(RESERVED_FIELDS) & {f.name for f in t.fields}
+        assert t.version == (2 if t.name == "implementer" else 1)
+        assert not set(RESERVED_FIELDS) & {f.name for f in t.fields}
     assert BUILTIN_TEMPLATES["planner"].fields[1:] == SHARED_FIELDS and BUILTIN_TEMPLATES["human"].fields == ()
     assert BUILTIN_TEMPLATES["planner"].fields[0].name == "notes"
     assert BUILTIN_TEMPLATES["reviewer"].id == "reviewer@1"
     assert BUILTIN_TEMPLATES["reviewer"].field("verdict").options == ("pass", "fail", "redesign")
     assert BUILTIN_TEMPLATES["explorer"].field("findings").required
-    assert BUILTIN_TEMPLATES["implementer"].field("pr").kind == "pr"
+    assert BUILTIN_TEMPLATES["implementer"].field("pr") is None
 
 
 def test_template_ids_parse_and_resolve_against_the_loaded_version():
@@ -525,7 +526,6 @@ def test_builtin_view_attributes():
     assert t["reviewer"].field("test_stats").summary_of == "tests"
     assert t["explorer"].field("findings").display == "body"
     assert t["discussant"].field("changed_mind").tones == {"yes": "warn", "no": ""}
-    assert t["implementer"].version == 1
 
 
 def test_field_schema_versions_and_bound_values():
@@ -560,3 +560,21 @@ def test_field_schema_versions_and_bound_values():
     bound = FormSpec.parse(None, None, custom.with_values({"setting": ["b"]}))
     assert bound.schema()[0].default == ["a"] and bound.schema()[0].value == ["b"]
     assert bound.prefilled() == {"setting": ["b"]}
+
+
+def test_role_shorthand_is_scoped_to_untyped_v2_declarations():
+    def parse(**kw):
+        return Field.from_dict({"name": "delegate", **kw}, schema_version=2)
+
+    review = parse(default="role:reviewer")
+    assert (review.type, review.phase, review.options, review.default) == ("role", "after", ("reviewer",), "reviewer")
+    tdd = parse(fill="input", options=[{"value": "role:tester", "description": "First"}])
+    assert (tdd.phase, tdd.default, tdd.option_notes) == ("before", None, {"tester": "First"})
+    assert Field.from_dict(tdd.to_dict()) == tdd
+    assert parse(type="text", default="role:tester").default == "role:tester"
+    assert Field.from_dict({"name": "x", "default": "role:tester"}).type == "text"
+    for opts in (["role:"], ["role:tester", "other"], ["role:tester", "role:tester"]):
+        with pytest.raises(ValueError):
+            parse(options=opts)
+    with pytest.raises(ValueError):
+        parse(fill="input", default="role:tester", phase="after")

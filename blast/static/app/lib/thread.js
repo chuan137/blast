@@ -10,7 +10,7 @@ import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runMod
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
 import { formShowVal, fieldRows, reportFieldRows, isSummarized, resultRows, rowTone } from './fields.js';
-import { LEGACY_RESULT_FIELD } from './legacy-fields.js';
+import { LEGACY_RESULT_FIELD, withLegacy } from './legacy-fields.js';
 import { hasCard } from './cards.js';
 import { directorOf } from './fleet.js';
 export { formShowVal, formTone } from './fields.js';
@@ -1084,6 +1084,32 @@ export function groupRows(rows) {
   return out;
 }
 
+// A form value or Git diff already has its own renderer. Keep only additional citations
+// in the same scope, preserving distinct types and the original record's relation.
+export function outputAttachments(records, rows, git, files = records.flatMap(entryFiles)) {
+  const seen = new Set();
+  const key = (type, value) => type + ':' + (type === 'pr' ? String(value).replace(/^#/, '') : value);
+  for (const { f, value } of rows) {
+    const field = withLegacy(f);
+    for (const v of [].concat(value)) {
+      if (v?.type === 'file') seen.add(key('file', v.value));
+      else if (field.type === 'ref') seen.add(key(field.kind || 'file', v));
+    }
+  }
+  if (git?.diff_ref) seen.add(key('file', git.diff_ref));
+  if (git?.turn_diff_ref) seen.add(key('file', git.turn_diff_ref));
+  const take = (type, value) => {
+    const id = key(type, value);
+    if (!value || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  };
+  return {
+    files: files.filter(f => take('file', f.path)),
+    refs: records.flatMap(e => e.refs || []).filter(r => r?.type && r.type !== 'file' && take(r.type, r.value)),
+  };
+}
+
 // Files the thread produced or cites: each turn's report refs, the item's diff, the refs its
 // replies quote or name. [{ path, from, diff }]
 export function threadArtifacts(it, thread) {
@@ -1211,14 +1237,15 @@ export function outputContext(task, openKey, artifacts, sel) {
     if (g && g.diff_ref && ((g.files || []).length || g.added || g.deleted)) {
       out.push({ kind: 'diff', item: it.key, files: plural((g.files || []).length, 'file'), added: g.added || 0, deleted: g.deleted || 0 });
     }
-    arts.filter(function(a) { return a.item === openKey; }).forEach(function(a) {
-      const label = a.path.split('/').pop();
-      const note = a.kind === 'log' ? 'log' : /handoff/.test(a.path) ? 'handoff' : '';
-      out.push({ kind: 'file', path: a.path, label: label, note: note, fileKind: a.kind || 'file' });
-    });
-    if (it) fieldRows(it).forEach(function(r) {
-      out.push(outputRow(it, r));
-    });
+    if (!it) return out;
+    const rows = fieldRows(it);
+    const reports = entriesOf(task).filter(e => e.item === openKey && ['REPORT', 'BLOCKED'].includes(e.action));
+    const files = arts.filter(a => a.item === openKey);
+    const extra = outputAttachments([it.output || {}, ...reports], rows, g, files);
+    extra.files.forEach(a => out.push({ kind: 'file', path: a.path, label: a.path.split('/').pop(),
+      note: a.kind === 'log' ? 'log' : /handoff/.test(a.path) ? 'handoff' : '', fileKind: a.kind || 'file' }));
+    extra.refs.forEach(ref => out.push({ kind: 'ref', ref }));
+    rows.forEach(r => out.push(outputRow(it, r)));
     return out;
   }
   if (task) {
@@ -1268,7 +1295,7 @@ export function outputContext(task, openKey, artifacts, sel) {
 function roundOutput(task, key, sel) {
   const it = task ? itemByKey(task, key) : null;
   if (!it) return [];
-  const out = [], seen = {}, card = sel.card || {};
+  const out = [], card = sel.card || {};
   const turn = sel.turn ? itemThread(task, key).turns.find(function(t) { return t.n === sel.turn; }) || null : null;
   let records = [], rows = [];
   if (turn) {
@@ -1290,13 +1317,11 @@ function roundOutput(task, key, sel) {
     records = [e];
     rows = reportFieldRows(it, e);
   }
-  records.forEach(function(e) {
-    entryFiles(e).forEach(function(f) {
-      if (f.modified || seen[f.path]) return;
-      seen[f.path] = 1;
-      out.push({ kind: 'file', path: f.path, label: f.path.split('/').pop(), note: '',
-        fileKind: /\.log$/.test(f.path) ? 'log' : /handoff/.test(f.path) || /\.md$/.test(f.path) ? 'doc' : 'file' });
-    });
+  const extra = outputAttachments(records, rows, turn?.git);
+  extra.refs.forEach(ref => out.push({ kind: 'ref', ref }));
+  extra.files.filter(f => !f.modified).forEach(f => {
+    out.push({ kind: 'file', path: f.path, label: f.path.split('/').pop(), note: '',
+      fileKind: /\.log$/.test(f.path) ? 'log' : /handoff/.test(f.path) || /\.md$/.test(f.path) ? 'doc' : 'file' });
   });
   rows.forEach(function(r) {
     out.push(outputRow(it, r));

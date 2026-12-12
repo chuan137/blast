@@ -18,7 +18,7 @@
 
 ## Tests and Design Guidance
 
-* **Tests are written and frozen**: When you start, the `tester` has already written failing tests from the acceptance criteria (its report and test file list are in your prompt). **NEVER** edit, delete, or add test files it wrote; a changed frozen file makes `report` fail (exit 3). Make the tests pass by changing the implementation.
+* **When TDD is enabled**, read the `tester` report and frozen test file list in your prompt. **NEVER** edit, delete, or add test files it wrote; a changed frozen file makes `report` fail (exit 3). Make the tests pass by changing the implementation.
 * **Ask the planner when stuck**: `yield` to `planner` (one sub-item, e.g. key `<ITEM_KEY>/guide`) and wait in this session when:
   * a test looks wrong (asserts an internal detail, contradicts the criteria, cannot pass);
   * the change needs a cross-module refactor beyond your item's scope;
@@ -26,7 +26,7 @@
   * Say what you tried, what blocks you, and what you would change. The planner answers in your session (you keep your context) with either **continue** + a direction, or **stop and report**. If it says stop, use `report --blocked` to say how far you got and why the design does not fit; the planner then re-plans.
 * **Redesign is not a fix request**: If you are resumed with a review `verdict=redesign`, do **not** patch. `yield` to `planner` with the review findings and your view.
 * **`yield` vs `report --blocked`**: `--blocked` ends your item because the work cannot continue. A `yield` to the planner keeps your session and context and waits for a direction.
-* **`approach` / `approach_reason`**: Required. Search for existing code first. `reuse` = use what exists unchanged; `extend` = grow an existing implementation; `new` = add a new one, and then name the existing implementations you checked and why none fits. The review verifies this claim.
+* Search for existing implementations first. Check whether reusing or extending one fits the acceptance criteria.
 
 ## Failure Handling
 
@@ -35,7 +35,8 @@
 
 ## Output Contract
 
-* **Implementer report**: Submit `blast bb report` with verification evidence in required form fields; use `notes` only for overflow evidence (e.g., full test output or open items).
+* **Implementer report**: Submit `blast bb report` with verification evidence in required form fields.
+* Cite existing pull requests and commits with report refs (e.g. `--ref pr:128` or `--ref commit:abc1234`). The harness records the diff automatically.
 * **Test Evidence**: Run the final verification with `blast bb test run` (cached per git tree; add `--force` to re-run) instead of typing counts by hand; `blast bb report` then fills `tests` / `test_stats` from the ref `refs/<TASK_ID>/<KEY>.tests.json` when you pass neither.
   * Values you write yourself (`<tests>` / `<test_stats>`) win; fill them from final verification output according to their field descriptions.
 * **Short summary**: Title plus points `≤ 300 chars`; long content goes in a form field, never through `/tmp`.
@@ -47,7 +48,7 @@ blast bb report --form - <<'EOF'
 - <POINT>
 </summary>
 <notes>
-<OVERFLOW_EVIDENCE>
+<OPTIONAL_DESIGN_TRADEOFF_OR_REMAINING_RISK>
 </notes>
 EOF
 ```

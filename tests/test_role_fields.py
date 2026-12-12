@@ -326,17 +326,24 @@ def test_a_redesign_verdict_resumes_the_implementer_with_findings_and_does_not_w
     assert not wakes(engine)
 
 
-def test_an_implementer_report_needs_a_valid_approach_and_a_reason():
-    from blast.core.forms import BUILTIN_TEMPLATES, validate_form
+def test_implementer_design_notes_are_optional():
+    from blast.core.forms import BUILTIN_TEMPLATES
     tpl = BUILTIN_TEMPLATES["implementer"]
-    assert tpl.field("approach").options == ("reuse", "extend", "new")
-    assert tpl.field("approach").required and tpl.field("approach_reason").required
+    assert tpl.field("approach") is None and tpl.field("approach_reason") is None
+    assert not tpl.field("notes").required
     base = {"tests": "ok", "output_lang": "en"}
-    good = {**base, "approach": "reuse", "approach_reason": "existing helper fits"}
-    validate_form(tpl.fields, good, filler="agent")
-    for bad in (base, {**good, "approach": "rewrite"}, {k: v for k, v in good.items() if k != "approach_reason"}):
-        with pytest.raises(FormRejected):
-            validate_form(tpl.fields, bad, filler="agent")
+    validate_form(tpl.fields, base, filler="agent")
+
+
+def test_implementer_notes_reach_the_delegated_reviewer(engine, repo):
+    add(engine, Item("impl", "Update the parser", "implementer"))
+    run = Run(engine, "impl", repo)
+    (repo / "a.txt").write_text("1\n")
+    notes = "Kept the old parser for compatibility with saved tasks."
+    run.report({"tests": "ok", "notes": notes})
+    task = t(engine)
+    reviewer = items_of(task["entries"])["impl/review"]
+    assert item_work(reviewer, task)["after"][0]["form"]["notes"] == notes
 
 
 # -- phase: before / on_halt: stop (generic role-field attributes) ---------------------------

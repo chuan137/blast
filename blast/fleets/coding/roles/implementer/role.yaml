@@ -22,7 +22,7 @@ yields_to:
 - human
 form:
   schema_version: 2
-  version: 1
+  version: 2
   fields:
     input:
     - name: files
@@ -30,31 +30,15 @@ form:
       label: Files
       description: Files to change.
       kind: file
-    output:
-    - name: approach
-      type: choice
-      label: Approach
-      description: 'How the change relates to existing code: reuse (use what exists), extend
-        (grow an existing implementation), new (add a new one).'
+    - name: tdd
+      default: null
       options:
-      - value: 'reuse'
-        description: Use existing code as it stands.
-      - value: 'extend'
-        description: Extend an existing implementation.
-      - value: 'new'
-        description: Introduce a new implementation.
-      required: true
-    - name: approach_reason
-      type: text
-      label: Approach reason
-      description: Why this approach; for new, name the existing implementations checked and
-        why none fits.
-      required: true
-    - name: pr
-      type: ref
-      label: Pull request
-      description: The pull request, when the item delivers one.
-      kind: pr
+      - value: role:tester
+        description: Write failing tests from acceptance criteria.
+      on_halt: stop
+      label: TDD
+      description: Independent tests prepared before implementation and frozen for this step.
+    output:
     - name: tests
       display: compact
       fill_from: tests.json
@@ -74,28 +58,13 @@ form:
     - name: notes
       type: text
       label: Notes
-      description: Optional long-form details that fit no other field.
-    - name: tdd
-      type: role
-      default: null
-      options:
-      - value: tester
-        description: Write failing tests from the acceptance criteria before implementation.
-      phase: before
-      on_halt: stop
-      label: TDD
       description: >-
-        To have an independent tester write failing tests first,
-        set `"form": {"tdd": "tester"}` in planner item JSON or pass
-        `--field tdd=tester` with `blast bb add`.
-        If the tester reports unclear criteria, sharpen them and re-plan the step.
-        Tests written by the tester are frozen for this item.
+        Optional context for the reviewer. Explain a non-obvious design choice,
+        the constraint that drove it, or why an existing solution did not fit.
+        Mention remaining risks or limitations. Omit when the summary and tests
+        already cover what matters.
     - name: review
-      type: role
-      default: reviewer
-      options:
-      - value: reviewer
-        description: Review the implementation against the acceptance criteria.
+      default: role:reviewer
       when: has_diff
       max_rounds: 5
       label: Review

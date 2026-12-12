@@ -1187,7 +1187,9 @@ def project_forms(schema: Sequence[Field], values: Optional[Mapping[str, Any]]) 
         definition = {**f.to_dict(), "fill": f.fill}
         if f.fill == "input":
             inputs["fields"].append({**definition, "locked": True})
-            if f.value is not None:
+            if f.type == ROLE:
+                inputs["values"][f.name] = outputs["values"].get(f.name, field_role(f))
+            elif f.value is not None:
                 inputs["values"][f.name] = f.value
             outputs["values"].pop(f.name, None)
         else:

@@ -121,9 +121,10 @@ function inputRows(list, onOpen, onOpenFile, scope, title) {
     })}</div>`;
 }
 
-function outputRows(list, onOpenFile, onOpenDiff, scope) {
-  return html`<div class="rt-sec"><span>Output Form</span><span>${list.length}</span></div>
+function outputRows(list, onOpenFile, onOpenDiff, scope, title) {
+  return html`<div class="rt-sec"><span>${title}</span><span>${list.length}</span></div>
     <div class="rt-arts rt-out">${list.map((o) => {
+      if (o.kind === 'ref') return html`<div class="rt-art" key=${o.ref.type + ':' + o.ref.value}><${RefChip} r=${o.ref} /></div>`;
       if (o.kind === 'field') return html`<${FieldRow} key=${'field:' + o.item + ':' + o.name} row=${o} ...${scope} onOpenFile=${onOpenFile} />`;
       if (o.kind === 'diff') {   // path: one run's own diff file; else the item's (or task's) diff in Changes
         return html`<button type="button" key=${'diff:' + (o.item || 'task')} class="rt-art is-diff"
@@ -154,11 +155,14 @@ function ioCard(context, outList, onOpen, onOpenFile, onOpenDiff, scope) {
   const prompt = c => c.kind === 'instruction' || c.kind === 'prompt';
   const prompts = (context || []).filter(prompt);
   const inList = (context || []).filter(c => !prompt(c));
+  const fields = outList.filter(o => o.kind === 'field');
+  const refs = outList.filter(o => o.kind !== 'field');
   if (!inList.length && !outList.length && !prompts.length) return null;
   return html`<section class="rt-io-card">
     ${prompts.length ? html`<div class="rt-io-part">${inputRows(prompts, onOpen, onOpenFile, scope, 'Input Prompt')}</div>` : null}
     ${inList.length ? html`<div class="rt-io-part">${inputRows(inList, onOpen, onOpenFile, scope, scope.openKey ? 'Input Form' : 'Input')}</div>` : null}
-    ${outList.length ? html`<div class="rt-io-part">${outputRows(outList, onOpenFile, onOpenDiff, scope)}</div>` : null}
+    ${fields.length ? html`<div class="rt-io-part">${outputRows(fields, onOpenFile, onOpenDiff, scope, 'Output Form')}</div>` : null}
+    ${refs.length ? html`<div class="rt-io-part">${outputRows(refs, onOpenFile, onOpenDiff, scope, 'References')}</div>` : null}
   </section>`;
 }
 

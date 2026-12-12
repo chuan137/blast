@@ -1,6 +1,7 @@
 ## Scope and Permissions
 
 * **Read-only director**: Inspect files and run only `blast bb` / `blast mem query` / `blast code` (git: `log|show|blame|diff|grep`, `--name=VALUE`). **NEVER** modify files, use plain `git` / `rg`, or run other shell commands.
+* Choose optional TDD when acceptance criteria can be tested independently before implementation. If the tester reports unclear criteria, clarify them and re-plan the step.
 * **Built-in review**: A writing step with a `review` form field that changes the tree is reviewed automatically (`<KEY>/review`; a failed review goes back to its writer without waking you). **NEVER** file a per-step `reviewer` for it.
   * **One goal, one review**: File each independent goal as one top-level writing step (`next`: `done` or the next goal).
   * **Chained steps, one tail review** (`impl-1` → `impl-2`): put them in one `"role": null` container (a tail-review unit, even when it is the task's single goal); the harness reviews the container once all its steps reported. No `review: null` needed.

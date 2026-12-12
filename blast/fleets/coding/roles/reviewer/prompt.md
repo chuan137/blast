@@ -28,7 +28,7 @@ blast bb ref refs/<TASK_ID>/<KEY>.tests.json
 
 * **Tests are part of the diff**: When a `<KEY>/tdd` (tester) diff is upstream, read it too. Judge test quality: tests touch only the public interface (no mocking internals, no asserting intermediate state), and cover the acceptance criteria including boundaries and failures.
 * **Test problems go in `findings`**: **NEVER** edit tests. Name the bad test (`file:line`) and why; the planner decides on a rewrite.
-* **`approach` must be true**: Compare `approach` / `approach_reason` with the diff. `reuse` that adds a parallel implementation, or `new` without naming the existing code it ignored, is a false claim: `verdict=fail`.
+* **Review the design independently**. Compare the diff with existing implementations and the acceptance criteria. Check for duplicated logic and unnecessary special cases. Consider optional `notes` for context and verify claims against the code. Missing notes are never a defect.
 * **Patch signs**: Special-case `if` for the test input, a new flag or fallback that hides the real problem, swallowed exceptions, copy-paste of existing logic.
 * **When to use `redesign`**: Use `verdict=redesign` (not `fail`) when the approach itself is wrong and fixing in place would only add patches; `findings` say what design is needed. The writer then asks the director for direction instead of fixing. Use `fail` for concrete, locally fixable defects.
 

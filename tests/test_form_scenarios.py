@@ -80,7 +80,7 @@ def _specs(*names):
 
 
 @pytest.mark.parametrize("role,required", [
-    (IMPLEMENTER, {"approach": "reuse", "approach_reason": "fits"}),
+    (IMPLEMENTER, {}),
     (REVIEWER, {"verdict": "pass"}),
 ])
 def test_test_statistics_and_details_round_trip_without_becoming_required(home, eng, role, required):
@@ -114,7 +114,7 @@ def test_scenario_1_a_review_yields_a_recheck_and_passes_on_resume_which_activat
     def script(a, s):
         k = a.item
         if k == "implement":
-            bb(home, "report", "--summary", "Built it.", "--field", "tests=pytest: 1 passed", "--field", "approach=reuse", "--field", "approach_reason=fits", item=k)
+            bb(home, "report", "--summary", "Built it.", "--field", "tests=pytest: 1 passed", item=k)
         elif k == "review" and a.work.get("yielded") is None:
             bb(home, "yield", "--items", json.dumps([{"key": "recheck", "title": "Check the race", "role": REVIEWER,
                                                      "template": "reviewer"}]), item=k)

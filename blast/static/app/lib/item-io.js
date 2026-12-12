@@ -34,7 +34,8 @@ export function itemIO(item, report) {
     .filter(Boolean).join('\n\n');
   return {
     headline, inputPrompt, refs: item.refs || [], after: item.after || [],
-    inputForm: { fields, values: input.values || {} },
+    // Delegate selections (e.g. review=reviewer) configure output fields, not input data.
+    inputForm: { fields, values: Object.fromEntries(Object.entries(input.values || {}).filter(([name]) => inputNames.has(name))) },
     outputForm: { fields: output.fields || [], values: Object.fromEntries(
       Object.entries(values || {}).filter(([name]) => !inputNames.has(name))) },
     output: report === undefined ? (item.output || { title: item.result, declined: item.declined, git: item.git })

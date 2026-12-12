@@ -14,7 +14,7 @@
 |---|---|---|
 | 基线 | 先修两条旧红测试（人选 `fix_first`） | `tests/test_roles.py`、`tests/test_skills.py` |
 | A | implementer yield 给 planner 求指导 | `core/items.py:is_guide_item`、`core/blackboard.py:_check_answers`、`harness/handlers.py:unobserved_guides` |
-| B | `approach` / `approach_reason`、reviewer `redesign` | `implementer.yaml`、`reviewer.yaml` |
+| B | 设计取舍与 reviewer `redesign` | `implementer.yaml`、`reviewer.yaml` |
 | C | `phase` / `on_halt`、tester、`freeze_diff` | 见下文 C1–C3 |
 | D | prompt 与模板 | `fleets/coding/roles/prompts/*.md`、`prompts/WORKER.md` |
 
@@ -99,12 +99,12 @@
 
 - `tests/test_guide_request.py`：求助不起运行且唤醒一次、`--answer` 后原 session resume 且答复在 `yield_return`、拒绝非求助项/别的任务/已关闭、`report --item <求助项>` 被锁 2 拒绝、planner 忙时不重复唤醒、旧请求不重唤醒、其他 agent 不能回答、等待中的 writer 持锁、只有 worker 能 yield 给 director、planner 步骤项不受影响、求助与停住合并唤醒、停下报告 → implementer `--blocked` → `on_route_stop` → 新 `--items` 可运行且无未路由的停住。
 
-## B：approach 与 redesign
+## B：设计取舍与 redesign
 
 **[DONE]**
 
-- `implementer.yaml`：`approach`（choice：`reuse` / `extend` / `new`，required）与 `approach_reason`（text，required；选 `new` 时写明查过哪些现有实现、为什么不合适）。BUILTIN_TEMPLATES 由 role yaml 生成（`core/forms.py` 懒加载 `builtin_coding_fleet().templates()`），所以只改 yaml，不单独同步模板。
-- 这两个字段只有 prompt 与 reviewer 把关，代码不校验它们是否属实。
+- t112 最初要求填写 `approach` 和 `approach_reason`。按[表单设计原则](work-item-forms.md#表单设计原则)，`implementer@2` 已移除这两个字段。遇到不明显的设计取舍、约束或遗留风险，可以在 `notes` 里说明。
+- Reviewer 根据验收标准、实际 diff 和已有实现独立判断是否有重复逻辑或临时补丁。无论是否启用 TDD，都可以审查设计。缺少 `notes` 不影响结论。
 - `reviewer.yaml`：`verdict` 选项加 `redesign`，`halt_on: [fail, redesign]`。
 - 不用逐处改 `verdict == "fail"`：`halts()` 为真时一律返回 `"fail"`（`blackboard.py` 的 `_settlement` 用它判 halt），`items.py` 里 `event["verdict"] != "fail"` 同样吃到；dashboard 的 `reviewChip` 用 `halt_on` 取 tone，`redesign` 自动红。
 - 路由：review 是 role 字段委派项；halt 后经 `_settlement` 的 handoff resume implementer（带 findings），不唤醒 planner。implementer 收到 redesign 时按 prompt 不修，yield 给 planner，此时才唤醒 planner。
@@ -142,7 +142,7 @@ C 的细节见下文 C1–C3。
 
 - 核对结论：implementer 已有 `tests`（测试证据文本，`bb report` 从 tests.json 自动填）。字段名同时是委派项 key（`<scope>/<name>`），重名会让 `form_values` 无法同时存 role 值和证据。
 - 经人确认（ask t112.69）：role 字段叫 `tdd`，委派项为 `<scope>/tdd`；证据字段 `tests` 不动。
-- 字段：`type: role, default: null, phase: before, on_halt: stop`。默认关闭。需要独立 tester 先写失败测试时，创建者预填 `"form": {"tdd": "tester"}`。
+- `implementer@2` 把 `tdd` 放在 `fields.input`，选项为 `role:tester`。加载时推导出 `phase: before`，保留 `on_halt: stop`。默认关闭。启用后，Tester 的结果进入实现者的输入表单。
 
 ### 行为
 
@@ -205,8 +205,8 @@ C 的细节见下文 C1–C3。
 **[DONE]**
 
 - `prompts/tester.md`（新增）：只写测试，不碰实现；一条验收标准对应一个或多个测试，含边界与失败；只测对外接口；用 `blast bb test run` 确认“红”是缺行为，不是导入 / 环境错误；标准给不出测试时选 `criteria=unclear`；全绿的 report 会被拒。
-- `prompts/implementer.md`：开工时测试已写好并冻结，不得改（改了 report 退出码 3）；测试有问题、跨模块重构、只有打补丁才做得下去时 `yield` 给 planner（key 如 `<ITEM_KEY>/guide`）；收到 `verdict=redesign` 不修，yield 给 planner；`yield` 与 `--blocked` 的区别；`approach` / `approach_reason` 怎么填。
-- `prompts/reviewer.md`：检查清单——tester 的 diff 也要读并评测试质量；测试问题写进 findings，不改测试；核对 `approach` 是否属实；补丁迹象（特例 `if`、新 flag / fallback、吞异常、复制粘贴）；何时用 `redesign`、何时用 `fail`。
+- `prompts/implementer.md`：启用 TDD 时，tester 写的测试会被冻结，不得改（改了 report 退出码 3）；测试有问题、跨模块重构、只有打补丁才做得下去时 `yield` 给 planner（key 如 `<ITEM_KEY>/guide`）；收到 `verdict=redesign` 不修，yield 给 planner；`yield` 与 `--blocked` 的区别；用可选的 `notes` 解释设计取舍。
+- `prompts/reviewer.md`：检查清单——tester 的 diff 也要读并评测试质量；测试问题写进 findings，不改测试；独立检查设计和复用情况；补丁迹象（特例 `if`、新 flag / fallback、吞异常、复制粘贴）；何时用 `redesign`、何时用 `fail`。
 - `prompts/planner.md`：代码改动只排一个 implementer，验收标准写进 `goal` / `constraints`；不可测的改动预填 `"form": {"tdd": null}`；不再排 test → impl container，也不排普通 reviewer 尾审；用 `--answer <GUIDE_KEY>` 答复求助（可加 `--retest tdd`；答复写明继续+方向或停下报告，不 drop 等待中的 implementer）；`criteria=unclear` 时修订标准重排；next 映射补 `redesign`。
 - `blast/prompts/WORKER.md`：说明 `yields_to` 含 `planner` 的写角色可 yield 给 planner。
 - 首轮 prompt 的 `<before_reports>`：见 C2（`prompting.before_lines`）。

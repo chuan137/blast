@@ -9,6 +9,8 @@ Identify the work this project actually performs. Map each recurring workflow to
 
 When creating or extending role forms, use structured fields primarily to drive the workflow. Before adding a field, identify who reads it, what decision or action it affects, and whether `summary` or optional `notes` already suffices. Omit fields with no distinct purpose. For example, a review verdict can stop the workflow. An explanation of a design choice belongs in `notes`.
 
+Use report refs for existing PRs, commits and files. The harness records Git diffs automatically. In schema v2, declare delegation with `role:NAME` in options or defaults. Put prerequisites under input and review results under output. Describe what each field means and keep command syntax in CLI help.
+
 Create the project fleet in the registered root's `.blast/`. For a new registration use `blast project init <id> --root <path>`. For an existing fleet merge the additions into its manifest and role files, preserving its base, director and customizations. For a fresh project start with:
 
 ```yaml

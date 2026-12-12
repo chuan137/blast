@@ -5,7 +5,7 @@ import { itemHeadline, itemIO } from './item-io.js';
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
-import { OUTCOME_ICON, fmtSpan, turnOfEntry, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
+import { outputAttachments, OUTCOME_ICON, fmtSpan, turnOfEntry, threadCounts, itemThread, threadArtifacts, composerModel, runResumeCommand, resolveKind } from './thread.js';
 import { formShowVal, formTone, isShort, generatedSummary, resultRows, fieldRows, reportFieldRows, isBodyField, isCompactField } from './fields.js';
 import { hasCard, cardOpen } from './cards.js';
 import { LEGACY_RESULT_FIELD } from './legacy-fields.js';
@@ -144,7 +144,7 @@ export function renderStoryBlock(task, b) {
   var head = function(s) { return text(splitSummary(noTitle(s)).head); };
   // a record's summary {title, points}: the compact line is its title (the points are in the thread)
   var titleOf = function(summary) { return text(noTitle(summaryTitle(summary))); };
-  var body = '', files = [], answer = null;
+  var body = '', attachment = null, answer = null;
   var qThread = question ? itemThread(task, it.key) : null;
   var commentBusy = !!(question && cardOpen(it) && qThread && qThread.commentInFlight);
   var card = question && cardOpen(it) && !commentBusy;   // an open question with a form: drawn unless a comment turn is in flight
@@ -155,11 +155,11 @@ export function renderStoryBlock(task, b) {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action] && e.action !== 'WAKE' && !(isDirectorTurn && e.action === 'PROGRESS'); }));
     body = note ? escapeHtml(noTitle(summaryTitle(note.summary))) : '';
     // a reopened item (a reply or resume) keeps its prior report above the live indicator until a newer note replaces it
-    if (!note && rep && !isLogic) { body = titleOf(rep.summary); files = entryFiles(rep); }
+    if (!note && rep && !isLogic) { body = titleOf(rep.summary); attachment = rep; }
   } else if (st === 'planned' && rep && !isLogic) {
-    body = titleOf(rep.summary); files = entryFiles(rep);   // reopened to ready/waiting after a reply: the prior report stays
+    body = titleOf(rep.summary); attachment = rep;   // reopened to ready/waiting after a reply: the prior report stays
   } else if (st === 'done' && rep) {
-    if (!isLogic) files = entryFiles(rep);   // a step that wrote a file (a ref .md, say) shows its icon
+    if (!isLogic) attachment = rep;   // a step that wrote a file (a ref .md, say) shows its icon
     body = isLogic ? escapeHtml(noTitle(summaryTitle(rep.summary))) : titleOf(rep.summary);
   } else if (st === 'blocked' && blk) {
     body = titleOf(blk.summary);
@@ -247,6 +247,7 @@ export function renderStoryBlock(task, b) {
   var bodyFields = !question && (st === 'done' || rep) ? outputRows.filter(function(r) { return isBodyField(r.f); }) : [];
   if (outcome && body && !compact && !titleHtml) body = prependOutcome(body, outcome);
   var { inputForm, refs } = itemIO(it);
+  const extra = outputAttachments(attachment ? [attachment] : [], [...fields, ...bodyFields], it.git);
   var answers = question && st === 'done' ? outputRows.filter(r => it.output_form || r.f.fill === 'output') : [];
   var declined = question && !!(it.output?.declined || it.declined || rep?.declined);
   var generated = question && st === 'done' && generatedSummary(answers, summaryTitle(rep?.summary) || it.output?.title || it.result, declined);
@@ -278,7 +279,7 @@ export function renderStoryBlock(task, b) {
     actions: actionsModel,
     diff: root ? threadDiff(it) : it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
-    files: compact ? [] : files.map(fileModel), fields: compact ? fields : null, bodyFields: bodyFields, thread: link, outcome: outcome,
+    files: compact ? [] : extra.files.map(fileModel), outputRefs: extra.refs, fields: compact ? fields : null, bodyFields: bodyFields, thread: link, outcome: outcome,
     embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb).model; }),
     asks: askRefs(b),
     card: card ? { task: task, item: it, thread: qThread } : null,

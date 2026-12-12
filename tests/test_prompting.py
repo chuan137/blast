@@ -72,7 +72,7 @@ def _task_with_runs(e):
     e.add_items("t1", [Item("impl", "Swap the cache", "implementer"), Item("audit", "Audit it", EXPLORER),
                        Item("check", "Check it", EXPLORER, after=("impl", "audit"))], roles=ROLES)
     rep = e.report_item("t1", "impl", "Swap to LRU: it fits the 16 MB cap.", roles=ROLES,
-                        form={"tests": "pytest: 1 passed", "approach": "reuse", "approach_reason": "fits"})
+                        form={"tests": "pytest: 1 passed"})
     e.report_item("t1", "audit", "No change needed in the config.", refs=[{"type": "file", "value": "refs/audit.md"}], roles=ROLES,
                   form={"findings": "config is fine"})
     t = dict(e.get_blackboard_state()["tasks"]["t1"])
@@ -158,7 +158,7 @@ def _planner_ctx(e, resume, text, side=None):
     run = e.start_run("t1", "planner", lambda t, ts: {"pid": 999999, "session_id": "s"}, timeout=60, item="planner@1")
     e.report_item("t1", "planner@1", "Filed the audit.", roles=ROLES)
     e.finish_run("t1", run["id"], "ok")
-    e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES, form={"tests": "pytest: 1 passed", "approach": "reuse", "approach_reason": "fits"})
+    e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES, form={"tests": "pytest: 1 passed"})
     e.message_planner("t1", text, side=side)
     t = e.get_blackboard_state()["tasks"]["t1"]
     work = RunAssignment(task="t1", cwd="/c", work=item_work(items_of(t["entries"])["planner@2"], t), item="planner@2").work
@@ -351,3 +351,13 @@ def test_a_merged_wake_tells_the_planner_to_answer_with_answer_not_item_or_drop(
     out = director_prompt(ctx)
     assert "--answer <REQUEST_KEY>" in out
     assert "--item <REQUEST_KEY>" not in out and "--drop <WORKER_KEY>" not in out
+
+
+def test_report_refs_keep_deliveries_without_repeating_git_or_stored_fields():
+    diff, notes = "refs/t1/impl.diff", "refs/t1/notes.md"
+    out = {"git": {"diff_ref": diff, "files": ["a"]}, "form": {"notes": {"type": "file", "value": notes}},
+           "refs": [{"type": "file", "value": diff}, {"type": "file", "value": notes},
+                    {"type": "pr", "value": "#128"}, {"type": "commit", "value": "abc1234"}]}
+    text = "\n".join(step_output_lines(out))
+    assert text.count(diff) == text.count(notes) == 1
+    assert "#128 (pr), abc1234 (commit)" in text

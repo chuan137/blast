@@ -11,12 +11,12 @@ import { html } from './html.js';
 import { expand } from './store.js';
 import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
-import { FileLinks } from './file-link.js';
+import { FileLinks, RefChips } from './file-link.js';
 import { MessageSource, InputPrompt, InputForm, OutputForm } from './item-io.js';
 import { Message, runTools } from './blocks.js';
 import { statusChips } from './field-value.js';
 import {
-  ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, entryFiles, fmtClock, fmtFull, plural,
+  ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, outputAttachments, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline, branchThread, personDrop,
   messageSource, headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, generatedSummary, itemIO, itemHeadline,
   messages as messageLabel, summaryText, summaryTitle, entriesOf, lastOf,
@@ -96,12 +96,13 @@ function TurnMessage({ t, model, ctx }) {
 function Turn({ card, open = false, label = null, of, attrs, ctx }) {
   const t = card.turn, item = card.item, itemKey = card.itemKey;
   const sp = speakerModel({ author: t.role || t.author });
-  const rep = t.report, files = rep ? entryFiles(rep).map(ctx.fileModel) : [];
+  const rep = t.report;
   const out = rep ? outcomeOf(rep.summary) : null;
   const stop = t.blocked ? outcomeOf(t.blocked.summary) : null;
   const outputRows = reportFieldRows(item, rep);
   const git = card.latest ? (t.git || item.git) : t.git?.turn_diff_ref && t.git.turn_files !== 0 ? t.git : null;
-  const hasAttach = files.length || (git && (git.files || []).length);
+  const { files, refs } = outputAttachments(rep ? [rep] : [], outputRows, git);
+  const hasAttach = files.length || refs.length || (git && (git.files || []).length);
   const model = {
     speaker: sp, statKey: itemKey, label, time: fmtClock(t.ts), timeTitle: fmtFull(t.ts), cls: cx('is-turn', 'is-output', t.blocked ? 'is-blocked' : rep && 'is-done'),
     attrs: { ...attrs, 'data-turn': t.n, title: t.sid ? 'session ' + t.sid : null },
@@ -114,7 +115,7 @@ function Turn({ card, open = false, label = null, of, attrs, ctx }) {
       <${OutputForm} rows=${outputRows} ctx=${ctx} />
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${t.outcome === 'ran' && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}`,
-    attach: hasAttach ? html`<div class="msg-attach"><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} turn=${t.n} item=${itemKey} ctx=${ctx} /></div>` : null,
+    attach: hasAttach ? html`<div class="msg-attach"><${RefChips} refs=${refs} ctx=${ctx} /><${FileLinks} files=${files.map(ctx.fileModel)} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} turn=${t.n} item=${itemKey} ctx=${ctx} /></div>` : null,
     stats: turnMeta(t) || null,
     tools: turnTools(t, t.sid, open ? itemKey : '', ctx),
   };
@@ -172,14 +173,15 @@ function ReplyCount({ n }) {
 function Record({ e, item, replyKey = '', label = null, of, attrs, ctx }) {
   const sp = speakerModel(e);
   const out = outcomeOf(e.summary);
-  const rows = e.form ? reportFieldRows(item, e) : [], files = entryFiles(e).map(ctx.fileModel);
+  const rows = e.form ? reportFieldRows(item, e) : [];
+  const { files, refs } = outputAttachments([e], rows);
   const model = { speaker: sp, label, time: fmtClock(e.timestamp), timeTitle: fmtFull(e.timestamp),
     chips: [{ label: String(e.action || '').toLowerCase() }, ...statusChips(rows)], attrs, headExtra: of,
     tools: runTools({ replyKey }, ctx),
     cls: e.action === 'BLOCKED' ? 'is-blocked' : '', title: mainLine(out), bodyHtml: out.bodyHtml };
   if (rows.length) model.body = html`<${OutputForm} rows=${rows} ctx=${ctx} />`;
-  if (files.length) {
-    model.attach = html`<div class="msg-attach"><${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /></div>`;
+  if (files.length || refs.length) {
+    model.attach = html`<div class="msg-attach"><${RefChips} refs=${refs} ctx=${ctx} /><${FileLinks} files=${files.map(ctx.fileModel)} cls="msg-files" ctx=${ctx} /></div>`;
   }
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
@@ -233,15 +235,15 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
   const rep = pt && pt.report;
   const outputReport = rep || out && out.e;
   const outputRows = outputReport && outputReport.form ? reportFieldRows(item, outputReport) : fieldRows(item);
-  const files = rep ? entryFiles(rep).map(ctx.fileModel) : out && out.e ? entryFiles(out.e).map(ctx.fileModel) : [];
   const git = (pt && pt.git) || item.git;
   const sid = pt ? pt.sid : '';
   const finishTs = open ? (item.added_at || 0) : pt && pt.finish && pt.finish.timestamp ? pt.finish.timestamp : (out && out.e && out.e.timestamp) || (rep && rep.timestamp) || 0;
   const model = pt && pt.model;
   const turns = item.turns || thread.turns.length;
   const cost = typeof item.cost_usd === 'number' && item.cost_usd > 0 ? '$' + item.cost_usd.toFixed(3) : pt && pt.cost !== null && pt.cost !== undefined ? '$' + pt.cost.toFixed(3) : '';
-  const files_ = files.length || (git && (git.files || []).length) ? html`<div class="msg-attach">
-    <${FileLinks} files=${files} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
+  const { files, refs } = outputAttachments([outputReport || item.output || {}], outputRows, git);
+  const files_ = files.length || refs.length || (git && (git.files || []).length) ? html`<div class="msg-attach">
+    <${RefChips} refs=${refs} ctx=${ctx} /><${FileLinks} files=${files.map(ctx.fileModel)} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} item=${item.key} ctx=${ctx} /></div>` : null;
   const sp = human && open
     ? { person: false, name: (asker && asker.role) || item.added_by || 'agent', hue: askerHue, title: (asker && asker.role) || item.added_by || 'agent' }
     : human

@@ -35,7 +35,7 @@ def _gate(keep, mode="digest"):
     return BuddyGate(engine)
 
 
-FORM = {"approach": "extend", "approach_reason": "r", "tests": "t", "output_lang": "en"}
+FORM = {"tests": "t", "output_lang": "en"}
 
 
 def _keys(signals, kind=None):

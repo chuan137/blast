@@ -6,7 +6,7 @@ import { html } from './html.js';
 import { Icon } from './icons.js';
 import { Message, SpeakerName, runTools } from './blocks.js';
 import { fmtClock } from './lib/index.js';
-import { FileLinks } from './file-link.js';
+import { FileLinks, RefChips } from './file-link.js';
 import { MessageSource, InputPrompt, InputForm, OutputForm } from './item-io.js';
 import { CompactFields, hasAttachFields, statusChips } from './field-value.js';
 
@@ -94,8 +94,8 @@ export function StoryBlock({ model: m, ctx }) {
   const hasReplyBar = !turnCard && !!(th && (th.label || th.note || th.blocked));
   const inBar = !!(ctx.selectItem && hasReplyBar);
   const diff = m.diff ? html`<${DiffPill} diff=${m.diff} inBar=${inBar} onOpen=${ctx.openDiff} />` : null;
-  const attach = (hasAttachFields(m.fields) || (m.files && m.files.length) || (diff && !inBar)) ? html`<div class="msg-attach">
-    <${CompactFields} rows=${m.fields} ctx=${ctx} /><${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${inBar ? null : diff}</div>` : null;
+  const attach = (hasAttachFields(m.fields) || m.outputRefs?.length || (m.files && m.files.length) || (diff && !inBar)) ? html`<div class="msg-attach">
+    <${CompactFields} rows=${m.fields} ctx=${ctx} /><${RefChips} refs=${m.outputRefs} ctx=${ctx} /><${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${inBar ? null : diff}</div>` : null;
   const hasQa = !!(m.answers && m.answers.length) || !!m.declined || !!m.dropped;
   const usePreview = !m.card && (m.bodyHtml || hasQa || m.processing || m.running || (m.bodyFields && m.bodyFields.length));
   const body = usePreview ? html`<div class="msg-thread-preview">

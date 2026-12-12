@@ -66,7 +66,13 @@ def step_output_lines(out: Any, indent: str = "    ") -> List[str]:
     lines = [_indent(l, indent) for l in summary_lines(out.get("summary"))] or [indent + "(no summary)"]
     lines += [indent + x for x in (diff_line(out.get("git")), tests_line(out.get("form"))) if x]
     lines += [_indent(f"{name}: {value_text(value)}", indent) for name, value in (out.get("form") or {}).items()]
-    refs = [r for r in out.get("refs") or [] if isinstance(r, Mapping) and r.get("value") != out.get("report")]
+    # The diff and stored form files already have their own lines above.
+    shown = {v["value"] for v in (out.get("form") or {}).values() if _is_file(v)}
+    git = out.get("git") or {}
+    if diff_line(git):
+        shown.add(git["diff_ref"])
+    refs = [r for r in out.get("refs") or [] if isinstance(r, Mapping) and r.get("value") != out.get("report")
+            and not (r.get("type") == "file" and r.get("value") in shown)]
     for label, group in (("handoff", [r for r in refs if r.get("type") == "file"]),
                          ("refs", [r for r in refs if r.get("type") != "file"])):
         if group:
