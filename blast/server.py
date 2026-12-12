@@ -44,6 +44,9 @@ Dashboard (one server serves every project of the home):
     GET  /api/file?project=ID&path=P  a workspace file a task cites, read-only: P is relative to
                                     one of the project's roots (or absolute inside one); hidden
                                     paths, binaries and files over 512 KB are refused
+    GET  /api/rooms?project=ID[&room=r1&session=ID]  room list or meeting transcript
+    GET  /api/rooms/file?project=ID&room=r1&name=NAME  shared attachment
+    POST /api/rooms               {"project", "action", "room"?, ...} -> meeting detail
     GET  /api/tasks/buddy?project=ID&task=T  {"turns", "running": null|"chat"|"digest", "board_seq"}
     POST /api/tasks/buddy          {"project", "task", "action"? ("chat"|"clear"|"dismiss"|"check"), "question",
                                    "target"? ({"kind": "task"|"item"|"diff", "item"?, "path"?}), "turn_id"? (dismiss),
@@ -98,7 +101,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from . import dashboard
 from .agents import buddy, buddy_pipeline, proxycost
@@ -284,6 +287,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/": self._ui,
             "/health": self._health,
             "/api/projects": self._projects,
+            "/api/rooms": self._rooms,
+            "/api/rooms/file": self._room_file,
             "/api/projects/config": self._project_config,
             "/api/projects/fleet": self._project_fleet,
             "/api/fleets": self._fleets,
@@ -305,6 +310,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._dispatch({
             "/embed": self._embed,
+            "/api/rooms": self._rooms,
             "/api/tasks/resolve": self._resolve,
             "/api/tasks/commit-draft": self._task_commit_draft,
             "/api/tasks/sidetask": self._task_buddy,
@@ -410,6 +416,65 @@ class _Handler(BaseHTTPRequestHandler):
     def _query(self, name: str) -> Optional[str]:
         vals = parse_qs(urlsplit(self.path).query).get(name)
         return vals[0] if vals else None
+
+    def _rooms(self) -> None:
+        from .core import rooms, room_files
+
+        body = self._body() if self.command == "POST" else {}
+        if not isinstance(body, dict):
+            raise HTTPError(400, "expected a JSON object")
+        for field in ("project", "room", "action", "title", "purpose", "session", "name", "text", "task", "author"):
+            if field in body and not isinstance(body[field], str):
+                raise HTTPError(400, f"{field} must be a string")
+        project = self.server.project(body.get("project") or self._query("project"))
+        room = body.get("room") or self._query("room")
+        session = body.get("session") or self.headers.get("X-Blast-Session") or self._query("session")
+        try:
+            if self.command == "GET":
+                if not room:
+                    return self._json(200, {"rooms": rooms.list_rooms(project)})
+                result = rooms.show(project, room, session=session or "")
+            elif body.get("action") == "create":
+                tasks = body.get("tasks", [])
+                draft = body.get("draft", False)
+                if not isinstance(tasks, list) or not all(isinstance(t, str) for t in tasks):
+                    raise HTTPError(400, "tasks must be a list of task IDs")
+                if not isinstance(draft, bool):
+                    raise HTTPError(400, "draft must be a boolean")
+                result = rooms.create(project, body.get("title", ""), purpose=body.get("purpose", ""),
+                                      tasks=tasks, draft=draft, author=body.get("author", "human"))
+            elif not room:
+                raise HTTPError(400, "missing room")
+            elif body.get("action") == "share":
+                import base64
+                data = base64.b64decode(body.get("text", ""), validate=True)
+                result = room_files.upload(project, room, body.get("name", ""), data, body.get("author", "human"))
+            else:
+                fields = {k: body[k] for k in ("name", "author", "task", "text") if k in body}
+                result = rooms.act(project, room, body.get("action", ""), session=session or "", **fields)
+            if session and self.command == "POST":
+                result["me"] = rooms.show(project, result["id"], session=session)["me"]
+        except (FileNotFoundError, KeyError) as exc:
+            raise HTTPError(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPError(400, str(exc)) from exc
+        self._json(200, result)
+
+    def _room_file(self) -> None:
+        from .core import room_files
+
+        project = self.server.project(self._query("project"))
+        name = self._query("name") or ""
+        try:
+            data = room_files.read(project, self._query("room") or "", name)
+        except FileNotFoundError as exc:
+            raise HTTPError(404, "room or attachment not found") from exc
+        except ValueError as exc:
+            raise HTTPError(400, str(exc)) from exc
+        self._send(200, data, "application/octet-stream", {
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
+            "X-Content-Type-Options": "nosniff",
+        })
 
     def _projects(self) -> None:
         out = []

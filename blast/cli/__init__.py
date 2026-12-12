@@ -30,7 +30,9 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb checkpoint [TASK] --summary TITLE [--point ...]
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
     blast bb refs     [TASK] [FILE]    list task files with previews or read one by name
-    blast bb ref      t12 | t12.3 | t12#2 | e_... | refs/<task>/<file> | <project>:<ref>
+    blast room create TITLE [--task t12]        open a project discussion
+    blast room join r1 --name NAME              join by session, then send and poll
+    blast bb ref      t12 | t12.3 | t12#2 | r1.2 | e_... | refs/<task>/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast mem stale | retire ID | replace ID TEXT
     blast code log|show|blame|diff|grep ...      read-only git (every argument checked)
@@ -117,11 +119,15 @@ def _refuse_in_item_run(args) -> None:
 def _check_run_policy(args, eng: BlastEngine) -> None:
     """Check scheduled CLI writes against the pinned run, independent of the model adapter."""
     run_id = os.environ.get(RUN_ID_ENV)
-    if not run_id or args.group not in ("bb", "mem"):
+    if not run_id or args.group not in ("bb", "mem", "room"):
         return
     # Use the handler, since bb test run --cmd replaces args.cmd with arbitrary text.
     op = args.fn.__name__.removeprefix("cmd_")
-    if args.group == "mem":
+    if args.group == "room":
+        if args.cmd not in ("join", "leave", "send", "poll", "members", "show", "ref", "ls"):
+            raise CliError("manage rooms outside a worker run", code=3)
+        op = "chat"
+    elif args.group == "mem":
         op = op.removeprefix("mem_")
         if op in MEMORY_READ:
             return
@@ -153,7 +159,7 @@ def _check_run_policy(args, eng: BlastEngine) -> None:
     if "sandbox_policy" not in start:  # runs already in flight at upgrade
         return
     policy = start["sandbox_policy"]
-    key = "board_ops" if args.group == "bb" else "memory_ops"
+    key = "memory_ops" if args.group == "mem" else "board_ops"
     allowed = policy.get(key) if isinstance(policy, dict) else None
     if not isinstance(allowed, list) or op not in allowed:
         raise CliError(f"sandbox policy: run {run_id} cannot use blast {args.group} {op}", code=3)

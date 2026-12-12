@@ -6,6 +6,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23d97706'/%3E%3C/svg%3E">
   <title>BLAST · Deliberation Inspector</title>
   <script>
+    if (new URLSearchParams(location.search).has('rooms')) document.documentElement.classList.add('rooms-page');
     try {
       if (localStorage.getItem('blast-theme') === 'light') document.documentElement.classList.remove('dark');
     } catch (e) {}
@@ -23,6 +24,7 @@
   <!-- the module graph is six imports deep: ask for all of it at once instead of one level at a time -->
   <link rel="modulepreload" href="/static/app/audit.js">
   <link rel="modulepreload" href="/static/app/inbox.js">
+  <link rel="modulepreload" href="/static/app/rooms.js">
   <link rel="modulepreload" href="/static/app/backlog.js">
   <link rel="modulepreload" href="/static/app/lib/inbox.js">
   <link rel="modulepreload" href="/static/app/lib/ticker.js">
@@ -1913,10 +1915,12 @@
   </style>
   <!-- after the page rules, as the Play CDN placed it: utilities such as .hidden must beat component rules like .icon-btn -->
   <link rel="stylesheet" href="/static/tailwind.css">
+  <link rel="stylesheet" href="/static/rooms.css">
 </head>
 <body class="antialiased h-screen min-h-[600px] flex flex-col overflow-hidden text-[13px] select-none">
 
-  <div class="flex flex-1 overflow-hidden relative">
+  <div id="rooms-root"></div>
+  <div id="board-root" class="flex flex-1 overflow-hidden relative">
 
     <!-- LEFT SIDEBAR -->
     <aside id="left-sidebar" style="width:288px" class="flex-shrink-0 bg-[var(--bg-surface)] border-r border-[var(--border-subtle)] flex flex-col h-full transition-all duration-200 z-10">
@@ -1953,6 +1957,10 @@
         </label>
       </div>
 
+      <button id="rooms-btn" onclick="openRooms()" class="nav-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" width="17" height="17"><path d="M4 4h16v13H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>
+        Rooms
+      </button>
       <div id="list-scroll" class="flex-1 overflow-y-auto px-2 pb-3">
         <!-- Phones only: the Inbox (app/backlog.js); a search shows the task list instead -->
         <div id="phone-inbox"></div>
@@ -2017,6 +2025,7 @@
             <div class="menu-sep"></div>
             <div class="menu-label">Task</div>
             <div id="task-lifecycle-actions" onclick="closeViewMenu()"></div>
+            <button id="room-task-btn" class="menu-item" role="menuitem" onclick="closeViewMenu(); openRooms(currentTaskId)"><svg class="icon" viewBox="0 0 24 24"><path d="M4 4h16v13H9l-5 4zM8 9h8M8 12h5"/></svg><span>Start discussion…</span></button>
             <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openResolveModal()"><svg class="icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5.5 8.5v10a1 1 0 001 1h11a1 1 0 001-1v-10M10 12.5h4"/></svg><span>Close task…</span></button>
             <button class="menu-item" role="menuitem" onclick="closeViewMenu(); copyTaskId()"><svg class="icon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg><span>Copy task id</span><span id="task-id-text" class="kbd font-mono"></span></button>
             <!-- Phones only: what the top bar has no room for -->
@@ -5095,8 +5104,16 @@
     }
 
     // Keyboard Shortcuts
+    async function openRooms(task) {
+      if (saveSettings && !(await saveSettings())) return;
+      const params = new URLSearchParams({ project: currentProjectId, rooms: '1' });
+      if (task) params.set('task', task);
+      location.href = '?' + params + (task ? '#new' : '');
+    }
+
     function onMainThread() { return currentViewMode === 'THREAD' && !currentItemKey && !overlayOpen(); }
     document.addEventListener('keydown', function(e) {
+      if (document.documentElement.classList.contains('rooms-page')) return;
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') {
         if (e.key === 'Escape') closeModals();
         if (e.key === 'Escape' && e.target.closest('.cmp')) e.target.blur();  // the next Esc goes back to the timeline
@@ -5129,6 +5146,14 @@
 
     // Initial Load
     document.addEventListener('DOMContentLoaded', function() {
+      if (document.documentElement.classList.contains('rooms-page')) {
+        const root = document.getElementById('rooms-root');
+        document.title = 'Rooms · BLAST';
+        Promise.all([loadProjects(), import('/static/app/rooms.js')])
+          .then(([, rooms]) => rooms.mount(root, currentProjectId))
+          .catch(error => { root.textContent = 'Could not load Rooms. ' + error.message; });
+        return;
+      }
       setModelHost({ fileModel: fileModel });  // app/lib/models.js builds file links through the page's resolver
       syncThemeIcon();
       try { { const v = localStorage.getItem('blast-show-logic'); syncShowLogic(v === '1', v === '0'); } } catch (e) {}

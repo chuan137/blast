@@ -326,7 +326,7 @@ def summary_text(summary: Any, bullet: str = "- ") -> str:
 REF_TYPES = ("file", "task", "record", "memory", "pr", "commit", "url")
 _REF_PREFIX_RE = re.compile(r"^([a-z][a-z0-9_-]*):(?!//)(.+)$")
 _TASK_REF_RE = re.compile(r"^(?:[A-Za-z0-9][\w-]*:)?t[1-9][0-9]*$")
-_RECORD_REF_RE = re.compile(r"^(?:[A-Za-z0-9][\w-]*:)?t[1-9][0-9]*[.#][0-9]+$")
+_RECORD_REF_RE = re.compile(r"^(?:[A-Za-z0-9][\w-]*:)?(?:t[1-9][0-9]*[.#][0-9]+|r[1-9][0-9]*\.[1-9][0-9]*)$")
 _MEMORY_REF_RE = re.compile(r"^e_[0-9a-f]+$")
 _PR_REF_RE = re.compile(r"^#[0-9]+$")
 _RELATION_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
@@ -347,7 +347,7 @@ def _bare_ref(value: str) -> Dict[str, str]:
 
 
 def parse_ref(text: Any, projects: Iterable[str] = ()) -> Dict[str, str]:
-    """A typed ref from the CLI's shorthand: ``t12`` a task, ``t12.3`` / ``t12#3`` a record (either with
+    """A typed ref from the CLI's shorthand: ``t12`` a task, ``t12.3`` / ``t12#3`` / ``r1.2`` a record (either with
     a ``<project>:`` prefix, ``projects`` naming the project ids), ``e_...`` a memory, ``https://...`` a url,
     ``#128`` a pr, anything else a file. An explicit ``<type>:`` prefix (``pr:128``, ``commit:c053ee5``)
     sets the type; any other ``<relation>:`` prefix (``follow-up:t46``, ``spec:docs/x.md``) sets the

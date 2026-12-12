@@ -177,6 +177,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
         is parsed first (``parse_ref``, as the CLI's ``--ref``).
 
         - ``record`` ``t12.3`` / ``t12#3``: message / event on this project's board (``#12.3`` = t12.3)
+        - ``record`` ``r1.2``: event in a project room
         - ``task`` ``t12``: the task's metadata (title, goal, constraints, refs, run, outcome)
         - ``memory`` ``e_...``: long-term memory event (shared by every project)
         - ``file`` ``refs/<task>/<file>``: file under that task's directory (``tasks/<task>/refs/``);
@@ -215,6 +216,13 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
             mem = memories.get(value)
             return {"type": "memory_event", "id": value, "record": mem} if mem else None
         if kind == "record":
+            if value.startswith("r"):
+                from . import rooms
+                try:
+                    event = rooms.ref(self._bound(), value)
+                except (ValueError, FileNotFoundError):
+                    return None
+                return {"type": "room_event", "id": value, "project": self.project_id, "record": event}
             task = re.split(r"[.#]", value, maxsplit=1)[0]
             state = self._replay(task) if TASK_ID_RE.match(task) else None
             entry = state["entries"].get(value) if state else None

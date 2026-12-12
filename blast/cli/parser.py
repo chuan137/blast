@@ -45,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     # Also accepted after the subcommand; a separate dest so it can't clobber the global one.
     common.add_argument("--project", dest="project_sub", metavar="ID", help=argparse.SUPPRESS)
 
-    REF_HELP = ("a typed ref (repeatable): t12 task, t12.3 record, e_... memory, https://... url, a path file, "
+    REF_HELP = ("a typed ref (repeatable): t12 task, t12.3 board record, r1.2 room event, e_... memory, https://... url, a path file, "
                 "pr:128, commit:SHA; prefix a relation: follow-up:t46, spec:docs/x.md")
 
     def write_opts(sp, task=True, summary_required=True, author_default="agent"):
@@ -403,10 +403,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("file", nargs="?", metavar="FILE", help="file name after an explicit task id")
     sp.set_defaults(fn=cmd_refs)
 
-    sp = bb.add_parser("ref", parents=[common], help="resolve task ids (t12), board ids (t12.3, t12#2), e_ ids, refs/ files, or <project>:<ref>")
+    sp = bb.add_parser("ref", parents=[common], help="resolve task ids (t12), board ids (t12.3, t12#2), room events (r1.2), e_ ids, refs/ files, or <project>:<ref>")
     sp.add_argument("ref")
     sp.add_argument("--reason", help="gateway: ask to read a specific file in another task of this project")
     sp.set_defaults(fn=cmd_ref, project_mode="optional")
+
+    from .room import register_room
+    register_room(sub, common)
 
     mem = sub.add_parser("mem", help="long-term memory").add_subparsers(dest="cmd", required=True)
     sp = mem.add_parser("query", parents=[common], help="hybrid search over active memories")

@@ -1,7 +1,7 @@
 ---
 name: blast
 description: Plan and run work on the Blast board. Use /blast to inspect tasks, file work with dependencies, answer human cards, report an item, or verify and deliver a task.
-allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bash(blast project:*), Bash(blast setup:*), Bash(uv run blast:*)
+allowed-tools: Bash(blast room:*) Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bash(blast project:*), Bash(blast setup:*), Bash(uv run blast:*)
 ---
 
 <scope_and_rules>
@@ -44,6 +44,12 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 * **Approval gating**: Pass `--approve writes` / `all` on `declare` to gate items before execution.
 * **Task settings**: `add --new` takes only `--running` and `--no-worktree`. For a task goal or approval, `declare` then `add`. Set cost cap and tags on `declare`, or later with `blast set` (`--max-cost`, `--tag`).
 </planning_and_worktrees>
+
+<project_meetings>
+* Use `blast room ls` and `blast room show r1` for project meetings. Create one with `blast room create "Review" [--task t12]`. A meeting can cover several tasks or stand alone.
+* Use a stable session ID, then `blast room join r1 --name alice`, `blast room send r1 "@bob please review"`, `blast room poll r1 --timeout 60` and `blast room leave r1`. Mentions are public to the room. Keep working between nonblocking polls with `--timeout 0`.
+* Record a decision with `blast room decision r1 "Conclusion"`. Cite the returned event ID in a task with `--ref r1.4`, read it with `blast bb ref r1.4` and associate the task with `blast room link r1 t12`. Save minutes with `blast room minutes r1 @notes.md`. Closing a meeting archives its transcript and minutes.
+</project_meetings>
 
 <external_sessions>
 * Join a local task channel with `blast bb join t12 --name alice`. Use a stable `BLAST_SESSION_ID` or `CODEX_THREAD_ID` across commands. Use `blast bb members t12`, `blast bb send t12 "@bob please review"`, and `blast bb poll t12 --timeout 60`. Mentions are visible to the channel. The first poll reads history. Rejoining the same session resumes its cursor.

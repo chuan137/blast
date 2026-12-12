@@ -24,6 +24,13 @@ export function FileLinks({ files, cls, ctx }) {
 // The relation ("spec", "follow-up") leads the chip.
 export function RefChip({ r, ctx }) {
   const rel = r.relation ? html`<span class="ref-rel">${r.relation}</span>` : null;
+  if (r.type === 'record' && /(?:^|:)r\d+\.\d+$/.test(r.value)) {
+    const [project, id] = r.value.includes(':') ? r.value.split(':') : [null, r.value];
+    const params = new URLSearchParams(location.search);
+    if (project) params.set('project', project);
+    params.set('rooms', '1');
+    return html`<a class="ref-chip is-room" href=${'?' + params + '#' + encodeURIComponent(id)}>${rel}<code>${r.value}</code></a>`;
+  }
   if (r.type === 'pr' && /^https?:\/\//i.test(r.value)) {
     const number = r.value.match(/\/pull\/(\d+)(?:[/?#]|$)/);
     return html`<a class="ref-chip is-pr" href=${r.value} target="_blank" rel="noopener noreferrer" title=${r.value}>
