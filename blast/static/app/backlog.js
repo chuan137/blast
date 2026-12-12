@@ -2,7 +2,7 @@
 // task model for the Idea, Design, and Ready columns.
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
-import { BACKLOG_COLUMNS, groupBacklog, backlogCard, canDropOn, moveChange, startChange,
+import { BACKLOG_COLUMNS, groupBacklog, tagFilterTasks, backlogCard, canDropOn, moveChange, startChange,
   nowCard, attentionReason, recentDone, doneCard } from './lib/backlog.js';
 import { relTime } from './lib/format.js';
 import { INBOX_KINDS, inboxRows, sortInbox } from './lib/inbox.js';
@@ -95,6 +95,7 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null, 
   const [over, setOver] = useState('');
   const [doneLimit, setDoneLimit] = useState(RECENT);
   const groups = groupBacklog(tasks);
+  const pinned = page === 'planning' ? [] : tagFilterTasks(tasks, 'pinned');
   const done = recentDone(groups.done);
   const byId = {};
   tasks.forEach((t) => { byId[t.id] = t; });
@@ -118,6 +119,16 @@ export function Backlog({ tasks, onConfig, onOpen, phone = false, inbox = null, 
     <div class="bl">
       ${error ? html`<div class="bl-error" data-error role="alert">${error}</div>` : null}
       ${tasks.length ? null : html`<div class="bl-empty" data-empty>No tasks yet</div>`}
+
+      ${pinned.length ? html`<section class="bl-sec" data-col="pinned">
+        <${Head} title="Pinned" n=${pinned.length} />
+        <div class="bl-list">
+          ${pinned.map((t) => html`
+            <div key=${t.id} class="bl-row" ...${open(t, onOpen)}>
+              <span class="bl-row-title"><${Num} c=${t} />${t.title}</span>
+            </div>`)}
+        </div>
+      </section>` : null}
 
       ${page !== 'planning' ? html`<section class="bl-sec bl-now" data-col="running">
         <${Head} title="Now" n=${groups.running.length} />

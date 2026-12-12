@@ -84,6 +84,25 @@ test('Now, Needs you and Just finished come first, then the planning columns; ea
   assert.ok(col('waiting').contains(card('t113')));
 });
 
+test('Pinned shortcuts precede Now without moving tasks out of their own sections', () => {
+  const box = document.createElement('div');
+  const tasks = [TASKS[0], TASKS[3]].map(t => ({ ...t, tags: [...(t.tags || []), 'pinned'] }));
+  let opened;
+  const props = { tasks, page: 'inbox', onOpen(t) { opened = t; } };
+  ui.renderBacklog(box, props);
+  const pins = box.querySelector('[data-col]');
+  assert.equal(pins.dataset.col, 'pinned');
+  assert.equal(pins.querySelector('[data-count]').textContent, '2');
+  assert.ok(box.querySelector('[data-col="running"] [data-task="t112"]'));
+  pins.querySelector('[data-task="t118"]').click();
+  assert.equal(opened, tasks[0]);
+  ui.renderBacklog(box, { ...props, tasks: TASKS });
+  assert.equal(box.querySelector('[data-col="pinned"]'), null);
+  ui.renderBacklog(box, { ...props, page: 'planning' });
+  assert.equal(box.querySelector('[data-col="pinned"]'), null);
+  assert.ok(box.querySelector('[data-col="design"] [data-task="t118"]'));
+});
+
 test('the running card shows who works on which item and how far it is', () => {
   const e = document.createElement('div');
   document.body.appendChild(e);
