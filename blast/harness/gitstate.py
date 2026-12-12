@@ -190,8 +190,11 @@ def task_total(roots: List[str], task: str, recorded: "Dict[str, Any] | None" = 
              "dirty": bool(st["dirty"]), "uncommitted": len(st["files"]),
              "ahead": int(st["ahead"]), "behind": int(st["behind"]), "head": st["head"]}
     if commit and root:
-        has_parent = _git(root, "rev-parse", "--verify", "--quiet", f"{commit}^1") is not None
-        diff = _git(root, "diff", f"{commit}^1", commit) if has_parent else _git(root, "show", "--format=", commit)
+        # A fast-forward may include many report commits. Its tip's parent covers only the last.
+        before = (recorded or {}).get("from") if commit == rec else None
+        if not isinstance(before, str) or not re.fullmatch(r"[a-f0-9]{40,64}", before):
+            before = (_git(root, "rev-parse", "--verify", "--quiet", f"{commit}^1") or "").strip()
+        diff = _git(root, "diff", before, commit) if before else _git(root, "show", "--format=", commit)
         return _diff_result(task, "commit", diff or "", **extra)
     if st["exists"]:
         mb = (_git(st["path"], "merge-base", base, "HEAD") or "").strip() if base else ""
@@ -318,12 +321,15 @@ def _merge_task_unlocked(roots: List[str], task: str, worktree: bool, *, commit_
     # Verify the branch exists and has something to merge
     if _run_git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode != 0:
         raise ValueError(f"branch {branch!r} does not exist in {root}")
+    before = head(root)
     m = _run_git(root, "merge", branch, "-m", f"Merge {branch}")
     if m.returncode != 0:
         _run_git(root, "merge", "--abort")
         raise ValueError(f"merge conflict merging {branch} into {base}: {(m.stderr or m.stdout).strip()}")
     head_sha = (_git(root, "rev-parse", "HEAD") or "").strip()
     rec = merge_record(roots, task, commit=head_sha)
+    if before and before != head_sha:
+        rec["from"] = before
     wt_removed = False
     if remove_worktree and st.get("exists") and st.get("path"):
         rm = _run_git(root, "worktree", "remove", st["path"])

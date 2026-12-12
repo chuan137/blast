@@ -8,6 +8,7 @@
 
 * **Open diff ref first**: Inspect every upstream `diff: refs/<TASK_ID>/<KEY>.diff` before reading its summary or form; the diff is ground truth.
   * Treat any code-change claim lacking a `diff:` line as zero changes and set `verdict=fail`.
+* A commit marked `report` identifies one submitted revision. Review the cumulative item diff too, including earlier changes that still apply.
 * **Open tests ref next**: Read every upstream `tests: refs/<TASK_ID>/<KEY>.tests.json` (exit code, counts, failures with `file:line`, `tree`); it is the only test evidence.
   * Treat any test-pass claim lacking a `tests:` ref line as zero evidence and set `verdict=fail`.
   * **NEVER** re-run tests or `blast bb test run`; read the ref only.

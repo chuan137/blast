@@ -28,7 +28,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
-from ..core import BlastEngine, config
+from ..core import BlastEngine, config, report_commit
 from ..core.home_policy import home_policy
 from ..core.items import COMMENT, ItemRejected, start_sources
 from ..core.sandbox import SandboxPolicy
@@ -438,6 +438,8 @@ def _run(
             return fields
         if base:  # the tree before the process started, taken by the runner (never by the agent)
             fields["base_tree"] = base
+            if t.get("worktree") and role_def.writes and not comment:
+                fields["base_head"] = gitsnap.head(cwd)
         if work.get("entry"):
             fields["work"]["id"] = work["entry"].get("id")
         if turn:
@@ -791,7 +793,11 @@ def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any], base
       ``prev_git`` (``gitsnap.merge_snapshots``); a turn that changed nothing carries ``prev_git``
       forward. Either way ``turn_files`` counts the files this turn changed."""
     try:
-        turn = gitsnap.snapshot(ctx.cwd, base)
+        post = None
+        if started.get("base_head") and ctx.item:
+            entries = eng.get_blackboard_state(ctx.task)["entries"]
+            post = report_commit.reported_tree(ctx.cwd, ctx.task, started, entries)
+        turn = gitsnap.snapshot(ctx.cwd, base, post_tree=post)
         if turn is None:
             return None
         turn_summary, turn_diff = turn
@@ -807,7 +813,7 @@ def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any], base
         prev = prev_git if isinstance(prev_git, dict) and prev_git.get("base_tree") and prev_git.get("tree") else None
         n_turn = len(turn_summary["files"])
         if prev is not None and prev["tree"] == base and not prev.get("merged"):  # contiguous: T_0 -> T_n
-            snap = gitsnap.snapshot(ctx.cwd, prev["base_tree"])
+            snap = gitsnap.snapshot(ctx.cwd, prev["base_tree"], post_tree=turn_summary["tree"])
             if snap is None:
                 return None
             summary, diff = snap
@@ -830,6 +836,10 @@ def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any], base
             return summary
         else:  # the item's first turn
             summary, diff = turn_summary, turn_diff
+        if post and n_turn:
+            turn_rel = f"refs/{ctx.task}/{name}.turn-{turn_no}.diff"
+            write(turn_rel, turn_diff)
+            summary["turn_diff_ref"] = turn_rel
         if summary["files"]:
             write(rel, diff)
             summary["diff_ref"] = rel

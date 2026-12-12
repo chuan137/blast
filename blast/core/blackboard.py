@@ -9,12 +9,13 @@ import os
 import re
 import socket
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
-from typing import (IO, Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
+from typing import (IO, Any, Callable, ContextManager, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
                     TypedDict, Union)
 
-from . import delegation, gittree, run_context
+from . import delegation, gittree, report_commit, run_context
 from .projects import Project, project_form_defaults
 from .runs import OUTCOMES, item_base_tree, pair_runs
 from .common import (
@@ -1200,6 +1201,7 @@ class BlackboardMixin:
         *,
         validate: Optional[Callable[[Dict[str, Any]], bool]] = None,
         committed: Optional[Callable[[], None]] = None,
+        checkpoint: Optional[Callable[[], ContextManager[None]]] = None,
     ) -> List[Dict[str, Any]]:
         """Load under LOCK_EX, check the task is open, append what ``build(state, task_state)``
         returns (records made with ``_put``) in one write, each followed by the ITEM_UPDATED it
@@ -1219,7 +1221,9 @@ class BlackboardMixin:
                     raise TaskClosedError(f"task {task!r} is closed ({t['outcome']})")
                 writes = build(state, t)
                 if writes:  # each message, then the item state it changes
-                    self._commit_many(f, state, self._item_effects(state, task, writes))
+                    effects = self._item_effects(state, task, writes)
+                    with checkpoint() if checkpoint else nullcontext():
+                        self._commit_many(f, state, effects)
                     if committed is not None:
                         committed()
                     for w in writes:  # a closing's copy is on the board; now the file says closed
@@ -1781,31 +1785,34 @@ class BlackboardMixin:
                     out.append((helper, parent, name))
         return out
 
-    def _check_frozen(self, t: Mapping[str, Any], key: str, roles: Mapping[str, RoleTraits]) -> None:
+    def _check_frozen(self, t: Mapping[str, Any], key: str, roles: Mapping[str, RoleTraits],
+                      tree: Optional[str] = None) -> None:
         """A writer's REPORT may not change a file a ``freeze_diff`` item (the tester) froze: refused when any of
         those paths differs between that item's final tree and the working tree now (lock 3 reads the tree)."""
         if not delegation.frozen_for(folded(t), t["entries"], key, roles):
             return
         _, started = delegation.run_start(t["entries"], key)
         cwd = (started or {}).get("cwd")
-        changes = delegation.frozen_changes(folded(t), t["entries"], key, roles, self._tree_of(t, key), cwd)
+        changes = delegation.frozen_changes(folded(t), t["entries"], key, roles, tree or self._tree_of(t, key), cwd)
         if changes:
             raise ItemRejected(delegation.frozen_message(key, changes))
 
-    def _check_red(self, task: str, key: str, formd: Mapping[str, Any]) -> None:
-        """A tester's tests must be red: refuse a report whose tests ref (``blast bb test run``) shows every
-        test passing, unless it says the criteria are unclear (then no tests can be written)."""
-        if formd.get("criteria") == "unclear":
-            return
-        text = formd.get("tests")
-        m = re.search(r"tests: (refs/\S+\.tests\.json)", text if isinstance(text, str) else "")
-        if not m:
+    def _check_test_evidence(self, key: str, form: Mapping[str, Any], tree: Optional[str],
+                             *, require_red: bool) -> None:
+        """Check cited evidence against the report snapshot and the tester's red requirement."""
+        tests = form.get("tests")
+        match = re.search(r"tests: (refs/\S+\.tests\.json)", tests if isinstance(tests, str) else "")
+        if not match:
             return
         try:
-            res = json.loads(self.resolve_ref_path(m.group(1)).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            result = json.loads(self.resolve_ref_path(match[1]).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            if tree:
+                raise ItemRejected(f"report commit: unreadable test evidence {match[1]}") from exc
             return
-        if res.get("exit_code") == 0:
+        if tree and (not isinstance(result, dict) or result.get("tree") != tree):
+            raise ItemRejected("report commit: test evidence does not match the current tree; re-run tests")
+        if require_red and form.get("criteria") != "unclear" and result.get("exit_code") == 0:
             raise ItemRejected(
                 f"item {key!r}: the tests all pass, so nothing is red: write tests for the behavior that is "
                 f"still missing, or set criteria to unclear when the acceptance criteria cannot be tested")
@@ -1893,8 +1900,10 @@ class BlackboardMixin:
         pushed: List[Dict[str, Any]] = []
         spilled: List[str] = []
 
+        checkpoint: ContextManager[None] = nullcontext()
+
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            nonlocal summary, bad_summary, form
+            nonlocal summary, bad_summary, form, checkpoint
             self._check_run(t, key, agent_run)
             item = self._item_of(t, key)
             st = item_state(t, key)
@@ -1979,11 +1988,17 @@ class BlackboardMixin:
                     form_defaults=defaults, summary_errors=summary_errors)
             elif summary_errors:
                 raise ItemRejected(f"item {key!r}: {'; '.join(summary_errors)}")
-            if formd and worker and not queued and not followup \
-                    and getattr(roles.get(item.role), "freeze_diff", False):  # the role that writes the red tests first
-                self._check_red(task, key, formd)
-            if worker and not queued and not declined:  # a follow-up turn is held to it too
-                self._check_frozen(t, key, roles)
+            writer = (report_commit.writer_run(t, key, item.role, self._bound().roots, agent_run)
+                      if worker and traits.writes and item.role else None)
+            tree = gittree.tree(writer["cwd"]) if writer else None
+            if writer and not tree:
+                raise ItemRejected("report commit: cannot snapshot the worktree")
+            require_red = worker and (not queued or bool(writer)) and not followup and getattr(
+                roles.get(item.role), "freeze_diff", False)
+            if formd and (tree or require_red):
+                self._check_test_evidence(key, formd, tree, require_red=require_red)
+            if worker and (not queued or writer) and not declined:
+                self._check_frozen(t, key, roles, tree)
             if formd and form:  # before role_values / _settlement, which copy values off the form
                 self._spill_long_values(t, task, key, report_schema(item, resolved_templates, defaults) or (),
                                         formd, list(form), spilled)
@@ -1996,7 +2011,7 @@ class BlackboardMixin:
                 if any(f.type == ROLE for f in schema):
                     base = item_base_tree(t["entries"], key)
                     values = delegation.role_values(schema, cur.get("form_values") or {}, folded(t), key,
-                                                    self._tree_of(t, key), base)
+                                                    tree or self._tree_of(t, key), base)
                     formd = {**formd, **values}
                     pending = delegation.pending_fields(values)
                     self._check_delegates(t, key, pending, values, roles)
@@ -2045,6 +2060,8 @@ class BlackboardMixin:
                 if settle:
                     fields["settle"] = settle
             report = self._put(state, task, REPORT, **fields)
+            if writer and tree:
+                checkpoint = report_commit.publish(writer, report, tree)
             writes = [report]
             for helper, parent, name in retests:
                 rounds = int(folded(t)[helper].get("rounds") or 1) + 1  # a settled delegate has run once
@@ -2106,7 +2123,7 @@ class BlackboardMixin:
             return writes
 
         try:
-            written = self._write_items(task, build, committed=spilled.clear)
+            written = self._write_items(task, build, committed=spilled.clear, checkpoint=lambda: checkpoint)
             eid = written[0]["id"] if written else ""
         except BaseException:
             self._remove_refs(spilled)

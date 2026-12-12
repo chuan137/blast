@@ -2,9 +2,9 @@ schema: role.blast/v1
 name: implementer
 kind: worker
 description: >-
-  Changes code in the working tree and runs tests/builds to verify; leaves
-  changes uncommitted (the harness records the diff). One writing item runs at a time
-  on a task.
+  Changes code and verifies it with tests and builds. The harness commits changes
+  on the isolated task branch when it accepts the report. One writing item runs
+  at a time on a task.
 capabilities: workspace-write
 writes: true
 models:

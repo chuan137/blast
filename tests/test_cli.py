@@ -1764,7 +1764,7 @@ def test_next_step_on_a_resolved_worktree_task_depends_on_the_merge_record():
     from blast.cli import next_step
     t = {"id": "t9", "task": "t9", "run": "closed", "outcome": "RESOLVED", "worktree": True, "kind": "auto", "merge": None, "entries": []}
     hint = next_step(t)
-    assert "uncommitted in .worktrees/t9" in hint and "commit there" in hint
+    assert "git log HEAD..blast/t9" in hint and "git -C .worktrees/t9 status" in hint and "blast bb merge t9" in hint
     hint = next_step({**t, "merge": {"commit": "abcdef1234567890", "base": "main", "branch": "blast/t9"}})
     assert "merged as abcdef1234" in hint and "remove the worktree" in hint
     assert "uncommitted" not in hint and "commit there" not in hint

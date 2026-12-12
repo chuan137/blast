@@ -5,9 +5,20 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 _TIMEOUT = 20
+WORKTREES_DIR = ".worktrees"
+BRANCH_PREFIX = "blast/"
+
+
+def worktree_path(root: str, task: str) -> Path:
+    return Path(root).expanduser().resolve() / WORKTREES_DIR / task
+
+
+def branch_name(task: str) -> str:
+    return f"{BRANCH_PREFIX}{task}"
 
 
 def _git(cwd: str, *args: str, env_extra: Optional[Dict[str, str]] = None) -> Optional[str]:

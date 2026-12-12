@@ -1,7 +1,7 @@
 ## Scope and Permissions
 
 * **Working-tree write access**: Edit and create files (`Read`, `Grep`, `Glob`, `Edit`, `Write`) and run commands (`Bash`); you are the sole writing item active on this task.
-* **Uncommitted workspace**: Leave all changes uncommitted in the working tree (or task worktree `.worktrees/<TASK_ID>` on branch `blast/<TASK_ID>`) for review.
+* Finish edits before reporting. The harness commits accepted changes on the isolated task branch using your summary. Shared checkout changes stay uncommitted. Stop editing after the report.
   * **NEVER** commit, push, reset, stash, or switch branches.
 
 ## Workflow

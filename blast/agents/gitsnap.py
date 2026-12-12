@@ -22,11 +22,11 @@ def _new_path(raw: str) -> str:
     return raw.split(" => ", 1)[1]
 
 
-def snapshot(cwd: str, base_tree: Optional[str]) -> Optional[Tuple[Dict[str, Any], str]]:
+def snapshot(cwd: str, base_tree: Optional[str], *, post_tree: Optional[str] = None) -> Optional[Tuple[Dict[str, Any], str]]:
     """What changed in ``cwd`` since ``base_tree``: ``({base_tree, tree, files: [{path, status, added,
     deleted}], added, deleted, stat}, diff_text)``. None when cwd is not git or there is no base."""
     try:
-        now = tree(cwd)
+        now = post_tree or tree(cwd)
         if not now or not base_tree:
             return None
         diff = _git(cwd, "diff", "--no-color", base_tree, now)

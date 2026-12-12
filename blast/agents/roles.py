@@ -71,8 +71,8 @@ COMMENT_BUDGET_USD = 1.00
 ROLE_NOTES = {
     "explorer": "investigates and runs experiments (reads code, runs commands, benchmarks); never changes "
                 "tracked files. Fills `findings` with checkable evidence.",
-    "implementer": "changes code in the working tree and runs tests/builds to verify; leaves changes uncommitted "
-                   "(the harness records the diff). One writing item runs at a time on a task.",
+    "implementer": "changes code and verifies it with tests and builds. The harness commits reported changes "
+                   "on the isolated task branch. One writing item runs at a time on a task.",
     "tester": "turns the acceptance criteria of the item it serves into failing tests before the implementer starts; "
               "writes test files only, never the implementation.",
     "chair": "chairs a meeting: yields rounds of discussant items, reads their forms and reports the decision; "

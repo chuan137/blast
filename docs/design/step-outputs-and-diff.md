@@ -10,7 +10,7 @@ Rules applied: 1 entity = 1 mental model in every view, N=0 is clean, deletions 
 
 ## Problem
 
-A step's useful output is *why it did it* and *what it changed*. Today:
+A step's useful output is *why it did it* and *what it changed*. The original design addressed these problems.
 
 1. **Per-step diffs are wrong.** `gitsnap` diffs against the `HEAD` read at launch. Implementers leave work uncommitted, so every later step in the same worktree shows the cumulative diff, not its own. Untracked files are missed.
 2. **The same diff renders three ways** (`story.js` `.ch-diff`, `changes.js` `DiffFile`, `dashboard.html` `openDiffFile`) with colliding CSS (`.d-*`, `.ch-*`).
@@ -28,17 +28,34 @@ A step's useful output is *why it did it* and *what it changed*. Today:
 | diff | `git`: exactly what changed in this step | the primary "what changed" |
 | notes (optional) | handoff attachments (`--attach`) | overflow evidence only |
 
-One entity, one model: the **Diff** is a single object (`{files[{path,status,added,deleted}], stat, diff_ref}`) rendered by a single component, with a **scope**: *step* (one item's run) or *task* (everything the task changed). Result is the same view at task scope. No real commits are made; the "uncommitted for review" rule stays.
+One entity, one model: the **Diff** is a single object (`{files[{path,status,added,deleted}], stat, diff_ref}`) rendered by a single component, with a **scope**: *step* (one item's run) or *task* (everything the task changed). Result is the same view at task scope.
 
 ## Rules and Mechanics
 
 **[DONE]**
 
+### Local commits at REPORT
+
+[Report checkpoints](../../blast/core/report_commit.py) run under the board lock after validation.
+Each accepted writer REPORT with changes in its registered task worktree creates a local
+commit on `blast/<task>` before review. The message carries the summary and Blast-Task,
+Blast-Item and Blast-Report trailers. The REPORT includes a commit ref with relation
+`report`. The Git ref `refs/blast/<task>/reports/<report-id>` retains the revision after
+review failure, rework and branch cleanup. A fix gets a new commit. Merge and push stay separate.
+
+Shared checkouts, reports without an active writer and unchanged trees create no commit.
+The harness checks the branch, baseline, index and cited test snapshot. It uses
+`git commit-tree` on the validated tree, bypassing normal commit hooks. Git updates
+the branch and audit ref together. A board append exception triggers rollback without
+overwriting working files. An abrupt process exit between Git and board writes can
+require manual reconciliation. Built-in merges record the previous target HEAD so a
+fast-forward retains the entire task diff.
+
 ### Per-step diff capture (backend)
 
 **[DONE]**
 
-- **Trees, not commits.** At item launch and at finish the harness computes a tree with `git write-tree` on a throwaway `GIT_INDEX_FILE` after `git add -A` (honours `.gitignore`, includes untracked files). The real index and branch are untouched.
+- **Trees, not commits.** At item launch and at finish the harness computes a tree with `git write-tree` on a throwaway `GIT_INDEX_FILE` after `git add -A` (honours `.gitignore`, includes untracked files). Snapshot capture leaves the index and branch untouched. For a committed REPORT the final tree comes from the pinned revision.
 - **Diff = pre tree → post tree** (`git diff <pre> <post>`). Both trees are pinned as `refs/blast/<task>/<item>/pre` and `.../post` so they survive gc.
 - **Recorded shape**, replacing the old `git` dict wholesale:
   `step.git = {base_tree, tree, diff_ref, files:[{path,status,added,deleted}], stat, shared}`.

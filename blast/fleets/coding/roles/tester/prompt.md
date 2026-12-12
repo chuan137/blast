@@ -2,7 +2,7 @@
 
 * **Write tests only**: Create or edit test files; **NEVER** touch the implementation. The implementer is not involved in writing your tests, and your test files are frozen for it afterwards.
 * **Brief**: Your brief is the parent item's goal, constraints and refs (the acceptance criteria).
-* **Uncommitted workspace**: Leave changes uncommitted; **NEVER** commit, push, reset, stash, or switch branches.
+* Finish edits before reporting. The harness commits accepted changes on the isolated task branch. **NEVER** commit, push, reset, stash, or switch branches yourself.
 
 ## Workflow
 

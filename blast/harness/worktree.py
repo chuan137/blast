@@ -3,8 +3,8 @@
 A worktree task runs every item (explorer, implementer, reviewer) in its own git worktree,
 ``<root>/.worktrees/<task>`` on branch ``blast/<task>``, made from the root's HEAD the first
 time the scheduler starts one of its items. The board stores only the flag; the location is
-derived here, so no agent chooses it. Changes stay uncommitted in the worktree for a person to
-review and merge; nothing here merges or removes a worktree.
+derived here, so no agent chooses it. Writer reports checkpoint local changes on the task branch.
+Nothing here merges or removes a worktree.
 """
 from __future__ import annotations
 
@@ -12,20 +12,11 @@ import subprocess
 from pathlib import Path
 from typing import Any, Mapping
 
-WORKTREES_DIR = ".worktrees"
-BRANCH_PREFIX = "blast/"
+from ..core.gittree import BRANCH_PREFIX, WORKTREES_DIR, branch_name, worktree_path
 
 
 class WorktreeError(RuntimeError):
     """The worktree could not be made (the root is not a git work tree, git failed, ...)."""
-
-
-def worktree_path(root: str, task: str) -> Path:
-    return Path(root).expanduser().resolve() / WORKTREES_DIR / task
-
-
-def branch_name(task: str) -> str:
-    return f"{BRANCH_PREFIX}{task}"
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:

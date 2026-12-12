@@ -278,8 +278,8 @@ def next_step(t: Dict[str, Any], tasks: Optional[Dict[str, Dict[str, Any]]] = No
         if t.get("worktree"):
             from ..harness.worktree import WORKTREES_DIR, branch_name
             path, branch = f"{WORKTREES_DIR}/{t['task']}", branch_name(t["task"])
-            return (f"task is {_closed_label(t['outcome'])}. Its changes are uncommitted in {path}: review with "
-                    f"git -C {path} diff, commit there, merge {branch}; then git worktree remove {path}.")
+            return (f"task is {_closed_label(t['outcome'])}. Review {branch} with git log HEAD..{branch} "
+                    f"and check git -C {path} status for remaining edits. Merge with blast bb merge {t['task']}.")
         return f"task is {_closed_label(t['outcome'])}; nothing to do (a person can reopen it with blast set --run running)."
     n = len(items_of(t["entries"]))
     if n:
