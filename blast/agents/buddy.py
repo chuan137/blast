@@ -61,7 +61,7 @@ HISTORY_MAX_CHARS = 6_000
 GUARD = Path(__file__).with_name("buddy_guard.py")
 
 TOOLS = "Read,Grep,Glob,Bash"
-ALLOWED = ["Read", "Grep", "Glob", "Bash(blast bb show:*)", "Bash(blast bb ls:*)", "Bash(blast bb ref:*)",
+ALLOWED = ["Read", "Grep", "Glob", "Bash(blast bb show:*)", "Bash(blast bb ls:*)", "Bash(blast bb ref:*)", "Bash(blast bb refs:*)",
            "Bash(blast mem query:*)", "Bash(blast mem stale:*)", "Bash(blast code:*)",
            *(f"Bash(git {pre}{sub}:*)" for pre in ("", "-C * ")
              for sub in ("status", "log", "show", "diff", "worktree", "branch"))]
@@ -69,7 +69,7 @@ WRITE_TOOLS = TOOLS + ",Edit,Write"
 WRITE_ALLOWED = [*ALLOWED, "Edit", "Write"]
 HOOK_MATCHER = "Bash|Write|Edit|MultiEdit|NotebookEdit"
 
-_SYSTEM_READS = """You can read files and run only: blast bb show|ls|ref, blast mem query|stale, blast code, and git \
+_SYSTEM_READS = """You can read files and run only: blast bb show|ls|ref|refs, blast mem query|stale, blast code, and git \
 [-C dir] status|log|show|diff|worktree list|branch. One command at a time, no pipes."""
 
 _SYSTEM_BOARD = """The board is given to you as <board_snapshot>, later turns as <board_delta> (what is new since \

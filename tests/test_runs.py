@@ -269,6 +269,26 @@ def project_root(tmp_path, engine):
     return root
 
 
+def test_worker_concurrent_cli_reads_share_one_run(tmp_path, engine, project_root):
+    tid = _item_task(engine)
+    root = engine.refs_dir(tid)
+    root.mkdir(exist_ok=True)
+    (root / "plan.md").write_text("abc")
+    script = """
+import os, subprocess, sys
+commands = [["refs"], ["refs", "plan.md"], ["ref", "refs/" + os.environ["BLAST_TASK"] + "/plan.md"]]
+children = [subprocess.Popen([sys.executable, "-m", "blast.cli", "bb", *args],
+                             stdout=subprocess.DEVNULL) for args in commands]
+assert [child.wait() for child in children] == [0, 0, 0]
+print('{}')
+"""
+    out = Scheduler(tmp_path).run_once(TEST_PROJECT, tid, _spec(script))
+    assert out["outcome"] == "ok", out
+    finished = _state(engine, tid)["entries"][-1]
+    assert finished["data"]["context"] == {"refs_listed": 1, "refs_read": [
+        {"path": f"refs/{tid}/plan.md", "reads": 2, "chars": 3}]}
+
+
 def test_scheduler_round_records_start_finish_and_resumes_session(tmp_path, engine, project_root):
     tid = _item_task(engine)
     out = Scheduler(tmp_path).run_once(TEST_PROJECT, tid, _spec(NO_PROGRESS_AGENT))
@@ -280,6 +300,8 @@ def test_scheduler_round_records_start_finish_and_resumes_session(tmp_path, engi
     assert t["entries"][2]["cwd"] == str(project_root.resolve()) and t["entries"][2]["item"] == "work"
     fleet, digest = engine.task_fleet_snapshot(tid)
     assert t["entries"][2]["fleet_digest"] == digest
+    policy = t["entries"][2]["sandbox_policy"]
+    assert policy["profile"] == "read-only" and "refs" in policy["board_ops"] and not policy["workspace_write"]
     assert t["entries"][2]["prompt_hash"] == fleet.roles[EXPLORER].prompt_hash
     assert t["entries"][2]["form_version"] == fleet.roles[EXPLORER].form_version
 
@@ -1567,3 +1589,202 @@ def test_disjoint_turns_across_a_yield_keep_only_the_items_own_changes(tmp_path,
         assert g2["merged"] and g2["turn_diff_ref"] == f"refs/{tid}/work.turn-2.diff"
         assert "+c.txt edit" in engine.resolve_ref_path(g2["turn_diff_ref"]).read_text()
     assert set(_views(engine, tid, "work/child")[0]["files"]) == {"b.txt"}
+
+
+@pytest.mark.parametrize("mode", ["standard", "isolated", "invalid"])
+def test_home_policy_refuses_unsupported_run_before_command(tmp_path, engine, project_root, mode):
+    import json
+    tid = _item_task(engine)
+    cfg = {"blast_home": {"default": "trusted", "roles": {EXPLORER: mode}}}
+    (tmp_path / "sandbox.json").write_text(json.dumps(cfg))
+    spec = RoleSpec(name=EXPLORER, author="x", command=lambda ctx: pytest.fail("unexpected launch"))
+    out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
+    assert out["subtype"] == "spawn_failed"
+    started, finished = _state(engine, tid)["entries"][-2:]
+    assert started["pid"] is None and finished["outcome"] == "error"
+    if mode == "invalid":
+        assert "invalid sandbox.json" in out["result"]
+    else:
+        assert "cannot enforce" in out["result"]
+        policy = started["sandbox_policy"]
+        assert policy["blast_home"]["mode"] == mode and not policy["board_direct_write"]
+        expected = [f"runs/{TEST_PROJECT}/{tid}/{started['id']}"] if mode == "standard" else []
+        assert policy["blast_home"]["write"] == expected
+
+
+def test_run_gateway(tmp_path, engine, monkeypatch, capsys):
+    from blast.agents.gateway import run_gateway, SOCKET, TOKEN
+    from blast.cli import main
+    from blast.core.sandbox import SandboxPolicy
+
+    tid = _item_task(engine)
+    policy = SandboxPolicy.for_role(engine.fleet().roles[EXPLORER]).snapshot()
+    sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=policy), timeout=60, item="work",
+                           author="bound-author")["id"]
+    root = engine.refs_dir(tid)
+    root.mkdir(exist_ok=True)
+    (root / "plan.md").write_text("fixture")
+    (root / "link").symlink_to(engine.board_file(tid))
+    with run_gateway(engine, tid, sid) as env:
+        for key, value in dict(env, BLAST_HOME="/nonexistent", BLAST_PROJECT=TEST_PROJECT, BLAST_TASK=tid,
+                               BLAST_ITEM="work", BLAST_RUN_ID=sid).items():
+            monkeypatch.setenv(key, value)
+        assert main(["bb", "refs"]) == 0
+        assert "plan.md" in capsys.readouterr().out
+        assert main(["bb", "refs", "plan.md"]) == 0
+        assert capsys.readouterr().out.strip() == "fixture"
+        assert main(["bb", "refs", "link"]) == 3
+        assert main(["bb", "refs", "t99"]) == 3
+        assert main(["bb", "refs", "../board.jsonl"]) == 3
+        assert main(["bb", "commit"]) == 3
+        monkeypatch.setenv(TOKEN, "wrong")
+        assert main(["bb", "refs"]) == 3
+        monkeypatch.setenv(TOKEN, env[TOKEN])
+        report = ["bb", "report", "--summary", "Done", "--field", "findings=fixture"]
+        assert main(report + ["--item", "other"]) == 3
+        assert main(report + ["--author", "fake"]) == 3
+        assert main(report) == 0
+        assert main(report) == 3
+        end = engine.finish_run(tid, sid, "ok")
+        assert main(["bb", "refs"]) == 3
+    assert not os.path.exists(env[SOCKET])
+    assert main(["bb", "refs"]) == 3
+    entries = engine.get_blackboard_state(tid)["entries"]
+    reports = [e for e in entries if e["action"] == "REPORT"]
+    assert len(reports) == 1 and reports[0]["author"] == "bound-author"
+    context = engine.resolve_ref(end)["record"]["data"]["context"]
+    assert context["refs_listed"] == 1 and context["refs_read"][0]["chars"] == 7
+
+
+@pytest.mark.skipif(not os.environ.get("BLAST_TEST_SRT"), reason="set BLAST_TEST_SRT to the srt executable")
+def test_gateway_srt_cli(tmp_path):
+    import json
+    import shlex
+    from pathlib import Path
+    from blast.agents.gateway import run_gateway, SOCKET
+    from blast.core.sandbox import SandboxPolicy
+    from blast.core.home_policy import ISOLATED
+    from dataclasses import replace
+
+    home = (tmp_path / "board").resolve()
+    work = (tmp_path / "work").resolve()
+    work.mkdir()
+    engine = bound_engine(home, embedder=FakeEmbedder())
+    tid = _item_task(engine)
+    policy = replace(SandboxPolicy.for_role(engine.fleet().roles[EXPLORER]), blast_home=ISOLATED)
+    sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=policy.snapshot()), timeout=60,
+                           item="work", author="fixture")["id"]
+    root = engine.refs_dir(tid)
+    root.mkdir(exist_ok=True)
+    (root / "plan.md").write_text("fixture")
+    script = """
+set -eu
+blast_cli() { "$PYTHON" -m blast.cli bb "$@"; }
+if cat "$BLAST_HOME/projects/test/tasks/t44/board.jsonl" >/dev/null; then exit 10; fi
+if touch "$BLAST_HOME/direct"; then exit 11; fi
+blast_cli refs | grep plan.md
+test "$(blast_cli refs plan.md)" = fixture
+blast_cli report --item wrong --summary fake --field findings=fake && exit 12
+blast_cli report --form - <<'DOC'
+<summary>
+Gateway result
+</summary>
+<findings>
+fixture
+</findings>
+DOC
+blast_cli report --summary duplicate --field findings=fake && exit 13
+exit 0
+"""
+    with run_gateway(engine, tid, sid) as gw:
+        cfg = {"filesystem": {"denyRead": [str(home)], "denyWrite": [str(home)], "allowWrite": [str(work)]},
+               "network": {"allowedDomains": [], "deniedDomains": [], "allowUnixSockets": [gw[SOCKET]]}}
+        path = tmp_path / "policy.json"
+        path.write_text(json.dumps(cfg))
+        env = dict(gw, HOME=str(work), TMPDIR=str(work), PATH=os.environ["PATH"], PYTHON=sys.executable,
+                   PYTHONPATH=str(Path(__file__).resolve().parents[1]), PYTHONDONTWRITEBYTECODE="1",
+                   BLAST_HOME=str(home), BLAST_PROJECT=TEST_PROJECT, BLAST_TASK=tid, BLAST_ITEM="work",
+                   BLAST_RUN_ID=sid)
+        result = subprocess.run([os.environ["BLAST_TEST_SRT"], "-s", path, "-c",
+                                 shlex.join(["/bin/sh", "-c", script])], env=env, cwd=work,
+                                capture_output=True, timeout=30, text=True)
+        assert result.returncode == 0, (result.stderr, result.stdout)
+    assert not (home / "direct").exists()
+    engine.finish_run(tid, sid, "ok")
+    reports = [e for e in engine.get_blackboard_state(tid)["entries"] if e["action"] == "REPORT"]
+    assert len(reports) == 1 and reports[0]["form"]["findings"] == "fixture"
+
+
+def test_gateway_raw_requests_respect_comment_policy(engine):
+    from blast.agents.gateway import call_gateway, run_gateway
+    from blast.core.sandbox import SandboxPolicy
+
+    tid = _item_task(engine)
+    sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=SandboxPolicy.comment().snapshot()),
+                           timeout=60, item="work")["id"]
+    request = dict(project=TEST_PROJECT, task=tid, item="work", run=sid, op="refs")
+    with run_gateway(engine, tid, sid) as env:
+        assert call_gateway(env, request) == []
+        for field in ("item", "task", "project", "run"):
+            with pytest.raises(ValueError, match="wrong gateway target"):
+                call_gateway(env, {**request, field: "another"})
+        with pytest.raises(ValueError, match="denied by run policy"):
+            call_gateway(env, dict(request, op="report", summary="Wrong", form={"findings": "ignored"}))
+        with pytest.raises(ValueError, match="unsupported"):
+            call_gateway(env, dict(request, author="other"))
+    engine.finish_run(tid, sid, "ok")
+
+
+def test_permission_gateway_and_dashboard(tmp_path, engine, start_server, monkeypatch, capsys):
+    import json
+    from blast import embeddings
+    from blast.agents.gateway import run_gateway
+    from blast.cli import main
+    from blast.core.sandbox import SandboxPolicy
+    from test_server import _api
+
+    tid = _item_task(engine)
+    engine.declare_task("t45", title="Other task")
+    root = engine.refs_dir("t45")
+    root.mkdir(exist_ok=True)
+    file = root / "plan.md"
+    file.write_text("first version")
+    policy = SandboxPolicy.for_role(engine.fleet().roles[EXPLORER]).snapshot()
+    sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=policy), timeout=60, item="work")["id"]
+    server = start_server(FakeEmbedder("served-model"))
+    cmd = ["bb", "ref", "refs/t45/plan.md", "--reason", "Verify the plan"]
+
+    def requests():
+        state = json.loads(embeddings._DIRECT.open(server.url + "/api/state?project=" + TEST_PROJECT,
+                                                   timeout=5).read())
+        task = next(t for t in state["tasks"] if t["id"] == tid)
+        return [r["id"] for r in task["events"] if r["action"] == "POLICY_REQUEST"]
+
+    def decide(rid, choice):
+        return _api(server, "/api/policy/decide", {"project": TEST_PROJECT, "task": tid,
+                                                   "request": rid, "decision": choice})[0]
+
+    with run_gateway(engine, tid, sid) as env:
+        for key, value in dict(env, BLAST_PROJECT=TEST_PROJECT, BLAST_TASK=tid,
+                               BLAST_ITEM="work", BLAST_RUN_ID=sid).items():
+            monkeypatch.setenv(key, value)
+        assert main(cmd) == main(cmd) == 3
+        assert "first version" not in capsys.readouterr().out
+        rid, = requests()
+        assert decide(rid, "once") == 200
+        assert decide(rid, "run") == 409
+        assert main(cmd) == 0
+        assert capsys.readouterr().out.strip() == "first version"
+        assert main(cmd) == 3
+        assert decide(requests()[-1], "run") == 200
+        assert main(cmd) == main(cmd) == 0
+        file.write_text("second version")
+        assert main(cmd) == 3
+        assert decide(requests()[-1], "deny") == 200
+        assert main(cmd) == 3
+        assert len(requests()) == 3
+        file.write_text("third version")
+        assert main(cmd) == 3
+        last = requests()[-1]
+        engine.finish_run(tid, sid, "ok")
+        assert decide(last, "once") == 409

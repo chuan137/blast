@@ -29,6 +29,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it)
     blast bb checkpoint [TASK] --summary TITLE [--point ...]
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
+    blast bb refs     [TASK] [FILE]    list task files with previews or read one by name
     blast bb ref      t12 | t12.3 | t12#2 | e_... | refs/<task>/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast mem stale | retire ID | replace ID TEXT
@@ -84,6 +85,8 @@ from pathlib import Path
 from typing import List, Optional
 
 from ..core import BlastEngine, TaskClosedError
+from ..core.runs import RUN_ID_ENV, pair_runs
+from ..core.sandbox import BOARD_READ, MEMORY_READ
 from ..core.items import ItemRejected, in_comment_turn
 from . import code, style  # noqa: F401  (style is imported from here by tests)
 from . import common, views
@@ -111,13 +114,52 @@ def _refuse_in_item_run(args) -> None:
                        f"or --close)", code=3)
 
 
+def _check_run_policy(args, eng: BlastEngine) -> None:
+    """Check scheduled CLI writes against the pinned run, independent of the model adapter."""
+    run_id = os.environ.get(RUN_ID_ENV)
+    if not run_id or args.group not in ("bb", "mem"):
+        return
+    # Use the handler, since bb test run --cmd replaces args.cmd with arbitrary text.
+    op = args.fn.__name__.removeprefix("cmd_")
+    if args.group == "mem":
+        op = op.removeprefix("mem_")
+        if op in MEMORY_READ:
+            return
+    elif op in BOARD_READ:
+        return
+    elif op == "test_run":
+        op = "test run"
+
+    project = os.environ.get("BLAST_PROJECT")
+    if project and project != eng.project_id:
+        raise CliError("sandbox policy: the command must target the run's project", code=3)
+    task = os.environ.get("BLAST_TASK")
+    if not task or not run_id.startswith(task + "#") or _resolve_task(eng, getattr(args, "task", None)) != task:
+        raise CliError("sandbox policy: the command must target the run's task", code=3)
+    entries = eng.get_blackboard_state(task)["entries"]
+    start = next((r["started"] for r in pair_runs(entries)
+                  if r["started"]["id"] == run_id and r["finished"] is None), None)
+    if not start or (os.environ.get("BLAST_ITEM") and os.environ["BLAST_ITEM"] != start.get("item")):
+        raise CliError("sandbox policy: no matching active run", code=3)
+    if "sandbox_policy" not in start:  # runs already in flight at upgrade
+        return
+    policy = start["sandbox_policy"]
+    key = "board_ops" if args.group == "bb" else "memory_ops"
+    allowed = policy.get(key) if isinstance(policy, dict) else None
+    if not isinstance(allowed, list) or op not in allowed:
+        raise CliError(f"sandbox policy: run {run_id} cannot use blast {args.group} {op}", code=3)
+
+
 def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None) -> int:
     common._stdin_used = False
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["code"]:  # its own allow list reads every argument; argparse would eat some
         return code.main(argv[1:])
     args = build_parser().parse_args(argv)
+    gateway = "BLAST_GATEWAY_SOCKET" in os.environ or "BLAST_GATEWAY_TOKEN" in os.environ
     if getattr(args, "is_hook", False):
+        if gateway:
+            return 0  # hooks must not open a local engine in a gateway session
         # Hooks must never break the agent session: fail open, silently.
         try:
             eng = engine
@@ -134,11 +176,16 @@ def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None)
             print(f"blast hook {args.cmd}: {e}", file=sys.stderr)
         return 0
     try:
+        if gateway:
+            from .gateway import forward
+            forward(args)
+            return 0
         _refuse_in_item_run(args)
         if getattr(args, "no_engine", False):
             args.fn(args)
             return 0
         eng = engine or _engine(args)
+        _check_run_policy(args, eng)
         views._HOME = Path(eng.root)
         args.fn(args, eng)
         return 0

@@ -8,6 +8,7 @@ import { checklistModel } from './cards.js';
 import { taskLastActivity } from './board.js';
 
 export const INBOX_KINDS = {
+  policy: { label: 'Permission' },
   merge: { label: 'Merge' },
   ask: { label: 'Question' },
   design: { label: 'Design doc' },
@@ -43,6 +44,12 @@ export function inboxRows(task) {
   const base = { taskId: task.id, number: task.number, task: task.title || task.id,
     activityAt: taskLastActivity(task) };
   const rows = [];
+  for (const request of policyRequests(task)) {
+    if (request.status !== 'pending') continue;
+    rows.push({ ...base, kind: 'policy', key: task.id + ':policy:' + request.id, request,
+      title: request.resource, note: request.reason, since: request.timestamp,
+      target: { item: request.item, selector: '[data-policy="' + request.id + '"]' } });
+  }
   (task.waiting_on_person || []).forEach((key) => {
     const it = itemOf(task, key);
     const list = checklistModel(it);
@@ -93,4 +100,20 @@ export function waitLabel(since, now) {
   if (s < 3600) return Math.floor(s / 60) + 'm';
   if (s < 86400) return Math.floor(s / 3600) + 'h';
   return Math.floor(s / 86400) + 'd';
+}
+
+export function policyRequests(task) {
+  const events = task.events || [];
+  const ended = new Set(events.filter(e => e.action === 'AGENT_FINISHED').map(e => e.started));
+  const decisions = new Map(events.filter(e => e.action === 'POLICY_DECISION').map(e => [e.request, e.decision]));
+  const used = new Set(events.filter(e => e.action === 'POLICY_USED').map(e => e.request));
+  return events.filter(e => e.action === 'POLICY_REQUEST').map(e => {
+    const choice = decisions.get(e.id);
+    const expired = ended.has(e.started) || task.run === 'closed';
+    const status = choice === 'deny' ? 'Denied'
+      : choice === 'once' && used.has(e.id) ? 'Allowed once · used'
+      : expired ? (choice ? 'Approved · expired' : 'Expired')
+      : choice === 'once' ? 'Allowed once' : choice === 'run' ? 'Allowed for this run' : 'pending';
+    return { ...e, status };
+  });
 }

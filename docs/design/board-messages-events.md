@@ -80,8 +80,139 @@ Required: `id`, `task`, `kind`, `action`, `timestamp`; per-action fields validat
 other way round). Runtime events are rendered from their fields. A task declaration can also carry an optional `summary`
 (`blast.core.event_text`).
 
+The runner records `AGENT_STARTED.sandbox_policy` from the pinned Fleet role and turn
+([SandboxPolicy](../../blast/core/sandbox.py)). The snapshot describes intended permissions.
+A comment turn always gets the comment policy, even when resuming a writer's session.
+
+| Scheduled turn | Board reads | Additional board commands |
+| --- | --- | --- |
+| Comment | show, ref, refs, ls | none |
+| Worker | show, ref, refs, ls | report, ask, yield |
+| Workspace writer | show, ref, refs, ls | report, ask, yield, test run |
+| Director | show, ref, refs, ls | report, ask, yield, commit, merge |
+
+All profiles can use `mem query`. The CLI checks other `bb` and `mem` operations against
+the active run's snapshot when `BLAST_RUN_ID` is present. Existing command and item
+checks still apply. Interactive calls and older runs without snapshots retain their
+existing command rules. These checks cover CLI operations only. A process can change its
+environment or access board files directly until an isolated gateway mediates writes.
+
+Claude tool defaults derive from the same policy. Explicit Fleet tool overrides still
+apply to ordinary turns. Filesystem and network fields record intent for runtime adapters.
+`network_allowlist` is shared by the model and shell. A null value inherits the runtime
+network settings, while an empty list represents offline operation. The runner does
+not enforce these fields at the OS level yet.
+
+#### Scheduled access to BLAST_HOME
+
+The runner reads an optional `$BLAST_HOME/sandbox.json` before each scheduled launch.
+It applies across projects. A role rule replaces the default, including on comment
+turns. The comment policy still limits CLI operations. Manual CLI calls and the
+separate Buddy process do not use this runner configuration.
+
+**Only trusted runs can currently start.** The following example would block the
+reviewer and explorer until runtime isolation and the board gateway are available.
+
+```json
+{
+  "blast_home": {
+    "default": "trusted",
+    "roles": {
+      "reviewer": "isolated",
+      "explorer": {"mode": "standard", "read": ["board", "refs"], "write": ["scratch"]}
+    }
+  }
+}
+```
+
+- A missing file keeps the legacy `trusted` mode. Blast adds no restriction on direct
+  home access. Existing OS and runtime restrictions still apply. A trusted process
+  may be able to change the policy file itself.
+- `standard` alone uses the grants shown for explorer. Each array can be empty.
+  Reads can include the current task's `board`, `refs` and `settings`. Opting into
+  `memory` exposes the global memory files across projects. Only `scratch` can be
+  writable. Its directory is also readable.
+- `isolated` grants no direct home access. Only the gateway should handle board requests.
+
+The runner records relative paths under `sandbox_policy.blast_home`. The home root
+is `.`. A standard scratch path is `runs/<project>/<task>/<run-id>`, distinct from
+the existing Codex session directory. Unsupported modes and invalid configurations
+produce a failed start with no child process. The finish event explains the error.
+To restore legacy launches, set the default to `trusted` and remove role overrides.
+
+#### Run gateway pilot
+
+The [gateway](../../blast/agents/gateway.py) is available to a launcher as
+`with run_gateway(engine, task, run_id) as env`. It serves one run on a temporary
+Unix socket. Keep the context open for the child's lifetime. Pass its two environment
+variables only to the child, allow only that socket in the sandbox, and keep the token
+out of command lines, logs, recorded prompts and persistent settings. The token grants
+the allowed actions to **any** holder with socket access, including child tools.
+
+The CLI forwards requests before opening a local engine. The gateway checks the token,
+project, task, item, active run and recorded board operations on every request.
+It uses the recorded author. Report validation and the final active-run check happen
+in the engine. A second report on the same item since this run started is rejected.
+After a lost response, check the board for the recorded report before retrying.
+
+Supported commands are `bb refs [FILE]`, `bb ref refs/<task>/<file>` and worker
+`bb report` with summary, points, fields, form JSON or a form document on stdin.
+Report JSON returns the task and message ID. Each JSON request and response is
+limited to 1 MiB. The server accepts structured values only. It never interprets
+a client's text as a command or a host file argument. Successful ref accesses
+contribute to the same run context as local CLI reads.
+
+The pilot does not cover the full worker protocol (including show, ask, yield,
+blocked and memory) or director operations. The scheduler still rejects restricted
+modes. The integration test launches a real CLI subprocess under SRT in a disposable
+project. Set `BLAST_TEST_SRT` to the absolute path of the executable and run
+`pytest tests/test_runs.py -k gateway` on a host that permits local Unix sockets.
+
+#### Permission requests in the gateway pilot
+
+For a single file in another task of the same project a gateway worker can use
+`blast bb ref refs/t45/plan.md --reason "Verify the agreed interface"`.
+The first call exits with code 3 and a pending message. The worker retries the
+same command after approval while its run remains active. This does not suspend
+the scheduler timeout or restart a finished worker. Ordinary task-local reads
+need no approval. Comment turns cannot request this additional access.
+
+The source task of the requesting worker receives three kinds of events.
+
+| Event | Meaning |
+| --- | --- |
+| `POLICY_REQUEST` | Read one exact ref path and SHA-256 version, bound to the active run and item |
+| `POLICY_DECISION` | Allow once, allow for this run, or deny the requested version |
+| `POLICY_USED` | The gateway authorized the read before handing the result to the client |
+
+Pending requests appear in Inbox and the thread. Item detail retains the decision.
+The dashboard posts the request ID and choice to `/api/policy/decide`. Under the
+task board lock, only the first decision for an open request wins. The gateway
+checks the version of the bytes it returns under a run-scoped grant. A failed
+delivery after consumption still uses up a one-time grant. Repeated pending
+requests share a card. Each run can create at most 20 requests. Run completion
+or task closure expires outstanding requests and grants.
+
+This pilot trusts the existing dashboard operator interface. It does not authenticate
+each operator or prevent a process with dashboard access from acting as an operator.
+Keep that HTTP interface inaccessible to untrusted workers. Only the scoped socket
+should be reachable. This feature does not reconfigure a running network sandbox.
+
 `AGENT_FINISHED` carries only what the run's end adds (`outcome`, `cost_usd`, `data`): it does not
 repeat its AGENT_STARTED's `role`, nor `author` / `session_id` unless they changed during the run.
+
+The optional `AGENT_FINISHED.data.context` summarizes CLI requests for that run.
+`refs_listed` counts successful `blast bb refs` listings, including empty ones.
+`refs_read` groups successful `bb refs FILE` and `bb ref refs/<task>/<file>` reads by
+resolved ref path. Each row stores `path`, `reads` and `chars` (the last file length in
+characters). A temporary per-run journal outside `refs/` is removed after the finish
+commits. A damaged or truncated journal sets `incomplete` to true. A missing context
+means no measurement is available. To inspect one finish, run `blast bb ref 't12#8'`
+with the actual event id.
+
+Collection is best effort. Direct filesystem reads, prompt injection of file contents
+and manual commands without a run id are outside its scope. Counts describe CLI
+output and cannot establish that the agent used the material.
 
 Each fact is written once. Every board reader goes through `blast.core.iter_board_records`,
 which puts the left-out fields back (a message's `summary`, a finish's `role` / `author` /

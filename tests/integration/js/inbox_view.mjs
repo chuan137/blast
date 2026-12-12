@@ -77,3 +77,45 @@ test('a second click waits for the first send, so the last click is what is stor
   answer[1]({ ok: false, error: 'refused' }); await tick(); await draw();
   assert.match(c.textContent, /refused/);
 });
+
+test('permission card dispatches a scoped decision and expires with its run', async () => {
+  const c = document.getElementById('c');
+  const decisions = [];
+  const events = [{ action: 'POLICY_REQUEST', id: 't1#2', started: 't1#1', item: 'a', role: 'reader',
+    digest: 'abc123', resource: 'refs/t2/plan.md', reason: 'Read <b>plan</b>', timestamp: 100 }];
+  const draw = () => drawInbox(c, { tasks: [task({ run: 'running', events })], now: 300, onOpen() {},
+    ctx: { decidePolicy: async (...args) => decisions.push(args) } });
+  draw();
+  await tick();
+  assert.equal(c.querySelectorAll('[data-policy]').length, 1);
+  const card = c.querySelector('[data-col=waiting] [data-policy]');
+  assert.ok(card);
+  assert.match(card.textContent, /refs\/t2\/plan.md/);
+  assert.equal(card.querySelector('b'), null);
+  const buttons = card.querySelectorAll('.policy-actions button');
+  assert.equal(buttons.length, 3);
+  buttons[0].click();
+  await tick();
+  assert.deepEqual(decisions, [['t1', 't1#2', 'once']]);
+  events.push({ action: 'AGENT_FINISHED', started: 't1#1' });
+  draw();
+  await tick();
+  assert.equal(c.querySelector('[data-policy]'), null);
+});
+
+test('thread permission controls show errors and retain the recorded choice', async () => {
+  const c = document.createElement('div');
+  const events = [{ action: 'POLICY_REQUEST', id: 't1#2', task: 't1', started: 't1#1', item: 'a',
+    role: 'reader', digest: 'abc123', resource: 'refs/t2/plan.md', reason: 'Confirm scope' }];
+  const draw = () => ui.renderStream(c, { taskId: 't1',
+    blocks: ui.lib.policyRequests(task({ events })).map(model => ({ kind: 'policy', key: model.id, model })),
+    ctx: { decidePolicy: async () => { throw new Error('Already decided'); } } });
+  draw();
+  c.querySelector('.policy-actions button').click();
+  await tick();
+  assert.equal(c.querySelector('[role=alert]').textContent, 'Already decided');
+  events.push({ action: 'POLICY_DECISION', request: 't1#2', decision: 'deny' });
+  draw();
+  assert.match(c.textContent, /Denied/);
+  assert.equal(c.querySelector('button'), null);
+});

@@ -12,7 +12,7 @@ from .completion import cmd_autocompletion
 from .common import CLOSED
 from .hooks import hook_copilot_session_start, hook_session_start
 from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reply, cmd_retry
-from .misc import cmd_mem_query, cmd_mem_replace, cmd_mem_retire, cmd_mem_stale, cmd_ref, cmd_setup_claude, cmd_test_run
+from .misc import cmd_mem_query, cmd_mem_replace, cmd_mem_retire, cmd_mem_stale, cmd_ref, cmd_refs, cmd_setup_claude, cmd_test_run
 from .project import cmd_project_add_repo, cmd_project_add_root, cmd_project_init, cmd_project_ls, cmd_project_show
 from .report import cmd_ask, cmd_check, cmd_todo, cmd_declare, cmd_report, cmd_resolve, cmd_yield
 from .settings_cmd import _RUN_WORDS, cmd_set
@@ -386,8 +386,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--timeout", type=float, default=1800.0, help="seconds before the run is killed")
     sp.set_defaults(fn=cmd_test_run)
 
+    sp = bb.add_parser("refs", parents=[common], help="list task files with previews or read one by name",
+                       description="List task files with previews or read one by name. TASK defaults to "
+                                   "$BLAST_TASK or the only open task. Use a relative path for duplicate names.")
+    sp.add_argument("target", nargs="?", metavar="TASK_OR_FILE", help="task id (t12) or file name")
+    sp.add_argument("file", nargs="?", metavar="FILE", help="file name after an explicit task id")
+    sp.set_defaults(fn=cmd_refs)
+
     sp = bb.add_parser("ref", parents=[common], help="resolve task ids (t12), board ids (t12.3, t12#2), e_ ids, refs/ files, or <project>:<ref>")
     sp.add_argument("ref")
+    sp.add_argument("--reason", help="gateway: ask to read a specific file in another task of this project")
     sp.set_defaults(fn=cmd_ref, project_mode="optional")
 
     mem = sub.add_parser("mem", help="long-term memory").add_subparsers(dest="cmd", required=True)

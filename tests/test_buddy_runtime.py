@@ -124,6 +124,7 @@ def test_actions_become_proposals_and_leave_the_answer(setup):
 
 
 @pytest.mark.parametrize("command", [
+    "blast bb refs", "blast bb refs t1 plan.md",
     "blast bb show t1", "blast bb ref t1.2", "blast mem query 'a; b'", "blast code log -n 3",
     "git status", "git -C /a/b log --oneline -5", "git diff HEAD -- a.py", "git show HEAD:a.py",
     "git worktree list --porcelain", "git branch -a -v", "git branch --contains abc", "git branch --list 'blast/*'",

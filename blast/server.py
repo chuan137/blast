@@ -319,6 +319,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/items/check": lambda: self._item_action("check"),
             "/api/tasks/todos": self._task_todos,
             "/api/items/report": lambda: self._item_action("report"),
+            "/api/policy/decide": self._policy_decide,
             "/api/items/approve": lambda: self._item_action("approve"),
             "/api/items/resolve": lambda: self._item_action("resolve"),
             "/api/items/reject": lambda: self._item_action("reject"),
@@ -982,6 +983,17 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, str(e))
         log.info("merge %s:%s -> %s", p.id, b["task"], rec["commit"][:10])
         self._json(200, {"status": "ok", "project": p.id, **rec})
+
+    def _policy_decide(self) -> None:
+        from .core import BlastEngine
+        from .core.permissions import decide
+        body, project = self._task_body()
+        eng = BlastEngine(str(self.server.home), project=project.id)
+        try:
+            event = decide(eng, body["task"], body.get("request"), body.get("decision"))
+        except ValueError as exc:
+            raise HTTPError(409, str(exc))
+        self._json(200, {"status": "ok", "entry": event})
 
     def _item_action(self, action: str) -> None:
         """A person's item action: the same engine calls and refusals as the blast bb command."""

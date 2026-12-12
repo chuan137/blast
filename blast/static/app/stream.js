@@ -1,6 +1,7 @@
 // The thread: blocks under one `.stream`. Switching task starts a fresh stream.
 // blocks: [{ key, kind, model }] drawn by a component, or [{ key, html }] still drawn from markup.
 import { h } from 'preact';
+import { PolicyCard } from './policy-card.js';
 import { html } from './html.js';
 import { Block } from './html-bridge.js';
 import { DaySep, Message, EventRow } from './blocks.js';
@@ -14,7 +15,11 @@ function NeedsBlock({ model, ctx }) {
   return html`<div class="needs-wrap"><${NeedsYou} needs=${model} onOpen=${ctx.openItem} /></div>`;
 }
 
-const KINDS = { sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, card: AgentCard,
+function PolicyBlock({ model, ctx }) {
+  return html`<${PolicyCard} taskId=${model.task} request=${model} ctx=${ctx} />`;
+}
+
+const KINDS = { policy: PolicyBlock, sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, card: AgentCard,
   needs: NeedsBlock, delivery: DeliveryCard,
   buddy: BuddyTurn, 'buddy-pending': BuddyPending };
 

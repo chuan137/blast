@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from ..core import run_context
 from ..core.items import (
     items_of,
 )
@@ -22,7 +23,65 @@ from .common import CliError, _author, _resolve_task, _text
 from .views import _ltm_scope
 
 
+def _preview(path: Path) -> str:
+    """Bound the work per file even for large diffs and logs."""
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            sample = stream.read(2048)
+        text = " ".join(sample.split())
+        if path.suffix == ".diff" and sample.startswith("diff --git "):
+            text = sample.splitlines()[0]
+    except OSError:
+        return "(unreadable)"
+    return (text[:119] + "…" if len(text) > 120 else text) or "(empty)"
+
+
+def cmd_refs(args, eng):
+    target = args.target
+    explicit = args.file is not None or re.fullmatch(r"#?\d+|t[1-9]\d*", target or "")
+    tid = _resolve_task(eng, target if explicit else None)
+    name = args.file if explicit else target
+    result = task_refs(eng, tid, name)
+    if isinstance(result, str):
+        args.ref = result
+        return cmd_ref(args, eng)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(format_refs(tid, result))
+    run_context.record(eng)
+
+
+def format_refs(tid, rows):
+    return "\n".join(f"{row['name']}  {row['summary']}" for row in rows) or f"No ref files for {tid}."
+
+
+def task_refs(eng, tid, name):
+    """Return a task-scoped directory listing or the unique canonical ref path."""
+    root = eng.refs_dir(tid)
+    if root.is_symlink():
+        raise CliError(f"refusing linked refs directory for {tid}")
+    files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
+                   if not p.is_symlink() and p.is_file())
+    if name is not None:
+        name = name.removeprefix(f"refs/{tid}/")
+        if "/" in name:
+            relative = name.removeprefix("./")
+            matches = [relative] if relative in files else []
+        else:
+            matches = [f for f in files if Path(f).name == name]
+        if not matches:
+            raise CliError(f"no file {name!r} in {tid}; list with blast bb refs {tid}")
+        if len(matches) > 1:
+            raise CliError(f"ambiguous file {name!r}; use a relative path: " + ", ".join(f"./{f}" for f in matches))
+        return f"refs/{tid}/{matches[0]}"
+
+    return [{"name": f, "path": f"refs/{tid}/{f}", "summary": _preview(root / f)} for f in files]
+
+
 def cmd_ref(args, eng):
+    if getattr(args, "reason", None) is not None:
+        raise CliError("--reason requires a run gateway; no permission request was sent", code=3)
     if re.fullmatch(r"t[1-9][0-9]*/[^/]+", args.ref):
         raise CliError(f"ref does not take <task>/<item>: use blast bb show {args.ref}")
     try:
@@ -37,6 +96,11 @@ def cmd_ref(args, eng):
         rec = dict(res.get("record") or res)
         rec.pop("embedding", None)
         print(json.dumps(rec, indent=2, default=str))
+    if res["type"] == "file" and res["path"].startswith("refs/"):
+        path = res["path"]
+        if res.get("project") != eng.project_id:
+            path = f"{res['project']}:{path}"
+        run_context.record(eng, path, len(res["content"]))
 
 
 def _check_may_run_tests(eng, tid: str, key: Optional[str]) -> None:

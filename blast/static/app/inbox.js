@@ -1,3 +1,4 @@
+import { PolicyCard } from './policy-card.js';
 // Inbox action rows open the relevant task or let someone tick a checklist in place.
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
@@ -28,6 +29,7 @@ function Todos({ r, ctx }) {
 
 // One row: what waits, on which task, for how long.
 export function InboxRow({ r, at, onOpen, ctx }) {
+  if (r.kind === 'policy') return html`<${PolicyCard} taskId=${r.taskId} request=${r.request} ctx=${ctx} onOpen=${() => onOpen(r)} />`;
   return html`
     <div class="ib-row" data-row=${r.key} data-kind=${r.kind} role="button" tabIndex="0"
          onClick=${() => onOpen(r)} onKeyDown=${(e) => { if (e.key === 'Enter') onOpen(r); }}>
