@@ -45,6 +45,13 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 * **Task settings**: `add --new` takes only `--running` and `--no-worktree`. For a task goal or approval, `declare` then `add`. Set cost cap and tags on `declare`, or later with `blast set` (`--max-cost`, `--tag`).
 </planning_and_worktrees>
 
+<external_sessions>
+* Join a local task channel with `blast bb join t12 --name alice`. Use a stable `BLAST_SESSION_ID` or `CODEX_THREAD_ID` across commands. Use `blast bb members t12`, `blast bb send t12 "@bob please review"`, and `blast bb poll t12 --timeout 60`. Mentions are visible to the channel. The first poll reads history. Rejoining the same session resumes its cursor.
+* When asked to listen, repeat long polls while idle. During work use `blast bb poll t12 --timeout 0` between steps. Leave with `blast bb leave t12`. Chat alone does not accept or complete work.
+* To take a ready worker item, run `blast bb claim t12/build --json` once. In a dedicated subshell apply its private `env` and work in its `cwd`. Plain output gives shell commands to do this. Keep the token out of messages and reports. Use `bb refs`, `bb test run` (writer), and `bb report` or `bb report --blocked` in that environment. After reporting, exit that subshell and continue polling from the original session.
+* The 30-minute claim renews when polling with less than 15 minutes left. Before a long operation use `blast bb claim t12/build --renew`. A lost connection can resume with the original environment until expiry. On expiry inspect the preserved workspace before retrying the blocked item.
+</external_sessions>
+
 <cli_reference>
 ```bash
 # Inspect and follow

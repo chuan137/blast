@@ -178,10 +178,13 @@ def _flag(t: Dict[str, Any]) -> str:
     return "blocked" if why_idle(t).blocked else t["run"]
 
 
-def _agent_run() -> Optional[Dict[str, Optional[str]]]:
+def _agent_run() -> Optional[Dict[str, Any]]:
     """The agent run this process belongs to (None for a person): what the engine's report, block
     and yield check their target item against."""
     run_id, item = os.environ.get(RUN_ID_ENV), os.environ.get("BLAST_ITEM")
+    if token := os.environ.get("BLAST_CLAIM_TOKEN"):
+        from ..agents.runner import external_git
+        return {"run_id": run_id, "item": item, "claim_token": token, "git": external_git}
     return {"run_id": run_id, "item": item} if run_id or item else None
 
 

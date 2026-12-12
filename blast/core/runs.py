@@ -5,6 +5,7 @@ belong to ``blast.agents.runs``; retry policy belongs to ``blast.harness.runs``.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
@@ -16,6 +17,11 @@ Run = Dict[str, Any]  # {"started", "finished", "start_idx", "finish_idx"}
 RUN_ID_ENV = "BLAST_RUN_ID"
 COMMENT = "comment"
 TURN_ENV = "BLAST_TURN"
+
+
+def claim_digest(token: str) -> str:
+    """The board stores only the fingerprint of an external session's secret."""
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def turn_of(work: Optional[Mapping[str, Any]]) -> Optional[str]:
@@ -43,6 +49,10 @@ def pair_runs(entries: Sequence[Dict[str, Any]], *, item: Optional[str] = None) 
             runs.append(run)
             if isinstance(rec.get("id"), str):
                 by_id[rec["id"]] = run
+        elif action == "CLAIM_RENEWED":
+            run = by_id.get(rec.get("started"))
+            if run and run["finished"] is None and run["started"].get("external"):
+                run["started"] = {**run["started"], "expires_at": rec["expires_at"]}
         elif action == AGENT_FINISHED:
             started = rec.get("started")
             matched_run = by_id.get(started) if isinstance(started, str) else None

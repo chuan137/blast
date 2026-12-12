@@ -62,6 +62,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     bb = sub.add_parser("bb", help="blackboard").add_subparsers(dest="cmd", required=True)
 
+    from .chat import register_chat
+    from .claim import cmd_claim
+    register_chat(bb, common)
+    sp = bb.add_parser("claim", parents=[common], help="claim a ready worker item for a local session")
+    sp.add_argument("target", metavar="TASK/KEY")
+    sp.add_argument("--session", help="session ID (defaults to the chat session)")
+    sp.add_argument("--author", help="default: channel member name or $BLAST_AUTHOR")
+    sp.add_argument("--renew", action="store_true", help="extend this shell's claim for 30 minutes")
+    sp.set_defaults(fn=cmd_claim)
+
     sp = bb.add_parser("ls", parents=[common], help="list tasks")
     sp.add_argument("--all", action="store_true", help="include closed tasks")
     sp.add_argument("--tag", action="append", help="only tasks with this tag (repeatable: all must match)")

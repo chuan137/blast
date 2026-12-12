@@ -691,11 +691,18 @@ class Scheduler:
                     continue
                 if self.is_owned(project.id, task):
                     continue
-                if not (is_runnable_task(state) or held(state)):
-                    continue  # a task not running (draft or closed): nothing of it runs, its threads included
-                if blocked_by_tasks(task, tasks):
-                    continue  # a task that blocks this one is not resolved yet: nothing of it starts
                 try:
+                    if not (is_runnable_task(state) or held(state)) or blocked_by_tasks(task, tasks):
+                        # External sessions can work on drafts, even with no scheduler dispatch.
+                        for run in pair_runs(state["entries"]):
+                            started = run["started"]
+                            if not started.get("external") or run["finished"] is not None:
+                                continue
+                            if state["run"] == "closed" or item_state(state, started["item"]) == "dropped":
+                                board.finish_run(task, started["id"], DROPPED)
+                            elif not run_is_active(run):
+                                board.expire_claim(task, started["id"])
+                        continue
                     tended = self._tend(project.id, board, task, state)
                 except Exception as exc:  # noqa: BLE001 - a broken task must not stop other projects
                     _tlog(logging.WARNING, project.id, task, "cannot reconcile: %s", exc)
@@ -833,7 +840,7 @@ class Scheduler:
             _tlog(logging.INFO, project, task, "item %s was dropped; stopping run %s", key, started.get("id"))
             if self.live.stop((project, task, started.get("id")), DROPPED):
                 continue
-            if run_is_active(run, alive=self.alive) and started.get("host", HOST) == HOST:
+            if not started.get("external") and run_is_active(run, alive=self.alive) and started.get("host", HOST) == HOST:
                 _kill_group_of(started.get("pid"))
             board.finish_run(task, started["id"], DROPPED,
                              data={"subtype": DROPPED, "result": f"Stopped: item {key} was dropped."})

@@ -141,6 +141,15 @@ def _check_run_policy(args, eng: BlastEngine) -> None:
                   if r["started"]["id"] == run_id and r["finished"] is None), None)
     if not start or (os.environ.get("BLAST_ITEM") and os.environ["BLAST_ITEM"] != start.get("item")):
         raise CliError("sandbox policy: no matching active run", code=3)
+    if start.get("external"):
+        token = os.environ.get("BLAST_CLAIM_TOKEN")
+        eng._check_run({"entries": entries}, start["item"], {"run_id": run_id, "claim_token": token})
+        if op == "chat":
+            from .chat import session_id
+            if session_id(args) != start["session_id"]:
+                raise CliError("chat session must match the claim", code=3)
+            if args.cmd == "poll" and start["expires_at"] - time.time() < 900:
+                eng.renew_claim(task, run_id, token)
     if "sandbox_policy" not in start:  # runs already in flight at upgrade
         return
     policy = start["sandbox_policy"]

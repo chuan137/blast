@@ -81,7 +81,7 @@ def unrun_agent_writes(request, monkeypatch):
         if agent_run and not agent_run.get("run_id") and not any(
                 e.get("action") == "AGENT_STARTED" for e in t["entries"]):
             return
-        real(t, key, agent_run)
+        return real(t, key, agent_run)
 
     monkeypatch.setattr(BlastEngine, "_check_run", staticmethod(check))
 

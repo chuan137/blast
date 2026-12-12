@@ -2,6 +2,7 @@
 
 A run is active while unfinished, younger than its timeout plus cleanup grace,
 and alive on the recording host. On another host only the timeout is checked.
+External claims instead stay active until their latest lease deadline.
 These are runtime observations, not assignment or exclusion rules.
 """
 from __future__ import annotations
@@ -9,10 +10,12 @@ from __future__ import annotations
 import os
 import socket
 import time
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..core import BlastEngine
 from ..core.items import director_keys, is_comment_run
+from ..core.projects import list_projects
 from ..core.runs import Run, pair_runs
 from . import proxycost
 from .runtimes import runtime_for
@@ -57,6 +60,8 @@ def run_is_active(run: Run, now: Optional[float] = None, alive: Alive = pid_aliv
         return False
     s = run["started"]
     now = time.time() if now is None else now
+    if s.get("external"):
+        return now < s["expires_at"]
     try:
         age = now - float(s.get("timestamp") or 0)
     except (TypeError, ValueError):
@@ -79,6 +84,19 @@ def running_keys(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
     """The work item keys with an active run (AGENT_STARTED carrying ``item``)."""
     return {r["started"]["item"] for r in active_runs(entries, now, alive)
             if isinstance(r["started"].get("item"), str)}
+
+
+def external_writer(home: Path, cwd: str) -> Optional[str]:
+    """Check under the cwd lock, before taking the task lock. Drafts can also own claims."""
+    for project in list_projects(home):
+        board = BlastEngine(str(home), project=project.id)
+        for task, state in board.get_blackboard_state()["tasks"].items():
+            for run in pair_runs(state["entries"]):
+                started = run["started"]
+                if (started.get("external") and started.get("writes") and started.get("cwd") == cwd
+                        and run["finished"] is None):
+                    return f"external writer {project.id}/{task}/{started['item']} holds the working tree"
+    return None
 
 
 def _director_history(entries: Sequence[Dict[str, Any]], role: str, item: str) -> Tuple[Set[str], int]:
@@ -149,7 +167,8 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
         elif item is not None and s.get("item") != item:
             continue
         finished_at = f.get("timestamp")
-        if (not sid or ((inherit or not failed) and f.get("outcome") != "ok")
+        # An external session belongs to its caller, even after the claim ends.
+        if (s.get("external") or not sid or ((inherit or not failed) and f.get("outcome") != "ok")
                 or (max_age is not None and (not isinstance(finished_at, (int, float))
                     or (time.time() if now is None else now) - finished_at > max_age))
                 or (model is not None and s.get("model") != model)
@@ -175,7 +194,13 @@ def reconcile_runs(board: BlastEngine, task: str, *, now: Optional[float] = None
     runs = pair_runs(task_state["entries"])
     stale_runs = [run["started"] for run in runs if run["finished"] is None and not run_is_active(run, now, alive)
                   and not (owned is not None and owned(run["started"]))]
+    finished = 0
     for started in stale_runs:
+        if started.get("external"):
+            # Renewal and expiry can race. Recheck the deadline under the task lock.
+            if board.expire_claim(task, started["id"], now=now):
+                finished += 1
+            continue
         sid = started.get("session_id")
         t0 = started.get("timestamp")
         # a later run resuming the same session owns the calls after its start
@@ -192,7 +217,8 @@ def reconcile_runs(board: BlastEngine, task: str, *, now: Optional[float] = None
                   "result": "Reconciled after the process exited or its timeout expired.",
                   **(proxycost.recovered_fields(rec) if rec else {})},
         )
-    return len(stale_runs)
+        finished += 1
+    return finished
 
 
 def runs_summary(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
@@ -223,4 +249,5 @@ def run_summary(run: Run, now: Optional[float] = None, alive: Alive = pid_alive)
         "models": (f.get("data") or {}).get("models"),
         "git": (f.get("data") or {}).get("git"),
         "active": run_is_active(run, now, alive),
+        **({"external": True, "expires_at": s["expires_at"]} if s.get("external") else {}),
     }

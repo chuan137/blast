@@ -36,7 +36,7 @@ from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import gitsnap, progress, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
-from .runs import DEFAULT_TIMEOUT, last_session
+from .runs import DEFAULT_TIMEOUT, external_writer, last_session
 from .runtimes import ClaudeRuntime, runtime_for
 
 log = logging.getLogger("blast.agents")
@@ -324,6 +324,13 @@ def run(home: Path, project: str, assignment: RunAssignment, spec: RoleSpec, **k
                 "skipped": "cwd locked by buddy"}
     tok = _track(cwd, writes=spec.writes)
     try:
+        # A claim could have taken the tree since scheduler admission. External writers
+        # take this lock exclusively for admission, so none can start after this check.
+        if spec.writes:
+            held = external_writer(Path(home), cwd)
+            if held:
+                return {"project": project, "task": assignment.task, "role": spec.name,
+                        "ran": False, "skipped": held}
         return _run(home, project, assignment, spec, _tok=tok, **kw)
     finally:
         _untrack(tok)
@@ -775,6 +782,19 @@ def _untrack(tok: int) -> None:
         _ACTIVE.pop(tok, None)
 
 
+def external_git(eng: BlastEngine, t: Dict[str, Any], started: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Capture a claim's cumulative evidence under the report lock, before the commit is published."""
+    item = started["item"]
+    entries = t["entries"]
+    ctx = RunContext(home=Path(eng.root), project=eng.project.id, task=t["task"], item=item,
+                     role=started["role"], author=started["author"], cwd=started["cwd"],
+                     work=started.get("work") or {}, session_id=started["session_id"], resume=False)
+    turn_no = 1 + sum(1 for r in pair_runs(entries, item=item)
+                      if r["finished"] is not None and not turn_of(r["started"].get("work")))
+    return _record_git(eng, ctx, started, started.get("base_tree"),
+                       prev_git=item_gits(entries).get(item), turn_no=turn_no)
+
+
 def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any], base: Optional[str],
                 shared: bool = False, *, prev_git: Optional[Dict[str, Any]] = None,
                 turn_no: int = 1) -> Optional[Dict[str, Any]]:
@@ -794,7 +814,7 @@ def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any], base
       forward. Either way ``turn_files`` counts the files this turn changed."""
     try:
         post = None
-        if started.get("base_head") and ctx.item:
+        if started.get("base_head") and ctx.item and not started.get("external"):
             entries = eng.get_blackboard_state(ctx.task)["entries"]
             post = report_commit.reported_tree(ctx.cwd, ctx.task, started, entries)
         turn = gitsnap.snapshot(ctx.cwd, base, post_tree=post)

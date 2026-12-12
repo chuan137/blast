@@ -3,6 +3,7 @@
 Handles working memory: tasks, work items, checkpoints, and agent runs.
 """
 import fcntl
+import hmac
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ from typing import (IO, Any, Callable, ContextManager, Dict, Iterable, List, Map
 
 from . import delegation, gittree, report_commit, run_context
 from .projects import Project, project_form_defaults
-from .runs import OUTCOMES, item_base_tree, pair_runs
+from .runs import OUTCOMES, claim_digest, item_base_tree, pair_runs
 from .common import (
     AGENT_FINISHED,
     AGENT_STARTED,
@@ -214,9 +215,13 @@ def event_text(rec: Dict[str, Any]) -> str:
         text = "updated: " + ", ".join(_fmt_change(k, v) for k, v in changes.items())
         return text + (f" ({rec['reason']})" if rec.get("reason") else "")
     if act == AGENT_STARTED:
+        if rec.get("external"):
+            return f"{rec['author']} claimed item {rec['item']} as {rec['role']}"
         text = f"{rec.get('role')} run started (pid {rec.get('pid')}"
         text += f", item {rec['item']}" if rec.get("item") else ""
         return text + (f", {rec['model']}" if rec.get("model") else "") + ")"
+    if act == "CLAIM_RENEWED":
+        return f"renewed claim {rec['started']} until {rec['expires_at']}"
     if act == AGENT_FINISHED:
         text = f"{rec.get('role')} run {rec.get('started')} finished: {rec.get('outcome')}"
         cost = rec.get("cost_usd")
@@ -1202,12 +1207,14 @@ class BlackboardMixin:
         validate: Optional[Callable[[Dict[str, Any]], bool]] = None,
         committed: Optional[Callable[[], None]] = None,
         checkpoint: Optional[Callable[[], ContextManager[None]]] = None,
+        terminal: Optional[Tuple[str, Optional[Mapping[str, Any]]]] = None,
     ) -> List[Dict[str, Any]]:
         """Load under LOCK_EX, check the task is open, append what ``build(state, task_state)``
         returns (records made with ``_put``) in one write, each followed by the ITEM_UPDATED it
         causes (``_set_item``). Nothing is written when ``build`` raises, returns nothing, or
         ``validate(task_state)`` is False. ``committed`` is called once the records are on the board.
-        Returns the records ``build`` made."""
+        A terminal report or block validates the run before building and closes an external
+        claim in the same write. Returns the records ``build`` made."""
         with self._open_board(task) as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             try:
@@ -1219,11 +1226,18 @@ class BlackboardMixin:
                     return []
                 if t["run"] == RUN_CLOSED:
                     raise TaskClosedError(f"task {task!r} is closed ({t['outcome']})")
+                claim = self._check_run(t, *terminal) if terminal else None
                 writes = build(state, t)
                 if writes:  # each message, then the item state it changes
                     effects = self._item_effects(state, task, writes)
+                    if claim and terminal and terminal[1]:
+                        evidence = terminal[1].get("git")
+                        git = evidence(self, t, claim) if evidence else None
+                        effects += self._claim_finish(state, claim, "ok", {"git": git} if git else {})
                     with checkpoint() if checkpoint else nullcontext():
                         self._commit_many(f, state, effects)
+                    if claim:
+                        run_context.discard(Path(f.name), claim["id"])
                     if committed is not None:
                         committed()
                     for w in writes:  # a closing's copy is on the board; now the file says closed
@@ -1686,7 +1700,7 @@ class BlackboardMixin:
         *,
         author: str = "agent",
         validate: Optional[Callable[[Dict[str, Any]], bool]] = None,
-        agent_run: Optional[Mapping[str, Optional[str]]] = None,
+        agent_run: Optional[Mapping[str, Any]] = None,
     ) -> Optional[str]:
         """BLOCKED for item ``key``: a denying gate, or a run ending with ``report --blocked``.
 
@@ -1696,23 +1710,33 @@ class BlackboardMixin:
         reason = _require_summary(reason)
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            self._check_run(t, key, agent_run)
             self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses an already-ended one
             return [self._put(state, task, BLOCKED, author=author, item=key, summary=reason)]
 
-        writes = self._write_items(task, build, validate=validate)
+        writes = self._write_items(task, build, validate=validate, terminal=(key, agent_run))
         return writes[0]["id"] if writes else None
 
     @staticmethod
-    def _check_run(t: Mapping[str, Any], key: str, agent_run: Optional[Mapping[str, Optional[str]]]) -> None:
+    def _check_run(t: Mapping[str, Any], key: str, agent_run: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
         """An agent's write (``agent_run``: its ``run_id`` and ``item`` from the environment; None
         for a person or the harness) may only touch the item of its own unfinished run
         (docs/design/form-role-fields.md §3.2, lock 2). Without a ``run_id``, ``item`` must be
-        ``key`` and ``key`` must have an unfinished run."""
-        if agent_run is None:
-            return
-        run_id = agent_run.get("run_id")
+        ``key`` and ``key`` must have an unfinished run. An external claim always requires
+        its run id and credential, even for an otherwise unbound write. Return that claim
+        to the caller for terminal processing."""
         live = [r["started"] for r in pair_runs(t["entries"], item=key) if r["finished"] is None]
+        run_id = (agent_run or {}).get("run_id")
+        token = (agent_run or {}).get("claim_token")
+        claim = next((s for s in live if s.get("external")), None)
+        if claim or token:
+            if not claim or run_id != claim["id"] or not token or not hmac.compare_digest(
+                    claim_digest(token), claim["claim_digest"]):
+                raise ItemRejected(f"item {key!r} requires its active claim credential")
+            if time.time() >= claim["expires_at"]:
+                raise ItemRejected(f"claim for item {key!r} expired")
+            return claim
+        if agent_run is None:
+            return None
         if run_id:
             ok = any(s.get("id") == run_id for s in live)
         else:
@@ -1720,6 +1744,7 @@ class BlackboardMixin:
         if not ok:
             raise ItemRejected(f"item {key!r} is not the item of your active run: an agent run writes "
                                f"only for its own item ($BLAST_ITEM)")
+        return None
 
     @staticmethod
     def _close_spec(close: Union[None, str, Mapping[str, Any]],
@@ -1837,7 +1862,7 @@ class BlackboardMixin:
         limits: ItemLimits = DEFAULT_ITEM_LIMITS,
         returns: Optional[Mapping[str, Any]] = None,
         declined: bool = False,
-        agent_run: Optional[Mapping[str, Optional[str]]] = None,
+        agent_run: Optional[Mapping[str, Any]] = None,
         retest: Optional[Sequence[str]] = None,
         answer: Optional[Sequence[str]] = None,
         check: Optional[Mapping[str, Any]] = None,
@@ -1904,7 +1929,6 @@ class BlackboardMixin:
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             nonlocal summary, bad_summary, form, checkpoint
-            self._check_run(t, key, agent_run)
             item = self._item_of(t, key)
             st = item_state(t, key)
             if check is not None:
@@ -2123,7 +2147,8 @@ class BlackboardMixin:
             return writes
 
         try:
-            written = self._write_items(task, build, committed=spilled.clear, checkpoint=lambda: checkpoint)
+            written = self._write_items(task, build, committed=spilled.clear, checkpoint=lambda: checkpoint,
+                                        terminal=(key, agent_run))
             eid = written[0]["id"] if written else ""
         except BaseException:
             self._remove_refs(spilled)
@@ -2363,7 +2388,7 @@ class BlackboardMixin:
         author: str = "agent",
         limits: ItemLimits = DEFAULT_ITEM_LIMITS,
         templates: Optional[Mapping[str, Any]] = None,
-        agent_run: Optional[Mapping[str, Optional[str]]] = None,
+        agent_run: Optional[Mapping[str, Any]] = None,
     ) -> List[str]:
         """Item ``key`` hands ``children`` to the harness and waits for them (docs/design/work-item-forms.md
         §3.3). One append: a YIELD of ``key`` (``yields`` + 1), then the children as ITEMs under ``key``,
@@ -2380,7 +2405,8 @@ class BlackboardMixin:
         defaults = self.form_defaults()
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
-            self._check_run(t, key, agent_run)
+            if self._check_run(t, key, agent_run):
+                raise ItemRejected("an external claim ends with report or report --blocked")
             item = self._item_of(t, key)
             cur = folded(t)[key]
             st = stored_state(cur)
@@ -2514,6 +2540,63 @@ class BlackboardMixin:
 
     # -- agent runs (AGENT_STARTED / AGENT_FINISHED events, see blast/core/runs.py) ------
 
+    def renew_claim(self, task: str, started: str, token: str) -> float:
+        """Extend a live external run from now, never reviving an expired lease."""
+        with self._open_board(task) as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            state = self._load_for_write(f, task)
+            t = state["tasks"][task]
+            key = state["entries"].get(started, {}).get("item")
+            if not key or t["run"] == RUN_CLOSED or item_state(t, key) != "running":
+                raise ItemRejected("no active claim to renew")
+            claim = self._check_run(t, key, {"run_id": started, "claim_token": token})
+            if not claim:
+                raise ItemRejected("no active claim to renew")
+            expires = time.time() + claim["timeout"]
+            renewal = self._event(state, task, "CLAIM_RENEWED", started=started, expires_at=expires,
+                                  author=claim["author"], item=key)
+            self._commit(f, state, renewal)
+            return expires
+
+    def _claim_finish(self, state: Dict[str, Any], claim: Dict[str, Any], outcome: str,
+                      data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Build the run effects for the same locked append as the terminal item write."""
+        task = claim["task"]
+        context = run_context.summary(self.board_file(task), claim["id"])
+        if context is not None:
+            data["context"] = context
+        entry = self._event(state, task, AGENT_FINISHED, started=claim["id"], role=claim["role"],
+                            author=claim["author"], session_id=claim["session_id"], outcome=outcome, data=data)
+        self._apply(state, entry)
+        return [entry] + self._set_item(state, task, entry, claim, guard=False, director_roles=self._director_roles())
+
+    def expire_claim(self, task: str, started: str, *, now: Optional[float] = None) -> bool:
+        """Recheck under lock: a poll or report may have won the race with reconciliation."""
+        with self._open_board(task) as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            state = self._load_for_write(f, task)
+            t = state["tasks"][task]
+            claim = next((r["started"] for r in pair_runs(t["entries"])
+                          if not r["finished"] and r["started"]["id"] == started and r["started"].get("external")), None)
+            if not claim or (time.time() if now is None else now) < claim["expires_at"]:
+                return False
+            key = claim["item"]
+            block = t["run"] != RUN_CLOSED and item_state(t, key) == "running"
+            # Finish first so even an item with a queued reply is held for inspection.
+            effects = self._claim_finish(state, claim, "timeout", {"subtype": "claim_expired"})
+            if block:
+                reason = summary_of("External claim expired. Inspect the worktree before retrying.")
+                msg = self._put(state, task, BLOCKED, author=DEFAULT_HARNESS_AUTHOR, item=key, summary=reason)
+                effects += self._item_effects(state, task, [msg])
+            self._commit_many(f, state, effects)
+            run_context.discard(Path(f.name), started)
+            return True
+
+    @staticmethod
+    def _claimed(t: Dict[str, Any], item: str) -> bool:
+        return any(r["started"].get("external") and not r["finished"]
+                   for r in pair_runs(t["entries"], item=item))
+
     def claim_run(
         self,
         task: str,
@@ -2552,6 +2635,8 @@ class BlackboardMixin:
                     assigned = self._item_of(t, item)
                     view = items_board(t, director_roles=self._director_roles())
                     st = view.state(assigned.key)
+                    if st == "running" and self._claimed(t, item):
+                        return None
                     if st in ("done", "dropped", "blocked"):
                         raise ItemRejected(f"item {item!r} is {st}")
                     if item in view.directors and (st != "ready" or (view.over_budget and not view.items[item].get("final"))):
@@ -2569,6 +2654,12 @@ class BlackboardMixin:
                     if resumes and "resumes" not in run_fields:
                         run_fields["resumes"] = resumes  # what this start consumes; an infra failure restores it
                 run_fields["timestamp"] = time.time()
+                if fields.get("external"):
+                    if not item or st != "ready" or item in view.directors or assigned.role != role or view.over_budget:
+                        raise ItemRejected("only a ready worker item can be claimed")
+                    if not fields.get("session_id") or not fields.get("claim_digest"):
+                        raise ItemRejected("external claim needs a session and credential")
+                    run_fields["expires_at"] = run_fields["timestamp"] + timeout
                 entry = self._event(state, task, AGENT_STARTED, **run_fields)
                 self._commit_run(f, state, task, entry, director_roles=self._director_roles())
                 return entry
@@ -2607,6 +2698,8 @@ class BlackboardMixin:
                 t = state["tasks"].get(task)
                 if t is None:
                     raise ValueError(f"unknown task {task!r}")
+                if item and self._claimed(t, item):
+                    return None
                 now = time.time() if now is None else now
 
                 # the id the AGENT_STARTED below will get (the lock is held): the process is told it

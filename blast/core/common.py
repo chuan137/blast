@@ -86,7 +86,7 @@ AGENT_STARTED = "AGENT_STARTED"
 AGENT_FINISHED = "AGENT_FINISHED"
 ITEM_UPDATED = "ITEM_UPDATED"  # where a work item is now: a patch of its stored state (core/items.py, fold)
 EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINISHED, ITEM_UPDATED,
-                           "POLICY_REQUEST", "POLICY_DECISION", "POLICY_USED"})
+                           "CLAIM_RENEWED", "POLICY_REQUEST", "POLICY_DECISION", "POLICY_USED"})
 MESSAGE_ACTIONS = frozenset({
     "CHECKPOINT", "REPORT", "YIELD", "DELEGATE", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
     "ITEM", "DROP", "RETRY", "WAKE", "PROGRESS",
@@ -114,6 +114,7 @@ CONSTRAINT_MAX_CHARS = 240  # one constraint (single line)
 CONSTRAINTS_MAX_CHARS = 1500  # all constraints of a task or item together
 # Per-action required fields of events, checked on write.
 EVENT_FIELDS = {
+    "CLAIM_RENEWED": ("started", "expires_at"),
     "POLICY_REQUEST": ("started", "item", "operation", "resource", "digest", "reason"),
     "POLICY_DECISION": ("started", "item", "request", "decision", "author"),
     "POLICY_USED": ("started", "item", "request"),
