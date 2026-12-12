@@ -19,7 +19,7 @@ const cases = [
   ['explorer', [field('recommendation', 'choice', { halt_on: ['rework', 'stop'], display: 'chip' }), field('scope'), field('findings', 'text', { display: 'body' })], { recommendation: 'proceed', scope: 'Inventory only', findings: 'Inventory is complete.' }, 'recommendation', 'pass'],
   ['discussant', [field('stance', 'text', { display: 'compact' }), field('changed_mind', 'choice', { tones: { yes: 'warn', no: '' } }), field('arguments')], { stance: 'Use the shared renderer.\nKeep this second line in the panel.', changed_mind: 'yes', arguments: 'The supporting argument.' }, null, null],
   ['chair', [field('topic', 'text', { fill: 'creator', value: 'Locked meeting topic' }), field('decision', 'text', { display: 'compact' }), field('rationale'), field('dissent')],
-    { topic: 'Locked meeting topic', decision: 'Proceed with the plan.', rationale: '### Rationale\nUse shared fields.', dissent: 'A minority concern.' }, null, null],
+    { topic: 'Locked meeting topic', decision: 'Proceed with the plan.', rationale: '### Rationale\nUse shared fields.', dissent: 'A minority concern.\nA second concern.' }, null, null],
   ['implementer', [field('files', 'ref', { fill: 'creator', kind: 'file', value: ['calc.py'] }), field('pr', 'ref', { kind: 'pr' }), field('tests', 'text', { display: 'compact' }), field('test_stats', 'text', { display: 'compact', summary_of: 'tests' })],
     { files: ['calc.py'], pr: '128', tests: '### Tests\n`node field_rendering.mjs`: 8 passed, 0 failed.\n- Checks rich text and inspection.' }, 'pr', 'pr'],
 ];
@@ -91,13 +91,16 @@ const head = name => row(name).querySelector('button');
 assert.ok(row('findings'), 'the inspector includes body fields');
 assert.equal(main.querySelector('.msg-head .msg-chip[data-field="verdict"]'), null, 'verdict without display:chip is not shown in the header');
 main.querySelector('.msg-attach .msg-diff').click();
-head('verdict').click();
-await tick();
+assert.equal(head('verdict'), null);
+assert.equal(row('verdict').querySelector('.rt-field-preview').textContent, 'fail');
 await draw('chair');
 assert.equal(head('rationale').getAttribute('aria-expanded'), 'false');
 head('rationale').click();
 await tick();
+assert.equal(row('rationale').querySelector('.rt-field-preview'), null);
 assert.match(row('rationale').querySelector('.rt-field-body .rich-h').textContent, /Rationale/);
+assert.equal(head('topic'), null, 'short locked input has no toggle');
+assert.equal(row('topic').querySelector('.rt-field-lock').textContent, 'locked');
 head('dissent').click();
 await tick();
 assert.ok(row('rationale').querySelector('.rt-field-body') && row('dissent').querySelector('.rt-field-body'), 'multiple fields stay open');
@@ -107,6 +110,7 @@ assert.equal(JSON.parse(localStorage.getItem(PANELS_KEY)).open['field:tFields:ch
 head('rationale').click();
 await tick();
 assert.equal(row('rationale').querySelector('.rt-field-body'), null);
+assert.equal(row('rationale').querySelector('.rt-field-preview').textContent, '### Rationale');
 await draw('reviewer');
 panel.querySelector('.rt-out .is-diff').click();
 panel.querySelector('.rt-out .is-doc').click();
@@ -127,7 +131,7 @@ row('files').querySelector('.file-link').click();
 assert.equal(files.at(-1), 'calc.py', 'expanded ref fields use the existing file viewer');
 await draw('reviewer');
 assert.ok(row('findings'));
-assert.equal(head('verdict').getAttribute('aria-expanded'), 'true', 'expansion survives switching items');
+assert.ok(!row('verdict').querySelector('.rt-io-ic, .rt-field-body'));
 await draw('implementer');
 assert.equal(head('tests').getAttribute('aria-expanded'), 'false', 'an explicit tests fold survives switching items');
 const implementer = L.itemByKey(task, 'implementer'), savedForm = implementer.form;
@@ -181,12 +185,13 @@ await draw('explorer');
 assert.equal(main.querySelector('[data-field="findings"] .file-link'), null, 'a text value that names a path stays text');
 delete explorerReport.form;
 explorer.form.values.findings = savedFindings;
-// right column: a file-typed value is a RefChip when collapsed (task Output, item Output, item Input), never JSON
+// right column: a file-typed value is a RefChip when collapsed (task Input, item Output, item Input), never JSON
 const fileRow = { kind: 'field', item: 'explorer', name: 'findings', value: { type: 'file', value: 'refs/tFields/findings.md', preview: 'Stored findings preview.' }, field: { name: 'findings' } };
-for (const [scope, openKey] of [['task Output', ''], ['item Output', 'explorer']]) {
+for (const [scope, openKey] of [['task Input', ''], ['item Output', 'explorer']]) {
   ui.renderRightTimeline(panel, { taskId: task.id, openKey, rows: [], context: [{ ...fileRow, locked: true }], outputs: [fileRow], onOpenFile: ctx.openFile });
   await tick();
-  for (const sel of ['.rt-out', '.rt-ctx']) {
+  if (!openKey) assert.ok(!panel.querySelector('.rt-out'));
+  for (const sel of openKey ? ['.rt-out', '.rt-ctx'] : ['.rt-ctx']) {
     const f = panel.querySelector(sel + ' .rt-field[data-field="findings"]');
     assert.ok(f, `${scope} ${sel} lists findings`);
     const chip = f.querySelector('.rt-field-chip .ref-chip.is-file .file-link');
@@ -209,8 +214,7 @@ assert.ok(all.some(r => r.name === 'findings'), 'task-wide Output includes findi
 assert.ok(all.some(r => r.name === 'recommendation'), 'task-wide Output includes chip fields');
 ui.renderRightTimeline(panel, { taskId: task.id, openKey: '', rows: [], context: [], outputs: all, onOpenFile: ctx.openFile });
 await tick();
-assert.equal(panel.querySelector('.rt-field[data-item="reviewer"][data-field="verdict"] button').getAttribute('aria-expanded'), 'true');
-assert.equal(panel.querySelector('.rt-field[data-item="implementer"][data-field="tests"] button').getAttribute('aria-expanded'), 'false', 'unselected task-wide tests stay compact');
+assert.equal(panel.querySelector('.rt-io-card'), null, 'clearing selection removes output even with task-wide fields');
 ui.renderRightTimeline(panel, { taskId: 'empty', rows: [], context: [], outputs: [] });
 await tick();
 assert.equal(panel.querySelector('.rt-io-card'), null);

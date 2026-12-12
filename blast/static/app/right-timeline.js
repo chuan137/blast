@@ -1,5 +1,5 @@
 // The right panel's Timeline tab: a restrained 1-line checklist of items (click to switch) with
-// a quiet summary footer, followed by a unified Input / Output card for the selected item (or task).
+// input context and, for the selected item, its output.
 //
 // RightTimeline props: { needs (lib/thread.js needsYouModel), rows (compactTimeline), context
 //   (inputContext), outputs (outputContext), artifacts (fallback when outputs is omitted),
@@ -10,7 +10,7 @@ import { Icon } from './icons.js';
 import { expand } from './store.js';
 import { FieldValue } from './field-value.js';
 import { RefChip } from './file-link.js';
-import { isFileValue, showVal } from './lib/fields.js';
+import { fieldKind, isFileValue, isShort, showVal } from './lib/fields.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 
@@ -74,24 +74,29 @@ export function visibleRows(rows, taskId) {
 
 function FieldRow({ row, taskId, openKey, onOpenFile }) {
   const key = 'field:' + taskId + ':' + (row.item || openKey || '') + ':' + row.name;
-  const stored = expand.get(key);
-  const open = stored === undefined ? !!openKey && !!row.summarized : stored === true;
+  const field = row.field || { name: row.name };
+  const simple = typeof row.value !== 'object' && isShort(row.value) && fieldKind(field) !== 'ref';
+  const stored = simple ? undefined : expand.get(key);
+  const open = !simple && (stored === undefined ? !!openKey && !!row.summarized : stored === true);
   const id = 'rt-' + encodeURIComponent(key);
-  const text = showVal(row.value);
   const ctx = { openFile: onOpenFile, fileModel: (f) => ({ ...f, key: f.path, interactive: !!onOpenFile }) };
   const isFile = isFileValue(row.value);   // saved under refs/: its preview and a RefChip, never its JSON
-  const head = html`<button type="button" class="rt-art rt-field-head" aria-expanded=${String(open)} aria-controls=${id}
-      title=${row.name + (row.locked ? ' · locked input' : '') + (row.note ? ' · ' + row.note : '')}
-      onClick=${() => expand.set(key, !open)}>
-      <span class="rt-io-ic" aria-hidden="true">${open ? '▾' : '▸'}</span>
+  const title = row.name + (row.locked ? ' · locked input' : '') + (row.note ? ' · ' + row.note : '');
+  const labels = html`
       <span class="rt-field-name">${row.name}</span>
-      <span class="rt-field-preview">${String(isFile ? row.value.preview || '' : text).split(/\r?\n/)[0]}</span>
+      ${open ? null : html`<span class="rt-field-preview">${String(isFile ? row.value.preview || '' : showVal(row.value)).split(/\r?\n/)[0]}</span>`}
       ${row.locked ? html`<span class="rt-field-lock">locked</span>` : null}
       ${row.note ? html`<span class="rt-art-from">${row.note}</span>` : null}
+    `;
+  const head = simple ? html`<div class="rt-art rt-field-head is-simple" title=${title}>${labels}</div>`
+    : html`<button type="button" class="rt-art rt-field-head" aria-expanded=${String(open)} aria-controls=${id}
+      title=${title} onClick=${() => expand.set(key, !open)}>
+      ${labels}
+      <span class="rt-io-ic" aria-hidden="true">${open ? '▾' : '▸'}</span>
     </button>`;
   return html`<div class=${cx('rt-field', row.locked && 'is-locked')} data-field=${row.name} data-item=${row.item || openKey} data-locked=${String(!!row.locked)}>
     ${isFile && !open ? html`<div class="rt-field-line">${head}<span class="rt-field-chip"><${RefChip} r=${{ type: 'file', value: row.value.value }} ctx=${ctx} /></span></div>` : head}
-    ${open ? html`<div class="rt-field-body" id=${id}><${FieldValue} f=${row.field || { name: row.name }} value=${row.value} mode="full" ctx=${ctx} /></div>` : null}
+    ${open ? html`<div class="rt-field-body" id=${id}><${FieldValue} f=${field} value=${row.value} mode="full" ctx=${ctx} /></div>` : null}
   </div>`;
 }
 
@@ -99,7 +104,7 @@ function inputRows(list, onOpen, onOpenFile, scope, title) {
   return html`<div class="rt-sec"><span>${title}</span><span>${list.length}</span></div>
     <div class="rt-arts rt-ctx">${list.map((c) => {
       if (c.kind === 'instruction') return html`<details class="rt-instruction">
-        <summary class="truncate">${c.text.trim().split('\n')[0]}</summary>
+        <summary class="truncate"><span>${c.text.trim().split('\n')[0]}</span><span>Collapse prompt</span></summary>
         <div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: renderRich(c.text) }}></div></details>`;
       if (c.ref) return html`<${RefChip} key=${c.ref.type + ':' + c.ref.value} r=${c.ref} />`;
       if (c.kind === 'field') return html`<${FieldRow} key=${'field:' + c.item + ':' + c.name} row=${c} ...${scope} onOpenFile=${onOpenFile} />`;
@@ -117,7 +122,7 @@ function inputRows(list, onOpen, onOpenFile, scope, title) {
 }
 
 function outputRows(list, onOpenFile, onOpenDiff, scope) {
-  return html`<div class="rt-sec"><span>${scope.openKey ? 'Output Form' : 'Output'}</span><span>${list.length}</span></div>
+  return html`<div class="rt-sec"><span>Output Form</span><span>${list.length}</span></div>
     <div class="rt-arts rt-out">${list.map((o) => {
       if (o.kind === 'field') return html`<${FieldRow} key=${'field:' + o.item + ':' + o.name} row=${o} ...${scope} onOpenFile=${onOpenFile} />`;
       if (o.kind === 'diff') {   // path: one run's own diff file; else the item's (or task's) diff in Changes
@@ -137,11 +142,10 @@ function outputRows(list, onOpenFile, onOpenDiff, scope) {
 }
 
 function fallbackOutputs(artifacts, openKey) {
-  const arts = (artifacts || []).filter((a) => !a.diff);
-  const pick = openKey ? arts.filter((a) => a.item === openKey) : arts;
+  const pick = (artifacts || []).filter((a) => !a.diff && a.item === openKey);
   return pick.map((a) => ({
     kind: 'file', path: a.path, label: a.path.split('/').pop(),
-    note: openKey ? (a.kind === 'log' ? 'log' : /handoff/.test(a.path) ? 'handoff' : '') : (a.item || ''),
+    note: a.kind === 'log' ? 'log' : /handoff/.test(a.path) ? 'handoff' : '',
     fileKind: a.kind || 'file',
   }));
 }
@@ -159,7 +163,7 @@ function ioCard(context, outList, onOpen, onOpenFile, onOpenDiff, scope) {
 }
 
 export function RightTimeline({ needs, rows, artifacts, context, outputs, taskId, openKey, onOpen, onOpenFile, onOpenDiff }) {
-  const outList = outputs !== undefined ? (outputs || []) : fallbackOutputs(artifacts, openKey);
+  const outList = !openKey ? [] : outputs !== undefined ? (outputs || []) : fallbackOutputs(artifacts, openKey);
   const fold = (r) => { const k = 'fold:' + taskId + ':' + r.key; return { folded: expand.get(k) === true, toggle: () => expand.set(k, expand.peek(k) !== true) }; };
   const list = visibleRows(rows || [], taskId);
   return html`<div class="rt">

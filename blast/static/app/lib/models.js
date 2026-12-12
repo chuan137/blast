@@ -59,14 +59,15 @@ export function planNext(task) {
   return '';
 }
 
-export function renderPlanTail(task) {
+export function renderPlanTail(task, { hasDock = false } = {}) {
   const runs = activePlanRuns(task);
   if (runs.length) return workingRow(runs.map(x => x.run), directorActivity(task));
   if (!isOpen(task)) return '';
   var next = planNext(task);
   var items = planItems(task), lastTs = items.length ? items[items.length - 1].ts : 0;
-  var untagged = task.run === 'draft';
-  var label = (task.waiting_on_person || []).length ? 'Waiting for you' : task.closing ? 'Closing' : task.held ? 'Held' : untagged ? 'Not started' : next ? 'Next' : 'Idle';
+  var alertLabel = (task.waiting_on_person || []).length ? 'Waiting for you' : task.closing ? 'Closing' : task.held ? 'Held' : '';
+  if (hasDock && task.run === 'draft' && !alertLabel) return '';
+  var label = alertLabel || (task.run === 'draft' ? 'Not started' : next ? 'Next' : 'Idle');
   return eventRow({
     cls: 'is-live', icon: 'dots', label: label, expandable: false,
     headHtml: next || (lastTs ? '<span data-since="' + lastTs + '" data-prefix="last activity ">last activity ' + relTime(lastTs) + '</span>' : ''),

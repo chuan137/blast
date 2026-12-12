@@ -598,7 +598,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   ui.clear(cc); await tick();
 }
 
-// Artifacts under the timeline: a handoff opens the file; diffs never show here; the source item is named
+// Timeline artifacts appear only for the selected item.
 {
   const rt = document.createElement('div'); document.body.appendChild(rt);
   const calls = [];
@@ -608,10 +608,11 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
     { path: 'refs/t1/run.log', from: 'turn 1', diff: false, item: 'impl', kind: 'log' }];
   ui.renderRightTimeline(rt, { needs: null, rows: [], artifacts: arts, onOpen() {}, onOpenFile: p => calls.push('file:' + p) });
   await tick();
-  let els = rt.querySelectorAll('.rt-art');
-  assert.equal(els.length, 2, 'no diff entry in fallback artifacts');
-  assert.equal(els[0].querySelector('.rt-art-from').textContent, 'review');
-  assert.equal(rt.querySelectorAll('.rt-art.is-log').length, 1);
+  assert.ok(!rt.querySelector('.rt-io-card'), 'no fallback output without a selection');
+  ui.renderRightTimeline(rt, { rows: [], openKey: 'review', artifacts: arts, onOpenFile: p => calls.push('file:' + p) });
+  await tick();
+  const els = rt.querySelectorAll('.rt-art');
+  assert.equal(els.length, 1);
   els[0].click();
   assert.deepEqual(calls, ['file:refs/t1-handoff.md']);
   // an open item: only its own Output (no Other task artifacts)
@@ -653,7 +654,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
     { kind: 'diff', item: 'impl', files: '21 files', added: 900, deleted: 489 },
     { kind: 'file', path: 'refs/t1/handoff.md', label: 'handoff.md', note: 'handoff', fileKind: 'doc' },
   ];
-  ui.renderRightTimeline(rt, { needs: null, rows: [], context: ctx, outputs: outs, artifacts: [],
+  ui.renderRightTimeline(rt, { needs: null, rows: [], openKey: 'impl', context: ctx, outputs: outs, artifacts: [],
     onOpen: k => ctxCalls.push('item:' + k), onOpenFile: p => ctxCalls.push('file:' + p), onOpenDiff: k => ctxCalls.push('diff:' + k) });
   await tick();
   assert.equal(rt.querySelectorAll('.rt-ctx .rt-art').length, 3);

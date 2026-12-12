@@ -141,7 +141,7 @@ timelineRows().find(row => row.dataset.key === nextKey).click(); await settle();
 assert.equal(w.eval('currentItemKey'), null);
 assert.equal(w.document.querySelector('#view-thread .msg.is-inspected').dataset.eid, 'item:' + inspectKey, 'a nested item highlights its visible parent');
 assert.equal(w.document.querySelector('#right-timeline .rt-field[data-field="tests"]').dataset.item, nextKey, 'the inspector still belongs to the selected child');
-assert.match(w.document.querySelector('#right-timeline .rt-field[data-field="tests"] .rt-field-body').textContent, /Nested tests are visible/);
+assert.match(w.document.querySelector('#right-timeline .rt-field[data-field="tests"] .rt-field-preview').textContent, /Nested tests are visible/);
 assert.equal(w.scrolledItem, 'item:' + inspectKey);
 nested.parent = savedParent; nested.output_form = savedForm;
 nestedParent.role = savedParentRole;
