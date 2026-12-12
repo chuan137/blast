@@ -22,34 +22,66 @@ A step's useful output is *why it did it* and *what it changed*. The original de
 
 **[DONE]**
 
-| Commit | Step | Audience use |
-|---|---|---|
-| message | `summary`: why, and the key takeaway | read first, by humans and agents |
-| diff | `git`: exactly what changed in this step | the primary "what changed" |
-| notes (optional) | handoff attachments (`--attach`) | overflow evidence only |
+一个 Item 可以经历多次 REPORT。每次回报的 `summary` 解释这次完成了什么，`notes` 补充取舍、限制和待核实事项。Harness 将符合条件的代码版本写入 Git，并把 SHA 放入 REPORT 的 `refs`。Implementer 无需手填 commit、PR 或实现理由字段。
 
-One entity, one model: the **Diff** is a single object (`{files[{path,status,added,deleted}], stat, diff_ref}`) rendered by a single component, with a **scope**: *step* (one item's run) or *task* (everything the task changed). Result is the same view at task scope.
+同一份工作有三个查看范围。
+
+| 想回答的问题 | 查看位置 |
+|---|---|
+| 这次回报交付了什么版本？ | REPORT 的 commit SHA。与父提交比较可见本次提交的改动。 |
+| 这个 Item 到目前为止改了什么？ | `refs/<task>/<key>.diff`，按下文多回合规则累计。 |
+| 整个 Task 最终带来了哪些变化？ | `gitstate.task_total`。内置合并会记录合并前的目标分支 HEAD，快进合并多个提交时也能看到完整变化。 |
 
 ## Rules and Mechanics
 
-**[DONE]**
-
 ### Local commits at REPORT
 
-[Report checkpoints](../../blast/core/report_commit.py) run under the board lock after validation.
-Each accepted writer REPORT with changes in its registered task worktree creates a local
-commit on `blast/<task>` before review. The message carries the summary and Blast-Task,
-Blast-Item and Blast-Report trailers. The REPORT includes a commit ref with relation
-`report`. The Git ref `refs/blast/<task>/reports/<report-id>` retains the revision after
-review failure, rework and branch cleanup. A fix gets a new commit. Merge and push stay separate.
+**[DONE]** · [回报校验](../../blast/core/blackboard.py) · [提交逻辑](../../blast/core/report_commit.py) · [回归测试](../../tests/test_report_commit.py)
 
-Shared checkouts, reports without an active writer and unchanged trees create no commit.
-The harness checks the branch, baseline, index and cited test snapshot. It uses
-`git commit-tree` on the validated tree, bypassing normal commit hooks. Git updates
-the branch and audit ref together. A board append exception triggers rollback without
-overwriting working files. An abrupt process exit between Git and board writes can
-require manual reconciliation. Built-in merges record the previous target HEAD so a
-fast-forward retains the entire task diff.
+#### 为什么由 Harness 在审查前提交
+
+REPORT 是执行者把一个可检查版本交给后续角色的时点。此时 Harness 同时掌握运行基线、工作目录、Item、回报编号和通过校验的文件树，可以将它们关联起来。由 Harness 统一提交，执行者无需自行选择分支、暂存范围和提交时机。
+
+**接受 REPORT 只说明回报通过了流程校验。** Reviewer 仍需依据验收条件、累计 diff 和测试证据判断实现质量。保留未通过审查的版本，才能复现当时的问题、比较修复前后的行为，也能在后续修复引入回归时找回旧实现。合并到目标分支需要独立决策，REPORT 不触发 merge 或 push。
+
+例如，同一任务启用了独立 Tester 和 Reviewer。
+
+| 事件 | 任务分支 | 审计记录 |
+|---|---|---|
+| Tester 回报失败测试 | A | 测试版本及其证据 |
+| Implementer 首次回报 | A → B | 首版实现 B |
+| Reviewer 给出 fail | A → B | 审查意见保留在看板上 |
+| Implementer 回报修复 | A → B → C | 新增 C，保留 B |
+| Reviewer 给出 pass | A → B → C | 按现有流程完成该项，目标分支仍未改变 |
+
+比较 B 和 C 能看出修复了什么。若要判断最终实现是否覆盖全部验收条件，还要检查 Item 的累计改动。若 Reviewer 给出 redesign，则交回 Planner 重新规划，已有版本仍可追溯。
+
+#### 哪些回报会提交
+
+- 任务启用了独立 worktree，且能匹配到唯一活跃的写入角色运行。目录必须是项目注册的 `.worktrees/<task>`，当前分支必须是 `blast/<task>`。
+- 共享 checkout、只读角色、没有活跃运行的手工回报均沿用原流程。文件树与 HEAD 相同时也不创建空提交。进程失败或中断且没有成功回报时，仅保留可用的运行快照。
+- Runner 记录启动时的 HEAD 和文件树。若 HEAD 移动、索引含有独立暂存内容或起始改动归属不明，Harness 拒绝自动提交并保留现场。同一 Item 中断后可以续写，前提是连续运行的目录、角色、HEAD 和快照都能对应，且快照未标记为共享。
+- 任务工作树按单个写入者调度。快照包含 Git 未忽略的新文件。运行期间，若有人同时直接编辑这个目录，Git 无法可靠区分文件作者，因此应在其他 checkout 操作。
+
+#### 如何固定审查版本
+
+1. Harness 在看板锁内校验回报。冻结文件检查和提交使用同一份文件树。若回报引用标准的 `tests: refs/…tests.json` 产物，其 `tree` 必须与提交树一致。纯文本测试说明无法提供这种校验。
+2. Harness 用 `git commit-tree` 提交已校验的树，父提交为原 HEAD。提交消息来自 `summary`，并附带 `Blast-Task`、`Blast-Item` 和 `Blast-Report`。这条路径不执行常规 `git commit` 钩子。
+3. Git 在同一次引用事务中检查旧分支位置、推进任务分支并创建 `refs/blast/<task>/reports/<report-id>`。该引用在任务分支清理后仍保留提交。Harness 同步索引，并将 `type=commit`、`relation=report` 和完整 SHA 写入看板 REPORT 的 `refs`。
+4. [Runner](../../blast/agents/runner.py) 结束时使用已回报的树计算 diff。回报之后的编辑不会混进本次审查版本。每轮有改动时可另存 `<key>.turn-<n>.diff`，供比较单轮与累计改动。
+
+#### 审计与恢复
+
+从看板取出要核对的 SHA。以下命令使用示例任务和回报编号，执行前替换为实际值。在独立目录打开旧版本可以保留当前修复现场。
+
+```bash
+revision=refs/blast/t1/reports/t1.2
+git rev-parse "$revision"
+git show "$revision"
+git worktree add --detach ../inspect-t1-2 "$revision"
+```
+
+Git 引用事务和看板追加分属两个存储系统。看板追加抛出异常时，Harness 尝试回退分支、审计引用和索引，保留工作文件。进程被强制终止或回退期间分支再次移动，都可能需要人工核对。此时先暂停该任务的写入，用 `git status`、`git log -1 --format=%B` 和 `git for-each-ref refs/blast/t1/reports/` 核对任务分支、提交尾注、审计引用与看板记录。先保留现场，再处理缺失或冲突的记录。仅凭分支已前进无法判定 REPORT 已写入或审查已通过。
 
 ### Per-step diff capture (backend)
 

@@ -64,6 +64,7 @@
 | 前置测试、冻结和指导答复 | [Tester 与 TDD](tester-tdd.md#guide-request) |
 | 分支停点、线程根的完成和重开 | [Subthread lifecycle](branch-routing-and-waterfall.md#subthread-lifecycle) |
 | 人的回复、追问与重新入队 | [Reply semantics](item-threads.md#reply-semantics) |
+| REPORT 自动提交、审查失败后的版本与恢复 | [Local commits at REPORT](step-outputs-and-diff.md#local-commits-at-report) |
 | 交错回合下的累计 diff | [Multi-turn items](step-outputs-and-diff.md#multi-turn-items-one-cumulative-diff-per-item) |
 | 主线与线程卡片、回复目标、检查器选择 | [Thread View](work-item-ui-unification.md#thread-view) |
 | 采集总线协议、消费游标 | [Event bus](extract-pipeline.md#event-bus) |
