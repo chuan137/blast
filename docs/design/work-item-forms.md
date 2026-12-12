@@ -8,6 +8,14 @@ Nov 20, 2026 · @Chuan Miao
 
 > **状态说明（t111）**：t101（[form-role-fields.md](form-role-fields.md)）已取代其中“yield 驱动 review / 返工”的旧模型：review 由 implementer 的 `type: role` 字段在 report 后自动委派，worker 的 report 不带 `--next` / `--add`，yield 目标由角色白名单决定，implementer 可向 explorer、planner 或 human 发起。正文已按此更新，个别段落另有就地限定。
 
+## 表单设计原则
+
+**结构化字段应该优先用于驱动流程，纯粹的解释可以放在自由文本里。**
+
+新建 Fleet 或调整角色表单时，先问三个问题。谁会读取这个字段？它会影响什么决策或行为？现有的 `summary` 或 `notes` 是否已经足够？没有独立用途，就不新增字段。
+
+例如，Reviewer 的 `verdict` 决定流程是否继续，适合用枚举。Implementer 想说明为什么扩展现有实现，可以写进可选的 `notes`。Reviewer 结合代码和测试独立判断设计是否合理。
+
 ## 1. 为什么要重写这套模型
 
 过去 Blast 里，“谁来推进流程、什么时候改计划、怎么让人介入”散落在好几套机制里：任务类型（`planned` / `manual` / `fixed`）、`ASK`、`APPROVE`、`RESOLVE`、`GOAL_PROPOSAL`，以及各种自由文本。

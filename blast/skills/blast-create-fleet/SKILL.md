@@ -7,6 +7,8 @@ Start in the target checkout. Use `blast project show` and `blast project ls` to
 
 Identify the work this project actually performs. Map each recurring workflow to a role, the source files that justify it, the skills it needs and a concrete verification command or artifact. Reuse an inherited role when its duties fit. Follow the repository's own division of responsibilities when choosing role names, prompts and permissions.
 
+When creating or extending role forms, use structured fields primarily to drive the workflow. Before adding a field, identify who reads it, what decision or action it affects, and whether `summary` or optional `notes` already suffices. Omit fields with no distinct purpose. For example, a review verdict can stop the workflow. An explanation of a design choice belongs in `notes`.
+
 Create the project fleet in the registered root's `.blast/`. For a new registration use `blast project init <id> --root <path>`. For an existing fleet merge the additions into its manifest and role files, preserving its base, director and customizations. For a fresh project start with:
 
 ```yaml

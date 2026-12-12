@@ -29,6 +29,10 @@ roles/<role>/role.yaml  roles/<role>/prompt.md
 
 `schema` selects the document format as `<document>.blast/v<N>` (`fleet.blast/v1`, `role.blast/v1`): the document type leads, so it reads first when scanning files. Fleet and role documents carry no content version of their own: Git history and the task snapshot's digest identify a revision. `form.version` identifies the persisted form contract. The loader computes a hash of the fully resolved prompt text to identify the exact instructions; it is not a manually maintained version.
 
+When designing a fleet, [use structured fields primarily to drive workflow decisions](work-item-forms.md#表单设计原则).
+For each proposed field, identify who reads it and what they do with it. If an explanation
+fits in `summary` or optional `notes`, keep it there.
+
 Set `form.schema_version: 2` in a role definition to use the current field syntax. Group
 definitions under `fields.input` and `fields.output`; the group determines the field's role,
 so individual field definitions do not need `fill`. Set `schema_version: 2` on a fleet
