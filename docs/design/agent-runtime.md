@@ -1,0 +1,108 @@
+# Agent Runtime refactoring
+
+Status: proposed. Baseline `b52a179` contains the experimental macOS Reviewer
+pilot. Its temporary Codex home still links host auth.json, its environment
+inherits host variables, and its network policy permits provider domains.
+Keep trusted behavior unchanged and avoid enabling the pilot by default.
+
+## Decision
+
+Runner owns process lifetime. Runtime adapters construct commands and decode
+native events. A host collector publishes learning, progress and usage. Isolation
+owns filesystem and network policy plus two independent per-run services.
+The [board gateway](board-messages-events.md#run-gateway-pilot) authorizes
+board operations. The auth gateway authorizes model requests. Neither service
+needs raw capture, an interception CA or a learning database.
+
+## Evidence and limits
+
+Three local experiments used Codex CLI 0.177.4 and disposable directories.
+
+1. With an empty CODEX_HOME, configure a custom Responses provider with
+   `requires_openai_auth=false`, an env_key containing a throwaway bearer and
+   a loopback base URL. A mock POST /v1/responses verified that bearer and
+   streamed a random reply. Codex printed the exact reply without auth.json.
+2. A host handler rebuilt one fixed request, adding the host access token
+   and account header only on the TLS connection to chatgpt.com at
+   /backend-api/codex/responses. The subscription rejected gpt-5.4 and
+   returned a matching streamed reply with the configured gpt-6.3-astra.
+   Model availability and this endpoint can change. No refresh was attempted.
+3. In a disposable Blast task, SRT routed HTTP for fixture.test to that
+   handler through httpProxyPort. A sandbox script read a board ref, supplied
+   synthetic addition code to Codex, checked a tagged verdict and filed one
+   REPORT. Probes observed denied host auth and board reads, repo writes and
+   two direct TCP connections. The script orchestrated the tools and the host
+   rebuilt the prompt. Autonomous tool calls, arbitrary multi-turn forwarding,
+   comprehensive isolation and concurrent refresh remain unverified.
+
+Reproduce with synthetic fixtures and a local fake upstream by default.
+Keep live subscription tests separate and opt-in. Never include a real
+credential, personal transcript or raw host environment in fixtures.
+
+## Process and event contracts
+
+Split the current proxy_capture switch into independent choices for command
+wrapping, progress, event decoding and usage recovery. Preserve the current
+result parser for runtimes without streaming. Drain stdout and stderr together
+with bounded buffers, preserving partial lines across reads. Stream Claude
+structured output and Codex exec JSONL. Own exactly one reader per pipe.
+Keep exit status, resume, timeouts, process-group cancellation and final result
+semantics. Flush observed usage on interruption. A slow or failed collector
+must not block pipe draining. Stop observers before scratch cleanup.
+
+Interactive capture is opt-in. Hooks identify the session and transcript.
+Read only approved session files, track offsets across resume and rotation,
+and tolerate incomplete lines and format changes. Preserve BLAST_NO_CAPTURE.
+For isolated runs consume the pipe and host assignment metadata. Treat
+child text as untrusted. Bind project, task, item and run identity on the host.
+Redact and truncate before persistence. Keep isolated learning disabled until
+the provenance and filtering tests pass.
+
+| Output | Compatibility and acceptance |
+| --- | --- |
+| turn.extracted | Preserve stable turn_id across replay, agent session_id, run_id, agent, project, cwd, task, item, ended, user, transcript, tools, tool_errors, incomplete and parent_task. Check extractor selection in Pipeline.wants. Preserve failure and recovery context and subagent attribution. |
+| Usage | Record model, session, run, observation time, native event identity and input, output, cache read and cache write counts where available. Deduplicate event sources and convert cumulative snapshots to deltas per session. Mark missing data and estimates explicitly. |
+| Progress | Keep the Claude sidecar working independently of capture. Avoid duplicate notes when streaming. Buddy continues to consume board and Git signals. |
+
+Compare sanitized paired fixtures against legacy capture, including queued
+prompts, tool failures, subagents, resume and interrupted runs. Count missing
+and duplicate turns and compare token totals by model. Shadow results must
+never feed the live writer twice. Verify dashboard live estimates, killed-run
+recovery and orphan reconciliation before replacing proxycost. Retain the old
+reader for historical audit and replay. Switch defaults independently and
+keep a capture rollback path until differences are documented and accepted.
+
+## Restricted Reviewer contract
+
+- Only fresh read-only Codex Reviewer items qualify. Reject unsupported
+  commands, continuation, overlapping repo and board roots, or missing
+  enforcement. Record actual temporary scratch policy. Never retry as trusted.
+- Build a minimal child environment and empty per-run CODEX_HOME without
+  creating a credential link. Restrict host credential, unrelated home and
+  board reads. Grant only required runtime and repo reads, scratch writes,
+  the board socket and the local model gateway. Probe before execution.
+- Bind a short-lived bearer to one run. Validate method, destination, path,
+  size and model. Reject CONNECT, redirects and arbitrary upstreams. Construct
+  outbound headers on the host. Strip client credentials. Stream responses
+  with cancellation and timeouts. Never log tokens or forward host errors
+  containing secrets. Tear down access at run end.
+- Start with read-only managed login access. On 401 re-read once for an
+  externally updated login before any response bytes have been delivered.
+  Fail clearly if unchanged. Do not rotate or write shared refresh tokens.
+  Test concurrent stale credentials with a fake provider. Automatic refresh
+  requires a supported owner that coordinates with other Codex clients.
+  No implicit paid API fallback.
+
+## Delivery gates
+
+1. Measure native coverage and freeze fixtures. Separate runtime capabilities
+   and test cancellation, malformed output, resume and backpressure.
+2. Develop native collection and restricted authentication independently.
+   Keep the shared runner edits under one owner. Test each path separately.
+3. Run real SRT against synthetic projects with a local Responses fixture.
+   Require Codex to choose tools, read refs and submit exactly one valid
+   REPORT or BLOCKED. Verify stale bearer rejection, concurrent run separation,
+   failed probes, credential denial, cleanup and absence of secrets in logs.
+4. Retire live MITM only after capture parity and cost recovery are verified.
+   Keep blast wrap as an opt-in compatibility entry point. Roll back capture
+   independently. Disable restricted launches if isolation fails.
