@@ -225,7 +225,7 @@ def _wait(proc: subprocess.Popen, timeout: float,
     ``parse_result``; default: Claude's). A ``decoder`` (the runtime's, for one that streams events)
     reads stdout line by line instead and builds that dict itself; after a timeout it keeps what it
     had seen. ``collect`` gets every stdout line off the reading thread (``procio.LineSink``) and is
-    stopped before this returns."""
+    no longer running when this returns."""
     sink = procio.LineSink(collect) if collect else None
     consumers = [c for c in (decoder.feed if decoder else None, sink.offer if sink else None) if c]
 
@@ -236,7 +236,8 @@ def _wait(proc: subprocess.Popen, timeout: float,
     try:
         stdout, stderr, timed_out = procio.drain(
             proc, timeout, kill=kill_group, on_line=on_line if consumers else None,
-            stdout_limit=procio.EVENT_TAIL if decoder else procio.STDOUT_LIMIT)
+            stdout_limit=procio.EVENT_TAIL if decoder else procio.STDOUT_LIMIT,
+            on_stderr=decoder.feed_stderr if decoder else None)
     finally:
         _reap(proc)
         if sink:

@@ -47,6 +47,13 @@ class EventDecoder:
 
     def __init__(self) -> None:
         self.events = 0
+        self.resume_named = False  # stderr said "resume", possibly before the tail that is kept
+        self._stderr_end = b""
+
+    def feed_stderr(self, data: bytes) -> None:
+        window = self._stderr_end + data.lower()
+        self.resume_named = self.resume_named or b"resume" in window
+        self._stderr_end = window[-(len(b"resume") - 1):]
 
     def feed(self, line: str) -> None:
         line = line.strip()
@@ -423,7 +430,8 @@ class CodexDecoder(EventDecoder):
     def result(self, stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
         res = self.observed()
         err_text = (stderr or "").strip()
-        if not self.events and returncode not in (0, None) and "resume" in err_text.lower():
+        if not self.events and returncode not in (0, None) and (
+                self.resume_named or "resume" in err_text.lower()):
             return {**res, "is_error": True, "subtype": "resume_failed", "result": err_text[-2000:]}
         if self.failed:
             subtype = "turn_failed"
@@ -551,7 +559,8 @@ class CopilotDecoder(EventDecoder):
     def result(self, stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
         err_text = (stderr or "").strip()
         res = self.observed()
-        if not self.seen_result and returncode not in (0, None) and "resume" in err_text.lower():
+        if not self.seen_result and returncode not in (0, None) and (
+                self.resume_named or "resume" in err_text.lower()):
             return {**res, "is_error": True, "subtype": "resume_failed", "result": err_text[-2000:]}
         if returncode not in (0, None):
             subtype = f"exit_{returncode}"

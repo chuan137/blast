@@ -1,8 +1,9 @@
 """Read an agent process's two pipes (docs/design/agent-runtime.md, "Process and event contracts").
 
 ``drain`` is the only reader of both pipes: it reads them together until the process is done or
-the timeout, keeps a bounded tail of each and hands every whole stdout line to ``on_line``, which
-runs on the reading thread and so must be cheap (event decoding). Anything that may be slow or
+the timeout, keeps a bounded tail of each and hands every whole stdout line to ``on_line`` and every
+stderr chunk to ``on_stderr``, both of which run on the reading thread and so must be cheap (event
+decoding). Anything that may be slow or
 fail (a collector) goes behind a ``LineSink``, which has its own thread and drops rather than blocks.
 """
 from __future__ import annotations
@@ -79,7 +80,8 @@ class _Lines:
 
 def drain(proc: subprocess.Popen, timeout: float, *, kill: Callable[[subprocess.Popen], None],
           on_line: Optional[Callable[[str], None]] = None, stdout_limit: int = STDOUT_LIMIT,
-          line_limit: int = LINE_LIMIT) -> Tuple[str, str, bool]:
+          line_limit: int = LINE_LIMIT,
+          on_stderr: Optional[Callable[[bytes], None]] = None) -> Tuple[str, str, bool]:
     """(stdout, stderr, timed_out) once ``proc`` has exited and both pipes are closed. At
     ``timeout`` it is ``kill``-ed and what it had written is still read."""
     out, err = _Tail(stdout_limit), _Tail(STDERR_LIMIT)
@@ -87,9 +89,10 @@ def drain(proc: subprocess.Popen, timeout: float, *, kill: Callable[[subprocess.
     deadline = time.monotonic() + timeout
     timed_out = False
     with selectors.DefaultSelector() as sel:
-        for stream, tail, framer in ((proc.stdout, out, lines), (proc.stderr, err, None)):
+        for stream, tail, consume in ((proc.stdout, out, lines.write if lines else None),
+                                      (proc.stderr, err, on_stderr)):
             if stream is not None:
-                sel.register(stream.fileno(), selectors.EVENT_READ, (tail, framer))
+                sel.register(stream.fileno(), selectors.EVENT_READ, (tail, consume))
 
         def read_until(end: float) -> bool:
             """False when ``end`` passed with a pipe still open."""
@@ -102,10 +105,10 @@ def drain(proc: subprocess.Popen, timeout: float, *, kill: Callable[[subprocess.
                     if not data:
                         sel.unregister(key.fd)
                         continue
-                    tail, framer = key.data
+                    tail, consume = key.data
                     tail.write(data)
-                    if framer:
-                        framer.write(data)
+                    if consume:
+                        consume(data)
             return True
 
         done = read_until(deadline)
@@ -150,7 +153,9 @@ class LineSink:
             self._ready.notify()
 
     def close(self, timeout: float = SINK_STOP_TIMEOUT) -> None:
-        """Deliver what is queued, for at most ``timeout`` s; after that no further line is delivered."""
+        """Deliver what is queued for ``timeout`` s, then drop the rest. Returns only once ``collect``
+        is not running and never will again, so what it uses may be cleaned up. A call already running
+        cannot be interrupted and is waited for: ``collect`` must bound its own I/O."""
         with self._ready:
             self._closed = True
             self._ready.notify()
@@ -160,7 +165,8 @@ class LineSink:
             self.dropped += len(self._lines)
             self._lines.clear()
         if self._thread.is_alive():
-            log.warning("agent output collector did not stop within %ss", timeout)
+            log.warning("agent output collector still running after %ss; waiting for it", timeout)
+            self._thread.join()
         if self.dropped or self.failed:
             log.warning("agent output collector: %d lines dropped, %d failed", self.dropped, self.failed)
 

@@ -60,8 +60,8 @@ def test_a_slow_or_failing_collector_does_not_block_the_pipes():
     sink = procio.LineSink(lambda line: release.wait(), limit=1000)
     t0 = time.monotonic()
     _drain(_proc("print(('z' * 99 + '\\n') * 20000)"), on_line=sink.offer)
+    threading.Timer(0.5, release.set).start()
     sink.close(timeout=0.2)
-    release.set()
     assert time.monotonic() - t0 < 15 and sink.dropped > 19000
 
     def boom(line):
@@ -74,6 +74,40 @@ def test_the_collector_gets_every_line_before_wait_returns():
     seen = []
     _wait(_proc("print('{}'); print('two')"), 10, collect=lambda line: (time.sleep(0.05), seen.append(line)))
     assert seen == ["{}", "two"]
+
+
+def test_wait_does_not_return_while_the_collector_is_still_running(monkeypatch):
+    monkeypatch.setattr(procio.LineSink.close, "__defaults__", (0.1,))
+    started, release, returned, calls = threading.Event(), threading.Event(), threading.Event(), []
+
+    def collect(line):
+        calls.append(line)
+        started.set()
+        release.wait(20)
+        calls.append("finished")
+
+    waiter = threading.Thread(target=lambda: (_wait(_proc("print('one'); print('two')"), 10, collect=collect),
+                                              returned.set()), daemon=True)
+    waiter.start()
+    assert started.wait(10) and not returned.wait(1.0)
+    release.set()
+    assert returned.wait(10) and calls == ["one", "finished"]
+
+
+@pytest.mark.parametrize("rt", [CODEX, COPILOT])
+def test_a_resume_error_followed_by_long_diagnostics_is_still_resume_failed(rt):
+    code = ("import sys; sys.stderr.write('Error: cannot resume session\\n' + 'x' * %d + '\\nlast\\n'); "
+            "sys.exit(1)" % (procio.STDERR_LIMIT + 1000))
+    res, _ = _wait(_proc(code), 10, decoder=rt.decoder())
+    assert res["subtype"] == "resume_failed" and res["is_error"] and res["result"].endswith("last")
+    assert len(res["result"]) == 2000
+
+
+def test_the_resume_signal_survives_a_split_between_reads():
+    decoder = CODEX.decoder()
+    decoder.feed_stderr(b"cannot RES")
+    decoder.feed_stderr(b"UME it")
+    assert decoder.result("", "tail without the word", 1)["subtype"] == "resume_failed"
 
 
 def test_streamed_result_equals_the_parsed_one():
