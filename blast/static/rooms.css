@@ -10,7 +10,7 @@
 .rooms-layout :is(a,button):focus-visible { outline: 2px solid var(--accent-blue); }
 .rooms-layout button:disabled { opacity: .48; cursor: default; }
 .rooms-layout :is(.rooms-mobile,.rooms-toggle) { display: none; }
-.rooms-layout .rooms-primary { display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+.rooms-layout .rooms-primary, #meeting-dialog .rooms-primary { display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   color: var(--bg-surface); background: var(--text-main); padding: 0 12px; height: 32px; border-radius: 8px; font-weight: 550; }
 .rooms-primary svg { height: 16px; width: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .rooms-sidebar { background: var(--bg-sidebar); overflow: auto; padding: 0 12px; }
@@ -89,3 +89,33 @@
   .rooms-create { padding: 16px; }
   .rooms-create form { margin-top: 16px; padding: 20px; }
 }
+
+/* The same meeting appears in the main task stream and the chronological view. */
+.meeting-card {
+  display: grid;
+  gap: 7px;
+  margin: 14px 0;
+  padding: 14px 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-medium);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.meeting-card:is(:hover, :focus-visible) { border-color: var(--accent-blue); }
+.meeting-meta, .meeting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--text-sub); font-size: 12px; }
+.meeting-meta time, .meeting-actions span:last-child { margin-left: auto; }
+.meeting-status { display: inline-flex; align-items: center; gap: 6px; text-transform: capitalize; }
+.meeting-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }
+.meeting-status.live::before { background: var(--accent-green); }
+.meeting-status.paused::before { background: var(--accent-amber); }
+.meeting-card strong { color: var(--text-main); font-size: 15px; }
+.meeting-card p { color: var(--text-sub); line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.meeting-card b { margin-right: 8px; color: var(--text-main); }
+.meeting-actions span:last-child { color: var(--accent-blue); font-weight: 550; }
+
+#meeting-dialog { margin: auto; width: min(440px, 92vw); max-height: 90dvh; border-radius: 16px; background: var(--bg-surface); color: var(--text-main); }
+#meeting-dialog::backdrop { background: rgb(0 0 0 / 42%); backdrop-filter: blur(3px); }
+#meeting-dialog .rooms-create, #meeting-dialog .rooms-create form { padding: 0; margin: 0; max-width: none; }
+#meeting-dialog .rooms-create form { padding: 22px; }
+#meeting-dialog h1 { font-size: 16px; font-weight: 600; }
+#meeting-dialog [role=alert] { color: var(--accent-red); }

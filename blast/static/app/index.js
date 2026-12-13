@@ -8,6 +8,7 @@ import { FilesList } from './files-list.js';
 import { Timeline } from './timeline.js';
 import { Audit } from './audit.js';
 import { Block } from './html-bridge.js';
+import { CreateRoom } from './rooms.js';
 import { Stream } from './stream.js';
 import * as store from './store.js';
 import * as lib from './lib/index.js';
@@ -33,6 +34,9 @@ window.blastUI = {
   },
   renderFilesList(container, props) {
     render(html`<${FilesList} ...${props} />`, container);
+  },
+  renderMeetingForm(container, props) {
+    render(html`<${CreateRoom} ...${props} />`, container);
   },
   renderTimeline(container, props) {
     render(html`<${Timeline} ...${props} />`, container);

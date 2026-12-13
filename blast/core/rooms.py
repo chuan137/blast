@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import re
 import time
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
@@ -101,7 +103,7 @@ def list_rooms(project: Project) -> list[dict]:
     for path in _root(project).glob("r*"):
         if (re.fullmatch(ROOM, path.name) and not path.is_symlink()
                 and (path / "room.json").is_file()):
-            with _locked(project, path.name, write=False) as (_, _, detail, _, _):
+            with _locked(directory(project, path.name), write=False) as (_, _, detail, _, _):
                 rooms.append({k: v for k, v in detail.items() if k not in ("members", "events", "minutes")})
     return sorted(rooms, key=lambda room: int(room["id"][1:]), reverse=True)
 
@@ -122,8 +124,7 @@ def _apply(detail: dict, present: dict, event: dict):
 
 
 @contextmanager
-def _locked(project: Project, room: str, *, write: bool):
-    path = directory(project, room)
+def _locked(path: Path, *, write: bool):
     with (path / "events.jsonl").open("r+" if write else "r", encoding="utf-8") as log:
         fcntl.flock(log, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
         detail = json.loads((path / "room.json").read_text(encoding="utf-8"))
@@ -153,7 +154,7 @@ def _public(detail: dict, present: dict, activity: dict) -> dict:
 
 def show(project: Project, room: str, *, session: str = "") -> dict:
     """Refresh a browser member without advancing its poll cursor."""
-    with _locked(project, room, write=bool(session)) as (_, _, detail, present, activity):
+    with _locked(directory(project, room), write=bool(session)) as (_, _, detail, present, activity):
         if session:
             identity = _identity(session)
             detail["me"] = present.get(identity)
@@ -181,7 +182,7 @@ def act(project: Project, room: str, action: str, *, session: str = "", name: st
     if action in ("join", "leave", "send") and not session.strip():
         raise ValueError("a session is required")
     identity = _identity(session) if session else ""
-    with _locked(project, room, write=True) as (path, log, detail, present, activity):
+    with _locked(directory(project, room), write=True) as (path, log, detail, present, activity):
         state = detail["state"]
         if state == "closed":
             raise ValueError("room is closed")
@@ -246,7 +247,7 @@ def poll(project: Project, room: str, session: str, timeout: float = 60) -> list
     log_path = directory(project, room) / "events.jsonl"
     while True:
         size = log_path.stat().st_size
-        with _locked(project, room, write=True) as (_, _, detail, present, activity):
+        with _locked(directory(project, room), write=True) as (_, _, detail, present, activity):
             if identity not in present:
                 raise ValueError("join the room first")
             cursor = activity.get(identity, {}).get("cursor", 0)
@@ -262,3 +263,55 @@ def poll(project: Project, room: str, session: str, timeout: float = 60) -> list
         heartbeat = min(deadline, time.monotonic() + ONLINE_SECONDS / 2)
         while time.monotonic() < heartbeat and log_path.stat().st_size == size:
             time.sleep(max(0, min(0.25, heartbeat - time.monotonic())))
+
+def signature(project: Project) -> tuple:
+    """Only durable meeting changes refresh task cards. Ignore presence and cursors."""
+    stamps = []
+    root = project.dir / "rooms"
+    if root.is_symlink():
+        return ()
+    for path in sorted(root.glob("r*")):
+        if not re.fullmatch(ROOM, path.name) or path.is_symlink() or not (path / "room.json").is_file():
+            continue
+        try:
+            stat = (path / "events.jsonl").stat()
+        except OSError:
+            continue
+        stamps.append((path.name, stat.st_mtime_ns, stat.st_size))
+    return tuple(stamps)
+
+
+@lru_cache(maxsize=256)
+def _card(path: Path, version: tuple) -> tuple:
+    """Cache only the compact projection, keyed by the log version, never the transcript."""
+    with _locked(path, write=False) as (_, _, detail, _, _):
+        linked = dict.fromkeys(detail["tasks"], detail["created"])
+        decision = ""
+        participants = set()
+        for event in detail["events"]:
+            if event["action"] == "LINK":
+                linked[event["text"]] = event["timestamp"]
+            elif event["action"] == "DECISION":
+                decision = event["text"]
+            elif event["action"] == "JOIN":
+                participants.add(event["sender"])
+        card = {k: detail[k] for k in ("id", "state", "title")}
+        card["participants"] = len(participants)
+        card["decision"] = decision[:240]
+        card["minutes"] = detail["minutes"][:240]
+        card["purpose"] = detail["purpose"][:240]
+        return linked, card
+
+
+def task_cards(project: Project) -> dict:
+    """One card per linked task, placed when the link was made."""
+    cards = {}
+    for stamp in signature(project):
+        try:
+            linked, card = _card(directory(project, stamp[0]), stamp)
+        except (ValueError, KeyError, OSError):
+            logging.getLogger(__name__).warning("Cannot read meeting %s/%s", project.id, stamp[0], exc_info=True)
+            continue
+        for task, timestamp in linked.items():
+            cards.setdefault(task, []).append({**card, "timestamp": timestamp})
+    return cards

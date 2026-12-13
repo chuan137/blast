@@ -107,7 +107,7 @@ from . import dashboard
 from .agents import buddy, buddy_pipeline, proxycost
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
-from .core import config, liveness
+from .core import config, liveness, rooms
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 from .core.projects import PROJECT_FILE, Project, ProjectError, UnknownProjectError, list_projects, load_project, update_project_settings
 from .core.settings import DIRECTORS
@@ -418,7 +418,7 @@ class _Handler(BaseHTTPRequestHandler):
         return vals[0] if vals else None
 
     def _rooms(self) -> None:
-        from .core import rooms, room_files
+        from .core import room_files
 
         body = self._body() if self.command == "POST" else {}
         if not isinstance(body, dict):
@@ -627,7 +627,10 @@ class _Handler(BaseHTTPRequestHandler):
         # read outside the fold cache: the Buddy thread changes without the board
         tasks = [{**t, "buddy_findings": buddy.open_findings(p, t["id"]),
                   "buddy_hint": buddy.next_hint(p, t["id"], t)} for t in tasks]
+        meetings = rooms.task_cards(p)
         for t in tasks:  # a run in flight: what the proxy has seen it spend so far
+            if t["id"] in meetings:
+                t["rooms"] = meetings[t["id"]]
             run = t.get("active_run")
             lv = proxycost.live(srv.home, run) if run else None
             if lv:
@@ -722,7 +725,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True  # stream has no length; end it with the socket
 
         def stamp():
-            return dashboard.fold_signature(project), buddy.signature(project)
+            return dashboard.fold_signature(project), buddy.signature(project), rooms.signature(project)
 
         last, last_write = stamp(), time.monotonic()
         try:

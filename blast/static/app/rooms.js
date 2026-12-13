@@ -22,6 +22,27 @@ function readFile(file) {
   });
 }
 
+export function MeetingCard({ model }) {
+  const { room, href } = model;
+  const closed = room.state === 'closed';
+  const minutes = closed && room.minutes;
+  const preview = minutes || room.decision || room.purpose;
+  const label = minutes ? 'Minutes' : room.decision ? 'Decision' : '';
+  return html`<a class="meeting-card" data-room=${room.id} href=${href}>
+    <div class="meeting-meta">
+      <span class=${'meeting-status ' + room.state}>Meeting · ${room.state}</span>
+      <span>${room.id}</span>
+      <time>${new Date(room.timestamp * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
+    </div>
+    <strong>${room.title}</strong>
+    ${preview && html`<p>${label && html`<b>${label}</b>`}${preview}</p>`}
+    <div class="meeting-actions">
+      <span>${room.participants ? room.participants + (room.participants === 1 ? ' participant' : ' participants') : ''}</span>
+      <span>${closed ? 'View record' : 'Open room'} ↗</span>
+    </div>
+  </a>`;
+}
+
 export function mount(root, project) {
   if (!project) {
     root.textContent = 'Register a project to use Rooms.';
@@ -72,7 +93,7 @@ function Rooms({ project, session }) {
   const props = { project, session, board, changed };
   return html`<div class="rooms-layout" data-open=${!!route}>
     <nav class="rooms-sidebar">
-      <div class="bar"><a href=${board + (task ? '#' + task : '')}>← Board</a><span class="truncate">${project}</span></div>
+      <div class="bar"><a href=${board + (task ? '#' + task : '')}>← ${task || 'Board'}</a><span class="truncate">${project}</span></div>
       <div class="rooms-row"><h1>Rooms</h1><a class="rooms-primary" href="?${new URLSearchParams({ project, rooms: 1 })}#new"><${Icon} name="plus" /> New room</a></div>
       ${error && html`<p role="alert">${error}</p>`}
       ${rooms && !rooms.length && html`<p>No meetings yet.</p>`}
@@ -86,7 +107,7 @@ function Rooms({ project, session }) {
   </div>`;
 }
 
-function CreateRoom({ project, task, changed, rooms }) {
+export function CreateRoom({ project, task, changed, rooms = [], onCreated, cancel }) {
   const related = task ? rooms.filter(r => r.tasks.includes(task)) : [];
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -96,21 +117,25 @@ function CreateRoom({ project, task, changed, rooms }) {
     setBusy(true);
     try {
       const room = await request('/api/rooms', { project, action: 'create', title: data.get('title'),
-        purpose: data.get('purpose'), draft: data.has('draft'), tasks: data.has('link') ? [task] : [] });
+        purpose: data.get('purpose'), draft: data.has('draft'), tasks: onCreated || data.has('link') ? [task] : [] });
+      if (onCreated) return onCreated(room);
       changed();
       location.hash = room.id;
     } catch (e) { setError(e.message); setBusy(false); }
   }
   return html`<div class="rooms-create">
-    <a class="rooms-mobile" href="#">← Rooms</a>
+    ${!onCreated && html`<a class="rooms-mobile" href="#">← Rooms</a>`}
     <form onSubmit=${create}>
-      <h1>New room</h1>
+      <h1>${onCreated ? 'Start meeting · ' + task : 'New room'}</h1>
       <label>Meeting title<input class="field" name="title" required placeholder="What are we discussing?" /></label>
       <label>Purpose<textarea class="field" name="purpose" placeholder="Agenda or context (optional)" /></label>
-      ${task && html`<label><input type="checkbox" name="link" defaultChecked /> Link to ${task}</label>`}
+      ${task && !onCreated && html`<label><input type="checkbox" name="link" defaultChecked /> Link to ${task}</label>`}
       <label><input type="checkbox" name="draft" /> Save as draft</label>
       ${error && html`<p role="alert">${error}</p>`}
-      <button class="rooms-primary" disabled=${busy}>Create room</button>
+      <div class="rooms-row">
+        ${cancel && html`<button type="button" class="text-btn" disabled=${busy} onClick=${cancel}>Cancel</button>`}
+        <button class="rooms-primary" disabled=${busy}>Create room</button>
+      </div>
       ${related.length > 0 && html`<section class="rooms-related">
         <h3>Discussions for ${task}</h3>
         ${related.map(r => html`<a key=${r.id} href=${'#' + r.id}>${r.title} · ${r.id}</a>`)}

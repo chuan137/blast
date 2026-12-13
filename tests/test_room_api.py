@@ -82,3 +82,34 @@ def test_attachment_is_an_immutable_room_copy(api, tmp_path):
     rooms.act(project, "r1", "close")
     request({**upload, "name": "late"}, status=400)
     assert not (saved.parent / "late").exists()
+
+
+def test_task_cards_follow_room_links_and_preserve_board(api):
+    project, request = api
+    first, second = [request({"title": name}, path="/api/tasks/declare")["task"] for name in ("One", "Two")]
+    original = project.board_file(first).read_bytes()
+
+    def cards():
+        tasks = request(query="?project=demo", path="/api/state")["tasks"]
+        return {task["id"]: task.get("rooms", []) for task in tasks}
+
+    rooms.create(project, "Unrelated")
+    assert cards() == {first: [], second: []}
+    meeting = rooms.create(project, "Review", tasks=[first])
+    room = meeting["id"]
+    [card] = cards()[first]
+    assert card["timestamp"] == meeting["created"] and card["state"] == "live"
+    rooms.act(project, room, "join", name="Bob", session="one")
+    rooms.act(project, room, "send", text="private to transcript", session="one")
+    rooms.act(project, room, "decision", text="Proceed")
+    link = rooms.act(project, room, "link", task=second)["events"][-1]
+    rooms.act(project, room, "link", task=second)
+    rooms.act(project, room, "minutes", text="Review completed")
+    rooms.act(project, room, "close")
+    result = cards()
+    assert result[first][0]["timestamp"] == meeting["created"]
+    [linked] = result[second]
+    assert linked["timestamp"] == link["timestamp"] and linked["participants"] == 1
+    assert linked["minutes"] == "Review completed" and linked["decision"] == "Proceed"
+    assert linked["state"] == "closed" and "private to transcript" not in str(result)
+    assert project.board_file(first).read_bytes() == original
