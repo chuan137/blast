@@ -9,7 +9,8 @@ file is read once more, in case its owner has updated it, and nothing else is tr
 
 The server accepts ``POST /v1/responses``, either directly or in the absolute form an
 HTTP proxy receives (``http://blast-auth.test/v1/responses``), and nothing else. No client
-header is forwarded, and no upstream error body is returned or logged.
+header is forwarded, and no upstream error detail is returned or logged: not an error
+body, and not an error event inside the stream.
 """
 from __future__ import annotations
 
@@ -45,6 +46,11 @@ IDLE_TIMEOUT = 300.0  # longest silence from the upstream
 CLIENT_TIMEOUT = 30.0
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _HEADER_VALUE = re.compile(r"[\x21-\x7e]+")
+MAX_EVENT = 16 * 2 ** 20
+_EVENT_NAME = re.compile(r"[A-Za-z0-9_.]{1,100}")
+# Error codes a client acts on. Fixed words, so they carry nothing from the host.
+_SAFE_CODES = ("context_length_exceeded", "insufficient_quota", "rate_limit_exceeded",
+               "server_is_overloaded")
 
 
 class CredentialError(Exception):
@@ -96,6 +102,78 @@ def _hung_up(sock) -> bool:
         return bool(select.select([sock], [], [], 0)[0]) and not sock.recv(1, socket.MSG_PEEK)
     except (OSError, ValueError):
         return True
+
+
+def _failure(code=None) -> bytes:
+    error = {"code": code if code in _SAFE_CODES else "upstream_error",
+             "message": "blast auth gateway: upstream reported an error"}
+    data = {"type": "response.failed", "response": {"status": "failed", "error": error}}
+    return b"event: response.failed\ndata: %s\n\n" % json.dumps(data).encode()
+
+
+class _Events:
+    """Rebuild an SSE stream one whole event at a time. Only ``event`` and JSON ``data``
+    survive; an error, or anything that cannot be checked for one, ends the stream."""
+
+    def __init__(self):
+        self.failed = False
+        self._partial: list = []  # pieces of the unfinished line
+        self._name = ""
+        self._data: list = []
+        self._size = 0
+
+    def feed(self, chunk: bytes) -> bytes:
+        """The events completed by ``chunk``, ready to send."""
+        self._size += len(chunk)
+        self._partial.append(chunk)
+        out = []
+        if b"\n" in chunk or b"\r" in chunk:
+            lines = b"".join(self._partial).splitlines(keepends=True)
+            # An unended line waits; so does a final CR, which may be half of a CRLF.
+            self._partial = [] if lines[-1].endswith(b"\n") else [lines.pop()]
+            for line in lines:
+                out.append(self._line(line.rstrip(b"\r\n")))
+                if self.failed:
+                    break
+        if self._size > MAX_EVENT and not self.failed:
+            self.failed = True
+            out.append(_failure())
+        return b"".join(out)
+
+    def _line(self, line: bytes) -> bytes:
+        if line:
+            name, _, value = line.partition(b":")
+            value = value.removeprefix(b" ")
+            if name == b"data":
+                self._data.append(value)
+            elif name == b"event":
+                self._name = value.decode("utf-8", "replace")
+            return b""  # comments and other fields are dropped
+        name, data = self._name, b"\n".join(self._data)
+        self._name, self._data, self._size = "", [], 0
+        if not data:
+            return b":\n\n"  # keeps an idle client waiting
+        if data == b"[DONE]":
+            return b"data: [DONE]\n\n"
+        try:
+            event = json.loads(data)
+            kind = event.get("type")
+            response = event.get("response")
+            error = event.get("error")
+            if error is None and isinstance(response, dict):
+                error = response.get("error")
+            if error is None and not {kind, name} & {"error", "response.failed"}:
+                head = b"event: %s\n" % name.encode() if _EVENT_NAME.fullmatch(name) else b""
+                # Re-encoded, so the client reads the values checked here.
+                return head + b"data: %s\n\n" % json.dumps(event).encode()
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            error = None
+            event = None
+        self.failed = True
+        code = error.get("code") if isinstance(error, dict) else None
+        if code is None and isinstance(event, dict):
+            code = event.get("code")
+        return _failure(code if isinstance(code, str) else None)
 
 
 class AuthGateway(ThreadingHTTPServer):
@@ -349,13 +427,18 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         # A cut stream gets no terminating chunk, so the client cannot take it as complete.
+        events = _Events()
         try:
-            while chunk := response.read1(65536):
+            while not events.failed and (chunk := response.read1(65536)):
                 if cancelled.is_set() or self.server.dead:
                     return
-                self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
-            if not (cancelled.is_set() or self.server.dead or response.length):
-                self.wfile.write(b"0\r\n\r\n")
+                if ready := events.feed(chunk):
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(ready), ready))
+            if events.failed:
+                log.info("auth gateway replaced an upstream error event of %s", self.server.run_id)
+            elif cancelled.is_set() or self.server.dead or response.length:
+                return
+            self.wfile.write(b"0\r\n\r\n")
         except (OSError, http.client.HTTPException):
             log.info("auth gateway stream of %s was cut", self.server.run_id)
 

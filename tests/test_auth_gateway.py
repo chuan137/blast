@@ -2,7 +2,9 @@
 import http.client
 import json
 import logging
+import os
 import socket
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -17,6 +19,13 @@ MODEL = "synthetic-model"
 BODY = {"model": MODEL, "stream": True, "input": "hello"}
 
 
+def event(kind, **data):
+    return f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n".encode()
+
+
+FIRST, LAST = event("synthetic.first"), event("synthetic.last")
+
+
 class Provider(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
@@ -28,6 +37,7 @@ class Provider(ThreadingHTTPServer):
         self.hold = None  # keep the stream open after its first event until set
         self.closed = threading.Event()  # the gateway hung up on a held stream
         self.truncate = False
+        self.events = None  # raw stream pieces sent instead of FIRST and LAST
         self.on_reject = lambda: None
         super().__init__(("127.0.0.1", 0), ProviderHandler)
 
@@ -57,7 +67,12 @@ class ProviderHandler(BaseHTTPRequestHandler):
         self.send_header("Set-Cookie", "session=host-secret")
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
-        self.chunk(b"data: first\n\n")
+        if p.events is not None:
+            for piece in p.events:
+                self.chunk(piece)
+            self.wfile.write(b"0\r\n\r\n")
+            return
+        self.chunk(FIRST)
         if p.truncate:
             return
         if p.hold:
@@ -73,7 +88,7 @@ class ProviderHandler(BaseHTTPRequestHandler):
             if not p.hold.is_set():
                 p.closed.set()
                 return
-        self.chunk(b"data: last\n\n")
+        self.chunk(LAST)
         self.wfile.write(b"0\r\n\r\n")
 
     def chunk(self, data):
@@ -143,9 +158,9 @@ def test_streams_with_host_headers_only(provider, auth, caplog):
         conn, response = open_request(gateway, headers={
             "chatgpt-account-id": "client-account", "Cookie": "client=1", "X-Extra": "client"})
         # the first event arrives while the provider is still holding the stream open
-        assert response.read1() == b"data: first\n\n"
+        assert response.read1() == FIRST
         provider.hold.set()
-        assert response.read() == b"data: last\n\n"
+        assert response.read() == LAST
         assert response.getheader("Set-Cookie") is None
         conn.close()
         path, headers, body = provider.seen[0]
@@ -161,7 +176,7 @@ def test_streams_with_host_headers_only(provider, auth, caplog):
 def test_accepts_the_proxy_form_of_the_virtual_host(provider, auth):
     with gateway_for(provider, auth) as gateway:
         status, text, _ = call(gateway, path=f"http://{VIRTUAL_HOST}/v1/responses")
-        assert status == 200 and "data: last" in text
+        assert status == 200 and LAST.decode() in text
 
 
 @pytest.mark.parametrize("kwargs, expected", [
@@ -217,6 +232,53 @@ def test_upstream_errors_are_not_forwarded(provider, auth, reply, expected):
     assert status == expected and "host-token" not in text and "Location" not in headers
     assert headers.get("Retry-After") == reply[1].get("Retry-After")
     assert len(provider.seen) == 1
+
+
+SECRET = "host-secret-detail"
+
+
+@pytest.mark.parametrize("bad, code", [
+    (event("error", message=SECRET), "upstream_error"),
+    (event("error", code="rate_limit_exceeded", message=SECRET), "rate_limit_exceeded"),
+    (event("response.failed", response={"error": {"code": "context_length_exceeded",
+                                                  "message": SECRET}}), "context_length_exceeded"),
+    (event("response.failed", response={"error": {"code": SECRET, "message": SECRET}}),
+     "upstream_error"),
+    (event("response.completed", response={"error": {"message": SECRET}}), "upstream_error"),
+    (f'data: {{"error": {{"message": "{SECRET}"}}}}\n\n'.encode(), "upstream_error"),
+    (f'event: error\ndata: {{"detail": "{SECRET}"}}\n\n'.encode(), "upstream_error"),
+    (f"data: {SECRET}\n\n".encode(), "upstream_error"),
+    (f'data: ["{SECRET}"]\n\n'.encode(), "upstream_error"),
+])
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n", b"\r"])
+def test_error_events_are_replaced_and_end_the_stream(provider, auth, caplog, bad, code, newline):
+    caplog.set_level(logging.DEBUG)
+    raw = (FIRST + bad + LAST).replace(b"\n", newline)
+    # split anywhere, including inside a line ending and the sensitive value
+    provider.events = [raw[i:i + 7] for i in range(0, len(raw), 7)]
+    with gateway_for(provider, auth) as gateway:
+        status, text, _ = call(gateway)
+    assert status == 200 and text.startswith(FIRST.decode())
+    assert SECRET not in text and SECRET not in caplog.text and LAST.decode() not in text
+    failed = json.loads(text.removeprefix(FIRST.decode()).split("data: ", 1)[1])
+    assert failed["type"] == "response.failed" and failed["response"]["error"]["code"] == code
+
+
+def test_only_checked_fields_of_an_event_are_forwarded(provider, auth):
+    provider.events = [f": {SECRET}\n\nid: {SECRET}\nevent: {SECRET} x\n".encode(),
+                       f'data: {{"note": "{SECRET}", "note": "kept"}}\n\n'.encode(),
+                       b"data: [DONE]\n\n", f'data: {{"unfinished": "{SECRET}"}}'.encode()]
+    with gateway_for(provider, auth) as gateway:
+        status, text, _ = call(gateway)
+    assert status == 200 and SECRET not in text
+    assert text == ':\n\ndata: {"note": "kept"}\n\ndata: [DONE]\n\n'
+
+
+def test_an_oversized_event_ends_the_stream(provider, auth, monkeypatch):
+    monkeypatch.setattr("blast.agents.auth_gateway.MAX_EVENT", 100)
+    provider.events = [b"data: " + b"x" * 200]
+    with gateway_for(provider, auth) as gateway:
+        assert "upstream_error" in call(gateway)[1]
 
 
 @pytest.mark.parametrize("content", [
@@ -293,7 +355,7 @@ def test_revoke_cuts_an_open_stream(provider, auth):
     provider.hold = threading.Event()
     with gateway_for(provider, auth) as gateway:
         conn, response = open_request(gateway)
-        assert response.read1() == b"data: first\n\n"
+        assert response.read1() == FIRST
         gateway.revoke()
         with pytest.raises((OSError, http.client.HTTPException)):
             response.read()
@@ -351,3 +413,43 @@ def test_a_broken_upstream_stream_is_not_completed(provider, auth, fault):
         with pytest.raises(http.client.IncompleteRead):
             response.read()
         conn.close()
+
+
+@pytest.mark.skipif(not os.environ.get("BLAST_TEST_CODEX"), reason="set BLAST_TEST_CODEX to codex")
+@pytest.mark.parametrize("fails", [False, True])
+def test_codex_cli_through_the_gateway(provider, auth, tmp_path, fails):
+    """A real Codex with an empty home: a stale login is read again, errors stay on the host."""
+    item = {"type": "message", "id": "m1", "role": "assistant",
+            "content": [{"type": "output_text", "text": "SMOKE-REPLY"}]}
+    provider.accept = {"host-token-2"}
+    provider.on_reject = lambda: login(auth, "host-token-2")
+    provider.events = [event("response.created", response={"id": "r1"})]
+    provider.events += [event("response.failed", response={
+        "id": "r1", "error": {"code": "server_error", "message": SECRET}})] if fails else [
+        event("response.output_item.done", output_index=0, item=item),
+        event("response.completed", response={"id": "r1", "output": [item], "usage": {
+            "input_tokens": 1, "output_tokens": 1, "total_tokens": 2}})]
+    for name in ("home", "codex", "work"):
+        (tmp_path / name).mkdir()
+    with gateway_for(provider, auth) as gateway:
+        config = ['model_provider="blast"', 'model_providers.blast.name="blast"',
+                  f'model_providers.blast.base_url="{gateway.url}"',
+                  'model_providers.blast.wire_api="responses"',
+                  f'model_providers.blast.env_key="{TOKEN}"',
+                  'model_providers.blast.requires_openai_auth=false',
+                  'model_providers.blast.stream_max_retries=0']
+        result = subprocess.run(
+            [os.environ["BLAST_TEST_CODEX"], "exec", "--skip-git-repo-check", "-s", "read-only",
+             "-m", MODEL, *(a for c in config for a in ("-c", c)), "say hi"],
+            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home"),
+                 "CODEX_HOME": str(tmp_path / "codex"), TOKEN: gateway.token},
+            cwd=tmp_path / "work", capture_output=True, text=True, timeout=60,
+            stdin=subprocess.DEVNULL)
+    output = result.stdout + result.stderr
+    assert len(provider.seen) == 2
+    assert SECRET not in output and gateway.token not in output
+    assert not (tmp_path / "codex" / "auth.json").exists()
+    if fails:
+        assert result.returncode != 0 and "upstream reported an error" in output
+    else:
+        assert result.returncode == 0 and "SMOKE-REPLY" in result.stdout

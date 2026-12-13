@@ -101,6 +101,9 @@ No launcher uses it yet. `gateway.env()` gives the child's base URL and bearer
 (`BLAST_MODEL_BASE_URL`, `BLAST_MODEL_TOKEN`). The bearer expires after `ttl`,
 one hour by default, or when the context exits.
 
+The stream is rebuilt event by event. An error event is replaced by a generic
+`response.failed` that keeps only a known error code, and the stream ends.
+
 It connects to the upstream directly and ignores host `HTTPS_PROXY`. It has been
 checked against local fake providers only, not against the live endpoint.
 
