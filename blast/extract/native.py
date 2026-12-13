@@ -1,0 +1,437 @@
+"""Native capture: ``turn.extracted`` turns and usage records from an agent's own output, without the
+proxy (docs/design/agent-runtime.md, "Process and event contracts").
+
+    ClaudeStream       ``claude -p --output-format stream-json`` lines
+    CodexStream        ``codex exec --json`` lines
+    ClaudeTranscript   records of a session transcript (read by ``blast.extract.interactive``)
+
+An adapter is fed one line (or record) at a time and keeps only redacted, clipped text. ``turns()``
+returns the turns so far, ``usage()`` the usage records. Identity (run, project, cwd, task, item) is
+the host's (``Identity``); nothing the agent writes can change it. Feeding the same input to a new
+adapter gives the same ``turn_id``s. Nothing here publishes on its own and no caller is switched to it
+by default: the pipeline gates ``extractor="native"`` only when told to.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from .textstream import (ERROR_CLIP, HANDBACK, INTERRUPT, SPAWN, _blocks, _failed_call, _handback_text,
+                         _redact, _report)
+from .turns import ASSISTANT_CHARS, TRANSCRIPT_CHARS, USER_CHARS, clip
+
+log = logging.getLogger("blast.extract.native")
+
+EXTRACTOR = "native"
+MAIN = ""  # the conversation key of the main line; a subagent's is its agent / parent tool id
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+_ID = re.compile(r"[\w.:-]{1,128}")
+
+
+def _id(value: Any) -> str:
+    """An identifier from the agent's output, '' when it does not look like one."""
+    return value if isinstance(value, str) and _ID.fullmatch(value) else ""
+
+
+def _count(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _text(value: Any, limit: int) -> str:
+    """Untrusted text as it may be stored: redacted first, then clipped (a cut secret would not match)."""
+    return clip(_redact(str(value or "").strip()), limit)
+
+
+@dataclass(frozen=True)
+class Identity:
+    """What the host knows about a run. ``run_id`` must be the same on a replay of the same run."""
+    run_id: str
+    agent: str = "claude"
+    project: str = ""
+    cwd: str = ""
+    task: Optional[str] = None
+    item: Optional[str] = None
+
+
+@dataclass
+class _Turn:
+    turn_id: str
+    key: str
+    user: str
+    parent_task: bool
+    start: int  # where its first record begins in the source (a transcript offset)
+    parts: List[Any] = field(default_factory=list)  # str, or the call dict of a failed call
+    tools: Counter = field(default_factory=Counter)
+    tool_errors: int = 0
+    stop: Optional[str] = None
+    model: Optional[str] = None
+    context_chars: int = 0
+    ended: Optional[float] = None
+    message_id: str = ""
+
+
+class _Adapter:
+    def __init__(self, identity: Identity, *, clock: Callable[[], float] = time.time) -> None:
+        self.identity = identity
+        self.clock = clock
+        self.session_id = ""
+        self.skipped = 0  # lines that were not a usable event
+        self._turns: List[_Turn] = []
+        self._current: Dict[str, _Turn] = {}
+        self._calls: Dict[str, List[Dict[str, Any]]] = {}  # conversation -> its tool calls, in order
+        self._byid: Dict[str, Dict[str, Any]] = {}
+        self._usage: Dict[str, Dict[str, Any]] = {}
+        self._ordinal: Counter = Counter()
+
+    def feed(self, line: str) -> None:
+        """One output line; a line that is not an event of the expected shape is counted and skipped."""
+        self.feed_at(line, 0)
+
+    def feed_at(self, line: str, start: int) -> None:
+        """``feed`` for a line that begins at ``start`` in its source."""
+        line = line.strip()
+        if not line:
+            return
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            self.skipped += 1
+            return
+        self._accept(event, start)
+
+    def _accept(self, event: Any, start: int) -> None:
+        if not isinstance(event, dict):
+            self.skipped += 1
+            return
+        try:
+            self._record(event, start)
+        except (AttributeError, KeyError, TypeError, ValueError, IndexError, RecursionError) as e:
+            self.skipped += 1
+            log.warning("native capture: skipped a malformed event (%s)", type(e).__name__)
+
+    def _record(self, event: Dict[str, Any], start: int) -> None:
+        raise NotImplementedError
+
+    # -- turns ----------------------------------------------------------------------------
+
+    def _open(self, key: str, user: str, *, anchor: str = "", parent_task: bool = False, start: int = 0) -> _Turn:
+        self._ordinal[key] += 1
+        anchor = anchor or f"{self.identity.run_id}|{key}|{self._ordinal[key]}"
+        digest = hashlib.sha1(f"{self.identity.agent}|{anchor}".encode("utf-8", "replace")).hexdigest()[:12]
+        turn = _Turn(turn_id=f"n_{digest}", key=key, user=user, parent_task=parent_task, start=start)
+        self._turns.append(turn)
+        self._current[key] = turn
+        return turn
+
+    def _call(self, turn: _Turn, call_id: str, name: str, args: Any) -> Dict[str, Any]:
+        name = _text(name, 80) or "?"
+        # Kept as the redacted, clipped JSON the failure context is rendered from.
+        safe = {k: _text(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False), 400)
+                for k, v in args.items()} if isinstance(args, dict) else {}
+        call = {"name": name, "raw": json.dumps(safe, ensure_ascii=False), "err": None, "turn": turn, "output": ""}
+        self._calls.setdefault(turn.key, []).append(call)
+        if call_id:
+            self._byid[call_id] = call
+        turn.tools[name] += 1
+        return call
+
+    def _fail(self, turn: _Turn, call: Optional[Dict[str, Any]], output: str) -> None:
+        turn.tool_errors += 1
+        output = _redact(output)
+        output = output if len(output) <= ERROR_CLIP else output[:ERROR_CLIP] + "…"
+        if call is None:
+            turn.parts.append("[ERROR] " + output)
+            return
+        call.update(err=True, output=output)
+        turn.parts.append(call)
+
+    def _part(self, part: Any) -> str:
+        if isinstance(part, str):
+            return part
+        calls = self._calls[part["turn"].key]
+        k = next(i for i, c in enumerate(calls) if c is part)
+        return _failed_call(calls, k, part["output"])
+
+    def closed(self, turn_id: str) -> bool:
+        """Whether a later turn of the same conversation began: nothing more can join this one."""
+        return any(t.turn_id == turn_id and self._current.get(t.key) is not t for t in self._turns)
+
+    def starts(self) -> Dict[str, int]:
+        return {t.turn_id: t.start for t in self._turns}
+
+    def turns(self, *, lossy: bool = False) -> List[Dict[str, Any]]:
+        """The turns so far. ``lossy``: the host dropped lines, so none of them is known to be whole."""
+        ident = self.identity
+        extra = {k: v for k, v in (("task", ident.task), ("item", ident.item)) if v}
+        return [{"turn_id": t.turn_id, "session_id": self.session_id, "run_id": ident.run_id, "agent": ident.agent,
+                 "project": ident.project, "cwd": ident.cwd, **extra, "ended": t.ended, "model": t.model,
+                 "user": t.user, "transcript": clip("\n\n".join(filter(None, map(self._part, t.parts))),
+                                                    TRANSCRIPT_CHARS),
+                 "tools": dict(t.tools), "tool_errors": t.tool_errors,
+                 "incomplete": lossy or t.stop != "end_turn", "parent_task": t.parent_task,
+                 "source": "subagent" if t.key != MAIN else "main", "context_chars": t.context_chars,
+                 "extractor": EXTRACTOR} for t in self._turns]
+
+    # -- usage ----------------------------------------------------------------------------
+
+    def _observe(self, event_id: str, model: Optional[str], counts: Dict[str, Optional[int]],
+                 estimated: bool) -> None:
+        old = self._usage.get(event_id, {})
+        merged = {k: counts.get(k) if counts.get(k) is not None else old.get(k) for k in TOKEN_FIELDS}
+        self._usage[event_id] = {
+            "event_id": event_id, "run_id": self.identity.run_id, "session_id": self.session_id,
+            "model": model or old.get("model"), "at": old.get("at") or self.clock(), **merged,
+            "missing": [k for k in TOKEN_FIELDS if merged[k] is None], "estimated": estimated}
+
+    def usage(self) -> List[Dict[str, Any]]:
+        """One record per native usage event: counts are per event, never cumulative."""
+        return [dict(u) for u in self._usage.values()]
+
+
+class _ClaudeMessages(_Adapter):
+    """The message records Claude Code writes, both on its stream and in its transcripts."""
+
+    def __init__(self, identity: Identity, **kw: Any) -> None:
+        super().__init__(identity, **kw)
+        self._seen: set = set()  # record uuids: a repeated record adds nothing
+
+    def _message(self, event: Dict[str, Any], key: str, start: int, at: float) -> None:
+        uid = _id(event.get("uuid"))
+        if uid:
+            if uid in self._seen:
+                return
+            self._seen.add(uid)
+        message = event["message"]
+        if event["type"] == "user":
+            self._user(message, key, uid, start, at)
+        else:
+            self._assistant(message, key, start, at)
+
+    def _user(self, message: Dict[str, Any], key: str, uid: str, start: int, at: float) -> None:
+        content = message["content"]
+        texts = [content] if isinstance(content, str) else [
+            str(b.get("text") or "") for b in content if b.get("type") == "text"]
+        if any(INTERRUPT.search(t) for t in texts) and key in self._current:
+            self._current[key].stop = "interrupted"
+        opened: Optional[_Turn] = None
+        context = 0
+        for kind, text, call_id, dropped in _blocks({"content": content}):
+            context += dropped
+            if kind == "user":
+                text = _text(text, USER_CHARS)
+                current = self._current.get(key)
+                if opened is not None:
+                    opened.user = clip(f"{opened.user}\n\n{text}", USER_CHARS)
+                elif current is not None and current.user == text and not current.parts and not current.tools:
+                    opened = current  # the host's prompt echoed back, or a queued prompt recorded twice
+                else:  # a subagent's first message is the task its parent wrote
+                    opened = self._open(key, text, anchor=uid, start=start,
+                                        parent_task=key != MAIN and current is None)
+                opened.ended = at
+                continue
+            if kind not in ("error", "ok"):
+                continue
+            call = self._byid.get(call_id or "")
+            if call is not None:
+                call["err"] = kind == "error"
+                if call["name"] in SPAWN:  # the subagent is done; its report belongs to the parent's turn
+                    child = self._current.get(call_id)  # the stream keys a subagent by this call
+                    if child is not None and kind == "ok":
+                        child.stop = "end_turn"
+                    if kind == "ok" and text:
+                        call["turn"].parts.append(_report(text))
+            if kind == "error":
+                turn = self._current.get(key) or self._open(key, "", anchor=uid, start=start)
+                self._fail(turn, call, text)
+                turn.ended = at
+        turn = self._current.get(key)
+        if turn is not None:
+            turn.context_chars += context
+
+    def _assistant(self, message: Dict[str, Any], key: str, start: int, at: float) -> None:
+        message_id, model = _id(message.get("id")), _text(message.get("model"), 80) or None
+        stop = _id(message.get("stop_reason")) or None
+        usage = message.get("usage")
+        if message_id and isinstance(usage, dict):
+            old = self._usage.get(message_id)
+            # until a stop reason arrives the output count is the one the reply started with
+            self._observe(message_id, model, {k: _count(usage.get(k)) for k in TOKEN_FIELDS},
+                          estimated=not stop and (old is None or old["estimated"]))
+        turn = self._current.get(key) or self._orphan(key, start)
+        if turn is None:
+            return
+        if message_id != turn.message_id:
+            turn.message_id, turn.stop = message_id, None
+        turn.stop = stop or turn.stop
+        turn.model = model or turn.model
+        turn.ended = at
+        for block in message.get("content") or []:
+            if block.get("type") == "text" and str(block.get("text") or "").strip():
+                turn.parts.append(_text(block["text"], ASSISTANT_CHARS))
+            elif block.get("type") == "tool_use":
+                call_id = _id(block.get("id"))
+                if call_id and call_id in self._byid:
+                    continue
+                args = block.get("input")
+                call = self._call(turn, call_id, block.get("name"), args)
+                if call["name"] in SPAWN and isinstance(args, dict):
+                    call["task"] = _text(args.get("prompt"), USER_CHARS)
+                if call["name"] == HANDBACK and (report := _handback_text(json.dumps(args))):
+                    turn.parts.append(_report(report))
+
+    def _orphan(self, key: str, start: int) -> Optional[_Turn]:
+        """A reply with no turn to join: a subagent whose task only its parent's call recorded."""
+        call = self._byid.get(key) if key != MAIN else None
+        if call is None or "task" not in call:
+            return None
+        return self._open(key, call["task"], parent_task=True, start=start)
+
+
+class ClaudeStream(_ClaudeMessages):
+    """``claude -p --output-format stream-json --verbose``. The stream does not carry the prompt, so the
+    host passes the one it started the run with."""
+
+    def __init__(self, identity: Identity, *, prompt: str = "", **kw: Any) -> None:
+        super().__init__(identity, **kw)
+        self.prompt = _text(prompt, USER_CHARS)
+
+    def _record(self, event: Dict[str, Any], start: int) -> None:
+        kind = event.get("type")
+        if kind not in ("system", "user", "assistant", "result"):
+            return  # partial-message and other events add nothing to a turn
+        self.session_id = _id(event.get("session_id")) or self.session_id
+        at = self.clock()
+        if MAIN not in self._current:
+            self._open(MAIN, self.prompt).ended = at
+        if kind in ("user", "assistant"):
+            parent = event.get("parent_tool_use_id")
+            self._message(event, (_id(parent) or "subagent") if parent else MAIN, start, at)
+        elif kind == "result":
+            turn = self._current[MAIN]
+            turn.ended = at
+            turn.stop = "end_turn" if event.get("subtype") == "success" and not event.get("is_error") else "error"
+
+
+def _timestamp(value: Any) -> Optional[float]:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+class ClaudeTranscript(_ClaudeMessages):
+    """Records of one transcript file: a session's own, or one of its subagents'."""
+
+    def _record(self, event: Dict[str, Any], start: int) -> None:
+        kind = event.get("type")
+        attachment = event.get("attachment")
+        if kind == "attachment" and isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+            kind = "user"
+            event = {**event, "type": kind, "message": {"content": attachment.get("prompt") or ""}}
+        if kind not in ("user", "assistant") or event.get("isMeta") or event.get("isCompactSummary"):
+            return
+        self.session_id = _id(event.get("sessionId")) or self.session_id
+        key = (_id(event.get("agentId")) or "sidechain") if event.get("isSidechain") else MAIN
+        self._message(event, key, start, _timestamp(event.get("timestamp")) or self.clock())
+
+
+class CodexStream(_Adapter):
+    """``codex exec --json``. ``turn.completed`` reports the thread's running total: a usage record is
+    the difference from the previous one. A resumed thread needs the host's last total as ``baseline``;
+    without it the first record also counts earlier turns and is marked ``estimated``."""
+
+    def __init__(self, identity: Identity, *, prompt: str = "", resumed: bool = False,
+                 baseline: Optional[Dict[str, int]] = None, **kw: Any) -> None:
+        super().__init__(identity, **kw)
+        self.prompt = _text(prompt, USER_CHARS)
+        self.total = dict(baseline) if baseline is not None else None  # the latest cumulative snapshot
+        self._unknown_baseline = resumed and baseline is None
+        self._items: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    def _turn(self) -> _Turn:
+        turn = self._current.get(MAIN)
+        if turn is None or turn.stop is not None:
+            turn = self._open(MAIN, self.prompt if turn is None else "")
+        turn.ended = self.clock()
+        return turn
+
+    def _record(self, event: Dict[str, Any], start: int) -> None:
+        kind = event.get("type")
+        if kind == "thread.started":
+            self.session_id = _id(event.get("thread_id")) or self.session_id
+        elif kind == "turn.started":
+            self._turn()
+        elif kind in ("item.started", "item.completed"):
+            self._item(event["item"], done=kind == "item.completed")
+        elif kind == "turn.completed":
+            turn = self._current.get(MAIN) or self._turn()  # a repeated one opens nothing
+            turn.ended = self.clock()
+            turn.stop = "end_turn"
+            if isinstance(event.get("usage"), dict):
+                self._snapshot(turn, event["usage"])
+        elif kind in ("turn.failed", "error"):
+            error = event.get("error")
+            message = (error.get("message") if isinstance(error, dict) else None) or event.get("message")
+            turn = self._current.get(MAIN) or self._turn()
+            turn.stop = "error"
+            if message:
+                turn.parts.append("[API ERROR] " + _text(message, ERROR_CLIP))
+
+    def _item(self, item: Dict[str, Any], *, done: bool) -> None:
+        kind, item_id = item.get("type"), _id(item.get("id"))
+        if kind == "agent_message":
+            if done and item.get("text"):
+                self._turn().parts.append(_text(item["text"], ASSISTANT_CHARS))
+            return
+        if kind == "command_execution":
+            name, args = "shell", {"command": item.get("command")}
+        elif kind == "file_change":
+            name, args = "file_change", {"path": " ".join(str(c.get("path")) for c in item.get("changes") or [])}
+        elif kind == "mcp_tool_call":
+            name, args = f"mcp:{item.get('server')}.{item.get('tool')}", item.get("arguments")
+        elif kind == "web_search":
+            name, args = "web_search", {"query": item.get("query")}
+        else:
+            return  # reasoning, todo lists and item types not seen before
+        turn = self._turn()
+        key = (turn.turn_id, item_id)  # item ids restart with every process
+        call = self._items.get(key) if item_id else None
+        if call is None:
+            call = self._items[key] = self._call(turn, "", name, args)
+        if not done or call["err"] is not None:
+            return
+        if item.get("status") in ("failed", "declined") or item.get("exit_code") not in (0, None) or item.get("error"):
+            error = item.get("error")
+            self._fail(turn, call, str(item.get("aggregated_output")
+                                       or (error.get("message") if isinstance(error, dict) else error)
+                                       or item.get("status") or f"exit {item.get('exit_code')}"))
+        else:
+            call["err"] = False
+
+    def _snapshot(self, turn: _Turn, usage: Dict[str, Any]) -> None:
+        now = {k: _count(usage.get(k)) for k in ("input_tokens", "cached_input_tokens", "output_tokens")}
+        if any(v is None for v in now.values()):
+            return
+        previous = self.total
+        reset = previous is not None and any(now[k] < previous.get(k, 0) for k in now)
+        if reset:
+            previous = None  # the total restarted
+        if previous == now:
+            return  # the same snapshot again
+        delta = {k: now[k] - (previous or {}).get(k, 0) for k in now}
+        estimated = reset or self._unknown_baseline
+        self.total, self._unknown_baseline = now, False
+        self._observe(f"{self.identity.run_id}:{turn.turn_id}:{now['input_tokens']}:{now['output_tokens']}", None, {
+            "input_tokens": max(0, delta["input_tokens"] - delta["cached_input_tokens"]),
+            "cache_read_input_tokens": delta["cached_input_tokens"],
+            "output_tokens": delta["output_tokens"]}, estimated)
+
+
+__all__ = ["EXTRACTOR", "ClaudeStream", "ClaudeTranscript", "CodexStream", "Identity", "TOKEN_FIELDS"]

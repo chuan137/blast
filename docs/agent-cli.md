@@ -252,6 +252,18 @@ Agents the scheduler starts (planner, explorer, implementer, reviewer, comment t
 `blast wrap` too, so their turns reach the same pipeline. Set `BLAST_NO_CAPTURE=1` in the server's
 environment to run them unwrapped.
 
+### Capture without the proxy (opt-in)
+
+An interactive Claude Code session can be captured from its transcript instead.
+Add `blast hook capture` to the `Stop` and `SessionEnd` hooks in your Claude
+settings. It reads only that session's files under `~/.claude/projects` (or
+`$CLAUDE_CONFIG_DIR/projects`), redacts and clips the text, and publishes
+`turn.extracted` with `extractor: "native"`. A turn appears once the next prompt
+follows it; the last one at session end. `BLAST_NO_CAPTURE=1` turns it off.
+
+The default pipeline does not read `native` turns yet, so this records them for
+comparison and writes no memory.
+
 ## Troubleshooting
 
 | Symptom | Fix |

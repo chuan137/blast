@@ -1,0 +1,136 @@
+"""Opt-in capture of an interactive Claude Code session from its transcript, driven by its hooks
+(``blast hook capture`` on Stop and SessionEnd).
+
+Only the hook's own session is read: its transcript and its subagents' files, under the approved
+transcript root. A turn is published once the next prompt follows it (a Stop hook can make the agent
+go on), the last one at SessionEnd. The state file keeps read offsets and published turn ids, never
+text: each call reads again from the first turn not yet published.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+
+from ..bus import Bus
+from .extractor import CHANNEL
+from .native import EXTRACTOR, ClaudeTranscript, Identity, _id
+
+log = logging.getLogger("blast.extract.interactive")
+
+NO_CAPTURE_ENV = "BLAST_NO_CAPTURE"  # the same switch scheduled runs honour (blast.agents.runner)
+LINE_LIMIT = 8 << 20
+HEAD_BYTES = 256
+MAX_PUBLISHED = 5000  # turn ids remembered per session
+
+
+def transcript_root(env: Mapping[str, str]) -> Path:
+    return Path(env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+
+
+def session_files(path: str, session_id: str, root: Path) -> List[Path]:
+    """The files of ``session_id`` that may be read: [] unless ``path`` is its transcript under ``root``."""
+    root = root.resolve()
+
+    def approved(p: Path) -> bool:
+        return p.is_file() and p.resolve().is_relative_to(root)
+
+    main = Path(path).resolve()
+    if main.name != f"{session_id}.jsonl" or not approved(main):
+        return []
+    return [main, *(p.resolve() for p in sorted((main.with_suffix("") / "subagents").glob("agent-*.jsonl"))
+                    if approved(p))]
+
+
+def _lines(path: Path, offset: int) -> Iterator[Tuple[int, int, bytes]]:
+    """(start, end, line) per whole line from ``offset``; a half-written last line is left for later,
+    an oversized one is passed over."""
+    with open(path, "rb") as f:
+        f.seek(offset)
+        while True:
+            start = f.tell()
+            line = f.readline(LINE_LIMIT)
+            oversized = False
+            while line and not line.endswith(b"\n") and len(line) >= LINE_LIMIT:
+                oversized, line = True, f.readline(LINE_LIMIT)
+            if not line.endswith(b"\n"):
+                return
+            yield start, f.tell(), b"" if oversized else line
+
+
+def _head(path: Path, size: int) -> str:
+    with open(path, "rb") as f:
+        return hashlib.sha1(f.read(min(size, HEAD_BYTES))).hexdigest()
+
+
+def _resume_at(path: Path, mark: Dict[str, Any]) -> int:
+    """The saved offset, or 0 when the file was replaced or rewritten since."""
+    offset = mark.get("offset") or 0
+    st = path.stat()
+    if st.st_ino != mark.get("inode") or st.st_size < offset or _head(path, offset) != mark.get("head"):
+        return 0
+    return offset
+
+
+def collect(hook: Mapping[str, Any], *, bus: Bus, state_dir: Path, project: str = "",
+            env: Optional[Mapping[str, str]] = None) -> int:
+    """Publish the finished turns of the session a hook names; returns how many were published."""
+    env = os.environ if env is None else env
+    if str(env.get(NO_CAPTURE_ENV, "")).strip().lower() in ("1", "true", "yes"):
+        return 0
+    sid, path = _id(hook.get("session_id")), hook.get("transcript_path")
+    if not sid or ":" in sid or not isinstance(path, str):
+        return 0
+    files = session_files(path, sid, transcript_root(env))
+    if not files:
+        log.warning("interactive capture: transcript of session %s is missing or not approved", sid)
+        return 0
+    final = hook.get("hook_event_name") == "SessionEnd"
+    identity = Identity(run_id=sid, project=project, cwd=str(hook.get("cwd") or ""),
+                        task=env.get("BLAST_TASK") or None, item=env.get("BLAST_ITEM") or None)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    state_path = state_dir / f"{sid}.json"
+    with open(state_dir / f"{sid}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # two hooks of one session must not both publish a turn
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        marks, published = state.get("files") or {}, list(state.get("published") or [])
+        done = set(published)
+        sent = 0
+        for file in files:
+            offset = _resume_at(file, marks.get(file.name) or {})
+            adapter, end = ClaudeTranscript(identity), offset
+            for start, end, line in _lines(file, offset):
+                adapter.feed_at(line.decode("utf-8", "replace"), start)
+            starts, waiting = adapter.starts(), []
+            for turn in adapter.turns():
+                tid = turn["turn_id"]
+                if tid in done:
+                    continue
+                if not (final or adapter.closed(tid)):
+                    waiting.append(starts[tid])
+                    continue
+                try:
+                    bus.publish(CHANNEL, "turn.extracted", turn, source=EXTRACTOR)
+                except Exception as e:  # noqa: BLE001 - read it again next time
+                    log.warning("interactive capture: cannot publish %s: %s", tid, e)
+                    waiting.append(starts[tid])
+                    continue
+                done.add(tid)
+                published.append(tid)
+                sent += 1
+            offset = min([end, *waiting])
+            marks[file.name] = {"offset": offset, "inode": file.stat().st_ino, "head": _head(file, offset)}
+        tmp = state_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"files": marks, "published": published[-MAX_PUBLISHED:]}), encoding="utf-8")
+        os.replace(tmp, state_path)
+    return sent
+
+
+__all__ = ["collect", "session_files", "transcript_root"]

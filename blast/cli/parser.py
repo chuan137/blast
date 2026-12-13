@@ -10,7 +10,7 @@ from .buddy_cmd import cmd_buddy_chat, cmd_buddy_check, cmd_buddy_scan, cmd_budd
 from .comm import cmd_ls, cmd_show, cmd_watch
 from .completion import cmd_autocompletion
 from .common import CLOSED
-from .hooks import hook_copilot_session_start, hook_session_start
+from .hooks import hook_capture, hook_copilot_session_start, hook_session_start
 from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reply, cmd_retry
 from .misc import cmd_mem_query, cmd_mem_replace, cmd_mem_retire, cmd_mem_stale, cmd_ref, cmd_refs, cmd_setup_claude, cmd_test_run
 from .project import cmd_project_add_repo, cmd_project_add_root, cmd_project_init, cmd_project_ls, cmd_project_show
@@ -484,6 +484,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     hook = sub.add_parser("hook", help="agent hook handlers").add_subparsers(dest="cmd", required=True)
     hook.add_parser("session-start", parents=[common]).set_defaults(fn=hook_session_start, is_hook=True)
+    hook.add_parser("capture", parents=[common]).set_defaults(fn=hook_capture, is_hook=True)
     hook.add_parser("copilot-session-start", parents=[common]).set_defaults(
         fn=hook_copilot_session_start, is_hook=True)
 
