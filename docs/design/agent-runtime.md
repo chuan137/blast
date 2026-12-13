@@ -93,6 +93,17 @@ keep a capture rollback path until differences are documented and accepted.
   requires a supported owner that coordinates with other Codex clients.
   No implicit paid API fallback.
 
+### Auth gateway
+
+[auth_gateway.py](../../blast/agents/auth_gateway.py) implements the model side as
+`with run_auth_gateway(run_id, codex_credentials(path), models=[...]) as gateway`.
+No launcher uses it yet. `gateway.env()` gives the child's base URL and bearer
+(`BLAST_MODEL_BASE_URL`, `BLAST_MODEL_TOKEN`). The bearer expires after `ttl`,
+one hour by default, or when the context exits.
+
+It connects to the upstream directly and ignores host `HTTPS_PROXY`. It has been
+checked against local fake providers only, not against the live endpoint.
+
 ## Delivery gates
 
 1. Measure native coverage and freeze fixtures. Separate runtime capabilities
