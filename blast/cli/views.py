@@ -378,12 +378,15 @@ def _emit(args: argparse.Namespace, payload: Dict[str, Any], lines: List[str]) -
 
 
 def _wrote(args, eng: BlastEngine, tid: str, eid: str, extra: Optional[List[str]] = None,
-           payload: Optional[Dict[str, Any]] = None, item: Optional[str] = None) -> None:
+           payload: Optional[Dict[str, Any]] = None, item: Optional[str] = None, *,
+           show_next: bool = True) -> None:
     tasks = eng.get_blackboard_state()["tasks"]
     t = tasks[tid]
     rec = next((e for e in reversed(t["entries"]) if e.get("id") == eid), {})
     nxt = next_step(t, tasks, item)
-    lines = [f"recorded {_entry_line(rec)}"] + (extra or []) + [f"{_next_label()} {nxt}"]
+    lines = [f"recorded {_entry_line(rec)}"] + (extra or [])
+    if show_next:
+        lines.append(f"{_next_label()} {nxt}")
     _emit(args, {"id": eid, "task": tid, "record": rec, "next": nxt, **(payload or {})}, lines)
 
 

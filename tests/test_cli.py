@@ -488,7 +488,7 @@ def test_worker_report_ends_its_item(run, engine):
     assert rep["action"] == "REPORT" and rep["item"] == "a" and "step" not in rep and "plan" not in rep
     assert rep["form"]["findings"] == "12 MB RSS"
     assert rep["form"]["notes"] == "the numbers" and not rep["refs"]
-    assert f"recorded {rep['id']}" in out and "next: item a is done: its run is over" in out
+    assert f"recorded {rep['id']}" in out and "next:" not in out
     assert _state(engine, "a") == "done" and _state(engine, "b") == "ready"  # the dependant starts at once
     code, _, err = run("bb", "report", "--summary", "Again.", "--field", "findings=again", item="a")
     assert code == 3 and "item 'a' is already done" in err
@@ -548,7 +548,7 @@ def test_worker_blocked_is_a_valid_end(run, engine):
     assert code == 0, err
     blk = _entries(engine)[-1]
     assert blk["action"] == "BLOCKED" and blk["item"] == "a" and blk["summary"]["title"] == "No benchmark exists."
-    assert "next: item a is blocked" in out
+    assert f"recorded {blk['id']}" in out and "next:" not in out
     assert _state(engine, "a") == "blocked" and _state(engine, "b") == "waiting"
 
 
@@ -607,7 +607,7 @@ def test_director_report_round_trip(run, engine, tmp_path):
     code, out, err = run("bb", "report", "--summary", "LRU fits in 12 MB.", "--close", "resolved",
                          "--learning", "LRU fits 10k entries in 12 MB", item="planner@t1.20")
     assert code == 0, err
-    assert "task closed (RESOLVED)" in out and "next: task is closed · RESOLVED" in out
+    assert "task closed (RESOLVED)" in out and "next:" not in out
     res = _entries(engine)[-1]
     assert res["action"] == "RESOLVE_TASK" and res["outcome"] == "RESOLVED" and res["summary"]["title"] == "LRU fits in 12 MB."
     assert res["learnings"][0]["summary"] == "LRU fits 10k entries in 12 MB"
@@ -975,7 +975,8 @@ def test_person_pauses_and_resumes_a_task_with_set(run, engine):
     _gated(engine, approve="none")
     code, out, err = run("set", "--run", "paused", "--reason", "Lunch.")
     assert code == 0, err
-    assert _last(engine, "TASK_UPDATED")["reason"] == "Lunch." and "t1 is held: nothing new starts" in out
+    assert _last(engine, "TASK_UPDATED")["reason"] == "Lunch." and "run=paused (Lunch.)" in out
+    assert "next:" not in out
     assert _state(engine, "lru") == "waiting"
     before = engine.board_file("t1").read_bytes()
     code, out, _ = run("set", "--run", "paused")  # already paused: nothing to write
@@ -984,7 +985,7 @@ def test_person_pauses_and_resumes_a_task_with_set(run, engine):
     code, out, err = run("set", "--run", "running")
     assert code == 0, err
     assert _last(engine, "TASK_UPDATED")["changes"] == {"run": "running"} and _state(engine, "lru") == "ready"
-    assert "The scheduler starts lru, compact on its next scan." in out
+    assert "run=running" in out and "next:" not in out
 
 
 def test_set_omits_task_settings_when_current_task_is_unclear(run, engine, monkeypatch):
@@ -2085,8 +2086,12 @@ def test_declare_drafts_by_default_and_auto_aliases_running(run, engine):
         t = engine.get_blackboard_state()["tasks"][task]
         assert "auto" not in t
         return t["run"]
-    assert run("bb", "declare", "Draft", "--json")[0] == 0 and settings("t1") == "draft"
-    assert run("bb", "declare", "Started", "--running", "--json")[0] == 0 and settings("t2") == "running"
+    code, out, err = run("bb", "declare", "Draft")
+    assert code == 0, err
+    assert "task t1: Draft" in out and "next:" not in out and settings("t1") == "draft"
+    code, out, err = run("bb", "declare", "Started", "--running", "--json")
+    assert code == 0, err
+    assert json.loads(out)["next"] and settings("t2") == "running"
     with pytest.raises(SystemExit):  # --idle is gone: a draft is the default
         run("bb", "declare", "Old", "--idle", "--json")
 

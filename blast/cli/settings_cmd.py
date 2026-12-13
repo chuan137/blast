@@ -181,4 +181,4 @@ def cmd_task_set(args, eng):
     if not ids:
         _emit(args, {"id": None, "task": tid, "settings": view}, ["no change: " + _settings_lines(tid, view)[0]] + _settings_lines(tid, view)[1:])
         return
-    _wrote(args, eng, tid, ids[-1], _settings_lines(tid, view), {"settings": view})
+    _wrote(args, eng, tid, ids[-1], _settings_lines(tid, view), {"settings": view}, show_next=False)

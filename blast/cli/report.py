@@ -89,7 +89,7 @@ def cmd_declare(args, eng: BlastEngine) -> None:
     except (TaskExistsError, ValueError) as e:
         raise CliError(str(e))
     tid = re.split(r"[.#]", eid, maxsplit=1)[0]
-    _wrote(args, eng, tid, eid, [f"task {tid}: {args.title}"])
+    _wrote(args, eng, tid, eid, [f"task {tid}: {args.title}"], show_next=False)
 
 
 def _learnings(args) -> List[Dict[str, Any]]:
@@ -634,7 +634,7 @@ def cmd_report(args, eng):
             raise CliError("--blocked needs a reason: why the item's success criterion cannot be met")
         eid = eng.block_item(tid, key, _summary(reason, args.point, what="--blocked"), author=_author(args),
                              agent_run=_agent_run())
-        _wrote(args, eng, tid, eid, item=key)
+        _wrote(args, eng, tid, eid, item=key, show_next=False)
         return
     given = _form_arg(args)
     doc = _report_doc(args, eng, tid, key)
@@ -670,4 +670,4 @@ def cmd_report(args, eng):
     if cur is not None and cur.role == HUMAN_ROLE:  # a person closes it: what happens next, not an agent's stop
         _wrote_item(args, eng, tid, eid, lambda t: _item_hint(t, key), extra)
         return
-    _wrote(args, eng, tid, eid, extra, item=key)
+    _wrote(args, eng, tid, eid, extra, item=key, show_next=False)
