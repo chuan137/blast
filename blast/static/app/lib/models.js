@@ -797,25 +797,8 @@ function workingRow(runs, note) {
   });
 }
 
-// While a task is open, the stream ends in a "typing" line: whose move it is.
-// When an agent run is in progress on it (task.active_run, from AGENT_STARTED
-// without AGENT_FINISHED), the line names it and its dots pulse.
 export function renderLiveTail(task) {
-  var run = task.active_run;
-  if (run) return workingRow([run]);
-  if (!isOpen(task)) return '';
-  var last = null, lastTs = 0;
-  timelineOf(task).forEach(function(e) {
-    last = e;
-    if (e.timestamp > lastTs) lastTs = e.timestamp;
-  });
-  var label = (!last || (last.action === 'TASK_CREATED' && task.total_entries === 0)) ? 'Waiting for activity' : 'In progress';
-  return eventRow({
-    cls: 'is-live', icon: 'dots',
-    label: label,
-    headHtml: lastTs ? '<span data-since="' + lastTs + '" data-prefix="last entry ">last entry ' + relTime(lastTs) + '</span>' : '',
-    expandable: false,
-  });
+  return task.active_run ? workingRow([task.active_run]) : '';
 }
 
 
