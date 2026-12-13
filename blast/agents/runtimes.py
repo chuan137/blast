@@ -16,6 +16,12 @@ Besides the command and the parser a runtime says where its process starts (``sp
 its environment needs (``prepare_env``), who its runs write as (``author``) and whether its usage
 is cumulative per session (``cumulative_usage``) and whether its cost is estimated from tokens
 (``estimates_cost``: Codex, at ``CODEX_RATES``).
+
+Capture is three separate capabilities: ``wraps_capture`` (the command runs under ``blast wrap``),
+``transcript_progress`` (the progress sidecar can read its transcript) and ``recovers_usage`` (the
+capture proxy can restore or correct its usage). ``decoder()`` is the fourth choice: an
+``EventDecoder`` for a runtime whose stdout is a stream of JSON events, None for one whose result is
+parsed from the finished output.
 """
 from __future__ import annotations
 
@@ -36,12 +42,54 @@ ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]
 CLAUDE_MODELS = ("haiku", "sonnet", "opus")
 
 
+class EventDecoder:
+    """Builds one run's result from its JSON events, a line at a time, so the output need not be kept."""
+
+    def __init__(self) -> None:
+        self.events = 0
+
+    def feed(self, line: str) -> None:
+        line = line.strip()
+        if not line.startswith("{"):
+            return
+        try:
+            ev = json.loads(line)
+        except (ValueError, RecursionError):
+            return
+        if not isinstance(ev, dict):
+            return
+        try:
+            self.event(ev)
+        except (AttributeError, TypeError, ValueError):
+            return  # an event of an unexpected shape is skipped, like a line that is not JSON
+        self.events += 1
+
+    def decode(self, stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
+        """The result of output that is already complete."""
+        for line in (stdout or "").split("\n"):
+            self.feed(line)
+        return self.result(stdout, stderr, returncode)
+
+    def event(self, ev: Dict[str, Any]) -> None:
+        raise NotImplementedError
+
+    def observed(self) -> Dict[str, Any]:
+        """The ``session_id`` and ``usage`` seen so far: what an interrupted run keeps."""
+        raise NotImplementedError
+
+    def result(self, stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
+        """The normalised result; ``stdout`` (possibly only its tail) is quoted by a failure."""
+        raise NotImplementedError
+
+
 class ClaudeRuntime:
     """``claude -p``: one JSON result object on stdout, a Stop hook passed with ``--settings``."""
     name = "claude"
     default_bin = "claude"
     cumulative_usage = False  # the result's usage is this run's; its total_cost_usd is the session's
-    proxy_capture = True      # its turns go through ``blast wrap``; the capture proxy can recover cost
+    wraps_capture = True      # its turns go through ``blast wrap``
+    transcript_progress = True
+    recovers_usage = True     # by the capture proxy
     estimates_cost = False    # its result carries a dollar figure
 
     @staticmethod
@@ -101,6 +149,10 @@ class ClaudeRuntime:
         if max_budget_usd:
             cmd += ["--max-budget-usd", f"{max_budget_usd:g}"]
         return cmd
+
+    @staticmethod
+    def decoder() -> Optional["EventDecoder"]:
+        return None  # ``--output-format json``: one object at the end
 
     @staticmethod
     def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
@@ -203,7 +255,7 @@ class CodexRuntime:
     name = "codex"
     default_bin = "codex"
     cumulative_usage = True  # turn.completed usage is the thread's total so far (measured, t68.2)
-    proxy_capture = False
+    wraps_capture = transcript_progress = recovers_usage = False
     estimates_cost = True    # tokens only: the runner prices them at ``codex_rates`` (an estimate)
 
     @staticmethod
@@ -312,69 +364,80 @@ class CodexRuntime:
         return cmd[-1] if len(cmd) > 2 and cmd[1] == "exec" else None
 
     @staticmethod
+    def decoder() -> "EventDecoder":
+        return CodexDecoder()
+
+    @staticmethod
     def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
-        """The JSONL events as the normalised result: the last ``agent_message`` is ``result``,
-        ``thread_id`` is ``session_id``, the last ``turn.completed`` usage (the thread's cumulative
-        tokens) is ``usage`` in Claude's key names. ``turn.failed``, an ``error`` event, a nonzero
-        exit or no ``turn.completed`` make it ``is_error``; a nonzero exit with no events and a
-        resume error on stderr is ``resume_failed``. No cost: Codex reports tokens only (the runner
-        estimates one, ``estimate_cost``)."""
-        sid = message = error = None
-        usage: Optional[Dict[str, Any]] = None
-        events = completed = failed = 0
-        for line in (stdout or "").splitlines():
-            line = line.strip()
-            if not line.startswith("{"):
-                continue
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            events += 1
-            kind = ev.get("type")
-            if kind == "thread.started" and ev.get("thread_id"):
-                sid = str(ev["thread_id"])
-            elif kind == "item.completed":
-                item = ev.get("item") or {}
-                if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
-                    message = item["text"]
-            elif kind == "turn.completed":
-                completed += 1
-                if isinstance(ev.get("usage"), dict):
-                    usage = ev["usage"]
-            elif kind == "turn.failed":
-                failed += 1
-                error = ((ev.get("error") or {}).get("message") if isinstance(ev.get("error"), dict) else None) or error
-            elif kind == "error":
-                failed += 1
-                error = error or ev.get("message")
+        return CodexDecoder().decode(stdout, stderr, returncode)
+
+
+class CodexDecoder(EventDecoder):
+    """``codex exec --json``: the last ``agent_message`` is ``result``, ``thread_id`` is
+    ``session_id``, the last ``turn.completed`` usage (the thread's cumulative tokens) is ``usage``
+    in Claude's key names. ``turn.failed``, an ``error`` event, a nonzero exit or no
+    ``turn.completed`` make it ``is_error``; a nonzero exit with no events and a resume error on
+    stderr is ``resume_failed``. No cost: Codex reports tokens only (the runner estimates one,
+    ``estimate_cost``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sid: Optional[str] = None
+        self.message: Optional[str] = None
+        self.error: Optional[str] = None
+        self.usage: Optional[Dict[str, Any]] = None
+        self.completed = self.failed = 0
+
+    def event(self, ev: Dict[str, Any]) -> None:
+        kind = ev.get("type")
+        if kind == "thread.started" and ev.get("thread_id"):
+            self.sid = str(ev["thread_id"])
+        elif kind == "item.completed":
+            item = ev.get("item") or {}
+            if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+                self.message = item["text"]
+        elif kind == "turn.completed":
+            self.completed += 1
+            if isinstance(ev.get("usage"), dict):
+                self.usage = ev["usage"]
+        elif kind == "turn.failed":
+            self.failed += 1
+            err = ev.get("error")
+            self.error = (err.get("message") if isinstance(err, dict) else None) or self.error
+        elif kind == "error":
+            self.failed += 1
+            self.error = self.error or ev.get("message")
+
+    def observed(self) -> Dict[str, Any]:
         res: Dict[str, Any] = {}
-        if sid:
-            res["session_id"] = sid
-        if usage is not None:
-            u = {k: usage.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens")}
+        if self.sid:
+            res["session_id"] = self.sid
+        if self.usage is not None:
+            u = {k: self.usage.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens")}
             if all(isinstance(v, int) and not isinstance(v, bool) for v in u.values()):
                 res["usage"] = {"input_tokens": max(0, u["input_tokens"] - u["cached_input_tokens"]),
                                 "cache_read_input_tokens": u["cached_input_tokens"],
                                 "output_tokens": u["output_tokens"]}
+        return res
+
+    def result(self, stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
+        res = self.observed()
         err_text = (stderr or "").strip()
-        if not events and returncode not in (0, None) and "resume" in err_text.lower():
+        if not self.events and returncode not in (0, None) and "resume" in err_text.lower():
             return {**res, "is_error": True, "subtype": "resume_failed", "result": err_text[-2000:]}
-        if failed:
+        if self.failed:
             subtype = "turn_failed"
         elif returncode != 0:
             subtype = f"exit_{returncode}"
-        elif not completed:
+        elif not self.completed:
             subtype = "no_result"
         else:
             subtype = "success"
         res.update(is_error=subtype != "success", subtype=subtype)
         if subtype == "success":
-            res["result"] = message or ""
+            res["result"] = self.message or ""
         else:
-            res["result"] = error or message or (err_text or stdout or "")[-2000:]
+            res["result"] = self.error or self.message or (err_text or stdout or "")[-2000:]
         return res
 
 
@@ -400,7 +463,7 @@ class CopilotRuntime:
     name = "copilot"
     default_bin = "copilot"
     cumulative_usage = False
-    proxy_capture = False
+    wraps_capture = transcript_progress = recovers_usage = False
     estimates_cost = False
 
     @staticmethod
@@ -450,49 +513,57 @@ class CopilotRuntime:
         return cmd
 
     @staticmethod
+    def decoder() -> "EventDecoder":
+        return CopilotDecoder()
+
+    @staticmethod
     def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
-        """The JSONL events as the normalised result: the last non-empty ``assistant.message`` is
-        ``result``, the final ``result`` event's ``sessionId`` is ``session_id`` and its ``exitCode`` (or the
-        process's) decides ``is_error``."""
-        sid = message = None
-        code: Optional[int] = None
-        seen_result = False
-        for line in (stdout or "").splitlines():
-            line = line.strip()
-            if not line.startswith("{"):
-                continue
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            kind, data = ev.get("type"), ev.get("data") or {}
-            if kind == "session.start" and data.get("sessionId"):
-                sid = str(data["sessionId"])
-            elif kind == "assistant.message" and isinstance(data.get("content"), str) and data["content"]:
-                message = data["content"]
-            elif kind == "result":
-                seen_result = True
-                sid = str(ev.get("sessionId") or sid or "") or None
-                if isinstance(ev.get("exitCode"), int):
-                    code = ev["exitCode"]
+        return CopilotDecoder().decode(stdout, stderr, returncode)
+
+
+class CopilotDecoder(EventDecoder):
+    """``copilot -p --output-format json``: the last non-empty ``assistant.message`` is ``result``,
+    the final ``result`` event's ``sessionId`` is ``session_id`` and its ``exitCode`` (or the
+    process's) decides ``is_error``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sid: Optional[str] = None
+        self.message: Optional[str] = None
+        self.code: Optional[int] = None
+        self.seen_result = False
+
+    def event(self, ev: Dict[str, Any]) -> None:
+        kind, data = ev.get("type"), ev.get("data") or {}
+        if kind == "session.start" and data.get("sessionId"):
+            self.sid = str(data["sessionId"])
+        elif kind == "assistant.message" and isinstance(data.get("content"), str) and data["content"]:
+            self.message = data["content"]
+        elif kind == "result":
+            self.seen_result = True
+            self.sid = str(ev.get("sessionId") or self.sid or "") or None
+            if isinstance(ev.get("exitCode"), int):
+                self.code = ev["exitCode"]
+
+    def observed(self) -> Dict[str, Any]:
+        return {"session_id": self.sid} if self.sid else {}
+
+    def result(self, stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
         err_text = (stderr or "").strip()
-        res: Dict[str, Any] = {}
-        if sid:
-            res["session_id"] = sid
-        if not seen_result and returncode not in (0, None) and "resume" in err_text.lower():
+        res = self.observed()
+        if not self.seen_result and returncode not in (0, None) and "resume" in err_text.lower():
             return {**res, "is_error": True, "subtype": "resume_failed", "result": err_text[-2000:]}
         if returncode not in (0, None):
             subtype = f"exit_{returncode}"
-        elif code not in (0, None):
-            subtype = f"exit_{code}"
-        elif not seen_result:
+        elif self.code not in (0, None):
+            subtype = f"exit_{self.code}"
+        elif not self.seen_result:
             subtype = "no_result"
         else:
             subtype = "success"
         res.update(is_error=subtype != "success", subtype=subtype)
-        res["result"] = (message or "") if subtype == "success" else (message or err_text or (stdout or "")[-2000:])
+        res["result"] = (self.message or "") if subtype == "success" else (
+            self.message or err_text or (stdout or "")[-2000:])
         return res
 
 

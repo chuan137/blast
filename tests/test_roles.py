@@ -1,6 +1,7 @@
 """The agent roles: commands, prompts, model choice, fresh sessions, stop hooks."""
 import io
 import json
+import os
 import subprocess
 import sys
 from functools import partial
@@ -318,20 +319,22 @@ def test_explorer_runs_on_the_steps_model_and_resumes_its_session():
 # -- scheduler-dispatched role runs ---------------------------------------------------------
 
 class FakeProc:
+    """A finished agent: its output already in a pipe, ``on_run`` done when the runner waits for it."""
     pid = 4_000_000  # no such process: killpg finds nothing
     returncode = 0
-    stdout = None
     stderr = None
 
-    def __init__(self, cmd, on_run):
+    def __init__(self, cmd, on_run, result=""):
         self.cmd = cmd
         self.on_run = on_run
+        read, write = os.pipe()
+        with os.fdopen(write, "w") as f:
+            f.write(json.dumps({"session_id": "from-claude", "total_cost_usd": 0.02, "result": result}))
+        self.stdout = os.fdopen(read)
 
-    def communicate(self, timeout=None):
-        self.on_run()
-        return json.dumps({"session_id": "from-claude", "total_cost_usd": 0.02}), ""
-
-    def wait(self):
+    def wait(self, timeout=None):
+        on_run, self.on_run = self.on_run, lambda: None
+        on_run()
         return self.returncode
 
 
@@ -381,13 +384,9 @@ def test_item_run_result_is_stored_with_a_size_limit(tmp_path, e):
     e.add_items("t1", [Item("a", "A", EXPLORER)], roles=ITEM_ROLES, author="human")
     output = "x" * 1500
 
-    class ResultProc(FakeProc):
-        def communicate(self, timeout=None):
-            return json.dumps({"session_id": "from-claude", "total_cost_usd": 0.02, "result": output}), ""
-
     def run_with_result(home, project, assignment, spec, *, live=None, validate=None):
         return agent_runner.run(home, project, assignment, spec,
-                                popen=lambda cmd, **kw: ResultProc(cmd, lambda: None), live=live,
+                                popen=lambda cmd, **kw: FakeProc(cmd, lambda: None, output), live=live,
                                 validate=validate)
 
     out = Scheduler(tmp_path, runner=run_with_result, alive=DEAD).run_once(

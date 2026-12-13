@@ -152,9 +152,9 @@ def test_a_failing_write_is_only_logged(engine, tmp_path, caplog):
 
 
 def test_only_claude_gets_a_sidecar():
-    assert runtime_for(None).proxy_capture is True
-    assert runtime_for("codex:gpt-5").proxy_capture is False
-    assert runtime_for("copilot").proxy_capture is False
+    assert runtime_for(None).transcript_progress is True
+    assert runtime_for("codex:gpt-5").transcript_progress is False
+    assert runtime_for("copilot").transcript_progress is False
     assert hasattr(runner, "_stop_sidecar")
     runner._stop_sidecar(None)                        # no sidecar: no error
 

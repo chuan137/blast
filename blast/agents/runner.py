@@ -36,10 +36,10 @@ from ..core.items import COMMENT, ItemRejected, start_sources
 from ..core.sandbox import SandboxPolicy
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
-from . import gitsnap, progress, proxycost
+from . import gitsnap, procio, progress, proxycost
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session
-from .runtimes import ClaudeRuntime, runtime_for
+from .runtimes import ClaudeRuntime, EventDecoder, runtime_for
 
 log = logging.getLogger("blast.agents")
 
@@ -218,22 +218,34 @@ def kill_group(proc: subprocess.Popen, sig: int = signal.SIGKILL) -> None:
 
 def _wait(proc: subprocess.Popen, timeout: float,
           parse: Optional[Callable[[Optional[str], Optional[str], Optional[int]], Dict[str, Any]]] = None,
+          *, decoder: Optional[EventDecoder] = None, collect: Optional[Callable[[str], None]] = None,
           ) -> Tuple[Dict[str, Any], bool]:
     """Return (structured result, timed_out), always terminating and reaping the group.
     ``parse`` turns (stdout, stderr, returncode) into the result dict (the runtime's
-    ``parse_result``; default: Claude's)."""
-    timed_out = False
+    ``parse_result``; default: Claude's). A ``decoder`` (the runtime's, for one that streams events)
+    reads stdout line by line instead and builds that dict itself; after a timeout it keeps what it
+    had seen. ``collect`` gets every stdout line off the reading thread (``procio.LineSink``) and is
+    stopped before this returns."""
+    sink = procio.LineSink(collect) if collect else None
+    consumers = [c for c in (decoder.feed if decoder else None, sink.offer if sink else None) if c]
+
+    def on_line(line: str) -> None:
+        for consume in consumers:
+            consume(line)
+
     try:
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            kill_group(proc, signal.SIGKILL)
-            stdout, stderr = proc.communicate()
+        stdout, stderr, timed_out = procio.drain(
+            proc, timeout, kill=kill_group, on_line=on_line if consumers else None,
+            stdout_limit=procio.EVENT_TAIL if decoder else procio.STDOUT_LIMIT)
     finally:
         _reap(proc)
+        if sink:
+            sink.close()
     if timed_out:
-        return {"is_error": True, "subtype": "timeout", "result": ""}, True
+        return {**(decoder.observed() if decoder else {}),
+                "is_error": True, "subtype": "timeout", "result": ""}, True
+    if decoder:
+        return decoder.result(stdout, stderr, proc.returncode), False
     return (parse or ClaudeRuntime.parse_result)(stdout, stderr, proc.returncode), False
 
 
@@ -308,7 +320,10 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         if ctx.run_id:  # binds the process's board writes to this run (BlastEngine._check_run)
             env[RUN_ID_ENV] = ctx.run_id
         built = spec.command(ctx) if cmd is None else cmd
-        command = isolation.wrap(ctx, isolated, built, env) if isolated else captured(built, env)
+        if isolated:
+            command = isolation.wrap(ctx, isolated, built, env)
+        else:
+            command = captured(built, env) if rt.wraps_capture else built
         return popen(command, cwd=rt.spawn_cwd(ctx), env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     except Exception as e:
@@ -489,7 +504,7 @@ def _run(
         if cannot_resume is not None:  # fails fast: the turn lands in the thread as a failed run
             box.update(ctx=ctx, spawn_error=SpawnFailed(cannot_resume), subtype="resume_failed")
             return fields
-        if rt.proxy_capture and not is_comment(work):  # before the process can write to its transcript
+        if rt.transcript_progress and not is_comment(work):  # before the process can write to its transcript
             try:
                 box["progress_offset"] = progress.start_offset(cwd, sid, resume)
             except Exception:  # any probe failure only disables this run's progress notes
@@ -579,7 +594,7 @@ def _execute(
             if live.abandoning.is_set() or live.draining.is_set():
                 live.stop(key, "abandoned")
         sidecar = None
-        if rt.proxy_capture and ctx.session_id and not is_comment(ctx.work) and progress_offset is not None:
+        if rt.transcript_progress and ctx.session_id and not is_comment(ctx.work) and progress_offset is not None:
             try:  # a note every ~10 minutes (Claude only); a failure here never touches the run
                 sidecar = progress.Sidecar(eng, task, started["id"], author=ctx.author, item=ctx.item, cwd=ctx.cwd,
                                            sid=ctx.session_id, interval=progress.interval_from_env(),
@@ -587,7 +602,7 @@ def _execute(
             except Exception:
                 log.exception("run %s: progress sidecar not started", started["id"])
         try:
-            res, timed_out = _wait(proc, spec.timeout, rt.parse_result)
+            res, timed_out = _wait(proc, spec.timeout, rt.parse_result, decoder=rt.decoder())
         except BaseException as e:
             _stop_sidecar(sidecar)
             log.exception("run %s: waiting failed", started["id"])
@@ -628,12 +643,12 @@ def _execute(
             prior = _prior_session_usage(eng, task, sid)
             if prior and all(usage.get(k, 0) >= v for k, v in prior.items()):
                 usage = {k: v - prior.get(k, 0) for k, v in usage.items()}
-    if rt.proxy_capture and cost is None and not usage:  # killed before Claude Code printed its result: ask the capture proxy
+    if rt.recovers_usage and cost is None and not usage:  # killed before Claude Code printed its result: ask the capture proxy
         recovered = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
         if recovered:
             cost, usage, models = recovered["cost_usd"], recovered["usage"], recovered["models"]
     proxy_usage = None
-    if rt.proxy_capture and recovered is None and usage:  # the result may undercount what the session spent
+    if rt.recovers_usage and recovered is None and usage:  # the result may undercount what the session spent
         seen = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
         proxy_usage = proxycost.fuller_usage(usage, seen)
         if proxy_usage:

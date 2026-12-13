@@ -489,10 +489,10 @@ def test_run_wait_exception_reaps_and_records_finish(tmp_path, engine, project_r
     def spawn(*args, **kwargs):
         proc = subprocess.Popen(*args, **kwargs)
         procs.append(proc)
-        def fail_wait(*args, **kwargs):
-            raise error
-        monkeypatch.setattr(proc, "communicate", fail_wait)
         return proc
+    def fail_wait(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(agent_runner.procio, "drain", fail_wait)
     live = LiveRuns()
     with pytest.raises(type(error)):
         agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec("import time; time.sleep(60)"),
