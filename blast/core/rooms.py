@@ -237,7 +237,11 @@ def act(project: Project, room: str, action: str, *, session: str = "", name: st
 
 
 def poll(project: Project, room: str, session: str, timeout: float = 60) -> list[dict]:
-    """Drain unread events, then wait without holding the room lock."""
+    return poll_batch(project, room, session, timeout)["events"]
+
+
+def poll_batch(project: Project, room: str, session: str, timeout: float = 60) -> dict:
+    """Read state and unread events at the same cursor, waiting outside the lock."""
     if not isinstance(session, str) or not session.strip():
         raise ValueError("a session is required")
     if not isinstance(timeout, (float, int)) or not 0 <= timeout <= 300:
@@ -259,7 +263,7 @@ def poll(project: Project, room: str, session: str, timeout: float = 60) -> list
                 unread.append(event)
             activity[identity] = dict(cursor=len(detail["events"]), last_seen=time.time())
             if unread or detail["state"] == "closed" or time.monotonic() >= deadline:
-                return unread
+                return dict(room=room, state=detail["state"], events=unread)
         heartbeat = min(deadline, time.monotonic() + ONLINE_SECONDS / 2)
         while time.monotonic() < heartbeat and log_path.stat().st_size == size:
             time.sleep(max(0, min(0.25, heartbeat - time.monotonic())))

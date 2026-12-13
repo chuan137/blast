@@ -95,6 +95,52 @@ def test_claimed_participant_uses_bound_session(cli, monkeypatch):
     call("room", "send", "r1", "hello")
     assert call("room", "poll", "r1", "--timeout", "0") == []
     call("room", "poll", "r1", "--session", "other", "--timeout", "0", expected=3)
+    call("room", "attend", "r1", "--session", "other", "--once", expected=3)
+    from blast.core import rooms
+    rooms.act(eng.project, "r1", "decision", text="Continue")
+    assert call("room", "attend", "r1", "--once")["events"][0]["text"] == "Continue"
     call("room", "close", "r1", expected=3)
     monkeypatch.setenv("BLAST_CLAIM_TOKEN", "wrong")
     call("room", "send", "r1", "forged", expected=3)
+
+
+def test_attend_once_reply_and_resume(cli):
+    _, call = cli
+    call("room", "create", "讨论")
+    agent = ("--session", "assistant")
+    host = ("--session", "person")
+    call("room", "join", "r1", "--name", "host", *host)
+    message = call("room", "send", "r1", "@Ada 进展如何？", *host)
+    attend = ("room", "attend", "r1", "--name", "Ada", "--once", *agent)
+    assert call(*attend) == dict(room="r1", state="live", events=[{**message, "mentioned": True}])
+    reply = call("room", "send", "r1", "已完成", *agent)
+    assert call("room", "poll", "r1", "--timeout", "0", *host)[0]["id"] == reply["id"]
+    call("room", "pause", "r1")
+    batch = call(*attend)
+    assert batch["state"] == "paused"
+    assert [e["action"] for e in batch["events"]] == ["PAUSE"]
+    call("room", "resume", "r1")
+    call("room", "close", "r1")
+    assert [e["action"] for e in call(*attend)["events"]] == ["RESUME", "CLOSE"]
+    assert call(*attend) == dict(room="r1", state="closed", events=[])
+
+
+def test_attend_stream_repolls_after_idle_and_stops_on_close(cli, monkeypatch, capsys):
+    from blast.core import rooms
+
+    eng, call = cli
+    call("room", "create", "Review")
+    poll = rooms.poll_batch
+    steps = iter([None, "decision", "close"])
+
+    def next_batch(project, room, session):
+        action = next(steps)
+        if action:
+            rooms.act(project, room, action, text="ok")
+        return poll(project, room, session, timeout=0)
+
+    monkeypatch.setattr(rooms, "poll_batch", next_batch)
+    assert main(["room", "attend", "r1", "--session", "agent", "--name", "Ada", "--json"], engine=eng) == 0
+    batches = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [b["state"] for b in batches] == ["live", "closed"]
+    assert [b["events"][0]["action"] for b in batches] == ["DECISION", "CLOSE"]

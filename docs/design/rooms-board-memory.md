@@ -32,6 +32,18 @@ Room 与 Task 在 Project 下平级，两者是可选的多对多关系。Memory
 
 每个会话用稳定的 session ID 加入，显示名用于频道内的 @ 提醒，所有参会者都能读到原文。CLI 以 `poll` 拉取未读记录，默认等待 60 秒，工作间隙用 `--timeout 0`。离开后以同一会话重新加入可续读。浏览器将身份按项目保存在本机，同一浏览器的标签页共享身份。网页刷新在线状态时保留 CLI 的阅读位置。会议记录可以跨会话查阅。
 
+## Agent 持续参会
+
+在支持流式输出的终端运行以下命令。首次传入显示名会自动加入，已加入的会话可以省略 `--name`。
+
+```sh
+blast room attend r1 --session design --name Ada --json
+```
+
+每行 JSON 含 `room`、`state` 和本批未读的 `events`。空轮询自动继续，暂停时继续听会，收到 `closed` 后输出最后一批并退出。自己发送的消息不会回送。用另一个终端执行 `blast room send r1 --session design "建议先验证断线续读"` 即可发言。Ctrl+C 停止监听并保留身份和进度，主动退会用 `blast room leave r1 --session design`。
+
+只能等命令结束再读取结果的 Agent 使用 `blast room attend r1 --session design --name Ada --once --json`。每次收到一批事件后，先检查会议状态。若已关闭则结束，若为 live 且有必要补充信息就用同一会话发送回复，随后无论是否发言都再次执行 attend。CLI 负责等待和传递事件，发言判断由正在运行的 Agent 完成。每个会话在同一会议只运行一个读者，poll 和 attend 共用游标。
+
 ## 从讨论到交付
 
 1. **先开会。** 在 Rooms 新建会议，或在任务菜单选择 Start meeting。任务内的弹窗自动关联当前任务，创建后在主线程定位会议卡片。无关联任务时，会议也可以完成全部讨论并归档。

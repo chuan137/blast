@@ -32,6 +32,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb refs     [TASK] [FILE]    list task files with previews or read one by name
     blast room create TITLE [--task t12]        open a project discussion
     blast room join r1 --name NAME              join by session, then send and poll
+    blast room attend r1 [--name NAME] [--once]  follow a meeting until close or one update
     blast bb ref      t12 | t12.3 | t12#2 | r1.2 | e_... | refs/<task>/<file> | <project>:<ref>
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast mem stale | retire ID | replace ID TEXT
@@ -124,7 +125,7 @@ def _check_run_policy(args, eng: BlastEngine) -> None:
     # Use the handler, since bb test run --cmd replaces args.cmd with arbitrary text.
     op = args.fn.__name__.removeprefix("cmd_")
     if args.group == "room":
-        if args.cmd not in ("join", "leave", "send", "poll", "members", "show", "ref", "ls"):
+        if args.cmd not in ("join", "leave", "send", "poll", "attend", "members", "show", "ref", "ls"):
             raise CliError("manage rooms outside a worker run", code=3)
         op = "chat"
     elif args.group == "mem":
@@ -154,7 +155,7 @@ def _check_run_policy(args, eng: BlastEngine) -> None:
             from .chat import session_id
             if session_id(args) != start["session_id"]:
                 raise CliError("chat session must match the claim", code=3)
-            if args.cmd == "poll" and start["expires_at"] - time.time() < 900:
+            if args.cmd in ("poll", "attend") and start["expires_at"] - time.time() < 900:
                 eng.renew_claim(task, run_id, token)
     if "sandbox_policy" not in start:  # runs already in flight at upgrade
         return

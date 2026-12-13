@@ -39,6 +39,11 @@ def register_room(sub, common):
     command("send", "send a message", session=True).add_argument("text", help="literal text, including @mentions")
     command("poll", "receive unread events", session=True).add_argument(
         "--timeout", type=float, default=60, help="seconds to wait, 0 to check immediately")
+    attend = command("attend", "follow until close, reply with room send in the same session", session=True)
+    attend.add_argument("--name", help="join under this name first (otherwise already joined)")
+    attend.add_argument("--once", action="store_true", help="return after one nonempty batch or close")
+    attend.description = ("Follow unread events until close. --json streams one object per batch "
+                          "(room, state, events). Use --once for tools without streaming output.")
     command("link", "associate a task with the meeting").add_argument("task")
     command("decision", "record a decision").add_argument("text")
     command("minutes", "read or replace meeting minutes").add_argument(
@@ -57,12 +62,40 @@ def _event(event):
     return f"{event['id']}  {event['action']}  {event['author']}  {event['text']}".rstrip()
 
 
+def _attend(args, eng):
+    from . import _check_run_policy
+    from ..core import rooms
+
+    session = session_id(args)
+    if args.name is not None and rooms.show(eng.project, args.room, session=session)["me"] != args.name:
+        rooms.act(eng.project, args.room, "join", session=session, name=args.name)
+    while True:
+        batch = rooms.poll_batch(eng.project, args.room, session)
+        closed = batch["state"] == "closed"
+        if batch["events"] or closed:
+            if args.json:
+                print(json.dumps(batch, ensure_ascii=False), flush=True)
+            else:
+                print(f"{args.room}  {batch['state']}", flush=True)
+                for event in batch["events"]:
+                    print(("* " if event["mentioned"] else "") + _event(event), flush=True)
+            if args.once or closed:
+                return
+        # A long meeting can outlive a worker's original lease.
+        _check_run_policy(args, eng)
+
+
 def cmd_room(args, eng):
     from ..core import rooms
 
     project = eng.project
     action = args.cmd
     try:
+        if action == "attend":
+            try:
+                return _attend(args, eng)
+            except KeyboardInterrupt:
+                raise CliError("stopped attending", code=130) from None
         if action == "ls":
             result = rooms.list_rooms(project)
             text = "\n".join(map(_summary, result)) or "No rooms."
