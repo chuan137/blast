@@ -167,6 +167,11 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
         elif item is not None and s.get("item") != item:
             continue
         finished_at = f.get("timestamp")
+        # Isolated Reviewer sessions expire with their temporary CODEX_HOME.
+        if (s.get("sandbox_policy") or {}).get("blast_home", {}).get("mode", "trusted") != "trusted":
+            if inherit:
+                continue
+            return None
         # An external session belongs to its caller, even after the claim ends.
         if (s.get("external") or not sid or ((inherit or not failed) and f.get("outcome") != "ok")
                 or (max_age is not None and (not isinstance(finished_at, (int, float))

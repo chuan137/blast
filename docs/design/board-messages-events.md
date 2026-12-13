@@ -152,21 +152,35 @@ the allowed actions to **any** holder with socket access, including child tools.
 The CLI forwards requests before opening a local engine. The gateway checks the token,
 project, task, item, active run and recorded board operations on every request.
 It uses the recorded author. Report validation and the final active-run check happen
-in the engine. A second report on the same item since this run started is rejected.
+in the engine. Once the run records either REPORT or BLOCKED for the item, the gateway rejects both kinds of submission for the rest of that run.
 After a lost response, check the board for the recorded report before retrying.
 
 Supported commands are `bb refs [FILE]`, `bb ref refs/<task>/<file>` and worker
 `bb report` with summary, points, fields, form JSON or a form document on stdin.
+Workers can also use `bb report --blocked REASON` with optional points.
 Report JSON returns the task and message ID. Each JSON request and response is
 limited to 1 MiB. The server accepts structured values only. It never interprets
 a client's text as a command or a host file argument. Successful ref accesses
 contribute to the same run context as local CLI reads.
 
-The pilot does not cover the full worker protocol (including show, ask, yield,
-blocked and memory) or director operations. The scheduler still rejects restricted
-modes. The integration test launches a real CLI subprocess under SRT in a disposable
-project. Set `BLAST_TEST_SRT` to the absolute path of the executable and run
-`pytest tests/test_runs.py -k gateway` on a host that permits local Unix sockets.
+The gateway does not support show, ask, yield, memory or director operations.
+On macOS with SRT, the runner accepts `standard` and `isolated` for fresh Codex
+Reviewer items with a read-only workspace. It rejects comments, continuations
+and unsupported roles or runtimes without falling back to trusted execution.
+
+SRT restricts reads under BLAST_HOME to policy grants and uses temporary
+scratch under `/tmp/blast-review-*` for writes and CODEX_HOME. Keep the repo
+outside BLAST_HOME so the read restriction does not hide it. Other repositories
+and user files such as `~/.ssh` may remain readable. The worker inherits host
+environment variables apart from launcher overrides and proxy filtering.
+Its temporary auth.json links to the user's Codex credentials. Credential
+refresh across scratch cleanup is unverified. The network policy allows
+api.openai.com, chatgpt.com and auth.openai.com, so readable data can still
+be sent to those services.
+
+Set `BLAST_TEST_SRT` to the absolute SRT executable path on macOS and run
+`pytest tests/test_runs.py -k 'gateway or srt_reviewer'`. The runner test
+uses a stand-in Codex executable with real SRT and a disposable project.
 
 #### Permission requests in the gateway pilot
 

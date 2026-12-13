@@ -229,7 +229,7 @@ class CodexRuntime:
     def run_dir(ctx: "RunContext") -> Path:
         """The run's scratch cwd: one per task and role, so every session of the role on the task
         (a comment turn resuming an item's) finds its CODEX_HOME."""
-        return Path(ctx.home).resolve() / "runs" / ctx.project / ctx.task / ctx.role
+        return getattr(ctx, "scratch", None) or Path(ctx.home).resolve() / "runs" / ctx.project / ctx.task / ctx.role
 
     @classmethod
     def codex_home(cls, ctx: "RunContext") -> Path:

@@ -27,7 +27,8 @@ def _dispatch(engine, task, run_id, request):
     from ..cli.misc import task_refs
     from ..cli.report import _doc_value, _parse_booleans, _report_fields
 
-    entries = engine.get_blackboard_state(task)["entries"]
+    state = engine.get_blackboard_state(task)
+    entries = state["entries"]
     start = next((r["started"] for r in pair_runs(entries)
                   if r["started"]["id"] == run_id and not r["finished"]), None)
     if not start or not start.get("item"):
@@ -38,6 +39,12 @@ def _dispatch(engine, task, run_id, request):
     if any(request.get(k) != v for k, v in identity.items()):
         raise ValueError("wrong gateway target")
     allowed = start.get("sandbox_policy", {}).get("board_ops")
+    if op == "hook_stop" and set(request) == set(identity) | {"token", "op"}:
+        from ..harness.hooks import item_owed
+        if not isinstance(allowed, list) or "report" not in allowed:
+            return None
+        fleet = engine.fleet()
+        return item_owed(state, task, item, fleet.role_traits(), fleet.templates())
     if not isinstance(allowed, list) or op not in allowed:
         raise ValueError("operation denied by run policy")
     extra = request.keys() - identity.keys() - {"op", "token"}
@@ -62,9 +69,9 @@ def _dispatch(engine, task, run_id, request):
             raise ValueError("invalid task ref")
         run_context.record_run(engine, task, run_id, ref, len(result["content"]))
         return result
-    if op != "report" or extra - {"summary", "points", "form", "document", "fields"}:
+    if op != "report" or extra - {"summary", "points", "form", "document", "fields", "blocked"}:
         raise ValueError("unsupported gateway operation")
-    if any(e.get("action") == "REPORT" and e.get("item") == item
+    if any(e.get("action") in ("REPORT", "BLOCKED") and e.get("item") == item
            for e in entries[entries.index(start) + 1:]):
         raise ValueError("already reported")
     if (not isinstance(request.get("form"), dict)
@@ -74,6 +81,14 @@ def _dispatch(engine, task, run_id, request):
                    (not isinstance(request[k], list) or not all(isinstance(v, str) for v in request[k]))
                    for k in ("points", "fields"))):
         raise ValueError("invalid report payload")
+    if request.get("blocked") is not None:
+        reason = request["blocked"]
+        if (not isinstance(reason, str) or not reason.strip()
+                or any(request.get(k) for k in ("summary", "document", "fields", "form"))):
+            raise ValueError("--blocked takes only a reason and points")
+        eid = engine.block_item(task, item, _summary(reason, request.get("points"), what="--blocked"),
+                                author=start["author"], agent_run={"run_id": run_id, "item": item})
+        return {"id": eid, "task": task}
     schema = _report_fields(engine, task, item)
     form = {}
     if request.get("document") is not None:
@@ -124,7 +139,11 @@ def run_gateway(engine, task, run_id):
                 supplied = request.get("token")
                 if not isinstance(supplied, str) or not secrets.compare_digest(token.encode(), supplied.encode()):
                     raise ValueError("invalid gateway credentials")
-                reply = _encode({"result": _dispatch(engine, task, run_id, request)})
+                # Launcher preflight runs while the runner still holds the board lock.
+                if request == {"op": "ping", "token": token}:
+                    reply = _encode({"result": "pong"})
+                else:
+                    reply = _encode({"result": _dispatch(engine, task, run_id, request)})
             except (CliError, ItemRejected, TaskClosedError, ValueError) as exc:
                 reply = _encode({"error": str(exc)[:1024]})
             except Exception:

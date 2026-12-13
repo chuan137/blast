@@ -435,6 +435,8 @@ def test_director_session_respects_fresh_boundary_and_late_continuations(role):
 
     declare(role)  # legacy singleton
     ran(role, "before")
+    ran(role, "temporary")
+    entries[-2]["sandbox_policy"] = {"blast_home": {"mode": "isolated"}}
     entries.append({"action": "ITEM", "key": "guide", "role": role, "parent": "worker"})
     ran("guide", "child")
     ran(role, "comment-session", kind="comment")
@@ -1788,3 +1790,92 @@ def test_permission_gateway_and_dashboard(tmp_path, engine, start_server, monkey
         last = requests()[-1]
         engine.finish_run(tid, sid, "ok")
         assert decide(last, "once") == 409
+
+
+@pytest.mark.parametrize("command", [
+    "other exec -s workspace-write", "codex run -s workspace-write",
+    "codex exec resume -c sandbox_mode=workspace-write", "codex exec resume -s workspace-write",
+    "codex exec", "codex exec -s", "codex exec -s read-only",
+    "codex exec -s workspace-write -s workspace-write",
+])
+def test_srt_rejects_unexpected_command(tmp_path, command):
+    from types import SimpleNamespace
+    from blast.agents.isolation import wrap
+
+    with pytest.raises(ValueError, match="unexpected Codex"):
+        wrap(SimpleNamespace(scratch=tmp_path), ("srt", tmp_path, {}), command.split(), {})
+
+
+@pytest.mark.skipif(not os.environ.get("BLAST_TEST_SRT"), reason="requires macOS SRT")
+@pytest.mark.parametrize("mode", ["standard", "isolated"])
+def test_srt_reviewer_runner(tmp_path, monkeypatch, mode):
+    import json
+    from pathlib import Path
+    from blast.agents.roles import role_env
+
+    home = (tmp_path / "board").resolve()
+    repo = (tmp_path / "repo").resolve()
+    repo.mkdir()
+    engine = bound_engine(home, embedder=FakeEmbedder())
+    add_root(home, TEST_PROJECT, str(repo))
+    tid = "t44"
+    engine.declare_task(tid, title="Review", auto=True)
+    engine.add_items(tid, [Item("work", "Review", REVIEWER)], roles=engine.fleet().role_traits(), author="human")
+    (home / "sandbox.json").write_text(json.dumps({"blast_home": {"default": mode}}))
+    engine.refs_dir(tid).mkdir(exist_ok=True)
+    (engine.refs_dir(tid) / "plan.md").write_text("fixture")
+    monkeypatch.setenv("BLAST_SRT", os.environ["BLAST_TEST_SRT"])
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]))
+    script = """
+import io, os
+from pathlib import Path
+from blast.cli import main
+from blast.harness.hooks import hook_stop
+assert Path.cwd() == Path(os.environ["BLAST_SCRATCH"])
+assert hook_stop("reviewer", io.StringIO("{}"))
+assert main(["bb", "refs", "plan.md"]) == 0
+assert main(["bb", "report", "--summary", "Reviewed", "--field", "verdict=pass"]) == 0
+assert not hook_stop("reviewer", io.StringIO("{}"))
+print('{"type":"turn.completed","usage":{}}')
+"""
+    codex = tmp_path / "codex"
+    codex.write_text(f"#!{sys.executable}\nimport sys\nassert sys.argv[1:] == ['exec', '-s', 'danger-full-access']\n" + script)
+    codex.chmod(0o700)
+    scratch = []
+
+    def command(ctx):
+        scratch.append(ctx.scratch)
+        return [str(codex), "exec", "-s", "workspace-write"]
+
+    spec = RoleSpec(REVIEWER, "codex-reviewer", command, env=role_env, model="codex", timeout=30)
+    assignment = RunAssignment(tid, str(repo), {"kind": "assigned"}, item="work", model="codex")
+    result = agent_runner.run(home, TEST_PROJECT, assignment, spec)
+    assert result["ok"], result.get("result")
+    assert not scratch[0].exists()
+    entries = _state(engine, tid)["entries"]
+    assert any(e["action"] == "REPORT" for e in entries)
+    assert last_session(entries, REVIEWER, str(repo)) is None
+
+
+def test_gateway_blocked_and_stop_hook(engine, monkeypatch):
+    import io
+    from blast.agents.gateway import run_gateway
+    from blast.cli import main
+    from blast.core.sandbox import SandboxPolicy
+    from blast.harness.hooks import hook_stop
+
+    tid = _item_task(engine)
+    policy = SandboxPolicy.for_role(engine.fleet().roles[EXPLORER]).snapshot()
+    sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=policy), timeout=60,
+                           item="work", author="fixture")["id"]
+    with run_gateway(engine, tid, sid) as env:
+        for key, value in dict(env, BLAST_PROJECT=TEST_PROJECT, BLAST_TASK=tid,
+                               BLAST_ITEM="work", BLAST_RUN_ID=sid).items():
+            monkeypatch.setenv(key, value)
+        assert hook_stop(EXPLORER, io.StringIO("{}"))
+        assert not hook_stop(EXPLORER, io.StringIO('{"stop_hook_active":true}'))
+        assert main(["bb", "report", "--blocked", "Missing evidence", "--summary", "Done"]) == 3
+        assert main(["bb", "report", "--blocked", "Missing evidence"]) == 0
+        assert not hook_stop(EXPLORER, io.StringIO("{}"))
+        assert main(["bb", "report", "--blocked", "Duplicate"]) == 3
+    assert _state(engine, tid)["entries"][-1]["action"] == "BLOCKED"

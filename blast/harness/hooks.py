@@ -111,16 +111,21 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
     if not task:
         return None
     try:
-        eng = BlastEngine(root_dir=env.get("BLAST_HOME"), project=env.get("BLAST_PROJECT"))
-        try:
-            t = eng.get_blackboard_state(task)  # only this task's board
-        except KeyError:
-            return None
         item = env.get("BLAST_ITEM")
-        if in_comment_turn(env):  # a comment turn answers in its final message and owes the board nothing
+        if not item or in_comment_turn(env):
             return None
-        fleet = eng.fleet()
-        owed = item_owed(t, task, item, roles=fleet.role_traits(), templates=fleet.templates()) if item else None
+        from ..agents.gateway import SOCKET, TOKEN, call_gateway
+        if SOCKET in env or TOKEN in env:
+            owed = call_gateway(env, dict(op="hook_stop", project=env["BLAST_PROJECT"],
+                                          task=task, item=item, run=env["BLAST_RUN_ID"]))
+        else:
+            eng = BlastEngine(root_dir=env.get("BLAST_HOME"), project=env.get("BLAST_PROJECT"))
+            try:
+                t = eng.get_blackboard_state(task)
+            except KeyError:
+                return None
+            fleet = eng.fleet()
+            owed = item_owed(t, task, item, roles=fleet.role_traits(), templates=fleet.templates())
         if not owed:
             return None
         return json.dumps({"decision": "block",

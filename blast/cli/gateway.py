@@ -28,14 +28,14 @@ def forward(args):
             req.update(op="ref", ref=args.ref, reason=args.reason)
         elif args.cmd == "report":
             allowed = {"home", "project", "project_sub", "group", "cmd", "json", "fn", "task",
-                       "item", "summary", "point", "form", "field", "form_json"}
+                       "item", "blocked", "summary", "point", "form", "field", "form_json"}
             for key, value in vars(args).items():
                 if key not in allowed and value is not None and value is not False:
                     raise ValueError(f"unsupported gateway report option --{key}")
             if args.form not in (None, "-"):
                 raise ValueError("use --form -")
             req.update(op="report", task=args.task or req["task"], item=args.item or req["item"],
-                       summary=_text(args.summary), points=args.point, form=_form_arg(args),
+                       blocked=_text(args.blocked), summary=_text(args.summary), points=args.point, form=_form_arg(args),
                        document=_read_stdin() if args.form else None, fields=args.field)
         else:
             raise ValueError("only bb refs, task file ref and report are supported")
@@ -45,7 +45,8 @@ def forward(args):
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
     elif args.cmd == "report":
-        print(f"recorded {result['id']} REPORT")
+        action = "BLOCKED" if args.blocked is not None else "REPORT"
+        print(f"recorded {result['id']} {action}")
     elif isinstance(result, list):
         print(format_refs(req["task"], result))
     else:

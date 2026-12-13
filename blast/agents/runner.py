@@ -23,11 +23,13 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
+from . import isolation
 from ..core import BlastEngine, config, report_commit
 from ..core.home_policy import home_policy
 from ..core.items import COMMENT, ItemRejected, start_sources
@@ -79,6 +81,7 @@ class RunContext:
     effort: Optional[str] = None
     run_id: Optional[str] = None  # this run's AGENT_STARTED id (``BLAST_RUN_ID``)
     skill_dirs: Tuple[str, ...] = ()  # the role's skill directories (``RoleDef.skill_dirs``)
+    scratch: Optional[Path] = None
 
 
 @dataclass(frozen=True)
@@ -296,7 +299,7 @@ def _save_prompt(eng: BlastEngine, task: str, item: Optional[str], role: str, en
 
 
 def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Popen],
-           cmd: Optional[List[str]] = None) -> subprocess.Popen:
+           cmd: Optional[List[str]] = None, isolated=None) -> subprocess.Popen:
     """Start the run's process: in its runtime's cwd (Codex: the scratch run dir) with the
     environment the runtime needs (Codex: its own CODEX_HOME), stdin closed."""
     try:
@@ -305,7 +308,8 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         if ctx.run_id:  # binds the process's board writes to this run (BlastEngine._check_run)
             env[RUN_ID_ENV] = ctx.run_id
         built = spec.command(ctx) if cmd is None else cmd
-        return popen(captured(built, env), cwd=rt.spawn_cwd(ctx), env=env, stdin=subprocess.DEVNULL,
+        command = isolation.wrap(ctx, isolated, built, env) if isolated else captured(built, env)
+        return popen(command, cwd=rt.spawn_cwd(ctx), env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     except Exception as e:
         raise SpawnFailed(str(e)) from e
@@ -331,7 +335,8 @@ def run(home: Path, project: str, assignment: RunAssignment, spec: RoleSpec, **k
             if held:
                 return {"project": project, "task": assignment.task, "role": spec.name,
                         "ran": False, "skipped": held}
-        return _run(home, project, assignment, spec, _tok=tok, **kw)
+        with ExitStack() as resources:
+            return _run(home, project, assignment, spec, resources=resources, _tok=tok, **kw)
     finally:
         _untrack(tok)
         lock.__exit__(None, None, None)
@@ -346,6 +351,7 @@ def _run(
     popen: Callable[..., subprocess.Popen] = subprocess.Popen,
     live: Optional[LiveRuns] = None,
     validate: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    resources: ExitStack,
     _tok: int = 0,
 ) -> Dict[str, Any]:
     """Execute scheduler-approved work and record the process lifecycle.
@@ -438,11 +444,26 @@ def _run(
             box.update(ctx=ctx, spawn_error=SpawnFailed(f"invalid sandbox.json: {exc}"))
             return fields
         fields["sandbox_policy"] = replace(policy, blast_home=access).snapshot()
+        isolated = None
         if access.mode != "trusted":
-            box.update(ctx=ctx, spawn_error=SpawnFailed(
-                f"BLAST_HOME mode {access.mode!r} requires isolation and a board gateway; "
-                f"{rt.name} cannot enforce this policy. No process started."))
-            return fields
+            if (rt.name != "codex" or policy.profile != "reviewer" or policy.workspace_write
+                    or not ctx.item or comment or turn or yielded or handoff):
+                box.update(ctx=ctx, spawn_error=SpawnFailed(
+                    f"{rt.name} cannot enforce {access.mode} for this role or continuation"))
+                return fields
+            # Scratch and session data expire together. Never resume a trusted session here.
+            ctx.resume = False
+            fields.update(resumed=False,
+                          sandbox_policy=replace(policy, blast_home=access,
+                                                 board_ops=("refs", "ref", "report"), memory_ops=(),
+                                                 network_allowlist=isolation.CODEX_DOMAINS).snapshot())
+            if resume:
+                ctx.session_id = fields["session_id"] = str(uuid.uuid4())
+            try:
+                isolated = isolation.prepare(resources, eng, ctx, access)
+            except (OSError, ValueError) as exc:
+                box.update(ctx=ctx, spawn_error=SpawnFailed(str(exc)))
+                return fields
         if base:  # the tree before the process started, taken by the runner (never by the agent)
             fields["base_tree"] = base
             if t.get("worktree") and role_def.writes and not comment:
@@ -475,7 +496,7 @@ def _run(
                 log.exception("run: progress offset probe failed; progress notes disabled for this run")
         try:
             cmd = spec.command(ctx)
-            proc = _spawn(ctx, spec, popen, cmd=cmd)
+            proc = _spawn(ctx, spec, popen, cmd=cmd, isolated=isolated)
         except Exception as exc:
             fields["pid"] = None
             box.update(ctx=ctx, spawn_error=exc if isinstance(exc, SpawnFailed) else SpawnFailed(str(exc)))
