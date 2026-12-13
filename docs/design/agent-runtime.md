@@ -72,6 +72,16 @@ recovery and orphan reconciliation before replacing proxycost. Retain the old
 reader for historical audit and replay. Switch defaults independently and
 keep a capture rollback path until differences are documented and accepted.
 
+### Usage records
+
+[usage.py](../../blast/agents/usage.py) reads native `usage.observed` and proxy
+`exchange.captured` records of a session and counts each model reply once, by its
+native event id. Proxy records written before `message_id` cannot be matched;
+where native records share their window, only the side with more tokens counts.
+Cost recovery for live, killed and orphaned runs reads through it. The runner
+does not publish native records yet: the integration step calls
+`usage.publish`, and passes `usage.last_total` as the Codex `baseline`.
+
 ## Restricted Reviewer contract
 
 - Only fresh read-only Codex Reviewer items qualify. Reject unsupported

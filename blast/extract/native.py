@@ -182,12 +182,12 @@ class _Adapter:
     # -- usage ----------------------------------------------------------------------------
 
     def _observe(self, event_id: str, model: Optional[str], counts: Dict[str, Optional[int]],
-                 estimated: bool) -> None:
+                 estimated: bool, at: Optional[float] = None, **extra: Any) -> None:
         old = self._usage.get(event_id, {})
         merged = {k: counts.get(k) if counts.get(k) is not None else old.get(k) for k in TOKEN_FIELDS}
         self._usage[event_id] = {
             "event_id": event_id, "run_id": self.identity.run_id, "session_id": self.session_id,
-            "model": model or old.get("model"), "at": old.get("at") or self.clock(), **merged,
+            "model": model or old.get("model"), "at": old.get("at") or (self.clock() if at is None else at), **merged, **extra,
             "missing": [k for k in TOKEN_FIELDS if merged[k] is None], "estimated": estimated}
 
     def usage(self) -> List[Dict[str, Any]]:
@@ -263,7 +263,7 @@ class _ClaudeMessages(_Adapter):
             old = self._usage.get(message_id)
             # until a stop reason arrives the output count is the one the reply started with
             self._observe(message_id, model, {k: _count(usage.get(k)) for k in TOKEN_FIELDS},
-                          estimated=not stop and (old is None or old["estimated"]))
+                          estimated=not stop and (old is None or old["estimated"]), at=at)
         turn = self._current.get(key) or self._orphan(key, start)
         if turn is None:
             return
@@ -427,13 +427,15 @@ class CodexStream(_Adapter):
         if previous == now:
             return  # the same snapshot again
         delta = {k: now[k] - (previous or {}).get(k, 0) for k in now}
+        unbaselined = self._unknown_baseline
         estimated = reset or self._unknown_baseline
         self.total, self._unknown_baseline = now, False
         self._snapshots += 1  # counts alone can repeat (after a restart), and an id must not overwrite
         self._observe(f"{self.identity.run_id}:{turn.turn_id}:{self._snapshots}", None, {
             "input_tokens": max(0, delta["input_tokens"] - delta["cached_input_tokens"]),
             "cache_read_input_tokens": delta["cached_input_tokens"],
-            "output_tokens": delta["output_tokens"]}, estimated)
+            "output_tokens": delta["output_tokens"]}, estimated,
+            total=now, **({"unbaselined": True} if unbaselined else {}))
 
 
 __all__ = ["EXTRACTOR", "ClaudeStream", "ClaudeTranscript", "CodexStream", "Identity", "TOKEN_FIELDS"]

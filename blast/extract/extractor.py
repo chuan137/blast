@@ -8,7 +8,7 @@
 Events it publishes on its channel (default ``extract``):
 
     session.started   {session_id, run_id, agent, cwd, project, proxy, task?, item?}
-    exchange.captured {session_id, run_id, provider, model, path, status, stop_reason, tools, usage, seconds,
+    exchange.captured {session_id, run_id, provider, model, message_id, path, status, stop_reason, tools, usage, seconds,
                        kind: main | side_call | stale | no_tools}; a possible side call's is
                        published once the next request shows what it was
     turn.extracted    a ``Turn`` (see turns.py) + {project, cwd, agent, run_id, task?, item?, extractor="turns"}: the pipeline's input;
@@ -196,6 +196,7 @@ class Extractor:
         ended = ended or time.time()
         exchange = {
             "session_id": session_id, "run_id": self.session_id, "provider": provider, "model": reply.model or body.get("model"),
+            "message_id": reply.message_id,
             "path": path, "status": status, "stop_reason": reply.stop_reason, "has_tools": has_tools,
             "tools": [t.name for t in reply.tool_uses], "usage": reply.usage, "error": reply.error,
             "seconds": round(ended - started, 3) if started else None,
