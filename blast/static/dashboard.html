@@ -542,7 +542,7 @@
     .th-copy:hover { color: var(--text-main); }
     /* the floating actions (Slack's message toolbar): copy session, open the thread, open the diff */
     .msg-tools { position: absolute; top: -26px; right: 8px; z-index: 2; display: none; gap: 2px; padding: 2px; border: 1px solid var(--border-medium); border-radius: 8px; background: var(--bg-surface); box-shadow: 0 2px 6px rgba(0, 0, 0, .06); }
-    .msg:hover > .msg-tools, .msg-tools:focus-within { display: flex; }
+    .msg:hover > .msg-tools, .msg-tools:has(:focus-visible) { display: flex; }
     .msg-tools button { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 7px; border-radius: 6px; font-size: var(--fs-meta); color: var(--text-sub); }
     .msg-tools button:hover { background: var(--bg-elevated); color: var(--text-main); }
     .msg-tools svg, .msg-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

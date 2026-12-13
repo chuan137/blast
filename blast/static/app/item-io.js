@@ -26,11 +26,15 @@ export function InputPrompt({ io, done, foldKey, density = 'full' }) {
   </div>`;
 }
 
+// Run settings that every step carries (the fleet's shared `lang`): noise on a timeline card, so only
+// the full view (the item inspector) lists them.
+const CARD_HIDDEN_INPUTS = new Set(['lang']);
+
 export function InputForm({ io, ctx, density = 'full' }) {
   if (!io) return null;
-  const rows = formRows(io.inputForm), refs = io.refs;
-  if (!rows.length && !refs.length) return null;
   const compact = density === 'compact';
+  const rows = formRows(io.inputForm).filter(({ f }) => !compact || !CARD_HIDDEN_INPUTS.has(f.name)), refs = io.refs;
+  if (!rows.length && !refs.length) return null;
   return html`<div class=${cx('io-input', compact && 'is-compact')}>
     ${rows.map(({ f, value }) => html`<div key=${f.name} class="th-card-kv" data-input=${f.name}>
       <span class="th-card-k">${f.label || f.name}</span>
