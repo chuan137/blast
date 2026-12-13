@@ -3,8 +3,9 @@
 
 Only the hook's own session is read: its transcript and its subagents' files, under the approved
 transcript root. A turn is published once the next prompt follows it (a Stop hook can make the agent
-go on), the last one at SessionEnd. The state file keeps read offsets and published turn ids, never
-text: each call reads again from the first turn not yet published.
+go on), the last one at SessionEnd. The state file keeps read offsets and every published turn id, never
+text: each call reads again from the first turn not yet published. An id is noted as pending before its
+publish, so a call that died in between asks the bus whether the turn arrived.
 """
 from __future__ import annotations
 
@@ -25,7 +26,6 @@ log = logging.getLogger("blast.extract.interactive")
 NO_CAPTURE_ENV = "BLAST_NO_CAPTURE"  # the same switch scheduled runs honour (blast.agents.runner)
 LINE_LIMIT = 8 << 20
 HEAD_BYTES = 256
-MAX_PUBLISHED = 5000  # turn ids remembered per session
 
 
 def transcript_root(env: Mapping[str, str]) -> Path:
@@ -42,8 +42,8 @@ def session_files(path: str, session_id: str, root: Path) -> List[Path]:
     main = Path(path).resolve()
     if main.name != f"{session_id}.jsonl" or not approved(main):
         return []
-    return [main, *(p.resolve() for p in sorted((main.with_suffix("") / "subagents").glob("agent-*.jsonl"))
-                    if approved(p))]
+    own = main.with_suffix("") / "subagents"  # not resolved: a link out of this session's directory fails
+    return [main, *(p for p in sorted(own.glob("agent-*.jsonl")) if approved(p) and p.resolve().parent == own)]
 
 
 def _lines(path: Path, offset: int) -> Iterator[Tuple[int, int, bytes]]:
@@ -76,6 +76,17 @@ def _resume_at(path: Path, mark: Dict[str, Any]) -> int:
     return offset
 
 
+def _save(path: Path, state: Dict[str, Any]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _on_bus(bus: Bus) -> set:
+    events, _ = bus.read(CHANNEL, types=["turn.extracted"])
+    return {e.data.get("turn_id") for e in events if e.data.get("extractor") == EXTRACTOR}
+
+
 def collect(hook: Mapping[str, Any], *, bus: Bus, state_dir: Path, project: str = "",
             env: Optional[Mapping[str, str]] = None) -> int:
     """Publish the finished turns of the session a hook names; returns how many were published."""
@@ -100,8 +111,15 @@ def collect(hook: Mapping[str, Any], *, bus: Bus, state_dir: Path, project: str 
             state = json.loads(state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             state = {}
-        marks, published = state.get("files") or {}, list(state.get("published") or [])
-        done = set(published)
+        marks, done = state.get("files") or {}, set(state.get("published") or [])
+        pending = set(state.get("pending") or [])  # a publish was started and not recorded as done
+
+        def save() -> None:
+            _save(state_path, {"files": marks, "published": sorted(done), "pending": sorted(pending)})
+
+        if pending:  # the bus says which of them arrived
+            done |= pending & _on_bus(bus)
+            pending.clear()
         sent = 0
         for file in files:
             offset = _resume_at(file, marks.get(file.name) or {})
@@ -116,20 +134,20 @@ def collect(hook: Mapping[str, Any], *, bus: Bus, state_dir: Path, project: str 
                 if not (final or adapter.closed(tid)):
                     waiting.append(starts[tid])
                     continue
+                pending.add(tid)
+                save()  # before publishing: a run that dies next leaves a record to check against the bus
                 try:
                     bus.publish(CHANNEL, "turn.extracted", turn, source=EXTRACTOR)
                 except Exception as e:  # noqa: BLE001 - read it again next time
                     log.warning("interactive capture: cannot publish %s: %s", tid, e)
                     waiting.append(starts[tid])
                     continue
+                pending.discard(tid)
                 done.add(tid)
-                published.append(tid)
                 sent += 1
             offset = min([end, *waiting])
             marks[file.name] = {"offset": offset, "inode": file.stat().st_ino, "head": _head(file, offset)}
-        tmp = state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"files": marks, "published": published[-MAX_PUBLISHED:]}), encoding="utf-8")
-        os.replace(tmp, state_path)
+        save()
     return sent
 
 

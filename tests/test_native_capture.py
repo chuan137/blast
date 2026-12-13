@@ -156,6 +156,13 @@ def test_codex_interrupted_and_failed():
     assert turn["incomplete"] and "[API ERROR] no capacity" in turn["transcript"]
 
 
+def test_codex_usage_keeps_every_delta():
+    totals = [(100, 40, 7), (100, 50, 7), (20, 0, 1), (100, 40, 7)]  # cache only, restart, a value seen before
+    usage = codex(CODEX[:2] + [done(*t) for t in totals]).usage()
+    assert [(u["input_tokens"], u["cache_read_input_tokens"], u["output_tokens"]) for u in usage] == [
+        (60, 40, 7), (0, 10, 0), (20, 0, 1), (40, 40, 6)]
+
+
 # -- interactive ----------------------------------------------------------------------
 
 def typed(uid, text, **kw):
@@ -253,6 +260,63 @@ def test_interactive_reads_only_the_approved_session(session, tmp_path):
         assert run("SessionEnd", transcript_path=str(bad)) == 0
     assert run("SessionEnd", session_id="../s-1") == 0
     assert published() == []
+
+
+def test_interactive_never_reads_another_sessions_subagents(session):
+    path, write, run, published = session
+    write(typed("p1", "mine"), answer("a1", "x"))
+    records = "".join(json.dumps(r) + "\n" for r in [
+        typed("q1", "theirs", isSidechain=True), answer("b1", "y", isSidechain=True)])
+    theirs = path.with_name("s-2") / "subagents"
+    theirs.mkdir(parents=True)
+    (theirs / "agent-y.jsonl").write_text(records)
+    mine = path.with_suffix("") / "subagents"
+    mine.mkdir(parents=True)
+    (mine / "agent-file.jsonl").symlink_to(theirs / "agent-y.jsonl")
+    assert run("SessionEnd") == 1
+    (mine / "agent-file.jsonl").unlink()
+    mine.rmdir()
+    mine.symlink_to(theirs, target_is_directory=True)
+    assert run("SessionEnd") == 0
+    assert [t["user"] for t in published()] == ["mine"]
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+def test_interactive_retry_after_dying_around_publish(session, monkeypatch, arrived):
+    path, write, run, published = session
+    write(typed("p1", "one"), answer("a1", "x"), typed("p2", "two"), answer("a2", "y"))
+    publish = LocalBus.publish
+
+    class Died(BaseException):
+        pass
+
+    def dies(self, channel, type, data=None, source=None):
+        if data["user"] != "two":
+            return publish(self, channel, type, data, source=source)
+        if arrived:
+            publish(self, channel, type, data, source=source)
+        raise Died
+
+    monkeypatch.setattr(LocalBus, "publish", dies)
+    with pytest.raises(Died):
+        run("SessionEnd")
+    monkeypatch.setattr(LocalBus, "publish", publish)
+    assert run("SessionEnd") == (0 if arrived else 1)
+    assert [t["user"] for t in published()] == ["one", "two"]
+
+
+def test_interactive_rotation_of_a_long_session_does_not_republish(session, monkeypatch):
+    path, write, run, published = session
+    save, last = interactive._save, []
+    monkeypatch.setattr(interactive, "_save", lambda *a: last.append(a))  # one write, not one per turn
+    records = [r for i in range(5100) for r in (typed(f"p{i}", f"turn {i}"), answer(f"a{i}", "x"))]
+    write(*records)
+    assert run("SessionEnd") == 5100
+    save(*last[-1])
+    monkeypatch.setattr(interactive, "_save", save)
+    path.rename(path.with_suffix(".old"))
+    write(*records, mode="w")
+    assert run("SessionEnd") == 0
 
 
 def test_interactive_honours_no_capture(tmp_path):

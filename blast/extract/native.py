@@ -354,6 +354,7 @@ class CodexStream(_Adapter):
         self.total = dict(baseline) if baseline is not None else None  # the latest cumulative snapshot
         self._unknown_baseline = resumed and baseline is None
         self._items: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        self._snapshots = 0
 
     def _turn(self) -> _Turn:
         turn = self._current.get(MAIN)
@@ -428,7 +429,8 @@ class CodexStream(_Adapter):
         delta = {k: now[k] - (previous or {}).get(k, 0) for k in now}
         estimated = reset or self._unknown_baseline
         self.total, self._unknown_baseline = now, False
-        self._observe(f"{self.identity.run_id}:{turn.turn_id}:{now['input_tokens']}:{now['output_tokens']}", None, {
+        self._snapshots += 1  # counts alone can repeat (after a restart), and an id must not overwrite
+        self._observe(f"{self.identity.run_id}:{turn.turn_id}:{self._snapshots}", None, {
             "input_tokens": max(0, delta["input_tokens"] - delta["cached_input_tokens"]),
             "cache_read_input_tokens": delta["cached_input_tokens"],
             "output_tokens": delta["output_tokens"]}, estimated)
