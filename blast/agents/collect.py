@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
 from ..bus import BUS_URL_ENV, Bus, LocalBus, open_bus
+from ..extract.interactive import COLLECTOR
 from ..extract.native import EXTRACTOR, ClaudeStream, CodexStream, Identity
 from . import usage as ledger
 
@@ -27,7 +28,6 @@ NO_CAPTURE_ENV = "BLAST_NO_CAPTURE"  # set to 1 (or true/yes): no LTM extraction
 # Set in a natively collected child, so that a ``blast hook capture`` in its settings stays quiet.
 COLLECTED_ENV = "BLAST_COLLECTED"
 PROXY, NATIVE, OFF = "proxy", "native", "off"
-COLLECTOR = "runner"  # marks the turns that are their run's only copy: the pipeline gates them
 
 
 def mode(env: Mapping[str, str]) -> str:

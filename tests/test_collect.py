@@ -166,12 +166,13 @@ def test_configured_hook_publishes_only_under_the_proxy(tmp_path, engine, projec
     assert len(hooked) == published
 
 
-@pytest.mark.parametrize("first,unpublished,hooked", [
-    ("native", False, ["prompt 2"]),
-    ("native", True, ["prompt 1", "prompt 2"]),  # nothing reached the bus: the hook's copy is the only one
-    ("off", False, ["prompt 2"])])
+@pytest.mark.parametrize("first,unpublished,hooked,read", [
+    ("native", False, ["prompt 2"], ["fix it"]),
+    # nothing reached the bus: the hook's copy is the only one, and the pipeline must read it
+    ("native", True, ["prompt 1", "prompt 2"], ["prompt 1"]),
+    ("off", False, ["prompt 2"], [])])
 def test_resume_after_rollback_sends_through_the_hook_what_was_not_published(
-        tmp_path, engine, project_root, monkeypatch, first, unpublished, hooked):
+        tmp_path, engine, project_root, monkeypatch, first, unpublished, hooked, read):
     """One Claude session: a run that silences the hook, then a proxy run resuming its transcript."""
     config = tmp_path / "claude"
     transcript = config / "projects" / "x" / "s-1.jsonl"
@@ -200,8 +201,9 @@ def test_resume_after_rollback_sends_through_the_hook_what_was_not_published(
         cmd, _ = agent(tmp_path, *([reply] if n == 1 and first == "native" else []), RESULT, then=turn(n))
         assert execute(engine, project_root, cmd, {**env, "CLAUDE_CONFIG_DIR": str(config)}, task=f"t{n}")["ok"]
     turns = events(engine, "turn.extracted")
-    assert [t["user"] for t in turns if t.get("collector") != "runner"] == hooked
-    assert len([t for t in turns if t.get("collector") == "runner"]) == (first == "native" and not unpublished)
+    assert [t["user"] for t in turns if t["user"] != "fix it"] == hooked
+    pipe = Pipeline(None, None, None, None)
+    assert [t["user"] for t in turns if pipe.wants(t)] == read
 
 
 def test_first_off_run_that_times_out_is_not_sent_after_a_rollback(tmp_path, engine, project_root):

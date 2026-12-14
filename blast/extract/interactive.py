@@ -9,7 +9,8 @@ publish, so a call that died in between asks the bus whether the turn arrived.
 
 A scheduled run that silences the hook (``BLAST_CAPTURE=native|off``) leaves its turns unread; the runner
 then lists as published (``mark_collected``) the ones a later resume of the session must not send: all of
-an ``off`` run's, and of a ``native`` run's those it did publish itself.
+an ``off`` run's, and of a ``native`` run's those it did publish itself. The rest of a ``native`` run's are
+owed: when the hook sends one it marks it as the runner's (``collector``), so the pipeline reads it.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ log = logging.getLogger("blast.extract.interactive")
 
 NO_CAPTURE_ENV = "BLAST_NO_CAPTURE"  # the same switch scheduled runs honour (blast.agents.runner)
 STATE_DIR = "capture"  # in the blast home
+COLLECTOR = "runner"  # marks the turns that are their scheduled run's only copy: the pipeline reads them
 LINE_LIMIT = 8 << 20
 HEAD_BYTES = 256
 
@@ -68,19 +70,27 @@ def transcript_sizes(session_id: str, env: Mapping[str, str]) -> Dict[str, int]:
 def mark_collected(session_id: str, *, state_dir: Path, env: Mapping[str, str],
                    since: Mapping[str, int], messages: Optional[set] = None) -> None:
     """List the turns that begin past ``since`` as published, without publishing them. With
-    ``messages`` (reply ids), only the turns holding one of them. Other turns, and earlier ones the
-    hook has not sent yet, stay its to send."""
+    ``messages`` (reply ids: a native run's published ones), only the turns holding one of them; the
+    others are owed. Those, and earlier turns the hook has not sent yet, stay its to send."""
     ids: set = set()
+    owed: set = set()
     for file in _find(session_id, env):
         adapter = ClaudeTranscript(Identity(run_id=session_id))
         for start, _, line in _lines(file, since.get(str(file), 0)):
             adapter.feed_at(line.decode("utf-8", "replace"), start)
-        ids |= {tid for tid, held in adapter.message_ids().items() if messages is None or held & messages}
-    if not ids:
+        held = adapter.message_ids()
+        for turn in adapter.turns():
+            tid = turn["turn_id"]
+            if messages is None or held[tid] & messages:
+                ids.add(tid)
+            elif turn["transcript"] or turn["tools"]:  # what the runner would have published
+                owed.add(tid)
+    if not ids and not owed:
         return
     with _state(state_dir, session_id) as state_path:
         state = _load(state_path)
-        _save(state_path, {**state, "published": sorted(ids | set(state.get("published") or []))})
+        _save(state_path, {**state, "published": sorted(ids | set(state.get("published") or [])),
+                           "owed": sorted(owed | set(state.get("owed") or []))})
 
 
 def _lines(path: Path, offset: int) -> Iterator[Tuple[int, int, bytes]]:
@@ -162,9 +172,11 @@ def collect(hook: Mapping[str, Any], *, bus: Bus, state_dir: Path, project: str 
         state = _load(state_path)
         marks, done = state.get("files") or {}, set(state.get("published") or [])
         pending = set(state.get("pending") or [])  # a publish was started and not recorded as done
+        owed = set(state.get("owed") or [])
 
         def save() -> None:
-            _save(state_path, {"files": marks, "published": sorted(done), "pending": sorted(pending)})
+            _save(state_path, {"files": marks, "published": sorted(done), "pending": sorted(pending),
+                               "owed": sorted(owed - done)})
 
         if pending:  # the bus says which of them arrived
             done |= pending & _on_bus(bus)
@@ -183,6 +195,8 @@ def collect(hook: Mapping[str, Any], *, bus: Bus, state_dir: Path, project: str 
                 if not (final or adapter.closed(tid)):
                     waiting.append(starts[tid])
                     continue
+                if tid in owed:  # the run's only copy: no proxy captured it
+                    turn = {**turn, "collector": COLLECTOR}
                 pending.add(tid)
                 save()  # before publishing: a run that dies next leaves a record to check against the bus
                 try:
