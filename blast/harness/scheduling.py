@@ -17,7 +17,7 @@ BILLING_BACKOFF_INITIAL = 300.0
 BILLING_BACKOFF_MAX = 900.0
 RESET_BUFFER = 60.0  # added to a hinted reset time
 RESET_SKEW_GRACE = 600.0  # a reset this far in the past means "now", not "tomorrow"
-RESET_MAX_DELAY = 8 * 86400.0  # longer hints are not believed
+RESET_MAX_DELAY = 31 * 86400.0  # longer hints are treated as misreadings
 
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _RESETS = re.compile(
@@ -75,6 +75,21 @@ class Slots:
             return {key: (lease.role, lease.cwd) for key, lease in self._leases.items()}
 
 
+def _dated(clock: datetime, month: int, day: int, now: datetime) -> datetime:
+    """The next ``month``/``day`` at ``clock``'s time, or one that has only just passed.
+
+    The message states no year. Raises ValueError when no nearby year has that date.
+    """
+    for year in (clock.year - 1, clock.year, clock.year + 1):
+        try:
+            target = clock.replace(year=year, month=month, day=day)
+        except ValueError:  # Feb 29 outside a leap year
+            continue
+        if now.timestamp() - target.timestamp() <= RESET_SKEW_GRACE:
+            return target
+    raise ValueError("no such date")
+
+
 def _clock_delay(match: "re.Match[str]", now: datetime) -> Optional[float]:
     hour, minute = int(match["hour"]), int(match["minute"] or 0)
     half = (match["half"] or "").lower()
@@ -89,15 +104,13 @@ def _clock_delay(match: "re.Match[str]", now: datetime) -> Optional[float]:
         target = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if match["month"]:
             month = _MONTHS.index(match["month"].lower()) + 1
-            target = target.replace(month=month, day=int(match["day"]))
-            if (local - target).days > 180:  # "Jan 2" read on Dec 31
-                target = target.replace(year=target.year + 1)
+            target = _dated(target, month, int(match["day"]), now)
     except (KeyError, ValueError, OSError):  # unknown zone, or no such time or date
         return None
     # Subtract timestamps: same-zone datetime arithmetic ignores DST changes.
     delay = target.timestamp() - now.timestamp()
     if match["month"]:
-        return delay if delay >= 0 else None
+        return delay  # negative when just passed: only the rest of the buffer is left
     for days in (-1, 0):  # yesterday's covers a reset just before midnight
         passed = now.timestamp() - (target + timedelta(days=days)).timestamp()
         if 0 <= passed <= RESET_SKEW_GRACE:
@@ -106,7 +119,10 @@ def _clock_delay(match: "re.Match[str]", now: datetime) -> Optional[float]:
 
 
 def reset_delay(text: Optional[str], now: datetime) -> Optional[float]:
-    """Seconds from ``now`` (tz-aware) to the reset an error message names, or None."""
+    """Seconds from ``now`` (tz-aware) to the reset an error message names, or None.
+
+    Negative for a dated reset that passed within ``RESET_SKEW_GRACE``.
+    """
     text = text or ""
     delay = None
     clock = _RESETS.search(text)
@@ -148,7 +164,7 @@ class Throttle:
                     delay = self.next_delay
                     self.next_delay = min(delay * 2, self.maximum)
                 else:
-                    delay = reset_after + RESET_BUFFER
+                    delay = max(0.0, reset_after + RESET_BUFFER)
                 if self.until > now + delay:
                     return self.until - now
                 self.until = now + delay
