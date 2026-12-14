@@ -101,7 +101,7 @@ Replace ad-hoc `< 50` memory dumping with one shared helper `engine.relevant_mem
 
 **[DONE]**
 
-The planner's `work["changed"]` contains deduplicated item keys with REPORT or BLOCKED entries since the start of its last successful non-comment run. A resumed reply selects the matching items and emits `<changed_items>` when there are changes. `decision_materials` can also supply report bodies and refs. See `item_work` and `_director_reply_prompt` in `blast/agents/prompting.py`.
+The planner's `work["changed"]` contains deduplicated item keys with REPORT or BLOCKED entries since the start of its last successful non-comment run. A resumed reply selects the matching items and emits `<changed_items>` when there are changes. The `<materials>` list (`blast/agents/manifest.py`) points at their report files. See `item_work` and `_director_reply_prompt` in `blast/agents/prompting.py`.
 
 ## 4. Scenarios & `N = 0` Walkthroughs
 

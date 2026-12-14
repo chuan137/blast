@@ -944,10 +944,8 @@ class Scheduler:
             spec = self._specs_for(project, task).get(spec.name)
             if spec is None:
                 return Refusal("error", f"role {item.role!r} has no runner in the task's pinned fleet")
-            eng_ = BlastEngine(str(self.home), project=project)
             work = item_work(item, state, form_defaults=project_form_defaults(self.home, project),
-                             templates=fleet.templates(), task_id=task,
-                             read_ref=lambda ref: eng_.resolve_ref_path(ref).read_text(encoding="utf-8"))
+                             templates=fleet.templates())
             assignment = RunAssignment(task=task, cwd=cwd, work=work, item=item.key,
                                        model=((state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)), effort=settings.efforts.get(spec.name),
                                        fleet_digest=digest, prompt_hash=role_def.prompt_hash,

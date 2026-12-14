@@ -263,6 +263,11 @@ def test_both_sides_resume_their_own_session_through_the_runner(tmp_path, repo):
     assert seen[2][2] == seen[0][2] and seen[3][2] == seen[1][2]
     assert "<handoff_return>" in seen[2][3] and '"findings": "bug"' in seen[2][3]
     assert "<handoff_return>" in seen[3][3] and "reported again" in seen[3][3]
+    # the second review lists what changed since the tree its first review was started on
+    assert "cumulative diff" not in seen[1][3]
+    assert "- cumulative diff | since your last review | 1 files, +1/-1" in seen[3][3]
+    increment = e.resolve_ref_path("refs/t1/impl_review.incr.diff").read_text()
+    assert "-1\n+2\n" in increment
     assert third["work"]["handoff"] == ["impl/review"] and fourth["work"]["handoff"] == ["impl"]
     assert item_state(t(e), "impl") == "done" and fit(e, "impl")["attempts"] == 1
     assert Replay().feed(t(e)["entries"]).items == fold(t(e)["entries"] + t(e)["patches"])

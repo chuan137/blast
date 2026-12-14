@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from functools import partial
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -147,14 +148,16 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e):
     (e.refs_dir("t1") / "lru.md").write_text("RSS 11.8 MB")
     rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=[{"type": "file", "value": "refs/t1/lru.md"}], roles=ITEM_ROLES,
                         form={"findings": "11.8 MB RSS"})
-    c = _item_ctx(e, "check", "reviewer")
+    c = replace(_item_ctx(e, "check", "reviewer"), home=Path(e.root), project=TEST_PROJECT)
     cmd = reviewer_spec().command(c)
     p = cmd[2]
     system = flag(cmd, "--append-system-prompt")
     assert p.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer.')
     assert "Task t1: Pick a cache\nGoal:\n  land one\nConstraints:\n- 16MB" in p
     assert "<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim\n\n- a verdict per claim\n</input_prompt>" in p
-    assert f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in p and "    handoff: refs/t1/lru.md" in p
+    assert f"- `lru` REPORT {rep} | new | LRU fits: 11.8 MB RSS. | " in p
+    assert "`blast bb ref refs/t1/lru.report.md`" in p and "`blast bb ref refs/t1/lru.md`" in p
+    assert "handoff: refs/t1/lru.md" in (e.refs_dir("t1") / "lru.report.md").read_text()
     assert "blast bb show" not in p
     assert '<role_instructions role="reviewer">' in system and "blast bb report --blocked" in system
     c = _item_ctx(e, "lru", EXPLORER)
@@ -176,7 +179,7 @@ def test_worker_prompt_appends_the_retry_note_after_the_goal_and_reports(e):
     rid = e.retry_item("t1", "check", author="human", prompt="The benchmark is in bench/rss.py; run it.")
     p = explorer_spec().command(_item_ctx(e, "check", EXPLORER))[2]
     goal_at = p.index("<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim")
-    report_at = p.index(f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.")
+    report_at = p.index(f"- `lru` REPORT {rep} | new | LRU fits: 11.8 MB RSS.")
     note_at = p.index(f"Guidance from a person on this retry (human, RETRY {rid})")
     assert goal_at < report_at < note_at
     assert "\n  The benchmark is in bench/rss.py; run it." in p[note_at:]

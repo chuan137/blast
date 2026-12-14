@@ -36,7 +36,7 @@ from ..core.items import COMMENT, ItemRejected, start_sources
 from ..core.sandbox import SandboxPolicy
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
-from . import gitsnap, progress, proxycost
+from . import gitsnap, progress, proxycost, review
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session
 from .runtimes import ClaudeRuntime, runtime_for
@@ -82,6 +82,7 @@ class RunContext:
     run_id: Optional[str] = None  # this run's AGENT_STARTED id (``BLAST_RUN_ID``)
     skill_dirs: Tuple[str, ...] = ()  # the role's skill directories (``RoleDef.skill_dirs``)
     scratch: Optional[Path] = None
+    increment: Optional[Mapping[str, Any]] = None  # a review's diff since its last one (``review.increment``)
 
 
 @dataclass(frozen=True)
@@ -439,10 +440,14 @@ def _run(
             box["prev_git"] = item_gits(t["entries"]).get(assignment.item)
             box["turn_no"] = 1 + sum(1 for r in pair_runs(t["entries"], item=assignment.item)
                                      if r["finished"] is not None and not turn_of(r["started"].get("work")))
+        increment = None
+        if role_def.capabilities == "reviewer" and assignment.item and base and not comment:
+            increment = review.increment(eng, t, cwd, task, assignment.item, base,
+                                         [a.get("item") for a in work.get("after") or ()])
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
                          item=assignment.item, effort=assignment.effort or spec.effort,
-                         run_id=t.get("run_id"), skill_dirs=spec.skill_dirs)
+                         run_id=t.get("run_id"), skill_dirs=spec.skill_dirs, increment=increment)
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}, "fleet_digest": fleet_digest,
                                   "prompt_hash": role_def.prompt_hash, "form_version": role_def.form_version}

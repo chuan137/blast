@@ -18,9 +18,9 @@ from ..core.common import REPORT_SUMMARY_MAX_CHARS, summary_points, summary_titl
 from ..core.forms import ROLE, type_label
 from ..core import items as _items
 from ..core.runs import COMMENT, turn_of
-from ..core.items import (MATERIAL_FILE_CHARS, MATERIAL_ITEM_CHARS, MATERIAL_ITEMS, MATERIAL_TOTAL_CHARS,
-                          _inline_text, _is_file, _plural, _yield_info, Item, diff_line, retry_note,
+from ..core.items import (_inline_text, _is_file, _plural, _yield_info, Item, diff_line, retry_note,
                           step_gits, summary_lines, task_total, tests_line, thaw)
+from .manifest import manifest_lines
 from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -29,18 +29,10 @@ ITEM_KIND = "item"  # ``work["kind"]`` of an item run (``harness.scheduler.item_
 
 
 def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
-              form_defaults: Optional[Mapping[str, Any]] = None, templates: Optional[Mapping[str, Any]] = None,
-              read_ref: Optional[Callable[[str], str]] = None, task_id: Optional[str] = None) -> Dict[str, Any]:
-    """``core.items.item_work`` cut to this module's ``MATERIAL_*`` budgets (read at call time)."""
-    return _items.item_work(item, task, running, form_defaults, templates, read_ref, task_id,
-                            (MATERIAL_ITEMS, MATERIAL_ITEM_CHARS, MATERIAL_TOTAL_CHARS, MATERIAL_FILE_CHARS))
-
-
-def decision_materials(task: Mapping[str, Any], keys: Iterable[str], gits: Mapping[str, Mapping[str, Any]],
-                       read_ref: Callable[[str], str], task_id: Optional[str]) -> List[Dict[str, Any]]:
-    """``core.items.decision_materials`` cut to this module's ``MATERIAL_*`` budgets (read at call time)."""
-    return _items.decision_materials(task, keys, gits, read_ref, task_id, (
-        MATERIAL_ITEMS, MATERIAL_ITEM_CHARS, MATERIAL_TOTAL_CHARS, MATERIAL_FILE_CHARS))
+              form_defaults: Optional[Mapping[str, Any]] = None,
+              templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """``core.items.item_work``."""
+    return _items.item_work(item, task, running, form_defaults, templates)
 
 
 def _money(value: Any) -> str:
@@ -229,12 +221,6 @@ def after_lines(after: Any) -> List[str]:
     return out
 
 
-def previous_lines(previous: Any) -> List[str]:
-    previous = thaw(previous)
-    return ["What this item reported before this run (read a `diff:` with `blast bb ref <diff>`):",
-            _report_head(previous)] + step_output_lines(previous)
-
-
 # The summary of an agent's REPORT, shown first among the fields of its form.
 SUMMARY_LINE = (f"- `summary` (text, required, at most {REPORT_SUMMARY_MAX_CHARS} chars): line 1 the title, "
                 "each further line one point.")
@@ -396,21 +382,21 @@ def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[s
             [xml_section("output_form", outputs, untrusted=True)] if outputs else [])
 
 
-def before_lines(before: Any) -> List[str]:
-    """What the ``phase: before`` delegates (the tester) reported, then the files they changed, which the item must not change."""
+def frozen_lines(before: Any) -> List[str]:
+    """The files the ``phase: before`` delegates (the tester) changed, which the item must not change."""
     out = ["Delegates that ran before your first turn (their files are frozen: you may not change them):"]
     for b in thaw(before) or []:
         files = b.get("files") or []
-        out += [_report_head(b)] + step_output_lines(b) + [f"    files: {', '.join(files) if files else '(none)'}"]
+        out.append(f"- `{b.get('item')}` files: {', '.join(files) if files else '(none)'}")
     return out
 
 
-def handoff_lines(handoff: Any, after: Any, delegated: Any) -> List[str]:
+def handoff_lines(handoff: Any, delegated: Any) -> List[str]:
     """What a delegation hands the run (``core.items.handoff_return``): for the item served, its delegate's
     halting verdict (or that the delegate blocked); for a delegate, the new report and its upstream."""
     handoff = thaw(handoff)
     if delegated:
-        return [f"`{delegated}` reported again. Judge the work as it is now:", "", *after_lines(after)]
+        return [f"`{delegated}` reported again. Judge the work as it is now: see `<materials>`."]
     out = ["Your report was not accepted yet. What came back, as {item: {summary, refs, form}}:", "",
            json.dumps(handoff, indent=2, ensure_ascii=False), ""]
     if any(isinstance(v, Mapping) and v.get("blocked") for v in (handoff or {}).values()):
@@ -427,53 +413,36 @@ def _continuation_blocks(work: Mapping[str, Any], *, handoff: Optional[List[str]
                       ("person_reply", reply_lines(reply, True) if reply and reply.get("pending") and reply.get("ran") else []))
 
 
+def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
+    """The ``<materials>`` block of ``work``: ``note``, then the list of what there is to read."""
+    listed = manifest_lines(ctx.home, ctx.project, ctx.task, work, lambda entry: step_output_lines(entry, ""),
+                            own=not ctx.resume, increment=ctx.increment)
+    return _untrusted(("materials", [*note, *listed]))
+
+
 def worker_prompt(ctx: RunContext) -> str:
     """The first prompt of a worker item's run, whatever its role. A continuation that resumes the item's
     session gets only what is new, in causal order: handoff, yield return, person reply."""
     work = ctx.work or {}
     yielded = thaw(work.get("yielded"))
-    handoff = (handoff_lines(work.get("handoff"), work.get("after"), work.get("delegated"))
+    handoff = (handoff_lines(work.get("handoff"), work.get("delegated"))
                if work.get("handoff") is not None else None)
     if ctx.resume:
         cont = _continuation_blocks(work, handoff=handoff)
-        if cont:
-            return "\n\n".join(cont)
+        if cont:  # a resumed review is still shown what it judges now
+            listed = material_blocks(ctx, work) if work.get("delegated") or ctx.increment else []
+            return "\n\n".join(cont + listed)
     inputs, outputs = _form_blocks(work)
     blocks = _untrusted(("task_context", task_lines(ctx.task, work.get("task") or {})))
-    blocks += inputs + _untrusted(("upstream_reports", after_lines(work.get("after"))),
-                                  ("before_reports", before_lines(work.get("before")) if work.get("before") else []))
-    # A fresh session has not seen what this item itself reported before.
-    previous = work.get("previous") if not ctx.resume else None
-    blocks += outputs + _untrusted(("previous_report", previous_lines(previous) if previous else []),
-                                   ("retry_guidance", retry_lines(work.get("retry_note"))),
-                                   # a delegate's fresh run has the handoff in upstream_reports
+    blocks += inputs + _untrusted(("frozen_files", frozen_lines(work.get("before")) if work.get("before") else []))
+    blocks += material_blocks(ctx, work, [] if work.get("after") else ["It waits for no other item."])
+    blocks += outputs + _untrusted(("retry_guidance", retry_lines(work.get("retry_note"))),
+                                   # a delegate's fresh run reads what it judges in materials
                                    ("handoff_return", handoff if handoff and not work.get("delegated") else []),
                                    ("person_reply", reply_lines(work.get("reply"), False)),
                                    ("yield_return", yield_lines(yielded, False, work.get("yield_info")) if yielded is not None else []))
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
                                               details="\n\n".join(blocks))
-
-
-def material_lines(materials: Any) -> List[str]:
-    """``decision_materials`` as prompt lines ([] for none)."""
-    mats = thaw(materials) or []
-    out = ["The latest REPORT of each item this decision rests on, in full (cut where marked; `blast bb ref` reads the rest):"] if mats else []
-    for m in mats:
-        out.append(f"- `{m['item']}` (REPORT {m.get('report')}):")
-        if m.get("omitted"):
-            out.append(f"    omitted: {m['omitted']}")
-            continue
-        out += [_indent(l, "    ") for l in (m.get("summary") or "(no summary)").splitlines()]
-        for name, text in (m.get("form") or {}).items():
-            out += [f"    {name}: {text}".split("\n")[0]] + [_indent(l, "      ") for l in text.split("\n")[1:]]
-        for f in m.get("files") or []:
-            head = f"    file {f['ref']}" + (f" (field {f['field']})" if f.get("field") else "")
-            if "text" in f:
-                out += [head + ":"] + ([_indent(l, "      ") for l in f["text"].splitlines()] or ["      (empty)"])
-            else:
-                out.append(f"{head}: {f['note']}")
-        out += [f"    {m[k]}" for k in ("diff", "cited") if m.get(k)]
-    return out
 
 
 def item_line(it: Mapping[str, Any]) -> str:
@@ -497,7 +466,7 @@ def total_line(total: Any) -> Optional[str]:
 def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[str, List[str]], reply: Any = None,
                      kind: Optional[str] = None) -> List[str]:
     """The blocks of a fresh director prompt: task context (with spend), the ``middle`` pairs, every other
-    item of the task, the person's reply, the decision materials, the form."""
+    item of the task, the person's reply, the materials list, the form."""
     spend = work.get("spend") or {}
     cap = spend.get("max_cost_usd")
     task_ctx = task_lines(ctx.task, work.get("task") or {}) + [
@@ -517,8 +486,8 @@ def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[st
         person = reply_lines(reply, False) if reply else []
     blocks += _untrusted(("task_items", [l for l in item_lines if l]),
                          ("retry_guidance", retry_lines(work.get("retry_note"))),
-                         ("person_reply", person),
-                         ("decision_materials", material_lines(work.get("materials"))))
+                         ("person_reply", person))
+    blocks += material_blocks(ctx, work)
     if work.get("yielded") is not None:
         blocks += _untrusted(("yield_return", yield_lines(work["yielded"], False, work.get("yield_info"))))
     return blocks + inputs + outputs
@@ -555,8 +524,8 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
         return "\n\n".join(blocks + guides + _untrusted(
             ("retry_guidance", retry_lines(work.get("retry_note"))),
             ("changed_items", ["Items that changed since your last turn:"] + [item_line(it) for it in delta]
-             + [total_line(work.get("total")) or ""] if delta else []),
-            ("decision_materials", material_lines(work.get("materials")))))
+             + [total_line(work.get("total")) or ""] if delta else []))
+            + material_blocks(ctx, work))
     blocks = _director_blocks(ctx, work, reply=reply) + guides
     required = _data("planner", "wake.yaml")["answer"] + close
     return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, role=ctx.role or me, kind="message",
@@ -600,7 +569,7 @@ def director_prompt(ctx: RunContext) -> str:
 
 
 __all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "form_input_lines", "form_output_lines",
-           "declaration_lines", "decision_materials", "material_lines", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_lines", "ref_text",
+           "declaration_lines", "material_blocks", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_lines", "ref_text",
            "summary_lines", "doc_example", "value_text",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",
            "task_lines", "task_total", "thaw", "total_line", "worker_prompt", "worker_system", "xml_section"]

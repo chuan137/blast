@@ -369,8 +369,8 @@ def test_only_a_fresh_run_is_told_what_the_item_reported_before(resume):
 
     from blast.agents.prompting import worker_prompt
     from blast.agents.runner import RunContext
-    work = {"task": {}, "handoff": {"impl/review": {"form": {"findings": "bug"}}},
+    work = {"task": {}, "item": "impl", "handoff": {"impl/review": {"form": {"findings": "bug"}}},
             "previous": {"item": "impl", "report": "t1.4", "summary": {"title": "Swapped the cache.", "points": []}}}
     out = worker_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="implementer", author="a",
                                    cwd="/c", work=work, session_id="sid", resume=resume, item="impl"))
-    assert ("<previous_report>" in out and "Swapped the cache." in out) == (not resume)
+    assert ("your own REPORT t1.4 | your previous turn | Swapped the cache." in out) == (not resume)

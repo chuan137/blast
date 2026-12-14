@@ -39,8 +39,6 @@ AUTO_TAG, CLOSED = "auto", ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 DEFAULT_HARNESS_AUTHOR, DEFAULT_MAX_COST_USD = "blast", 5.0
 CODEX_MODEL, COPILOT_MODEL, PLAN_ROLES_ENV = "codex", "copilot", "BLAST_PLAN_ROLES"
 EARLIER_REPLIES = 5
-MATERIAL_ITEMS, MATERIAL_ITEM_CHARS, MATERIAL_TOTAL_CHARS, MATERIAL_FILE_CHARS = 6, 3000, 12000, 1500
-MATERIAL_BUDGETS = (MATERIAL_ITEMS, MATERIAL_ITEM_CHARS, MATERIAL_TOTAL_CHARS, MATERIAL_FILE_CHARS)
 
 ItemState = Literal["done", "dropped", "blocked", "running", "ready", "waiting", "staged"]
 WhyKind = Literal["over_budget", "stuck", "drained", "start"]
@@ -1520,9 +1518,8 @@ def retry_note(entries: Iterable[Mapping[str, Any]], key: str) -> Optional[Dict[
     return None
 
 def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
-              form_defaults: Optional[Mapping[str, Any]] = None, templates: Optional[Mapping[str, Any]] = None,
-              read_ref: Optional[Callable[[str], str]] = None, task_id: Optional[str] = None,
-              budgets: Tuple[int, int, int, int] = MATERIAL_BUDGETS) -> Dict[str, Any]:
+              form_defaults: Optional[Mapping[str, Any]] = None,
+              templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Build the full context dict handed to an item's first prompt."""
     from .blackboard import headline
     entries = task.get("entries") or ()
@@ -1576,16 +1573,16 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     reply = _reply(task, item.key, reports)
     if yielded is not None and reply and (item.why or {}).get("kind") == "message":
         reply.update(pending=False, ran=True)
+    # The reports a director's decision rests on, listed in its prompt.
     materials: List[Dict[str, Any]] = []
-    if read_ref is not None and (wake or item.why or (reply or {}).get("pending")):
+    if wake or item.why or (reply or {}).get("pending"):
         wk = thaw(wake) or {}
-        dead = wk.get("dead_ends") or ()
         keys = (
             [s_.get("key") for s_ in wk.get("stops") or ()] + [bl.get("key") for bl in wk.get("blocked") or ()]
-            + list(dead) + [c.get("item") for c in wk.get("challenged") or ()] + [k for k in changed if k not in dead]
+            + list(wk.get("dead_ends") or ()) + [c.get("item") for c in wk.get("challenged") or ()] + changed
         )
-        keys = [k for k in dict.fromkeys(keys) if isinstance(k, str) and k != item.key]
-        materials = decision_materials(task, keys[-budgets[0]:], gits, read_ref, task_id or task.get("id"), budgets)
+        materials = [report(k) for k in dict.fromkeys(keys)
+                     if isinstance(k, str) and k != item.key and (k in reports or k in blocks)]
     schema = _safe_schema(item, templates, form_defaults)
     prefilled = _spec(item).prefilled() if schema else {}
     return {
@@ -1602,6 +1599,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             "refs": list(task.get("refs") or ()), "summary": task.get("summary"),
         },
         "items": items_summary, "materials": materials, "changed": changed,
+        "ran_before": last_start >= 0, **({"own_git": gits[item.key]} if item.key in gits else {}),
         "retry_note": retry_note(entries, item.key), "reply": reply,
         "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
         "total": task_total(gits), "yielded": yielded,
@@ -1609,67 +1607,3 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         "reported": item.key in reports, "next": item.next,
         "field_descriptions": {f.name: f.instructions(prefilled, form_defaults) for f in schema},
     }
-
-def _cut(text: str, limit: int, ref: str) -> str:
-    if len(text) <= limit:
-        return text
-    return f"{text[:max(limit, 0)].rstrip()}\n[truncated: {limit} of {len(text)} chars; full text: `blast bb ref {ref}`]"
-
-def _read_file(ref: str, task_id: Optional[str], read_ref: Callable[[str], str]) -> Dict[str, Any]:
-    parts = ref.split("/") if isinstance(ref, str) else []
-    if not (len(parts) >= 3 and parts[0] == "refs" and task_id and parts[1] == task_id and ".." not in parts and all(parts[2:])):
-        return {"ref": str(ref), "note": f"not read: outside this task's refs (`refs/{task_id}/<file>`) or malformed"}
-    if ref.endswith(".diff"):
-        return {"ref": ref, "note": "diff body not inlined; read with `blast bb ref`"}
-    try:
-        return {"ref": ref, "text": read_ref(ref)}
-    except Exception as exc:
-        return {"ref": ref, "note": f"not read: {type(exc).__name__}: file missing or unreadable"}
-
-def decision_materials(task: Mapping[str, Any], keys: Iterable[str], gits: Mapping[str, Mapping[str, Any]],
-                       read_ref: Callable[[str], str], task_id: Optional[str],
-                       budgets: Tuple[int, int, int, int] = MATERIAL_BUDGETS) -> List[Dict[str, Any]]:
-    """Latest REPORT summaries, forms, and attached files for ``keys``, bounded by ``budgets``."""
-    _, item_chars, total_chars, file_chars = budgets
-    entries = task.get("entries") or ()
-    out, used = [], 0
-    for key in keys:
-        res = item_result(task, key)
-        ri = _rfind(entries, lambda r: r.get("action") in (REPORT, BLOCKED) and r.get("item") == key)
-        report_id = entries[ri].get("id") if ri >= 0 else None
-        if res["summary"] is None and report_id is None:
-            continue
-        mat: Dict[str, Any] = {"item": key, "report": report_id}
-        left = total_chars - used
-        if left <= 0:
-            mat["omitted"] = f"total budget {total_chars} chars spent; read with `blast bb ref {report_id}`"
-            out.append(mat)
-            continue
-        budget, fb = min(item_chars, left), report_id or key
-        mat["summary"] = _cut("\n".join(summary_lines(res["summary"])), budget, fb)
-        used_here = len(mat["summary"])
-        form: Dict[str, str] = {}
-        files: List[Dict[str, Any]] = []
-        for name, value in (res["form"] or {}).items():
-            text = value["value"] if _is_file(value) else value if isinstance(value, str) \
-                else json.dumps(thaw(value), ensure_ascii=False)
-            if re.fullmatch(r"refs/\S+", text.strip()) and "\n" not in text:
-                files.append({**_read_file(text.strip(), task_id, read_ref), "field": name})
-            else:
-                form[name] = text
-        seen = {f["ref"] for f in files}
-        for r in res["refs"]:
-            if isinstance(r, Mapping) and r.get("type") == "file" and r.get("value") not in seen:
-                files.append(_read_file(str(r.get("value")), task_id, read_ref))
-                seen.add(r.get("value"))
-        for holder, k, ref in [(form, k, fb) for k in form] + [(f, "text", f["ref"]) for f in files if "text" in f]:
-            room = max(min(budget - used_here, file_chars), 0)
-            holder[k] = _cut(holder[k], room, ref) if room else f"[omitted: item budget spent; `blast bb ref {ref}`]"
-            used_here += len(holder[k])
-        mat["form"], mat["files"] = form, files
-        for k, v in (("diff", diff_line(gits.get(key) or {})), ("cited", tests_line(res["form"]))):
-            if v:
-                mat[k] = v
-        used += used_here
-        out.append(mat)
-    return out
