@@ -66,6 +66,8 @@ def _item_next(t: Dict[str, Any], key: Optional[str]) -> str:
     items = items_of(t["entries"])
     if key and key in items:
         st = item_state(t, key, running_keys(t["entries"]))
+        if st == "blocked" and folded(t)[key].get("review_state") == "human":
+            return _item_hint(t, key)
         if st in ("done", "blocked", "dropped"):
             return f"item {key} is {st}: its run is over. Reply with one line and stop."
         if _directs(t, key):
@@ -195,6 +197,10 @@ def _task_hint(t: Dict[str, Any], hints: bool = False) -> str:
                       if st in states.values())
     where = where or "no worker items"
     out = f"running task, items: {where}." if started else f"items: {where}."
+    human_reviews = [k for k, it in folded(t).items()
+                     if it.get("review_state") == "human" and states.get(k) == "blocked"]
+    for key in human_reviews:
+        out += " " + _item_hint(t, key)
     person = _on_person(t)
     if person:
         out += " Waiting for you: " + "; ".join(f"{tid}/{it.key} ({_waits_for(it, t)})" for it in person) + \
@@ -207,7 +213,7 @@ def _task_hint(t: Dict[str, Any], hints: bool = False) -> str:
               and (items[k].role != HUMAN_ROLE) and (items[k].final or not over_budget(t))]
     if ready_:
         out += " " + (_server_problem() or f"The scheduler starts {', '.join(ready_)} on its next scan.")
-    elif idle(t, running_keys(t["entries"])):
+    elif not human_reviews and idle(t, running_keys(t["entries"])):
         out += f" The task is idle ({why_idle(t).kind}): " + (
             _server_problem() or f"the scheduler {_handler_word(t)} on its next scan.")
     return out
@@ -236,6 +242,9 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
     if st == "dropped":
         return f"{key} is dropped. " + _task_hint(t)
     if st == "blocked":
+        if folded(t)[key].get("review_state") == "human":
+            return (f"{key} needs a person after its final review. To allow one more attempt, "
+                    f'run blast bb retry {tid}/{key} --note "what to change".')
         return (f"{key} is blocked: blast bb retry {tid}/{key} runs it again; otherwise the planner gets it "
                 f"(why: stuck) when nothing else on {tid} runs.")
     if st == "running":

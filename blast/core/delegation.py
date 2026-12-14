@@ -4,7 +4,8 @@ engine (``blackboard``) appends what they return.
 
 A pending value is ``{"role": R}``, a resolved one ``{"role", "item", "report", "tree", <core
 fields>}``. The delegate of field ``F`` is the item ``<scope>/<F>``: ``scope`` is the role-less
-container of the reporting item, else the item itself."""
+container of the reporting item, else the item itself. A per-verdict policy owns
+an independent review and allowance on the reporting item even in a container."""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -61,8 +62,15 @@ def container_of(items: Items, key: str) -> Optional[str]:
     return None
 
 
-def delegate_key(items: Items, key: str, name: str) -> str:
-    return f"{container_of(items, key) or key}/{name}"
+def delegate_scope(items: Items, key: str, name: str, pending: Optional[Mapping[str, Any]] = None) -> str:
+    value = pending if pending is not None else (items[key].get("form_values") or {}).get(name)
+    if isinstance(value, Mapping) and value.get("individual"):
+        return key
+    return container_of(items, key) or key
+
+
+def delegate_key(items: Items, key: str, name: str, pending: Optional[Mapping[str, Any]] = None) -> str:
+    return f"{delegate_scope(items, key, name, pending)}/{name}"
 
 
 def role_values(schema: Sequence[Field], old: Mapping[str, Any], items: Items, key: str,
@@ -77,15 +85,22 @@ def role_values(schema: Sequence[Field], old: Mapping[str, Any], items: Items, k
             continue
         role = field_role(f)
         have = old.get(f.name)
-        need = changed if f.when == "has_diff" else True
+        # A previously failed review still requires verification even if the writer
+        # has reverted its changes or only supplied additional test evidence.
+        need = f.when != "has_diff" or changed or is_pending(have)
         before = f.phase == "before"
-        if not role or stored_state(items.get(delegate_key(items, key, f.name)) or {}) == DROPPED:
+        pending = {"role": role}
+        if before:
+            pending["phase"] = "before"
+        elif isinstance(f.on_halt, Mapping) and container_of(items, key):
+            pending["individual"] = True
+        if not role or stored_state(items.get(delegate_key(items, key, f.name, pending)) or {}) == DROPPED:
             out[f.name] = None
         elif (isinstance(have, Mapping) and have.get("report")
               and (before or not need or cur_tree is None or have.get("tree") == cur_tree)):
             out[f.name] = dict(have)  # a before field was settled on the tree the item started from
         else:
-            out[f.name] = ({"role": role, **({"phase": "before"} if before else {})}) if need else None
+            out[f.name] = pending if need else None
     return out
 
 
@@ -94,7 +109,7 @@ def _waiting(items: Items, scope: str, name: str) -> List[str]:
     return [k for k, it in items.items()
             if it.get("delegating") and stored_state(it) in (OPEN, RUNNING)
             and name in pending_fields(it.get("form_values"))
-            and (container_of(items, k) or k) == scope]
+            and delegate_scope(items, k, name) == scope]
 
 
 def _is_before(it: Mapping[str, Any], name: str) -> bool:
@@ -113,7 +128,7 @@ def due(items: Items, entries: Sequence[Mapping[str, Any]]) -> List[Tuple[str, s
     for k, it in items.items():
         if it.get("delegating"):
             for name in pending_fields(it.get("form_values")):
-                groups[(container_of(items, k) or k, name)] = None
+                groups[(delegate_scope(items, k, name), name)] = None
     at = _positions(entries)
     out: List[Tuple[str, str, str]] = []
     for scope, name in groups:

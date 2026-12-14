@@ -77,6 +77,9 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
         return None
     item = items_of(t.get("entries") or []).get(key)
     fit = folded(t).get(key) or {}
+    if fit.get("run") and any(r.get("action") == "STALE_REPORT" and r.get("started") == fit["run"]
+                              for r in reversed(t.get("entries") or ())):
+        return None  # The old run has answered. Only a new run may settle the current decision.
     if item is not None and _yielded(t, key):
         return None  # yielded: it waits for its children and resumes with their forms
     if fit.get("delegating") and not blocked_delegates(folded(t), key):

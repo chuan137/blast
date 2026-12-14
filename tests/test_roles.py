@@ -167,7 +167,7 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e, 
     assert "Do item `lru`" in p and "Form outputs" in p and "It waits for no other item." in p
 
 
-def test_worker_prompt_appends_the_retry_note_after_the_goal_and_reports(e):
+def test_worker_prompt_pins_retry_guidance_before_reports(e):
     e.declare_task(None, title="Pick a cache", goal="land one", auto=True)
     e.add_items("t1", [Item("lru", "Measure LRU", EXPLORER),
                        Item("check", "Check the LRU numbers", EXPLORER, after=("lru",),
@@ -183,10 +183,10 @@ def test_worker_prompt_appends_the_retry_note_after_the_goal_and_reports(e):
     goal_at = p.index("<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim")
     report_at = p.index(f"- `lru` REPORT {rep} | new | LRU fits: 11.8 MB RSS.")
     note_at = p.index(f"Guidance from a person on this retry (human, RETRY {rid})")
-    assert goal_at < report_at < note_at
+    assert goal_at < note_at < report_at
     assert "\n  The benchmark is in bench/rss.py; run it." in p[note_at:]
-    retry_block = p[p.index("\n\n<retry_guidance>"):p.index("</retry_guidance>") + len("</retry_guidance>")]
-    assert p.replace(retry_block, "") == plain  # only the note added
+    assert p.count("The benchmark is in bench/rss.py") == 1
+    assert "still no benchmark" in p and "still no benchmark" not in plain
     e.block_item("t1", "check", "blocked again")  # a later BLOCKED retires the note
     assert item_work(items_of(_board(e)["entries"])["check"], _board(e))["retry_note"] is None
 
@@ -205,7 +205,7 @@ def test_planner_receives_manual_retry_guidance(e, reply, resume):
     prompt = planner_prompt(ctx(work=work, item="planner@1", resume=resume))
     assert f"Guidance from a person on this retry (human, RETRY {rid})" in prompt
     assert prompt.count(note) == 1
-    assert note in prompt.split("<retry_guidance>", 1)[1].split("</retry_guidance>", 1)[0]
+    assert note in prompt.split("<ruling ", 1)[1].split("</ruling>", 1)[0]
 
 
 @pytest.mark.parametrize("end", ["REPORT", "YIELD", "BLOCKED", "DROP", "RETRY"])

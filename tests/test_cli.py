@@ -697,6 +697,34 @@ def test_director_report_refuses_roles_this_server_does_not_run(run, engine, mon
     assert code == 0, err
 
 
+def test_preview_routing_and_pins_share_the_item_context(run, engine):
+    _items_task(engine, Item("build", "Build", "explorer"))
+    engine.block_item("t1", "build", "needs directions")
+    engine.refs_dir("t1").mkdir(parents=True, exist_ok=True)
+    (engine.refs_dir("t1") / "steps.md").write_text("Use the preview fixture.")
+    pin = "refs/t1/steps.md"
+    assert run("bb", "report", "--summary", "Try", "--pin", pin, item=PLANNER_KEY)[0] == 2
+    code, _, err = run("bb", "report", "--summary", "Only check quantity.", "--retry", "build",
+                       "--pin", pin, item=PLANNER_KEY)
+    assert code == 0, err
+    before = _entries(engine)
+    assert run("bb", "show", "t1", "--preview")[0] == 2
+    code, out, err = run("bb", "show", "t1/build", "--preview", "--json")
+    assert code == 0, err
+    preview = json.loads(out)["preview"]
+    assert run("bb", "show", "t1/build", "--cwd", str(engine.root))[0] == 2
+    assert run("bb", "show", "t1/build", "--preview", "--cwd", str(engine.root / "missing"))[0] == 2
+    code, selected, err = run("bb", "show", "t1/build", "--preview", "--cwd", str(engine.root), "--json")
+    assert code == 0 and json.loads(selected)["cwd"] == str(engine.root.resolve()), err
+    assert "Only check quantity." in preview and pin in preview
+    assert run("bb", "show", "t1/build", "--preview")[1].rstrip() == preview.rstrip()
+    view = json.loads(run("bb", "show", "t1/build", "--json")[1])
+    assert view["routing"] == [PLANNER_KEY]
+    assert view["work"]["transfer"]["pins"] == [pin]
+    assert "owner: explorer" in run("bb", "show", "t1/build")[1]
+    assert _entries(engine) == before
+
+
 def test_show_a_worker_item(run, engine):
     _items_task(engine, Item("a", "Measure A", "explorer"),
                 Item("b", "Use A", "explorer", after=("a",),
@@ -2666,3 +2694,33 @@ def test_scheduled_sandbox_policy(run, engine, monkeypatch, comment):
         assert code == 0, err
     engine.finish_run("t1", sid, "ok")
     assert run("bb", "commit", item="a")[0] == 3
+
+
+def test_bb_diff_boundaries_scoped_reports_and_recorded_file_previews(run, engine):
+    _items_task(engine, Item("build", "Build", "explorer"), Item("other", "Other", "explorer"))
+    start = _entries(engine)[-1]["id"]
+    engine.report_item("t1", "other", "Different branch", roles=ROLES, form={"findings": "OK"})
+    root = engine.refs_dir("t1")
+    root.mkdir(exist_ok=True)
+    (root / "log.md").write_text("current log")
+    report = engine.report_item("t1", "build", "Review results", roles=ROLES,
+                                form={"findings": "previous evidence " * 50},
+                                refs=[{"type": "file", "value": "refs/t1/log.md"}])
+    end = engine.reply_task("t1", "Recheck the cache", item="build")
+    engine.reply_task("t1", "Later reply", item="build")
+    spec = f"{start}..{end}"
+    code, out, err = run("bb", "diff", spec, "--scope", "build", "--json")
+    assert code == 0, err
+    data = json.loads(out)
+    assert [r["id"] for r in data["messages"]] == [report, end]
+    recorded, live = data["messages"][0]["refs"]
+    assert recorded["source"] == "record" and "previous evidence" in recorded["summary"]
+    assert live["source"] == "current" and live["summary"] == "current log"
+    (root / Path(recorded["path"]).name).write_text("overwritten")
+    text = run("bb", "diff", spec)[1]
+    assert "previous evidence" in text and "overwritten" not in text
+    assert "Different branch" in text and "Recheck the cache" in text and "Later reply" not in text
+    assert json.loads(run("bb", "diff", f"{end}..{end}", "--json")[1])["messages"] == []
+    for invalid in ("t1.1..t2.1", "t1.1..t1.999", "t1#1..t1.2", f"{end}..{start}"):
+        assert run("bb", "diff", invalid)[0] == 2
+    assert run("bb", "diff", spec, "--scope", "missing")[0] == 2

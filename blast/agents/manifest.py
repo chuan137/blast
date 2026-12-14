@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from ..core import run_context
-from ..core.common import summary_title
+from ..core.common import summary_text, summary_title
 from ..core.items import diff_line, tests_line, thaw
 from ..core.projects import load_project, resolve_task_ref
 from . import testrun
@@ -33,6 +33,8 @@ _SUMMARY_CHARS = 100
 _FAILING = ("fail", "redesign")
 # Relevance, most relevant first.
 _INCREMENT, _CHANGED, _OWN, _UNCHANGED = range(4)
+_RULING, _OPEN, _PIN = -3, -2, -1
+_SHELF = _UNCHANGED + 1
 
 
 class _Row(NamedTuple):
@@ -65,8 +67,10 @@ def _size(chars: int) -> str:
 class _Refs:
     """The task's refs directory. ``root`` is None when the project cannot be loaded."""
 
-    def __init__(self, home: Any, project: str, task: str) -> None:
+    def __init__(self, home: Any, project: str, task: str, *, preview: bool = False) -> None:
         self.task = task
+        # A preview must not overwrite live report files or the last review's diff.
+        self.virtual: Optional[Dict[str, str]] = {} if preview else None
         self.root: Optional[Path] = None
         try:
             self.project = load_project(Path(home), project)
@@ -88,6 +92,8 @@ class _Refs:
             return None
 
     def size(self, ref: str) -> str:
+        if self.virtual and ref in self.virtual:
+            return _size(len(self.virtual[ref].encode()))
         path = self.path(ref)
         try:
             return _size(path.stat().st_size) if path else "size unknown"
@@ -96,6 +102,8 @@ class _Refs:
 
     def fingerprint(self, ref: str) -> Dict[str, Any]:
         """``sha`` of the file's text, as ``blast bb ref`` returns it; {} if unreadable."""
+        if self.virtual and ref in self.virtual:
+            return {"sha": run_context.fingerprint(self.virtual[ref])}
         path = self.path(ref)
         try:
             return {"sha": run_context.fingerprint(path.read_text(encoding="utf-8"))}  # type: ignore[union-attr]
@@ -114,6 +122,10 @@ class _Refs:
         """Atomically write ``refs/<task>/<name>``; the ref, or None when it cannot be written."""
         if self.root is None:
             return None
+        if self.virtual is not None:
+            ref = f"refs/{self.task}/{name}"
+            self.virtual[ref] = text
+            return ref
         try:
             self.root.mkdir(parents=True, exist_ok=True)
             # A fresh temporary file, then a rename: a symlink at either name is never followed.
@@ -142,14 +154,18 @@ def _inline(refs: "_Refs", rows: List[_Row], budget: int) -> bool:
     """Put the body of the most important eligible rows under them, while it fits ``budget`` characters.
     A row is rewritten in place; True when any was."""
     done = False
-    for i in sorted((i for i, r in enumerate(rows) if r.inline), key=lambda i: (not rows[i].failing, rows[i].rank)):
+    for i in sorted((i for i, r in enumerate(rows) if r.inline),
+                    key=lambda i: (rows[i].rank >= _INCREMENT, not rows[i].failing, rows[i].rank)):
         row = rows[i]
         ref = row.sent["ref"]  # type: ignore[index]
         path = refs.path(ref)
         try:
-            if path is None or path.stat().st_size > 4 * budget:
+            if refs.virtual and ref in refs.virtual:
+                body = refs.virtual[ref]
+            elif path is None or path.stat().st_size > 4 * budget:
                 continue
-            body = path.read_text(encoding="utf-8")
+            else:
+                body = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             continue
         if not body.strip() or len(body) > budget:
@@ -193,7 +209,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
                    render: Callable[[Mapping[str, Any]], List[str]], *, own: bool = True,
                    increment: Optional[Mapping[str, Any]] = None, seen: Optional[Set[Tuple[str, str]]] = None,
                    disclosed: Optional[List[Dict[str, Any]]] = None, budget: bool = True,
-                   inline: Optional[int] = None) -> List[str]:
+                   inline: Optional[int] = None, preview: bool = False,
+                   ruling_lines: Optional[List[str]] = None) -> List[str]:
     """The ``<materials>`` lines of ``work`` (``core.items.item_work``); [] when there is nothing to read.
 
     ``render`` gives a REPORT's full text (``prompting.step_output_lines``). ``own``: include what
@@ -202,7 +219,9 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     ``disclosed`` receives one record per row sent. ``budget`` False: no row is cut. ``inline``: the
     characters of bodies to put in the list (None: ``INLINE_CHARS``); 0 lists titles and commands only."""
     work = thaw(work)
-    refs = _Refs(home, project, task)
+    refs = _Refs(home, project, task, preview=preview)
+    if refs.virtual is not None and increment and increment.get("text"):
+        refs.virtual[increment["ref"]] = increment["text"]
     rows: List[_Row] = []
     listed: set = set()
     known = seen or set()
@@ -239,7 +258,10 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
 
     def outputs(entry: Mapping[str, Any], rank: int, change: str, who: str, mine: bool = False) -> None:
         key, git = str(entry.get("item")), entry.get("git") or {}
-        if entry.get("report") or not mine:
+        rid = entry.get("report")
+        if (transfer.get("dispositions") or {}).get(rid) in ("verified", "deferred"):
+            return  # Keep the settled report on the shelf, even for its original author.
+        if (rid or not mine) and rid not in focused:
             report(entry, rank, change, who)
         if diff_line(git):
             add(rank, True, f"{who} diff", change, _diff_summary(git), git["diff_ref"])
@@ -254,6 +276,45 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         for ref in _attached(entry):
             if refs.path(ref):
                 add(rank, bad, source, change, refs.head(ref), ref, failing=bad)
+
+    transfer = work.get("transfer") or {}
+    focus = [(_RULING, transfer.get("ruling"))] + [(_OPEN, e) for e in transfer.get("open") or ()]
+    focused = set()
+    for rank, entry in focus:
+        if not entry:
+            continue
+        rid = entry.get("id") or entry.get("report")
+        focused.add(rid)
+        # A person's current reply/retry gets a dedicated block. A subsequent
+        # recipient (e.g. the reviewer) still sees it here as a standing ruling.
+        if rid and rid in ((work.get("retry_note") or {}).get("retry"), (work.get("reply") or {}).get("reply")):
+            continue
+        ruling = rank == _RULING
+        reason = "Current ruling" if ruling else "Open finding"
+        detail = summary_text(entry.get("summary")) or entry.get("text") or entry.get("reason") or ""
+        if entry.get("prompt") and entry["prompt"] != detail:
+            detail += "\n" + entry["prompt"]
+        form = entry.get("form") or {}
+        field = form.get("notes" if ruling else "findings")
+        if isinstance(field, str) and field not in detail:
+            detail += "\n" + field
+        if not ruling and len(detail) > 1200:
+            detail = detail[:1200] + f"… (read `blast bb ref {rid}`)"
+        rows.append(_Row(rank, True, f"{reason} {rid} ({entry.get('item') or entry.get('author')}): "
+                         + (detail.strip() or "missing evidence"),
+                         {"level": "summary", "item": entry.get("item"), "report": rid}))
+        if isinstance(field, Mapping) and field.get("type") == "file" and field.get("value"):
+            ref = field["value"]
+            if refs.path(ref):
+                add(rank, True, reason, "direct evidence", refs.head(ref), ref, shorten=False)
+            else:
+                rows.append(_Row(rank, True, f"{reason} {rid}: missing or inaccessible evidence"))
+
+    for ref in transfer.get("pins") or ():
+        if isinstance(ref, str) and refs.path(ref):
+            add(_PIN, True, "Pinned", "required for this handoff", refs.head(ref), ref, shorten=False)
+        else:
+            rows.append(_Row(_PIN, True, "Pinned evidence missing or inaccessible"))
 
     if increment:
         add(_INCREMENT, True, "cumulative diff", "since your last review", _diff_summary(increment), increment["ref"],
@@ -288,6 +349,37 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
             previous["git"] = work["own_git"]
         outputs(previous, _OWN, "your previous turn", "your own", mine=True)
 
+    # Older reports are immutable board messages. Refer to them directly instead of
+    # overwriting the latest per-item .report.md or inlining historical failures.
+    reported = focused | {row.sent.get("report") for row in rows if row.sent}
+    reported.update(transfer.get("indexed") or ())
+    seen_tests = set()
+    skipped = 0
+    for entry in transfer.get("shelf") or ():
+        if len(rows) >= MANIFEST_ROWS:
+            # History sorts last, even on a rebuild. Avoid hashing files that
+            # cannot be shown, particularly old diffs from large branches.
+            skipped += 1
+            continue
+        key, rid = entry.get("item"), entry.get("report") or entry.get("id")
+        source = f"`{key}`"
+        if rid and rid not in reported:
+            reported.add(rid)
+            title = _one_line(summary_title(entry.get("summary")) or entry.get("text"))
+            rows.append(_Row(_SHELF, False, f"- {source} | same branch | {title} | `blast bb ref {rid}`",
+                             {"level": "line", "item": key, "report": rid}))
+        git = entry.get("git") or {}
+        if diff_line(git) and refs.path(git["diff_ref"]):
+            add(_SHELF, False, source, "branch diff", _diff_summary(git), git["diff_ref"], whole=False)
+        if key and key not in seen_tests:
+            seen_tests.add(key)
+            tests = refs.tests(key)
+            if tests and tests not in listed:
+                add(_SHELF, False, source, "branch tests", _tests_summary(refs, tests), tests, whole=False)
+        for ref in _attached(entry):
+            if ref not in listed and refs.path(ref):
+                add(_SHELF, False, source, "branch file", refs.head(ref), ref, whole=False)
+
     if not rows:
         return []
     rows.sort(key=lambda r: r.rank)  # stable: an entry's rows stay together
@@ -302,12 +394,29 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         kept.append(r)
     inlined = _inline(refs, kept, INLINE_CHARS if inline is None else inline)
     out = []
+    section = None
     for r in kept:
+        if r.rank == _RULING and ruling_lines is not None:
+            ruling_lines.append(r.text)
+            if r.sent and disclosed is not None:
+                disclosed.append(r.sent)
+            continue
+        if transfer:
+            label = ("Current scope" if r.rank == _RULING else
+                     "Required for this handoff" if r.rank < _INCREMENT else
+                     "Branch history (on demand)" if r.rank == _SHELF else
+                     "Changes since your last review" if increment else
+                     "Current outputs (no verified review baseline)")
+            if section != label:
+                out.append(label)
+                section = label
         out.append(r.text)
         if r.sent and disclosed is not None:
             disclosed.append(r.sent)
     if omitted:
         out.append(f"{omitted} more not listed: see `blast bb refs`.")
+    if skipped:
+        out.append(f"{skipped} more not listed: see branch history.")
     bodies = ("A row marked `full text below` carries the whole file: do not read it again. Read the others "
               "as you need them." if inlined else "Bodies are not included here: read the ones you need.")
     return [f"What to read for this run, most relevant first (source | change | summary | size | command). {bodies}"] + out

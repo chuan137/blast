@@ -97,6 +97,10 @@ def test_listed_commands_work_through_the_gateway(e, monkeypatch, capsys):
                                BLAST_ITEM="audit", BLAST_RUN_ID=sid).items():
             monkeypatch.setenv(key, value)
         capsys.readouterr()
+        assert main(["bb", "diff", "t1.1..t1.4", "--scope", "impl", "--json"]) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["messages"][-1]["summary"] == "Swapped to LRU."
+        assert main(["bb", "diff", "t2.1..t2.2"]) == 3
         assert main(command.split()) == 0
     assert "Swapped to LRU." in capsys.readouterr().out
 
@@ -222,3 +226,51 @@ def test_upstream_keys_that_look_alike_keep_their_own_report_and_increment(e, re
         entries = [{**r, "item": key} if r.get("item") == "check" else r for r in _board(last)]
         paths.append(review.increment(e, {"entries": entries}, str(repo), "t1", key, last, ["impl"])["ref"])
     assert len({p.lower() for p in paths}) == len(keys) and all(e.resolve_ref(p) for p in paths)
+
+
+def test_preview_matches_fresh_review_across_two_changes_without_publishing_refs(e, repo, monkeypatch):
+    from blast.agents.prompting import preview_context
+    from blast.core.projects import add_root
+
+    monkeypatch.setattr(manifest, "INLINE_CHARS", 8000)
+    add_root(Path(e.root), TEST_PROJECT, str(repo))
+    v1 = gittree.tree(str(repo))
+    (repo / "a.py").write_text("one\ntwo\n")
+    v2 = gittree.tree(str(repo))
+    (repo / "a.py").write_text("one\ntwo\nthree\n")
+    v3 = gittree.tree(str(repo))
+    records = _board(v1) + [
+        {"id": "t1#3", "action": "AGENT_STARTED", "item": "impl", "base_tree": v2},
+        {"id": "t1#3f", "action": "AGENT_FINISHED", "started": "t1#3", "outcome": "ok"}]
+    board = {"entries": records}
+    _report(e, "impl", "Swap complete.")
+    t = e.get_blackboard_state("t1")
+    work = item_work(items_of(t["entries"])["check"], t)
+    preview = preview_context(Path(e.root), TEST_PROJECT, "t1", work, role_def=e.fleet().roles["reviewer"], state=board)
+    assert "+two" in preview and "+three" in preview
+    assert not (e.refs_dir("t1") / "check.incr.diff").exists()
+    increment = review.increment(e, board, str(repo), "t1", "check", v3, ["impl", "audit"])
+    assert preview == _prompt(e, "check", increment=increment)
+
+
+def test_explicit_preview_directory_is_final_even_for_worktree_task(e, repo, monkeypatch):
+    from blast.agents.prompting import preview_context
+    from blast.core.projects import add_root
+
+    add_root(Path(e.root), TEST_PROJECT, str(repo))
+    v1 = gittree.tree(str(repo))
+    monkeypatch.setattr(manifest, "INLINE_CHARS", 8000)
+    other = repo.parent / "temporary"
+    _git(repo, "worktree", "add", "--detach", str(other), "HEAD")
+    (other / "a.py").write_text("one\nexplicit checkout\n")
+    (repo / "a.py").write_text("one\ndefault checkout\n")
+    _report(e, "impl", "Swap complete.")
+    t = e.get_blackboard_state("t1")
+    work = item_work(items_of(t["entries"])["check"], t)
+    state = {"entries": _board(v1), "worktree": True}
+    preview = preview_context(Path(e.root), TEST_PROJECT, "t1", work, role_def=e.fleet().roles["reviewer"],
+                              state=state, cwd=str(other))
+    assert "+explicit checkout" in preview and "+default checkout" not in preview
+    assert not gittree.worktree_path(str(repo), "t1").exists()
+    increment = review.increment(e, state, str(other), "t1", "check", gittree.tree(str(other)), ["impl", "audit"])
+    assert preview == _prompt(e, "check", increment=increment)

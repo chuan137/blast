@@ -186,6 +186,18 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 - R 尚无任何产出卡时，等待状态（`Waiting for…` / `Staged…` / `Dropped`）留在主楼内。
 - `role: null` 根：有结论时主行是最新子步结论、标题退为头部标签；主楼展示输入和 `ThreadOutcome`（其余 points 与汇总 Diff），没有自己的产出卡。
 
+#### 交接和首屏预览
+
+每个独立工作项展示当前接手人、有效裁决、未决事项及其处理结果。委派复审沿用原工作项的交接信息。并行步骤各自保留交接信息。主线在接手人改变时标注新角色。
+
+点击 **Preview context** 或执行 `blast bb show t1/build --preview`，都由 `blast.cli.comm.item_preview` 读取当前接手项，使用任务固定的角色配置，调用 `blast.agents.prompting.preview_context`。仪表板按需请求 `POST /api/items/preview`，请求体为 `{"project":"demo","task":"t1","item":"build"}`。服务端返回接手项的 key 和预览正文。预览不修改看板，也不消耗下次交接的必读引用。
+
+首屏依次呈现目标和当前裁决、接手原因与直接证据、上次复审以来的改动、同分支材料目录。每份材料标明来源。复审者上次核验 v1，修复者先后提交 v2 和 v3 时，复审者看到 v1 到 v3 的累计差异。无可靠基线时提供当前结果和证据入口。预览和调度器默认使用项目首个注册目录或任务工作树。启动时若传入临时目录，预览时也传同一目录，例如 `blast bb show t1/build --preview --cwd /path/to/checkout`。该路径直接作为运行目录使用。网页可在项目注册目录和默认任务工作树之间切换，选择只影响本次预览。
+
+一次失败评审以它的报告 ID 为单位跟踪。没有明示处理结果的报告保持 `still_open`，复审通过后该复审者的未决报告转为 `verified`。延期的报告保留 `deferred`，仍能从历史中查看。裁决变化后返回的旧评审或阻塞记录标为 `STALE_REPORT`，供查阅，不改变当前交接。
+
+收尾复审失败后，人工可填写理由并点击 **Allow one attempt**。选择 **Pin for next attempt** 可指定一份本任务文件。CLI 等价命令为 `blast bb retry t1/build --note "核验刷新场景" --pin refs/t1/proof.md`，重复传入 `--pin` 可选择多份文件。Planner 可在指定单个 `--retry` 目标的报告上使用 `--pin`，并用 `--defer REPORT_ID` 记录推迟事项。复审者可用 `--verified REPORT_ID` 标记已核验事项。
+
 ### 4.2 卡片流（`branchThread(task, R)`）
 
 **[DONE]**
@@ -200,7 +212,8 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 | `question` | 每个 `role: human` 子项一张完整卡 | 开放且已有讨论时沉到最后一条评论之后 |
 | `record` | run 之外的 `REPORT` / `BLOCKED` | |
 | `status` | 未运行的子项（planned / waiting / staged） | 同骨架的两行 `.msg.is-status`（角色头像 + 状态，主行为步骤标题），带 `data-card` / `data-child` / `data-status`；不计数、不可选 |
-| `event` / `exhausted` | RETRY/DROP、重试耗尽 | 分隔行，不计数 |
+| `routing` | 顶层 director 项的裁决 | 按 `transfer.scopes` 在各目标分支的时间线上各显示一次，可跳转到原项。全局仍仅有一个 director 项 |
+| `event` / `exhausted` | RETRY/DROP、重试耗尽、过期的 STALE_REPORT | 分隔行，不计数 |
 
 - 每张卡带 `data-card`（卡 id；轮次卡为 `<itemKey>:<turn>`），非根卡另带 `data-child`。不同 item 的 turn 号会重复，定位必须同时按 itemKey。
 - **退化态**：唯一的卡就是 R 自己的最新产出时，渲染为 `.th-deliverable`（同样的无框 `.msg`，无缩进引用样式），无分割线。

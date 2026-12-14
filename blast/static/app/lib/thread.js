@@ -161,7 +161,7 @@ export function itemThread(task, key) {
   const loose = [];
   recs.forEach(function(r) {
     if (r.action === 'ITEM' || r.action === 'AGENT_STARTED' || r.action === 'AGENT_FINISHED' || isAgentReply(r)) return;
-    if (!PERSON_ACTIONS[r.action] && !isRestartsExhausted(r)) {
+    if (r.action !== 'STALE_REPORT' && !PERSON_ACTIONS[r.action] && !isRestartsExhausted(r)) {
       const run = runs.find(function(x) { return r.seq > x.start.seq && (!x.finish || r.seq < x.finish.seq); });
       if (run) { run.records.push(r); return; }
     }
@@ -213,6 +213,8 @@ export function itemThread(task, key) {
         fresh: !!e.fresh, refs: e.refs || [], reject: !!e.reject, pending: pending, queued: queued };
       replies.push(b);
       blocks.push(b);
+    } else if (e.action === 'STALE_REPORT') {
+      blocks.push({ kind: 'event', seq: e.seq, e, label: 'Superseded review · ' + e.id, text: summaryText(e.summary) });
     } else if (isRestartsExhausted(e)) {
       blocks.push({ kind: 'exhausted', seq: e.seq, e: e });
     } else if (PERSON_ACTIONS[e.action]) {
@@ -361,6 +363,7 @@ const END = Number.MAX_SAFE_INTEGER;
 //   reply     r (the itemThread reply block)       comment  c
 //   question  thread (the human item's itemThread), discussed
 //   record    e       event  b       exhausted  e       status (a step with nothing to show yet)
+//   routing   e (director decision projected here, never a new child item)
 // A yield turn without a report has no card: the items it yielded are its content. A director's thread holds
 // only its own records. `threads` caches itemThread results across calls.
 export function branchThread(task, root, threads) {
@@ -449,6 +452,19 @@ export function branchThread(task, root, threads) {
     }
     cards.push.apply(cards, mine);
   });
+  if (!director && rootItem) {
+    // Keep the director's own discussion and attempts in its thread. Project one decision per wake.
+    const routes = itemsOf(task).filter(it => isDirectorItem(it, task) && it.transfer?.scopes?.includes(root));
+    if (routes.length) {
+      const reports = new Map(entriesOf(task).filter(e => e.action === 'REPORT').map(e => [e.item, e]));
+      for (const item of routes) {
+        const e = reports.get(item.key);
+        if (!e || items.some(it => it.key === item.key)) continue;
+        cards.push({ id: item.key + ':routing', itemKey: item.key, item, kind: 'routing', e,
+          seq: e.seq ?? END, ts: e.timestamp || 0, rank: 0, counted: true });
+      }
+    }
+  }
   cards.forEach(function(c, i) { c.order = i; });
   cards.sort(function(a, b) { return (a.seq - b.seq) || (a.rank - b.rank) || (a.order - b.order); });
   const counted = cards.filter(function(c) { return c.counted; });
@@ -556,7 +572,7 @@ export function threadCounts(task) {
       if (x.kind === 'reply') {
         const who = x.r.e.author || 'human';
         if (c.people.indexOf(who) === -1) c.people.push(who);
-      } else if (x.itemKey !== k && c.children.indexOf(x.item) === -1) c.children.push(x.item);
+      } else if (x.kind !== 'routing' && x.itemKey !== k && c.children.indexOf(x.item) === -1) c.children.push(x.item);
     });
   });
   // propagate active running child role up the parent chain so top-level cards show live progress in their footer
@@ -710,6 +726,15 @@ export function composerModel(task, it, thread) {
   if (!it) return { visible: false, reason: '', buttons: [] };
   if (task.run === 'closed') return { visible: false, reason: 'The task is closed: it takes no replies.', buttons: [] };
   if (it.state === 'dropped') return { visible: false, reason: 'This item is dropped.', buttons: [] };
+  if (it.review_state && it.state === 'blocked') {
+    const needNote = it.review_state === 'human';
+    return {
+      visible: true, root: false, needNote,
+      reason: needNote ? 'The final review needs your decision.' : 'The review is waiting for the planner.',
+      placeholder: needNote ? 'Explain what should change in one more attempt…' : 'Add an optional note for one more attempt…',
+      buttons: [{ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop this item and its dependants' },
+        { act: 'retry', label: 'Allow one attempt', kind: 'primary', needNote, title: needNote ? 'Retry once with your note' : 'Retry once' }] };
+  }
   // a blocked planner item takes no replies either, but waits for a person: Retry (a fresh attempt count) or Drop
   if (isDirectorItem(it, task) && it.state === 'blocked') return { visible: true, reason: 'The ' + directorOf(task) + ' is blocked: retry or drop it.',
     placeholder: 'The ' + directorOf(task) + ' is blocked: retry or drop it (optional note)…', root: false, needNote: false,
@@ -767,7 +792,7 @@ export function composerRequest(act, text, opts) {
   if (act === 'approve') return { endpoint: 'approve', body: {} };
   if (act === 'resolve') return opts.needNote && !text ? null : { endpoint: 'resolve', body: text ? { note: text } : {} };
   if (act === 'retry_comment') return { endpoint: 'retry-comment', body: {} };
-  if (act === 'retry') return { endpoint: 'retry', body: text ? { note: text } : {} };
+  if (act === 'retry') return opts.needNote && !text ? null : { endpoint: 'retry', body: text ? { note: text } : {} };
   return null;
 }
 

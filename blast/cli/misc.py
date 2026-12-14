@@ -23,72 +23,18 @@ from .common import CliError, _author, _resolve_task, _text
 from .views import _ltm_scope
 
 
-def _preview(path: Path) -> str:
-    """Bound the work per file even for large diffs and logs."""
+def cmd_diff(args, eng):
+    from ..core.board_diff import message_diff, range_task
+    from ..agents.ref_index import format_diff, summarize_diff
+
     try:
-        with path.open(encoding="utf-8", errors="replace") as stream:
-            sample = stream.read(2048)
-        text = " ".join(sample.split())
-        if path.suffix == ".diff" and sample.startswith("diff --git "):
-            text = sample.splitlines()[0]
-    except OSError:
-        return "(unreadable)"
-    return (text[:119] + "…" if len(text) > 120 else text) or "(empty)"
-
-
-_TEST_CMD_CHARS = 60
-_TEST_JSON_LIMIT = 2 ** 20
-
-
-def _test_result(path: Path) -> Optional[dict]:
-    """A ``blast bb test run`` result file, None when it is not one."""
-    try:
-        if path.stat().st_size > _TEST_JSON_LIMIT:
-            return None
-        res = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    ok = isinstance(res, dict) and all(isinstance(res.get(k), str) for k in ("cmd", "cwd", "tree"))
-    return res if ok and "exit_code" in res else None
-
-
-def _test_summary(res: dict) -> str:
-    from ..agents import testrun
-    cmd = " ".join(res["cmd"].split())
-    if len(cmd) > _TEST_CMD_CHARS:
-        cmd = cmd[:_TEST_CMD_CHARS - 1] + "…"
-    try:
-        counts = testrun.summary_line(res)
-    except KeyError:
-        counts = f"exit {res['exit_code']} (counts not parsed)"
-    return f"{counts}, tree {res['tree'][:8]}, cmd: {cmd}"
-
-
-def _ref_rows(tid, root: Path, files):
-    """The directory listing. A test result is one summary line, and a ``<item>.tests.json`` copy is
-    folded into the row of its cache entry ``tests/<cache_key>.json``."""
-    from ..agents import testrun
-    results = {}
-    for f in files:
-        if f.endswith(".tests.json") or re.fullmatch(r"tests/[0-9a-f]+\.json", f):
-            res = _test_result(root / f)
-            if res:
-                results[f] = res
-    copies: dict = {}
-    for f, res in results.items():
-        entry = f"tests/{testrun.cache_key(res['cwd'], res['tree'], res['cmd'])}.json"
-        if f.endswith(".tests.json") and entry in results:
-            copies.setdefault(entry, []).append(f)
-    folded = {f for names in copies.values() for f in names}
-    rows = []
-    for f in files:
-        if f in folded:
-            continue
-        summary = _test_summary(results[f]) if f in results else _preview(root / f)
-        if f in copies:
-            summary += f" (also {', '.join(copies[f])})"
-        rows.append({"name": f, "path": f"refs/{tid}/{f}", "summary": summary})
-    return rows
+        tid = _resolve_task(eng, range_task(args.range))
+        data = message_diff(eng.get_blackboard_state(tid), args.range, args.scope)
+        result = summarize_diff(eng.refs_dir(tid), data)
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
+    print(json.dumps(result, ensure_ascii=False) if args.json else format_diff(result))
+    run_context.record(eng)
 
 
 def cmd_refs(args, eng):
@@ -131,7 +77,8 @@ def task_refs(eng, tid, name):
             raise CliError(f"ambiguous file {name!r}; use a relative path: " + ", ".join(f"./{f}" for f in matches))
         return f"refs/{tid}/{matches[0]}"
 
-    return _ref_rows(tid, root, files)
+    from ..agents.ref_index import ref_rows
+    return ref_rows(tid, root, files)
 
 
 def cmd_ref(args, eng):

@@ -139,7 +139,7 @@ class Field:
     when: Optional[str] = None  # role fields: None (always) or "has_diff"
     max_rounds: int = 5  # role fields: halting verdicts before the item blocks
     phase: str = "after"  # role fields: "before" delegates when the item opens, before its first run
-    on_halt: str = "resume"  # role fields: "stop" blocks the item on a halting verdict instead of resuming it
+    on_halt: Union[str, Mapping[str, str]] = "resume"
     inline: bool = False  # text fields: never stored as a file
     display: Optional[str] = None  # one of DISPLAYS
     summary_of: Optional[str] = None  # the field this one's value, when filled, is shown in place of
@@ -195,7 +195,12 @@ class Field:
                 raise ValueError(f"field {self.name!r}: max_rounds must be a positive integer")
             if self.phase not in ROLE_PHASES:
                 raise ValueError(f"field {self.name!r}: phase must be one of {', '.join(ROLE_PHASES)}, got {self.phase!r}")
-            if self.on_halt not in ROLE_ON_HALT:
+            if isinstance(self.on_halt, Mapping):
+                if "default" not in self.on_halt or any(
+                        not isinstance(k, str) or not k.strip() or v not in ROLE_ON_HALT
+                        for k, v in self.on_halt.items()):
+                    raise ValueError(f"field {self.name!r}: on_halt must map verdicts and default to resume or stop")
+            elif self.on_halt not in ROLE_ON_HALT:
                 raise ValueError(f"field {self.name!r}: on_halt must be one of {', '.join(ROLE_ON_HALT)}, got {self.on_halt!r}")
             if self.phase == "before" and self.when is not None:
                 raise ValueError(f"field {self.name!r}: a before field has no diff to wait for, so no when")
@@ -247,6 +252,13 @@ class Field:
                 raise ValueError(f"{self.name}: invalid default: {', '.join(errors)}")
             if self.value is None:
                 object.__setattr__(self, "value", self.default)
+
+    def stops_on(self, halted: Sequence[str]) -> bool:
+        """Only values that actually halted the delegate participate. A stop wins a tie."""
+        policy = self.on_halt
+        if isinstance(policy, str):
+            return policy == "stop"
+        return any(policy.get(value, policy["default"]) == "stop" for value in halted)
 
     @property
     def is_union(self) -> bool:

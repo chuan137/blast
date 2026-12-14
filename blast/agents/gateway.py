@@ -53,6 +53,15 @@ def _dispatch(engine, task, run_id, request):
         result = read_external_ref(engine, task, run_id, request["ref"], request["reason"], LIMIT)
         run_context.record_run(engine, task, run_id, result["path"], result["content"])
         return result
+    if op == "diff" and extra == {"range", "scope"}:
+        from ..core.board_diff import message_diff, range_task
+        from .ref_index import summarize_diff
+        spec = request["range"]
+        if not isinstance(spec, str) or range_task(spec) != task:
+            raise ValueError("diff must target the current task")
+        data = message_diff(state, spec, request["scope"])
+        run_context.record_run(engine, task, run_id)
+        return summarize_diff(engine.refs_dir(task), data)
     if op == "refs" and not extra - {"name"}:
         name = request.get("name")
         if name is not None and not isinstance(name, str):
@@ -69,9 +78,9 @@ def _dispatch(engine, task, run_id, request):
             raise ValueError("invalid task ref")
         run_context.record_run(engine, task, run_id, ref, result["content"])
         return result
-    if op != "report" or extra - {"summary", "points", "form", "document", "fields", "blocked"}:
+    if op != "report" or extra - {"summary", "points", "form", "document", "fields", "blocked", "verified"}:
         raise ValueError("unsupported gateway operation")
-    if any(e.get("action") in ("REPORT", "BLOCKED") and e.get("item") == item
+    if any(e.get("action") in ("REPORT", "BLOCKED", "STALE_REPORT") and e.get("item") == item
            for e in entries[entries.index(start) + 1:]):
         raise ValueError("already reported")
     if (not isinstance(request.get("form"), dict)
@@ -79,12 +88,12 @@ def _dispatch(engine, task, run_id, request):
                    for k in ("summary", "document"))
             or any(request.get(k) is not None and
                    (not isinstance(request[k], list) or not all(isinstance(v, str) for v in request[k]))
-                   for k in ("points", "fields"))):
+                   for k in ("points", "fields", "verified"))):
         raise ValueError("invalid report payload")
     if request.get("blocked") is not None:
         reason = request["blocked"]
         if (not isinstance(reason, str) or not reason.strip()
-                or any(request.get(k) for k in ("summary", "document", "fields", "form"))):
+                or any(request.get(k) for k in ("summary", "document", "fields", "form", "verified"))):
             raise ValueError("--blocked takes only a reason and points")
         eid = engine.block_item(task, item, _summary(reason, request.get("points"), what="--blocked"),
                                 author=start["author"], agent_run={"run_id": run_id, "item": item})
@@ -104,7 +113,7 @@ def _dispatch(engine, task, run_id, request):
     if conflict:
         raise ValueError(conflict)
     eid = engine.report_item(task, item, summary, roles=engine.fleet().role_traits(),
-                             author=start["author"], form=form or None,
+                             author=start["author"], form=form or None, verified=request.get("verified"),
                              agent_run={"run_id": run_id, "item": item})
     return {"id": eid, "task": task, **({"warnings": warnings} if warnings else {})}
 

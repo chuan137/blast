@@ -5,6 +5,14 @@
 代码依据：[blast/core/delegation.py](../../blast/core/delegation.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/harness/admit.py](../../blast/harness/admit.py)。
 
 状态：已实现（t101，2026-12-03；设计对照 `400e70b`）。
+
+### r4.38–40 评审路由更新
+
+下文保留原始设计。字符串 `on_halt` 沿用原有容器尾审。编码团队的 `review` 使用按值映射，评审按项独立，下面的容器合审示例只适用于字符串策略。
+
+- 委派方的 `on_halt` 可填 `resume`、`stop` 或包含 `default` 的映射。只有命中委派表单 `halt_on` 的值参与匹配，任一 `stop` 即停止。在无角色容器里，使用映射的后置委派按项创建 `<key>/<field>`，并行项分别持有修复和收尾额度。
+- 编码评审 R1 允许一次自动自修。R2 未通过或更早命中 `redesign` 时，父项阻塞，调度器发起一个顶层规划回合。重试派发与额度消费在同一次写入中完成。收尾复审再失败（包括 `redesign`）只交给人，由人工 `blast bb retry <KEY> --note <TEXT>` 显式授权再试一次。过期裁决的结果仅留在历史中。
+- 支持 `blast bb report --retry <KEY> --defer <REPORT_ID> --pin refs/<TASK_ID>/<FILE>`。仅可推迟非阻塞问题。复审者可用 `--verified <REPORT_ID>` 标明已解决的上一轮问题，即使本次另外发现了回归。
 相关：[work-item-forms.md](work-item-forms.md)（§2–§4）、[form-contracts-and-lang.md](form-contracts-and-lang.md)、[turn-continuations.md](turn-continuations.md)、[branch-routing-and-waterfall.md](branch-routing-and-waterfall.md)、[interactive-planner.md](interactive-planner.md)、[fleet-config.md](fleet-config.md)。
 
 ---
@@ -40,7 +48,7 @@
 - **Worker 只管填自己的表**：结束回合只有 `blast bb report`（填齐自身 `<form_outputs>`）和 `blast bb report --blocked`（无法完成）；移除非 director 的 `--next` 与 `--add`，路线仅由创建者预填的 `next` 决定。
 - **后置 role 字段**（前置 tester 见 [tester 与 TDD](tester-tdd.md)）：提交 `report` 时，只要表单中存在生效且未决的 `type: "role"` 字段 `F`（值为 `{"role": R}`），该项暂不标 `done`，Harness 自动在同笔写入中创建或重开固定子项 `<scope>/<F>`（`role = R`）去求值该字段：
   - `R` 未触发 `halt_on`（如 `verdict=pass`）→ **Harness 原子回填字段 `F`**；若已无其他未决 `role` 字段，父项直接标 `done`（**不空转唤醒父项**）。
-  - `R` 触发 `halt_on`（如 `verdict=fail`）→ 字段 `F` 保持未决；未达 `max_rounds` 则 **`--resume` 父项老 session** 喂入打回意见，达到 `max_rounds` 则父项自动标 `blocked`。
+  - `R` 触发 `halt_on`（如 `verdict=fail`）→ 字段 `F` 保持未决。允许恢复且未达 `max_rounds` 时，恢复父项会话并附打回意见。否则父项阻塞。
 
 ### 规则 2：主线与支线同构（容器递归）
 
@@ -106,7 +114,8 @@ impl/review (Turn 1, 新 session): 自动读取父项最新 REPORT (summary + di
      type: role
      role: reviewer
      when: has_diff
-     max_rounds: 5
+     max_rounds: 2
+     on_halt: {redesign: stop, default: resume}
      label: Automated review of the working-tree diff by reviewer before completion.
    ```
 4. **Prompt 渲染对齐**：

@@ -58,6 +58,18 @@ def _diff(cwd: str, last: str, now: str, files: Set[str]) -> Optional[Dict[str, 
             "deleted": sum(int(r[1]) for r in rows if r[1].isdigit())}
 
 
+def compute_increment(t: Mapping[str, Any], cwd: str, task: str, item: str, tree: str,
+                      reviewed: Sequence[str]) -> Optional[Dict[str, Any]]:
+    """Same recipient and file scope for preview and launch. Only launch publishes the diff."""
+    entries = t.get("entries") or []
+    last, files = last_reviewed_tree(entries, item), _files(entries, reviewed)
+    out = _diff(cwd, last, tree, files) if last and files else None
+    if out is None:
+        return None
+    out["text"] = out["text"] or "No change in the reviewed files since your last review.\n"
+    return {"ref": f"refs/{task}/{file_stem(item)}.incr.diff", "base": last, **out}
+
+
 def increment(eng: Any, t: Mapping[str, Any], cwd: str, task: str, item: str, tree: str,
               reviewed: Sequence[str]) -> Optional[Dict[str, Any]]:
     """Pin ``tree`` for this review and write ``refs/<task>/<file_stem(item)>.incr.diff``: the changes to the
@@ -73,15 +85,13 @@ def increment(eng: Any, t: Mapping[str, Any], cwd: str, task: str, item: str, tr
             return None
         path = root / name  # not resolved: a symlink here is removed, never written through
         path.unlink(missing_ok=True)  # an earlier round's increment must not pass for this one
-        entries = t.get("entries") or []
-        last, files = last_reviewed_tree(entries, item), _files(entries, reviewed)
-        out = _diff(cwd, last, tree, files) if last and files else None
+        out = compute_increment(t, cwd, task, item, tree, reviewed)
         if out is None:
             return None
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("x", encoding="utf-8") as stream:
-            stream.write(out.pop("text") or "No change in the reviewed files since your last review.\n")
-        return {"ref": f"refs/{task}/{name}", "base": last, **out}
+            stream.write(out.pop("text"))
+        return out
     except Exception:
         log.warning("task %s item %s: no incremental diff", task, item, exc_info=True)
         return None

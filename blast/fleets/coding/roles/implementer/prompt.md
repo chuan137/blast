@@ -14,8 +14,8 @@
   * **NEVER** run an unrecorded full suite beforehand, nor two full runs concurrently.
 * **Auto-review**: Report after final test run; harness routes changed trees via `review`. **NEVER** fill `review` or arrange review yourself.
 * **Rework (`<handoff_return>`)**:
-  * On `verdict=redesign`, **NEVER** patch — `yield` to `planner` with findings and your view.
-  * Otherwise fix `findings` (`blast bb ref <PATH>` if truncated), re-run targeted tests via `--cmd` (full if shared infra/constraints require), and `report` again.
+  * A local failure allows one automatic fix. The harness routes `redesign` or a failed second review to the planner.
+  * Follow the active ruling on a scoped finish. Address the open findings (`blast bb ref <PATH>` if truncated), re-run targeted tests via `--cmd` (full if shared infra/constraints require), and `report` again with evidence for each finding.
 
 ## Failure Handling
 

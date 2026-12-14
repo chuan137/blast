@@ -1,0 +1,140 @@
+"""Derive handoffs from durable messages. No second mutable item state."""
+from collections import defaultdict
+
+from .items import directors_of, folded, is_director_item, stored_state
+
+
+def _root_of(items, key, directors):
+    seen = set()
+    while key in items and key not in seen:
+        seen.add(key)
+        parent = items[key].get("parent")
+        if parent not in items or is_director_item(items[parent], directors):
+            break
+        key = parent
+    return key
+
+
+def _recipient(items, key):
+    return ((items.get(key) or {}).get("delegated_for") or {}).get("item") or key
+
+
+def _targets(why):
+    return [s["key"] for group in ("stops", "blocked") for s in why.get(group) or ()
+            if isinstance(s, dict) and s.get("key")] + list(why.get("dead_ends") or ())
+
+
+def project(task, items=None):
+    """Project one decision onto all recipients, keeping parallel siblings independent."""
+    if items is None:
+        items = folded(task)
+    directors = directors_of(task)
+    decisions, pins, active = {}, {}, {}
+    scopes = defaultdict(list)
+    issues = defaultdict(dict)
+    records = {}
+    delegated = {}
+    for key, it in items.items():
+        why = it.get("wake") or it.get("why") or {}
+        roots = [why.get("scope"), *(why.get("scopes") or ()), *_targets(why)]
+        scopes[key] = list(dict.fromkeys(_root_of(items, k, directors) for k in roots if k in items))
+    for row in task.get("entries") or ():
+        key, act = row.get("item"), row.get("action")
+        rid = row.get("id")
+        records[rid] = row
+        if key not in items:
+            continue
+        if act == "DELEGATE" and row.get("delegated_for"):
+            delegated[key] = row["delegated_for"]["item"]
+        target = delegated.get(key, key)
+        if act == "REPORT":
+            retry = row.get("retry") or ()
+            for dest in retry:
+                if dest in items:
+                    decisions[dest] = row
+                    root = _root_of(items, dest, directors)
+                    if root not in scopes[key]:
+                        scopes[key].append(root)
+            for dest, states in (row.get("dispositions") or {}).items():
+                issues[dest].update(states)
+            if row.get("verdict") == "pass":
+                settled = {s["item"] for s in row.get("settle") or () if s.get("item")}
+                for dest in settled | {target}:
+                    for issue, state in issues[dest].items():
+                        if state == "still_open" and records[issue]["item"] == key:
+                            issues[dest][issue] = "verified"
+            elif row.get("verdict") in ("fail", "max", "stop"):
+                issues[target][rid] = "still_open"
+            pins.pop(key, None)
+        elif act == "RETRY" and not row.get("comment"):
+            if row.get("prompt"):
+                decisions[key] = row
+            pins[key] = list(row.get("pins") or ())
+        elif act == "HUMAN_REPLY" and not any(row.get(k) for k in ("open", "agent", "reject")):
+            decisions[target] = row
+        elif act in ("YIELD", "BLOCKED"):
+            pins.pop(key, None)
+    for key, it in items.items():
+        dest = _recipient(items, key)
+        if dest != key and stored_state(it) in ("open", "running"):
+            active[dest] = key
+        if stored_state(it) in ("open", "running"):
+            for dest in _targets(it.get("wake") or it.get("why") or {}):
+                if (items.get(dest) or {}).get("review_state") == "planner":
+                    active[dest] = key
+    result = {}
+    for key, it in items.items():
+        target = _recipient(items, key)
+        ruling = decisions.get(target)
+        states = issues[target]
+        recipient = active.get(key, key)
+        owner = items[recipient].get("role")
+        if it.get("review_state") in ("human", "planner") and key not in active:
+            owner, recipient = it["review_state"], None
+        if stored_state(it) in ("done", "dropped"):
+            owner, recipient = None, None
+        result[key] = dict(owner=owner, recipient=recipient, target=target,
+                           ruling=ruling, ruling_id=(ruling or {}).get("id"),
+                           open=[records[i] for i, state in reversed(states.items()) if state == "still_open"],
+                           dispositions=dict(states), pins=pins.get(key, []), scopes=scopes[key])
+    return result
+
+
+def for_work(task, key, items, gits, last_start=-1):
+    from .board_diff import message_diff
+
+    cards = project(task, items)
+    card = cards.get(key)
+    if card is None:
+        return {}
+    why = items[key].get("wake") or items[key].get("why") or {}
+    targets = [cards[k] for k in dict.fromkeys(_targets(why)) if k in cards and k != key]
+    if targets:
+        card = {**card, "open": [issue for c in targets for issue in c["open"]],
+                "dispositions": {rid: status for c in targets for rid, status in c["dispositions"].items()}}
+    directors = directors_of(task)
+    root = _root_of(items, key, directors)
+    roots = set(card["scopes"] or [root])
+    members = {k for k in items if _root_of(items, k, directors) in roots or roots.intersection(cards[k]["scopes"])}
+    shelf = []
+    latest = set()
+    for rec in reversed(task.get("entries") or ()):
+        k = rec.get("item")
+        if k not in members or rec.get("action") not in ("REPORT", "HUMAN_REPLY", "BLOCKED", "YIELD"):
+            continue
+        entry = {name: rec[name] for name in ("item", "summary", "form", "refs") if name in rec}
+        entry["report"] = rec.get("id")
+        if rec["action"] == "REPORT" and k not in latest and k in gits:
+            entry["git"] = gits[k]
+            latest.add(k)
+        shelf.append(entry)
+    result = {**card, "shelf": shelf, "scope": next(iter(roots)) if len(roots) == 1 else None}
+    if last_start >= 0:
+        entries = task["entries"]
+        before = next((r["id"] for r in reversed(entries[:last_start]) if r.get("kind") == "msg"), None)
+        after = next((r["id"] for r in reversed(entries[last_start:]) if r.get("kind") == "msg"), None)
+        if before and after:
+            # Include direct dependencies across branches, never unrelated siblings of those dependencies.
+            relevant = members.union(items[key].get("after") or ())
+            result["changes"] = message_diff(task, f"{before}..{after}", members=relevant)
+    return result

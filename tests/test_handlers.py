@@ -579,3 +579,24 @@ def test_a_director_turn_is_not_replacement_work_for_a_failed_review():
     assert [c["item"] for c in challenges(b.task)] == ["review"]
     b.item("fix", role="implementer")
     assert challenges(b.task) == []
+
+
+def test_human_review_does_not_hide_an_older_block():
+    b = _ran(_two_threads().blocked("ex"))
+    b.add("BLOCKED", item="slow", summary="needs human", review_state="human")
+    assert not unrouted_stops(b.task)
+    wake = fire(b)
+    assert isinstance(wake, Wake)
+    assert [item["key"] for item in wake.why["blocked"]] == ["ex"]
+
+
+def test_human_review_keeps_the_other_stop_in_the_idle_wake():
+    b = _two_threads().report("ex")
+    stop_id = b.entries[-1]["id"]
+    b.add("BLOCKED", item="slow", summary="needs human", review_state="human")
+    wake = fire(b)
+    assert isinstance(wake, Wake)
+    assert wake.why["kind"] == "route_stop" and wake.why["basis_id"] == stop_id
+    assert wake.why["stops"] == [{"key": "ex", "kind": "stopped"}]
+    assert wake.why["blocked"] == [] and "ex" in wake.summary
+    assert isinstance(fire(_ran(b)), Wait)

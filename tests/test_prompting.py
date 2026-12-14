@@ -377,7 +377,7 @@ def test_only_a_fresh_run_is_told_what_the_item_reported_before(resume):
 
 
 @pytest.mark.parametrize("resume", [False, True])
-def test_worker_prompt_omits_task_context_and_report_bash_template(e, resume):
+def test_worker_prompt_includes_goal_without_full_task_context_or_report_bash_template(e, resume):
     from pathlib import Path
 
     from blast.agents.prompting import worker_prompt
@@ -390,7 +390,8 @@ def test_worker_prompt_omits_task_context_and_report_bash_template(e, resume):
                      work=work, session_id="sid", resume=resume, item="scan")
     out = worker_prompt(ctx)
     assert "<task_context" not in out
-    assert "Secret Task Title" not in out and "Task level goal" not in out
+    assert "Goal: Task level goal" in out
+    assert "Secret Task Title" not in out and "Global cap" not in out
     assert "<input_prompt>" in out and "<output_form>" in out
     assert "blast bb report" not in out and "```bash" not in out
 

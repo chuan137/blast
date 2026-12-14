@@ -22,7 +22,7 @@ from ..core.items import (
 )
 
 
-from .common import CliError, _author, _derive_key, _json_arg, _label, _refs, _resolve_task, _split_ids, _summary, _text, _via
+from .common import CliError, _agent_run, _author, _derive_key, _json_arg, _label, _refs, _resolve_task, _split_ids, _summary, _text, _via
 from .report import _add_next_arg, _check_available, _check_worktree_arg, _form_arg, _new_item_fields, _parse_booleans
 from .views import _directs, _emit, _item_hint, _on_person, _roles, _task_hint, _waits_for, _wrote, _wrote_item
 
@@ -274,7 +274,8 @@ def cmd_retry(args, eng):
     note = _text(args.note) if args.note is not None else None
     if args.note is not None and not (note or "").strip():
         raise CliError("--note is empty: give the note for the next attempt, or leave --note out")
-    eid = eng.retry_item(tid, key, author=_author(args, "human"), prompt=note)
+    human = _agent_run() is None and not os.getenv("BLAST_AUTHOR") and not os.getenv("BLAST_TURN")
+    eid = eng.retry_item(tid, key, author=_author(args, "human"), prompt=note, pins=args.pin or [], human=human)
     extra = [f"{key}: block cleared, attempt count restarts"]
     if note:
         extra.append("the note is appended to the first prompt of its next attempt")

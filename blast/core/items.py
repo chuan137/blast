@@ -28,6 +28,7 @@ STATE_FIELDS = (
     "state", "attempts", "turns", "cost_usd", "session", "run", "reply", "queued", "result", "declined",
     "block", "resolved", "comment", "comment_seen", "comment_run", "comment_failed", "staged", "yields",
     "form_values", "next_chosen", "wake", "final", "yielding", "delegating", "delegated_for", "handoff", "rounds",
+    "review_state",
 )
 ITEM_ACTIONS = frozenset({
     ITEM, REPORT, YIELD, BLOCKED, HUMAN_REPLY, RETRY, DROP, AGENT_STARTED, AGENT_FINISHED, WAKE, DELEGATE,
@@ -593,6 +594,9 @@ def _refuse(item: Mapping[str, Any], event: Mapping[str, Any], state: str, *,
         (act == RETRY and event.get("comment") and item.get("comment_run"), ": a comment turn is running"),
         (act == RETRY and not event.get("comment") and state != BLOCKED_STATE,
          f" is {state}, not blocked: only a blocked item can be retried"),
+        (state == BLOCKED_STATE and item.get("review_state") and
+         (act == REPORT or (act == HUMAN_REPLY and not event.get("open") and not event.get("agent"))),
+         " is awaiting a review decision: retry with --note to resume"),
         (act == DROP and state in (DONE, DROPPED), f" is {state} and cannot be dropped"),
         (act == AGENT_STARTED and state in (DONE, DROPPED, BLOCKED_STATE), f" is {state}"),
         (act == WAKE and item.get("role") not in d_roles, " is no director item: only a director is woken"),
@@ -636,7 +640,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
                 new.update(comment=None, comment_seen=None)
         if event.get("verdict"):
             new["delegated_for"] = None
-            if event["verdict"] != "fail":
+            if event["verdict"] == "pass":
                 new["rounds"] = None
         if human or not cur.get("queued"):
             new.update(result=rid, declined=True if event.get("declined") else None)
@@ -646,6 +650,8 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
                 new["form_values"] = event["returns"]
     elif act == BLOCKED and not cur.get("queued"):
         new.update(block=rid, reply=None, yielding=None, delegating=None, handoff=None)
+        if event.get("review_state") or cur.get("review_state") == "finish":
+            new["review_state"] = event.get("review_state") or "human"
     elif act == HUMAN_REPLY and not event.get("reject"):
         if event.get("agent"):
             return {}
@@ -677,6 +683,8 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
             new.update(comment_failed=None, comment_seen=None)
         else:
             new.update(block=None, attempts=0)
+            if cur.get("review_state"):
+                new["review_state"] = "finish"
             if human:
                 new["comment_seen"] = None
     elif act == DROP:
@@ -724,7 +732,7 @@ def _settle(cur: Mapping[str, Any], s: Mapping[str, Any]) -> Dict[str, Any]:
             new["form_values"] = s["form"]
         if s.get("result"):
             new.update(result=s["result"], next_chosen=s.get("next"),
-                       delegating=None, handoff=None, comment=None, comment_seen=None)
+                       delegating=None, handoff=None, comment=None, comment_seen=None, review_state=None)
         elif s.get("release"):
             new["delegating"] = None
     return _diff_state(cur, new)
@@ -1027,6 +1035,8 @@ class _Board:
     def _passed(self, a: str, it: ItemFields) -> bool:
         dep, parent = self.items.get(a) or {}, it.get("parent")
         return bool(dep.get("delegating") and parent and dep.get("parent") == parent
+                    and not any(isinstance(v, Mapping) and v.get("individual")
+                                for v in (dep.get("form_values") or {}).values())
                     and not (self.items.get(parent) or {}).get("role"))
 
     def _children_settled(self, it: ItemFields) -> bool:
@@ -1445,11 +1455,11 @@ def _before_items(form_values: Mapping[str, Any]) -> List[str]:
     return [v["item"] for v in (form_values or {}).values()
             if isinstance(v, Mapping) and v.get("phase") == "before" and v.get("item")]
 
-def _served_items(task: Mapping[str, Any], served: str, reports: Mapping[str, Any]) -> List[str]:
+def _served_items(task: Mapping[str, Any], served: str, reports: Mapping[str, Any], *, individual: bool = False) -> List[str]:
     from .delegation import container_of
     items = folded(task)
     scope = container_of(items, served)
-    if scope:
+    if scope and not individual:
         return [k for k, it in items.items() if it.get("parent") == scope and k in reports and is_planned_item(items, it)]
     seen: Dict[str, None] = {}
 
@@ -1555,7 +1565,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         if r.get("action") in (REPORT, BLOCKED) and r.get("item") and r["item"] != item.key
     ))
     served = (woken.get("delegated_for") or {}).get("item")
-    upstream = _served_items(task, served, reports) if served else list(item.after)
+    upstream = _served_items(task, served, reports, individual=item.parent == served) if served else list(item.after)
     if served:
         before_dels = list(dict.fromkeys(
             k for key in (upstream or [served])
@@ -1586,9 +1596,11 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         )
         materials = [report(k) for k in dict.fromkeys(keys)
                      if isinstance(k, str) and k != item.key and (k in reports or k in blocks)]
+    from .transfer import for_work
     schema = _safe_schema(item, templates, form_defaults)
     prefilled = _spec(item).prefilled() if schema else {}
     return {
+        "transfer": for_work(task, item.key, b.items, gits, last_start),
         "kind": "item", "entry": None, "item": item.key, "title": item.title, "input_prompt": item.input_prompt,
         **project_forms(schema, woken.get("form_values")), "refs": [dict(r) for r in item.refs],
         "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,

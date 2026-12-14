@@ -66,7 +66,10 @@ form:
     - name: review
       default: role:reviewer
       when: has_diff
-      max_rounds: 5
+      max_rounds: 2
+      on_halt:
+        redesign: stop
+        default: resume
       label: Review
       description: Automated review of the working-tree diff by reviewer before completion.
 prompt:

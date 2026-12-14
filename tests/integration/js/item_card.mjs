@@ -445,6 +445,68 @@ assert.equal(q('.qc'), null);
   assert.equal(L.branchRoot(d, 'impl/review'), 'impl');
   assert.deepEqual(L.branchThread(d, 'planner').items.map(i => i.key), ['planner']);
 }
+// One routing decision may be in several branches without becoming a child of any one.
+{
+  const task = JSON.parse(JSON.stringify(base));
+  const ruling = { id: 't1.20', action: 'REPORT', item: 'planner@2', seq: 20, timestamp: 1400,
+    summary: { title: 'Only check quantity', points: ['Verify refresh'] } };
+  task.turns[0].entries.push(ruling);
+  task.items.push({ key: ruling.item, role: 'planner', state: 'done', transfer: { scopes: ['blk', 'start'] } });
+  const blocked = task.items.find(it => it.key === 'blk');
+  blocked.transfer = { owner: 'human', ruling, open: [{ id: 't1.10', summary: { title: 'Quantity lost' } }] };
+  const planned = L.composerModel({ ...task, run: 'paused' }, { ...blocked, review_state: 'planner' });
+  assert.deepEqual(planned.buttons.map(b => b.act), ['drop', 'retry']);
+  assert.deepEqual(L.composerRequest('retry', '', planned), { endpoint: 'retry', body: {} });
+  blocked.review_state = 'human';
+  const comp = L.composerModel(task, blocked);
+  assert.ok(comp.needNote && comp.buttons.some(b => b.act === 'retry'));
+  assert.equal(L.composerRequest('retry', ' ', comp), null);
+  assert.deepEqual(L.composerRequest('retry', 'Fix it', comp), { endpoint: 'retry', body: { note: 'Fix it' } });
+  ctx.previewItem = async (id, key, cwd) => ({
+    cwd: cwd || '/first', directories: ['/first', '/second'],
+    preview: cwd || id + '/' + key + ' <evidence>Proof</evidence>'
+  });
+  await draw(task, 'blk');
+  assert.match(q('.th-handoff').textContent, /With human/);
+  assert.equal(q('.th-handoff button'), null);
+  assert.match(q('.th-ruling').textContent, /Verify refresh/);
+  assert.equal(q('.th-route').getAttribute('data-card'), 'planner@2:routing');
+  assert.equal(L.branchThread(task, 'start').cards[0].id, 'planner@2:routing');
+  assert.equal(L.branchThread(task, 'a').cards.some(card => card.kind === 'routing'), false);
+  assert.deepEqual(L.branchThread(task, 'blk').items.map(it => it.key), ['blk']);
+  const assigned = JSON.parse(JSON.stringify(task));
+  assigned.items.find(it => it.key === 'blk').transfer = { owner: 'reviewer', recipient: 'blk/review' };
+  assigned.turns[0].entries.push({ action: 'STALE_REPORT', item: 'blk', id: 't1.21', seq: 21,
+    summary: { title: 'Old constraint' } });
+  await draw(assigned, 'blk');
+  assert.match(c.textContent, /Superseded review · t1.21.*Old constraint/);
+  assert.equal(q('.th-handoff').textContent.includes('Old constraint'), false);
+  q('.th-handoff button').click();
+  await tick();
+  assert.equal(q('.th-handoff pre').textContent, 't1/blk/review <evidence>Proof</evidence>');
+  assert.equal(q('.th-handoff evidence'), null);
+  const directory = q('.th-handoff select');
+  directory.value = '/second';
+  directory.dispatchEvent(new Event('change'));
+  await tick();
+  assert.equal(q('.th-handoff pre').textContent, '/second');
+  delete ctx.previewItem;
+  const dock = document.createElement('div');
+  let sent;
+  ui.renderComposer(dock, { draftKey: 't1:blk', buttons: comp.buttons, pinFiles: ['refs/t1/proof.md'],
+    onAction(...args) { sent = args; return true; } });
+  const pin = dock.querySelector('select');
+  pin.value = 'refs/t1/proof.md';
+  pin.dispatchEvent(new Event('change'));
+  const box = dock.querySelector('textarea');
+  box.value = 'check totals';
+  box.dispatchEvent(new Event('input'));
+  await tick();
+  dock.querySelector('[data-act=retry]').click();
+  await tick();
+  assert.deepEqual(sent, ['retry', 'check totals', ['refs/t1/proof.md']]);
+  assert.equal(pin.value, '');
+}
 // run health: badges and context on the run's output and its failed attempt, the cost bar of an item that ran twice
 {
   const health = (category, warnings, extra = {}) => ({ category, warnings, ...extra });

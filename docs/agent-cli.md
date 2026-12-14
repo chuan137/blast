@@ -296,3 +296,24 @@ comparison and writes no memory.
 | Agents ignore a task | Check `blast set TASK` shows run `running` (not paused or a draft), and `blast-server` runs without `--no-agents` |
 | Implementer items never start | Start the server without `--no-implementer` |
 | `/blast` asks for permission on every command | Re-run `blast setup claude` and restart Claude Code |
+
+## Catch up between two board messages
+
+```bash
+blast bb diff t169.88..t169.108
+blast bb diff t169.88..t169.108 --scope integrate --json
+blast bb ref t169.105
+```
+
+The range excludes the first message and includes the second. Both must belong to the same task.
+The index groups file references by the message that published them and includes text-only decisions.
+It skips progress telemetry without files. A branch scope includes its delegates and associated
+planner decisions. A reused path may occur in multiple reports. Recorded previews and run statistics
+take precedence. A summary marked `current file` describes today's file contents. Unattached files
+do not have a message position and remain discoverable with `blast bb refs`.
+
+The CLI returns Markdown or JSON. The harness wraps the assignment in `<assignment>`, the effective
+decision in `<ruling>`, the bounded catch-up index in `<changes>`, and supporting evidence in
+`<materials>`. The index starts at the last message visible when the recipient's previous successful
+run began. With no baseline or no changes, the harness omits the range. Reviewers also receive the
+cumulative Git diff when a trustworthy Git baseline exists.

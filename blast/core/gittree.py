@@ -17,6 +17,16 @@ def worktree_path(root: str, task: str) -> Path:
     return Path(root).expanduser().resolve() / WORKTREES_DIR / task
 
 
+def run_directory(roots: Sequence[str], task: str, worktree: bool, cwd: Optional[str] = None) -> Optional[str]:
+    """Resolve the launch path without creating a checkout. An explicit cwd is already final."""
+    if cwd is not None:
+        return str(Path(cwd).expanduser().resolve())
+    root = next(iter(roots), None)
+    if root is None:
+        return None
+    return str(worktree_path(root, task) if worktree else Path(root).expanduser().resolve())
+
+
 def branch_name(task: str) -> str:
     return f"{BRANCH_PREFIX}{task}"
 

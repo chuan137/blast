@@ -92,6 +92,7 @@ class RunContext:
     seen: Optional[Set[Tuple[str, str]]] = None  # what the resumed session read in full (``ledger.seen``)
     rebuild: bool = False  # a fresh run in place of a session that could not be resumed: send everything
     disclosed: List[Dict[str, Any]] = field(default_factory=list)  # filled by the prompt builder
+    preview: bool = False  # generate launch artifacts in memory
 
 
 @dataclass(frozen=True)
@@ -544,7 +545,7 @@ def _run(
             ctx.resume = False
             fields.update(resumed=False,
                           sandbox_policy=replace(policy, blast_home=access,
-                                                 board_ops=("refs", "ref", "report"), memory_ops=(),
+                                                 board_ops=("refs", "ref", "diff", "report"), memory_ops=(),
                                                  network_allowlist=()).snapshot())
             if resume:
                 ctx.session_id = fields["session_id"] = str(uuid.uuid4())

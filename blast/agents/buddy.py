@@ -61,7 +61,7 @@ HISTORY_MAX_CHARS = 6_000
 GUARD = Path(__file__).with_name("buddy_guard.py")
 
 TOOLS = "Read,Grep,Glob,Bash"
-ALLOWED = ["Read", "Grep", "Glob", "Bash(blast bb show:*)", "Bash(blast bb ls:*)", "Bash(blast bb ref:*)", "Bash(blast bb refs:*)",
+ALLOWED = ["Read", "Grep", "Glob", "Bash(blast bb show:*)", "Bash(blast bb ls:*)", "Bash(blast bb ref:*)", "Bash(blast bb refs:*)", "Bash(blast bb diff:*)",
            "Bash(blast mem query:*)", "Bash(blast mem stale:*)", "Bash(blast code:*)",
            *(f"Bash(git {pre}{sub}:*)" for pre in ("", "-C * ")
              for sub in ("status", "log", "show", "diff", "worktree", "branch"))]

@@ -1247,6 +1247,14 @@
     body.item-open #task-status-pill, body.view-settings #task-lifecycle-actions { display: none; }
     .th-view { max-width: 848px; margin: 0 auto; user-select: text; }
     .th-view .msg-attach { margin-top: 12px; }
+    .th-handoff, .th-route { margin: 8px 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+    .th-handoff { border-left: 2px solid var(--accent-blue); padding-left: 12px; }
+    .th-handoff-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; color: var(--text-sub); }
+    .th-handoff-head button { margin-left: auto; }
+    .th-handoff select { max-width: 100%; font: inherit; color: inherit; background: var(--bg); }
+    .th-ruling, .th-handoff pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .th-handoff pre { max-height: 40vh; overflow-y: auto; font-size: 12px; margin: 6px 0; }
+    .th-route { margin-left: var(--text-x); color: var(--text-sub); }
     .is-amber { color: var(--accent-amber) !important; }
     .is-blue { color: var(--accent-blue) !important; }
     .is-green { color: var(--accent-green) !important; }
@@ -1483,6 +1491,7 @@
     .cmp-x:hover { color: var(--text-main); }
     .cmp-trig { font-size: 12.5px; color: var(--text-faint); padding: 0 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .cmp-trig:hover { color: var(--text-main); }
+    .cmp-pin { max-width: 180px; font-size: 12px; color: var(--text-sub); background: var(--bg-surface); }
     .cmp-note { font-size: 11.5px; color: var(--text-faint); }
     .cmp-btn { font-size: 12px; font-weight: 500; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 4px 10px; color: var(--text-sub); background: var(--bg-elevated); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
     .cmp-btn:hover:not(:disabled) { color: var(--text-main); border-color: var(--border-medium); }
@@ -3674,6 +3683,11 @@
     }
 
     var ITEM_CTX = {
+      previewItem: async function(t, k, cwd) {
+        var result = await postJson('/api/items/preview', { task: t, item: k, cwd: cwd });
+        if (!result.ok) throw new Error(result.b.error || 'Could not load the handoff');
+        return result.b;
+      },
       openDiff: function(k, p) { openDiff(k, p); },
       openFile: function(k) { openWorkspaceFile(k); },
       openItem: function(k, opts) { openItem(k, opts); },
@@ -3840,6 +3854,10 @@
         var toRole = to ? (to.role === null ? directorOf(task) : to.role) : '';
         window.blastUI.renderComposer(dock, {
           draftKey: draftKey, buttons: comp.buttons, placeholder: comp.placeholder,
+          pinFiles: comp.buttons.some(function(b) { return b.act === 'retry'; })
+            ? Array.from(new Set((task.files || []).concat(Object.keys(FILES_DATA)))).filter(function(path) {
+              return path.startsWith('refs/' + task.id + '/');
+            }) : null,
           status: to ? composerStatus(to, toThread, task) : null,
           requireTarget: explicit,
           onPickTarget: explicit ? replyTo : null,
@@ -3859,9 +3877,9 @@
             }
             return completionCandidates(task, FILES_DATA, trigger, query);
           },
-          onAction: function(act, text) {
+          onAction: function(act, text, pins) {
             if (!target) return false;
-            var sent = itemComposerAction(task.id, target, act, text, comp);
+            var sent = itemComposerAction(task.id, target, act, text, comp, pins);
             if (target === it.key || !sent || !sent.then) return sent;
             return sent.then(function(ok) {   // sent: the composer goes back to the root
               if (ok && replyTargets[id] === target) { delete replyTargets[id]; renderActiveView(); }
@@ -4004,7 +4022,7 @@
 
     // A composer button: POST /api/items/<reply|drop|approve|reject>, or copy the session command.
     // Resolves true when the server took it (the composer then clears the draft and the quote).
-    function itemComposerAction(taskId, key, act, text, comp) {
+    function itemComposerAction(taskId, key, act, text, comp, pins) {
       if (act === 'session') {
         var b = comp.buttons.find(function(x) { return x.act === 'session'; });
         if (b) copyText(b.command);
@@ -4017,6 +4035,8 @@
       }
       var draftKey = taskId + ':' + key, notes = window.blastUI.store.notes;
       var req = composerRequest(act, text, { open: !!(comp && comp.root), needNote: !!(comp && comp.needNote) });
+      if (!req && act === 'retry') { notes.set(draftKey, 'Explain why you want to allow another attempt.'); return false; }
+      if (act === 'retry' && pins) req.body.pins = pins;
       if (!req && act === 'resolve') { notes.set(draftKey, 'Write your answer first: the item runs again with it.'); return false; }
       if (!req) { showToast(act === 'reject' ? 'Write the reason first' : 'Write a reply first'); return false; }
       if (req.endpoint === 'reply' && itemReplyOrigin && itemReplyOrigin.project === currentProjectId &&
@@ -4028,7 +4048,7 @@
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) { return { ok: res.ok, b: b }; });
       }).then(function(r) {
-        var word = { reply: 'replied to', fresh: 'started fresh on', drop: 'dropped', approve: 'approved', resolve: 'resolved', reject: 'rejected', retry_comment: 'retried the answer on' }[act] || act;
+        var word = { reply: 'replied to', fresh: 'started fresh on', drop: 'dropped', approve: 'approved', resolve: 'resolved', reject: 'rejected', retry: 'retried', retry_comment: 'retried the answer on' }[act] || act;
         if (r.ok) showToast('✓ ' + word + ' ' + key);
         else if (act === 'resolve' && r.b.error) notes.set(draftKey, r.b.error);   // the refusal, inline under the box
         else showToast((r.b.error || 'Failed') + (r.b.next ? ' — next: ' + r.b.next : ''));

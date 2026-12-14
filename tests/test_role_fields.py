@@ -145,6 +145,62 @@ def test_max_rounds_blocks_the_item_and_wakes_the_planner(engine, repo):
     assert isinstance(woke, Wake) and woke.why["kind"] == "stuck"
 
 
+def test_halt_policy_uses_only_halting_values_and_stop_wins():
+    policy = {"default": "resume", "redesign": "stop"}
+    f = Field.from_dict({**REVIEW, "on_halt": policy})
+    assert f.stops_on(["fail", "redesign"]) and not f.stops_on(["fail"])
+    for bad in ({}, {"default": "ignore"}, {"default": "stop", "fail": None}, ["stop"]):
+        with pytest.raises(ValueError, match="on_halt"):
+            Field.from_dict({**REVIEW, "on_halt": bad})
+
+
+@pytest.mark.parametrize("redesign_first", [False, True])
+def test_single_finish_even_after_early_redesign(engine, repo, redesign_first):
+    add(engine, Item("impl", "Update the parser", "implementer", next="down"),
+        impl("down", staged=True, next="done"))
+    redesign = {"verdict": "redesign", "findings": "wrong layer"}
+    change(engine, "impl", repo, "1\n")
+    review(engine, "impl/review", repo, redesign if redesign_first else FAIL)
+    if not redesign_first:
+        assert not wakes(engine)
+        change(engine, "impl", repo, "2\n")
+        review(engine, "impl/review", repo, FAIL)
+    assert fit(engine, "impl")["review_state"] == "planner"
+    wake = on_idle(t(engine))
+    assert isinstance(wake, Wake) and wake.why["scope"] == "impl"
+    assert engine.wake_director("t1", "planner", wake.why)
+    assert not engine.wake_director("t1", "planner", wake.why)
+    planner = next(k for k in items_of(t(engine)["entries"]) if k.startswith("planner@"))
+    engine.report_item("t1", planner, "Only fix the parser", roles=ROLES, retry=["impl"])
+    assert fit(engine, "impl")["review_state"] == "finish"
+    with pytest.raises(ItemRejected, match="not blocked"):
+        engine.retry_item("t1", "impl")
+    change(engine, "impl", repo, "3\n")
+    review(engine, "impl/review", repo, redesign)
+    assert fit(engine, "impl")["review_state"] == "human"
+    assert not wakes(engine)
+    assert fit(engine, "down")["state"] == "staged"
+    with pytest.raises(ItemRejected, match="--note"):
+        engine.retry_item("t1", "impl", human=True, prompt="  ")
+    with pytest.raises(ItemRejected, match="--note"):
+        engine.retry_item("t1", "impl", author="human", prompt="spoof")
+    with pytest.raises(ItemRejected, match="--note"):
+        engine.reply_task("t1", "another try", item="impl", open=False)
+    engine.retry_item("t1", "impl", human=True, prompt="one more try")
+    change(engine, "impl", repo, "4\n")
+    review(engine, "impl/review", repo, FAIL)
+    assert fit(engine, "impl")["review_state"] == "human" and not wakes(engine)
+    assert fit(engine, "down")["state"] == "staged"
+    engine.add_items("t1", [Item("plan", "Retry", "planner")], roles=ROLES, from_handler=True)
+    with pytest.raises(ItemRejected, match="--note"):
+        engine.report_item("t1", "plan", "Again", roles=ROLES, retry=["impl"])
+    engine.retry_item("t1", "impl", human=True, prompt="verify the correction")
+    change(engine, "impl", repo, "5\n")
+    review(engine, "impl/review", repo, PASS)
+    assert not fit(engine, "impl").get("review_state")
+    assert fit(engine, "down")["state"] == "open"
+
+
 @pytest.mark.parametrize("git", [True, False])
 def test_no_diff_or_no_git_completes_at_once(engine, repo, tmp_path, git):
     cwd = repo
@@ -215,6 +271,43 @@ def test_a_container_reviews_once_after_every_step(engine, repo):
     assert [c.key for c in board(t(engine)).ready_containers()] == ["feat"]
     engine.report_item("t1", "feat", "closed", roles=ROLES, returns={})
     assert fit(engine, "after")["state"] == "open"
+
+
+def test_blocked_final_reviewer_cannot_trigger_another_writer_turn(engine, repo):
+    add(engine, Item("impl", "Update the parser", "implementer", next="done"))
+    change(engine, "impl", repo, "1\n")
+    review(engine, "impl/review", repo, {"verdict": "redesign", "findings": "wrong layer"})
+    engine.retry_item("t1", "impl")
+    change(engine, "impl", repo, "2\n")
+    engine.block_item("t1", "impl/review", "tests unavailable")
+    assert fit(engine, "impl")["review_state"] == "human"
+    assert not wakes(engine)
+    with pytest.raises(ItemRejected, match="blocked parent"):
+        engine.retry_item("t1", "impl/review")
+    engine.retry_item("t1", "impl", human=True, prompt="restored")
+    change(engine, "impl", repo, "2\n")
+    review(engine, "impl/review", repo, PASS)
+    assert item_state(t(engine), "impl") == "done"
+
+
+def test_scoped_reviews_keep_parallel_siblings_independent(engine, repo):
+    add(engine, Item("feature", "feature", None))
+    add(engine, *(Item(key, "implement " + key, "implementer", parent="feature", next="done")
+                  for key in ("first", "second")))
+    change(engine, "first", repo, "1\n")
+    assert item_state(t(engine), "first/review") == "ready"
+    change(engine, "second", repo, "2\n")
+    helper = items_of(t(engine)["entries"])["second/review"]
+    assert [a["item"] for a in item_work(helper, t(engine))["after"]] == ["second"]
+    review(engine, "first/review", repo, {"verdict": "redesign", "findings": "wrong layer"})
+    assert on_route_stop(t(engine)).why["scope"] == "feature"
+    review(engine, "second/review", repo, FAIL)
+    assert item_state(t(engine), "second") == "ready"
+    assert fit(engine, "first")["review_state"] == "planner"
+    change(engine, "second", repo, "3\n")
+    review(engine, "second/review", repo, PASS)
+    assert item_state(t(engine), "second") == "done"
+    assert fit(engine, "first")["review_state"] == "planner"
 
 
 def test_a_blocked_delegate_returns_to_the_item_and_a_dropped_one_waives(engine, repo):

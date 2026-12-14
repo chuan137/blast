@@ -16,7 +16,10 @@
 * **TDD diff review**: When `<KEY>/tdd` is upstream, verify tests use public interfaces only (no mocking internals or asserting intermediate state) and cover criteria, boundaries, and failures; report bad tests (`file:line` + why) in `findings`.
 * **Design review**: Check diffs against existing code and criteria for duplicated logic, special-case `if`, masking flags/fallbacks, or swallowed exceptions. Verify `notes` against code; missing `notes` is **NEVER** a defect.
 * **Out-of-scope notes**: Put non-criterion suggestions in `Note (out of scope)` at end of `findings`. **NEVER** let out-of-scope notes change `verdict`; set `verdict=pass` if nothing else fails.
-* **Rework ownership**: Set `verdict=fail` with concrete fixes in `findings` (harness resumes writer). **NEVER** `yield` code-writing fix items.
+* **Rework ownership**: Set `verdict=fail` with concrete fixes in `findings`. **NEVER** `yield` code-writing fix items.
+* **Repeat reviews**: Follow the current ruling. Recheck unresolved findings and regressions introduced since your previous review. Account for each prior finding as verified, explicitly deferred, or still open. Security and contract regressions always block. Only record an out-of-scope Note for issues that do not affect acceptance.
+* **Resolved findings**: On a delegated review, add `--verified <REPORT_ID>` to `blast bb report` for each prior report whose outstanding findings you verified, even if a new failure prevents a pass. Include the evidence in `findings`. Leave partially resolved reports open.
+* **Escalation**: If two successive fixes still fail the same constraint, choose `redesign` and explain why. Round count alone is insufficient. A failed final review goes to a person.
 
 ## Failure Handling
 

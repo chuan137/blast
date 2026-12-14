@@ -50,6 +50,7 @@ from ..agents.runs import HOST, Alive, pid_alive, reconcile_runs, run_is_active,
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine
 from ..core.common import MSG
+from ..core.gittree import run_directory
 from ..core.delegation import run_start
 from ..core.worktree_lock import is_cwd_exclusively_locked, write_holds
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
@@ -466,7 +467,7 @@ class Scheduler:
             if not self.throttle.is_open():
                 return _refused(Refusal(DEFERRED, "billing backoff"), project, task, role, item)
             record = next((p for p in list_projects(self.home) if p.id == project), None)
-            root = cwd if cwd is not None else next(iter(record.roots), None) if record else None
+            root = run_directory(record.roots if record else (), task, False, cwd)
             if root is None:
                 return _refused(Refusal(SKIPPED, f"project {project} unknown or has no root directory"),
                                 project, task, role, item)
@@ -476,7 +477,8 @@ class Scheduler:
                 if cwd is None:
                     return _refused(Refusal("error", f"task {task}: its worktree could not be made"),
                                     project, task, role, item)
-            cwd = str(Path(cwd).expanduser().resolve())
+            else:
+                cwd = root
             try:
                 if item is None:
                     started = Refusal(SKIPPED, "no item named: a run is always of a work item")

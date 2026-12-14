@@ -35,6 +35,7 @@ from .core.settings import (RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, appl
                             model_roles, read_settings, settings_path, write_settings)
 from .core.fleet import FleetDef, load_project_fleet
 from .core.forms import core_values
+from .core.transfer import project as project_transfers
 from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
 from .agents.prompting import task_total
 from .agents.runs import run_summary, running_keys, runs_summary
@@ -397,6 +398,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         bkw["halt_rules"] = h_rules
     with_runs, plain = board(task, running, **bkw), board(task, (), **bkw)  # one pass each, not one per item
     stored = folded(task)
+    transfers = project_transfers(task, stored)
     last: Dict[tuple, Dict[str, Any]] = {}
     added: Dict[str, Dict[str, Any]] = {}  # the declaration, unaffected by later revisions
     queued = set(with_runs.director_queue)
@@ -415,6 +417,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         output = project_output(rec, git.get(key), bool(fit.get("declined")))
         declaration = added.get(key, {})
         out.append({"key": key, "headline": it.title, "input_prompt": it.input_prompt,
+                    "transfer": transfers[key], **({"review_state": fit["review_state"]} if fit.get("review_state") else {}),
                     "output": output, **_form_view(it, fit, templates),
                     "refs": [dict(r) for r in it.refs], **({"why": dict(it.why)} if it.why else {}),
                     "role": it.role, "model": it.model, "after": list(it.after),

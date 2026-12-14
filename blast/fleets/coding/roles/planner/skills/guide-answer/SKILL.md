@@ -15,4 +15,4 @@ description: >-
 
 * **NEVER** drop an implementer that waits for an answer (its progress would have no REPORT and the route breaks).
 * **NEVER** use `report --item <GUIDE_KEY>`: it is refused. Your `REPORT` always ends the turn.
-* A review `verdict=redesign` goes back to the implementer first; you are woken only when it yields to you.
+* A delegated review with `verdict=redesign` stops the branch and wakes you directly for a routing decision. A failed final review waits for a person.

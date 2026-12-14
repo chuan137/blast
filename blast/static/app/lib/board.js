@@ -157,7 +157,7 @@ export function planItems(task) {
 }
 
 // A YIELD folds too: it belongs to its item (a run's delegation, or one written outside a run)
-export const FOLDED = { REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, RETRY: 1, YIELD: 1, DELEGATE: 1 };
+export const FOLDED = { REPORT: 1, STALE_REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, RETRY: 1, YIELD: 1, DELEGATE: 1 };
 
 export const QUIET = { DROP: 1 };
 

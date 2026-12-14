@@ -53,6 +53,7 @@ export function planNext(task) {
   }
   var ready = its.filter(function(i) { return i.state === 'ready'; });
   if (ready.length) return 'the scheduler starts ' + ready.map(function(i) { return escapeHtml(i.key); }).join(', ');
+  if (its.some(it => it.state === 'blocked' && it.review_state === 'human')) return 'Waiting for your review decision';
   if (task.director === 'none') return its.length ? '' : 'add items with <code>blast bb add</code>';   // a person directs it
   if (!its.length) return task.kind === 'manual' ? 'add items with <code>blast bb add</code>' : 'the ' + directorOf(task) + ' plans the task';
   if (task.idle) return 'the ' + directorOf(task) + ' decides what comes next (' + escapeHtml(task.idle) + ')';
@@ -267,6 +268,7 @@ export function renderStoryBlock(task, b) {
     container: root ? containerSpeaker(task, it, st) : null,
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: [it.added_id, ...(b.priorEntries || []).concat(b.entries).map(e => e.id)].filter(Boolean),
     source: isDirectorTurn ? messageSource(task, it) : null,
+    owner: it.transfer?.owner !== it.role ? it.transfer?.owner : null,
     running: st === 'running', mark: mark, stateTip: stateTip,
     title: mainLine, titleHtml: titleHtml, label: label,
     // a question is not an agent's work: its pill is the agent that asks, in front of the title

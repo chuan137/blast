@@ -123,6 +123,15 @@ def director_role(task: Mapping[str, Any], default: Optional[str] = None, *,
     return next((r for r in dirs if r != default and r in roles), default)
 
 
+def _review_scope(items: Mapping[str, Any], keys: Sequence[str]) -> Dict[str, Any]:
+    """Project one director turn into the affected threads, preserving board order."""
+    roots = list(dict.fromkeys(items[k].get("parent") or k for k in keys
+                              if (items.get(k) or {}).get("review_state") == "planner"))
+    if not roots:
+        return {}
+    return {"scope": roots[0]} if len(roots) == 1 else {"scopes": roots}
+
+
 def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
             director_roles: Sequence[str],
             max_directors: int = DEFAULT_LIMITS.directors,
@@ -168,6 +177,13 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
         return Wait("All routes finished; review changes and close or add next step.")
     if not view.can_wake(role):
         return Wait(f"Director {role} is open or running, waiting for it to finish its turn.")
+    blocked = [b for b in why.blocked if (view.items.get(b.key) or {}).get("review_state") != "human"]
+    guides = unobserved_guides(task, role, director_roles=director_roles)
+    stops = []
+    if why.blocked and not blocked and kind != "over_budget":
+        stops = unrouted_stops(task, role, director_roles=director_roles, halt_rules=halt_rules)
+        if not stops and not guides:
+            return Wait("Final review failed. A person must decide whether to retry with a note.")
     if kind in ("drained", "stuck") and not has_unobserved_input(task, role, director_roles=director_roles):
         # same board the planner already answered (e.g. it dropped the items itself): not a new turn
         return Wait(f"No new worker report since the {role}'s last turn; message it or add the next step.")
@@ -176,9 +192,12 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
             return Close(BUDGET_LIMITED, f"The task is over budget and its {role} was woken "
                                          f"{max_directors} times without finishing it.")
         return Wait(f"The {role} was woken {max_directors} times in a row; message it or close the task.")
+    if stops:
+        return _route_wake(task, role, stops, guides, director_roles, halt_rules)
     reason: Dict[str, Any] = {
         "kind": kind,
-        "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in why.blocked],
+        "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in blocked],
+        **_review_scope(view.items, [b.key for b in blocked]),
         "basis_id": why.basis_id,
     }
     if ends:
@@ -186,13 +205,12 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
     if challenged:
         reason["challenged"] = challenged
     title = _TITLES[kind]
-    if kind == "stuck" and why.blocked:
-        title += ": " + ", ".join(b.key for b in why.blocked)
+    if kind == "stuck" and blocked:
+        title += ": " + ", ".join(b.key for b in blocked)
     elif kind == "stuck" and ends:
         title += ": " + ", ".join(ends)
     if len(title) > TITLE_MAX_CHARS:
         title = title[:TITLE_MAX_CHARS - 1].rsplit(",", 1)[0] + "…"
-    guides = unobserved_guides(task, role, director_roles=director_roles)
     if guides and kind != "over_budget":
         title = _guide_why(reason, guides)
     return Wake(role=role, why=reason, final=kind == "over_budget", summary=title)
@@ -271,7 +289,8 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
     settled = {s["result"]: i for i, r in enumerate(entries) for s in r.get("settle") or () if s.get("result")}
     out: List[Dict[str, Any]] = []
     for k, it in items.items():
-        if (not it.get("role") or it.get("role") in director_roles or it.get("role") == HUMAN_ROLE
+        if (it.get("review_state") == "human"
+                or not it.get("role") or it.get("role") in director_roles or it.get("role") == HUMAN_ROLE
                 or is_sub_item(items, k)):
             continue
         parent = items.get(it.get("parent")) if it.get("parent") else None
@@ -325,10 +344,16 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
         basis = next((r.get("id") for r in reversed(entries) if r.get("action") == "ITEM" and r.get("key") == guides[-1]["key"]), None)
         why_g: Dict[str, Any] = {"basis_id": basis, "blocked": []}
         return Wake(role=role, why=why_g, summary=_guide_why(why_g, guides))
-    entries = task.get("entries") or ()
+    return _route_wake(task, role, stops, guides, director_roles, halt_rules)
+
+
+def _route_wake(task, role, stops, guides, director_roles, halt_rules) -> Wake:
+    items = folded(task)
     why: Dict[str, Any] = {"kind": "route_stop", "basis_id": stops[-1]["id"],
+                           **_review_scope(items, [s["key"] for s in stops]),
                            "stops": [{"key": s["key"], "kind": s["kind"]} for s in stops],
-                           "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in why_idle(task).blocked]}
+                           "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in why_idle(task).blocked
+                                       if items[b.key].get("review_state") != "human"]}
     ends = [s["key"] for s in stops if s["kind"] == "dead_end"]
     if ends:
         why["dead_ends"] = ends

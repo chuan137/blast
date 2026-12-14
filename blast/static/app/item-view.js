@@ -7,6 +7,7 @@ import { policyRequests } from './lib/inbox.js';
 // ctx: { openFile(key), openDiff(item), fileModel(f), copyText(text), replyTo(item), retryComment(item),
 //   selectCard({ itemKey, turn, id }) }; selected: the id of the card the right panel is showing
 import { Fragment } from 'preact';
+import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { expand } from './store.js';
 import { useTick } from './hooks.js';
@@ -361,7 +362,39 @@ function ThreadOutcome({ item, take, st, ctx }) {
   </div>`;
 }
 
-function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCard = null }) {
+function Handoff({ task, item, ctx }) {
+  const [preview, setPreview] = useState(null);
+  const transfer = item.transfer;
+  if (!transfer || !item.role || item.role === 'human' || item.state === 'dropped') return null;
+  const { owner, recipient, ruling, open, pins, target } = transfer;
+  if (target && target !== item.key) return null;
+  const canPreview = !!ctx.previewItem && task.run !== 'closed' && !!recipient;
+  const settled = Object.entries(transfer.dispositions || {}).filter(([, state]) => state !== 'still_open');
+  if (!canPreview && !ruling && !open?.length && !settled.length) return null;
+  const load = async (cwd) => {
+    setPreview({ busy: true });
+    try { setPreview(await ctx.previewItem(task.id, recipient, cwd)); }
+    catch (error) { setPreview({ error: error.message }); }
+  };
+  return html`<section class="th-handoff" aria-label=${'Handoff for ' + item.key}>
+    <div class="th-handoff-head"><strong>${item.key}</strong>
+      ${owner ? html`<span>With ${owner}</span>` : null}
+      ${canPreview ? html`<button type="button" class="msg-sys-btn" title=${'Preview the context for a fresh session on ' + recipient}
+        aria-expanded=${preview !== null} disabled=${preview?.busy} onClick=${() => preview ? setPreview(null) : load()}>${preview === null ? 'Preview context' : 'Hide preview'}</button>` : null}
+    </div>
+    ${ruling ? html`<div class="th-ruling"><b>Decision · ${ruling.id}</b> ${ruling.prompt || summaryText(ruling.summary)}</div>` : null}
+    ${(open || []).map(issue => html`<div key=${issue.id}>Open · ${issue.id} · ${summaryTitle(issue.summary)}</div>`)}
+    ${settled.length ? html`<div class="msg-muted">${settled.map(([id, state]) => id + ' ' + state).join(' · ')}</div>` : null}
+    ${pins?.length ? html`<div>Next attempt · ${pins.join(' · ')}</div>` : null}
+    ${preview?.cwd ? html`<div class="msg-muted">Preview directory · ${preview.directories.length > 1
+      ? html`<select aria-label="Preview directory" value=${preview.cwd} onChange=${e => load(e.target.value)}>
+          ${preview.directories.map(dir => html`<option value=${dir}>${dir}</option>`)}
+        </select>` : preview.cwd}</div>` : null}
+    ${preview ? html`<pre role="status">${preview.busy ? 'Loading…' : preview.error || preview.preview}</pre>` : null}
+  </section>`;
+}
+
+function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, onShowCard = null }) {
   const human = item.role === 'human';
   const root = isThreadRoot(item);   // role-less: headed as a container and reads as its thread
   const st = item.state === 'done' ? 'done' : root ? threadStoryState(task, item) : storyState(item);
@@ -390,7 +423,9 @@ function ItemFullCard({ task, item, thread, ctx, includeOutput = true, onShowCar
     tools: runTools({ askKey: item.key, replyKey: task.run !== 'closed' && composerModel(task, item, null).visible ? item.key : '' }, ctx),
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
     title: take ? { html: take.titleHtml } : { text: inp.headline },
-    body: html`<${MessageSource} source=${messageSource(task, item)} ctx=${ctx} /><${InputPrompt} io=${inp} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
+    body: html`<${MessageSource} source=${messageSource(task, item)} ctx=${ctx} />
+      ${branch.items.map(step => html`<${Handoff} key=${step.key + ':' + (task.total_entries || 0)} task=${task} item=${step} ctx=${ctx} />`)}
+      <${InputPrompt} io=${inp} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
       <${InputForm} io=${inp} ctx=${ctx} />
       ${questions.map(q => html`<div key=${q.key} class="msg-muted">
         <a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(q.key)}>${itemHeadline(q)}</a> · ${q.output?.title || q.result || (q.waits_for === 'answer' ? 'Waiting for your answer' : q.state)}
@@ -429,6 +464,11 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
   // `of`: inline step label for compact / divider rows; full cards take `label` and use @ in .msg-tools
   const of = child ? html`<span class="msg-context" title=${label}>${label}</span>` : null;
   const attrs = { 'data-card': card.id, ...(child ? { 'data-child': itemKey } : null), ...(selected ? { 'data-selected': 'true' } : null) };
+  if (card.kind === 'routing') {
+    return html`<div class="th-route" data-card=${card.id}>
+      <button type="button" class="msg-sys-btn" onClick=${() => ctx.openItem(itemKey)}>${itemKey} ↗</button>
+      ${summaryTitle(card.e.summary)}</div>`;
+  }
   if (card.kind === 'turn') {
     const t = card.turn;
     const priors = html`<${Priors} turns=${card.priors} itemKey=${itemKey} task=${task} />`;
@@ -510,7 +550,7 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
     if (c && PICKABLE[c.kind]) ctx.selectCard({ itemKey: c.itemKey, turn: c.turn ? c.turn.n : null, id: c.id });
   };
   return html`<div class="th-view" key=${task.id + '/' + item.key} onClick=${pick}>
-    <${ItemFullCard} task=${task} item=${item} thread=${thread} ctx=${ctx} includeOutput=${!produced && !hideOpenCard}
+    <${ItemFullCard} task=${task} item=${item} thread=${thread} branch=${branch} ctx=${ctx} includeOutput=${!produced && !hideOpenCard}
       onShowCard=${discussDraft ? () => expand.delete(discussKey) : null} />
     ${policyRequests(task).filter(r => r.item === item.key).map(r =>
       html`<${PolicyCard} key=${r.id} taskId=${task.id} request=${r} ctx=${ctx} />`)}

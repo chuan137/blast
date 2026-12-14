@@ -88,7 +88,7 @@ ITEM_UPDATED = "ITEM_UPDATED"  # where a work item is now: a patch of its stored
 EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINISHED, ITEM_UPDATED,
                            "CLAIM_RENEWED", "POLICY_REQUEST", "POLICY_DECISION", "POLICY_USED"})
 MESSAGE_ACTIONS = frozenset({
-    "CHECKPOINT", "REPORT", "YIELD", "DELEGATE", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
+    "CHECKPOINT", "REPORT", "STALE_REPORT", "YIELD", "DELEGATE", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
     "ITEM", "DROP", "RETRY", "WAKE", "PROGRESS",
 })
 ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
@@ -100,7 +100,7 @@ REQUIRED_FIELDS = {MSG: ("author",), EVENT: ()}
 MESSAGE_FIELDS = {"WAKE": ("item", "why")}
 # The messages that say something carry a structured ``summary`` {"title", "points"} (work-item-forms.md §4).
 # An ITEM declares input_prompt and has no summary.
-SUMMARY_ACTIONS = frozenset({"REPORT", "RESOLVE_TASK", "BLOCKED", "HUMAN_REPLY", "DROP", "CHECKPOINT", "YIELD", "DELEGATE",
+SUMMARY_ACTIONS = frozenset({"STALE_REPORT", "REPORT", "RESOLVE_TASK", "BLOCKED", "HUMAN_REPLY", "DROP", "CHECKPOINT", "YIELD", "DELEGATE",
                              "RETRY", "WAKE", "PROGRESS"})
 SUMMARY_TITLE_MAX_CHARS = 160
 SUMMARY_POINT_MAX_CHARS = 300
@@ -835,8 +835,10 @@ def xml_section(tag: str, content: Any, *, untrusted: bool = False, **attrs: Any
     body = content if isinstance(content, str) else "\n".join(content)
     body = body.strip("\n")
     if untrusted:
-        body = re.sub(rf"</\s*{re.escape(tag)}\s*>", lambda _: f"<\\/{tag}>", body, flags=re.I)
-        body = re.sub(rf"<\s*{re.escape(tag)}(?=[\s>/])", lambda _: f"<\\{tag}", body, flags=re.I)
+        # A quoted message must not be able to introduce another handoff section.
+        names = rf"(?:{re.escape(tag)}|assignment|ruling|changes|materials)"
+        body = re.sub(rf"</\s*({names})\s*>", lambda m: f"<\\/{m[1]}>", body, flags=re.I)
+        body = re.sub(rf"<\s*({names})(?=[\s>/])", lambda m: f"<\\{m[1]}", body, flags=re.I)
     attr_str = "".join(f' {k}="{html.escape(str(v), quote=True)}"' for k, v in attrs.items() if v not in (None, ""))
     return f"<{tag}{attr_str}>\n{body}\n</{tag}>"
 

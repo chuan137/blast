@@ -12,7 +12,7 @@ from .completion import cmd_autocompletion
 from .common import CLOSED
 from .hooks import hook_capture, hook_copilot_session_start, hook_session_start
 from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reply, cmd_retry
-from .misc import cmd_mem_query, cmd_mem_replace, cmd_mem_retire, cmd_mem_stale, cmd_ref, cmd_refs, cmd_setup_claude, cmd_test_run
+from .misc import cmd_diff, cmd_mem_query, cmd_mem_replace, cmd_mem_retire, cmd_mem_stale, cmd_ref, cmd_refs, cmd_setup_claude, cmd_test_run
 from .project import cmd_project_add_repo, cmd_project_add_root, cmd_project_init, cmd_project_ls, cmd_project_show
 from .report import cmd_ask, cmd_check, cmd_todo, cmd_declare, cmd_report, cmd_resolve, cmd_yield
 from .settings_cmd import _RUN_WORDS, cmd_set
@@ -92,6 +92,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("task", nargs="?", help="a task, or TASK/ITEM for one of its work items")
     sp.add_argument("--item", help="show this work item: its declaration, the reports it waits for "
                                    "(default $BLAST_ITEM in an item run)")
+    sp.add_argument("--cwd", help="exact launch directory for --preview, overriding the default worktree")
+    sp.add_argument("--preview", action="store_true", help="show the context a fresh session would receive for this item")
     sp.add_argument("--full", action="store_true", help="every record with its points, instead of the per-item stream")
     sp.add_argument("--all", action="store_true",
                     help="also show events (task updates, agent runs) between the messages")
@@ -165,6 +167,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="director only: drop these items and their dependants (repeat or comma-separate)")
     sp.add_argument("--retry", action="append", metavar="KEY[,KEY]",
                     help="director only: run these blocked items again (repeat or comma-separate)")
+    sp.add_argument("--pin", action="append", metavar="REF",
+                    help="prioritize a task file for the next handoff to a single --retry target (repeatable)")
+    sp.add_argument("--defer", action="append", metavar="REPORT_ID",
+                    help="director only: explicitly defer a nonblocking review finding (repeatable)")
+    sp.add_argument("--verified", action="append", metavar="REPORT_ID",
+                    help="mark an earlier finding verified on a follow-up review (repeatable)")
     sp.add_argument("--answer", action="append", metavar="KEY[,KEY]",
                     help="director only: answer these open guide requests (an implementer's yield to the planner) with this "
                          "REPORT's summary; the implementer resumes in its own session. The summary says continue (and the "
@@ -314,7 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_drop)
 
     sp = bb.add_parser("retry", parents=[common], formatter_class=item_cmds,
-                       usage="blast bb retry [TASK] KEY [--note TEXT]",
+                       usage="blast bb retry [TASK] KEY [--note TEXT] [--pin REF ...]",
                        help="run a blocked item again (its attempt count restarts)",
                        description="RETRY a blocked item: the block is cleared and the attempt count "
                                    "restarts. --note stores a note on the RETRY; it is appended to the "
@@ -322,6 +330,8 @@ def build_parser() -> argparse.ArgumentParser:
                                    + ITEM_ARGS_RULE)
     person_opts(sp, "[TASK] KEY, or TASK/KEY", nargs="+")
     sp.add_argument("--note", help="a note for the next attempt (text, -, or @file)")
+    sp.add_argument("--pin", action="append", metavar="REF",
+                    help="prioritize a task file for this handoff only, e.g. refs/t1/tests.md (repeatable)")
     sp.set_defaults(fn=cmd_retry)
 
     sp = bb.add_parser("checkpoint", parents=[common], help="record a cumulative summary of the task; bb show starts from it")
@@ -399,6 +409,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--force", action="store_true", help="run again even when this tree and command have a result")
     sp.add_argument("--timeout", type=float, default=1800.0, help="seconds before the run is killed")
     sp.set_defaults(fn=cmd_test_run)
+
+    sp = bb.add_parser("diff", parents=[common], help="index messages and file refs after A through B")
+    sp.add_argument("range", metavar="A..B", help="same-task messages, e.g. t12.3..t12.9")
+    sp.add_argument("--scope", help="limit to one item's branch, including scoped decisions")
+    sp.set_defaults(fn=cmd_diff)
 
     sp = bb.add_parser("refs", parents=[common], help="list task files with previews or read one by name",
                        description="List task files with previews or read one by name. TASK defaults to "

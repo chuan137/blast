@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import (IO, Any, Callable, ContextManager, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
                     TypedDict, Union)
 
-from . import delegation, gittree, report_commit, run_context, telemetry
+from . import delegation, gittree, report_commit, run_context, telemetry, transfer
 from .projects import Project, project_form_defaults
 from .runs import OUTCOMES, claim_digest, item_base_tree, pair_runs
 from .common import (
@@ -1388,17 +1388,18 @@ class BlackboardMixin:
         served, name = want["item"], want["field"]
         covered = delegation.covered(items, t["entries"], key, name)
         schema = report_schema(items_of(t["entries"])[key], templates, defaults) or ()
-        if halts(form, {f.name: f.halt_on for f in schema if f.halt_on}):
+        halted = [str(form[f.name]) for f in schema if f.halt_on and halts(form, {f.name: f.halt_on})]
+        if halted:
             if served not in covered:
                 return "fail", [], None
             source = report_schema(items_of(t["entries"])[served], templates, defaults) or ()
             field = next((f for f in source if f.name == name), None)
-            if field is not None and field.on_halt == "stop":
+            if field is not None and field.stops_on(halted):
                 core = ", ".join(f"{k}={v}" for k, v in core_values(schema, form).items())
                 return "stop", [], (served, f"{name}: {key} halted the branch ({core})"[:SUMMARY_MAX_CHARS])
             limit = field.max_rounds if field is not None else 1
             rounds = int(items[key].get("rounds") or 1)
-            if rounds >= limit:
+            if rounds >= limit or items[served].get("review_state") == "finish":
                 core = ", ".join(f"{k}={v}" for k, v in core_values(schema, form).items())
                 return "max", [], (served, f"{name}: still halted after {rounds} rounds; {key} reported {core}"[:SUMMARY_MAX_CHARS])
             return "fail", [{"item": served, "handoff": report_id}], None
@@ -1567,7 +1568,17 @@ class BlackboardMixin:
         return [k for k in items_of(t["entries"])
                 if k in named and item_state(t, k) not in ("done", "dropped")]
 
-    def retry_item(self, task: str, key: str, *, author: str = "agent", prompt: Optional[str] = None) -> str:
+    def _pins(self, task: str, pins: Optional[Sequence[str]]) -> List[str]:
+        if not pins:
+            return []
+        if not isinstance(pins, (list, tuple)) or any(
+                not isinstance(ref, str) or not ref.startswith(f"refs/{task}/") or
+                ".." in ref.split("/") or not self._ref_file_exists(ref) for ref in pins):
+            raise ItemRejected(f"pin must name an existing file in refs/{task}/")
+        return list(dict.fromkeys(pins))
+
+    def retry_item(self, task: str, key: str, *, author: str = "agent", prompt: Optional[str] = None,
+                   pins: Optional[Sequence[str]] = None, human: bool = False) -> str:
         """RETRY a blocked item: the block is cleared and its attempt count restarts. ``prompt``:
         a note from a person, stored as ``prompt`` on the RETRY and appended to the first prompt
         of the item's next attempt; a blank note writes the plain RETRY."""
@@ -1575,7 +1586,10 @@ class BlackboardMixin:
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses a non-blocked one
-            extra = {"prompt": note} if note else {}
+            self._check_review_retry(folded(t), key, human=human, note=note)
+            extra: Dict[str, Any] = {"prompt": note} if note else {}
+            if pins:
+                extra["pins"] = self._pins(task, pins)
             return [self._put(state, task, RETRY, author=author, item=key, summary=summary_of(f"retry {key}"),
                               **extra)]
 
@@ -1692,6 +1706,15 @@ class BlackboardMixin:
         """Whether the task runs now: the settings file's ``run``; a task without one is a draft."""
         return t.get("run") or RUN_DRAFT
 
+    @staticmethod
+    def _superseded(state: Mapping[str, Any], task: Mapping[str, Any], item: Mapping[str, Any]):
+        """A delegated result can only settle work under the decision it started with."""
+        if item.get("delegated_for") and item.get("run"):
+            start = state["entries"].get(item["run"]) or {}
+            if "ruling_id" in start and start["ruling_id"] != transfer.project(task)[item["key"]]["ruling_id"]:
+                return {"started": start["id"], "ruling_id": start["ruling_id"]}
+        return None
+
     def block_item(
         self,
         task: str,
@@ -1711,7 +1734,19 @@ class BlackboardMixin:
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses an already-ended one
-            return [self._put(state, task, BLOCKED, author=author, item=key, summary=reason)]
+            items = folded(t)
+            stale = self._superseded(state, t, items[key])
+            if stale:
+                return [self._put(state, task, "STALE_REPORT", author=author, item=key, summary=reason,
+                                  blocked=True, **stale)]
+            served = (items[key].get("delegated_for") or {}).get("item")
+            writes = [self._put(state, task, BLOCKED, author=author, item=key, summary=reason)]
+            # A final review which cannot run must not bounce back to the writer
+            # as a fresh automatic fix. Keep the report and ask a person.
+            if served and items[served].get("review_state") == "finish" and items[served].get("delegating"):
+                writes.append(self._put(state, task, BLOCKED, author=DEFAULT_HARNESS_AUTHOR,
+                                        item=served, summary=reason, review_state="human"))
+            return writes
 
         writes = self._write_items(task, build, validate=validate, terminal=(key, agent_run))
         return writes[0]["id"] if writes else None
@@ -1852,6 +1887,9 @@ class BlackboardMixin:
         items: Optional[Iterable[Union[Item, Mapping[str, Any]]]] = None,
         drop: Optional[Sequence[str]] = None,
         retry: Optional[Sequence[str]] = None,
+        pins: Optional[Sequence[str]] = None,
+        deferred: Optional[Sequence[str]] = None,
+        verified: Optional[Sequence[str]] = None,
         close: Union[None, str, Mapping[str, Any]] = None,
         refs: Optional[List[Mapping[str, str]]] = None,
         author: str = "agent",
@@ -1919,6 +1957,10 @@ class BlackboardMixin:
         batch = self._as_items(items)
         drop_keys = self._keys(drop, "drop")
         retry_keys = self._keys(retry, "retry")
+        if pins and len(retry_keys) != 1:
+            raise ItemRejected("pin needs exactly one retry target")
+        if deferred and not retry_keys:
+            raise ItemRejected("defer needs a retry target")
         closing = self._close_spec(close, summary)
         resolved_templates = self._fleet_templates(templates)
         defaults = self.form_defaults()
@@ -2046,6 +2088,9 @@ class BlackboardMixin:
                 "author": author, "item": key, "summary": summary,
                 "refs": merge_refs(validate_refs(refs), extra or []),
             }
+            stale = self._superseded(state, t, cur)
+            if stale:
+                return [self._put(state, task, "STALE_REPORT", **fields, form=formd, **stale)]
             if declined:
                 fields["declined"] = True
             if followup:
@@ -2059,6 +2104,19 @@ class BlackboardMixin:
                 fields["drop"] = drop_keys
             if retry_keys:
                 fields["retry"] = retry_keys
+                cards = transfer.project(t)
+                remaining = set(deferred or ())
+                dispositions = {}
+                for dest in retry_keys:
+                    states = {r["id"]: "deferred" if r["id"] in remaining else "still_open"
+                              for r in cards[dest]["open"]}
+                    if states:
+                        dispositions[dest] = states
+                        remaining.difference_update(states)
+                if remaining:
+                    raise ItemRejected("defer must reference an open finding of a retry target")
+                if dispositions:
+                    fields["dispositions"] = dispositions
             if closing:
                 fields["close"] = closing[0]
             if enveloped:
@@ -2072,7 +2130,7 @@ class BlackboardMixin:
                     fields["activates"] = activates
             if pending:
                 fields["delegating"] = True
-                if delegation.container_of(folded(t), key):
+                if delegation.container_of(folded(t), key) and not any(values[n].get("individual") for n in pending):
                     fields["passes"] = True
                 else:  # activated when the fields resolve
                     fields.pop("activates", None)
@@ -2083,6 +2141,12 @@ class BlackboardMixin:
                     fields["verdict"] = verdict
                 if settle:
                     fields["settle"] = settle
+            if verified:
+                prior = {r["id"] for r in transfer.project(t)[key]["open"] if r["item"] == key}
+                if not fields.get("verdict") or not set(verified) <= prior:
+                    raise ItemRejected("verified must reference open findings of this delegate")
+                target = cur["delegated_for"]["item"]
+                fields["dispositions"] = {target: dict.fromkeys(verified, "verified")}
             report = self._put(state, task, REPORT, **fields)
             if writer and tree:
                 checkpoint = report_commit.publish(writer, report, tree)
@@ -2096,14 +2160,22 @@ class BlackboardMixin:
             for g in answers:  # the planner's answer: its REPORT on each guide request, which wakes the waiting worker
                 writes.append(self._put(state, task, REPORT, author=author, item=g, refs=[], summary=summary, next=["done"]))
             if blocked:
+                # The served item owns the allowance, even when siblings share a delegate.
+                served = folded(t)[blocked[0]]
+                field_name = cur["delegated_for"]["field"]
+                pending_field = (served.get("form_values") or {}).get(field_name) or {}
+                review = {}
+                if pending_field.get("phase") != "before":
+                    review["review_state"] = "human" if served.get("review_state") == "finish" else "planner"
                 writes.append(self._put(state, task, BLOCKED, author=DEFAULT_HARNESS_AUTHOR, item=blocked[0],
-                                        summary=summary_of(blocked[1])))
+                                        summary=summary_of(blocked[1]), **review))
             if drop_names:
                 reason = summary_of(f"dropped by the report of {key}")
                 writes.append(self._put(state, task, DROP, author=author, keys=drop_names,
                                         summary=reason))
             for k in retry_keys:
-                writes.append(self._put(state, task, RETRY, author=author, item=k, summary=summary_of(f"retry {k}")))
+                writes.append(self._put(state, task, RETRY, author=author, item=k, summary=summary_of(f"retry {k}"),
+                                        **({"pins": self._pins(task, pins)} if pins else {})))
             if batch:
                 mode = t.get("approve") or "none"
                 gated = []
@@ -2294,7 +2366,7 @@ class BlackboardMixin:
             traits = roles.get(role)
             if traits is None or traits.directs or role == HUMAN_ROLE:
                 raise ItemRejected(f"item {key!r}: field {name!r} cannot be delegated to role {role!r}")
-            helper = delegation.delegate_key(items, key, name)
+            helper = delegation.delegate_key(items, key, name, values[name])
             have = items.get(helper)
             if have is not None and (have.get("role") != role or is_planned_item(items, have)):
                 raise ItemRejected(f"item {key!r}: field {name!r} needs item {helper!r}, which is taken")
@@ -2466,12 +2538,22 @@ class BlackboardMixin:
                    if k != key and it.get("role") and not is_director_item(it, directors_of(t, role)))
 
     @staticmethod
+    def _check_review_retry(items: Mapping[str, Any], key: str, *, human: bool = False, note: str = "") -> None:
+        item = items[key]
+        served = (item.get("delegated_for") or {}).get("item")
+        if served and (items.get(served) or {}).get("review_state") == "human":
+            raise ItemRejected(f"item {key!r}: retry the blocked parent {served!r} with --note")
+        if item.get("review_state") == "human" and not (human and note.strip()):
+            raise ItemRejected(f"item {item['key']!r}: final review allowance spent, "
+                               "only a person can retry with a non-empty --note")
+
+    @staticmethod
     def _check_director_report(t: Dict[str, Any], item: Item, batch: List[Item], drop: List[str],
                                retry: List[str], closing: Optional[Tuple[str, str, Any]],
                                roles: Mapping[str, RoleTraits], answering_guides: bool = False) -> List[str]:
         """The rules of a director's REPORT (docs/design/work-items.md, Director output).
-        Returns the keys its DROP names: ``drop`` and every blocked item not in ``retry``,
-        with their dependants."""
+        Returns the keys its DROP names: ``drop`` and ordinary blocked items not in
+        ``retry``, with their dependants. Review decisions wait for explicit action."""
         key = item.key
         cur = folded(t).get(key) or {}
         # a reply turn (a person's message the run answers, not one queued behind it) may only
@@ -2520,6 +2602,7 @@ class BlackboardMixin:
                 raise ItemRejected(f"retry: task has no item {k!r}")
             if states[k] != "blocked":
                 raise ItemRejected(f"retry: item {k!r} is {states[k]}, not blocked")
+            BlackboardMixin._check_review_retry(status.items, k)
         for k in drop:
             if k not in states:
                 raise ItemRejected(f"drop: task has no item {k!r}")
@@ -2530,8 +2613,20 @@ class BlackboardMixin:
         both = [k for k in retry if k in drop]
         if both:
             raise ItemRejected(f"item(s) {', '.join(both)} both retried and dropped")
-        blocked = [k for k, s in states.items() if s == "blocked" and k != key and k not in retry]
+        # A director answering another branch cannot implicitly discard a pending review.
+        awaiting = [k for k, s in states.items() if s == "blocked" and status.items[k].get("review_state")]
+        protected = {k for k, it in status.items.items() if
+                     (it.get("delegated_for") or {}).get("item") in awaiting}
+        blocked = [k for k, s in states.items() if s == "blocked" and k != key and k not in retry
+                   and k not in awaiting and k not in protected]
         names = BlackboardMixin._drop_set(t, blocked + drop)
+        if protected.intersection(names):
+            raise ItemRejected("cannot waive a blocked final review")
+        if closing and closing[0] == "RESOLVED" and awaiting:
+            raise ItemRejected(f"cannot resolve with blocked reviews: {', '.join(awaiting)}")
+        for k in awaiting:
+            if k in names and status.items[k]["review_state"] == "human":
+                raise ItemRejected(f"item {k!r}: a person must decide after the final review")
         clash = [k for k in names if k in retry or k == key]
         if clash:
             raise ItemRejected(f"item(s) {', '.join(clash)} depend on an item this report drops; retry "
@@ -2649,6 +2744,8 @@ class BlackboardMixin:
                                               "timeout": float(timeout), "host": socket.gethostname(), **fields}
                 if item is not None:
                     run_fields["item"] = item
+                    if (card := transfer.project(t).get(item)) is not None:
+                        run_fields["ruling_id"] = card["ruling_id"]
                     cur = folded(t).get(item) or {}
                     resumes = {f: cur[f] for f in ("yielding", "delegating", "handoff") if cur.get(f)}
                     if resumes and "resumes" not in run_fields:
@@ -2710,6 +2807,8 @@ class BlackboardMixin:
                                               "timeout": float(timeout), "host": socket.gethostname(), **fields}
                 if item is not None:
                     run_fields["item"] = item
+                    if (card := transfer.project(t).get(item)) is not None:
+                        run_fields["ruling_id"] = card["ruling_id"]
                 run_fields["timestamp"] = now
                 entry = self._event(state, task, AGENT_STARTED, **run_fields)
                 self._commit_run(f, state, task, entry, director_roles=self._director_roles())

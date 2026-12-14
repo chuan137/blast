@@ -29,7 +29,7 @@ const TRIGGER_TIP = { '@': 'Cite item as context', '#': 'Cite a record', '[[': '
 // Session tools sit above the box on the right, as icons; the label slides out on hover / focus
 const TOOL_ACTS = { session: true };
 
-export function Composer({ lead, trail, target, requireTarget, onPickTarget, onPickQuote, status, draftKey, buttons, onAction, candidates, placeholder, compact, disabled, note, autoFocus, onEscape }) {
+export function Composer({ lead, trail, target, requireTarget, onPickTarget, onPickQuote, status, draftKey, buttons, onAction, candidates, pinFiles, placeholder, compact, disabled, note, autoFocus, onEscape }) {
   const value = drafts.get(draftKey);
   const quote = quotes.get(draftKey);
   const ctxList = contexts.get(draftKey) || [];
@@ -41,6 +41,8 @@ export function Composer({ lead, trail, target, requireTarget, onPickTarget, onP
   const [popState, setPop] = useState(null);   // { key, token, list, sel }: a list for another draft is not shown
   const pop = popState && popState.key === draftKey ? popState : null;
   const [busy, setBusy] = useState(false);
+  const [pin, setPin] = useState(null);
+  const pinned = pin?.key === draftKey && pinFiles?.includes(pin.file) ? pin.file : '';
   const [armedState, setArmed] = useState(null);   // { key, act }: the button whose consequence is shown, waiting for Confirm
   const armed = armedState && armedState.key === draftKey ? (buttons || []).find((b) => b.act === armedState.act && b.confirm) || null : null;
   const box = useRef(null);
@@ -99,9 +101,11 @@ export function Composer({ lead, trail, target, requireTarget, onPickTarget, onP
     if (btn && btn.confirm && !confirmed) { setArmed({ key: draftKey, act: act }); return; }
     const prefix = ctxList.map((c) => c.token || '@' + c.key).filter((tok) => !value.includes(tok)).join(' ');
     const fullText = prefix ? (value ? prefix + ' ' + value : prefix) : value;
-    const out = onAction(act, act === 'session' ? '' : composeText(fullText, quote));
+    const text = act === 'session' ? '' : composeText(fullText, quote);
+    const out = act === 'retry' && pinned ? onAction(act, text, [pinned]) : onAction(act, text);
     const done = (ok) => {
       setBusy(false);
+      if (ok) setPin(null);
       if (ok) setArmed(null);   // a refusal (a note is missing, say) keeps the line up to confirm again
       if (ok && act !== 'session') { drafts.delete(draftKey); quotes.delete(draftKey); contexts.delete(draftKey); setPop(null); }  // copying the command keeps the draft
     };
@@ -170,6 +174,12 @@ export function Composer({ lead, trail, target, requireTarget, onPickTarget, onP
       <button type="button" class="cmp-btn is-primary" data-act="confirm" disabled=${busy || !!disabled} onClick=${() => run(armed.act, true)}>Confirm</button></div>` : null}
     <div class="cmp-foot">
       ${to}
+      ${primary?.act === 'retry' && pinFiles?.length ? html`
+        <select class="cmp-pin" aria-label="Pin a file for the next attempt" value=${pinned} disabled=${busy || disabled}
+          onChange=${e => setPin({ key: draftKey, file: e.currentTarget.value })}>
+          <option value="">Pin for next attempt…</option>
+          ${pinFiles.map(file => html`<option value=${file} key=${file}>${file}</option>`)}
+        </select>` : null}
       ${ctxList.map((c) => html`<span key=${c.key} class="cmp-ctx-pill" data-ctx=${c.key} title=${c.title || c.key}>
         <span class="cmp-ctx-at">❝</span><span class="cmp-ctx-k">${c.key}</span>
         <button type="button" class="cmp-x" aria-label=${'Remove ' + c.key + ' from quote'} onClick=${() => removeContext(c.key)}>×</button>
@@ -187,7 +197,7 @@ export function Composer({ lead, trail, target, requireTarget, onPickTarget, onP
       ${trail || null}
       ${actions.map((b) => {
         const isPrimary = b.kind === 'primary';
-        const unready = isPrimary && (missingTarget || (b.act !== 'retry' && !canSend));
+        const unready = isPrimary && (missingTarget || ((b.act !== 'retry' || b.needNote) && !canSend));
         const warn = isPrimary && !unready && target && target.tone === 'warn';
         return html`<button type="button" key=${b.act} data-act=${b.act} title=${b.title || null}
           class=${cx('cmp-btn', isPrimary && 'is-primary', unready && 'is-unready', warn && 'is-warn', b.kind === 'ghost' && 'is-ghost')}

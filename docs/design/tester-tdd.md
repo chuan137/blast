@@ -28,7 +28,7 @@
 | `wake_queue` | defer：不新写排队机制，复用观察游标，planner 跑完由 `on_idle` 自然唤醒 |
 | `followup_frozen` | 追问回合不放行冻结（`reject_no_switch`），不加开关 |
 | `baseline_red` | A 之前先加一步只改那两条测试，之后每步全绿验收 |
-| 容器尾审 | 不另选：尾审就是 role 字段委派出的 `<scope>/review`，`redesign` 走 handoff resume implementer；planner 不再排普通 reviewer 尾审 |
+| 容器尾审 | 自动委派 `<key>/review`，`redesign` 直接转 planner，收尾失败转人工 |
 | 采纳 explorer 的更正 | 冻结读 `git.files[].path`；重测不新建 test2（修订后改为重开同一个 tdd 项，见 C3）；BUILTIN_TEMPLATES 只改 yaml；planner.md 的 next 映射补 `redesign` |
 | 修订（2026-12-06） | TDD 改“开工前委派”：implementer 的 `tdd` role 字段（`phase: before`、`on_halt: stop`）；不再排 test → impl container |
 | 字段名 | implementer 的 role 字段叫 `tdd`，不叫 `tests`（经人确认，ask t112.69；理由见 C2） |
@@ -106,8 +106,7 @@
 - t112 最初要求填写 `approach` 和 `approach_reason`。按[表单设计原则](work-item-forms.md#表单设计原则)，`implementer@2` 已移除这两个字段。遇到不明显的设计取舍、约束或遗留风险，可以在 `notes` 里说明。
 - Reviewer 根据验收标准、实际 diff 和已有实现独立判断是否有重复逻辑或临时补丁。无论是否启用 TDD，都可以审查设计。缺少 `notes` 不影响结论。
 - `reviewer.yaml`：`verdict` 选项加 `redesign`，`halt_on: [fail, redesign]`。
-- 不用逐处改 `verdict == "fail"`：`halts()` 为真时一律返回 `"fail"`（`blackboard.py` 的 `_settlement` 用它判 halt），`items.py` 里 `event["verdict"] != "fail"` 同样吃到；dashboard 的 `reviewChip` 用 `halt_on` 取 tone，`redesign` 自动红。
-- 路由：review 是 role 字段委派项；halt 后经 `_settlement` 的 handoff resume implementer（带 findings），不唤醒 planner。implementer 收到 redesign 时按 prompt 不修，yield 给 planner，此时才唤醒 planner。
+- 路由见 [评审路由更新](form-role-fields.md)。编码团队的 `review` 通过 `on_halt` 映射将 `redesign` 直接转给 planner。收尾失败优先交人。
 - 需要改的是 `planner.md` 的 next 映射：`{"pass": ..., "fail": null, "redesign": null}`。
 
 ## C：tester 与 freeze_diff
@@ -205,7 +204,7 @@ C 的细节见下文 C1–C3。
 **[DONE]**
 
 - `prompts/tester.md`（新增）：只写测试，不碰实现；一条验收标准对应一个或多个测试，含边界与失败；只测对外接口；用 `blast bb test run` 确认“红”是缺行为，不是导入 / 环境错误；标准给不出测试时选 `criteria=unclear`；全绿的 report 会被拒。
-- `prompts/implementer.md`：启用 TDD 时，tester 写的测试会被冻结，不得改（改了 report 退出码 3）；测试有问题、跨模块重构、只有打补丁才做得下去时 `yield` 给 planner（key 如 `<ITEM_KEY>/guide`）；收到 `verdict=redesign` 不修，yield 给 planner；`yield` 与 `--blocked` 的区别；用可选的 `notes` 解释设计取舍。
+- `prompts/implementer.md`：启用 TDD 时，tester 写的测试会被冻结，不得改（改了 report 退出码 3）；测试有问题、跨模块重构、只有打补丁才做得下去时 `yield` 给 planner（key 如 `<ITEM_KEY>/guide`）；`verdict=redesign` 由系统直接转交；`yield` 与 `--blocked` 的区别；用可选的 `notes` 解释设计取舍。
 - `prompts/reviewer.md`：检查清单——tester 的 diff 也要读并评测试质量；测试问题写进 findings，不改测试；独立检查设计和复用情况；补丁迹象（特例 `if`、新 flag / fallback、吞异常、复制粘贴）；何时用 `redesign`、何时用 `fail`。
 - `prompts/planner.md`：代码改动只排一个 implementer，验收标准写进 `goal` / `constraints`；不可测的改动预填 `"form": {"tdd": null}`；不再排 test → impl container，也不排普通 reviewer 尾审；用 `--answer <GUIDE_KEY>` 答复求助（可加 `--retest tdd`；答复写明继续+方向或停下报告，不 drop 等待中的 implementer）；`criteria=unclear` 时修订标准重排；next 映射补 `redesign`。
 - `blast/prompts/WORKER.md`：说明 `yields_to` 含 `planner` 的写角色可 yield 给 planner。

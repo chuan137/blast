@@ -81,6 +81,7 @@ export function StoryBlock({ model: m, ctx }) {
   const chips = [];
   if (m.ask) chips.push({ label: m.ask.verb, cls: 'is-ask' });
   if (m.tag) chips.push({ label: m.tag, cls: 'is-tag' });
+  if (m.owner) chips.push({ label: 'With ' + m.owner, cls: 'is-tag' });
   if (m.bad) chips.push({ label: m.bad, cls: 'is-bad' });
   chips.push(...statusChips(m.fields));
   // on the main thread a running step with nothing said yet gets the same block as a thread with messages

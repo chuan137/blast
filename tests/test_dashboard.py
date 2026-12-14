@@ -642,6 +642,34 @@ def _last(eng):
     return eng.get_blackboard_state("t1")["entries"][-1]
 
 
+def test_preview_item_matches_cli_and_keeps_retry_pins(board):
+    from blast.cli.comm import item_preview
+    srv, eng = board
+    assert _act(srv, "preview", item="ask")[0] == 400
+    assert _act(srv, "preview", item="missing")[0] == 400
+    assert _act(srv, "preview", item="bad", cwd="/")[0] == 400
+    assert _act(srv, "retry", item="bad", pins="x")[0] == 400
+    eng.refs_dir("t1").mkdir(parents=True, exist_ok=True)
+    (eng.refs_dir("t1") / "proof.md").write_text("connection restored")
+    pin = "refs/t1/proof.md"
+    assert _act(srv, "retry", item="bad", note="Check again", pins=[pin])[0] == 200
+    rec = _last(eng)
+    code, data = _act(srv, "preview", item="bad")
+    assert code == 200 and data == item_preview(eng, "t1", "bad")
+    assert "Check again" in data["preview"] and pin in data["preview"]
+    from blast.core.projects import add_root
+    for name in ("checkout-a", "checkout-b"):
+        path = eng.root / name
+        path.mkdir()
+        add_root(eng.root, eng.project_id, str(path))
+    code, chosen = _act(srv, "preview", item="bad", cwd=str(path.resolve()))
+    assert code == 200 and chosen["cwd"] == str(path.resolve())
+    assert chosen["directories"][-2:] == [str((eng.root / name).resolve()) for name in ("checkout-a", "checkout-b")]
+    card = next(i["transfer"] for i in task(srv)["items"] if i["key"] == "bad")
+    assert card["owner"] == "explorer" and card["ruling_id"] == rec["id"] and card["pins"] == [pin]
+    assert _last(eng) == rec
+
+
 def test_item_reply_settles_a_human_item(board):
     srv, eng = board
     code, res = _act(srv, "reply", item="ask", summary="Use 8080.")

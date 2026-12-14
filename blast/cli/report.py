@@ -622,12 +622,16 @@ def cmd_report(args, eng):
         if it is not None and it.role == HUMAN_ROLE:
             raise CliError(f"item {key!r} is a question for a person: a comment turn answers in its final "
                            f"message and writes nothing to the board; only a person resolves it", code=3)
+    retry = _split_ids(args.retry)
+    if args.pin and len(retry) != 1:
+        raise CliError("--pin requires exactly one --retry target")
     directing = [f for f, v in (("--items", args.items is not None), ("--drop", args.drop), ("--retry", args.retry),
+                                ("--defer", args.defer),
                                 ("--close", args.close), ("--answer", args.answer)) if v]
     learns = args.learning
     if args.blocked is not None:
         others = directing + [f for f, v in (("--summary", args.summary),
-                                             ("--form", args.form), ("--learning", learns)) if v]
+                                             ("--form", args.form), ("--learning", learns), ("--verified", args.verified)) if v]
         if others:
             raise CliError(f"--blocked takes only the reason and --point, not {', '.join(others)}")
         reason = _text(args.blocked) or ""
@@ -670,7 +674,8 @@ def cmd_report(args, eng):
         if conflict:
             raise CliError(conflict, code=3)
     eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
-                          retry=_split_ids(args.retry), close=close, refs=cited,
+                          retry=retry, pins=args.pin or [], deferred=args.defer or [], verified=args.verified or [],
+                          close=close, refs=cited,
                           author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
                           else _author(args), form=form or None, next_=_next_arg(args.next),
                           agent_run=_agent_run(), retest=_split_ids(args.retest), answer=_split_ids(args.answer),

@@ -426,14 +426,81 @@ def _continuation_blocks(ctx: RunContext, work: Mapping[str, Any], *, handoff: O
                       ("person_reply", reply_lines(reply, True, ctx) if reply and reply.get("pending") and reply.get("ran") else []))
 
 
+def _changes_block(ctx, work, transfer):
+    """Bound the catch-up index independently of full evidence in the materials ledger."""
+    from ..core.projects import load_project
+    from .ref_index import format_diff, summarize_diff
+
+    delta = transfer.get("changes")
+    if not delta:
+        return []
+    covered = {transfer.get("ruling_id"), (work.get("reply") or {}).get("reply")}
+    messages = [m for m in delta["messages"] if m["id"] not in covered]
+    if not messages:
+        return []
+    try:
+        root = load_project(Path(ctx.home), ctx.project).refs_dir(ctx.task)
+    except (OSError, ValueError):
+        root = None
+    # Fit newest complete entries first, then display them in board order.
+    remaining, blocks, omitted = 3000, [], False
+    indexed = set()
+    for message in reversed(messages[-12:]):
+        row = {**message, "refs": message["refs"][:8]}
+        line = format_diff(summarize_diff(root, {"to": delta["to"], "messages": [row]}))
+        if len(line) > remaining:
+            if not blocks:
+                blocks.append(line[:remaining])
+            omitted = True
+            break
+        omitted |= len(message["refs"]) > 8
+        blocks.append(line)
+        indexed.add(message["id"])
+        remaining -= len(line) + 1
+    transfer["indexed"] = list(indexed)
+    text = "\n".join(reversed(blocks))
+    if omitted or len(messages) > 12:
+        text += f"\n… Full task index: `blast bb diff {delta['from']}..{delta['to']}`"
+    return [xml_section("changes", text, untrusted=True, **{"from": delta["from"], "to": delta["to"]})]
+
+
 def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
     """The ``<materials>`` block of ``work``: ``note``, then the list of what there is to read. Woken over
     budget, a director only closes the task: titles and the list, no bodies."""
     over = (thaw(work.get("why")) or {}).get("kind") == "over_budget"
-    listed = manifest_lines(ctx.home, ctx.project, ctx.task, work, lambda entry: step_output_lines(entry, ""),
+    transfer = thaw(work.get("transfer")) or {}
+    focus = []
+    if transfer and not over:
+        goal = (work.get("task") or {}).get("goal")
+        if goal:
+            focus.append(f"Goal: {goal}")
+        if transfer.get("owner"):
+            focus.append(f"Current owner: {transfer['owner']}")
+        if work.get("delegated"):
+            focus.append(f"Delegated by {work['delegated']}.")
+        elif transfer.get("open") and not work.get("why"):
+            focus.append("Address the remaining findings under the current decision.")
+        if transfer.get("dispositions"):
+            focus.append("Prior findings: " + ", ".join(
+                f"{rid} {state}" for rid, state in transfer["dispositions"].items()))
+    changes = [] if over else _changes_block(ctx, work, transfer)
+    ruling = transfer.get("ruling") or {}
+    guidance = retry_lines(work.get("retry_note"))
+    listed = manifest_lines(ctx.home, ctx.project, ctx.task, {**work, "transfer": transfer},
+                            lambda entry: step_output_lines(entry, ""),
                             own=not ctx.resume, increment=ctx.increment, seen=ctx.seen if ctx.resume else None,
-                            disclosed=ctx.disclosed, budget=not ctx.rebuild, inline=0 if over else None)
-    return _untrusted(("materials", [*note, *listed]))
+                            disclosed=ctx.disclosed, budget=not ctx.rebuild, inline=0 if over else None,
+                            preview=ctx.preview, ruling_lines=guidance)
+    blocks = []
+    if guidance and not over:
+        source = ruling or work.get("retry_note") or {}
+        blocks.append(xml_section("ruling", guidance, untrusted=True, source=source.get("id") or source.get("retry"),
+                                  author=source.get("author") or source.get("item")))
+    blocks += changes
+    lines = [*focus, *note, *listed]
+    if lines:
+        blocks.append(xml_section("materials", lines, untrusted=True, scope=transfer.get("scope")))
+    return blocks
 
 
 def worker_prompt(ctx: RunContext) -> str:
@@ -449,7 +516,11 @@ def worker_prompt(ctx: RunContext) -> str:
         cont = _continuation_blocks(ctx, work, handoff=handoff)
         if cont:  # what it waits for stays listed, with or without an increment: the full diffs are the fallback
             found = any(failed(v) for v in (thaw(work.get("handoff")) or {}).values())
-            listed = material_blocks(ctx, work) if work.get("after") or ctx.increment or found else []
+            listed = material_blocks(ctx, work) if work.get("after") or ctx.increment or found or work.get("transfer") else []
+            if work.get("transfer") and (handoff or yielded is not None):
+                assignment = xml_section("assignment", f"Continue item `{ctx.item}`.", task=ctx.task,
+                                         item=ctx.item, role=ctx.role)
+                return "\n\n".join([assignment] + listed + cont)
             return "\n\n".join(cont + listed)
     inputs, outputs = _form_blocks(work)
     if not work.get("delegated"):
@@ -457,11 +528,11 @@ def worker_prompt(ctx: RunContext) -> str:
     _returned(ctx, yielded)
     blocks = inputs + _untrusted(("frozen_files", frozen_lines(work.get("before")) if work.get("before") else []))
     blocks += material_blocks(ctx, work, [] if work.get("after") else ["It waits for no other item."])
-    blocks += outputs + _untrusted(("retry_guidance", retry_lines(work.get("retry_note"))),
-                                   # a delegate's fresh run reads what it judges in materials
-                                   ("handoff_return", handoff if handoff and not work.get("delegated") else []),
-                                   ("person_reply", reply_lines(work.get("reply"), False, ctx)),
-                                   ("yield_return", yield_lines(yielded, False, work.get("yield_info")) if yielded is not None else []))
+    blocks += outputs + _untrusted(
+        # A delegate's fresh run reads what it judges in materials.
+        ("handoff_return", handoff if handoff and not work.get("delegated") else []),
+        ("person_reply", reply_lines(work.get("reply"), False, ctx)),
+        ("yield_return", yield_lines(yielded, False, work.get("yield_info")) if yielded is not None else []))
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
                                               details="\n\n".join(blocks))
 
@@ -519,7 +590,6 @@ def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[st
     else:
         person = reply_lines(reply, False, ctx) if reply else []
     blocks += _untrusted(("task_items", [l for l in item_lines if l]),
-                         ("retry_guidance", retry_lines(work.get("retry_note"))),
                          ("person_reply", person))
     blocks += material_blocks(ctx, work)
     if work.get("yielded") is not None:
@@ -555,7 +625,6 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
         elif not blocks:
             blocks = _untrusted(("person_reply", reply_lines(reply, True, ctx)))
         return "\n\n".join(blocks + guides + _untrusted(
-            ("retry_guidance", retry_lines(work.get("retry_note"))),
             ("changed_items", _changed_items_lines(work, me)))
             + material_blocks(ctx, work))
     blocks = _director_blocks(ctx, work, reply=reply) + guides
@@ -578,8 +647,11 @@ def director_prompt(ctx: RunContext) -> str:
     data = _data("planner", "wake.yaml")
     guides = why.get("guides") or []
     wake = [f"Why you were started ({kind}): {data['why'].get(kind, '')}".rstrip()]
-    if why.get("scope"):
+    if why.get("scope") and kind == "thread_reply":
         wake.append(f"Thread: `{why['scope']}` (add its steps with parent `{why['scope']}`)")
+    elif why.get("scope") or why.get("scopes"):
+        scopes = why.get("scopes") or [why["scope"]]
+        wake.append("Affected branches: " + ", ".join(f"`{key}`" for key in scopes))
     if why.get("reply"):
         wake.append(f"{why.get('by') or 'A person'} wrote: {why['reply']}")
     for head, rows, fmt in (
@@ -603,8 +675,7 @@ def director_prompt(ctx: RunContext) -> str:
             xml_section("assignment", f"Direct blast task {ctx.task}: you run its {role} item `{me}` ({kind}).",
                         task=ctx.task, item=me, role=role, kind=kind),
             xml_section("wake_reason", wake, untrusted=True, kind=kind),
-            *_untrusted(("retry_guidance", retry_lines(work.get("retry_note"))),
-                        ("changed_items", _changed_items_lines(work, me))),
+            *_untrusted(("changed_items", _changed_items_lines(work, me))),
             *material_blocks(ctx, work),
         ]
         if work.get("yielded") is not None:
@@ -624,7 +695,33 @@ def director_prompt(ctx: RunContext) -> str:
         details="\n\n".join(_director_blocks(ctx, work, ("wake_reason", wake), kind=kind)), required=required)
 
 
-__all__ = ["ITEM_KIND", "PROMPTS", "after_lines", "diff_line", "director_prompt", "form_input_lines", "form_output_lines",
+def preview_context(home: Path, project: str, task: str, work: Mapping[str, Any], *,
+                    role_def: Any = None, state: Optional[Mapping[str, Any]] = None,
+                    cwd: Optional[str] = None) -> str:
+    """Render a fresh launch with the same prompt builder, without publishing refs or consuming pins."""
+    from ..core import gittree
+    from ..core.projects import load_project
+    from . import review, runs
+
+    item, role = work["item"], work.get("role") or ""
+    ctx = RunContext(home=Path(home), project=project, task=task, role=role, author="", cwd="",
+                     work=work, session_id="", resume=False, item=item, preview=True)
+    if state:
+        ctx.rebuild = runs.lost_session(state.get("entries") or (), role, item)
+    if getattr(role_def, "capabilities", None) == "reviewer" and state:
+        entries = state.get("entries") or ()
+        if review.last_reviewed_tree(entries, item):
+            cwd = gittree.run_directory(load_project(ctx.home, project).roots, task, bool(state.get("worktree")), cwd)
+            if cwd:
+                tree = gittree.tree(cwd)
+                if tree:
+                    ctx.increment = review.compute_increment(state, cwd, task, item, tree,
+                                                             [a.get("item") for a in work.get("after") or ()])
+    director = role_def.kind == "director" if role_def else bool(work.get("why"))
+    return director_prompt(ctx) if director else worker_prompt(ctx)
+
+
+__all__ = ["ITEM_KIND", "PROMPTS", "preview_context", "after_lines", "diff_line", "director_prompt", "form_input_lines", "form_output_lines",
            "declaration_lines", "material_blocks", "is_item_run", "item_line", "item_work", "expanded_lines", "ref_lines", "ref_text",
            "summary_lines", "doc_example", "value_text",
            "reply_lines", "read_prompt", "retry_lines", "retry_note", "step_gits", "step_output_lines",

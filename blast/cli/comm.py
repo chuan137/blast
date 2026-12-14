@@ -24,6 +24,7 @@ from ..core.common import (
     split_summary, summary_title,
 )
 from ..core.forms import type_label
+from ..core.transfer import project as project_transfers
 from ..core.runs import item_gits, pair_runs
 from ..core.items import (
     DEFAULT_HARNESS_AUTHOR,
@@ -312,6 +313,10 @@ def cmd_show(args, eng: BlastEngine) -> None:
         key = short
     tid = _resolve_task(eng, given)
     key = key or _env_item(eng, tid, given)
+    if args.cwd is not None and not args.preview:
+        raise CliError("--cwd requires --preview")
+    if args.preview and not key:
+        raise CliError("--preview needs a work item, e.g. blast bb show t1/build --preview")
     if key:
         extra = [f for f, on in (("--full", args.full), ("--all", args.all), ("--ltm", args.ltm)) if on]
         if extra:
@@ -403,10 +408,45 @@ def _recorded_prompt(eng: BlastEngine, entries: List[Dict[str, Any]], key: str) 
     return None, None, None
 
 
+def item_preview(eng: BlastEngine, tid: str, key: str, *, cwd: Optional[str] = None,
+                 registered_only: bool = False) -> Dict[str, Any]:
+    """CLI and dashboard use the scheduler's task fleet and fresh-session context."""
+    from ..agents.prompting import preview_context
+    from ..core.gittree import run_directory
+
+    task = eng.get_blackboard_state(tid)
+    key = project_transfers(task).get(key, {}).get("recipient") or key
+    item = items_of(task["entries"]).get(key)
+    if not item or not item.role or item.role == "human":
+        raise ValueError(f"{tid}/{key} must name an agent item")
+    snapshot = eng.task_fleet_snapshot(tid)
+    fleet = snapshot[0] if snapshot else eng.fleet()
+    work = item_work(item, task, form_defaults=eng.form_defaults(), templates=fleet.templates())
+    roots = eng.project.roots if eng.project else []
+    default = run_directory(roots, tid, bool(task.get("worktree")))
+    options = list(dict.fromkeys([default, *roots])) if default else []
+    if cwd is not None:
+        if registered_only and cwd not in options:
+            raise ValueError("Choose a registered project directory or the task worktree")
+        if not cwd or (cwd != default and not Path(cwd).expanduser().is_dir()):
+            raise ValueError(f"Unknown preview directory: {cwd}")
+    directory = run_directory(roots, tid, bool(task.get("worktree")), cwd)
+    preview = preview_context(Path(eng.root), eng.project_id, tid, work, role_def=fleet.roles.get(item.role),
+                              state=task, cwd=directory)
+    return {"task": tid, "item": key, "preview": preview, "cwd": directory, "directories": options}
+
+
 def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     """One work item: its declaration and upstream context, its form key-values, its own records
     (reports, blocks, replies, diff), and the verbatim recorded prompt if it ran. A director item
     also shows ``why``, every item of the task with its state and result, and the spend."""
+    if args.preview:
+        try:
+            data = item_preview(eng, tid, key, cwd=args.cwd)
+        except ValueError as exc:
+            raise CliError(str(exc)) from exc
+        print(json.dumps(data, ensure_ascii=False) if args.json else data["preview"])
+        return
     t = eng.get_blackboard_state()["tasks"][tid]
     item = items_of(t["entries"]).get(key)
     if item is None:
@@ -420,6 +460,8 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     fields = _item_fields(work)
     records = [e for e in t["entries"]
                if e.get("action") in _ITEM_RECORDS | {"YIELD", "DELEGATE"} and key in _record_keys(e)]
+    transfers = project_transfers(t)
+    routing = [k for k, transfer in transfers.items() if key in transfer.get("scopes", ())]
     prompt_run, prompt_ref, prompt = _recorded_prompt(eng, t["entries"], key)
     if args.json:
         action = {"done": "REPORT", "blocked": "BLOCKED"}.get(state)
@@ -429,7 +471,7 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
                           "headline": item.title, "input_prompt": item.input_prompt,
                           "input_form": work["input_form"], "output_form": work["output_form"], "output": output,
                           "refs": [dict(r) for r in item.refs], "fields": fields, "records": records,
-                          "prompt_ref": prompt_ref, "prompt": prompt, "next": nxt},
+                          "routing": routing, "prompt_ref": prompt_ref, "prompt": prompt, "next": nxt},
                          indent=2, default=str))
         return
     out = [style.paint(f"# {_label(t)} item {key}: {item.title}", "bold")]
@@ -450,6 +492,23 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     if item.final:
         facts.append("final")
     out.append(", ".join(facts))
+    transfer = transfers.get(key, {})
+    if transfer.get("owner"):
+        out.append(f"owner: {transfer['owner']}")
+    ruling = transfer.get("ruling")
+    if ruling:
+        out.append(f"ruling {ruling['id']}:")
+        lines = ruling["prompt"].splitlines() if ruling.get("prompt") else summary_lines(ruling.get("summary"))
+        out.extend("  " + line for line in lines)
+    if transfer.get("pins"):
+        out.append("pinned: " + ", ".join(transfer["pins"]))
+    for rid, status in transfer.get("dispositions", {}).items():
+        if status != "still_open":
+            out.append(f"{status} {rid}")
+    for issue in transfer.get("open", ()):
+        out.append(f"open {issue['id']}: {summary_title(issue.get('summary'))}")
+    if routing:
+        out.append("routing: " + ", ".join(routing))
     if directs:
         why = item.why or {}
         out += ["", f"why: {why.get('kind') or '-'}" + (f" (basis {why['basis_id']})" if why.get("basis_id") else "")]
@@ -550,11 +609,12 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     hold = _last_hold(t) if held(t) else None
     running = running_keys(t["entries"])
     is_idle = _is_open(t) and idle(t, running)
+    transfers = project_transfers(t)
     return {"flow": t.get("flow"), "approve": t.get("approve"), "held": hold.get("reason") if hold else None,
             "cost_usd": round(run_cost(t["entries"]), 4), "max_cost_usd": t.get("max_cost_usd"),
             "idle": why_idle(t).kind if is_idle else None,
             "warnings": telemetry.warning_counts(t["entries"]),
-            "items": [_declared(it) | {"state": states[k], "waits_for": person.get(k),
+            "items": [_declared(it) | {"state": states[k], "waits_for": person.get(k), "transfer": transfers.get(k),
                                        **({"queued": True} if states[k] == "waiting" and k in queued else {}),
                                        "result": _result_line(t, k, states[k])}
                       for k, it in items_of(t["entries"]).items()]}
@@ -587,8 +647,11 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
         out.append(f"held: {data['held']} (blast set {_label(t)} --run running)")
     if data["idle"]:
         blocked = [b.key for b in why_idle(t).blocked]
+        human = any(it["state"] == "blocked" and (it.get("transfer") or {}).get("owner") == "human"
+                    and it["role"] != "human" for it in data["items"])
         out.append(f"idle: {data['idle']}" + (f", blocked {', '.join(blocked)}" if blocked else "")
-                   + ("; " + (views._server_problem() or f"the scheduler {_handler_word(t)} on its next scan")
+                   + ("; waiting for a review decision" if human else
+                      "; " + (views._server_problem() or f"the scheduler {_handler_word(t)} on its next scan")
                       if _handler_acts(t) else ""))
     items = data["items"]
     if not items:
@@ -651,6 +714,13 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
         while task_rows and task_rows[0][0] < at:
             emit(task_rows.pop(0)[1])
         notes = []
+        transfer = it.get("transfer") or {}
+        if transfer.get("scopes"):
+            notes.append(f"routes {', '.join(transfer['scopes'])}")
+        if transfer.get("ruling_id"):
+            notes.append(f"ruling {transfer['ruling_id']}")
+        if transfer.get("owner") and transfer["owner"] != it["role"]:
+            notes.append(f"owner {transfer['owner']}")
         if it["after"]:
             notes.append(f"after {', '.join(it['after'])}")
         if it["waits_for"]:
@@ -684,9 +754,9 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
 
 
 # records about one item, shown under it in `blast bb show`
-_ITEM_RECORDS = {"REPORT", "BLOCKED", "RETRY", "DROP", "HUMAN_REPLY", "REJECT", "PROGRESS"}
+_ITEM_RECORDS = {"REPORT", "STALE_REPORT", "BLOCKED", "RETRY", "DROP", "HUMAN_REPLY", "REJECT", "PROGRESS"}
 # the label a record gets in the role column; a REPORT has none (its text is cyan)
-_EVENT_LABEL = {"REPORT": "", "BLOCKED": "blocked", "RETRY": "retry",
+_EVENT_LABEL = {"REPORT": "", "STALE_REPORT": "stale", "BLOCKED": "blocked", "RETRY": "retry",
                 "DROP": "dropped", "PROGRESS": "progress", "HUMAN_REPLY": "answer", "REJECT": "rejected", "RESOLVE_TASK": "closed"}
 
 

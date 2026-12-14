@@ -55,6 +55,7 @@ Dashboard (one server serves every project of the home):
     POST /api/tasks/declare        {"project", "title", "goal"?, "constraints"?, "refs"?}: a draft task with its
                                    own worktree: {"status", "project", "task"}
     POST /api/tasks/todos          {"project", "task", "title"?, "todos": [{id?, text, cmd?, required?, type?}]}
+    POST /api/items/preview        {"project", "task", "item"}: preview the fresh session's context
     POST /api/items/check          {"project", "task", "item", "form": {field: value}}: tick a checklist
     POST /api/items/<reply|approve|resolve|reject|retry|retry-comment|drop>
                                    {"project", "task", "item", "summary"? (reply, report: {"title", "points"} or a note,
@@ -322,6 +323,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/projects/config": self._project_config_change,
             "/api/tasks/message": self._task_message,
             "/api/items/reply": lambda: self._item_action("reply"),
+            "/api/items/preview": lambda: self._item_action("preview"),
             "/api/items/check": lambda: self._item_action("check"),
             "/api/tasks/todos": self._task_todos,
             "/api/items/report": lambda: self._item_action("report"),
@@ -1094,6 +1096,10 @@ class _Handler(BaseHTTPRequestHandler):
         tid = b["task"]
         checked: Dict[str, Any] = {}
         try:
+            if action == "preview":
+                from .cli.comm import item_preview
+                self._json(200, item_preview(eng, tid, key, cwd=b.get("cwd"), registered_only=True))
+                return
             if action == "check":
                 form = b.get("form")
                 if not isinstance(form, dict) or not form:
@@ -1163,7 +1169,11 @@ class _Handler(BaseHTTPRequestHandler):
                     raise HTTPError(501, "this engine cannot retry a comment turn yet")
                 eid = retry(tid, key, author=author)
             elif action == "retry":
-                eid = eng.retry_item(tid, key, author=author, prompt=text("note", False) or None)
+                pins = b.get("pins", [])
+                if not isinstance(pins, list) or not all(isinstance(pin, str) for pin in pins):
+                    raise HTTPError(400, "pins must be a list of task files")
+                eid = eng.retry_item(tid, key, author=author, prompt=text("note", False) or None,
+                                     pins=pins, human=True)
             else:
                 eid = eng.drop_items(tid, [key], text("reason", True), author=author)
         except (TaskClosedError, ItemRejected) as e:
