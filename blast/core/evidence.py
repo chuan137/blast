@@ -17,7 +17,7 @@ _CITED = re.compile(r"refs/t\d+/(?:tests/[0-9a-f]+|[\w.@+-]+\.tests)\.json")
 _CLAIM = re.compile(
     r"\d+\s*(?:tests? )?(?:passed|failed)\b|\d+\s*个?(?:过|通过|失败)|\ball (?:\d+ )?(?:tests? )?pass(?:ed)?\b"
     r"|\btests? (?:all )?pass(?:ed)?\b|全部通过|测试(?:全部|都)?通过", re.I)
-_ALL_PASSED = r"all(?: \d+)?(?: tests?)? pass(?:ed)?|tests? all pass(?:ed)?|(?:全部|所有)(?:测试)?(?:都)?通过|测试全部通过"
+_ALL_PASSED = r"all(?: (?P<total>\d+))?(?: tests?)? pass(?:ed)?|tests? all pass(?:ed)?|(?:全部|所有)(?:测试)?(?:都)?通过|测试全部通过"
 _WORDS = {"passed": "passed", "通过": "passed", "过": "passed", "failed": "failed", "失败": "failed",
           "skipped": "skipped", "跳过": "skipped"}
 _COUNT = re.compile(r"(\d+)\s*个?\s*(passed|failed|skipped|通过|过|失败|跳过)", re.I)
@@ -30,17 +30,19 @@ def structured_claim(text: str) -> Optional[Dict[str, Any]]:
     claim: Dict[str, Any] = {}
     parts = [p.strip() for p in re.split(r"[,;，、；]", text.strip().rstrip(".。")) if p.strip()]
     for part in parts:
-        count, code = _COUNT.fullmatch(part), _EXIT.fullmatch(part)
+        count, code, everything = _COUNT.fullmatch(part), _EXIT.fullmatch(part), re.fullmatch(_ALL_PASSED, part, re.I)
         if count:
-            key, value = _WORDS[count[2].lower()], int(count[1])
+            said = {_WORDS[count[2].lower()]: int(count[1])}
         elif code:
-            key, value = "exit_code", int(code[1])
-        elif re.fullmatch(_ALL_PASSED, part, re.I):
-            key, value = "all_passed", True
+            said = {"exit_code": int(code[1])}
+        elif everything:  # "all 13 tests passed" claims the count too
+            total = everything["total"]
+            said = {"all_passed": True, **({"passed": int(total)} if total else {})}
         else:
             return None
-        if claim.setdefault(key, value) != value:
-            return None  # two batches in one line: not one result's counts
+        for key, value in said.items():
+            if claim.setdefault(key, value) != value:
+                return None  # two batches in one line: not one result's counts
     return claim or None
 
 
@@ -65,7 +67,10 @@ def _result(engine: Any, ref: str) -> Optional[Mapping[str, Any]]:
         res = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RuntimeError):
         return None
-    return res if isinstance(res, dict) and type(res.get("exit_code")) is int else None
+    if not isinstance(res, dict) or type(res.get("exit_code")) is not int:
+        return None
+    counts = (res.get(key) for key in ("passed", "failed", "skipped"))
+    return res if all(n is None or type(n) is int for n in counts) else None
 
 
 def check(engine: Any, summary: Mapping[str, Any], claimed: Mapping[str, Any], form: Mapping[str, Any],
@@ -88,7 +93,7 @@ def check(engine: Any, summary: Mapping[str, Any], claimed: Mapping[str, Any], f
     own = [ref for name, ref in ARTIFACT_REF_RE.findall(str(form.get("tests") or "")) if name == "tests"]
     bound = list(dict.fromkeys(own)) or cited
     results = {ref: _result(engine, ref) for ref in bound}
-    warnings = [f"cannot read the test result {ref}: the claim was not checked" for ref, r in results.items() if r is None]
+    warnings = [f"cannot read the test result {ref} (missing or malformed): the claim was not checked" for ref, r in results.items() if r is None]
     for field, text in stats.items():
         claim = structured_claim(text)
         if claim is None:

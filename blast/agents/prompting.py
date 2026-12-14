@@ -426,12 +426,13 @@ def _continuation_blocks(ctx: RunContext, work: Mapping[str, Any], *, handoff: O
                       ("person_reply", reply_lines(reply, True, ctx) if reply and reply.get("pending") and reply.get("ran") else []))
 
 
-def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = (),
-                    inline: Optional[int] = None) -> List[str]:
-    """The ``<materials>`` block of ``work``: ``note``, then the list of what there is to read."""
+def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
+    """The ``<materials>`` block of ``work``: ``note``, then the list of what there is to read. Woken over
+    budget, a director only closes the task: titles and the list, no bodies."""
+    over = (thaw(work.get("why")) or {}).get("kind") == "over_budget"
     listed = manifest_lines(ctx.home, ctx.project, ctx.task, work, lambda entry: step_output_lines(entry, ""),
                             own=not ctx.resume, increment=ctx.increment, seen=ctx.seen if ctx.resume else None,
-                            disclosed=ctx.disclosed, budget=not ctx.rebuild, inline=inline)
+                            disclosed=ctx.disclosed, budget=not ctx.rebuild, inline=0 if over else None)
     return _untrusted(("materials", [*note, *listed]))
 
 
@@ -508,8 +509,7 @@ def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[st
     blocks += _untrusted(("task_items", [l for l in item_lines if l]),
                          ("retry_guidance", retry_lines(work.get("retry_note"))),
                          ("person_reply", person))
-    # Over budget the planner only closes the task: titles and the list, no bodies.
-    blocks += material_blocks(ctx, work, inline=0 if kind == "over_budget" else None)
+    blocks += material_blocks(ctx, work)
     if work.get("yielded") is not None:
         _returned(ctx, work["yielded"])
         blocks += _untrusted(("yield_return", yield_lines(work["yielded"], False, work.get("yield_info"))))

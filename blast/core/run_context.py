@@ -65,7 +65,8 @@ def record_run(engine, task: str, run_id: str, path: str | None = None, content:
 
 def summary(board: Path, run_id: str) -> dict | None:
     """Count successful requests. chars is the last observed file length, not token usage. shas names
-    every content the reads of a path returned."""
+    every content the reads of a path returned; where there are several, ``versions`` has each one's reads
+    and chars."""
     try:
         fd = os.open(_journal(board, run_id), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as stream:
@@ -90,12 +91,19 @@ def summary(board: Path, run_id: str) -> dict | None:
                 row = reads.setdefault(path, {"path": path, "reads": 0})
                 row["reads"] += 1
                 row["chars"] = chars
-                if isinstance(sha, str) and sha not in row.setdefault("shas", []):
-                    row["shas"].append(sha)
+                if isinstance(sha, str):
+                    if sha not in row.setdefault("shas", []):
+                        row["shas"].append(sha)
+                    version = row.setdefault("versions", {}).setdefault(sha, {"reads": 0})
+                    version["reads"] += 1
+                    version["chars"] = chars
             else:
                 raise ValueError
         except (ValueError, TypeError, RecursionError):
             incomplete = True
+    for row in reads.values():
+        if len(row.get("shas") or ()) < 2:
+            row.pop("versions", None)  # the row's own totals say it all
     result = {"refs_listed": listed, "refs_read": list(reads.values())}
     if incomplete:
         result["incomplete"] = True

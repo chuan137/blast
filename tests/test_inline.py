@@ -90,6 +90,41 @@ def test_an_over_budget_planner_gets_titles_and_rows_only(e):
         assert bool(_full(ctx)) is inlined and ("full text below" in out) is inlined, kind
 
 
+def test_an_over_budget_wake_with_a_pending_reply_inlines_nothing(e):
+    t = e.get_blackboard_state("t1")
+    for kind, inlined in (("drained", True), ("over_budget", False)):
+        work = item_work(Item("planner", "Plan", PLANNER, why={"kind": kind}), t)
+        work["reply"] = {"reply": "t1.9", "text": "How far is it?", "pending": True}
+        for resume in (False, True):
+            ctx = _ctx(e, work, role=PLANNER, item="planner", resume=resume)
+            out = director_prompt(ctx)
+            assert "How far is it?" in out and "up.report.md" in out, (kind, resume)
+            assert ("full text below" in out) is inlined and bool(_full(ctx)) is inlined, (kind, resume)
+
+
+def _finished(reads, disclosed):
+    started = {"id": "t1#1", "action": "AGENT_STARTED", "disclosed": disclosed}
+    done = {"id": "t1#1f", "action": "AGENT_FINISHED", "started": "t1#1",
+            "data": {"context": {"refs_listed": 0, "refs_read": reads}}}
+    return telemetry.run_health([started, done])["t1#1"]["refs_read"]
+
+
+def test_read_statistics_count_each_version_of_a_path(e, monkeypatch):
+    board = e.board_file("t1")
+    run_context.start(board, "t1#1")
+    for content in ["inlined"] * 10 + ["rewritten!"]:
+        run_context.record_run(e, "t1", "t1#1", "refs/t1/a", content)
+    reads = run_context.summary(board, "t1#1")["refs_read"]
+    assert reads[0]["reads"] == 11
+    full = [{"ref": "refs/t1/a", "sha": run_context.fingerprint("inlined"), "level": "full"}]
+    row, = _finished(reads, full)
+    assert (row["reads"], row["chars"], row["shas"]) == (1, 10, [run_context.fingerprint("rewritten!")])
+    # records without fingerprints, or without per-version counts, are not known to be the inlined text
+    for old in ({"path": "refs/t1/a", "reads": 3, "chars": 7},
+                {"path": "refs/t1/a", "reads": 3, "chars": 7, "shas": [full[0]["sha"], "other"]}):
+        assert _finished([old], full) == [old]
+
+
 def test_read_statistics_skip_what_was_inlined():
     sha, other = run_context.fingerprint("a"), run_context.fingerprint("b")
     reads = [{"path": "refs/t1/a", "reads": 20, "chars": 1, "shas": [sha]},

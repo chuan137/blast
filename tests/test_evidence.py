@@ -52,6 +52,7 @@ def _written(eng, key):
     ("12 passed, 0 failed", RED),
     ("12 通过、8 失败、3 跳过, exit 0", RED),
     ("13 passed", GREEN),
+    ("all 13 tests passed", GREEN),
 ])
 def test_a_structured_claim_that_contradicts_the_cited_result_is_refused(eng, capsys, stats, tests):
     eng.add_items("t1", [Item("work", "work", REVIEWER)], roles=ROLES)
@@ -84,6 +85,14 @@ def test_what_cannot_be_decided_is_written_with_at_most_a_warning(eng, capsys, s
     err = capsys.readouterr().err
     assert _written(eng, "work")
     assert (warning in err) if warning else ("warning:" not in err), err
+
+
+@pytest.mark.parametrize("field", ["passed", "failed", "skipped"])
+def test_a_malformed_result_is_warned_and_written(eng, capsys, field):
+    result = {"cmd": "pytest", "exit_code": 0, "passed": 12, "failed": 0, "skipped": 3, field: "0"}
+    (eng.refs_dir("t1") / "red.tests.json").write_text(json.dumps(result))
+    assert _report(eng, "work", {"tests": RED, "test_stats": "all 12 tests passed"}) == 0
+    assert "missing or malformed" in capsys.readouterr().err and _written(eng, "work")
 
 
 def test_a_claim_in_the_summary_without_a_tests_ref_is_warned(eng, capsys):

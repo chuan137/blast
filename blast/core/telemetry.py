@@ -50,13 +50,28 @@ def _context(data: Mapping[str, Any]) -> List[Mapping[str, Any]]:
 
 
 def _sampled(data: Mapping[str, Any], started: Mapping[str, Any]) -> List[Mapping[str, Any]]:
-    """The ``refs_read`` rows the statistics count: not a read of content the run's prompt already
-    inlined (``disclosed`` level ``full``), which says nothing about what a list row makes an agent read."""
+    """The ``refs_read`` rows the statistics count: without the reads of content the run's prompt already
+    inlined (``disclosed`` level ``full``), which say nothing about what a list row makes an agent read.
+    Only reads known to have returned that content are dropped; other versions of the file still count."""
     inlined = {(r.get("ref"), r.get("sha")) for r in started.get("disclosed") or ()
                if isinstance(r, Mapping) and r.get("level") == "full"}
-    paths = {ref for ref, _ in inlined}
-    return [r for r in _context(data)
-            if r["path"] not in paths or not all((r["path"], sha) in inlined for sha in r.get("shas") or ())]
+    out = []
+    for row in _context(data):
+        shas = row.get("shas") or ()
+        hit = {sha for sha in shas if (row["path"], sha) in inlined}
+        if not hit:
+            out.append(row)
+            continue
+        if len(hit) == len(shas):
+            continue
+        versions = row.get("versions")
+        if isinstance(versions, Mapping):
+            kept = {sha: v for sha, v in versions.items() if sha not in hit and isinstance(v, Mapping)}
+            row = {**row, "shas": list(kept), "versions": kept,
+                   "reads": sum(_number(v.get("reads")) or 0 for v in kept.values()),
+                   "chars": max((_number(v.get("chars")) or 0 for v in kept.values()), default=0)}
+        out.append(row)  # a record without per-version counts cannot be split: all of it counts
+    return out
 
 
 def _sid(run: Mapping[str, Any]) -> Optional[str]:
