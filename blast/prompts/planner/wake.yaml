@@ -1,38 +1,38 @@
 # Static copy of the planner's first prompt (blast/agents/prompting.py fills and assembles it).
 why:
   start: The task has no items yet.
-  drained: Every item of the task is done or dropped.
-  stuck: The route stopped (blocked items or an empty next, below) and needs your decision.
+  drained: All task items are done or dropped.
+  stuck: Route stopped (blocked items or empty next) and needs your decision.
   over_budget: The task has spent its budget.
-  route_stop: A step stopped (blocked, a failed review or an empty next, below) while other items still run.
-  thread_reply: A person replied inside a thread (below); answer them there.
-  guidance: A worker yielded to you for design guidance (below) and waits, keeping its session.
+  route_stop: A step stopped (blocked, failed review, or empty next) while other items run.
+  thread_reply: A person replied in a thread; answer them there.
+  guidance: A worker yielded for design guidance and waits in-session.
 report:
   start: >-
-    Plan the work as form items (`input_prompt`, `role`, `next`, `staged` where needed) via `--items '[...]'`, or ask
-    for confirmation before closing as RESOLVED.
+    Plan work as form items (`input_prompt`, `role`, `next`, `staged`) via `--items '[...]'`, or ask human confirmation
+    before `--close RESOLVED`.
   drained: >-
-    Judge the reports against the task's goal: `--items` for remaining work, `--close RESOLVED` only with human
-    confirmation on this turn, `--close ABANDONED` if unreachable, or a summary-only REPORT saying what it waits for.
+    Judge reports against task goal: `--items` for remaining work, `--close RESOLVED` only with human confirmation on
+    this turn, `--close ABANDONED` if unreachable, or summary-only REPORT stating what waits.
   stuck: >-
-    Settle the stopped route: `--retry KEY[,KEY]` reruns a blocked item as is; every unretried blocked item is
-    dropped, with its dependants, when the REPORT is written (add fixes via `--items` or `--close`).
+    Settle the stopped route: `--retry KEY[,KEY]` reruns blocked items as is; unretried blocked items are dropped,
+    with its dependants, on REPORT (add fixes via `--items` or `--close`).
   route_stop: >-
-    Route only the stopped thread: `--items` under the same `parent`, `--retry KEY`, or a summary-only REPORT while
-    other items run (unretried blocked items are dropped with their dependants).
+    Route only the stopped thread (`--items` under same `parent`, `--retry KEY`, or summary-only REPORT while others
+    run; unretried blocked items drop with dependants).
   guidance: >-
-    Answer with `--answer <REQUEST_KEY>` (repeat if several; long text in `notes`). State **continue** (direction/plan,
-    never the patch) or **stop and report** (worker reports `--blocked`); never drop a waiting worker.
+    Answer via `--answer <REQUEST_KEY>` (long text in `notes`): state **continue** (direction/plan, never patch) or
+    **stop and report** (worker reports `--blocked`); never drop a waiting worker.
   thread_reply: >-
-    Answer the person in the thread (summary-only REPORT is valid); steps take `parent` = the thread's key. Do not
-    `--close` unless asked.
+    Answer in the thread (summary-only REPORT is valid); added steps take `parent` = thread key. Do not `--close`
+    unless asked.
 final: >-
-  This item is final: your REPORT must close the task (`--close BUDGET_LIMITED`, or `--close RESOLVED` only with human
-  confirmation on this turn). `--items` and `--retry` are refused.
+  Final turn: your REPORT must close the task (`--close BUDGET_LIMITED`, or `--close RESOLVED` only with human
+  confirmation on this turn); `--items` and `--retry` are refused.
 answer: >-
-  Answer the person's message: a discussion-only REPORT is valid (`--summary` / `--point` only) when no action is
-  needed; otherwise plan as asked. Do not `--close` unless asked (or final); if close is refused for queued messages,
-  finish with a summary.
+  Answer the person's message: a discussion-only REPORT is valid (`--summary` / `--point`) when no action is needed;
+  otherwise plan as asked. Do not `--close` unless asked or final; if refused for queued messages, finish with a
+  summary.
 guides: >-
   Also carries guidance requests: answer with `--answer <REQUEST_KEY>` (**continue** + direction, or **stop and
   report**); never drop a waiting worker.
