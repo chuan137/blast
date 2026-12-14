@@ -194,14 +194,21 @@ def test_resume_after_rollback_sends_through_the_hook_what_was_not_published(
                 f"    f.write({''.join(json.dumps(x) + chr(10) for x in lines)!r})\n"
                 + hook_call(engine, transcript))
 
+    runs = []
     for n, env in ((1, {"BLAST_CAPTURE": first}), (2, {})):
         # a streaming run also prints the reply its transcript records (``off`` prints one JSON result)
         reply = {"type": "assistant", "uuid": f"a{n}", "session_id": "s-1",
                  "message": {"id": f"m{n}", "content": [say(f"answer {n}")]}}
         cmd, _ = agent(tmp_path, *([reply] if n == 1 and first == "native" else []), RESULT, then=turn(n))
-        assert execute(engine, project_root, cmd, {**env, "CLAUDE_CONFIG_DIR": str(config)}, task=f"t{n}")["ok"]
+        res = execute(engine, project_root, cmd, {**env, "CLAUDE_CONFIG_DIR": str(config)}, task=f"t{n}")
+        assert res["ok"]
+        runs.append((res["started"], f"t{n}"))
     turns = events(engine, "turn.extracted")
     assert [t["user"] for t in turns if t["user"] != "fix it"] == hooked
+    if unpublished:  # sent by the second run's hook, still the first run's turn
+        (late,) = [t for t in turns if t["user"] == "prompt 1"]
+        assert (late["run_id"], late["task"]) == runs[0]
+        assert late["project"] == engine.project.id and late["cwd"] == str(project_root)
     pipe = Pipeline(None, None, None, None)
     assert [t["user"] for t in turns if pipe.wants(t)] == read
 

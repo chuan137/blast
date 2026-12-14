@@ -264,8 +264,8 @@ captured. It does not change their sandbox mode (`sandbox.json`).
 `off` also sets `BLAST_NO_CAPTURE=1` for the run, so a `blast hook capture` in the agent's Claude
 settings publishes nothing. After a run the runner lists transcript turns as already sent, so resuming
 the session after a rollback does not send them: all turns of an `off` run, and the turns of a `native`
-run that the runner published. A turn it failed to publish is left to the hook, which marks it
-`collector: "runner"` so the pipeline reads it. If the server dies during a run, this step is lost too:
+run that the runner published. A turn it failed to publish is left to the hook, which sends it with that
+run's `run_id`, project, cwd, task and item and marks it `collector: "runner"` so the pipeline reads it. If the server dies during a run, this step is lost too:
 the hook sends the run's turns unmarked, and the default pipeline skips them.
 
 A `native` run publishes usage while it runs and its turns when it ends. The pipeline reads those

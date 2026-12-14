@@ -391,7 +391,7 @@ def _mark_quieted(home: Path, ctx: RunContext, sids: Set[str], collector: Option
     for sid in filter(None, sids):
         try:
             interactive.mark_collected(sid, state_dir=Path(home) / interactive.STATE_DIR, env=env, since=since,
-                                       messages=messages)
+                                       messages=messages, run=_identity(ctx))
         except Exception:  # never touches the run
             log.exception("run %s: session %s not marked as collected", ctx.run_id, sid)
 
@@ -807,13 +807,17 @@ def _execute(
             "billing_error": billing}
 
 
+def _identity(ctx: RunContext, agent: str = "claude") -> Identity:
+    """Whose turns and usage a natively collected run writes."""
+    return Identity(run_id=ctx.run_id, agent=agent, project=ctx.project, cwd=ctx.cwd, task=ctx.task, item=ctx.item)
+
+
 def _collector(eng: BlastEngine, ctx: RunContext, rt: Any) -> Optional[collect.Collector]:
     """The native collector of this run, or None; a failure to set it up never touches the run."""
     if ctx.collect is None:
         return None
     try:
-        identity = Identity(run_id=ctx.run_id, agent=rt.name, project=ctx.project, cwd=ctx.cwd, task=ctx.task,
-                            item=ctx.item)
+        identity = _identity(ctx, rt.name)
         baseline = _codex_baseline(eng, ctx.task, ctx.session_id) if rt.cumulative_usage and ctx.resume else None
         return collect.Collector(Path(eng.root), identity, ctx.collect, resumed=ctx.resume, baseline=baseline)
     except Exception:
