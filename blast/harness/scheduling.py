@@ -90,7 +90,7 @@ def _dated(clock: datetime, month: int, day: int, now: datetime) -> datetime:
     raise ValueError("no such date")
 
 
-def _clock_delay(match: "re.Match[str]", now: datetime) -> Optional[float]:
+def _clock_reset(match: "re.Match[str]", now: datetime) -> Optional[Tuple[float, datetime]]:
     hour, minute = int(match["hour"]), int(match["minute"] or 0)
     half = (match["half"] or "").lower()
     if half:
@@ -110,30 +110,41 @@ def _clock_delay(match: "re.Match[str]", now: datetime) -> Optional[float]:
     # Subtract timestamps: same-zone datetime arithmetic ignores DST changes.
     delay = target.timestamp() - now.timestamp()
     if match["month"]:
-        return delay  # negative when just passed: only the rest of the buffer is left
+        return delay, target  # negative when just passed: only the rest of the buffer is left
     for days in (-1, 0):  # yesterday's covers a reset just before midnight
-        passed = now.timestamp() - (target + timedelta(days=days)).timestamp()
-        if 0 <= passed <= RESET_SKEW_GRACE:
-            return 0.0
-    return delay if delay >= 0 else (target + timedelta(days=1)).timestamp() - now.timestamp()
+        named = target + timedelta(days=days)
+        if 0 <= now.timestamp() - named.timestamp() <= RESET_SKEW_GRACE:
+            return 0.0, named
+    if delay < 0:
+        target += timedelta(days=1)
+    return target.timestamp() - now.timestamp(), target
 
 
-def reset_delay(text: Optional[str], now: datetime) -> Optional[float]:
-    """Seconds from ``now`` (tz-aware) to the reset an error message names, or None.
+def parse_reset(text: Optional[str], now: datetime) -> Optional[Tuple[float, datetime]]:
+    """The reset an error message names, seen from ``now`` (tz-aware): (seconds to wait, its time).
 
-    Negative for a dated reset that passed within ``RESET_SKEW_GRACE``.
+    The time may be just past (within ``RESET_SKEW_GRACE``). The wait is then 0 for an undated
+    time, and negative for a dated one.
     """
     text = text or ""
-    delay = None
+    found = None
     clock = _RESETS.search(text)
     if clock:
-        delay = _clock_delay(clock, now)
-    if delay is None:
+        found = _clock_reset(clock, now)
+    if found is None:
         retry = _RETRY.search(text)
         if retry:
             parts = re.findall(r"(\d+)\s*([a-z])", retry["parts"] or f"{retry['bare']}s", re.IGNORECASE)
             delay = sum(float(n) * {"s": 1, "m": 60, "h": 3600}[unit.lower()] for n, unit in parts)
-    return delay if delay is not None and delay <= RESET_MAX_DELAY else None
+            if delay <= RESET_MAX_DELAY:  # checked first: huge values overflow timedelta
+                found = delay, now + timedelta(seconds=delay)
+    return found if found is not None and found[0] <= RESET_MAX_DELAY else None
+
+
+def reset_delay(text: Optional[str], now: datetime) -> Optional[float]:
+    """The seconds to wait of ``parse_reset``, or None."""
+    found = parse_reset(text, now)
+    return None if found is None else found[0]
 
 
 class Throttle:
@@ -258,5 +269,6 @@ __all__ = [
     "Slots",
     "Throttle",
     "fair_order",
+    "parse_reset",
     "reset_delay",
 ]

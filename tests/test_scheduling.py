@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from blast.harness.scheduling import Lease, Slots, Throttle, fair_order, reset_delay
+from blast.harness.scheduling import Lease, Slots, Throttle, fair_order, parse_reset, reset_delay
 
 
 def test_slots_allow_parallel_steps_but_exclude_planner_on_same_task():
@@ -101,6 +101,13 @@ def test_reset_delay_parses_hints():
     ]
     for text, when, expected in cases:
         assert reset_delay(text, when) == expected, (text, when)
+
+
+def test_parse_reset_keeps_the_named_time_when_it_just_passed():
+    for when, expected in ((_at(12, 14, 11, 5), _at(12, 14, 11)),
+                           (_at(12, 15, 0, 5), _at(12, 14, 23, 58))):
+        text = "resets %s (Europe/Berlin)" % expected.strftime("%H:%M")
+        assert parse_reset(text, when) == (0, expected), when
 
 
 def test_reset_delay_rejects_unusable_hints():
