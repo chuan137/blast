@@ -363,7 +363,7 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         if streaming is not None and ctx.run_id:
             ctx.collect = collect.Plan(prompt=rt.prompt_of(built) or "", turns=not isolated,
                                        bus_url=host.get(collect.BUS_URL_ENV))
-        if not isolated and rt.wraps_capture and chosen != collect.PROXY:
+        if not isolated and rt.wraps_capture and (chosen == collect.OFF or streaming is not None):
             ctx.quieted = (env, _transcript_sizes(ctx.session_id, env))
         return popen(command, cwd=rt.spawn_cwd(ctx), env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -379,14 +379,19 @@ def _transcript_sizes(sid: Optional[str], env: Mapping[str, str]) -> Dict[str, i
         return {}
 
 
-def _mark_quieted(home: Path, ctx: RunContext, sids: Set[str]) -> None:
-    """A run whose capture hook was silenced: keep the hook from sending its turns after a later resume."""
+def _mark_quieted(home: Path, ctx: RunContext, sids: Set[str], collector: Optional[collect.Collector]) -> None:
+    """A run whose capture hook was silenced: keep the hook from sending its turns after a later resume.
+    A natively collected run keeps from it only what was published."""
     if ctx.quieted is None:
         return
     env, since = ctx.quieted
+    messages = None  # off: nothing of the run is ever sent
+    if ctx.collect is not None:
+        messages = collector.sent_messages if collector else set()
     for sid in filter(None, sids):
         try:
-            interactive.mark_collected(sid, state_dir=Path(home) / interactive.STATE_DIR, env=env, since=since)
+            interactive.mark_collected(sid, state_dir=Path(home) / interactive.STATE_DIR, env=env, since=since,
+                                       messages=messages)
         except Exception:  # never touches the run
             log.exception("run %s: session %s not marked as collected", ctx.run_id, sid)
 
@@ -706,7 +711,7 @@ def _execute(
         _stop_sidecar(sidecar)
         if collector is not None:  # also after a timeout, a kill or a failed wait: flush what was seen
             collector.close()
-        _mark_quieted(eng.root, ctx, {ctx.session_id, res.get("session_id")})
+        _mark_quieted(eng.root, ctx, {ctx.session_id, res.get("session_id")}, collector)
         if live is not None:
             stopped = live.stopped(key)
             live.discard(key)

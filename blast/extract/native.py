@@ -75,6 +75,7 @@ class _Turn:
     context_chars: int = 0
     ended: Optional[float] = None
     message_id: str = ""
+    message_ids: set = field(default_factory=set)  # every reply in it: the same on the stream and in the transcript
 
 
 class _Adapter:
@@ -166,6 +167,9 @@ class _Adapter:
 
     def starts(self) -> Dict[str, int]:
         return {t.turn_id: t.start for t in self._turns}
+
+    def message_ids(self) -> Dict[str, set]:
+        return {t.turn_id: set(t.message_ids) for t in self._turns}
 
     def turns(self, *, lossy: bool = False) -> List[Dict[str, Any]]:
         """The turns so far. ``lossy``: the host dropped lines, so none of them is known to be whole."""
@@ -270,6 +274,8 @@ class _ClaudeMessages(_Adapter):
         turn = self._current.get(key) or self._orphan(key, start)
         if turn is None:
             return
+        if message_id:
+            turn.message_ids.add(message_id)
         if message_id != turn.message_id:
             turn.message_id, turn.stop = message_id, None
         turn.stop = stop or turn.stop

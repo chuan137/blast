@@ -34,12 +34,23 @@ def agent(tmp_path, *events, then=""):
     return [sys.executable, "-c", code, "-p", "fix it", "--output-format", "json"], seen
 
 
-def execute(engine, project_root, cmd, env, timeout=20):
-    engine.declare_task("t1", title="Runs")
+def say(text):
+    return {"type": "text", "text": text}
+
+
+def hook_call(engine, transcript):
+    """Code for a fake agent: run the ``blast hook capture`` its settings would."""
+    hook = json.dumps({"session_id": "s-1", "transcript_path": str(transcript), "hook_event_name": "SessionEnd"})
+    command = [sys.executable, "-m", "blast.cli", "--home", str(engine.root), "hook", "capture"]
+    return f"import subprocess; subprocess.run({command!r}, input={hook!r}, text=True, check=True)"
+
+
+def execute(engine, project_root, cmd, env, timeout=20, task="t1"):
+    engine.declare_task(task, title="Runs")
     spec = runner.RoleSpec(name="explorer", author="claude-explorer", command=lambda ctx: list(cmd),
                            env=lambda ctx: {**os.environ, **env}, timeout=timeout)
     return runner.run(engine.root, engine.project.id,
-                      runner.RunAssignment(task="t1", cwd=str(project_root), work={"kind": "task"}), spec)
+                      runner.RunAssignment(task=task, cwd=str(project_root), work={"kind": "task"}), spec)
 
 
 def events(engine, type_):
@@ -149,42 +160,76 @@ def test_configured_hook_publishes_only_under_the_proxy(tmp_path, engine, projec
     transcript.parent.mkdir(parents=True)
     transcript.write_text(json.dumps({"type": "user", "uuid": "p1", "message": {"content": "typed"}}) + "\n"
                           + json.dumps(STREAM[1]) + "\n")
-    hook = json.dumps({"session_id": "s-1", "transcript_path": str(transcript), "hook_event_name": "SessionEnd"})
-    command = [sys.executable, "-m", "blast.cli", "--home", str(engine.root), "hook", "capture"]
-    cmd, _ = agent(tmp_path, RESULT, then=f"import subprocess; subprocess.run({command!r}, input={hook!r}, "
-                                          "text=True, check=True)")
+    cmd, _ = agent(tmp_path, RESULT, then=hook_call(engine, transcript))
     assert execute(engine, project_root, cmd, {**env, "CLAUDE_CONFIG_DIR": str(config)})["ok"]
     hooked = [t for t in events(engine, "turn.extracted") if t.get("collector") != "runner"]
     assert len(hooked) == published
 
 
-@pytest.mark.parametrize("first", ["native", "off"])
-def test_resume_after_rollback_sends_only_the_new_turn_through_the_hook(tmp_path, engine, project_root, first):
+@pytest.mark.parametrize("first,unpublished,hooked", [
+    ("native", False, ["prompt 2"]),
+    ("native", True, ["prompt 1", "prompt 2"]),  # nothing reached the bus: the hook's copy is the only one
+    ("off", False, ["prompt 2"])])
+def test_resume_after_rollback_sends_through_the_hook_what_was_not_published(
+        tmp_path, engine, project_root, monkeypatch, first, unpublished, hooked):
     """One Claude session: a run that silences the hook, then a proxy run resuming its transcript."""
     config = tmp_path / "claude"
     transcript = config / "projects" / "x" / "s-1.jsonl"
     transcript.parent.mkdir(parents=True)
-    hook = json.dumps({"session_id": "s-1", "transcript_path": str(transcript), "hook_event_name": "SessionEnd"})
-    command = [sys.executable, "-m", "blast.cli", "--home", str(engine.root), "hook", "capture"]
+    if unpublished:
+        publish = LocalBus.publish
+
+        def failing(self, channel, type_, *args, **kw):
+            if type_ == "turn.extracted":
+                raise OSError("bus down")
+            return publish(self, channel, type_, *args, **kw)
+
+        monkeypatch.setattr(LocalBus, "publish", failing)  # this process only: not the hook's
 
     def turn(n):
         lines = [{"type": "user", "uuid": f"p{n}", "message": {"content": f"prompt {n}"}},
-                 {"type": "assistant", "uuid": f"a{n}", "message": {"id": f"m{n}", "content": [], "usage": {}}}]
+                 {"type": "assistant", "uuid": f"a{n}", "message": {"id": f"m{n}", "content": [say(f"answer {n}")]}}]
         return (f"with open({str(transcript)!r}, 'a') as f:\n"
                 f"    f.write({''.join(json.dumps(x) + chr(10) for x in lines)!r})\n"
-                f"import subprocess; subprocess.run({command!r}, input={hook!r}, text=True, check=True)")
+                + hook_call(engine, transcript))
 
     for n, env in ((1, {"BLAST_CAPTURE": first}), (2, {})):
-        cmd, _ = agent(tmp_path, RESULT, then=turn(n))
-        task = f"t{n}"
-        engine.declare_task(task, title="Runs")
-        spec = runner.RoleSpec(name="explorer", author="claude-explorer", command=lambda ctx, c=cmd: list(c),
-                               env=lambda ctx, e=env: {**os.environ, **e, "CLAUDE_CONFIG_DIR": str(config)},
-                               timeout=20)
-        assert runner.run(engine.root, engine.project.id, runner.RunAssignment(
-            task=task, cwd=str(project_root), work={"kind": "task"}), spec)["ok"]
-    hooked = [t["user"] for t in events(engine, "turn.extracted") if t.get("collector") != "runner"]
-    assert hooked == ["prompt 2"]
+        # a streaming run also prints the reply its transcript records (``off`` prints one JSON result)
+        reply = {"type": "assistant", "uuid": f"a{n}", "session_id": "s-1",
+                 "message": {"id": f"m{n}", "content": [say(f"answer {n}")]}}
+        cmd, _ = agent(tmp_path, *([reply] if n == 1 and first == "native" else []), RESULT, then=turn(n))
+        assert execute(engine, project_root, cmd, {**env, "CLAUDE_CONFIG_DIR": str(config)}, task=f"t{n}")["ok"]
+    turns = events(engine, "turn.extracted")
+    assert [t["user"] for t in turns if t.get("collector") != "runner"] == hooked
+    assert len([t for t in turns if t.get("collector") == "runner"]) == (first == "native" and not unpublished)
+
+
+def test_first_off_run_that_times_out_is_not_sent_after_a_rollback(tmp_path, engine, project_root):
+    """It prints no result: the session is known from the id the runner started it with."""
+    config = tmp_path / "claude"
+    project = config / "projects" / "x"
+    project.mkdir(parents=True)
+    line = json.dumps({"type": "user", "uuid": "p1", "message": {"content": "private"}}) + "\n"
+    code = ("import sys, time\n"
+            f"open({str(project)!r} + '/' + sys.argv[1] + '.jsonl', 'w').write({line!r})\n"
+            "time.sleep(30)")
+    engine.declare_task("t1", title="Runs")
+    seen = []
+
+    def command(ctx):
+        seen.append(ctx.session_id)
+        return [sys.executable, "-c", code, ctx.session_id]
+
+    env = {"BLAST_CAPTURE": "off", "CLAUDE_CONFIG_DIR": str(config)}
+    spec = runner.RoleSpec(name="explorer", author="claude-explorer", command=command,
+                           env=lambda ctx: {**os.environ, **env}, timeout=3)
+    res = runner.run(engine.root, engine.project.id, runner.RunAssignment(
+        task="t1", cwd=str(project_root), work={"kind": "task"}), spec)
+    assert res["outcome"] == "timeout"
+    hook = {"session_id": seen[0], "transcript_path": str(project / f"{seen[0]}.jsonl"),
+            "hook_event_name": "SessionEnd"}
+    assert interactive.collect(hook, bus=LocalBus(engine.root), state_dir=engine.root / interactive.STATE_DIR,
+                               env={"CLAUDE_CONFIG_DIR": str(config)}) == 0
 
 
 def test_marking_a_session_leaves_earlier_unsent_turns_to_the_hook(tmp_path):

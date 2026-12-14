@@ -8,7 +8,8 @@ text: each call reads again from the first turn not yet published. An id is note
 publish, so a call that died in between asks the bus whether the turn arrived.
 
 A scheduled run that silences the hook (``BLAST_CAPTURE=native|off``) leaves its turns unread; the runner
-then lists them as published (``mark_collected``), so a later resume of the session does not send them.
+then lists as published (``mark_collected``) the ones a later resume of the session must not send: all of
+an ``off`` run's, and of a ``native`` run's those it did publish itself.
 """
 from __future__ import annotations
 
@@ -65,15 +66,16 @@ def transcript_sizes(session_id: str, env: Mapping[str, str]) -> Dict[str, int]:
 
 
 def mark_collected(session_id: str, *, state_dir: Path, env: Mapping[str, str],
-                   since: Mapping[str, int]) -> None:
-    """List the turns that begin past ``since`` as published, without publishing them. Earlier turns
-    the hook has not sent yet stay its to send."""
+                   since: Mapping[str, int], messages: Optional[set] = None) -> None:
+    """List the turns that begin past ``since`` as published, without publishing them. With
+    ``messages`` (reply ids), only the turns holding one of them. Other turns, and earlier ones the
+    hook has not sent yet, stay its to send."""
     ids: set = set()
     for file in _find(session_id, env):
         adapter = ClaudeTranscript(Identity(run_id=session_id))
         for start, _, line in _lines(file, since.get(str(file), 0)):
             adapter.feed_at(line.decode("utf-8", "replace"), start)
-        ids |= set(adapter.starts())
+        ids |= {tid for tid, held in adapter.message_ids().items() if messages is None or held & messages}
     if not ids:
         return
     with _state(state_dir, session_id) as state_path:

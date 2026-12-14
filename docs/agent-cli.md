@@ -262,9 +262,10 @@ captured. It does not change their sandbox mode (`sandbox.json`).
 | `off` (or `BLAST_NO_CAPTURE=1`) | not captured | no turns are captured |
 
 `off` also sets `BLAST_NO_CAPTURE=1` for the run, so a `blast hook capture` in the agent's Claude
-settings publishes nothing. After a `native` or `off` run the runner lists that run's transcript turns
-as already sent, so resuming the session after a rollback does not send them again. If the server
-dies during a run, this step is lost too.
+settings publishes nothing. After a run the runner lists transcript turns as already sent, so resuming
+the session after a rollback does not send them: all turns of an `off` run, and the turns of a `native`
+run that the runner published. A turn it failed to publish is left to the hook. If the server dies during
+a run, this step is lost too.
 
 A `native` run publishes usage while it runs and its turns when it ends. The pipeline reads those
 turns. An isolated run publishes usage only: nothing is learned from it. To roll back, unset

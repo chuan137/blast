@@ -59,6 +59,7 @@ class Collector:
         self.adapter = (CodexStream(identity, prompt=plan.prompt, resumed=resumed, baseline=baseline)
                         if identity.agent == "codex" else ClaudeStream(identity, prompt=plan.prompt))
         self.lossy = False
+        self.sent_messages: set = set()  # the replies of the turns that reached the bus
         self._sent: Dict[str, Dict[str, Any]] = {}
         self._closed = False
 
@@ -80,12 +81,20 @@ class Collector:
             return
         try:
             bus: Bus = open_bus(self.home, self.plan.bus_url or "local")
-            for turn in self.adapter.turns(lossy=self.lossy):
-                if turn["transcript"] or turn["tools"]:
-                    bus.publish(ledger.CHANNEL, "turn.extracted", {**turn, "collector": COLLECTOR},
-                                source=EXTRACTOR)
+            turns, messages = self.adapter.turns(lossy=self.lossy), self.adapter.message_ids()
         except Exception:
             log.exception("native capture: cannot publish the turns of run %s", self.adapter.identity.run_id)
+            return
+        for turn in turns:
+            if not (turn["transcript"] or turn["tools"]):
+                continue
+            try:
+                bus.publish(ledger.CHANNEL, "turn.extracted", {**turn, "collector": COLLECTOR}, source=EXTRACTOR)
+            except Exception:
+                log.exception("native capture: cannot publish turn %s of run %s", turn["turn_id"],
+                              self.adapter.identity.run_id)
+                continue
+            self.sent_messages |= messages[turn["turn_id"]]
 
     def _publish_usage(self) -> None:
         try:
