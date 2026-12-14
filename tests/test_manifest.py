@@ -130,7 +130,7 @@ def test_the_increment_holds_the_reviewed_files_since_the_last_reviewed_tree(e, 
     now = gittree.tree(str(repo))
     t = {"entries": _board(last), "run_id": "t1#9"}
     got = review.increment(e, t, str(repo), "t1", "check", now, ["impl"])
-    assert got == {"ref": "refs/t1/check.incr.diff", "files": ["a.py"], "added": 1, "deleted": 0}
+    assert got == {"ref": "refs/t1/check.incr.diff", "base": last, "files": ["a.py"], "added": 1, "deleted": 0}
     text = e.resolve_ref_path(got["ref"]).read_text()
     assert "+three" in text and "+two" not in text and "other.py" not in text
     pinned = subprocess.run(["git", "rev-parse", "refs/blast/t1/check/reviewed/t1_9"], cwd=repo,

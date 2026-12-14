@@ -61,7 +61,7 @@ def _diff(cwd: str, last: str, now: str, files: Set[str]) -> Optional[Dict[str, 
 def increment(eng: Any, t: Mapping[str, Any], cwd: str, task: str, item: str, tree: str,
               reviewed: Sequence[str]) -> Optional[Dict[str, Any]]:
     """Pin ``tree`` for this review and write ``refs/<task>/<file_stem(item)>.incr.diff``: the changes to the
-    ``reviewed`` items' files since the last review's tree. ``{"ref", "files", "added", "deleted"}``,
+    ``reviewed`` items' files since the last review's tree. ``{"ref", "base", "files", "added", "deleted"}``,
     or None (no baseline, a lost tree, no file list); never fails the run."""
     try:
         run_id = str(t.get("run_id") or tree)
@@ -81,7 +81,7 @@ def increment(eng: Any, t: Mapping[str, Any], cwd: str, task: str, item: str, tr
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("x", encoding="utf-8") as stream:
             stream.write(out.pop("text") or "No change in the reviewed files since your last review.\n")
-        return {"ref": f"refs/{task}/{name}", **out}
+        return {"ref": f"refs/{task}/{name}", "base": last, **out}
     except Exception:
         log.warning("task %s item %s: no incremental diff", task, item, exc_info=True)
         return None

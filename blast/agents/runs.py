@@ -128,7 +128,8 @@ def _director_history(entries: Sequence[Dict[str, Any]], role: str, item: str) -
 def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str], *,
                  max_age: Optional[float] = None, model: Optional[str] = None,
                  item: Optional[str] = None, failed: bool = False, director: bool = False,
-                 now: Optional[float] = None, runtime: Optional[str] = None) -> Optional[Tuple[str, int]]:
+                 now: Optional[float] = None, runtime: Optional[str] = None,
+                 skip_lost: bool = False) -> Optional[Tuple[str, int]]:
     """(session_id, runs in that session) to resume for ``role`` in ``cwd``, or None.
 
     Only a session whose latest run finished ``ok`` is resumed. After an error, timeout
@@ -142,6 +143,8 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
     (a reply turn: the item's thread is that session; docs/design/item-threads.md). ``runtime``:
     resume only a session of this runtime (``run_runtime``): a Claude session is never resumed on
     Codex, nor the other way round; a latest run on another runtime means a fresh session.
+    ``skip_lost``: not a session whose latest run could not resume it (an automatic continuation:
+    resuming it again would fail the same way).
 
     With ``director``, retries get their own session. For an item's first run, search
     earlier top-level turns of that role for the latest compatible successful session.
@@ -174,6 +177,7 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
             return None
         # An external session belongs to its caller, even after the claim ends.
         if (s.get("external") or not sid or ((inherit or not failed) and f.get("outcome") != "ok")
+                or (skip_lost and (f.get("data") or {}).get("subtype") == "resume_failed")
                 or (max_age is not None and (not isinstance(finished_at, (int, float))
                     or (time.time() if now is None else now) - finished_at > max_age))
                 or (model is not None and s.get("model") != model)
@@ -185,6 +189,14 @@ def last_session(entries: Sequence[Dict[str, Any]], role: str, cwd: Optional[str
                      if sid in (r["started"].get("session_id"), (r["finished"] or {}).get("session_id")))
         return sid, rounds
     return None
+
+
+def lost_session(entries: Sequence[Dict[str, Any]], role: str, item: str) -> bool:
+    """True when ``item``'s latest run of ``role`` failed because its session could not be resumed."""
+    for run in reversed(pair_runs(list(entries), item=item)):
+        if run["started"].get("role") == role and not is_comment_run(run["started"]):
+            return ((run["finished"] or {}).get("data") or {}).get("subtype") == "resume_failed"
+    return False
 
 
 def reconcile_runs(board: BlastEngine, task: str, *, now: Optional[float] = None,

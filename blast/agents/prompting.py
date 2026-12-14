@@ -8,6 +8,7 @@ planner/wake.yaml, yield_notes.yaml).
 from __future__ import annotations
 
 import json
+import shlex
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -138,6 +139,7 @@ def comment_system(ctx: RunContext) -> str:
 def comment_prompt(ctx: RunContext) -> str:
     """The first prompt of a comment turn: the new comment(s), oldest first. A resumed session knows the
     item and its question; a fresh one (``not ctx.resume``) is told what the thread is about."""
+    ctx.disclosed.clear()
     work = thaw(ctx.work or {})
     reply, key = work.get("reply") or {}, work.get("item")
     blocks: List[str] = []
@@ -161,7 +163,7 @@ def comment_prompt(ctx: RunContext) -> str:
     lines = ["New comment:" if len(unanswered) == 1 else "New comments, oldest first:"]
     for c in unanswered:
         lines += ["", f"{c.get('author') or 'a person'} ({c.get('reply')}):", _indent(c.get("text") or "(empty)")]
-    refs = expanded_lines(reply.get("expanded"))
+    refs = expanded_lines(reply.get("expanded"), ctx)
     blocks.append(xml_section("new_comments", lines + ([""] + refs if refs else []), untrusted=True))
     if not ctx.resume:
         blocks.append(xml_section("read_hints",
@@ -273,16 +275,23 @@ def form_output_lines(form: Any, nxt: Any, document: bool = True) -> List[str]:
     return out
 
 
-def expanded_lines(expanded: Any) -> List[str]:
+def expanded_lines(expanded: Any, ctx: Optional[RunContext] = None) -> List[str]:
     """What the reply's tokens point at: an item's latest REPORT and handoff, or a ref to read. A
-    ``[[ref]]`` that is not a ref (it has spaces) stays plain text: no line."""
+    ``[[ref]]`` that is not a ref (it has spaces) stays plain text: no line. With ``ctx``, what is inlined
+    is recorded, and a REPORT the resumed session already read in full is only pointed at."""
     out = []
+    read = (ctx.seen or {}).get("reports", {}) if ctx is not None and ctx.resume else {}
     for e in thaw(expanded) or []:
         ref = str(e.get("ref") or "")
         if e.get("item") and not e.get("report"):
             out.append(f"- `{ref}`: item `{e['item']}` has no REPORT yet.")
+        elif e.get("item") and e["report"] in read:
+            out.append(f"- `{ref}`: the latest REPORT of `{e['item']}` ({e['report']}), read in full earlier in this "
+                       f"session: `blast bb ref {shlex.quote(read[e['report']])}`.")
         elif e.get("item"):
             out += [f"- `{ref}`: the latest REPORT of `{e['item']}` ({e['report']}):"] + step_output_lines(e)
+            if ctx is not None:
+                ctx.disclosed.append({"item": e["item"], "report": e["report"], "level": "summary"})
         elif ref and not any(c.isspace() for c in ref):
             out.append(f"- `{ref}`: read it with `blast bb ref {ref}`.")
     return ["What the reply points at:"] + out if out else []
@@ -296,7 +305,7 @@ def _discussion(items: Iterable[Mapping[str, Any]], default: str) -> List[str]:
     return out
 
 
-def reply_lines(reply: Any, resumed: bool) -> List[str]:
+def reply_lines(reply: Any, resumed: bool, ctx: Optional[RunContext] = None) -> List[str]:
     """A person's reply on the item, for the run that answers it: earlier replies since the item's last
     run, the reply, what its tokens point at. Resumed, only the reply; fresh, with the question it answers."""
     reply = thaw(reply)
@@ -325,7 +334,7 @@ def reply_lines(reply: Any, resumed: bool) -> List[str]:
         out.append(f"A person replied on this item after its earlier runs{who} (this is a new session):")
     else:
         out.append(f"A person added to the item's brief{who}:")
-    points = expanded_lines(reply.get("expanded"))
+    points = expanded_lines(reply.get("expanded"), ctx)
     return out + ["", str(reply["text"])] + ([""] + points if points else []) + ([] if resumed else ["", "Take this into account in the item's work."])
 
 
@@ -405,42 +414,56 @@ def handoff_lines(handoff: Any, delegated: Any) -> List[str]:
     return out + ["Fix what it found within your item, verify again, then report."]
 
 
-def _continuation_blocks(work: Mapping[str, Any], *, handoff: Optional[List[str]] = None) -> List[str]:
+def _returned(ctx: RunContext, returns: Any) -> None:
+    """Record the reports a handoff or yield return inlines, by item: summary and form, not the body."""
+    ctx.disclosed.extend({"item": key, "level": "summary"} for key, value in (thaw(returns) or {}).items()
+                         if isinstance(value, Mapping) and value.get("summary"))
+
+
+def _continuation_blocks(ctx: RunContext, work: Mapping[str, Any], *, handoff: Optional[List[str]] = None) -> List[str]:
     """Untrusted blocks of a resumed turn: ``<handoff_return>``, ``<yield_return>``, ``<person_reply>``, each when present."""
     yielded, reply = thaw(work.get("yielded")), thaw(work.get("reply"))
+    if handoff and not work.get("delegated"):
+        _returned(ctx, work.get("handoff"))
+    _returned(ctx, yielded)
     return _untrusted(("handoff_return", handoff or []),
                       ("yield_return", yield_lines(yielded, True, work.get("yield_info")) if yielded is not None else []),
-                      ("person_reply", reply_lines(reply, True) if reply and reply.get("pending") and reply.get("ran") else []))
+                      ("person_reply", reply_lines(reply, True, ctx) if reply and reply.get("pending") and reply.get("ran") else []))
 
 
 def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
     """The ``<materials>`` block of ``work``: ``note``, then the list of what there is to read."""
     listed = manifest_lines(ctx.home, ctx.project, ctx.task, work, lambda entry: step_output_lines(entry, ""),
-                            own=not ctx.resume, increment=ctx.increment)
+                            own=not ctx.resume, increment=ctx.increment, seen=ctx.seen if ctx.resume else None,
+                            disclosed=ctx.disclosed, budget=not ctx.rebuild)
     return _untrusted(("materials", [*note, *listed]))
 
 
 def worker_prompt(ctx: RunContext) -> str:
     """The first prompt of a worker item's run, whatever its role. A continuation that resumes the item's
     session gets what is new, in causal order (handoff, yield return, person reply), then the materials."""
+    ctx.disclosed.clear()
     # ``materials`` are a director's decision reports: a worker lists what it waits for.
     work = {**(ctx.work or {}), "materials": []}
     yielded = thaw(work.get("yielded"))
     handoff = (handoff_lines(work.get("handoff"), work.get("delegated"))
                if work.get("handoff") is not None else None)
     if ctx.resume:
-        cont = _continuation_blocks(work, handoff=handoff)
+        cont = _continuation_blocks(ctx, work, handoff=handoff)
         if cont:  # what it waits for stays listed, with or without an increment: the full diffs are the fallback
             listed = material_blocks(ctx, work) if work.get("after") or ctx.increment else []
             return "\n\n".join(cont + listed)
     inputs, outputs = _form_blocks(work)
+    if not work.get("delegated"):
+        _returned(ctx, work.get("handoff"))
+    _returned(ctx, yielded)
     blocks = _untrusted(("task_context", task_lines(ctx.task, work.get("task") or {})))
     blocks += inputs + _untrusted(("frozen_files", frozen_lines(work.get("before")) if work.get("before") else []))
     blocks += material_blocks(ctx, work, [] if work.get("after") else ["It waits for no other item."])
     blocks += outputs + _untrusted(("retry_guidance", retry_lines(work.get("retry_note"))),
                                    # a delegate's fresh run reads what it judges in materials
                                    ("handoff_return", handoff if handoff and not work.get("delegated") else []),
-                                   ("person_reply", reply_lines(work.get("reply"), False)),
+                                   ("person_reply", reply_lines(work.get("reply"), False, ctx)),
                                    ("yield_return", yield_lines(yielded, False, work.get("yield_info")) if yielded is not None else []))
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
                                               details="\n\n".join(blocks))
@@ -482,14 +505,15 @@ def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[st
     if (work.get("why") or {}).get("kind") == "message":
         # The instruction itself is already in input_prompt, including on a resumed session.
         who = (reply or {}).get("author") or "a person"
-        person = [f"Message from {who} in input_prompt."] + expanded_lines((reply or {}).get("expanded"))
+        person = [f"Message from {who} in input_prompt."] + expanded_lines((reply or {}).get("expanded"), ctx)
     else:
-        person = reply_lines(reply, False) if reply else []
+        person = reply_lines(reply, False, ctx) if reply else []
     blocks += _untrusted(("task_items", [l for l in item_lines if l]),
                          ("retry_guidance", retry_lines(work.get("retry_note"))),
                          ("person_reply", person))
     blocks += material_blocks(ctx, work)
     if work.get("yielded") is not None:
+        _returned(ctx, work["yielded"])
         blocks += _untrusted(("yield_return", yield_lines(work["yielded"], False, work.get("yield_info"))))
     return blocks + inputs + outputs
 
@@ -511,15 +535,15 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
     guides = _untrusted(("guide_requests", _guide_lines(why)))
     close = " A person requested that you close this task." if why.get("side") == "close" else ""
     if ctx.resume and (reply.get("ran") or why.get("kind") == "message"):
-        blocks = _continuation_blocks(work)
+        blocks = _continuation_blocks(ctx, work)
         if why.get("kind") == "message":
             # A shared session must still be told which item owns this turn.
             assignment = f"Answer this message as {ctx.role} on item `{me}`.{close}"
             blocks.insert(0, xml_section("assignment", assignment, task=ctx.task, item=me, role=ctx.role, kind="message"))
             blocks += _untrusted(("input_prompt", [work["input_prompt"]]),
-                                 ("references", expanded_lines(reply.get("expanded"))))
+                                 ("references", expanded_lines(reply.get("expanded"), ctx)))
         elif not blocks:
-            blocks = _untrusted(("person_reply", reply_lines(reply, True)))
+            blocks = _untrusted(("person_reply", reply_lines(reply, True, ctx)))
         by_key = {it.get("key"): it for it in thaw(work.get("items") or []) if it.get("key") != me}
         delta = [by_key[k] for k in thaw(work.get("changed") or []) if k in by_key]
         return "\n\n".join(blocks + guides + _untrusted(
@@ -536,6 +560,7 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
 def director_prompt(ctx: RunContext) -> str:
     """The first prompt of a director item's run (the planner): the item's ``why``, the task's items and
     spend, and what its REPORT must contain."""
+    ctx.disclosed.clear()
     work = ctx.work or {}
     reply = thaw(work.get("reply"))
     why = thaw(work.get("why")) or {}

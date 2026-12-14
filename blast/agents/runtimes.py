@@ -107,7 +107,10 @@ class ClaudeRuntime:
     @staticmethod
     def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
         """The finished process's result: its one JSON object (marked ``is_error`` on a nonzero exit,
-        with stderr as the result when it has none), or an error result carrying the output tail."""
+        with stderr as the result when it has none), or an error result carrying the output tail.
+        ``resume_failed``: the session to resume does not exist."""
+        if returncode not in (0, None) and "no conversation found with session id" in (stderr or "").lower():
+            return {"is_error": True, "subtype": "resume_failed", "result": stderr[-2000:]}
         try:
             res = json.loads(stdout or "")
             if isinstance(res, dict):

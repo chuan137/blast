@@ -95,9 +95,12 @@ Both the headless Planner and interactive agents using `/blast` follow one rule:
 Worker and director prompts carry goal, constraints, this turn's request and an untrusted `<materials>` list. Report bodies are not inlined; the agent picks what to read.
 
 - **Row:** `source | change since the last run | one-line summary | size | blast bb ref refs/<task>/<file>`. An upstream REPORT is written to `refs/<task>/<stem>.report.md` (`file_stem`: one name per item key), so every command also works through the sandbox gateway.
-- **Which entries:** upstream (`after`, `before`), the director's decision items (stopped, blocked, dead-end, failed-review, and `changed` since the `observed_cursor`), and on a fresh session the item's own last REPORT, diff and tests ref. Nothing is left out because a session saw it before.
+- **Which entries:** upstream (`after`, `before`), the director's decision items (stopped, blocked, dead-end, failed-review, and `changed` since the `observed_cursor`), and on a fresh session the item's own last REPORT, diff and tests ref.
 - **Review increment:** a reviewer also gets `refs/<task>/<stem>.incr.diff`, the reviewed files from the last reviewed tree to the current one (`agents/review.py`). Without a verifiable baseline only the full diffs are listed.
 - **Bounds:** `MANIFEST_ROWS = 24`. Only attached files are cut; the list then says how many and points at `blast bb refs`.
+- **Disclosure ledger (`agents/ledger.py`):** AGENT_STARTED `disclosed` records each material sent (`line`, `summary` or `full`, report id, file hash, increment `base`). A session has read a material only in its own `ok` runs, inline in full or through `blast bb ref`. A summary does not count.
+- **Omission:** only a resumed session gets a short row (source and command) for an unchanged material it has read. Fresh, isolated and rebuilt runs get every row.
+- **Lost session:** a `resume_failed` run makes the next automatic run fresh, with every row (no row budget). A person's reply still tries to resume and fails as before; `fresh` starts over.
 - **Safety:** only files under `refs/<this task>/` are listed or read.
 
 ### 3.5 Timeline, threads and CLI

@@ -36,9 +36,9 @@ from ..core.items import COMMENT, ItemRejected, start_sources
 from ..core.sandbox import SandboxPolicy
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
-from . import gitsnap, progress, proxycost, review
+from . import gitsnap, ledger, progress, proxycost, review
 from .limits import DEFAULT_MAX_ATTEMPTS
-from .runs import DEFAULT_TIMEOUT, external_writer, last_session
+from .runs import DEFAULT_TIMEOUT, external_writer, last_session, lost_session
 from .runtimes import ClaudeRuntime, runtime_for
 
 log = logging.getLogger("blast.agents")
@@ -83,6 +83,9 @@ class RunContext:
     skill_dirs: Tuple[str, ...] = ()  # the role's skill directories (``RoleDef.skill_dirs``)
     scratch: Optional[Path] = None
     increment: Optional[Mapping[str, Any]] = None  # a review's diff since its last one (``review.increment``)
+    seen: Optional[Mapping[str, Any]] = None  # what the resumed session read in full (``ledger.seen``)
+    rebuild: bool = False  # a fresh run in place of a session that could not be resumed: send everything
+    disclosed: List[Dict[str, Any]] = field(default_factory=list)  # filled by the prompt builder
 
 
 @dataclass(frozen=True)
@@ -416,6 +419,7 @@ def _run(
             sess = (None if fresh or not spec.warm_start
                     else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
                                       director=not turn, max_age=spec.resume_within, runtime=rt.name,
+                                      skip_lost=not turn,
                                       model=(assignment.model or spec.model) if spec.resume_within is not None else None))
             resume = sess is not None
         elif turn or yielded or handoff:  # a continuation (a reply turn, a resume after a yield or a delegation): the item's
@@ -423,7 +427,7 @@ def _run(
             # it at any age; an automatic continuation only within the TTL, else it starts fresh.
             ttl = None if turn else CONTINUATION_TTL if spec.resume_within is None else spec.resume_within
             sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
-                                                    max_age=ttl, runtime=rt.name)
+                                                    max_age=ttl, runtime=rt.name, skip_lost=not turn)
             if sess is None and turn and not fresh:  # a person expects the session; a lost one after a yield
                 # alone starts fresh, handed the return
                 cannot_resume = (f"item {assignment.item} has no session of {spec.name} in {cwd} to resume; "
@@ -478,6 +482,13 @@ def _run(
             except (OSError, ValueError) as exc:
                 box.update(ctx=ctx, spawn_error=SpawnFailed(str(exc)))
                 return fields
+        if ctx.resume:  # decided last: an isolated run never resumes, so it is sent everything
+            try:
+                ctx.seen = ledger.seen(t.get("entries") or [], sid)
+            except Exception:  # without the ledger nothing is shortened
+                log.exception("task %s item %s: disclosure ledger not read", task, assignment.item)
+        elif assignment.item and not comment:
+            ctx.rebuild = lost_session(t.get("entries") or [], spec.name, assignment.item)
         if base:  # the tree before the process started, taken by the runner (never by the agent)
             fields["base_tree"] = base
             if t.get("worktree") and role_def.writes and not comment:
@@ -515,6 +526,8 @@ def _run(
             fields["pid"] = None
             box.update(ctx=ctx, spawn_error=exc if isinstance(exc, SpawnFailed) else SpawnFailed(str(exc)))
             return fields
+        if ctx.disclosed:
+            fields["disclosed"] = ledger.record(t.get("entries") or [], ctx.disclosed)
         prompt_ref = _save_prompt(eng, task, assignment.item, spec.name, t.get("entries") or [], cmd,
                                   rt.prompt_of)
         if prompt_ref:

@@ -2,7 +2,8 @@
 
 A row is ``source | change | one-line summary | size | command``. The command is always
 ``blast bb ref refs/<task>/<file>``, which the sandbox gateway serves too, so an upstream REPORT is
-first written to ``refs/<task>/<file_stem(key)>.report.md``. Nothing is left out because a session saw it before.
+first written to ``refs/<task>/<file_stem(key)>.report.md``. In a resumed session, a file the session has read in
+full (``ledger.seen``) and that has not changed since keeps only a short row with its command.
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ class _Row(NamedTuple):
     rank: int
     required: bool  # never cut by the row budget
     text: str
+    sent: Optional[Dict[str, Any]] = None  # what the run's record says about this row (``ledger``)
 
 
 def _one_line(text: Any, limit: int = _SUMMARY_CHARS) -> str:
@@ -84,6 +86,16 @@ class _Refs:
             return _size(path.stat().st_size) if path else "size unknown"
         except OSError:
             return "missing"
+
+    def fingerprint(self, ref: str) -> Dict[str, Any]:
+        """``sha`` of the file's bytes and ``chars`` of its text, as ``blast bb ref`` counts them; {} if unreadable."""
+        path = self.path(ref)
+        try:
+            data = path.read_bytes()  # type: ignore[union-attr]
+            chars = len(path.read_text(encoding="utf-8"))  # type: ignore[union-attr]
+        except (OSError, AttributeError, UnicodeError):
+            return {}
+        return {"sha": hashlib.sha256(data).hexdigest()[:16], "chars": chars}
 
     def head(self, ref: str) -> str:
         path = self.path(ref)
@@ -143,20 +155,31 @@ def _attached(entry: Mapping[str, Any]) -> List[str]:
 
 def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
                    render: Callable[[Mapping[str, Any]], List[str]], *, own: bool = True,
-                   increment: Optional[Mapping[str, Any]] = None) -> List[str]:
+                   increment: Optional[Mapping[str, Any]] = None, seen: Optional[Mapping[str, Any]] = None,
+                   disclosed: Optional[List[Dict[str, Any]]] = None, budget: bool = True) -> List[str]:
     """The ``<materials>`` lines of ``work`` (``core.items.item_work``); [] when there is nothing to read.
 
     ``render`` gives a REPORT's full text (``prompting.step_output_lines``). ``own``: include what
-    this item itself left (a fresh session). ``increment``: the diff since this review's last one."""
+    this item itself left (a fresh session). ``increment``: the diff since this review's last one.
+    ``seen``: what the resumed session read in full (``ledger.seen``); None shortens nothing.
+    ``disclosed`` receives one record per row sent. ``budget`` False: no row is cut."""
     work = thaw(work)
     refs = _Refs(home, project, task)
     rows: List[_Row] = []
     listed: set = set()
+    known = (seen or {}).get("materials") or set()
 
-    def add(rank: int, required: bool, source: str, change: str, summary: str, ref: str) -> None:
-        if ref not in listed:
-            listed.add(ref)
-            rows.append(_Row(rank, required, _row(source, change, summary, refs.size(ref), ref)))
+    def add(rank: int, required: bool, source: str, change: str, summary: str, ref: str,
+            shorten: bool = True, **facts: Any) -> None:
+        if ref in listed:
+            return
+        listed.add(ref)
+        sent = {"ref": ref, "level": "line", **refs.fingerprint(ref), **facts}
+        if shorten and (ref, sent.get("sha")) in known:
+            text = f"- {source} | read in full earlier in this session | `blast bb ref {shlex.quote(ref)}`"
+        else:
+            text = _row(source, change, summary, refs.size(ref), ref)
+        rows.append(_Row(rank, required, text, sent))
 
     def report(entry: Mapping[str, Any], rank: int, change: str, who: str) -> None:
         key, rid = str(entry.get("item")), entry.get("report")
@@ -165,9 +188,10 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         body = "\n".join([f"{key} ({'REPORT ' + rid if rid else 'no REPORT'})"] + render(entry)) + "\n"
         ref = refs.write(f"{file_stem(key)}.report.md", body)
         if ref:
-            add(rank, True, head, change, title, ref)
+            add(rank, True, head, change, title, ref, item=key, **({"report": rid} if rid else {}))
         else:  # no file to point at: keep the content in the prompt
-            rows.append(_Row(rank, True, "\n".join([f"- {head} | {change} | {title}"] + ["    " + l for l in body.splitlines()[1:]])))
+            rows.append(_Row(rank, True, "\n".join([f"- {head} | {change} | {title}"] + ["    " + l for l in body.splitlines()[1:]]),
+                             {"item": key, "level": "full", **({"report": rid} if rid else {})}))
 
     def outputs(entry: Mapping[str, Any], rank: int, change: str, who: str, mine: bool = False) -> None:
         key, git = str(entry.get("item")), entry.get("git") or {}
@@ -184,18 +208,19 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
                 add(rank, False, f"{who} file", change, refs.head(ref), ref)
 
     if increment:
-        add(_INCREMENT, True, "cumulative diff", "since your last review", _diff_summary(increment), increment["ref"])
+        add(_INCREMENT, True, "cumulative diff", "since your last review", _diff_summary(increment), increment["ref"],
+            shorten=False, **({"base": increment["base"]} if increment.get("base") else {}))
 
     me = work.get("item")
     changed = set(work.get("changed") or ())
     if work.get("delegated"):
         changed.add(work["delegated"])
-    seen: set = {me}
+    done: set = {me}
     for entry in list(work.get("after") or ()) + list(work.get("before") or ()) + list(work.get("materials") or ()):
         key = entry.get("item")
-        if key in seen:
+        if key in done:
             continue
-        seen.add(key)
+        done.add(key)
         if not work.get("ran_before"):
             rank, change = _CHANGED, "new"
         elif key in changed:
@@ -216,13 +241,14 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     room = MANIFEST_ROWS - sum(r.required for r in rows)
     out, omitted = [], 0
     for r in rows:
-        if r.required:
-            out.append(r.text)
-        elif room > 0:
+        if not r.required:
+            if budget and room <= 0:
+                omitted += 1
+                continue
             room -= 1
-            out.append(r.text)
-        else:
-            omitted += 1
+        out.append(r.text)
+        if r.sent and disclosed is not None:
+            disclosed.append(r.sent)
     if omitted:
         out.append(f"{omitted} more not listed: see `blast bb refs`.")
     return ["What to read for this run, most relevant first (source | change | summary | size | command). "

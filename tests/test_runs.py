@@ -1882,7 +1882,7 @@ def test_an_isolated_reviewer_starts_an_automatic_continuation_fresh(tmp_path, e
     out = agent_runner.run(tmp_path, TEST_PROJECT,
                            RunAssignment(task=tid, cwd=cwd, work={"kind": "item", **extra}, item="work"), spec)
     if starts:
-        assert [(c.resume, c.session_id != "s-old") for c in seen] == [(False, True)]
+        assert [(c.resume, c.session_id != "s-old", c.seen) for c in seen] == [(False, True, None)]
     else:
         assert not seen and "cannot enforce isolated" in out["result"]
 
