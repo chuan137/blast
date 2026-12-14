@@ -87,6 +87,18 @@ export function mergeSummaries(rows) {
   return rows.filter((r) => !merged.has(r)).map((r) => (stats.has(id(r.item, r.name)) ? { ...r, stats: stats.get(id(r.item, r.name)) } : r));
 }
 
+// Panel rows show a ref file by its name; the whole path stays in the tooltip.
+function refCtx(onOpenFile) {
+  return { openFile: onOpenFile, fileModel: (f) => ({ ...f, key: f.path, label: f.path.split('/').pop(), interactive: !!onOpenFile }) };
+}
+
+// A collapsed value reads as prose: drop markdown markers and run its lines together (CSS clamps it).
+function plain(text) {
+  return String(text).split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+)/, '').replace(/\*\*|__|`/g, '').trim())
+    .filter(Boolean).join(' ');
+}
+
 function FieldRow({ row, taskId, openKey, onOpenFile }) {
   const key = 'field:' + taskId + ':' + (row.item || openKey || '') + ':' + row.name;
   const field = row.field || { name: row.name };
@@ -96,51 +108,72 @@ function FieldRow({ row, taskId, openKey, onOpenFile }) {
   const stored = simple ? undefined : expand.get(key);
   const open = !simple && (stored === undefined ? !short && !!openKey && !!row.summarized : stored === true);
   const id = 'rt-' + encodeURIComponent(key);
-  const ctx = { openFile: onOpenFile, fileModel: (f) => ({ ...f, key: f.path, interactive: !!onOpenFile }) };
+  const ctx = refCtx(onOpenFile);
   const title = row.name + (row.locked ? ' · locked input' : '') + (row.note ? ' · ' + row.note : '');
+  const preview = plain(short ? row.stats : isFile ? row.value.preview || '' : showVal(row.value));
+  const tone = /^pass(ed)?$/i.test(preview) ? 'is-pass' : /^fail(ed)?$/i.test(preview) ? 'is-fail' : '';
   const labels = html`
       <span class="rt-field-name">${row.name}</span>
-      ${open ? null : html`<span class=${cx('rt-field-preview', short && 'is-stats')}>${String(short ? row.stats : isFile ? row.value.preview || '' : showVal(row.value)).split(/\r?\n/)[0]}</span>`}
+      ${open ? null : html`<span class=${cx('rt-field-preview', short && 'is-stats', tone)} title=${preview}>${preview}</span>`}
       ${row.locked ? html`<span class="rt-field-lock">locked</span>` : null}
       ${row.note ? html`<span class="rt-art-from">${row.note}</span>` : null}
     `;
   const head = simple ? html`<div class="rt-art rt-field-head is-simple" title=${title}>${labels}</div>`
     : html`<button type="button" class="rt-art rt-field-head" aria-expanded=${String(open)} aria-controls=${id}
       title=${title} onClick=${() => expand.set(key, !open)}>
-      ${labels}
       <span class="rt-io-ic" aria-hidden="true">${open ? '▾' : '▸'}</span>
+      ${labels}
     </button>`;
   return html`<div class=${cx('rt-field', row.locked && 'is-locked')} data-field=${row.name} data-item=${row.item || openKey} data-locked=${String(!!row.locked)}>
-    ${isFile && !open ? html`<div class=${cx('rt-field-line', short && 'is-stats')}>${head}<span class="rt-field-chip"><${RefChip} r=${{ type: 'file', value: row.value.value }} ctx=${ctx} /></span></div>` : head}
+    ${isFile && !open ? html`<div class="rt-field-line">${head}<span class="rt-field-chip"><${RefChip} r=${{ type: 'file', value: row.value.value }} ctx=${ctx} /></span></div>` : head}
     ${open ? html`<div class="rt-field-body" id=${id}><${FieldValue} f=${field} value=${row.value} mode="full" ctx=${ctx} /></div>` : null}
   </div>`;
 }
 
+// A ref in the panel. A commit is its icon and hash; the relation ("report commit") stays in the tooltip.
+function refRow(ref, onOpenFile) {
+  const key = ref.type + ':' + ref.value;
+  if (ref.type === 'commit') {
+    return html`<div class="rt-art rt-commit" key=${key} title=${(ref.relation || 'commit') + ' ' + ref.value}>
+      <span class="rt-io-ic" aria-hidden="true"><${Icon} name="commit" /></span><span class="ref-chip is-commit"><code>${ref.value}</code></span></div>`;
+  }
+  return html`<div class="rt-art rt-ref" key=${key}><${RefChip} r=${ref} ctx=${refCtx(onOpenFile)} /></div>`;
+}
+
 function inputRows(list, onOpen, onOpenFile, scope, title) {
+  // Beside form fields, a file or upstream item reads like one: its relation in the name column, itself in the value column.
+  const keyed = list.some((c) => c.kind === 'field');
+  const cells = (c, fallback) => (keyed
+    ? html`<span class="rt-field-name">${c.note || fallback}</span><span class="rt-art-label">${c.label}</span>`
+    : html`<span class="rt-art-label">${c.label}</span>${c.note ? html`<span class="rt-art-from">${c.note}</span>` : null}`);
   return html`<div class="rt-sec"><span>${title}</span><span>${list.length}</span></div>
     <div class="rt-arts rt-ctx">${list.map((c) => {
-      if (c.kind === 'instruction') return html`<details class="rt-instruction">
-        <summary class="truncate"><span>${c.text.trim().split('\n')[0]}</span><span>Collapse prompt</span></summary>
-        <div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: renderRich(c.text) }}></div></details>`;
-      if (c.ref) return html`<${RefChip} key=${c.ref.type + ':' + c.ref.value} r=${c.ref} />`;
+      if (c.kind === 'instruction') {   // the first line is the summary, so the body starts after it
+        const [head, ...rest] = c.text.trim().split('\n');
+        const body = rest.join('\n').trim();
+        return html`<details class="rt-instruction">
+          <summary><span>${plain(head)}</span></summary>
+          ${body ? html`<div class="rt-field-body" dangerouslySetInnerHTML=${{ __html: renderRich(body) }}></div>` : null}</details>`;
+      }
+      if (c.ref) return refRow(c.ref, onOpenFile);
       if (c.kind === 'field') return html`<${FieldRow} key=${'field:' + c.item + ':' + c.name} row=${c} ...${scope} onOpenFile=${onOpenFile} />`;
       if (c.kind === 'after') {
         return html`<button type="button" key=${'after:' + c.key} class="rt-art is-after" title=${'Upstream item: ' + c.label}
           onClick=${() => onOpen && onOpen(c.key)}>
           <span class="rt-io-ic" aria-hidden="true">↳</span>
-          <span class="rt-art-label">${c.label}</span>${c.note ? html`<span class="rt-art-from">${c.note}</span>` : null}</button>`;
+          ${cells(c, 'after')}</button>`;
       }
       return html`<button type="button" key=${c.path} class=${cx('rt-art', c.kind === 'prompt' ? 'is-prompt' : 'is-file')}
         title=${c.path + (c.note ? ' · ' + c.note : '')} onClick=${() => onOpenFile && onOpenFile(c.path)}>
         <span class="rt-io-ic" aria-hidden="true"><${Icon} name="file" /></span>
-        <span class="rt-art-label">${c.label}</span>${c.note ? html`<span class="rt-art-from">${c.note}</span>` : null}</button>`;
+        ${cells(c, 'file')}</button>`;
     })}</div>`;
 }
 
 function outputRows(list, onOpenFile, onOpenDiff, scope, title) {
   return html`<div class="rt-sec"><span>${title}</span><span>${list.length}</span></div>
     <div class="rt-arts rt-out">${list.map((o) => {
-      if (o.kind === 'ref') return html`<div class="rt-art" key=${o.ref.type + ':' + o.ref.value}><${RefChip} r=${o.ref} /></div>`;
+      if (o.kind === 'ref') return refRow(o.ref, onOpenFile);
       if (o.kind === 'field') return html`<${FieldRow} key=${'field:' + o.item + ':' + o.name} row=${o} ...${scope} onOpenFile=${onOpenFile} />`;
       if (o.kind === 'diff') {   // path: one run's own diff file; else the item's (or task's) diff in Changes
         return html`<button type="button" key=${'diff:' + (o.item || 'task')} class="rt-art is-diff"

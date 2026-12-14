@@ -123,7 +123,7 @@ assert.equal(JSON.parse(localStorage.getItem(PANELS_KEY)).open['field:tFields:ch
 head('rationale').click();
 await tick();
 assert.equal(row('rationale').querySelector('.rt-field-body'), null);
-assert.equal(row('rationale').querySelector('.rt-field-preview').textContent, '### Rationale');
+assert.match(row('rationale').querySelector('.rt-field-preview').textContent, /^Rationale/, 'a collapsed preview drops markdown markers');
 await draw('reviewer');
 panel.querySelector('.rt-out .is-diff').click();
 panel.querySelector('.rt-out .is-doc').click();
