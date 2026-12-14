@@ -66,8 +66,11 @@ def increment(eng: Any, t: Mapping[str, Any], cwd: str, task: str, item: str, tr
         run_id = str(t.get("run_id") or tree)
         pin = "/".join(gitsnap._ref_part(p) for p in (task, item))
         _git(cwd, "update-ref", f"refs/blast/{pin}/reviewed/{gitsnap._ref_part(run_id)}", tree)
-        ref = f"refs/{task}/{item.replace('/', '_')}.incr.diff"
-        path = eng.resolve_ref_path(ref)
+        name = f"{item.replace('/', '_')}.incr.diff"
+        root = eng.refs_dir(task)
+        if root.is_symlink():
+            return None
+        path = root / name  # not resolved: a symlink here is removed, never written through
         path.unlink(missing_ok=True)  # an earlier round's increment must not pass for this one
         entries = t.get("entries") or []
         last, files = last_reviewed_tree(entries, item), _files(entries, reviewed)
@@ -75,9 +78,9 @@ def increment(eng: Any, t: Mapping[str, Any], cwd: str, task: str, item: str, tr
         if out is None:
             return None
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(out.pop("text") or "No change in the reviewed files since your last review.\n",
-                        encoding="utf-8")
-        return {"ref": ref, **out}
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(out.pop("text") or "No change in the reviewed files since your last review.\n")
+        return {"ref": f"refs/{task}/{name}", **out}
     except Exception:
         log.warning("task %s item %s: no incremental diff", task, item, exc_info=True)
         return None

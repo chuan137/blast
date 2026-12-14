@@ -10,12 +10,13 @@ import json
 import logging
 import os
 import shlex
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
 
 from ..core.common import summary_title
 from ..core.items import diff_line, tests_line, thaw
-from ..core.projects import load_project
+from ..core.projects import load_project, resolve_task_ref
 from . import testrun
 
 log = logging.getLogger("blast.agents")
@@ -46,17 +47,25 @@ class _Refs:
 
     def __init__(self, home: Any, project: str, task: str) -> None:
         self.task = task
+        self.root: Optional[Path] = None
         try:
-            self.root: Optional[Path] = load_project(Path(home), project).refs_dir(task)
+            self.project = load_project(Path(home), project)
+            root = self.project.refs_dir(task)
+            if not root.is_symlink():
+                self.root = root
         except Exception:
-            self.root = None
+            pass
 
     def path(self, ref: str) -> Optional[Path]:
-        """The file of ``refs/<task>/<rest>``; None for anything outside this task's refs."""
+        """The file of ``refs/<task>/<rest>``; None for anything outside this task's refs, by name or
+        through a symlink (the check ``blast bb ref`` makes)."""
         parts = str(ref).split("/")
-        if self.root is None or len(parts) < 3 or parts[:2] != ["refs", self.task] or ".." in parts:
+        if self.root is None or parts[:2] != ["refs", self.task] or ".." in parts:
             return None
-        return self.root.joinpath(*parts[2:])
+        try:
+            return resolve_task_ref(self.project, ref)
+        except (ValueError, OSError, RuntimeError):
+            return None
 
     def size(self, ref: str) -> str:
         path = self.path(ref)
@@ -79,9 +88,11 @@ class _Refs:
             return None
         try:
             self.root.mkdir(parents=True, exist_ok=True)
-            tmp = self.root / f".{name}.{os.getpid()}.tmp"
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, self.root / name)
+            # A fresh temporary file, then a rename: a symlink at either name is never followed.
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.root, suffix=".tmp",
+                                             delete=False) as stream:
+                stream.write(text)
+            os.replace(stream.name, self.root / name)
         except OSError:
             log.warning("task %s: cannot write material %s", self.task, name, exc_info=True)
             return None

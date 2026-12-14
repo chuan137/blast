@@ -422,15 +422,16 @@ def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str
 
 def worker_prompt(ctx: RunContext) -> str:
     """The first prompt of a worker item's run, whatever its role. A continuation that resumes the item's
-    session gets only what is new, in causal order: handoff, yield return, person reply."""
-    work = ctx.work or {}
+    session gets what is new, in causal order (handoff, yield return, person reply), then the materials."""
+    # ``materials`` are a director's decision reports: a worker lists what it waits for.
+    work = {**(ctx.work or {}), "materials": []}
     yielded = thaw(work.get("yielded"))
     handoff = (handoff_lines(work.get("handoff"), work.get("delegated"))
                if work.get("handoff") is not None else None)
     if ctx.resume:
         cont = _continuation_blocks(work, handoff=handoff)
-        if cont:  # a resumed review is still shown what it judges now
-            listed = material_blocks(ctx, work) if work.get("delegated") or ctx.increment else []
+        if cont:  # what it waits for stays listed, with or without an increment: the full diffs are the fallback
+            listed = material_blocks(ctx, work) if work.get("after") or ctx.increment else []
             return "\n\n".join(cont + listed)
     inputs, outputs = _form_blocks(work)
     blocks = _untrusted(("task_context", task_lines(ctx.task, work.get("task") or {})))

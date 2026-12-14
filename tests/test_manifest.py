@@ -162,3 +162,41 @@ def test_refs_summarises_a_test_result_once_per_cache_key(e):
     assert rows[entry].startswith("5 passed, 2 failed, 1 skipped, exit 1, tree abcdef12, cmd: env -u")
     assert rows[entry].endswith("… (also audit.tests.json, impl.tests.json)")
     assert task_refs(e, "t1", "impl.tests.json") == "refs/t1/impl.tests.json"
+
+
+def test_a_resumed_review_without_an_increment_still_lists_the_full_diff(e):
+    _report(e, "impl", "Swapped to LRU.")
+    after = [{"item": "impl", "report": "t1.9", "summary": {"title": "Swapped."},
+              "git": {"files": ["a.py"], "added": 1, "deleted": 0, "diff_ref": "refs/t1/impl.diff"}}]
+    out = _prompt(e, "check", resume=True, after=after, yielded={}, delegated=None, handoff=None)
+    assert "Your yield" in out and "`blast bb ref refs/t1/impl.diff`" in out
+
+
+def test_a_worker_does_not_list_a_directors_decision_reports(e):
+    _report(e, "audit", "Unrelated audit.")
+    out = _prompt(e, "impl", materials=[{"item": "audit", "report": "t1.9", "summary": {"title": "Unrelated audit."}}])
+    assert "Unrelated audit." not in out
+
+
+def test_a_ref_symlinked_out_of_the_task_is_never_read_or_written_through(e, tmp_path):
+    secret = tmp_path / "secret"
+    secret.write_text("HOST SECRET")
+    root = e.refs_dir("t1")
+    for name in ("link.md", "impl.tests.json", "impl.report.md"):
+        (root / name).symlink_to(secret)
+    e.report_item("t1", "impl", "Done.", roles=ROLES, form={"tests": "ran"},
+                  refs=[{"type": "file", "value": "refs/t1/link.md"}])
+    out = _prompt(e, "check")
+    assert "HOST SECRET" not in out and "link.md |" not in out and "refs/t1/impl.tests.json" not in out
+    assert secret.read_text() == "HOST SECRET" and not (root / "impl.report.md").is_symlink()
+
+
+def test_the_increment_replaces_a_symlink_instead_of_writing_through_it(e, repo, tmp_path):
+    secret = tmp_path / "secret"
+    secret.write_text("HOST SECRET")
+    path = e.refs_dir("t1") / "check.incr.diff"
+    path.symlink_to(secret)
+    last = gittree.tree(str(repo))
+    (repo / "a.py").write_text("two\n")
+    got = review.increment(e, {"entries": _board(last)}, str(repo), "t1", "check", gittree.tree(str(repo)), ["impl"])
+    assert got and not path.is_symlink() and "+two" in path.read_text() and secret.read_text() == "HOST SECRET"
