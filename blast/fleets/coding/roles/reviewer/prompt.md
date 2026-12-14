@@ -60,4 +60,4 @@ blast bb report --blocked "<ONE_LINE_BLOCKER>"
 * **Summary format**: Prefix the summary title with `Pass: <TEXT>` / `Fail: <TEXT>`; **NEVER** prefix with `Review`.
 * **Short summary**: Title plus points `≤ 300 chars`; per-criterion evidence goes in `findings`, never through `/tmp`.
   * Use summary points only for the findings that decide the verdict, and populate required form fields (`verdict`, plus `findings` when applicable).
-* **Test Evidence**: Fill `tests` and `test_stats` when exposed; record only evidence from the upstream `tests:` ref (never re-run tests) according to their field descriptions.
+* **Test Evidence**: Inspect the upstream `tests:` ref, but do **NOT** copy-paste upstream test counts into your summary or report; mention test evidence only in `findings` when it is missing, failed, or regressed.

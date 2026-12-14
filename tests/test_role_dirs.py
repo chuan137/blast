@@ -132,7 +132,8 @@ def test_coding_prompts_are_unchanged_from_the_flat_layout():
     for role in ROLES:
         # planner: slimmed, low-frequency sections moved into skills (t110 p4).
         # implementer, tester: prompts changed to run targeted tests while developing (t144).
-        if role in ("planner", "implementer", "tester"):
+        # reviewer: stopped duplicating upstream tests/test_stats (t171).
+        if role in ("planner", "implementer", "tester", "reviewer"):
             continue
         old = subprocess.run(["git", "show", f"{PRE_MIGRATION}:blast/fleets/coding/roles/prompts/{role}.md"],
                              cwd=ROOT, capture_output=True, text=True, check=True).stdout
@@ -140,8 +141,6 @@ def test_coding_prompts_are_unchanged_from_the_flat_layout():
             old = old.replace('"title": "<TITLE>", "goal": "<ANGLE_AND_CONTEXT>", "constraints": ["<CONSTRAINT>"]',
                               r'"input_prompt": "<TITLE>\n\n<ANGLE_AND_CONTEXT>\n\n- <CONSTRAINT>"')
             old = old.replace("each child's `goal`", "each child's `input_prompt`")
-        if role == "reviewer":  # bb report now accepts the blocker directly (t46)
-            old = old.replace("--blocked --reason", "--blocked")
         assert fleet.roles[role].prompt.strip() == old.strip(), role
 
 

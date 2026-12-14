@@ -45,21 +45,6 @@ form:
       label: Findings
       description: Per-criterion verification with evidence; out-of-scope notes go at the
         end.
-    - name: tests
-      display: compact
-      fill_from: tests.json
-      type: text
-      label: Tests
-      description: 'Tests run on the final code: commands, pass/fail counts, verdict; if none
-        could run, say why.'
-    - name: test_stats
-      display: compact
-      summary_of: tests
-      type: text
-      label: Test results
-      description: 'Summarize the tests evidence in one line: outcome and measured counts
-        only; if none ran, state not run and why. NEVER infer counts or claim unrun
-        tests passed.'
     - name: notes
       type: text
       label: Notes
