@@ -49,6 +49,16 @@ def _context(data: Mapping[str, Any]) -> List[Mapping[str, Any]]:
     return [r for r in rows or () if isinstance(r, Mapping) and isinstance(r.get("path"), str)]
 
 
+def _sampled(data: Mapping[str, Any], started: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    """The ``refs_read`` rows the statistics count: not a read of content the run's prompt already
+    inlined (``disclosed`` level ``full``), which says nothing about what a list row makes an agent read."""
+    inlined = {(r.get("ref"), r.get("sha")) for r in started.get("disclosed") or ()
+               if isinstance(r, Mapping) and r.get("level") == "full"}
+    paths = {ref for ref, _ in inlined}
+    return [r for r in _context(data)
+            if r["path"] not in paths or not all((r["path"], sha) in inlined for sha in r.get("shas") or ())]
+
+
 def _sid(run: Mapping[str, Any]) -> Optional[str]:
     return (run["finished"] or {}).get("session_id") or run["started"].get("session_id")
 
@@ -97,7 +107,7 @@ def run_warnings(data: Mapping[str, Any], started: Mapping[str, Any], rounds: in
         found.add("cold_reload")
     if (_number(data.get("last_ctx_tokens")) or 0) >= SNOWBALL_CTX_TOKENS:
         found.add("session_snowball")
-    reads = _context(data)
+    reads = _sampled(data, started)
     if sum(_number(r.get("reads")) or 0 for r in reads) >= REF_STORM_READS:
         found.add("ref_storm")
     if any((_number(r.get("reads")) or 0) >= DUP_REF_READS and (_number(r.get("chars")) or 0) >= LARGE_REF_CHARS
@@ -140,7 +150,7 @@ def run_health(entries: Sequence[Mapping[str, Any]]) -> Dict[str, Dict[str, Any]
         if gap is not None:
             row["gap_s"] = gap
         if isinstance(data.get("context"), Mapping):
-            row["refs_read"] = [dict(r) for r in _context(data)]
+            row["refs_read"] = [dict(r) for r in _sampled(data, s)]
         usage = data.get("usage")
         if isinstance(usage, Mapping):
             total = sum(_number(usage.get(k)) or 0 for k in ("in", "cache_write", "cache_read"))

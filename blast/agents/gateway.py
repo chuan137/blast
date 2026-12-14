@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
-from ..core import TaskClosedError, run_context
+from ..core import TaskClosedError, evidence, run_context
 from ..core.forms import parse_form_doc
 from ..core.items import ItemRejected
 from ..core.runs import pair_runs
@@ -100,10 +100,13 @@ def _dispatch(engine, task, run_id, request):
     form.update(request["form"])
     _parse_booleans(SimpleNamespace(field=request.get("fields")), form, schema)
     summary = _summary(request.get("summary") or title, request.get("points"))
+    conflict, warnings = evidence.check(engine, summary, form, form)
+    if conflict:
+        raise ValueError(conflict)
     eid = engine.report_item(task, item, summary, roles=engine.fleet().role_traits(),
                              author=start["author"], form=form or None,
                              agent_run={"run_id": run_id, "item": item})
-    return {"id": eid, "task": task}
+    return {"id": eid, "task": task, **({"warnings": warnings} if warnings else {})}
 
 
 def _encode(data):

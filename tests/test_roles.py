@@ -138,7 +138,8 @@ def test_planner_prompt_lists_the_items_their_reports_and_the_spend(e):
     assert "PLAN" not in p and "stage" not in p and "bb plan" not in p
 
 
-def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e):
+def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e, monkeypatch):
+    monkeypatch.setattr("blast.agents.manifest.INLINE_CHARS", 0)  # the list rows; inlining is test_inline.py
     e.declare_task(None, title="Pick a cache", goal="land one", constraints=["16MB"], auto=True)
     e.add_items("t1", [Item("lru", "Measure LRU", EXPLORER),
                        Item("check", "Check the LRU numbers", "reviewer", after=("lru",),

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from blast.agents import EXPLORER, ledger, review
+from blast.agents import EXPLORER, ledger, manifest, review
 from blast.agents import runner as agent_runner
 from blast.agents.prompting import expanded_lines, item_work, worker_prompt
 from blast.agents.runner import RoleSpec, RunAssignment, RunContext
@@ -45,6 +45,12 @@ def test_only_what_an_ok_run_of_the_session_read_in_full_is_seen():
         *_run(5, "other", rows=[_row("elsewhere", "full")]),
     ]
     assert ledger.seen(entries, "s") == {("refs/t1/read", "read"), ("refs/t1/inline", "inline")}
+
+
+@pytest.fixture(autouse=True)
+def list_only(monkeypatch):
+    """These cases are about the list rows; inlined bodies have their own cases (test_inline.py)."""
+    monkeypatch.setattr(manifest, "INLINE_CHARS", 0)
 
 
 @pytest.fixture

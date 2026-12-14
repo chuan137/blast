@@ -1,0 +1,105 @@
+"""The evidence gate of ``blast bb report``: a structured claim that contradicts the cited result is refused,
+everything it cannot decide is written with at most a warning."""
+import json
+
+import pytest
+
+from blast.agents.gateway import call_gateway, run_gateway
+from blast.cli import main
+from blast.core.items import Item, RoleTraits
+from blast.core.sandbox import SandboxPolicy
+from fakes import FakeEmbedder, bound_engine
+
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+REVIEWER = "reviewer"  # its form has ``tests`` and ``test_stats``
+ROLES = {REVIEWER: RoleTraits()}
+RED = "tests: refs/t1/red.tests.json"
+GREEN = "tests: refs/t1/tests/0a1b.json"
+
+
+@pytest.fixture
+def eng(tmp_path, monkeypatch):
+    for name in ("BLAST_TASK", "BLAST_ITEM", "BLAST_AUTHOR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("blast.cli.views._server_problem", lambda: None)
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    eng.declare_task("t1", title="Gate", auto=True)
+    refs = eng.refs_dir("t1")
+    (refs / "tests").mkdir(parents=True, exist_ok=True)
+    for name, failed, code in (("red.tests.json", 8, 1), ("tests/0a1b.json", 0, 0)):
+        (refs / name).write_text(json.dumps(
+            {"cmd": "pytest", "exit_code": code, "passed": 12, "failed": failed, "skipped": 3}))
+    return eng
+
+
+def _report(eng, key, fields, *extra, title="Checked."):
+    eng.add_items("t1", [Item(key, key, REVIEWER)], roles=ROLES)
+    argv = ["bb", "report", "t1", "--item", key, "--summary", title, "--field", "verdict=pass", *extra]
+    for name, value in fields.items():
+        argv += ["--field", f"{name}={value}"]
+    return main(argv, engine=eng)
+
+
+def _written(eng, key):
+    return any(e.get("action") == "REPORT" and e.get("item") == key
+               for e in eng.get_blackboard_state("t1")["entries"])
+
+
+@pytest.mark.parametrize("stats, tests", [
+    ("all passed", RED),
+    ("全部通过", RED),
+    ("12 passed, 0 failed", RED),
+    ("12 通过、8 失败、3 跳过, exit 0", RED),
+    ("13 passed", GREEN),
+])
+def test_a_structured_claim_that_contradicts_the_cited_result_is_refused(eng, capsys, stats, tests):
+    eng.add_items("t1", [Item("work", "work", REVIEWER)], roles=ROLES)
+    before = eng.board_file("t1").read_text()
+    code = main(["bb", "report", "t1", "--item", "work", "--summary", "Done.", "--field", "verdict=pass",
+                 "--field", f"tests={tests}", "--field", f"test_stats={stats}"], engine=eng)
+    assert code == 3 and "contradicts the cited test result" in capsys.readouterr().err
+    assert eng.board_file("t1").read_text() == before
+
+
+def test_a_ref_given_with_ref_is_checked_too(eng, capsys):
+    code = _report(eng, "work", {"test_stats": "all passed"}, "--ref", "refs/t1/red.tests.json")
+    assert code == 3 and not _written(eng, "work")
+
+
+@pytest.mark.parametrize("stats, tests, warning", [
+    ("12 passed, 8 failed, 3 skipped, exit 1", RED, None),
+    ("all passed", GREEN, None),
+    ("not run: no code changed", RED, None),
+    # free text is never refused
+    ("定向 5 passed, 0 failed", RED, None),
+    ("全量跑完，全部通过", RED, "a cited test result has failures"),
+    # several results: none of them is the one the claim describes
+    ("all passed", f"{GREEN} baseline: refs/t1/red.tests.json", "not checked against 2 results"),
+    ("all passed", "tests: refs/t1/gone.tests.json", "cannot read the test result"),
+    ("12 passed", "ran pytest", "cites no tests ref"),
+])
+def test_what_cannot_be_decided_is_written_with_at_most_a_warning(eng, capsys, stats, tests, warning):
+    assert _report(eng, "work", {"tests": tests, "test_stats": stats}) == 0
+    err = capsys.readouterr().err
+    assert _written(eng, "work")
+    assert (warning in err) if warning else ("warning:" not in err), err
+
+
+def test_a_claim_in_the_summary_without_a_tests_ref_is_warned(eng, capsys):
+    assert _report(eng, "work", {}, title="Fixed, 40 tests passed.") == 0
+    assert "cites no tests ref" in capsys.readouterr().err and _written(eng, "work")
+
+
+def test_the_gateway_applies_the_same_gate(eng):
+    eng.add_items("t1", [Item("work", "work", REVIEWER)], roles=ROLES)
+    policy = SandboxPolicy.for_role(eng.fleet().roles[REVIEWER]).snapshot()
+    sid = eng.start_run("t1", REVIEWER, lambda t, ts: {"pid": 999999, "session_id": "s", "sandbox_policy": policy},
+                        timeout=60, item="work", author="a")["id"]
+    with run_gateway(eng, "t1", sid) as env:
+        request = dict(project=eng.project_id, task="t1", item="work", run=sid, op="report", summary="Done.")
+        with pytest.raises(ValueError, match="contradicts the cited test result"):
+            call_gateway(env, {**request, "form": {"verdict": "pass", "tests": RED, "test_stats": "all passed"}})
+        assert not _written(eng, "work")
+        got = call_gateway(env, {**request, "form": {"verdict": "pass", "test_stats": "all passed"}})
+    assert "cites no tests ref" in got["warnings"][0] and _written(eng, "work")

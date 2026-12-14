@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from blast.agents import EXPLORER, review, testrun
+from blast.agents import EXPLORER, manifest, review, testrun
 from blast.agents.gateway import run_gateway
 from blast.agents.prompting import item_work, worker_prompt
 from blast.agents.runner import RunAssignment, RunContext
@@ -18,6 +18,12 @@ from blast.core.sandbox import SandboxPolicy
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 ROLES = {EXPLORER: RoleTraits(), "implementer": RoleTraits(), "reviewer": RoleTraits()}
+
+
+@pytest.fixture(autouse=True)
+def list_only(monkeypatch):
+    """These cases are about the list rows; inlined bodies have their own cases (test_inline.py)."""
+    monkeypatch.setattr(manifest, "INLINE_CHARS", 0)
 
 
 @pytest.fixture

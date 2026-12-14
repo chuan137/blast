@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import sys
 
 from ..agents.gateway import call_gateway
 from .common import CliError, _project_arg, _read_stdin, _text
@@ -42,6 +43,9 @@ def forward(args):
         result = call_gateway(env, req)
     except (OSError, KeyError, ValueError) as exc:
         raise CliError(f"gateway: {exc}", code=3) from exc
+    if args.cmd == "report":
+        for warning in result.get("warnings") or ():
+            print(f"warning: {warning}", file=sys.stderr)
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
     elif args.cmd == "report":

@@ -6,6 +6,8 @@ import sys
 
 import pytest
 
+from blast.agents import manifest
+
 from blast.agents import REVIEWER, REVIEWER_AUTHOR
 from blast.agents.prompting import item_work
 from blast.agents.runner import RunAssignment, RunContext
@@ -70,6 +72,7 @@ def _item_ctx(engine, tmp_path, key="check"):
 
 def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     rep = _item_task(engine)
+    monkeypatch.setattr(manifest, "INLINE_CHARS", 0)  # the list rows; inlining is test_inline.py
     monkeypatch.setenv("BLAST_STEP", "stale")
     ctx = _item_ctx(engine, tmp_path)
     cmd = reviewer_spec().command(ctx)

@@ -20,7 +20,7 @@ from ..core import items as _items
 from ..core.runs import COMMENT, turn_of
 from ..core.items import (_inline_text, _is_file, _plural, _yield_info, Item, diff_line, retry_note,
                           step_gits, summary_lines, task_total, tests_line, thaw)
-from .manifest import manifest_lines
+from .manifest import failed, manifest_lines
 from .runner import RunContext
 
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -426,11 +426,12 @@ def _continuation_blocks(ctx: RunContext, work: Mapping[str, Any], *, handoff: O
                       ("person_reply", reply_lines(reply, True, ctx) if reply and reply.get("pending") and reply.get("ran") else []))
 
 
-def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
+def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = (),
+                    inline: Optional[int] = None) -> List[str]:
     """The ``<materials>`` block of ``work``: ``note``, then the list of what there is to read."""
     listed = manifest_lines(ctx.home, ctx.project, ctx.task, work, lambda entry: step_output_lines(entry, ""),
                             own=not ctx.resume, increment=ctx.increment, seen=ctx.seen if ctx.resume else None,
-                            disclosed=ctx.disclosed, budget=not ctx.rebuild)
+                            disclosed=ctx.disclosed, budget=not ctx.rebuild, inline=inline)
     return _untrusted(("materials", [*note, *listed]))
 
 
@@ -446,7 +447,8 @@ def worker_prompt(ctx: RunContext) -> str:
     if ctx.resume:
         cont = _continuation_blocks(ctx, work, handoff=handoff)
         if cont:  # what it waits for stays listed, with or without an increment: the full diffs are the fallback
-            listed = material_blocks(ctx, work) if work.get("after") or ctx.increment else []
+            found = any(failed(v) for v in (thaw(work.get("handoff")) or {}).values())
+            listed = material_blocks(ctx, work) if work.get("after") or ctx.increment or found else []
             return "\n\n".join(cont + listed)
     inputs, outputs = _form_blocks(work)
     if not work.get("delegated"):
@@ -506,7 +508,8 @@ def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[st
     blocks += _untrusted(("task_items", [l for l in item_lines if l]),
                          ("retry_guidance", retry_lines(work.get("retry_note"))),
                          ("person_reply", person))
-    blocks += material_blocks(ctx, work)
+    # Over budget the planner only closes the task: titles and the list, no bodies.
+    blocks += material_blocks(ctx, work, inline=0 if kind == "over_budget" else None)
     if work.get("yielded") is not None:
         _returned(ctx, work["yielded"])
         blocks += _untrusted(("yield_return", yield_lines(work["yielded"], False, work.get("yield_info"))))

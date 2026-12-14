@@ -4,6 +4,8 @@ A row is ``source | change | one-line summary | size | command``. The command is
 ``blast bb ref refs/<task>/<file>``, which the sandbox gateway serves too, so an upstream REPORT is
 first written to ``refs/<task>/<file_stem(key)>.report.md``. In a resumed session, a file the session has read in
 full (``ledger.seen``) and that has not changed since keeps only a short row with its command.
+Within ``INLINE_CHARS``, the most important new material is inlined whole under its row (failing
+findings first); the run records it as ``full``, which counts as read.
 """
 from __future__ import annotations
 
@@ -26,7 +28,9 @@ from . import testrun
 log = logging.getLogger("blast.agents")
 
 MANIFEST_ROWS = 24
+INLINE_CHARS = 8000  # all inlined bodies of one prompt together; a file is inlined whole or not at all
 _SUMMARY_CHARS = 100
+_FAILING = ("fail", "redesign")
 # Relevance, most relevant first.
 _INCREMENT, _CHANGED, _OWN, _UNCHANGED = range(4)
 
@@ -36,6 +40,8 @@ class _Row(NamedTuple):
     required: bool  # never cut by the row budget
     text: str
     sent: Optional[Dict[str, Any]] = None  # what the run's record says about this row (``ledger``)
+    inline: Optional[str] = None  # the row's head, when its body may be inlined
+    failing: bool = False  # part of a failed review: inlined before anything else
 
 
 def _one_line(text: Any, limit: int = _SUMMARY_CHARS) -> str:
@@ -126,6 +132,37 @@ class _Refs:
         return ref if path and path.is_file() else None
 
 
+def failed(entry: Any) -> bool:
+    """Whether ``entry`` (a report of ``item_work``) is a review that did not pass."""
+    form = entry.get("form") if isinstance(entry, Mapping) else None
+    return isinstance(form, Mapping) and form.get("verdict") in _FAILING
+
+
+def _inline(refs: "_Refs", rows: List[_Row], budget: int) -> bool:
+    """Put the body of the most important eligible rows under them, while it fits ``budget`` characters.
+    A row is rewritten in place; True when any was."""
+    done = False
+    for i in sorted((i for i, r in enumerate(rows) if r.inline), key=lambda i: (not rows[i].failing, rows[i].rank)):
+        row = rows[i]
+        ref = row.sent["ref"]  # type: ignore[index]
+        path = refs.path(ref)
+        try:
+            if path is None or path.stat().st_size > 4 * budget:
+                continue
+            body = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        if not body.strip() or len(body) > budget:
+            continue
+        budget -= len(body)
+        done = True
+        text = "\n".join([f"{row.inline} | full text below (`{ref}`)"] + ["    " + l for l in body.splitlines()])
+        # the hash of what was inlined, should the file have changed since the row was made
+        rows[i] = row._replace(text=text, sent={**row.sent, "level": "full",  # type: ignore[dict-item]
+                                                "sha": run_context.fingerprint(body)})
+    return done
+
+
 def _row(source: str, change: str, summary: str, size: str, ref: str) -> str:
     return f"- {source} | {change} | {summary} | {size} | `blast bb ref {shlex.quote(ref)}`"
 
@@ -155,13 +192,15 @@ def _attached(entry: Mapping[str, Any]) -> List[str]:
 def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
                    render: Callable[[Mapping[str, Any]], List[str]], *, own: bool = True,
                    increment: Optional[Mapping[str, Any]] = None, seen: Optional[Set[Tuple[str, str]]] = None,
-                   disclosed: Optional[List[Dict[str, Any]]] = None, budget: bool = True) -> List[str]:
+                   disclosed: Optional[List[Dict[str, Any]]] = None, budget: bool = True,
+                   inline: Optional[int] = None) -> List[str]:
     """The ``<materials>`` lines of ``work`` (``core.items.item_work``); [] when there is nothing to read.
 
     ``render`` gives a REPORT's full text (``prompting.step_output_lines``). ``own``: include what
     this item itself left (a fresh session). ``increment``: the diff since this review's last one.
     ``seen``: what the resumed session read in full (``ledger.seen``); None shortens nothing.
-    ``disclosed`` receives one record per row sent. ``budget`` False: no row is cut."""
+    ``disclosed`` receives one record per row sent. ``budget`` False: no row is cut. ``inline``: the
+    characters of bodies to put in the list (None: ``INLINE_CHARS``); 0 lists titles and commands only."""
     work = thaw(work)
     refs = _Refs(home, project, task)
     rows: List[_Row] = []
@@ -169,16 +208,21 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     known = seen or set()
 
     def add(rank: int, required: bool, source: str, change: str, summary: str, ref: str,
-            shorten: bool = True, **facts: Any) -> None:
+            shorten: bool = True, whole: bool = True, failing: bool = False, **facts: Any) -> None:
         if ref in listed:
             return
         listed.add(ref)
         sent = {"ref": ref, "level": "line", **refs.fingerprint(ref), **facts}
+        head = None
         if shorten and (ref, sent.get("sha")) in known:
             text = f"- {source} | read in full earlier in this session | `blast bb ref {shlex.quote(ref)}`"
         else:
-            text = _row(source, change, summary, refs.size(ref), ref)
-        rows.append(_Row(rank, required, text, sent))
+            size = refs.size(ref)
+            text = _row(source, change, summary, size, ref)
+            # new or changed material, and what a failed review left; a test result's row already says it all
+            if whole and sent.get("sha") and (failing or rank <= _CHANGED):
+                head = f"- {source} | {change} | {summary} | {size}"
+        rows.append(_Row(rank, required, text, sent, head, failing))
 
     def report(entry: Mapping[str, Any], rank: int, change: str, who: str) -> None:
         key, rid = str(entry.get("item")), entry.get("report")
@@ -187,7 +231,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         body = "\n".join([f"{key} ({'REPORT ' + rid if rid else 'no REPORT'})"] + render(entry)) + "\n"
         ref = refs.write(f"{file_stem(key)}.report.md", body)
         if ref:
-            add(rank, True, head, change, title, ref, item=key, **({"report": rid} if rid else {}))
+            add(rank, True, head, change, title, ref, failing=failed(entry), item=key,
+                **({"report": rid} if rid else {}))
         else:  # no file to point at: keep the content in the prompt
             rows.append(_Row(rank, True, "\n".join([f"- {head} | {change} | {title}"] + ["    " + l for l in body.splitlines()[1:]]),
                              {"item": key, "level": "full", **({"report": rid} if rid else {})}))
@@ -201,14 +246,23 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         cited = (tests_line(entry.get("form")) or "").split()  # "tests: <ref> (stats)"
         tests = cited[1] if len(cited) > 1 and refs.path(cited[1]) else refs.tests(key)
         if tests:
-            add(rank, True, f"{who} tests", change, _tests_summary(refs, tests), tests)
+            add(rank, True, f"{who} tests", change, _tests_summary(refs, tests), tests, whole=False)
+        attach(entry, rank, change, f"{who} file")
+
+    def attach(entry: Mapping[str, Any], rank: int, change: str, source: str) -> None:
+        bad = failed(entry)
         for ref in _attached(entry):
             if refs.path(ref):
-                add(rank, False, f"{who} file", change, refs.head(ref), ref)
+                add(rank, bad, source, change, refs.head(ref), ref, failing=bad)
 
     if increment:
         add(_INCREMENT, True, "cumulative diff", "since your last review", _diff_summary(increment), increment["ref"],
             shorten=False, **({"base": increment["base"]} if increment.get("base") else {}))
+
+    # A failed delegate is not among what the item waits for: its findings come with the handoff.
+    for key, value in (work.get("handoff") or {}).items():
+        if failed(value):
+            attach(value, _CHANGED, "what it found", f"`{key}` findings")
 
     me = work.get("item")
     changed = set(work.get("changed") or ())
@@ -238,17 +292,22 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         return []
     rows.sort(key=lambda r: r.rank)  # stable: an entry's rows stay together
     room = MANIFEST_ROWS - sum(r.required for r in rows)
-    out, omitted = [], 0
+    kept, omitted = [], 0
     for r in rows:
         if not r.required:
             if budget and room <= 0:
                 omitted += 1
                 continue
             room -= 1
+        kept.append(r)
+    inlined = _inline(refs, kept, INLINE_CHARS if inline is None else inline)
+    out = []
+    for r in kept:
         out.append(r.text)
         if r.sent and disclosed is not None:
             disclosed.append(r.sent)
     if omitted:
         out.append(f"{omitted} more not listed: see `blast bb refs`.")
-    return ["What to read for this run, most relevant first (source | change | summary | size | command). "
-            "Bodies are not included here: read the ones you need."] + out
+    bodies = ("A row marked `full text below` carries the whole file: do not read it again. Read the others "
+              "as you need them." if inlined else "Bodies are not included here: read the ones you need.")
+    return [f"What to read for this run, most relevant first (source | change | summary | size | command). {bodies}"] + out

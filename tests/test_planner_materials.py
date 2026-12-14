@@ -15,6 +15,12 @@ ROLES = {EXPLORER: RoleTraits(), "implementer": RoleTraits(), PLANNER: RoleTrait
 GIT = {"files": ["blast/a.py"], "added": 4, "deleted": 1, "diff_ref": "refs/t1/impl.diff"}
 
 
+@pytest.fixture(autouse=True)
+def list_only(monkeypatch):
+    """These cases are about the list rows; inlined bodies have their own cases (test_inline.py)."""
+    monkeypatch.setattr(manifest, "INLINE_CHARS", 0)
+
+
 @pytest.fixture
 def e(tmp_path):
     return bound_engine(str(tmp_path), embedder=FakeEmbedder())
