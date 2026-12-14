@@ -163,7 +163,8 @@ Credential access differs by party:
 [auth_gateway.py](../../blast/agents/auth_gateway.py) implements the model side as
 `with run_auth_gateway(run_id, codex_credentials(path), models=[...]) as gateway`.
 The [isolated Reviewer launcher](board-messages-events.md#run-gateway-pilot)
-starts one per run. `gateway.env()` gives the child's base URL and bearer
+starts one per run of a `codex-srt:<model>` Reviewer. The model name alone
+[selects isolation](board-messages-events.md#isolated-codex-reviewer). `gateway.env()` gives the child's base URL and bearer
 (`BLAST_MODEL_BASE_URL`, `BLAST_MODEL_TOKEN`). The bearer expires after `ttl`,
 one hour by default, or when the context exits.
 

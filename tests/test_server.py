@@ -233,6 +233,59 @@ def test_project_language_settings_share_the_cli_config(server, tmp_path, capsys
     assert _settings(server.url, path="/api/projects/config?project=other")[1] == {**other, "lang": None}
 
 
+def test_the_project_reviewer_takes_a_codex_srt_model_by_cli_and_http(server, tmp_path, capsys):
+    from blast.cli import main
+    from blast.core.projects import init_project
+
+    init_project(tmp_path, "demo", roots=[])
+    cli = ["--home", str(tmp_path), "--project", "demo", "set"]
+    path = "/api/projects/config?project=demo"
+    name = "codex-srt:gpt-6.2-astra"
+
+    def reviewer_model():
+        return _row(_settings(server.url)[1], "roles.reviewer.model")
+
+    before = reviewer_model()
+    assert before["value"] == "opus"
+    assert [c for c in before["choices"] if c != name and c != "codex-srt:gpt-6.2-sol"] == [
+        "haiku", "sonnet", "opus", "codex", "copilot"]
+    assert all(not c.startswith("codex-srt") for k in _settings(server.url)[1]["keys"]
+               if k["key"] != "roles.reviewer.model" for c in k.get("choices") or ())
+
+    assert main(cli + ["--model", f"reviewer={name}"]) == 0
+    assert _settings(server.url, path=path)[1]["models"] == {"reviewer": name}
+    capsys.readouterr()
+    assert main(cli + ["--project", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["models"] == {"reviewer": name}
+    assert main(cli + ["--model", "reviewer="]) == 0
+    assert _settings(server.url, path=path)[1]["models"] == {}
+    assert reviewer_model() == before
+
+    assert _settings(server.url, {"models": {"reviewer": name}}, path=path)[1]["models"] == {"reviewer": name}
+    assert _settings(server.url, path=path)[1]["models"] == {"reviewer": name}
+    for role in ("explorer", "implementer"):
+        status, body = _settings(server.url, {"models": {role: name}}, path=path)
+        assert status == 400 and f"role '{role}' runs on" in body["error"] and name in body["error"], role
+        capsys.readouterr()
+        assert main(cli + ["--model", f"{role}={name}"]) != 0, role
+        assert f"role '{role}' runs on" in capsys.readouterr().err, role
+    assert _settings(server.url, {"models": {"reviewer": None}}, path=path)[1]["models"] == {}
+    assert reviewer_model() == before
+
+    # a role derived from the reviewer gets neither the option nor the write
+    role = tmp_path / "derived" / ".blast" / "roles" / "auditor" / "role.yaml"
+    role.parent.mkdir(parents=True)
+    role.write_text("schema: role.blast/v1\nname: auditor\nextends: reviewer\n")
+    init_project(tmp_path, "derived", roots=[str(tmp_path / "derived")])
+    path = "/api/projects/config?project=derived"
+    fleet = _settings(server.url, path="/api/projects/fleet?project=derived")[1]["fleet"]
+    assert "auditor" in fleet["roles"]
+    assert all(not m.startswith("codex-srt") for m in fleet["roles"]["auditor"]["models"])
+    status, body = _settings(server.url, {"models": {"auditor": name}}, path=path)
+    assert status == 400 and "role 'auditor' runs on" in body["error"], body
+    assert _settings(server.url, path=path)[1]["models"] == {}
+
+
 def _row(view, key):
     return next(k for k in view["keys"] if k["key"] == key)
 

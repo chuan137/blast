@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from . import isolation
 from ..core import BlastEngine, config, report_commit, telemetry
-from ..core.home_policy import home_policy
+from ..core.home_policy import ISOLATED
 from ..core.items import COMMENT, ItemRejected, start_sources
 from ..core.sandbox import SandboxPolicy
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
@@ -42,7 +42,7 @@ from ..extract import interactive
 from ..extract.native import Identity
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session, lost_session
-from .runtimes import ClaudeRuntime, EventDecoder, runtime_for
+from .runtimes import ClaudeRuntime, EventDecoder, is_codex_srt, runtime_for
 
 log = logging.getLogger("blast.agents")
 
@@ -528,29 +528,26 @@ def _run(
                                   "work": {"kind": work.get("kind")}, "fleet_digest": fleet_digest,
                                   "prompt_hash": role_def.prompt_hash, "form_version": role_def.form_version}
         policy = SandboxPolicy.for_role(role_def, comment=is_comment(work))
-        try:
-            access = home_policy(home, project, task, spec.name, t["run_id"])
-        except (ValueError, OSError) as exc:
-            box.update(ctx=ctx, spawn_error=SpawnFailed(f"invalid sandbox.json: {exc}"))
-            return fields
-        fields["sandbox_policy"] = replace(policy, blast_home=access).snapshot()
+        isolate = is_codex_srt(assignment.model or spec.model)  # the model alone decides
+        if isolate:
+            policy = replace(policy, blast_home=ISOLATED)
+        fields["sandbox_policy"] = policy.snapshot()
         isolated = None
-        if access.mode != "trusted":
+        if isolate:
             if (rt.name != "codex" or policy.profile != "reviewer" or policy.workspace_write
                     or not ctx.item or comment or turn):  # these expect a session; isolated runs have none
                 box.update(ctx=ctx, spawn_error=SpawnFailed(
-                    f"{rt.name} cannot enforce {access.mode} for this role or continuation"))
+                    f"{rt.name} cannot enforce isolated for this role or continuation"))
                 return fields
             # Scratch and session data expire together. Never resume a trusted session here.
             ctx.resume = False
             fields.update(resumed=False,
-                          sandbox_policy=replace(policy, blast_home=access,
-                                                 board_ops=("refs", "ref", "diff", "report"), memory_ops=(),
+                          sandbox_policy=replace(policy, board_ops=("refs", "ref", "diff", "report"), memory_ops=(),
                                                  network_allowlist=()).snapshot())
             if resume:
                 ctx.session_id = fields["session_id"] = str(uuid.uuid4())
             try:
-                isolated = isolation.prepare(resources, eng, ctx, access,
+                isolated = isolation.prepare(resources, eng, ctx,
                                              model=assignment.model or spec.model, timeout=spec.timeout)
                 fields["sandbox_policy"] = isolated.record(fields["sandbox_policy"])
             except (OSError, ValueError, subprocess.SubprocessError) as exc:

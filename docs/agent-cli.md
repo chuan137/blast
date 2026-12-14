@@ -135,6 +135,18 @@ blast set --project --model implementer=opus    # project role model (ROLE= inhe
 blast set t15 --tag backlog --untag ui          # tags are board metadata, not settings
 ```
 
+The project Reviewer can also run on `codex-srt:gpt-6.2-sol` or
+`codex-srt:gpt-6.2-astra` (`blast set --project --model
+reviewer=codex-srt:gpt-6.2-astra`, or the **Codex (SRT)** group on the Settings
+page). The model name alone runs it [isolated by SRT](design/board-messages-events.md#isolated-codex-reviewer);
+there is nothing else to configure. Other roles (including roles that extend
+the reviewer), bare `codex-srt` and other models are rejected.
+
+- It needs macOS, [SRT](https://github.com/anthropic-experimental/sandbox-runtime),
+  `node` and Codex signed in with a ChatGPT login. An API key login does not work.
+- It cannot answer comments or continue an earlier session. Those runs fail.
+- A launch that cannot be isolated fails. It never falls back to an unsandboxed run.
+
 The Settings page saves role models, effort and language in
 `$BLAST_HOME/projects/<id>/project.json`. To change global defaults, edit
 `$BLAST_HOME/settings.json` directly. For example,
@@ -253,7 +265,7 @@ Agents the scheduler starts (planner, explorer, implementer, reviewer, comment t
 environment to run them unwrapped.
 
 `BLAST_CAPTURE` in the server's (or the project's) environment picks how scheduled runs are
-captured. It does not change their sandbox mode (`sandbox.json`).
+captured. It does not change their isolation, which the model decides.
 
 | Value | Claude Code | Codex |
 |---|---|---|

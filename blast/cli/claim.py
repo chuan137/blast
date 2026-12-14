@@ -8,7 +8,6 @@ import shlex
 import time
 from pathlib import Path
 
-from ..core.home_policy import home_policy
 from ..core.items import ItemRejected, blocked_by_tasks, items_of
 from ..core.runs import RUN_ID_ENV, claim_digest, pair_runs
 from ..core.sandbox import SandboxPolicy
@@ -55,9 +54,6 @@ def _start(eng, task, key, session, author, token):
     home = Path(eng.root)
 
     def launch(current, tasks):
-        access = home_policy(home, eng.project_id, task, item.role, current["run_id"])
-        if access.mode != "trusted":
-            raise ItemRejected("external sessions require trusted BLAST_HOME access")
         policy = SandboxPolicy.for_role(role).snapshot()
         policy["board_ops"] = [op for op in policy["board_ops"] if op not in ("ask", "yield")]
         policy["board_ops"] += ["chat", "claim"]

@@ -16,8 +16,9 @@ from blast.agents import roles
 from blast.agents import runner as agent_runner
 from blast.agents.runner import RoleSpec, RunAssignment, RunContext
 from blast.agents.runs import last_session, run_runtime
+from blast.agents.proxycost import _rates
 from blast.agents.runtimes import (CLAUDE, CODEX, CODEX_RATES, ClaudeRuntime, CodexRuntime, codex_cost,
-                                   codex_rates, codex_rules, is_codex, runtime_for)
+                                   codex_rates, codex_rules, is_codex, is_codex_srt, runtime_for)
 from blast.agents.traits import default_role_traits
 from blast.core import config
 from blast.core.fleet import builtin_coding_fleet
@@ -39,6 +40,18 @@ def test_runtime_for_picks_codex_only_for_the_codex_alias():
     assert runtime_for("codex") is CODEX and runtime_for("codex:gpt-5") is CODEX
     for m in (None, "", "opus", "haiku", "codexx", "gpt-5", "claude-opus-4-1"):
         assert runtime_for(m) is CLAUDE and not is_codex(m)
+
+
+def test_codex_srt_runs_and_is_priced_as_codex(tmp_path):
+    for m in ("codex-srt", "codex-srt:gpt-6.2-sol"):
+        assert runtime_for(m) is CODEX and is_codex(m) and is_codex_srt(m), m
+    for m in (None, "codex", "codex:gpt-6.2-sol", "codex-srtx", "opus"):
+        assert not is_codex_srt(m), m
+    for m in ("gpt-6.2-sol", "gpt-5-mini"):
+        assert codex_rates(f"codex-srt:{m}") == codex_rates(f"codex:{m}"), m
+        priced = _rates(tmp_path, f"codex-srt:{m}", {})
+        assert priced and priced == _rates(tmp_path, f"codex:{m}", {}), m
+    assert run_runtime({"model": "codex-srt:gpt-6.2-sol"}) == "codex"
 
 
 def test_author_is_codex_reviewer():
@@ -91,8 +104,24 @@ def test_codex_model_naming_is_strict():
     assert not model_allowed("codex:gpt-5", ("opus", "sonnet"))
 
 
+def test_only_the_reviewer_can_pick_the_two_codex_srt_models():
+    names = ("codex-srt:gpt-6.2-sol", "codex-srt:gpt-6.2-astra")
+    for name in names:
+        assert check_role_models({"reviewer": name}) == {"reviewer": name}
+    for bad in ("codex-srt", "codex-srt:", "codex-srt:gpt-5", "codex-srt:gpt-6.2-sol-x"):
+        with pytest.raises(ValueError, match="reviewer"):
+            check_role_models({"reviewer": bad})
+    for role in set(model_roles()) - {"reviewer"}:
+        for name in names:
+            with pytest.raises(ValueError, match=f"role '{role}' runs on .*, not '{name}'"):
+                check_role_models({role: name})
+            with pytest.raises(ValueError, match=f"roles.{role}.model must be one of"):
+                config.check_config_changes({f"roles.{role}.model": name})
+
+
 def test_claude_model_lists_are_unchanged():
-    claude = {r: tuple(m for m in ms if m not in ("codex", "copilot")) for r, ms in model_roles().items()}
+    claude = {r: tuple(m for m in ms if m.partition(":")[0] not in ("codex", "codex-srt", "copilot"))
+              for r, ms in model_roles().items()}
     assert claude == {"explorer": ("haiku", "sonnet", "opus"), "implementer": ("sonnet", "opus"),
                       "reviewer": ("haiku", "sonnet", "opus"), "chair": ("sonnet", "opus"),
                       "discussant": ("haiku", "sonnet", "opus"), "planner": ("haiku", "sonnet", "opus"),

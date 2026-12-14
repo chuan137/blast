@@ -35,6 +35,7 @@ from blast.core.fleet import (
 from blast.core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS
 from blast.core.items import Item, ItemRejected, is_halted, ready
 from blast.core.projects import ProjectError, init_project, load_project, update_project_settings
+from blast.core.settings import check_role_models
 from blast.dashboard import fold_blackboard
 from blast.harness.hooks import hook_stop
 from blast.harness.scheduler import Scheduler
@@ -382,7 +383,7 @@ def test_fleet_inheritance_role_extends_and_extra_instructions(tmp_path):
     # security-auditor inherited reviewer's capabilities/models/timeout via `extends: reviewer`
     sec = f.roles["security-auditor"]
     assert sec.capabilities == "reviewer"
-    assert sec.models == ("haiku", "sonnet", "opus", "codex", "copilot")
+    assert sec.models == ("haiku", "sonnet", "opus", "codex", "copilot")  # codex-srt is not inherited
     assert sec.default_model == "sonnet"
     assert sec.timeout == 600.0
     assert sec.writes is False
@@ -390,6 +391,15 @@ def test_fleet_inheritance_role_extends_and_extra_instructions(tmp_path):
     assert f.halt_rules()["risk"] == ("critical",)
     assert f.roles["planner"].prompt.startswith(builtin_coding_fleet().roles["planner"].prompt + "\n\n")
     assert "auth or payment changes" in f.roles["planner"].prompt
+
+    # only the role named reviewer offers codex-srt: a derived role cannot pick or save it
+    names = ("codex-srt:gpt-6.2-sol", "codex-srt:gpt-6.2-astra")
+    assert set(names) <= set(f.roles["reviewer"].models)
+    for name in names:
+        assert check_role_models({"reviewer": name}, f) == {"reviewer": name}
+        assert name not in config.model_choices("security-auditor", tmp_path)
+        with pytest.raises(ValueError, match="role 'security-auditor' runs on"):
+            check_role_models({"security-auditor": name}, f)
 
 
 def test_role_instructions_accumulate_across_project_overlays_and_pin(tmp_path):

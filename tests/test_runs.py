@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from blast.agents import EXPLORER, REVIEWER
+from blast.agents import EXPLORER, IMPLEMENTER, REVIEWER
 from blast.agents import runner as agent_runner
 from blast.agents.limits import DEFAULT_MAX_ATTEMPTS
 from blast.agents.runner import LiveRuns, RoleSpec, RunAssignment
@@ -1595,25 +1595,23 @@ def test_disjoint_turns_across_a_yield_keep_only_the_items_own_changes(tmp_path,
     assert set(_views(engine, tid, "work/child")[0]["files"]) == {"b.txt"}
 
 
-@pytest.mark.parametrize("mode", ["standard", "isolated", "invalid"])
-def test_home_policy_refuses_unsupported_run_before_command(tmp_path, engine, project_root, mode):
-    import json
-    tid = _item_task(engine)
-    cfg = {"blast_home": {"default": "trusted", "roles": {EXPLORER: mode}}}
-    (tmp_path / "sandbox.json").write_text(json.dumps(cfg))
-    spec = RoleSpec(name=EXPLORER, author="x", command=lambda ctx: pytest.fail("unexpected launch"))
-    out = Scheduler(tmp_path, alive=DEAD).run_once(TEST_PROJECT, tid, spec)
-    assert out["subtype"] == "spawn_failed"
-    started, finished = _state(engine, tid)["entries"][-2:]
-    assert started["pid"] is None and finished["outcome"] == "error"
-    if mode == "invalid":
-        assert "invalid sandbox.json" in out["result"]
-    else:
-        assert "cannot enforce" in out["result"]
-        policy = started["sandbox_policy"]
-        assert policy["blast_home"]["mode"] == mode and not policy["board_direct_write"]
-        expected = [f"runs/{TEST_PROJECT}/{tid}/{started['id']}"] if mode == "standard" else []
-        assert policy["blast_home"]["write"] == expected
+@pytest.mark.parametrize(("role", "item", "work"), [
+    (EXPLORER, "work", {"kind": "item"}),                                 # not a Reviewer
+    (IMPLEMENTER, "work", {"kind": "item"}),                              # writes the workspace
+    (REVIEWER, None, {"kind": "assigned"}),                               # no item
+    (REVIEWER, "work", {"kind": "comment", "entry": {"id": "t44.1"}}),    # comment turn
+])
+def test_codex_srt_refuses_unsupported_run_before_command(tmp_path, engine, project_root, role, item, work):
+    tid = "t44"
+    engine.declare_task(tid, title="Review", auto=True)
+    engine.add_items(tid, [Item("work", "Review", role)], roles=engine.fleet().role_traits(), author="human")
+    spec = RoleSpec(name=role, author="x", model="codex-srt:m", timeout=30.0,
+                    command=lambda ctx: pytest.fail("unexpected launch"))
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(
+        task=tid, cwd=str(project_root.resolve()), work=work, item=item), spec)
+    assert out["subtype"] == "spawn_failed" and "cannot enforce isolated" in out["result"], out
+    started = next(e for e in _state(engine, tid)["entries"] if e["action"] == "AGENT_STARTED")
+    assert started["pid"] is None and started["sandbox_policy"]["blast_home"]["mode"] == "isolated"
 
 
 def test_run_gateway(tmp_path, engine, monkeypatch, capsys):
@@ -1823,12 +1821,11 @@ def test_an_isolated_reviewer_starts_an_automatic_continuation_fresh(tmp_path, e
     engine.declare_task(tid, title="Review", auto=True)
     engine.add_items(tid, [Item("work", "Review", REVIEWER)], roles=engine.fleet().role_traits(), author="human")
     _past_session(engine, tid, cwd, 5, role=REVIEWER)
-    (tmp_path / "sandbox.json").write_text(json.dumps({"blast_home": {"default": "isolated"}}))
-    launch = isolation.Launch("node", tmp_path / "index.js", tmp_path / "policy.json", {}, "codex", {}, tmp_path, ())
+    launch = isolation.Launch("node", tmp_path / "index.js", tmp_path / "policy.json", {}, "codex", {}, tmp_path)
     monkeypatch.setattr(isolation, "prepare", lambda *a, **k: launch)
     monkeypatch.setattr(isolation, "wrap", lambda ctx, l, cmd: (cmd, {}))
     seen = []
-    spec = RoleSpec(name=REVIEWER, author="codex-reviewer", timeout=30.0, model="codex",
+    spec = RoleSpec(name=REVIEWER, author="codex-reviewer", timeout=30.0, model="codex-srt:m",
                     command=lambda ctx: seen.append(ctx) or [sys.executable, "-c", "print('{}')"])
     out = agent_runner.run(tmp_path, TEST_PROJECT,
                            RunAssignment(task=tid, cwd=cwd, work={"kind": "item", **extra}, item="work"), spec)
