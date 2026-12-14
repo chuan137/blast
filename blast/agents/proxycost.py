@@ -55,6 +55,18 @@ def _rates(model: str, prices: Mapping[str, Mapping[str, float]]) -> Optional[Ma
     return prices[best] if best else None
 
 
+def _first_call(usage: Mapping[str, Any]) -> Dict[str, int]:
+    """``first_call_in`` (uncached input, cache writes included) and ``first_call_cr`` (cache read) of one
+    call's usage. A count the call did not capture is left out; a captured 0 stays."""
+    def count(key: str) -> Optional[int]:
+        v = usage.get(key)
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    fresh, read = count("input_tokens"), count("cache_read_input_tokens")
+    return {**({} if fresh is None else {"first_call_in": fresh + (count("cache_creation_input_tokens") or 0)}),
+            **({} if read is None else {"first_call_cr": read})}
+
+
 def recover(home: Path, session_id: Optional[str], since: float, until: Optional[float] = None,
             ) -> Optional[Dict[str, Any]]:
     """What the proxy saw ``session_id`` spend in ``[since, until]`` (epoch seconds), or None when it saw
@@ -71,7 +83,7 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
     usage = dict.fromkeys(KINDS, 0)
     per_model: Dict[str, Dict[str, int]] = {}
     last_ctx: Dict[str, int] = {}  # per model: the prompt size of its latest call
-    first: Dict[str, Any] = {}  # per model: (ts, uncached input, cache read) of its earliest call
+    first: Dict[str, Any] = {}  # per model: (ts, the first_call_* counts it captured) of its earliest call
     calls = 0
     for e in events:
         d = e.data
@@ -94,9 +106,7 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
         if ctx:
             last_ctx[model] = ctx
             if model not in first or e.ts < first[model][0]:
-                cached = u.get("cache_read_input_tokens")
-                cached = int(cached) if isinstance(cached, (int, float)) else 0
-                first[model] = (e.ts, ctx - cached, cached)
+                first[model] = (e.ts, _first_call(u))
     if not calls or not any(usage.values()):
         return None
     prices = load_prices(home)
@@ -114,8 +124,7 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
     # Side calls (titles, summaries) share the session id: take the model that did the bulk of the work.
     main = max(last_ctx, key=lambda k: sum(per_model[k].values()), default=None)
     return {"usage": usage, "models": models, "calls": calls,
-            **({"last_ctx_tokens": last_ctx[main], "first_call_in": first[main][1],
-                "first_call_cr": first[main][2]} if main else {}),
+            **({"last_ctx_tokens": last_ctx[main], **first[main][1]} if main else {}),
             "cost_usd": None if total is None else round(total, 7)}
 
 

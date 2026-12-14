@@ -137,3 +137,18 @@ def test_a_run_without_capture_leaves_the_first_call_out(tmp_path, engine, proje
     monkeypatch.setattr(agent_runner.proxycost, "recover", lambda *a, **k: None)
     data = _execute(tmp_path, engine, project_root, tid)[-1]["data"]
     assert not {"first_call_in", "first_call_cr", "last_ctx_tokens", "warnings"} & set(data)
+
+
+@pytest.mark.parametrize(("usage", "expected"), [
+    ({"input_tokens": 9, "output_tokens": 1}, {"first_call_in": 9}),
+    ({"cache_read_input_tokens": 9, "output_tokens": 1}, {"first_call_cr": 9}),
+    ({"input_tokens": 9, "cache_read_input_tokens": None}, {"first_call_in": 9}),
+    ({"input_tokens": 0, "cache_read_input_tokens": 9}, {"first_call_in": 0, "first_call_cr": 9}),
+    ({"input_tokens": 9, "cache_read_input_tokens": 0}, {"first_call_in": 9, "first_call_cr": 0}),
+])
+def test_a_partly_captured_first_call_leaves_the_missing_count_out(tmp_path, usage, expected):
+    LocalBus(tmp_path).publish(proxycost.CHANNEL, "exchange.captured",
+                               {"session_id": "s", "model": "claude-opus-5-5", "usage": usage})
+    rec = proxycost.recover(tmp_path, "s", 0)
+    for fields in (rec, proxycost.recovered_fields(rec)):
+        assert {k: v for k, v in fields.items() if k.startswith("first_call_")} == expected
