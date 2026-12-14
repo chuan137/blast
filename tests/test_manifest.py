@@ -200,3 +200,19 @@ def test_the_increment_replaces_a_symlink_instead_of_writing_through_it(e, repo,
     (repo / "a.py").write_text("two\n")
     got = review.increment(e, {"entries": _board(last)}, str(repo), "t1", "check", gittree.tree(str(repo)), ["impl"])
     assert got and not path.is_symlink() and "+two" in path.read_text() and secret.read_text() == "HOST SECRET"
+
+
+def test_upstream_keys_that_look_alike_keep_their_own_report_and_increment(e, repo):
+    keys = ["impl_review", "impl/review", "Impl_review"]
+    after = [{"item": k, "report": f"t1.{n}", "summary": {"title": f"Report of {k}."}} for n, k in enumerate(keys)]
+    out = _prompt(e, "check", after=after)
+    refs = re.findall(r"`blast bb ref (\S+\.report\.md)`", out)
+    assert len({r.lower() for r in refs}) == len(keys)
+    for key, ref in zip(keys, refs):
+        assert f"Report of {key}." in e.resolve_ref(ref)["content"]
+    last = gittree.tree(str(repo))
+    paths = []
+    for key in keys:
+        entries = [{**r, "item": key} if r.get("item") == "check" else r for r in _board(last)]
+        paths.append(review.increment(e, {"entries": entries}, str(repo), "t1", key, last, ["impl"])["ref"])
+    assert len({p.lower() for p in paths}) == len(keys) and all(e.resolve_ref(p) for p in paths)

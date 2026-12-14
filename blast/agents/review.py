@@ -12,6 +12,7 @@ from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Set
 from ..core.gittree import _git
 from ..core.runs import pair_runs, turn_of
 from . import gitsnap
+from .manifest import file_stem
 
 log = logging.getLogger("blast.agents")
 
@@ -59,14 +60,14 @@ def _diff(cwd: str, last: str, now: str, files: Set[str]) -> Optional[Dict[str, 
 
 def increment(eng: Any, t: Mapping[str, Any], cwd: str, task: str, item: str, tree: str,
               reviewed: Sequence[str]) -> Optional[Dict[str, Any]]:
-    """Pin ``tree`` for this review and write ``refs/<task>/<item>.incr.diff``: the changes to the
+    """Pin ``tree`` for this review and write ``refs/<task>/<file_stem(item)>.incr.diff``: the changes to the
     ``reviewed`` items' files since the last review's tree. ``{"ref", "files", "added", "deleted"}``,
     or None (no baseline, a lost tree, no file list); never fails the run."""
     try:
         run_id = str(t.get("run_id") or tree)
         pin = "/".join(gitsnap._ref_part(p) for p in (task, item))
         _git(cwd, "update-ref", f"refs/blast/{pin}/reviewed/{gitsnap._ref_part(run_id)}", tree)
-        name = f"{item.replace('/', '_')}.incr.diff"
+        name = f"{file_stem(item)}.incr.diff"
         root = eng.refs_dir(task)
         if root.is_symlink():
             return None

@@ -111,9 +111,9 @@ def test_the_first_prompt_of_the_implementer_carries_the_testers_report(engine, 
                            RoleSpec(name="implementer", author="claude-implementer", command=command, timeout=60),
                            popen=lambda *a, **kw: subprocess.Popen(["echo", "{}"], **kw))
     assert out["outcome"] == "ok" and "<frozen_files>" in seen[0] and "test_cap.py" in seen[0]
-    assert "`impl/tdd` REPORT" in seen[0] and "blast bb ref refs/t1/impl_tdd.report.md" in seen[0]
+    assert "`impl/tdd` REPORT" in seen[0] and "blast bb ref refs/t1/impl+tdd.report.md" in seen[0]
     from blast import BlastEngine
-    report = BlastEngine(str(tmp_path / "home"), project=TEST_PROJECT).refs_dir("t1") / "impl_tdd.report.md"
+    report = BlastEngine(str(tmp_path / "home"), project=TEST_PROJECT).refs_dir("t1") / "impl+tdd.report.md"
     assert "cap is missing" in report.read_text()
 
 

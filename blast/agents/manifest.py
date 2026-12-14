@@ -2,13 +2,15 @@
 
 A row is ``source | change | one-line summary | size | command``. The command is always
 ``blast bb ref refs/<task>/<file>``, which the sandbox gateway serves too, so an upstream REPORT is
-first written to ``refs/<task>/<key>.report.md``. Nothing is left out because a session saw it before.
+first written to ``refs/<task>/<file_stem(key)>.report.md``. Nothing is left out because a session saw it before.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import tempfile
 from pathlib import Path
@@ -36,6 +38,15 @@ class _Row(NamedTuple):
 def _one_line(text: Any, limit: int = _SUMMARY_CHARS) -> str:
     line = " ".join(str(text or "").split())
     return line[:limit - 1] + "…" if len(line) > limit else line
+
+
+def file_stem(key: str) -> str:
+    """The file name stem of item ``key``, one per key, also where the file system ignores case.
+    A lower-case key stays readable (``/`` becomes ``+``); any other carries a hash after ``=``."""
+    if len(key) <= 80 and re.fullmatch(r"[a-z0-9._@/-]+", key):
+        return key.replace("/", "+")
+    slug = re.sub(r"[^a-z0-9._-]", "_", key.lower())[:80]
+    return f"{slug}={hashlib.sha256(key.encode()).hexdigest()[:12]}"
 
 
 def _size(chars: int) -> str:
@@ -152,7 +163,7 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         head = f"{who} REPORT {rid}" if rid else f"{who} (no REPORT)"
         title = _one_line(summary_title(entry.get("summary")) or "(no summary)")
         body = "\n".join([f"{key} ({'REPORT ' + rid if rid else 'no REPORT'})"] + render(entry)) + "\n"
-        ref = refs.write(f"{key.replace('/', '_')}.report.md", body)
+        ref = refs.write(f"{file_stem(key)}.report.md", body)
         if ref:
             add(rank, True, head, change, title, ref)
         else:  # no file to point at: keep the content in the prompt
