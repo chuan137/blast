@@ -242,13 +242,13 @@ class CodexRuntime:
         return str(cls.run_dir(ctx))
 
     @classmethod
-    def last_ctx_tokens(cls, ctx: "RunContext", session_id: Optional[str], since: float) -> Optional[int]:
-        """The input tokens (cached included) of thread ``session_id``'s latest model call at or after
-        ``since`` (epoch seconds: the run's start, as a resumed thread's rollout holds earlier runs too),
-        from the rollout Codex keeps in its CODEX_HOME; None when there is none."""
+    def _call_usages(cls, ctx: "RunContext", session_id: Optional[str], since: float) -> List[Dict[str, Any]]:
+        """``last_token_usage`` of each model call of thread ``session_id`` at or after ``since`` (epoch
+        seconds: the run's start, as a resumed thread's rollout holds earlier runs too), oldest first,
+        from the rollout Codex keeps in its CODEX_HOME; [] when there is none."""
         if not session_id:
-            return None
-        last = None
+            return []
+        found = []
         try:
             pattern = f"rollout-*-{glob.escape(session_id)}.jsonl"
             for path in sorted((cls.codex_home(ctx) / "sessions").rglob(pattern)):
@@ -259,14 +259,31 @@ class CodexRuntime:
                         try:
                             event = json.loads(line)
                             at = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
-                            v = event["payload"]["info"]["last_token_usage"]["input_tokens"]
+                            usage = event["payload"]["info"]["last_token_usage"]
+                            v = usage["input_tokens"]
                         except (ValueError, KeyError, TypeError, AttributeError):
                             continue
                         if at >= since and isinstance(v, int) and not isinstance(v, bool):
-                            last = v
+                            found.append(usage)
         except OSError:
-            return None
-        return last
+            return []
+        return found
+
+    @classmethod
+    def last_ctx_tokens(cls, ctx: "RunContext", session_id: Optional[str], since: float) -> Optional[int]:
+        """The input tokens (cached included) of the run's latest model call; None when there is none."""
+        calls = cls._call_usages(ctx, session_id, since)
+        return calls[-1]["input_tokens"] if calls else None
+
+    @classmethod
+    def first_call(cls, ctx: "RunContext", session_id: Optional[str], since: float) -> Dict[str, int]:
+        """``first_call_in`` (uncached input) and ``first_call_cr`` (cache read) of the run's first model
+        call; {} when it is not recorded."""
+        calls = cls._call_usages(ctx, session_id, since)
+        cached = calls[0].get("cached_input_tokens") if calls else None
+        if not isinstance(cached, int) or isinstance(cached, bool):
+            return {}
+        return {"first_call_in": max(calls[0]["input_tokens"] - cached, 0), "first_call_cr": cached}
 
     @classmethod
     def prepare_env(cls, ctx: "RunContext", env: Dict[str, str],

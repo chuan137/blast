@@ -138,6 +138,20 @@ assert.ok(ac.querySelector('.ts-row'), 'a selected task draws its settings rows'
 
 assert.equal(ac.querySelector(".ts-models"), null, "models are configured on the settings page");
 
+assert.equal(ac.querySelector('.rh'), null, 'no finished run, no health section');
+const health = (category, warnings, extra = {}) => ({ category, warnings, ...extra });
+ui.renderAudit(ac, { task: { id: 't_1', tags: [], items: [], runs: [
+  { started: 't1#1', item: 'a', cost_usd: 3, health: health('first', [], { cache_hit: 0.9 }) },
+  { started: 't1#2', item: 'a', cost_usd: 1, health: health('rework', ['ref_storm'], {
+    prompt_sections: { materials: 1200, other: 3 }, refs_read: [{ path: 'refs/t1/a.diff', reads: 2, chars: 5000 }] }) },
+] }, onConfig() {} });
+await tick();
+assert.deepEqual([...ac.querySelectorAll('.rh-seg')].map(s => [s.dataset.seg, s.style.width]),
+  [['first', '75%'], ['rework', '25%'], ['cold_reload', '0%']]);
+assert.deepEqual([...ac.querySelectorAll('[data-warning]')].map(b => b.dataset.warning), ['ref_storm']);
+assert.match(ac.querySelector('[data-detail="sections"]').textContent, /materials1,200/);
+assert.match(ac.querySelector('[data-detail="refs"]').textContent, /refs\/t1\/a\.diff25,000/);
+assert.match(ac.textContent, /cache 90%/);
 assert.ok(![...ac.querySelectorAll('.ts-label')].some(l => l.textContent === 'Run'), 'the Run row moved to the thread bottom');
 
 // --- clear

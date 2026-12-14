@@ -462,3 +462,8 @@ def test_last_ctx_tokens_reads_this_runs_latest_call_from_the_threads_rollout(tm
     assert CodexRuntime.last_ctx_tokens(ctx, "th-1", start) == 250
     assert CodexRuntime.last_ctx_tokens(ctx, "th-1", start + 30) is None  # a resume that made no call
     assert CodexRuntime.last_ctx_tokens(ctx, "th-2", start) is None
+    assert CodexRuntime.first_call(ctx, "th-1", start) == {}  # no cached count recorded
+    (day / "rollout-2026-12-14T00-00-00-th-3.jsonl").write_text("\n".join(
+        count(n, 1).replace('"input_tokens"', f'"cached_input_tokens": {c}, "input_tokens"')
+        for n, c in ((100, 40), (250, 200))) + "\n")
+    assert CodexRuntime.first_call(ctx, "th-3", start) == {"first_call_in": 60, "first_call_cr": 40}

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import (IO, Any, Callable, ContextManager, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
                     TypedDict, Union)
 
-from . import delegation, gittree, report_commit, run_context
+from . import delegation, gittree, report_commit, run_context, telemetry
 from .projects import Project, project_form_defaults
 from .runs import OUTCOMES, claim_digest, item_base_tree, pair_runs
 from .common import (
@@ -2760,6 +2760,12 @@ class BlackboardMixin:
                 context = run_context.summary(Path(f.name), started)
                 if context is not None:
                     data = {**(data or {}), "context": context}
+                gap = telemetry.gap_seconds(t["entries"], s, fields["session_id"])
+                if gap is not None:
+                    data = {**(data or {}), "gap_s": gap}
+                warnings = telemetry.run_warnings(data or {}, s, telemetry.handoff_rounds(t["entries"], s))
+                if warnings:
+                    data = {**data, "warnings": warnings} if data else {"warnings": warnings}
                 if data:
                     fields["data"] = data
                 entry = self._event(state, task, AGENT_FINISHED, **fields)

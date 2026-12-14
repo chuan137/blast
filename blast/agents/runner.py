@@ -30,7 +30,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from . import isolation
-from ..core import BlastEngine, config, report_commit
+from ..core import BlastEngine, config, report_commit, telemetry
 from ..core.home_policy import home_policy
 from ..core.items import COMMENT, ItemRejected, start_sources
 from ..core.sandbox import SandboxPolicy
@@ -519,6 +519,10 @@ def _run(
                                   rt.prompt_of)
         if prompt_ref:
             fields["prompt_ref"] = prompt_ref
+        try:
+            box["sections"] = telemetry.prompt_sections(rt.prompt_of(cmd) or "")
+        except Exception:  # telemetry never stops a run
+            log.exception("task %s item %s: prompt sections not measured", task, assignment.item)
         box.update(proc=proc, ctx=ctx)
         fields["pid"] = proc.pid
         return fields
@@ -559,7 +563,7 @@ def _run(
     try:
         return _execute(eng, box["ctx"], box["proc"], started, spec, live=live, base=base, tok=_tok,
                         prev_git=box.get("prev_git"), turn_no=box.get("turn_no", 1),
-                        progress_offset=box.get("progress_offset"))
+                        progress_offset=box.get("progress_offset"), sections=box.get("sections"))
     finally:
         if live is not None:
             live.release(key)
@@ -578,6 +582,7 @@ def _execute(
     prev_git: Optional[Dict[str, Any]] = None,
     turn_no: int = 1,
     progress_offset: Optional[int] = None,
+    sections: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     project, task = ctx.project, ctx.task
     rt = runtime_for(ctx.model or spec.model)
@@ -648,14 +653,18 @@ def _execute(
             cost, usage, models = recovered["cost_usd"], recovered["usage"], recovered["models"]
     proxy_usage = None
     last_ctx = recovered.get("last_ctx_tokens") if recovered else None
+    first_call: Dict[str, int] = {}  # a recovered run's come with recovered_fields
     if rt.proxy_capture and recovered is None and usage:  # the result may undercount what the session spent
         seen = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
         last_ctx = seen.get("last_ctx_tokens") if seen else None
+        first_call = {k: seen[k] for k in ("first_call_in", "first_call_cr") if k in seen} if seen else {}
         proxy_usage = proxycost.fuller_usage(usage, seen)
         if proxy_usage:
             usage = proxy_usage
     if rt.cumulative_usage:  # Codex: no proxy; the thread's rollout records each call's context
-        last_ctx = rt.last_ctx_tokens(ctx, sid, started.get("timestamp") or time.time() - seconds)
+        since = started.get("timestamp") or time.time() - seconds
+        last_ctx = rt.last_ctx_tokens(ctx, sid, since)
+        first_call = rt.first_call(ctx, sid, since)
     session_total = None
     if recovered is None and cost is not None:  # Claude's figure is the session's cumulative total
         session_total = float(cost)
@@ -681,6 +690,8 @@ def _execute(
                                     **({"usage": usage} if usage else {}),
                                     **({"models": models} if models else {}),
                                     **({"last_ctx_tokens": last_ctx} if last_ctx else {}),
+                                    **first_call,
+                                    **({"prompt_sections": sections} if sections else {}),
                                     **({"session_total_cost_usd": session_total} if session_total is not None else {}),
                                     **({"session_usage": session_usage} if session_usage else {}),
                                     **({"billing_error": True} if billing else {}),

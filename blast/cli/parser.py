@@ -7,7 +7,7 @@ from ..core.common import TASK_APPROVE_MODES
 
 
 from .buddy_cmd import cmd_buddy_chat, cmd_buddy_check, cmd_buddy_scan, cmd_buddy_status
-from .comm import cmd_ls, cmd_show, cmd_watch
+from .comm import cmd_audit, cmd_ls, cmd_show, cmd_watch
 from .completion import cmd_autocompletion
 from .common import CLOSED
 from .hooks import hook_copilot_session_start, hook_session_start
@@ -97,6 +97,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also show events (task updates, agent runs) between the messages")
     sp.add_argument("--ltm", action="store_true", help="also list the long-term memories of the project")
     sp.set_defaults(fn=cmd_show)
+
+    sp = bb.add_parser("audit", parents=[common], help="a task's cost attribution, cache health and ref hotspots")
+    sp.add_argument("task", help="task id (t12)")
+    sp.set_defaults(fn=cmd_audit)
 
     sp = bb.add_parser("declare", parents=[common], help="declare a task")
     sp.add_argument("title")

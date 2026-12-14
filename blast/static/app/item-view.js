@@ -15,6 +15,7 @@ import { FileLinks, RefChips } from './file-link.js';
 import { MessageSource, InputPrompt, InputForm, OutputForm } from './item-io.js';
 import { Message, runTools } from './blocks.js';
 import { statusChips } from './field-value.js';
+import { CostStack, RunHealth, healthOf } from './run-health.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, outputAttachments, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline, branchThread, personDrop,
@@ -93,7 +94,7 @@ function TurnMessage({ t, model, ctx }) {
 }
 
 // One settled (or failed) run as its own card; the failed attempts before it stay light, on top of it
-function Turn({ card, open = false, label = null, of, attrs, ctx }) {
+function Turn({ card, health = null, open = false, label = null, of, attrs, ctx }) {
   const t = card.turn, item = card.item, itemKey = card.itemKey;
   const sp = speakerModel({ author: t.role || t.author });
   const rep = t.report;
@@ -113,6 +114,7 @@ function Turn({ card, open = false, label = null, of, attrs, ctx }) {
     body: html`
       ${stop ? html`<${BlockedNote} html=${stop.bodyHtml} />` : null}
       <${OutputForm} rows=${outputRows} ctx=${ctx} />
+      <${RunHealth} health=${health} />
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${t.outcome === 'ran' && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}`,
     attach: hasAttach ? html`<div class="msg-attach"><${RefChips} refs=${refs} ctx=${ctx} /><${FileLinks} files=${files.map(ctx.fileModel)} cls="msg-files" ctx=${ctx} /><${DiffLink} git=${git} turn=${t.n} item=${itemKey} ctx=${ctx} /></div>` : null,
@@ -186,8 +188,8 @@ function Record({ e, item, replyKey = '', label = null, of, attrs, ctx }) {
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-function PriorAttempt({ t, itemKey, taskId }) {
-  const key = 'prior:' + taskId + ':' + itemKey + ':' + t.n;
+function PriorAttempt({ t, itemKey, task }) {
+  const key = 'prior:' + task.id + ':' + itemKey + ':' + t.n;
   const open = !!expand.get(key);
   const word = t.failure && t.outcome === t.failure.outcome ? t.failure.outcome : OUTCOME_WORD[t.outcome] || t.outcome;
   const e = t.report || t.blocked;
@@ -200,15 +202,16 @@ function PriorAttempt({ t, itemKey, taskId }) {
     ${open ? html`<div class="th-prior-body">
       ${turnMeta(t) ? html`<div class="msg-muted">${turnMeta(t)}</div>` : null}
       ${e ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(summaryText(e.summary)))}></div>` : null}
+      <${RunHealth} health=${healthOf(task, t.id)} />
       ${t.failure ? html`<${Failure} t=${t} />` : null}
       ${!e && !t.failure ? html`<div class="msg-muted">The run ended without a report.</div>` : null}
     </div>` : null}
   </div>`;
 }
 
-function Priors({ turns, itemKey, taskId }) {
+function Priors({ turns, itemKey, task }) {
   if (!(turns || []).length) return null;
-  return html`<div class="msg-priors">${turns.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${itemKey} taskId=${taskId} />`)}</div>`;
+  return html`<div class="msg-priors">${turns.map((t) => html`<${PriorAttempt} key=${t.n} t=${t} itemKey=${itemKey} task=${task} />`)}</div>`;
 }
 
 // Inline operational facts for `.msg-head .msg-stats` (shown on hover, matching the main timeline).
@@ -250,6 +253,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     ? { person: true, name: out && out.author && !/^human$/i.test(out.author) ? out.author : 'You', title: (out && out.author) || 'human' }
     : { person: false, name: item.role || 'agent', hue: ROLE_HUE[item.role] || 'var(--text-faint)', title: model || item.role || 'agent' };
   // `question`: a yielded question's own title, the main line of its card in the stream
+  const health = pt ? html`<${RunHealth} health=${healthOf(task, pt.id)} />` : null;
   const wrap = (stCls, headTags, inner, stats, chips, title) => {
     if (!inStream) {
       return html`<div class=${cx('msg-out', stCls)}>
@@ -294,7 +298,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
       ${question && oc && oc.title ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(oc.title))}></div>` : null}
       ${oc && oc.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(oc.bodyHtml)}></div>` : null}
       ${text ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(lead(text))}></div>` : !oc || !oc.title ? html`<div class="msg-muted">Done.</div>` : null}
-      ${!human ? html`<${OutputForm} rows=${outputRows} ctx=${ctx} />` : null}${files_}`, stats, !human ? statusChips(outputRows) : null, mainLine(oc));
+      ${!human ? html`<${OutputForm} rows=${outputRows} ctx=${ctx} />` : null}${files_}${health}`, stats, !human ? statusChips(outputRows) : null, mainLine(oc));
   }
   if (st === 'blocked') {
     // the BLOCKED of this turn, else the item's last BLOCKED (the harness writes it outside a run turn
@@ -305,7 +309,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     const stats = statParts([model, cost, pt && pt.secs !== null ? pt.secs + 's' : '', turns > 1 ? plural(turns, 'turn') : '']);
     return wrap('is-blocked', null, html`
       <${BlockedNote} html=${reason} />
-      ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}`, stats, null, mainLine(stop));
+      ${pt && pt.failure ? html`<${Failure} t=${pt} />` : null}${files_}${health}`, stats, null, mainLine(stop));
   }
   if (st === 'running') {
     const run = pt || null;
@@ -427,8 +431,8 @@ function BranchCard({ task, card, root, keys, selected, ctx }) {
   const attrs = { 'data-card': card.id, ...(child ? { 'data-child': itemKey } : null), ...(selected ? { 'data-selected': 'true' } : null) };
   if (card.kind === 'turn') {
     const t = card.turn;
-    const priors = html`<${Priors} turns=${card.priors} itemKey=${itemKey} taskId=${task.id} />`;
-    if (t.report || t.blocked || t.finish) return html`${priors}<${Turn} card=${card} open=${!!replyKey} label=${ctxLabel} of=${null} attrs=${attrs} ctx=${ctx} />`;
+    const priors = html`<${Priors} turns=${card.priors} itemKey=${itemKey} task=${task} />`;
+    if (t.report || t.blocked || t.finish) return html`${priors}<${Turn} card=${card} health=${healthOf(task, t.id)} open=${!!replyKey} label=${ctxLabel} of=${null} attrs=${attrs} ctx=${ctx} />`;
     const role = item.role || t.role || 'agent';
     const sp = { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: t.model || role };
     return html`${priors}<${RunningOut} t=${t} item=${item} open=${!!replyKey} ctx=${ctx} inStream=${true} sp=${sp} of=${null} attrs=${attrs} />`;
@@ -490,12 +494,13 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
   const produced = cards.some((c) => c.itemKey === item.key && (c.kind === 'turn' || c.kind === 'record' || c.kind === 'question'));
   const only = cards.length === 1 && cards[0].itemKey === item.key ? cards[0] : null;
   const pt = thread.card.primaryTurn;
+  const ownRuns = (task.runs || []).filter((r) => r.item === item.key && r.health);
   const single = !!only && !hideOpenCard && (only.kind === 'question'
     || (only.kind === 'record' && only.e === (thread.card.output || {}).e)
     || (only.kind === 'turn' && pt && only.turn.n === pt.n
       && (!!(pt.report || pt.blocked || !pt.finish) || item.state === 'done' || item.state === 'blocked')));
   const deliverable = single ? html`<div class="th-deliverable">
-      <${Priors} turns=${only.priors} itemKey=${item.key} taskId=${task.id} />
+      <${Priors} turns=${only.priors} itemKey=${item.key} task=${task} />
       <${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${true} attrs=${{ 'data-card': only.id, ...(selected === only.id ? { 'data-selected': 'true' } : null) }} />
     </div>` : null;
   const pick = (e) => {
@@ -510,6 +515,7 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
     ${policyRequests(task).filter(r => r.item === item.key).map(r =>
       html`<${PolicyCard} key=${r.id} taskId=${task.id} request=${r} ctx=${ctx} />`)}
     ${deliverable}
+    ${ownRuns.length > 1 ? html`<${CostStack} runs=${ownRuns} />` : null}
     <div class="th-convo">
       ${branch.messageCount > 0 ? html`<${ReplyCount} n=${branch.messageCount} />` : null}
       ${single ? null : cards.map((c) => html`<${BranchCard} key=${c.kind + ':' + c.id} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />`)}

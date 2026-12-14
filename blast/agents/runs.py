@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from ..core import BlastEngine
+from ..core import BlastEngine, telemetry
 from ..core.items import director_keys, is_comment_run
 from ..core.projects import list_projects
 from ..core.runs import Run, pair_runs
@@ -228,8 +228,14 @@ def reconcile_runs(board: BlastEngine, task: str, *, now: Optional[float] = None
 
 def runs_summary(entries: Sequence[Dict[str, Any]], now: Optional[float] = None,
                  alive: Alive = pid_alive) -> List[Dict[str, Any]]:
-    """``run_summary`` of every run of ``entries``."""
-    return [run_summary(run, now, alive) for run in pair_runs(entries)]
+    """``run_summary`` of every run of ``entries``, a finished one with its ``health`` (``core.telemetry``)."""
+    health = telemetry.run_health(entries)
+    rows = []
+    for run in pair_runs(entries):
+        row = run_summary(run, now, alive)
+        found = health.get(run["started"].get("id"))
+        rows.append({**row, "health": found} if found else row)
+    return rows
 
 
 def run_summary(run: Run, now: Optional[float] = None, alive: Alive = pid_alive) -> Dict[str, Any]:

@@ -71,6 +71,7 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
     usage = dict.fromkeys(KINDS, 0)
     per_model: Dict[str, Dict[str, int]] = {}
     last_ctx: Dict[str, int] = {}  # per model: the prompt size of its latest call
+    first: Dict[str, Any] = {}  # per model: (ts, uncached input, cache read) of its earliest call
     calls = 0
     for e in events:
         d = e.data
@@ -92,6 +93,10 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
                     ctx += int(v)
         if ctx:
             last_ctx[model] = ctx
+            if model not in first or e.ts < first[model][0]:
+                cached = u.get("cache_read_input_tokens")
+                cached = int(cached) if isinstance(cached, (int, float)) else 0
+                first[model] = (e.ts, ctx - cached, cached)
     if not calls or not any(usage.values()):
         return None
     prices = load_prices(home)
@@ -109,7 +114,8 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
     # Side calls (titles, summaries) share the session id: take the model that did the bulk of the work.
     main = max(last_ctx, key=lambda k: sum(per_model[k].values()), default=None)
     return {"usage": usage, "models": models, "calls": calls,
-            **({"last_ctx_tokens": last_ctx[main]} if main else {}),
+            **({"last_ctx_tokens": last_ctx[main], "first_call_in": first[main][1],
+                "first_call_cr": first[main][2]} if main else {}),
             "cost_usd": None if total is None else round(total, 7)}
 
 
@@ -117,7 +123,8 @@ def recovered_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
     """The AGENT_FINISHED ``data`` fields a recovery adds (the cost itself goes in ``cost_usd``)."""
     return {"usage": rec["usage"], **({"models": rec["models"]} if rec["models"] else {}),
             "cost_estimated": True, "recovered_from": "proxy", "api_calls": rec["calls"],
-            **({"last_ctx_tokens": rec["last_ctx_tokens"]} if rec.get("last_ctx_tokens") else {})}
+            **({"last_ctx_tokens": rec["last_ctx_tokens"]} if rec.get("last_ctx_tokens") else {}),
+            **{k: rec[k] for k in ("first_call_in", "first_call_cr") if k in rec}}
 
 
 def fuller_usage(usage: Optional[Dict[str, Any]], rec: Optional[Dict[str, Any]]) -> Optional[Dict[str, int]]:

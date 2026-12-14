@@ -51,6 +51,7 @@
   <link rel="modulepreload" href="/static/app/policy-card.js">
   <link rel="modulepreload" href="/static/app/question-card.js">
   <link rel="modulepreload" href="/static/app/right-timeline.js">
+  <link rel="modulepreload" href="/static/app/run-health.js">
   <link rel="modulepreload" href="/static/app/changes.js">
   <link rel="modulepreload" href="/static/app/delivery.js">
   <link rel="modulepreload" href="/static/app/store.js">
@@ -433,6 +434,21 @@
     /* choice/status field outputs in the head: prefixed with → to mark them as structured results, distinct from kind/turn pills */
     .msg-head > .msg-chip[data-field]::before { content: '\2192'; opacity: .65; font-weight: 500; }
     .msg-chip.is-tag { background: var(--bg-elevated); color: var(--text-sub); }
+    .rh { max-width: 720px; margin: 16px auto; }
+    .rh h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; }
+    .rh-cost { margin: 8px 0; }
+    .rh-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--bg-elevated); }
+    .rh-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 4px; font-size: 11px; color: var(--text-sub); }
+    .rh-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+    .rh .is-first, .rh-cost .is-first { background: var(--accent-blue); }
+    .rh .is-rework, .rh-cost .is-rework { background: var(--accent-amber); }
+    .rh .is-cold_reload, .rh-cost .is-cold_reload { background: var(--accent-red, #dc2626); }
+    .rh-row { padding: 6px 0; border-top: 1px solid var(--bg-elevated); font-size: 12px; }
+    .rh-badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+    .rh-details { font-size: 11px; color: var(--text-sub); margin: 4px 0; }
+    .rh-details summary { cursor: pointer; }
+    .rh-h { font-weight: 600; margin-top: 6px; }
+    .rh-table td, .rh-table th { text-align: left; padding: 1px 12px 1px 0; font-weight: inherit; overflow-wrap: anywhere; }
     .msg-chip.is-pass { color: color-mix(in srgb, var(--accent-green) 80%, #000); }
     .msg-chip.is-ask { background: color-mix(in srgb, var(--accent-amber) 14%, transparent); color: color-mix(in srgb, var(--accent-amber) 75%, #000); }
     .msg-chip.is-merge { background: color-mix(in srgb, var(--accent-purple) 12%, transparent); color: var(--accent-purple); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
