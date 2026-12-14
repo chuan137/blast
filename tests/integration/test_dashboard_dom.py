@@ -205,6 +205,10 @@ def test_the_url_names_the_task_and_item_and_follows_back_and_forward(run):
     assert "ROUTE OK" in run("route.mjs")
 
 
+def test_what_content_opens_in_the_right_panel_is_a_history_step_of_its_own(run):
+    assert "PANEL OK" in run("panel_history.mjs")
+
+
 def test_folds_survive_a_reload_and_a_bad_store_gives_the_defaults():
     """store.expand hydrates from localStorage 'blast-panels', saves what is set, caps the entries, and a
     missing, throwing or corrupt store falls back to the defaults (a stub storage; no jsdom needed)."""

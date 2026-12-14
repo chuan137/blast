@@ -37,6 +37,7 @@
   <link rel="modulepreload" href="/static/app/chrome.js">
   <link rel="modulepreload" href="/static/app/composer.js">
   <link rel="modulepreload" href="/static/app/file-link.js">
+  <link rel="modulepreload" href="/static/app/ref-peek.js">
   <link rel="modulepreload" href="/static/app/field-value.js">
   <link rel="modulepreload" href="/static/app/files-list.js">
   <link rel="modulepreload" href="/static/app/hooks.js">
@@ -1624,6 +1625,17 @@
     .sub-inline { flex-shrink: 0; display: flex; align-items: center; gap: 2px; height: 40px; min-width: 0; padding: 0 8px; border-bottom: 1px solid var(--border-subtle); position: relative; }
     /* ---- The diff view (app/changes.js): one component, the Changes tab; its nav row is Tier 2, files scroll. ---- */
     #right-changes:not(.hidden) { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    #right-peek { display: none; padding: 12px 20px 24px; }
+    body.rt-peek #right-peek { display: block; }
+    body.rt-peek #inspector-sub, body.rt-peek #inspector-meta-row, body.rt-peek #inspector-scroll,
+    body.rt-peek #right-timeline, body.rt-peek #right-changes { display: none !important; }
+    .rp-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: var(--fs-meta); }
+    .rp-back, .rp-open { color: var(--text-faint); }
+    .rp-back:hover, .rp-open:hover { color: var(--text-body); }
+    .rp-open { margin-left: auto; }
+    .rp-meta { font-size: var(--fs-meta); color: var(--text-faint); }
+    .rp-title { margin: 4px 0 8px; font-weight: 600; font-size: var(--fs-body); color: var(--text-body); user-select: text; }
+    .rp-points { list-style: disc; padding-left: 18px; }
     .dv { display: flex; flex-direction: column; flex: 1; min-height: 0; font-size: 12px; color: var(--text-body); }
     .dv-stat { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
     .dv-a { color: var(--diff-add-fg); } .dv-d { color: var(--diff-del-fg); }
@@ -2112,7 +2124,7 @@
           <!-- Open another of the task's files: an icon button with the native select laid over it -->
           <label id="inspector-picker" class="icon-btn file-picker" title="Open a file from this task">
             <svg viewBox="0 0 24 24"><path d="M8 9.5l4-4 4 4M8 14.5l4 4 4-4"/></svg>
-            <select id="inspector-file-selector" onchange="if (this.value) openWorkspaceFile(this.value); this.value = ''" aria-label="Open a file from this task"></select>
+            <select id="inspector-file-selector" onchange="if (this.value) pickWorkspaceFile(this.value); this.value = ''" aria-label="Open a file from this task"></select>
           </label>
           <button id="inspector-copy-btn" onclick="copyActiveFileContent()" class="icon-btn" title="Copy file content">
             <svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg>
@@ -2133,6 +2145,8 @@
       <div id="right-timeline" class="flex-1 overflow-y-auto hidden"></div>
       <!-- the Changes tab: the task's diff (app/changes.js) -->
       <div id="right-changes" class="flex-1 overflow-y-auto hidden"></div>
+      <!-- a clicked ref chip's record or task, over whichever tab was showing (app/ref-peek.js) -->
+      <div id="right-peek" class="flex-1 overflow-y-auto"></div>
     </aside>
 
   </div>
@@ -2781,6 +2795,7 @@
       if (!itemOpen) currentItemKey = null;
       if (currentTaskId && window.blastUI.buddy.buddy.key !== currentProjectId + '/' + currentTaskId) loadBuddyThread();
       syncItemMode(itemOpen);
+      renderPeek();
       if (itemOpen) { renderItemView(itask); syncJumpLatest(); return; }
       if (currentViewMode === 'THREAD') { renderThread(); renderBuddyDock(); }
       else if (currentViewMode === 'TIMELINE') renderTimeline();
@@ -3315,6 +3330,7 @@
     }
 
     function inspectTimelineItem(key) {
+      closePeek();
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key)) { showToast('This item is no longer available'); return; }
       if (currentItemKey || isPhoneNow()) { openItem(key); return; }
@@ -3327,6 +3343,7 @@
     // A click on a main-thread card picks it, as a click does in a sub thread: the card lifts, the right panel shows its step.
     // Its thread opens on purpose: the messages tool on the card, its replies row, a double click, Enter or →.
     function selectStreamItem(key, entryId) {
+      closePeek();
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key) || currentItemKey) return;
       if (isPhoneNow() && !entryId) { openItem(key); return; }
@@ -3411,17 +3428,22 @@
     // Write the route into the URL without a hashchange (the caller renders); replace: no history entry.
     function writeRoute(h, replace) {
       if (window.location.hash === h) return;
-      if (!replace) routeDepth++;
+      if (!replace) { routeDepth++; rightPeek = null; }
       if (h === '') listDepth = routeDepth;
       else if (replace && listDepth === routeDepth) listDepth = null;  // the list entry itself is gone
-      try { history[replace ? 'replaceState' : 'pushState'](entryState(), '', window.location.pathname + window.location.search + h); } catch (e) {}
+      try { history[replace ? 'replaceState' : 'pushState'](entryState(!replace), '', window.location.pathname + window.location.search + h); } catch (e) {}
       syncPhonePage();
     }
 
     // ---- One column (phones): the list is the bare URL, anything opened from it has a hash --------
     let routeDepth = 0;  // history entries of this page behind the shown one
     let listDepth = null;  // the depth of the nearest entry at or behind this one that is the list; null: none
-    function entryState() { return { blastDepth: routeDepth, blastList: listDepth }; }
+    // fresh: an entry for another page; else a panel step's entry keeps what the panel shows now
+    function entryState(fresh) {
+      var state = { blastDepth: routeDepth, blastList: listDepth };
+      if (!fresh && history.state && history.state.blastPanel) state.blastPanel = panelState();
+      return state;
+    }
     let listScrollTop = 0;
     function isPhoneNow() { return isPhone(window.innerWidth); }
     function onPhoneList() { return isPhoneNow() && phonePage(window.location.hash) === 'list'; }
@@ -3483,6 +3505,7 @@
     function saveEntry() { try { history.replaceState(entryState(), ''); } catch (e) {} }
     function stampHistory() {
       if (readEntry()) return;
+      rightPeek = null;   // a new page: the panel starts on its tabs
       routeDepth++;
       if (!window.location.hash) listDepth = routeDepth;
       saveEntry();
@@ -3490,7 +3513,7 @@
 
     // The entry the page opened on: a reload keeps what it knew, a fresh one is the first.
     function stampFirstEntry() {
-      if (readEntry()) return;
+      if (readEntry()) { rightPeek = (history.state.blastPanel || {}).peek || null; return; }   // a reload
       routeDepth = 0;
       listDepth = window.location.hash ? null : 0;
       saveEntry();
@@ -3638,15 +3661,17 @@
     // The one route into a diff (Timeline .msg-diff, the thread's diff button, Right Timeline diff artifacts, Result):
     // open the file panel if closed, switch it to Changes, set the source ('' = task total, else an item key) and
     // the file to scroll to, widen the panel to a reading width, and sync the URL.
-    function openDiff(source, path) {
+    function openDiff(source, path) { panelStep(function() { showDiff(source, path); }); }
+    function showDiff(source, path) {
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!hasChanges(task)) return;
       var c = changesOf(task.id);
       c.source = source || '';
       c.focus = { path: path || '', seq: c.focus.seq + 1 };
-      if (!rightInspectorOpen) toggleRightInspector();
+      rightPeek = null;
+      showPanel();
       widenForDiff();
-      rightTab = 'changes'; syncRoute(); renderActiveView();
+      rightTab = 'changes';
     }
 
     // Reading width for diffs: at least 640px or 52% of the window. Entering the Changes tab (openDiff, the tab,
@@ -3705,7 +3730,7 @@
       window.blastUI.renderRightTabs(tabs, {
         active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
         changesCount: ch ? (ch.total && ch.total.files ? ch.total.files.length : 0) : null,
-        onPick: function(tab) { rightTab = tab; syncRoute(); renderActiveView(); } });
+        onPick: function(tab) { closePeek(); rightTab = tab; syncRoute(); renderActiveView(); } });
       if (rightTab === 'timeline') {
         var shown = sel ? sel.itemKey : openKey;   // a picked card: its step and that round
         var arts = shown ? taskArtifacts(task, shown) : [];
@@ -4197,7 +4222,7 @@
     function openInboxRow(row) {
       selectTask(row.taskId);
       switchViewMode('THREAD');
-      if (row.target.tab === 'changes') { openDiff(''); return; }
+      if (row.target.tab === 'changes') { showDiff(''); syncRoute(); renderActiveView(); return; }   // the row's own entry
       if (row.target.tab === 'files') {
         if (!rightInspectorOpen) toggleRightInspector();
         rightTab = 'files'; syncRoute(); renderActiveView(); return;
@@ -4233,6 +4258,115 @@
         });
       });
     }
+
+    // ---- What content opens in the right panel is a history step; the main column stays as it is ----
+    // The entry left behind and the new one each keep what the panel showed (blastPanel), so Back and Forward
+    // restore the panel alone. The panel's own controls (tabs, file picker, diff steps) replace the entry.
+    let rightPeek = null;           // the ref the panel shows over its tabs, or null
+
+    function panelState() {
+      var c = CHANGES[currentTaskId];
+      return { task: currentTaskId, open: rightInspectorOpen, pref: window.blastUI.store.expand.get('layout:panel') !== false, tab: rightTab, file: currentFileKey, peek: rightPeek,
+        source: c ? c.source : '', path: c ? c.focus.path : '' };
+    }
+    function showPanel() { if (!rightInspectorOpen) toggleRightInspector(); }
+
+    function panelStep(change) {
+      var before = panelState();
+      change();
+      var after = panelState();
+      if (JSON.stringify(after) !== JSON.stringify(before)) {
+        var pageView = !currentTaskId || onPhoneList() || ['INBOX', 'BACKLOG', 'SETTINGS'].includes(currentViewMode);
+        var h = pageView ? window.location.hash : routeFor(currentTaskId, currentItemKey);
+        try {
+          history.replaceState(Object.assign(entryState(true), { blastPanel: before }), '');
+          routeDepth++;
+          history.pushState(Object.assign(entryState(true), { blastPanel: after }), '', window.location.pathname + window.location.search + h);
+        } catch (e) {}
+      }
+      renderActiveView();
+    }
+
+    // Draw the panel as an entry kept it; a task's panel only over that task
+    function applyPanel(p) {
+      if (p.task !== currentTaskId) return;
+      rightPeek = p.peek;
+      rightTab = p.tab;
+      if (p.tab === 'changes') {
+        var c = changesOf(p.task);
+        if (c.source !== p.source || c.focus.path !== p.path) { c.source = p.source; c.focus = { path: p.path, seq: c.focus.seq + 1 }; }
+      }
+      if (rightInspectorOpen !== p.open) toggleRightInspector(false);
+      window.blastUI.store.expand.set('layout:panel', p.pref);   // the preference goes back with the panel
+      renderActiveView();
+      if (p.file && p.file !== currentFileKey) {
+        if (openTabs.indexOf(p.file) === -1) openTabs.push(p.file);
+        activateTab(p.file);
+      }
+    }
+    // popstate: a step within the page shown is drawn here, one that changes the page after it (onHashChange)
+    function restorePanel() {
+      var p = history.state && history.state.blastPanel;
+      if (!p) { rightPeek = null; renderPeek(); return; }
+      var r = parseItemRoute(window.location.hash), task = r && findTaskByRef(r.task);
+      if (!r || (task && task.id === currentTaskId && r.item === currentItemKey)) applyPanel(p);
+    }
+    function onHashChange(e) {
+      var p = history.state && history.state.blastPanel;
+      var page = function(url) { var h = new URL(url).hash; return JSON.stringify([parseItemRoute(h), parseRouteView(h).view]); };
+      if (p && page(e.oldURL) === page(e.newURL)) return;   // only the panel's params differ: restorePanel drew it
+      applyItemRoute();
+      if (p) applyPanel(p);
+    }
+
+    function peekModel(ref) {
+      var task = findTaskByRef(ref.replace(/[.#].*$/, ''));
+      if (!task) return null;
+      var model = { ref: ref, meta: [], points: [], goal: '', fields: [], refs: [], href: itemRoute(task.id, null), title: '' };
+      if (ref === task.id || ref === taskLabel(task)) {
+        return Object.assign(model, { title: task.title, meta: [taskStateLabel(task)], refs: task.refs || [],
+          goal: task.goal || '', fields: task.conclusion ? [['conclusion', task.conclusion]] : [] });
+      }
+      var e = entriesOf(task).concat(eventsOf(task)).find(function(x) { return x.id === ref; });
+      if (!e) return Object.assign(model, { title: 'This record is not in the board view' });
+      var text = function(v) { return typeof v === 'string' ? v : JSON.stringify(v, null, 2); };
+      return Object.assign(model, {
+        title: summaryTitle(e.summary) || e.title || e.action || '', points: summaryPoints(e.summary), goal: e.goal || '',
+        meta: [e.author, e.action, e.item, e.timestamp ? new Date(e.timestamp * 1000).toLocaleString() : ''],
+        fields: Object.entries(e.form || {}).map(function(f) { return [f[0], text(f[1])]; }),
+        refs: e.refs || [], href: itemRoute(task.id, e.item && itemByKey(task, e.item) ? e.item : null),
+      });
+    }
+
+    function renderPeek() {
+      var model = rightPeek && peekModel(rightPeek);
+      var box = document.getElementById('right-peek');
+      document.body.classList.toggle('rt-peek', !!model);
+      if (model) window.blastUI.renderRefPeek(box, { model: model, onBack: function() { history.back(); },
+        ctx: { openFile: openWorkspaceFile, fileModel: fileModel } });
+      else window.blastUI.clear(box);
+    }
+
+    function openRef(ref) {
+      if (!peekModel(ref)) return false;
+      panelStep(function() { rightPeek = ref; showPanel(); });
+      return true;
+    }
+
+    // The reader asked the panel for something else
+    function closePeek() {
+      if (!rightPeek) return;
+      rightPeek = null;
+      saveEntry();
+      renderPeek();
+    }
+
+    // Capture phase: a chip inside a card must not also pick the card. A modified click stays the browser's.
+    document.addEventListener('click', function(e) {
+      if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var chip = e.target.closest('a.ref-chip[data-ref]');
+      if (chip && openRef(chip.dataset.ref)) { e.preventDefault(); e.stopPropagation(); }
+    }, true);
 
     function jumpToEntry(eid) {
       if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
@@ -4397,12 +4531,16 @@
     }
 
     // Open a file in a tab (a new one right of the active tab, or its existing one).
-    function openWorkspaceFile(filepath) {
+    function openWorkspaceFile(filepath) { panelStep(function() { showWorkspaceFile(filepath); }); }
+    // The panel's own file picker: the entry shown takes the file
+    function pickWorkspaceFile(filepath) { showWorkspaceFile(filepath); syncRoute(); saveEntry(); }
+    function showWorkspaceFile(filepath) {
+      rightPeek = null;
       var key = resolveFileKey(filepath) || filepath;
       tabsClosedForTask = null;
-      if (document.body.classList.contains('rt-on') && rightTab !== 'files') { rightTab = 'files'; syncRoute(); renderActiveView(); }
-
-      if (!rightInspectorOpen) toggleRightInspector();
+      if (document.body.classList.contains('rt-on')) rightTab = 'files';
+      showPanel();
+      renderActiveView();   // the Files tab must be on screen before the file scrolls to its cited line
 
       if (openTabs.indexOf(key) === -1) {
         const at = openTabs.indexOf(currentFileKey);
@@ -5011,6 +5149,7 @@
     function switchProject(id) {
       if (!id || id === currentProjectId) return;
       currentProjectId = id;
+      closePeek();
       try { localStorage.setItem('blast-project', id); } catch (e) {}
       try {
         const url = new URL(window.location.href);
@@ -5206,14 +5345,15 @@
       setInterval(refreshRelativeTimes, 30000);
       // Clicking the thread dismisses the overlaid file panel
       document.querySelector('main').addEventListener('mousedown', function(e) {
-        if (!e.target.closest('.file-link, [onclick*="openWorkspaceFile"], #inspector-open-btn')) dismissInspectorOverlay();
+        if (!e.target.closest('.file-link, a.ref-chip[data-ref], [onclick*="openWorkspaceFile"], #inspector-open-btn')) dismissInspectorOverlay();
       });
       document.addEventListener('mousedown', function(e) {
         if (!e.target.closest('#view-menu-wrap')) closeViewMenu();
       });
       stampFirstEntry();
       window.addEventListener('popstate', stampHistory);
-      window.addEventListener('hashchange', applyItemRoute);
+      window.addEventListener('popstate', restorePanel);
+      window.addEventListener('hashchange', onHashChange);
       initQuotePop();
       initLiveConnection();
     });

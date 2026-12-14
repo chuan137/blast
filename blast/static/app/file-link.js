@@ -46,7 +46,7 @@ export function RefChip({ r, ctx }) {
     const local = r.value.indexOf(':') < 0;   // <project>:t12 names another project's board
     const task = r.value.replace(/^.*:/, '').replace(/[.#].*$/, '');
     return local
-      ? html`<a class=${'ref-chip is-' + r.type} href=${'#' + encodeURIComponent(task)} title=${r.type + ' ' + r.value}>${rel}<code>${r.value}</code></a>`
+      ? html`<a class=${'ref-chip is-' + r.type} data-ref=${r.value} href=${'#' + encodeURIComponent(task)} title=${r.type + ' ' + r.value}>${rel}<code>${r.value}</code></a>`
       : html`<span class=${'ref-chip is-' + r.type} title=${r.type + ' ' + r.value}>${rel}<code>${r.value}</code></span>`;
   }
   return html`<span class=${'ref-chip is-' + r.type} title=${r.type + ' ' + r.value}>${rel}<span class="ref-type">${r.type}</span> <code>${r.value}</code></span>`;
