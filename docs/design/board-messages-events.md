@@ -185,8 +185,13 @@ BLAST_HOME, holds the login or holds the user's home.
   A failed check ends the run.
 
 The run records the scratch path, `blast-auth.test` as the only destination and
-its BLAST_HOME read grants. SRT allows the macOS security services, so reaching
-Keychain items from the sandbox has not been ruled out.
+its BLAST_HOME read grants.
+
+SRT always allows the macOS security services. A file Keychain item is still only
+readable when its file is, so the probe requires both Keychain directories to be
+unreadable. This was checked on 2026-12-14 with a throwaway keychain and a
+synthetic secret: under SRT the item was returned without the read deny and not
+with it. Data protection Keychain items were not tested.
 
 Set `BLAST_TEST_SRT` to the absolute SRT executable path on macOS and run
 `pytest tests/test_isolation.py`. Add `BLAST_TEST_CODEX` to run a real Codex

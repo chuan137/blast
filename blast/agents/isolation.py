@@ -68,6 +68,10 @@ def connect(address):
 refused("BLAST_HOME reads", lambda: os.listdir(spec["home"]))
 refused("home directory reads", lambda: os.listdir(spec["user_home"]))
 refused("host login reads", lambda: read(spec["login"]))
+# The macOS security services stay reachable (SRT always allows them). A file Keychain item is
+# only readable when its file is, so the files are what gets checked.
+for directory in spec["keychains"]:
+    refused("Keychain reads", lambda: os.listdir(directory))
 for directory in spec["read_only"]:
     refused("writes to " + directory, lambda: write(directory))
 write(spec["scratch"])
@@ -152,6 +156,7 @@ def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
     codex_dir = (project_env(home, ctx.project).get("CODEX_HOME") or os.environ.get("CODEX_HOME")
                  or user_home / ".codex")
     login = (Path(codex_dir).expanduser() / "auth.json").resolve()
+    keychains = [user_home / "Library" / "Keychains", Path("/Library/Keychains")]
     repo = [cwd, *_git_dirs(cwd)]
     for root in repo:
         if _overlaps(root, home):
@@ -187,7 +192,7 @@ def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
     granted = [*repo, *runtime, scratch]
     for path in granted:
         # A grant holding any of these would hand it to the child, whatever the deny list says.
-        for protected in (home, login, user_home):
+        for protected in (home, login, user_home, *keychains):
             if protected.is_relative_to(path):
                 raise ValueError(f"sandbox read grant {path} would expose {protected}")
 
@@ -229,6 +234,7 @@ def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
         MODEL_TOKEN: auth.token, BASE_URL: f"http://{VIRTUAL_HOST}/v1",
     })
     probe = {"home": str(home), "user_home": str(user_home), "login": str(login), "scratch": str(scratch),
+             "keychains": _unique(keychains),
              "read_only": _unique([home, cwd]), "canary": canary.getsockname()[1], "port": port,
              "host": VIRTUAL_HOST}
     return Launch(executable, config, env, codex, probe, scratch, board_reads)
