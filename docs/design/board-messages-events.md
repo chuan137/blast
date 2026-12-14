@@ -110,8 +110,8 @@ It applies across projects. A role rule replaces the default, including on comme
 turns. The comment policy still limits CLI operations. Manual CLI calls and the
 separate Buddy process do not use this runner configuration.
 
-**Only trusted runs can currently start.** The following example would block the
-reviewer and explorer until runtime isolation and the board gateway are available.
+**Only trusted runs and isolated Codex Reviewers can start** (see the gateway
+pilot below). The following example would block the explorer.
 
 ```json
 {
@@ -168,19 +168,29 @@ On macOS with SRT, the runner accepts `standard` and `isolated` for fresh Codex
 Reviewer items with a read-only workspace. It rejects comments, continuations
 and unsupported roles or runtimes without falling back to trusted execution.
 
-SRT restricts reads under BLAST_HOME to policy grants and uses temporary
-scratch under `/tmp/blast-review-*` for writes and CODEX_HOME. Keep the repo
-outside BLAST_HOME so the read restriction does not hide it. Other repositories
-and user files such as `~/.ssh` may remain readable. The worker inherits host
-environment variables apart from launcher overrides and proxy filtering.
-Its temporary auth.json links to the user's Codex credentials. Credential
-refresh across scratch cleanup is unverified. The network policy allows
-api.openai.com, chatgpt.com and auth.openai.com, so readable data can still
-be sent to those services.
+The [launcher](../../blast/agents/isolation.py) requires an explicit model
+(`codex:<model>`) and a ChatGPT login in the host's Codex `auth.json`. It refuses
+to start when the repository, its git directories or a runtime directory overlaps
+BLAST_HOME, holds the login or holds the user's home.
+
+- **Files:** everything is unreadable except system paths, the Python and Codex
+  installs, the blast package, the repository with its git directories, the
+  BLAST_HOME grants and a temporary scratch under `/tmp/blast-review-*`. Only the
+  scratch is writable. It holds HOME and an empty CODEX_HOME with no login link.
+- **Environment:** built from nothing. Host variables and the project's `env` are
+  not inherited.
+- **Network:** the board socket and the run's [auth gateway](agent-runtime.md#auth-gateway).
+  Provider domains are not reachable.
+- **Probe:** the same SRT invocation checks these limits before starting Codex.
+  A failed check ends the run.
+
+The run records the scratch path, `blast-auth.test` as the only destination and
+its BLAST_HOME read grants. SRT allows the macOS security services, so reaching
+Keychain items from the sandbox has not been ruled out.
 
 Set `BLAST_TEST_SRT` to the absolute SRT executable path on macOS and run
-`pytest tests/test_runs.py -k 'gateway or srt_reviewer'`. The runner test
-uses a stand-in Codex executable with real SRT and a disposable project.
+`pytest tests/test_isolation.py`. Add `BLAST_TEST_CODEX` to run a real Codex
+against a local fake model. Both use synthetic logins and projects.
 
 #### Permission requests in the gateway pilot
 

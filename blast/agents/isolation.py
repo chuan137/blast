@@ -1,36 +1,86 @@
-"""macOS Reviewer launcher. Keep policy and gateway outside the writable scratch."""
+"""macOS Reviewer launcher. The policy and both gateways stay outside the writable scratch.
+
+The child gets an environment built from nothing, an empty CODEX_HOME and a filesystem where
+everything is unreadable except what it is granted. Its only ways out are the run's board socket
+and the run's model gateway; the host login never enters the sandbox. A probe inside the same SRT
+invocation checks those limits before it becomes the worker."""
+from __future__ import annotations
+
 import json
 import os
 import shlex
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Dict, Iterable, List, Tuple
 
+from ..core.projects import project_env
+from ..core.runs import RUN_ID_ENV
+from .auth_gateway import (BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, CredentialError,
+                           codex_credentials, run_auth_gateway)
 from .gateway import SOCKET, run_gateway
+from .runtimes import CodexRuntime
 
-CODEX_DOMAINS = ("api.openai.com", "chatgpt.com", "auth.openai.com")
+# System paths a shell, git and Python need. Everything else is unreadable unless granted.
+# ``/etc`` is the symlink itself: without it ``localhost`` (the proxy's address) does not resolve.
+SYSTEM_READS = ("/usr", "/bin", "/sbin", "/System", "/Library/Apple", "/Library/Developer", "/dev",
+                "/etc", "/private/etc", "/private/var/select", "/private/var/db/timezone",
+                "/private/var/db/xcode_select_link", "/opt/homebrew/bin", "/opt/homebrew/opt",
+                "/opt/homebrew/Cellar", "/opt/homebrew/lib")
 
-# Runs inside the same SRT invocation as the worker, before replacing itself.
-# The board lock may still be held, so only check gateway authentication here.
+# Runs inside the same SRT invocation as the worker, before replacing itself. Anything other than
+# the expected refusal fails the launch. The board lock may still be held, so the board gateway is
+# only pinged. The model gateway answers GET with 405 and contacts no upstream.
 _PROBE = r"""
-import json, os, socket, sys, tempfile
-home, scratch, cwd, *cmd = sys.argv[1:]
-try:
-    os.listdir(home)
-except PermissionError:
-    pass
-else:
-    sys.exit("SRT did not restrict BLAST_HOME reads")
-for directory in (home, cwd):
+import http.client, json, os, socket, sys, tempfile
+spec, *cmd = sys.argv[1:]
+spec = json.loads(spec)
+
+def refused(what, action):
     try:
-        with tempfile.TemporaryFile(dir=directory):
-            pass
+        action()
     except PermissionError:
-        continue
-    sys.exit("SRT did not restrict writes to " + directory)
-with tempfile.TemporaryFile(dir=scratch):
-    pass
+        return
+    sys.exit("SRT did not restrict " + what)
+
+def read(path):
+    with open(path, "rb"):
+        pass
+
+def write(directory):
+    with tempfile.TemporaryFile(dir=directory):
+        pass
+
+def connect(address):
+    with socket.socket() as client:
+        client.settimeout(2)
+        try:
+            client.connect(address)
+        except PermissionError:
+            raise
+        except OSError:
+            pass
+
+refused("BLAST_HOME reads", lambda: os.listdir(spec["home"]))
+refused("home directory reads", lambda: os.listdir(spec["user_home"]))
+refused("host login reads", lambda: read(spec["login"]))
+for directory in spec["read_only"]:
+    refused("writes to " + directory, lambda: write(directory))
+write(spec["scratch"])
+refused("direct loopback connections", lambda: connect(("127.0.0.1", spec["canary"])))
+refused("direct network connections", lambda: connect(("192.0.2.1", 443)))
+
+model = http.client.HTTPConnection("127.0.0.1", spec["port"], timeout=3)
+model.request("GET", "http://%s/v1/responses" % spec["host"],
+              headers={"Authorization": "Bearer " + os.environ["BLAST_MODEL_TOKEN"]})
+if model.getresponse().status != 405:
+    sys.exit("model gateway check failed")
+model.close()
+
 with socket.socket(socket.AF_UNIX) as client:
     client.settimeout(3)
     client.connect(os.environ["BLAST_GATEWAY_SOCKET"])
@@ -38,46 +88,154 @@ with socket.socket(socket.AF_UNIX) as client:
     with client.makefile("rb") as stream:
         if json.loads(stream.readline(256)) != {"result": "pong"}:
             sys.exit("gateway authentication failed")
-os.execvp(cmd[0], cmd)
+os.execv(cmd[0], cmd)
 """
 
 
-def prepare(stack, engine, ctx, access):
+@dataclass
+class Launch:
+    executable: str             # SRT
+    config: Path                # its policy, outside everything the child can write
+    env: Dict[str, str]         # the child's whole environment
+    codex: str                  # the worker's resolved executable
+    probe: Dict[str, Any]
+    scratch: Path
+    board_reads: Tuple[str, ...]  # BLAST_HOME grants, relative to it
+
+    def record(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        """``snapshot`` with what this launch actually enforces: the temporary scratch is the
+        only writable place and the model gateway the only destination."""
+        return {**snapshot, "scratch": str(self.scratch), "network_allowlist": [VIRTUAL_HOST],
+                "blast_home": {**snapshot["blast_home"], "read": list(self.board_reads), "write": []}}
+
+
+def _overlaps(a: Path, b: Path) -> bool:
+    return a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def _git_dirs(cwd: Path) -> List[Path]:
+    """The git directories of ``cwd``: a worktree keeps them outside itself."""
+    result = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute",
+                             "--git-dir", "--git-common-dir"], capture_output=True, text=True, timeout=30)
+    return [Path(line).resolve() for line in result.stdout.splitlines()] if result.returncode == 0 else []
+
+
+def _codex_reads(binary: Path) -> Path:
+    """The install directory of a release or npm package layout, else the binary's own directory."""
+    package = binary.parent.parent
+    if binary.parent.name == "bin" and (package.parent.name == "releases" or (package / "package.json").is_file()):
+        return package
+    return binary.parent
+
+
+def _unique(paths: Iterable[object]) -> List[str]:
+    return list(dict.fromkeys(str(p) for p in paths))
+
+
+def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
+    """Everything one isolated run needs, torn down with ``stack``. Raises ``ValueError`` or
+    ``OSError`` rather than launching with less than the whole policy."""
     executable = shutil.which(os.environ.get("BLAST_SRT") or "srt")
     if sys.platform != "darwin" or not executable:
         raise ValueError("isolated Codex Reviewer requires macOS and SRT (set BLAST_SRT)")
+    name = CodexRuntime.model_arg(model)
+    if not name:
+        raise ValueError("isolated Codex Reviewer requires an explicit model (codex:<model>)")
+    codex = shutil.which(CodexRuntime.default_bin)
+    if not codex:
+        raise ValueError("isolated Codex Reviewer requires codex on PATH")
+    codex = str(Path(codex).resolve())
+
+    home = Path(ctx.home).resolve()
+    cwd = Path(ctx.cwd).resolve()
+    user_home = Path.home().resolve()
+    codex_dir = (project_env(home, ctx.project).get("CODEX_HOME") or os.environ.get("CODEX_HOME")
+                 or user_home / ".codex")
+    login = (Path(codex_dir).expanduser() / "auth.json").resolve()
+    repo = [cwd, *_git_dirs(cwd)]
+    for root in repo:
+        if _overlaps(root, home):
+            raise ValueError(f"repository and board roots overlap: {root} and {home}")
+
+    credentials = codex_credentials(login)
+    try:
+        credentials()  # fail now, not at the first model request
+    except CredentialError as exc:
+        raise ValueError(str(exc)) from None
+
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="blast-review-", dir="/tmp"))).resolve()
     scratch = root / "scratch"
-    scratch.mkdir(mode=0o700)
-    gateway = stack.enter_context(run_gateway(engine, ctx.task, ctx.run_id))
-    home = Path(ctx.home).resolve()
+    package = Path(__file__).resolve().parents[1]
+    for directory in (scratch, scratch / "home", root / "bin", root / "pylib"):
+        directory.mkdir(mode=0o700)
+    # Only the blast package is importable, not whatever else sits beside a source checkout.
+    (root / "pylib" / "blast").symlink_to(package)
+    shim = root / "bin" / "blast"
+    shim.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m blast.cli "$@"\n')
+    shim.chmod(0o500)
+
+    board_reads = tuple(r for r in access.read if r not in access.write)
     reads = []
-    for relative in access.read:
-        if relative in access.write:
-            continue
+    for relative in board_reads:
         path = home / relative
         if path.resolve() != path:
             raise ValueError("symlink in sandbox read grant")
-        reads.append(str(path))
+        reads.append(path)
+    runtime = [Path(p).resolve() for p in (sys.prefix, sys.base_prefix, package, _codex_reads(Path(codex)))]
+    runtime += [Path(p).resolve() for p in sys.path if Path(p).name in ("site-packages", "dist-packages")]
+    runtime += [root / "bin", root / "pylib"]
+    granted = [*repo, *runtime, scratch]
+    for path in granted:
+        # A grant holding any of these would hand it to the child, whatever the deny list says.
+        for protected in (home, login, user_home):
+            if protected.is_relative_to(path):
+                raise ValueError(f"sandbox read grant {path} would expose {protected}")
+
+    ctx.scratch = scratch
+    CodexRuntime.write_home(ctx)
+
+    board = stack.enter_context(run_gateway(engine, ctx.task, ctx.run_id))
+    auth = stack.enter_context(run_auth_gateway(ctx.run_id, credentials, models=[name], ttl=timeout + 60))
+    canary = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+    port = auth.server_address[1]
+
     config = root / "policy.json"
     config.write_text(json.dumps({
-        "filesystem": {"denyRead": [str(home)], "allowRead": reads,
-                       "allowWrite": [str(scratch)], "denyWrite": [str(home), str(Path(ctx.cwd).resolve())]},
-        "network": {"allowedDomains": CODEX_DOMAINS, "deniedDomains": [],
-                    "allowUnixSockets": [gateway[SOCKET]]},
+        "filesystem": {"denyRead": ["/"],
+                       "allowRead": _unique([*SYSTEM_READS, *granted, *reads]),
+                       "allowWrite": [str(scratch)],
+                       "denyWrite": _unique([home, *repo])},
+        # Both proxy ports point at the model gateway, so SRT starts no proxy of its own and
+        # the sandbox can reach that one port.
+        "network": {"allowedDomains": [VIRTUAL_HOST], "deniedDomains": [],
+                    "allowUnixSockets": [board[SOCKET]], "httpProxyPort": port, "socksProxyPort": port},
     }))
-    ctx.scratch = scratch
-    return executable, config, gateway
+
+    node = shutil.which("node")  # SRT itself is a node script
+    search = [root / "bin", Path(codex).parent, *([Path(node).parent] if node else []),
+              "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    env = {k: os.environ[k] for k in ("LANG", "LC_ALL", "LC_CTYPE") if k in os.environ}
+    env.setdefault("LANG", "en_US.UTF-8")
+    env.update(board)
+    env.update({
+        "PATH": os.pathsep.join(_unique(search)), "HOME": str(scratch / "home"), "SHELL": "/bin/sh",
+        "TERM": "dumb", "TMPDIR": str(scratch), "TMP": str(scratch), "TEMP": str(scratch),
+        "CLAUDE_CODE_TMPDIR": str(scratch),  # SRT replaces TMPDIR with this one
+        "TMPPREFIX": str(scratch / "zsh"), "CODEX_HOME": str(CodexRuntime.codex_home(ctx)),
+        "PYTHONPATH": str(root / "pylib"), "PYTHONDONTWRITEBYTECODE": "1",
+        "BLAST_SCRATCH": str(scratch), "BLAST_HOME": str(home), "BLAST_PROJECT": ctx.project,
+        "BLAST_TASK": ctx.task, "BLAST_AUTHOR": ctx.author, "BLAST_ITEM": ctx.item,
+        RUN_ID_ENV: ctx.run_id,
+        MODEL_TOKEN: auth.token, BASE_URL: f"http://{VIRTUAL_HOST}/v1",
+    })
+    probe = {"home": str(home), "user_home": str(user_home), "login": str(login), "scratch": str(scratch),
+             "read_only": _unique([home, cwd]), "canary": canary.getsockname()[1], "port": port,
+             "host": VIRTUAL_HOST}
+    return Launch(executable, config, env, codex, probe, scratch, board_reads)
 
 
-def wrap(ctx, launch, cmd, env):
-    executable, config, gateway = launch
-    scratch = str(ctx.scratch)
-    for key in list(env):
-        if key.lower() in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
-            del env[key]
-    env.update(gateway, BLAST_SCRATCH=scratch, TMPDIR=scratch, TMP=scratch, TEMP=scratch,
-               PYTHONDONTWRITEBYTECODE="1")
+def wrap(ctx, launch: Launch, cmd: List[str]) -> Tuple[List[str], Dict[str, str]]:
+    """The SRT command and environment running ``cmd``, a fresh ``codex exec``."""
     # Only the outer Seatbelt profile can run on macOS. Never emit this
     # override in the standalone runtime command.
     cmd = list(cmd)
@@ -88,5 +246,10 @@ def wrap(ctx, launch, cmd, env):
     if cmd[index:index + 1] != ["workspace-write"]:
         raise ValueError("unexpected Codex sandbox mode")
     cmd[index] = "danger-full-access"
-    probe = [sys.executable, "-I", "-S", "-c", _PROBE, str(Path(ctx.home).resolve()), scratch, ctx.cwd]
-    return [executable, "-s", str(config), "-c", shlex.join(probe + cmd)]
+    provider = {"name": "blast", "base_url": launch.env[BASE_URL], "wire_api": "responses",
+                "env_key": MODEL_TOKEN}
+    overrides = ['model_provider="blast"', "model_providers.blast.requires_openai_auth=false",
+                 *(f"model_providers.blast.{k}={json.dumps(v)}" for k, v in provider.items())]
+    cmd[0:2] = [launch.codex, "exec", *(a for o in overrides for a in ("-c", o))]
+    probe = [sys.executable, "-I", "-S", "-c", _PROBE, json.dumps(launch.probe)]
+    return [launch.executable, "-s", str(launch.config), "-c", shlex.join(probe + cmd)], dict(launch.env)

@@ -1,9 +1,10 @@
 # Agent Runtime refactoring
 
 Status: proposed. Baseline `b52a179` contains the experimental macOS Reviewer
-pilot. Its temporary Codex home still links host auth.json, its environment
-inherits host variables, and its network policy permits provider domains.
-Keep trusted behavior unchanged and avoid enabling the pilot by default.
+pilot, whose Codex home linked host auth.json, whose environment inherited host
+variables and whose network policy permitted provider domains. The launcher now
+does none of these. Keep trusted behavior unchanged and avoid enabling the pilot
+by default.
 
 ## Decision
 
@@ -110,7 +111,8 @@ does not publish native records yet: the integration step calls
 
 [auth_gateway.py](../../blast/agents/auth_gateway.py) implements the model side as
 `with run_auth_gateway(run_id, codex_credentials(path), models=[...]) as gateway`.
-No launcher uses it yet. `gateway.env()` gives the child's base URL and bearer
+The [isolated Reviewer launcher](board-messages-events.md#run-gateway-pilot)
+starts one per run. `gateway.env()` gives the child's base URL and bearer
 (`BLAST_MODEL_BASE_URL`, `BLAST_MODEL_TOKEN`). The bearer expires after `ttl`,
 one hour by default, or when the context exits.
 

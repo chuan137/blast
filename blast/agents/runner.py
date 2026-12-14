@@ -314,16 +314,17 @@ def _save_prompt(eng: BlastEngine, task: str, item: Optional[str], role: str, en
 def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Popen],
            cmd: Optional[List[str]] = None, isolated=None) -> subprocess.Popen:
     """Start the run's process: in its runtime's cwd (Codex: the scratch run dir) with the
-    environment the runtime needs (Codex: its own CODEX_HOME), stdin closed."""
+    environment the runtime needs (Codex: its own CODEX_HOME), stdin closed. An isolated run takes
+    neither the role's environment nor the runtime's: ``isolation`` builds all of it."""
     try:
         rt = runtime_for(ctx.model or spec.model)
-        env = rt.prepare_env(ctx, spec.env(ctx))
-        if ctx.run_id:  # binds the process's board writes to this run (BlastEngine._check_run)
-            env[RUN_ID_ENV] = ctx.run_id
-        built = spec.command(ctx) if cmd is None else cmd
         if isolated:
-            command = isolation.wrap(ctx, isolated, built, env)
+            command, env = isolation.wrap(ctx, isolated, spec.command(ctx) if cmd is None else cmd)
         else:
+            env = rt.prepare_env(ctx, spec.env(ctx))
+            if ctx.run_id:  # binds the process's board writes to this run (BlastEngine._check_run)
+                env[RUN_ID_ENV] = ctx.run_id
+            built = spec.command(ctx) if cmd is None else cmd
             command = captured(built, env) if rt.wraps_capture else built
         return popen(command, cwd=rt.spawn_cwd(ctx), env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -472,12 +473,14 @@ def _run(
             fields.update(resumed=False,
                           sandbox_policy=replace(policy, blast_home=access,
                                                  board_ops=("refs", "ref", "report"), memory_ops=(),
-                                                 network_allowlist=isolation.CODEX_DOMAINS).snapshot())
+                                                 network_allowlist=()).snapshot())
             if resume:
                 ctx.session_id = fields["session_id"] = str(uuid.uuid4())
             try:
-                isolated = isolation.prepare(resources, eng, ctx, access)
-            except (OSError, ValueError) as exc:
+                isolated = isolation.prepare(resources, eng, ctx, access,
+                                             model=assignment.model or spec.model, timeout=spec.timeout)
+                fields["sandbox_policy"] = isolated.record(fields["sandbox_policy"])
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 box.update(ctx=ctx, spawn_error=SpawnFailed(str(exc)))
                 return fields
         if base:  # the tree before the process started, taken by the runner (never by the agent)

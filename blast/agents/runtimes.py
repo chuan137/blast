@@ -258,7 +258,8 @@ class CodexRuntime:
     ``workspace-write``: the run dir and BLAST_HOME (the board) are writable, the repository is read
     by absolute path and stays read-only (board-write option (c), spike t68.10). ``CODEX_HOME`` is
     ``<run dir>/codex_home`` with the generated rules and a symlink to the user's ``auth.json``; the
-    same dir on resume, since Codex keeps its sessions there."""
+    same dir on resume, since Codex keeps its sessions there. An isolated run (agents/isolation.py)
+    gets the rules only: no login link, and the model is reached through the host's auth gateway."""
     name = "codex"
     default_bin = "codex"
     cumulative_usage = True  # turn.completed usage is the thread's total so far (measured, t68.2)
@@ -299,11 +300,8 @@ class CodexRuntime:
         return str(cls.run_dir(ctx))
 
     @classmethod
-    def prepare_env(cls, ctx: "RunContext", env: Dict[str, str],
-                    auth: Optional[Path] = None) -> Dict[str, str]:
-        """Create the run dir and its CODEX_HOME (rules file, ``auth.json`` symlink) and point
-        ``CODEX_HOME`` at it. ``TMPPREFIX`` moves zsh's here-document files into the run dir: the sandbox
-        does not let a run write /tmp."""
+    def write_home(cls, ctx: "RunContext") -> Path:
+        """Create the run dir and its CODEX_HOME holding the generated rules, and no login."""
         home = cls.codex_home(ctx)
         (home / "rules").mkdir(parents=True, exist_ok=True)
         rules = home / "rules" / CODEX_RULES_FILE
@@ -312,6 +310,15 @@ class CodexRuntime:
             tmp = rules.with_name(f".{CODEX_RULES_FILE}.{os.getpid()}.tmp")
             tmp.write_text(text, encoding="utf-8")
             os.replace(tmp, rules)
+        return home
+
+    @classmethod
+    def prepare_env(cls, ctx: "RunContext", env: Dict[str, str],
+                    auth: Optional[Path] = None) -> Dict[str, str]:
+        """Create the run dir and its CODEX_HOME (rules file, ``auth.json`` symlink) and point
+        ``CODEX_HOME`` at it. ``TMPPREFIX`` moves zsh's here-document files into the run dir: the sandbox
+        does not let a run write /tmp."""
+        home = cls.write_home(ctx)
         if auth is None:
             user_home = env.get("CODEX_HOME") or os.environ.get("CODEX_HOME")
             auth = Path(user_home or Path.home() / ".codex") / "auth.json"
