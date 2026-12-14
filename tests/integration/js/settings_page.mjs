@@ -12,7 +12,7 @@ let payload = { keys: [
   row('roles.explorer.model', 'model', 'sonnet', { choices: ['haiku', 'sonnet', 'opus', 'codex'] }),
   row('roles.explorer.timeout', 'timeout', 900, { source: 'file', default: 600 }),
   row('roles.implementer.model', 'model', 'sonnet', { choices: ['sonnet'], source: 'flag', editable: false, flag: '--implementer-model' }),
-  row('roles.reviewer.model', 'model', 'opus', { choices: ['haiku', 'sonnet', 'opus', 'codex', 'copilot'] }),
+  row('roles.reviewer.model', 'model', 'opus', { choices: ['haiku', 'sonnet', 'opus', 'codex', 'codex-srt:gpt-6.2-sol', 'codex-srt:gpt-6.2-astra', 'copilot'] }),
   row('roles.chair.model', 'model', 'codex:gpt-5.1-codex', { choices: ['opus', 'codex'], source: 'flag', editable: false }),
   row('roles.discussant.model', 'model', 'codex', { choices: ['sonnet', 'codex'], source: 'flag', editable: false }),
   row('lang', 'Default agent language', 'en'),
@@ -79,8 +79,13 @@ assert.deepEqual([...select(effort).options].map(o => o.text), ['Global default 
 const groups = node => [...node.querySelectorAll('optgroup')].map(g => [g.label, [...g.querySelectorAll('option')].map(o => o.value)]);
 const reviewer = select('Project reviewer model');
 assert.deepEqual([...reviewer.children].filter(n => n.tagName === 'OPTION').map(o => o.text), ['Global default (opus)', 'haiku', 'sonnet', 'opus']);
-assert.deepEqual(groups(reviewer).map(([label, values]) => [label, values[0]]), [['Codex', 'codex:gpt-6.2-sol'], ['Copilot', 'copilot:auto']]);
-assert.ok(groups(reviewer)[1][1].every(v => v.startsWith('copilot:')) && groups(reviewer)[1][1].includes('copilot:gpt-6.1-sol'));
+assert.deepEqual(groups(reviewer).map(([label, values]) => [label, values[0]]), [['Codex', 'codex:gpt-6.2-sol'], ['Codex (SRT)', 'codex-srt:gpt-6.2-sol'], ['Copilot', 'copilot:auto']]);
+assert.deepEqual(groups(reviewer)[1][1], ['codex-srt:gpt-6.2-sol', 'codex-srt:gpt-6.2-astra']);
+assert.deepEqual([...reviewer.querySelector('optgroup[label="Codex (SRT)"]').children].map(o => o.text), ['gpt-6.2-sol', 'gpt-6.2-astra']);
+assert.ok(groups(reviewer)[2][1].every(v => v.startsWith('copilot:')) && groups(reviewer)[2][1].includes('copilot:gpt-6.1-sol'));
+for (const role of ['planner', 'explorer', 'implementer', 'chair', 'discussant']) {
+  assert.ok(!groups(select('Project ' + role + ' model')).some(([label]) => label === 'Codex (SRT)'), role);
+}
 assert.ok(![...reviewer.options].some(o => o.value === 'codex' || o.value === 'copilot'));
 assert.equal(reviewer.querySelector('option[value="copilot:auto"]').text, 'auto');
 assert.deepEqual(groups(select(model)).map(([label]) => label), ['Codex']);
@@ -122,4 +127,15 @@ edit(effort, '');
 await tick();
 assert.equal(await save(), true);
 assert.deepEqual(writes.at(-1), ['demo', {models: {explorer: null}, efforts: {explorer: null}}]);
+const reviewerModel = 'Project reviewer model';
+edit(reviewerModel, 'codex-srt:gpt-6.2-astra');
+await tick();
+assert.equal(await save(), true);
+assert.deepEqual(writes.at(-1), ['demo', {models: {reviewer: 'codex-srt:gpt-6.2-astra'}}]);
+assert.equal(select(reviewerModel).value, 'codex-srt:gpt-6.2-astra');
+edit(reviewerModel, '');
+await tick();
+assert.equal(await save(), true);
+assert.deepEqual(writes.at(-1), ['demo', {models: {reviewer: null}}]);
+assert.equal(select(reviewerModel).value, '');
 console.log('SETTINGS OK');

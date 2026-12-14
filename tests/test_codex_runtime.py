@@ -104,8 +104,24 @@ def test_codex_model_naming_is_strict():
     assert not model_allowed("codex:gpt-5", ("opus", "sonnet"))
 
 
+def test_only_the_reviewer_can_pick_the_two_codex_srt_models():
+    names = ("codex-srt:gpt-6.2-sol", "codex-srt:gpt-6.2-astra")
+    for name in names:
+        assert check_role_models({"reviewer": name}) == {"reviewer": name}
+    for bad in ("codex-srt", "codex-srt:", "codex-srt:gpt-5", "codex-srt:gpt-6.2-sol-x"):
+        with pytest.raises(ValueError, match="reviewer"):
+            check_role_models({"reviewer": bad})
+    for role in set(model_roles()) - {"reviewer"}:
+        for name in names:
+            with pytest.raises(ValueError, match=f"role '{role}' runs on .*, not '{name}'"):
+                check_role_models({role: name})
+            with pytest.raises(ValueError, match=f"roles.{role}.model must be one of"):
+                config.check_config_changes({f"roles.{role}.model": name})
+
+
 def test_claude_model_lists_are_unchanged():
-    claude = {r: tuple(m for m in ms if m not in ("codex", "copilot")) for r, ms in model_roles().items()}
+    claude = {r: tuple(m for m in ms if m.partition(":")[0] not in ("codex", "codex-srt", "copilot"))
+              for r, ms in model_roles().items()}
     assert claude == {"explorer": ("haiku", "sonnet", "opus"), "implementer": ("sonnet", "opus"),
                       "reviewer": ("haiku", "sonnet", "opus"), "chair": ("sonnet", "opus"),
                       "discussant": ("haiku", "sonnet", "opus"), "planner": ("haiku", "sonnet", "opus"),

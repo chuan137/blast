@@ -382,7 +382,8 @@ def test_fleet_inheritance_role_extends_and_extra_instructions(tmp_path):
     # security-auditor inherited reviewer's capabilities/models/timeout via `extends: reviewer`
     sec = f.roles["security-auditor"]
     assert sec.capabilities == "reviewer"
-    assert sec.models == ("haiku", "sonnet", "opus", "codex", "copilot")
+    assert sec.models == ("haiku", "sonnet", "opus", "codex",
+                          "codex-srt:gpt-6.2-sol", "codex-srt:gpt-6.2-astra", "copilot")
     assert sec.default_model == "sonnet"
     assert sec.timeout == 600.0
     assert sec.writes is False

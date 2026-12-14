@@ -103,42 +103,25 @@ apply to ordinary turns. Filesystem and network fields record intent for runtime
 network settings, while an empty list represents offline operation. The runner does
 not enforce these fields at the OS level yet.
 
-#### Scheduled access to BLAST_HOME
+#### Isolated Codex Reviewer
 
-The runner reads an optional `$BLAST_HOME/sandbox.json` before each scheduled launch.
-It applies across projects. A role rule replaces the default, including on comment
-turns. The comment policy still limits CLI operations. Manual CLI calls and the
-separate Buddy process do not use this runner configuration.
+The runner picks each scheduled run's isolation from its effective model. There
+is no configuration file. A `$BLAST_HOME/sandbox.json` left from an earlier
+version is ignored.
 
-**Only trusted runs and isolated Codex Reviewers can start** (see the gateway
-pilot below). The following example would block the explorer.
+| Model | Run |
+| --- | --- |
+| `codex-srt:<model>` | isolated by SRT (Reviewer items only) |
+| anything else | trusted: Blast adds no restriction on direct home access |
 
-```json
-{
-  "blast_home": {
-    "default": "trusted",
-    "roles": {
-      "reviewer": "isolated",
-      "explorer": {"mode": "standard", "read": ["board", "refs"], "write": ["scratch"]}
-    }
-  }
-}
-```
+Existing OS and runtime restrictions still apply to trusted runs. Project
+settings offer the Reviewer `codex-srt:gpt-6.2-sol` and
+`codex-srt:gpt-6.2-astra`. An isolated run has no direct home access. Only the
+gateway handles its board requests. Manual CLI calls and the separate Buddy
+process are not affected.
 
-- A missing file keeps the legacy `trusted` mode. Blast adds no restriction on direct
-  home access. Existing OS and runtime restrictions still apply. A trusted process
-  may be able to change the policy file itself.
-- `standard` alone uses the grants shown for explorer. Each array can be empty.
-  Reads can include the current task's `board`, `refs` and `settings`. Opting into
-  `memory` exposes the global memory files across projects. Only `scratch` can be
-  writable. Its directory is also readable.
-- `isolated` grants no direct home access. Only the gateway should handle board requests.
-
-The runner records relative paths under `sandbox_policy.blast_home`. The home root
-is `.`. A standard scratch path is `runs/<project>/<task>/<run-id>`, distinct from
-the existing Codex session directory. Unsupported modes and invalid configurations
-produce a failed start with no child process. The finish event explains the error.
-To restore legacy launches, set the default to `trusted` and remove role overrides.
+The runner records relative paths under `sandbox_policy.blast_home`. The home
+root is `.`, and an isolated run records empty grants.
 
 #### Run gateway pilot
 
@@ -164,18 +147,19 @@ a client's text as a command or a host file argument. Successful ref accesses
 contribute to the same run context as local CLI reads.
 
 The gateway does not support show, ask, yield, memory or director operations.
-On macOS with SRT, the runner accepts `standard` and `isolated` for fresh Codex
-Reviewer items with a read-only workspace. It rejects comments, continuations
-and unsupported roles or runtimes without falling back to trusted execution.
+On macOS with SRT, the runner starts an isolated run only for a fresh Codex
+Reviewer item with a read-only workspace. It rejects comments, continuations
+and unsupported roles without falling back to trusted execution. The failed
+start has no child process, and its finish event explains the error.
 
 The [launcher](../../blast/agents/isolation.py) requires an explicit model
-(`codex:<model>`) and a ChatGPT login in the host's Codex `auth.json`. It refuses
+(`codex-srt:<model>`) and a ChatGPT login in the host's Codex `auth.json`. It refuses
 to start when the repository, its git directories or a runtime directory overlaps
 BLAST_HOME, holds the login or holds the user's home.
 
 - **Files:** everything is unreadable except system paths, the Python and Codex
-  installs, the blast package, the repository with its git directories, the
-  BLAST_HOME grants and a temporary scratch under `/tmp/blast-review-*`. Only the
+  installs, the blast package, the repository with its git directories and a
+  temporary scratch under `/tmp/blast-review-*`. Only the
   scratch is writable. It holds HOME and an empty CODEX_HOME with no login link.
 - **Environment:** built from nothing. Host variables and the project's `env` are
   not inherited.
@@ -184,8 +168,7 @@ BLAST_HOME, holds the login or holds the user's home.
 - **Probe:** the same SRT invocation checks these limits before starting Codex.
   A failed check ends the run.
 
-The run records the scratch path, `blast-auth.test` as the only destination and
-its BLAST_HOME read grants.
+The run records the scratch path and `blast-auth.test` as the only destination.
 
 SRT always allows the macOS security services, which hand out Keychain items,
 and has no option to deny them. The launcher therefore builds the profile with
