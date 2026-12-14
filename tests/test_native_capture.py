@@ -361,3 +361,17 @@ def test_default_pipeline_does_not_gate_native_turns():
     default = Pipeline(None, None, None, None)
     assert not default.wants(turn) and not default.wants(codex(CODEX).turns()[0])
     assert Pipeline(None, None, None, None, extractors=("native",)).wants(turn)
+
+
+def test_claude_partial_events_give_the_final_output_count():
+    def partial(kind, **data):
+        return {"type": "stream_event", "session_id": "s-1", "parent_tool_use_id": None,
+                "event": {"type": kind, **data}}
+
+    counts = {"input_tokens": 10, "output_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    adapter = stream([partial("message_start", message={"id": "m1", "model": "claude-synthetic", "usage": counts}),
+                      reply("u1", "m1", say("hi"), output=1),
+                      partial("message_delta", delta={"stop_reason": "end_turn"}, usage={"output_tokens": 20}),
+                      reply("u2", "m1", say("again"), output=1)])
+    (used,) = adapter.usage()
+    assert (used["input_tokens"], used["output_tokens"], used["estimated"]) == (10, 20, False)

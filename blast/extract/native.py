@@ -8,8 +8,8 @@ proxy (docs/design/agent-runtime.md, "Process and event contracts").
 An adapter is fed one line (or record) at a time and keeps only redacted, clipped text. ``turns()``
 returns the turns so far, ``usage()`` the usage records. Identity (run, project, cwd, task, item) is
 the host's (``Identity``); nothing the agent writes can change it. Feeding the same input to a new
-adapter gives the same ``turn_id``s. Nothing here publishes on its own and no caller is switched to it
-by default: the pipeline gates ``extractor="native"`` only when told to.
+adapter gives the same ``turn_id``s. Nothing here publishes on its own. The runner uses it only with
+``BLAST_CAPTURE=native`` (``blast.agents.collect``).
 """
 from __future__ import annotations
 
@@ -123,7 +123,8 @@ class _Adapter:
 
     def _open(self, key: str, user: str, *, anchor: str = "", parent_task: bool = False, start: int = 0) -> _Turn:
         self._ordinal[key] += 1
-        anchor = anchor or f"{self.identity.run_id}|{key}|{self._ordinal[key]}"
+        # run ids repeat across projects
+        anchor = anchor or f"{self.identity.project}|{self.identity.run_id}|{key}|{self._ordinal[key]}"
         digest = hashlib.sha1(f"{self.identity.agent}|{anchor}".encode("utf-8", "replace")).hexdigest()[:12]
         turn = _Turn(turn_id=f"n_{digest}", key=key, user=user, parent_task=parent_task, start=start)
         self._turns.append(turn)
@@ -184,7 +185,9 @@ class _Adapter:
     def _observe(self, event_id: str, model: Optional[str], counts: Dict[str, Optional[int]],
                  estimated: bool, at: Optional[float] = None, **extra: Any) -> None:
         old = self._usage.get(event_id, {})
-        merged = {k: counts.get(k) if counts.get(k) is not None else old.get(k) for k in TOKEN_FIELDS}
+        estimated = estimated and old.get("estimated", True)
+        # a reply's counts only grow: a repeat of its starting count must not undo the final one
+        merged = {k: max((v for v in (counts.get(k), old.get(k)) if v is not None), default=None) for k in TOKEN_FIELDS}
         self._usage[event_id] = {
             "event_id": event_id, "project": self.identity.project, "run_id": self.identity.run_id, "session_id": self.session_id,
             "model": model or old.get("model"), "at": old.get("at") or (self.clock() if at is None else at), **merged, **extra,
@@ -296,16 +299,37 @@ class _ClaudeMessages(_Adapter):
 
 class ClaudeStream(_ClaudeMessages):
     """``claude -p --output-format stream-json --verbose``. The stream does not carry the prompt, so the
-    host passes the one it started the run with."""
+    host passes the one it started the run with. An ``assistant`` event has the output count its reply
+    started with; ``--include-partial-messages`` adds the ``stream_event``s that report the final one."""
 
     def __init__(self, identity: Identity, *, prompt: str = "", **kw: Any) -> None:
         super().__init__(identity, **kw)
         self.prompt = _text(prompt, USER_CHARS)
+        self._replying: Dict[str, str] = {}  # parent tool id -> the reply its partial events belong to
+
+    def _partial(self, event: Dict[str, Any]) -> None:
+        raw, parent = event["event"], _id(event.get("parent_tool_use_id"))
+        if raw.get("type") == "message_start":
+            message_id = self._replying[parent] = _id(raw["message"].get("id"))
+            model, usage, final = _text(raw["message"].get("model"), 80) or None, raw["message"].get("usage"), False
+        elif raw.get("type") == "message_delta":
+            message_id, model, usage = self._replying.get(parent, ""), None, raw.get("usage")
+            final = bool(raw["delta"].get("stop_reason"))
+        else:
+            return
+        if message_id and isinstance(usage, dict):
+            old = self._usage.get(message_id)
+            self._observe(message_id, model, {k: _count(usage.get(k)) for k in TOKEN_FIELDS},
+                          estimated=not final and (old is None or old["estimated"]))
 
     def _record(self, event: Dict[str, Any], start: int) -> None:
         kind = event.get("type")
+        if kind == "stream_event":
+            self.session_id = _id(event.get("session_id")) or self.session_id
+            self._partial(event)
+            return
         if kind not in ("system", "user", "assistant", "result"):
-            return  # partial-message and other events add nothing to a turn
+            return  # other events add nothing to a turn
         self.session_id = _id(event.get("session_id")) or self.session_id
         at = self.clock()
         if MAIN not in self._current:

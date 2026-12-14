@@ -118,8 +118,11 @@ class Pipeline:
 
     def wants(self, data: Dict[str, Any]) -> bool:
         """Whether the gate reads this turn. Claude Code is the only agent with text-stream turns, so with
-        ``textstream`` selected another agent's turns (Codex) still come from the old extractor."""
+        ``textstream`` selected another agent's turns (Codex) still come from the old extractor. A turn the
+        runner collected natively is always read: its run had no proxy, so no other copy exists."""
         ext = data.get("extractor", "turns")
+        if ext == "native" and data.get("collector") == "runner":  # the run's only copy: no proxy captured it
+            return True
         return ext in self.extractors or (ext == "turns" and "textstream" in self.extractors
                                           and data.get("agent") not in (None, "claude"))
 

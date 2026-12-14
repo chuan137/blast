@@ -93,6 +93,8 @@ def collect(hook: Mapping[str, Any], *, bus: Bus, state_dir: Path, project: str 
     env = os.environ if env is None else env
     if str(env.get(NO_CAPTURE_ENV, "")).strip().lower() in ("1", "true", "yes"):
         return 0
+    if env.get("BLAST_COLLECTED"):  # a scheduled run the runner collects itself (blast.agents.collect)
+        return 0
     sid, path = _id(hook.get("session_id")), hook.get("transcript_path")
     if not sid or ":" in sid or not isinstance(path, str):
         return 0

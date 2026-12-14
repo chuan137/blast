@@ -36,7 +36,9 @@ from ..core.items import COMMENT, ItemRejected, start_sources
 from ..core.sandbox import SandboxPolicy
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
-from . import gitsnap, procio, progress, proxycost
+from . import collect, gitsnap, procio, progress, proxycost
+from . import usage as ledger
+from ..extract.native import Identity
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session
 from .runtimes import ClaudeRuntime, EventDecoder, runtime_for
@@ -82,6 +84,7 @@ class RunContext:
     run_id: Optional[str] = None  # this run's AGENT_STARTED id (``BLAST_RUN_ID``)
     skill_dirs: Tuple[str, ...] = ()  # the role's skill directories (``RoleDef.skill_dirs``)
     scratch: Optional[Path] = None
+    collect: Optional[collect.Plan] = None  # set at spawn: the run is collected natively
 
 
 @dataclass(frozen=True)
@@ -219,13 +222,14 @@ def kill_group(proc: subprocess.Popen, sig: int = signal.SIGKILL) -> None:
 def _wait(proc: subprocess.Popen, timeout: float,
           parse: Optional[Callable[[Optional[str], Optional[str], Optional[int]], Dict[str, Any]]] = None,
           *, decoder: Optional[EventDecoder] = None, collect: Optional[Callable[[str], None]] = None,
+          lost: Optional[Callable[[], None]] = None,
           ) -> Tuple[Dict[str, Any], bool]:
     """Return (structured result, timed_out), always terminating and reaping the group.
     ``parse`` turns (stdout, stderr, returncode) into the result dict (the runtime's
     ``parse_result``; default: Claude's). A ``decoder`` (the runtime's, for one that streams events)
     reads stdout line by line instead and builds that dict itself; after a timeout it keeps what it
     had seen. ``collect`` gets every stdout line off the reading thread (``procio.LineSink``) and is
-    no longer running when this returns."""
+    no longer running when this returns; ``lost`` is called if a line never reached it or made it raise."""
     sink = procio.LineSink(collect) if collect else None
     consumers = [c for c in (decoder.feed if decoder else None, sink.offer if sink else None) if c]
 
@@ -242,6 +246,8 @@ def _wait(proc: subprocess.Popen, timeout: float,
         _reap(proc)
         if sink:
             sink.close()
+            if lost and (sink.dropped or sink.failed):
+                lost()
     if timed_out:
         return {**(decoder.observed() if decoder else {}),
                 "is_error": True, "subtype": "timeout", "result": ""}, True
@@ -261,8 +267,7 @@ def _reap(proc: subprocess.Popen) -> None:
                 stream.close()
 
 
-# Set to 1 (or true/yes) to run scheduled agents without the capture proxy (no LTM extraction).
-NO_CAPTURE_ENV = "BLAST_NO_CAPTURE"
+NO_CAPTURE_ENV = collect.NO_CAPTURE_ENV
 
 
 def captured(cmd: List[str], env: Mapping[str, str]) -> List[str]:
@@ -273,12 +278,12 @@ def captured(cmd: List[str], env: Mapping[str, str]) -> List[str]:
     claude's stdout (the JSON result the runner reads) and exit code, writes only to stderr, and
     publishes to the bus of the child's BLAST_HOME (or its BLAST_BUS_URL). Each run gets its own
     capture session id; the extractor records claude's session id beside it. Other commands (test
-    fakes, codex) and ``BLAST_NO_CAPTURE=1`` run as given."""
+    fakes, codex), ``BLAST_NO_CAPTURE=1`` and ``BLAST_CAPTURE=native|off`` run as given."""
     if not cmd or Path(cmd[0]).name != "claude":
         return list(cmd)
     if shutil.which(cmd[0], path=env.get("PATH")) is None:
         return list(cmd)  # no claude to run: spawning it unwrapped fails at once (SpawnFailed), as it should
-    if str(env.get(NO_CAPTURE_ENV, "")).strip().lower() in ("1", "true", "yes"):
+    if collect.mode(env) != collect.PROXY:
         return list(cmd)
     return [sys.executable, "-m", "blast.cli", "wrap", "--", *cmd]
 
@@ -315,17 +320,30 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
            cmd: Optional[List[str]] = None, isolated=None) -> subprocess.Popen:
     """Start the run's process: in its runtime's cwd (Codex: the scratch run dir) with the
     environment the runtime needs (Codex: its own CODEX_HOME), stdin closed. An isolated run takes
-    neither the role's environment nor the runtime's: ``isolation`` builds all of it."""
+    neither the role's environment nor the runtime's: ``isolation`` builds all of it. The capture is
+    chosen from the role's (host) environment either way; a natively collected run gets ``ctx.collect``."""
     try:
         rt = runtime_for(ctx.model or spec.model)
+        ctx.collect = None
+        host = spec.env(ctx)
+        chosen = collect.mode(host)
+        built = spec.command(ctx) if cmd is None else cmd
+        streaming = rt.streaming(built) if chosen == collect.NATIVE else None
         if isolated:
-            command, env = isolation.wrap(ctx, isolated, spec.command(ctx) if cmd is None else cmd)
+            command, env = isolation.wrap(ctx, isolated, built if streaming is None else streaming)
         else:
-            env = rt.prepare_env(ctx, spec.env(ctx))
+            env = rt.prepare_env(ctx, host)
+            env.pop(collect.COLLECTED_ENV, None)
             if ctx.run_id:  # binds the process's board writes to this run (BlastEngine._check_run)
                 env[RUN_ID_ENV] = ctx.run_id
-            built = spec.command(ctx) if cmd is None else cmd
-            command = captured(built, env) if rt.wraps_capture else built
+            if streaming is not None:
+                env[collect.COLLECTED_ENV] = collect.COLLECTOR
+                command = streaming
+            else:
+                command = captured(built, env) if rt.wraps_capture else built
+        if streaming is not None and ctx.run_id:
+            ctx.collect = collect.Plan(prompt=rt.prompt_of(built) or "", turns=not isolated,
+                                       bus_url=host.get(collect.BUS_URL_ENV))
         return popen(command, cwd=rt.spawn_cwd(ctx), env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     except Exception as e:
@@ -590,6 +608,7 @@ def _execute(
     key = (project, task, started["id"])
     sidecar = None
     stopped: Optional[str] = None
+    collector: Optional[collect.Collector] = None
     log.info("run %s: started pid=%s", started["id"], started.get("pid"),
              extra={"role": _who(spec.name, started.get("model")), "topic": f"{project}:{task}"})
     try:
@@ -605,8 +624,12 @@ def _execute(
                                            offset=progress_offset).start()
             except Exception:
                 log.exception("run %s: progress sidecar not started", started["id"])
+        collector = _collector(eng, ctx, rt)
         try:
-            res, timed_out = _wait(proc, spec.timeout, rt.parse_result, decoder=rt.decoder())
+            res, timed_out = _wait(proc, spec.timeout, rt.parse_result,
+                                   decoder=rt.decoder(streaming=ctx.collect is not None),
+                                   collect=collector.feed if collector else None,
+                                   lost=collector.lost if collector else None)
         except BaseException as e:
             _stop_sidecar(sidecar)
             log.exception("run %s: waiting failed", started["id"])
@@ -617,6 +640,8 @@ def _execute(
             raise
     finally:
         _stop_sidecar(sidecar)
+        if collector is not None:  # also after a timeout, a kill or a failed wait: flush what was seen
+            collector.close()
         if live is not None:
             stopped = live.stopped(key)
             live.discard(key)
@@ -647,13 +672,15 @@ def _execute(
             prior = _prior_session_usage(eng, task, sid)
             if prior and _thread_grew(prior, usage):
                 usage = {k: max(0, v - prior.get(k, 0)) for k, v in usage.items()}
-    if rt.recovers_usage and cost is None and not usage:  # killed before Claude Code printed its result: ask the capture proxy
-        recovered = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
+    if rt.recovers_usage and cost is None and not usage:  # killed before Claude Code printed its result: ask what was captured
+        recovered = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time(),
+                                      project=project, run_id=started["id"])
         if recovered:
             cost, usage, models = recovered["cost_usd"], recovered["usage"], recovered["models"]
     proxy_usage = None
     if rt.recovers_usage and recovered is None and usage:  # the result may undercount what the session spent
-        seen = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
+        seen = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time(),
+                                      project=project, run_id=started["id"])
         proxy_usage = proxycost.fuller_usage(usage, seen)
         if proxy_usage:
             usage = proxy_usage
@@ -686,7 +713,7 @@ def _execute(
                                     **({"billing_error": True} if billing else {}),
                                     **(estimate or {}),
                                     **(proxycost.recovered_fields(recovered) if recovered else {}),
-                                    **({"usage_from": "proxy", "api_calls": seen["calls"]} if proxy_usage else {}),
+                                    **({"usage_from": seen["source"], "api_calls": seen["calls"]} if proxy_usage else {}),
                                     **({"git": git} if git else {})})
     if outcome == "ok" and is_comment(ctx.work) and ctx.item:
         _write_comment_reply(eng, task, ctx.item, started["id"], result_text, spec.name)
@@ -697,6 +724,32 @@ def _execute(
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
             "usage": usage, "models": models, "result": res.get("result"),
             "billing_error": billing}
+
+
+def _collector(eng: BlastEngine, ctx: RunContext, rt: Any) -> Optional[collect.Collector]:
+    """The native collector of this run, or None; a failure to set it up never touches the run."""
+    if ctx.collect is None:
+        return None
+    try:
+        identity = Identity(run_id=ctx.run_id, agent=rt.name, project=ctx.project, cwd=ctx.cwd, task=ctx.task,
+                            item=ctx.item)
+        baseline = _codex_baseline(eng, ctx.task, ctx.session_id) if rt.cumulative_usage and ctx.resume else None
+        return collect.Collector(Path(eng.root), identity, ctx.collect, resumed=ctx.resume, baseline=baseline)
+    except Exception:
+        log.exception("run %s: native collector not started", ctx.run_id)
+        return None
+
+
+def _codex_baseline(eng: BlastEngine, task: str, sid: str) -> Optional[Dict[str, int]]:
+    """The thread's total before this run, in Codex's own counts: the larger of what the board and the
+    usage records last saw (either can lag: a run may have been collected by only one of them)."""
+    board = _prior_session_usage(eng, task, sid)
+    totals = [{"input_tokens": board.get("in", 0) + board.get("cache_read", 0),
+               "cached_input_tokens": board.get("cache_read", 0),
+               "output_tokens": board.get("out", 0)}] if board else []
+    seen = ledger.last_total(Path(eng.root), sid)
+    totals += [seen] if seen else []
+    return max(totals, key=lambda t: t.get("input_tokens", 0) + t.get("output_tokens", 0), default=None)
 
 
 def _stop_sidecar(sidecar: Any) -> None:

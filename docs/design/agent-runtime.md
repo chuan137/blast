@@ -82,9 +82,18 @@ where native-only records of the same model share their window, the larger side
 counts and the usage is marked estimated. Native records are also found by
 `project` and `run_id`, so the adapter's `Identity.run_id` must be the run's
 AGENT_STARTED id (`BLAST_RUN_ID`): a new Codex run has no thread id at its start.
-Cost recovery for live, killed and orphaned runs reads through it. The runner
-does not publish native records yet: the integration step calls
-`usage.publish`, and passes `usage.last_total` as the Codex `baseline`.
+Cost recovery for live, killed and orphaned runs reads through it.
+
+### Runner wiring
+
+[collect.py](../../blast/agents/collect.py) picks a run's capture from
+`BLAST_CAPTURE`: `proxy` (default, unchanged behaviour), `native` or `off`.
+The sandbox mode is chosen separately. In `native` the runner streams the
+process's events, publishes usage as observed and the turns once at the end,
+marked `collector: "runner"`, which the pipeline always reads. An isolated run
+publishes usage only. There is no shadow mode: a run has one capture. Parity
+with proxy capture on real sessions is not yet measured, so the default stays
+`proxy`.
 
 ## Restricted Reviewer contract
 

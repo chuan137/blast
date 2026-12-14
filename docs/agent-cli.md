@@ -252,6 +252,22 @@ Agents the scheduler starts (planner, explorer, implementer, reviewer, comment t
 `blast wrap` too, so their turns reach the same pipeline. Set `BLAST_NO_CAPTURE=1` in the server's
 environment to run them unwrapped.
 
+`BLAST_CAPTURE` in the server's (or the project's) environment picks how scheduled runs are
+captured. It does not change their sandbox mode (`sandbox.json`).
+
+| Value | Claude Code | Codex |
+|---|---|---|
+| `proxy` (default) | runs under `blast wrap` | no turns are captured |
+| `native` | no proxy; the runner reads the run's own event stream | the same |
+| `off` (or `BLAST_NO_CAPTURE=1`) | not captured | no turns are captured |
+
+A `native` run publishes usage while it runs and its turns when it ends. The pipeline reads those
+turns. An isolated run publishes usage only: nothing is learned from it. To roll back, unset
+`BLAST_CAPTURE`; records already written stay readable.
+
+`native` has been tested against local fake model APIs only. Its turns have not been compared with
+proxy capture on real sessions. If the server dies during a run, that run's turns are lost.
+
 ### Capture without the proxy (opt-in)
 
 An interactive Claude Code session can be captured from its transcript instead.

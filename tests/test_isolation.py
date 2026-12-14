@@ -21,6 +21,7 @@ from blast.agents.auth_gateway import run_auth_gateway
 from blast.agents.roles import role_env
 from blast.agents.runner import RoleSpec, RunAssignment
 from blast.agents.runs import last_session
+from blast.bus import LocalBus
 from blast.core.items import Item
 from blast.core.projects import add_root
 
@@ -272,11 +273,14 @@ class Turns:
 
 @needs_srt
 @pytest.mark.skipif(not os.environ.get("BLAST_TEST_CODEX"), reason="set BLAST_TEST_CODEX to codex")
-def test_srt_codex_chooses_tools_and_reports(tmp_path, monkeypatch, provider, caplog):  # noqa: F811
-    """A real Codex inside the real sandbox reads a ref, is refused the login and files one REPORT."""
+@pytest.mark.parametrize("capture", ["proxy", "native"])
+def test_srt_codex_chooses_tools_and_reports(tmp_path, monkeypatch, provider, caplog, capture):  # noqa: F811
+    """A real Codex inside the real sandbox reads a ref, is refused the login and files one REPORT,
+    whichever capture is chosen: native adds usage records and never learning turns."""
     real_codex = Path(os.environ["BLAST_TEST_CODEX"]).resolve()
     review = Review(tmp_path, monkeypatch)
     real(review, monkeypatch, provider)
+    monkeypatch.setenv("BLAST_CAPTURE", capture)
     monkeypatch.setenv("PATH", str(real_codex.parent) + os.pathsep + os.environ["PATH"])
     (review.bin / "codex").unlink()
     provider.events = Turns(provider, [
@@ -298,5 +302,8 @@ def test_srt_codex_chooses_tools_and_reports(tmp_path, monkeypatch, provider, ca
     assert "Operation not permitted" in bodies[2] and "host-token-1" not in bodies[2]
     entries = review.entries
     assert [e["action"] for e in entries if e["action"] in ("REPORT", "BLOCKED")] == ["REPORT"]
-    logged = caplog.text + json.dumps(entries)
+    captured = LocalBus(review.home).read("extract")[0]
+    assert {e.type for e in captured} == ({"usage.observed"} if capture == "native" else set())
+    assert all(e.data["run_id"] == result["started"] for e in captured)
+    logged = caplog.text + json.dumps(entries) + json.dumps([e.data for e in captured])
     assert "host-token-1" not in logged and "synthetic-refresh" not in logged

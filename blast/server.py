@@ -1326,7 +1326,8 @@ def read_only_rows(args: argparse.Namespace) -> List[Dict[str, Any]]:
         row("server.buddy_gate", "buddy gate engine", args.buddy_gate, "flag"),
         row("server.no_implementer", "implementer off (--no-implementer)", bool(args.no_implementer), "flag"),
     ]
-    for name in ("BLAST_HOME", "BLAST_FLOWS", "BLAST_BUS_URL", "BLAST_NO_CAPTURE", "BLAST_LLM_BASE_URL"):
+    for name in ("BLAST_HOME", "BLAST_FLOWS", "BLAST_BUS_URL", "BLAST_NO_CAPTURE", "BLAST_CAPTURE",
+                 "BLAST_LLM_BASE_URL"):
         rows.append(row(f"env.{name}", name, env(name), "env", "set in the environment of the server"))
     return rows
 

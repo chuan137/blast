@@ -21,7 +21,8 @@ Capture is three separate capabilities: ``wraps_capture`` (the command runs unde
 ``transcript_progress`` (the progress sidecar can read its transcript) and ``recovers_usage`` (the
 capture proxy can restore or correct its usage). ``decoder()`` is the fourth choice: an
 ``EventDecoder`` for a runtime whose stdout is a stream of JSON events, None for one whose result is
-parsed from the finished output.
+parsed from the finished output. ``streaming(cmd)`` is the command that native collection
+(``blast.agents.collect``) can read line by line, None for a runtime or command it cannot.
 """
 from __future__ import annotations
 
@@ -158,8 +159,17 @@ class ClaudeRuntime:
         return cmd
 
     @staticmethod
-    def decoder() -> Optional["EventDecoder"]:
-        return None  # ``--output-format json``: one object at the end
+    def streaming(cmd: List[str]) -> Optional[List[str]]:
+        """``cmd`` with its events streamed, for native collection; None when it asks for no JSON."""
+        for i, arg in enumerate(cmd[:-1]):
+            if arg == "--output-format" and cmd[i + 1] == "json":
+                return [*cmd[:i + 1], "stream-json", "--verbose",
+                        "--include-partial-messages", *cmd[i + 2:]]
+        return None
+
+    @staticmethod
+    def decoder(streaming: bool = False) -> Optional["EventDecoder"]:
+        return ClaudeDecoder() if streaming else None  # ``--output-format json``: one object at the end
 
     @staticmethod
     def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
@@ -177,6 +187,30 @@ class ClaudeRuntime:
             pass
         return {"is_error": True, "subtype": f"exit_{returncode}",
                 "result": (stderr or stdout or "")[-2000:]}
+
+
+class ClaudeDecoder(EventDecoder):
+    """``claude -p --output-format stream-json``: the last ``result`` event is what ``json`` would have
+    printed. An interrupted run keeps its session id; its usage comes from the usage records."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sid: Optional[str] = None
+        self.final: Optional[Dict[str, Any]] = None
+
+    def event(self, ev: Dict[str, Any]) -> None:
+        if isinstance(ev.get("session_id"), str) and ev["session_id"]:
+            self.sid = ev["session_id"]
+        if ev.get("type") == "result":
+            self.final = ev
+
+    def observed(self) -> Dict[str, Any]:
+        return {"session_id": self.sid} if self.sid else {}
+
+    def result(self, stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
+        if self.final is not None:
+            return ClaudeRuntime.parse_result(json.dumps(self.final), stderr, returncode)
+        return {**self.observed(), **ClaudeRuntime.parse_result("", stderr or stdout, returncode)}
 
 
 CLAUDE = ClaudeRuntime()
@@ -378,7 +412,11 @@ class CodexRuntime:
         return cmd[-1] if len(cmd) > 2 and cmd[1] == "exec" else None
 
     @staticmethod
-    def decoder() -> "EventDecoder":
+    def streaming(cmd: List[str]) -> Optional[List[str]]:
+        return list(cmd) if "--json" in cmd else None  # always a stream
+
+    @staticmethod
+    def decoder(streaming: bool = False) -> "EventDecoder":
         return CodexDecoder()
 
     @staticmethod
@@ -528,7 +566,11 @@ class CopilotRuntime:
         return cmd
 
     @staticmethod
-    def decoder() -> "EventDecoder":
+    def streaming(cmd: List[str]) -> Optional[List[str]]:
+        return None  # no native adapter
+
+    @staticmethod
+    def decoder(streaming: bool = False) -> "EventDecoder":
         return CopilotDecoder()
 
     @staticmethod
