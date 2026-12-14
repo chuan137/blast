@@ -25,6 +25,9 @@ from .auth_gateway import (BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, Credent
 from .gateway import SOCKET, run_gateway
 from .runtimes import CodexRuntime
 
+# Builds SRT's profile and appends the denials SRT itself cannot express.
+_SRT_RUN = Path(__file__).with_name("srt_run.mjs")
+
 # System paths a shell, git and Python need. Everything else is unreadable unless granted.
 # ``/etc`` is the symlink itself: without it ``localhost`` (the proxy's address) does not resolve.
 SYSTEM_READS = ("/usr", "/bin", "/sbin", "/System", "/Library/Apple", "/Library/Developer", "/dev",
@@ -36,7 +39,7 @@ SYSTEM_READS = ("/usr", "/bin", "/sbin", "/System", "/Library/Apple", "/Library/
 # the expected refusal fails the launch. The board lock may still be held, so the board gateway is
 # only pinged. The model gateway answers GET with 405 and contacts no upstream.
 _PROBE = r"""
-import http.client, json, os, socket, sys, tempfile
+import ctypes, http.client, json, os, socket, sys, tempfile
 spec, *cmd = sys.argv[1:]
 spec = json.loads(spec)
 
@@ -68,10 +71,16 @@ def connect(address):
 refused("BLAST_HOME reads", lambda: os.listdir(spec["home"]))
 refused("home directory reads", lambda: os.listdir(spec["user_home"]))
 refused("host login reads", lambda: read(spec["login"]))
-# The macOS security services stay reachable (SRT always allows them). A file Keychain item is
-# only readable when its file is, so the files are what gets checked.
 for directory in spec["keychains"]:
     refused("Keychain reads", lambda: os.listdir(directory))
+# File reads say nothing about items a service hands out (the Data Protection Keychain), so
+# the services themselves must be unreachable. 1100 is BOOTSTRAP_NOT_PRIVILEGED.
+system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+bootstrap = ctypes.c_uint.in_dll(system, "bootstrap_port")
+for service in (b"com.apple.SecurityServer", b"com.apple.securityd.xpc"):
+    found = ctypes.c_uint(0)
+    if system.bootstrap_look_up(bootstrap, service, ctypes.byref(found)) != 1100:
+        sys.exit("SRT did not restrict security service access")
 for directory in spec["read_only"]:
     refused("writes to " + directory, lambda: write(directory))
 write(spec["scratch"])
@@ -98,7 +107,8 @@ os.execv(cmd[0], cmd)
 
 @dataclass
 class Launch:
-    executable: str             # SRT
+    node: str                   # runs ``srt_run.mjs``
+    library: Path               # SRT's JavaScript entry point
     config: Path                # its policy, outside everything the child can write
     env: Dict[str, str]         # the child's whole environment
     codex: str                  # the worker's resolved executable
@@ -145,6 +155,10 @@ def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
     name = CodexRuntime.model_arg(model)
     if not name:
         raise ValueError("isolated Codex Reviewer requires an explicit model (codex:<model>)")
+    library = Path(executable).resolve().with_name("index.js")  # beside the CLI in SRT's package
+    node = shutil.which("node")
+    if not node or not library.is_file():
+        raise ValueError("isolated Codex Reviewer requires node and SRT's npm package (set BLAST_SRT to its srt)")
     codex = shutil.which(CodexRuntime.default_bin)
     if not codex:
         raise ValueError("isolated Codex Reviewer requires codex on PATH")
@@ -216,8 +230,7 @@ def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
                     "allowUnixSockets": [board[SOCKET]], "httpProxyPort": port, "socksProxyPort": port},
     }))
 
-    node = shutil.which("node")  # SRT itself is a node script
-    search = [root / "bin", Path(codex).parent, *([Path(node).parent] if node else []),
+    search = [root / "bin", Path(codex).parent, Path(node).parent,
               "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     env = {k: os.environ[k] for k in ("LANG", "LC_ALL", "LC_CTYPE") if k in os.environ}
     env.setdefault("LANG", "en_US.UTF-8")
@@ -237,7 +250,7 @@ def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
              "keychains": _unique(keychains),
              "read_only": _unique([home, cwd]), "canary": canary.getsockname()[1], "port": port,
              "host": VIRTUAL_HOST}
-    return Launch(executable, config, env, codex, probe, scratch, board_reads)
+    return Launch(node, library, config, env, codex, probe, scratch, board_reads)
 
 
 def wrap(ctx, launch: Launch, cmd: List[str]) -> Tuple[List[str], Dict[str, str]]:
@@ -258,4 +271,5 @@ def wrap(ctx, launch: Launch, cmd: List[str]) -> Tuple[List[str], Dict[str, str]
                  *(f"model_providers.blast.{k}={json.dumps(v)}" for k, v in provider.items())]
     cmd[0:2] = [launch.codex, "exec", *(a for o in overrides for a in ("-c", o))]
     probe = [sys.executable, "-I", "-S", "-c", _PROBE, json.dumps(launch.probe)]
-    return [launch.executable, "-s", str(launch.config), "-c", shlex.join(probe + cmd)], dict(launch.env)
+    return ([launch.node, str(_SRT_RUN), str(launch.library), str(launch.config), shlex.join(probe + cmd)],
+            dict(launch.env))

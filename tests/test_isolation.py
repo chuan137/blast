@@ -76,11 +76,17 @@ class Review:
 
 
 def unsandboxed_srt(tmp_path, monkeypatch):
-    """An ``srt`` that enforces nothing: it only runs the command."""
-    path = tmp_path / "bin" / "fake-srt"
-    path.write_text('#!/bin/sh\nexec /bin/sh -c "$4"\n')
-    path.chmod(0o700)
-    monkeypatch.setenv("BLAST_SRT", str(path))
+    """An SRT package that enforces nothing: its profile is a no-op before the command."""
+    package = tmp_path / "bin" / "fake-srt"
+    package.mkdir()
+    (package / "package.json").write_text('{"type": "module"}')
+    (package / "index.js").write_text(
+        "export const SandboxManager = { initialize: async () => {},\n"
+        "  wrapWithSandbox: async (command) => `: '(version 1)' /bin/sh -c x\\n${command}` }\n")
+    cli = package / "cli.js"
+    cli.write_text("#!/usr/bin/env node\n")
+    cli.chmod(0o700)
+    monkeypatch.setenv("BLAST_SRT", str(cli))
 
 
 @darwin
@@ -95,13 +101,23 @@ def test_probe_refuses_an_unenforced_sandbox(tmp_path, monkeypatch):
 
 
 @darwin
+def test_refuses_an_unrecognised_srt_profile(tmp_path, monkeypatch):
+    review = Review(tmp_path, monkeypatch)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    library = review.bin / "fake-srt" / "index.js"
+    library.write_text(library.read_text().replace("(version 1)", "(version 2)"))
+    result = review.run()
+    assert not result["ok"] and "profile not recognised" in result["result"]
+
+
+@darwin
 def test_launch_builds_its_own_environment_and_records_the_policy(tmp_path, monkeypatch):
     review = Review(tmp_path, monkeypatch, "standard")
     unsandboxed_srt(tmp_path, monkeypatch)
     seen = {}
 
     def popen(command, **kw):
-        seen.update(kw, command=command, config=json.loads(Path(command[2]).read_text()),
+        seen.update(kw, command=command, config=json.loads(Path(command[3]).read_text()),
                     codex_home=sorted(os.listdir(kw["env"]["CODEX_HOME"])))
         raise OSError("stop before launch")
 
@@ -181,7 +197,12 @@ def test_srt_reviewer_runner(tmp_path, monkeypatch, provider, mode):  # noqa: F8
     (review.repo / "code.py").write_text("x = 1\n")
     refused = [review.auth, outside, review.home / "sandbox.json"]
     review.codex(f"""
-import io, os, socket, subprocess, urllib.request
+import ctypes, io, os, socket, subprocess, urllib.request
+system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+for service in (b"com.apple.SecurityServer", b"com.apple.securityd.xpc"):
+    found = ctypes.c_uint(0)
+    assert system.bootstrap_look_up(ctypes.c_uint.in_dll(system, "bootstrap_port"), service,
+                                    ctypes.byref(found)) == 1100
 from pathlib import Path
 assert Path.cwd() == Path(os.environ["BLAST_SCRATCH"])
 assert "SYNTHETIC_HOST_SECRET" not in os.environ

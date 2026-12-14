@@ -187,11 +187,13 @@ BLAST_HOME, holds the login or holds the user's home.
 The run records the scratch path, `blast-auth.test` as the only destination and
 its BLAST_HOME read grants.
 
-SRT always allows the macOS security services. A file Keychain item is still only
-readable when its file is, so the probe requires both Keychain directories to be
-unreadable. This was checked on 2026-12-14 with a throwaway keychain and a
-synthetic secret: under SRT the item was returned without the read deny and not
-with it. Data protection Keychain items were not tested.
+SRT always allows the macOS security services, which hand out Keychain items,
+and has no option to deny them. The launcher therefore builds the profile with
+SRT's library ([srt_run.mjs](../../blast/agents/srt_run.mjs), needs `node`) and
+appends a denial for `com.apple.SecurityServer` and `com.apple.securityd.xpc`.
+The probe requires both lookups to be refused and both Keychain directories to be
+unreadable. An unrecognised profile ends the run. This relies on SRT internals
+and has been checked with SRT 0.0.83.
 
 Set `BLAST_TEST_SRT` to the absolute SRT executable path on macOS and run
 `pytest tests/test_isolation.py`. Add `BLAST_TEST_CODEX` to run a real Codex
