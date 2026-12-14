@@ -64,22 +64,27 @@ def _rates(home: Path, model: str, prices: Mapping[str, Mapping[str, float]]) ->
 
 
 def recover(home: Path, session_id: Optional[str], since: float, until: Optional[float] = None,
-            *, model: Optional[str] = None) -> Optional[Dict[str, Any]]:
+            *, model: Optional[str] = None, project: Optional[str] = None,
+            run_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """What ``session_id`` was seen to spend in ``[since, until]`` (epoch seconds), or None when nothing
     was. ``{"usage": {in, cache_write, cache_read, out}, "models": {model: usd}, "calls": n,
     "cost_usd": usd or None, "source": "proxy" | "native" | "proxy+native"}``, plus, when they apply,
     ``usage_estimated``, ``usage_missing`` (token kinds not reported) and ``session_usage`` (the Codex
-    thread total after the window). ``model`` is the run's, for records that name none. ``cost_usd`` is
+    thread total after the window) and ``session_id`` (the thread the run turned out to use, when it is not
+    the one given). ``project`` and ``run_id`` (the AGENT_STARTED id) also find the native records of a run
+    whose thread id was not known at its start. ``model`` is the run's, for records that name none. ``cost_usd`` is
     None when a model has no rate; ``models`` then leaves it out. Never raises: a missing or unreadable
     channel is no recovery."""
-    if not session_id:
+    run = (project, run_id) if project and run_id else None
+    if not session_id and not run:
         return None
     try:
-        records = ledger.session_records(home, session_id)
+        records = ledger.session_records(home, session_id, run)
     except Exception:  # a bad channel must not break finishing a run
         log.exception("proxycost: cannot read the %s channel", ledger.CHANNEL)
         return None
-    records = ledger.once([r for r in records if r["at"] >= since and (until is None or r["at"] <= until)])
+    records, uncertain = ledger.once([r for r in records
+                                      if r["at"] >= since and (until is None or r["at"] <= until)])
     usage = dict.fromkeys(KINDS, 0)
     per_model: Dict[str, Dict[str, int]] = {}
     for r in records:
@@ -104,10 +109,12 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
             total += usd
     missing = ledger.missing(records)
     session_usage = ledger.cumulative(records)
+    threads = {r["session"] for r in records} - {session_id, ""}
     return {"usage": usage, "models": models, "calls": len(records),
             "cost_usd": None if total is None else round(total, 7),
             "source": "+".join(sorted({s for r in records for s in r["sources"]}, reverse=True)),
-            **({"usage_estimated": True} if any(r["estimated"] for r in records) else {}),
+            **({"usage_estimated": True} if uncertain or any(r["estimated"] for r in records) else {}),
+            **({"session_id": threads.pop()} if len(threads) == 1 else {}),
             **({"usage_missing": missing} if missing else {}),
             **({"session_usage": session_usage} if session_usage else {})}
 
@@ -128,11 +135,13 @@ def fuller_usage(usage: Optional[Dict[str, Any]], rec: Optional[Dict[str, Any]])
     return dict(rec["usage"]) if sum(rec["usage"].values()) > mine else None
 
 
-def live(home: Path, run: Dict[str, Any], now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+def live(home: Path, run: Dict[str, Any], now: Optional[float] = None,
+         *, project: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Spend so far of a run still in flight (a ``run_summary``): ``{"calls", "usage", "cost_usd"}`` from
     the records so far, or None."""
     t0 = run.get("started_at")
     if not isinstance(t0, (int, float)):
         return None
-    rec = recover(home, run.get("session_id"), t0, now, model=run.get("model"))
+    rec = recover(home, run.get("session_id"), t0, now, model=run.get("model"),
+                  project=project, run_id=run.get("started"))
     return {"calls": rec["calls"], "usage": rec["usage"], "cost_usd": rec["cost_usd"]} if rec else None

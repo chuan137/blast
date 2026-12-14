@@ -186,7 +186,7 @@ class _Adapter:
         old = self._usage.get(event_id, {})
         merged = {k: counts.get(k) if counts.get(k) is not None else old.get(k) for k in TOKEN_FIELDS}
         self._usage[event_id] = {
-            "event_id": event_id, "run_id": self.identity.run_id, "session_id": self.session_id,
+            "event_id": event_id, "project": self.identity.project, "run_id": self.identity.run_id, "session_id": self.session_id,
             "model": model or old.get("model"), "at": old.get("at") or (self.clock() if at is None else at), **merged, **extra,
             "missing": [k for k in TOKEN_FIELDS if merged[k] is None], "estimated": estimated}
 

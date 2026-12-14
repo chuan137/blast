@@ -214,11 +214,12 @@ def reconcile_runs(board: BlastEngine, task: str, *, now: Optional[float] = None
                  and isinstance(r["started"].get("timestamp"), (int, float))
                  and isinstance(t0, (int, float)) and r["started"]["timestamp"] > t0]
         rec = (proxycost.recover(board.root, sid, t0, min(later) if later else (time.time() if now is None else now),
-                                 model=started.get("model"))
+                                 model=started.get("model"), project=board.project_id, run_id=started["id"])
                if isinstance(t0, (int, float)) else None)
         board.finish_run(
             task, started["id"], "abandoned",
             cost_usd=rec["cost_usd"] if rec else None,
+            session_id=rec.get("session_id") if rec else None,  # the thread a next resume continues
             data={"subtype": "orphaned_run",
                   "result": "Reconciled after the process exited or its timeout expired.",
                   **(proxycost.recovered_fields(rec) if rec else {})},

@@ -77,7 +77,10 @@ keep a capture rollback path until differences are documented and accepted.
 [usage.py](../../blast/agents/usage.py) reads native `usage.observed` and proxy
 `exchange.captured` records of a session and counts each model reply once, by its
 native event id. Proxy records written before `message_id` cannot be matched;
-where native records share their window, only the side with more tokens counts.
+where native-only records of the same model share their window, the larger side
+counts and the usage is marked estimated. Native records are also found by
+`project` and `run_id`, so the adapter's `Identity.run_id` must be the run's
+AGENT_STARTED id (`BLAST_RUN_ID`): a new Codex run has no thread id at its start.
 Cost recovery for live, killed and orphaned runs reads through it. The runner
 does not publish native records yet: the integration step calls
 `usage.publish`, and passes `usage.last_total` as the Codex `baseline`.

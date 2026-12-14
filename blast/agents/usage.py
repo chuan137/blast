@@ -5,6 +5,9 @@ Sources on the ``extract`` channel:
     usage.observed     a native usage record (``blast.extract.native``), written by ``publish``
     exchange.captured  one model call of the capture proxy; records written before ``message_id`` have none
 
+A native record belongs to a session and to the host's run: ``(project, run_id)``, ``run_id`` being the
+AGENT_STARTED id. A new Codex run has no thread id when it starts, so only the run finds its records.
+
 Records are merged when they are read, so publishing the same one again (a replay, a flush after an
 interruption, the transcript of a streamed run) adds nothing. ``at`` of a merged record is its earliest
 observation: a replay never moves usage into a later run's window.
@@ -12,7 +15,7 @@ observation: a replay never moves usage into a later run's window.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from ..bus import Bus, LocalBus
 
@@ -49,6 +52,8 @@ def _record(data: Mapping[str, Any], ts: float, native: bool) -> Optional[Dict[s
             "model": data.get("model"), "tokens": {k: _count(counts.get(src)) for k, src in FIELDS},
             "estimated": native and bool(data.get("estimated")),
             "total": dict(total) if isinstance(total, Mapping) else None,
+            "session": str(data.get("session_id") or ""),
+            "runs": {(str(data.get("project") or ""), str(data["run_id"]))} if native and data.get("run_id") else set(),
             "unbaselined": native and bool(data.get("unbaselined")), "sources": {"native" if native else "proxy"}}
 
 
@@ -63,65 +68,87 @@ def _merge(old: Dict[str, Any], new: Dict[str, Any]) -> None:
     old["estimated"] = old["estimated"] and new["estimated"]
     old["unbaselined"] = old["unbaselined"] and new["unbaselined"]
     old["sources"] |= new["sources"]
+    old["runs"] |= new["runs"]
+
+
+_RAW = ("input_tokens", "cached_input_tokens", "output_tokens")
+
+
+def _raw(total: Mapping[str, Any]) -> Dict[str, int]:
+    return {k: _count(total.get(k)) or 0 for k in _RAW}
 
 
 def _as_tokens(total: Mapping[str, Any]) -> Dict[str, int]:
-    """A Codex cumulative snapshot (input includes cached) in the board's token names."""
-    cached = _count(total.get("cached_input_tokens")) or 0
-    return {"in": max(0, (_count(total.get("input_tokens")) or 0) - cached), "cache_read": cached,
-            "out": _count(total.get("output_tokens")) or 0}
+    """Codex counts (input includes cached) in the board's token names."""
+    t = _raw(total)
+    return {"in": max(0, t["input_tokens"] - t["cached_input_tokens"]), "cache_read": t["cached_input_tokens"],
+            "out": t["output_tokens"]}
 
 
 def _rebase(records: List[Dict[str, Any]]) -> None:
     """A resumed Codex thread observed without its last total reports the whole thread as one record:
-    subtract the total recorded before it, when there is one."""
+    subtract the total recorded before it, when there is one. Totals are compared and subtracted as
+    Codex counts them; uncached input alone may shrink while the thread only grows."""
     previous: Optional[Dict[str, int]] = None
     for r in records:
         if r["total"] is None:
             continue
-        now = _as_tokens(r["total"])
-        if r["unbaselined"] and previous and all(now[k] >= previous[k] for k in now):
-            r["tokens"].update({k: now[k] - previous[k] for k in now})
+        now = _raw(r["total"])
+        if r["unbaselined"] and previous and all(now[k] >= previous[k] for k in _RAW):
+            r["tokens"].update(_as_tokens({k: now[k] - previous[k] for k in _RAW}))
             r["estimated"] = False
         previous = now
 
 
-def session_records(home: Path, session_id: str) -> List[Dict[str, Any]]:
-    """Every usage record of ``session_id``, merged by native event identity, oldest first:
-    ``{id, at, model, tokens, estimated, total, sources}``. ``id`` is '' for a proxy call that has none.
-    Raises what reading the channel raises."""
+def session_records(home: Path, session_id: Optional[str], run: Optional[Tuple[str, str]] = None,
+                    ) -> List[Dict[str, Any]]:
+    """Every usage record of ``session_id`` or of the host's ``run`` (``(project, run_id)``), merged by
+    native event identity, oldest first: ``{id, session, runs, at, model, tokens, estimated, total,
+    sources}``. ``id`` is '' for a proxy call that has none. Raises what reading the channel raises."""
     events, _ = LocalBus(home).read(CHANNEL, types=[NATIVE, PROXY])
-    records: List[Dict[str, Any]] = []
-    known: Dict[str, Dict[str, Any]] = {}
-    for e in events:
-        if e.data.get("session_id") != session_id:
+    parsed = [r for r in (_record(e.data, e.ts, e.type == NATIVE) for e in events) if r is not None]
+    wanted = {session_id} if session_id else set()
+    wanted |= {r["session"] for r in parsed if run in r["runs"]}
+    sessions: Dict[str, List[Dict[str, Any]]] = {}
+    known: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for record in parsed:
+        if record["session"] not in wanted:
             continue
-        record = _record(e.data, e.ts, e.type == NATIVE)
-        if record is None:
-            continue
-        if record["id"] in known:
-            _merge(known[record["id"]], record)
+        key = (record["session"], record["id"])
+        if key in known:
+            _merge(known[key], record)
             continue
         if record["id"]:
-            known[record["id"]] = record
-        records.append(record)
-    records.sort(key=lambda r: r["at"])
-    _rebase(records)
-    return records
+            known[key] = record
+        sessions.setdefault(record["session"], []).append(record)
+    for records in sessions.values():
+        records.sort(key=lambda r: r["at"])
+        _rebase(records)  # the whole thread, so a run's first record finds the total before it
+    return sorted((r for records in sessions.values() for r in records
+                   if r["session"] == session_id or run in r["runs"]), key=lambda r: r["at"])
 
 
 def total_tokens(records: Iterable[Mapping[str, Any]]) -> int:
     return sum(v or 0 for r in records for v in r["tokens"].values())
 
 
-def once(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """``records`` without double counting: a proxy call that carries no id cannot be matched to a
-    native record, so where both kinds exist only the side that saw more tokens counts."""
+def once(records: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], bool]:
+    """``(records without double counting, whether that is uncertain)``. A proxy call with no id can
+    only be one of the records that native collection alone saw, of the same model (any model when a
+    native record names none). Where both exist, the side of that model that saw fewer tokens is
+    dropped. Everything else is independent and kept."""
     anonymous = [r for r in records if not r["id"]]
-    known = [r for r in records if r["id"]]
-    if anonymous and any("native" in r["sources"] for r in known):
-        return anonymous if total_tokens(anonymous) > total_tokens(known) else known
-    return records
+    native = [r for r in records if r["sources"] == {"native"}]
+    by_model = all(r["model"] for r in native)
+    dropped: set = set()
+    uncertain = False
+    for model in {r["model"] for r in anonymous} if by_model else {None}:
+        a = [r for r in anonymous if not by_model or r["model"] == model]
+        n = [r for r in native if not by_model or r["model"] == model]
+        if a and n:
+            uncertain = True
+            dropped.update(id(r) for r in (a if total_tokens(n) >= total_tokens(a) else n))
+    return [r for r in records if id(r) not in dropped], uncertain
 
 
 def missing(records: Iterable[Mapping[str, Any]]) -> List[str]:

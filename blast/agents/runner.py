@@ -642,8 +642,8 @@ def _execute(
         session_usage = dict(usage)
         if ctx.resume and sid:
             prior = _prior_session_usage(eng, task, sid)
-            if prior and all(usage.get(k, 0) >= v for k, v in prior.items()):
-                usage = {k: v - prior.get(k, 0) for k, v in usage.items()}
+            if prior and _thread_grew(prior, usage):
+                usage = {k: max(0, v - prior.get(k, 0)) for k, v in usage.items()}
     if rt.recovers_usage and cost is None and not usage:  # killed before Claude Code printed its result: ask the capture proxy
         recovered = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
         if recovered:
@@ -907,6 +907,14 @@ def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any], base
     except Exception:
         log.exception("run %s: git snapshot failed", started.get("id"))
         return None
+
+
+def _thread_grew(prior: Mapping[str, int], now: Mapping[str, int]) -> bool:
+    """Whether Codex's totals only grew since ``prior``. Its input includes the cached part, so uncached
+    input (``in``) alone may shrink."""
+    def raw(u: Mapping[str, int]) -> Tuple[int, int, int]:
+        return u.get("in", 0) + u.get("cache_read", 0), u.get("cache_read", 0), u.get("out", 0)
+    return all(a >= b for a, b in zip(raw(now), raw(prior)))
 
 
 def _usage(res: Dict[str, Any]) -> Dict[str, int]:

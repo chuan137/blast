@@ -632,7 +632,7 @@ class _Handler(BaseHTTPRequestHandler):
             if t["id"] in meetings:
                 t["rooms"] = meetings[t["id"]]
             run = t.get("active_run")
-            lv = proxycost.live(srv.home, run) if run else None
+            lv = proxycost.live(srv.home, run, project=p.id) if run else None
             if lv:
                 t["active_run"] = {**run, "live": lv}
                 t["runs"] = [{**r, "live": lv} if r["started"] == run["started"] else r for r in t["runs"]]
