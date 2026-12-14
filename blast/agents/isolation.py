@@ -114,13 +114,11 @@ class Launch:
     codex: str                  # the worker's resolved executable
     probe: Dict[str, Any]
     scratch: Path
-    board_reads: Tuple[str, ...]  # BLAST_HOME grants, relative to it
 
     def record(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
         """``snapshot`` with what this launch actually enforces: the temporary scratch is the
         only writable place and the model gateway the only destination."""
-        return {**snapshot, "scratch": str(self.scratch), "network_allowlist": [VIRTUAL_HOST],
-                "blast_home": {**snapshot["blast_home"], "read": list(self.board_reads), "write": []}}
+        return {**snapshot, "scratch": str(self.scratch), "network_allowlist": [VIRTUAL_HOST]}
 
 
 def _overlaps(a: Path, b: Path) -> bool:
@@ -146,7 +144,7 @@ def _unique(paths: Iterable[object]) -> List[str]:
     return list(dict.fromkeys(str(p) for p in paths))
 
 
-def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
+def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
     """Everything one isolated run needs, torn down with ``stack``. Raises ``ValueError`` or
     ``OSError`` rather than launching with less than the whole policy."""
     executable = shutil.which(os.environ.get("BLAST_SRT") or "srt")
@@ -154,7 +152,7 @@ def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
         raise ValueError("isolated Codex Reviewer requires macOS and SRT (set BLAST_SRT)")
     name = CodexRuntime.model_arg(model)
     if not name:
-        raise ValueError("isolated Codex Reviewer requires an explicit model (codex:<model>)")
+        raise ValueError("isolated Codex Reviewer requires an explicit model (codex-srt:<model>)")
     library = Path(executable).resolve().with_name("index.js")  # beside the CLI in SRT's package
     node = shutil.which("node")
     if not node or not library.is_file():
@@ -193,13 +191,6 @@ def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
     shim.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m blast.cli "$@"\n')
     shim.chmod(0o500)
 
-    board_reads = tuple(r for r in access.read if r not in access.write)
-    reads = []
-    for relative in board_reads:
-        path = home / relative
-        if path.resolve() != path:
-            raise ValueError("symlink in sandbox read grant")
-        reads.append(path)
     runtime = [Path(p).resolve() for p in (sys.prefix, sys.base_prefix, package, _codex_reads(Path(codex)))]
     runtime += [Path(p).resolve() for p in sys.path if Path(p).name in ("site-packages", "dist-packages")]
     runtime += [root / "bin", root / "pylib"]
@@ -221,7 +212,7 @@ def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
     config = root / "policy.json"
     config.write_text(json.dumps({
         "filesystem": {"denyRead": ["/"],
-                       "allowRead": _unique([*SYSTEM_READS, *granted, *reads]),
+                       "allowRead": _unique([*SYSTEM_READS, *granted]),
                        "allowWrite": [str(scratch)],
                        "denyWrite": _unique([home, *repo])},
         # Both proxy ports point at the model gateway, so SRT starts no proxy of its own and
@@ -250,7 +241,7 @@ def prepare(stack, engine, ctx, access, *, model, timeout: float) -> Launch:
              "keychains": _unique(keychains),
              "read_only": _unique([home, cwd]), "canary": canary.getsockname()[1], "port": port,
              "host": VIRTUAL_HOST}
-    return Launch(node, library, config, env, codex, probe, scratch, board_reads)
+    return Launch(node, library, config, env, codex, probe, scratch)
 
 
 def wrap(ctx, launch: Launch, cmd: List[str]) -> Tuple[List[str], Dict[str, str]]:

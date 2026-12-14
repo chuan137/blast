@@ -21,7 +21,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 from ..core import config
 from . import usage as ledger
-from .runtimes import codex_rates
+from .runtimes import codex_name, codex_rates
 
 log = logging.getLogger("blast.agents")
 
@@ -51,6 +51,7 @@ def load_prices(home: Path) -> Dict[str, Dict[str, float]]:
 
 
 def _rates(home: Path, model: str, prices: Mapping[str, Mapping[str, float]]) -> Optional[Mapping[str, float]]:
+    model = codex_name(model)
     best = max((p for p in prices if model.startswith(p)), key=len, default=None)
     if best:
         return prices[best]

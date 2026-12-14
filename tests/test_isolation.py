@@ -1,4 +1,5 @@
-"""The isolated Codex Reviewer launch: what it grants, and that it refuses to start with less.
+"""The isolated Codex Reviewer launch (a ``codex-srt:<model>`` Reviewer): what it grants, and that it
+refuses to start with less.
 
 Every login here is synthetic and the only model provider is a local fake. The tests that need
 macOS SRT are opt-in (``BLAST_TEST_SRT``); the full Codex run also needs ``BLAST_TEST_CODEX``."""
@@ -9,6 +10,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,19 +23,21 @@ from blast.agents.auth_gateway import run_auth_gateway
 from blast.agents.roles import role_env
 from blast.agents.runner import RoleSpec, RunAssignment
 from blast.agents.runs import last_session
+from blast.agents.runtimes import CodexRuntime
 from blast.bus import LocalBus
 from blast.core.items import Item
 from blast.core.projects import add_root
 
 darwin = pytest.mark.skipif(sys.platform != "darwin", reason="the isolated launcher is macOS only")
 needs_srt = pytest.mark.skipif(not os.environ.get("BLAST_TEST_SRT"), reason="set BLAST_TEST_SRT to srt")
-TID, MODEL = "t44", "codex:synthetic-model"
+TID, MODEL = "t44", "codex-srt:synthetic-model"
 
 
 class Review:
-    """One Reviewer item under an isolation rule, with a synthetic host login and fake codex."""
+    """One Reviewer item with a synthetic host login and fake codex; ``sandbox`` writes a leftover
+    ``sandbox.json``, which must change nothing."""
 
-    def __init__(self, tmp_path, monkeypatch, mode="isolated"):
+    def __init__(self, tmp_path, monkeypatch, sandbox=None):
         self.tmp = tmp_path.resolve()
         self.home, self.repo, self.bin = (self.tmp / n for n in ("board", "repo", "bin"))
         for directory in (self.repo, self.bin, self.tmp / "login"):
@@ -47,7 +51,8 @@ class Review:
         self.engine.declare_task(TID, title="Review", auto=True)
         self.engine.add_items(TID, [Item("work", "Review", REVIEWER)],
                               roles=self.engine.fleet().role_traits(), author="human")
-        (self.home / "sandbox.json").write_text(json.dumps({"blast_home": {"default": mode}}))
+        if sandbox:
+            (self.home / "sandbox.json").write_text(json.dumps({"blast_home": {"default": sandbox}}))
         self.engine.refs_dir(TID).mkdir(exist_ok=True)
         (self.engine.refs_dir(TID) / "plan.md").write_text("fixture-ref")
         self.codex("print('{\"type\":\"turn.completed\",\"usage\":{}}')")
@@ -61,6 +66,8 @@ class Review:
     def run(self, model=MODEL, command=None):
         def build(ctx):
             self.scratch.append(ctx.scratch)
+            if callable(command):
+                return command(ctx)
             return command or ["codex", "exec", "-s", "workspace-write"]
 
         spec = RoleSpec(REVIEWER, "codex-reviewer", build, env=role_env, model=model, timeout=60)
@@ -113,7 +120,7 @@ def test_refuses_an_unrecognised_srt_profile(tmp_path, monkeypatch):
 
 @darwin
 def test_launch_builds_its_own_environment_and_records_the_policy(tmp_path, monkeypatch):
-    review = Review(tmp_path, monkeypatch, "standard")
+    review = Review(tmp_path, monkeypatch)
     unsandboxed_srt(tmp_path, monkeypatch)
     seen = {}
 
@@ -139,13 +146,55 @@ def test_launch_builds_its_own_environment_and_records_the_policy(tmp_path, monk
 
     policy = review.started["sandbox_policy"]
     assert policy["scratch"] == str(scratch) and policy["network_allowlist"] == ["blast-auth.test"]
-    assert policy["blast_home"]["write"] == [] and not any("runs/" in p for p in policy["blast_home"]["read"])
-    assert f"projects/{TEST_PROJECT}/tasks/{TID}/refs" in policy["blast_home"]["read"]
+    assert policy["blast_home"] == {"mode": "isolated", "read": [], "write": []}
+
+
+def codex_exec(model):
+    return lambda ctx: CodexRuntime().build_command(ctx, prompt="Review.", system="You review.", model=model)
+
+
+@darwin
+@pytest.mark.parametrize("sandbox", [None, "trusted", "not json"])
+def test_a_codex_srt_model_alone_isolates_the_reviewer(tmp_path, monkeypatch, sandbox):
+    model = "codex-srt:gpt-6.2-sol"
+    review = Review(tmp_path, monkeypatch)
+    if sandbox:
+        (review.home / "sandbox.json").write_text(
+            sandbox if sandbox == "not json" else json.dumps({"blast_home": {"default": sandbox}}))
+    unsandboxed_srt(tmp_path, monkeypatch)
+    seen, models = {}, []
+
+    def auth(*args, **kw):
+        models.extend(kw["models"])
+        return run_auth_gateway(*args, **kw)
+
+    def popen(command, **kw):
+        seen.update(kw, command=command)
+        raise OSError("stop before launch")
+
+    monkeypatch.setattr(isolation, "run_auth_gateway", auth)
+    monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
+    assert "stop before launch" in review.run(model, codex_exec(model))["result"]
+    assert "-m gpt-6.2-sol" in seen["command"][-1] and models == ["gpt-6.2-sol"]
+    assert "codex-srt" not in json.dumps([seen["command"], seen["env"], models])
+    assert review.started["sandbox_policy"]["blast_home"]["mode"] == "isolated"
+    assert review.started["resumed"] is False
+    assert last_session(review.entries, REVIEWER, str(review.repo), failed=True) is None
+
+
+@pytest.mark.parametrize("model", ["codex:synthetic-model", "opus"])
+def test_other_models_stay_trusted_whatever_sandbox_json_says(tmp_path, monkeypatch, model):
+    review = Review(tmp_path, monkeypatch, "isolated")
+    monkeypatch.setattr(isolation, "prepare", lambda *a, **k: pytest.fail("isolated"))
+    review.run(model, [sys.executable, "-c", "print('{}')"])
+    assert review.started["pid"] is not None
+    assert review.started["sandbox_policy"]["blast_home"] == {"mode": "trusted", "read": ["."], "write": ["."]}
 
 
 @darwin
 @pytest.mark.parametrize("case, message", [
-    ("alias", "explicit model"),
+    ("alias", "explicit model (codex-srt:<model>)"),
+    ("not macos", "requires macOS and SRT"),
     ("board in repo", "repository and board roots overlap"),
     ("repo in board", "repository and board roots overlap"),
     ("login in repo", "would expose"),
@@ -159,7 +208,9 @@ def test_refuses_to_launch(tmp_path, monkeypatch, case, message):
     unsandboxed_srt(tmp_path, monkeypatch)
     model, command = MODEL, None
     if case == "alias":
-        model = "codex"
+        model = "codex-srt"
+    elif case == "not macos":
+        monkeypatch.setattr(isolation, "sys", SimpleNamespace(platform="linux"))
     elif case == "board in repo":
         review.repo = review.tmp
     elif case == "repo in board":
@@ -189,9 +240,8 @@ def real(review, monkeypatch, provider):  # noqa: F811
 
 
 @needs_srt
-@pytest.mark.parametrize("mode", ["standard", "isolated"])
-def test_srt_reviewer_runner(tmp_path, monkeypatch, provider, mode):  # noqa: F811
-    review = Review(tmp_path, monkeypatch, mode)
+def test_srt_reviewer_runner(tmp_path, monkeypatch, provider):  # noqa: F811
+    review = Review(tmp_path, monkeypatch)
     real(review, monkeypatch, provider)
     outside = review.tmp / "unrelated.txt"
     outside.write_text("unrelated")

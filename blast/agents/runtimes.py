@@ -224,6 +224,7 @@ CLAUDE = ClaudeRuntime()
 # -- Codex ------------------------------------------------------------------------------------
 
 CODEX_MODEL = "codex"  # the alias: the local Codex's configured default model (``codex:<model>`` names one)
+CODEX_SRT_MODEL = "codex-srt"  # ``codex-srt:<model>``: the same Codex, isolated by SRT
 # Generated into every run's CODEX_HOME (rules-spike t68.21). A guardrail only: rules are token-prefix
 # denylists that ``bash -c`` and friends bypass; the sandbox (scratch cwd, .git protected) is the boundary.
 CODEX_RULES = (
@@ -249,11 +250,21 @@ CODEX_RATES: Dict[str, Tuple[float, float, float]] = {
 RATE_FIELDS = ("input", "cached_input", "output")
 
 
+def is_codex_srt(model: Optional[str]) -> bool:
+    """``codex-srt`` / ``codex-srt:<model>``: Codex run under SRT isolation."""
+    return isinstance(model, str) and (model == CODEX_SRT_MODEL or model.startswith(CODEX_SRT_MODEL + ":"))
+
+
+def codex_name(model: Optional[str]) -> Optional[str]:
+    """``model`` with ``codex-srt`` read as ``codex``: the same model, priced the same."""
+    return CODEX_MODEL + model[len(CODEX_SRT_MODEL):] if is_codex_srt(model) else model
+
+
 def codex_rates(model: Optional[str], overrides: Optional[Mapping[str, float]] = None) -> Tuple[float, float, float]:
     """The (uncached input, cached input, output) USD per 1M tokens of ``model``: its ``CODEX_RATES`` row,
     else the bare ``codex`` row; each of ``overrides`` (``input`` / ``cached_input`` / ``output``) replaces its
     column."""
-    row = CODEX_RATES.get(model or CODEX_MODEL) or CODEX_RATES[CODEX_MODEL]
+    row = CODEX_RATES.get(codex_name(model) or CODEX_MODEL) or CODEX_RATES[CODEX_MODEL]
     over = overrides or {}
     return tuple(float(over[f]) if isinstance(over.get(f), (int, float)) and not isinstance(over.get(f), bool)
                  else row[i] for i, f in enumerate(RATE_FIELDS))  # type: ignore[return-value]
@@ -682,6 +693,7 @@ Runtime = Union[ClaudeRuntime, CodexRuntime, CopilotRuntime]
 
 
 def is_codex(model: Optional[str]) -> bool:
+    model = codex_name(model)
     return isinstance(model, str) and (model == CODEX_MODEL or model.startswith(CODEX_MODEL + ":"))
 
 
@@ -690,12 +702,13 @@ def is_copilot(model: Optional[str]) -> bool:
 
 
 def runtime_for(model: Optional[str]) -> Runtime:
-    """The runtime that runs ``model``: Codex for ``codex`` and ``codex:<model>``, Copilot for ``copilot``
+    """The runtime that runs ``model``: Codex for ``codex`` and ``codex-srt`` (each ``:<model>`` too), Copilot for ``copilot``
     and ``copilot:<model>``; Claude for its aliases, for any other model id, and when no model is named
     (Claude Code's own default)."""
     return CODEX if is_codex(model) else COPILOT if is_copilot(model) else CLAUDE
 
 
-__all__ = ["CLAUDE", "CLAUDE_MODELS", "CODEX", "CODEX_MODEL", "CODEX_RATES", "COPILOT", "COPILOT_MODEL",
+__all__ = ["CLAUDE", "CLAUDE_MODELS", "CODEX", "CODEX_MODEL", "CODEX_RATES", "CODEX_SRT_MODEL", "COPILOT", "COPILOT_MODEL",
            "ClaudeRuntime", "CodexRuntime", "CopilotRuntime", "ISOLATION", "RATE_FIELDS", "Runtime",
-           "codex_cost", "codex_rates", "codex_rules", "is_codex", "is_copilot", "runtime_for"]
+           "codex_cost", "codex_name", "codex_rates",
+           "codex_rules", "is_codex", "is_codex_srt", "is_copilot", "runtime_for"]
