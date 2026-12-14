@@ -1,6 +1,9 @@
 # Agent Runtime refactoring
 
-Status: proposed. Baseline `b52a179` contains the experimental macOS Reviewer
+Status: partly implemented. Runner wiring, opt-in native capture and the
+restricted Reviewer launcher are in place; `proxy` remains the default capture.
+Open verification is noted beside [Runner wiring](#runner-wiring) and the
+[delivery gates](#delivery-gates). Baseline `b52a179` contains the experimental macOS Reviewer
 pilot, whose Codex home linked host auth.json, whose environment inherited host
 variables and whose network policy permitted provider domains. The launcher now
 does none of these. Keep trusted behavior unchanged and avoid enabling the pilot
