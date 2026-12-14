@@ -30,7 +30,7 @@ Nov 21, 2026
 
 **[DONE]**
 
-**统一读路径**　`lib/item-io.js` 的 `itemIO(item, report?)` 提供指令、表单、产出和编辑状态。主时间线、子页和右栏使用相同的 Item 和轮次。主线通过 `InputPrompt`、`InputForm` 和 `OutputForm` 紧凑展示标题、非空输入和结果，子页展示完整内容。Changes Diff 使用同一 key 与派生标题。每条新指令与自主唤醒各有一张顶层 director 卡。旧单例在主线上保留一张卡，历史指令和报告仍可在线程内查看，详见[主线上的指令与回复](conversation-containers.md)。
+**统一读路径**　`lib/item-io.js` 的 `itemIO(item, report?)` 提供指令、表单、产出和编辑状态。主时间线、子页和右栏使用相同的 Item 和轮次。主线通过 `InputPrompt`、`InputForm` 和 `OutputForm` 紧凑展示标题、非空输入和结果。子页只展示正文字段和头部状态 chip，其他非空字段在右栏查看。Changes Diff 使用同一 key 与派生标题。每条新指令与自主唤醒各有一张顶层 director 卡。旧单例在主线上保留一张卡，历史指令和报告仍可在线程内查看，详见[主线上的指令与回复](conversation-containers.md)。
 
 0. **一个消息骨架，回答优先**：
    - 主线卡、Thread 内的轮次 / 子项 / 回复 / 未开始卡、`role: null` 容器卡都是无框透明底的 `.msg` 行：头像 + 第 1 行（角色、任务轻标签、时间等元信息）+ 第 2 行主行（`.msg-title`）+ 正文与附件。只有开放的问题卡（`.is-open`）和 `blocked`（`.is-blocked` / `.st-blocked` / `.st-you`）有琥珀语义底色；任务目标卡 `.brief.msg` 保留底色。
@@ -140,7 +140,7 @@ Nov 21, 2026
 - `lib/fields.js` 统一值格式化、空值、锁定判断与字段分类。`app/field-value.js` 的 `FieldValue` 分 `compact` 和 `full`；不解析 `tests` 计数，也不新增标签页。
 - `compact`：choice 按选项值上色（`pass`/`proceed` 绿、`fail` 粉、`rework`/`stop` 琥珀）；`changed_mind=yes` 琥珀、`no` 中性。`stance`/`decision` 只取首行，以 CSS 省略号截长；PR 为 chip。`findings` 是产出正文，在主线和 Deliverable 中完整展示富文本证据；值为 file 变体（`{type: 'file', value: 'refs/...'}`，见 work-item-forms.md §4 联合类型）时，各视图只显示可点击的文件链接，不展开全文。历史 turn 只读取自己的 REPORT.form，不能借用最新一轮的字段值。其他详细字段在子页完整呈现。
 - `CompactFields` 的 `.msg-outcomes` 位于正文后的尾部：无底色、无边框、小号常规字重，语义色与淡色文字混合；主线、Deliverable 和历史 turn 一致。右栏 `FieldValue mode=full` 保持原有完整值和 choice 样式。
-- implementer/reviewer 的默认模板包含可选 `test_stats: text`；模型填写一行真实测试结果与观测计数，未运行时说明原因。主线与 Deliverable 尾部优先显示 `test_stats`；缺失时只展示 `tests` 首行原文预览，不推断或合成统计。完整 `tests` 保留在 Output；不改写旧项或 REPORT 记录，也不要求旧报告回填 stats。绑定默认模板的项随模板展开新可选字段，自定义 `form.fields` 不自动添加。reviewer 的 `tests` 也可选，记录已核实的上游测试证据。
+- implementer/reviewer 的默认模板包含可选 `test_stats: text`；模型填写一行真实测试结果与观测计数，未运行时说明原因。主线与 Deliverable 尾部优先显示 `test_stats`；缺失时只展示 `tests` 首行原文预览，不推断或合成统计。完整 `tests` 保留在右栏的 Output；不改写旧项或 REPORT 记录，也不要求旧报告回填 stats。绑定默认模板的项随模板展开新可选字段，自定义 `form.fields` 不自动添加。reviewer 的 `tests` 也可选，记录已核实的上游测试证据。
 - 右栏按 Input Prompt、Input Form、Output Form 分区，空区块隐藏。输入区提供指令、提示词快照、引用、依赖和锁定值。输出区展示本轮全部已填写字段，包括正文与状态字段，并保留文件与 Diff 入口。
 - 点击字段行在面板内展开全文：text 使用 `renderRich`，choice 保留语义 chip，ref 复用既有引用和文件预览组件。字段行不触发文件打开；只有展开的文件链接触发它。
 - 支持同时展开多个字段，状态用 `expand` 的 `field:<task>:<item>:<name>` 键保存；切换主线/子页或刷新时不串项。主线右栏汇集各项输出字段并标注来源，选中工作项时只显示该项字段。
