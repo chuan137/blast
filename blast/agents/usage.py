@@ -104,7 +104,8 @@ def session_records(home: Path, session_id: Optional[str], run: Optional[Tuple[s
                     ) -> List[Dict[str, Any]]:
     """Every usage record of ``session_id`` or of the host's ``run`` (``(project, run_id)``), merged by
     native event identity, oldest first: ``{id, session, runs, at, model, tokens, estimated, total,
-    sources}``. ``id`` is '' for a proxy call that has none. Raises what reading the channel raises."""
+    sources}``. ``id`` is '' for a proxy call that has none. With ``run``, records that only another
+    project observed are left out. Raises what reading the channel raises."""
     events, _ = LocalBus(home).read(CHANNEL, types=[NATIVE, PROXY])
     parsed = [r for r in (_record(e.data, e.ts, e.type == NATIVE) for e in events) if r is not None]
     wanted = {session_id} if session_id else set()
@@ -124,8 +125,13 @@ def session_records(home: Path, session_id: Optional[str], run: Optional[Tuple[s
     for records in sessions.values():
         records.sort(key=lambda r: r["at"])
         _rebase(records)  # the whole thread, so a run's first record finds the total before it
-    return sorted((r for records in sessions.values() for r in records
-                   if r["session"] == session_id or run in r["runs"]), key=lambda r: r["at"])
+    def ours(r: Dict[str, Any]) -> bool:
+        if run is None or run in r["runs"]:
+            return run is not None or r["session"] == session_id
+        projects = {project for project, _ in r["runs"]} - {""}
+        return r["session"] == session_id and (not projects or run[0] in projects)
+
+    return sorted((r for records in sessions.values() for r in records if ours(r)), key=lambda r: r["at"])
 
 
 def total_tokens(records: Iterable[Mapping[str, Any]]) -> int:

@@ -137,10 +137,16 @@ def test_live_and_orphaned_runs_recover_native_usage(tmp_path, model):
         codex(tmp_path, started["id"], at, (900, 0, 90), project="other")  # the same run id elsewhere
     run = {"started": started["id"], "session_id": sid, "started_at": started["timestamp"], "model": model}
     lv = proxycost.live(tmp_path, run, now=at + 1, project=engine.project_id)
-    assert lv["calls"] == 1 and lv["cost_usd"] > 0
+    spent = {"in": 10, "cache_write": 0, "cache_read": 1000, "out": 1000} if model == "claude" else {
+        "in": 400, "cache_write": 0, "cache_read": 100, "out": 50}
+    assert lv["calls"] == 1 and lv["usage"] == spent and lv["cost_usd"] > 0
+    if model == "codex":  # looked up by the thread id too, the other project's tokens stay out
+        by_thread = proxycost.recover(tmp_path, "th-1", 0.0, project=engine.project_id, run_id=started["id"])
+        assert by_thread["usage"] == spent
     assert reconcile_runs(engine, "t1", alive=DEAD, now=at + 5) == 1
     fin = next(e for e in engine.get_blackboard_state("t1")["entries"] if e.get("action") == AGENT_FINISHED)
     assert fin["cost_usd"] == pytest.approx(lv["cost_usd"]) and fin["data"]["recovered_from"] == "native"
+    assert fin["data"]["usage"] == spent
     if model == "codex":  # the next resume continues this thread and subtracts this total
         assert fin["session_id"] == "th-1"
         assert fin["data"]["session_usage"] == {"in": 400, "cache_read": 100, "out": 50}

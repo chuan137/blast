@@ -431,7 +431,8 @@ class CodexStream(_Adapter):
         estimated = reset or self._unknown_baseline
         self.total, self._unknown_baseline = now, False
         self._snapshots += 1  # counts alone can repeat (after a restart), and an id must not overwrite
-        self._observe(f"{self.identity.run_id}:{turn.turn_id}:{self._snapshots}", None, {
+        # run ids repeat across projects, and turn ids are derived from them
+        self._observe(f"{self.identity.project}:{self.identity.run_id}:{turn.turn_id}:{self._snapshots}", None, {
             "input_tokens": max(0, delta["input_tokens"] - delta["cached_input_tokens"]),
             "cache_read_input_tokens": delta["cached_input_tokens"],
             "output_tokens": delta["output_tokens"]}, estimated,
