@@ -4,9 +4,10 @@ import time
 
 import pytest
 
-from blast.agents import EXPLORER
+from blast.agents import EXPLORER, proxycost
 from blast.agents.proxycost import recover
 from blast.agents.runs import reconcile_runs
+from blast.bus import LocalBus
 from blast.core.common import AGENT_FINISHED
 from blast.core.items import Item, RoleTraits
 from fakes import FakeEmbedder, bound_engine
@@ -112,3 +113,12 @@ def test_backfill_handles_null_timestamp_and_zero_cost(tmp_path):
     assert out.returncode == 0, out.stderr
     lines = [json.loads(x) for x in (pdir / "board.jsonl").read_text().splitlines()]
     assert lines[1]["cost_usd"] is not None and lines[3]["cost_usd"] == 0.0
+
+
+def test_last_ctx_tokens_is_the_latest_call_of_the_main_model(tmp_path):
+    bus = LocalBus(tmp_path)
+    for model, fresh, read in [("claude-opus-5-5", 10, 1000), ("claude-opus-5-5", 20, 2000), ("claude-haiku-5-5", 5, 0)]:
+        bus.publish(proxycost.CHANNEL, "exchange.captured", {"session_id": "s", "model": model, "usage": {
+            "input_tokens": fresh, "cache_read_input_tokens": read, "output_tokens": 7}})
+    rec = proxycost.recover(tmp_path, "s", 0)
+    assert rec["last_ctx_tokens"] == 2020 and proxycost.recovered_fields(rec)["last_ctx_tokens"] == 2020

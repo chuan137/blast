@@ -124,7 +124,8 @@ class RoleSpec:
     max_attempts: int = DEFAULT_MAX_ATTEMPTS          # runs per piece of work before giving up until the board moves
     max_rounds_per_session: int = 50
     warm_start: bool = True        # a non-continuation start picks up the role's last good session on the task
-    resume_within: Optional[float] = None  # ...only if it finished at most this many seconds ago (None: any age)
+    resume_within: Optional[float] = None  # ...only if it finished at most this many seconds ago (None: any age;
+    #                                        automatic continuations then use CONTINUATION_TTL)
     model: Optional[str] = None    # the role's default model (None: Claude Code's own); a work item may name another
     writes: bool = False           # the role changes the working tree (one writing item runs at a time)
     directs: Optional[str] = None  # the task kind the role directs (set: a director role)
@@ -197,6 +198,11 @@ class LiveRuns:
     def __len__(self) -> int:
         with self._lock:
             return len(self._procs)
+
+
+# How old a session may be for an automatic continuation (a handoff or yield return) to resume it, when
+# the role sets no ``resume_within``: past it the prompt cache is gone and reloading costs more than a fresh run.
+CONTINUATION_TTL = 3600.0
 
 
 class SpawnFailed(Exception):
@@ -412,16 +418,19 @@ def _run(
                                       model=(assignment.model or spec.model) if spec.resume_within is not None else None))
             resume = sess is not None
         elif turn or yielded or handoff:  # a continuation (a reply turn, a resume after a yield or a delegation): the item's
-            # latest session whatever its outcome, unless the reply asks for a fresh one
+            # latest session whatever its outcome, unless the reply asks for a fresh one. A person's reply resumes
+            # it at any age; an automatic continuation only within the TTL, else it starts fresh.
+            ttl = None if turn else CONTINUATION_TTL if spec.resume_within is None else spec.resume_within
             sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
-                                                    runtime=rt.name)
+                                                    max_age=ttl, runtime=rt.name)
             if sess is None and turn and not fresh:  # a person expects the session; a lost one after a yield
                 # alone starts fresh, handed the return
                 cannot_resume = (f"item {assignment.item} has no session of {spec.name} in {cwd} to resume; "
                                  f"reply with fresh to start a new session")
             resume = sess is not None
-        else:
-            sess = (last_session(t["entries"], spec.name, cwd, max_age=spec.resume_within, runtime=rt.name,
+        else:  # a reviewer only picks up its own item's session: another review's context is not its material
+            own = assignment.item if role_def.capabilities == "reviewer" else None
+            sess = (last_session(t["entries"], spec.name, cwd, item=own, max_age=spec.resume_within, runtime=rt.name,
                                  model=(assignment.model or spec.model) if spec.resume_within is not None else None)
                     if spec.warm_start else None)
             resume = sess is not None and sess[1] < spec.max_rounds_per_session
@@ -633,11 +642,15 @@ def _execute(
         if recovered:
             cost, usage, models = recovered["cost_usd"], recovered["usage"], recovered["models"]
     proxy_usage = None
+    last_ctx = recovered.get("last_ctx_tokens") if recovered else None
     if rt.proxy_capture and recovered is None and usage:  # the result may undercount what the session spent
         seen = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time())
+        last_ctx = seen.get("last_ctx_tokens") if seen else None
         proxy_usage = proxycost.fuller_usage(usage, seen)
         if proxy_usage:
             usage = proxy_usage
+    if rt.cumulative_usage:  # Codex: no proxy; the thread's rollout records each call's context
+        last_ctx = rt.last_ctx_tokens(ctx, sid)
     session_total = None
     if recovered is None and cost is not None:  # Claude's figure is the session's cumulative total
         session_total = float(cost)
@@ -662,6 +675,7 @@ def _execute(
                                     )} if result_text else {}),
                                     **({"usage": usage} if usage else {}),
                                     **({"models": models} if models else {}),
+                                    **({"last_ctx_tokens": last_ctx} if last_ctx else {}),
                                     **({"session_total_cost_usd": session_total} if session_total is not None else {}),
                                     **({"session_usage": session_usage} if session_usage else {}),
                                     **({"billing_error": True} if billing else {}),

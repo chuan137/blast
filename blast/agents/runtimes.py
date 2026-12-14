@@ -19,6 +19,7 @@ is cumulative per session (``cumulative_usage``) and whether its cost is estimat
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 from pathlib import Path
@@ -238,6 +239,30 @@ class CodexRuntime:
     @classmethod
     def spawn_cwd(cls, ctx: "RunContext") -> str:
         return str(cls.run_dir(ctx))
+
+    @classmethod
+    def last_ctx_tokens(cls, ctx: "RunContext", session_id: Optional[str]) -> Optional[int]:
+        """The input tokens (cached included) of thread ``session_id``'s latest model call, from the rollout
+        Codex keeps in its CODEX_HOME; None when there is none to read."""
+        if not session_id:
+            return None
+        last = None
+        try:
+            pattern = f"rollout-*-{glob.escape(session_id)}.jsonl"
+            for path in sorted((cls.codex_home(ctx) / "sessions").rglob(pattern)):
+                with path.open(encoding="utf-8", errors="replace") as lines:
+                    for line in lines:
+                        if '"token_count"' not in line:
+                            continue
+                        try:
+                            v = json.loads(line)["payload"]["info"]["last_token_usage"]["input_tokens"]
+                        except (ValueError, KeyError, TypeError):
+                            continue
+                        if isinstance(v, int) and not isinstance(v, bool):
+                            last = v
+        except OSError:
+            return None
+        return last
 
     @classmethod
     def prepare_env(cls, ctx: "RunContext", env: Dict[str, str],

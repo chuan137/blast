@@ -70,6 +70,7 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
         return None
     usage = dict.fromkeys(KINDS, 0)
     per_model: Dict[str, Dict[str, int]] = {}
+    last_ctx: Dict[str, int] = {}  # per model: the prompt size of its latest call
     calls = 0
     for e in events:
         d = e.data
@@ -79,12 +80,18 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
         if not isinstance(u, dict):
             continue
         calls += 1
-        m = per_model.setdefault(str(d.get("model") or "unknown"), dict.fromkeys(KINDS, 0))
+        model = str(d.get("model") or "unknown")
+        m = per_model.setdefault(model, dict.fromkeys(KINDS, 0))
+        ctx = 0
         for k, src in _SRC:
             v = u.get(src)
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 usage[k] += int(v)
                 m[k] += int(v)
+                if k != "out":
+                    ctx += int(v)
+        if ctx:
+            last_ctx[model] = ctx
     if not calls or not any(usage.values()):
         return None
     prices = load_prices(home)
@@ -99,14 +106,18 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
         models[model] = round(usd, 4)
         if total is not None:
             total += usd
+    # Side calls (titles, summaries) share the session id: take the model that did the bulk of the work.
+    main = max(last_ctx, key=lambda k: sum(per_model[k].values()), default=None)
     return {"usage": usage, "models": models, "calls": calls,
+            **({"last_ctx_tokens": last_ctx[main]} if main else {}),
             "cost_usd": None if total is None else round(total, 7)}
 
 
 def recovered_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
     """The AGENT_FINISHED ``data`` fields a recovery adds (the cost itself goes in ``cost_usd``)."""
     return {"usage": rec["usage"], **({"models": rec["models"]} if rec["models"] else {}),
-            "cost_estimated": True, "recovered_from": "proxy", "api_calls": rec["calls"]}
+            "cost_estimated": True, "recovered_from": "proxy", "api_calls": rec["calls"],
+            **({"last_ctx_tokens": rec["last_ctx_tokens"]} if rec.get("last_ctx_tokens") else {})}
 
 
 def fuller_usage(usage: Optional[Dict[str, Any]], rec: Optional[Dict[str, Any]]) -> Optional[Dict[str, int]]:

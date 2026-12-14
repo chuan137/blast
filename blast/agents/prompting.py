@@ -229,6 +229,12 @@ def after_lines(after: Any) -> List[str]:
     return out
 
 
+def previous_lines(previous: Any) -> List[str]:
+    previous = thaw(previous)
+    return ["What this item reported before this run (read a `diff:` with `blast bb ref <diff>`):",
+            _report_head(previous)] + step_output_lines(previous)
+
+
 # The summary of an agent's REPORT, shown first among the fields of its form.
 SUMMARY_LINE = (f"- `summary` (text, required, at most {REPORT_SUMMARY_MAX_CHARS} chars): line 1 the title, "
                 "each further line one point.")
@@ -436,7 +442,10 @@ def worker_prompt(ctx: RunContext) -> str:
     blocks = _untrusted(("task_context", task_lines(ctx.task, work.get("task") or {})))
     blocks += inputs + _untrusted(("upstream_reports", after_lines(work.get("after"))),
                                   ("before_reports", before_lines(work.get("before")) if work.get("before") else []))
-    blocks += outputs + _untrusted(("retry_guidance", retry_lines(work.get("retry_note"))),
+    # A fresh session has not seen what this item itself reported before.
+    previous = work.get("previous") if not ctx.resume else None
+    blocks += outputs + _untrusted(("previous_report", previous_lines(previous) if previous else []),
+                                   ("retry_guidance", retry_lines(work.get("retry_note"))),
                                    # a delegate's fresh run has the handoff in upstream_reports
                                    ("handoff_return", handoff if handoff and not work.get("delegated") else []),
                                    ("person_reply", reply_lines(work.get("reply"), False)),

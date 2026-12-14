@@ -361,3 +361,16 @@ def test_report_refs_keep_deliveries_without_repeating_git_or_stored_fields():
     text = "\n".join(step_output_lines(out))
     assert text.count(diff) == text.count(notes) == 1
     assert "#128 (pr), abc1234 (commit)" in text
+
+
+@pytest.mark.parametrize("resume", [True, False])
+def test_only_a_fresh_run_is_told_what_the_item_reported_before(resume):
+    from pathlib import Path
+
+    from blast.agents.prompting import worker_prompt
+    from blast.agents.runner import RunContext
+    work = {"task": {}, "handoff": {"impl/review": {"form": {"findings": "bug"}}},
+            "previous": {"item": "impl", "report": "t1.4", "summary": {"title": "Swapped the cache.", "points": []}}}
+    out = worker_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="implementer", author="a",
+                                   cwd="/c", work=work, session_id="sid", resume=resume, item="impl"))
+    assert ("<previous_report>" in out and "Swapped the cache." in out) == (not resume)

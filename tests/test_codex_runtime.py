@@ -443,3 +443,16 @@ def test_effort_reaches_both_runtime_commands(tmp_path, resume):
     cmd = CLAUDE.build_command(ctx, **args)
     assert cmd[cmd.index("--effort") + 1] == "high"
     assert 'model_reasoning_effort="high"' in CODEX.build_command(ctx, **args)
+
+
+def test_last_ctx_tokens_reads_the_threads_latest_call_from_its_rollout(tmp_path):
+    ctx = _ctx(tmp_path)
+    assert CodexRuntime.last_ctx_tokens(ctx, "th-1") is None
+    day = CodexRuntime.codex_home(ctx) / "sessions" / "2026" / "12" / "14"
+    day.mkdir(parents=True)
+    count = lambda n: json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {  # noqa: E731
+        "last_token_usage": {"input_tokens": n}}}})
+    (day / "rollout-2026-12-14T00-00-00-th-1.jsonl").write_text(
+        "\n".join([count(100), 'broken "token_count"', count(250), '{"type": "other"}']) + "\n")
+    assert CodexRuntime.last_ctx_tokens(ctx, "th-1") == 250
+    assert CodexRuntime.last_ctx_tokens(ctx, "th-2") is None

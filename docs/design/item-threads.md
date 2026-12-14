@@ -104,6 +104,8 @@ Nothing else changes. RETRY stays for the CLI and the planner; the dashboard sto
   last answered, rejected or dropped it. Comment turns carry only `work.reply`.
 - Session: a reply turn resumes the item's latest session, whatever that run's outcome: the thread is
   that session. `fresh` starts a new one. The cap on rounds per session does not apply to reply turns.
+  A reply turn has no age limit.
+- A reviewer's new item starts fresh: it never picks up the session of another review item.
 - If the session cannot be resumed, the turn fails and lands in the thread like any failed run, where
   Start fresh is the way on. There is no automatic fallback to a fresh session. Two cases: the runner
   finds no session for the item and fails fast without starting an agent (AGENT_FINISHED `error`,
@@ -132,6 +134,9 @@ An item resumes after its yielded children settle, on a worker reply or on a rev
 - **Session.** `fresh` on the reply starts a new session even with a yield return. Otherwise the
   turn resumes the item's latest session. A missing session fails fast (`resume_failed`) only
   when a reply asked for it; a yield return alone starts fresh with the whole brief.
+  An automatic continuation (yield return, handoff) also starts fresh when the session finished more
+  than the role's `resume_within` ago (3600 s when unset). A fresh prompt carries the item's own
+  previous REPORT (`previous_report`).
 - **Prompt.** Resumed: the yield return section (`yield_lines`), then the reply section
   (`reply_lines`), in that order, never one dropping the other. Fresh: the full item brief
   followed by both sections.

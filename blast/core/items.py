@@ -1594,6 +1594,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,
         **({"why": dict(wake)} if wake else {}),
         "after": [report(k) for k in upstream], "before": before,
+        **({"previous": report(item.key)} if item.key in reports else {}),
         "handoff": handoff_return(task, item.key), "delegated": served,
         "task": {
             "title": task.get("title"), "goal": task.get("goal"),
