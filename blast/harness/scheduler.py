@@ -39,6 +39,7 @@ import signal
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
@@ -82,6 +83,7 @@ from .scheduling import (
     SchedulerLock,
     Slots,
     Throttle,
+    parse_reset,
     fair_order,
 )
 log = logging.getLogger("blast.agents")
@@ -1152,11 +1154,16 @@ class Scheduler:
             if isinstance(cost, (int, float)) and not isinstance(cost, bool):
                 with self._lock:
                     self._spent += cost
+            billing = _is_billing_error(out)
+            now = datetime.now().astimezone()
+            reset_after, reset_at = (billing and parse_reset(out.get("result"), now)) or (None, None)
             delay = self.throttle.observe(
-                billing_error=out.get("billing_error") is True, outcome=out.get("outcome"),
+                billing_error=billing, outcome=out.get("outcome"), reset_after=reset_after,
             )
             if delay is not None:
-                log.warning("billing error: pausing dispatch for %.0fs", delay,
+                hint = "" if reset_at is None else " (reset at %s)" % (
+                    reset_at.astimezone(now.tzinfo).isoformat(timespec="seconds"))
+                log.warning("billing error: pausing dispatch for %.0fs%s", delay, hint,
                             extra={"role": spec.name, "topic": f"{project_id}:{task_id}"})
         except Exception as exc:  # noqa: BLE001
             log.exception("%s %s:%s: run failed", spec.name, project_id, task_id)
