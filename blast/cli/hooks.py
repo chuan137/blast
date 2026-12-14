@@ -63,11 +63,11 @@ def hook_capture(args, eng) -> None:
     """Claude Code Stop / SessionEnd: publish the session's finished turns from its transcript.
     Opt-in: only a settings file that names this hook runs it. Prints nothing."""
     from ..bus import open_bus
-    from ..extract.interactive import collect
+    from ..extract.interactive import STATE_DIR, collect
 
     data = _read_hook_input()
     peng = _hook_project_engine(args, eng, data)
-    sent = collect(data, bus=open_bus(eng.root), state_dir=Path(eng.root) / "capture",
+    sent = collect(data, bus=open_bus(eng.root), state_dir=Path(eng.root) / STATE_DIR,
                    project=(peng.project_id if peng is not None else "") or "")
     _hook_debug("captured", turns=sent)
 

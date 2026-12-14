@@ -6,6 +6,9 @@ transcript root. A turn is published once the next prompt follows it (a Stop hoo
 go on), the last one at SessionEnd. The state file keeps read offsets and every published turn id, never
 text: each call reads again from the first turn not yet published. An id is noted as pending before its
 publish, so a call that died in between asks the bus whether the turn arrived.
+
+A scheduled run that silences the hook (``BLAST_CAPTURE=native|off``) leaves its turns unread; the runner
+then lists them as published (``mark_collected``), so a later resume of the session does not send them.
 """
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
@@ -24,6 +28,7 @@ from .native import EXTRACTOR, ClaudeTranscript, Identity, _id
 log = logging.getLogger("blast.extract.interactive")
 
 NO_CAPTURE_ENV = "BLAST_NO_CAPTURE"  # the same switch scheduled runs honour (blast.agents.runner)
+STATE_DIR = "capture"  # in the blast home
 LINE_LIMIT = 8 << 20
 HEAD_BYTES = 256
 
@@ -44,6 +49,36 @@ def session_files(path: str, session_id: str, root: Path) -> List[Path]:
         return []
     own = main.with_suffix("") / "subagents"  # not resolved: a link out of this session's directory fails
     return [main, *(p for p in sorted(own.glob("agent-*.jsonl")) if approved(p) and p.resolve().parent == own)]
+
+
+def _find(session_id: str, env: Mapping[str, str]) -> List[Path]:
+    """The files of a session known only by its id."""
+    sid, root = _id(session_id), transcript_root(env)
+    if not sid or ":" in sid:
+        return []
+    return [f for main in sorted(root.glob(f"*/{sid}.jsonl")) for f in session_files(str(main), sid, root)]
+
+
+def transcript_sizes(session_id: str, env: Mapping[str, str]) -> Dict[str, int]:
+    """Where each file of the session ends now: what a run about to resume it did not write."""
+    return {str(f): f.stat().st_size for f in _find(session_id, env)}
+
+
+def mark_collected(session_id: str, *, state_dir: Path, env: Mapping[str, str],
+                   since: Mapping[str, int]) -> None:
+    """List the turns that begin past ``since`` as published, without publishing them. Earlier turns
+    the hook has not sent yet stay its to send."""
+    ids: set = set()
+    for file in _find(session_id, env):
+        adapter = ClaudeTranscript(Identity(run_id=session_id))
+        for start, _, line in _lines(file, since.get(str(file), 0)):
+            adapter.feed_at(line.decode("utf-8", "replace"), start)
+        ids |= set(adapter.starts())
+    if not ids:
+        return
+    with _state(state_dir, session_id) as state_path:
+        state = _load(state_path)
+        _save(state_path, {**state, "published": sorted(ids | set(state.get("published") or []))})
 
 
 def _lines(path: Path, offset: int) -> Iterator[Tuple[int, int, bytes]]:
@@ -82,6 +117,22 @@ def _save(path: Path, state: Dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+@contextmanager
+def _state(state_dir: Path, sid: str) -> Iterator[Path]:
+    """The session's state file, locked: two writers of one session must not interleave."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    with open(state_dir / f"{sid}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield state_dir / f"{sid}.json"
+
+
+def _load(path: Path) -> Dict[str, Any]:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def _on_bus(bus: Bus) -> set:
     events, _ = bus.read(CHANNEL, types=["turn.extracted"])
     return {e.data.get("turn_id") for e in events if e.data.get("extractor") == EXTRACTOR}
@@ -105,14 +156,8 @@ def collect(hook: Mapping[str, Any], *, bus: Bus, state_dir: Path, project: str 
     final = hook.get("hook_event_name") == "SessionEnd"
     identity = Identity(run_id=sid, project=project, cwd=str(hook.get("cwd") or ""),
                         task=env.get("BLAST_TASK") or None, item=env.get("BLAST_ITEM") or None)
-    state_dir.mkdir(parents=True, exist_ok=True)
-    state_path = state_dir / f"{sid}.json"
-    with open(state_dir / f"{sid}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # two hooks of one session must not both publish a turn
-        try:
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            state = {}
+    with _state(state_dir, sid) as state_path:  # two hooks of one session must not both publish a turn
+        state = _load(state_path)
         marks, done = state.get("files") or {}, set(state.get("published") or [])
         pending = set(state.get("pending") or [])  # a publish was started and not recorded as done
 
@@ -153,4 +198,4 @@ def collect(hook: Mapping[str, Any], *, bus: Bus, state_dir: Path, project: str 
     return sent
 
 
-__all__ = ["collect", "session_files", "transcript_root"]
+__all__ = ["STATE_DIR", "collect", "mark_collected", "session_files", "transcript_root", "transcript_sizes"]

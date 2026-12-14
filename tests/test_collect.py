@@ -158,6 +158,54 @@ def test_configured_hook_publishes_only_under_the_proxy(tmp_path, engine, projec
     assert len(hooked) == published
 
 
+@pytest.mark.parametrize("first", ["native", "off"])
+def test_resume_after_rollback_sends_only_the_new_turn_through_the_hook(tmp_path, engine, project_root, first):
+    """One Claude session: a run that silences the hook, then a proxy run resuming its transcript."""
+    config = tmp_path / "claude"
+    transcript = config / "projects" / "x" / "s-1.jsonl"
+    transcript.parent.mkdir(parents=True)
+    hook = json.dumps({"session_id": "s-1", "transcript_path": str(transcript), "hook_event_name": "SessionEnd"})
+    command = [sys.executable, "-m", "blast.cli", "--home", str(engine.root), "hook", "capture"]
+
+    def turn(n):
+        lines = [{"type": "user", "uuid": f"p{n}", "message": {"content": f"prompt {n}"}},
+                 {"type": "assistant", "uuid": f"a{n}", "message": {"id": f"m{n}", "content": [], "usage": {}}}]
+        return (f"with open({str(transcript)!r}, 'a') as f:\n"
+                f"    f.write({''.join(json.dumps(x) + chr(10) for x in lines)!r})\n"
+                f"import subprocess; subprocess.run({command!r}, input={hook!r}, text=True, check=True)")
+
+    for n, env in ((1, {"BLAST_CAPTURE": first}), (2, {})):
+        cmd, _ = agent(tmp_path, RESULT, then=turn(n))
+        task = f"t{n}"
+        engine.declare_task(task, title="Runs")
+        spec = runner.RoleSpec(name="explorer", author="claude-explorer", command=lambda ctx, c=cmd: list(c),
+                               env=lambda ctx, e=env: {**os.environ, **e, "CLAUDE_CONFIG_DIR": str(config)},
+                               timeout=20)
+        assert runner.run(engine.root, engine.project.id, runner.RunAssignment(
+            task=task, cwd=str(project_root), work={"kind": "task"}), spec)["ok"]
+    hooked = [t["user"] for t in events(engine, "turn.extracted") if t.get("collector") != "runner"]
+    assert hooked == ["prompt 2"]
+
+
+def test_marking_a_session_leaves_earlier_unsent_turns_to_the_hook(tmp_path):
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path / "claude")}
+    transcript = tmp_path / "claude" / "projects" / "x" / "s-1.jsonl"
+    transcript.parent.mkdir(parents=True)
+
+    def write(uid):
+        with open(transcript, "a") as f:
+            f.write(json.dumps({"type": "user", "uuid": uid, "message": {"content": uid}}) + "\n")
+
+    write("before")
+    since = interactive.transcript_sizes("s-1", env)
+    write("during")
+    interactive.mark_collected("s-1", state_dir=tmp_path / "state", env=env, since=since)
+    bus = LocalBus(tmp_path)
+    hook = {"session_id": "s-1", "transcript_path": str(transcript), "hook_event_name": "SessionEnd"}
+    assert interactive.collect(hook, bus=bus, state_dir=tmp_path / "state", env=env) == 1
+    assert [e.data["user"] for e in bus.read("extract")[0]] == ["before"]
+
+
 def test_oversized_line_marks_the_turn_incomplete(tmp_path, engine, project_root):
     oversized = f"print('x' * {procio.LINE_LIMIT + 1}, flush=True)\nprint(json.dumps({RESULT!r}))\n"
     cmd, _ = agent(tmp_path, *STREAM, then=oversized)

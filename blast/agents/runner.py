@@ -38,6 +38,7 @@ from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import collect, gitsnap, ledger, procio, progress, proxycost, review
 from . import usage as usage_ledger
+from ..extract import interactive
 from ..extract.native import Identity
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session, lost_session
@@ -85,6 +86,8 @@ class RunContext:
     skill_dirs: Tuple[str, ...] = ()  # the role's skill directories (``RoleDef.skill_dirs``)
     scratch: Optional[Path] = None
     collect: Optional[collect.Plan] = None  # set at spawn: the run is collected natively
+    # Set at spawn when the run's capture hook is silenced: its environment and the transcript's ends.
+    quieted: Optional[Tuple[Mapping[str, str], Dict[str, int]]] = None
     increment: Optional[Mapping[str, Any]] = None  # a review's diff since its last one (``review.increment``)
     seen: Optional[Set[Tuple[str, str]]] = None  # what the resumed session read in full (``ledger.seen``)
     rebuild: bool = False  # a fresh run in place of a session that could not be resumed: send everything
@@ -338,7 +341,7 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
     chosen from the role's (host) environment either way; a natively collected run gets ``ctx.collect``."""
     try:
         rt = runtime_for(ctx.model or spec.model)
-        ctx.collect = None
+        ctx.collect = ctx.quieted = None
         host = spec.env(ctx)
         chosen = collect.mode(host)
         built = spec.command(ctx) if cmd is None else cmd
@@ -360,10 +363,32 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         if streaming is not None and ctx.run_id:
             ctx.collect = collect.Plan(prompt=rt.prompt_of(built) or "", turns=not isolated,
                                        bus_url=host.get(collect.BUS_URL_ENV))
+        if not isolated and rt.wraps_capture and chosen != collect.PROXY:
+            ctx.quieted = (env, _transcript_sizes(ctx.session_id, env))
         return popen(command, cwd=rt.spawn_cwd(ctx), env=env, stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     except Exception as e:
         raise SpawnFailed(str(e)) from e
+
+
+def _transcript_sizes(sid: Optional[str], env: Mapping[str, str]) -> Dict[str, int]:
+    try:
+        return interactive.transcript_sizes(sid or "", env)
+    except OSError:
+        log.warning("session %s: transcript not measured", sid, exc_info=True)
+        return {}
+
+
+def _mark_quieted(home: Path, ctx: RunContext, sids: Set[str]) -> None:
+    """A run whose capture hook was silenced: keep the hook from sending its turns after a later resume."""
+    if ctx.quieted is None:
+        return
+    env, since = ctx.quieted
+    for sid in filter(None, sids):
+        try:
+            interactive.mark_collected(sid, state_dir=Path(home) / interactive.STATE_DIR, env=env, since=since)
+        except Exception:  # never touches the run
+            log.exception("run %s: session %s not marked as collected", ctx.run_id, sid)
 
 
 def run(home: Path, project: str, assignment: RunAssignment, spec: RoleSpec, **kw: Any) -> Dict[str, Any]:
@@ -663,6 +688,7 @@ def _execute(
             except Exception:
                 log.exception("run %s: progress sidecar not started", started["id"])
         collector = _collector(eng, ctx, rt)
+        res: Dict[str, Any] = {}
         try:
             res, timed_out = _wait(proc, spec.timeout, rt.parse_result,
                                    decoder=rt.decoder(streaming=ctx.collect is not None),
@@ -680,6 +706,7 @@ def _execute(
         _stop_sidecar(sidecar)
         if collector is not None:  # also after a timeout, a kill or a failed wait: flush what was seen
             collector.close()
+        _mark_quieted(eng.root, ctx, {ctx.session_id, res.get("session_id")})
         if live is not None:
             stopped = live.stopped(key)
             live.discard(key)
