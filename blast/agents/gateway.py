@@ -51,7 +51,7 @@ def _dispatch(engine, task, run_id, request):
     if op == "ref" and extra == {"ref", "reason"}:
         from ..core.permissions import read_external_ref
         result = read_external_ref(engine, task, run_id, request["ref"], request["reason"], LIMIT)
-        run_context.record_run(engine, task, run_id, result["path"], len(result["content"]))
+        run_context.record_run(engine, task, run_id, result["path"], result["content"])
         return result
     if op == "refs" and not extra - {"name"}:
         name = request.get("name")
@@ -67,7 +67,7 @@ def _dispatch(engine, task, run_id, request):
         result = engine.resolve_ref(ref)
         if not result or result.get("path") != ref or result.get("project") != engine.project_id:
             raise ValueError("invalid task ref")
-        run_context.record_run(engine, task, run_id, ref, len(result["content"]))
+        run_context.record_run(engine, task, run_id, ref, result["content"])
         return result
     if op != "report" or extra - {"summary", "points", "form", "document", "fields", "blocked"}:
         raise ValueError("unsupported gateway operation")

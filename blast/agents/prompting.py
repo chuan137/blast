@@ -8,7 +8,6 @@ planner/wake.yaml, yield_notes.yaml).
 from __future__ import annotations
 
 import json
-import shlex
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -278,16 +277,12 @@ def form_output_lines(form: Any, nxt: Any, document: bool = True) -> List[str]:
 def expanded_lines(expanded: Any, ctx: Optional[RunContext] = None) -> List[str]:
     """What the reply's tokens point at: an item's latest REPORT and handoff, or a ref to read. A
     ``[[ref]]`` that is not a ref (it has spaces) stays plain text: no line. With ``ctx``, what is inlined
-    is recorded, and a REPORT the resumed session already read in full is only pointed at."""
+    is recorded."""
     out = []
-    read = (ctx.seen or {}).get("reports", {}) if ctx is not None and ctx.resume else {}
     for e in thaw(expanded) or []:
         ref = str(e.get("ref") or "")
         if e.get("item") and not e.get("report"):
             out.append(f"- `{ref}`: item `{e['item']}` has no REPORT yet.")
-        elif e.get("item") and e["report"] in read:
-            out.append(f"- `{ref}`: the latest REPORT of `{e['item']}` ({e['report']}), read in full earlier in this "
-                       f"session: `blast bb ref {shlex.quote(read[e['report']])}`.")
         elif e.get("item"):
             out += [f"- `{ref}`: the latest REPORT of `{e['item']}` ({e['report']}):"] + step_output_lines(e)
             if ctx is not None:

@@ -13,6 +13,7 @@ from blast import BlastEngine
 from blast.agents.prompting import item_work
 from blast.cli import _on_person, build_parser, main
 from blast.core.items import items_of
+from blast.core.run_context import fingerprint
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -2581,7 +2582,7 @@ def test_refs_run_context_counts_only_cli_reads(run, engine, monkeypatch):
     fid = engine.finish_run("t1", sid, "timeout", data={"seconds": 60})
     assert engine.resolve_ref(fid)["record"]["data"] == {
         "seconds": 60, "context": {"refs_listed": 2, "refs_read": [
-            {"path": "refs/t1/plan.md", "reads": 2, "chars": 3}]}}
+            {"path": "refs/t1/plan.md", "reads": 2, "chars": 3, "shas": [fingerprint("计划\n")]}]}}
     retry = engine.start_run("t1", "explorer", lambda *_: {"pid": 0}, timeout=60, item="a")["id"]
     assert run("bb", "refs", "plan.md", item="a")[0] == 0  # stale run
     monkeypatch.setenv("BLAST_RUN_ID", retry)

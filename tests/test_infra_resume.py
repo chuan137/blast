@@ -40,7 +40,7 @@ def _state(e):
     return e.get_blackboard_state(TID)
 
 
-def _run(e, key, *, outcome="ok", data=None, session="s-1", cwd=CWD, edit=None, form=None):
+def _run(e, key, *, outcome="ok", data=None, session="s-1", cwd=CWD, edit=None, form=None, resumed=False):
     """One run of item ``key``, started the way the runner starts it. A continuation (a yield return, a
     handoff, a reply) carries its markers in AGENT_STARTED ``work`` and resumes the item's own session when
     ``last_session`` finds one; any other run starts ``session``. ``edit`` writes the tree and ``form`` reports
@@ -61,7 +61,7 @@ def _run(e, key, *, outcome="ok", data=None, session="s-1", cwd=CWD, edit=None, 
     else:
         sid = session
     base = gittree.tree(cwd)
-    fields = {"pid": None, "session_id": sid, "work": marks, **({"base_tree": base} if base else {})}
+    fields = {"pid": None, "session_id": sid, "resumed": resumed, "work": marks, **({"base_tree": base} if base else {})}
     started = e.claim_run(TID, item.role, lambda *_: fields, timeout=60, validate=lambda _t: True,
                           item=key, cwd=cwd)
     if edit is not None:
@@ -158,6 +158,43 @@ def test_a_handoff_resume_hit_by_an_infra_failure_keeps_its_bounce_and_no_attemp
 
     _run(engine, "impl", cwd=cwd)  # the retry
     assert _last_start(engine, "impl")["work"]["handoff"] == ["impl/review"]
+
+
+# -- a session that could not be resumed -----------------------------------------------------
+
+
+LOST = {"subtype": "resume_failed"}
+
+
+@pytest.mark.parametrize("resumed", [True, False])
+def test_a_lost_session_gives_a_yield_return_back_only_to_a_run_that_did_resume(engine, resumed):
+    _yielded(engine)
+    owed = yield_return(_state(engine), "work")
+
+    _run(engine, "work", outcome="error", data=LOST, resumed=resumed)
+
+    t = _state(engine)
+    assert yield_return(t, "work") == (owed if resumed else None)
+    assert ("c" in (item_work(items_of(t["entries"])["work"], t)["yielded"] or {})) is resumed
+
+
+def test_a_lost_session_keeps_a_handoff_for_the_rebuilt_run(tmp_path, engine):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / "a.txt").write_text("0\n")
+    cwd = str(repo)
+    engine.add_items(TID, [Item(key="impl", title="impl", role="implementer", form=IMPL_FORM, next="done")],
+                     roles=ROLES)
+    _run(engine, "impl", cwd=cwd, form={"tests": "ok"}, edit=lambda: (repo / "a.txt").write_text("1\n"))
+    _run(engine, "impl/review", cwd=cwd, form={"verdict": "fail", "findings": "bug"})
+    owed = handoff_return(_state(engine), "impl")
+
+    _run(engine, "impl", cwd=cwd, outcome="error", data=LOST, resumed=True)
+
+    t = _state(engine)
+    assert owed is not None and handoff_return(t, "impl") == owed
+    assert item_work(items_of(t["entries"])["impl"], t)["handoff"]["impl/review"]["form"]["findings"] == "bug"
 
 
 # -- a person's reply ----------------------------------------------------------------------

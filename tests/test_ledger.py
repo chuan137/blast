@@ -10,7 +10,7 @@ from blast.agents import EXPLORER, ledger, review
 from blast.agents import runner as agent_runner
 from blast.agents.prompting import expanded_lines, item_work, worker_prompt
 from blast.agents.runner import RoleSpec, RunAssignment, RunContext
-from blast.core import gittree
+from blast.core import gittree, run_context
 from blast.core.items import Item, RoleTraits, items_of
 from blast.core.projects import add_root
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
@@ -26,27 +26,25 @@ def _run(n, session, outcome="ok", rows=(), reads=()):
              "disclosed": list(rows)}
     done = {"id": f"t1#{n}f", "action": "AGENT_FINISHED", "started": f"t1#{n}", "outcome": outcome,
             "session_id": session,
-            "data": {"context": {"refs_read": [{"path": p, "chars": c, "reads": 1} for p, c in reads]}}}
+            "data": {"context": {"refs_read": [{"path": p, "shas": [h], "reads": 1} for p, h in reads]}}}
     return [start] if outcome is None else [start, done]
 
 
 def _row(name, level="line", **extra):
-    return {"ref": f"refs/t1/{name}", "sha": name, "chars": 10, "level": level, **extra}
+    return {"ref": f"refs/t1/{name}", "sha": name, "level": level, **extra}
 
 
 def test_only_what_an_ok_run_of_the_session_read_in_full_is_seen():
     entries = [
-        *_run(1, "s", rows=[_row("read", report="t1.1"), _row("listed"), _row("inline", "full"),
+        *_run(1, "s", rows=[_row("read"), _row("listed"), _row("inline", "full"),
                             _row("l1", "summary"), _row("rewritten"), {"item": "x", "level": "summary"}],
-              reads=[("refs/t1/read", 10), ("refs/t1/rewritten", 11)]),
+              reads=[("refs/t1/read", "read"), ("refs/t1/rewritten", "other")]),
         *_run(2, "s", "error", rows=[_row("failed", "full")]),
         *_run(3, "s", "stopped", rows=[_row("interrupted", "full")]),
         *_run(4, "s", None, rows=[_row("unfinished", "full")]),
         *_run(5, "other", rows=[_row("elsewhere", "full")]),
     ]
-    got = ledger.seen(entries, "s")
-    assert got["materials"] == {("refs/t1/read", "read"), ("refs/t1/inline", "inline")}
-    assert got["reports"] == {"t1.1": "refs/t1/read"}
+    assert ledger.seen(entries, "s") == {("refs/t1/read", "read"), ("refs/t1/inline", "inline")}
 
 
 @pytest.fixture
@@ -80,7 +78,7 @@ def test_only_a_resumed_prompt_shortens_what_the_session_read(board):
     eng, _ = board
     first = _ctx(eng, resume=False)
     worker_prompt(first)
-    seen = {"materials": {(r["ref"], r["sha"]) for r in first.disclosed if "ref" in r}, "reports": {}}
+    seen = {(r["ref"], r["sha"]) for r in first.disclosed if "ref" in r}
     out = worker_prompt(_ctx(eng, resume=True, seen=seen))
     row = next(l for l in out.splitlines() if l.startswith("- `up` REPORT"))
     assert row.split(" | ")[1:] == [OMITTED, "`blast bb ref refs/t1/up.report.md`"]
@@ -90,17 +88,30 @@ def test_only_a_resumed_prompt_shortens_what_the_session_read(board):
     assert "Upstream changed." in worker_prompt(_ctx(eng, resume=True, seen=seen, after=changed))
 
 
-def test_an_inlined_report_is_recorded_and_pointed_at_once_read(board):
+def test_a_read_of_other_content_of_the_same_length_is_not_seen(board, monkeypatch):
+    eng, _ = board
+    first = _ctx(eng, resume=False)
+    worker_prompt(first)
+    row = next(r for r in first.disclosed if r.get("ref") == "refs/t1/up.report.md")
+    path = eng.refs_dir("t1") / "up.report.md"
+    listed = path.read_text()
+    path.write_text(listed.replace("Upstream done.", "Upstream gone."))
+    sid = eng.start_run("t1", EXPLORER, lambda *_: {"pid": 0, "session_id": "s", "disclosed": [row]}, timeout=60,
+                        item="work")["id"]
+    for name, value in (("BLAST_TASK", "t1"), ("BLAST_PROJECT", eng.project_id), ("BLAST_RUN_ID", sid)):
+        monkeypatch.setenv(name, value)
+    run_context.record(eng, row["ref"], path.read_text())
+    eng.finish_run("t1", sid, "ok", session_id="s")
+    path.write_text(listed)
+    assert not ledger.seen(eng.get_blackboard_state("t1")["entries"], "s")
+
+
+def test_what_a_reply_points_at_stays_expanded_in_a_resumed_prompt(board):
     eng, _ = board
     expanded = [{"ref": "@up", "item": "up", "report": "t1.9", "summary": {"title": "Inline body."}}]
-    ctx = _ctx(eng, resume=True, seen={"materials": set(), "reports": {}})
+    ctx = _ctx(eng, resume=True, seen={("refs/t1/up.report.md", "any")})
     assert "Inline body." in "\n".join(expanded_lines(expanded, ctx))
     assert ctx.disclosed == [{"item": "up", "report": "t1.9", "level": "summary"}]
-    ctx.seen["reports"]["t1.9"] = "refs/t1/up.report.md"
-    out = "\n".join(expanded_lines(expanded, ctx))
-    assert "Inline body." not in out and "`blast bb ref refs/t1/up.report.md`" in out
-    ctx.resume = False
-    assert "Inline body." in "\n".join(expanded_lines(expanded, ctx))
 
 
 # The agent: a resume fails when ``lose`` exists; else it reads the upstream report as the agent would.
@@ -131,15 +142,19 @@ def test_a_session_that_cannot_be_resumed_is_rebuilt_in_full(board, tmp_path):
 
     def run():
         return agent_runner.run(Path(eng.root), TEST_PROJECT,
-                                RunAssignment(task="t1", cwd=str(root), work=_work(eng, yielded={}), item="work"), spec)
+                                RunAssignment(task="t1", cwd=str(root), work=_work(eng), item="work"), spec)
 
     assert run()["outcome"] == "ok"
     started = [e for e in eng.get_blackboard_state("t1")["entries"] if e["action"] == "AGENT_STARTED"][-1]
     up = next(r for r in started["disclosed"] if r["ref"] == "refs/t1/up.report.md")
     assert up["level"] == "line" and up["item"] == "up" and up["report"].startswith("t1.") and up["sha"]
 
+    eng.yield_items("t1", "work", [Item("try", "Try", EXPLORER)], roles=ROLES, author="claude-explorer")
+    eng.report_item("t1", "try", "The child's answer.", roles=ROLES, form={"findings": "a"})
     assert run()["resumed"] is True
     assert OMITTED in seen[-1][1]
+    eng.yield_items("t1", "work", [Item("again", "Again", EXPLORER)], roles=ROLES, author="claude-explorer")
+    eng.report_item("t1", "again", "The second answer.", roles=ROLES, form={"findings": "b"})
 
     lose.write_text("")
     assert run()["subtype"] == "resume_failed"
@@ -147,6 +162,7 @@ def test_a_session_that_cannot_be_resumed_is_rebuilt_in_full(board, tmp_path):
     ctx, prompt = seen[-1]
     assert out["outcome"] == "ok" and out["resumed"] is False and ctx.rebuild and ctx.seen is None
     assert OMITTED not in prompt and "Upstream done." in prompt and "your own tests" in prompt
+    assert "The second answer." in prompt  # the return the lost resume was given
     assert "`blast bb ref refs/t1/up.report.md`" in prompt
 
 

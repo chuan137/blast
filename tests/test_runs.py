@@ -20,6 +20,7 @@ from blast.agents.runs import (
     reconcile_runs,
     running_keys,
 )
+from blast.core import run_context
 from blast.core.common import AGENT_FINISHED, AGENT_STARTED
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state, run_cost
 from blast.core.projects import add_root
@@ -287,7 +288,7 @@ print('{}')
     assert out["outcome"] == "ok", out
     finished = _state(engine, tid)["entries"][-1]
     assert finished["data"]["context"] == {"refs_listed": 1, "refs_read": [
-        {"path": f"refs/{tid}/plan.md", "reads": 2, "chars": 3}]}
+        {"path": f"refs/{tid}/plan.md", "reads": 2, "chars": 3, "shas": [run_context.fingerprint("abc")]}]}
 
 
 def test_scheduler_round_records_start_finish_and_resumes_session(tmp_path, engine, project_root):

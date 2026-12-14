@@ -83,7 +83,7 @@ class RunContext:
     skill_dirs: Tuple[str, ...] = ()  # the role's skill directories (``RoleDef.skill_dirs``)
     scratch: Optional[Path] = None
     increment: Optional[Mapping[str, Any]] = None  # a review's diff since its last one (``review.increment``)
-    seen: Optional[Mapping[str, Any]] = None  # what the resumed session read in full (``ledger.seen``)
+    seen: Optional[Set[Tuple[str, str]]] = None  # what the resumed session read in full (``ledger.seen``)
     rebuild: bool = False  # a fresh run in place of a session that could not be resumed: send everything
     disclosed: List[Dict[str, Any]] = field(default_factory=list)  # filled by the prompt builder
 

@@ -703,9 +703,12 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
                 new.update(run=None, queued=False)
             if event.get("session_id"):
                 new["session"] = event["session_id"]
-            if is_infra_failure(event):
-                if not is_cont(started):
-                    new["attempts"] = max(0, int(cur.get("attempts") or 0) - 1)
+            infra = is_infra_failure(event)
+            if infra and not is_cont(started):
+                new["attempts"] = max(0, int(cur.get("attempts") or 0) - 1)
+            # A lost session: the rebuilt run needs what this start consumed. Only a start that did resume,
+            # and the next one does not, so it is given back once.
+            if infra or (started.get("resumed") and (event.get("data") or {}).get("subtype") == "resume_failed"):
                 for f, v in (started.get("resumes") or {}).items():
                     if f in ("yielding", "delegating", "handoff") and not cur.get(f):
                         new[f] = v

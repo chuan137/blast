@@ -155,7 +155,7 @@ def cmd_ref(args, eng):
         path = res["path"]
         if res.get("project") != eng.project_id:
             path = f"{res['project']}:{path}"
-        run_context.record(eng, path, len(res["content"]))
+        run_context.record(eng, path, res["content"])
 
 
 def _check_may_run_tests(eng, tid: str, key: Optional[str]) -> None:

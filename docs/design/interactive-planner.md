@@ -98,9 +98,9 @@ Worker and director prompts carry goal, constraints, this turn's request and an 
 - **Which entries:** upstream (`after`, `before`), the director's decision items (stopped, blocked, dead-end, failed-review, and `changed` since the `observed_cursor`), and on a fresh session the item's own last REPORT, diff and tests ref.
 - **Review increment:** a reviewer also gets `refs/<task>/<stem>.incr.diff`, the reviewed files from the last reviewed tree to the current one (`agents/review.py`). Without a verifiable baseline only the full diffs are listed.
 - **Bounds:** `MANIFEST_ROWS = 24`. Only attached files are cut; the list then says how many and points at `blast bb refs`.
-- **Disclosure ledger (`agents/ledger.py`):** AGENT_STARTED `disclosed` records each material sent (`line`, `summary` or `full`, report id, file hash, increment `base`). A session has read a material only in its own `ok` runs, inline in full or through `blast bb ref`. A summary does not count.
+- **Disclosure ledger (`agents/ledger.py`):** AGENT_STARTED `disclosed` records each material sent (`line`, `summary` or `full`, report id, file hash, increment `base`). A session has read a material only in its own `ok` runs, inline in full or through `blast bb ref`. A summary does not count, nor does a read of different content. What a person's reply points at is always expanded.
 - **Omission:** only a resumed session gets a short row (source and command) for an unchanged material it has read. Fresh, isolated and rebuilt runs get every row.
-- **Lost session:** a `resume_failed` run makes the next automatic run fresh, with every row (no row budget). A person's reply still tries to resume and fails as before; `fresh` starts over.
+- **Lost session:** a `resume_failed` run makes the next automatic run fresh, with every row (no row budget) and the yield or handoff return the failed run was given. A person's reply still tries to resume and fails as before; `fresh` starts over.
 - **Safety:** only files under `refs/<this task>/` are listed or read.
 
 ### 3.5 Timeline, threads and CLI

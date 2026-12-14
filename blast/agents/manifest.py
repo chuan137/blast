@@ -15,8 +15,9 @@ import re
 import shlex
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
+from ..core import run_context
 from ..core.common import summary_title
 from ..core.items import diff_line, tests_line, thaw
 from ..core.projects import load_project, resolve_task_ref
@@ -88,14 +89,12 @@ class _Refs:
             return "missing"
 
     def fingerprint(self, ref: str) -> Dict[str, Any]:
-        """``sha`` of the file's bytes and ``chars`` of its text, as ``blast bb ref`` counts them; {} if unreadable."""
+        """``sha`` of the file's text, as ``blast bb ref`` returns it; {} if unreadable."""
         path = self.path(ref)
         try:
-            data = path.read_bytes()  # type: ignore[union-attr]
-            chars = len(path.read_text(encoding="utf-8"))  # type: ignore[union-attr]
+            return {"sha": run_context.fingerprint(path.read_text(encoding="utf-8"))}  # type: ignore[union-attr]
         except (OSError, AttributeError, UnicodeError):
             return {}
-        return {"sha": hashlib.sha256(data).hexdigest()[:16], "chars": chars}
 
     def head(self, ref: str) -> str:
         path = self.path(ref)
@@ -155,7 +154,7 @@ def _attached(entry: Mapping[str, Any]) -> List[str]:
 
 def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
                    render: Callable[[Mapping[str, Any]], List[str]], *, own: bool = True,
-                   increment: Optional[Mapping[str, Any]] = None, seen: Optional[Mapping[str, Any]] = None,
+                   increment: Optional[Mapping[str, Any]] = None, seen: Optional[Set[Tuple[str, str]]] = None,
                    disclosed: Optional[List[Dict[str, Any]]] = None, budget: bool = True) -> List[str]:
     """The ``<materials>`` lines of ``work`` (``core.items.item_work``); [] when there is nothing to read.
 
@@ -167,7 +166,7 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     refs = _Refs(home, project, task)
     rows: List[_Row] = []
     listed: set = set()
-    known = (seen or {}).get("materials") or set()
+    known = seen or set()
 
     def add(rank: int, required: bool, source: str, change: str, summary: str, ref: str,
             shorten: bool = True, **facts: Any) -> None:
