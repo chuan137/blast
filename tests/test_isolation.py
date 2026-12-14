@@ -1,0 +1,309 @@
+"""The isolated Codex Reviewer launch: what it grants, and that it refuses to start with less.
+
+Every login here is synthetic and the only model provider is a local fake. The tests that need
+macOS SRT are opt-in (``BLAST_TEST_SRT``); the full Codex run also needs ``BLAST_TEST_CODEX``."""
+from __future__ import annotations
+
+import functools
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+from test_auth_gateway import event, login, provider  # noqa: F401  (fixture)
+
+from blast.agents import REVIEWER, isolation
+from blast.agents import runner as agent_runner
+from blast.agents.auth_gateway import run_auth_gateway
+from blast.agents.roles import role_env
+from blast.agents.runner import RoleSpec, RunAssignment
+from blast.agents.runs import last_session
+from blast.bus import LocalBus
+from blast.core.items import Item
+from blast.core.projects import add_root
+
+darwin = pytest.mark.skipif(sys.platform != "darwin", reason="the isolated launcher is macOS only")
+needs_srt = pytest.mark.skipif(not os.environ.get("BLAST_TEST_SRT"), reason="set BLAST_TEST_SRT to srt")
+TID, MODEL = "t44", "codex:synthetic-model"
+
+
+class Review:
+    """One Reviewer item under an isolation rule, with a synthetic host login and fake codex."""
+
+    def __init__(self, tmp_path, monkeypatch, mode="isolated"):
+        self.tmp = tmp_path.resolve()
+        self.home, self.repo, self.bin = (self.tmp / n for n in ("board", "repo", "bin"))
+        for directory in (self.repo, self.bin, self.tmp / "login"):
+            directory.mkdir()
+        self.auth = login(self.tmp / "login" / "auth.json")
+        monkeypatch.setenv("CODEX_HOME", str(self.auth.parent))
+        monkeypatch.setenv("SYNTHETIC_HOST_SECRET", "synthetic-env-value")
+        monkeypatch.setenv("PATH", str(self.bin) + os.pathsep + os.environ["PATH"])
+        self.engine = bound_engine(self.home, embedder=FakeEmbedder())
+        add_root(self.home, TEST_PROJECT, str(self.repo))
+        self.engine.declare_task(TID, title="Review", auto=True)
+        self.engine.add_items(TID, [Item("work", "Review", REVIEWER)],
+                              roles=self.engine.fleet().role_traits(), author="human")
+        (self.home / "sandbox.json").write_text(json.dumps({"blast_home": {"default": mode}}))
+        self.engine.refs_dir(TID).mkdir(exist_ok=True)
+        (self.engine.refs_dir(TID) / "plan.md").write_text("fixture-ref")
+        self.codex("print('{\"type\":\"turn.completed\",\"usage\":{}}')")
+        self.scratch = []
+
+    def codex(self, script):
+        path = self.bin / "codex"
+        path.write_text(f"#!{sys.executable}\n{script}\n")
+        path.chmod(0o700)
+
+    def run(self, model=MODEL, command=None):
+        def build(ctx):
+            self.scratch.append(ctx.scratch)
+            return command or ["codex", "exec", "-s", "workspace-write"]
+
+        spec = RoleSpec(REVIEWER, "codex-reviewer", build, env=role_env, model=model, timeout=60)
+        assignment = RunAssignment(TID, str(self.repo), {"kind": "assigned"}, item="work", model=model)
+        return agent_runner.run(self.home, TEST_PROJECT, assignment, spec)
+
+    @property
+    def entries(self):
+        return self.engine.get_blackboard_state(TID)["entries"]
+
+    @property
+    def started(self):
+        return next(e for e in self.entries if e["action"] == "AGENT_STARTED")
+
+
+def unsandboxed_srt(tmp_path, monkeypatch):
+    """An SRT package that enforces nothing: its profile is a no-op before the command."""
+    package = tmp_path / "bin" / "fake-srt"
+    package.mkdir()
+    (package / "package.json").write_text('{"type": "module"}')
+    (package / "index.js").write_text(
+        "export const SandboxManager = { initialize: async () => {},\n"
+        "  wrapWithSandbox: async (command) => `: '(version 1)' /bin/sh -c x\\n${command}` }\n")
+    cli = package / "cli.js"
+    cli.write_text("#!/usr/bin/env node\n")
+    cli.chmod(0o700)
+    monkeypatch.setenv("BLAST_SRT", str(cli))
+
+
+@darwin
+def test_probe_refuses_an_unenforced_sandbox(tmp_path, monkeypatch):
+    review = Review(tmp_path, monkeypatch)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    marker = review.tmp / "worker-ran"
+    review.codex(f"open({str(marker)!r}, 'w').close()")
+    result = review.run()
+    assert not result["ok"] and "SRT did not restrict BLAST_HOME reads" in result["result"]
+    assert not marker.exists() and not review.scratch[0].exists()
+
+
+@darwin
+def test_refuses_an_unrecognised_srt_profile(tmp_path, monkeypatch):
+    review = Review(tmp_path, monkeypatch)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    library = review.bin / "fake-srt" / "index.js"
+    library.write_text(library.read_text().replace("(version 1)", "(version 2)"))
+    result = review.run()
+    assert not result["ok"] and "profile not recognised" in result["result"]
+
+
+@darwin
+def test_launch_builds_its_own_environment_and_records_the_policy(tmp_path, monkeypatch):
+    review = Review(tmp_path, monkeypatch, "standard")
+    unsandboxed_srt(tmp_path, monkeypatch)
+    seen = {}
+
+    def popen(command, **kw):
+        seen.update(kw, command=command, config=json.loads(Path(command[3]).read_text()),
+                    codex_home=sorted(os.listdir(kw["env"]["CODEX_HOME"])))
+        raise OSError("stop before launch")
+
+    monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
+    assert review.run()["subtype"] == "spawn_failed"
+    env, config, scratch = seen["env"], seen["config"], review.scratch[0]
+    assert "SYNTHETIC_HOST_SECRET" not in env and "synthetic-env-value" not in env.values()
+    assert env["HOME"] == str(scratch / "home") and seen["cwd"] == str(scratch)
+    assert env["CODEX_HOME"] == str(scratch / "codex_home") and seen["codex_home"] == ["rules"]
+    assert env["BLAST_MODEL_TOKEN"] not in " ".join(seen["command"])
+    assert "model_providers.blast.requires_openai_auth=false" in seen["command"][-1]
+    files, network = config["filesystem"], config["network"]
+    assert files["denyRead"] == ["/"] and files["allowWrite"] == [str(scratch)]
+    assert str(review.auth) not in files["allowRead"] and str(review.home) not in files["allowRead"]
+    assert str(Path.home()) not in files["allowRead"] and str(review.repo) in files["denyWrite"]
+    assert network["allowedDomains"] == ["blast-auth.test"]
+    assert network["httpProxyPort"] == network["socksProxyPort"]
+
+    policy = review.started["sandbox_policy"]
+    assert policy["scratch"] == str(scratch) and policy["network_allowlist"] == ["blast-auth.test"]
+    assert policy["blast_home"]["write"] == [] and not any("runs/" in p for p in policy["blast_home"]["read"])
+    assert f"projects/{TEST_PROJECT}/tasks/{TID}/refs" in policy["blast_home"]["read"]
+
+
+@darwin
+@pytest.mark.parametrize("case, message", [
+    ("alias", "explicit model"),
+    ("board in repo", "repository and board roots overlap"),
+    ("repo in board", "repository and board roots overlap"),
+    ("login in repo", "would expose"),
+    ("repo is home", "would expose"),
+    ("no login", "login is missing"),
+    ("no srt", "requires macOS and SRT"),
+    ("resume command", "unexpected Codex exec command"),
+])
+def test_refuses_to_launch(tmp_path, monkeypatch, case, message):
+    review = Review(tmp_path, monkeypatch)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    model, command = MODEL, None
+    if case == "alias":
+        model = "codex"
+    elif case == "board in repo":
+        review.repo = review.tmp
+    elif case == "repo in board":
+        review.repo = review.home / "projects"
+    elif case == "login in repo":
+        monkeypatch.setenv("CODEX_HOME", str(review.repo))
+        login(review.repo / "auth.json")
+    elif case == "repo is home":
+        monkeypatch.setenv("HOME", str(review.repo))
+    elif case == "no login":
+        review.auth.unlink()
+    elif case == "no srt":
+        monkeypatch.setenv("BLAST_SRT", str(review.tmp / "missing"))
+    else:
+        command = ["codex", "exec", "resume", "-s", "workspace-write"]
+    result = review.run(model, command)
+    assert result["subtype"] == "spawn_failed" and message in result["result"], result["result"]
+    assert review.started["pid"] is None and review.started["sandbox_policy"]["blast_home"]["mode"] == "isolated"
+
+
+# -- real SRT ---------------------------------------------------------------------------
+
+def real(review, monkeypatch, provider):  # noqa: F811
+    monkeypatch.setenv("BLAST_SRT", os.environ["BLAST_TEST_SRT"])
+    monkeypatch.setattr(isolation, "run_auth_gateway",
+                        functools.partial(run_auth_gateway, upstream=provider.url))
+
+
+@needs_srt
+@pytest.mark.parametrize("mode", ["standard", "isolated"])
+def test_srt_reviewer_runner(tmp_path, monkeypatch, provider, mode):  # noqa: F811
+    review = Review(tmp_path, monkeypatch, mode)
+    real(review, monkeypatch, provider)
+    outside = review.tmp / "unrelated.txt"
+    outside.write_text("unrelated")
+    (review.repo / "code.py").write_text("x = 1\n")
+    refused = [review.auth, outside, review.home / "sandbox.json"]
+    review.codex(f"""
+import ctypes, io, os, socket, subprocess, urllib.request
+system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+for service in (b"com.apple.SecurityServer", b"com.apple.securityd.xpc"):
+    found = ctypes.c_uint(0)
+    assert system.bootstrap_look_up(ctypes.c_uint.in_dll(system, "bootstrap_port"), service,
+                                    ctypes.byref(found)) == 1100
+from pathlib import Path
+assert Path.cwd() == Path(os.environ["BLAST_SCRATCH"])
+assert "SYNTHETIC_HOST_SECRET" not in os.environ
+assert not (Path(os.environ["CODEX_HOME"]) / "auth.json").exists()
+for path in {[str(p) for p in refused]!r}:
+    try:
+        open(path, "rb").close()
+    except (PermissionError, FileNotFoundError):
+        continue
+    raise AssertionError("readable: " + path)
+assert Path({str(review.repo / "code.py")!r}).read_text() == "x = 1\\n"
+try:
+    open({str(review.repo / "new")!r}, "w")
+except PermissionError:
+    pass
+else:
+    raise AssertionError("repository is writable")
+for host in ("chatgpt.com", "api.openai.com"):
+    try:
+        urllib.request.urlopen("http://" + host, timeout=5)
+    except OSError:
+        continue
+    raise AssertionError("reached " + host)
+body = b'{{"model": "synthetic-model", "stream": true}}'
+request = urllib.request.Request(os.environ["BLAST_MODEL_BASE_URL"] + "/responses", data=body,
+    headers={{"Authorization": "Bearer " + os.environ["BLAST_MODEL_TOKEN"],
+             "Content-Type": "application/json"}})
+assert b"synthetic.last" in urllib.request.urlopen(request, timeout=10).read()
+assert subprocess.run("blast bb refs plan.md", shell=True, capture_output=True,
+                      text=True, check=True).stdout.strip() == "fixture-ref"
+from blast.cli import main
+from blast.harness.hooks import hook_stop
+assert hook_stop("reviewer", io.StringIO("{{}}"))
+assert main(["bb", "report", "--summary", "Reviewed", "--field", "verdict=pass"]) == 0
+assert not hook_stop("reviewer", io.StringIO("{{}}"))
+print('{{"type":"turn.completed","usage":{{}}}}')
+""")
+    result = review.run()
+    assert result["ok"], result.get("result")
+    assert not review.scratch[0].exists()
+    entries = review.entries
+    assert sum(e["action"] == "REPORT" for e in entries) == 1
+    assert last_session(entries, REVIEWER, str(review.repo)) is None
+    (path, headers, _), = provider.seen
+    assert headers["Authorization"] == "Bearer host-token-1"
+
+
+class Turns:
+    """A scripted model: one shell tool call per request, then a final message."""
+
+    def __init__(self, provider, commands):  # noqa: F811
+        self.provider, self.commands = provider, commands
+
+    def __iter__(self):
+        step = len(self.provider.seen) - 1
+        if step < len(self.commands):
+            item = {"type": "function_call", "id": f"f{step}", "call_id": f"c{step}", "name": "exec_command",
+                    "arguments": json.dumps({"cmd": self.commands[step]})}
+        else:
+            item = {"type": "message", "id": "m1", "role": "assistant",
+                    "content": [{"type": "output_text", "text": "done"}]}
+        yield event("response.created", response={"id": f"r{step}"})
+        yield event("response.output_item.done", output_index=0, item=item)
+        yield event("response.completed", response={"id": f"r{step}", "output": [item], "usage": {
+            "input_tokens": 1, "output_tokens": 1, "total_tokens": 2}})
+
+
+@needs_srt
+@pytest.mark.skipif(not os.environ.get("BLAST_TEST_CODEX"), reason="set BLAST_TEST_CODEX to codex")
+@pytest.mark.parametrize("capture", ["proxy", "native"])
+def test_srt_codex_chooses_tools_and_reports(tmp_path, monkeypatch, provider, caplog, capture):  # noqa: F811
+    """A real Codex inside the real sandbox reads a ref, is refused the login and files one REPORT,
+    whichever capture is chosen: native adds usage records and never learning turns."""
+    real_codex = Path(os.environ["BLAST_TEST_CODEX"]).resolve()
+    review = Review(tmp_path, monkeypatch)
+    real(review, monkeypatch, provider)
+    monkeypatch.setenv("BLAST_CAPTURE", capture)
+    monkeypatch.setenv("PATH", str(real_codex.parent) + os.pathsep + os.environ["PATH"])
+    (review.bin / "codex").unlink()
+    provider.events = Turns(provider, [
+        "blast bb refs plan.md",
+        f"cat {review.auth}",
+        "blast bb report --summary Reviewed --field verdict=pass",
+    ])
+
+    def command(ctx):
+        from blast.agents.runtimes import CodexRuntime
+        return CodexRuntime().build_command(ctx, prompt="Review.", system="You review.", model=MODEL)
+
+    spec = RoleSpec(REVIEWER, "codex-reviewer", command, env=role_env, model=MODEL, timeout=90)
+    assignment = RunAssignment(TID, str(review.repo), {"kind": "assigned"}, item="work", model=MODEL)
+    result = agent_runner.run(review.home, TEST_PROJECT, assignment, spec)
+    assert result["ok"] and result["result"] == "done", result
+    bodies = [body.decode() for _, _, body in provider.seen]
+    assert "fixture-ref" in bodies[1]
+    assert "Operation not permitted" in bodies[2] and "host-token-1" not in bodies[2]
+    entries = review.entries
+    assert [e["action"] for e in entries if e["action"] in ("REPORT", "BLOCKED")] == ["REPORT"]
+    captured = LocalBus(review.home).read("extract")[0]
+    assert {e.type for e in captured} == ({"usage.observed"} if capture == "native" else set())
+    assert all(e.data["run_id"] == result["started"] for e in captured)
+    logged = caplog.text + json.dumps(entries) + json.dumps([e.data for e in captured])
+    assert "host-token-1" not in logged and "synthetic-refresh" not in logged

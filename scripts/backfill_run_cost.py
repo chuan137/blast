@@ -51,7 +51,8 @@ def fix_board(home: Path, board: Path, since: float, apply: bool) -> None:
                      if x is not s and x.get("session_id") == sid
                      and isinstance(x.get("timestamp"), (int, float)) and x["timestamp"] > t0]
             end = r.get("timestamp")
-            rec = recover(home, sid, t0, min(([end] if isinstance(end, (int, float)) else []) + later, default=None))
+            rec = recover(home, sid, t0, min(([end] if isinstance(end, (int, float)) else []) + later, default=None),
+                          model=s.get("model"), project=board.parent.parent.parent.name, run_id=s["id"])
             if not rec:
                 continue
             when = (datetime.fromtimestamp(r["timestamp"]).strftime("%m-%d %H:%M")

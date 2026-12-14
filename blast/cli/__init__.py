@@ -43,6 +43,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast set --project [--lang LANG | --unset-lang] [--env NAME=VALUE | --unset-env NAME | --show-env]
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
+    blast hook capture                           opt-in transcript capture (Stop, SessionEnd hooks)
     blast setup claude [--user] [--blast-home H] [--project ID]  configure Claude's BLAST environment
     blast wrap [--bus URL] -- claude ...          run an agent with skill + hooks injected, traffic captured
     blast learn proxy | replay FILE...            standalone capture proxy / ingest capture logs

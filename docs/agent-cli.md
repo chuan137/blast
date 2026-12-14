@@ -252,6 +252,41 @@ Agents the scheduler starts (planner, explorer, implementer, reviewer, comment t
 `blast wrap` too, so their turns reach the same pipeline. Set `BLAST_NO_CAPTURE=1` in the server's
 environment to run them unwrapped.
 
+`BLAST_CAPTURE` in the server's (or the project's) environment picks how scheduled runs are
+captured. It does not change their sandbox mode (`sandbox.json`).
+
+| Value | Claude Code | Codex |
+|---|---|---|
+| `proxy` (default) | runs under `blast wrap` | no turns are captured |
+| `native` | no proxy; the runner reads the run's own event stream | the same |
+| `off` (or `BLAST_NO_CAPTURE=1`) | not captured | no turns are captured |
+
+`off` also sets `BLAST_NO_CAPTURE=1` for the run, so a `blast hook capture` in the agent's Claude
+settings publishes nothing. After a run the runner lists transcript turns as already sent, so resuming
+the session after a rollback does not send them: all turns of an `off` run, and the turns of a `native`
+run that the runner published. A turn it failed to publish is left to the hook, which sends it with that
+run's `run_id`, project, cwd, task and item and marks it `collector: "runner"` so the pipeline reads it. If the server dies during a run, this step is lost too:
+the hook sends the run's turns unmarked, and the default pipeline skips them.
+
+A `native` run publishes usage while it runs and its turns when it ends. The pipeline reads those
+turns. An isolated run publishes usage only: nothing is learned from it. To roll back, unset
+`BLAST_CAPTURE`; records already written stay readable.
+
+`native` has been tested against local fake model APIs only. Its turns have not been compared with
+proxy capture on real sessions. If the server dies during a run, that run's turns are lost.
+
+### Capture without the proxy (opt-in)
+
+An interactive Claude Code session can be captured from its transcript instead.
+Add `blast hook capture` to the `Stop` and `SessionEnd` hooks in your Claude
+settings. It reads only that session's files under `~/.claude/projects` (or
+`$CLAUDE_CONFIG_DIR/projects`), redacts and clips the text, and publishes
+`turn.extracted` with `extractor: "native"`. A turn appears once the next prompt
+follows it; the last one at session end. `BLAST_NO_CAPTURE=1` turns it off.
+
+The default pipeline does not read `native` turns yet, so this records them for
+comparison and writes no memory.
+
 ## Troubleshooting
 
 | Symptom | Fix |

@@ -198,6 +198,15 @@ def _summ(name: str, raw: str, limit: int) -> str:
     return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
+def _failed_call(calls: List[Dict[str, Any]], k: int, error: str) -> str:
+    """The failing call ``calls[k]``, 2-3 calls before it, the next call that worked, and its output."""
+    c = calls[k]
+    pre = [_summ(p["name"], p["raw"], 100) for p in calls[max(0, k - 3):k]]
+    rec = next((_summ(p["name"], p["raw"], 100) for p in calls[k + 1:] if p["err"] is False), None)
+    return ("[CALL FAILED] " + _summ(c["name"], c["raw"], 200) + "\n" + "".join(f"  before: {p}\n" for p in pre)
+            + (f"  recovered by: {rec}\n" if rec else "  recovered by: (none seen)\n") + "[ERROR] " + error)
+
+
 def exchanges(path: Any) -> Iterator[Tuple[str, Dict[str, Any], str, int, Optional[str]]]:
     """(run session id, request, raw SSE, status, agent id) per model call in a capture log: `exchange` events,
     or `agent_request` / `agent_response` pairs (older logs), paired in order per session. The agent id is the
@@ -349,13 +358,8 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
         stats["skipped"] = skipped
     for cl in calls.values():
         for k, c in enumerate(cl):
-            if c["err"] and "g" in c:  # the failing call, 2-3 calls before it, the next call that worked
-                pre = [_summ(p["name"], p["raw"], 100) for p in cl[max(0, k - 3):k]]
-                rec = next((_summ(p["name"], p["raw"], 100) for p in cl[k + 1:] if p["err"] is False), None)
-                head = "[CALL FAILED] " + _summ(c["name"], c["raw"], 200)
-                c["g"]["parts"][c["ix"]] = (head + "\n" + "".join(f"  before: {p}\n" for p in pre)
-                                            + (f"  recovered by: {rec}\n" if rec else "  recovered by: (none seen)\n")
-                                            + "[ERROR] " + c["g"]["parts"][c["ix"]])
+            if c["err"] and "g" in c:
+                c["g"]["parts"][c["ix"]] = _failed_call(cl, k, c["g"]["parts"][c["ix"]])
     return [{"turn_id": g["turn_id"], "session_id": g["session_id"], "model": g["model"],
              "user": g["user"], "transcript": "\n\n".join(g["parts"]), "tools": dict(g["tools"]),
              "incomplete": g["stop"] != "end_turn", "tool_errors": g["tool_errors"], "context_chars": g["context_chars"],

@@ -1,12 +1,13 @@
 # 设计文档索引
 
-审计基线为 `4002401`。本目录收录 43 篇已提交的设计与实施计划，排除 `*.draft.md`。整体状态计入文档保留的后续功能，具体已交付范围见各章节。
+审计基线为 `4002401`。该基线收录 43 篇已提交的设计与实施计划，排除 `*.draft.md`；此后新增的 [agent-runtime](agent-runtime.md) 另行列入导航。整体状态计入文档保留的后续功能，具体已交付范围见各章节。
 
 ## 文档导航
 
 | 文档 | 范围 | 整体状态 | 核心关联代码 |
 | --- | --- | --- | --- |
 | [Agent calls and flows](agent-calls-and-flows.md) | 异步调用的结果、准入与流程组合 | [PARTIAL] | [blast/harness/calls.py](../../blast/harness/calls.py) · [blast/flows/driver.py](../../blast/flows/driver.py) |
+| [Agent Runtime refactoring](agent-runtime.md) | Runner 与运行时解耦、原生采集（可选开启）、受限 Reviewer 与认证代理；原生与代理采集的真实会话差异、真实订阅端点、真实 SRT 并发尚未验证 | [PARTIAL] | [blast/agents/collect.py](../../blast/agents/collect.py) · [blast/agents/isolation.py](../../blast/agents/isolation.py) · [blast/agents/auth_gateway.py](../../blast/agents/auth_gateway.py) |
 | [Blocked item report, blocked task state, and the UI (t59)](blocked-item-report.md) | 重试耗尽后的错误摘要、人工恢复与 API 投影 | [DONE] | [blast/harness/admit.py](../../blast/harness/admit.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/dashboard.py](../../blast/dashboard.py) |
 | [Board: messages and events in one log](board-messages-events.md) | 看板消息、事件、编号与任务设置的持久化边界 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/settings.py](../../blast/core/settings.py) |
 | [Single-Axis `run` Lifecycle & Unified Subthread Routing — Plan](branch-routing-and-waterfall-plan.md) | 分支生命周期、唤醒与线程展示的实施记录 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |

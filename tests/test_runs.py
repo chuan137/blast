@@ -491,10 +491,10 @@ def test_run_wait_exception_reaps_and_records_finish(tmp_path, engine, project_r
     def spawn(*args, **kwargs):
         proc = subprocess.Popen(*args, **kwargs)
         procs.append(proc)
-        def fail_wait(*args, **kwargs):
-            raise error
-        monkeypatch.setattr(proc, "communicate", fail_wait)
         return proc
+    def fail_wait(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(agent_runner.procio, "drain", fail_wait)
     live = LiveRuns()
     with pytest.raises(type(error)):
         agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec("import time; time.sleep(60)"),
@@ -1805,58 +1805,7 @@ def test_srt_rejects_unexpected_command(tmp_path, command):
     from blast.agents.isolation import wrap
 
     with pytest.raises(ValueError, match="unexpected Codex"):
-        wrap(SimpleNamespace(scratch=tmp_path), ("srt", tmp_path, {}), command.split(), {})
-
-
-@pytest.mark.skipif(not os.environ.get("BLAST_TEST_SRT"), reason="requires macOS SRT")
-@pytest.mark.parametrize("mode", ["standard", "isolated"])
-def test_srt_reviewer_runner(tmp_path, monkeypatch, mode):
-    import json
-    from pathlib import Path
-    from blast.agents.roles import role_env
-
-    home = (tmp_path / "board").resolve()
-    repo = (tmp_path / "repo").resolve()
-    repo.mkdir()
-    engine = bound_engine(home, embedder=FakeEmbedder())
-    add_root(home, TEST_PROJECT, str(repo))
-    tid = "t44"
-    engine.declare_task(tid, title="Review", auto=True)
-    engine.add_items(tid, [Item("work", "Review", REVIEWER)], roles=engine.fleet().role_traits(), author="human")
-    (home / "sandbox.json").write_text(json.dumps({"blast_home": {"default": mode}}))
-    engine.refs_dir(tid).mkdir(exist_ok=True)
-    (engine.refs_dir(tid) / "plan.md").write_text("fixture")
-    monkeypatch.setenv("BLAST_SRT", os.environ["BLAST_TEST_SRT"])
-    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]))
-    script = """
-import io, os
-from pathlib import Path
-from blast.cli import main
-from blast.harness.hooks import hook_stop
-assert Path.cwd() == Path(os.environ["BLAST_SCRATCH"])
-assert hook_stop("reviewer", io.StringIO("{}"))
-assert main(["bb", "refs", "plan.md"]) == 0
-assert main(["bb", "report", "--summary", "Reviewed", "--field", "verdict=pass"]) == 0
-assert not hook_stop("reviewer", io.StringIO("{}"))
-print('{"type":"turn.completed","usage":{}}')
-"""
-    codex = tmp_path / "codex"
-    codex.write_text(f"#!{sys.executable}\nimport sys\nassert sys.argv[1:] == ['exec', '-s', 'danger-full-access']\n" + script)
-    codex.chmod(0o700)
-    scratch = []
-
-    def command(ctx):
-        scratch.append(ctx.scratch)
-        return [str(codex), "exec", "-s", "workspace-write"]
-
-    spec = RoleSpec(REVIEWER, "codex-reviewer", command, env=role_env, model="codex", timeout=30)
-    assignment = RunAssignment(tid, str(repo), {"kind": "assigned"}, item="work", model="codex")
-    result = agent_runner.run(home, TEST_PROJECT, assignment, spec)
-    assert result["ok"], result.get("result")
-    assert not scratch[0].exists()
-    entries = _state(engine, tid)["entries"]
-    assert any(e["action"] == "REPORT" for e in entries)
-    assert last_session(entries, REVIEWER, str(repo)) is None
+        wrap(SimpleNamespace(), None, command.split())
 
 
 @pytest.mark.parametrize(("extra", "starts"), [
@@ -1875,8 +1824,9 @@ def test_an_isolated_reviewer_starts_an_automatic_continuation_fresh(tmp_path, e
     engine.add_items(tid, [Item("work", "Review", REVIEWER)], roles=engine.fleet().role_traits(), author="human")
     _past_session(engine, tid, cwd, 5, role=REVIEWER)
     (tmp_path / "sandbox.json").write_text(json.dumps({"blast_home": {"default": "isolated"}}))
-    monkeypatch.setattr(isolation, "prepare", lambda *a: ("srt", tmp_path, {}))
-    monkeypatch.setattr(isolation, "wrap", lambda ctx, launch, cmd, env: cmd)
+    launch = isolation.Launch("node", tmp_path / "index.js", tmp_path / "policy.json", {}, "codex", {}, tmp_path, ())
+    monkeypatch.setattr(isolation, "prepare", lambda *a, **k: launch)
+    monkeypatch.setattr(isolation, "wrap", lambda ctx, l, cmd: (cmd, {}))
     seen = []
     spec = RoleSpec(name=REVIEWER, author="codex-reviewer", timeout=30.0, model="codex",
                     command=lambda ctx: seen.append(ctx) or [sys.executable, "-c", "print('{}')"])
