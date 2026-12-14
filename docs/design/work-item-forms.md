@@ -122,7 +122,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 - **落盘与展示属性**：`inline: true` 的文本值永不存为 refs 文件（带 `matches` / `equals` 的字段本就如此，只有 `matches` 的目标需要声明）。`display`（`body` / `compact` / `chip`）、`summary_of: <字段名>`、`tones: {选项: pass|fail|warn|""}` 只供展示层使用。角色与 fleet 定义里 `summary_of` 须指向存在字段。看板的线程结果取 `core` 字段。
 - **Fleet `shared_fields`**：fleet 声明的字段合入每个 agent 角色（含 director）的模板，`human` 不含；`extends` 时子 fleet 同名覆写父，角色自身的同名字段优先。`coding` fleet 将 `lang` 放入 `input` 组，将 `output_lang` 放入 `output` 组（`required`，`matches: lang`），`BUILTIN_TEMPLATES` 带同样两项。
 - **`form_defaults`**：`apply_form_defaults()` 只给尚无值的输入字段绑定默认值，调用方显式预填优先。建项时写入 `ITEM.input_form.values`；早先未落盘默认值的项在读取时补齐。配置（`settings.json` / `project.json` 的 `lang`）只经 `project_form_defaults()` 转成 `form_defaults`。
-- **输入与输出**　worker 与 director 的提示词在 `<input_prompt>` 中提供指令，在 `<input_form>` 中列出绑定输入，在 `<output_form>` 中说明输出字段和 `matches` / `equals` 等校验规则。评论回合复用人工卡和提问项的输入，不替人作答。语言字段见 [表单与语言](form-contracts-and-lang.md)。
+- **输入与输出**　worker 与 director 的提示词在 `<input_prompt>` 中提供指令，在 `<input_form>` 中列出绑定输入，每个输入和输出字段的说明紧跟对应字段，在 `<output_form>` 中说明输出字段和 `matches` / `equals` 等校验规则。评论回合复用人工卡和提问项的输入，不替人作答。语言字段见 [表单与语言](form-contracts-and-lang.md)。
 - **版本与校验**：
   - 每次 `report` 强制通过表单校验并产出该表的一个不可变快照；重试或追问后重跑，追加新版本，下游默认读取最新版。
   - 看板在写入时做统一 schema 校验：检查 `key` 合法性、角色与模型、同级作用域、无环、`next` 合法性、表单类型与必填项（所有对应填表方的 `required` 字段缺填一律拒写）、以及任务总项数、嵌套深度、`max_yields` 和单次 `yield` 数量上限。

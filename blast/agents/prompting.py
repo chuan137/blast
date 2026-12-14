@@ -233,7 +233,13 @@ def doc_example(form: Any) -> List[str]:
     return out + ["EOF"]
 
 
-def form_output_lines(form: Any, nxt: Any, document: bool = True) -> List[str]:
+def _append_description(lines: List[str], field: Mapping[str, Any], descriptions: Optional[Mapping[str, str]]) -> None:
+    if description := (descriptions or {}).get(field["name"]):
+        lines.append(_indent(description, "    "))
+
+
+def form_output_lines(form: Any, nxt: Any, document: bool = True,
+                      descriptions: Optional[Mapping[str, str]] = None) -> List[str]:
     """The fields this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4)."""
     form, out = thaw(form) or [], []
     if form:
@@ -250,13 +256,15 @@ def form_output_lines(form: Any, nxt: Any, document: bool = True) -> List[str]:
             if f.get("equals") is not None:
                 bits.append(f"must be {f['equals'] if isinstance(f['equals'], str) else json.dumps(f['equals'])}")
             out.append(f"- `{f['name']}` ({', '.join(bits)}){': ' + f['label'] if f.get('label') else ''}")
+            _append_description(out, f, descriptions)
         for f in delegated:
             value = f.get("value")
             role = value.get("role") if isinstance(value, Mapping) else value or f.get("role")
             if f.get("phase") == "before":
                 out.append(f"The harness delegates `{f['name']}` to {role} before implementation.")
-                continue
-            out.append(f"The harness delegates `{f['name']}` to {role} after you report: never pass it.")
+            else:
+                out.append(f"The harness delegates `{f['name']}` to {role} after you report: never pass it.")
+            _append_description(out, f, descriptions)
     if nxt not in (None, "", {}):
         out.append(f"prefilled next = {json.dumps(thaw(nxt), ensure_ascii=False)}")
     return out
@@ -344,15 +352,21 @@ def yield_lines(yielded: Mapping[str, Any], resumed: bool, info: Optional[Mappin
     return out + ([] if resumed else ["", "Take this into account in the item's work."])
 
 
-def form_input_lines(inputs: Any) -> List[str]:
-    """The set, locked form fields: ``- name: value — label``; [] when there is none."""
+def form_input_lines(inputs: Any, descriptions: Optional[Mapping[str, str]] = None) -> List[str]:
+    """Render locked inputs with their values and instructions."""
     inputs = thaw(inputs) or []
     out = ["Form inputs (locked):"] if inputs else []
     for f in inputs:
         v = f.get("value")
-        text = ", ".join(str(x) for x in v) if isinstance(v, list) and not any(_is_file(x) for x in v) else value_text(v)
+        if v in (None, "", []):
+            text = "(disabled)" if f.get("type") == ROLE else "(unset)"
+        elif isinstance(v, list) and not any(_is_file(x) for x in v):
+            text = ", ".join(str(x) for x in v)
+        else:
+            text = value_text(v)
         label = f" — {f['label']}" if f.get("label") else ""
         out.append(f"- {f['name']}:{label}\n{_indent(text, '    ')}" if "\n" in text else f"- {f['name']}: {text}{label}")
+        _append_description(out, f, descriptions)
     return out
 
 
@@ -361,17 +375,15 @@ def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[s
     prompt = work.get("input_prompt") or work.get("title")
     inputs = thaw(work.get("input_form")) or {}
     values = inputs.get("values", {})
-    locked = form_input_lines([{**field, "value": values[field["name"]]} for field in inputs.get("fields", ())
-                               if values.get(field["name"]) not in (None, "", [])])
+    descriptions = work.get("field_descriptions")
+    locked = form_input_lines([{**f, "value": values.get(f["name"])} for f in inputs.get("fields", ())], descriptions)
     refs = ref_lines(work.get("refs"))
     # The run-specific output selection excludes disabled delegates.
     fields = [f for f in (work.get("output_form") or {}).get("fields", ())
               if f.get("type") != "role" or values.get(f["name"])]
-    outputs = form_output_lines(fields, work.get("next"), document)
-    descriptions = [f"- {name}: {text}" for name, text in (work.get("field_descriptions") or {}).items()]
-    return (_untrusted(("input_prompt", [prompt] if prompt else []), ("field_descriptions", descriptions),
-                       ("input_form", locked + refs)),
-            [xml_section("output_form", outputs, untrusted=True)] if outputs else [])
+    outputs = form_output_lines(fields, work.get("next"), document, descriptions)
+    assignment = _untrusted(("input_prompt", [prompt] if prompt else []), ("input_form", locked + refs))
+    return assignment, _untrusted(("output_form", outputs))
 
 
 def frozen_lines(before: Any) -> List[str]:

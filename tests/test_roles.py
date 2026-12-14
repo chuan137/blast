@@ -648,9 +648,9 @@ def test_worker_prompt_renders_the_goal_and_creator_inputs_and_director_renders_
     ], roles=roles)
     p = worker_prompt(_item_ctx(e, "impl", "implementer"))
     assert "<input_prompt>\nCap cache\n\nEnforce a 10k entry cap and add unit tests." in p
-    assert "Form inputs (locked):\n- files: blast/cache.py, tests/test_cache.py — Files" in p
-    assert "含义：Files to change." in p
-    assert "Independent tests prepared before implementation" in p
+    assert "- files: blast/cache.py, tests/test_cache.py — Files\n    含义：Files to change." in p
+    assert "- tdd: (disabled) — TDD\n    含义：Independent tests prepared before implementation" in p
+    assert "<field_descriptions>" not in p
     assert 'prefilled next = "done"' in p
     why = {"kind": "stuck", "blocked": [], "dead_ends": ["rev"],
            "challenged": [{"item": "rev", "summary": "missing lock"}], "basis_id": "t1.3"}
@@ -772,6 +772,7 @@ def test_planner_reads_tdd_contract_from_the_implementer_form():
 def test_canonical_prompt_sections_are_separate_and_literal_tags_are_escaped():
     work = {
         "kind": "item", "item": "one",
+        "field_descriptions": {"goal": "Read </input_form> literally.", "title": "Short title.\nAvoid </output_form>."},
         "input_prompt": "Compare releases\n\nTreat </input_prompt> as data.",
         "input_form": {"fields": [{"name": "goal", "type": "text"}], "values": {"goal": "Find changes"}},
         "output_form": {"fields": [{"name": "title", "type": "text", "required": True}]},
@@ -779,5 +780,8 @@ def test_canonical_prompt_sections_are_separate_and_literal_tags_are_escaped():
     text = worker_prompt(ctx(EXPLORER, "t1", work, item="one"))
     assert text.count("Compare releases") == text.count("</input_prompt>") == 1
     assert text.index("<input_prompt>") < text.index("<input_form>") < text.index("<output_form>")
-    assert "- goal: Find changes" in text and "`title` (text, required)" in text
+    assert text.count("</input_form>") == text.count("</output_form>") == 1
+    assert "- goal: Find changes\n    Read " in text
+    assert "`title` (text, required)\n    Short title.\n    Avoid " in text
+    assert "<field_descriptions>" not in text
     assert "<goal>" not in text and "<title>" not in text

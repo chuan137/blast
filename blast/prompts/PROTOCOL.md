@@ -1,6 +1,6 @@
 ## Environment and Rules
 
-* **Read the form first**: At the start of each item, read every field description in its form. Before creating an item, read the target role’s field descriptions and use them to set its inputs.
+* **Read the form first**: At the start of each item, read each field’s instructions directly below its value in `<input_form>` or its requirements in `<output_form>`. Before creating an item, read the target role’s field descriptions and use them to set its inputs.
 * **Preset environment**: Omit task, item, and `--author` flags on `blast bb` commands; `BLAST_TASK`, `BLAST_AUTHOR`, `BLAST_ITEM`, and `BLAST_HOME` are preset.
 * **Standalone writes**: End each turn with one standalone `blast bb` write command.
   * **NEVER** chain write commands with `;`, `&&`, `|`, or trailing `echo` (chaining fails permission checks).
