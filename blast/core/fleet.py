@@ -711,6 +711,8 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         models = inherit.models
     else:
         models = DEFAULT_WRITE_MODELS if writes else DEFAULT_READ_MODELS
+    if name != "reviewer":  # codex-srt is the reviewer's alone: never inherited or declared by another role
+        models = tuple(m for m in models if m.partition(":")[0] != "codex-srt")
 
     if "default_model" in meta:
         default_model = meta["default_model"]
