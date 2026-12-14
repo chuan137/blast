@@ -3,15 +3,32 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import re
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
+from zoneinfo import ZoneInfo
 
 RunKey = Tuple[str, str, Optional[str]]
 BILLING_BACKOFF_INITIAL = 300.0
 BILLING_BACKOFF_MAX = 900.0
+RESET_BUFFER = 60.0  # added to a hinted reset time
+RESET_SKEW_GRACE = 600.0  # a reset this far in the past means "now", not "tomorrow"
+RESET_MAX_DELAY = 8 * 86400.0  # longer hints are not believed
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_RESETS = re.compile(
+    rf"\bresets\s+(?:at\s+)?(?:(?P<month>{'|'.join(_MONTHS)})[a-z]*\.?\s+(?P<day>\d{{1,2}}),?\s+(?:at\s+)?)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<half>[ap]m)?\s*\((?P<zone>[^)]+)\)",
+    re.IGNORECASE)
+_UNIT = r"(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)(?![a-z])"
+_RETRY = re.compile(
+    r"\b(?:retry[- ]after:?|try again in|retry in)\s*"
+    rf"(?:(?P<parts>(?:\d+\s*{_UNIT}\s*)+)|(?P<bare>\d+)(?!\s*[a-z]|[\d.:]))",
+    re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -58,8 +75,53 @@ class Slots:
             return {key: (lease.role, lease.cwd) for key, lease in self._leases.items()}
 
 
+def _clock_delay(match: "re.Match[str]", now: datetime) -> Optional[float]:
+    hour, minute = int(match["hour"]), int(match["minute"] or 0)
+    half = (match["half"] or "").lower()
+    if half:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if half == "pm" else 0)
+    elif match["minute"] is None:
+        return None
+    try:
+        local = now.astimezone(ZoneInfo(match["zone"].strip()))
+        target = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if match["month"]:
+            month = _MONTHS.index(match["month"].lower()) + 1
+            target = target.replace(month=month, day=int(match["day"]))
+            if (local - target).days > 180:  # "Jan 2" read on Dec 31
+                target = target.replace(year=target.year + 1)
+    except (KeyError, ValueError, OSError):  # unknown zone, or no such time or date
+        return None
+    # Subtract timestamps: same-zone datetime arithmetic ignores DST changes.
+    delay = target.timestamp() - now.timestamp()
+    if match["month"]:
+        return delay if delay >= 0 else None
+    for days in (-1, 0):  # yesterday's covers a reset just before midnight
+        passed = now.timestamp() - (target + timedelta(days=days)).timestamp()
+        if 0 <= passed <= RESET_SKEW_GRACE:
+            return 0.0
+    return delay if delay >= 0 else (target + timedelta(days=1)).timestamp() - now.timestamp()
+
+
+def reset_delay(text: Optional[str], now: datetime) -> Optional[float]:
+    """Seconds from ``now`` (tz-aware) to the reset an error message names, or None."""
+    text = text or ""
+    delay = None
+    clock = _RESETS.search(text)
+    if clock:
+        delay = _clock_delay(clock, now)
+    if delay is None:
+        retry = _RETRY.search(text)
+        if retry:
+            parts = re.findall(r"(\d+)\s*([a-z])", retry["parts"] or f"{retry['bare']}s", re.IGNORECASE)
+            delay = sum(float(n) * {"s": 1, "m": 60, "h": 3600}[unit.lower()] for n, unit in parts)
+    return delay if delay is not None and delay <= RESET_MAX_DELAY else None
+
+
 class Throttle:
-    """Exponential global pause after billing/capacity errors."""
+    """Global pause after billing/capacity errors: the hinted reset, else exponential."""
 
     def __init__(self, initial: float = BILLING_BACKOFF_INITIAL,
                  maximum: float = BILLING_BACKOFF_MAX) -> None:
@@ -77,13 +139,19 @@ class Throttle:
             return self.until <= now
 
     def observe(self, *, billing_error: bool, outcome: Optional[str],
-                now: Optional[float] = None) -> Optional[float]:
+                now: Optional[float] = None, reset_after: Optional[float] = None) -> Optional[float]:
+        """On a billing error, pause and return the seconds left in the pause."""
         with self._lock:
             if billing_error:
                 now = time.monotonic() if now is None else now
-                delay = self.next_delay
+                if reset_after is None:
+                    delay = self.next_delay
+                    self.next_delay = min(delay * 2, self.maximum)
+                else:
+                    delay = reset_after + RESET_BUFFER
+                if self.until > now + delay:
+                    return self.until - now
                 self.until = now + delay
-                self.next_delay = min(delay * 2, self.maximum)
                 return delay
             if outcome == "ok":
                 self.next_delay = self.initial
@@ -168,9 +236,11 @@ __all__ = [
     "BILLING_BACKOFF_INITIAL",
     "BILLING_BACKOFF_MAX",
     "Lease",
+    "RESET_BUFFER",
     "SchedulerAlreadyRunning",
     "SchedulerLock",
     "Slots",
     "Throttle",
     "fair_order",
+    "reset_delay",
 ]
