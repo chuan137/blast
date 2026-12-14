@@ -95,6 +95,28 @@ publishes usage only. There is no shadow mode: a run has one capture. Parity
 with proxy capture on real sessions is not yet measured, so the default stays
 `proxy`.
 
+### Paired synthetic comparison
+
+[test_capture_parity.py](../../tests/test_capture_parity.py) renders one
+hand-written session both as proxy exchanges (`textstream` turns) and as native
+records. Turns are matched by prompt. Token totals are by model and kind, each
+reply once.
+
+| Session | Turns, proxy / native | Missing | Duplicate | Tokens by model |
+| --- | --- | --- | --- | --- |
+| tool failure | 1 / 1 | 0 | 0 | equal |
+| subagent | 2 / 2 | 0 | 0 | equal |
+| queued prompt (transcript) | 2 / 2 | 0 | 0 | equal |
+| resume | 1 / 1 | 0 | 0 | equal |
+| interrupted | 1 / 1 | 0 | 0 | equal |
+| retried request | 1 / 1 | 0 | 0 | equal |
+
+Tool counts, failed calls, `incomplete` and `parent_task` also match; transcript
+text is not compared. The pairs are synthetic: they show the two readers agree on
+equivalent input, not that Claude Code writes equivalent input. Model calls it
+does not report on its stream (side calls, for example) and whether the text
+stream reader keeps turns of real `claude -p` requests are not measured.
+
 ## Restricted Reviewer contract
 
 - Only fresh read-only Codex Reviewer items qualify. An automatic handoff or

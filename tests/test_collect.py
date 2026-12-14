@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from blast.agents import collect, proxycost, runner
+from blast.agents import collect, procio, proxycost, runner
 from blast.agents.runtimes import CLAUDE, ClaudeDecoder
 from blast.bus import LocalBus
 from blast.extract import interactive
@@ -139,3 +139,28 @@ def test_resumed_codex_run_counts_only_its_own_tokens(tmp_path, engine, project_
     (used,) = LocalBus(tmp_path).read("extract", types=["usage.observed"])[0]
     assert (used.data["input_tokens"], used.data["cache_read_input_tokens"], used.data["output_tokens"],
             used.data["estimated"]) == (20, 10, 2, False)
+
+
+@pytest.mark.parametrize("env,published", [({}, 1), ({"BLAST_CAPTURE": "off"}, 0), ({"BLAST_CAPTURE": "native"}, 0)])
+def test_configured_hook_publishes_only_under_the_proxy(tmp_path, engine, project_root, env, published):
+    """The agent's settings run ``blast hook capture``; the proxy run is the control."""
+    config = tmp_path / "claude"
+    transcript = config / "projects" / "x" / "s-1.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(json.dumps({"type": "user", "uuid": "p1", "message": {"content": "typed"}}) + "\n"
+                          + json.dumps(STREAM[1]) + "\n")
+    hook = json.dumps({"session_id": "s-1", "transcript_path": str(transcript), "hook_event_name": "SessionEnd"})
+    command = [sys.executable, "-m", "blast.cli", "--home", str(engine.root), "hook", "capture"]
+    cmd, _ = agent(tmp_path, RESULT, then=f"import subprocess; subprocess.run({command!r}, input={hook!r}, "
+                                          "text=True, check=True)")
+    assert execute(engine, project_root, cmd, {**env, "CLAUDE_CONFIG_DIR": str(config)})["ok"]
+    hooked = [t for t in events(engine, "turn.extracted") if t.get("collector") != "runner"]
+    assert len(hooked) == published
+
+
+def test_oversized_line_marks_the_turn_incomplete(tmp_path, engine, project_root):
+    oversized = f"print('x' * {procio.LINE_LIMIT + 1}, flush=True)\nprint(json.dumps({RESULT!r}))\n"
+    cmd, _ = agent(tmp_path, *STREAM, then=oversized)
+    assert execute(engine, project_root, cmd, {"BLAST_CAPTURE": "native"})["ok"]
+    (turn,) = events(engine, "turn.extracted")
+    assert turn["incomplete"]

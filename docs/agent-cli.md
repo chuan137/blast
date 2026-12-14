@@ -261,6 +261,9 @@ captured. It does not change their sandbox mode (`sandbox.json`).
 | `native` | no proxy; the runner reads the run's own event stream | the same |
 | `off` (or `BLAST_NO_CAPTURE=1`) | not captured | no turns are captured |
 
+`off` also sets `BLAST_NO_CAPTURE=1` for the run, so a `blast hook capture` in the agent's Claude
+settings publishes nothing.
+
 A `native` run publishes usage while it runs and its turns when it ends. The pipeline reads those
 turns. An isolated run publishes usage only: nothing is learned from it. To roll back, unset
 `BLAST_CAPTURE`; records already written stay readable.

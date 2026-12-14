@@ -239,7 +239,8 @@ def _wait(proc: subprocess.Popen, timeout: float,
     ``parse_result``; default: Claude's). A ``decoder`` (the runtime's, for one that streams events)
     reads stdout line by line instead and builds that dict itself; after a timeout it keeps what it
     had seen. ``collect`` gets every stdout line off the reading thread (``procio.LineSink``) and is
-    no longer running when this returns; ``lost`` is called if a line never reached it or made it raise."""
+    no longer running when this returns; ``lost`` is called if a line never reached it (queue full,
+    over the pipe reader's line limit) or made it raise."""
     sink = procio.LineSink(collect) if collect else None
     consumers = [c for c in (decoder.feed if decoder else None, sink.offer if sink else None) if c]
 
@@ -247,16 +248,19 @@ def _wait(proc: subprocess.Popen, timeout: float,
         for consume in consumers:
             consume(line)
 
+    skipped: List[bool] = []  # one entry per line the pipe reader gave up on
+
     try:
         stdout, stderr, timed_out = procio.drain(
             proc, timeout, kill=kill_group, on_line=on_line if consumers else None,
+            on_skip=lambda: skipped.append(True),
             stdout_limit=procio.EVENT_TAIL if decoder else procio.STDOUT_LIMIT,
             on_stderr=decoder.feed_stderr if decoder else None)
     finally:
         _reap(proc)
         if sink:
             sink.close()
-            if lost and (sink.dropped or sink.failed):
+            if lost and (skipped or sink.dropped or sink.failed):
                 lost()
     if timed_out:
         return {**(decoder.observed() if decoder else {}),
@@ -344,6 +348,8 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         else:
             env = rt.prepare_env(ctx, host)
             env.pop(collect.COLLECTED_ENV, None)
+            if chosen == collect.OFF:  # also quiets a ``blast hook capture`` in the agent's settings
+                env[collect.NO_CAPTURE_ENV] = "1"
             if ctx.run_id:  # binds the process's board writes to this run (BlastEngine._check_run)
                 env[RUN_ID_ENV] = ctx.run_id
             if streaming is not None:

@@ -50,8 +50,9 @@ class _Tail:
 class _Lines:
     """Whole lines out of arbitrary chunks; a partial line waits for the next one."""
 
-    def __init__(self, on_line: Callable[[str], None], limit: int) -> None:
-        self.on_line, self.limit = on_line, limit
+    def __init__(self, on_line: Callable[[str], None], limit: int,
+                 on_skip: Optional[Callable[[], None]] = None) -> None:
+        self.on_line, self.limit, self.on_skip = on_line, limit, on_skip
         self.partial = bytearray()
         self.skipping = False  # inside a line that already went over the limit
 
@@ -69,6 +70,8 @@ class _Lines:
                 log.warning("agent output line over %d bytes skipped", self.limit)
                 self.partial.clear()
                 self.skipping = True
+                if self.on_skip:
+                    self.on_skip()
 
     def close(self) -> None:
         """End the current line (also the unterminated last one)."""
@@ -80,12 +83,13 @@ class _Lines:
 
 def drain(proc: subprocess.Popen, timeout: float, *, kill: Callable[[subprocess.Popen], None],
           on_line: Optional[Callable[[str], None]] = None, stdout_limit: int = STDOUT_LIMIT,
-          line_limit: int = LINE_LIMIT,
+          line_limit: int = LINE_LIMIT, on_skip: Optional[Callable[[], None]] = None,
           on_stderr: Optional[Callable[[bytes], None]] = None) -> Tuple[str, str, bool]:
     """(stdout, stderr, timed_out) once ``proc`` has exited and both pipes are closed. At
-    ``timeout`` it is ``kill``-ed and what it had written is still read."""
+    ``timeout`` it is ``kill``-ed and what it had written is still read. ``on_skip`` is called for
+    each stdout line over ``line_limit``, which never reaches ``on_line``."""
     out, err = _Tail(stdout_limit), _Tail(STDERR_LIMIT)
-    lines = _Lines(on_line, line_limit) if on_line else None
+    lines = _Lines(on_line, line_limit, on_skip) if on_line else None
     deadline = time.monotonic() + timeout
     timed_out = False
     with selectors.DefaultSelector() as sel:
