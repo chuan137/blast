@@ -116,10 +116,9 @@ def test_form_output_lines_render_fields_and_prefilled_next_without_report_skele
     text = "\n".join(form_output_lines(form, "done"))
     assert "Form outputs" in text and "prefilled next =" in text
     assert "`verdict` (choice, required, one of pass/fail)" in text and "`findings` (text, optional)" in text
+    assert "blast bb report" not in text and "<summary>" not in text
+    assert "```bash" not in text and "Write one" not in text
     assert "Report skeleton" not in text and "leave them out of the summary" not in text
-    assert text.index("`summary` (text, required, at most 300 chars)") < text.index("`verdict`")
-    assert "blast bb report --form - <<'EOF'\n<summary>" in text and "<verdict>\npass|fail\n</verdict>" in text
-    assert "<findings>" not in text  # the example holds the required fields only
 
 
 def test_a_zero_field_form_with_no_next_renders_no_form_lines():
@@ -300,8 +299,9 @@ def test_continuation_prompts(e, resume, reported, handoff):
     assert ("<handoff_return>" in out) == handoff
     assert ("Measure it." in out) == (not resume) and ('"choices"' in out) == (not resume)
     assert ("Your yield (t1.9) is done." in out) == resume
-    # a resumed continuation carries no closing tail: the system prompt and the Stop hook cover it
-    assert ("Pick a cache" in out) == (not resume)
+    # worker_prompt never injects task_context; resumed continuations omit input_prompt and closing tails
+    assert "Pick a cache" not in out
+    assert ("<input_prompt>" in out) == (not resume)
     if resume:
         assert "Finish with" not in out and "supersedes" not in out
         assert out.endswith("</person_reply>")
@@ -374,3 +374,95 @@ def test_only_a_fresh_run_is_told_what_the_item_reported_before(resume):
     out = worker_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="implementer", author="a",
                                    cwd="/c", work=work, session_id="sid", resume=resume, item="impl"))
     assert ("your own REPORT t1.4 | your previous turn | Swapped the cache." in out) == (not resume)
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_worker_prompt_omits_task_context_and_report_bash_template(e, resume):
+    from pathlib import Path
+
+    from blast.agents.prompting import worker_prompt
+    from blast.agents.runner import RunContext
+    e.declare_task(None, title="Secret Task Title", goal="Task level goal", constraints=["Global cap"], auto=True)
+    e.add_items("t1", [Item("scan", "Scan files", EXPLORER, goal="Inspect blast/")], roles=ROLES)
+    t = e.get_blackboard_state()["tasks"]["t1"]
+    work = item_work(items_of(t["entries"])["scan"], t)
+    ctx = RunContext(home=Path("/h"), project="p", task="t1", role=EXPLORER, author="a", cwd="/c",
+                     work=work, session_id="sid", resume=resume, item="scan")
+    out = worker_prompt(ctx)
+    assert "<task_context" not in out
+    assert "Secret Task Title" not in out and "Task level goal" not in out
+    assert "<input_prompt>" in out and "<output_form>" in out
+    assert "blast bb report" not in out and "```bash" not in out
+
+
+@pytest.mark.parametrize("kind", ["drained", "route_stop", "stuck"])
+def test_resumed_director_wake_uses_delta_and_omits_repeated_context(e, kind):
+    from pathlib import Path
+
+    from blast.agents.prompting import director_prompt
+    from blast.agents.runner import RunContext
+    e.declare_task(None, title="Pick a cache", goal="land one", auto=True, max_cost_usd=5.0)
+    e.add_items("t1", [Item("a", "Measure A", EXPLORER), Item("b", "Measure B", EXPLORER)], roles=ROLES)
+    e.report_item("t1", "a", "A done.", roles=ROLES, form={"findings": "12 MB"})
+    t = e.get_blackboard_state()["tasks"]["t1"]
+    work = {
+        "kind": "item", "item": "planner@2", "task": {"title": "Pick a cache", "goal": "land one"},
+        "why": {"kind": kind, "blocked": [], "dead_ends": []},
+        "items": [{"key": "a", "role": EXPLORER, "state": "done", "title": "Measure A", "result": "A done."},
+                  {"key": "b", "role": EXPLORER, "state": "ready", "title": "Measure B"}],
+        "changed": ["a"],
+        "spend": {"cost_usd": 0.42, "max_cost_usd": 5.0},
+    }
+    resumed = director_prompt(RunContext(home=Path("/h"), project="p", task="t1", role=PLANNER, author="a",
+                                         cwd="/c", work=work, session_id="sid", resume=True, item="planner@2"))
+    assert "<assignment " in resumed and f'kind="{kind}"' in resumed
+    assert "<wake_reason" in resumed and "Spend: $0.42 of $5.00" in resumed
+    assert "<changed_items>" in resumed and "`a`" in resumed and "`b`" not in resumed
+    assert "<task_context" not in resumed and "<task_items" not in resumed
+    assert "<output_form" not in resumed and "<turn_requirement>" not in resumed
+
+    fresh = director_prompt(RunContext(home=Path("/h"), project="p", task="t1", role=PLANNER, author="a",
+                                       cwd="/c", work=work, session_id="sid", resume=False, item="planner@2"))
+    assert "<task_context" in fresh and "<task_items" in fresh and "<turn_requirement>" in fresh
+    assert "Pick a cache" in fresh and "`b`" in fresh
+
+
+@pytest.mark.parametrize(("kind", "final", "guides", "expected"), [
+    ("guidance", False, [{"key": "impl/guide", "parent": "impl", "title": "How?"}], "--answer <REQUEST_KEY>"),
+    ("route_stop", False, [{"key": "impl/guide", "parent": "impl", "title": "How?"}], "--answer <REQUEST_KEY>"),
+    ("over_budget", True, [], "your REPORT must close the task"),
+])
+def test_resumed_director_wake_keeps_mandatory_requirements_for_final_and_guides(kind, final, guides, expected):
+    from pathlib import Path
+
+    from blast.agents.prompting import director_prompt
+    from blast.agents.runner import RunContext
+    work = {
+        "kind": "item", "item": "planner@3", "task": {"title": "T"}, "final": final,
+        "why": {"kind": kind, "guides": guides},
+        "items": [], "changed": [],
+        "spend": {"cost_usd": 5.0, "max_cost_usd": 5.0},
+    }
+    out = director_prompt(RunContext(home=Path("/h"), project="p", task="t1", role=PLANNER, author="a",
+                                     cwd="/c", work=work, session_id="sid", resume=True, item="planner@3"))
+    assert "<task_context" not in out and "<task_items" not in out
+    assert "<turn_requirement>" in out and expected in out
+    assert "Spend: $5.00 of $5.00" in out
+
+
+def test_role_prompts_drop_report_code_blocks_while_worker_md_and_stop_hook_keep_doc_example(e):
+    from blast.agents.prompting import read_prompt
+    from blast.core.fleet import builtin_coding_fleet
+    from blast.harness.hooks import item_owed
+    for role in ("implementer", "reviewer", "explorer", "tester", "planner"):
+        text = read_prompt(role, "ROLE.md")
+        assert "blast bb report --form -" not in text
+        assert "blast bb report --close" not in text
+        assert "blast bb report --summary" not in text
+    assert "blast bb report --form -" in read_prompt("WORKER.md")
+    assert "blast bb show" in read_prompt("WORKER.md")
+    e.declare_task(None, title="T", auto=True)
+    e.add_items("t1", [Item("ex", "Inspect", EXPLORER)], roles=ROLES)
+    t = e.get_blackboard_state()["tasks"]["t1"]
+    owed = item_owed(t, "t1", "ex", roles=ROLES, templates=builtin_coding_fleet().templates())
+    assert owed is not None and "blast bb report --form - <<'EOF'" in owed and "<findings>" in owed

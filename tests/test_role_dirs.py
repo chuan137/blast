@@ -133,7 +133,8 @@ def test_coding_prompts_are_unchanged_from_the_flat_layout():
         # planner: slimmed, low-frequency sections moved into skills (t110 p4).
         # implementer, tester: prompts changed to run targeted tests while developing (t144).
         # reviewer: stopped duplicating upstream tests/test_stats (t171).
-        if role in ("planner", "implementer", "tester", "reviewer"):
+        # explorer: removed duplicate blast bb report block (t172).
+        if role in ("planner", "implementer", "tester", "reviewer", "explorer"):
             continue
         old = subprocess.run(["git", "show", f"{PRE_MIGRATION}:blast/fleets/coding/roles/prompts/{role}.md"],
                              cwd=ROOT, capture_output=True, text=True, check=True).stdout

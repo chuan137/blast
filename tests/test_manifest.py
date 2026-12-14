@@ -54,7 +54,7 @@ def test_a_first_prompt_lists_every_upstream_item_with_a_command_that_reads_it(e
     _report(e, "impl", "Swapped to LRU.")
     _report(e, "audit", "Audit is clean.")
     out = _prompt(e, "check")
-    assert "Goal:\n  land one" in out and "- 16MB" in out and "impl notes" not in out
+    assert "<input_prompt>\nCheck\n</input_prompt>" in out and "<task_context" not in out and "impl notes" not in out
     for key in ("impl", "audit"):
         row = next(l for l in out.splitlines() if l.startswith(f"- `{key}` REPORT"))
         source, change, title, size, command = row[2:].split(" | ")

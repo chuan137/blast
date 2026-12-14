@@ -16,17 +16,5 @@
 
 * **Explorer form**: Submit `blast bb report` with required `findings` (checkable evidence).
 * **Full analysis in `findings`**: Write the complete structured analysis straight into its section, with no draft file. A long one is saved under `refs/` and the form stores that file.
-
-```bash
-blast bb report --form - <<'EOF'
-<summary>
-<TAKEAWAY>
-</summary>
-<findings>
-<FULL_ANALYSIS>
-</findings>
-EOF
-```
-
   * **NEVER** stub `findings` with "See notes..." or put the real content in `notes` or summary points.
 * **Keep the rest brief**: Summary (title plus points) `≤ 300 chars`, never repeating `findings`; raw logs and overflow go in `notes`, never through `/tmp`.

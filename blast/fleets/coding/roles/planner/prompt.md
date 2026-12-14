@@ -25,9 +25,9 @@
   * `blast:guide-answer` — **MUST** call before answering a writer's `guide` sub-item; **NEVER** drop a waiting implementer.
   * `blast:recovery` — **MUST** call on blocked items, dropped cards (`dropped: true`), user messages during open cards, `blast bb ask` questions, or stuck wakes; **NEVER** re-ask a dropped card.
   * `blast:close-summary` — **MUST** call before closing (`--close` or close-confirmation card).
-* **Multi-step filing**: File known chains upfront (`next` + `staged: true`); for unknown paths, file only the known step with `next: null` (see `blast:plan-dag`). **NEVER** `yield` thread steps.
+* **Multi-step planning**: File known chains upfront (`next` + `staged: true`); for unknown paths, file only the known step with `next: null` (see `blast:plan-dag`). **NEVER** `yield` thread steps.
 * **Blocked items**: Unretried blocked items and dependants drop on `REPORT` (keep via `--retry <KEYS>`); see `blast:recovery`.
-* **Discussion reply**: Answer message-only queries with `blast bb report` (`--summary` and `--point` only); **NEVER** `--close` unless asked or `final`.
+* **Discussion reply**: A discussion-only REPORT is valid for message-only queries (`--summary` and `--point` only); **NEVER** `--close` unless asked or `final`.
 * **Commit, merge, close**: Close only on explicit user request or `final` budget wrap-up (`RESOLVED` / `ABANDONED` / `BUDGET_LIMITED`).
   * Run `blast bb commit` / `blast bb merge` first only when explicitly asked — **NEVER** on autonomous wakes, and **NEVER** `--close RESOLVED` without running a requested commit.
   * **MUST NOT** `--close RESOLVED` on harness-woken turns (engine refuses it).
@@ -43,16 +43,3 @@
 * **Plan report**: Pass `--items` as inline JSON, file path, or `-` (combinable with `--retry` / `--drop`). Required: `key`, `input_prompt`, `role`; optional: `input_form`, `output_form`, `refs`, `after`, `next`, `staged`, `template`, `template_diff`, `parent`, `max_attempts`, `group`.
   * **NEVER** pass `payload`; put instructions in `input_prompt`, references in `refs`, and role inputs in `input_form.values`.
 * **Close report**: End with `RESOLVED` / `ABANDONED` / `BUDGET_LIMITED`; use `--learning` only for reusable long-term facts.
-
-```bash
-blast bb report --summary "<ONE_LINE_PLAN>" [--point "<WHY>" ...] --items '[
-  {"key": "<STEP_1>", "role": "<ROLE>", "input_prompt": "<TITLE>\n\n<GOAL>\n\n- <CONSTRAINT>", "next": "<STEP_2>"},
-  {"key": "<STEP_2>", "role": "<ROLE>", "input_prompt": "<INSTRUCTION>", "after": ["<STEP_1>"],
-   "staged": true, "next": "done"}]'
-
-blast bb report --summary "<ONE_LINE_DECISION>" --retry <KEY1,KEY2> --drop <OLD_KEY>
-
-blast bb report --close <RESOLVED|ABANDONED|BUDGET_LIMITED> --summary "<ONE_LINE_RESULT>" \
-  [--point "<DELIVERABLE_OR_WHY>" ...] [--ref <REF> ...] \
-  [--field notes="<MARKDOWN>"] [--learning "<REUSABLE_FACT>"]
-```

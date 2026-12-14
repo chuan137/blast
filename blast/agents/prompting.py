@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import yaml
 
-from ..core.common import REPORT_SUMMARY_MAX_CHARS, summary_points, summary_title, xml_section
+from ..core.common import summary_points, summary_title, xml_section
 from ..core.forms import ROLE, type_label
 from ..core import items as _items
 from ..core.runs import COMMENT, turn_of
@@ -222,11 +222,6 @@ def after_lines(after: Any) -> List[str]:
     return out
 
 
-# The summary of an agent's REPORT, shown first among the fields of its form.
-SUMMARY_LINE = (f"- `summary` (text, required, at most {REPORT_SUMMARY_MAX_CHARS} chars): line 1 the title, "
-                "each further line one point.")
-
-
 def doc_example(form: Any) -> List[str]:
     """The ``blast bb report --form -`` command for ``form``: a ``<summary>`` section, then one section per
     required field (a choice shows its options as ``a|b``, a boolean ``true|false``); delegated fields are the harness's."""
@@ -239,16 +234,13 @@ def doc_example(form: Any) -> List[str]:
 
 
 def form_output_lines(form: Any, nxt: Any, document: bool = True) -> List[str]:
-    """The fields this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4).
-    ``document``: the run reports with ``--form -``; a director (False) passes its fields as arguments."""
+    """The fields this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4)."""
     form, out = thaw(form) or [], []
     if form:
         delegated = [f for f in form if f.get("type") == ROLE]
         fields = [f for f in form if f.get("type") != ROLE]
-        if document:
-            out += ["Form outputs (one document on stdin of `blast bb report --form -`):", SUMMARY_LINE]
-        elif fields:
-            out.append("Form outputs (`--field NAME=VALUE` on `blast bb report`):")
+        if fields or delegated:
+            out.append("Form outputs:")
         for f in fields:
             bits = [type_label(f.get("type", "text")), "required" if f.get("required") else "optional"]
             if f.get("options"):
@@ -265,12 +257,8 @@ def form_output_lines(form: Any, nxt: Any, document: bool = True) -> List[str]:
                 out.append(f"The harness delegates `{f['name']}` to {role} before implementation.")
                 continue
             out.append(f"The harness delegates `{f['name']}` to {role} after you report: never pass it.")
-        if document:
-            out += ["Write one `<NAME>` ... `</NAME>` section per field, each tag alone on its line; the text between "
-                    "is taken as it is, and an optional field may be left out:", "```bash", *doc_example(fields), "```"]
     if nxt not in (None, "", {}):
-        out.append(f"The creator prefilled next = {json.dumps(thaw(nxt), ensure_ascii=False)}: it applies when "
-                   f"you report; you do not choose it.")
+        out.append(f"prefilled next = {json.dumps(thaw(nxt), ensure_ascii=False)}")
     return out
 
 
@@ -455,8 +443,7 @@ def worker_prompt(ctx: RunContext) -> str:
     if not work.get("delegated"):
         _returned(ctx, work.get("handoff"))
     _returned(ctx, yielded)
-    blocks = _untrusted(("task_context", task_lines(ctx.task, work.get("task") or {})))
-    blocks += inputs + _untrusted(("frozen_files", frozen_lines(work.get("before")) if work.get("before") else []))
+    blocks = inputs + _untrusted(("frozen_files", frozen_lines(work.get("before")) if work.get("before") else []))
     blocks += material_blocks(ctx, work, [] if work.get("after") else ["It waits for no other item."])
     blocks += outputs + _untrusted(("retry_guidance", retry_lines(work.get("retry_note"))),
                                    # a delegate's fresh run reads what it judges in materials
@@ -485,14 +472,27 @@ def total_line(total: Any) -> Optional[str]:
             f" across {_plural(int(total.get('steps') or 0), 'step')} (each step's `diff:` ref has its part)")
 
 
+def _spend_line(spend: Mapping[str, Any]) -> str:
+    cap = spend.get("max_cost_usd")
+    return f"Spend: {_money(spend.get('cost_usd') or 0.0)}" + (f" of {_money(cap)}" if cap is not None else " (no budget set)")
+
+
+def _changed_items_lines(work: Mapping[str, Any], me: Optional[str]) -> List[str]:
+    by_key = {it.get("key"): it for it in thaw(work.get("items") or []) if it.get("key") != me}
+    delta = [by_key[k] for k in thaw(work.get("changed") or []) if k in by_key]
+    if not delta:
+        return []
+    lines = ["Items that changed since your last turn:"] + [item_line(it) for it in delta]
+    tot = total_line(work.get("total"))
+    return lines + ([tot] if tot else [])
+
+
 def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[str, List[str]], reply: Any = None,
                      kind: Optional[str] = None) -> List[str]:
     """The blocks of a fresh director prompt: task context (with spend), the ``middle`` pairs, every other
     item of the task, the person's reply, the materials list, the form."""
     spend = work.get("spend") or {}
-    cap = spend.get("max_cost_usd")
-    task_ctx = task_lines(ctx.task, work.get("task") or {}) + [
-        f"Spend: {_money(spend.get('cost_usd') or 0.0)}" + (f" of {_money(cap)}" if cap is not None else " (no budget set)")]
+    task_ctx = task_lines(ctx.task, work.get("task") or {}) + [_spend_line(spend)]
     me = ctx.item or work.get("item")
     items = [it for it in thaw(work.get("items") or []) if it.get("key") != me]
     item_lines = ["Items on the task:"] + ([item_line(it) for it in items] or ["(none yet)"]) + [total_line(work.get("total")) or ""]
@@ -542,12 +542,9 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
                                  ("references", expanded_lines(reply.get("expanded"), ctx)))
         elif not blocks:
             blocks = _untrusted(("person_reply", reply_lines(reply, True, ctx)))
-        by_key = {it.get("key"): it for it in thaw(work.get("items") or []) if it.get("key") != me}
-        delta = [by_key[k] for k in thaw(work.get("changed") or []) if k in by_key]
         return "\n\n".join(blocks + guides + _untrusted(
             ("retry_guidance", retry_lines(work.get("retry_note"))),
-            ("changed_items", ["Items that changed since your last turn:"] + [item_line(it) for it in delta]
-             + [total_line(work.get("total")) or ""] if delta else []))
+            ("changed_items", _changed_items_lines(work, me)))
             + material_blocks(ctx, work))
     blocks = _director_blocks(ctx, work, reply=reply) + guides
     required = _data("planner", "wake.yaml")["answer"] + close
@@ -584,6 +581,29 @@ def director_prompt(ctx: RunContext) -> str:
         if rows:
             wake += [head] + [fmt(r) for r in rows]
     wake += _guide_lines(why)
+    if ctx.resume:
+        me = ctx.item or work.get("item")
+        role = ctx.role or me
+        spend = work.get("spend") or {}
+        if final or kind == "over_budget" or spend.get("max_cost_usd") is not None:
+            wake.append(_spend_line(spend))
+        blocks = [
+            xml_section("assignment", f"Direct blast task {ctx.task}: you run its {role} item `{me}` ({kind}).",
+                        task=ctx.task, item=me, role=role, kind=kind),
+            xml_section("wake_reason", wake, untrusted=True, kind=kind),
+            *_untrusted(("retry_guidance", retry_lines(work.get("retry_note"))),
+                        ("changed_items", _changed_items_lines(work, me))),
+            *material_blocks(ctx, work),
+        ]
+        if work.get("yielded") is not None:
+            _returned(ctx, work["yielded"])
+            blocks += _untrusted(("yield_return", yield_lines(work["yielded"], True, work.get("yield_info"))))
+        if final:
+            blocks.append(xml_section("turn_requirement", data["final"]))
+        elif guides:
+            blocks.append(xml_section("turn_requirement",
+                                      data["report"]["guidance"] if kind == "guidance" else data["guides"]))
+        return "\n\n".join(blocks)
     required = data["final"] if final else data["report"].get(kind, data["report"]["drained"])
     if guides and not final and kind != "guidance":
         required += " " + data["guides"]

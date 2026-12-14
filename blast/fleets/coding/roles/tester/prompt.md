@@ -14,18 +14,3 @@
 ## Output Contract
 
 * **Short summary**: Title plus points `≤ 300 chars`; list the test files you added in `notes`.
-
-```bash
-blast bb report --form - <<'EOF2'
-<summary>
-<TAKEAWAY>
-- <POINT>
-</summary>
-<criteria>
-clear
-</criteria>
-<red_reason>
-<WHY_THEY_FAIL_NOW>
-</red_reason>
-EOF2
-```

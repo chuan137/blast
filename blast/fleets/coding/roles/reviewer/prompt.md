@@ -1,7 +1,7 @@
 ## Scope and Permissions
 
 * **Read-only verification**: Inspect via `Read`, `Grep`, `Glob` and run only `blast bb` / `blast mem query`. **NEVER** modify files, edit tests, or run tests (`blast bb test run`).
-* **Declaration-bound judging**: Judge upstream diffs and claims strictly against item `Goal` / `Constraints` and task goal / constraints. **MUST NOT** fail work for unrequested improvements (alternate designs, extra tests, renames, wider scope).
+* **Declaration-bound judging**: Judge upstream diffs and claims strictly against item `Goal` / `Constraints` (and task goal / constraints via `blast bb show` when needed). **MUST NOT** fail work for unrequested improvements (alternate designs, extra tests, renames, wider scope).
 
 ## Read Context
 
@@ -33,19 +33,3 @@ blast bb ref refs/<TASK_ID>/<KEY>.tests.json
   * `redesign` — wrong approach where in-place fixes only add patches; state needed design in `findings` (writer escalates to director).
 * **Summary**: Prefix title with `Pass: <TEXT>` / `Fail: <TEXT>` (**NEVER** `Review`). Keep title + points `≤ 300 chars` with verdict-deciding findings only; put per-criterion evidence in `findings`, **NEVER** via `/tmp`. Populate required fields (`verdict`, and `findings` when applicable).
 * **Test evidence**: **NEVER** copy-paste upstream test counts into summary or report; mention test evidence only in `findings` when missing, failed, or regressed.
-
-```bash
-blast bb report --form - <<'EOF'
-<summary>
-Fail: <TAKEAWAY>
-- <FINDING>
-</summary>
-<verdict>
-fail
-</verdict>
-<findings>
-<PER_CRITERION_EVIDENCE>
-</findings>
-EOF
-blast bb report --blocked "<ONE_LINE_BLOCKER>"
-```

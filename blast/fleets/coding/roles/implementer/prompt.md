@@ -35,14 +35,4 @@
 ```bash
 blast bb test run --cmd "<TARGETED_CMD>" [--force]   # targeted (default)
 blast bb test run [--force]                          # full (tail / shared infra)
-
-blast bb report --form - <<'EOF'
-<summary>
-<TAKEAWAY>
-- <POINT>
-</summary>
-<notes>
-<OPTIONAL_DESIGN_TRADEOFF_OR_REMAINING_RISK>
-</notes>
-EOF
 ```
