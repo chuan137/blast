@@ -280,12 +280,12 @@ def test_an_item_folds_legacy_declaration_into_a_prompt_preserving_refs():
 
 def test_long_prose_wall_emits_structure_warning_while_structured_lists_do_not():
     wall = "This is a dense unstructured prose paragraph without any bullet points or headings. " * 6
-    _, warnings = validate_form(reviewer(), {"verdict": "pass", "tests": wall}, filler="agent")
-    assert len(warnings) == 1 and "tests: long prose wall" in warnings[0]
+    _, warnings = validate_form(reviewer(), {"verdict": "pass", "findings": wall}, filler="agent")
+    assert len(warnings) == 1 and "findings: long prose wall" in warnings[0]
     structured = ("### Key Findings\n"
                   "- **[HIGH] Root cause** — concise explanation.\n"
                   "  - Evidence: `blast/core/forms.py:124`.\n") * 4
-    _, warnings = validate_form(reviewer(), {"verdict": "pass", "tests": structured}, filler="agent")
+    _, warnings = validate_form(reviewer(), {"verdict": "pass", "findings": structured}, filler="agent")
     assert warnings == []
 
 
@@ -523,7 +523,9 @@ def test_builtin_view_attributes():
     t = BUILTIN_TEMPLATES
     assert t["implementer"].field("lang").inline
     assert t["reviewer"].field("findings").display == "body"
-    assert t["reviewer"].field("test_stats").summary_of == "tests"
+    assert t["reviewer"].field("tests") is None
+    assert t["reviewer"].field("test_stats") is None
+    assert t["implementer"].field("test_stats").summary_of == "tests"
     assert t["explorer"].field("findings").display == "body"
     assert t["discussant"].field("changed_mind").tones == {"yes": "warn", "no": ""}
 

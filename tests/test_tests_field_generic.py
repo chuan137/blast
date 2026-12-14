@@ -44,10 +44,11 @@ def test_an_illegal_fill_from_is_a_clear_error(bad):
 def test_coding_fleet_declares_tests_fill_from_and_keeps_test_stats_summary():
     clear_cache()
     fleet = load_fleet("coding")
-    for role in ("implementer", "reviewer"):
-        fields = {f.name: f for f in fleet.templates()[role].fields}
-        assert fields["tests"].fill_from == "tests.json", role
-        assert fields["test_stats"].summary_of == "tests", role
+    impl_fields = {f.name: f for f in fleet.templates()["implementer"].fields}
+    assert impl_fields["tests"].fill_from == "tests.json"
+    assert impl_fields["test_stats"].summary_of == "tests"
+    rev_fields = {f.name for f in fleet.templates()["reviewer"].fields}
+    assert "tests" not in rev_fields and "test_stats" not in rev_fields
 
 
 def _write(path: Path, text: str) -> None:

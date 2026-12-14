@@ -14,6 +14,7 @@ import * as store from './store.js';
 import * as lib from './lib/index.js';
 import { TagChips, Constraints, Options, FileTabs, ThemeIcon } from './chrome.js';
 import { RefChips } from './file-link.js';
+import { RefPeek } from './ref-peek.js';
 import { ItemView, ItemCrumb } from './item-view.js';
 import { Composer } from './composer.js';
 import { RightTimeline, RightTabs } from './right-timeline.js';
@@ -68,6 +69,7 @@ window.blastUI = {
   buddy: workspace,
   renderComposer(container, props) { render(html`<${Composer} ...${props} />`, container); },
   renderItemCrumb(container, props) { render(html`<${ItemCrumb} ...${props} />`, container); },
+  renderRefPeek(container, props) { render(html`<${RefPeek} ...${props} />`, container); },
   renderRightTimeline(container, props) { render(html`<${RightTimeline} ...${props} />`, container); },
   // The Changes tab: the one diff view (app/changes.js)
   renderChanges(container, props) { render(html`<${Diff} ...${props} />`, container); },

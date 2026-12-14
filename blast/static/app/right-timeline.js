@@ -10,7 +10,8 @@ import { Icon } from './icons.js';
 import { expand } from './store.js';
 import { FieldValue } from './field-value.js';
 import { RefChip } from './file-link.js';
-import { fieldKind, isFileValue, isShort, showVal } from './lib/fields.js';
+import { fieldKind, isEmpty, isFileValue, isShort, showVal } from './lib/fields.js';
+import { withLegacy } from './lib/legacy-fields.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 
@@ -72,19 +73,34 @@ export function visibleRows(rows, taskId) {
   return out;
 }
 
+// A filled summary (`summary_of`) and the field it summarizes are one row: the summary, as `stats` of the other.
+export function mergeSummaries(rows) {
+  const id = (item, name) => (item || '') + '/' + name;
+  const filled = new Map(rows.filter((r) => !isEmpty(r.value)).map((r) => [id(r.item, r.name), r]));
+  const stats = new Map(), merged = new Set();
+  filled.forEach((r) => {
+    const target = id(r.item, withLegacy(r.field || { name: r.name }).summary_of);
+    if (!filled.has(target)) return;
+    stats.set(target, showVal(r.value));
+    merged.add(r);
+  });
+  return rows.filter((r) => !merged.has(r)).map((r) => (stats.has(id(r.item, r.name)) ? { ...r, stats: stats.get(id(r.item, r.name)) } : r));
+}
+
 function FieldRow({ row, taskId, openKey, onOpenFile }) {
   const key = 'field:' + taskId + ':' + (row.item || openKey || '') + ':' + row.name;
   const field = row.field || { name: row.name };
-  const simple = typeof row.value !== 'object' && isShort(row.value) && fieldKind(field) !== 'ref';
+  const isFile = isFileValue(row.value);   // saved under refs/: its preview and a RefChip, never its JSON
+  const short = row.stats !== undefined;   // the summary says it; a stored file holds the details
+  const simple = short ? isFile : typeof row.value !== 'object' && isShort(row.value) && fieldKind(field) !== 'ref';
   const stored = simple ? undefined : expand.get(key);
-  const open = !simple && (stored === undefined ? !!openKey && !!row.summarized : stored === true);
+  const open = !simple && (stored === undefined ? !short && !!openKey && !!row.summarized : stored === true);
   const id = 'rt-' + encodeURIComponent(key);
   const ctx = { openFile: onOpenFile, fileModel: (f) => ({ ...f, key: f.path, interactive: !!onOpenFile }) };
-  const isFile = isFileValue(row.value);   // saved under refs/: its preview and a RefChip, never its JSON
   const title = row.name + (row.locked ? ' · locked input' : '') + (row.note ? ' · ' + row.note : '');
   const labels = html`
       <span class="rt-field-name">${row.name}</span>
-      ${open ? null : html`<span class="rt-field-preview">${String(isFile ? row.value.preview || '' : showVal(row.value)).split(/\r?\n/)[0]}</span>`}
+      ${open ? null : html`<span class=${cx('rt-field-preview', short && 'is-stats')}>${String(short ? row.stats : isFile ? row.value.preview || '' : showVal(row.value)).split(/\r?\n/)[0]}</span>`}
       ${row.locked ? html`<span class="rt-field-lock">locked</span>` : null}
       ${row.note ? html`<span class="rt-art-from">${row.note}</span>` : null}
     `;
@@ -95,7 +111,7 @@ function FieldRow({ row, taskId, openKey, onOpenFile }) {
       <span class="rt-io-ic" aria-hidden="true">${open ? '▾' : '▸'}</span>
     </button>`;
   return html`<div class=${cx('rt-field', row.locked && 'is-locked')} data-field=${row.name} data-item=${row.item || openKey} data-locked=${String(!!row.locked)}>
-    ${isFile && !open ? html`<div class="rt-field-line">${head}<span class="rt-field-chip"><${RefChip} r=${{ type: 'file', value: row.value.value }} ctx=${ctx} /></span></div>` : head}
+    ${isFile && !open ? html`<div class=${cx('rt-field-line', short && 'is-stats')}>${head}<span class="rt-field-chip"><${RefChip} r=${{ type: 'file', value: row.value.value }} ctx=${ctx} /></span></div>` : head}
     ${open ? html`<div class="rt-field-body" id=${id}><${FieldValue} f=${field} value=${row.value} mode="full" ctx=${ctx} /></div>` : null}
   </div>`;
 }
@@ -155,7 +171,7 @@ function ioCard(context, outList, onOpen, onOpenFile, onOpenDiff, scope) {
   const prompt = c => c.kind === 'instruction' || c.kind === 'prompt';
   const prompts = (context || []).filter(prompt);
   const inList = (context || []).filter(c => !prompt(c));
-  const fields = outList.filter(o => o.kind === 'field');
+  const fields = mergeSummaries(outList.filter(o => o.kind === 'field'));
   const refs = outList.filter(o => o.kind !== 'field');
   if (!inList.length && !outList.length && !prompts.length) return null;
   return html`<section class="rt-io-card">

@@ -939,7 +939,7 @@ def test_billing_backoff_retries_after_expiry(home):
     assert d.throttle.snapshot()[0] == throttle.initial  # reset after ok run
 
 
-def test_billing_backoff_caps_delay_and_does_not_parse_reset_text(home):
+def test_billing_backoff_falls_back_to_capped_delay_on_unparseable_reset(home):
     _item_task(_eng(home, "alpha"), "t14")
 
     def run(*args, **kwargs):
@@ -955,6 +955,26 @@ def test_billing_backoff_caps_delay_and_does_not_parse_reset_text(home):
         until = d.throttle.snapshot()[1]
         assert before + BILLING_BACKOFF_MAX <= until <= time.monotonic() + BILLING_BACKOFF_MAX
         assert d.throttle.snapshot()[0] == BILLING_BACKOFF_MAX
+    finally:
+        d.stop()
+
+
+def test_billing_backoff_pauses_until_the_reset_hint(home, caplog):
+    _item_task(_eng(home, "alpha"), "t14")
+
+    def run(*args, **kwargs):
+        return {"outcome": "error", "billing_error": True,
+                "result": "You've hit your 5-hour limit; try again in 3 hours"}
+
+    d = Scheduler(home, runner=run, alive=DEAD).subscribe(_spec())
+    before = time.monotonic()
+    try:
+        assert d.scan() == [("alpha", "t14")]
+        assert _wait(lambda: not d.running())
+        delay = 3 * 3600 + 60
+        assert before + delay <= d.throttle.snapshot()[1] <= time.monotonic() + delay
+        assert d.throttle.snapshot()[0] == BILLING_BACKOFF_INITIAL
+        assert "pausing dispatch for 10860s (reset at " in caplog.text
     finally:
         d.stop()
 

@@ -13,6 +13,7 @@ from blast import BlastEngine
 from blast.agents.prompting import item_work
 from blast.cli import _on_person, build_parser, main
 from blast.core.items import items_of
+from blast.core.run_context import fingerprint
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -2581,7 +2582,7 @@ def test_refs_run_context_counts_only_cli_reads(run, engine, monkeypatch):
     fid = engine.finish_run("t1", sid, "timeout", data={"seconds": 60})
     assert engine.resolve_ref(fid)["record"]["data"] == {
         "seconds": 60, "context": {"refs_listed": 2, "refs_read": [
-            {"path": "refs/t1/plan.md", "reads": 2, "chars": 3}]}}
+            {"path": "refs/t1/plan.md", "reads": 2, "chars": 3, "shas": [fingerprint("计划\n")]}]}}
     retry = engine.start_run("t1", "explorer", lambda *_: {"pid": 0}, timeout=60, item="a")["id"]
     assert run("bb", "refs", "plan.md", item="a")[0] == 0  # stale run
     monkeypatch.setenv("BLAST_RUN_ID", retry)
@@ -2589,6 +2590,21 @@ def test_refs_run_context_counts_only_cli_reads(run, engine, monkeypatch):
     end = engine.finish_run("t1", retry, "ok")
     assert engine.resolve_ref(end)["record"]["data"]["context"] == {"refs_listed": 1, "refs_read": []}
     assert not list(root.parent.glob(".context-*"))
+
+
+def test_audit_and_show_report_run_health(run, engine, monkeypatch):
+    _items_task(engine, Item("a", "Read", "explorer"))
+    sid = engine.start_run("t1", "explorer", lambda *_: {"pid": 0}, timeout=60, item="a")["id"]
+    engine.finish_run("t1", sid, "ok", cost_usd=0.5, data={"last_ctx_tokens": 10**6})
+    monkeypatch.delenv("BLAST_TASK", raising=False)
+    monkeypatch.delenv("BLAST_RUN_ID", raising=False)
+    code, out, _ = run("bb", "audit", "t1")
+    assert code == 0 and "$0.50 over 1 finished runs" in out and "session_snowball x1" in out
+    assert "first_call_in in 1 of 1 runs" in out
+    code, out, _ = run("bb", "audit", "t1", "--json")
+    assert json.loads(out)["attribution"]["first"] == {"runs": 1, "cost_usd": 0.5}
+    assert "warnings: session_snowball x1" in run("bb", "show", "t1")[1]
+    assert json.loads(run("bb", "show", "t1", "--json")[1])["items"]["warnings"] == {"session_snowball": 1}
 
 
 def test_refs_run_context_tolerates_damaged_log(run, engine, monkeypatch):

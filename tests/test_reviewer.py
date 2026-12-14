@@ -6,6 +6,8 @@ import sys
 
 import pytest
 
+from blast.agents import manifest
+
 from blast.agents import REVIEWER, REVIEWER_AUTHOR
 from blast.agents.prompting import item_work
 from blast.agents.runner import RunAssignment, RunContext
@@ -70,13 +72,17 @@ def _item_ctx(engine, tmp_path, key="check"):
 
 def test_item_run_prompt_is_built_from_the_item(engine, tmp_path, monkeypatch):
     rep = _item_task(engine)
+    monkeypatch.setattr(manifest, "INLINE_CHARS", 0)  # the list rows; inlining is test_inline.py
     monkeypatch.setenv("BLAST_STEP", "stale")
     ctx = _item_ctx(engine, tmp_path)
     cmd = reviewer_spec().command(ctx)
     prompt, system = cmd[2], cmd[cmd.index("--append-system-prompt") + 1]
     assert prompt.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer.')
     assert "<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim\n\n- a verdict per claim\n</input_prompt>" in prompt
-    assert f"`lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in prompt and "    refs: t1.1 (record)" in prompt
+    assert f"- `lru` REPORT {rep} | new | LRU fits: 11.8 MB RSS. | " in prompt
+    assert "`blast bb ref refs/t1/lru.report.md`" in prompt
+    body = (engine.refs_dir("t1") / "lru.report.md").read_text()
+    assert "LRU fits: 11.8 MB RSS." in body and "refs: t1.1 (record)" in body
     assert cmd[cmd.index("--session-id") + 1] == "sid-1"
     assert "--strict-mcp-config" in cmd and "--plugin-dir" not in cmd
     assert json.loads(cmd[cmd.index("--settings") + 1])["disableBundledSkills"] is True

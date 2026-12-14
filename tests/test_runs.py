@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import time
+from unittest.mock import patch
 
 import pytest
 
@@ -19,6 +20,7 @@ from blast.agents.runs import (
     reconcile_runs,
     running_keys,
 )
+from blast.core import run_context
 from blast.core.common import AGENT_FINISHED, AGENT_STARTED
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state, run_cost
 from blast.core.projects import add_root
@@ -286,7 +288,7 @@ print('{}')
     assert out["outcome"] == "ok", out
     finished = _state(engine, tid)["entries"][-1]
     assert finished["data"]["context"] == {"refs_listed": 1, "refs_read": [
-        {"path": f"refs/{tid}/plan.md", "reads": 2, "chars": 3}]}
+        {"path": f"refs/{tid}/plan.md", "reads": 2, "chars": 3, "shas": [run_context.fingerprint("abc")]}]}
 
 
 def test_scheduler_round_records_start_finish_and_resumes_session(tmp_path, engine, project_root):
@@ -1806,6 +1808,36 @@ def test_srt_rejects_unexpected_command(tmp_path, command):
         wrap(SimpleNamespace(), None, command.split())
 
 
+@pytest.mark.parametrize(("extra", "starts"), [
+    ({"handoff": {}}, True), ({"yielded": {}}, True),
+    ({"handoff": {}, "reply": {"reply": "t44.9", "pending": True, "ran": True, "text": "go"}}, False),
+])
+def test_an_isolated_reviewer_starts_an_automatic_continuation_fresh(tmp_path, engine, project_root, monkeypatch,
+                                                                     extra, starts):
+    """No session is resumed under isolation: a handoff or yield return runs fresh, a person's reply cannot."""
+    import json
+    from blast.agents import isolation
+
+    cwd = str(project_root.resolve())
+    tid = "t44"
+    engine.declare_task(tid, title="Review", auto=True)
+    engine.add_items(tid, [Item("work", "Review", REVIEWER)], roles=engine.fleet().role_traits(), author="human")
+    _past_session(engine, tid, cwd, 5, role=REVIEWER)
+    (tmp_path / "sandbox.json").write_text(json.dumps({"blast_home": {"default": "isolated"}}))
+    launch = isolation.Launch("node", tmp_path / "index.js", tmp_path / "policy.json", {}, "codex", {}, tmp_path, ())
+    monkeypatch.setattr(isolation, "prepare", lambda *a, **k: launch)
+    monkeypatch.setattr(isolation, "wrap", lambda ctx, l, cmd: (cmd, {}))
+    seen = []
+    spec = RoleSpec(name=REVIEWER, author="codex-reviewer", timeout=30.0, model="codex",
+                    command=lambda ctx: seen.append(ctx) or [sys.executable, "-c", "print('{}')"])
+    out = agent_runner.run(tmp_path, TEST_PROJECT,
+                           RunAssignment(task=tid, cwd=cwd, work={"kind": "item", **extra}, item="work"), spec)
+    if starts:
+        assert [(c.resume, c.session_id != "s-old", c.seen) for c in seen] == [(False, True, None)]
+    else:
+        assert not seen and "cannot enforce isolated" in out["result"]
+
+
 def test_gateway_blocked_and_stop_hook(engine, monkeypatch):
     import io
     from blast.agents.gateway import run_gateway
@@ -1828,3 +1860,69 @@ def test_gateway_blocked_and_stop_hook(engine, monkeypatch):
         assert not hook_stop(EXPLORER, io.StringIO("{}"))
         assert main(["bb", "report", "--blocked", "Duplicate"]) == 3
     assert _state(engine, tid)["entries"][-1]["action"] == "BLOCKED"
+
+
+# -- session selection: reviewer per item, TTL on automatic continuations --------------------
+
+
+def _past_session(engine, tid, cwd, age, *, item="work", role=EXPLORER, sid="s-old"):
+    """A finished ok run of ``item`` whose AGENT_FINISHED is ``age`` seconds old."""
+    s = _start(engine, tid, role=role, cwd=cwd, item=item, launch=_launch(session_id=sid))
+    with patch("time.time", return_value=time.time() - age):
+        engine.finish_run(tid, s["id"], "ok", session_id=sid)
+
+
+def _first_ctx(tmp_path, engine, tid, cwd, work, **spec):
+    seen = []
+    role = _spec("print('{}')", **spec)
+    command = role.command
+    role.command = lambda ctx: seen.append(ctx) or command(ctx)
+    agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="work"), role)
+    return seen
+
+
+@pytest.mark.parametrize("kind", ["handoff", "yielded"])
+@pytest.mark.parametrize(("age", "ttl", "resumed"), [
+    (60, None, True), (agent_runner.CONTINUATION_TTL + 60, None, False), (120, 60, False), (30, 60, True),
+])
+def test_an_automatic_continuation_resumes_only_within_the_ttl(tmp_path, engine, project_root,
+                                                              kind, age, ttl, resumed):
+    cwd = str(project_root.resolve())
+    tid = _item_task(engine)
+    _past_session(engine, tid, cwd, age)
+    ctx = _first_ctx(tmp_path, engine, tid, cwd, {"kind": "item", kind: {}}, resume_within=ttl)[0]
+    assert ctx.resume is resumed and (ctx.session_id == "s-old") is resumed
+
+
+def test_a_persons_reply_resumes_a_session_older_than_the_ttl(tmp_path, engine, project_root):
+    cwd = str(project_root.resolve())
+    tid = _item_task(engine)
+    _past_session(engine, tid, cwd, agent_runner.CONTINUATION_TTL * 24)
+    work = {"kind": "item", "handoff": {}, "reply": {"reply": "t44.9", "pending": True, "ran": True, "text": "go"}}
+    ctx = _first_ctx(tmp_path, engine, tid, cwd, work, resume_within=60)[0]
+    assert ctx.resume is True and ctx.session_id == "s-old"
+
+
+@pytest.mark.parametrize(("item", "resumed"), [("work", True), ("other", False)])
+def test_a_reviewer_picks_up_only_its_own_items_session(tmp_path, engine, project_root, item, resumed):
+    cwd = str(project_root.resolve())
+    tid = _item_task(engine)
+    _past_session(engine, tid, cwd, 5, item=item, role="reviewer")
+    seen = []
+    spec = RoleSpec(name="reviewer", author="claude-reviewer", timeout=30.0,
+                    command=lambda ctx: seen.append(ctx) or [sys.executable, "-c", "print('{}')"])
+    agent_runner.run(tmp_path, TEST_PROJECT,
+                     RunAssignment(task=tid, cwd=cwd, work={"kind": "item"}, item="work"), spec)
+    assert seen[0].resume is resumed
+
+
+def test_the_runners_finish_records_the_last_call_context(tmp_path, engine, project_root, monkeypatch):
+    tid = _item_task(engine)
+    monkeypatch.setattr(agent_runner.proxycost, "recover", lambda *a, **k: {
+        "usage": {"in": 1}, "models": {}, "calls": 1, "cost_usd": None, "last_ctx_tokens": 4321})
+    script = "print('{\"usage\": {\"input_tokens\": 5}, \"total_cost_usd\": 0.1}')"
+    out = agent_runner.run(tmp_path, TEST_PROJECT,
+                           RunAssignment(task=tid, cwd=str(project_root), work={"kind": "x"}, item="work"),
+                           _spec(script))
+    assert out["outcome"] == "ok"
+    assert _state(engine, tid)["entries"][-1]["data"]["last_ctx_tokens"] == 4321

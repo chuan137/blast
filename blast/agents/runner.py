@@ -30,17 +30,17 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from . import isolation
-from ..core import BlastEngine, config, report_commit
+from ..core import BlastEngine, config, report_commit, telemetry
 from ..core.home_policy import home_policy
 from ..core.items import COMMENT, ItemRejected, start_sources
 from ..core.sandbox import SandboxPolicy
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
-from . import collect, gitsnap, procio, progress, proxycost
-from . import usage as ledger
+from . import collect, gitsnap, ledger, procio, progress, proxycost, review
+from . import usage as usage_ledger
 from ..extract.native import Identity
 from .limits import DEFAULT_MAX_ATTEMPTS
-from .runs import DEFAULT_TIMEOUT, external_writer, last_session
+from .runs import DEFAULT_TIMEOUT, external_writer, last_session, lost_session
 from .runtimes import ClaudeRuntime, EventDecoder, runtime_for
 
 log = logging.getLogger("blast.agents")
@@ -85,6 +85,10 @@ class RunContext:
     skill_dirs: Tuple[str, ...] = ()  # the role's skill directories (``RoleDef.skill_dirs``)
     scratch: Optional[Path] = None
     collect: Optional[collect.Plan] = None  # set at spawn: the run is collected natively
+    increment: Optional[Mapping[str, Any]] = None  # a review's diff since its last one (``review.increment``)
+    seen: Optional[Set[Tuple[str, str]]] = None  # what the resumed session read in full (``ledger.seen``)
+    rebuild: bool = False  # a fresh run in place of a session that could not be resumed: send everything
+    disclosed: List[Dict[str, Any]] = field(default_factory=list)  # filled by the prompt builder
 
 
 @dataclass(frozen=True)
@@ -127,7 +131,8 @@ class RoleSpec:
     max_attempts: int = DEFAULT_MAX_ATTEMPTS          # runs per piece of work before giving up until the board moves
     max_rounds_per_session: int = 50
     warm_start: bool = True        # a non-continuation start picks up the role's last good session on the task
-    resume_within: Optional[float] = None  # ...only if it finished at most this many seconds ago (None: any age)
+    resume_within: Optional[float] = None  # ...only if it finished at most this many seconds ago (None: any age;
+    #                                        automatic continuations then use CONTINUATION_TTL)
     model: Optional[str] = None    # the role's default model (None: Claude Code's own); a work item may name another
     writes: bool = False           # the role changes the working tree (one writing item runs at a time)
     directs: Optional[str] = None  # the task kind the role directs (set: a director role)
@@ -200,6 +205,11 @@ class LiveRuns:
     def __len__(self) -> int:
         with self._lock:
             return len(self._procs)
+
+
+# How old a session may be for an automatic continuation (a handoff or yield return) to resume it, when
+# the role sets no ``resume_within``: past it the prompt cache is gone and reloading costs more than a fresh run.
+CONTINUATION_TTL = 3600.0
 
 
 class SpawnFailed(Exception):
@@ -444,19 +454,23 @@ def _run(
             sess = (None if fresh or not spec.warm_start
                     else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
                                       director=not turn, max_age=spec.resume_within, runtime=rt.name,
+                                      skip_lost=not turn,
                                       model=(assignment.model or spec.model) if spec.resume_within is not None else None))
             resume = sess is not None
         elif turn or yielded or handoff:  # a continuation (a reply turn, a resume after a yield or a delegation): the item's
-            # latest session whatever its outcome, unless the reply asks for a fresh one
+            # latest session whatever its outcome, unless the reply asks for a fresh one. A person's reply resumes
+            # it at any age; an automatic continuation only within the TTL, else it starts fresh.
+            ttl = None if turn else CONTINUATION_TTL if spec.resume_within is None else spec.resume_within
             sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
-                                                    runtime=rt.name)
+                                                    max_age=ttl, runtime=rt.name, skip_lost=not turn)
             if sess is None and turn and not fresh:  # a person expects the session; a lost one after a yield
                 # alone starts fresh, handed the return
                 cannot_resume = (f"item {assignment.item} has no session of {spec.name} in {cwd} to resume; "
                                  f"reply with fresh to start a new session")
             resume = sess is not None
-        else:
-            sess = (last_session(t["entries"], spec.name, cwd, max_age=spec.resume_within, runtime=rt.name,
+        else:  # a reviewer only picks up its own item's session: another review's context is not its material
+            own = assignment.item if role_def.capabilities == "reviewer" else None
+            sess = (last_session(t["entries"], spec.name, cwd, item=own, max_age=spec.resume_within, runtime=rt.name,
                                  model=(assignment.model or spec.model) if spec.resume_within is not None else None)
                     if spec.warm_start else None)
             resume = sess is not None and sess[1] < spec.max_rounds_per_session
@@ -465,10 +479,14 @@ def _run(
             box["prev_git"] = item_gits(t["entries"]).get(assignment.item)
             box["turn_no"] = 1 + sum(1 for r in pair_runs(t["entries"], item=assignment.item)
                                      if r["finished"] is not None and not turn_of(r["started"].get("work")))
+        increment = None
+        if role_def.capabilities == "reviewer" and assignment.item and base and not comment:
+            increment = review.increment(eng, t, cwd, task, assignment.item, base,
+                                         [a.get("item") for a in work.get("after") or ()])
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
                          item=assignment.item, effort=assignment.effort or spec.effort,
-                         run_id=t.get("run_id"), skill_dirs=spec.skill_dirs)
+                         run_id=t.get("run_id"), skill_dirs=spec.skill_dirs, increment=increment)
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}, "fleet_digest": fleet_digest,
                                   "prompt_hash": role_def.prompt_hash, "form_version": role_def.form_version}
@@ -482,7 +500,7 @@ def _run(
         isolated = None
         if access.mode != "trusted":
             if (rt.name != "codex" or policy.profile != "reviewer" or policy.workspace_write
-                    or not ctx.item or comment or turn or yielded or handoff):
+                    or not ctx.item or comment or turn):  # these expect a session; isolated runs have none
                 box.update(ctx=ctx, spawn_error=SpawnFailed(
                     f"{rt.name} cannot enforce {access.mode} for this role or continuation"))
                 return fields
@@ -501,6 +519,13 @@ def _run(
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 box.update(ctx=ctx, spawn_error=SpawnFailed(str(exc)))
                 return fields
+        if ctx.resume:  # decided last: an isolated run never resumes, so it is sent everything
+            try:
+                ctx.seen = ledger.seen(t.get("entries") or [], sid)
+            except Exception:  # without the ledger nothing is shortened
+                log.exception("task %s item %s: disclosure ledger not read", task, assignment.item)
+        elif assignment.item and not comment:
+            ctx.rebuild = lost_session(t.get("entries") or [], spec.name, assignment.item)
         if base:  # the tree before the process started, taken by the runner (never by the agent)
             fields["base_tree"] = base
             if t.get("worktree") and role_def.writes and not comment:
@@ -538,10 +563,16 @@ def _run(
             fields["pid"] = None
             box.update(ctx=ctx, spawn_error=exc if isinstance(exc, SpawnFailed) else SpawnFailed(str(exc)))
             return fields
+        if ctx.disclosed:
+            fields["disclosed"] = ledger.record(t.get("entries") or [], ctx.disclosed)
         prompt_ref = _save_prompt(eng, task, assignment.item, spec.name, t.get("entries") or [], cmd,
                                   rt.prompt_of)
         if prompt_ref:
             fields["prompt_ref"] = prompt_ref
+        try:
+            box["sections"] = telemetry.prompt_sections(rt.prompt_of(cmd) or "")
+        except Exception:  # telemetry never stops a run
+            log.exception("task %s item %s: prompt sections not measured", task, assignment.item)
         box.update(proc=proc, ctx=ctx)
         fields["pid"] = proc.pid
         return fields
@@ -582,7 +613,7 @@ def _run(
     try:
         return _execute(eng, box["ctx"], box["proc"], started, spec, live=live, base=base, tok=_tok,
                         prev_git=box.get("prev_git"), turn_no=box.get("turn_no", 1),
-                        progress_offset=box.get("progress_offset"))
+                        progress_offset=box.get("progress_offset"), sections=box.get("sections"))
     finally:
         if live is not None:
             live.release(key)
@@ -601,6 +632,7 @@ def _execute(
     prev_git: Optional[Dict[str, Any]] = None,
     turn_no: int = 1,
     progress_offset: Optional[int] = None,
+    sections: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     project, task = ctx.project, ctx.task
     rt = runtime_for(ctx.model or spec.model)
@@ -678,12 +710,20 @@ def _execute(
         if recovered:
             cost, usage, models = recovered["cost_usd"], recovered["usage"], recovered["models"]
     proxy_usage = None
+    last_ctx = recovered.get("last_ctx_tokens") if recovered else None
+    first_call: Dict[str, int] = {}  # a recovered run's come with recovered_fields
     if rt.recovers_usage and recovered is None and usage:  # the result may undercount what the session spent
         seen = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time(),
-                                      project=project, run_id=started["id"])
+                                 project=project, run_id=started["id"])
+        last_ctx = seen.get("last_ctx_tokens") if seen else None
+        first_call = {k: seen[k] for k in ("first_call_in", "first_call_cr") if k in seen} if seen else {}
         proxy_usage = proxycost.fuller_usage(usage, seen)
         if proxy_usage:
             usage = proxy_usage
+    if rt.cumulative_usage:  # Codex: no proxy; the thread's rollout records each call's context
+        since = started.get("timestamp") or time.time() - seconds
+        last_ctx = rt.last_ctx_tokens(ctx, sid, since)
+        first_call = rt.first_call(ctx, sid, since)
     session_total = None
     if recovered is None and cost is not None:  # Claude's figure is the session's cumulative total
         session_total = float(cost)
@@ -708,12 +748,15 @@ def _execute(
                                     )} if result_text else {}),
                                     **({"usage": usage} if usage else {}),
                                     **({"models": models} if models else {}),
+                                    **({"last_ctx_tokens": last_ctx} if last_ctx else {}),
+                                    **first_call,
+                                    **({"prompt_sections": sections} if sections else {}),
                                     **({"session_total_cost_usd": session_total} if session_total is not None else {}),
                                     **({"session_usage": session_usage} if session_usage else {}),
                                     **({"billing_error": True} if billing else {}),
                                     **(estimate or {}),
                                     **(proxycost.recovered_fields(recovered) if recovered else {}),
-                                    **({"usage_from": seen["source"], "api_calls": seen["calls"]} if proxy_usage else {}),
+                                    **({"usage_from": seen.get("source", "proxy"), "api_calls": seen["calls"]} if proxy_usage else {}),
                                     **({"git": git} if git else {})})
     if outcome == "ok" and is_comment(ctx.work) and ctx.item:
         _write_comment_reply(eng, task, ctx.item, started["id"], result_text, spec.name)
@@ -747,7 +790,7 @@ def _codex_baseline(eng: BlastEngine, task: str, sid: str) -> Optional[Dict[str,
     totals = [{"input_tokens": board.get("in", 0) + board.get("cache_read", 0),
                "cached_input_tokens": board.get("cache_read", 0),
                "output_tokens": board.get("out", 0)}] if board else []
-    seen = ledger.last_total(Path(eng.root), sid)
+    seen = usage_ledger.last_total(Path(eng.root), sid)
     totals += [seen] if seen else []
     return max(totals, key=lambda t: t.get("input_tokens", 0) + t.get("output_tokens", 0), default=None)
 

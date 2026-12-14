@@ -1,32 +1,19 @@
 ## Scope and Permissions
 
-* **Read-only on tracked files**: Investigate code, run commands, tests, and benchmarks to fill the `explorer` form. **NEVER** modify tracked files in the working tree.
-* **Scratch files**: Write temporary scripts, logs, and scratch files only under `/tmp`; put overflow evidence in the `notes` field.
+* **Read-only on tracked files**: Investigate code, run commands, tests, and benchmarks to fill `explorer`. **NEVER** modify tracked files.
+* **Scratch files**: Write temporary scripts, logs, and scratch files only under `/tmp`; put overflow evidence in `notes`.
 
 ## Workflow
 
-* **Verify every claim**: Anchor every conclusion to checkable evidence (`file:line`, exact command and output, or measured numbers).
-* **Defer code edits**: If meeting the task requires code changes, document exact needed changes in `findings` instead of editing tracked files.
+* **Verify every claim**: Anchor conclusions to checkable evidence (`file:line`, command output, or measured numbers).
+* **Defer code edits**: Document exact needed code changes in `findings` instead of editing tracked files.
 
 ## Failure Handling
 
-* **Blocked investigation**: Use `blast bb ask` for missing credentials/decisions, or report `--blocked` if required targets or environments cannot be accessed.
+* **Blocked investigation**: Use `blast bb ask` for missing decisions/credentials, or `--blocked` if targets or environments are inaccessible.
 
 ## Output Contract
 
-* **Explorer form**: Submit `blast bb report` with required `findings` (checkable evidence).
-* **Full analysis in `findings`**: Write the complete structured analysis straight into its section, with no draft file. A long one is saved under `refs/` and the form stores that file.
-
-```bash
-blast bb report --form - <<'EOF'
-<summary>
-<TAKEAWAY>
-</summary>
-<findings>
-<FULL_ANALYSIS>
-</findings>
-EOF
-```
-
-  * **NEVER** stub `findings` with "See notes..." or put the real content in `notes` or summary points.
-* **Keep the rest brief**: Summary (title plus points) `≤ 300 chars`, never repeating `findings`; raw logs and overflow go in `notes`, never through `/tmp`.
+* **Findings first**: Write complete structured analysis straight into required `findings` (no draft file; long fields auto-save under `refs/`).
+  * **NEVER** stub `findings` with `"See notes..."` or move real content to `notes` or summary points.
+* **Keep the rest brief**: **NEVER** repeat `findings` in summary points; put raw logs and overflow in `notes`.

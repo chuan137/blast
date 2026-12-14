@@ -13,6 +13,7 @@ from blast.core.forms import Field
 from ..core import (
     BlastEngine,
     TaskExistsError,
+    evidence,
 )
 from ..agents.traits import default_role_traits
 from ..core.common import (
@@ -659,9 +660,17 @@ def cmd_report(args, eng):
         _learning_source(close_learnings, tid, key or os.environ.get("BLAST_ITEM"))
     close = {"outcome": args.close, "learnings": close_learnings or None} if args.close else None
     _parse_booleans(args, form, _report_fields(eng, tid, key))
+    claimed = dict(form)
     _fill_from_artifacts(eng, tid, key, form)
+    cited = _refs(eng, args.ref)
+    if not args.decline and (cur is None or cur.role != HUMAN_ROLE):
+        conflict, warnings = evidence.check(eng, summary, claimed, form, cited or ())
+        for warning in warnings:
+            print(f"warning: {warning}", file=sys.stderr)
+        if conflict:
+            raise CliError(conflict, code=3)
     eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
-                          retry=_split_ids(args.retry), close=close, refs=_refs(eng, args.ref),
+                          retry=_split_ids(args.retry), close=close, refs=cited,
                           author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
                           else _author(args), form=form or None, next_=_next_arg(args.next),
                           agent_run=_agent_run(), retest=_split_ids(args.retest), answer=_split_ids(args.answer),

@@ -26,8 +26,10 @@ parsed from the finished output. ``streaming(cmd)`` is the command that native c
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Union
 
@@ -174,7 +176,10 @@ class ClaudeRuntime:
     @staticmethod
     def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
         """The finished process's result: its one JSON object (marked ``is_error`` on a nonzero exit,
-        with stderr as the result when it has none), or an error result carrying the output tail."""
+        with stderr as the result when it has none), or an error result carrying the output tail.
+        ``resume_failed``: the session to resume does not exist."""
+        if returncode not in (0, None) and "no conversation found with session id" in (stderr or "").lower():
+            return {"is_error": True, "subtype": "resume_failed", "result": stderr[-2000:]}
         try:
             res = json.loads(stdout or "")
             if isinstance(res, dict):
@@ -332,6 +337,50 @@ class CodexRuntime:
     @classmethod
     def spawn_cwd(cls, ctx: "RunContext") -> str:
         return str(cls.run_dir(ctx))
+
+    @classmethod
+    def _call_usages(cls, ctx: "RunContext", session_id: Optional[str], since: float) -> List[Dict[str, Any]]:
+        """``last_token_usage`` of each model call of thread ``session_id`` at or after ``since`` (epoch
+        seconds: the run's start, as a resumed thread's rollout holds earlier runs too), oldest first,
+        from the rollout Codex keeps in its CODEX_HOME; [] when there is none."""
+        if not session_id:
+            return []
+        found = []
+        try:
+            pattern = f"rollout-*-{glob.escape(session_id)}.jsonl"
+            for path in sorted((cls.codex_home(ctx) / "sessions").rglob(pattern)):
+                with path.open(encoding="utf-8", errors="replace") as lines:
+                    for line in lines:
+                        if '"token_count"' not in line:
+                            continue
+                        try:
+                            event = json.loads(line)
+                            at = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
+                            usage = event["payload"]["info"]["last_token_usage"]
+                            v = usage["input_tokens"]
+                        except (ValueError, KeyError, TypeError, AttributeError):
+                            continue
+                        if at >= since and isinstance(v, int) and not isinstance(v, bool):
+                            found.append(usage)
+        except OSError:
+            return []
+        return found
+
+    @classmethod
+    def last_ctx_tokens(cls, ctx: "RunContext", session_id: Optional[str], since: float) -> Optional[int]:
+        """The input tokens (cached included) of the run's latest model call; None when there is none."""
+        calls = cls._call_usages(ctx, session_id, since)
+        return calls[-1]["input_tokens"] if calls else None
+
+    @classmethod
+    def first_call(cls, ctx: "RunContext", session_id: Optional[str], since: float) -> Dict[str, int]:
+        """``first_call_in`` (uncached input) and ``first_call_cr`` (cache read) of the run's first model
+        call; {} when it is not recorded."""
+        calls = cls._call_usages(ctx, session_id, since)
+        cached = calls[0].get("cached_input_tokens") if calls else None
+        if not isinstance(cached, int) or isinstance(cached, bool):
+            return {}
+        return {"first_call_in": max(calls[0]["input_tokens"] - cached, 0), "first_call_cr": cached}
 
     @classmethod
     def write_home(cls, ctx: "RunContext") -> Path:

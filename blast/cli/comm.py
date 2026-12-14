@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from ..core import (
     BlastEngine,
     entry_text,
     headline,
+    telemetry,
 )
 from . import style
 from ..agents.prompting import (
@@ -459,7 +460,8 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
         out += [f"  failed review {c.get('item')}: {c.get('summary') or '(no summary)'}"
                 for c in why.get("challenged") or []]
         cap = t.get("max_cost_usd")
-        out.append(f"spend: ${run_cost(t['entries']):.2f}" + (f" of ${cap:.2f}" if cap is not None else " (no budget)"))
+        out.append(f"spend: ${run_cost(t['entries']):.2f}" + (f" of ${cap:.2f}" if cap is not None else " (no budget)")
+                   + _warnings_note({"warnings": telemetry.warning_counts(t["entries"])}))
         others = [it for it in work["items"] if it["key"] != key]
         out += ["", "items:" if others else "items: none yet"] + [item_line(it) for it in others]
     out += ["", "Input Prompt:", *style.wrap(item.input_prompt)]
@@ -551,6 +553,7 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     return {"flow": t.get("flow"), "approve": t.get("approve"), "held": hold.get("reason") if hold else None,
             "cost_usd": round(run_cost(t["entries"]), 4), "max_cost_usd": t.get("max_cost_usd"),
             "idle": why_idle(t).kind if is_idle else None,
+            "warnings": telemetry.warning_counts(t["entries"]),
             "items": [_declared(it) | {"state": states[k], "waits_for": person.get(k),
                                        **({"queued": True} if states[k] == "waiting" and k in queued else {}),
                                        "result": _result_line(t, k, states[k])}
@@ -560,6 +563,12 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
 def _declared(it: Item) -> Dict[str, Any]:
     """The canonical declaration, including a compact display headline."""
     return {"headline": it.title, "refs": [], **it.to_fields()}
+
+
+def _warnings_note(data: Mapping[str, Any]) -> str:
+    """The task's run warnings, after its spend: ``; warnings: ref_storm x2``; '' when there is none."""
+    counts = data.get("warnings")
+    return "; " + style.paint(f"warnings: {telemetry.warnings_text(counts)}", "yellow") if counts else ""
 
 
 def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = None) -> List[str]:
@@ -573,7 +582,7 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
     spend = f"spent ${data['cost_usd']:.2f}" + (f" of ${cap:.2f}" if cap is not None else " (no budget)")
     if over_budget(t):
         spend = style.paint(spend + ", over budget", "red")
-    out = [f"{style.paint('items', 'bold')} (approve {data['approve']}): {spend}"]
+    out = [f"{style.paint('items', 'bold')} (approve {data['approve']}): {spend}{_warnings_note(data)}"]
     if data["held"] is not None:
         out.append(f"held: {data['held']} (blast set {_label(t)} --run running)")
     if data["idle"]:
@@ -758,3 +767,64 @@ def _worktree_line(eng: BlastEngine, t: Dict[str, Any]) -> Optional[str]:
         Path(roots[0]).expanduser().resolve()) else path
     made = "" if path.exists() else ", made on its first run"
     return f"worktree: {shown} (branch {branch_name(t['task'])}{made})"
+
+
+def cmd_audit(args, eng: BlastEngine) -> None:
+    """Where a task's money, cache and context went, from its board alone."""
+    tid = _resolve_task(eng, args.task)
+    t = eng.get_blackboard_state()["tasks"][tid]
+    data = {"task": tid, **telemetry.audit(t["entries"])}
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+    else:
+        print("\n".join(_audit_lines(_label(t), data)))
+
+
+def _table(rows: List[List[str]]) -> List[str]:
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return ["  " + "  ".join(f"{cell:<{w}}" for cell, w in zip(r, widths)).rstrip() for r in rows]
+
+
+_HOTSPOTS = 15
+
+
+def _cell(value: Any, fmt: str = "{}") -> str:
+    """``-`` for a measurement the run does not have."""
+    return "-" if value is None else fmt.format(value)
+
+
+def _audit_lines(label: str, data: Mapping[str, Any]) -> List[str]:
+    total = data["cost_usd"]
+    head = f"# {label}: ${total:.2f} over {data['finished_runs']} finished runs"
+    if data["running_runs"]:
+        head += f", {data['running_runs']} still running (not counted)"
+    if data["unpriced_runs"]:
+        head += f", {data['unpriced_runs']} with no cost recorded"
+    out = [head, "", "cost by kind of run"]
+    out += _table([["kind", "runs", "cost", "share"]] + [
+        [kind, str(b["runs"]), f"${b['cost_usd']:.2f}", f"{b['cost_usd'] / total:.0%}" if total else "-"]
+        for kind, b in data["attribution"].items()])
+    if data["warnings"]:
+        out += ["", "warnings: " + telemetry.warnings_text(data["warnings"])]
+    if not data["runs"]:
+        return out
+    out += ["", "cache health by run (tokens; - = not recorded)"]
+    out += _table([["run", "item", "kind", "resumed", "gap_s", "first_in", "first_cr", "hit", "last_ctx", "cost",
+                    "warnings"]] + [
+        [str(r["run"]), r["item"] or r["role"] or "-", r["category"], "yes" if r["resumed"] else "no",
+         _cell(r.get("gap_s"), "{:.0f}"), _cell(r.get("first_call_in")), _cell(r.get("first_call_cr")),
+         _cell(r.get("cache_hit"), "{:.0%}"), _cell(r.get("last_ctx_tokens")), _cell(r["cost_usd"], "${:.2f}"),
+         ",".join(r["warnings"])] for r in data["runs"]])
+    if data["hotspots"]:
+        out += ["", "context hotspots (`blast bb ref` reads by file; total_chars = reads x size)"]
+        out += _table([["file", "reads", "runs", "chars", "total_chars"]] + [
+            [h["path"], str(h["reads"]), str(h["runs"]), str(h["chars"]), str(h["total_chars"])]
+            for h in data["hotspots"][:_HOTSPOTS]])
+        if len(data["hotspots"]) > _HOTSPOTS:
+            out.append(f"  {len(data['hotspots']) - _HOTSPOTS} more files: --json lists them all.")
+    gaps = {k: n for k, n in data["missing"].items() if n}
+    if gaps:
+        out += ["", "not recorded: " + ", ".join(f"{k} in {n} of {data['finished_runs']} runs" for k, n in gaps.items())]
+        if "first_call_in" in gaps:
+            out.append("cold_reload cannot be judged for a run without first_call_in; it counts as first or rework.")
+    return out

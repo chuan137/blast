@@ -3,15 +3,32 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import re
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
+from zoneinfo import ZoneInfo
 
 RunKey = Tuple[str, str, Optional[str]]
 BILLING_BACKOFF_INITIAL = 300.0
 BILLING_BACKOFF_MAX = 900.0
+RESET_BUFFER = 60.0  # added to a hinted reset time
+RESET_SKEW_GRACE = 600.0  # a reset this far in the past means "now", not "tomorrow"
+RESET_MAX_DELAY = 31 * 86400.0  # longer hints are treated as misreadings
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_RESETS = re.compile(
+    rf"\bresets\s+(?:at\s+)?(?:(?P<month>{'|'.join(_MONTHS)})[a-z]*\.?\s+(?P<day>\d{{1,2}}),?\s+(?:at\s+)?)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<half>[ap]m)?\s*\((?P<zone>[^)]+)\)",
+    re.IGNORECASE)
+_UNIT = r"(?:seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)(?![a-z])"
+_RETRY = re.compile(
+    r"\b(?:retry[- ]after:?|try again in|retry in)\s*"
+    rf"(?:(?P<parts>(?:\d+\s*{_UNIT}\s*)+)|(?P<bare>\d+)(?!\s*[a-z]|[\d.:]))",
+    re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -58,8 +75,80 @@ class Slots:
             return {key: (lease.role, lease.cwd) for key, lease in self._leases.items()}
 
 
+def _dated(clock: datetime, month: int, day: int, now: datetime) -> datetime:
+    """The next ``month``/``day`` at ``clock``'s time, or one that has only just passed.
+
+    The message states no year. Raises ValueError when no nearby year has that date.
+    """
+    for year in (clock.year - 1, clock.year, clock.year + 1):
+        try:
+            target = clock.replace(year=year, month=month, day=day)
+        except ValueError:  # Feb 29 outside a leap year
+            continue
+        if now.timestamp() - target.timestamp() <= RESET_SKEW_GRACE:
+            return target
+    raise ValueError("no such date")
+
+
+def _clock_reset(match: "re.Match[str]", now: datetime) -> Optional[Tuple[float, datetime]]:
+    hour, minute = int(match["hour"]), int(match["minute"] or 0)
+    half = (match["half"] or "").lower()
+    if half:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if half == "pm" else 0)
+    elif match["minute"] is None:
+        return None
+    try:
+        local = now.astimezone(ZoneInfo(match["zone"].strip()))
+        target = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if match["month"]:
+            month = _MONTHS.index(match["month"].lower()) + 1
+            target = _dated(target, month, int(match["day"]), now)
+    except (KeyError, ValueError, OSError):  # unknown zone, or no such time or date
+        return None
+    # Subtract timestamps: same-zone datetime arithmetic ignores DST changes.
+    delay = target.timestamp() - now.timestamp()
+    if match["month"]:
+        return delay, target  # negative when just passed: only the rest of the buffer is left
+    for days in (-1, 0):  # yesterday's covers a reset just before midnight
+        named = target + timedelta(days=days)
+        if 0 <= now.timestamp() - named.timestamp() <= RESET_SKEW_GRACE:
+            return 0.0, named
+    if delay < 0:
+        target += timedelta(days=1)
+    return target.timestamp() - now.timestamp(), target
+
+
+def parse_reset(text: Optional[str], now: datetime) -> Optional[Tuple[float, datetime]]:
+    """The reset an error message names, seen from ``now`` (tz-aware): (seconds to wait, its time).
+
+    The time may be just past (within ``RESET_SKEW_GRACE``). The wait is then 0 for an undated
+    time, and negative for a dated one.
+    """
+    text = text or ""
+    found = None
+    clock = _RESETS.search(text)
+    if clock:
+        found = _clock_reset(clock, now)
+    if found is None:
+        retry = _RETRY.search(text)
+        if retry:
+            parts = re.findall(r"(\d+)\s*([a-z])", retry["parts"] or f"{retry['bare']}s", re.IGNORECASE)
+            delay = sum(float(n) * {"s": 1, "m": 60, "h": 3600}[unit.lower()] for n, unit in parts)
+            if delay <= RESET_MAX_DELAY:  # checked first: huge values overflow timedelta
+                found = delay, now + timedelta(seconds=delay)
+    return found if found is not None and found[0] <= RESET_MAX_DELAY else None
+
+
+def reset_delay(text: Optional[str], now: datetime) -> Optional[float]:
+    """The seconds to wait of ``parse_reset``, or None."""
+    found = parse_reset(text, now)
+    return None if found is None else found[0]
+
+
 class Throttle:
-    """Exponential global pause after billing/capacity errors."""
+    """Global pause after billing/capacity errors: the hinted reset, else exponential."""
 
     def __init__(self, initial: float = BILLING_BACKOFF_INITIAL,
                  maximum: float = BILLING_BACKOFF_MAX) -> None:
@@ -77,13 +166,19 @@ class Throttle:
             return self.until <= now
 
     def observe(self, *, billing_error: bool, outcome: Optional[str],
-                now: Optional[float] = None) -> Optional[float]:
+                now: Optional[float] = None, reset_after: Optional[float] = None) -> Optional[float]:
+        """On a billing error, pause and return the seconds left in the pause."""
         with self._lock:
             if billing_error:
                 now = time.monotonic() if now is None else now
-                delay = self.next_delay
+                if reset_after is None:
+                    delay = self.next_delay
+                    self.next_delay = min(delay * 2, self.maximum)
+                else:
+                    delay = max(0.0, reset_after + RESET_BUFFER)
+                if self.until > now + delay:
+                    return self.until - now
                 self.until = now + delay
-                self.next_delay = min(delay * 2, self.maximum)
                 return delay
             if outcome == "ok":
                 self.next_delay = self.initial
@@ -168,9 +263,12 @@ __all__ = [
     "BILLING_BACKOFF_INITIAL",
     "BILLING_BACKOFF_MAX",
     "Lease",
+    "RESET_BUFFER",
     "SchedulerAlreadyRunning",
     "SchedulerLock",
     "Slots",
     "Throttle",
     "fair_order",
+    "parse_reset",
+    "reset_delay",
 ]

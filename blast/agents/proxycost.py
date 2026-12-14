@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from ..core import config
 from . import usage as ledger
@@ -26,6 +26,7 @@ from .runtimes import codex_rates
 log = logging.getLogger("blast.agents")
 
 KINDS = ("in", "cache_write", "cache_read", "out")
+CHANNEL = ledger.CHANNEL
 
 # USD per million tokens, by model-name prefix (longest prefix wins). Fitted, not published prices.
 DEFAULT_PRICES: Dict[str, Dict[str, float]] = {
@@ -63,6 +64,26 @@ def _rates(home: Path, model: str, prices: Mapping[str, Mapping[str, float]]) ->
     return {"in": rin, "cache_write": 0.0, "cache_read": cached, "out": out}
 
 
+def _first_call(usage: Mapping[str, Any]) -> Dict[str, int]:
+    """``first_call_in`` (uncached input, cache writes included) and ``first_call_cr`` (cache read) of one
+    call's usage. A count the call did not capture is left out; a captured 0 stays."""
+    def count(key: str) -> Optional[int]:
+        v = usage.get(key)
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+    fresh, read = count("input_tokens"), count("cache_read_input_tokens")
+    return {**({} if fresh is None else {"first_call_in": fresh + (count("cache_creation_input_tokens") or 0)}),
+            **({} if read is None else {"first_call_cr": read})}
+
+
+def _first_call_tokens(tokens: Mapping[str, Optional[int]]) -> Dict[str, int]:
+    """``first_call_in`` (uncached input, cache writes included) and ``first_call_cr`` (cache read) from
+    normalized ``usage.session_records`` token counts. Missing counts stay omitted; captured 0 stays."""
+    fresh, cw, read = tokens.get("in"), tokens.get("cache_write"), tokens.get("cache_read")
+    return {**({} if fresh is None else {"first_call_in": fresh + (cw or 0)}),
+            **({} if read is None else {"first_call_cr": read})}
+
+
 def recover(home: Path, session_id: Optional[str], since: float, until: Optional[float] = None,
             *, model: Optional[str] = None, project: Optional[str] = None,
             run_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -87,12 +108,23 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
                                       if r["at"] >= since and (until is None or r["at"] <= until)])
     usage = dict.fromkeys(KINDS, 0)
     per_model: Dict[str, Dict[str, int]] = {}
+    last_ctx: Dict[str, Tuple[float, int]] = {}  # per model: (at, prompt size of its latest call)
+    first: Dict[str, Tuple[float, Dict[str, int]]] = {}  # per model: (at, first_call_* counts) of its earliest call
     for r in records:
         name = str(r["model"] or (model if model and model.startswith("codex") else "unknown"))
         m = per_model.setdefault(name, dict.fromkeys(KINDS, 0))
+        ctx = 0
         for k in KINDS:
-            usage[k] += r["tokens"][k] or 0
-            m[k] += r["tokens"][k] or 0
+            v = r["tokens"][k] or 0
+            usage[k] += v
+            m[k] += v
+            if k != "out":
+                ctx += v
+        if ctx:
+            if name not in last_ctx or r["at"] >= last_ctx[name][0]:
+                last_ctx[name] = (r["at"], ctx)
+            if name not in first or r["at"] < first[name][0]:
+                first[name] = (r["at"], _first_call_tokens(r["tokens"]))
     if not any(usage.values()):
         return None
     prices = load_prices(home)
@@ -110,7 +142,10 @@ def recover(home: Path, session_id: Optional[str], since: float, until: Optional
     missing = ledger.missing(records)
     session_usage = ledger.cumulative(records)
     threads = {r["session"] for r in records} - {session_id, ""}
+    # Side calls (titles, summaries) share the session id: take the model that did the bulk of the work.
+    main_model = max(last_ctx, key=lambda k: sum(per_model[k].values()), default=None)
     return {"usage": usage, "models": models, "calls": len(records),
+            **({"last_ctx_tokens": last_ctx[main_model][1], **first[main_model][1]} if main_model else {}),
             "cost_usd": None if total is None else round(total, 7),
             "source": "+".join(sorted({s for r in records for s in r["sources"]}, reverse=True)),
             **({"usage_estimated": True} if uncertain or any(r["estimated"] for r in records) else {}),
@@ -123,7 +158,9 @@ def recovered_fields(rec: Dict[str, Any]) -> Dict[str, Any]:
     """The AGENT_FINISHED ``data`` fields a recovery adds (the cost itself goes in ``cost_usd``)."""
     return {"usage": rec["usage"], **({"models": rec["models"]} if rec["models"] else {}),
             "cost_estimated": True, "recovered_from": rec["source"], "api_calls": rec["calls"],
-            **{k: rec[k] for k in ("usage_estimated", "usage_missing", "session_usage") if k in rec}}
+            **({"last_ctx_tokens": rec["last_ctx_tokens"]} if rec.get("last_ctx_tokens") else {}),
+            **{k: rec[k] for k in ("first_call_in", "first_call_cr", "usage_estimated", "usage_missing", "session_usage")
+               if k in rec}}
 
 
 def fuller_usage(usage: Optional[Dict[str, Any]], rec: Optional[Dict[str, Any]]) -> Optional[Dict[str, int]]:

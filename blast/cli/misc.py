@@ -36,6 +36,61 @@ def _preview(path: Path) -> str:
     return (text[:119] + "…" if len(text) > 120 else text) or "(empty)"
 
 
+_TEST_CMD_CHARS = 60
+_TEST_JSON_LIMIT = 2 ** 20
+
+
+def _test_result(path: Path) -> Optional[dict]:
+    """A ``blast bb test run`` result file, None when it is not one."""
+    try:
+        if path.stat().st_size > _TEST_JSON_LIMIT:
+            return None
+        res = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(res, dict) and all(isinstance(res.get(k), str) for k in ("cmd", "cwd", "tree"))
+    return res if ok and "exit_code" in res else None
+
+
+def _test_summary(res: dict) -> str:
+    from ..agents import testrun
+    cmd = " ".join(res["cmd"].split())
+    if len(cmd) > _TEST_CMD_CHARS:
+        cmd = cmd[:_TEST_CMD_CHARS - 1] + "…"
+    try:
+        counts = testrun.summary_line(res)
+    except KeyError:
+        counts = f"exit {res['exit_code']} (counts not parsed)"
+    return f"{counts}, tree {res['tree'][:8]}, cmd: {cmd}"
+
+
+def _ref_rows(tid, root: Path, files):
+    """The directory listing. A test result is one summary line, and a ``<item>.tests.json`` copy is
+    folded into the row of its cache entry ``tests/<cache_key>.json``."""
+    from ..agents import testrun
+    results = {}
+    for f in files:
+        if f.endswith(".tests.json") or re.fullmatch(r"tests/[0-9a-f]+\.json", f):
+            res = _test_result(root / f)
+            if res:
+                results[f] = res
+    copies: dict = {}
+    for f, res in results.items():
+        entry = f"tests/{testrun.cache_key(res['cwd'], res['tree'], res['cmd'])}.json"
+        if f.endswith(".tests.json") and entry in results:
+            copies.setdefault(entry, []).append(f)
+    folded = {f for names in copies.values() for f in names}
+    rows = []
+    for f in files:
+        if f in folded:
+            continue
+        summary = _test_summary(results[f]) if f in results else _preview(root / f)
+        if f in copies:
+            summary += f" (also {', '.join(copies[f])})"
+        rows.append({"name": f, "path": f"refs/{tid}/{f}", "summary": summary})
+    return rows
+
+
 def cmd_refs(args, eng):
     target = args.target
     explicit = args.file is not None or re.fullmatch(r"#?\d+|t[1-9]\d*", target or "")
@@ -76,7 +131,7 @@ def task_refs(eng, tid, name):
             raise CliError(f"ambiguous file {name!r}; use a relative path: " + ", ".join(f"./{f}" for f in matches))
         return f"refs/{tid}/{matches[0]}"
 
-    return [{"name": f, "path": f"refs/{tid}/{f}", "summary": _preview(root / f)} for f in files]
+    return _ref_rows(tid, root, files)
 
 
 def cmd_ref(args, eng):
@@ -100,7 +155,7 @@ def cmd_ref(args, eng):
         path = res["path"]
         if res.get("project") != eng.project_id:
             path = f"{res['project']}:{path}"
-        run_context.record(eng, path, len(res["content"]))
+        run_context.record(eng, path, res["content"])
 
 
 def _check_may_run_tests(eng, tid: str, key: Optional[str]) -> None:

@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from blast.agents.prompting import before_lines, item_work
+from blast.agents.prompting import frozen_lines, item_work
 from blast.core import gittree
 from blast.core.items import (
     Item, ItemRejected, RoleTraits, fold, idle, item_state, items_of, ready,
@@ -89,8 +89,8 @@ def test_implementer_waits_for_its_tester_and_starts_after_it_passes(engine, rep
     work = item_work(items_of(t(engine)["entries"])["impl"], t(engine))
     (before,) = work["before"]
     assert before["item"] == "impl/tdd" and before["report"] == rid and before["files"] == ["test_cap.py"]
-    text = "\n".join(before_lines(work["before"]))
-    assert "frozen" in text and "tests written" in text and "test_cap.py" in text and "cap is missing" in text
+    text = "\n".join(frozen_lines(work["before"]))
+    assert "frozen" in text and "test_cap.py" in text
 
 
 def test_the_first_prompt_of_the_implementer_carries_the_testers_report(engine, repo, tmp_path):
@@ -110,8 +110,12 @@ def test_the_first_prompt_of_the_implementer_carries_the_testers_report(engine, 
     out = agent_runner.run(tmp_path / "home", TEST_PROJECT, RunAssignment(task="t1", cwd=str(repo), work=work, item="impl"),
                            RoleSpec(name="implementer", author="claude-implementer", command=command, timeout=60),
                            popen=lambda *a, **kw: subprocess.Popen(["echo", "{}"], **kw))
-    assert out["outcome"] == "ok" and "<before_reports>" in seen[0] and "test_cap.py" in seen[0]
+    assert out["outcome"] == "ok" and "<frozen_files>" in seen[0] and "test_cap.py" in seen[0]
+    assert "`impl/tdd` REPORT" in seen[0] and "full text below (`refs/t1/impl+tdd.report.md`)" in seen[0]
     assert "cap is missing" in seen[0]
+    from blast import BlastEngine
+    report = BlastEngine(str(tmp_path / "home"), project=TEST_PROJECT).refs_dir("t1") / "impl+tdd.report.md"
+    assert "cap is missing" in report.read_text()
 
 
 def test_unclear_criteria_stop_the_branch_and_wake_the_planner_once(engine, repo):

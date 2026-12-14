@@ -88,21 +88,20 @@ Both the headless Planner and interactive agents using `/blast` follow one rule:
 - **Park cleanly on terminal review; ask only on real design choices.** On a final phase's terminal `reviewer`, the Planner sets `"next": {"pass": "done", "fail": null}` so passing parks at `Wait` (`routes_done`) and surfaces the `ChangesCard` (`Review` / `Commit` / `Merge` / `Close`) without an extra Planner turn. `blast bb ask` is reserved for genuine design/product decisions—never `"done? merge? commit?"`. Closing `RESOLVED` remains human-confirmed: the engine refuses `--close RESOLVED` on an unconfirmed autonomous turn (§3.2), while `blast bb commit` / `blast bb merge` run only when explicitly requested by the user.
 - **Sync `/blast` skill CLI syntax.** Update `.claude/skills/blast/SKILL.md` and `blast/skills/blast/SKILL.md` to drop removed flags (`--handoff`, `--payload`, `--target`, `--kind manual`, `bb hold|release`) and document `--goal`, `--constraint`, `--ref`, `--attach`, `blast bb msg`, single-axis `run` (`declare --running`, `bb add --new ... --running`), and `blast set --director none|planner`.
 
-### 3.4a Decision materials in the planner prompt (`agents/prompting.py: decision_materials`)
+### 3.4a Materials list in every first prompt (`agents/manifest.py`)
 
 **[DONE]**
 
-The planner's first prompt carries what the wake rests on, so it does not spend turns on `blast bb show` / `blast bb ref`. Chain: `Scheduler._start_item` → `item_work(read_ref=, task_id=)` → `work["materials"]` → `director_prompt` / `_director_reply_prompt` → an untrusted `<decision_materials>` section.
+Worker and director prompts carry goal, constraints, this turn's request and an untrusted `<materials>` list. Report bodies are not inlined; the agent picks what to read.
 
-- **Which items:** the items the wake names (stopped, blocked, dead-end, failed-review) plus the items that REPORTed or were BLOCKED since the planner's observation cursor (`changed`; the t94 cursor `core.items.observed_cursor`: start of the last non-comment run that finished `ok` — a failed, timed-out or open run and comment turns do not advance it), newest `MATERIAL_ITEMS = 6`. Resume therefore adds only what is new since the last turn; nothing is repeated.
-- **What per item:** the latest REPORT in full (a retried item shows its newest REPORT), form fields, the text of file-typed fields and attached `file` refs, the diff index (`diff: refs/<task>/<key>.diff (N files, +a/-b)`, never the diff body) and the tests line.
-- **Bounds (chars):** item `3000`, one file `1500`, total `12000`. A cut says `[truncated: N of M chars; full text: \`blast bb ref <ref>\`]`; items past the total are listed with their `blast bb ref`.
-- **Safety:** read-only and this task only. A ref outside `refs/<this task>/`, a `..` path, a missing or unreadable file is named in the prompt and never read or raised. No new permission, tool or write path; the read tools in the prompt stay as the fallback.
-
-| Figure | Value | Status |
-|---|---|---|
-| Prompt size, drained wake, 1 REPORT + 1000-char attached file | 1139 → 3579 chars (without → with materials) | **Measured** (`tests/test_planner_materials.py::test_prompt_size_before_after_is_recorded`) |
-| Fewer planner turns / tool calls and lower cost per wake | not measured | **Target** (needs a real-model run; none was made) |
+- **Row:** `source | change since the last run | one-line summary | size | blast bb ref refs/<task>/<file>`. An upstream REPORT is written to `refs/<task>/<stem>.report.md` (`file_stem`: one name per item key), so every command also works through the sandbox gateway.
+- **Which entries:** upstream (`after`, `before`), the director's decision items (stopped, blocked, dead-end, failed-review, and `changed` since the `observed_cursor`), and on a fresh session the item's own last REPORT, diff and tests ref.
+- **Review increment:** a reviewer also gets `refs/<task>/<stem>.incr.diff`, the reviewed files from the last reviewed tree to the current one (`agents/review.py`). Without a verifiable baseline only the full diffs are listed.
+- **Bounds:** `MANIFEST_ROWS = 24`. Only attached files are cut; the list then says how many and points at `blast bb refs`.
+- **Disclosure ledger (`agents/ledger.py`):** AGENT_STARTED `disclosed` records each material sent (`line`, `summary` or `full`, report id, file hash, increment `base`). A session has read a material only in its own `ok` runs, inline in full or through `blast bb ref`. A summary does not count, nor does a read of different content. What a person's reply points at is always expanded.
+- **Omission:** only a resumed session gets a short row (source and command) for an unchanged material it has read. Fresh, isolated and rebuilt runs get every row.
+- **Lost session:** a `resume_failed` run makes the next automatic run fresh, with every row (no row budget) and the yield or handoff return the failed run was given. A person's reply still tries to resume and fails as before; `fresh` starts over.
+- **Safety:** only files under `refs/<this task>/` are listed or read.
 
 ### 3.5 Timeline, threads and CLI
 

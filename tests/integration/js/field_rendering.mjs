@@ -47,7 +47,7 @@ for (const [role, , values, chip, cls] of cases) {
     if (chip === 'pr' && view === thread) assert.ok(view.querySelector('[data-field="pr"] .ref-chip.is-pr'));
     else if (chip) assert.ok(view.querySelector('[data-field="' + chip + '"].is-' + cls), role + ': semantic chip in both views');
     for (const name of ['arguments', 'rationale', 'dissent']) {
-      assert.equal(!!view.querySelector('[data-field="' + name + '"]'), view === thread && name in values, name + ': full output belongs in the thread');
+      assert.equal(view.querySelector('[data-field="' + name + '"]'), null, name + ': full output belongs in the right panel only');
     }
     for (const name of ['topic', 'files']) assert.equal(!!view.querySelector('[data-input="' + name + '"]'), name in values);
     if (values.findings) assert.equal(view.querySelector('.msg-body-field[data-field="findings"]').textContent.trim(),
@@ -58,7 +58,7 @@ for (const [role, , values, chip, cls] of cases) {
   if (values.tests) {
     assert.equal(main.querySelector('.msg-outcomes [data-field="tests"] .msg-field-preview').textContent, values.tests.split('\n')[0]);
     assert.doesNotMatch(main.querySelector('.msg-outcomes').textContent, /8 passed/);
-    assert.match(thread.querySelector('[data-field="tests"]').textContent, /8 passed/);
+    assert.equal(thread.querySelector('[data-field="tests"]'), null, 'the thread does not list test details');
   }
   if (role === 'discussant') {
     assert.equal(main.querySelector('.msg-field-preview').textContent, values.stance.split('\n')[0]);
@@ -157,14 +157,27 @@ expand.delete('field:tFields:implementer:tests');
 const savedTests = implementer.form.values.tests;
 implementer.form.values.test_stats = '8 passed, 0 failed';
 await draw('implementer');
-assert.match(thread.querySelector('[data-field="tests"]').textContent, /node field_rendering.mjs/);
-assert.match(thread.querySelector('[data-field="test_stats"]').textContent, /8 passed/);
+assert.equal(thread.querySelector('[data-field="tests"], [data-field="test_stats"]'), null, 'test details stay in the right panel');
 {
   const view = main;
   assert.match(view.querySelector('.msg-outcomes [data-field="test_stats"]').textContent, /8 passed, 0 failed/);
   assert.equal(view.querySelector('.msg-outcomes [data-field="tests"]'), null, 'explicit stats replace the summarized preview, not the detailed tests');
 }
+// the panel shows one row for both: the stats line, the details behind it
+assert.equal(row('test_stats'), null);
+assert.equal(head('tests').getAttribute('aria-expanded'), 'false');
+assert.equal(row('tests').querySelector('.rt-field-preview').textContent, '8 passed, 0 failed');
+head('tests').click(); await tick();
 assert.match(row('tests').querySelector('.rt-field-body').textContent, /node field_rendering.mjs/);
+implementer.form.values.tests = { type: 'file', value: 'refs/tFields/tests.md', preview: '### Tests\n| cut off…' };
+await draw('implementer');
+assert.equal(row('tests').querySelector('[aria-expanded]'), null, 'a stored file holds the details: nothing to unfold');
+assert.equal(row('tests').querySelector('.rt-field-preview').textContent, '8 passed, 0 failed');
+assert.doesNotMatch(row('tests').textContent, /cut off/);
+row('tests').querySelector('.file-link').click();
+assert.equal(files.at(-1), 'refs/tFields/tests.md');
+implementer.form.values.tests = savedTests;
+expand.delete('field:tFields:implementer:tests');
 implementer.form.values.test_stats = '';
 await draw('implementer');
 assert.equal(main.querySelector('[data-field="test_stats"]'), null);
@@ -304,7 +317,8 @@ assert.equal(panel.querySelector('.rt-io-card'), null);
   assert.equal(thread.querySelector('.msg.is-root .msg-title').textContent, review.headline);
   assert.equal(thread.textContent.split(review.headline).length, 2, 'one instruction headline');
   assert.match(thread.querySelector('.th-card-in').textContent, /Look at zero/);
-  for (const view of [main, thread]) assert.match(view.querySelector('[data-input="lang"]').textContent, /Python/);
+  assert.equal(main.querySelector('[data-input="lang"]'), null, 'timeline cards hide the shared lang input');
+  assert.match(thread.querySelector('[data-input="lang"]').textContent, /Python/);
   assert.deepEqual([...panel.querySelectorAll('.rt-sec span:first-child')].map(e => e.textContent),
     ['Input Prompt', 'Input Form', 'Output Form', 'References']);
   assert.match(panel.querySelector('.rt-instruction').textContent, /Look at zero/);

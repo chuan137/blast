@@ -2,9 +2,9 @@ import { html } from './html.js';
 import { expand } from './store.js';
 import { RefChip, RefChips } from './file-link.js';
 import { HumanCard } from './question-card.js';
-import { FieldValue, BodyFields, statusChips } from './field-value.js';
+import { FieldValue, BodyFields } from './field-value.js';
 import { renderRich, renderInline, renderLead } from './lib/text.js';
-import { formRows, isBodyField, isFileValue, showVal } from './lib/fields.js';
+import { fieldKind, formRows, isBodyField, isFileValue, showVal } from './lib/fields.js';
 
 const raw = markup => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -26,11 +26,15 @@ export function InputPrompt({ io, done, foldKey, density = 'full' }) {
   </div>`;
 }
 
+// Run settings that every step carries (the fleet's shared `lang`): noise on a timeline card, so only
+// the full view (the item inspector) lists them.
+const CARD_HIDDEN_INPUTS = new Set(['lang']);
+
 export function InputForm({ io, ctx, density = 'full' }) {
   if (!io) return null;
-  const rows = formRows(io.inputForm), refs = io.refs;
-  if (!rows.length && !refs.length) return null;
   const compact = density === 'compact';
+  const rows = formRows(io.inputForm).filter(({ f }) => !compact || !CARD_HIDDEN_INPUTS.has(f.name)), refs = io.refs;
+  if (!rows.length && !refs.length) return null;
   return html`<div class=${cx('io-input', compact && 'is-compact')}>
     ${rows.map(({ f, value }) => html`<div key=${f.name} class="th-card-kv" data-input=${f.name}>
       <span class="th-card-k">${f.label || f.name}</span>
@@ -41,11 +45,17 @@ export function InputForm({ io, ctx, density = 'full' }) {
   </div>`;
 }
 
-// The message header owns chip fields. Every other submitted field is shown in full in a thread.
+// A thread shows what the step wrote: its body fields, and in full mode its links (a PR). The message header
+// owns chip fields; every other submitted field (verdict, tests, run settings) is listed in the item inspector.
 export function OutputForm({ mode = 'full', rows = [], ctx, noteText, answers, ...props }) {
   if (mode === 'editable') return html`<${HumanCard} ...${props} ctx=${ctx} />`;
+  if (!answers) {
+    const links = mode === 'full' ? rows.filter(({ f }) => fieldKind(f) === 'ref' && !isBodyField(f)) : [];
+    return html`<${BodyFields} rows=${rows} ctx=${ctx} />
+      ${links.map(({ f, value }) => html`<div key=${f.name} data-field=${f.name}>
+        <${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} /></div>`)}`;
+  }
   if (mode === 'compact') {
-    if (!answers) return html`<${BodyFields} rows=${rows} ctx=${ctx} />`;
     return html`<div class="msg-text is-full msg-qa-list">${rows.map(({ f, value }) => html`
       <span key=${f.name} class="msg-qa-chip" data-qa=${f.name}>
         <i class="msg-qa-ok" aria-hidden="true">✓</i><span class="msg-qa-k">${f.name}:</span>
@@ -53,14 +63,7 @@ export function OutputForm({ mode = 'full', rows = [], ctx, noteText, answers, .
           : html`<b class="msg-qa-v">${showVal(value)}</b>`}
       </span>`)}</div>`;
   }
-  if (answers) return html`<${SubmittedFields} fields=${rows.map(({ f, value }) => ({ ...f, value }))} noteText=${noteText} ctx=${ctx} />`;
-  const chips = new Set(statusChips(rows).map(c => c.field));
-  const details = rows.filter(({ f }) => !chips.has(f.name) && !isBodyField(f));
-  return html`<${BodyFields} rows=${rows} ctx=${ctx} />
-    ${details.map(({ f, value }) => html`<div class="th-card-sec" key=${f.name} data-field=${f.name}>
-      <div class="th-card-k">${f.label || f.name}</div>
-      <${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} />
-    </div>`)}`;
+  return html`<${SubmittedFields} fields=${rows.map(({ f, value }) => ({ ...f, value }))} noteText=${noteText} ctx=${ctx} />`;
 }
 
 function SubmittedFields({ fields, noteText, ctx }) {

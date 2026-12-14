@@ -445,5 +445,23 @@ assert.equal(q('.qc'), null);
   assert.equal(L.branchRoot(d, 'impl/review'), 'impl');
   assert.deepEqual(L.branchThread(d, 'planner').items.map(i => i.key), ['planner']);
 }
+// run health: badges and context on the run's output and its failed attempt, the cost bar of an item that ran twice
+{
+  const health = (category, warnings, extra = {}) => ({ category, warnings, ...extra });
+  const one = { ...base, runs: [{ started: 't1#1', item: 'a', cost_usd: 0.5, health: health('first', ['dup_large_ref'], {
+    prompt_sections: { materials: 40 }, refs_read: [{ path: 'refs/t1/a.diff', reads: 2, chars: 30000 }] }) }] };
+  await draw(one, 'a');
+  assert.ok(q('.th-deliverable [data-warning="dup_large_ref"]'), 'badge on the output');
+  assert.match(q('.th-deliverable [data-detail="sections"]').textContent, /materials40/);
+  assert.match(q('.th-deliverable [data-detail="refs"]').textContent, /a\.diff230,000/);
+  assert.equal(q('.rh-cost'), null, 'one run: no cost bar');
+  const two = { ...base, runs: [
+    { started: 't1#4', item: 'retry', cost_usd: 1, health: health('first', ['ref_storm']) },
+    { started: 't1#6', item: 'retry', cost_usd: 1, health: health('rework', []) }] };
+  await draw(two, 'retry');
+  assert.deepEqual([...c.querySelectorAll('.rh-seg')].map(s => s.style.width), ['50%', '50%', '0%']);
+  if (!q('.th-prior-body')) { q('.th-prior .th-fold').click(); await tick(); await draw(two, 'retry'); }
+  assert.ok(q('.th-prior-body [data-warning="ref_storm"]'), 'badge on the earlier attempt');
+}
 console.log('ITEMCARD OK');
 process.exit(0);

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from functools import partial
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -138,7 +139,8 @@ def test_planner_prompt_lists_the_items_their_reports_and_the_spend(e):
     assert "PLAN" not in p and "stage" not in p and "bb plan" not in p
 
 
-def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e):
+def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e, monkeypatch):
+    monkeypatch.setattr("blast.agents.manifest.INLINE_CHARS", 0)  # the list rows; inlining is test_inline.py
     e.declare_task(None, title="Pick a cache", goal="land one", constraints=["16MB"], auto=True)
     e.add_items("t1", [Item("lru", "Measure LRU", EXPLORER),
                        Item("check", "Check the LRU numbers", "reviewer", after=("lru",),
@@ -148,14 +150,16 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e):
     (e.refs_dir("t1") / "lru.md").write_text("RSS 11.8 MB")
     rep = e.report_item("t1", "lru", "LRU fits: 11.8 MB RSS.", refs=[{"type": "file", "value": "refs/t1/lru.md"}], roles=ITEM_ROLES,
                         form={"findings": "11.8 MB RSS"})
-    c = _item_ctx(e, "check", "reviewer")
+    c = replace(_item_ctx(e, "check", "reviewer"), home=Path(e.root), project=TEST_PROJECT)
     cmd = reviewer_spec().command(c)
     p = cmd[2]
     system = flag(cmd, "--append-system-prompt")
     assert p.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer.')
-    assert "Task t1: Pick a cache\nGoal:\n  land one\nConstraints:\n- 16MB" in p
+    assert "<task_context" not in p and "Pick a cache" not in p
     assert "<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim\n\n- a verdict per claim\n</input_prompt>" in p
-    assert f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.\n" in p and "    handoff: refs/t1/lru.md" in p
+    assert f"- `lru` REPORT {rep} | new | LRU fits: 11.8 MB RSS. | " in p
+    assert "`blast bb ref refs/t1/lru.report.md`" in p and "`blast bb ref refs/t1/lru.md`" in p
+    assert "handoff: refs/t1/lru.md" in (e.refs_dir("t1") / "lru.report.md").read_text()
     assert "blast bb show" not in p
     assert '<role_instructions role="reviewer">' in system and "blast bb report --blocked" in system
     c = _item_ctx(e, "lru", EXPLORER)
@@ -177,7 +181,7 @@ def test_worker_prompt_appends_the_retry_note_after_the_goal_and_reports(e):
     rid = e.retry_item("t1", "check", author="human", prompt="The benchmark is in bench/rss.py; run it.")
     p = explorer_spec().command(_item_ctx(e, "check", EXPLORER))[2]
     goal_at = p.index("<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim")
-    report_at = p.index(f"- `lru` (REPORT {rep}):\n    LRU fits: 11.8 MB RSS.")
+    report_at = p.index(f"- `lru` REPORT {rep} | new | LRU fits: 11.8 MB RSS.")
     note_at = p.index(f"Guidance from a person on this retry (human, RETRY {rid})")
     assert goal_at < report_at < note_at
     assert "\n  The benchmark is in bench/rss.py; run it." in p[note_at:]
@@ -218,7 +222,7 @@ def test_retry_note_survives_rate_limit_until_the_item_moves_on(end):
 def test_planner_uses_form_and_next_model():
     system = " ".join(flag(planner_spec().command(ctx()), "--append-system-prompt").split())
     assert all(name in system for name in ("input_prompt", "input_form.values", "output_form.fields"))
-    assert 'next = "done"' in system and "staged: true" in system
+    assert ('next: "done"' in system or 'next = "done"' in system) and "staged: true" in system
 
 
 def test_item_runs_get_the_item_procedure():
@@ -287,7 +291,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
     for tag in ("<identity>", '<role_instructions role="planner">', "<board_protocol>", "<board_rules>"):
         assert tag in planner_sys, ("planner", tag)
     assert "<worker_protocol>" not in planner_sys
-    for flag_name in ("--summary", "--field notes", "blast bb yield", "blast bb ask"):
+    for flag_name in ("--summary", "--field", "blast bb yield", "blast bb ask"):
         assert flag_name in planner_sys, ("planner", flag_name)
 
 
@@ -299,7 +303,7 @@ def test_planner_system_prompt_states_the_enforced_limits():
     assert "Form `explorer@1`: findings*" in text
     assert "implementer" not in text and "stage" not in text
     system = flag(planner_spec(roles=roles).command(ctx()), "--append-system-prompt")
-    assert "at most 50 items" in system and "blast bb report --summary" in system and "bb plan" not in system
+    assert "at most 50 items" in system and "blast bb report" in system and "bb plan" not in system
     # a question for a person uses `blast bb ask`, never adding a `human` item directly
     assert "blast bb ask" in system and "`human`" not in system
     # the question structure is demanded: background with evidence, options with notes, a recommendation
@@ -729,6 +733,13 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
     assert_xml("planner:system", flag(pcmd, "--append-system-prompt"), max_depth=2)
     assert_xml("planner:user", pcmd[2], max_depth=1)
     assert_xml("director:user", director_prompt(ctx(item="planner@t1.1")), max_depth=1)
+    assert_xml("director:resumed_drained", director_prompt(ctx(
+        work={"kind": "item", "item": "planner@t1.2", "why": {"kind": "drained"}, "task": {}, "items": []},
+        resume=True, item="planner@t1.2")), max_depth=1)
+    assert_xml("director:resumed_final", director_prompt(ctx(
+        work={"kind": "item", "item": "planner@t1.3", "final": True, "why": {"kind": "over_budget"},
+              "task": {}, "items": [], "spend": {"cost_usd": 1.0, "max_cost_usd": 1.0}},
+        resume=True, item="planner@t1.3")), max_depth=1)
     cc = ctx(PLANNER, "t1", {"kind": "comment", "item": "q1", "question": "Q?",
                              "reply": {"reply": "t1.2", "text": "Hi", "author": "human", "earlier": []}}, item="q1")
     assert_xml("comment:system", comment_system(cc), max_depth=2)
@@ -769,4 +780,4 @@ def test_canonical_prompt_sections_are_separate_and_literal_tags_are_escaped():
     assert text.count("Compare releases") == text.count("</input_prompt>") == 1
     assert text.index("<input_prompt>") < text.index("<input_form>") < text.index("<output_form>")
     assert "- goal: Find changes" in text and "`title` (text, required)" in text
-    assert "<goal>" not in text and "<title>" in text
+    assert "<goal>" not in text and "<title>" not in text
