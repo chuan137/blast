@@ -36,6 +36,10 @@ Three local experiments used Codex CLI 0.177.4 and disposable directories.
    rebuilt the prompt. Autonomous tool calls, arbitrary multi-turn forwarding,
    comprehensive isolation and concurrent refresh remain unverified.
 
+Since then, the opt-in real-SRT forwarding test
+([test_isolation.py](../../tests/test_isolation.py)) covers three scripted tool
+calls and a final reply. Forwarding beyond three tool-call turns is untested.
+
 Reproduce with synthetic fixtures and a local fake upstream by default.
 Keep live subscription tests separate and opt-in. Never include a real
 credential, personal transcript or raw host environment in fixtures.
@@ -140,6 +144,17 @@ stream reader keeps turns of real `claude -p` requests are not measured.
   requires a supported owner that coordinates with other Codex clients.
   No implicit paid API fallback.
 
+Credential access differs by party:
+
+- Tests use only synthetic logins and a local fake upstream. They do not read
+  host credentials.
+- The sandboxed Reviewer cannot read host credentials. For model access it gets
+  only a run-specific bearer.
+- The host auth proxy is designed to read the host managed login, read-only
+  (`auth.json` under the project or host `CODEX_HOME`, default
+  `~/.codex/auth.json`). It reads it at launch and for each request. On 401 it
+  re-reads at most once. It never writes, refreshes or rotates it.
+
 ### Auth gateway
 
 [auth_gateway.py](../../blast/agents/auth_gateway.py) implements the model side as
@@ -165,6 +180,9 @@ checked against local fake providers only, not against the live endpoint.
    Require Codex to choose tools, read refs and submit exactly one valid
    REPORT or BLOCKED. Verify stale bearer rejection, concurrent run separation,
    failed probes, credential denial, cleanup and absence of secrets in logs.
+   Not yet tested: isolation of concurrent runs under real SRT. Run separation
+   is checked only at the auth gateway, against a local fake upstream
+   (`tests/test_auth_gateway.py::test_runs_do_not_share_credentials`).
 4. Retire live MITM only after capture parity and cost recovery are verified.
    Keep blast wrap as an opt-in compatibility entry point. Roll back capture
    independently. Disable restricted launches if isolation fails.
