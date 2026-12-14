@@ -456,7 +456,7 @@ def _run(
         isolated = None
         if access.mode != "trusted":
             if (rt.name != "codex" or policy.profile != "reviewer" or policy.workspace_write
-                    or not ctx.item or comment or turn or yielded or handoff):
+                    or not ctx.item or comment or turn):  # these expect a session; isolated runs have none
                 box.update(ctx=ctx, spawn_error=SpawnFailed(
                     f"{rt.name} cannot enforce {access.mode} for this role or continuation"))
                 return fields
@@ -650,7 +650,7 @@ def _execute(
         if proxy_usage:
             usage = proxy_usage
     if rt.cumulative_usage:  # Codex: no proxy; the thread's rollout records each call's context
-        last_ctx = rt.last_ctx_tokens(ctx, sid)
+        last_ctx = rt.last_ctx_tokens(ctx, sid, started.get("timestamp") or time.time() - seconds)
     session_total = None
     if recovered is None and cost is not None:  # Claude's figure is the session's cumulative total
         session_total = float(cost)

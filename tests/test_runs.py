@@ -1858,6 +1858,35 @@ print('{"type":"turn.completed","usage":{}}')
     assert last_session(entries, REVIEWER, str(repo)) is None
 
 
+@pytest.mark.parametrize(("extra", "starts"), [
+    ({"handoff": {}}, True), ({"yielded": {}}, True),
+    ({"handoff": {}, "reply": {"reply": "t44.9", "pending": True, "ran": True, "text": "go"}}, False),
+])
+def test_an_isolated_reviewer_starts_an_automatic_continuation_fresh(tmp_path, engine, project_root, monkeypatch,
+                                                                     extra, starts):
+    """No session is resumed under isolation: a handoff or yield return runs fresh, a person's reply cannot."""
+    import json
+    from blast.agents import isolation
+
+    cwd = str(project_root.resolve())
+    tid = "t44"
+    engine.declare_task(tid, title="Review", auto=True)
+    engine.add_items(tid, [Item("work", "Review", REVIEWER)], roles=engine.fleet().role_traits(), author="human")
+    _past_session(engine, tid, cwd, 5, role=REVIEWER)
+    (tmp_path / "sandbox.json").write_text(json.dumps({"blast_home": {"default": "isolated"}}))
+    monkeypatch.setattr(isolation, "prepare", lambda *a: ("srt", tmp_path, {}))
+    monkeypatch.setattr(isolation, "wrap", lambda ctx, launch, cmd, env: cmd)
+    seen = []
+    spec = RoleSpec(name=REVIEWER, author="codex-reviewer", timeout=30.0, model="codex",
+                    command=lambda ctx: seen.append(ctx) or [sys.executable, "-c", "print('{}')"])
+    out = agent_runner.run(tmp_path, TEST_PROJECT,
+                           RunAssignment(task=tid, cwd=cwd, work={"kind": "item", **extra}, item="work"), spec)
+    if starts:
+        assert [(c.resume, c.session_id != "s-old") for c in seen] == [(False, True)]
+    else:
+        assert not seen and "cannot enforce isolated" in out["result"]
+
+
 def test_gateway_blocked_and_stop_hook(engine, monkeypatch):
     import io
     from blast.agents.gateway import run_gateway

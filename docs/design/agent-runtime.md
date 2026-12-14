@@ -74,9 +74,11 @@ keep a capture rollback path until differences are documented and accepted.
 
 ## Restricted Reviewer contract
 
-- Only fresh read-only Codex Reviewer items qualify. Reject unsupported
-  commands, continuation, overlapping repo and board roots, or missing
-  enforcement. Record actual temporary scratch policy. Never retry as trusted.
+- Only fresh read-only Codex Reviewer items qualify. An automatic handoff or
+  yield return runs fresh; no session is ever resumed. Reject unsupported
+  commands, reply and comment turns, overlapping repo and board roots, or
+  missing enforcement. Record actual temporary scratch policy. Never retry as
+  trusted.
 - Build a minimal child environment and empty per-run CODEX_HOME without
   creating a credential link. Restrict host credential, unrelated home and
   board reads. Grant only required runtime and repo reads, scratch writes,

@@ -22,6 +22,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Union
 
@@ -241,9 +242,10 @@ class CodexRuntime:
         return str(cls.run_dir(ctx))
 
     @classmethod
-    def last_ctx_tokens(cls, ctx: "RunContext", session_id: Optional[str]) -> Optional[int]:
-        """The input tokens (cached included) of thread ``session_id``'s latest model call, from the rollout
-        Codex keeps in its CODEX_HOME; None when there is none to read."""
+    def last_ctx_tokens(cls, ctx: "RunContext", session_id: Optional[str], since: float) -> Optional[int]:
+        """The input tokens (cached included) of thread ``session_id``'s latest model call at or after
+        ``since`` (epoch seconds: the run's start, as a resumed thread's rollout holds earlier runs too),
+        from the rollout Codex keeps in its CODEX_HOME; None when there is none."""
         if not session_id:
             return None
         last = None
@@ -255,10 +257,12 @@ class CodexRuntime:
                         if '"token_count"' not in line:
                             continue
                         try:
-                            v = json.loads(line)["payload"]["info"]["last_token_usage"]["input_tokens"]
-                        except (ValueError, KeyError, TypeError):
+                            event = json.loads(line)
+                            at = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).timestamp()
+                            v = event["payload"]["info"]["last_token_usage"]["input_tokens"]
+                        except (ValueError, KeyError, TypeError, AttributeError):
                             continue
-                        if isinstance(v, int) and not isinstance(v, bool):
+                        if at >= since and isinstance(v, int) and not isinstance(v, bool):
                             last = v
         except OSError:
             return None
