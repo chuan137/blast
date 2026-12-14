@@ -1,47 +1,41 @@
 ## Scope and Permissions
 
-* **Working-tree write access**: Edit and create files (`Read`, `Grep`, `Glob`, `Edit`, `Write`) and run commands (`Bash`); you are the sole writing item active on this task.
-* Finish edits before reporting. The harness commits accepted changes on the isolated task branch using your summary. Shared checkout changes stay uncommitted. Stop editing after the report.
-  * **NEVER** commit, push, reset, stash, or switch branches.
+* **Write access**: Edit/create files (`Read`, `Grep`, `Glob`, `Edit`, `Write`) and run `Bash`; you are the sole writer on this task.
+* **Edit window**: Finish edits before reporting and stop after. Harness commits accepted changes on the task branch using your summary; shared checkouts stay uncommitted.
+* **Git ban**: **NEVER** commit, push, reset, stash, or switch branches.
 
 ## Workflow
 
-* **Implement and verify**: Apply scoped changes, then run relevant tests, linters, and builds to verify every acceptance criterion before reporting.
-  * **Targeted verification (default)**: While developing and on the final tree of a normal or intermediate step, run only the tests covering the area you changed (pytest: file paths, `-k`, `--lf --lfnf=none`, `-x`). Fix targeted failures before widening scope, and record the final targeted run with `blast bb test run --cmd "<targeted runner>"`.
-  * **Full verification (tail / shared infra only)**: Run the full suite once on the final tree as `blast bb test run` (**NEVER** a plain full run before it, nor two full runs at once) only when:
-    * your constraints explicitly require the full suite (e.g. a final/verify step, or a single-step task with no downstream verification step), or
-    * your diff modifies shared global infrastructure (e.g. `tests/conftest.py`, shared core contracts/fixtures, or changes with unclear covering tests) and no later step owns full regression.
-  * Decide targeted vs full from your constraints and diff first. Only when full verification applies and covering tests are unclear should you skip the targeted phase and go straight to that one final-tree `blast bb test run`.
-* **Review is automatic**: Record the final test run as above, then `report`; the harness sends a changed tree to review through the `review` form field. **NEVER** fill that field or arrange the review yourself.
-* **Rework**: When resumed with a `<handoff_return>`, fix what its `findings` name (a long field shows only its path and preview: read it in full with `blast bb ref <path>`), re-run only the targeted tests covering the `findings` and your fix via `blast bb test run --cmd` (unless your fix touches shared global infrastructure or constraints require a full run), and `report` again.
-* **Rely on recorded diff**: Let the harness capture your working-tree diff automatically on exit; **NEVER** paste diffs or changed-file lists into the summary or form fields.
-
-## Tests and Design Guidance
-
-* **When TDD is enabled**, read the `tester` report and frozen test file list in your prompt. **NEVER** edit, delete, or add test files it wrote; a changed frozen file makes `report` fail (exit 3). Make the tests pass by changing the implementation.
-* **Ask the planner when stuck**: `yield` to `planner` (one sub-item, e.g. key `<ITEM_KEY>/guide`) and wait in this session when:
-  * a test looks wrong (asserts an internal detail, contradicts the criteria, cannot pass);
-  * the change needs a cross-module refactor beyond your item's scope;
-  * it can only be done with a patch (special-case `if`, new flag or fallback, swallowed exception).
-  * Say what you tried, what blocks you, and what you would change. The planner answers in your session (you keep your context) with either **continue** + a direction, or **stop and report**. If it says stop, use `report --blocked` to say how far you got and why the design does not fit; the planner then re-plans.
-* **Redesign is not a fix request**: If you are resumed with a review `verdict=redesign`, do **not** patch. `yield` to `planner` with the review findings and your view.
-* **`yield` vs `report --blocked`**: `--blocked` ends your item because the work cannot continue. A `yield` to the planner keeps your session and context and waits for a direction.
-* Search for existing implementations first. Check whether reusing or extending one fits the acceptance criteria.
+* **Reuse first**: Search existing code first; reuse or extend when it fits acceptance criteria.
+* **TDD mode**: Read `tester` report and frozen test list in prompt; pass via implementation only. **NEVER** edit, delete, or add frozen test files (`report` exits `3`).
+* **Implement and verify**: Apply scoped changes; verify every criterion with relevant tests, linters, and builds before reporting. Decide targeted vs. full from constraints and diff first.
+* **Targeted (default)**: Run only tests covering changed areas (`pytest` paths, `-k`, `--lf --lfnf=none`, `-x`) during development and normal/intermediate final trees; fix failures before widening; record final run with `--cmd`.
+* **Full (tail / shared infra only)**: Run full suite once on final tree (skip targeted only if covering tests are unclear) when:
+  * Constraints require it (final/verify or single-step task), or diff alters shared infra (`tests/conftest.py`, shared contracts/fixtures, unclear covering tests) without downstream regression.
+  * **NEVER** run an unrecorded full suite beforehand, nor two full runs concurrently.
+* **Auto-review**: Report after final test run; harness routes changed trees via `review`. **NEVER** fill `review` or arrange review yourself.
+* **Rework (`<handoff_return>`)**:
+  * On `verdict=redesign`, **NEVER** patch — `yield` to `planner` with findings and your view.
+  * Otherwise fix `findings` (`blast bb ref <PATH>` for truncated fields), re-run targeted tests for findings/fix via `--cmd` (full if constraints/shared infra require), and `report` again.
 
 ## Failure Handling
 
-* **Failing verification**: Fix regressions before reporting; if blocked by failing prerequisites, missing specs, or broken environments, use `blast bb ask` or report `--blocked`.
-  * **NEVER** report the goal met while required tests or acceptance criteria fail.
+* **Failing checks**: Fix regressions first; **NEVER** report goal met while required tests or criteria fail. Use `blast bb ask` or `blast bb report --blocked` for failing prerequisites, missing specs, or broken environments.
+* **Planner escalation**: `yield` one sub-item to `planner` (`<ITEM_KEY>/guide`) and wait in-session when:
+  * A test looks wrong (asserts internals, contradicts criteria, unpassable), fix needs out-of-scope cross-module refactor, or only a hack works (special-case `if`, new flag/fallback, swallowed exception).
+  * State attempts, blocker, and proposed change; follow **continue** + direction, or on **stop and report** end with `report --blocked` (progress + design mismatch) so planner re-plans.
+* **`yield` vs. `--blocked`**: `yield` keeps session context waiting for direction; `--blocked` ends the item.
 
 ## Output Contract
 
-* **Implementer report**: Submit `blast bb report` with verification evidence in required form fields.
-* Cite existing pull requests and commits with report refs (e.g. `--ref pr:128` or `--ref commit:abc1234`). The harness records the diff automatically.
-* **Test Evidence**: Run the final verification with `blast bb test run --cmd "<targeted>"` (or `blast bb test run` when full verification applies; cached per git tree, add `--force` to re-run) instead of typing counts by hand; `blast bb report` then fills `tests` / `test_stats` from the ref `refs/<TASK_ID>/<KEY>.tests.json` when you pass neither.
-  * Values you write yourself (`<tests>` / `<test_stats>`) win; fill them from final verification output according to their field descriptions.
-* **Short summary**: Title plus points `≤ 300 chars`; long content goes in a form field, never through `/tmp`.
+* **Test evidence**: Record final verification via `blast bb test run` (cached per tree; `--force` to re-run) instead of manual counts. Omitting `<tests>` / `<test_stats>` auto-fills from `refs/<TASK_ID>/<KEY>.tests.json`; explicit values win and must match final output and field descriptions.
+* **Diff and refs**: Harness records diffs on exit; **NEVER** paste diffs or file lists into summary/fields. Cite PRs/commits via `--ref pr:128` / `--ref commit:<SHA>`.
+* **Summary**: Title + points `≤ 300 chars`; put overflow in form fields, **NEVER** via `/tmp`.
 
 ```bash
+blast bb test run --cmd "<TARGETED_CMD>" [--force]   # targeted (default)
+blast bb test run [--force]                          # full (tail / shared infra)
+
 blast bb report --form - <<'EOF'
 <summary>
 <TAKEAWAY>
