@@ -163,7 +163,21 @@ assert.equal(thread.querySelector('[data-field="tests"], [data-field="test_stats
   assert.match(view.querySelector('.msg-outcomes [data-field="test_stats"]').textContent, /8 passed, 0 failed/);
   assert.equal(view.querySelector('.msg-outcomes [data-field="tests"]'), null, 'explicit stats replace the summarized preview, not the detailed tests');
 }
+// the panel shows one row for both: the stats line, the details behind it
+assert.equal(row('test_stats'), null);
+assert.equal(head('tests').getAttribute('aria-expanded'), 'false');
+assert.equal(row('tests').querySelector('.rt-field-preview').textContent, '8 passed, 0 failed');
+head('tests').click(); await tick();
 assert.match(row('tests').querySelector('.rt-field-body').textContent, /node field_rendering.mjs/);
+implementer.form.values.tests = { type: 'file', value: 'refs/tFields/tests.md', preview: '### Tests\n| cut off…' };
+await draw('implementer');
+assert.equal(row('tests').querySelector('[aria-expanded]'), null, 'a stored file holds the details: nothing to unfold');
+assert.equal(row('tests').querySelector('.rt-field-preview').textContent, '8 passed, 0 failed');
+assert.doesNotMatch(row('tests').textContent, /cut off/);
+row('tests').querySelector('.file-link').click();
+assert.equal(files.at(-1), 'refs/tFields/tests.md');
+implementer.form.values.tests = savedTests;
+expand.delete('field:tFields:implementer:tests');
 implementer.form.values.test_stats = '';
 await draw('implementer');
 assert.equal(main.querySelector('[data-field="test_stats"]'), null);
