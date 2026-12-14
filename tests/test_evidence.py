@@ -12,8 +12,9 @@ from fakes import FakeEmbedder, bound_engine
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
 
-REVIEWER = "reviewer"  # its form has ``tests`` and ``test_stats``
-ROLES = {REVIEWER: RoleTraits()}
+IMPLEMENTER = "implementer"  # its form has ``tests`` and ``test_stats``
+REVIEWER = "reviewer"
+ROLES = {IMPLEMENTER: RoleTraits(writes=True), REVIEWER: RoleTraits()}
 RED = "tests: refs/t1/red.tests.json"
 GREEN = "tests: refs/t1/tests/0a1b.json"
 
@@ -33,9 +34,10 @@ def eng(tmp_path, monkeypatch):
     return eng
 
 
-def _report(eng, key, fields, *extra, title="Checked."):
-    eng.add_items("t1", [Item(key, key, REVIEWER)], roles=ROLES)
-    argv = ["bb", "report", "t1", "--item", key, "--summary", title, "--field", "verdict=pass", *extra]
+def _report(eng, key, fields, *extra, title="Checked.", role=IMPLEMENTER):
+    eng.add_items("t1", [Item(key, key, role)], roles=ROLES)
+    base = ["--field", "verdict=pass"] if role == REVIEWER else []
+    argv = ["bb", "report", "t1", "--item", key, "--summary", title, *base, *extra]
     for name, value in fields.items():
         argv += ["--field", f"{name}={value}"]
     return main(argv, engine=eng)
@@ -55,16 +57,16 @@ def _written(eng, key):
     ("all 13 tests passed", GREEN),
 ])
 def test_a_structured_claim_that_contradicts_the_cited_result_is_refused(eng, capsys, stats, tests):
-    eng.add_items("t1", [Item("work", "work", REVIEWER)], roles=ROLES)
+    eng.add_items("t1", [Item("work", "work", IMPLEMENTER)], roles=ROLES)
     before = eng.board_file("t1").read_text()
-    code = main(["bb", "report", "t1", "--item", "work", "--summary", "Done.", "--field", "verdict=pass",
+    code = main(["bb", "report", "t1", "--item", "work", "--summary", "Done.",
                  "--field", f"tests={tests}", "--field", f"test_stats={stats}"], engine=eng)
     assert code == 3 and "contradicts the cited test result" in capsys.readouterr().err
     assert eng.board_file("t1").read_text() == before
 
 
 def test_a_ref_given_with_ref_is_checked_too(eng, capsys):
-    code = _report(eng, "work", {"test_stats": "all passed"}, "--ref", "refs/t1/red.tests.json")
+    code = _report(eng, "work", {"tests": "ran pytest", "test_stats": "all passed"}, "--ref", "refs/t1/red.tests.json")
     assert code == 3 and not _written(eng, "work")
 
 
@@ -96,19 +98,19 @@ def test_a_malformed_result_is_warned_and_written(eng, capsys, field):
 
 
 def test_a_claim_in_the_summary_without_a_tests_ref_is_warned(eng, capsys):
-    assert _report(eng, "work", {}, title="Fixed, 40 tests passed.") == 0
+    assert _report(eng, "work", {}, title="Fixed, 40 tests passed.", role=REVIEWER) == 0
     assert "cites no tests ref" in capsys.readouterr().err and _written(eng, "work")
 
 
 def test_the_gateway_applies_the_same_gate(eng):
-    eng.add_items("t1", [Item("work", "work", REVIEWER)], roles=ROLES)
-    policy = SandboxPolicy.for_role(eng.fleet().roles[REVIEWER]).snapshot()
-    sid = eng.start_run("t1", REVIEWER, lambda t, ts: {"pid": 999999, "session_id": "s", "sandbox_policy": policy},
+    eng.add_items("t1", [Item("work", "work", IMPLEMENTER)], roles=ROLES)
+    policy = SandboxPolicy.for_role(eng.fleet().roles[IMPLEMENTER]).snapshot()
+    sid = eng.start_run("t1", IMPLEMENTER, lambda t, ts: {"pid": 999999, "session_id": "s", "sandbox_policy": policy},
                         timeout=60, item="work", author="a")["id"]
     with run_gateway(eng, "t1", sid) as env:
         request = dict(project=eng.project_id, task="t1", item="work", run=sid, op="report", summary="Done.")
         with pytest.raises(ValueError, match="contradicts the cited test result"):
-            call_gateway(env, {**request, "form": {"verdict": "pass", "tests": RED, "test_stats": "all passed"}})
+            call_gateway(env, {**request, "form": {"tests": RED, "test_stats": "all passed"}})
         assert not _written(eng, "work")
-        got = call_gateway(env, {**request, "form": {"verdict": "pass", "test_stats": "all passed"}})
+        got = call_gateway(env, {**request, "form": {"tests": "ran pytest", "test_stats": "all passed"}})
     assert "cites no tests ref" in got["warnings"][0] and _written(eng, "work")
