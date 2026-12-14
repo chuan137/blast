@@ -1156,11 +1156,12 @@
     .brief .goal-constraints { margin-top: 6px; font-size: 13.5px; line-height: 1.6; }
     .brief .goal-constraints.hidden { display: none; }
     /* typed refs (projects.md §4.8): a chip per ref, its relation first; a file ref is a file link */
-    .ref-chips { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 6px; font-size: 12.5px; }
-    .ref-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--text-sub); }
+    .ref-chips { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 4px 8px; margin-top: 6px; font-size: 12.5px; }
+    .ref-chip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 4px; min-width: 0; max-width: 100%; color: var(--text-sub); }
+    .ref-chip .file-link { min-width: 0; }
     a.ref-chip:hover { color: var(--text-main); }
-    .ref-chip code { font-size: 12px; }
-    .ref-rel, .ref-type { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); }
+    .ref-chip code { min-width: 0; font-size: 12px; overflow-wrap: anywhere; }
+    .ref-rel, .ref-type { white-space: nowrap; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-faint); }
     .brief-said { margin-top: 6px; font-size: 13.5px; color: var(--text-sub); }
     .th-card-cons, .th-card-refs { margin-top: 6px; }
     .goal-constraints { list-style: none; margin: 0; padding: 0; counter-reset: c; }
