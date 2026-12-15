@@ -10,6 +10,7 @@ import pytest
 from blast.agents import procio, runner
 from blast.agents.runner import LiveRuns, _wait, kill_group
 from blast.agents.runtimes import CODEX, COPILOT, runtime_for
+from fakes import popen_ready
 
 THREAD = {"type": "thread.started", "thread_id": "th-1"}
 MESSAGE = {"type": "item.completed", "item": {"type": "agent_message", "text": "done é"}}
@@ -17,9 +18,9 @@ TURN = {"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_t
 USAGE = {"input_tokens": 60, "cache_read_input_tokens": 40, "output_tokens": 7}
 
 
-def _proc(code: str) -> subprocess.Popen:
-    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, start_new_session=True)
+def _proc(code: str, popen=subprocess.Popen) -> subprocess.Popen:
+    return popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                 text=True, start_new_session=True)
 
 
 def _emit(*events) -> str:
@@ -123,7 +124,8 @@ def test_streamed_result_equals_the_parsed_one():
     (COPILOT, ({"type": "session.start", "data": {"sessionId": "c-1"}},), {"session_id": "c-1"}),
 ])
 def test_a_timeout_keeps_the_session_and_usage_already_seen(rt, events, kept):
-    res, timed_out = _wait(_proc(_emit(*events) + "; time.sleep(30)"), 1.5, decoder=rt.decoder())
+    code = _emit(*events) + "; print('ready', file=sys.stderr, flush=True); time.sleep(30)"
+    res, timed_out = _wait(_proc(code, popen_ready), 0.25, decoder=rt.decoder())
     assert timed_out and res == {"is_error": True, "subtype": "timeout", "result": "", **kept}
 
 

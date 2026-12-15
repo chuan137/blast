@@ -305,15 +305,22 @@ def test_interactive_retry_after_dying_around_publish(session, monkeypatch, arri
     assert [t["user"] for t in published()] == ["one", "two"]
 
 
-def test_interactive_rotation_of_a_long_session_does_not_republish(session, monkeypatch):
+def test_interactive_rotation_of_a_long_session_does_not_republish(session, tmp_path):
     path, write, run, published = session
-    save, last = interactive._save, []
-    monkeypatch.setattr(interactive, "_save", lambda *a: last.append(a))  # one write, not one per turn
     records = [r for i in range(5100) for r in (typed(f"p{i}", f"turn {i}"), answer(f"a{i}", "x"))]
     write(*records)
-    assert run("SessionEnd") == 5100
-    save(*last[-1])
-    monkeypatch.setattr(interactive, "_save", save)
+
+    # Seed the history beyond the former 5,000-ID limit. Let the collector checkpoint
+    # the last turn itself so a truncated history would republish turns on rotation.
+    reader = ClaudeTranscript(Identity(run_id="s-1"))
+    for record in records:
+        reader.feed(json.dumps(record))
+    ids = [turn["turn_id"] for turn in reader.turns()]
+    assert len(set(ids)) == 5100
+    with interactive._state(tmp_path / "state", "s-1") as state:
+        interactive._save(state, {"published": ids[:-1]})
+    assert run("SessionEnd") == 1
+    assert [turn["turn_id"] for turn in published()] == ids[-1:]
     path.rename(path.with_suffix(".old"))
     write(*records, mode="w")
     assert run("SessionEnd") == 0
