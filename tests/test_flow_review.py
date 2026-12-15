@@ -133,7 +133,7 @@ def test_a_torn_first_flow_batch_is_invisible_at_every_cut(engine):
     _submit(engine, tid)
     full = _bytes(engine, tid)
     complete = _states(engine.get_blackboard_state(tid))
-    assert complete["A"] == "ready" and complete["B"] == "waiting" and complete[PLANNER] == "done"
+    assert complete["A"] == "ready" and complete["B"] == "staged" and complete[PLANNER] == "done"
     assert len(_flows(engine.get_blackboard_state(tid))) == 1
 
     for label, data in _cuts(before, full):
@@ -196,7 +196,7 @@ def test_a_retry_after_a_torn_batch_creates_each_item_once(engine):
     _submit(engine, tid)
 
     st = engine.get_blackboard_state(tid)
-    assert _states(st) == {"A": "ready", "B": "waiting", PLANNER: "done"}
+    assert _states(st) == {"A": "ready", "B": "staged", PLANNER: "done"}
     assert [r["key"] for r in st["entries"] if r.get("action") == "ITEM"].count("A") == 1
     assert len(_flows(st)) == 1
 
@@ -255,11 +255,11 @@ def test_a_committed_flow_keeps_its_roots_gate_and_flow_id(engine):
 
 def test_a_board_without_flow_records_reads_as_before_and_keeps_a_torn_batch_invisible(engine, home):
     tid = _flow_task(engine)
-    engine.add_items(tid, [Item(key="A", title="A", role="explorer"),
-                           Item(key="B", title="B", role="implementer", after=["A"])], roles=ROLES)
+    engine.add_items(tid, [Item(key="LA", title="LA", role="explorer"),
+                           Item(key="LB", title="LB", role="implementer", after=["LA"])], roles=ROLES)
     legacy = _bytes(engine, tid)
     legacy_states = _states(engine.get_blackboard_state(tid))
-    assert {"A", "B"} <= set(legacy_states)
+    assert {"LA", "LB"} <= set(legacy_states)
     assert not _flows(engine.get_blackboard_state(tid))
 
     # a fresh reader of the same board file sees the same records
