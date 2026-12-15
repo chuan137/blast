@@ -737,3 +737,338 @@ def test_a_flow_step_with_tdd_runs_the_tester_first_and_takes_no_review_after(en
     st = engine.get_blackboard_state(tid)
     assert set(items_of(st["entries"])) == {PLANNER, "A", "A/tdd", "C"}
     assert item_state(st, "A") == "done" and item_state(st, "C") == "ready"
+
+
+# -- Phase 2d: runtime defects of the Phase 2 review (refs/t177/phase2-review-1-findings.md) ----------------
+#
+# Every case drives the engine's public write paths (report, claim, start/finish, block, verdict) and reads
+# the folded state. Each must fail for the missing behaviour, never for a setup error.
+
+from blast.core import run_context
+from blast.core.runs import claim_digest
+from blast.core.transfer import project
+from blast.core.items import item_work
+
+EXTERNAL = "phase2d-external-credential"
+
+
+def _external_work(engine, tid, key, *, files=("b.py",)):
+    """Claim item ``key`` as an external agent, write its diff, and report it with the claim's credential.
+    The terminal write closes the claim and carries the diff evidence in the same write."""
+    start = engine.claim_run(tid, "explorer", lambda *_: {
+        "external": True, "claim_digest": claim_digest(EXTERNAL), "session_id": "ext-session"},
+        timeout=1800, item=key, validate=lambda t: True)
+    run_context.record_run(engine, tid, start["id"])
+    name = key.replace("/", "_") + ".diff"
+    path = engine.refs_dir(tid)
+    path.mkdir(parents=True, exist_ok=True)
+    (path / name).write_text("diff\n", encoding="utf-8")
+    evidence = {"diff_ref": f"refs/{tid}/{name}", "files": [{"path": f} for f in files], "added": 1, "deleted": 0}
+    owner = {"run_id": start["id"], "item": key, "claim_token": EXTERNAL,
+             "git": lambda eng, task, claim: evidence}
+    return engine.report_item(tid, key, f"{key} done.", roles=ROLES, author="agent",
+                              form={"findings": f"{key} done."}, agent_run=owner)
+
+
+def _gate_loops(st, key="g"):
+    """The FLOW_LOOP records of one gate (the bindings wake has no rounds and no stage)."""
+    return [r for r in _loops(st) if r.get("gate_key") == key]
+
+
+def _add_planner(engine, tid, key):
+    engine.add_items(tid, [Item(key=key, title="retry", role="planner")], roles=ROLES, from_handler=True)
+
+
+def _reviewer_shelf(st, key="g/review"):
+    """The reviewer's transfer shelf: the latest report of each member, with its diff when it has one."""
+    item = items_of(st["entries"])[key]
+    latest = {}
+    for r in item_work(item, st)["transfer"]["shelf"]:  # newest first: keep the first entry of each item
+        latest.setdefault(r["item"], r)
+    return latest
+
+
+# -- finding 1: an external terminal report advances the gate in its own batch -----------------------------
+
+def test_an_external_terminal_report_of_the_last_item_activates_its_review(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    _work(engine, tid, "A")
+    _external_work(engine, tid, "B")
+    st = engine.get_blackboard_state(tid)
+    view = _view(st)
+    assert view["B"][0] == "done"
+    assert view["g/review"][0] == "ready"     # the claim is closed in the write: the review is due now
+    assert view["C"][0] == "staged"
+
+
+# -- finding 2: a planner's retry names a valid, non-empty fixing set --------------------------------------
+
+def test_a_planner_retry_of_a_first_blocked_review_reopens_the_default_fix_set(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    engine.block_item(tid, "g/review", "Reviewer crashed.")
+    assert _view(engine.get_blackboard_state(tid))["g"] == ("blocked", "planner")
+    _add_planner(engine, tid, PLANNER2)
+
+    engine.report_item(tid, PLANNER2, "Retry the review.", roles=ROLES, author="claude-planner", retry=["g"])
+
+    st = engine.get_blackboard_state(tid)
+    view = _view(st)
+    assert view["B"][0] == "ready"            # the default set of seq(A, B) is its sink: B is reopened
+    assert view["A"][0] == "done"
+    assert _loops(st)[-1]["stage"] == "fixing" and _loops(st)[-1]["fix"] == ["B"]
+
+
+@pytest.mark.parametrize("keys", [["Z"], ["C"]], ids=["unknown", "not-a-target"])
+def test_an_illegal_planner_retry_is_refused_and_writes_nothing(engine, keys):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    engine.block_item(tid, "g/review", "Reviewer crashed.")
+    _add_planner(engine, tid, PLANNER2)
+    before = _bytes(engine, tid)
+
+    with pytest.raises(ItemRejected):
+        engine.report_item(tid, PLANNER2, "Retry.", roles=ROLES, author="claude-planner", retry=keys)
+    assert _bytes(engine, tid) == before
+
+
+# -- finding 3: a single-step stop keeps the finished work and its session ----------------------------------
+
+def test_a_single_step_stop_keeps_the_finished_work_and_its_session(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_gate(seq(step("A")), key="g", max_rounds=1))
+    _work(engine, tid, "A")
+    delivered = folded(engine.get_blackboard_state(tid))["A"]
+    assert delivered.get("result") and delivered.get("session") == "s"
+
+    _verdict(engine, tid, "A/review", "fail")          # the round limit: the planner
+
+    st = engine.get_blackboard_state(tid)
+    a = folded(st)["A"]
+    assert _view(st)["A"][1] == "planner"               # the gate projects the review state on the card
+    assert a.get("result") == delivered.get("result")   # the delivered work is not overwritten
+    assert a.get("session") == "s"
+
+
+def test_a_single_step_rework_resets_the_work_only_when_it_is_chosen(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_gate(seq(step("A")), key="g", max_rounds=1))
+    _work(engine, tid, "A")
+    _verdict(engine, tid, "A/review", "fail")
+    _add_planner(engine, tid, PLANNER2)
+
+    engine.report_item(tid, PLANNER2, "Rework A.", roles=ROLES, author="claude-planner", retry=["A"])
+
+    a = folded(engine.get_blackboard_state(tid))["A"]
+    assert a.get("result") is None and item_state(engine.get_blackboard_state(tid), "A") == "ready"
+
+
+# -- finding 4: every valid verdict counts a round, and the review baseline bounds the re-review ------------
+
+@pytest.mark.parametrize("verdict", ["pass", "redesign"])
+def test_every_valid_verdict_counts_one_round(engine, verdict):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=3))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", verdict)
+    assert _gate_loops(engine.get_blackboard_state(tid))[-1]["rounds"] == 1
+
+
+def test_a_re_review_sees_the_reworked_diff_and_not_the_old_diff_of_an_untouched_item(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=3))
+    _work(engine, tid, "A", files=("a.py",))
+    _work(engine, tid, "B", files=("b.py",))
+    _verdict(engine, tid, "g/review", "fail", fix_targets=["A"])   # only A is reworked; B keeps its diff
+    _work(engine, tid, "A", files=("a2.py",))                       # A's rework changes its diff
+
+    st = engine.get_blackboard_state(tid)
+    assert _view(st)["g/review"][0] == "ready"
+    shelf = _reviewer_shelf(st)
+    assert shelf["A"].get("git", {}).get("files") == ["a2.py"]     # the new increment is provided
+    assert "git" not in shelf["B"]                                  # the old diff of B is not repeated
+
+
+def test_the_open_finding_of_a_reworked_item_is_still_provided_to_the_re_review(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=3))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail", fix_targets=["A"])
+    _work(engine, tid, "A")
+
+    cards = project(engine.get_blackboard_state(tid))
+    assert len(cards["A"]["open"]) == 1                    # the finding stays open for the re-review
+
+
+# -- finding 5: a write that changes a flow member is one batch at every cut (even while it runs) -----------
+
+def test_a_report_of_a_running_flow_member_is_one_batch_at_every_cut(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=CHAIN)
+    engine.start_run(tid, "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s"},
+                     timeout=60, item="A")
+    before = _bytes(engine, tid)
+    baseline = _states(engine.get_blackboard_state(tid))
+    assert baseline["A"] == "running"
+
+    engine.report_item(tid, "A", "A done.", roles=ROLES, author="agent", form={"findings": "A done."})
+    full = _bytes(engine, tid)
+    complete = _states(engine.get_blackboard_state(tid))
+    assert complete["A"] == "done" and complete["B"] == "ready"
+
+    for label, data in _cuts(before, full):
+        assert _states(_replayed_with(engine, tid, data)) in (baseline, complete), label
+
+
+# -- plan rows: the review's exits and reworks are seen whole, and a re-sent verdict counts once ---------------
+
+@pytest.mark.parametrize("verdict", ["fail", "pass"])
+def test_a_torn_verdict_batch_is_invisible_and_a_resent_verdict_counts_once(engine, verdict):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=3))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    before = _bytes(engine, tid)
+    baseline = _view(engine.get_blackboard_state(tid))
+    loops = len(_loops(engine.get_blackboard_state(tid)))
+    items = len(items_of(engine.get_blackboard_state(tid)["entries"]))
+
+    _verdict(engine, tid, "g/review", verdict)
+    full = _bytes(engine, tid)
+    complete = _view(engine.get_blackboard_state(tid))
+    loops_done = len(_loops(engine.get_blackboard_state(tid)))
+    assert loops_done > loops
+
+    for label, data in _cuts(before, full):
+        st = _replayed_with(engine, tid, data)
+        assert _view(st) == baseline, label
+        assert len(_loops(st)) == loops, label
+
+    # the response was lost after a torn tail: the reviewer sends the same verdict again
+    tail = before + full[len(before):len(before) + max(1, (len(full) - len(before)) // 2)]
+    engine.board_file(tid).write_bytes(tail)
+    _verdict(engine, tid, "g/review", verdict)
+
+    st = engine.get_blackboard_state(tid)
+    assert _view(st) == complete
+    assert len(_loops(st)) == loops_done                  # the transitions of one verdict, written once
+    assert len(items_of(st["entries"])) == items           # no item is added or doubled by the resend
+    assert _gate_loops(st)[-1]["rounds"] == 1
+
+
+def test_a_downstream_step_of_a_reviewed_work_waits_through_the_rework_and_is_activated_once(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=seq(_gate(seq(step("A")), key="g", max_rounds=2), step("B", "implementer")))
+    _work(engine, tid, "A")
+    _verdict(engine, tid, "A/review", "fail")
+
+    st = engine.get_blackboard_state(tid)
+    assert item_state(st, "B") == "staged" and _releases(st, "B") == 0
+    assert [i.key for i in ready(st, director_roles=("planner",))] == ["A"]   # the task is not drained
+
+    _work(engine, tid, "A")
+    st = engine.get_blackboard_state(tid)
+    assert item_state(st, "B") == "staged"
+    _verdict(engine, tid, "A/review", "pass")
+
+    st = engine.get_blackboard_state(tid)
+    assert item_state(st, "B") == "ready" and _releases(st, "B") == 1
+
+
+def test_a_fix_list_of_a_serial_work_keeps_sessions_and_open_findings(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_gate(seq(step("A"), step("B"), step("C")), max_rounds=3))
+    for k in ("A", "B", "C"):
+        _work(engine, tid, k)
+    _verdict(engine, tid, "g/review", "fail", fix_targets=["A", "C"])
+
+    st = engine.get_blackboard_state(tid)
+    assert folded(st)["B"].get("session") == "s"
+    assert folded(st)["B"].get("result")                     # the untouched sibling keeps its result
+    cards = project(st)
+    assert len(cards["A"]["open"]) == 1 and len(cards["C"]["open"]) == 1   # findings of the fix list stay open
+
+    assert _view(engine.get_blackboard_state(tid))["C"][0] == "staged"     # C waits for A's rework
+    _work(engine, tid, "A")
+    assert _view(engine.get_blackboard_state(tid))["C"][0] == "ready"      # released by A's report
+    _work(engine, tid, "C")
+    st = engine.get_blackboard_state(tid)
+    assert _view(st)["C"][0] == "done" and folded(st)["C"].get("session") == "s"
+    assert len(project(st)["A"]["open"]) == 1              # the finding is kept until disposed
+
+
+# -- plan row: R1 at the limit and R2 in finish reach a person; a sibling branch keeps running meanwhile -------
+
+def test_two_automatic_fails_reach_the_planner_then_the_person_while_a_sibling_branch_runs(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow={"type": "par", "branches": [_ab(max_rounds=2), step("D")]})
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")          # R1: automatic rework of the sink B
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")          # R2 at the limit: the planner
+    assert _view(engine.get_blackboard_state(tid))["g"] == ("blocked", "planner")
+
+    _add_planner(engine, tid, PLANNER2)
+    engine.report_item(tid, PLANNER2, "Retry B.", roles=ROLES, author="claude-planner", retry=["g"])
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")          # the finish review fails: the person's turn
+    st = engine.get_blackboard_state(tid)
+    assert _view(st)["g"] == ("blocked", "human")
+
+    # the person's stop: the other branch still runs, and the planner is not woken for it
+    assert item_state(st, "D") == "ready"
+    wake = on_idle(st)
+    assert wake is None or "person" in wake.reason       # the idle wake speaks for the person, not the planner
+    assert on_route_stop(st) is None
+    assert [s["key"] for s in unrouted_stops(st)] == []
+    started = engine.start_run(tid, "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "d"},
+                               timeout=60, item="D")
+    assert started is not None
+    engine.finish_run(tid, started["id"], "ok")
+    engine.report_item(tid, "D", "D done.", roles=ROLES, author="agent", form={"findings": "D done."})
+    assert item_state(engine.get_blackboard_state(tid), "D") == "done"
+
+
+def test_an_on_fail_planner_fail_routes_to_the_planner_and_reopens_nothing(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2, on_fail="planner"))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")
+    st = engine.get_blackboard_state(tid)
+    assert _view(st)["g"] == ("blocked", "planner")
+    assert _view(st)["A"][0] == "done" and _view(st)["B"][0] == "done"
+
+
+def test_a_work_without_diff_but_with_an_open_finding_is_still_reviewed(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=3))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail", fix_targets=["B"])
+    _work(engine, tid, "B", diff=False)
+
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["g/review"][0] == "ready"        # not skipped: the open finding is still to be checked
+    assert view["C"][0] == "staged"
+
+
+
+def test_a_replay_with_a_forged_claim_credential_is_refused_and_not_answered_with_the_commit(engine):
+    """The replay of a committed flow is checked against its source REPORT after the write's credential check."""
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=CHAIN)
+    committed = _bytes(engine, tid)
+
+    with pytest.raises(ItemRejected):
+        engine.report_item(tid, PLANNER, "Plan.", roles=ROLES, author="claude-planner", flow=CHAIN,
+                           agent_run={"run_id": "t1.99", "item": PLANNER, "claim_token": "forged"})
+    assert _bytes(engine, tid) == committed
