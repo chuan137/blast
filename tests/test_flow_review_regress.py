@@ -101,7 +101,14 @@ def _patch(path, *lines, sign="+"):
 def _write_ref(engine, rel, text):
     path = engine.resolve_ref_path(rel)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    if isinstance(text, bytes):
+        path.write_bytes(text)
+    else:
+        path.write_text(text, encoding="utf-8")
+
+
+# A diff file that exists but cannot be read as UTF-8.
+UNREADABLE = b"\xff\xfe\x00 not a patch \x80\n"
 
 
 def _run(engine, tid, key, *, turn=None, turn_no=1, cumulative=None, files=(), turn_files=0, form=None):
@@ -342,9 +349,9 @@ def test_an_agent_run_without_a_run_id_takes_the_normal_check_and_writes_nothing
     _verdict(engine, tid, "g/review", "fail", fix_targets=["A"])
     before = _bytes(engine, tid)
 
-    with pytest.raises(ItemRejected):                       # it must not be answered with the committed id
+    with pytest.raises(ItemRejected):                       # identical content: only the missing run decides
         engine.report_item(tid, "g/review", "fail.", roles=ROLES, author="agent",
-                           form={"verdict": "fail", "findings": "F.", "fix_targets": ["A"]},
+                           form={"verdict": "fail", "findings": "Finding.", "fix_targets": ["A"]},
                            agent_run={"item": "g/review"})
     assert _bytes(engine, tid) == before
 
@@ -434,3 +441,132 @@ def test_a_single_step_stop_is_blocked_and_keeps_its_result_until_the_rework_is_
     st = engine.get_blackboard_state(tid)
     assert item_state(st, "A") == "ready"
     assert folded(st)["A"].get("result") is None
+
+
+# -- 10. default fix set of a serial work: the last item that changed, not the last item --------------------
+
+def test_a_serial_default_rework_reopens_the_last_item_that_changed_when_the_sink_did_not(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=3))
+    _run(engine, tid, "A", turn=_patch("a.py", "a1"), cumulative=_patch("a.py", "a1"), files=["a.py"], turn_files=1)
+    _run(engine, tid, "B", cumulative=None, files=[], turn_files=0)          # B is the sink and has no diff
+    _verdict(engine, tid, "g/review", "fail")                               # no fix_targets: the default set
+
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["A"][0] == "ready"                                         # the last item that changed
+    assert view["B"][0] == "done"
+
+
+def test_a_serial_default_rework_skips_the_trailing_items_without_a_diff(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_gate(seq(step("A"), step("B"), step("C")), max_rounds=3))
+    _run(engine, tid, "A", turn=_patch("a.py", "a1"), cumulative=_patch("a.py", "a1"), files=["a.py"], turn_files=1)
+    _run(engine, tid, "B", turn=_patch("b.py", "b1"), cumulative=_patch("b.py", "b1"), files=["b.py"], turn_files=1)
+    _run(engine, tid, "C", cumulative=None, files=[], turn_files=0)
+    _verdict(engine, tid, "g/review", "fail")
+
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["B"][0] == "ready"                                         # the last changed item of the line
+    assert view["A"][0] == "done" and view["C"][0] == "done"
+
+
+# -- 11. diff read failures: the first review stops for the planner; a rework's patch is missing evidence --
+
+def test_an_unreadable_diff_at_the_first_review_stops_for_the_planner_and_no_reviewer_is_due(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=3))
+    _run(engine, tid, "A", cumulative=_patch("a.py", "a1"), files=["a.py"])
+    _write_ref(engine, f"refs/{tid}/A.diff", UNREADABLE)                     # exists, cannot be read
+    _run(engine, tid, "B", cumulative=_patch("b.py", "b1"), files=["b.py"])  # the last target completes
+
+    st = engine.get_blackboard_state(tid)
+    assert _view(st)["g"] == ("blocked", "planner")
+    assert _view(st)["g/review"][0] != "ready"
+
+
+def test_an_unreadable_turn_patch_of_a_rework_is_missing_evidence_and_nothing_raises(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=3))
+    _run(engine, tid, "A", turn=_patch("a.py", "first"), cumulative=_patch("a.py", "first"), files=["a.py"],
+         turn_files=1)
+    _run(engine, tid, "B", turn=_patch("b.py", "b"), cumulative=_patch("b.py", "b"), files=["b.py"], turn_files=1)
+    _verdict(engine, tid, "g/review", "fail", fix_targets=["A"])
+    _run(engine, tid, "A", turn=UNREADABLE, turn_no=2, cumulative=_patch("a.py", "first", "rework"),
+         files=["a.py"], turn_files=1)                                      # the rework's patch cannot be read
+
+    provided = _provided(engine, tid, engine.get_blackboard_state(tid), "A")
+    assert "MISSING EVIDENCE" in provided and "A" in provided
+    assert "Cumulative diff for reference only" in provided and "+rework" in provided
+
+
+# -- 12. replay identity: the source run decides which committed report answers a resend -------------------
+
+def _snapshot(engine, tid):
+    """What a replay must leave unchanged: the board bytes, the rounds, the item count and the exit."""
+    st = engine.get_blackboard_state(tid)
+    return {"bytes": _bytes(engine, tid), "rounds": _gate_rounds(st), "items": len(folded(st)),
+            "exit": item_state(st, "C")}
+
+
+def _verdict_by(engine, tid, run, verdict, **form):
+    """A reviewer's REPORT sent from ``run`` (its own run identity)."""
+    return engine.report_item(tid, "g/review", f"{verdict}.", roles=ROLES, author="agent",
+                              form={"verdict": verdict, "findings": "Finding.", **form},
+                              agent_run={"run_id": run["id"], "item": "g/review"})
+
+
+def _two_rounds(engine):
+    """Round 1 (run1) fails A; A is reworked; round 2 (run2) sends the same fail again."""
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=3))
+    _run(engine, tid, "A", turn=_patch("a.py", "a1"), cumulative=_patch("a.py", "a1"), files=["a.py"], turn_files=1)
+    _run(engine, tid, "B", turn=_patch("b.py", "b1"), cumulative=_patch("b.py", "b1"), files=["b.py"], turn_files=1)
+    run1 = _start_review(engine, tid)
+    first = _verdict_by(engine, tid, run1, "fail", fix_targets=["A"])
+    engine.finish_run(tid, run1["id"], "ok")
+    _run(engine, tid, "A", turn=_patch("a.py", "a2"), turn_no=2, cumulative=_patch("a.py", "a1", "a2"),
+         files=["a.py"], turn_files=1)
+    run2 = _start_review(engine, tid)
+    return tid, run1, first, run2
+
+
+def test_a_verdict_replayed_by_its_source_run_returns_its_own_report_after_a_newer_one(engine):
+    tid, run1, first, run2 = _two_rounds(engine)
+    newer = _verdict_by(engine, tid, run2, "fail", fix_targets=["A"])
+    assert newer != first                                   # the newer report is a different record
+    before = _snapshot(engine, tid)
+
+    assert _verdict_by(engine, tid, run1, "fail", fix_targets=["A"]) == first
+    assert _snapshot(engine, tid) == before
+
+
+def test_a_new_run_resending_the_same_verdict_gets_a_new_report_and_counts_a_round(engine):
+    tid, run1, first, run2 = _two_rounds(engine)
+    assert _gate_rounds(engine.get_blackboard_state(tid)) == 1
+
+    newer = _verdict_by(engine, tid, run2, "fail", fix_targets=["A"])
+
+    assert newer != first
+    assert _gate_rounds(engine.get_blackboard_state(tid)) == 2
+
+
+# -- 13. a planner's retry after a first block: B reworks, A stays done, the review is due again -----------
+
+def test_a_planner_retry_after_a_first_block_reopens_b_keeps_a_done_and_the_review_is_due_again(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    _run(engine, tid, "A", turn=_patch("a.py", "a1"), cumulative=_patch("a.py", "a1"), files=["a.py"], turn_files=1)
+    _run(engine, tid, "B", turn=_patch("b.py", "b1"), cumulative=_patch("b.py", "b1"), files=["b.py"], turn_files=1)
+    engine.block_item(tid, "g/review", "Reviewer crashed.")
+    _add_planner(engine, tid, PLANNER2)
+
+    engine.report_item(tid, PLANNER2, "Retry the review.", roles=ROLES, author="claude-planner", retry=["g"])
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["B"][0] == "ready" and view["A"][0] == "done"
+
+    _run(engine, tid, "B", turn=_patch("b.py", "b2"), turn_no=2, cumulative=_patch("b.py", "b1", "b2"),
+         files=["b.py"], turn_files=1)                       # B completes its rework
+
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["A"][0] == "done"
+    assert view["g/review"][0] == "ready"

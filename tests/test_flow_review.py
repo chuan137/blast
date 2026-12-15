@@ -819,7 +819,7 @@ def test_a_planner_retry_of_a_first_blocked_review_reopens_the_default_fix_set(e
     view = _view(st)
     assert view["B"][0] == "ready"            # the default set of seq(A, B) is its sink: B is reopened
     assert view["A"][0] == "done"
-    assert _loops(st)[-1]["stage"] == "fixing" and _loops(st)[-1]["fix"] == ["B"]
+    assert view["g/review"][0] == "staged"    # the review waits for B's rework
 
 
 @pytest.mark.parametrize("keys", [["Z"], ["C"]], ids=["unknown", "not-a-target"])
