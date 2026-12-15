@@ -119,6 +119,7 @@ from .items import (
     GATE_ENDED,
     flow_controlled,
     flow_gates,
+    retry_set,
     flow_next,
     gate_drop,
     gate_of,
@@ -1239,15 +1240,15 @@ class BlackboardMixin:
                 claim = self._check_run(t, *terminal) if terminal else None
                 writes = build(state, t)
                 if writes:  # each message, then the item state it changes
-                    effects = self._item_effects(state, task, writes)
-                    if claim and terminal and terminal[1]:
+                    def settle() -> List[Dict[str, Any]]:  # closes the external claim of a terminal write
                         evidence = terminal[1].get("git")
                         git = evidence(self, t, claim) if evidence else None
-                        effects += self._claim_finish(state, claim, "ok", {"git": git} if git else {})
-                    # a flow change is all or nothing for every reader (declarative-flows.md §3.1)
-                    atomic = any(w.get("action") in ("FLOW", "FLOW_LOOP") for w in effects)
+                        return self._claim_finish(state, claim, "ok", {"git": git} if git else {})
+
+                    effects = self._item_effects(
+                        state, task, writes, settle if claim and terminal and terminal[1] else None)
                     with checkpoint() if checkpoint else nullcontext():
-                        self._commit_many(f, state, effects, writes[0]["id"] if atomic else None)
+                        self._commit_many(f, state, effects, self._batch_of(t, effects))
                     if claim:
                         run_context.discard(Path(f.name), claim["id"])
                     if committed is not None:
@@ -1261,16 +1262,32 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def _item_effects(self, state: Dict[str, Any], task: str,
-                      writes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """``writes`` with everything each causes, in the order to append."""
+    @staticmethod
+    def _batch_of(t: Mapping[str, Any], records: Sequence[Mapping[str, Any]]) -> Optional[str]:
+        """The batch id of a write that changes flow state, so every reader sees it whole or not at
+        all (declarative-flows.md §3.1); None for any other write."""
+        if len(records) < 2:
+            return None
+        members = {r.get("key") for r in t["entries"] if r.get("action") == ITEM and r.get("flow_id")}
+        touched = any(r.get("action") in ("FLOW", "FLOW_LOOP") or r.get("item") in members
+                      or members.intersection(r.get("keys") or ()) for r in records)
+        return records[0]["id"] if touched else None
+
+    def _item_effects(self, state: Dict[str, Any], task: str, writes: List[Dict[str, Any]],
+                      settle: Optional[Callable[[], List[Dict[str, Any]]]] = None) -> List[Dict[str, Any]]:
+        """``writes`` with everything each causes, in the order to append. ``settle`` finishes the
+        writer's external claim: before the flow advances, which waits for no run or diff of it."""
         d_roles = self._director_roles()
         out = [e for w in writes for e in [w] + self._set_item(state, task, w, director_roles=d_roles)]
         out += self._drop_unreachable(state, task, writes)
         if any(w.get("action") == "RESOLVE_TASK" for w in writes):
             out += self._drop_empty_containers(state, task)
+        if settle and any(r.get("action") == "FLOW" for r in state["tasks"][task]["entries"]):
+            out += settle()
+            settle = None
         out += self._flow(state, task)
-        return out + self._delegate(state, task, writes)
+        out += self._delegate(state, task, writes)
+        return out + (settle() if settle else [])
 
     def _flow(self, state: Dict[str, Any], task: str) -> List[Dict[str, Any]]:
         """Advance the task's declarative flows to their fixed point after a write: the FLOW_LOOP and
@@ -1546,8 +1563,8 @@ class BlackboardMixin:
         patches = cls._set_item(state, task, entry, started, guard=False, director_roles=director_roles)
         more = after() if after else []
         if patches or more:
-            batch = entry["id"] if any(r.get("action") == "FLOW_LOOP" for r in more) else None
-            cls._commit_many(f, state, [entry] + patches + more, batch)
+            records = [entry] + patches + more
+            cls._commit_many(f, state, records, cls._batch_of(state["tasks"][task], records))
         else:
             cls._commit(f, state, entry)
         if entry["action"] == AGENT_STARTED:
@@ -1672,6 +1689,9 @@ class BlackboardMixin:
             extra: Dict[str, Any] = {"prompt": note} if note else {}
             if pins:
                 extra["pins"] = self._pins(task, pins)
+            gate = next((g for g in flow_gates(t["entries"]) if g["card"] == key and g["stage"] == "stopped"), None)
+            if gate:
+                extra["targets"] = retry_set(t, gate, [key] if key in gate["targets"] else [])
             return [self._put(state, task, RETRY, author=author, item=key, summary=summary_of(f"retry {key}"),
                               **extra)]
 
@@ -2227,15 +2247,31 @@ class BlackboardMixin:
                 fields["items"] = [it.key for it in report_batch]
             if compiled:
                 fields["flow_id"], fields["request"] = compiled.flow_id, request
+                run = (agent_run or {}).get("run_id") or cur.get("run")
+                if run:
+                    fields["source_run"] = run
+            stopped = [g for g in flow_gates(t["entries"])
+                       if g["stage"] == "stopped" and g["review_state"] == "planner"]
+            retries: Dict[str, List[str]] = {}
+            for k in retry_keys:  # several targets of one stopped gate are one RETRY of its card
+                g = gate_of(stopped, k)
+                targets = retries.setdefault(g["card"] if g else k, [])
+                if g and k in g["targets"]:
+                    targets.append(k)
+            for card_key, targets in retries.items():  # defer, pin and the rework share this set
+                g = next((g for g in stopped if g["card"] == card_key), None)
+                if g:
+                    targets[:] = retry_set(t, g, targets)
             if drop_keys:
                 fields["drop"] = drop_keys
             if retry_keys:
                 fields["retry"] = retry_keys
                 cards = transfer.project(t)
-                remaining = set(deferred or ())
+                defer = set(deferred or ())
+                remaining = set(defer)
                 dispositions = {}
-                for dest in retry_keys:
-                    states = {r["id"]: "deferred" if r["id"] in remaining else "still_open"
+                for dest in [d for k, targets in retries.items() for d in (targets or [k])]:
+                    states = {r["id"]: "deferred" if r["id"] in defer else "still_open"
                               for r in cards[dest]["open"]}
                     if states:
                         dispositions[dest] = states
@@ -2320,14 +2356,6 @@ class BlackboardMixin:
                 reason = summary_of(f"dropped by the report of {key}")
                 writes.append(self._put(state, task, DROP, author=author, keys=drop_names,
                                         summary=reason))
-            stopped = [g for g in flow_gates(t["entries"])
-                       if g["stage"] == "stopped" and g["review_state"] == "planner"]
-            retries: Dict[str, List[str]] = {}
-            for k in retry_keys:  # several targets of one stopped gate are one RETRY of its card
-                g = gate_of(stopped, k)
-                targets = retries.setdefault(g["card"] if g else k, [])
-                if g and k in g["targets"]:
-                    targets.append(k)
             for k, targets in retries.items():
                 writes.append(self._put(state, task, RETRY, author=author, item=k, summary=summary_of(f"retry {k}"),
                                         **({"targets": targets} if targets else {}),
@@ -2375,11 +2403,26 @@ class BlackboardMixin:
             return writes
 
         def fresh(t: Dict[str, Any]) -> bool:
-            """False when this flow request is already committed: its response was lost."""
-            last = next((r for r in reversed(t["entries"])
-                         if r.get("action") == REPORT and r.get("item") == key), None)
-            if not last or not last.get("flow_id") or item_state(t, key) != "done":
-                return True  # not reported by a flow, or reopened since: a new turn
+            """False when this flow request is already committed: its response was lost. An agent's
+            replay is bound to the run its REPORT came from; any other run goes on to the checks."""
+            run_id = (agent_run or {}).get("run_id")
+            last = next((r for r in reversed(t["entries"]) if r.get("action") == REPORT and r.get("item") == key
+                         and (not run_id or r.get("source_run") == run_id)), None)
+            if not last or not last.get("flow_id"):
+                return True
+            done = item_state(t, key) == "done"
+            if run_id:
+                start = next((r for r in t["entries"] if r.get("id") == run_id), {})
+                token = (agent_run or {}).get("claim_token")
+                if (start.get("external") or token) and not (
+                        start.get("external") and token
+                        and hmac.compare_digest(claim_digest(token), start["claim_digest"])):
+                    raise ItemRejected(f"item {key!r} requires the claim credential of its report")
+                if last.get("request") == request:
+                    replayed.append(last["id"])
+                    return False
+            if not done:
+                return True  # reopened since: a new turn
             if last.get("request") != request:
                 raise ItemRejected(f"item {key!r} is already done: its committed flow report "
                                    f"{last['id']} has different content")
@@ -2859,7 +2902,7 @@ class BlackboardMixin:
                 reason = summary_of("External claim expired. Inspect the worktree before retrying.")
                 msg = self._put(state, task, BLOCKED, author=DEFAULT_HARNESS_AUTHOR, item=key, summary=reason)
                 effects += self._item_effects(state, task, [msg])
-            self._commit_many(f, state, effects)
+            self._commit_many(f, state, effects, self._batch_of(t, effects))
             run_context.discard(Path(f.name), started)
             return True
 

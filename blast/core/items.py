@@ -18,7 +18,7 @@ from .forms import (
     ARTIFACT_REF_RE, ROLE, Field, FormRejected, FormSpec, apply_form_defaults, check_reserved,
     default_template_for, get_template, locked_inputs,
 )
-from .runs import COMMENT, TURN_ENV, in_comment_turn, item_gits, turn_of
+from .runs import COMMENT, TURN_ENV, in_comment_turn, item_gits, pair_runs, turn_of
 
 ITEM, DROP, RETRY, REPORT, BLOCKED = "ITEM", "DROP", "RETRY", "REPORT", "BLOCKED"
 DELEGATE, YIELD, HUMAN_REPLY, WAKE = "DELEGATE", "YIELD", "HUMAN_REPLY", "WAKE"
@@ -556,7 +556,9 @@ def folded(task: Mapping[str, Any]) -> Dict[str, ItemFields]:
     return fold(list(task.get("entries") or ()) + list(task.get("patches") or ()))
 
 def stored_state(item: Mapping[str, Any], *, running: bool = True) -> str:
-    if (item.get("result") or item.get("resolved")) if item.get("role") == HUMAN_ROLE else item.get("result"):
+    done = (item.get("result") or item.get("resolved")) if item.get("role") == HUMAN_ROLE else item.get("result")
+    # a review gate stopped on a finished step keeps its result and projects it blocked (declarative-flows.md §3.2)
+    if done and not (item.get("block") and item.get("review_state")):
         return DONE
     if item.get("state") == DROPPED:
         return DROPPED
@@ -904,11 +906,14 @@ def flow_gates(entries: Entries) -> List[Dict[str, Any]]:
             for key, g in (r.get("review_gates") or {}).items():
                 gates[(r["flow_id"], key)] = {
                     **g, "flow_id": r["flow_id"], "gate_key": key, "card": g["reviewer"].rsplit("/", 1)[0],
-                    "stage": "waiting", "rounds": 0, "review_state": None, "fix": [], "loop": None}
+                    "stage": "waiting", "rounds": 0, "review_state": None, "fix": [], "loop": None,
+                    "baseline": {}}
         elif r.get("action") == FLOW_LOOP:
             gate = gates.get((r.get("flow_id"), r.get("gate_key")))
             if gate is not None:
                 gate.update({k: r.get(k) for k in ("stage", "rounds", "review_state", "fix")}, loop=r.get("id"))
+                if r.get("baseline") is not None:
+                    gate["baseline"] = r["baseline"]
     return list(gates.values())
 
 
@@ -932,6 +937,31 @@ def flow_members(entries: Entries) -> Set[str]:
 def gate_of(gates: Iterable[Mapping[str, Any]], key: str) -> Optional[Mapping[str, Any]]:
     """The gate whose card, target or reviewer ``key`` is."""
     return next((g for g in gates if key == g["card"] or key == g["reviewer"] or key in g["targets"]), None)
+
+
+def retry_set(task: Mapping[str, Any], gate: Mapping[str, Any], named: Sequence[str] = ()) -> List[str]:
+    """The targets a retry of the stopped ``gate`` reworks: the ``named`` ones, else the gate's saved
+    fix set, else its default, else every target. Dropped targets never count. ItemRejected for a
+    dropped name or when nothing is left."""
+    items = folded(task)
+    eff = [t for t in gate["targets"] if t in items and stored_state(items[t]) != DROPPED]
+    gone = [k for k in named if k not in eff]
+    if gone:
+        raise ItemRejected(f"retry: {', '.join(gone)} is no live target of review gate {gate['gate_key']!r}")
+    picked = [k for k in eff if k in (named or gate["fix"] or ())]
+    if not picked:
+        edges = _flow_edges(items, flow_bindings(list(task.get("entries") or ())))
+        picked = _default_fix(gate["on_fail"], eff, edges) or eff
+    if not picked:
+        raise ItemRejected(f"retry: review gate {gate['gate_key']!r} has no live target")
+    return picked
+
+
+def diff_versions(entries: Entries) -> Dict[str, str]:
+    """``{item: id of its latest finished run that changed its diff}``: what a review baseline records."""
+    return {run["started"].get("item"): run["finished"]["id"] for run in pair_runs(list(entries))
+            if (git := ((run["finished"] or {}).get("data") or {}).get("git") or {}).get("diff_ref")
+            and git.get("turn_files") != 0}
 
 
 def gate_drop(task: Mapping[str, Any], keys: Sequence[str]) -> List[str]:
@@ -1084,7 +1114,7 @@ def _gate_next(task: Mapping[str, Any], gate: Mapping[str, Any], items: Mapping[
 
     def stop(who: str, source: Optional[str], selected: Sequence[str]) -> List[FlowAction]:
         changes = idle_reviewer()
-        changes[card] = {"block": source, "review_state": who, "reply": None, **({"result": None} if single else {})}
+        changes[card] = {"block": source, "review_state": who, "reply": None}
         return [loop("stopped", changes, source=source, review_state=who, fix=list(selected),
                      rounds=rounds)]
 
@@ -1118,19 +1148,27 @@ def _gate_next(task: Mapping[str, Any], gate: Mapping[str, Any], items: Mapping[
         if source:
             form = rev.get("form_values") or {}
             verdict = str(form.get("verdict") or "").lower()
+            rounds += 1  # every valid verdict counts; a BLOCKED or stale review is none
+            versions = diff_versions(entries)
+            baseline = {t: versions[t] for t in eff if t in versions}
+
+            def judged(action: FlowAction) -> FlowAction:
+                return (action[0], {**action[1], "baseline": baseline})
+
             if verdict == "pass":
                 changes: Dict[str, Any] = {card: {"review_state": None, "block": None}}
                 if single and DONE in gate["exits"]:
                     changes[card]["next_chosen"] = [DONE]
-                return [loop("passed", changes, source=source, review_state=None, fix=[])]
-            rounds += verdict == "fail"
+                return [judged(loop("passed", changes, source=source, review_state=None, fix=[]))]
             listed = [k for k in eff if k in (form.get("fix_targets") or ())]
             selected = listed or _default_fix(gate["on_fail"], eff, _flow_edges(items, bindings))
             if rs == "finish":
-                return stop("human", source, listed or fix or selected)
-            if verdict != "fail" or rounds >= gate["max_rounds"] or not selected:
-                return stop("planner", source, selected)
-            return rework(selected, source, rs)
+                acts = stop("human", source, listed or fix or selected)
+            elif verdict != "fail" or rounds >= gate["max_rounds"] or not selected:
+                acts = stop("planner", source, selected)
+            else:
+                acts = rework(selected, source, rs)
+            return [judged(acts[0]), *acts[1:]]
         if state[rkey] == BLOCKED_STATE:
             return stop("human" if rs == "finish" else "planner", rev.get("block"), fix)
         if any(state[t] != DONE for t in eff) and not rev.get("run"):
@@ -1868,8 +1906,13 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     ))
     served = (woken.get("delegated_for") or {}).get("item")
     upstream = _served_items(task, served, reports, individual=item.parent == served) if served else list(item.after)
-    reviewed = next((g["targets"] for g in flow_gates(entries) if g["reviewer"] == item.key), ())
+    gate = next((g for g in flow_gates(entries) if g["reviewer"] == item.key), None)
+    reviewed = gate["targets"] if gate else ()
     upstream += [k for k in reviewed if k in reports and k not in upstream]
+    if gate and gate["baseline"]:  # a re-review: a target unchanged since the last verdict shows no diff again
+        versions = diff_versions(entries)
+        seen = {k for k, v in gate["baseline"].items() if versions.get(k) == v}
+        gits = {k: v for k, v in gits.items() if k not in seen}
     if served:
         before_dels = list(dict.fromkeys(
             k for key in (upstream or [served])
@@ -1921,7 +1964,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         "ran_before": last_start >= 0, **({"own_git": gits[item.key]} if item.key in gits else {}),
         "retry_note": retry_note(entries, item.key), "reply": reply,
         "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
-        "total": task_total(gits), "yielded": yielded,
+        "total": task_total(step_gits(entries)), "yielded": yielded,
         **({"yield_info": _yield_info(task, item.key, yielded)} if yielded is not None else {}),
         "reported": item.key in reports, "next": item.next,
         "field_descriptions": {f.name: f.instructions(prefilled, form_defaults) for f in schema},
