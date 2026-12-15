@@ -72,32 +72,6 @@ def _reject(msg: str) -> ItemRejected:
     return ItemRejected(msg)
 
 
-def _seq_of(v: Any) -> Sequence[Any]:
-    return v if isinstance(v, (list, tuple)) else ()
-
-
-def _steps_of(node: Any) -> List[Mapping[str, Any]]:
-    """Step nodes of a subtree in document order (shape already validated by the caller's walk)."""
-    if not isinstance(node, Mapping):
-        return []
-    t = node.get("type")
-    if t == "step":
-        return [node]
-    if t == "seq":
-        return [s for n in _seq_of(node.get("steps")) for s in _steps_of(n)]
-    if t == "par":
-        return [s for n in _seq_of(node.get("branches")) for s in _steps_of(n)]
-    if t == "review":
-        return _steps_of(node.get("work"))
-    if t == "branch":
-        on = node.get("on")
-        subs = list(on.values()) if isinstance(on, Mapping) else []
-        if "default" in node:
-            subs.append(node["default"])
-        return [s for n in subs for s in _steps_of(n)]
-    return []
-
-
 def _leaves(groups: Sequence[Sequence[_Port]]) -> List[_Port]:
     """Item and gate ports of a nested exit structure."""
     out: List[_Port] = []
@@ -358,6 +332,8 @@ class _Compiler:
         if in_review:
             raise _reject("review cannot be nested inside another review")
         gkey_given = node.get("key")
+        if "key" in node and (not isinstance(gkey_given, str) or not gkey_given):
+            raise _reject(f"review: field 'key' must be a non-empty string, got {gkey_given!r}")
         for name in node:
             if name not in REVIEW_FIELDS:
                 raise _reject(f"review {gkey_given!r}: unknown field {name!r}")
@@ -373,11 +349,14 @@ class _Compiler:
         work = node.get("work")
         if not isinstance(work, Mapping):
             raise _reject(f"review {gkey_given!r} needs a work flow")
-        steps = _steps_of(work)
-        if not steps:
+        # Full validation first: compile the subtree in a scratch compiler, derive keys from its result.
+        scratch = _Compiler(self.flow_id, self.approve)
+        scratch.roles = self.roles
+        probe = scratch.node(work, None, True)
+        if not probe.steps:
             raise _reject(f"review {gkey_given!r} has no step to review")
         single = work.get("type") == "step"
-        card_key = steps[0].get("key") if single else (gkey_given or f"{steps[0].get('key')}-group")
+        card_key = probe.steps[0] if single else (gkey_given or f"{probe.steps[0]}-group")
         gate_key = gkey_given or card_key
         if gate_key in self.gates:
             raise _reject(f"review gate key {gate_key!r} is used twice in the flow")

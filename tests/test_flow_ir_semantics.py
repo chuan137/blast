@@ -132,3 +132,18 @@ def test_review_with_malformed_branch_is_item_rejected():
 def test_review_targets_include_the_default_path():
     c = comp(review(seq(step("A"), branch("A", {"x": step("B")}, default=step("D"))), key="G"))
     assert sorted(c.review_gates["G"]["targets"]) == ["A", "B", "D"]
+
+
+@pytest.mark.parametrize("work,word", [
+    ({"type": "par", "branches": 1}, "branches"),
+    ({"type": "seq", "steps": 1}, "steps"),
+])
+def test_review_directly_over_malformed_container_names_the_field(work, word):
+    with pytest.raises(ItemRejected, match=word):
+        comp(review(work))
+
+
+@pytest.mark.parametrize("key", [["G"], "", 3, {"a": 1}])
+def test_review_with_invalid_explicit_key_is_item_rejected(key):
+    with pytest.raises(ItemRejected, match="key"):
+        comp(review(step("A"), key=key))
