@@ -20,7 +20,8 @@ import pytest
 from fakes import FakeEmbedder, bound_engine, TEST_PROJECT
 
 from blast.core.common import ACTIONS_BY_KIND
-from blast.core.items import Item, ItemRejected, RoleTraits, item_state, items_of
+from blast.core.items import Item, ItemRejected, RoleTraits, item_state, items_of, ready
+from coding_roles import on_idle, on_route_stop, unrouted_stops
 from blast.dashboard import replay_blackboard
 from blast.core.projects import load_project
 
@@ -65,9 +66,9 @@ def engine(home):
     return bound_engine(str(home), embedder=FakeEmbedder())
 
 
-def _flow_task(engine):
+def _flow_task(engine, approve="none"):
     """A running task with its director (planner@t1#1) ready to report."""
-    engine.declare_task(None, title="Flow", approve="none")
+    engine.declare_task(None, title="Flow", approve=approve)
     tid = "t1"
     engine.set_task_settings(tid, {"run": "running"})
     engine.add_items(tid, [Item(key=PLANNER, title="plan", role="planner")], roles=ROLES, from_handler=True)
@@ -336,8 +337,9 @@ def _work(engine, tid, key, *, files=("a.py",), diff=True):
         data = {"git": {"diff_ref": f"refs/{tid}/{name}", "files": [{"path": f} for f in files],
                         "added": 1, "deleted": 0}}
     engine.finish_run(tid, started["id"], "ok", data=data)
+    writer = items_of(engine.get_blackboard_state(tid)["entries"])[key].role == "implementer"
     return engine.report_item(tid, key, f"{key} done.", roles=ROLES, author="agent",
-                              form={"findings": f"{key} done."})
+                              form={"tests" if writer else "findings": f"{key} done."})
 
 
 def _verdict(engine, tid, key, verdict, **form):
@@ -573,3 +575,165 @@ def test_a_person_authorizes_one_final_round_and_a_failure_returns_to_human(engi
     _work(engine, tid, "A")
     _verdict(engine, tid, "g/review", "fail")          # the allowance is spent: back to the person
     assert _view(engine.get_blackboard_state(tid))["g"][1] == "human"
+
+
+# -- plan row: seq(A, branch(...)) reporting stop drops the whole unchosen subtree, one planner stop ------------
+
+_ROUTE = {"fields": [{"name": "route", "type": "choice", "label": "Route", "options": ["proceed", "stop"],
+                      "required": True, "fill": "output"}]}
+
+
+def _branching():
+    work = _gate(seq(step("B"), step("C")), key="G")
+    return seq({**step("A"), "output_form": _ROUTE},
+               {"type": "branch", "from": "A", "on": {"proceed": work, "stop": None}})
+
+
+def _approve(engine, tid, key):
+    return engine.report_item(tid, f"approve-{key}", "yes.", roles=ROLES, author="human", form={"approved": "yes"})
+
+
+def _drops(st):
+    return [r for r in st["entries"] if r.get("action") == "DROP"]
+
+
+def test_a_stop_choice_drops_the_whole_unchosen_subtree_and_stops_for_the_planner_once(engine):
+    tid = _flow_task(engine, approve="all")
+    _submit(engine, tid, flow=_branching())
+    _approve(engine, tid, "A")
+    subtree = {"G", "G/review", "B", "C", "approve-B", "approve-C"}
+    assert subtree <= set(items_of(engine.get_blackboard_state(tid)["entries"]))
+
+    engine.report_item(tid, "A", "Stop here.", roles=ROLES, author="agent", form={"route": "stop"})
+
+    st = engine.get_blackboard_state(tid)
+    [drop] = _drops(st)                                # one DROP for the whole subtree
+    assert set(drop["keys"]) == subtree
+    assert {k: item_state(st, k) for k in subtree} == dict.fromkeys(subtree, "dropped")
+    assert [r for r in _loops(st) if r.get("stage") in ("reviewing", "stopped")] == []
+
+    stops = unrouted_stops(st)
+    assert [s["key"] for s in stops] == ["A"]
+    wake = on_idle(st)
+    assert engine.wake_director(tid, "planner", wake.why) is not None
+    assert engine.wake_director(tid, "planner", wake.why) is None
+    st = engine.get_blackboard_state(tid)
+    assert on_route_stop(st) is None
+    assert sum(i.role == "planner" for i in items_of(st["entries"]).values()) == 2  # the first turn and one wake
+
+
+def test_a_proceed_choice_keeps_the_subtree(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_branching())
+    engine.report_item(tid, "A", "Go.", roles=ROLES, author="agent", form={"route": "proceed"})
+    st = engine.get_blackboard_state(tid)
+    assert _drops(st) == []
+    assert item_state(st, "B") == "ready" and item_state(st, "C") == "staged"
+
+
+# -- plan item: a verdict under an old ruling is recorded as stale: no round, no exit --------------------------
+
+def _start_review(engine, tid):
+    return engine.start_run(tid, "reviewer", lambda t, ts: {"pid": os.getpid(), "session_id": "r"},
+                            timeout=60, item="g/review")
+
+
+@pytest.mark.parametrize("answer", ["pass", "fail", "blocked"])
+@pytest.mark.parametrize("ruled", ["A", "g/review"])
+def test_a_verdict_started_under_an_old_ruling_is_stale(engine, ruled, answer):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    run = _start_review(engine, tid)
+    engine.reply_task(tid, "Also check the error path.", item=ruled, roles=ROLES, open=False)
+
+    if answer == "blocked":
+        engine.block_item(tid, "g/review", "Old reviewer crashed.")
+    else:
+        _verdict(engine, tid, "g/review", answer)
+    engine.finish_run(tid, run["id"], "ok")
+
+    st = engine.get_blackboard_state(tid)
+    [stale] = [r for r in st["entries"] if r.get("action") == "STALE_REPORT"]
+    assert stale["started"] == run["id"]
+    assert [r for r in _loops(st) if r.get("stage") in ("passed", "stopped", "fixing")] == []
+    assert all(r.get("rounds", 0) == 0 for r in _loops(st))
+    assert _view(st)["C"][0] == "staged"
+    if ruled == "A":                                   # the reply reopened A: the review waits for it
+        assert _view(st)["A"][0] == "ready" and _view(st)["g/review"][0] == "staged"
+        _work(engine, tid, "A")
+    assert _view(engine.get_blackboard_state(tid))["g/review"][0] == "ready"  # still to be reviewed
+
+    again = _start_review(engine, tid)                 # a run under the new ruling counts
+    _verdict(engine, tid, "g/review", "pass")
+    engine.finish_run(tid, again["id"], "ok")
+    assert _view(engine.get_blackboard_state(tid))["C"][0] == "ready"
+
+
+# -- plan item: an approval and the work beside it land in either order ----------------------------------------
+
+def _releases(st, key):
+    """How often ``key`` went from staged to active."""
+    return sum(p["item"] == key and "staged" in p["changes"] and not p["changes"]["staged"] for p in st["patches"])
+
+
+@pytest.mark.parametrize("review", [False, True], ids=["plain", "reviewed"])
+@pytest.mark.parametrize("order", [("A", "B"), ("B", "A")], ids=["work-first", "approval-first"])
+def test_an_approval_and_a_sibling_in_either_order_release_the_exit_once(engine, order, review):
+    """par(A, B) then C; only the writer B is gated by an approval."""
+    tid = _flow_task(engine, approve="writes")
+    both = {"type": "par", "branches": [step("A"), step("B", "implementer")]}
+    _submit(engine, tid, flow=seq(_gate(both) if review else both, step("C")))
+    st = engine.get_blackboard_state(tid)
+    assert item_state(st, "B") == "staged" and item_state(st, "approve-B") == "waiting"
+
+    for k in order:
+        assert item_state(engine.get_blackboard_state(tid), "C") in ("staged", "waiting")
+        if k == "B":
+            _approve(engine, tid, "B")
+            assert item_state(engine.get_blackboard_state(tid), "B") == "ready"
+        _work(engine, tid, k)
+    if review:
+        assert item_state(engine.get_blackboard_state(tid), "C") == "staged"
+        _verdict(engine, tid, "g/review", "pass")
+
+    st = engine.get_blackboard_state(tid)
+    assert {k: item_state(st, k) for k in ("A", "B", "approve-B", "C")} == {
+        "A": "done", "B": "done", "approve-B": "done", "C": "ready"}
+    assert _releases(st, "C") == 1 and _releases(st, "B") == 1
+
+
+def test_an_approval_cannot_be_answered_before_the_flow_reaches_it(engine):
+    tid = _flow_task(engine, approve="writes")
+    _submit(engine, tid, flow=seq(step("A"), step("B", "implementer")))
+    with pytest.raises(ItemRejected, match="staged"):
+        _approve(engine, tid, "B")
+    _work(engine, tid, "A")
+    assert item_state(engine.get_blackboard_state(tid), "B") == "staged"  # reached, not yet approved
+    _approve(engine, tid, "B")
+    st = engine.get_blackboard_state(tid)
+    assert item_state(st, "B") == "ready" and _releases(st, "B") == 1
+
+
+# -- plan item: a step's front tdd runs the tester first, and no implicit review follows -----------------------
+
+def test_a_flow_step_with_tdd_runs_the_tester_first_and_takes_no_review_after(engine):
+    tid = _flow_task(engine)
+    impl = {**step("A", "implementer"), "input_form": {"values": {"tdd": "role:tester"}}}
+    roles = {**ROLES, "tester": RoleTraits(writes=True, freeze_diff=True)}
+    engine.report_item(tid, PLANNER, "Plan.", roles=roles, author="claude-planner", flow=seq(impl, step("C")))
+    st = engine.get_blackboard_state(tid)
+    assert items_of(st["entries"])["A/tdd"].role == "tester"
+    assert [i.key for i in ready(st, director_roles=("planner",))] == ["A/tdd"]
+    assert item_state(st, "A") == "waiting"
+
+    engine.report_item(tid, "A/tdd", "Tests written.", roles=roles, author="agent",
+                       form={"tests": "1 failed", "red_reason": "missing", "criteria": "clear"})
+    st = engine.get_blackboard_state(tid)
+    assert [i.key for i in ready(st, director_roles=("planner",))] == ["A"]
+
+    _work(engine, tid, "A")                            # a diff would start the role's default review
+    st = engine.get_blackboard_state(tid)
+    assert set(items_of(st["entries"])) == {PLANNER, "A", "A/tdd", "C"}
+    assert item_state(st, "A") == "done" and item_state(st, "C") == "ready"
