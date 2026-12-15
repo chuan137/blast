@@ -173,3 +173,40 @@ def test_shared_review_pass_verifies_findings_on_settled_siblings():
     card = project({"entries": entries}, items)["s1"]
     assert card["dispositions"] == {"t1.2": "verified"}
     assert card["open"] == []
+
+
+# -- Phase 0: a routed stop's wake scopes the thread root, and its changes reach that thread ----------
+
+def test_t176_wake_changes_reach_the_stopped_thread_and_skip_unrelated_ones():
+    from test_handlers import _ran, auto, fire
+    from blast.core.items import folded
+    from blast.core.transfer import for_work
+    from blast.harness.handlers import Wake
+    b = _ran(auto().item("planner", role="planner"))
+    start = len(b.entries)  # the planner's run began here; the threads then worked
+    b.item("srt", role=None).item("ui", role=None)
+    b.item("runtime", role="implementer", parent="srt").item("panel", role="implementer", parent="ui")
+    b.item("select", role="implementer", parent="srt")
+    b.add("REPORT", item="runtime", summary="runtime ok", next=["done"])
+    b.add("REPORT", item="panel", summary="panel ok", next=["done"])
+    b.report("select")
+    res = fire(b)
+    assert isinstance(res, Wake) and res.why["scope"] == "srt"
+    b.add("WAKE", item="planner", why=res.why, summary={"title": "wake", "points": []})
+    b.entries.insert(start, {"id": "t1#90", "kind": "event", "action": "AGENT_STARTED", "item": "planner"})
+    seen = for_work(b.task, "planner", folded(b.task), {}, start)
+    assert seen["scope"] == "srt"
+    keys = {r["item"] for r in seen["changes"]["messages"]}
+    assert {"runtime", "select"} <= keys and "panel" not in keys and "ui" not in keys
+
+
+def test_stops_in_nested_containers_of_one_thread_share_one_root_scope():
+    from test_handlers import _ran, auto, fire
+    from blast.harness.handlers import Wake
+    b = _ran(auto().item("planner", role="planner"))
+    b.item("srt", role=None).item("inner-a", role=None, parent="srt").item("inner-b", role=None, parent="srt")
+    b.item("x", role="implementer", parent="inner-a").item("y", role="implementer", parent="inner-b")
+    b.report("x").report("y")
+    res = fire(b)
+    assert isinstance(res, Wake) and res.why["kind"] == "route_stop"
+    assert res.why["scope"] == "srt" and "scopes" not in res.why

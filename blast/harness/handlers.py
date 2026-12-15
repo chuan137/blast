@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from ..core.common import TITLE_MAX_CHARS, summary_title
+from ..core.transfer import thread_root
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
                           consecutive_auto_wakes, dead_ends, routes_done, folded, idle, board, is_directed_task, observed_cursor,
                           halts, is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
@@ -123,11 +124,15 @@ def director_role(task: Mapping[str, Any], default: Optional[str] = None, *,
     return next((r for r in dirs if r != default and r in roles), default)
 
 
-def _review_scope(items: Mapping[str, Any], keys: Sequence[str], *, any_state: bool = False) -> Dict[str, Any]:
+def _review_scope(items: Mapping[str, Any], keys: Sequence[str], *, any_state: bool = False,
+                  task: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Project one director turn into the affected threads, preserving board order. Only planner
     reviews count unless ``any_state`` (a routed stop: every stopped thread)."""
-    roots = list(dict.fromkeys(items[k].get("parent") or k for k in keys
-                              if k in items and (any_state or items[k].get("review_state") == "planner")))
+    keys = [k for k in keys if k in items and (any_state or items[k].get("review_state") == "planner")]
+    if task is not None:  # the thread root, as transfer.project and its changes filter resolve it
+        roots = list(dict.fromkeys(thread_root(task, k, items) for k in keys))
+    else:
+        roots = list(dict.fromkeys(items[k].get("parent") or k for k in keys))
     if not roots:
         return {}
     return {"scope": roots[0]} if len(roots) == 1 else {"scopes": roots}
@@ -353,7 +358,7 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
 def _route_wake(task, role, stops, guides, director_roles, halt_rules) -> Wake:
     items = folded(task)
     why: Dict[str, Any] = {"kind": "route_stop", "basis_id": stops[-1]["id"],
-                           **_review_scope(items, [s["key"] for s in stops], any_state=True),
+                           **_review_scope(items, [s["key"] for s in stops], any_state=True, task=task),
                            "stops": [{"key": s["key"], "kind": s["kind"]} for s in stops],
                            "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in why_idle(task).blocked
                                        if items[b.key].get("review_state") != "human"]}

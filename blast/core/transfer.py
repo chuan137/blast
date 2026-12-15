@@ -15,6 +15,11 @@ def _root_of(items, key, directors):
     return key
 
 
+def thread_root(task, key, items=None):
+    """The root of ``key``'s thread: the one scope rule shared by wakes and work changes."""
+    return _root_of(folded(task) if items is None else items, key, directors_of(task))
+
+
 def _recipient(items, key):
     return ((items.get(key) or {}).get("delegated_for") or {}).get("item") or key
 
