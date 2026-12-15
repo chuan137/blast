@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field, replace
+from collections import Counter
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from .common import (
@@ -956,16 +957,52 @@ def retry_set(task: Mapping[str, Any], gate: Mapping[str, Any], named: Sequence[
     return picked
 
 
+def _changed_runs(entries: Entries) -> List[Tuple[str, str, Mapping[str, Any]]]:
+    """``(item, finished id, data.git)`` of every finished run that changed its item's files, oldest first.
+    ``turn_diff_ref`` alone counts: a turn that withdrew every change leaves no cumulative diff."""
+    runs = sorted((r for r in pair_runs(list(entries)) if r["finished"]), key=lambda r: r["finish_idx"])
+    return [(r["started"].get("item"), r["finished"]["id"], git) for r in runs
+            if (git := (r["finished"].get("data") or {}).get("git") or {}).get("turn_files") != 0
+            and (git.get("diff_ref") or git.get("turn_diff_ref"))]
+
+
 def diff_versions(entries: Entries) -> Dict[str, str]:
     """``{item: id of its latest finished run that changed its diff}``: what a review baseline records."""
-    return {run["started"].get("item"): run["finished"]["id"] for run in pair_runs(list(entries))
-            if (git := ((run["finished"] or {}).get("data") or {}).get("git") or {}).get("diff_ref")
-            and git.get("turn_files") != 0}
+    return {item: run for item, run, _ in _changed_runs(entries)}
+
+
+def turns_after(entries: Entries, key: str, run: str) -> List[Mapping[str, Any]]:
+    """The git records of item ``key``'s changing runs after finished run ``run``, in turn order."""
+    mine = [(rid, git) for item, rid, git in _changed_runs(entries) if item == key]
+    at = next((i for i, (rid, _) in enumerate(mine) if rid == run), None)
+    return [] if at is None else [git for _, git in mine[at + 1:]]
 
 
 def diff_patches(text: str) -> List[str]:
     """A git diff split into its per-file patches; [] when it holds none."""
     return [p for p in re.split(r"(?m)^(?=diff --git )", text) if p.startswith("diff --git ")]
+
+
+def patch_path(patch: str) -> str:
+    """The (new) path of one file patch."""
+    return patch.split("\n", 1)[0].rsplit(" b/", 1)[-1]
+
+
+def withdrawn_paths(cumulative: str, turns: str) -> List[str]:
+    """The files of the ``turns`` patches the item no longer changes: absent from its ``cumulative`` diff,
+    or there as several turns' patches whose added and removed lines cancel out. Blobs cannot tell: the
+    file may also hold another item's edits."""
+    seen: Dict[str, List[str]] = {}
+    for p in diff_patches(cumulative):
+        seen.setdefault(patch_path(p), []).append(p)
+
+    def cancels(patches: Sequence[str]) -> bool:
+        lines = [x for p in patches for x in p.splitlines() if not x.startswith(("+++ ", "--- "))]
+        added, removed = (Counter(x[1:] for x in lines if x.startswith(sign)) for sign in "+-")
+        return len(patches) > 1 and bool(added) and added == removed
+
+    return [k for k in dict.fromkeys(patch_path(p) for p in diff_patches(turns))
+            if k not in seen or cancels(seen[k])]
 
 
 def gate_drop(task: Mapping[str, Any], keys: Sequence[str]) -> List[str]:

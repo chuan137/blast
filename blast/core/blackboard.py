@@ -122,6 +122,10 @@ from .items import (
     retry_set,
     diff_patches,
     diff_versions,
+    patch_path,
+    step_gits,
+    turns_after,
+    withdrawn_paths,
     flow_next,
     gate_drop,
     gate_of,
@@ -1315,58 +1319,46 @@ class BlackboardMixin:
         raise RuntimeError(f"task {task!r}: its flow does not settle")
 
     def _review_diffs(self, task: str, t: Mapping[str, Any], loop: Dict[str, Any]) -> Dict[str, Any]:
-        """A verdict's ``baseline`` gets a copy of each reviewed diff and its tree; a re-review
-        (``stage`` reviewing) gets the ``increment`` of every target changed since then."""
+        """A re-review (``stage`` reviewing) gets the ``increment`` of every target changed since the last
+        verdict: that item's own per-turn patches in turn order. Cumulative snapshots and tree pairs are
+        never compared: they lose a withdrawn change and hold other items' edits."""
         gate = next((g for g in flow_gates(t["entries"]) if g["gate_key"] == loop.get("gate_key")
                      and g["flow_id"] == loop.get("flow_id")), None)
-        verdict = loop.get("baseline") is not None
-        base = loop["baseline"] if verdict else gate["baseline"] if gate and loop.get("stage") == "reviewing" else None
-        if not base:
+        if loop.get("stage") != "reviewing" or not gate or not gate["baseline"]:
             return loop
-        runs = {r["finished"]["id"]: r for r in pair_runs(t["entries"]) if r["finished"]}
+        gits = step_gits(t["entries"])
         versions = diff_versions(t["entries"])
 
         def read(ref: Optional[str]) -> str:
             return self.resolve_ref_path(ref).read_text(encoding="utf-8") if ref and self._ref_file_exists(ref) else ""
 
-        def write(ref: str, text: str) -> str:
+        out: Dict[str, Any] = {}
+        for key, seen in gate["baseline"].items():
+            turns = turns_after(t["entries"], key, seen["run"])
+            if not turns:
+                continue
+            total = gits.get(key) or {}
+            cumulative = read(total.get("diff_ref"))
+            patches = [read(g.get("turn_diff_ref")) for g in turns]
+            if all(patches):
+                text = "".join(p if p.endswith("\n") else p + "\n" for p in patches)
+                lines = text.splitlines()
+                files = list(dict.fromkeys(patch_path(p) for p in diff_patches(text)))
+                added = sum(x.startswith("+") and not x.startswith("+++ ") for x in lines)
+                deleted = sum(x.startswith("-") and not x.startswith("--- ") for x in lines)
+                gone = withdrawn_paths(cumulative, text)
+                if gone:
+                    text = f"# Withdrawn since the last review (no longer changed by {key}): {', '.join(gone)}\n{text}"
+            else:
+                files, added, deleted = total.get("files") or [], total.get("added", 0), total.get("deleted", 0)
+                text = (f"# MISSING EVIDENCE: no per-turn patch of {key} since the last review. The cumulative diff "
+                        f"below is for reference only: it holds changes already reviewed.\n{cumulative}")
+            ref = f"refs/{task}/{key.replace('/', '_')}.since-{versions[key]}.diff"
             path = self.resolve_ref_path(ref)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
-            return ref
-
-        out: Dict[str, Any] = {}
-        for key, seen in base.items():
-            run = runs.get(seen["run"] if verdict else versions.get(key))
-            if run is None or (not verdict and versions.get(key) == seen["run"]):
-                continue
-            git = run["finished"]["data"]["git"]
-            files = [f.get("path") if isinstance(f, dict) else f for f in git.get("files") or ()]
-            name = f"refs/{task}/{key.replace('/', '_')}"
-            now = read(git.get("diff_ref"))
-            if verdict:
-                out[key] = {**seen, "tree": git.get("tree"), "files": files,
-                            "diff_ref": write(f"{name}.reviewed-{seen['run']}.diff", now)}
-                continue
-            # the saved trees give the exact increment; without them, the file patches not reviewed yet
-            paths = list(dict.fromkeys([*seen.get("files", ()), *files]))
-            cwd, old, new = run["started"].get("cwd"), seen.get("tree"), git.get("tree")
-            text = gittree._git(cwd, "diff", "--no-color", "--no-renames", old, new, "--", *paths) \
-                if cwd and old and new and paths else None
-            if text is None:
-                patches = diff_patches(now)
-                if not patches:
-                    continue  # nothing to compare by: the recorded diff stands
-                reviewed = set(diff_patches(read(seen.get("diff_ref"))))
-                text = "".join(p for p in patches if p not in reviewed)
-            lines = text.splitlines()
-            out[key] = {
-                "files": list(dict.fromkeys(p.split("\n", 1)[0].rsplit(" b/", 1)[-1] for p in diff_patches(text))),
-                "added": sum(x.startswith("+") and not x.startswith("+++ ") for x in lines),
-                "deleted": sum(x.startswith("-") and not x.startswith("--- ") for x in lines),
-                "diff_ref": write(f"{name}.since-{versions[key]}.diff", text),
-            } if text else None
-        return {**loop, "baseline" if verdict else "increment": out}
+            out[key] = {"files": files, "added": added, "deleted": deleted, "diff_ref": ref}
+        return {**loop, "increment": out}
 
     @classmethod
     def _drop_empty_containers(cls, state: Dict[str, Any], task: str) -> List[Dict[str, Any]]:

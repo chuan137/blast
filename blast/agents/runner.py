@@ -987,7 +987,8 @@ def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any], base
     - disjoint turn (another item, say a yielded child, edited cwd in between) or an item already
       merged: this turn's own diff kept at refs/<task>/<key>.turn-<n>.diff and merged onto
       ``prev_git`` (``gitsnap.merge_snapshots``); a turn that changed nothing carries ``prev_git``
-      forward. Either way ``turn_files`` counts the files this turn changed."""
+      forward. Either way ``turn_files`` counts the files this turn changed. A turn that changed any keeps its
+      own patch as ``turn_diff_ref``, also when the cumulative diff is left empty."""
     try:
         post = None
         if started.get("base_head") and ctx.item and not started.get("external"):
@@ -1032,7 +1033,7 @@ def _record_git(eng: BlastEngine, ctx: RunContext, started: Dict[str, Any], base
             return summary
         else:  # the item's first turn
             summary, diff = turn_summary, turn_diff
-        if post and n_turn:
+        if n_turn:  # every changing turn keeps its own patch: a re-review reads those, not the cumulative diff
             turn_rel = f"refs/{ctx.task}/{name}.turn-{turn_no}.diff"
             write(turn_rel, turn_diff)
             summary["turn_diff_ref"] = turn_rel
