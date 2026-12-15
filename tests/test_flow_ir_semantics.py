@@ -147,3 +147,18 @@ def test_review_directly_over_malformed_container_names_the_field(work, word):
 def test_review_with_invalid_explicit_key_is_item_rejected(key):
     with pytest.raises(ItemRejected, match="key"):
         comp(review(step("A"), key=key))
+
+
+@pytest.mark.parametrize("group", [False, True])
+def test_review_compiles_each_step_once(group):
+    class CountedStep(dict):
+        reads = 0
+
+        def __getitem__(self, key):
+            if key == "input_prompt":
+                self.reads += 1
+            return super().__getitem__(key)
+
+    first = CountedStep(step("A"))
+    comp(review(seq(first, step("B")) if group else first), approve="all")
+    assert first.reads == 1

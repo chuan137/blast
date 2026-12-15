@@ -352,28 +352,30 @@ class _Compiler:
         # Full validation first: compile the subtree in a scratch compiler, derive keys from its result.
         scratch = _Compiler(self.flow_id, self.approve)
         scratch.roles = self.roles
-        probe = scratch.node(work, None, True)
-        if not probe.steps:
+        frag = scratch.node(work, None, True)
+        if not frag.steps:
             raise _reject(f"review {gkey_given!r} has no step to review")
         single = work.get("type") == "step"
-        card_key = probe.steps[0] if single else (gkey_given or f"{probe.steps[0]}-group")
+        card_key = frag.steps[0] if single else (gkey_given or f"{frag.steps[0]}-group")
         gate_key = gkey_given or card_key
         if gate_key in self.gates:
             raise _reject(f"review gate key {gate_key!r} is used twice in the flow")
-        if single:
-            frag = self.node(work, parent, True)
-            card = self.d[card_key]
-            card["next"] = None
-            heads = frag.heads
-            ports = _leaves(frag.groups)
-        else:
-            box = self.add(card_key, None, f"Review group {card_key}", parent)
-            frag = self.node(work, card_key, True)
+        if not single:
+            self.add(card_key, None, f"Review group {card_key}", parent)
+        # Nested reviews are forbidden, so only items and bindings need to move.
+        for key, rec in scratch.d.items():
+            if key in self.d:
+                raise _reject(f"item key {key!r} is used twice in the flow")
+            rec["parent"] = parent if single else card_key
+            self.d[key] = rec
+        self.bindings.update(scratch.bindings)
+        heads = frag.heads
+        if not single:
             self.inner[card_key] = list(frag.heads)
             for h in frag.heads:
                 self.bindings.setdefault(h, {})["enter"] = card_key
-            heads, ports = [card_key], _leaves(frag.groups)
-        for p in ports:
+            heads = [card_key]
+        for p in _leaves(frag.groups):
             if p.kind == "item":
                 self.d[p.key]["next"] = None
         targets = list(frag.steps)
