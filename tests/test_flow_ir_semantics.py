@@ -78,3 +78,41 @@ def test_empty_choice_mapping_names_on():
 def test_explicit_review_on_a_step_is_rejected():
     with pytest.raises(ItemRejected, match="review"):
         comp(step("A", role="implementer", input_form={"values": {"review": "reviewer"}}))
+
+
+def test_branch_choosing_par_waits_for_every_selected_branch():
+    c = comp(seq(step("A"), branch("A", {"go": par(step("B"), step("C")), "other": step("D")}), step("E")))
+    assert c.bindings["E"]["join"] == [[{"all": [[{"item": "B"}], [{"item": "C"}]]}, {"item": "D"}]]
+    assert by_key(c)["E"].after == ()
+
+
+def test_branch_with_only_null_choices_keeps_the_stop():
+    c = comp(seq(par(seq(step("A"), branch("A", {"x": None, "y": None})), step("D")), step("E")))
+    assert c.bindings["E"]["join"] == [[{"stop": True}], [{"item": "D"}]]
+
+
+def test_join_after_review_gate_waits_for_the_gate_not_the_work():
+    c = comp(seq(par(step("A"), review(step("B"), key="G")), step("C")))
+    assert c.bindings["C"]["join"] == [[{"item": "A"}], [{"gate": "G"}]]
+    assert by_key(c)["C"].after == ()
+
+
+def test_default_review_is_turned_off_but_tdd_stays():
+    from blast.core.fleet import builtin_coding_fleet
+    from blast.core.items import _spec
+    fleet = builtin_coding_fleet()
+    kw = {"roles": fleet.role_traits(), "templates": fleet.templates()}
+    plain = compile_flow(step("A", role="implementer"), **kw).items[0]
+    assert _spec(plain).prefilled() == {"review": None}
+    tdd = compile_flow(step("A", role="implementer", input_form={"values": {"tdd": "role:tester"}}), **kw).items[0]
+    assert _spec(tdd).prefilled() == {"tdd": "role:tester", "review": None}
+
+
+def test_review_with_malformed_branch_is_item_rejected():
+    with pytest.raises(ItemRejected):
+        comp(review(seq(step("A"), {"type": "branch", "from": "A", "on": [1]}), key="G"))
+
+
+def test_review_targets_include_the_default_path():
+    c = comp(review(seq(step("A"), branch("A", {"x": step("B")}, default=step("D"))), key="G"))
+    assert sorted(c.review_gates["G"]["targets"]) == ["A", "B", "D"]

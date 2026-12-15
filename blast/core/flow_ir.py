@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .common import legacy_item_prompt
-from .forms import ROLE
+from .forms import ROLE, default_template_for
 from .items import (DEFAULT_LIMITS, HUMAN_ROLE, Item, ItemLimits, ItemRejected, bind_form, item_schema,
                     next_targets, validate_add, _spec)
 
@@ -46,6 +46,7 @@ class _Port:
     kind: str                      # "item" | "gate"
     key: str                       # item key, or gate key
     card: Optional[str] = None     # gate: the root item whose completion a non-activating successor waits for
+    groups: List[List["_Port"]] = field(default_factory=list)   # kind "all": every group must succeed
 
 
 @dataclass
@@ -53,6 +54,7 @@ class _Frag:
     heads: List[str] = field(default_factory=list)
     # Exit groups. A successor needs every group; inside a group any one port (the chosen branch path) is enough.
     groups: List[List[_Port]] = field(default_factory=list)
+    steps: List[str] = field(default_factory=list)   # keys of the steps actually compiled in this fragment
 
 
 def compile_flow(spec: Any, *, roles: Mapping[str, Any], task: Optional[Mapping[str, Any]] = None,
@@ -84,8 +86,21 @@ def _steps_of(node: Any) -> List[Mapping[str, Any]]:
     if t == "review":
         return _steps_of(node.get("work"))
     if t == "branch":
-        return [s for n in (node.get("on") or {}).values() for s in _steps_of(n)]
+        on = node.get("on")
+        subs = list(on.values()) if isinstance(on, Mapping) else []
+        if "default" in node:
+            subs.append(node["default"])
+        return [s for n in subs for s in _steps_of(n)]
     return []
+
+
+def _leaves(groups: Sequence[Sequence[_Port]]) -> List[_Port]:
+    """Item and gate ports of a nested exit structure."""
+    out: List[_Port] = []
+    for g in groups:
+        for p in g:
+            out += _leaves(p.groups) if p.kind == "all" else ([] if p.kind == "stop" else [p])
+    return out
 
 
 class _Compiler:
@@ -134,9 +149,12 @@ class _Compiler:
         spec = _spec(item)
         if "review" in spec.prefilled():
             raise _reject(f"step {item.key!r}: review is set by a review node, not by the step's own form")
-        schema = item_schema(item, templates) or ()
-        off = {f.name: None for f in schema if f.name == "review" and f.type == ROLE and f.phase == "after"
-               and f.fill == "input"}
+        schema = item_schema(item, templates)
+        if schema is None and item.role is not None:
+            base = default_template_for(item.role, templates)
+            schema = base.fields if base is not None else None
+        schema = schema or ()
+        off = {f.name: None for f in schema if f.name == "review" and f.type == ROLE and f.phase == "after"}
         return item.with_form(spec.with_values(off)) if off else item
 
     def activate(self, heads: Sequence[str]) -> None:
@@ -167,7 +185,11 @@ class _Compiler:
             self.d[key]["next"] = [cur, head]
 
     @staticmethod
-    def ref(p: _Port) -> Dict[str, str]:
+    def ref(p: _Port) -> Dict[str, Any]:
+        if p.kind == "all":
+            return {"all": [[_Compiler.ref(q) for q in g] for g in p.groups]}
+        if p.kind == "stop":
+            return {"stop": True}
         return {p.kind: p.key}
 
     def release(self, p: _Port, head: str) -> None:
@@ -192,9 +214,10 @@ class _Compiler:
         groups = [g for g in groups if g]
         if not groups:
             return
-        simple = all(len(g) == 1 for g in groups)
+        nested = any(p.kind in ("all", "stop") for g in groups for p in g)
+        simple = all(len(g) == 1 and g[0].kind == "item" for g in groups)
         for head in heads:
-            if len(groups) == 1:
+            if len(groups) == 1 and not nested:
                 for p in groups[0]:
                     self.release(p, head)
             elif simple:
@@ -241,8 +264,8 @@ class _Compiler:
         if self.approve == "all":
             ak = f"approve-{key}"
             self.add(ak, HUMAN_ROLE, f"Approve {key}", parent, {"yes": key, "no": None})
-            return _Frag([ak], [[_Port("item", key)]])
-        return _Frag([key], [[_Port("item", key)]])
+            return _Frag([ak], [[_Port("item", key)]], [key])
+        return _Frag([key], [[_Port("item", key)]], [key])
 
     def check_fields(self, node: Mapping[str, Any], allowed: frozenset, what: str) -> None:
         for name in node:
@@ -261,14 +284,14 @@ class _Compiler:
         for n in steps:
             if isinstance(n, Mapping) and n.get("type") == "branch":
                 b = self.branch(n, parent, in_review, prev_node, out)
-                out = _Frag(out.heads, b.groups)
+                out = _Frag(out.heads, b.groups, out.steps + b.steps)
             else:
                 frag = self.node(n, parent, in_review)
                 if out is None:
                     out = frag
                 else:
                     self.link(out.groups, frag.heads)
-                    out = _Frag(out.heads, frag.groups)
+                    out = _Frag(out.heads, frag.groups, out.steps + frag.steps)
             prev_node = n
         return out  # type: ignore[return-value]
 
@@ -278,7 +301,8 @@ class _Compiler:
         if not isinstance(branches, list) or not branches:
             raise _reject(f"par {node.get('key')!r} needs non-empty branches")
         frags = [self.node(b, parent, in_review) for b in branches]
-        return _Frag([h for f in frags for h in f.heads], [g for f in frags for g in f.groups])
+        return _Frag([h for f in frags for h in f.heads], [g for f in frags for g in f.groups],
+                     [k for f in frags for k in f.steps])
 
     def stray_branch(self, node: Mapping[str, Any], parent: Optional[str], in_review: bool) -> _Frag:
         raise _reject("a branch (with its 'on' choices) must follow the step it reads from, inside a seq")
@@ -299,7 +323,8 @@ class _Compiler:
             raise _reject("branch 'on' must be a non-empty mapping of choice -> flow or null")
         routes: Dict[str, Any] = {}
         entry_sets: Dict[str, List[str]] = {}
-        ports: List[_Port] = []
+        alts: List[_Port] = []
+        steps: List[str] = []
         entries = list(choices.items())
         if "default" in node:
             if "default" in choices:
@@ -316,11 +341,14 @@ class _Compiler:
             routes[choice] = frag.heads[0]
             if len(frag.heads) > 1:
                 entry_sets[choice] = list(frag.heads)
-            ports += [p for g in frag.groups for p in g]
+            steps += frag.steps
+            groups = [g for g in frag.groups if g]
+            alts.append(groups[0][0] if len(groups) == 1 and len(groups[0]) == 1
+                        else _Port("all", "", groups=groups))
         self.d[src]["next"] = routes
         if entry_sets:
             self.bindings.setdefault(src, {})["route_entries"] = entry_sets
-        return _Frag([], [ports] if ports else [])
+        return _Frag([], [alts or [_Port("stop", "")]], steps)
 
     def review(self, node: Mapping[str, Any], parent: Optional[str], in_review: bool) -> _Frag:
         if in_review:
@@ -354,18 +382,18 @@ class _Compiler:
             card = self.d[card_key]
             card["next"] = None
             heads = frag.heads
-            ports = [p for g in frag.groups for p in g]
+            ports = _leaves(frag.groups)
         else:
             box = self.add(card_key, None, f"Review group {card_key}", parent)
             frag = self.node(work, card_key, True)
             self.inner[card_key] = list(frag.heads)
             for h in frag.heads:
                 self.bindings.setdefault(h, {})["enter"] = card_key
-            heads, ports = [card_key], [p for g in frag.groups for p in g]
+            heads, ports = [card_key], _leaves(frag.groups)
         for p in ports:
             if p.kind == "item":
                 self.d[p.key]["next"] = None
-        targets = [s["key"] for s in steps]
+        targets = list(frag.steps)
         rkey = f"{card_key}/review"
         ropts = {k: node[k] for k in ("model", "max_attempts", "refs") if k in node}
         prompt = node.get("input_prompt") or f"Review {', '.join(targets)}"
@@ -373,4 +401,4 @@ class _Compiler:
         self.gates[gate_key] = {"reviewer": rkey, "targets": targets, "scope": "step" if single else "group",
                                 "max_rounds": max_rounds, "on_fail": on_fail, "exits": [DONE], "card": card_key}
         self.bindings[rkey] = {"when": "work_done", "gate": gate_key, "targets": list(targets)}
-        return _Frag(heads, [[_Port("gate", gate_key, card_key)]])
+        return _Frag(heads, [[_Port("gate", gate_key, card_key)]], list(frag.steps))
