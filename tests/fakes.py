@@ -2,6 +2,8 @@
 processes in the concurrency tests can import them too."""
 import json
 import re
+import select
+import subprocess
 import threading
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,6 +11,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import numpy as np
 
 DIM = 64
+
+
+def popen_ready(*args, **kwargs):
+    """Start a timeout test's fake agent and wait for its stderr readiness marker."""
+    proc = subprocess.Popen(*args, **kwargs)
+    if select.select([proc.stderr], [], [], 10)[0] and proc.stderr.readline() == "ready\n":
+        return proc
+    proc.kill()
+    proc.wait()
+    raise AssertionError("fake agent did not signal readiness")
 
 
 def sse(*events):

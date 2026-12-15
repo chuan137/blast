@@ -6,7 +6,7 @@ import pytest
 
 from blast.cli import main
 from blast.core.runs import pair_runs
-from test_report_commit import add, checkout, git
+from test_report_commit import add, base_repo, checkout, git  # noqa: F401 - checkout depends on base_repo
 
 
 @pytest.mark.real_run_lock

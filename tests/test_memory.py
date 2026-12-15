@@ -1,5 +1,6 @@
 import json
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -210,8 +211,31 @@ class _FakeSTModule:
         self.SentenceTransformer = SentenceTransformer
 
 
+@pytest.fixture
+def progress_logging(monkeypatch, request):
+    """Keep the fake model tests independent of the Transformers import graph."""
+    if getattr(request, "param", "fake") == "real":
+        return pytest.importorskip("transformers.utils.logging")
+
+    class Progress:
+        enabled = True
+
+        def is_progress_bar_enabled(self):
+            return self.enabled
+
+        def enable_progress_bar(self):
+            self.enabled = True
+
+        def disable_progress_bar(self):
+            self.enabled = False
+
+    logging = Progress()
+    monkeypatch.setitem(sys.modules, "transformers.utils", SimpleNamespace(logging=logging))
+    return logging
+
+
 @pytest.mark.parametrize("cached,expected_calls", [(True, [True]), (False, [True, False])])
-def test_local_embedder_prefers_cache(monkeypatch, cached, expected_calls):
+def test_local_embedder_prefers_cache(monkeypatch, progress_logging, cached, expected_calls):
     fake = _FakeSTModule(cached)
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
@@ -223,7 +247,7 @@ def test_local_embedder_prefers_cache(monkeypatch, cached, expected_calls):
     assert fake.calls == expected_calls
 
 
-def test_local_embedder_offline_and_uncached(monkeypatch):
+def test_local_embedder_offline_and_uncached(monkeypatch, progress_logging):
     fake = _FakeSTModule(cached=False)
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
@@ -233,8 +257,10 @@ def test_local_embedder_offline_and_uncached(monkeypatch):
     assert fake.calls == [True]
 
 
-def test_progress_bar_hidden_during_cached_load_only(monkeypatch):
-    hf_logging = pytest.importorskip("transformers.utils.logging")
+@pytest.mark.parametrize("progress_logging", ["fake", pytest.param("real", marks=pytest.mark.integration)],
+                         indirect=True)
+def test_progress_bar_hidden_during_cached_load_only(monkeypatch, request, progress_logging):
+    hf_logging = progress_logging
     fake = _FakeSTModule(cached=True)
     seen = []
     real_init = fake.SentenceTransformer.__init__
@@ -245,7 +271,9 @@ def test_progress_bar_hidden_during_cached_load_only(monkeypatch):
 
     monkeypatch.setattr(fake.SentenceTransformer, "__init__", recording_init)
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
-    hf_logging.enable_progress_bar()
+    if not hf_logging.is_progress_bar_enabled():
+        request.addfinalizer(hf_logging.disable_progress_bar)
+        hf_logging.enable_progress_bar()
 
     LocalEmbedder("m").encode(["a"])
 

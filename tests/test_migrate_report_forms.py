@@ -34,6 +34,9 @@ def _old_snapshot():
     roles = snap["fleet"]["roles"]
     for role in migrate.ROLES:
         roles[role]["form_fields"] = [f for f in roles[role]["form_fields"] if f["name"] != "notes"]
+    # Older implementers grouped both delegated fields after the worker outputs.
+    fields = roles["implementer"]["form_fields"]
+    fields.sort(key=lambda field: field["type"] == "role")
     for role in ("explorer", "reviewer"):
         next(f for f in roles[role]["form_fields"] if f["name"] == "findings")["type"] = UNION
     for role, prompt in (("explorer", SAME), ("implementer", OLD), ("reviewer", CUSTOM), ("planner", OLD)):

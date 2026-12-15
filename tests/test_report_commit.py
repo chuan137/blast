@@ -1,5 +1,6 @@
 """Report checkpoints in real linked Git worktrees. No model or remote."""
 import json
+import shutil
 import subprocess
 
 import pytest
@@ -15,10 +16,9 @@ def git(path, *args):
     return subprocess.run(["git", "-C", str(path), *args], check=True, text=True, capture_output=True).stdout.strip()
 
 
-@pytest.fixture
-def checkout(tmp_path):
-    root = tmp_path / "repo"
-    root.mkdir()
+@pytest.fixture(scope="session")
+def base_repo(tmp_path_factory):
+    root = tmp_path_factory.mktemp("base")
     git(root, "init", "-q")
     git(root, "config", "user.name", "Test")
     git(root, "config", "user.email", "test@example.invalid")
@@ -26,6 +26,13 @@ def checkout(tmp_path):
     (root / "a").write_text("original")
     git(root, "add", "a")
     git(root, "commit", "-qm", "base")
+    return root
+
+
+@pytest.fixture
+def checkout(tmp_path, base_repo):
+    # Copy before creating worktrees, whose metadata holds absolute paths.
+    root = shutil.copytree(base_repo, tmp_path / "repo")
     init_project(tmp_path, TEST_PROJECT, roots=[str(root)])
     eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
     eng.declare_task("t1", title="Change a", auto=True, worktree=True)

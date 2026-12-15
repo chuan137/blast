@@ -1,6 +1,7 @@
 """The runner's capture switch: proxy, native and off, with synthetic agent processes only."""
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -10,6 +11,7 @@ from blast.agents.runtimes import CLAUDE, ClaudeDecoder
 from blast.bus import LocalBus
 from blast.extract import interactive
 from blast.pipeline.runner import Pipeline
+from fakes import popen_ready
 from test_runs import engine, project_root  # noqa: F401 - fixtures
 
 STREAM = [
@@ -45,12 +47,12 @@ def hook_call(engine, transcript):
     return f"import subprocess; subprocess.run({command!r}, input={hook!r}, text=True, check=True)"
 
 
-def execute(engine, project_root, cmd, env, timeout=20, task="t1"):
+def execute(engine, project_root, cmd, env, timeout=20, task="t1", popen=subprocess.Popen):
     engine.declare_task(task, title="Runs")
     spec = runner.RoleSpec(name="explorer", author="claude-explorer", command=lambda ctx: list(cmd),
                            env=lambda ctx: {**os.environ, **env}, timeout=timeout)
     return runner.run(engine.root, engine.project.id,
-                      runner.RunAssignment(task=task, cwd=str(project_root), work={"kind": "task"}), spec)
+                      runner.RunAssignment(task=task, cwd=str(project_root), work={"kind": "task"}), spec, popen=popen)
 
 
 def events(engine, type_):
@@ -97,8 +99,8 @@ def test_other_modes_leave_the_command_and_publish_nothing(tmp_path, engine, pro
 
 
 def test_killed_native_run_keeps_its_session_and_recovers_usage(tmp_path, engine, project_root):
-    cmd, _ = agent(tmp_path, *STREAM, then="time.sleep(30)")
-    res = execute(engine, project_root, cmd, {"BLAST_CAPTURE": "native"}, timeout=3)
+    cmd, _ = agent(tmp_path, *STREAM, then="print('ready', file=sys.stderr, flush=True); time.sleep(30)")
+    res = execute(engine, project_root, cmd, {"BLAST_CAPTURE": "native"}, timeout=0.25, popen=popen_ready)
     assert (res["outcome"], res["session_id"]) == ("timeout", "s-1")
     assert res["usage"]["out"] == 5 and res["cost_usd"] > 0
     (turn,) = events(engine, "turn.extracted")
@@ -221,7 +223,7 @@ def test_first_off_run_that_times_out_is_not_sent_after_a_rollback(tmp_path, eng
     line = json.dumps({"type": "user", "uuid": "p1", "message": {"content": "private"}}) + "\n"
     code = ("import sys, time\n"
             f"open({str(project)!r} + '/' + sys.argv[1] + '.jsonl', 'w').write({line!r})\n"
-            "time.sleep(30)")
+            "print('ready', file=sys.stderr, flush=True); time.sleep(30)")
     engine.declare_task("t1", title="Runs")
     seen = []
 
@@ -231,9 +233,9 @@ def test_first_off_run_that_times_out_is_not_sent_after_a_rollback(tmp_path, eng
 
     env = {"BLAST_CAPTURE": "off", "CLAUDE_CONFIG_DIR": str(config)}
     spec = runner.RoleSpec(name="explorer", author="claude-explorer", command=command,
-                           env=lambda ctx: {**os.environ, **env}, timeout=3)
+                           env=lambda ctx: {**os.environ, **env}, timeout=0.25)
     res = runner.run(engine.root, engine.project.id, runner.RunAssignment(
-        task="t1", cwd=str(project_root), work={"kind": "task"}), spec)
+        task="t1", cwd=str(project_root), work={"kind": "task"}), spec, popen=popen_ready)
     assert res["outcome"] == "timeout"
     hook = {"session_id": seen[0], "transcript_path": str(project / f"{seen[0]}.jsonl"),
             "hook_event_name": "SessionEnd"}
