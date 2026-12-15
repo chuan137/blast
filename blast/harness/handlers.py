@@ -123,10 +123,11 @@ def director_role(task: Mapping[str, Any], default: Optional[str] = None, *,
     return next((r for r in dirs if r != default and r in roles), default)
 
 
-def _review_scope(items: Mapping[str, Any], keys: Sequence[str]) -> Dict[str, Any]:
-    """Project one director turn into the affected threads, preserving board order."""
+def _review_scope(items: Mapping[str, Any], keys: Sequence[str], *, any_state: bool = False) -> Dict[str, Any]:
+    """Project one director turn into the affected threads, preserving board order. Only planner
+    reviews count unless ``any_state`` (a routed stop: every stopped thread)."""
     roots = list(dict.fromkeys(items[k].get("parent") or k for k in keys
-                              if (items.get(k) or {}).get("review_state") == "planner"))
+                              if k in items and (any_state or items[k].get("review_state") == "planner")))
     if not roots:
         return {}
     return {"scope": roots[0]} if len(roots) == 1 else {"scopes": roots}
@@ -180,9 +181,11 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
     blocked = [b for b in why.blocked if (view.items.get(b.key) or {}).get("review_state") != "human"]
     guides = unobserved_guides(task, role, director_roles=director_roles)
     stops = []
-    if why.blocked and not blocked and kind != "over_budget":
+    if not blocked and kind != "over_budget" and (why.blocked or kind == "stuck"):
         stops = unrouted_stops(task, role, director_roles=director_roles, halt_rules=halt_rules)
-        if not stops and not guides:
+        if not why.blocked:  # an empty stuck board: only a plain stopped step routes; dead ends and failed reviews keep their wake
+            stops = stops if not ends and not challenged and all(x["kind"] == "stopped" for x in stops) else []
+        elif not stops and not guides:
             return Wait("Final review failed. A person must decide whether to retry with a note.")
     if kind in ("drained", "stuck") and not has_unobserved_input(task, role, director_roles=director_roles):
         # same board the planner already answered (e.g. it dropped the items itself): not a new turn
@@ -350,7 +353,7 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
 def _route_wake(task, role, stops, guides, director_roles, halt_rules) -> Wake:
     items = folded(task)
     why: Dict[str, Any] = {"kind": "route_stop", "basis_id": stops[-1]["id"],
-                           **_review_scope(items, [s["key"] for s in stops]),
+                           **_review_scope(items, [s["key"] for s in stops], any_state=True),
                            "stops": [{"key": s["key"], "kind": s["kind"]} for s in stops],
                            "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in why_idle(task).blocked
                                        if items[b.key].get("review_state") != "human"]}

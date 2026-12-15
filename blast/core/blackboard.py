@@ -117,7 +117,7 @@ from .items import (
 )
 from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
-from .items import BLOCKED_STATE, DONE as DONE_KEY, OPEN, RUNNING, STAGED
+from .items import BLOCKED_STATE, DONE as DONE_KEY, DROPPED, OPEN, RUNNING, STAGED
 from .forms import (LONG_TEXT_CHARS, ROLE, Field, FormRejected, FormSpec, checklist_complete, checklist_summary,
                     core_values, file_value, resolve_next_value, text_too_long, todo_fields, validate_form)
 
@@ -969,7 +969,9 @@ class BlackboardMixin:
                         fields["refs"] = merge_refs(all_refs, [file_ref(saved)])
                     elif notes:
                         fields["notes"] = notes
-                    self._commit(f, state, new_record(MSG, "RESOLVE_TASK", eid, task, **fields))
+                    res = new_record(MSG, "RESOLVE_TASK", eid, task, **fields)
+                    self._apply(state, res)
+                    self._commit_many(f, state, [res] + self._drop_empty_containers(state, task))
                 except BaseException:
                     self._remove_refs(spilled)
                     raise
@@ -1255,7 +1257,41 @@ class BlackboardMixin:
         d_roles = self._director_roles()
         out = [e for w in writes for e in [w] + self._set_item(state, task, w, director_roles=d_roles)]
         out += self._drop_unreachable(state, task, writes)
+        if any(w.get("action") == "RESOLVE_TASK" for w in writes):
+            out += self._drop_empty_containers(state, task)
         return out + self._delegate(state, task, writes)
+
+    @classmethod
+    def _drop_empty_containers(cls, state: Dict[str, Any], task: str) -> List[Dict[str, Any]]:
+        """After a closing write (the caller holds the board lock, the closing record and the same
+        write's DROPs are folded): one DROP of the role-less containers left with nothing to do, leaf
+        first, then root. A container stays while a step under it is open, running, blocked or staged,
+        or while a review of one of its steps is pending. History is never rewritten."""
+        t = state["tasks"][task]
+        items = fold(t["entries"] + t["patches"])
+        projected = transfer.project(t)
+        kids: Dict[str, List[str]] = {}
+        for k, it in items.items():
+            if it.get("parent"):
+                kids.setdefault(it["parent"], []).append(k)
+        gone = {k for k, it in items.items() if stored_state(it) == DROPPED}
+        shells: List[str] = []
+        changed = True
+        while changed:
+            changed = False
+            for k, it in items.items():
+                if (k in gone or it.get("role") or k not in kids or stored_state(it) != OPEN
+                        or any(c not in gone and stored_state(items[c]) != DONE_KEY for c in kids[k])
+                        or any((projected.get(c) or {}).get("open") for c in kids[k])):
+                    continue
+                gone.add(k)
+                shells.append(k)
+                changed = True
+        if not shells:
+            return []
+        drop = cls._put(state, task, DROP, author=DEFAULT_HARNESS_AUTHOR, keys=shells,
+                        summary=summary_of("empty container: the task closed"))
+        return [drop] + cls._set_item(state, task, drop)
 
     @classmethod
     def _drop_unreachable(cls, state: Dict[str, Any], task: str,
