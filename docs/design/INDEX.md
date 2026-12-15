@@ -22,6 +22,8 @@
 | [Board as Context Loader — Implementation Plan](context-loader-plan.md) | 任务地图、决策轨迹、记忆检索及一致性验收 | [PARTIAL] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/cli/comm.py](../../blast/cli/comm.py) |
 | [Board as Context Loader: Unified Task Context & Memory Assembly](context-loader.md) | 定义每次运行加载哪些任务、上游与长期记忆信息 | [PARTIAL] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/core/engine.py](../../blast/core/engine.py) |
 | [主线对话容器](conversation-containers.md) | 主线上人的消息与它引发的动作归为一个容器，完成提示与 Buddy 问答 | [DONE] | [blast/static/app/lib/conv.js](../../blast/static/app/lib/conv.js) · [blast/static/app/stream.js](../../blast/static/app/stream.js) · [blast/static/dashboard.html](../../blast/static/dashboard.html) |
+| [Declarative Flows — Implementation Plan](declarative-flows-plan.md) | 从容器修复、内部编译与评审运行时到 CLI、Planner 切换和兼容清理的六阶段实施计划 | [TODO] | `blast/core/flow_ir.py` · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
+| [Declarative Flows：Planner 声明式工作流与统一评审闭环](declarative-flows.md) | Planner 声明式 `FLOW` 原语、1 对 1 / N 对 1 评审闭环、`fix_targets` 局部返工与隔离 Reviewer 上下文契约 | [TODO] | `blast/core/flow_ir.py` · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
 | [Domain Plugins, Codex Runtime, and Iceberg State Snapshots](domain-plugins-and-iceberg.md) | 运行时适配、领域配置及非 Git 状态快照的扩展设计 | [PARTIAL] | [blast/agents/runtimes.py](../../blast/agents/runtimes.py) · [blast/core/projects.py](../../blast/core/projects.py) · [blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) |
 | [档案（dossier）：跨任务改动的跟踪与驱动](dossiers-plan.md) | 跨任务档案的归属、阶段、跟踪与驱动规则 | [TODO] | [blast/core/projects.py](../../blast/core/projects.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
 | [Extractor, two-stage pipeline and event bus](extract-pipeline.md) | 从模型交互提取回合并通过事件总线写入记忆 | [PARTIAL] | [blast/extract/extractor.py](../../blast/extract/extractor.py) · [blast/bus.py](../../blast/bus.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py) |
@@ -69,6 +71,7 @@
 | 交错回合下的累计 diff | [Multi-turn items](step-outputs-and-diff.md#multi-turn-items-one-cumulative-diff-per-item) |
 | 主线与线程卡片、回复目标、检查器选择 | [Thread View](work-item-ui-unification.md#thread-view) |
 | 采集总线协议、消费游标 | [Event bus](extract-pipeline.md#event-bus) |
+| 声明式 Flow 原语、评审闭环与局部返工 | [Declarative Flows](declarative-flows.md#2-核心模型) |
 | 记忆来源、过期判断与修订 | [Freshness mechanics](ltm-freshness.md#mechanics) |
 | Buddy 三阶段后台巡检、文档写边界与原子化行动提案 | [Buddy Pipeline](buddy-pipeline.md#3-mechanics) · [Buddy UI](buddy-ui.md#3-mechanics) |
 | 大脑与小脑分工、巡检触发与冷却、动作放行与撤销（Phase A [DONE]，Phase B [PARTIAL]） | [Brain & Cerebellum](brain-and-cerebellum.md#3-mechanics) |
@@ -83,6 +86,7 @@
 | 先定协议 | [PARTIAL] | CLI 统一答复、task 命令组、调用方迁移、弃用提示与旧别名清理；迁移结束后是否永久保留 ref 待定。 | [CLI 迁移](cli-simplification.md) |
 | 先定协议 | [PARTIAL] | 集中调度已有工作树隔离；跨任务 after、公开 ready 队列、独立 worker 领取租约、通用触发器、运行中发布、派生索引、人工提醒及 deliberation task kind 仍是扩展。 | [嵌套项](nested-work-items.md) · [Swarm](work-items.md#swarm) |
 | 先定协议 | [TODO] | 档案记录与归属、读取视图、阶段驱动、CLI、dashboard 及首份档案。自动建任务的预算归属、混合提交去重、人工合并识别和文档状态读取方式待定。 | [档案计划](dossiers-plan.md) |
+| 先定协议 | [TODO] | Planner 声明式工作流（`step` / `seq` / `par` / `review` / `branch`）、N 对 1 `fix_targets` 评审闭环、`codex-srt` 评审上下文及容器防空 `stuck` 修复。 | [Declarative Flows](declarative-flows.md) · [实施计划](declarative-flows-plan.md) |
 | 建立基础能力 | [DONE] | Phase A：收窄巡检触发、合批冷却、沉默、finding 合并。 | [大脑与小脑](brain-and-cerebellum.md) · [实施计划](brain-and-cerebellum-plan.md) |
 | 建立基础能力 | [PARTIAL] | Phase B（依赖 Phase A）：下一步提示条（B0、B0.1）已实现；Buddy 单入口、按可撤销性放行、撤销与撤销率降级未实现。 | [大脑与小脑](brain-and-cerebellum.md) · [实施计划](brain-and-cerebellum-plan.md) |
 | 建立基础能力 | [DONE] | Buddy 后台主动巡检流水线（0-token 信号扫描 + 轻量 `BuddyGate` + 深查）、工作树写锁避让下的 `<cwd>/docs/**/*.md` 文档维护、`<buddy_finding>` 全局 Inbox 投影与 `task` 原子提案落地。 | [Buddy Pipeline](buddy-pipeline.md) · [实施计划](buddy-pipeline-plan.md) |
