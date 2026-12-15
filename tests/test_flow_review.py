@@ -307,3 +307,269 @@ def test_the_dashboard_and_the_engine_agree_on_a_torn_batch(engine, home):
         assert "A" not in dashboard_keys and "B" not in dashboard_keys
     finally:
         path.write_bytes(full)
+
+
+
+# -- Phase 2b: the review state machine, folded and scheduled (docs/design/declarative-flows.md §3.2) -----------
+#
+# Each row drives the engine's public write paths and reads the folded state. A reviewer's verdict is a
+# REPORT of its ``<gate>/review`` item (several steps: ``g/review``; one step: ``A/review``). A work item that
+# changed files records its diff on a finished run (``data.git.diff_ref``), as the harness does. Gates with an
+# exit are followed by a step ``C``, which is the exit's successor.
+
+import contextlib
+import os
+
+from blast.core.items import folded
+
+
+def _work(engine, tid, key, *, files=("a.py",), diff=True):
+    """A finished run of item ``key`` that changed ``files`` (or none), then its report."""
+    started = engine.start_run(tid, "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s"},
+                               timeout=60, item=key)
+    data = None
+    if diff:
+        name = key.replace("/", "_") + ".diff"
+        path = engine.refs_dir(tid)
+        path.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text("diff\n", encoding="utf-8")
+        data = {"git": {"diff_ref": f"refs/{tid}/{name}", "files": [{"path": f} for f in files],
+                        "added": 1, "deleted": 0}}
+    engine.finish_run(tid, started["id"], "ok", data=data)
+    return engine.report_item(tid, key, f"{key} done.", roles=ROLES, author="agent",
+                              form={"findings": f"{key} done."})
+
+
+def _verdict(engine, tid, key, verdict, **form):
+    """The reviewer's REPORT for ``key`` (a ``.../review`` item)."""
+    return engine.report_item(tid, key, f"{verdict}.", roles=ROLES, author="agent",
+                              form={"verdict": verdict, "findings": "Finding.", **form})
+
+
+def _view(st):
+    """{item key: (state, review_state)} of the folded task."""
+    return {k: (item_state(st, k), v.get("review_state")) for k, v in folded(st).items()}
+
+
+def _loops(st):
+    return [r for r in st["entries"] if r.get("action") == "FLOW_LOOP"]
+
+
+def _gate(work, key="g", **kw):
+    return {"type": "review", "key": key, "work": work, **kw}
+
+
+def _ab(**kw):
+    """review(seq(A, B), key='g') followed by C: the exit of the gate."""
+    return seq(_gate(seq(step("A"), step("B")), **kw), step("C"))
+
+
+def _par(**kw):
+    return _gate({"type": "par", "branches": [step("A"), step("B")]}, **kw)
+
+
+# -- ruling 1: the on_fail policies and the single-step rule ------------------------------------------------
+
+@pytest.mark.parametrize("policy", ["route_or_last", "last", "planner"])
+def test_on_fail_accepts_the_three_policies(engine, policy):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_par(on_fail=policy))
+    assert "g" in _flows(engine.get_blackboard_state(tid))[0]["review_gates"]
+
+
+def test_on_fail_human_is_not_a_policy_and_writes_nothing(engine):
+    tid = _flow_task(engine)
+    before = _bytes(engine, tid)
+    with pytest.raises(ItemRejected, match="on_fail"):
+        _submit(engine, tid, flow=_par(on_fail="human"))
+    assert _bytes(engine, tid) == before
+
+
+def test_a_review_of_one_step_is_one_item_with_no_container(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_gate(seq(step("A")), key="g"))
+    keys = set(items_of(engine.get_blackboard_state(tid)["entries"]))
+    assert {"A", "A/review"} <= keys and "g" not in keys
+
+
+# -- ruling 2: the gate root projects blocked, and a person's retry carries a note -------------------------
+
+def test_a_fail_at_the_round_limit_stops_for_the_planner_on_the_gate_root(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=1))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")
+    st = engine.get_blackboard_state(tid)
+    view = _view(st)
+    assert view["g"] == ("blocked", "planner")         # the root projects its gate state
+    assert view["A"][0] == "done" and view["B"][0] == "done"  # sub-steps keep their own state
+    assert view["C"][0] == "staged"                    # the exit is held
+    assert _loops(st)[-1]["gate_key"] == "g" and _loops(st)[-1]["rounds"] == 1
+
+
+def test_a_fail_under_the_limit_reopens_the_work_and_keeps_the_gate_running(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")
+    st = engine.get_blackboard_state(tid)
+    view = _view(st)
+    assert view["g/review"][0] == "staged"
+    assert view["g"][1] not in ("planner", "human")
+    assert _loops(st)[-1]["rounds"] == 1
+
+
+def test_a_repeated_verdict_does_not_count_a_second_round(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=3))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")
+    assert _loops(engine.get_blackboard_state(tid))[-1]["rounds"] == 1
+    with contextlib.suppress(ItemRejected):  # the same REPORT again: refused, or answered with the committed one
+        _verdict(engine, tid, "g/review", "fail")
+    assert _loops(engine.get_blackboard_state(tid))[-1]["rounds"] == 1
+
+
+def test_a_blocked_reviewer_stops_for_the_planner_and_counts_no_round(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    engine.block_item(tid, "g/review", "Reviewer crashed.")
+    st = engine.get_blackboard_state(tid)
+    assert _view(st)["g"] == ("blocked", "planner")
+    assert all(r.get("rounds", 0) == 0 for r in _loops(st))
+
+
+def test_a_pass_releases_the_exit_once(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["C"][0] == "staged"                    # the exit waits for the pass
+    _verdict(engine, tid, "g/review", "pass")
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["g/review"][0] == "done" and view["C"][0] == "ready"
+
+
+def test_a_done_work_with_no_diff_and_no_finding_skips_the_reviewer_and_releases_the_exit(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    _work(engine, tid, "A", diff=False)
+    _work(engine, tid, "B", diff=False)
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["g/review"][0] == "dropped"            # the waiting reviewer is dropped
+    assert view["C"][0] == "ready"                     # and the exit is released
+
+
+# -- ruling 3: serial local rework is ordered, and the downstream item waits -----------------------------------
+
+def test_fix_targets_reopen_only_the_listed_items_and_hold_the_later_one(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_gate(seq(step("A"), step("B"), step("C")), max_rounds=2))
+    for k in ("A", "B", "C"):
+        _work(engine, tid, k)
+    _verdict(engine, tid, "g/review", "fail", fix_targets=["A", "C"])
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["A"][0] == "ready"                     # reopened
+    assert view["B"][0] == "done"                      # kept
+    assert view["C"][0] not in ("ready", "running")    # held until A's rework is reported
+    _work(engine, tid, "A")
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["C"][0] == "ready"                     # released by A's rework report
+
+
+def test_route_or_last_reopens_only_the_last_item_of_a_serial_work(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_gate(seq(step("A"), step("B"), step("C")), max_rounds=2))
+    for k in ("A", "B", "C"):
+        _work(engine, tid, k)
+    _verdict(engine, tid, "g/review", "fail")
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["C"][0] == "ready" and view["A"][0] == "done" and view["B"][0] == "done"
+
+
+def test_route_or_last_hands_a_parallel_work_to_the_planner(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_par(max_rounds=2))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["g"] == ("blocked", "planner")
+    assert view["A"][0] == "done" and view["B"][0] == "done"
+
+
+def test_on_fail_last_reopens_the_last_declared_item_of_a_parallel_work(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_par(max_rounds=2, on_fail="last"))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")
+    view = _view(engine.get_blackboard_state(tid))
+    assert view["B"][0] == "ready" and view["A"][0] == "done"
+
+
+@pytest.mark.parametrize("fix", [["Z"], ["A", "A"], []], ids=["outside", "duplicate", "empty"])
+def test_illegal_fix_targets_are_refused_and_write_nothing(engine, fix):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    before = _bytes(engine, tid)
+    with pytest.raises(ItemRejected, match="fix_targets"):  # the validation, not a reviewer that is not ready yet
+        _verdict(engine, tid, "g/review", "fail", fix_targets=fix)
+    assert _bytes(engine, tid) == before
+
+
+def test_a_partial_drop_of_a_gate_member_or_reviewer_is_refused_and_writes_nothing(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=2))
+    before = _bytes(engine, tid)
+    with pytest.raises(ItemRejected):
+        engine.drop_items(tid, ["A"], "Not needed.")
+    with pytest.raises(ItemRejected):
+        engine.drop_items(tid, ["g/review"], "Not needed.")
+    assert _bytes(engine, tid) == before
+
+
+# -- plan row: seq(A, par(B,C), D) is independent of the order of B and C ----------------------------------
+
+@pytest.mark.parametrize("order", [("B", "C"), ("C", "B")])
+def test_a_parallel_middle_gives_the_same_states_in_either_order(engine, order):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=seq(step("A"), {"type": "par", "branches": [step("B"), step("C")]}, step("D")))
+    _work(engine, tid, "A")
+    for k in order:
+        assert _view(engine.get_blackboard_state(tid))["D"][0] not in ("ready", "running", "done")
+        _work(engine, tid, k)
+    assert _view(engine.get_blackboard_state(tid))["D"][0] == "ready"
+
+
+# -- plan row: R1 fail at the limit → planner → finish → human; a person's note authorizes one round ------
+
+def test_a_person_authorizes_one_final_round_and_a_failure_returns_to_human(engine):
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow=_ab(max_rounds=1))
+    _work(engine, tid, "A")
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")          # R1 at the limit: the planner
+    assert _view(engine.get_blackboard_state(tid))["g"][1] == "planner"
+
+    engine.add_items(tid, [Item(key="planner@t1#2", title="retry", role="planner")], roles=ROLES,
+                     from_handler=True)
+    engine.report_item(tid, "planner@t1#2", "Retry A.", roles=ROLES, author="claude-planner", retry=["A"])
+    _work(engine, tid, "A")
+    _verdict(engine, tid, "g/review", "fail")          # R2 in finish: the person's turn
+    assert _view(engine.get_blackboard_state(tid))["g"][1] == "human"
+
+    with pytest.raises(ItemRejected, match="note"):    # no note, no allowance
+        engine.retry_item(tid, "g", author="human", human=True)
+    engine.retry_item(tid, "g", author="human", prompt="Fix the parser only.", human=True)
+    _work(engine, tid, "A")
+    _verdict(engine, tid, "g/review", "fail")          # the allowance is spent: back to the person
+    assert _view(engine.get_blackboard_state(tid))["g"][1] == "human"
