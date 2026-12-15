@@ -120,6 +120,8 @@ from .items import (
     flow_controlled,
     flow_gates,
     retry_set,
+    diff_patches,
+    diff_versions,
     flow_next,
     gate_drop,
     gate_of,
@@ -1304,13 +1306,67 @@ class BlackboardMixin:
             for kind, payload in actions:
                 if kind == "loop":
                     entry = self._put(state, task, "FLOW_LOOP", author=DEFAULT_HARNESS_AUTHOR,
-                                      **payload)
+                                      **self._review_diffs(task, t, payload))
                 else:
                     keys, reason = payload
                     entry = self._put(state, task, DROP, author=DEFAULT_HARNESS_AUTHOR, keys=list(keys),
                                       summary=summary_of(reason))
                 out += [entry] + self._set_item(state, task, entry, director_roles=d_roles)
         raise RuntimeError(f"task {task!r}: its flow does not settle")
+
+    def _review_diffs(self, task: str, t: Mapping[str, Any], loop: Dict[str, Any]) -> Dict[str, Any]:
+        """A verdict's ``baseline`` gets a copy of each reviewed diff and its tree; a re-review
+        (``stage`` reviewing) gets the ``increment`` of every target changed since then."""
+        gate = next((g for g in flow_gates(t["entries"]) if g["gate_key"] == loop.get("gate_key")
+                     and g["flow_id"] == loop.get("flow_id")), None)
+        verdict = loop.get("baseline") is not None
+        base = loop["baseline"] if verdict else gate["baseline"] if gate and loop.get("stage") == "reviewing" else None
+        if not base:
+            return loop
+        runs = {r["finished"]["id"]: r for r in pair_runs(t["entries"]) if r["finished"]}
+        versions = diff_versions(t["entries"])
+
+        def read(ref: Optional[str]) -> str:
+            return self.resolve_ref_path(ref).read_text(encoding="utf-8") if ref and self._ref_file_exists(ref) else ""
+
+        def write(ref: str, text: str) -> str:
+            path = self.resolve_ref_path(ref)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            return ref
+
+        out: Dict[str, Any] = {}
+        for key, seen in base.items():
+            run = runs.get(seen["run"] if verdict else versions.get(key))
+            if run is None or (not verdict and versions.get(key) == seen["run"]):
+                continue
+            git = run["finished"]["data"]["git"]
+            files = [f.get("path") if isinstance(f, dict) else f for f in git.get("files") or ()]
+            name = f"refs/{task}/{key.replace('/', '_')}"
+            now = read(git.get("diff_ref"))
+            if verdict:
+                out[key] = {**seen, "tree": git.get("tree"), "files": files,
+                            "diff_ref": write(f"{name}.reviewed-{seen['run']}.diff", now)}
+                continue
+            # the saved trees give the exact increment; without them, the file patches not reviewed yet
+            paths = list(dict.fromkeys([*seen.get("files", ()), *files]))
+            cwd, old, new = run["started"].get("cwd"), seen.get("tree"), git.get("tree")
+            text = gittree._git(cwd, "diff", "--no-color", "--no-renames", old, new, "--", *paths) \
+                if cwd and old and new and paths else None
+            if text is None:
+                patches = diff_patches(now)
+                if not patches:
+                    continue  # nothing to compare by: the recorded diff stands
+                reviewed = set(diff_patches(read(seen.get("diff_ref"))))
+                text = "".join(p for p in patches if p not in reviewed)
+            lines = text.splitlines()
+            out[key] = {
+                "files": list(dict.fromkeys(p.split("\n", 1)[0].rsplit(" b/", 1)[-1] for p in diff_patches(text))),
+                "added": sum(x.startswith("+") and not x.startswith("+++ ") for x in lines),
+                "deleted": sum(x.startswith("-") and not x.startswith("--- ") for x in lines),
+                "diff_ref": write(f"{name}.since-{versions[key]}.diff", text),
+            } if text else None
+        return {**loop, "baseline" if verdict else "increment": out}
 
     @classmethod
     def _drop_empty_containers(cls, state: Dict[str, Any], task: str) -> List[Dict[str, Any]]:
@@ -2065,11 +2121,13 @@ class BlackboardMixin:
         Returns the REPORT id."""
         if flow is not None and (items is not None or close is not None):
             raise ItemRejected("flow cannot be combined with items or close")
-        request = None
-        if flow is not None:  # the request's identity, taken before anything rewrites its parts
-            request = hashlib.sha256(json.dumps(
-                [flow, summary, form, next_, drop, retry, pins, deferred, verified, refs, answer, retest],
-                sort_keys=True, default=str).encode()).hexdigest()
+        # the request's identity, taken before anything rewrites its parts
+        given = list(items) if items is not None else None
+        items = given
+        request = hashlib.sha256(json.dumps(
+            [flow, summary, form, next_, given, drop, retry, pins, deferred, verified, close, refs, answer,
+             retest, check, returns, declined],
+            sort_keys=True, default=lambda v: v.to_fields() if isinstance(v, Item) else str(v)).encode()).hexdigest()
         replayed: List[str] = []
         bad_summary: Optional[str] = None
         try:
@@ -2142,6 +2200,7 @@ class BlackboardMixin:
                 if clash:
                     raise ItemRejected(f"flow item(s) {', '.join(clash)} are already on the board")
                 report_batch = list(compiled.items)
+            taken_items = items_of(t["entries"])
             gate = next((g for g in flow_gates(t["entries"]) if g["reviewer"] == key), None)
             listed = (form or {}).get("fix_targets")
             if gate and listed is not None:
@@ -2246,7 +2305,10 @@ class BlackboardMixin:
             if report_batch:
                 fields["items"] = [it.key for it in report_batch]
             if compiled:
-                fields["flow_id"], fields["request"] = compiled.flow_id, request
+                fields["flow_id"] = compiled.flow_id
+            # a REPORT that moves a flow keeps who sent it and what, to answer a re-send (``fresh``)
+            if compiled or any((it := taken_items.get(k)) and it.flow_id for k in (key, *retry_keys, *drop_keys)):
+                fields["request"] = request
                 run = (agent_run or {}).get("run_id") or cur.get("run")
                 if run:
                     fields["source_run"] = run
@@ -2403,35 +2465,34 @@ class BlackboardMixin:
             return writes
 
         def fresh(t: Dict[str, Any]) -> bool:
-            """False when this flow request is already committed: its response was lost. An agent's
-            replay is bound to the run its REPORT came from; any other run goes on to the checks."""
-            run_id = (agent_run or {}).get("run_id")
+            """False when this request is already committed: its response was lost. A torn batch leaves
+            no REPORT, so it is written again. An agent is recognised by the run it was sent from (its
+            own, with that run's claim credential); a caller with no run only while the item has not
+            been activated again. Anything else goes on to the usual checks."""
+            run_id, token = (agent_run or {}).get("run_id"), (agent_run or {}).get("claim_token")
+            if agent_run is not None and not run_id:
+                return True  # no source round to tell by
             last = next((r for r in reversed(t["entries"]) if r.get("action") == REPORT and r.get("item") == key
                          and (not run_id or r.get("source_run") == run_id)), None)
-            if not last or not last.get("flow_id"):
+            if not last or "request" not in last:
                 return True
-            done = item_state(t, key) == "done"
             if run_id:
                 start = next((r for r in t["entries"] if r.get("id") == run_id), {})
-                token = (agent_run or {}).get("claim_token")
-                if (start.get("external") or token) and not (
-                        start.get("external") and token
-                        and hmac.compare_digest(claim_digest(token), start["claim_digest"])):
-                    raise ItemRejected(f"item {key!r} requires the claim credential of its report")
-                if last.get("request") == request:
-                    replayed.append(last["id"])
-                    return False
-            if not done:
-                return True  # reopened since: a new turn
-            if last.get("request") != request:
-                raise ItemRejected(f"item {key!r} is already done: its committed flow report "
+                if start.get("item") != key or bool(start.get("external")) != bool(token) or (
+                        token and not hmac.compare_digest(claim_digest(token), start["claim_digest"])):
+                    return True  # not the run that reported: _check_run judges it
+            state = item_state(t, key)
+            if last["request"] == request and (run_id or state in ("done", "staged", "dropped")):
+                replayed.append(last["id"])
+                return False
+            if state == "done":
+                raise ItemRejected(f"item {key!r} is already done: its committed report "
                                    f"{last['id']} has different content")
-            replayed.append(last["id"])
-            return False
+            return True
 
         try:
             written = self._write_items(task, build, committed=spilled.clear, checkpoint=lambda: checkpoint,
-                                        validate=fresh if flow is not None else None,
+                                        validate=fresh,
                                         terminal=(key, agent_run))
             eid = written[0]["id"] if written else next(iter(replayed), "")
         except BaseException:

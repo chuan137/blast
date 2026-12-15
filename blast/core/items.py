@@ -907,13 +907,12 @@ def flow_gates(entries: Entries) -> List[Dict[str, Any]]:
                 gates[(r["flow_id"], key)] = {
                     **g, "flow_id": r["flow_id"], "gate_key": key, "card": g["reviewer"].rsplit("/", 1)[0],
                     "stage": "waiting", "rounds": 0, "review_state": None, "fix": [], "loop": None,
-                    "baseline": {}}
+                    "baseline": {}, "increment": {}}
         elif r.get("action") == FLOW_LOOP:
             gate = gates.get((r.get("flow_id"), r.get("gate_key")))
             if gate is not None:
                 gate.update({k: r.get(k) for k in ("stage", "rounds", "review_state", "fix")}, loop=r.get("id"))
-                if r.get("baseline") is not None:
-                    gate["baseline"] = r["baseline"]
+                gate.update({k: r[k] for k in ("baseline", "increment") if r.get(k) is not None})
     return list(gates.values())
 
 
@@ -962,6 +961,11 @@ def diff_versions(entries: Entries) -> Dict[str, str]:
     return {run["started"].get("item"): run["finished"]["id"] for run in pair_runs(list(entries))
             if (git := ((run["finished"] or {}).get("data") or {}).get("git") or {}).get("diff_ref")
             and git.get("turn_files") != 0}
+
+
+def diff_patches(text: str) -> List[str]:
+    """A git diff split into its per-file patches; [] when it holds none."""
+    return [p for p in re.split(r"(?m)^(?=diff --git )", text) if p.startswith("diff --git ")]
 
 
 def gate_drop(task: Mapping[str, Any], keys: Sequence[str]) -> List[str]:
@@ -1150,7 +1154,7 @@ def _gate_next(task: Mapping[str, Any], gate: Mapping[str, Any], items: Mapping[
             verdict = str(form.get("verdict") or "").lower()
             rounds += 1  # every valid verdict counts; a BLOCKED or stale review is none
             versions = diff_versions(entries)
-            baseline = {t: versions[t] for t in eff if t in versions}
+            baseline = {t: {"run": versions[t]} for t in eff if t in versions}
 
             def judged(action: FlowAction) -> FlowAction:
                 return (action[0], {**action[1], "baseline": baseline})
@@ -1880,6 +1884,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     reports = {r.get("item"): r for r in entries if r.get("action") == REPORT}
     blocks = {r.get("item"): r for r in entries if r.get("action") == BLOCKED}
     gits = step_gits(entries)
+    replaced: Dict[str, Optional[str]] = {}
 
     def report(key: str) -> Dict[str, Any]:
         rep, res, git = reports.get(key) or {}, item_result(task, key), gits.get(key)
@@ -1911,8 +1916,12 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     upstream += [k for k in reviewed if k in reports and k not in upstream]
     if gate and gate["baseline"]:  # a re-review: a target unchanged since the last verdict shows no diff again
         versions = diff_versions(entries)
-        seen = {k for k, v in gate["baseline"].items() if versions.get(k) == v}
-        gits = {k: v for k, v in gits.items() if k not in seen}
+        since = {k: None if versions.get(k) == v["run"] else gate["increment"].get(k, gits.get(k))
+                 for k, v in gate["baseline"].items()}
+        # recorded diff file -> the one that replaces it in the "changes since your last run" (None: left out)
+        replaced = {gits[k]["diff_ref"]: (g or {}).get("diff_ref")
+                    for k, g in since.items() if (gits.get(k) or {}).get("diff_ref")}
+        gits = {k: v for k, v in {**gits, **since}.items() if v}
     if served:
         before_dels = list(dict.fromkeys(
             k for key in (upstream or [served])
@@ -1946,8 +1955,12 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     from .transfer import for_work
     schema = _safe_schema(item, templates, form_defaults)
     prefilled = _spec(item).prefilled() if schema else {}
+    transfer = for_work(task, item.key, b.items, gits, last_start)
+    for row in (transfer.get("changes") or {}).get("messages", ()) if replaced else ():
+        row["refs"] = [{**r, "path": replaced.get(r["path"], r["path"])}
+                       for r in row["refs"] if replaced.get(r["path"], r["path"])]
     return {
-        "transfer": for_work(task, item.key, b.items, gits, last_start),
+        "transfer": transfer,
         "kind": "item", "entry": None, "item": item.key, "title": item.title, "input_prompt": item.input_prompt,
         **project_forms(schema, woken.get("form_values")), "refs": [dict(r) for r in item.refs],
         "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,
