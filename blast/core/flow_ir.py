@@ -72,6 +72,10 @@ def _reject(msg: str) -> ItemRejected:
     return ItemRejected(msg)
 
 
+def _seq_of(v: Any) -> Sequence[Any]:
+    return v if isinstance(v, (list, tuple)) else ()
+
+
 def _steps_of(node: Any) -> List[Mapping[str, Any]]:
     """Step nodes of a subtree in document order (shape already validated by the caller's walk)."""
     if not isinstance(node, Mapping):
@@ -80,9 +84,9 @@ def _steps_of(node: Any) -> List[Mapping[str, Any]]:
     if t == "step":
         return [node]
     if t == "seq":
-        return [s for n in node.get("steps") or () for s in _steps_of(n)]
+        return [s for n in _seq_of(node.get("steps")) for s in _steps_of(n)]
     if t == "par":
-        return [s for n in node.get("branches") or () for s in _steps_of(n)]
+        return [s for n in _seq_of(node.get("branches")) for s in _steps_of(n)]
     if t == "review":
         return _steps_of(node.get("work"))
     if t == "branch":

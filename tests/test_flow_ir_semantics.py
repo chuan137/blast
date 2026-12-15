@@ -99,13 +99,29 @@ def test_join_after_review_gate_waits_for_the_gate_not_the_work():
 
 def test_default_review_is_turned_off_but_tdd_stays():
     from blast.core.fleet import builtin_coding_fleet
-    from blast.core.items import _spec
+    from blast.core.items import report_schema
     fleet = builtin_coding_fleet()
-    kw = {"roles": fleet.role_traits(), "templates": fleet.templates()}
+    templates = fleet.templates()
+    kw = {"roles": fleet.role_traits(), "templates": templates}
     plain = compile_flow(step("A", role="implementer"), **kw).items[0]
-    assert _spec(plain).prefilled() == {"review": None}
+    fields = {f.name: f for f in report_schema(plain, templates)}
+    assert fields["review"].value == {"role": None}
     tdd = compile_flow(step("A", role="implementer", input_form={"values": {"tdd": "role:tester"}}), **kw).items[0]
-    assert _spec(tdd).prefilled() == {"tdd": "role:tester", "review": None}
+    fields = {f.name: f for f in report_schema(tdd, templates)}
+    assert fields["review"].value == {"role": None}
+    assert fields["tdd"].value == "tester"
+
+
+@pytest.mark.parametrize("bad", [
+    {"type": "par", "branches": 1},
+    {"type": "seq", "steps": 1},
+    {"type": "seq", "steps": "ab"},
+    {"type": "branch", "from": "A", "on": 1},
+    {"type": "branch", "from": "A", "on": {"x": step("B")}, "default": 3},
+])
+def test_review_with_malformed_subtree_is_item_rejected_cleanly(bad):
+    with pytest.raises(ItemRejected):
+        comp(review(seq(step("A"), bad), key="G"))
 
 
 def test_review_with_malformed_branch_is_item_rejected():
