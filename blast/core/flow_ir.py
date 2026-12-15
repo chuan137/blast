@@ -19,6 +19,7 @@ from .items import (DEFAULT_LIMITS, HUMAN_ROLE, Item, ItemLimits, ItemRejected, 
                     next_targets, validate_add, _spec)
 
 DONE = "done"
+FLOW_VERSION = 1
 REVIEWER_ROLE = "reviewer"
 ON_FAIL = ("route_or_last", "planner", "human")
 DEFAULT_MAX_ROUNDS = 2
@@ -63,8 +64,8 @@ def compile_flow(spec: Any, *, roles: Mapping[str, Any], task: Optional[Mapping[
                  form_defaults: Optional[Mapping[str, Any]] = None, flow_id: str = "f1",
                  creator: Optional[Item] = None) -> CompiledFlow:
     """Compile ``spec`` into a ``CompiledFlow``; raise ``ItemRejected`` naming the offender. Writes nothing."""
-    if approve not in ("none", "all"):
-        raise ItemRejected(f"approve must be 'none' or 'all', got {approve!r}")
+    if approve not in ("none", "writes", "all"):
+        raise ItemRejected(f"approve must be 'none', 'writes' or 'all', got {approve!r}")
     return _Compiler(flow_id, approve).run(spec, roles, task, limits, templates, form_defaults, creator)
 
 
@@ -239,7 +240,8 @@ class _Compiler:
         if (goal or constraints) and isinstance(prompt, str):
             prompt = legacy_item_prompt(prompt, goal, constraints)
         self.add(key, role, prompt, parent, work=True, **opts)
-        if self.approve == "all":
+        if role != HUMAN_ROLE and (self.approve == "all" or (
+                self.approve == "writes" and getattr(self.roles.get(role), "writes", False))):
             ak = f"approve-{key}"
             self.add(ak, HUMAN_ROLE, f"Approve {key}", parent, {"yes": key, "no": None})
             return _Frag([ak], [[_Port("item", key)]], [key])

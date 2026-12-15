@@ -21,10 +21,67 @@ def write_locked(f: IO[str], entry: Dict[str, Any]) -> None:
     write_locked_many(f, [entry])
 
 
+# An atomic batch (docs/design/declarative-flows.md §3.1): each of its records carries ``batch_id`` and
+# ``batch_seq`` (0, 1, ...), and a last line BATCH_COMMIT {"batch_id", "count"} commits them. A batch
+# without its marker is invisible to every reader and is cut off before the next append.
+BATCH_ID = "batch_id"
+BATCH_SEQ = "batch_seq"
+BATCH_COMMIT = "BATCH_COMMIT"
+
+
+class BoardCorrupt(ValueError):
+    """A batch is damaged somewhere other than the uncommitted end of the file."""
+
+
+def batch_lines(batch_id: str, entries: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """``entries`` as the lines of one atomic batch, commit marker last."""
+    return ([{**e, BATCH_ID: batch_id, BATCH_SEQ: n} for n, e in enumerate(entries)]
+            + [{"action": BATCH_COMMIT, BATCH_ID: batch_id, "count": len(entries)}])
+
+
+def _parsed(line: bytes) -> Any:
+    try:
+        return json.loads(line.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+
+
+def _drop_uncommitted_batch(fd: int) -> None:
+    """Truncate a batch a crash left without its commit marker (the caller holds LOCK_EX)."""
+    size = os.fstat(fd).st_size
+    window = 1 << 16
+    while size:
+        start = max(0, size - window)
+        lines = os.pread(fd, size - start, start).splitlines(keepends=True)
+        if start:
+            lines = lines[1:]  # it may begin mid-line
+        offset = size
+        batch = None
+        for line in reversed(lines):
+            rec = _parsed(line)
+            if rec is None and batch is None:  # a torn or blank last line
+                offset -= len(line)
+                continue
+            if batch is None:
+                if not isinstance(rec, dict) or BATCH_ID not in rec or rec.get("action") == BATCH_COMMIT:
+                    return
+                batch = rec[BATCH_ID]
+            if not isinstance(rec, dict) or rec.get(BATCH_ID) != batch:
+                return  # not the start of this batch: damaged, left for the reader to report
+            offset -= len(line)
+            if rec.get(BATCH_SEQ) == 0:
+                os.ftruncate(fd, offset)
+                return
+        if not start:
+            return
+        window *= 2
+
+
 def write_locked_many(f: IO[str], entries: List[Dict[str, Any]]) -> None:
     """Append several JSONL records as one write and one flush, so a crash cannot
     leave only some of them on disk (short of a torn final line, which replay skips)."""
     fd = f.fileno()
+    _drop_uncommitted_batch(fd)
     size = os.fstat(fd).st_size
     f.seek(0, os.SEEK_END)
     prefix = "\n" if size > 0 and os.pread(fd, 1, size - 1) != b"\n" else ""
@@ -89,7 +146,7 @@ EVENT_ACTIONS = frozenset({TASK_CREATED, TASK_UPDATED, AGENT_STARTED, AGENT_FINI
                            "CLAIM_RENEWED", "POLICY_REQUEST", "POLICY_DECISION", "POLICY_USED"})
 MESSAGE_ACTIONS = frozenset({
     "CHECKPOINT", "REPORT", "STALE_REPORT", "YIELD", "DELEGATE", "BLOCKED", "HUMAN_REPLY", "RESOLVE_TASK",
-    "ITEM", "DROP", "RETRY", "WAKE", "PROGRESS",
+    "ITEM", "DROP", "RETRY", "WAKE", "PROGRESS", "FLOW", "FLOW_LOOP",
 })
 ACTIONS_BY_KIND = {MSG: MESSAGE_ACTIONS, EVENT: EVENT_ACTIONS}
 # Required fields per kind, beyond what new_record always sets (id, task, kind, action, timestamp).
@@ -97,7 +154,10 @@ REQUIRED_FIELDS = {MSG: ("author",), EVENT: ()}
 # Per-action required fields of messages beyond ``author`` (and ``summary``, SUMMARY_ACTIONS). A legacy WAKE is the
 # harness waking a task's director item (docs/design/interactive-planner.md §3.2): ``item``, ``why`` and an
 # optional ``final``.
-MESSAGE_FIELDS = {"WAKE": ("item", "why")}
+# FLOW is a compiled declarative flow (immutable); FLOW_LOOP one transition of one of its review gates.
+MESSAGE_FIELDS = {"WAKE": ("item", "why"),
+                  "FLOW": ("flow_id", "version", "spec", "root_keys"),
+                  "FLOW_LOOP": ("flow_id", "gate_key")}
 # The messages that say something carry a structured ``summary`` {"title", "points"} (work-item-forms.md §4).
 # An ITEM declares input_prompt and has no summary.
 SUMMARY_ACTIONS = frozenset({"STALE_REPORT", "REPORT", "RESOLVE_TASK", "BLOCKED", "HUMAN_REPLY", "DROP", "CHECKPOINT", "YIELD", "DELEGATE",
@@ -690,10 +750,47 @@ def expand_record(rec: Dict[str, Any], starts: Optional[Dict[str, Dict[str, Any]
     return rec
 
 
+def _iter_committed(f: IO[str], path: Path) -> Iterator[Any]:
+    """The parsed lines of a board, a batch's records only once its commit marker is read (without the
+    batch fields). A batch still open at the end of the file is skipped; BoardCorrupt when one is
+    damaged or cut anywhere else."""
+    pending: List[Dict[str, Any]] = []
+    batch: Optional[str] = None
+    damaged = 0  # line number of an unreadable line inside the open batch
+    for lineno, line in enumerate(f, 1):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            if batch is None:
+                log.warning("Skipping corrupt line %s:%d", path, lineno)
+            else:
+                damaged = damaged or lineno
+            continue
+        bid = rec.get(BATCH_ID) if isinstance(rec, dict) else None
+        if batch is None and bid is None:
+            yield rec
+            continue
+        if damaged or (batch is not None and bid != batch):
+            raise BoardCorrupt(f"{path}:{damaged or lineno}: damaged batch {batch!r}")
+        if rec.get("action") == BATCH_COMMIT:
+            if batch is None or rec.get("count") != len(pending):
+                raise BoardCorrupt(f"{path}:{lineno}: batch {bid!r} is incomplete")
+            yield from pending
+            pending, batch = [], None
+            continue
+        if rec.get(BATCH_SEQ) != len(pending):
+            raise BoardCorrupt(f"{path}:{lineno}: batch {bid!r} is out of sequence")
+        batch = bid
+        pending.append({k: v for k, v in rec.items() if k not in (BATCH_ID, BATCH_SEQ)})
+
+
 def iter_board_records(f: IO[str], path: Path) -> Iterator[Dict[str, Any]]:
-    """iter_records for a board file: every record whole (expand_record)."""
+    """iter_records for a board file: every record whole (expand_record), and only the records of
+    committed batches."""
     starts: Dict[str, Dict[str, Any]] = {}
-    for rec in iter_records(f, path):
+    for rec in _iter_committed(f, path):
         if not isinstance(rec, dict):
             yield rec
             continue

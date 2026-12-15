@@ -3,6 +3,7 @@
 Handles working memory: tasks, work items, checkpoints, and agent runs.
 """
 import fcntl
+import hashlib
 import hmac
 import json
 import logging
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import (IO, Any, Callable, ContextManager, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
                     TypedDict, Union)
 
-from . import delegation, gittree, report_commit, run_context, telemetry, transfer
+from . import delegation, flow_ir, gittree, report_commit, run_context, telemetry, transfer
 from .projects import Project, project_form_defaults
 from .runs import OUTCOMES, claim_digest, item_base_tree, pair_runs
 from .common import (
@@ -25,6 +26,7 @@ from .common import (
     EVENT,
     ITEM_UPDATED,
     MSG,
+    batch_lines,
     TASK_APPROVE_MODES,
     TASK_CREATED,
     TASK_CREATED_OPTIONAL,
@@ -428,9 +430,11 @@ class BlackboardMixin:
         write_locked(f, cls._compact(state, entry))
 
     @classmethod
-    def _commit_many(cls, f: IO[str], state: Dict[str, Any], entries: List[Dict[str, Any]]) -> None:
-        """Append several records in one locked write."""
-        write_locked_many(f, [cls._compact(state, e) for e in entries])
+    def _commit_many(cls, f: IO[str], state: Dict[str, Any], entries: List[Dict[str, Any]],
+                     batch: Optional[str] = None) -> None:
+        """Append several records in one locked write; with ``batch`` (its id), as one atomic batch."""
+        lines = [cls._compact(state, e) for e in entries]
+        write_locked_many(f, batch_lines(batch, lines) if batch else lines)
 
     @staticmethod
     def _new_task_state(rec: Dict[str, Any]) -> Dict[str, Any]:
@@ -1236,8 +1240,10 @@ class BlackboardMixin:
                         evidence = terminal[1].get("git")
                         git = evidence(self, t, claim) if evidence else None
                         effects += self._claim_finish(state, claim, "ok", {"git": git} if git else {})
+                    # a flow change is all or nothing for every reader (declarative-flows.md §3.1)
+                    atomic = any(w.get("action") in ("FLOW", "FLOW_LOOP") for w in writes)
                     with checkpoint() if checkpoint else nullcontext():
-                        self._commit_many(f, state, effects)
+                        self._commit_many(f, state, effects, writes[0]["id"] if atomic else None)
                     if claim:
                         run_context.discard(Path(f.name), claim["id"])
                     if committed is not None:
@@ -1940,6 +1946,7 @@ class BlackboardMixin:
         retest: Optional[Sequence[str]] = None,
         answer: Optional[Sequence[str]] = None,
         check: Optional[Mapping[str, Any]] = None,
+        flow: Optional[Mapping[str, Any]] = None,
     ) -> str:
         """End item ``key`` with a REPORT: its form is complete.
 
@@ -1984,7 +1991,20 @@ class BlackboardMixin:
         an ITEM_UPDATED, whose id is returned ("" when nothing changed); once settled, ``summary`` is
         replaced by the checklist's.
 
+        ``flow`` (director only, never with ``items`` or ``close``) is a declarative flow
+        (docs/design/declarative-flows.md §2): it is compiled under the board lock and the REPORT, its
+        FLOW record and the ITEMs are one atomic batch. Sending the request of a committed flow REPORT
+        again returns that REPORT's id and writes nothing.
+
         Returns the REPORT id."""
+        if flow is not None and (items is not None or close is not None):
+            raise ItemRejected("flow cannot be combined with items or close")
+        request = None
+        if flow is not None:  # the request's identity, taken before anything rewrites its parts
+            request = hashlib.sha256(json.dumps(
+                [flow, summary, form, next_, drop, retry, pins, deferred, verified, refs, answer, retest],
+                sort_keys=True, default=str).encode()).hexdigest()
+        replayed: List[str] = []
         bad_summary: Optional[str] = None
         try:
             summary = _require_summary(summary)
@@ -2041,6 +2061,21 @@ class BlackboardMixin:
                                           f"{REPORT_SUMMARY_MAX_CHARS} chars: {e}. Move long content to a form field "
                                           f"(a <NAME> section of --form -)")
             directs = bool(traits.directs)
+            if flow is not None and not directs:
+                raise ItemRejected(f"item {key!r} has role {item.role!r}: only a director may send a flow")
+            compiled = None
+            report_batch = batch
+            if flow is not None:
+                taken = items_of(t["entries"])
+                flow_id = f"f{1 + sum(r.get('action') == 'FLOW' for r in t['entries'])}"
+                compiled = flow_ir.compile_flow(
+                    flow, roles=roles, task=t, limits=limits, approve=t.get("approve") or "none",
+                    templates=resolved_templates, form_defaults=defaults, flow_id=flow_id,
+                    creator=item if item.next is not None else None)
+                clash = [it.key for it in compiled.items if it.key in taken]
+                if clash:
+                    raise ItemRejected(f"flow item(s) {', '.join(clash)} are already on the board")
+                report_batch = list(compiled.items)
             answers = self._check_answers(t, key, directs, answer)
             retests = self._check_retest(t, key, answers, retest, roles)
             has_next = next_ is not None or item.next is not None
@@ -2052,12 +2087,12 @@ class BlackboardMixin:
                     raise ItemRejected(
                         f"item {key!r} has role {item.role!r}, which does not direct: its report may not "
                         f"choose next; the route is the creator's prefilled next")
-                if drop_keys or retry_keys or closing or batch:
+                if drop_keys or retry_keys or closing or report_batch:
                     raise ItemRejected(
                         f"item {key!r} has role {item.role!r}, which does not direct: its report may not "
                         f"carry items, drop, retry or close")
             else:
-                drop_names = self._check_director_report(t, item, batch, drop_keys, retry_keys, closing, roles,
+                drop_names = self._check_director_report(t, item, report_batch, drop_keys, retry_keys, closing, roles,
                                                          answering_guides=bool(answers))
 
             if declined and item.role != HUMAN_ROLE:
@@ -2084,7 +2119,7 @@ class BlackboardMixin:
             passed = worker and not queued and not followup and cur.get("next_chosen")  # routed already
             if enveloped:
                 formd, nxt, activates, route_problems = self._check_envelope(
-                    t, item, batch, form, next_, summary, resolved_templates, declined=declined,
+                    t, item, report_batch, form, next_, summary, resolved_templates, declined=declined,
                     route=not (queued or followup or passed),
                     file_exists=self._ref_file_exists,
                     form_defaults=defaults, summary_errors=summary_errors)
@@ -2134,8 +2169,10 @@ class BlackboardMixin:
                 nxt = _as_next(cur.get("next_chosen"))
             if returns is not None:
                 fields["returns"] = dict(returns)
-            if batch:
-                fields["items"] = [it.key for it in batch]
+            if report_batch:
+                fields["items"] = [it.key for it in report_batch]
+            if compiled:
+                fields["flow_id"], fields["request"] = compiled.flow_id, request
             if drop_keys:
                 fields["drop"] = drop_keys
             if retry_keys:
@@ -2187,6 +2224,14 @@ class BlackboardMixin:
             if writer and tree:
                 checkpoint = report_commit.publish(writer, report, tree)
             writes = [report]
+            if compiled:
+                writes.append(self._put(
+                    state, task, "FLOW", author=author, source=key, flow_id=compiled.flow_id,
+                    version=flow_ir.FLOW_VERSION, spec=flow, root_keys=list(compiled.root_keys),
+                    bindings=compiled.bindings, review_gates=compiled.review_gates))
+                # already validated and approval-mounted by the compiler
+                writes += [self._put_item(state, task, replace(it, by=key, under=report["id"]), author)
+                           for it in compiled.items]
             for helper, parent, name in retests:
                 rounds = int(folded(t)[helper].get("rounds") or 1) + 1  # a settled delegate has run once
                 entry = self._put(state, task, DELEGATE, author=DEFAULT_HARNESS_AUTHOR, item=helper,
@@ -2254,10 +2299,23 @@ class BlackboardMixin:
                 writes.append(res)
             return writes
 
+        def fresh(t: Dict[str, Any]) -> bool:
+            """False when this flow request is already committed: its response was lost."""
+            last = next((r for r in reversed(t["entries"])
+                         if r.get("action") == REPORT and r.get("item") == key), None)
+            if not last or not last.get("flow_id") or item_state(t, key) != "done":
+                return True  # not reported by a flow, or reopened since: a new turn
+            if last.get("request") != request:
+                raise ItemRejected(f"item {key!r} is already done: its committed flow report "
+                                   f"{last['id']} has different content")
+            replayed.append(last["id"])
+            return False
+
         try:
             written = self._write_items(task, build, committed=spilled.clear, checkpoint=lambda: checkpoint,
+                                        validate=fresh if flow is not None else None,
                                         terminal=(key, agent_run))
-            eid = written[0]["id"] if written else ""
+            eid = written[0]["id"] if written else next(iter(replayed), "")
         except BaseException:
             self._remove_refs(spilled)
             raise

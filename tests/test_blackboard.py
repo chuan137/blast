@@ -14,6 +14,7 @@ from blast.core import (
     entry_text,
     headline,
 )
+from blast.core.common import batch_lines, iter_board_records, write_locked, write_locked_many
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state, items_of
 from blast.core.settings import read_settings
 from blast.dashboard import replay_blackboard
@@ -1469,3 +1470,23 @@ def test_resolve_task_keeps_a_container_with_a_blocked_step(engine):
     engine.resolve_task(tid, "Done.", outcome="RESOLVED")
     t = engine.get_blackboard_state(tid)
     assert item_state(t, "srt") != "dropped" and item_state(t, "b") == "blocked"
+
+
+def test_the_next_append_cuts_off_an_uncommitted_batch(tmp_path):
+    """Any later writer, not only a flow one, removes a batch a crash left open before it appends."""
+    path = tmp_path / "board.jsonl"
+    batch = [json.dumps(e) + "\n" for e in batch_lines("b1", [{"n": 1}, {"n": 2}])]
+    for tail in (batch[0], batch[0] + batch[1], batch[0] + batch[1][:4], "".join(batch[:2]) + batch[2][:9]):
+        path.write_text('{"n": 0}\n' + tail, encoding="utf-8")
+        with open(path, "a+", encoding="utf-8") as f:
+            write_locked(f, {"n": 3})
+        assert path.read_text(encoding="utf-8") == '{"n": 0}\n{"n": 3}\n', tail
+
+
+def test_a_committed_batch_is_read_without_its_framing_and_kept_by_later_appends(tmp_path):
+    path = tmp_path / "board.jsonl"
+    with open(path, "a+", encoding="utf-8") as f:
+        write_locked_many(f, batch_lines("b1", [{"n": 1}, {"n": 2}]))
+        write_locked(f, {"n": 3})
+        f.seek(0)
+        assert list(iter_board_records(f, path)) == [{"n": 1}, {"n": 2}, {"n": 3}]
