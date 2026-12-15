@@ -1340,19 +1340,24 @@ class BlackboardMixin:
             total = gits.get(key) or {}
             cumulative = read(total.get("diff_ref"))
             patches = [read(g.get("turn_diff_ref")) for g in turns]
-            if all(patches):
-                text = "".join(p if p.endswith("\n") else p + "\n" for p in patches)
-                lines = text.splitlines()
-                files = list(dict.fromkeys(patch_path(p) for p in diff_patches(text)))
-                added = sum(x.startswith("+") and not x.startswith("+++ ") for x in lines)
-                deleted = sum(x.startswith("-") and not x.startswith("--- ") for x in lines)
+            parts = [
+                patch.rstrip("\n") + "\n" if patch else
+                f"# MISSING EVIDENCE: {key} changing turn {i} since the last review has no readable patch.\n"
+                for i, patch in enumerate(patches, 1)
+            ]
+            text = "".join(parts)
+            lines = text.splitlines()
+            files = list(dict.fromkeys(patch_path(p) for p in diff_patches(text)))
+            added = sum(x.startswith("+") and not x.startswith("+++ ") for x in lines)
+            deleted = sum(x.startswith("-") and not x.startswith("--- ") for x in lines)
+            if not all(patches):
+                text += "# Cumulative diff for reference only (may include reviewed changes):\n" + cumulative
+                if not any(patches):
+                    files, added, deleted = total.get("files") or [], total.get("added", 0), total.get("deleted", 0)
+            elif not total.get("files") or diff_patches(cumulative):
                 gone = withdrawn_paths(cumulative, text)
                 if gone:
                     text = f"# Withdrawn since the last review (no longer changed by {key}): {', '.join(gone)}\n{text}"
-            else:
-                files, added, deleted = total.get("files") or [], total.get("added", 0), total.get("deleted", 0)
-                text = (f"# MISSING EVIDENCE: no per-turn patch of {key} since the last review. The cumulative diff "
-                        f"below is for reference only: it holds changes already reviewed.\n{cumulative}")
             ref = f"refs/{task}/{key.replace('/', '_')}.since-{versions[key]}.diff"
             path = self.resolve_ref_path(ref)
             path.parent.mkdir(parents=True, exist_ok=True)

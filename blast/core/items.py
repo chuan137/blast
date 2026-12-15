@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field, replace
-from collections import Counter
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from .common import (
@@ -963,7 +962,7 @@ def _changed_runs(entries: Entries) -> List[Tuple[str, str, Mapping[str, Any]]]:
     runs = sorted((r for r in pair_runs(list(entries)) if r["finished"]), key=lambda r: r["finish_idx"])
     return [(r["started"].get("item"), r["finished"]["id"], git) for r in runs
             if (git := (r["finished"].get("data") or {}).get("git") or {}).get("turn_files") != 0
-            and (git.get("diff_ref") or git.get("turn_diff_ref"))]
+            and (git.get("diff_ref") or git.get("turn_diff_ref") or git.get("turn_files"))]
 
 
 def diff_versions(entries: Entries) -> Dict[str, str]:
@@ -971,9 +970,11 @@ def diff_versions(entries: Entries) -> Dict[str, str]:
     return {item: run for item, run, _ in _changed_runs(entries)}
 
 
-def turns_after(entries: Entries, key: str, run: str) -> List[Mapping[str, Any]]:
+def turns_after(entries: Entries, key: str, run: Optional[str]) -> List[Mapping[str, Any]]:
     """The git records of item ``key``'s changing runs after finished run ``run``, in turn order."""
     mine = [(rid, git) for item, rid, git in _changed_runs(entries) if item == key]
+    if run is None:  # no changing turn at the last verdict
+        return [git for _, git in mine]
     at = next((i for i, (rid, _) in enumerate(mine) if rid == run), None)
     return [] if at is None else [git for _, git in mine[at + 1:]]
 
@@ -989,20 +990,10 @@ def patch_path(patch: str) -> str:
 
 
 def withdrawn_paths(cumulative: str, turns: str) -> List[str]:
-    """The files of the ``turns`` patches the item no longer changes: absent from its ``cumulative`` diff,
-    or there as several turns' patches whose added and removed lines cancel out. Blobs cannot tell: the
-    file may also hold another item's edits."""
-    seen: Dict[str, List[str]] = {}
-    for p in diff_patches(cumulative):
-        seen.setdefault(patch_path(p), []).append(p)
-
-    def cancels(patches: Sequence[str]) -> bool:
-        lines = [x for p in patches for x in p.splitlines() if not x.startswith(("+++ ", "--- "))]
-        added, removed = (Counter(x[1:] for x in lines if x.startswith(sign)) for sign in "+-")
-        return len(patches) > 1 and bool(added) and added == removed
-
-    return [k for k in dict.fromkeys(patch_path(p) for p in diff_patches(turns))
-            if k not in seen or cancels(seen[k])]
+    """Only absence from a complete cumulative diff proves withdrawal. Equal line counts
+    also occur for reorders, and non-contiguous patches may include intervening edits."""
+    seen = {patch_path(p) for p in diff_patches(cumulative)}
+    return [k for k in dict.fromkeys(patch_path(p) for p in diff_patches(turns)) if k not in seen]
 
 
 def gate_drop(task: Mapping[str, Any], keys: Sequence[str]) -> List[str]:
@@ -1191,7 +1182,7 @@ def _gate_next(task: Mapping[str, Any], gate: Mapping[str, Any], items: Mapping[
             verdict = str(form.get("verdict") or "").lower()
             rounds += 1  # every valid verdict counts; a BLOCKED or stale review is none
             versions = diff_versions(entries)
-            baseline = {t: {"run": versions[t]} for t in eff if t in versions}
+            baseline = {t: {"run": versions.get(t)} for t in eff}
 
             def judged(action: FlowAction) -> FlowAction:
                 return (action[0], {**action[1], "baseline": baseline})
@@ -1235,7 +1226,9 @@ def _gate_next(task: Mapping[str, Any], gate: Mapping[str, Any], items: Mapping[
     if any(not g.get("diff_ref") or not readable(g["diff_ref"]) for g in changed):
         return stop("human" if rs == "finish" else "planner", last, fix)
     cards = project(task, items)
-    if not changed and not any(cards[t]["open"] for t in eff):
+    versions = diff_versions(entries) if gate["baseline"] else {}
+    new_turn = any(t in versions and versions[t] != gate["baseline"].get(t, {}).get("run") for t in eff)
+    if not changed and not new_turn and not any(cards[t]["open"] for t in eff):
         changes = {card: {"review_state": None, "block": None}}
         if single and DONE in gate["exits"]:
             changes[card]["next_chosen"] = [DONE]
