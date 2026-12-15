@@ -40,7 +40,7 @@ def _dispatch(engine, task, run_id, request):
         raise ValueError("wrong gateway target")
     allowed = start.get("sandbox_policy", {}).get("board_ops")
     if op == "hook_stop" and set(request) == set(identity) | {"token", "op"}:
-        from ..harness.hooks import item_owed
+        from .stop import item_owed
         if not isinstance(allowed, list) or "report" not in allowed:
             return None
         fleet = engine.fleet()
