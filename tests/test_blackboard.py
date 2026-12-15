@@ -1419,3 +1419,53 @@ def test_pausing_a_task_does_not_hide_accepted_instructions_from_a_closing_run(e
     assert item_state(engine.get_blackboard_state(tid), "planner@2") == "waiting"
     engine.set_task_settings(tid, {"run": "running"})
     assert item_state(engine.get_blackboard_state(tid), "planner@2") == "ready"
+
+
+# -- Phase 0: a closing write leaves no empty container behind (declarative-flows-plan.md Phase 0) --
+
+def _shell_task(engine, *, open_child=False, nested=False):
+    """A task whose role-less container ``srt`` holds one finished step ``a`` (and an open step ``b``
+    when ``open_child``); ``nested`` puts ``srt`` inside a container ``outer``."""
+    tid = _items_task(engine)
+    items = [_it("outer", role=None), _it("srt", role=None, parent="outer")] if nested else [_it("srt", role=None)]
+    items.append(_it("a", parent="srt"))
+    if open_child:
+        items.append(_it("b", parent="srt"))
+    engine.add_items(tid, items, roles=ITEM_ROLES, author="human")
+    _report(engine, tid, "a")
+    return tid
+
+
+@pytest.mark.parametrize("outcome", ["RESOLVED", "ABANDONED", "BUDGET_LIMITED"])
+def test_resolve_task_drops_the_empty_container_for_every_outcome(engine, outcome):
+    tid = _shell_task(engine, nested=True)
+    engine.resolve_task(tid, "Done.", outcome=outcome)
+    t = engine.get_blackboard_state(tid)
+    assert t["outcome"] == outcome
+    assert item_state(t, "srt") == "dropped" and item_state(t, "outer") == "dropped"  # leaf first, then root
+
+
+def test_resolve_task_keeps_a_container_with_an_open_step(engine):
+    tid = _shell_task(engine, open_child=True)
+    engine.resolve_task(tid, "Done.", outcome="ABANDONED")
+    t = engine.get_blackboard_state(tid)
+    assert item_state(t, "srt") != "dropped" and item_state(t, "b") != "dropped"
+
+
+@pytest.mark.parametrize("outcome, final", [("RESOLVED", False), ("ABANDONED", False), ("BUDGET_LIMITED", True)])
+def test_director_close_drops_the_empty_container_for_every_outcome(engine, outcome, final):
+    tid, p = _with_planner(engine, final=final)
+    engine.add_items(tid, [_it("srt", role=None), _it("a", parent="srt")], roles=ITEM_ROLES)
+    _report(engine, tid, "a")
+    _report(engine, tid, p, "Closing.", close=outcome)
+    t = engine.get_blackboard_state(tid)
+    assert t["outcome"] == outcome
+    assert item_state(t, "srt") == "dropped"
+
+
+def test_resolve_task_keeps_a_container_with_a_blocked_step(engine):
+    tid = _shell_task(engine, open_child=True)
+    engine.block_item(tid, "b", "x")
+    engine.resolve_task(tid, "Done.", outcome="RESOLVED")
+    t = engine.get_blackboard_state(tid)
+    assert item_state(t, "srt") != "dropped" and item_state(t, "b") == "blocked"
