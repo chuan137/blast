@@ -14,14 +14,14 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from .common import legacy_item_prompt
-from .forms import ROLE, default_template_for
+from .forms import ROLE, FormSpec, default_template_for
 from .items import (DEFAULT_LIMITS, HUMAN_ROLE, Item, ItemLimits, ItemRejected, bind_form, item_schema,
                     next_targets, validate_add, _spec)
 
 DONE = "done"
 FLOW_VERSION = 1
 REVIEWER_ROLE = "reviewer"
-ON_FAIL = ("route_or_last", "planner", "human")
+ON_FAIL = ("route_or_last", "last", "planner")
 DEFAULT_MAX_ROUNDS = 2
 STEP_FIELDS = frozenset({"type", "key", "role", "input_prompt", "model", "max_attempts", "refs", "template",
                          "template_diff", "input_form", "output_form", "group", "goal", "constraints"})
@@ -67,6 +67,12 @@ def compile_flow(spec: Any, *, roles: Mapping[str, Any], task: Optional[Mapping[
     if approve not in ("none", "writes", "all"):
         raise ItemRejected(f"approve must be 'none', 'writes' or 'all', got {approve!r}")
     return _Compiler(flow_id, approve).run(spec, roles, task, limits, templates, form_defaults, creator)
+
+
+def approval_form(key: str) -> Dict[str, Any]:
+    """The output form of the ``human`` item that approves ``key``."""
+    return FormSpec.custom_wire([{"name": "approved", "type": "choice", "label": f"Run {key}?",
+                                  "options": ["yes", "no"], "required": True, "fill": "output", "core": True}])
 
 
 def _reject(msg: str) -> ItemRejected:
@@ -243,7 +249,8 @@ class _Compiler:
         if role != HUMAN_ROLE and (self.approve == "all" or (
                 self.approve == "writes" and getattr(self.roles.get(role), "writes", False))):
             ak = f"approve-{key}"
-            self.add(ak, HUMAN_ROLE, f"Approve {key}", parent, {"yes": key, "no": None})
+            self.add(ak, HUMAN_ROLE, f"Approve {key}", parent, {"yes": key, "no": None},
+                     output_form=approval_form(key))
             return _Frag([ak], [[_Port("item", key)]], [key])
         return _Frag([key], [[_Port("item", key)]], [key])
 
@@ -357,7 +364,7 @@ class _Compiler:
         frag = scratch.node(work, None, True)
         if not frag.steps:
             raise _reject(f"review {gkey_given!r} has no step to review")
-        single = work.get("type") == "step"
+        single = len(frag.steps) == 1
         card_key = frag.steps[0] if single else (gkey_given or f"{frag.steps[0]}-group")
         gate_key = gkey_given or card_key
         if gate_key in self.gates:

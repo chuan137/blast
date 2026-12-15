@@ -116,6 +116,12 @@ from .items import (
     stored_state,
     unpatched,
     validate_add,
+    GATE_ENDED,
+    flow_controlled,
+    flow_gates,
+    flow_next,
+    gate_drop,
+    gate_of,
 )
 from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
@@ -299,9 +305,7 @@ def mount_approval(it: Item) -> List[Item]:
     ask = Item(key=f"approve-{it.key}", input_prompt=f"Approve {it.key}: {it.title}", role=HUMAN_ROLE,
                after=it.after, parent=it.parent, by=it.by, under=it.under, group=it.group,
                next={"yes": it.key, "no": None},
-               output_form=FormSpec.custom_wire([
-                   {"name": "approved", "type": "choice", "label": f"Run {it.key}?", "options": ["yes", "no"],
-                    "required": True, "fill": "output", "core": True}]))
+               output_form=flow_ir.approval_form(it.key))
     return [replace(it, staged=True), ask]
 
 
@@ -1241,7 +1245,7 @@ class BlackboardMixin:
                         git = evidence(self, t, claim) if evidence else None
                         effects += self._claim_finish(state, claim, "ok", {"git": git} if git else {})
                     # a flow change is all or nothing for every reader (declarative-flows.md §3.1)
-                    atomic = any(w.get("action") in ("FLOW", "FLOW_LOOP") for w in writes)
+                    atomic = any(w.get("action") in ("FLOW", "FLOW_LOOP") for w in effects)
                     with checkpoint() if checkpoint else nullcontext():
                         self._commit_many(f, state, effects, writes[0]["id"] if atomic else None)
                     if claim:
@@ -1265,7 +1269,31 @@ class BlackboardMixin:
         out += self._drop_unreachable(state, task, writes)
         if any(w.get("action") == "RESOLVE_TASK" for w in writes):
             out += self._drop_empty_containers(state, task)
+        out += self._flow(state, task)
         return out + self._delegate(state, task, writes)
+
+    def _flow(self, state: Dict[str, Any], task: str) -> List[Dict[str, Any]]:
+        """Advance the task's declarative flows to their fixed point after a write: the FLOW_LOOP and
+        DROP records ``items.flow_next`` asks for, each with its patches."""
+        t = state["tasks"][task]
+        if t["run"] == RUN_CLOSED or not any(r.get("action") == "FLOW" for r in t["entries"]):
+            return []
+        d_roles = self._director_roles()
+        out: List[Dict[str, Any]] = []
+        for _ in range(1000):
+            actions = flow_next(t, self._ref_file_exists)
+            if not actions:
+                return out
+            for kind, payload in actions:
+                if kind == "loop":
+                    entry = self._put(state, task, "FLOW_LOOP", author=DEFAULT_HARNESS_AUTHOR,
+                                      **payload)
+                else:
+                    keys, reason = payload
+                    entry = self._put(state, task, DROP, author=DEFAULT_HARNESS_AUTHOR, keys=list(keys),
+                                      summary=summary_of(reason))
+                out += [entry] + self._set_item(state, task, entry, director_roles=d_roles)
+        raise RuntimeError(f"task {task!r}: its flow does not settle")
 
     @classmethod
     def _drop_empty_containers(cls, state: Dict[str, Any], task: str) -> List[Dict[str, Any]]:
@@ -1310,7 +1338,7 @@ class BlackboardMixin:
         t = state["tasks"][task]
         if t["run"] == RUN_CLOSED or any(w.get("action") == "RESOLVE_TASK" for w in writes):
             return []
-        left = unreachable_staged(fold(t["entries"] + t["patches"]))
+        left = unreachable_staged(fold(t["entries"] + t["patches"]), flow_controlled(t["entries"]))
         if not left:
             return []
         drop = cls._put(state, task, DROP, author=DEFAULT_HARNESS_AUTHOR, keys=left,
@@ -1364,6 +1392,15 @@ class BlackboardMixin:
             put(self._put(state, task, DELEGATE, author=DEFAULT_HARNESS_AUTHOR, item=key,
                           delegated_for={"item": served, "field": name}, rounds=rounds, handoff=handoff,
                           summary=summary_of(f"delegate {name} of {served} to {key}")))
+        return out
+
+    def _after_run(self, state: Dict[str, Any], task: str) -> List[Dict[str, Any]]:
+        """What a finished run unblocks in the flows: a gate waits until its targets stop running."""
+        out = self._flow(state, task)
+        if out:
+            def put(entry: Dict[str, Any]) -> None:
+                out.extend([entry] + self._set_item(state, task, entry, director_roles=self._director_roles()))
+            self._delegate_before(state, task, put, self._director_roles())
         return out
 
     def _delegate_before(self, state: Dict[str, Any], task: str, put: Callable[[Dict[str, Any]], None],
@@ -1500,14 +1537,17 @@ class BlackboardMixin:
     @classmethod
     def _commit_run(cls, f: IO[str], state: Dict[str, Any], task: str, entry: Dict[str, Any],
                     started: Optional[Dict[str, Any]] = None,
-                    director_roles: Iterable[str] = DIRECTOR_ROLES) -> None:
+                    director_roles: Iterable[str] = DIRECTOR_ROLES,
+                    after: Optional[Callable[[], List[Dict[str, Any]]]] = None) -> None:
         """Append a run event and, for a run of an item, the item state it changes, in one write.
         A run event is applied from any state (``guard=False``): ``start_run`` and ``finish_run``
         check nothing (docs/design/item-state.md, Transitions)."""
         cls._apply(state, entry)
         patches = cls._set_item(state, task, entry, started, guard=False, director_roles=director_roles)
-        if patches:
-            cls._commit_many(f, state, [entry] + patches)
+        more = after() if after else []
+        if patches or more:
+            batch = entry["id"] if any(r.get("action") == "FLOW_LOOP" for r in more) else None
+            cls._commit_many(f, state, [entry] + patches + more, batch)
         else:
             cls._commit(f, state, entry)
         if entry["action"] == AGENT_STARTED:
@@ -1589,7 +1629,7 @@ class BlackboardMixin:
                 # on its own would write nothing silently: refuse it here (a reader, not a guard)
                 if item_state(t, self._item_of(t, k).key) == "done":
                     raise ItemRejected(f"item {k!r} is done and cannot be dropped")
-            names = self._drop_set(t, keys)
+            names = self._drop_set(t, gate_drop(t, keys))
             if not names:
                 return []
             return [self._put(state, task, DROP, author=author, keys=names, summary=reason)]
@@ -1755,6 +1795,12 @@ class BlackboardMixin:
             start = state["entries"].get(item["run"]) or {}
             if "ruling_id" in start and start["ruling_id"] != transfer.project(task)[item["key"]]["ruling_id"]:
                 return {"started": start["id"], "ruling_id": start["ruling_id"]}
+        gate = next((g for g in flow_gates(task["entries"]) if g["reviewer"] == item.get("key")), None)
+        if gate and item.get("run"):
+            start = state["entries"].get(item["run"]) or {}
+            ruling = transfer.project(task)[item["key"]]["ruling_id"]
+            if "gate_rounds" in start and (start["gate_rounds"], start.get("ruling_id")) != (gate["rounds"], ruling):
+                return {"started": start["id"], "ruling_id": start.get("ruling_id")}
         return None
 
     def block_item(
@@ -2076,6 +2122,14 @@ class BlackboardMixin:
                 if clash:
                     raise ItemRejected(f"flow item(s) {', '.join(clash)} are already on the board")
                 report_batch = list(compiled.items)
+            gate = next((g for g in flow_gates(t["entries"]) if g["reviewer"] == key), None)
+            listed = (form or {}).get("fix_targets")
+            if gate and listed is not None:
+                allowed = [k for k in gate["targets"] if stored_state(folded(t)[k]) != DROPPED]
+                if (not isinstance(listed, list) or not listed or len(set(map(str, listed))) != len(listed)
+                        or not all(k in allowed for k in listed)):
+                    raise ItemRejected(f"item {key!r}: fix_targets must be a non-empty list, without duplicates, "
+                                       f"of {', '.join(allowed)}; got {listed!r}")
             answers = self._check_answers(t, key, directs, answer)
             retests = self._check_retest(t, key, answers, retest, roles)
             has_next = next_ is not None or item.next is not None
@@ -2214,7 +2268,19 @@ class BlackboardMixin:
                     fields["verdict"] = verdict
                 if settle:
                     fields["settle"] = settle
-            if verified:
+            if gate and formd:
+                verdict = str(formd.get("verdict") or "").lower()
+                fields["verdict"] = verdict
+                fields["findings_for"] = list(formd.get("fix_targets") or gate["targets"]) \
+                    if verdict == "fail" else list(gate["targets"])
+            if verified and gate:
+                opened = {d: {r["id"] for r in transfer.project(t)[d]["open"] if r["item"] == key}
+                          for d in gate["targets"]}
+                if not set(verified) <= set().union(*opened.values()):
+                    raise ItemRejected("verified must reference open findings of this gate")
+                fields["dispositions"] = {d: dict.fromkeys([v for v in verified if v in ids], "verified")
+                                          for d, ids in opened.items() if ids.intersection(verified)}
+            elif verified:
                 prior = {r["id"] for r in transfer.project(t)[key]["open"] if r["item"] == key}
                 if not fields.get("verdict") or not set(verified) <= prior:
                     raise ItemRejected("verified must reference open findings of this delegate")
@@ -2254,8 +2320,17 @@ class BlackboardMixin:
                 reason = summary_of(f"dropped by the report of {key}")
                 writes.append(self._put(state, task, DROP, author=author, keys=drop_names,
                                         summary=reason))
-            for k in retry_keys:
+            stopped = [g for g in flow_gates(t["entries"])
+                       if g["stage"] == "stopped" and g["review_state"] == "planner"]
+            retries: Dict[str, List[str]] = {}
+            for k in retry_keys:  # several targets of one stopped gate are one RETRY of its card
+                g = gate_of(stopped, k)
+                targets = retries.setdefault(g["card"] if g else k, [])
+                if g and k in g["targets"]:
+                    targets.append(k)
+            for k, targets in retries.items():
                 writes.append(self._put(state, task, RETRY, author=author, item=k, summary=summary_of(f"retry {k}"),
+                                        **({"targets": targets} if targets else {}),
                                         **({"pins": self._pins(task, pins)} if pins else {})))
             if batch:
                 mode = t.get("approve") or "none"
@@ -2691,9 +2766,14 @@ class BlackboardMixin:
                                    f"{it.role!r}; the task handler adds the next director when the task is idle")
         status = items_board(t, director_roles=directors_of(t, item.role))
         states = {k: status.state(k) for k in status.items}
+        gates = [g for g in flow_gates(t["entries"]) if g["stage"] not in GATE_ENDED]
         for k in retry:
             if k not in states:
                 raise ItemRejected(f"retry: task has no item {k!r}")
+            gate = gate_of([g for g in gates if g["review_state"] == "planner" and g["stage"] == "stopped"], k)
+            if gate and k in gate["targets"] and states[k] != "blocked":
+                BlackboardMixin._check_review_retry(status.items, gate["card"])
+                continue
             if states[k] != "blocked":
                 raise ItemRejected(f"retry: item {k!r} is {states[k]}, not blocked")
             BlackboardMixin._check_review_retry(status.items, k)
@@ -2704,6 +2784,7 @@ class BlackboardMixin:
                 raise ItemRejected(f"drop: item {k!r} is done and cannot be dropped")
             if k == key:
                 raise ItemRejected(f"drop: item {k!r} is the item reporting")
+        drop = gate_drop(t, drop) if drop else drop
         both = [k for k in retry if k in drop]
         if both:
             raise ItemRejected(f"item(s) {', '.join(both)} both retried and dropped")
@@ -2711,8 +2792,9 @@ class BlackboardMixin:
         awaiting = [k for k, s in states.items() if s == "blocked" and status.items[k].get("review_state")]
         protected = {k for k, it in status.items.items() if
                      (it.get("delegated_for") or {}).get("item") in awaiting}
+        members = {k for g in gates for k in (g["card"], *g["targets"], g["reviewer"])}
         blocked = [k for k, s in states.items() if s == "blocked" and k != key and k not in retry
-                   and k not in awaiting and k not in protected]
+                   and k not in awaiting and k not in protected and (k not in members or k in drop)]
         names = BlackboardMixin._drop_set(t, blocked + drop)
         if protected.intersection(names):
             raise ItemRejected("cannot waive a blocked final review")
@@ -2840,6 +2922,9 @@ class BlackboardMixin:
                     run_fields["item"] = item
                     if (card := transfer.project(t).get(item)) is not None:
                         run_fields["ruling_id"] = card["ruling_id"]
+                    for gate in flow_gates(t["entries"]):
+                        if gate["reviewer"] == item:
+                            run_fields["gate_rounds"] = gate["rounds"]
                     cur = folded(t).get(item) or {}
                     resumes = {f: cur[f] for f in ("yielding", "delegating", "handoff") if cur.get(f)}
                     if resumes and "resumes" not in run_fields:
@@ -2903,6 +2988,9 @@ class BlackboardMixin:
                     run_fields["item"] = item
                     if (card := transfer.project(t).get(item)) is not None:
                         run_fields["ruling_id"] = card["ruling_id"]
+                    for gate in flow_gates(t["entries"]):
+                        if gate["reviewer"] == item:
+                            run_fields["gate_rounds"] = gate["rounds"]
                 run_fields["timestamp"] = now
                 entry = self._event(state, task, AGENT_STARTED, **run_fields)
                 self._commit_run(f, state, task, entry, director_roles=self._director_roles())
@@ -2962,7 +3050,8 @@ class BlackboardMixin:
                 if data:
                     fields["data"] = data
                 entry = self._event(state, task, AGENT_FINISHED, **fields)
-                self._commit_run(f, state, task, entry, s, director_roles=self._director_roles())
+                self._commit_run(f, state, task, entry, s, director_roles=self._director_roles(),
+                                 after=lambda: self._after_run(state, task))
                 return entry["id"]
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
