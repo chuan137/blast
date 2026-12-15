@@ -73,6 +73,7 @@ class _ItemFields:
     input_form: Optional[Dict[str, Any]] = None
     output_form: Optional[Dict[str, Any]] = None
     staged: bool = False
+    flow_id: Optional[str] = None
     refs: Tuple[Dict[str, str], ...] = field(default=(), compare=False)
     why: Optional[Dict[str, Any]] = field(default=None, compare=False)
 
@@ -121,7 +122,7 @@ class Item(_ItemFields):
             final=bool(rec.get("final")), group=rec.get("group"), by=rec.get("by") or None,
             under=rec.get("under") or None, parent=rec.get("parent") or None, next=rec.get("next"),
             template=rec.get("template") or None, template_diff=rec.get("template_diff") or None,
-            form=rec.get("form") or None, staged=bool(rec.get("staged")), goal=rec.get("goal") or "",
+            form=rec.get("form") or None, staged=bool(rec.get("staged")), flow_id=rec.get("flow_id") or None, goal=rec.get("goal") or "",
             constraints=tuple(rec.get("constraints") or ()), refs=tuple(dict(r) for r in rec.get("refs") or ()),
             why=dict(rec["why"]) if rec.get("why") else None,
         )
@@ -141,6 +142,8 @@ class Item(_ItemFields):
                 out[name] = val
         if self.staged:
             out["staged"] = True
+        if self.flow_id:
+            out["flow_id"] = self.flow_id
         return out
 
     to_state = to_fields
