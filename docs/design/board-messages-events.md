@@ -116,7 +116,7 @@ nothing. A list that grants any other `Bash` command keeps the shell and its rul
 | Scoped tool | Policy field | Limit |
 | --- | --- | --- |
 | `read`, `search`, `glob` | `workspace_read` | paths resolve inside the repository, links included; `search` is a Python regex with result and size caps |
-| `git` | `code_tool` | the `blast code` allow list (`log`, `show`, `blame`, `diff`, `grep`); `diff` paths stay inside the repository |
+| `git` | `code_tool` | the `blast code` allow list (`log`, `show`, `blame`, `diff`, `grep`); `diff` paths stay inside the repository; `--format`/`--pretty` take a built-in name or a string without `%G` placeholders, so no signature verifier runs |
 | `board` | `board_ops` | listed verbs and arguments; no `@file` |
 | `mem` | `memory_ops` | `mem query` |
 
