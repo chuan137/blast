@@ -168,11 +168,11 @@ def test_open_question_keeps_its_parent_while_the_next_director_turn_runs():
       const rows = Object.fromEntries(L.compactTimeline(task).map(r => [r.key, r]));
       return [s.past.map(b => b.it.key), s.future.map(b => b.it.key),
         rows.question.parent, rows.question.st, rows['chair@2'].st, rows['chair@3'].meta,
-        L.branchRoot(task, 'question'), L.branchRoot(task, 'guide')];
+        L.branchRoot(task, 'question'), L.branchRoot(task, 'guide'), s.byKey['chair@1'].questions[0].it.key];
     })()""")
     assert result[0] == ["chair@1", "chair@2", "chair@3"]
-    assert sorted(result[1]) == ["question", "work"]
-    assert result[2:] == ["chair@1", "you", "running", "queued", "question", "work"]
+    assert result[1] == ["work"]
+    assert result[2:] == ["chair@1", "you", "running", "queued", "chair@1", "work", "question"]
 
 
 def test_each_director_turn_draws_its_own_item_card():

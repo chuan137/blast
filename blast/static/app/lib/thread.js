@@ -6,7 +6,7 @@
 import { itemHeadline, itemIO } from './item-io.js';
 import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, displayItemState, runModelName, itemActions, planCost,
   isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder, personDrop,
-  branchRoot, descendantsOf, reviewSteps } from './board.js';
+  branchRoot, questionDirector, decisionBranch, descendantsOf, reviewSteps } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
 import { formShowVal, fieldRows, reportFieldRows, isSummarized, resultRows, rowTone } from './fields.js';
@@ -372,14 +372,15 @@ const END = Number.MAX_SAFE_INTEGER;
 //   question  thread (the human item's itemThread), discussed
 //   record    e       event  b       exhausted  e       status (a step with nothing to show yet)
 //   routing   e (director decision projected here, never a new child item)
-// A yield turn without a report has no card: the items it yielded are its content. A director's thread holds
-// only its own records. `threads` caches itemThread results across calls.
+// A yield turn without a report has no card: the items it yielded are its content. A director includes
+// its questions but no dispatched work. `threads` caches itemThread results across calls.
 export function branchThread(task, root, threads) {
   const cache = threads || {};
   const threadOf = function(k) { return cache[k] || (cache[k] = itemThread(task, k)); };
   const rootItem = itemByKey(task, root);
   const director = !!rootItem && isDirectorItem(rootItem, task);
-  const under = director ? [] : descendantsOf(task, root).filter(function(d) {
+  const under = director ? itemsOf(task).filter(it => questionDirector(task, it) === rootItem && inThreadItem(task, it))
+    : descendantsOf(task, root).filter(function(d) {
     // a director below the root keeps its own children
     for (let p = itemByKey(task, d.parent), n = 0; p && p.key !== root && n < 50; p = itemByKey(task, p.parent), n++) {
       if (isDirectorItem(p, task)) return false;
@@ -470,6 +471,7 @@ export function branchThread(task, root, threads) {
         const e = reports.get(item.key);
         if (!e || items.some(it => it.key === item.key)) continue;
         cards.push({ id: item.key + ':routing', itemKey: item.key, item, kind: 'routing', e,
+          full: decisionBranch(task, item, e) === root,
           seq: e.seq ?? END, ts: e.timestamp || 0, rank: 0, counted: true });
       }
     }

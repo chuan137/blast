@@ -345,8 +345,6 @@ function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, o
   const tone = STATE_TONE[st] || '';
   const inp = itemIO(item);
   const message = item.why?.kind === 'message';
-  const questions = !item.parent && isDirector(item.role, task)
-    ? itemsOf(task).filter(it => it.parent === item.key && it.role === 'human') : [];
   const card = thread.card || {};
   const asker = human ? askerOf(task, item) : null;
   const by = root ? '' : item.role;
@@ -377,9 +375,6 @@ function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, o
       diff=${diff && html`<${DiffPill} diff=${diff} onOpen=${ctx.openDiff} />`} />`,
     body: html`<${InputPrompt} body=${prompt.body} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
       <${InputForm} io=${inp} message=${message} ctx=${ctx} />
-      ${questions.map(q => html`<div key=${q.key} class="msg-muted">
-        <a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(q.key)}>${itemHeadline(q)}</a> · ${q.output?.title || q.result || (q.waits_for === 'answer' ? 'Waiting for your answer' : q.state)}
-      </div>`)}
       ${take?.bodyHtml ? html`<div class=${cx('msg-out', 'is-thread', st === 'done' && 'is-done')}>
         <div class="msg-text is-full" dangerouslySetInnerHTML=${raw(take.bodyHtml)}></div></div>` : null}
       ${!root && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
@@ -416,6 +411,7 @@ function BranchCard({ task, card, roleLabel, root, keys, selected, ctx }) {
   const of = child ? html`<span class="msg-context" title=${label}>${label}</span>` : null;
   const attrs = { 'data-card': card.id, ...(child ? { 'data-child': itemKey } : null), ...(selected ? { 'data-selected': 'true' } : null) };
   if (card.kind === 'routing') {
+    if (card.full) return html`<${Record} e=${card.e} item=${item} roleLabel=${speakerModel({ author: item.role })} attrs=${attrs} ctx=${ctx} />`;
     return html`<div class="th-route" data-card=${card.id}>
       <button type="button" class="msg-sys-btn" onClick=${() => ctx.openItem(itemKey)}>${itemKey} ↗</button>
       ${summaryTitle(card.e.summary)}</div>`;

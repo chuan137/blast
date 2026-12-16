@@ -62,6 +62,42 @@ assert.match(sb.querySelector('.msg-chip.is-ask').textContent, /asked/);
 assert.equal(sb.querySelector('.msg-badge'), null, 'a done item carries no status badge');
 assert.match(sb.querySelector('.msg-text').textContent, /Use 8080 over tcp/);
 
+// A question stays on the turn that asked it, including after a later turn starts.
+{
+  const planned = structuredClone(task);
+  delete planned._threadCounts;
+  const ask = planned.items[0];
+  ask.parent = 'planner@2';
+  planned.items.push({ key: 'planner@2', role: 'planner', title: 'Configure service', state: 'waiting' },
+    { key: 'planner@3', role: 'planner', title: 'Other work', state: 'running' });
+  assert.equal(L.branchRoot(planned, 'q'), 'planner@2');
+  assert.ok(L.branchThread(planned, 'planner@2').cards.some(x => x.kind === 'question' && x.itemKey === 'q'));
+  assert.equal(model(planned, 'planner@3').questions, undefined);
+  const owner = await draw(planned, 'planner@2');
+  assert.equal(owner.querySelector('.qc-goal').textContent, 'Which port?');
+  click(owner.querySelector('.qc-discuss'));
+  assert.deepEqual(calls.pop(), ['open', 'q', { focus: true }]);
+  const input = owner.querySelector('input[name="port"]');
+  input.value = '8080';
+  input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  await tick();
+  click(owner.querySelector('.qc-submit'));
+  await tick();
+  const submit = calls.pop();
+  assert.equal(submit[1], 'q');
+  assert.equal(submit[2].form.port, 8080);
+  Object.assign(ask, { state: 'done', stored: 'done', waits_for: null });
+  ask.form.values = { proto: 'tcp', port: 8080 };
+  planned.turns[0].entries.push(done.turns[0].entries.at(-1));
+  delete planned._threadCounts;
+  const answered = await draw(planned, 'planner@2');
+  assert.equal(answered.querySelector('.qc'), null);
+  assert.match(answered.querySelector('[data-field="proto"]').textContent, /Protocol.*tcp/s);
+  assert.match(answered.querySelector('[data-field="port"]').textContent, /Port.*8080/s);
+  assert.match(answered.querySelector('.planner-question').textContent, /Which port\?.*8080/s);
+  assert.equal(c.querySelectorAll('.msg').length, 1);
+}
+
 // declined (REPORT with declined: true): collapses to `<asker> asked` + `✕ Declined` chip + optional custom note
 const dec = JSON.parse(JSON.stringify(task));
 const decIt = dec.items.find(i => i.key === 'q');
@@ -76,8 +112,7 @@ assert.equal(sb.querySelectorAll('.msg-thread-preview > .msg-text').length, 1, '
 const plain = { id: 't1', run: 'running', files: [], events: [],
   turns: [{ entries: [{ id: 't1.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'ITEM', author: 'claude-planner', key: 'p', title: 'Drop the shim?', role: 'human' }] }],
   items: [{ key: 'p', title: 'Drop the shim?', role: 'human', state: 'waiting', stored: 'open', waits_for: 'answer', by: 'planner@init', after: [], ask: null, resolved: null,
-    attempts: 0, turns: 0, cost_usd: 0, parent: null, next: null, yields: 0 },
-    { key: 'planner@init', title: 'Plan', role: 'planner', state: 'done', after: [] }] };
+    attempts: 0, turns: 0, cost_usd: 0, parent: null, next: null, yields: 0 }] };
 sb = await draw(plain, 'p');
 assert.equal(sb.querySelector('.qc'), null, 'no card without a form');
 assert.match(sb.querySelector('.msg-head').textContent, /planner.*asks you/);
@@ -208,15 +243,15 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const revBlk = await draw(yblk, 'review');
   assert.match(revBlk.querySelector('.msg-embedded').textContent, /Rerun tests/);
   assert.equal(revBlk.querySelector('[data-ask]'), null);
-  // top-level questions (no parent, or asked under the planner) keep their whole card and get no icon
+  // Both declared and yielded planner questions share the planner card.
   for (const parent of [null, 'planner']) {
     const ask = { ...JSON.parse(JSON.stringify(ytask.items[2])), parent, by: 'planner' };
     const top = { id: 't45', run: 'running', files: [], events: [], runs: [],
       turns: [{ entries: [JSON.parse(JSON.stringify(ytask.turns[0].entries[3]))] }],
       items: [{ key: 'planner', title: 'Plan', role: 'planner', state: 'waiting', after: [] }, ask] };
-    assert.deepEqual(model(top, ask.key).asks, []);
-    await draw(top, ask.key);
-    assert.ok(c.querySelector('.qc-solo .qc[data-card="review/verify/ask"]'), 'top-level question keeps its card');
+    const owner = await draw(top, 'planner');
+    assert.ok(owner.querySelector('.planner-question .qc[data-card="review/verify/ask"]'));
+    assert.equal(c.querySelectorAll('.msg').length, 1);
   }
   // inside the parent worker's subthread, a settled/declined human child also shows no duplicate processing line above RunningOut
   const vTask = {

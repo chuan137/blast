@@ -1485,14 +1485,16 @@ def test_legacy_director_is_one_block_and_workers_stay_cards():
     res = _node_json(f"""
 const s = storyItems({json.dumps(task)});
 console.log(JSON.stringify({{past: s.past.map(x => x.kind + ':' + (x.e ? x.e.action : x.it.key)),
+  questions: s.byKey.planner.questions.map(q => q.it.key),
   history: s.byKey.planner.entries.map(e => e.id),
   future: s.future.map(b => b.it.key),
   nested: Object.fromEntries(Object.entries(s.nested).map(([k, v]) => [k, v.map(b => b.it.key)]))}}));
 """)
     assert res["past"] == ["block:planner", "block:explore"]
     assert res["history"] == ["t1.1", "t1.3", "t1.2", "t1.4", "t1.5"]
-    assert set(res["future"]) == {"fix", "ask-done"}
-    assert res["nested"] == {"item:planner": ["q1"]}
+    assert res["future"] == ["fix"]
+    assert res["questions"] == ["q1", "ask-done"]
+    assert res["nested"] == {}
 
     task["items"][0]["state"] = "running"
     task["runs"].append({"item": "planner", "role": "planner", "model": "claude-opus-4-6", "started_at": 25, "active": True})
@@ -1667,20 +1669,20 @@ console.log(JSON.stringify({
   settledProc: mSettled.processing,
 }));
 """)
-    assert "ask-cp" in res["openFuture"]
+    assert res["openFuture"] == []
     assert res["q2Options"] == ["new PROGRESS action"]
     assert res["q2Placeholder"] == "Give another name or shape"
     assert res["submitBody"] == {
         "form": {"mechanism": "sidecar", "action": "new PROGRESS action", "interval": "600s"},
         "summary": "mechanism: sidecar",
     }
-    assert res["procPastKinds"] == ["block:planner", "block:ask-cp"]
+    assert res["procPastKinds"] == ["block:planner"]
     assert res["procLine"] == ""
     assert [(a["name"], a["value"]) for a in res["procQa"]] == [
         ("mechanism", "sidecar"), ("action", "new PROGRESS action"), ("interval", "600s"),
     ]
     assert res["procBodyHtml"] == ""
-    assert "ask-cp" in res["settledPast"]
+    assert res["settledPast"] == ["planner@replan-2"]
     assert res["settledProc"] == ""
 
 

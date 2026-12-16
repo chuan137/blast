@@ -444,11 +444,19 @@ export function personDrop(task, key) {
   return lastOf(entriesOf(task).filter(function(e) { return e.action === 'DROP' && e.author === 'human' && (e.keys || []).indexOf(key) >= 0; })) || null;
 }
 
-// The thread a key belongs to: its top ancestor (itself when it has none). A director never swallows its children.
+// A director owns its questions, while dispatched work keeps independent branches.
+export function questionDirector(task, it) {
+  if (it?.role !== 'human') return null;
+  const owner = itemByKey(task, it.parent || it.by);
+  return isDirectorItem(owner, task) ? owner : null;
+}
+
 export function branchRoot(task, key) {
   var byKey = {};
   itemsOf(task).forEach(function(it) { byKey[it.key] = it; });
   var cur = byKey[key], root = key, steps = 0;
+  const owner = questionDirector(task, cur);
+  if (owner) return owner.key;
   while (cur && cur.parent && byKey[cur.parent] && cur.parent !== cur.key && steps++ < 50) {
     var p = byKey[cur.parent];
     if (isDirectorItem(p, task)) break;   // director (persistent or per-wake) never swallows yielded cards
@@ -456,6 +464,21 @@ export function branchRoot(task, key) {
     cur = p;
   }
   return root;
+}
+
+// A completed routing decision can live entirely in one branch. Keep plans,
+// direct messages and task-wide results on the main timeline.
+export function decisionBranch(task, item, report) {
+  const scopes = item.transfer?.scopes;
+  if (scopes?.length !== 1 || item.state !== 'done' || item.final || !report || report.close ||
+      report.flow_id || report.items?.length || !isDirectorItem(item, task) ||
+      ['start', 'message'].includes(item.why?.kind)) return null;
+  if (!report.retry?.length && item.why?.kind !== 'stuck') return null;
+  if (report.drop?.some(key => branchRoot(task, key) !== scopes[0])) return null;
+  if (itemsOf(task).some(child => (child.by === item.key && child.under === report.id) ||
+      questionDirector(task, child) === item)) return null;
+  const root = itemByKey(task, scopes[0]);
+  return root && !isDirectorItem(root, task) && root.state !== 'dropped' ? root.key : null;
 }
 
 export function storyItems(task) {
@@ -534,6 +557,11 @@ export function storyItems(task) {
     // ancestor's card only points at a question there (open, answered, or dropped by a person); an agent step
     // that needs a person (blocked) is embedded in that card.
     var rootKey = branchRoot(task, k);
+    if (b.it.role === 'human' && isDirectorItem(byKey[rootKey]?.it, task)) {
+      const owner = byKey[rootKey];
+      (owner.questions ||= []).push(b);
+      return;
+    }
     if (rootKey !== k) {
       var dropped = b.it.state === 'dropped';
       if (b.it.role === 'human') {
@@ -549,6 +577,7 @@ export function storyItems(task) {
     var parent = subthreadOf(task, b.it);
     if (parent) { (nested[parent] = nested[parent] || []).push(b); return; }
     if (isDirectorItem(b.it, task)) {
+      if (decisionBranch(task, b.it, lastOf(b.entries, 'REPORT'))) b.covered = true;
       // A message has its own place on the timeline even before the scheduler admits it.
       b.ts = b.it.added_at || b.ts || 0;
       past.push(b);

@@ -317,6 +317,7 @@ export function renderStoryBlock(task, b) {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
     files: extra.files.map(fileModel), outputRefs: extra.refs, fields: compact ? fields : null, bodyFields: bodyFields, thread: link, outcome: outcome,
     embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb).model; }),
+    questions: b.questions?.map(q => renderStoryBlock(task, q).model),
     asks: askRefs(b),
     card: card ? { task: task, item: it, thread: qThread } : null,
     // the hover actions: quote as context, open prompt, and copy the session's resume command

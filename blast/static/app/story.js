@@ -68,7 +68,7 @@ function AskRefs({ asks, ctx }) {
 
 // One work item of the main thread: the unified Message row (blocks.js) with the item's state as its badge
 // and its main line (the conclusion, else the title), then the body, attachments and replies.
-export function StoryBlock({ model: m, ctx }) {
+export function StoryBlock({ model: m, ctx, inline = false }) {
   // an open question is a card of its own: no avatar, name or chips, just the question and its options
   if (m.card) {
     return html`<div class="qc-solo" data-eid=${m.eid}>
@@ -103,7 +103,7 @@ export function StoryBlock({ model: m, ctx }) {
   const body = usePreview ? html`<div class="msg-thread-preview">
       ${m.dropped ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Dropped</b>${m.dropped.reason ? html`<span class="msg-qa-k">: ${m.dropped.reason}</span>` : null}</span></div>`
         : m.declined ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-declined="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Declined</b></span></div>`
-        : hasQa ? html`<${OutputForm} mode="compact" answers rows=${m.answers} ctx=${ctx} />` : null}
+        : hasQa ? html`<${OutputForm} mode=${inline ? 'full' : 'compact'} answers rows=${m.answers} ctx=${ctx} />` : null}
       ${m.foldPlan && report ? html`<details class="plan-details"><summary>Plan details</summary>${report}</details>` : report}
       <${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />
       ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}
@@ -112,6 +112,13 @@ export function StoryBlock({ model: m, ctx }) {
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
   const threadKey = th?.key || m.key;
   const openThread = threadKey ? () => ctx.openItem(threadKey, th?.replyTo ? { turn: th.turn, replyTo: th.replyTo } : th?.reply ? { focus: !th.label } : undefined) : null;
+  if (inline) return html`<section data-eid=${m.eid}>
+    ${anchors(m.anchors)}
+    <button type="button" class="msg-sys-btn" onClick=${openThread}>${m.title}</button>
+    <${InputForm} io=${m.io} ctx=${ctx} density="compact" />
+    ${body}${attach}
+    ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
+  </section>`;
   const extra = [];
   // the main thread picks a card on click; its messages open from this tool (or the replies row, a double click, Enter)
   if (openThread && ctx.selectItem && !turnCard) extra.push({ icon: 'messages', title: 'Open the messages (Enter)', act: 'open', onClick: openThread });
@@ -134,7 +141,10 @@ export function StoryBlock({ model: m, ctx }) {
         <button type="button" key=${step.key} data-step=${step.key} title=${step.title} onClick=${() => ctx.openItem(step.key)}>
           <strong>${step.key}</strong><span>${step.title}</span><small class=${'st-' + step.state}>${step.state}</small>
         </button>`)}</div>` : null}${body}`, attach, tools,
-    children: html`${hasReplyBar ? html`<${ReplyBar} th=${th} onOpen=${openThread} />` : null}
+    children: html`${m.questions?.map(q => html`<div class="planner-question" key=${q.key}>
+      <${StoryBlock} model=${q} ctx=${ctx} inline />
+    </div>`)}
+      ${hasReplyBar ? html`<${ReplyBar} th=${th} onOpen=${openThread} />` : null}
       ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
       ${asks.length ? html`<${AskRefs} asks=${asks} ctx=${ctx} />` : null}
       ${embedded.length ? html`<div class="msg-embedded">${embedded.map((em) => html`<${StoryBlock} key=${em.key} model=${em} ctx=${ctx} />`)}</div>` : null}`,

@@ -477,15 +477,17 @@ assert.equal(q('.qc'), null);
   const task = structuredClone(base);
   task.items.push({ key: 'group', state: 'waiting', review: { scope: 'group', reviewer: 'a' } });
   const review = task.turns[0].entries.find(e => e.id === 't1.2');
+  const ruling = { id: 't1.37', prompt: 'Shared retry guidance' };
   for (const key of ['wait', 'run', 'a']) {
-    Object.assign(L.itemByKey(task, key), { parent: 'group', transfer: { open: [review] } });
+    Object.assign(L.itemByKey(task, key), { parent: 'group', transfer: { open: [review], ruling } });
   }
   L.itemByKey(task, 'a').role = 'reviewer';
   Object.assign(L.itemByKey(task, 'run').transfer, { owner: 'reviewer', dispositions: { 't1.26': 'verified' } });
   L.itemByKey(task, 'run').transfer.open = [review, { id: 't1.99', summary: { title: 'Separate issue' } }];
+  L.itemByKey(task, 'run').transfer.pins = ['refs/t1/findings.md'];
   await draw(task, 'group');
   assert.match(c.textContent, /Phase 0 is done/);
-  assert.doesNotMatch(c.textContent, /With reviewer|t1\.26 verified|Next attempt|Separate issue/);
+  assert.doesNotMatch(c.textContent, /With reviewer|t1\.26 verified|Shared retry guidance|Next attempt|Separate issue/);
 }
 // One routing decision may be in several branches without becoming a child of any one.
 {
@@ -507,9 +509,31 @@ assert.equal(q('.qc'), null);
   await draw(task, 'blk');
   assert.doesNotMatch(c.textContent, /With human|Quantity lost/);
   assert.equal(q('.th-route').getAttribute('data-card'), 'planner@2:routing');
+  blocked.transfer = { owner: 'human', ruling };
+  await draw(task, 'blk');
   assert.equal(L.branchThread(task, 'start').cards[0].id, 'planner@2:routing');
   assert.equal(L.branchThread(task, 'a').cards.some(card => card.kind === 'routing'), false);
   assert.deepEqual(L.branchThread(task, 'blk').items.map(it => it.key), ['blk']);
+  const local = structuredClone(task);
+  const planner = L.itemByKey(local, ruling.item);
+  const report = local.turns[0].entries.find(e => e.id === ruling.id);
+  report.retry = ['blk'];
+  const covered = () => !!L.storyItems(local).byKey[planner.key].covered;
+  assert.equal(covered(), false, 'cross-branch coordination stays on the timeline');
+  planner.transfer.scopes = ['blk'];
+  assert.equal(covered(), true);
+  await draw(local, 'blk');
+  assert.equal(q('.th-route'), null);
+  const decision = q('.msg[data-card="planner@2:routing"]');
+  assert.match(decision.textContent, /planner/i);
+  assert.match(decision.textContent, /Only check quantity/);
+  assert.match(decision.textContent, /Verify refresh/);
+  assert.equal(c.textContent.split('Verify refresh').length, 2);
+  report.close = true;
+  assert.equal(covered(), false, 'a closing report stays on the timeline');
+  delete report.close;
+  report.flow_id = 'f1';
+  assert.equal(covered(), false, 'a new plan stays on the timeline');
   const assigned = JSON.parse(JSON.stringify(task));
   assigned.items.find(it => it.key === 'blk').transfer = { owner: 'reviewer', recipient: 'blk/review' };
   assigned.turns[0].entries.push({ action: 'STALE_REPORT', item: 'blk', id: 't1.21', seq: 21,
