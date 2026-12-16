@@ -229,7 +229,7 @@ export function renderStoryBlock(task, b) {
   }
   var compact = !question && !root;
   // what the card has to say: once there is a conclusion it is the main line, and the task's title steps back
-  // to a light label in the head (docs/design/work-item-ui-unification.md §3.1). A question keeps its own title.
+  // to a muted line below the output (docs/design/work-item-ui-unification.md §3.1). A question keeps its own title.
   var said = null;
   if (root) {
     var closed = st === 'done' && rep ? rep : st === 'blocked' && blk ? blk : st !== 'dropped' ? B.threadTakeaway(task, it) : null;
@@ -240,6 +240,13 @@ export function renderStoryBlock(task, b) {
   if (!said && !question && !root && (st === 'done' || st === 'blocked')) said = it.output;
   const instruction = isDirectorTurn && !it.why && lastOf((b.priorEntries || []).concat(b.entries).filter(e => e.action === 'HUMAN_REPLY' && !e.agent));
   var name = (instruction && summaryTitle(instruction.summary)) || itemHeadline(it), label = null, titleHtml = '', mainLine = name;
+  const steps = B.reviewSteps(task, it);
+  if (steps.length && st !== 'blocked' && st !== 'done') {
+    mainLine = it.key;
+    body = '';
+    said = null;
+    tag = '';
+  }
   var concl = said ? headline(said) : null;
   if (concl && concl.title) {
     mainLine = concl.title;
@@ -269,6 +276,7 @@ export function renderStoryBlock(task, b) {
   }
   return { kind: 'story', model: {
     st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: root ? 'var(--text-sub)' : ROLE_HUE[speaker] || 'var(--text-faint)',
+    steps: steps.map(step => ({ key: step.key, title: itemHeadline(step), state: step.state })),
     container: root ? containerSpeaker(task, it, st) : null,
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: [it.added_id, ...(b.priorEntries || []).concat(b.entries).map(e => e.id)].filter(Boolean),
     source: isDirectorTurn ? messageSource(task, it) : null,

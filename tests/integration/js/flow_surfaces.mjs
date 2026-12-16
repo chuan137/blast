@@ -73,5 +73,31 @@ if (scenario === 'group') {
   const turns = scenario === 'human' ? [1, 2] : [1];
   assert.deepEqual(files, turns.map(n => 'refs/t1/' + root + '.turn-' + n + '.diff'));
 }
+if (scenario === 'group') {
+  // While A runs, both pending cards have earlier ITEM records. Source array order is irrelevant.
+  const start = task.events.find(e => e.action === 'AGENT_STARTED' && e.item === 'A');
+  const live = {
+    ...task, runs: [], events: task.events.filter(e => e.seq <= start.seq),
+    turns: task.turns.map(t => ({entries: t.entries.filter(e => e.seq <= start.seq)})),
+    items: task.items.slice().reverse().map(it => ({...it, state: it.key === root ? 'waiting' : it.key === 'A' ? 'running' : 'staged'})),
+  };
+  const expected = ['A', 'B', 'g/review'];
+  const group = storyItems(live).byKey[root];
+  const preview = renderStoryBlock(live, group).model;
+  assert.deepEqual(compactTimeline(live, root).filter(r => r.parent === root).map(r => r.key), expected);
+  const clicks = [];
+  window.blastUI.renderStream(main, {taskId: live.id, blocks: [{key: root, kind: 'story', model: preview}],
+    ctx: {...ctx, openItem: k => clicks.push(k)}});
+  for (const step of main.querySelectorAll('[data-step]')) step.click();
+  assert.deepEqual(clicks, expected);
+  window.blastUI.renderItemView(detail, {task: live, item: group.it, thread: itemThread(live, root), ctx});
+  const children = [...detail.querySelectorAll('[data-child]')];
+  assert.deepEqual(children.map(el => el.dataset.child), expected);
+  assert.deepEqual(children.map(el => el.querySelector('.msg-head strong').textContent), expected);
+  assert.ok(!detail.querySelector('.is-root').textContent.includes('Review group'));
+}
 console.log(JSON.stringify(opened));
+const { render } = await import('preact');
+render(null, detail);
+render(null, main);
 dom.window.close();

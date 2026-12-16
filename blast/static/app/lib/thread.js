@@ -6,7 +6,7 @@
 import { itemHeadline, itemIO } from './item-io.js';
 import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost,
   isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder, personDrop,
-  branchRoot, descendantsOf } from './board.js';
+  branchRoot, descendantsOf, reviewSteps } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
 import { formShowVal, fieldRows, reportFieldRows, isSummarized, resultRows, rowTone } from './fields.js';
@@ -476,13 +476,26 @@ export function branchThread(task, root, threads) {
   }
   cards.forEach(function(c, i) { c.order = i; });
   cards.sort(function(a, b) { return (a.seq - b.seq) || (a.rank - b.rank) || (a.order - b.order); });
+  // Place the initial work cards in flow order. Keep discussion slots and later review rounds chronological.
+  const steps = reviewSteps(task, rootItem);
+  if (steps.length) {
+    const order = new Map(steps.map((step, i) => [step.key, i]));
+    const slots = [];
+    for (const [i, card] of cards.entries()) {
+      if (!order.has(card.itemKey) || !['turn', 'record', 'status'].includes(card.kind)) continue;
+      slots.push(i);
+      if (card.itemKey === rootItem.review.reviewer && card.counted) break;
+    }
+    const planned = slots.map(i => cards[i]).sort((a, b) => order.get(a.itemKey) - order.get(b.itemKey));
+    slots.forEach((slot, i) => { cards[slot] = planned[i]; });
+  }
   const counted = cards.filter(function(c) { return c.counted; });
   // nothing besides the root's own latest output is no conversation (single-pass: 0)
   const only = counted.length === 1 ? counted[0] : null;
   const rootThread = rootItem ? threadOf(root) : null;
   const single = !!only && only.itemKey === root && (only.kind === 'turn' ? only.latest
     : only.kind === 'question' || (only.kind === 'record' && only.e === (rootThread.card.output || {}).e));
-  return { root: root, items: items, cards: cards, messageCount: single ? 0 : counted.length };
+  return { root: root, items: items, cards: cards, steps, messageCount: single ? 0 : counted.length };
 }
 
 // The messages of a thread, as its blocks show them: a run's report (or block), the agent's answers, the
@@ -1066,12 +1079,12 @@ export function compactTimeline(task, openKey) {
       verdict: verdict, owes: owes, facts: facts, diff: diff,
     };
   });
-  return nestRows(groupRows(rows));
+  return nestRows(groupRows(rows), task);
 }
 
 // Put each item right after its parent container (work-item-forms.md §3.1) and give the rows `depth` (0 at the
 // top) and `kids` (how many items a container holds, in all). A row whose parent is not shown keeps its place.
-export function nestRows(rows) {
+export function nestRows(rows, task) {
   const shown = {};
   rows.forEach(function(r) { if (r.kind === 'item') shown[r.key] = r; });
   const kids = {};
@@ -1083,6 +1096,11 @@ export function nestRows(rows) {
     if (seen[r.key]) return;
     seen[r.key] = true;
     const sub = kids[r.key] || [];
+    if (task && sub.length) {
+      const steps = reviewSteps(task, itemByKey(task, r.key));
+      const order = new Map(steps.map((step, i) => [step.key, i]));
+      if (order.size) sub.sort((a, b) => (order.get(a.key) ?? Infinity) - (order.get(b.key) ?? Infinity));
+    }
     out.push(Object.assign(r, { depth: depth, kids: 0 }));
     const at = out.length - 1;
     sub.forEach(function(c) { put(c, depth + 1); });

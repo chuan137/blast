@@ -10,8 +10,7 @@ const raw = markup => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 
 // The header already carries the first line. Retain a long first line if the headline was shortened.
-export function InputPrompt({ io, done, foldKey, density = 'full' }) {
-  if (density === 'compact') return html`<span>${io.headline}</span>`;
+export function InputPrompt({ io, done, foldKey }) {
   const prompt = io.inputPrompt.trim();
   const [first, ...rest] = prompt.split(/\r?\n/);
   const body = first.replace(/^(?:#{1,6}|[-*+]|\d+[.)])\s+/, '').trim() === io.headline

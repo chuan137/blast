@@ -384,6 +384,18 @@ export function isThreadRoot(it) {
   return !!it && !it.role && !isDirectorItem(it);
 }
 
+// A group gate records the compiler's step order, including parallel branches.
+export function reviewSteps(task, root) {
+  const review = root?.review;
+  if (review?.scope !== 'group') return [];
+  const flow = entriesOf(task).concat(eventsOf(task)).find(e => e.action === 'FLOW' && e.flow_id === review.flow_id);
+  const gate = flow?.review_gates?.[review.gate_key];
+  const children = itemsOf(task).filter(it => it.parent === root.key);
+  const targets = gate?.targets || children.filter(it => it.key !== review.reviewer).map(it => it.key);
+  const byKey = new Map(children.map(it => [it.key, it]));
+  return [...targets, review.reviewer].map(k => byKey.get(k)).filter(Boolean);
+}
+
 // The items under `key`: its children, theirs, ... (each once, cycle-safe)
 export function descendantsOf(task, key) {
   var kids = {}, out = [], seen = {};

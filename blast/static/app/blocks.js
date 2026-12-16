@@ -55,7 +55,7 @@ export function SpeakerName({ speaker: sp }) {
 // The one message row, used by the main thread, the sub thread and the Changes timeline (compact).
 // model: {
 //   speaker (speakerModel), eid, anchors:[ids], cont, compact, isNew, cls, time, timeTitle, timeIsMeta,
-//   label:{text,tip} (the task or step the card belongs to, a light cut-off tag in the head),
+//   label:{text,tip} (the task or step the card belongs to, below the output unless labelInHead is set),
 //   badge:{label,cls,title}, chips:[{label,cls,title,code}], headExtra (vnode),
 //   title:{text, href, onOpen, tip} | null,
 //   leadHtml (clamped text) | bodyHtml (full text) | body (vnode), quoteHtml (a quoted block), attach (vnode),
@@ -129,7 +129,7 @@ export function Message({ model: m, ctx }) {
     <div class="msg-main">
       <header class="msg-head">
         ${m.cont || sp.container ? null : html`<${SpeakerName} speaker=${sp} />`}
-        ${sp.container && m.label ? html`<span class="msg-context" title=${m.label.tip || m.label.text}>${m.label.text}</span>` : null}
+        ${m.labelInHead && m.label ? html`<span class="msg-context" title=${m.label.tip || m.label.text}>${m.label.text}</span>` : null}
         ${m.kind ? html`<span class="msg-kind">${m.kind.label}</span>` : null}
         ${m.cont ? null : timeEl}
         ${idKey || m.stats ? html`<span class="msg-stats">
@@ -160,7 +160,7 @@ export function Message({ model: m, ctx }) {
       </div>` : null}
       ${m.attach || null}
       ${m.meta ? html`<div class="msg-details" title=${m.metaTip || null}>${m.meta}</div>` : null}
-      ${m.label && !sp.container ? html`<div class="msg-context" title=${m.label.tip || m.label.text}><${Icon} name="prompt" /><span>${m.label.text}</span></div>` : null}
+      ${m.label && !m.labelInHead ? html`<div class="msg-context" title=${m.label.tip || m.label.text}><${Icon} name="prompt" /><span>${m.label.text}</span></div>` : null}
       ${m.children || null}
     </div>
   </article>`;

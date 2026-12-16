@@ -400,6 +400,14 @@
     .msg-main > .msg-context > svg { flex: none; width: 12px; height: 12px; margin-top: 2.5px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .75; }
     .msg-head > .msg-context { flex: 0 1 auto; color: var(--text-sub); font-weight: 500; }
     .msg.is-compact .msg-context { max-width: 28ch; }
+    .flow-steps { display: grid; margin: 4px 0; }
+    .flow-steps button { display: flex; align-items: baseline; gap: 10px; padding: 5px 0; text-align: left; min-width: 0; font-size: var(--fs-meta); }
+    .flow-steps button:hover strong, .flow-steps .st-running { color: var(--accent-blue); }
+    .flow-steps strong { max-width: 42%; }
+    .flow-steps :is(strong, span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .flow-steps span { flex: 1; color: var(--text-sub); }
+    .flow-steps small { color: var(--text-faint); font-size: inherit; }
+    .flow-steps .st-blocked { color: var(--accent-amber); }
     .msg-step { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
     .msg-step.is-active { color: var(--accent-blue); }
     .msg-via, .msg-kind, .msg-time, .msg-decl { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }

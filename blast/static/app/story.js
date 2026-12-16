@@ -7,7 +7,7 @@ import { Icon } from './icons.js';
 import { Message, SpeakerName, runTools } from './blocks.js';
 import { fmtClock } from './lib/index.js';
 import { FileLinks, RefChips } from './file-link.js';
-import { MessageSource, InputPrompt, InputForm, OutputForm } from './item-io.js';
+import { MessageSource, InputForm, OutputForm } from './item-io.js';
 import { CompactFields, hasAttachFields, statusChips } from './field-value.js';
 
 const raw = (markup) => ({ __html: markup });
@@ -87,7 +87,7 @@ export function StoryBlock({ model: m, ctx }) {
   // on the main thread a running step with nothing said yet gets the same block as a thread with messages
   // A turn opens the same thread at a specific record. Its item-wide reply count is out of scope.
   const turnCard = !!m.thread?.replyTo;
-  const solo = !!(ctx.selectItem && m.running && !m.runningText && !(m.thread && (m.thread.label || m.thread.note)));
+  const solo = !!(!m.steps?.length && ctx.selectItem && m.running && !m.runningText && !(m.thread && (m.thread.label || m.thread.note)));
   const th = solo && !turnCard ? { key: m.key, label: '', lastTs: 0, busy: speaker.name, note: speaker.name + ' working',
     people: [{ name: speaker.name, hue: speaker.hue, person: false }] } : m.thread;
   // a running item says so once, in its `working` chip (models.js tag): no dots badge beside it; an open question already shows `asks you`
@@ -106,7 +106,7 @@ export function StoryBlock({ model: m, ctx }) {
       ${m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null}
       <${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />
       ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}
-      ${m.running && !solo && !(inBar && th.busy) ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || 'working…'}</span></div>` : null}
+      ${m.running && !m.steps?.length && !solo && !(inBar && th.busy) ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || 'working…'}</span></div>` : null}
     </div>`
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
   const threadKey = th?.key || m.key;
@@ -124,12 +124,15 @@ export function StoryBlock({ model: m, ctx }) {
         if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); openThread(); }
       },
     } : {}) }, badge, chips,
-    label: m.io ? null : m.label,
-    headExtra: m.io && m.label ? html`<span class="msg-context" title=${m.label.tip}><${InputPrompt} io=${m.io} density="compact" /></span>` : null,
+    label: m.label,
     title: m.title ? { text: m.title, html: m.titleHtml || null, onOpen: ctx.selectItem ? null : openThread } : null,
     onOpen: openThread,
     onSelect: m.key && ctx.selectItem && !turnCard ? () => ctx.selectItem(m.key) : null,  // the main thread: a click picks the card, its thread opens on purpose
-    body: html`<${MessageSource} source=${m.source} ctx=${ctx} /><${InputForm} io=${m.io} ctx=${ctx} density="compact" />${body}`, attach, tools,
+    body: html`<${MessageSource} source=${m.source} ctx=${ctx} /><${InputForm} io=${m.io} ctx=${ctx} density="compact" />
+      ${m.steps?.length ? html`<div class="flow-steps">${m.steps.map(step => html`
+        <button type="button" key=${step.key} data-step=${step.key} title=${step.title} onClick=${() => ctx.openItem(step.key)}>
+          <strong>${step.key}</strong><span>${step.title}</span><small class=${'st-' + step.state}>${step.state}</small>
+        </button>`)}</div>` : null}${body}`, attach, tools,
     children: html`${hasReplyBar ? html`<${ReplyBar} th=${th} onOpen=${openThread} />` : null}
       ${inBar ? diff : null}
       ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
