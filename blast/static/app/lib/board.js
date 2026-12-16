@@ -456,7 +456,7 @@ export function storyItems(task) {
     else if (b) b.runs.push(r);
   });
   entriesOf(task).forEach(function(e) {
-    if (e.action === 'ITEM') { used[e.id] = 1; return; }
+    if (['ITEM', 'FLOW', 'FLOW_LOOP'].includes(e.action)) { used[e.id] = 1; return; }
     var b = typeof e.item === 'string' && byKey[e.item];
     if (b && (FOLDED[e.action] || (e.action === 'WAKE' && isDirectorItem(b.it, task)))) { b.entries.push(e); used[e.id] = 1; return; }
     if (b && e.action === 'PROGRESS') { b.entries.push(e); used[e.id] = 1; return; }

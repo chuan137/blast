@@ -27,6 +27,7 @@ from ..core.forms import type_label
 from ..core.transfer import project as project_transfers
 from ..core.runs import item_gits, pair_runs
 from ..core.items import (
+    review_cards,
     DEFAULT_HARNESS_AUTHOR,
     Item,
     board,
@@ -610,11 +611,13 @@ def _items_json(t: Dict[str, Any]) -> Dict[str, Any]:
     running = running_keys(t["entries"])
     is_idle = _is_open(t) and idle(t, running)
     transfers = project_transfers(t)
+    reviews = review_cards(t["entries"])
     return {"flow": t.get("flow"), "approve": t.get("approve"), "held": hold.get("reason") if hold else None,
             "cost_usd": round(run_cost(t["entries"]), 4), "max_cost_usd": t.get("max_cost_usd"),
             "idle": why_idle(t).kind if is_idle else None,
             "warnings": telemetry.warning_counts(t["entries"]),
-            "items": [_declared(it) | {"state": states[k], "waits_for": person.get(k), "transfer": transfers.get(k),
+            "items": [_declared(it) | {**({"review": reviews[k]} if k in reviews else {}),
+                                       "state": states[k], "waits_for": person.get(k), "transfer": transfers.get(k),
                                        **({"queued": True} if states[k] == "waiting" and k in queued else {}),
                                        "result": _result_line(t, k, states[k])}
                       for k, it in items_of(t["entries"]).items()]}
@@ -668,7 +671,8 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
                 if k in own:
                     own[k].append(e)
     others = [] if stream is None else [
-        e for e in stream if e.get("action") not in _ITEM_RECORDS | {"ITEM"} or not set(_record_keys(e)) & keys]
+        e for e in stream if e.get("action") not in ("FLOW", "FLOW_LOOP")
+        and (e.get("action") not in _ITEM_RECORDS | {"ITEM"} or not set(_record_keys(e)) & keys)]
     pos = {e.get("id"): i for i, e in enumerate(t["entries"])}
     # one line per item: `role  state  [key] title`; under it its records: `who  label  [id] text`
     rows = {k: [_event_row(e) for e in own[k]] for k in keys}
@@ -723,6 +727,8 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
             notes.append(f"owner {transfer['owner']}")
         if it["after"]:
             notes.append(f"after {', '.join(it['after'])}")
+        if it.get("review"):
+            notes.append(views.review_label(it["review"]))
         if it["waits_for"]:
             notes.append(f"waits for {it['waits_for']}")
         if it.get("queued"):

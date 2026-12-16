@@ -134,6 +134,7 @@ export function renderStoryBlock(task, b) {
     blocked: 'Blocked', dropped: 'Dropped',
     you: 'Needs your answer' }[st] || st;
 
+  if (st === 'blocked' && it.review_state === 'human') tag = stateTip = 'Needs your decision';
   var question = role === 'human';
   var asker = question ? askerOf(task, it) : null;
   // The main timeline is a clean line of what happened: one line per item (the head of its latest outcome) and
@@ -223,6 +224,9 @@ export function renderStoryBlock(task, b) {
 
   // Worker fields use compact chips; human answers and thread rollups keep their existing outcome icon.
   var outcome = st === 'done' && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
+  if (st === 'done' && it.review?.stage === 'passed') {
+    outcome = { k: 'verdict', v: 'pass', tone: 'pass', icon: OUTCOME_ICON.pass };
+  }
   var compact = !question && !root;
   // what the card has to say: once there is a conclusion it is the main line, and the task's title steps back
   // to a light label in the head (docs/design/work-item-ui-unification.md §3.1). A question keeps its own title.

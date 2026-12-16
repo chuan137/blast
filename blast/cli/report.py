@@ -140,20 +140,24 @@ ITEM_FIELDS = ("key", "input_prompt", "input_form", "output_form", "title", "goa
 FORM_ITEM_FIELDS = ITEM_FIELDS
 
 
-def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> List[Dict[str, Any]]:
-    """--items (or --child): a JSON array of item objects, inline, from a file (a path or @path), or "-" for
-    stdin. Only the fields allowed by ``fields`` are accepted."""
+def _json_source(value: str, flag: str) -> Any:
     if value == "-" or value.startswith("@") or value.lstrip().startswith(("[", "{")):
         raw = _text(value)
     else:
         path = Path(value).expanduser()
         if not path.is_file():
-            raise CliError(f"{flag}: no such file {path} (pass a JSON array inline, a file, or - for stdin)")
+            raise CliError(f"{flag}: no such file {path} (pass JSON inline, a file, or - for stdin)")
         raw = path.read_text(encoding="utf-8")
     try:
-        items = json.loads(raw or "")
+        return json.loads(raw or "")
     except json.JSONDecodeError as e:
         raise CliError(f"{flag} is not valid JSON: {e}")
+
+
+def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> List[Dict[str, Any]]:
+    """--items (or --child): a JSON array of item objects, inline, from a file (a path or @path), or "-" for
+    stdin. Only the fields allowed by ``fields`` are accepted."""
+    items = _json_source(value, flag)
     if isinstance(items, list) and not items:
         raise CliError(f"{flag} is an empty array: leave {flag} out, or list the items to add")
     if not isinstance(items, list):
@@ -625,7 +629,8 @@ def cmd_report(args, eng):
     retry = _split_ids(args.retry)
     if args.pin and len(retry) != 1:
         raise CliError("--pin requires exactly one --retry target")
-    directing = [f for f, v in (("--items", args.items is not None), ("--drop", args.drop), ("--retry", args.retry),
+    directing = [f for f, v in (("--flow", args.flow is not None), ("--items", args.items is not None),
+                                ("--drop", args.drop), ("--retry", args.retry),
                                 ("--defer", args.defer),
                                 ("--close", args.close), ("--answer", args.answer)) if v]
     learns = args.learning
@@ -655,6 +660,13 @@ def cmd_report(args, eng):
         raise CliError("--learning goes with --close")
     cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     roles = _roles(eng)
+    flow = None
+    if args.flow is not None:
+        if args.items is not None or args.close:
+            raise CliError("--flow cannot be combined with --items or --close")
+        flow = _json_source(args.flow, "--flow")
+        if not isinstance(flow, dict):
+            raise CliError("--flow requires a JSON object")
     items = _items_arg(args.items) if args.items is not None else None
     if items:
         _check_available(items, roles, eng)
@@ -673,7 +685,7 @@ def cmd_report(args, eng):
             print(f"warning: {warning}", file=sys.stderr)
         if conflict:
             raise CliError(conflict, code=3)
-    eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
+    eid = eng.report_item(tid, key, summary, roles=roles, items=items, flow=flow, drop=_split_ids(args.drop),
                           retry=retry, pins=args.pin or [], deferred=args.defer or [], verified=args.verified or [],
                           close=close, refs=cited,
                           author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE

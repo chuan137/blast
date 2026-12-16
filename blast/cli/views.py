@@ -229,6 +229,11 @@ def _interactive_hints(t: Dict[str, Any]) -> str:
             f"blast bb resolve {tid} closes it.")
 
 
+def review_label(review: Mapping[str, Any]) -> str:
+    rounds = review["rounds"]
+    return f"{review['scope']} review {review['stage']}, {rounds} round{'s' if rounds != 1 else ''}"
+
+
 def _item_hint(t: Dict[str, Any], key: str) -> str:
     """What happens next to item ``key``, or what a person can do with it."""
     tid = _label(t)

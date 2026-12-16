@@ -527,6 +527,12 @@ def worker_prompt(ctx: RunContext) -> str:
         _returned(ctx, work.get("handoff"))
     _returned(ctx, yielded)
     blocks = inputs + _untrusted(("frozen_files", frozen_lines(work.get("before")) if work.get("before") else []))
+    if work.get("reviewed_briefs"):
+        constraints = (work.get("task") or {}).get("constraints") or ()
+        lines = ["Task constraints:", *constraints, "Reviewed work:"]
+        for brief in work["reviewed_briefs"]:
+            lines.extend([f"{brief['key']} ({brief['role']})", brief["input_prompt"]])
+        blocks.append(xml_section("reviewed_briefs", lines, untrusted=True))
     blocks += material_blocks(ctx, work, [] if work.get("after") else ["It waits for no other item."])
     blocks += outputs + _untrusted(
         # A delegate's fresh run reads what it judges in materials.

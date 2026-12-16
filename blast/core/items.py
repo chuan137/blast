@@ -916,6 +916,12 @@ def flow_gates(entries: Entries) -> List[Dict[str, Any]]:
     return list(gates.values())
 
 
+def review_cards(entries: Entries) -> Dict[str, Dict[str, Any]]:
+    """One summary per gate root, shared by dashboard and CLI."""
+    return {g["card"]: {k: g[k] for k in ("flow_id", "gate_key", "reviewer", "scope", "stage", "rounds", "review_state")}
+            for g in flow_gates(entries)}
+
+
 def flow_bindings(entries: Entries) -> Dict[str, Dict[str, Any]]:
     out: Dict[str, Dict[str, Any]] = {}
     for r in entries:
@@ -1951,7 +1957,12 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     served = (woken.get("delegated_for") or {}).get("item")
     upstream = _served_items(task, served, reports, individual=item.parent == served) if served else list(item.after)
     gate = next((g for g in flow_gates(entries) if g["reviewer"] == item.key), None)
-    reviewed = gate["targets"] if gate else ()
+    reviewed = [k for k in gate["targets"] if b.state(k) == DONE] if gate else []
+    briefs = []
+    if gate or item.role == "reviewer":
+        targets = reviewed if gate else upstream
+        briefs = [{"key": k, "role": b.items[k].get("role"), "input_prompt": b.items[k]["input_prompt"]}
+                  for k in targets if k in b.items and b.state(k) == DONE]
     upstream += [k for k in reviewed if k in reports and k not in upstream]
     if gate and gate["baseline"]:  # a re-review: a target unchanged since the last verdict shows no diff again
         versions = diff_versions(entries)
@@ -2000,6 +2011,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
                        for r in row["refs"] if replaced.get(r["path"], r["path"])]
     return {
         "transfer": transfer,
+        **({"reviewed_briefs": briefs} if briefs else {}),
         "kind": "item", "entry": None, "item": item.key, "title": item.title, "input_prompt": item.input_prompt,
         **project_forms(schema, woken.get("form_values")), "refs": [dict(r) for r in item.refs],
         "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,

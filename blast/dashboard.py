@@ -40,6 +40,7 @@ from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
 from .agents.prompting import task_total
 from .agents.runs import run_summary, running_keys, runs_summary
 from .core.items import (
+    review_cards,
     DIRECTOR_ROLES,
     HUMAN_ROLE,
     AUTO_TAG,
@@ -407,6 +408,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
             added.setdefault(r["key"], r)
         if r.get("action") in ("REPORT", "BLOCKED") and isinstance(r.get("item"), str):
             last[(r["action"], r["item"])] = r
+    reviews = review_cards(entries)
     git = item_gits(entries)  # each item's cumulative git summary (the reader step_gits and the CLI use)
     out = []
     for key, it in items.items():
@@ -417,6 +419,7 @@ def items_view(records: List[Dict[str, Any]], meta: Dict[str, Any], run: Optiona
         output = project_output(rec, git.get(key), bool(fit.get("declined")))
         declaration = added.get(key, {})
         out.append({"key": key, "headline": it.title, "input_prompt": it.input_prompt,
+                    **({"review": reviews[key]} if key in reviews else {}),
                     "transfer": transfers[key], **({"review_state": fit["review_state"]} if fit.get("review_state") else {}),
                     "output": output, **_form_view(it, fit, templates),
                     "refs": [dict(r) for r in it.refs], **({"why": dict(it.why)} if it.why else {}),

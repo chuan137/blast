@@ -146,6 +146,14 @@ function turnModel(start, finish, records, n, afterYield) {
 //   { kind: 'comment', c }                a comment turn (running, ok = the agent's comment, or failed); not a turn
 // A record written while a run is open belongs to that turn, except what a person writes: a reply
 // written during a run is its own block after the turn (it is queued).
+// Only transitions that actually reopen this child can date its card.
+function latestOpening(entries, key) {
+  return entries.filter(e =>
+    (e.action === 'DELEGATE' && e.item === key && e.delegated_for) ||
+    (e.action === 'FLOW_LOOP' && e.changes?.[key]?.staged === null)
+  ).pop();
+}
+
 export function itemThread(task, key) {
   const recs = itemRecords(task, key);
   const human = (itemByKey(task, key) || {}).role === 'human';
@@ -280,7 +288,7 @@ export function itemThread(task, key) {
     const rec = allEntries.find(function(e) { return e.action === 'ITEM' && e.key === c.key; });
     const startEv = !rec ? allEvents.find(function(e) { return e.action === 'AGENT_STARTED' && e.item === c.key; }) : null;
     // a delegate reruns under one key: its card sits at the latest round that (re)opened it
-    const round = allEntries.filter(function(e) { return e.action === 'DELEGATE' && e.item === c.key && e.delegated_for; }).pop();
+    const round = latestOpening(allEntries, c.key);
     const seq = round && typeof round.seq === 'number' ? round.seq
       : rec && typeof rec.seq === 'number' ? rec.seq
       : startEv && typeof startEv.seq === 'number' ? startEv.seq : Number.MAX_SAFE_INTEGER;
@@ -435,7 +443,7 @@ export function branchThread(task, root, threads) {
       // the root's own question shows once there is something on it; a yielded one is always its card
       if (!own || th.hasOwnOutput || (open && hasCard(item))) {
         const rec = entriesOf(task).find(function(e) { return e.action === 'ITEM' && e.key === key; });
-        const round = entriesOf(task).filter(function(e) { return e.action === 'DELEGATE' && e.item === key && e.delegated_for; }).pop();
+        const round = latestOpening(entriesOf(task), key);
         const at = round || rec;
         const said = mine.filter(function(c) { return c.kind === 'reply' || c.kind === 'comment'; });
         let seq = at && typeof at.seq === 'number' ? at.seq : END, rank = 0;
@@ -447,8 +455,9 @@ export function branchThread(task, root, threads) {
       }
     } else if (!own && !mine.length) {
       const rec = entriesOf(task).find(function(e) { return e.action === 'ITEM' && e.key === key; });
-      add({ id: key + ':status', kind: 'status', seq: rec && typeof rec.seq === 'number' ? rec.seq : END,
-        ts: (rec && rec.timestamp) || item.added_at || 0 });
+      const opened = latestOpening(entriesOf(task), key) || rec;
+      add({ id: key + ':status', kind: 'status', seq: opened?.seq ?? END,
+        ts: opened?.timestamp || item.added_at || 0 });
     }
     cards.push.apply(cards, mine);
   });
@@ -1037,6 +1046,7 @@ export function compactTimeline(task, openKey) {
           (outputForm.values[x.name] === undefined || outputForm.values[x.name] === '');
       }).map(function(x) { return x.name; }) : [];
     const facts = [];
+    if (it.review) facts.push({ k: 'review', v: plural(it.review.rounds, 'round') });
     if (c.discussionCount > 0) facts.push({ k: 'replies', v: plural(c.discussionCount, 'reply') });
     if (it.state === 'waiting') {
       const left = (it.after || []).filter(function(k) { const d = itemByKey(task, k); return !d || d.state !== 'done'; });

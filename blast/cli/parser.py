@@ -159,6 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--form-json", metavar="JSON|@FILE|-", help="the form as a JSON object {field: value}")
     sp.add_argument("--next", help="director only (or a person on a human item): which sibling runs next: a key, "
                                    "keys separated by commas, `done`, or '' for nobody (default: the creator's prefilled next)")
+    sp.add_argument("--flow", metavar="JSON|FILE|-",
+                    help="director only: submit a declarative flow (exclusive with --items and --close)")
     sp.add_argument("--items", metavar="JSON|FILE|-",
                     help="director only: a JSON array of form items to add (inline, a file, or - for stdin); "
                          "fields key, input_prompt, input_form, output_form, refs, role, model, after, next, staged, template, "
