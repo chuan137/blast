@@ -154,8 +154,24 @@ def test_halt_policy_uses_only_halting_values_and_stop_wins():
             Field.from_dict({**REVIEW, "on_halt": bad})
 
 
+@pytest.fixture
+def legacy_engine(engine, legacy_coding_fleet):
+    """Pin the coding form before the first post-upgrade delegation."""
+    engine.pin_task_fleet("t1", legacy_coding_fleet)
+    assert not any(e["action"] == "DELEGATE" for e in t(engine)["entries"])
+    return engine
+
+
+def test_new_coding_step_without_a_gate_finishes_without_delegation(engine, repo):
+    add(engine, Item("impl", "Update the parser", "implementer", next="done"))
+    change(engine, "impl", repo, "1\n")
+    assert item_state(t(engine), "impl") == "done"
+    assert not any(e["action"] == "DELEGATE" for e in t(engine)["entries"])
+
+
 @pytest.mark.parametrize("redesign_first", [False, True])
-def test_single_finish_even_after_early_redesign(engine, repo, redesign_first):
+def test_single_finish_even_after_early_redesign(legacy_engine, repo, redesign_first):
+    engine = legacy_engine
     add(engine, Item("impl", "Update the parser", "implementer", next="down"),
         impl("down", staged=True, next="done"))
     redesign = {"verdict": "redesign", "findings": "wrong layer"}
@@ -273,7 +289,8 @@ def test_a_container_reviews_once_after_every_step(engine, repo):
     assert fit(engine, "after")["state"] == "open"
 
 
-def test_blocked_final_reviewer_cannot_trigger_another_writer_turn(engine, repo):
+def test_blocked_final_reviewer_cannot_trigger_another_writer_turn(legacy_engine, repo):
+    engine = legacy_engine
     add(engine, Item("impl", "Update the parser", "implementer", next="done"))
     change(engine, "impl", repo, "1\n")
     review(engine, "impl/review", repo, {"verdict": "redesign", "findings": "wrong layer"})
@@ -290,7 +307,8 @@ def test_blocked_final_reviewer_cannot_trigger_another_writer_turn(engine, repo)
     assert item_state(t(engine), "impl") == "done"
 
 
-def test_scoped_reviews_keep_parallel_siblings_independent(engine, repo):
+def test_scoped_reviews_keep_parallel_siblings_independent(legacy_engine, repo):
+    engine = legacy_engine
     add(engine, Item("feature", "feature", None))
     add(engine, *(Item(key, "implement " + key, "implementer", parent="feature", next="done")
                   for key in ("first", "second")))
@@ -433,7 +451,8 @@ def test_implementer_design_notes_are_optional():
     validate_form(tpl.fields, base, filler="agent")
 
 
-def test_implementer_notes_reach_the_delegated_reviewer(engine, repo):
+def test_implementer_notes_reach_the_delegated_reviewer(legacy_engine, repo):
+    engine = legacy_engine
     add(engine, Item("impl", "Update the parser", "implementer"))
     run = Run(engine, "impl", repo)
     (repo / "a.txt").write_text("1\n")
@@ -515,3 +534,115 @@ def test_on_halt_resume_is_the_default_and_hands_the_findings_back(engine, repo)
 def ready_keys(e):
     from blast.core.items import ready
     return ready(t(e), director_roles=("planner",))
+
+
+@pytest.mark.parametrize("gated", [False, True])
+@pytest.mark.parametrize("snapshot", ["engine", "legacy_engine"])
+def test_coding_flow_only_reviews_explicit_gates(request, snapshot, repo, gated):
+    engine = request.getfixturevalue(snapshot)
+    if snapshot == "engine":
+        engine.pin_task_fleet("t1", engine.fleet())
+    engine.add_items("t1", [Item("planner@1", "Plan", "planner")], roles=ROLES, from_handler=True)
+    step = {"type": "step", "key": "impl", "role": "implementer", "input_prompt": "Update parser"}
+    flow = {"type": "review", "work": step} if gated else step
+    engine.report_item("t1", "planner@1", "Plan", roles=ROLES, flow=flow)
+    writer = Run(engine, "impl", repo)
+    (repo / "a.txt").write_text("1\n")
+    engine.report_item("t1", "impl", "Updated parser", roles=ROLES, form={"tests": "ok"})
+    ctx = agent_runner.RunContext(engine.root, TEST_PROJECT, "t1", "implementer", "agent",
+                                  str(repo), {}, "s-impl", False, item="impl")
+    git = agent_runner._record_git(engine, ctx, writer.run, writer.run["base_tree"])
+    assert git and git["diff_ref"]
+    engine.finish_run("t1", writer.run["id"], "ok", data={"git": git})
+    if gated:
+        assert item_state(t(engine), "impl/review") == "ready"
+        review(engine, "impl/review", repo, PASS)
+    state = t(engine)
+    assert item_state(state, "impl") == "done"
+    assert not any(e["action"] == "DELEGATE" for e in state["entries"])
+    reviewers = [k for k, item in items_of(state["entries"]).items() if item.role == "reviewer"]
+    assert reviewers == (["impl/review"] if gated else [])
+
+
+def test_cli_delegates_to_pinned_custom_role_after_project_switch(engine, repo, monkeypatch, capsys):
+    from dataclasses import replace
+    from blast.cli import main
+
+    fleet = engine.fleet()
+    impl_role = fleet.roles["implementer"]
+    qa = replace(fleet.roles["reviewer"], name="qa")
+    field = Field.from_dict({**REVIEW, "role": "qa"})
+    roles = {**fleet.roles, "qa": qa, "implementer": replace(impl_role, form_fields=(*impl_role.form_fields, field))}
+    custom = replace(fleet, name="team", roles=roles)
+    engine.pin_task_fleet("t1", custom)
+    add(engine, Item("impl", "Implement parser", "implementer", next="done"))
+    engine = bound_engine(str(engine.root), embedder=FakeEmbedder())
+    assert "qa" not in engine.fleet().roles
+    writer = Run(engine, "impl", repo)
+    (repo / "a.txt").write_text("1\n")
+    args = ["bb", "report", "t1", "--item", "impl", "--summary", "Parser", "--field", "tests=ok"]
+    before = engine.board_file("t1").read_bytes()
+    monkeypatch.setenv("BLAST_PLAN_ROLES", "implementer")
+    assert main(args, engine=engine) != 0
+    assert "cannot be delegated to role 'qa'" in capsys.readouterr().err
+    assert engine.board_file("t1").read_bytes() == before
+    monkeypatch.setenv("BLAST_PLAN_ROLES", "implementer,qa")
+    assert main(args, engine=engine) == 0
+    engine.finish_run("t1", writer.run["id"], "ok")
+    assert items_of(t(engine)["entries"])["impl/review"].role == "qa"
+    assert main(["bb", "report", "t1", "--item", "impl/review", "--summary", "Approved",
+                 "--field", "verdict=pass", "--field", "findings=ok"], engine=engine) == 0
+    assert item_state(t(engine), "impl") == "done"
+
+
+def test_pre_flow_board_replays_in_cli_and_dashboard(tmp_path, capsys):
+    """Captured with 15562da before FLOW existed, with the temporary cwd and hostname anonymized."""
+    import json
+    from pathlib import Path
+    from blast.cli import main
+    from blast.core.projects import load_project
+    from blast.dashboard import replay_blackboard
+
+    engine = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    board_file = engine.board_file("t1")
+    board_file.parent.mkdir(parents=True, exist_ok=True)
+    original = (Path(__file__).parent / "fixtures" / "delegated-review.jsonl").read_bytes()
+    board_file.write_bytes(original)
+    assert main(["bb", "show", "t1", "--json"], engine=engine) == 0
+    cli = json.loads(capsys.readouterr().out)["items"]["items"]
+    dashboard = replay_blackboard(load_project(tmp_path, TEST_PROJECT))["tasks"][0]["items"]
+    for rows in (cli, dashboard):
+        assert [(r["key"], r.get("parent"), r.get("by"), r["role"], r["state"]) for r in rows] == [
+            ("impl", None, None, "implementer", "done"),
+            ("impl/review", "impl", "impl", "reviewer", "done"),
+        ]
+        assert rows[0]["transfer"]["dispositions"] == {"t1.5": "verified"}
+        assert not rows[0]["transfer"]["open"]
+    assert dashboard[1]["turns"] == 2
+    assert board_file.read_bytes() == original
+
+
+@pytest.mark.parametrize("custom", [False, True], ids=["old-coding", "custom-fleet"])
+def test_restart_before_first_delegation_preserves_review_and_rework(engine, repo, legacy_coding_fleet, custom):
+    from dataclasses import replace
+
+    fleet = legacy_coding_fleet
+    if custom:
+        impl_role = fleet.roles["implementer"]
+        fields = tuple(Field.from_dict(REVIEW) if f.name == "review" else f for f in impl_role.form_fields)
+        fleet = replace(fleet, name="team", roles={**fleet.roles, "implementer": replace(impl_role, form_fields=fields)})
+    engine.pin_task_fleet("t1", fleet)
+    add(engine, Item("impl", "Implement parser", "implementer", next="done"))
+    assert not any(e["action"] == "DELEGATE" for e in t(engine)["entries"])
+
+    reopened = bound_engine(str(engine.root), embedder=FakeEmbedder())
+    assert "review" not in {f.name for f in reopened.fleet().roles["implementer"].form_fields}
+    change(reopened, "impl", repo, "1\n")
+    assert item_state(t(reopened), "impl/review") == "ready"
+    review(reopened, "impl/review", repo, FAIL)
+    assert item_state(t(reopened), "impl") == "ready"
+    change(reopened, "impl", repo, "2\n")
+    review(reopened, "impl/review", repo, PASS)
+    state = t(reopened)
+    assert [r["rounds"] for r in state["entries"] if r["action"] == "DELEGATE"] == [1, 2]
+    assert item_state(state, "impl") == item_state(state, "impl/review") == "done"

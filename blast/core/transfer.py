@@ -1,7 +1,7 @@
 """Derive handoffs from durable messages. No second mutable item state."""
 from collections import defaultdict
 
-from .items import directors_of, folded, is_director_item, stored_state
+from .items import directors_of, flow_gates, folded, is_director_item, stored_state
 
 
 def _root_of(items, key, directors):
@@ -15,6 +15,11 @@ def _root_of(items, key, directors):
     return key
 
 
+def thread_root(task, key, items=None):
+    """The root of ``key``'s thread: the one scope rule shared by wakes and work changes."""
+    return _root_of(folded(task) if items is None else items, key, directors_of(task))
+
+
 def _recipient(items, key):
     return ((items.get(key) or {}).get("delegated_for") or {}).get("item") or key
 
@@ -22,6 +27,14 @@ def _recipient(items, key):
 def _targets(why):
     return [s["key"] for group in ("stops", "blocked") for s in why.get(group) or ()
             if isinstance(s, dict) and s.get("key")] + list(why.get("dead_ends") or ())
+
+
+def review_targets(task, items, key):
+    """What the review ``key`` is about, for flow gates and legacy delegates alike: ``(scope, targets)``."""
+    gate = next((g for g in flow_gates(task.get("entries") or ()) if g["reviewer"] == key), None)
+    if gate:
+        return gate["scope"], list(gate["targets"])
+    return "step", [_recipient(items, key)]
 
 
 def project(task, items=None):
@@ -34,6 +47,9 @@ def project(task, items=None):
     issues = defaultdict(dict)
     records = {}
     delegated = {}
+    gates = flow_gates(task.get("entries") or ())
+    cards = {g["card"]: g for g in gates}
+    fixing = {}
     for key, it in items.items():
         why = it.get("wake") or it.get("why") or {}
         roots = [why.get("scope"), *(why.get("scopes") or ()), *_targets(why)]
@@ -42,6 +58,8 @@ def project(task, items=None):
         key, act = row.get("item"), row.get("action")
         rid = row.get("id")
         records[rid] = row
+        if act == "FLOW_LOOP":
+            fixing[(row.get("flow_id"), row.get("gate_key"))] = row.get("fix") or []
         if key not in items:
             continue
         if act == "DELEGATE" and row.get("delegated_for"):
@@ -57,7 +75,15 @@ def project(task, items=None):
                         scopes[key].append(root)
             for dest, states in (row.get("dispositions") or {}).items():
                 issues[dest].update(states)
-            if row.get("verdict") == "pass":
+            if row.get("findings_for"):  # a flow review: each finding stays with its targets
+                for dest in row["findings_for"]:
+                    if row["verdict"] == "fail":
+                        issues[dest][rid] = "still_open"
+                    elif row["verdict"] == "pass":
+                        for issue, state in issues[dest].items():
+                            if state == "still_open" and records[issue]["item"] == key:
+                                issues[dest][issue] = "verified"
+            elif row.get("verdict") == "pass":
                 settled = {s["item"] for s in row.get("settle") or () if s.get("item")}
                 for dest in settled | {target}:
                     for issue, state in issues[dest].items():
@@ -67,9 +93,13 @@ def project(task, items=None):
                 issues[target][rid] = "still_open"
             pins.pop(key, None)
         elif act == "RETRY" and not row.get("comment"):
-            if row.get("prompt"):
-                decisions[key] = row
-            pins[key] = list(row.get("pins") or ())
+            # a retry of a gate's card is the ruling for the items it reopens
+            gate = cards.get(key)
+            reopened = row.get("targets") or (gate and fixing.get((gate["flow_id"], gate["gate_key"]))) or []
+            for dest in [key, *reopened]:
+                if row.get("prompt"):
+                    decisions[dest] = row
+                pins[dest] = list(row.get("pins") or ())
         elif act == "HUMAN_REPLY" and not any(row.get(k) for k in ("open", "agent", "reject")):
             decisions[target] = row
         elif act in ("YIELD", "BLOCKED"):
@@ -87,6 +117,12 @@ def project(task, items=None):
         target = _recipient(items, key)
         ruling = decisions.get(target)
         states = issues[target]
+        _, targets = review_targets(task, items, key)
+        if targets != [target]:  # a flow reviewer reads every target's findings and the latest ruling
+            states = {rid: s for t in targets for rid, s in issues[t].items()}
+            order = list(records)
+            ruling = max((decisions[t] for t in (*targets, key) if t in decisions),
+                         key=lambda r: order.index(r.get("id")), default=None)
         recipient = active.get(key, key)
         owner = items[recipient].get("role")
         if it.get("review_state") in ("human", "planner") and key not in active:

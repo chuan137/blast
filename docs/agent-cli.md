@@ -231,6 +231,18 @@ blast set t15 --run draft                   # back to draft: not started
 
 An item run (`$BLAST_ITEM` set) can only read settings: `blast set` refuses its project and task writes.
 
+A director can submit a declarative plan with its report. For example, the following plan requests one review of the parser change.
+
+```bash
+blast bb report t15 --item planner@1 --summary "Plan parser work" --field output_lang=en --flow - <<'JSON'
+{"type":"review","work":{"type":"step","key":"parse","role":"implementer","input_prompt":"Reject malformed records and add tests."}}
+JSON
+```
+
+Pass inline JSON, a file path or `-` for stdin. Use `seq.steps` for ordered work, `par.branches` for independent work and `branch.on` to route a choice from the immediately preceding step named by `from`. Wrap a sequence in `review` for one joint review. The compiler binds role templates and preserves pre-work TDD. New coding snapshots give plain steps and manual `--items` no automatic review. Older snapshots and custom fleets can still delegate through role fields on manual items.
+
+You can combine a report flow with `--retry` and `--drop`. Submit `--items` or `--close` separately. At task creation, `--flow NAME` still selects a registered Python flow. See [declarative flows](design/declarative-flows.md).
+
 When a worktree task finishes, its changes are left uncommitted. Merge them
 yourself:
 

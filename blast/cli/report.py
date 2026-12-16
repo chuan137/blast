@@ -140,20 +140,24 @@ ITEM_FIELDS = ("key", "input_prompt", "input_form", "output_form", "title", "goa
 FORM_ITEM_FIELDS = ITEM_FIELDS
 
 
-def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> List[Dict[str, Any]]:
-    """--items (or --child): a JSON array of item objects, inline, from a file (a path or @path), or "-" for
-    stdin. Only the fields allowed by ``fields`` are accepted."""
+def _json_source(value: str, flag: str) -> Any:
     if value == "-" or value.startswith("@") or value.lstrip().startswith(("[", "{")):
         raw = _text(value)
     else:
         path = Path(value).expanduser()
         if not path.is_file():
-            raise CliError(f"{flag}: no such file {path} (pass a JSON array inline, a file, or - for stdin)")
+            raise CliError(f"{flag}: no such file {path} (pass JSON inline, a file, or - for stdin)")
         raw = path.read_text(encoding="utf-8")
     try:
-        items = json.loads(raw or "")
+        return json.loads(raw or "")
     except json.JSONDecodeError as e:
         raise CliError(f"{flag} is not valid JSON: {e}")
+
+
+def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> List[Dict[str, Any]]:
+    """--items (or --child): a JSON array of item objects, inline, from a file (a path or @path), or "-" for
+    stdin. Only the fields allowed by ``fields`` are accepted."""
+    items = _json_source(value, flag)
     if isinstance(items, list) and not items:
         raise CliError(f"{flag} is an empty array: leave {flag} out, or list the items to add")
     if not isinstance(items, list):
@@ -198,10 +202,10 @@ def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> Li
 
 
 def _check_available(items: List[Dict[str, Any]], roles: Dict[str, RoleTraits],
-                     eng: Optional[BlastEngine] = None) -> None:
+                     eng: Optional[BlastEngine] = None, tid: Optional[str] = None) -> None:
     """A role the board knows but this server does not run ($BLAST_PLAN_ROLES): refuse it with
     the roles that do run, before the engine calls it unknown."""
-    known = eng.fleet().role_traits() if eng is not None else default_role_traits()
+    known = eng.task_fleet(tid).role_traits() if eng is not None else default_role_traits()
     for it in items:
         role = it.get("role")
         if role not in roles and role in known:
@@ -276,7 +280,7 @@ def _report_doc(args, eng: BlastEngine, tid: str, key: str) -> Dict[str, Any]:
     item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     if item is None:
         raise CliError(f"no item {key!r} on task {tid}")
-    fields = {f.name: f for f in report_schema(item, eng.fleet().templates(), eng.form_defaults()) or ()}
+    fields = {f.name: f for f in report_schema(item, eng.task_templates(tid), eng.form_defaults()) or ()}
     doc = _doc_arg(args, ["summary", *fields])
     return {name: text if name == "summary" else _doc_value(fields[name], text) for name, text in doc.items()}
 
@@ -329,14 +333,15 @@ def _parse_booleans(args, form: Dict[str, Any], fields: Mapping[str, Field]) -> 
                 form[name] = word == "true"
 
 
-def _new_item_fields(eng: BlastEngine, item: Mapping[str, Any], form: Mapping[str, Any]) -> Dict[str, Field]:
+def _new_item_fields(eng: BlastEngine, item: Mapping[str, Any], form: Mapping[str, Any],
+                     tid: Optional[str] = None) -> Dict[str, Field]:
     """The fields of an item being added, by name: its custom schema, else its template's ({} when
     neither reads; adding the item then reports why)."""
     try:
         # the schema alone: the values in ``form`` are still raw text, so only a custom schema is read from it
         custom = FormSpec.parse(None, None, form).is_custom
         new = Item.from_record({**item, "form": form if custom else None})
-        templates = None if custom else eng.fleet().templates()
+        templates = None if custom else eng.task_templates(tid)
         if not custom and not new.template:
             base = default_template_for(new.role, templates)
             new = replace(new, template=base.id if base is not None else None)
@@ -350,7 +355,7 @@ def _report_fields(eng: BlastEngine, tid: str, key: str) -> Dict[str, Field]:
     """The fields of the item's report form by name ({} when it has none)."""
     item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     try:
-        schema = report_schema(item, eng.fleet().templates(), eng.form_defaults()) if item is not None else None
+        schema = report_schema(item, eng.task_templates(tid), eng.form_defaults()) if item is not None else None
     except ItemRejected:
         schema = None
     return {f.name: f for f in schema or ()}
@@ -406,9 +411,9 @@ def cmd_yield(args, eng):
         raise CliError("blast bb yield needs --item KEY (an item run has it in $BLAST_ITEM)")
     if in_comment_turn():
         raise CliError("blast bb yield is refused in a comment turn: it writes nothing to the board", code=3)
-    roles = _roles(eng)
+    roles = _roles(eng, tid)
     items = _items_arg(args.items, FORM_ITEM_FIELDS, "--items")
-    _check_available(items, roles, eng)
+    _check_available(items, roles, eng, tid)
     keys = eng.yield_items(tid, key, items, roles=roles,
                            summary=_summary(_text(args.summary), args.point, required=False),
                            author=_author(args), agent_run=_agent_run())
@@ -477,7 +482,7 @@ def _ask_person(args, eng, tid: str, key: str, question: str, fields: Optional[L
         child["output_form"] = {"fields": fields}
     else:
         child["template"] = "human"
-    keys = eng.yield_items(tid, key, [child], roles=_roles(eng), author=_author(args), agent_run=_agent_run())
+    keys = eng.yield_items(tid, key, [child], roles=_roles(eng, tid), author=_author(args), agent_run=_agent_run())
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"asked a person: {keys[0]}; end the run now: you resume in this session with their answer."], item=key)
 
@@ -520,7 +525,7 @@ def cmd_check(args, eng):
     if item is None:
         raise CliError(f"task {tid} has no item {key!r} (blast bb show {tid} lists the task)")
     try:
-        schema = {f.name: f for f in item_schema(item, eng.fleet().templates()) or ()}
+        schema = {f.name: f for f in item_schema(item, eng.task_templates(tid)) or ()}
     except ItemRejected as e:
         raise CliError(str(e))
     patch: Dict[str, Any] = {}
@@ -544,7 +549,7 @@ def cmd_check(args, eng):
             except ValueError:
                 pass
         patch[name] = value
-    res = eng.check_human_item(tid, key, patch, roles=_roles(eng), author=_author(args, "human"))
+    res = eng.check_human_item(tid, key, patch, roles=_roles(eng, tid), author=_author(args, "human"))
     if res["settled"]:
         _wrote_item(args, eng, tid, res["report_id"], lambda t: _item_hint(t, key))
         return
@@ -560,7 +565,7 @@ def cmd_todo(args, eng):
     if not text:
         raise CliError("blast bb todo needs the to-do's text")
     todo = {"text": text, **({"cmd": args.todo_cmd} if args.todo_cmd else {})}
-    res = eng.upsert_human_todos(tid, "待办清单", [todo], roles=_roles(eng), author=_author(args, "human"))
+    res = eng.upsert_human_todos(tid, "待办清单", [todo], roles=_roles(eng, tid), author=_author(args, "human"))
     t = eng.get_blackboard_state()["tasks"][tid]
     _emit(args, {"task": tid, **res},
           [f"added {res['fields'][0]} to {tid}/{res['key']}"] + _checklist_lines(t, items_of(t["entries"])[res["key"]]))
@@ -576,7 +581,7 @@ def _fill_from_artifacts(eng: BlastEngine, tid: str, key: str, form: Dict[str, A
         from ..harness.worktree import task_cwd
         providers = {"tests.json": testrun.fill_provider}  # coding semantics (git tree check) live with the provider
         item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
-        schema = report_schema(item, eng.fleet().templates()) if item is not None else None
+        schema = report_schema(item, eng.task_templates(tid)) if item is not None else None
         sources = [f for f in schema or () if f.fill_from]
         roots = list(eng.project.roots) if eng.project is not None else []
         if not sources or not roots:
@@ -625,7 +630,8 @@ def cmd_report(args, eng):
     retry = _split_ids(args.retry)
     if args.pin and len(retry) != 1:
         raise CliError("--pin requires exactly one --retry target")
-    directing = [f for f, v in (("--items", args.items is not None), ("--drop", args.drop), ("--retry", args.retry),
+    directing = [f for f, v in (("--flow", args.flow is not None), ("--items", args.items is not None),
+                                ("--drop", args.drop), ("--retry", args.retry),
                                 ("--defer", args.defer),
                                 ("--close", args.close), ("--answer", args.answer)) if v]
     learns = args.learning
@@ -654,10 +660,17 @@ def cmd_report(args, eng):
     if learns and not args.close:
         raise CliError("--learning goes with --close")
     cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
-    roles = _roles(eng)
+    roles = _roles(eng, tid)
+    flow = None
+    if args.flow is not None:
+        if args.items is not None or args.close:
+            raise CliError("--flow cannot be combined with --items or --close")
+        flow = _json_source(args.flow, "--flow")
+        if not isinstance(flow, dict):
+            raise CliError("--flow requires a JSON object")
     items = _items_arg(args.items) if args.items is not None else None
     if items:
-        _check_available(items, roles, eng)
+        _check_available(items, roles, eng, tid)
     _warn_duplicate(eng, tid, summary)
     close_learnings = _learnings(args) if args.close else []
     if close_learnings:
@@ -673,7 +686,7 @@ def cmd_report(args, eng):
             print(f"warning: {warning}", file=sys.stderr)
         if conflict:
             raise CliError(conflict, code=3)
-    eid = eng.report_item(tid, key, summary, roles=roles, items=items, drop=_split_ids(args.drop),
+    eid = eng.report_item(tid, key, summary, roles=roles, items=items, flow=flow, drop=_split_ids(args.drop),
                           retry=retry, pins=args.pin or [], deferred=args.defer or [], verified=args.verified or [],
                           close=close, refs=cited,
                           author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE

@@ -70,7 +70,7 @@ def item_owed(t: Dict[str, Any], task: str, key: str,
         return None  # done, blocked or dropped
     traits = (roles if roles is not None else default_role_traits()).get(item.role)
     if traits is not None and traits.directs:
-        ends = ("`blast bb report --summary \"TITLE\" [--point \"...\"]` with `--items '[...]'`, `--retry KEY` or "
+        ends = ("`blast bb report --summary \"TITLE\" [--point \"...\"]` with `--flow FILE`, `--items '[...]'`, `--retry KEY` or "
                 "`--close STATUS` (or `blast bb report --blocked \"...\"` if you cannot decide)")
         if item.final or fit.get("final"):
             ends = '`blast bb report --summary "TITLE" --close BUDGET_LIMITED`'

@@ -2724,3 +2724,167 @@ def test_bb_diff_boundaries_scoped_reports_and_recorded_file_previews(run, engin
     for invalid in ("t1.1..t2.1", "t1.1..t1.999", "t1#1..t1.2", f"{end}..{start}"):
         assert run("bb", "diff", invalid)[0] == 2
     assert run("bb", "diff", spec, "--scope", "missing")[0] == 2
+
+
+# -- Phase 3a: blast bb report --flow JSON|FILE|- (docs/design/declarative-flows.md §3.1) ---------------
+# The director's REPORT carries a declarative flow, written through the engine's internal flow path. Each
+# case runs the CLI on a fresh board and reads the folded state; none may write when a rule is broken.
+
+from blast.core.items import folded  # noqa: E402
+
+CHAIN_FLOW = {"type": "seq", "steps": [
+    {"type": "step", "key": "A", "role": "explorer", "input_prompt": "Measure A."},
+    {"type": "step", "key": "B", "role": "implementer", "input_prompt": "Use A."}]}
+REVIEWED_FLOW = {"type": "seq", "steps": [
+    {"type": "step", "key": "A", "role": "explorer", "input_prompt": "Measure A."},
+    {"type": "review", "work": {"type": "step", "key": "B", "role": "implementer", "input_prompt": "Use A."}}]}
+
+
+def _flow_view(st):
+    """{item key: (state, review_state)} of the folded task: what the engine advanced to."""
+    return {k: (item_state(st, k), v.get("review_state")) for k, v in folded(st).items()}
+
+
+def _start_run(engine, tid, key):
+    """The live run of item ``key``: an agent reports while its run is open, as the scheduler runs it."""
+    return engine.start_run(tid, "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "s"},
+                            timeout=60, item=key)["id"]
+
+
+def _finish_run(engine, tid, key, run_id, *, diff=True):
+    """The run ends and the harness records what it changed (its diff) on the run."""
+    data = None
+    if diff:
+        name = key.replace("/", "_") + ".diff"
+        path = engine.refs_dir(tid)
+        path.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text("diff\n", encoding="utf-8")
+        data = {"git": {"diff_ref": f"refs/{tid}/{name}", "files": [{"path": "b.py"}], "added": 1, "deleted": 0}}
+    engine.finish_run(tid, run_id, "ok", data=data)
+
+
+@pytest.mark.parametrize("source", ["json", "file", "stdin"])
+def test_report_flow_takes_inline_json_a_file_or_stdin(run, engine, tmp_path, source):
+    _items_task(engine)
+    spec = json.dumps(CHAIN_FLOW)
+    if source == "json":
+        code, out, err = run("bb", "report", "--summary", "Plan.", "--flow", spec, item=PLANNER_KEY)
+    elif source == "file":
+        f = tmp_path / "flow.json"
+        f.write_text(spec)
+        code, out, err = run("bb", "report", "--summary", "Plan.", "--flow", str(f), item=PLANNER_KEY)
+    else:
+        code, out, err = run("bb", "report", "--summary", "Plan.", "--flow", "-", stdin=spec, item=PLANNER_KEY)
+    assert code == 0, err
+    flows = [e for e in _entries(engine) if e.get("action") == "FLOW"]
+    assert len(flows) == 1, source
+    assert _state(engine, "A") == "ready" and _state(engine, "B") == "staged", source
+    assert _state(engine, PLANNER_KEY) == "done", source
+
+
+@pytest.mark.parametrize("args, message", [
+    (["--flow", '{"type": "seq", "steps": ['], "--flow is not valid JSON"),
+    (["--flow", "nope.json"], "--flow: no such file"),
+])
+def test_report_flow_bad_source_is_refused_and_writes_nothing(run, engine, args, message):
+    _items_task(engine)
+    before = engine.board_file("t1").read_bytes()
+    code, _, err = run("bb", "report", "--summary", "Plan.", *args, item=PLANNER_KEY)
+    assert code == 2 and message in err, err
+    assert engine.board_file("t1").read_bytes() == before
+    assert not engine.refs_dir("t1").exists() or not any(engine.refs_dir("t1").glob("*"))
+
+
+@pytest.mark.parametrize("extra", [
+    ["--items", '[{"key": "x", "title": "X", "role": "explorer"}]'],
+    ["--close", "resolved"],
+])
+def test_report_flow_is_exclusive_with_items_and_close(run, engine, extra):
+    _items_task(engine)
+    before = engine.board_file("t1").read_bytes()
+    code, _, err = run("bb", "report", "--summary", "Plan.", "--flow", json.dumps(CHAIN_FLOW), *extra,
+                       item=PLANNER_KEY)
+    assert code in (2, 3) and "combined" in err, err  # a usage error, or the engine's refusal
+    assert engine.board_file("t1").read_bytes() == before
+
+
+def test_report_flow_combines_with_retry_and_drop(run, engine):
+    _items_task(engine, Item("old", "Old", "explorer"), Item("spare", "Spare", "explorer"))
+    engine.block_item("t1", "old", "flaky run")
+    code, out, err = run("bb", "report", "--summary", "Replan.", "--flow", json.dumps(CHAIN_FLOW),
+                         "--retry", "old", "--drop", "spare", item=PLANNER_KEY)
+    assert code == 0, err
+    assert "retried: old" in out and "dropped: spare" in out
+    assert _state(engine, "old") == "ready" and _state(engine, "spare") == "dropped"
+    assert _state(engine, "A") == "ready" and _state(engine, "B") == "staged"
+
+
+def test_report_flow_from_a_worker_exits_3_and_writes_nothing(run, engine):
+    _items_task(engine, Item("a", "A", "explorer"))
+    before = engine.board_file("t1").read_bytes()
+    code, _, err = run("bb", "report", "--summary", "Done.", "--flow", json.dumps(CHAIN_FLOW), item="a")
+    assert code == 3 and "director" in err and "nothing was written" in err, err
+    assert engine.board_file("t1").read_bytes() == before
+    assert _state(engine, "a") == "ready"
+
+
+@pytest.mark.parametrize("flow, label", [
+    ({"type": "seq", "steps": [{"type": "step", "key": "A", "role": "wizard", "input_prompt": "x"}]}, "unknown role"),
+    ({"type": "seq", "steps": [{"type": "step", "key": "old", "role": "explorer", "input_prompt": "x"}]}, "key clash"),
+    ({"type": "review", "key": "g", "work": {"type": "step", "key": "A", "role": "explorer", "input_prompt": "x"},
+      "on_fail": "human"}, "on_fail human"),
+])
+def test_refused_report_flow_writes_nothing(run, engine, flow, label):
+    _items_task(engine, Item("old", "Old", "explorer"))
+    before = engine.board_file("t1").read_bytes()
+    code, _, err = run("bb", "report", "--summary", "Plan.", "--flow", json.dumps(flow), item=PLANNER_KEY)
+    assert code == 3 and "nothing was written" in err, (label, err)
+    assert engine.board_file("t1").read_bytes() == before, label
+    assert _state(engine, PLANNER_KEY) == "ready", label
+
+
+def test_report_flow_end_to_end_matches_the_internal_entry(run, engine, tmp_path):
+    """seq(A, review(B)) sent through the CLI advances to the review, releases it on a pass, and ends in the
+    same states as the same flow sent through the engine's internal entry."""
+    _items_task(engine)
+    code, _, err = run("bb", "report", "--summary", "Plan.", "--flow", json.dumps(REVIEWED_FLOW), item=PLANNER_KEY)
+    assert code == 0, err
+    assert _state(engine, "A") == "ready" and _state(engine, "B") == "staged"
+
+    run_a = _start_run(engine, "t1", "A")
+    code, _, err = run("bb", "report", "--summary", "A done.", "--field", "findings=A done.", item="A")
+    assert code == 0, err
+    _finish_run(engine, "t1", "A", run_a)
+    assert _state(engine, "B") == "ready"
+
+    run_b = _start_run(engine, "t1", "B")
+    code, _, err = run("bb", "report", "--summary", "B done.", "--field", "tests=B done.", item="B")
+    assert code == 0, err
+    _finish_run(engine, "t1", "B", run_b)
+    assert _state(engine, "B/review") == "ready"
+
+    run_r = _start_run(engine, "t1", "B/review")
+    code, _, err = run("bb", "report", "--summary", "Pass.", "--field", "verdict=pass",
+                       "--field", "findings=None.", item="B/review")
+    assert code == 0, err
+    _finish_run(engine, "t1", "B/review", run_r, diff=False)
+    via_cli = _flow_view(engine.get_blackboard_state("t1"))
+    assert via_cli["B/review"][0] == "done"
+
+    internal = bound_engine(str(tmp_path / "internal"), embedder=FakeEmbedder())
+    _items_task(internal)
+    internal.report_item("t1", PLANNER_KEY, "Plan.", roles=ROLES, author="claude-planner",
+                         flow=REVIEWED_FLOW)
+    run_a = _start_run(internal, "t1", "A")
+    internal.report_item("t1", "A", "A done.", roles=ROLES, author="agent", form={"findings": "A done."},
+                         agent_run={"item": "A"})
+    _finish_run(internal, "t1", "A", run_a)
+    run_b = _start_run(internal, "t1", "B")
+    internal.report_item("t1", "B", "B done.", roles=ROLES, author="agent", form={"tests": "B done."},
+                         agent_run={"item": "B"})
+    _finish_run(internal, "t1", "B", run_b)
+    run_r = _start_run(internal, "t1", "B/review")
+    internal.report_item("t1", "B/review", "Pass.", roles=ROLES, author="agent",
+                         form={"verdict": "pass", "findings": "None."}, agent_run={"item": "B/review"})
+    _finish_run(internal, "t1", "B/review", run_r, diff=False)
+    assert via_cli == _flow_view(internal.get_blackboard_state("t1"))

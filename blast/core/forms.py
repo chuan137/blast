@@ -1041,7 +1041,7 @@ def resolve_next_value(default_next: Any, form_values: Mapping[str, Any], explic
         for v in form_values.values():
             if isinstance(v, str) and v in default_next:
                 return _norm_next(default_next[v])
-        return None
+        return _norm_next(default_next["default"]) if "default" in default_next else None
     return _norm_next(default_next)
 
 

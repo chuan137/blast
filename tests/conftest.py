@@ -20,6 +20,21 @@ def bundled_coding_fleet():
     return fleet.builtin_coding_fleet()
 
 
+@pytest.fixture(scope="session")
+def legacy_coding_fleet(bundled_coding_fleet):
+    """The coding implementer before explicit review gates became the default."""
+    from dataclasses import replace
+    from blast.core.forms import Field
+
+    fleet = bundled_coding_fleet
+    impl = fleet.roles["implementer"]
+    review = Field.from_dict({"name": "review", "default": "role:reviewer", "when": "has_diff",
+                              "max_rounds": 2, "on_halt": {"redesign": "stop", "default": "resume"}},
+                             schema_version=2)
+    roles = {**fleet.roles, "implementer": replace(impl, form_fields=(*impl.form_fields, review))}
+    return replace(fleet, roles=roles)
+
+
 @pytest.fixture
 def reuse_coding_fleet(monkeypatch, bundled_coding_fleet):
     """Reuse the installed role definitions in behavior tests with isolated project homes."""
@@ -56,7 +71,7 @@ def fill_output_lang(request, monkeypatch):
         if "output_lang" not in form and not kw.get("declined"):
             try:
                 item = items_of(self.get_blackboard_state()["tasks"][task]["entries"])[key]
-                templates = kw.get("templates") or self.fleet().templates()
+                templates = self.task_templates(task, kw.get("templates"))
                 schema = report_schema(item, templates, self.form_defaults()) or ()
             except (KeyError, ValueError):
                 schema = ()  # the real call reports what is wrong

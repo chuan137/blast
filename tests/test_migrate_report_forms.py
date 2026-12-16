@@ -36,6 +36,8 @@ def _old_snapshot():
         roles[role]["form_fields"] = [f for f in roles[role]["form_fields"] if f["name"] != "notes"]
     # Older implementers grouped both delegated fields after the worker outputs.
     fields = roles["implementer"]["form_fields"]
+    fields.append({"name": "review", "type": "role", "options": ["reviewer"], "default": "reviewer",
+                   "value": "reviewer", "when": "has_diff", "max_rounds": 2})
     fields.sort(key=lambda field: field["type"] == "role")
     for role in ("explorer", "reviewer"):
         next(f for f in roles[role]["form_fields"] if f["name"] == "findings")["type"] = UNION

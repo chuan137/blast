@@ -43,7 +43,7 @@ def _dispatch(engine, task, run_id, request):
         from .stop import item_owed
         if not isinstance(allowed, list) or "report" not in allowed:
             return None
-        fleet = engine.fleet()
+        fleet = engine.task_fleet(task)
         return item_owed(state, task, item, fleet.role_traits(), fleet.templates())
     if not isinstance(allowed, list) or op not in allowed:
         raise ValueError("operation denied by run policy")
@@ -112,7 +112,7 @@ def _dispatch(engine, task, run_id, request):
     conflict, warnings = evidence.check(engine, summary, form, form)
     if conflict:
         raise ValueError(conflict)
-    eid = engine.report_item(task, item, summary, roles=engine.fleet().role_traits(),
+    eid = engine.report_item(task, item, summary, roles=engine.task_fleet(task).role_traits(),
                              author=start["author"], form=form or None, verified=request.get("verified"),
                              agent_run={"run_id": run_id, "item": item})
     return {"id": eid, "task": task, **({"warnings": warnings} if warnings else {})}

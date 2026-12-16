@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {storyItems} from '../../../blast/static/app/lib/board.js';
+import {renderStoryBlock} from '../../../blast/static/app/lib/models.js';
+import {branchThread, compactTimeline, composerModel, outputContext} from '../../../blast/static/app/lib/thread.js';
+
+const task = JSON.parse(fs.readFileSync(0, 'utf8'));
+const [scenario, root] = process.argv.slice(2);
+const story = storyItems(task);
+const block = story.byKey[root];
+assert.equal(story.past.filter(b => b.it?.key === root).length, 1);
+assert.ok(!story.past.some(b => ['FLOW','FLOW_LOOP'].includes(b.e?.action) || b.it?.parent === root));
+const model = renderStoryBlock(task, block).model;
+const thread = branchThread(task, root);
+const rows = compactTimeline(task, root);
+assert.equal(rows.find(r => r.key === root + '/review').depth, 1);
+assert.equal(model.diff.files, scenario === 'group' ? '2 files' : '1 file');
+const keys = thread.cards.filter(c => c.counted && ['turn', 'record'].includes(c.kind)).map(c => c.itemKey);
+if (scenario === 'human') {
+  assert.equal(story.byKey.A.it.state, 'done');
+  assert.equal(model.tag, 'Needs your decision');
+  assert.ok(composerModel(task, block.it, thread).needNote);
+} else {
+  assert.equal(model.outcome.v, 'pass');
+  assert.deepEqual(keys, scenario === 'group' ? ['A','B','g/review','B','g/review'] : ['A','A/review']);
+  assert.equal(thread.messageCount, keys.length);
+}
+if (scenario === 'group') {
+  assert.ok(outputContext(task, 'B', [], {turn: 2}).some(r => r.path?.endsWith('B.turn-2.diff')));
+}
+const row = key => rows.find(r => r.key === key);
+const reviewReports = thread.cards.filter(c => c.itemKey === root + '/review' && c.counted)
+  .map(c => (c.turn?.report || c.e).form);
+if (scenario === 'group') {
+  assert.deepEqual(reviewReports.map(f => f.verdict), ['fail', 'pass']);
+  assert.deepEqual(reviewReports[0].fix_targets, ['B']);
+  for (const key of ['A', 'B']) {
+    assert.equal(row(key).depth, 1);
+    assert.equal(row(key).parent, root);
+  }
+  assert.deepEqual(block.it.thread_git.files.sort(), ['A.py', 'B.py']);
+} else if (scenario === 'human') {
+  for (const key of ['A', 'B']) {
+    assert.equal(row(key).depth, 0);
+    assert.equal(row(key + '/review').parent, key);
+    assert.equal(row(key + '/review').depth, 1);
+    assert.deepEqual(branchThread(task, key).items.map(it => it.key).sort(), [key, key + '/review']);
+    assert.deepEqual(story.byKey[key].it.git.files.map(f => f.path), [key + '.py']);
+    assert.deepEqual(outputContext(task, key, []).filter(r => r.kind === 'diff').map(r => r.item), [key]);
+  }
+} else {
+  assert.deepEqual(reviewReports.map(f => f.verdict), ['pass']);
+}
+
+const { JSDOM } = await import('jsdom');
+const dom = new JSDOM('<div id="main"></div><div id="detail"></div>', { url: 'http://localhost' });
+globalThis.window = dom.window;
+globalThis.document = window.document;
+for (const k of ['Node','Element','HTMLElement','Text','MouseEvent','Event']) globalThis[k] = window[k];
+await import(process.env.STATIC + '/app/index.js');
+const { itemThread } = await import(process.env.STATIC + '/app/lib/thread.js');
+const opened = [], files = [];
+const ctx = {openItem() {}, openFile: path => files.push(path), openDiff: k => opened.push(k), fileModel: f => f, copyText() {}};
+const main = document.querySelector('#main'), detail = document.querySelector('#detail');
+window.blastUI.renderStream(main, {taskId: task.id, blocks: [{key: root, kind: 'story', model}], ctx});
+window.blastUI.renderItemView(detail, {task, item: block.it, thread: itemThread(task, root), ctx});
+for (const view of [main, detail]) view.querySelector('.msg-diff').click();
+if (scenario === 'group') {
+  for (const button of detail.querySelectorAll('[data-diff="B"]')) button.click();
+  assert.deepEqual(files, ['refs/t1/B.turn-1.diff', 'refs/t1/B.turn-2.diff']);
+} else {
+  if (scenario === 'human') detail.querySelectorAll('.msg-diff')[1].click();
+  const turns = scenario === 'human' ? [1, 2] : [1];
+  assert.deepEqual(files, turns.map(n => 'refs/t1/' + root + '.turn-' + n + '.diff'));
+}
+console.log(JSON.stringify(opened));
+dom.window.close();

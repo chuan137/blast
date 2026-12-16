@@ -19,7 +19,7 @@ import { expand } from './store.js';
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const nextFrame = (f) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(f) : setTimeout(f, 0));
 const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
-const WHERE = { worktree: 'live worktree', commit: 'merged', branch: 'branch', run: 'step run' };
+const WHERE = { worktree: 'live worktree', commit: 'merged', branch: 'branch', run: 'step run', group: 'review group' };
 const BADGE = { added: 'A', deleted: 'D', renamed: 'R', modified: 'M' };
 export const LARGE = 300;   // diff lines above which a file starts collapsed
 

@@ -157,7 +157,8 @@ def test_the_freeze_covers_the_later_writers_of_the_container_not_the_tester(eng
 
 # -- the reviewer sees the tests ----------------------------------------------------------------
 
-def test_the_review_delegate_is_given_the_testers_diff_and_report(engine, repo):
+def test_the_review_delegate_is_given_the_testers_diff_and_report(engine, repo, legacy_coding_fleet):
+    engine.pin_task_fleet("t1", legacy_coding_fleet)
     run = setup(engine, repo)
     impl = item_work(items_of(t(engine)["entries"])["impl"], t(engine))
     assert impl["input_form"]["values"]["tdd"]["item"] == "impl/tdd"

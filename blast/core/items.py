@@ -18,10 +18,11 @@ from .forms import (
     ARTIFACT_REF_RE, ROLE, Field, FormRejected, FormSpec, apply_form_defaults, check_reserved,
     default_template_for, get_template, locked_inputs,
 )
-from .runs import COMMENT, TURN_ENV, in_comment_turn, item_gits, turn_of
+from .runs import COMMENT, TURN_ENV, in_comment_turn, item_gits, pair_runs, turn_of
 
 ITEM, DROP, RETRY, REPORT, BLOCKED = "ITEM", "DROP", "RETRY", "REPORT", "BLOCKED"
 DELEGATE, YIELD, HUMAN_REPLY, WAKE = "DELEGATE", "YIELD", "HUMAN_REPLY", "WAKE"
+FLOW, FLOW_LOOP = "FLOW", "FLOW_LOOP"
 STAGED, OPEN, RUNNING, BLOCKED_STATE, DONE, DROPPED = "staged", "open", "running", "blocked", "done", "dropped"
 STORED_STATES = (STAGED, OPEN, RUNNING, DONE, BLOCKED_STATE, DROPPED)
 STATE_FIELDS = (
@@ -32,6 +33,7 @@ STATE_FIELDS = (
 )
 ITEM_ACTIONS = frozenset({
     ITEM, REPORT, YIELD, BLOCKED, HUMAN_REPLY, RETRY, DROP, AGENT_STARTED, AGENT_FINISHED, WAKE, DELEGATE,
+    FLOW_LOOP,
 })
 _YIELDING_CAUSES = frozenset({YIELD, AGENT_STARTED, REPORT, BLOCKED, WAKE, DROP})
 
@@ -73,6 +75,7 @@ class _ItemFields:
     input_form: Optional[Dict[str, Any]] = None
     output_form: Optional[Dict[str, Any]] = None
     staged: bool = False
+    flow_id: Optional[str] = None
     refs: Tuple[Dict[str, str], ...] = field(default=(), compare=False)
     why: Optional[Dict[str, Any]] = field(default=None, compare=False)
 
@@ -121,7 +124,7 @@ class Item(_ItemFields):
             final=bool(rec.get("final")), group=rec.get("group"), by=rec.get("by") or None,
             under=rec.get("under") or None, parent=rec.get("parent") or None, next=rec.get("next"),
             template=rec.get("template") or None, template_diff=rec.get("template_diff") or None,
-            form=rec.get("form") or None, staged=bool(rec.get("staged")), goal=rec.get("goal") or "",
+            form=rec.get("form") or None, staged=bool(rec.get("staged")), flow_id=rec.get("flow_id") or None, goal=rec.get("goal") or "",
             constraints=tuple(rec.get("constraints") or ()), refs=tuple(dict(r) for r in rec.get("refs") or ()),
             why=dict(rec["why"]) if rec.get("why") else None,
         )
@@ -141,6 +144,8 @@ class Item(_ItemFields):
                 out[name] = val
         if self.staged:
             out["staged"] = True
+        if self.flow_id:
+            out["flow_id"] = self.flow_id
         return out
 
     to_state = to_fields
@@ -551,7 +556,9 @@ def folded(task: Mapping[str, Any]) -> Dict[str, ItemFields]:
     return fold(list(task.get("entries") or ()) + list(task.get("patches") or ()))
 
 def stored_state(item: Mapping[str, Any], *, running: bool = True) -> str:
-    if (item.get("result") or item.get("resolved")) if item.get("role") == HUMAN_ROLE else item.get("result"):
+    done = (item.get("result") or item.get("resolved")) if item.get("role") == HUMAN_ROLE else item.get("result")
+    # a review gate stopped on a finished step keeps its result and projects it blocked (declarative-flows.md §3.2)
+    if done and not (item.get("block") and item.get("review_state")):
         return DONE
     if item.get("state") == DROPPED:
         return DROPPED
@@ -687,6 +694,8 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
                 new["review_state"] = "finish"
             if human:
                 new["comment_seen"] = None
+    elif act == FLOW_LOOP:
+        new.update((event.get("changes") or {}).get(cur.get("key")) or {})
     elif act == DROP:
         new.update(state=DROPPED, yielding=None)
     elif act == AGENT_STARTED:
@@ -754,7 +763,7 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
             out[root["key"]] = {"result": None, "state": OPEN}
         return out
     out = {}
-    keys = rec.get("keys") if act == DROP else [(started or {}).get("item") if act == AGENT_FINISHED else rec.get("item")]
+    keys = rec.get("keys") if act == DROP else list(rec.get("changes") or ()) if act == FLOW_LOOP else [(started or {}).get("item") if act == AGENT_FINISHED else rec.get("item")]
     for key in keys if isinstance(keys, (list, tuple)) else ():
         item = items.get(key) if isinstance(key, str) else None
         if item is not None and item.get("state") and key not in out:
@@ -866,18 +875,395 @@ def dependants(task: Mapping[str, Any], keys: Iterable[str]) -> Set[str]:
         or any(a in gone for a in it.get("after") or ())
     )) - start
 
-def unreachable_staged(items: Mapping[str, Mapping[str, Any]]) -> List[str]:
-    """Staged items that no route can activate any longer, in board order."""
+def unreachable_staged(items: Mapping[str, Mapping[str, Any]], controlled: Iterable[str] = ()) -> List[str]:
+    """Staged items that no route can activate any longer, in board order. ``controlled``: flow heads
+    whose activation is a binding (``flow_bindings``); the flow judges their reachability."""
     acts = _activators(items)
     gone = _fixpoint(items, set(), lambda k, it, g: stored_state(it) == STAGED and (
         any(stored_state(items.get(a) or {}) == DROPPED or a in g for a in it.get("after") or ())
-        or (bool(acts.get(k)) and all(
+        or (bool(it.get("flow_id")) and bool(it.get("parent"))
+            and (it["parent"] in g or (items.get(it["parent"]) or {}).get("state") == DROPPED))
+        or (k not in controlled and bool(acts.get(k)) and all(
             a in g or stored_state(items[a]) == DROPPED
             or (stored_state(items[a]) == DONE and k not in route_targets(items[a].get("next_chosen")))
             for a in acts[k]
         ))
     ))
     return [k for k in items if k in gone]
+
+# -- declarative flows: review gates and bindings (docs/design/declarative-flows.md §3.2) -------
+
+GATE_RELEASED, GATE_ENDED = ("passed", "skipped"), ("passed", "skipped", "cancelled")
+
+
+def flow_gates(entries: Entries) -> List[Dict[str, Any]]:
+    """Every review gate of the task's flows: its definition, ``card`` (the root item that projects it),
+    its latest ``FLOW_LOOP`` state (``stage``, ``rounds``, ``review_state``, ``fix``) and that
+    record's ``loop`` id."""
+    gates: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for r in entries:
+        if r.get("action") == FLOW:
+            for key, g in (r.get("review_gates") or {}).items():
+                gates[(r["flow_id"], key)] = {
+                    **g, "flow_id": r["flow_id"], "gate_key": key, "card": g["reviewer"].rsplit("/", 1)[0],
+                    "stage": "waiting", "rounds": 0, "review_state": None, "fix": [], "loop": None,
+                    "baseline": {}, "increment": {}}
+        elif r.get("action") == FLOW_LOOP:
+            gate = gates.get((r.get("flow_id"), r.get("gate_key")))
+            if gate is not None:
+                gate.update({k: r.get(k) for k in ("stage", "rounds", "review_state", "fix")}, loop=r.get("id"))
+                gate.update({k: r[k] for k in ("baseline", "increment") if r.get(k) is not None})
+    return list(gates.values())
+
+
+def review_cards(entries: Entries) -> Dict[str, Dict[str, Any]]:
+    """One summary per gate root, shared by dashboard and CLI."""
+    return {g["card"]: {k: g[k] for k in ("flow_id", "gate_key", "reviewer", "scope", "stage", "rounds", "review_state")}
+            for g in flow_gates(entries)}
+
+
+def flow_bindings(entries: Entries) -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in entries:
+        if r.get("action") == FLOW:
+            out.update(r.get("bindings") or {})
+    return out
+
+
+def flow_controlled(entries: Entries) -> Set[str]:
+    return {k for k, b in flow_bindings(entries).items() if b.get("gates") or b.get("join")}
+
+
+def flow_members(entries: Entries) -> Set[str]:
+    """Reviewed items and reviewers: their gate drives them, so they are no route stop of their own."""
+    return {k for g in flow_gates(entries) for k in (*g["targets"], g["reviewer"])}
+
+
+def gate_of(gates: Iterable[Mapping[str, Any]], key: str) -> Optional[Mapping[str, Any]]:
+    """The gate whose card, target or reviewer ``key`` is."""
+    return next((g for g in gates if key == g["card"] or key == g["reviewer"] or key in g["targets"]), None)
+
+
+def retry_set(task: Mapping[str, Any], gate: Mapping[str, Any], named: Sequence[str] = ()) -> List[str]:
+    """The targets a retry of the stopped ``gate`` reworks: the ``named`` ones, else the gate's saved
+    fix set, else its default, else every target. Dropped targets never count. ItemRejected for a
+    dropped name or when nothing is left."""
+    items = folded(task)
+    eff = [t for t in gate["targets"] if t in items and stored_state(items[t]) != DROPPED]
+    gone = [k for k in named if k not in eff]
+    if gone:
+        raise ItemRejected(f"retry: {', '.join(gone)} is no live target of review gate {gate['gate_key']!r}")
+    picked = [k for k in eff if k in (named or gate["fix"] or ())]
+    if not picked:
+        edges = _flow_edges(items, flow_bindings(list(task.get("entries") or ())))
+        picked = _default_fix(gate["on_fail"], eff, edges, _changed_items(list(task.get("entries") or ()))) or eff
+    if not picked:
+        raise ItemRejected(f"retry: review gate {gate['gate_key']!r} has no live target")
+    return picked
+
+
+def _changed_runs(entries: Entries) -> List[Tuple[str, str, Mapping[str, Any]]]:
+    """``(item, finished id, data.git)`` of every finished run that changed its item's files, oldest first.
+    ``turn_diff_ref`` alone counts: a turn that withdrew every change leaves no cumulative diff."""
+    runs = sorted((r for r in pair_runs(list(entries)) if r["finished"]), key=lambda r: r["finish_idx"])
+    return [(r["started"].get("item"), r["finished"]["id"], git) for r in runs
+            if (git := (r["finished"].get("data") or {}).get("git") or {}).get("turn_files") != 0
+            and (git.get("diff_ref") or git.get("turn_diff_ref") or git.get("turn_files"))]
+
+
+def diff_versions(entries: Entries) -> Dict[str, str]:
+    """``{item: id of its latest finished run that changed its diff}``: what a review baseline records."""
+    return {item: run for item, run, _ in _changed_runs(entries)}
+
+
+def turns_after(entries: Entries, key: str, run: Optional[str]) -> List[Mapping[str, Any]]:
+    """The git records of item ``key``'s changing runs after finished run ``run``, in turn order."""
+    mine = [(rid, git) for item, rid, git in _changed_runs(entries) if item == key]
+    if run is None:  # no changing turn at the last verdict
+        return [git for _, git in mine]
+    at = next((i for i, (rid, _) in enumerate(mine) if rid == run), None)
+    return [] if at is None else [git for _, git in mine[at + 1:]]
+
+
+def _changed_items(entries: Entries) -> Set[str]:
+    """Items with work to fix: a cumulative diff, or a changing turn that may since be withdrawn."""
+    return {k for k, g in step_gits(entries).items() if g["files"]} | set(diff_versions(entries))
+
+
+def diff_patches(text: str) -> List[str]:
+    """A git diff split into its per-file patches; [] when it holds none."""
+    return [p for p in re.split(r"(?m)^(?=diff --git )", text) if p.startswith("diff --git ")]
+
+
+def patch_path(patch: str) -> str:
+    """The (new) path of one file patch."""
+    return patch.split("\n", 1)[0].rsplit(" b/", 1)[-1]
+
+
+def withdrawn_paths(cumulative: str, turns: str) -> List[str]:
+    """Only absence from a complete cumulative diff proves withdrawal. Equal line counts
+    also occur for reorders, and non-contiguous patches may include intervening edits."""
+    seen = {patch_path(p) for p in diff_patches(cumulative)}
+    return [k for k in dict.fromkeys(patch_path(p) for p in diff_patches(turns)) if k not in seen]
+
+
+def gate_drop(task: Mapping[str, Any], keys: Sequence[str]) -> List[str]:
+    """``keys`` of an explicit drop, against the live gates: naming one member or the reviewer of a
+    gate is refused; naming its card cancels the whole gate (refused while a member runs)."""
+    items, named = folded(task), list(keys)
+    for g in flow_gates(list(task.get("entries") or ())):
+        if g["stage"] in GATE_ENDED:
+            continue
+        card = g["card"]
+        members = [k for k in (*g["targets"], *(f"approve-{t}" for t in g["targets"]), g["reviewer"]) if k in items]
+        if card in keys:
+            if any(items[k].get("run") for k in (card, *members) if k in items):
+                raise ItemRejected(f"cannot cancel review gate {g['gate_key']!r} while a member runs")
+            named += [k for k in members if stored_state(items[k]) not in (DONE, DROPPED)]
+        elif set(members) & set(keys):
+            raise ItemRejected(f"{', '.join(sorted(set(members) & set(keys)))}: review gate {g['gate_key']!r} "
+                               f"cannot be dropped in part; drop {card!r} to cancel the whole gate")
+    return list(dict.fromkeys(named))
+
+
+def _flow_edges(items: Mapping[str, Mapping[str, Any]], bindings: Mapping[str, Mapping[str, Any]]) -> Dict[str, Set[str]]:
+    edges: Dict[str, Set[str]] = {}
+
+    def refs(ref: Mapping[str, Any]) -> List[str]:
+        return [ref["item"]] if "item" in ref else [k for g in ref.get("all") or () for r in g for k in refs(r)]
+
+    for k, it in items.items():
+        for t in route_targets(it.get("next")):
+            edges.setdefault(k, set()).add(t)
+        for a in it.get("after") or ():
+            edges.setdefault(a, set()).add(k)
+    for head, b in bindings.items():
+        for a in [x for group in b.get("join") or () for r in group for x in refs(r)]:
+            edges.setdefault(a, set()).add(head)
+        for heads in (b.get("route_entries") or {}).values():
+            edges.setdefault(head, set()).update(heads)
+    return edges
+
+
+def _descendants(edges: Mapping[str, Set[str]], key: str) -> Set[str]:
+    seen: Set[str] = set()
+    todo = [key]
+    while todo:
+        new = edges.get(todo.pop(), set()) - seen
+        seen |= new
+        todo += new
+    return seen
+
+
+FlowAction = Tuple[str, Any]
+
+
+def flow_next(task: Mapping[str, Any], readable: Callable[[str], bool] = lambda ref: True) -> List[FlowAction]:
+    """The next step of the task's flows, or [] at the fixed point: ``("loop", fields)`` is one
+    FLOW_LOOP record (a gate transition and / or item state ``changes``), ``("drop", (keys, reason))``
+    one DROP. The caller writes them and asks again."""
+    entries = list(task.get("entries") or ())
+    items, bindings, gates = folded(task), flow_bindings(entries), flow_gates(entries)
+    state = {k: stored_state(v) for k, v in items.items()}
+
+    gone = unreachable_staged(items, flow_controlled(entries))
+    if gone:
+        return [("drop", (gone, "never activated: no route reaches it"))]
+    for gate in gates:
+        if gate["stage"] not in GATE_ENDED:
+            acts = _gate_next(task, gate, items, state, bindings, readable)
+            if acts:
+                return acts
+    return _bind_next(items, state, bindings, gates)
+
+
+def _bind_next(items: Mapping[str, ItemFields], state: Mapping[str, str],
+               bindings: Mapping[str, Mapping[str, Any]], gates: Sequence[Mapping[str, Any]]) -> List[FlowAction]:
+    by_key = {g["gate_key"]: g for g in gates}
+    pending = {k for g in gates if g["stage"] == "fixing" for k in g["fix"] or ()}
+    acts = _activators(items)
+
+    def alive(ref: Mapping[str, Any]) -> bool:
+        if "item" in ref:
+            return state.get(ref["item"]) != DROPPED
+        if "gate" in ref:
+            return by_key[ref["gate"]]["stage"] != "cancelled" and state.get(by_key[ref["gate"]]["card"]) != DROPPED
+        return "all" in ref and all(any(alive(r) for r in g) for g in ref["all"])
+
+    def met(ref: Mapping[str, Any]) -> bool:
+        if "item" in ref:
+            return state.get(ref["item"]) == DONE
+        if "gate" in ref:
+            return by_key[ref["gate"]]["stage"] in GATE_RELEASED
+        return "all" in ref and all(any(met(r) for r in g) for g in ref["all"])
+
+    opened: Set[str] = set()
+    closed: Set[str] = set()
+    for key, b in bindings.items():
+        routes = (items.get(key) or {}).get("next")
+        if b.get("route_entries") and state.get(key) == DONE and isinstance(routes, Mapping):
+            chosen = route_targets(items[key].get("next_chosen"))
+            for choice, heads in b["route_entries"].items():
+                (opened if routes.get(choice) in chosen else closed).update(heads)
+        if state.get(key) != STAGED or key in pending:
+            continue
+        card = b.get("enter")
+        if card and state.get(card) not in (None, STAGED, DROPPED):
+            opened.add(key)
+        refs = [{"gate": g} for g in b.get("gates") or ()]
+        join = b.get("join") or ()
+        if not refs and not join:
+            continue
+        if (not refs or any(met(r) for r in refs)) and all(any(met(r) for r in g) for g in join):
+            opened.add(key)
+        elif any(not any(alive(r) for r in g) for g in join) or (refs and not any(alive(r) for r in refs) and all(
+                state.get(a) in (DONE, DROPPED) for a in acts.get(key, ()))):
+            closed.add(key)
+    drop = sorted(k for k in closed if state.get(k) == STAGED)
+    if drop:
+        return [("drop", (drop, "never activated: no route reaches it"))]
+    wake = {k: {"staged": None} for k in opened if state.get(k) == STAGED}
+    if not wake:
+        return []
+    # not a gate's transition: ``@`` keeps the gate_key apart from every real one
+    return [("loop", {"flow_id": items[next(iter(wake))].get("flow_id"), "gate_key": "@bindings",
+                      "changes": wake})]
+
+
+def _gate_next(task: Mapping[str, Any], gate: Mapping[str, Any], items: Mapping[str, ItemFields],
+               state: Mapping[str, str], bindings: Mapping[str, Mapping[str, Any]],
+               readable: Callable[[str], bool]) -> List[FlowAction]:
+    from .transfer import project
+    entries = list(task.get("entries") or ())
+    card, rkey, stage, rs = gate["card"], gate["reviewer"], gate["stage"], gate["review_state"]
+    rev = items.get(rkey)
+    if rev is None or card not in items:
+        return []
+    single = card in gate["targets"]
+    eff = [t for t in gate["targets"] if t in items and state[t] != DROPPED]
+    fix, rounds = [k for k in gate["fix"] or () if k in eff], gate["rounds"]
+
+    def loop(stage: str, changes: Mapping[str, Any], *, source: Optional[str] = None, **over: Any) -> FlowAction:
+        return ("loop", {"flow_id": gate["flow_id"], "gate_key": gate["gate_key"], "stage": stage,
+                         "rounds": over.get("rounds", rounds), "review_state": over.get("review_state", rs),
+                         "fix": over.get("fix", fix), "targets": eff, "source": source,
+                         "ruling_id": (project(task, items).get(rkey) or {}).get("ruling_id"),
+                         "changes": dict(changes)})
+
+    def idle_reviewer() -> Dict[str, Any]:
+        if state[rkey] == DROPPED:
+            return {}
+        return {rkey: {"staged": True, "result": None, "block": None, "reply": None, "attempts": 0}}
+
+    def stop(who: str, source: Optional[str], selected: Sequence[str]) -> List[FlowAction]:
+        changes = idle_reviewer()
+        changes[card] = {"block": source, "review_state": who, "reply": None}
+        return [loop("stopped", changes, source=source, review_state=who, fix=list(selected),
+                     rounds=rounds)]
+
+    def rework(selected: Sequence[str], source: Optional[str], who: Optional[str]) -> List[FlowAction]:
+        edges = _flow_edges(items, bindings)
+        changes = idle_reviewer()
+        for k in selected:
+            held_back = any(k in _descendants(edges, u) for u in selected if u != k)
+            changes[k] = {"result": None, "block": None, "reply": None, "delegating": None, "attempts": 0,
+                          "handoff": source, "staged": True if held_back else None}
+        if card not in changes:
+            changes[card] = {"block": None}
+        changes[card]["review_state"] = who
+        return [loop("fixing", changes, source=source, review_state=who, fix=list(selected), rounds=rounds)]
+
+    if not eff or state[card] == DROPPED or state[rkey] == DROPPED:
+        left = [k for k in (rkey, card) if state[k] not in (DONE, DROPPED)]
+        return [loop("cancelled", {}), *([("drop", (left, "review gate cancelled"))] if left else [])]
+
+    if stage == "stopped":
+        if items[card].get("block") or items[card].get("review_state") != "finish":
+            return []
+        at = _rfind(entries, lambda r: r.get("id") == gate["loop"])
+        asked = [k for r in entries[at + 1:] if r.get("action") == RETRY and r.get("item") == card
+                 and not r.get("comment") for k in r.get("targets") or ()]
+        source = entries[at].get("source") if at >= 0 else None  # what stopped the gate
+        return rework([k for k in eff if k in (asked or fix)], source, "finish")
+
+    if stage == "reviewing":
+        source = rev.get("result")
+        if source:
+            form = rev.get("form_values") or {}
+            verdict = str(form.get("verdict") or "").lower()
+            rounds += 1  # every valid verdict counts; a BLOCKED or stale review is none
+            versions = diff_versions(entries)
+            baseline = {t: {"run": versions.get(t)} for t in eff}
+
+            def judged(action: FlowAction) -> FlowAction:
+                return (action[0], {**action[1], "baseline": baseline})
+
+            if verdict == "pass":
+                changes: Dict[str, Any] = {card: {"review_state": None, "block": None}}
+                if single and DONE in gate["exits"]:
+                    changes[card]["next_chosen"] = [DONE]
+                return [judged(loop("passed", changes, source=source, review_state=None, fix=[]))]
+            listed = [k for k in eff if k in (form.get("fix_targets") or ())]
+            selected = listed or _default_fix(gate["on_fail"], eff, _flow_edges(items, bindings),
+                                              _changed_items(entries))
+            if rs == "finish":
+                acts = stop("human", source, listed or fix or selected)
+            elif verdict != "fail" or rounds >= gate["max_rounds"] or not selected:
+                acts = stop("planner", source, selected)
+            else:
+                acts = rework(selected, source, rs)
+            return [judged(acts[0]), *acts[1:]]
+        if state[rkey] == BLOCKED_STATE:
+            return stop("human" if rs == "finish" else "planner", rev.get("block"), fix)
+        if any(state[t] != DONE for t in eff) and not rev.get("run"):
+            return [loop("waiting", idle_reviewer())]
+        return []
+
+    # waiting / fixing
+    if rs:
+        broken = next((t for t in eff if state[t] == BLOCKED_STATE), None)
+        if broken:
+            return stop("human", items[broken].get("block"), fix)
+    if stage == "fixing":
+        edges = _flow_edges(items, bindings)
+        due = {k: {"staged": None} for k in fix if state[k] == STAGED
+               and all(state[u] == DONE for u in fix if u != k and k in _descendants(edges, u))}
+        if due:
+            return [loop(stage, due)]
+    if any(state[t] != DONE or items[t].get("run") for t in eff) or rev.get("run"):
+        return []
+    gits = step_gits(entries)
+    changed = [gits[t] for t in eff if (gits.get(t) or {}).get("files")]
+    last = items[eff[-1]].get("result")
+    if any(not g.get("diff_ref") or not readable(g["diff_ref"]) for g in changed):
+        return stop("human" if rs == "finish" else "planner", last, fix)
+    cards = project(task, items)
+    versions = diff_versions(entries) if gate["baseline"] else {}
+    new_turn = any(t in versions and versions[t] != gate["baseline"].get(t, {}).get("run") for t in eff)
+    if not changed and not new_turn and not any(cards[t]["open"] for t in eff):
+        changes = {card: {"review_state": None, "block": None}}
+        if single and DONE in gate["exits"]:
+            changes[card]["next_chosen"] = [DONE]
+        return [loop("skipped", changes, review_state=None, fix=[]),
+                ("drop", ([rkey], "nothing to review: no diff and no open finding"))]
+    return [loop("reviewing", {rkey: {"staged": None, "result": None, "block": None, "reply": None, "attempts": 0,
+                                      "handoff": last if rounds else None}})]
+
+
+def _default_fix(on_fail: str, eff: Sequence[str], edges: Mapping[str, Set[str]], changed: Set[str]) -> List[str]:
+    """The targets a ``fail`` that lists none reopens; [] leaves the choice to the planner."""
+    if len(eff) == 1:
+        return list(eff)
+    if on_fail == "planner":
+        return []
+    sinks = [t for t in eff if not _descendants(edges, t).intersection(eff)]
+    if on_fail == "last":
+        return sinks[-1:]
+    # route_or_last: only a serial work has a default, its last item that changed
+    live = [t for t in eff if t in changed]
+    ends = [t for t in live if not _descendants(edges, t).intersection(live)]
+    return ends if len(sinks) == 1 and len(ends) == 1 else []
+
 
 def dead_ends(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> List[str]:
     """Done route items whose prefilled ``next`` chose nothing and remain unanswered."""
@@ -930,7 +1316,7 @@ def thread_stops(task: Mapping[str, Any], key: str, items: Optional[Mapping[str,
     at = {r.get("id"): i for i, r in enumerate(entries)}
     last_add = max((i for i, r in enumerate(entries) if r.get("action") == ITEM
                     and r.get("parent") == key and not is_sub_item(items, r.get("key"))), default=-1)
-    waits = waited_on(items)
+    waits = waited_on(items) | flow_members(entries)
     return [
         k for k, c in items.items()
         if c.get("parent") == key and not is_sub_item(items, k)
@@ -955,6 +1341,9 @@ class _Board:
         self.held, self.over_budget = held(task), over_budget(task)
         self.director_roles, self.halt_rules = tuple(director_roles), halt_rules
         self.done = {k for k, it in self.items.items() if stored_state(it) == DONE}
+        gates = flow_gates(task.get("entries") or ())
+        self.gated = {g["card"] for g in gates if g["stage"] not in GATE_ENDED}  # not passed yet
+        self.released = {g["card"] for g in gates if g["stage"] in GATE_RELEASED}
 
         self.directors = {k: it for k, it in self.items.items() if is_director_item(it, self.director_roles)}
         self.director_running = any(it.get("run") or k in self.running for k, it in self.directors.items())
@@ -1020,11 +1409,11 @@ class _Board:
 
     def _deps_done(self, it: ItemFields) -> bool:
         key = it.get("key")
-        return all(self._passed(a, it) or (
+        return all(a not in self.gated and (self._passed(a, it) or (
             a in self.done and (not is_halted(self.items[a], self.halt_rules)
                                 or key in route_targets(self.items[a].get("next_chosen"))
                                 or self._route_dropped(a))
-        ) for a in it.get("after") or ())
+        )) for a in it.get("after") or ())
 
     def _route_dropped(self, a: str) -> bool:
         it, targets = self.items[a], route_targets(self.items[a].get("next"))
@@ -1056,9 +1445,9 @@ class _Board:
     def ready_containers(self) -> List[Item]:
         return [
             Item.from_record(it) for k, it in self.items.items()
-            if self.state(k) == "ready" and not it.get("role")
-            and any(stored_state(c) == DONE and DONE in _as_keys(c.get("next_chosen"))
-                    for c in self.items.values() if c.get("parent") == k)
+            if self.state(k) == "ready" and not it.get("role") and k not in self.gated
+            and (k in self.released or any(stored_state(c) == DONE and DONE in _as_keys(c.get("next_chosen"))
+                                           for c in self.items.values() if c.get("parent") == k))
             and not thread_stops(self.task, k, self.items)
         ]
 
@@ -1540,6 +1929,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     reports = {r.get("item"): r for r in entries if r.get("action") == REPORT}
     blocks = {r.get("item"): r for r in entries if r.get("action") == BLOCKED}
     gits = step_gits(entries)
+    replaced: Dict[str, Optional[str]] = {}
 
     def report(key: str) -> Dict[str, Any]:
         rep, res, git = reports.get(key) or {}, item_result(task, key), gits.get(key)
@@ -1566,6 +1956,22 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     ))
     served = (woken.get("delegated_for") or {}).get("item")
     upstream = _served_items(task, served, reports, individual=item.parent == served) if served else list(item.after)
+    gate = next((g for g in flow_gates(entries) if g["reviewer"] == item.key), None)
+    reviewed = [k for k in gate["targets"] if b.state(k) == DONE] if gate else []
+    briefs = []
+    if gate or item.role == "reviewer":
+        targets = reviewed if gate else upstream
+        briefs = [{"key": k, "role": b.items[k].get("role"), "input_prompt": b.items[k]["input_prompt"]}
+                  for k in targets if k in b.items and b.state(k) == DONE]
+    upstream += [k for k in reviewed if k in reports and k not in upstream]
+    if gate and gate["baseline"]:  # a re-review: a target unchanged since the last verdict shows no diff again
+        versions = diff_versions(entries)
+        since = {k: None if versions.get(k) == v["run"] else gate["increment"].get(k, gits.get(k))
+                 for k, v in gate["baseline"].items()}
+        # recorded diff file -> the one that replaces it in the "changes since your last run" (None: left out)
+        replaced = {gits[k]["diff_ref"]: (g or {}).get("diff_ref")
+                    for k, g in since.items() if (gits.get(k) or {}).get("diff_ref")}
+        gits = {k: v for k, v in {**gits, **since}.items() if v}
     if served:
         before_dels = list(dict.fromkeys(
             k for key in (upstream or [served])
@@ -1599,8 +2005,13 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     from .transfer import for_work
     schema = _safe_schema(item, templates, form_defaults)
     prefilled = _spec(item).prefilled() if schema else {}
+    transfer = for_work(task, item.key, b.items, gits, last_start)
+    for row in (transfer.get("changes") or {}).get("messages", ()) if replaced else ():
+        row["refs"] = [{**r, "path": replaced.get(r["path"], r["path"])}
+                       for r in row["refs"] if replaced.get(r["path"], r["path"])]
     return {
-        "transfer": for_work(task, item.key, b.items, gits, last_start),
+        "transfer": transfer,
+        **({"reviewed_briefs": briefs} if briefs else {}),
         "kind": "item", "entry": None, "item": item.key, "title": item.title, "input_prompt": item.input_prompt,
         **project_forms(schema, woken.get("form_values")), "refs": [dict(r) for r in item.refs],
         "role": item.role, "template": item.template, "final": bool(woken.get("final")) or item.final,
@@ -1617,7 +2028,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         "ran_before": last_start >= 0, **({"own_git": gits[item.key]} if item.key in gits else {}),
         "retry_note": retry_note(entries, item.key), "reply": reply,
         "spend": {"cost_usd": round(run_cost(list(entries)), 4), "max_cost_usd": task.get("max_cost_usd")},
-        "total": task_total(gits), "yielded": yielded,
+        "total": task_total(step_gits(entries)), "yielded": yielded,
         **({"yield_info": _yield_info(task, item.key, yielded)} if yielded is not None else {}),
         "reported": item.key in reports, "next": item.next,
         "field_descriptions": {f.name: f.instructions(prefilled, form_defaults) for f in schema},

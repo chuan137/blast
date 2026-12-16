@@ -147,12 +147,12 @@ def test_a_report_whose_tests_all_pass_is_refused_unless_the_criteria_are_unclea
 
 
 @pytest.mark.parametrize("form, expected", [({}, "reviewer"), ({"review": None}, None)])
-def test_review_role_default_and_override_survive_snapshot(form, expected):
+def test_review_role_default_and_override_survive_snapshot(legacy_coding_fleet, form, expected):
     from blast.core.delegation import field_role
-    from blast.core.fleet import builtin_coding_fleet, fleet_from_snapshot, make_fleet_snapshot
+    from blast.core.fleet import fleet_from_snapshot, make_fleet_snapshot
     from blast.core.forms import prefill_schema
 
-    fleet, _ = fleet_from_snapshot(make_fleet_snapshot(builtin_coding_fleet()))
+    fleet, _ = fleet_from_snapshot(make_fleet_snapshot(legacy_coding_fleet))
     fields = prefill_schema(fleet.templates()["implementer"].fields, form)
     review = next(f for f in fields if f.name == "review")
     assert review.default == "reviewer" and review.when == "has_diff"

@@ -47,6 +47,12 @@ form:
       label: Findings
       description: Per-criterion verification with evidence; out-of-scope notes go at the
         end.
+    - name: fix_targets
+      type: [text]
+      inline: true
+      label: Fix targets
+      description: Only on fail, when the review covers several items. The keys of the items
+        to reopen; with --form -, one target key per line. Omit to let the gate decide.
     - name: notes
       type: text
       label: Notes

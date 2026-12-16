@@ -134,6 +134,7 @@ export function renderStoryBlock(task, b) {
     blocked: 'Blocked', dropped: 'Dropped',
     you: 'Needs your answer' }[st] || st;
 
+  if (st === 'blocked' && it.review_state === 'human') tag = stateTip = 'Needs your decision';
   var question = role === 'human';
   var asker = question ? askerOf(task, it) : null;
   // The main timeline is a clean line of what happened: one line per item (the head of its latest outcome) and
@@ -223,6 +224,9 @@ export function renderStoryBlock(task, b) {
 
   // Worker fields use compact chips; human answers and thread rollups keep their existing outcome icon.
   var outcome = st === 'done' && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
+  if (st === 'done' && it.review?.stage === 'passed') {
+    outcome = { k: 'verdict', v: 'pass', tone: 'pass', icon: OUTCOME_ICON.pass };
+  }
   var compact = !question && !root;
   // what the card has to say: once there is a conclusion it is the main line, and the task's title steps back
   // to a light label in the head (docs/design/work-item-ui-unification.md §3.1). A question keeps its own title.
@@ -296,11 +300,11 @@ export function renderStoryBlock(task, b) {
 }
 
 // A thread root's rolled-up diff (items_view `thread_git`: its steps' changes, summed), as a story block's `diff`;
-// the stat opens the task diff (no one step holds it). null when its steps changed nothing.
+// Review groups have their own Changes source. Legacy containers open the task diff. null when its steps changed nothing.
 export function threadDiff(it) {
   var g = it && it.thread_git;
   if (!g || !(g.files || []).length) return null;
-  return { item: '', files: plural(g.files.length, 'file'), added: g.added || 0, deleted: g.deleted || 0 };
+  return { item: it.review_steps ? it.key : '', files: plural(g.files.length, 'file'), added: g.added || 0, deleted: g.deleted || 0 };
 }
 
 // A done thread root's outcome icon: the result of its latest-reported done step (items_view `thread_verdict`,

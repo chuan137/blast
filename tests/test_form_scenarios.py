@@ -87,8 +87,7 @@ def test_test_statistics_and_details_round_trip_without_becoming_required(home, 
     args = [arg for name, value in values.items() for arg in ("--field", f"{name}={value}")]
     bb(home, "report", "--summary", "Final code checked.", *args, item="checked")
     t = eng.get_blackboard_state("t1")
-    # the implementer's `review` role field settles to None here: nothing changed the tree
-    waived = {"review": None, "tdd": None}
+    waived = {"tdd": None}
     values = {"lang": "en", "output_lang": "en", **waived, **values}
     assert folded(t)["checked"]["form_values"] == values
     report = next(e for e in t["entries"] if e["action"] == "REPORT")

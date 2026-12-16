@@ -357,3 +357,56 @@ def test_srt_codex_chooses_tools_and_reports(tmp_path, monkeypatch, provider, ca
     assert all(e.data["run_id"] == result["started"] for e in captured)
     logged = caplog.text + json.dumps(entries) + json.dumps([e.data for e in captured])
     assert "host-token-1" not in logged and "synthetic-refresh" not in logged
+
+
+@needs_srt
+@pytest.mark.parametrize("flow", [True, False])
+def test_reviewed_briefs_in_isolated_first_prompt(tmp_path, monkeypatch, provider, flow):
+    """The actual isolated reviewer must receive the briefs without reading the board."""
+    from blast.agents.prompting import worker_prompt
+    from blast.core.items import item_work, items_of
+    from tests.test_flow_review import _gate, _submit, _work, _ROUTE, step, seq, ROLES, PLANNER
+
+    review = Review(tmp_path, monkeypatch)
+    real(review, monkeypatch, provider)
+    engine, tid = review.engine, "t1"
+    engine.declare_task(tid, title="Acceptance", constraints=["Preserve ordering."], auto=True)
+    spec_a = "Audit the output.\n\nCheck ordering in both modes."
+    spec_b = "Confirm both modes preserve duplicate entries."
+    if flow:
+        engine.add_items(tid, [Item(PLANNER, "Plan", "planner")], roles=ROLES, from_handler=True)
+        _submit(engine, tid, _gate(seq({**step("A"), "output_form": _ROUTE, "input_prompt": spec_a},
+                                      {"type": "branch", "from": "A", "on": {
+                                          "proceed": {**step("B"), "input_prompt": spec_b}, "stop": step("Unused")}})))
+        engine.report_item(tid, "A", "Proceed.", roles=ROLES, author="agent", form={"route": "proceed"})
+        key = "g/review"
+    else:
+        engine.add_items(tid, [Item("A", spec_a, "explorer"), Item("B", spec_b, "explorer"),
+                               Item("check", "Review", "reviewer", after=("A", "B"))], roles=ROLES)
+        _work(engine, tid, "A")
+        key = "check"
+    _work(engine, tid, "B")
+    state = engine.get_blackboard_state(tid)
+    work = item_work(items_of(state["entries"])[key], state)
+    review.codex(f"""
+import sys
+from blast.cli import main
+assert main(["bb", "show", "t1"]) != 0
+prompt = sys.argv[-1]
+assert {spec_a!r} in prompt and {spec_b!r} in prompt
+assert "Preserve ordering." in prompt and "Unused brief" not in prompt
+assert main(["bb", "report", "--summary", "Reviewed", "--field", "verdict=pass",
+             "--field", "findings=OK"]) == 0
+print('{{"type":"turn.completed","usage":{{}}}}')
+""")
+    def command(ctx):
+        assert not ctx.resume
+        return ["codex", "exec", "-s", "workspace-write", worker_prompt(ctx)]
+
+    spec = RoleSpec(REVIEWER, "codex-reviewer", command, env=role_env, model=MODEL, timeout=60)
+    result = agent_runner.run(review.home, TEST_PROJECT, RunAssignment(tid, str(review.repo), work, item=key), spec)
+    assert result["ok"], result.get("result")
+    entries = engine.get_blackboard_state(tid)["entries"]
+    started = next(e for e in entries if e["action"] == "AGENT_STARTED" and e.get("item") == key)
+    assert "show" not in started["sandbox_policy"]["board_ops"]
+    assert any(e["action"] == "REPORT" and e.get("item") == key for e in entries)

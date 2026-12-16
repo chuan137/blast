@@ -600,3 +600,61 @@ def test_human_review_keeps_the_other_stop_in_the_idle_wake():
     assert wake.why["stops"] == [{"key": "ex", "kind": "stopped"}]
     assert wake.why["blocked"] == [] and "ex" in wake.summary
     assert isinstance(fire(_ran(b)), Wait)
+
+
+# -- Phase 0: a stop inside an open container routes to the director (declarative-flows-plan.md Phase 0) --
+
+def _t176_board():
+    """t176's shape: an open container ``srt`` whose ``runtime`` step is done and whose ``select`` step
+    reported with no next, so nothing routed it. The planner already ran: the task is directed."""
+    b = _ran(auto().item("planner", role="planner"))
+    b.item("srt", role=None)
+    b.item("runtime", role="implementer", parent="srt")
+    b.add("REPORT", item="runtime", summary="ok", next=["done"])
+    b.item("select", role="implementer", parent="srt")
+    return b.report("select")
+
+
+def test_t176_select_stop_in_an_empty_container_wakes_the_planner_with_the_thread_scope():
+    from blast.core.items import folded
+    from blast.core.transfer import project
+    b = _t176_board()
+    stop_id = b.entries[-1]["id"]
+    res = fire(b)
+    assert isinstance(res, Wake) and res.role == "planner"
+    assert res.why["kind"] == "route_stop" and res.why["basis_id"] == stop_id
+    assert res.why["stops"] == [{"key": "select", "kind": "stopped"}]
+    assert res.why["scope"] == "srt"
+    # the wake's changes reach the thread: its projection is the srt thread root
+    items = folded(b.task)
+    items["planner"] = {**items["planner"], "why": res.why}
+    assert project(b.task, items)["planner"]["scopes"] == ["srt"]
+
+
+def test_each_stopped_thread_root_gets_its_own_scope():
+    b = _ran(auto().item("planner", role="planner"))
+    b.item("srt", role=None).item("select", role="implementer", parent="srt")
+    b.item("ui", role=None).item("panel", role="implementer", parent="ui")
+    b.report("select").report("panel")
+    res = fire(b)
+    assert isinstance(res, Wake) and res.why["kind"] == "route_stop"
+    assert [s["key"] for s in res.why["stops"]] == ["select", "panel"]
+    assert res.why["scopes"] == ["srt", "ui"] and "scope" not in res.why
+
+
+def test_a_container_stop_the_director_already_saw_does_not_wake_it_again():
+    b = _ran(_t176_board())                                    # the planner ran after the stop
+    res = fire(b)
+    assert not (isinstance(res, Wake) and res.why.get("kind") == "route_stop")
+
+
+def test_a_human_review_inside_the_container_stays_out_of_the_wake_but_the_stop_routes():
+    b = _ran(auto().item("planner", role="planner"))
+    b.item("srt", role=None)
+    b.item("gate", role="implementer", parent="srt")
+    b.add("BLOCKED", item="gate", summary="needs human", review_state="human")
+    b.item("select", role="implementer", parent="srt").report("select")
+    res = fire(b)
+    assert isinstance(res, Wake) and res.why["kind"] == "route_stop"
+    assert res.why["stops"] == [{"key": "select", "kind": "stopped"}]
+    assert "gate" not in [x["key"] for x in res.why["blocked"]]

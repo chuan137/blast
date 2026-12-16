@@ -657,3 +657,25 @@ def test_old_and_new_item_inputs_must_agree():
         Item("a", **old, input_prompt="B")
     with pytest.raises(ItemRejected, match="conflicts"):
         Item("a", **old, input_form={"values": {"lang": "en"}})
+
+
+def test_a_flow_item_keeps_its_flow_id_through_serialization():
+    item = Item("impl", input_prompt="impl brief", role="implementer", flow_id="f42", next="done")
+    fields = item.to_fields()
+    assert fields["flow_id"] == "f42"
+    assert Item.from_record(fields) == item
+    assert Item.from_record(fields).flow_id == "f42"
+
+
+def test_an_item_without_a_flow_serializes_as_before():
+    item = Item("impl", input_prompt="impl brief", role="implementer")
+    assert "flow_id" not in item.to_fields()
+    assert Item.from_record(item.to_fields()) == item
+
+
+def test_approval_items_count_toward_the_task_item_limit():
+    approved = [Item("impl", input_prompt="impl brief", role="implementer", staged=True),
+                Item("approve-impl", input_prompt="Approve impl", role="human", next={"yes": "impl", "no": None})]
+    assert len(validate_add({"entries": []}, approved, roles=ROLES, limits=ItemLimits(items=2))) == 2
+    with pytest.raises(ItemRejected, match="at most 1 items"):
+        validate_add({"entries": []}, approved, roles=ROLES, limits=ItemLimits(items=1))

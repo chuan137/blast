@@ -71,18 +71,13 @@ Cleanup: `DIRECTORS` accepts `("planner", "chair", "none")`; `clean_settings` ig
 
 **[DONE]**
 
-- **Single-direction task:** Planner files top-level worker items directly (`parent: null`: `explore` $\to$ `impl` $\to$ `review`). Zero `role: null` roots created (`N = 0` clean).
-- **Multi-direction task ($\ge 2$ independent goals, like `t8`):** Planner creates one top-level thread root per multi-step direction (`role: null, parent: null, next: "done"`) and files that direction's steps inside its Subthread (`parent: "<thread_key>"`).
-- **Per-thread review:** Each independent thread carries its **own** scoped `reviewer` (`next: {"pass": "done", "fail": null}`) inside that Subthread so fast threads verify and settle without waiting on slow or approval-gated threads. Add a cross-thread integration `reviewer` (`after: ["thread-a", "thread-b"]`) **only** when threads touch shared interfaces/files.
-- **Reactive (`next: null`) vs. `yield`:**
-  - **Known chain:** Pre-wire `impl` (`next: "review"`) + `staged: true` `review` (`next: {"pass": "done", "fail": null}`).
-  - **Multi-step upfront:** Planner may file whole chains/DAGs at once, gating stages with conditional `next` (`reviewer`: `{pass: X, fail: null}`; `explorer`: `{proceed: X, rework: null, stop: null}`). A halted step (see 3.3B) stops only its own branch.
-  - **Unknown path / rework (Reactive, Planner never `yield`s threads):** File **only** the known step (`next: null`). Planner finishes its turn (`done`) immediately. When the step stops at `next: null` (or `review` fails), the thread root stays `open` and `on_route_stop` wakes the Planner to append the next step(s) with the **same** `parent: "<thread_key>"`.
+The coding planner submits [declarative flows](declarative-flows.md) through `blast bb report --flow`.
 
-  > 补充：built-in `review` 字段 fail 时，harness 先 resume implementer 返工，不唤醒 planner；只有 `max_rounds`（5）用完父项 `blocked`，或顶层 `reviewer` 项 fail 时，才触发 `on_route_stop`。
-  - **In-step pause (`yield`):** Used when a single worker needs input before its own form can finish (`implementer` calling `blast bb ask` for human approval, or `chair` running `discussant` rounds). `explorer` and `reviewer` never cross-role `yield` `implementer` items.
+- Use `seq` for ordered steps. Place a `branch` immediately after a choice step to route its answer.
+- Use `par` for independent directions. Wrap each direction in `review` so it can finish independently. A review around a sequence creates one thread with a joint reviewer.
+- Plain steps and hand-written `--items` in new coding snapshots have no automatic review. Old snapshots and custom fleets retain post-work delegation through role fields.
+- When the next step depends on new information, plan the known work and resume planning at the stop. Use `yield` for help within an unfinished step, subject to the role's `yields_to` rules.
 
-  > 补充：现行允许的 yield 还有 `implementer → explorer` 和向 planner 求指导；review 不是 yield，而是 implementer 的 `review` role 字段在 report 后自动委派（t101，见 [form-role-fields.md](form-role-fields.md)）。引擎按 `yields_to` 白名单拒绝其他跨角色 yield。
 
 ---
 

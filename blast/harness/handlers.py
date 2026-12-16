@@ -31,9 +31,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from ..core.common import TITLE_MAX_CHARS, summary_title
+from ..core.transfer import thread_root
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
                           consecutive_auto_wakes, dead_ends, routes_done, folded, idle, board, is_directed_task, observed_cursor,
-                          halts, is_halted, items_of, over_budget, route_targets, stored_state, unrouted, waited_on,
+                          halts, is_halted, items_of, flow_gates, flow_members, over_budget, route_targets, stored_state, unrouted, waited_on,
                           why_idle, unobserved_guides, is_director_item, DIRECTOR_ROLES, is_sub_item, report_origin)
 from .flowspec import FLOWS, Flow, next_items
 
@@ -87,6 +88,7 @@ def challenges(task: Mapping[str, Any],
     by that item's next REPORT (a re-review that passes replaces it). Side-branch items and their
     reports are not looked at (``is_sub_item``); a follow-up turn's REPORT raises no new one."""
     items = folded(task)
+    reviewers = {g["reviewer"] for g in flow_gates(task.get("entries") or ())}  # their gate handles a verdict
     standing: Dict[str, Mapping[str, Any]] = {}
     for e in task.get("entries") or ():
         action, key = e.get("action"), str(e.get("item"))
@@ -96,7 +98,7 @@ def challenges(task: Mapping[str, Any],
                     del standing[k]
         elif action == "RETRY":
             standing.pop(key, None)
-        elif action == "REPORT" and not is_sub_item(items, key):
+        elif action == "REPORT" and key not in reviewers and not is_sub_item(items, key):
             if not halts(e.get("form") or {}, halt_rules):
                 standing.pop(key, None)
             elif not e.get("followup"):
@@ -123,10 +125,15 @@ def director_role(task: Mapping[str, Any], default: Optional[str] = None, *,
     return next((r for r in dirs if r != default and r in roles), default)
 
 
-def _review_scope(items: Mapping[str, Any], keys: Sequence[str]) -> Dict[str, Any]:
-    """Project one director turn into the affected threads, preserving board order."""
-    roots = list(dict.fromkeys(items[k].get("parent") or k for k in keys
-                              if (items.get(k) or {}).get("review_state") == "planner"))
+def _review_scope(items: Mapping[str, Any], keys: Sequence[str], *, any_state: bool = False,
+                  task: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Project one director turn into the affected threads, preserving board order. Only planner
+    reviews count unless ``any_state`` (a routed stop: every stopped thread)."""
+    keys = [k for k in keys if k in items and (any_state or items[k].get("review_state") == "planner")]
+    if task is not None:  # the thread root, as transfer.project and its changes filter resolve it
+        roots = list(dict.fromkeys(thread_root(task, k, items) for k in keys))
+    else:
+        roots = list(dict.fromkeys(items[k].get("parent") or k for k in keys))
     if not roots:
         return {}
     return {"scope": roots[0]} if len(roots) == 1 else {"scopes": roots}
@@ -180,9 +187,11 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
     blocked = [b for b in why.blocked if (view.items.get(b.key) or {}).get("review_state") != "human"]
     guides = unobserved_guides(task, role, director_roles=director_roles)
     stops = []
-    if why.blocked and not blocked and kind != "over_budget":
+    if not blocked and kind != "over_budget" and (why.blocked or kind == "stuck"):
         stops = unrouted_stops(task, role, director_roles=director_roles, halt_rules=halt_rules)
-        if not stops and not guides:
+        if not why.blocked:  # an empty stuck board: only a plain stopped step routes; dead ends and failed reviews keep their wake
+            stops = stops if not ends and not challenged and all(x["kind"] == "stopped" for x in stops) else []
+        elif not stops and not guides:
             return Wait("Final review failed. A person must decide whether to retry with a note.")
     if kind in ("drained", "stuck") and not has_unobserved_input(task, role, director_roles=director_roles):
         # same board the planner already answered (e.g. it dropped the items itself): not a new turn
@@ -233,6 +242,8 @@ def has_unobserved_input(task: Mapping[str, Any], role: str, *,
     if unobserved_guides(task, role, director_roles=director_roles):
         return True
     for r in entries[cursor + 1:]:
+        if r.get("action") == "FLOW_LOOP" and r.get("review_state") == "planner" and r.get("stage") == "stopped":
+            return True  # a review gate stopped for the planner
         if any(s.get("result") and not is_sub_item(items, s.get("item")) for s in r.get("settle") or ()):
             return True  # a delegate's report completed a step that waited on it
         if r.get("action") not in ("REPORT", "BLOCKED") or r.get("followup") or is_sub_item(items, r.get("item")):
@@ -281,7 +292,9 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
     role = role or director_role(task, director_roles=director_roles)
     since = observed_cursor(entries, role)
     items = folded(task)
-    waits = waited_on(items)
+    waits = waited_on(items) | flow_members(entries)
+    # a gate of several steps stops on its role-less card; a human stop wakes nobody
+    cards = {k for k, it in items.items() if not it.get("role") and it.get("review_state") == "planner"}
     failed = {c["item"] for c in challenges(task, halt_rules, director_roles=director_roles)}
     ends = set(dead_ends(task, director_roles=director_roles))
     at = {r.get("id"): i for i, r in enumerate(entries)}
@@ -290,7 +303,8 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
     out: List[Dict[str, Any]] = []
     for k, it in items.items():
         if (it.get("review_state") == "human"
-                or not it.get("role") or it.get("role") in director_roles or it.get("role") == HUMAN_ROLE
+                or (not it.get("role") and k not in cards)
+                or it.get("role") in director_roles or it.get("role") == HUMAN_ROLE
                 or is_sub_item(items, k)):
             continue
         parent = items.get(it.get("parent")) if it.get("parent") else None
@@ -350,7 +364,7 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
 def _route_wake(task, role, stops, guides, director_roles, halt_rules) -> Wake:
     items = folded(task)
     why: Dict[str, Any] = {"kind": "route_stop", "basis_id": stops[-1]["id"],
-                           **_review_scope(items, [s["key"] for s in stops]),
+                           **_review_scope(items, [s["key"] for s in stops], any_state=True, task=task),
                            "stops": [{"key": s["key"], "kind": s["kind"]} for s in stops],
                            "blocked": [{"key": b.key, "reason": b.reason, "role": b.role} for b in why_idle(task).blocked
                                        if items[b.key].get("review_state") != "human"]}

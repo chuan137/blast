@@ -162,8 +162,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 - `planner`：无角色字段（`planner@1` 只有 `shared_fields`）。
 - `explorer`：`findings`（必填，`text`）、可选 `recommendation`（`choice`）。
-- `implementer@2`：创建者可用 `files` 指定目标文件，按需用 `tdd=tester` 启用测试先行。报告必须填写 `tests`（最终验证命令、计数、结果或未运行原因），可用 `test_stats` 概括结果。通过报告的 `--ref pr:128` 或 `--ref commit:abc1234` 引用已有交付物。可选的 `notes` 说明不明显的设计取舍、约束和遗留风险。默认在有 diff 时委派 `reviewer` 审查，最多 5 轮。实现者可向 `explorer`、`planner` 或 `human` 求助。
-- `reviewer`：`verdict`（`choice: pass/fail`，必填，取代旧的顶层 `--verdict ENDORSE|CHALLENGE`）、`findings`（`text`；通常配合 `next: {pass: merge, fail: null}` 映射，选 `fail` 时自动不会误推给 `merge`），以及可选 `tests` / `test_stats`（已核实的上游测试证据与一行统计）。
+- `implementer@2`：创建者可用 `files` 指定目标文件，按需用 `tdd=tester` 启用测试先行。报告必须填写 `tests`（最终验证命令、计数、结果或未运行原因），可用 `test_stats` 概括结果。通过报告的 `--ref pr:128` 或 `--ref commit:abc1234` 引用已有交付物。可选的 `notes` 说明不明显的设计取舍、约束和遗留风险。新 coding 快照由 `--flow` 中的 `review` 显式安排评审，普通 step 和手写 `--items` 都没有默认尾审。实现者可向 `explorer`、`planner` 或 `human` 求助。
+- `reviewer` 填写 `verdict`（pass、fail 或 redesign）与 `findings`。联合评审失败时可用 `fix_targets` 指定返工项。可选的 `tests` 和 `test_stats` 记录已核实的测试证据与统计。
 - `test_stats` 不推断未知计数或把未运行检查记为通过；无测试运行时写明原因。不改写旧记录，不要求回填该可选字段；默认模板展开时包含新字段，自定义表单不自动添加（`shared_fields` 同样不添加）。主线尾部优先显示 stats，旧报告则只展示 `tests` 首行预览，详细记录仍在 Output，见 [字段呈现合同](work-item-ui-unification.md#33-agent-表单字段与右栏-inputoutput)。
 - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。
 - `human` 的问题、待办及补充回答放入 `output_form`，只读上下文放入 `input_form`。默认 `human@1` 没有字段，纯提问用摘要作答。
@@ -178,9 +178,8 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 **1. 线性流水线与返工（`explore → implement`）**
 - `explore`（预填 `next={proceed: implement, rework: null, stop: null}`） $\to$ `implement`（预填 `next=done` 或下一个目标）。
-- `implement` 改了代码，`report` 后 harness 自动派发 `implement/review`；`verdict=pass` 回填 `review` 并结项。
-- `verdict=fail` 时 `--resume` `implement` 老 session 按 `findings` 修复重交，同一个 `implement/review` 重开复审，不唤醒 planner；达到 `max_rounds` 仍未过才 `blocked` 并交给 planner。
-- 跨容器的集成审查仍可建顶层 `reviewer`（预填 `next={pass: merge, fail: null}`）。
+- 用 `review` 包住 implement，或包住整个 seq 做联合评审。pass 放行后继，fail 按目标与剩余轮次安排返工。redesign 和超出轮次的失败交给上级处理。
+- 旧快照和自定义表单仍可通过后置 role 字段发起委派，详见[角色字段](form-role-fields.md)。
 
 **2. 交付 PR 与外部人工操作**
 - `implement` 表单里有必填的 `pr` 字段，预填 `next=merge-pr`。
