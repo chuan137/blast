@@ -338,25 +338,6 @@ function takeawayOf(task, item, st) {
   return out && out.title ? out : null;
 }
 
-function Handoff({ item, message = false, visibleReviews }) {
-  const transfer = item.transfer;
-  if (!transfer || !item.role || item.role === 'human' || item.state === 'dropped') return null;
-  const { owner, ruling, pins, target } = transfer;
-  const open = (transfer.open || []).filter(issue => !visibleReviews?.has(issue.id));
-  if (target && target !== item.key) return null;
-  const settled = Object.entries(transfer.dispositions || {}).filter(([, state]) => state !== 'still_open');
-  if (!ruling && !open.length && !settled.length && !pins?.length) return null;
-  return html`<section class=${cx('th-handoff', message && 'is-message')} aria-label=${'Handoff for ' + item.key}>
-    ${!message ? html`<div class="th-handoff-head"><strong>${item.key}</strong>
-      ${owner ? html`<span>With ${owner}</span>` : null}
-    </div>` : null}
-    ${ruling ? html`<div class="th-ruling"><b>Decision · ${ruling.id}</b> ${ruling.prompt || summaryText(ruling.summary)}</div>` : null}
-    ${open.map(issue => html`<div key=${issue.id}>Open · ${issue.id} · ${summaryTitle(issue.summary)}</div>`)}
-    ${settled.length ? html`<div class="msg-muted">${settled.map(([id, state]) => id + ' ' + state).join(' · ')}</div>` : null}
-    ${pins?.length ? html`<div>Next attempt · ${pins.join(' · ')}</div>` : null}
-  </section>`;
-}
-
 function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, onShowCard = null }) {
   const human = item.role === 'human';
   const root = isThreadRoot(item);   // role-less: headed as a container and reads as its thread
@@ -396,7 +377,6 @@ function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, o
       diff=${diff && html`<${DiffPill} diff=${diff} onOpen=${ctx.openDiff} />`} />`,
     body: html`<${InputPrompt} body=${prompt.body} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
       <${InputForm} io=${inp} message=${message} ctx=${ctx} />
-      ${branch.items.filter(step => !group || !branch.cards.some(c => c.itemKey === step.key)).map(step => html`<${Handoff} key=${step.key} item=${step} message=${message && step.key === item.key} />`)}
       ${questions.map(q => html`<div key=${q.key} class="msg-muted">
         <a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(q.key)}>${itemHeadline(q)}</a> · ${q.output?.title || q.result || (q.waits_for === 'answer' ? 'Waiting for your answer' : q.state)}
       </div>`)}
@@ -498,11 +478,6 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
   const branch = branchThread(task, item.key);
   const cards = branch.cards;
   const labels = branchRoles(task, item, branch.steps);
-  const steps = new Set(branch.steps.map(step => step.key));
-  const lastCard = new Map(cards.map(c => [c.itemKey, c]));
-  // A group review is already a card in this branch, even when every step inherits it.
-  const visibleReviews = new Set(cards.filter(c => steps.size && c.itemKey === item.review.reviewer)
-    .map(c => c.turn?.report?.id || (c.kind === 'record' && c.e.id)).filter(Boolean));
   const root = isThreadRoot(item);   // a thread root never has an output of its own: its steps are its thread
   const openForm = item.role === 'human' && cardOpen(item);
   const discussKey = 'discuss:' + task.id + ':' + item.key;
@@ -536,10 +511,7 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
     ${ownRuns.length > 1 ? html`<${CostStack} runs=${ownRuns} />` : null}
     <div class="th-convo">
       ${branch.messageCount > 0 ? html`<${ReplyCount} n=${branch.messageCount} />` : null}
-      ${single ? null : cards.map((c) => html`<${Fragment} key=${c.kind + ':' + c.id}>
-        <${BranchCard} roleLabel=${labels.get(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />
-        ${steps.size && lastCard.get(c.itemKey) === c ? html`<${Handoff} item=${c.item} visibleReviews=${visibleReviews} />` : null}
-      <//>`)}
+      ${single ? null : cards.map((c) => html`<${BranchCard} key=${c.kind + ':' + c.id} roleLabel=${labels.get(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />`)}
       ${composerReason ? html`<div class="msg-divider">${composerReason}</div>` : null}
     </div>
   </div>`;

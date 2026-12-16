@@ -37,7 +37,6 @@ const q = (sel) => c.querySelector(sel);
   const card = q('.msg.is-root');
   assert.equal(card.querySelector('.msg-title').textContent, title);
   assert.equal(card.querySelector('.th-card-in').textContent.trim(), '后续要求');
-  assert.equal(card.querySelector('.th-handoff'), null);
   assert.equal(card.querySelector('.msg-source, [data-input="lang"], .is-record'), null);
   assert.ok(card.querySelector('.is-url'));
 }
@@ -482,13 +481,11 @@ assert.equal(q('.qc'), null);
     Object.assign(L.itemByKey(task, key), { parent: 'group', transfer: { open: [review] } });
   }
   L.itemByKey(task, 'a').role = 'reviewer';
-  await draw(task, 'group');
-  assert.match(c.textContent, /Phase 0 is done/);
-  assert.equal(q('.th-handoff'), null);
+  Object.assign(L.itemByKey(task, 'run').transfer, { owner: 'reviewer', dispositions: { 't1.26': 'verified' } });
   L.itemByKey(task, 'run').transfer.open = [review, { id: 't1.99', summary: { title: 'Separate issue' } }];
   await draw(task, 'group');
-  assert.match(q('.th-handoff').textContent, /Separate issue/);
-  assert.doesNotMatch(q('.th-handoff').textContent, /Phase 0 is done/);
+  assert.match(c.textContent, /Phase 0 is done/);
+  assert.doesNotMatch(c.textContent, /With reviewer|t1\.26 verified|Next attempt|Separate issue/);
 }
 // One routing decision may be in several branches without becoming a child of any one.
 {
@@ -508,9 +505,7 @@ assert.equal(q('.qc'), null);
   assert.equal(L.composerRequest('retry', ' ', comp), null);
   assert.deepEqual(L.composerRequest('retry', 'Fix it', comp), { endpoint: 'retry', body: { note: 'Fix it' } });
   await draw(task, 'blk');
-  assert.match(q('.th-handoff').textContent, /With human/);
-  assert.equal(q('.th-handoff button'), null);
-  assert.match(q('.th-ruling').textContent, /Verify refresh/);
+  assert.doesNotMatch(c.textContent, /With human|Quantity lost/);
   assert.equal(q('.th-route').getAttribute('data-card'), 'planner@2:routing');
   assert.equal(L.branchThread(task, 'start').cards[0].id, 'planner@2:routing');
   assert.equal(L.branchThread(task, 'a').cards.some(card => card.kind === 'routing'), false);
@@ -521,11 +516,10 @@ assert.equal(q('.qc'), null);
     summary: { title: 'Old constraint' } });
   await draw(assigned, 'blk');
   assert.match(c.textContent, /Superseded review · t1.21.*Old constraint/);
-  assert.equal(q('.th-handoff'), null);
   assert.doesNotMatch(c.textContent, /Preview context/);
   assigned.items.find(it => it.key === 'blk').transfer.pins = ['refs/t1/proof.md'];
   await draw(assigned, 'blk');
-  assert.match(q('.th-handoff').textContent, /Next attempt · refs\/t1\/proof.md/);
+  assert.doesNotMatch(c.textContent, /With reviewer|Next attempt/);
   const dock = document.createElement('div');
   let sent;
   ui.renderComposer(dock, { draftKey: 't1:blk', buttons: comp.buttons, pinFiles: ['refs/t1/proof.md'],
