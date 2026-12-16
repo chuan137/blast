@@ -63,8 +63,11 @@ def board(tmp_path):
     eng.declare_task("t1", title="Ledger", auto=True)
     eng.add_items("t1", [Item("up", "Up", EXPLORER), Item("work", "Work", EXPLORER, after=("up",))],
                   roles=ROLES, author="human")
-    eng.report_item("t1", "up", "Upstream done.", roles=ROLES, form={"findings": "the finding"})
     eng.refs_dir("t1").mkdir(parents=True, exist_ok=True)
+    (eng.refs_dir("t1") / "design.md").write_text(
+        "---\ntitle: Design\ndescription: Check the expiry policy.\n---\nDetailed measurements")
+    eng.report_item("t1", "up", "Upstream done.", roles=ROLES, form={"findings": "the finding"},
+                    refs=[{"type": "file", "value": "refs/t1/design.md"}])
     (eng.refs_dir("t1") / "work.tests.json").write_text('{"cmd": "make", "exit_code": 0}')
     return eng, root
 
@@ -128,6 +131,7 @@ if sys.argv[2] == "1" and os.path.exists(sys.argv[3]):
     sys.exit("Error: No conversation found with session ID: " + sys.argv[1])
 with contextlib.redirect_stdout(io.StringIO()):
     main(["bb", "ref", "refs/t1/up.report.md"])
+    main(["bb", "ref", "refs/t1/design.md"])
 print(json.dumps({"session_id": sys.argv[1]}))
 """
 
@@ -135,8 +139,6 @@ print(json.dumps({"session_id": sys.argv[1]}))
 def test_a_session_that_cannot_be_resumed_is_rebuilt_in_full(board, tmp_path):
     eng, root = board
     lose, seen = tmp_path / "lose", []
-    (eng.refs_dir("t1") / "design.md").write_text(
-        "---\ntitle: Design\ndescription: Check the expiry policy.\n---\nDetailed measurements")
 
     def command(ctx):
         seen.append((ctx, worker_prompt(ctx)))
@@ -164,7 +166,8 @@ def test_a_session_that_cannot_be_resumed_is_rebuilt_in_full(board, tmp_path):
     eng.yield_items("t1", "work", [Item("try", "Try", EXPLORER)], roles=ROLES, author="claude-explorer")
     eng.report_item("t1", "try", "The child's answer.", roles=ROLES, form={"findings": "a"})
     assert run()["resumed"] is True
-    assert OMITTED in seen[-1][1]
+    for ref in ("up.report.md", "design.md"):
+        assert f"{OMITTED} | `blast bb ref refs/t1/{ref}`" in seen[-1][1]
     assert "Check the expiry policy." not in seen[-1][1]
     eng.yield_items("t1", "work", [Item("again", "Again", EXPLORER)], roles=ROLES, author="claude-explorer")
     eng.report_item("t1", "again", "The second answer.", roles=ROLES, form={"findings": "b"})
