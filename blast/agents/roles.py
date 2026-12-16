@@ -38,11 +38,12 @@ from ..core.projects import project_env, project_form_defaults
 from ..core.items import TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.runs import RUN_ID_ENV, turn_of
-from ..core.sandbox import SandboxPolicy, claude_tool_lists, effective
+from ..core.sandbox import SandboxPolicy, claude_skill_lists, claude_tool_lists, effective
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
 from .runtimes import ClaudeRuntime, runtime_for
+from .skills import role_skills
 from .traits import AVAILABLE_ROLES_ENV
 
 
@@ -129,6 +130,10 @@ def claude_command(ctx: RunContext, *, role: str, prompt: str, system: str, tool
                                             max_budget_usd=max_budget_usd)
 
 
+def _has_skills(ctx: RunContext) -> bool:
+    return bool(role_skills(ctx.home, ctx.project, ctx.role, ctx.skill_dirs))
+
+
 def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_bin: str = "claude",
                     budget: float = COMMENT_BUDGET_USD) -> List[str]:
     """The command of a comment turn (``ctx.work["kind"] == "comment"``) for any role whose item can
@@ -143,7 +148,12 @@ def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_
     runner records it and it counts toward the task's ``max_cost_usd``). Claude's cap acts inside the turn
     and no pre-turn check exists to mirror, so a Codex comment turn is bounded by its tools, the sandbox
     and the role's timeout, and its estimated spend shows in the task's cost after it."""
-    tools, allowed = _claude_tools(ctx.policy or SandboxPolicy.comment())
+    policy = ctx.policy
+    if policy is None:  # built outside the runner
+        listed, rules = claude_skill_lists(*claude_tool_lists(SandboxPolicy.comment()), _has_skills(ctx))
+        tools, allowed = ",".join(listed), rules
+    else:
+        tools, allowed = _claude_tools(policy)
     return claude_command(ctx, role=role, prompt=comment_prompt(ctx), system=comment_system(ctx),
                           tools=tools, allowed=allowed, model=model, claude_bin=claude_bin,
                           max_budget_usd=budget)
@@ -270,7 +280,7 @@ def spec_from_role(
 
     def tool_lists(ctx: RunContext) -> Tuple[str, List[str]]:
         # The run's recorded policy; a command built outside the runner resolves the same way.
-        return _claude_tools(ctx.policy or effective(role_def))
+        return _claude_tools(ctx.policy or effective(role_def, plugin=_has_skills(ctx)))
 
     if role_def.kind == "director":
         base_roles = roles if roles is not None else (fleet or builtin_coding_fleet()).worker_roles()

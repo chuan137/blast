@@ -137,11 +137,6 @@ class ClaudeRuntime:
                       hook: Dict[str, Any], model: Optional[str], bin: Optional[str] = None,
                       max_budget_usd: Optional[float] = None) -> List[str]:
         plugin = role_plugin(ctx.home, ctx.project, ctx.task, ctx.role, ctx.skill_dirs)
-        # Skill is available but never in --allowed-tools: a bare "Skill" rule there lets a skill's own
-        # allowed-tools run commands the role may not (a plain skill runs without any rule).
-        allowed = [a for a in allowed if a != "Skill"]
-        if plugin is not None and "Skill" not in tools.split(","):
-            tools = f"{tools},Skill" if tools else "Skill"
         cmd = [
             bin or self.default_bin, "-p", prompt,
             "--output-format", "json",

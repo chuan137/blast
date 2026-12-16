@@ -137,6 +137,10 @@ restriction), `cli` (the blast CLI's check) or `none`.
 Codex's `read-only` and `workspace-write` sandboxes restrict the model's tools, not the
 Codex process, the MCP server or hooks. That is why they count as `tool`.
 
+For every Claude run `effective()` also decides the final lists: with role or project skills
+to load it offers `Skill`, and it never allows a bare `Skill` rule. The adapter passes the
+lists through.
+
 A role's own `tools`/`allowed` lists apply to Claude's normal turns only. `effective()`
 resolves them, and the command and the snapshot (`claude_tools`, `claude_allowed`) read
 the same result. `general_shell`, `workspace_write`, `workspace_read` and `code_tool` then

@@ -43,6 +43,7 @@ from ..extract.native import Identity
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session, lost_session
 from .runtimes import ClaudeRuntime, EventDecoder, is_codex_srt, runtime_for
+from .skills import role_skills
 
 log = logging.getLogger("blast.agents")
 
@@ -535,7 +536,8 @@ def _run(
             fields["model"] = model
         isolate = is_codex_srt(model)
         policy = ctx.policy = effective(role_def, "comment" if is_comment(work) else "normal",
-                                        runtime=rt.name, isolated=isolate)
+                                        runtime=rt.name, isolated=isolate,
+                                        plugin=bool(role_skills(home, project, spec.name, spec.skill_dirs)))
         fields["sandbox_policy"] = policy.snapshot()
         isolated = None
         if isolate:

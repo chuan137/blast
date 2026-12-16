@@ -232,3 +232,31 @@ def test_runtime_paths_cannot_restore_a_withheld_workspace(tmp_path, runtime):
     with pytest.raises(ValueError, match="workspace_read is off"):
         isolation.srt_settings(replace(ISOLATED_REVIEWER, workspace_read=False), res)
     assert isolation.srt_settings(ISOLATED_REVIEWER, res)
+
+
+@pytest.mark.parametrize("tools, allowed, plugin", [
+    (("Read", "Skill"), ("Skill",), False),
+    (("Read", "Skill"), ("Skill",), True),
+    (("Read",), ("Read",), True),
+    (None, None, True),
+    (None, None, False),
+])
+@pytest.mark.parametrize("mode", ["normal", "comment"])
+def test_the_recorded_claude_lists_are_the_ones_launched(tmp_path, tools, allowed, plugin, mode):
+    skill_dirs = ()
+    if plugin:
+        (tmp_path / "skills" / "note").mkdir(parents=True)
+        (tmp_path / "skills" / "note" / "SKILL.md").write_text("---\nname: note\ndescription: d\n---\nText.\n")
+        skill_dirs = (str(tmp_path / "skills"),)
+    role = replace(REVIEWER, tools=tools, allowed=allowed, skill_dirs=skill_dirs)
+    snapshot = effective(role, mode, plugin=plugin).snapshot()
+    work = {"kind": "item"} if mode == "normal" else {"kind": "comment", "entry": {"id": "t1.1", "text": "why"}}
+    ctx = RunContext(tmp_path, TEST_PROJECT, "t1", "reviewer", "agent", str(tmp_path), work, "s", False,
+                     item="a", model="sonnet", skill_dirs=skill_dirs, policy=effective(role, mode, plugin=plugin))
+    command = spec_from_role(role).command(ctx)
+    listed = command[command.index("--tools") + 1]
+    rules = command[command.index("--allowed-tools") + 1:command.index("--permission-mode")]
+    assert (listed, rules) == (",".join(snapshot["claude_tools"]), snapshot["claude_allowed"])
+    assert "Skill" not in rules and ("--plugin-dir" in command) == plugin
+    if plugin:
+        assert "Skill" in listed.split(",")

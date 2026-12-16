@@ -4,7 +4,7 @@ beside it what enforces each field (``agents.isolation.enforcement``)."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
-from typing import List, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 from .fleet import CAPABILITY_PRESETS, RoleDef
 from .home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
@@ -46,7 +46,7 @@ class SandboxPolicy:
     isolation: str = "none"         # none | srt
     tool_surface: str = "runtime"   # runtime: its own tools; mcp: scoped repository and board tools
     external_refs: bool = True      # may ask a person for a file of another task
-    # A role's own Claude ``tools``/``allowed``, both resolved; None: derived from the fields above.
+    # A Claude run's final ``--tools``/``--allowed-tools``; None (other runtimes): derived from the fields above.
     claude_tools: Optional[Tuple[str, ...]] = None
     claude_allowed: Optional[Tuple[str, ...]] = None
 
@@ -108,6 +108,16 @@ def claude_tool_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
     return tools, allowed + tools[1:]
 
 
+def claude_skill_lists(tools: Iterable[str], allowed: Iterable[str], plugin: bool) -> Tuple[List[str], List[str]]:
+    """Claude's lists for a run with (``plugin``) or without skills of its own. ``Skill`` is offered
+    with them but never allowed bare: that rule lets a skill's own ``allowed-tools`` run commands the
+    role may not (a plain skill runs without any rule)."""
+    tools = list(tools)
+    if plugin and "Skill" not in (name for t in tools for name in t.split(",")):
+        tools.append("Skill")
+    return tools, [rule for rule in allowed if rule != "Skill"]
+
+
 def _with_claude_overrides(policy: SandboxPolicy, role: RoleDef) -> SandboxPolicy:
     """``policy`` with the role's ``tools``/``allowed``, and the shell, file and code fields restated
     as what those lists grant. ``board_ops``/``memory_ops`` stay: the CLI checks them whatever Claude allows."""
@@ -126,9 +136,10 @@ def _with_claude_overrides(policy: SandboxPolicy, role: RoleDef) -> SandboxPolic
 
 
 def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
-              isolated: bool = False) -> SandboxPolicy:
+              isolated: bool = False, plugin: bool = False) -> SandboxPolicy:
     """The permissions of one run. ``mode`` is ``normal`` or ``comment``; ``runtime`` is the
-    adapter's name, or ``external`` for a claimed session; ``isolated`` is the SRT launcher."""
+    adapter's name, or ``external`` for a claimed session; ``isolated`` is the SRT launcher;
+    ``plugin``: the run has role or project skills to load."""
     if mode not in ("normal", "comment"):
         raise ValueError(f"unknown run mode {mode!r}")
     policy = (SandboxPolicy.comment() if mode == "comment" else
@@ -144,9 +155,12 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
                tuple(op for op in policy.board_ops if op not in GIT_BOARD_OPS))
         policy = replace(policy, tool_surface="mcp", board_ops=ops, blast_home=THROUGH_TOOLS,
                          scratch_write=False, memory_ops=() if reviewer else policy.memory_ops)
-    # A comment turn keeps its own read-only lists; other runtimes have no counterpart.
-    if runtime == "claude" and mode == "normal" and (role.tools is not None or role.allowed is not None):
-        policy = _with_claude_overrides(policy, role)
+    if runtime == "claude":  # other runtimes have no counterpart to these lists
+        # A comment turn keeps its own read-only lists.
+        if mode == "normal" and (role.tools is not None or role.allowed is not None):
+            policy = _with_claude_overrides(policy, role)
+        tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
+        policy = replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
     if isolated:
         policy = replace(policy, isolation="srt", blast_home=ISOLATED, process_exec=LAUNCHER_PROCESSES,
                          network=GATEWAY_NETWORK, credentials="gateway", keychain="deny",

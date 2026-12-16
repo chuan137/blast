@@ -101,7 +101,7 @@ def test_claude_lists_only_the_harness_skills(tmp_path):
                      work={}, session_id="00000000-0000-4000-8000-000000000001", resume=False,
                      skill_dirs=PLANNER_DIRS)
     ctx.home.mkdir()
-    cmd = CLAUDE.build_command(ctx, prompt="hi", system="s", tools="Read", allowed=["Read"], hook={}, model="haiku",
+    cmd = CLAUDE.build_command(ctx, prompt="hi", system="s", tools="Read,Skill", allowed=["Read"], hook={}, model="haiku",
                                bin=shutil.which("claude"))
     cmd[cmd.index("--output-format") + 1] = "stream-json"
     cmd.append("--verbose")

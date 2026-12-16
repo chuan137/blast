@@ -30,7 +30,8 @@ def _skill_args(ctx: RunContext, hook: Dict[str, object], tools: str):
     settings = json.dumps({**hook, **skill_settings(ctx.cwd)})
     if plugin is None:
         return [], settings, tools
-    return ["--plugin-dir", str(plugin)], settings, f"{tools},Skill"
+    # The caller's lists come from the run's policy, which offers Skill itself (``effective``).
+    return ["--plugin-dir", str(plugin)], settings, tools if "Skill" in tools.split(",") else f"{tools},Skill"
 
 
 # -- the pre-adapter code ---------------------------------------------------------------
@@ -142,9 +143,9 @@ def test_hook_settings_and_isolation_are_unchanged():
 
 def test_claude_command_golden():
     ctx = _ctx(PLANNER, _item_work(PLANNER), resume=False)
-    cmd = roles.claude_command(ctx, role=PLANNER, prompt="P", system="S", tools="Bash,Read", allowed=["Read"],
+    cmd = roles.claude_command(ctx, role=PLANNER, prompt="P", system="S", tools="Bash,Read,Skill", allowed=["Read"],
                                model="opus", hook={"h": 1}, max_budget_usd=0.5)
-    plugin_args, settings, tools = _skill_args(ctx, {"h": 1}, "Bash,Read")
+    plugin_args, settings, tools = _skill_args(ctx, {"h": 1}, "Bash,Read,Skill")
     assert plugin_args and tools == "Bash,Read,Skill"
     assert cmd == ["claude", "-p", "P", "--output-format", "json", *LEGACY_ISOLATION, *plugin_args,
                    "--settings", settings, "--tools", tools, "--allowed-tools", "Read", "--permission-mode", "dontAsk",
