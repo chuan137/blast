@@ -15,6 +15,12 @@ def task_files(root: Path) -> list[str]:
                   if not p.is_symlink() and p.is_file())
 
 
+def published_files(root: Path, tid: str, entries):
+    """Launch prompts recursively contain earlier context. Keep them out of discovery."""
+    snapshots = {e["prompt_ref"] for e in entries if e.get("prompt_ref")}
+    return [name for name in task_files(root) if f"refs/{tid}/{name}" not in snapshots]
+
+
 def _diff_summary(sample: str, partial: bool) -> str:
     """Summarize a bounded prefix. Only count changes inside hunks."""
     names = []

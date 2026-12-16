@@ -94,7 +94,7 @@ def test_card_role_state_and_task_goal(engine):
 
 
 @pytest.mark.parametrize("role", ["explorer", "implementer", "tester", "reviewer", "planner", "comment"])
-def test_each_prompt_shares_the_task_index(engine, history, role):
+def test_only_planner_and_comment_receive_the_task_index(engine, history, role):
     from blast.agents.prompting import comment_prompt, director_prompt, worker_prompt
 
     history.role = role
@@ -109,8 +109,11 @@ def test_each_prompt_shares_the_task_index(engine, history, role):
     else:
         render = worker_prompt
     out = render(history)
-    assert out.count("Earlier decision") == 1
-    assert out.count("Current material") == 1
+    indexed = role in ("planner", "comment")
+    assert ("<task_index>" in out) == indexed
+    assert out.count("Earlier decision") == int(indexed)
+    assert out.count("Current material") == int(indexed)
+    assert "<input_refs>" not in out
     assert "Private body" not in out
 
 
@@ -131,7 +134,7 @@ def test_attached_header_is_shown_once_even_when_the_report_is_in_materials(engi
     assert "Review design" not in out
 
 
-def test_worker_index_keeps_decisions_and_explicit_refs_once(engine, history):
+def test_worker_keeps_human_input_and_explicit_refs_once(engine, history):
     from blast.agents.prompting import worker_prompt
 
     history.item = "map"
@@ -152,22 +155,49 @@ def test_worker_index_keeps_decisions_and_explicit_refs_once(engine, history):
     assert "Sandbox" in out and out.count("Offline") == 1
     assert "Later implementation" not in out and "<materials" not in out
     assert "During run" not in out and "Plan the task" not in out
-    assert out.count("Latest finding") == 1 and "t1.4" in out
+    assert "Latest finding" not in out and "t1.4" not in out
     assert "Keep isolation" in out and "Never downgrade" in out
-    assert out.count("refs/t1/current.md") == out.count("Current material") == 1
+    assert "<input_refs>\n- refs/t1/current.md (baseline)\n</input_refs>" in out
     assert "baseline" in out and "Private body" not in out
-    assert out.index("current.md") < out.index("old.txt")
+    assert "Current material" not in out and "old.txt" not in out
 
 
-def test_worker_limits_shared_headers_without_truncating_explicit_refs(engine, history):
+def test_worker_resume_only_adds_uncovered_human_input(history):
     from blast.agents.prompting import worker_prompt
 
-    for i in range(50):
-        (engine.refs_dir("t1") / f"a{i}.txt").write_text("x" * 120)
-    history.work = {"input_prompt": "Inspect", "refs": [{"type": "file", "value": "refs/t1/old.txt"}]}
+    history.resume = True
+    entries = history.board_state["entries"]
+    entries.insert(0, dict(id="t1.0", action="HUMAN_REPLY", kind="msg", item="a", summary=summary_of("Old reply")))
+    entries.extend([
+        dict(id="t1.4", action="HUMAN_REPLY", kind="msg", item="a", summary=summary_of("New decision")),
+        dict(id="t1.5", action="HUMAN_REPLY", kind="msg", item="map", summary=summary_of("Current reply")),
+    ])
+    history.work = {"item": "map", "reply": {"pending": True, "ran": True, "reply": "t1.5", "text": "Current reply"}}
     out = worker_prompt(history)
-    assert "Historic material" in out and "more: blast bb refs" in out
-    assert "Current material" not in out
+    assert "<task_index>" not in out and "Old reply" not in out
+    assert "<decisions>" in out and out.count("New decision") == 1
+    assert "<person_reply>" in out and out.count("Current reply") == 1
+
+
+def test_worker_inputs_are_independent_of_directory_contents(history, monkeypatch):
+    from blast.agents.prompting import worker_prompt
+
+    monkeypatch.setattr("blast.agents.context.published_files", lambda *args: pytest.fail("scanned refs"))
+    commit = {"type": "commit", "value": "250cc16", "relation": "context"}
+    history.work = {"input_prompt": "Inspect", "refs": [commit, commit]}
+    out = worker_prompt(history)
+    assert "<input_refs>\n- 250cc16 (commit, context)\n</input_refs>" in out
+    assert out.count("250cc16") == 1 and "<task_index>" not in out
+
+
+def test_refs_listing_omits_launch_prompts_but_explicit_reads_still_work(engine, history):
+    from blast.cli.misc import task_refs
+
+    entries = history.board_state["entries"]
+    rows = task_refs(engine, "t1", None, entries=entries)
+    assert rows == task_context(engine, "t1", state=history.board_state)["refs"]
+    assert {row["name"] for row in rows} == {"current.md", "old.txt"}
+    assert task_refs(engine, "t1", "run.md", entries=entries) == "refs/t1/run.md"
 
 
 def test_worker_hides_scheduling_and_report_copies_but_keeps_decision(engine, history):
@@ -194,8 +224,8 @@ def test_worker_hides_scheduling_and_report_copies_but_keeps_decision(engine, hi
     (root / "a.report.md").write_text(document("REPORT t1.2", "During run", "Body"))
     (root / "custom.report.md").write_text("Independent report")
     out = worker_prompt(history)
-    assert "t1.5 决策：Keep isolation" in out and "unify/review reviewer staged" in out
-    assert "Independent report" in out and out.count("During run") == 1
+    assert "t1.5 决策：Keep isolation" in out and "<decisions>" in out
+    assert "Independent report" not in out and "During run" not in out and "unify/review" not in out
     for noise in ("planner@2", "Schedule work", "First step", "Review group unify", "a.report.md"):
         assert noise not in out
     history.work["refs"] = [{"type": "file", "value": "refs/t1/a.report.md"}]

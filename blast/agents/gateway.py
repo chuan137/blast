@@ -75,7 +75,7 @@ def _dispatch(engine, task, run_id, request):
         name = request.get("name")
         if name is not None and not isinstance(name, str):
             raise ValueError("invalid filename")
-        ref = task_refs(engine, task, name)
+        ref = task_refs(engine, task, name, entries=entries)
         if name is None:
             run_context.record_run(engine, task, run_id)
             return ref

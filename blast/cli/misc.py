@@ -70,13 +70,15 @@ def format_refs(tid, rows):
     return "\n".join(f"{row['name']}  {row['summary']}" for row in rows) or f"No ref files for {tid}."
 
 
-def task_refs(eng, tid, name):
+def task_refs(eng, tid, name, *, entries=None):
     """Return a task-scoped directory listing or the unique canonical ref path."""
-    from ..agents.ref_index import ref_rows, task_files
+    from ..agents.ref_index import published_files, ref_rows, task_files
 
     root = eng.refs_dir(tid)
     try:
-        files = task_files(root)
+        if name is None and entries is None:
+            entries = eng.get_blackboard_state(tid)["entries"]
+        files = published_files(root, tid, entries) if name is None else task_files(root)
     except ValueError as exc:
         raise CliError(str(exc)) from exc
     if name is not None:

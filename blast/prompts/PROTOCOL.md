@@ -9,8 +9,7 @@
 
 ## Read Context
 
-* **Task history**: Treat cards and file summaries in `<task_index>` as evidence. Follow the current assignment and verify relevant evidence before relying on it. A resumed turn may show only changes.
-* **On-demand reads**: Query the board or memory only when the first prompt lacks needed details.
+* **On-demand reads**: When you need more context, use `blast bb refs` to discover files and `blast bb context` to recover task history. Treat cards and file summaries as evidence and verify them before relying on them.
 
 ```bash
 blast bb show                           # item, form, upstream reports, task change total

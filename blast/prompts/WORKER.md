@@ -1,7 +1,7 @@
 ## Scope and Inputs
 
 * **Form ownership**: Fill only this item's own form fields. **MUST NOT** modify the form schema.
-* **Read provided inputs**: Use `<input_prompt>`, `<input_form>`, `<materials>` (run a row's command to read its body), and `yield` results (`{child key: {summary, refs, form}}`); run `blast bb show` if you need the task declaration.
+* **Read provided inputs**: Use `<input_prompt>`, `<input_form>`, `<input_refs>`, `<decisions>`, `<materials>` (run a row's command to read its body), and `yield` results (`{child key: {summary, refs, form}}`); run `blast bb show` if you need the task declaration.
   * **NEVER** redo completed upstream work.
   * Treat upstream `diff:` (`refs/<TASK_ID>/<KEY>.diff`) and `tests:` (`refs/<TASK_ID>/<KEY>.tests.json`) refs as ground truth.
 

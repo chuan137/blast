@@ -385,12 +385,17 @@ def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[s
                     and not field.get("multi") and not field.get("options") and (field.get("locked") or field.get("default") is None)):
                 descriptions[field["name"]] = f"含义：{field['description']}"
     locked = form_input_lines([{**f, "value": values.get(f["name"])} for f in inputs.get("fields", ())], descriptions)
-    refs = [] if "worker_refs" in work else ref_lines(work.get("refs"))
+    refs = work.get("refs") or ()
+    if not work.get("worker_view"):
+        locked += ref_lines(refs)
     # The run-specific output selection excludes disabled delegates.
     fields = [f for f in (work.get("output_form") or {}).get("fields", ())
               if f.get("type") != "role" or values.get(f["name"])]
     outputs = form_output_lines(fields, work.get("next"), document, descriptions)
-    assignment = _untrusted(("input_prompt", [prompt] if prompt else []), ("input_form", locked + refs))
+    assignment = _untrusted(("input_prompt", [prompt] if prompt else []), ("input_form", locked))
+    if work.get("worker_view"):
+        labels = dict.fromkeys(ref_text(r) for r in refs if r.get("value"))
+        assignment += _untrusted(("input_refs", [f"- {label}" for label in labels]))
     return assignment, _untrusted(("output_form", outputs))
 
 
@@ -473,11 +478,12 @@ def _changes_block(ctx, work, transfer):
 
 
 def _context_blocks(ctx: RunContext, work: Mapping[str, Any]) -> List[str]:
-    """Append the task index after recording the turn's explicit disclosures."""
+    """Workers receive decisions only. Other readers receive the task index."""
     if ctx.board_state is None or (work.get("why") or {}).get("kind") == "over_budget":
         return []
     from .context import context_lines
-    return _untrusted(("task_index", context_lines(ctx, work)))
+    tag = "decisions" if work.get("worker_view") else "task_index"
+    return _untrusted((tag, context_lines(ctx, work)))
 
 
 def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
@@ -539,9 +545,6 @@ def worker_prompt(ctx: RunContext) -> str:
                                          item=ctx.item, role=ctx.role)
                 return "\n\n".join([assignment] + listed + cont)
             return "\n\n".join(cont + listed)
-    if ctx.board_state is not None:
-        work["worker_refs"] = list(dict.fromkeys(
-            (r["value"], ref_text(r)) for r in work.get("refs") or () if r.get("value")))
     inputs, outputs = _form_blocks(work)
     if not work.get("delegated"):
         _returned(ctx, work.get("handoff"))
