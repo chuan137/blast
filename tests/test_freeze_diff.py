@@ -262,3 +262,127 @@ def test_a_retest_needs_a_guide_answer_and_a_settled_freeze_delegate(engine, rep
         planner_answers(engine, retest=["nope"])
     with pytest.raises(ItemRejected, match="goes with --answer"):
         engine.report_item("t1", wakes(engine)[-1]["key"], "x", roles=ROLES, retest=["red"], items=[])
+
+
+
+# -- an approved test change (director's --unfreeze) ---------------------------------------------
+# The writer asks the planner about its frozen tests (a guide request), and the planner answers with
+# --answer and --unfreeze. The approval moves the freeze baseline of those paths only: the writer's and the
+# later writers' reports then pass, and a new edit is refused again.
+
+def guide_on(engine, key, run, *, finish=True):
+    engine.wake_director("t1", "planner", {"kind": "start", "basis_id": "x"})
+    engine.yield_items("t1", key, [Item(key=f"{key}/design", title="the tests look wrong", role="planner")],
+                       roles=ROLES, author="claude-implementer", summary="needs a direction",
+                       agent_run={"run_id": run["id"], "item": key})
+    if finish:
+        engine.finish_run("t1", run["id"], "ok", session_id="s-impl")
+
+
+def planner_approves(engine, paths, key="impl"):
+    engine.wake_director("t1", "planner", {"kind": "guidance", "basis_id": "g"})
+    wake = wakes(engine)[-1]["key"]
+    run = engine.start_run("t1", "planner", lambda *_: {"session_id": "p"}, timeout=60, item=wake)
+    engine.report_item("t1", wake, "approved the test change", roles=ROLES, answer=[f"{key}/design"],
+                       unfreeze=list(paths), agent_run={"run_id": run["id"], "item": wake})
+    engine.finish_run("t1", run["id"], "ok")
+
+
+def test_an_approved_test_change_lets_the_writer_report(engine, repo):
+    run = setup(engine, repo)
+    (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")
+    guide_on(engine, "impl", run)
+    planner_approves(engine, ["test_cap.py"])
+    run2 = impl_run(engine, repo)
+    (repo / "cap.py").write_text("LIMIT = 10\n")
+    engine.report_item("t1", "impl", "done", roles=ROLES, form=OK, agent_run={"run_id": run2["id"], "item": "impl"})
+    assert item_state(t(engine), "impl") == "done"
+
+
+def test_an_approved_test_stays_frozen_against_a_new_edit(engine, repo):
+    run = setup(engine, repo)
+    (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")
+    guide_on(engine, "impl", run)
+    planner_approves(engine, ["test_cap.py"])
+    run2 = impl_run(engine, repo)
+    (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 3\n")
+    with pytest.raises(ItemRejected, match=r"froze.*test_cap\.py"):
+        engine.report_item("t1", "impl", "done", roles=ROLES, form=OK, agent_run={"run_id": run2["id"], "item": "impl"})
+    assert item_state(t(engine), "impl") != "done"
+
+
+@pytest.mark.parametrize("case", ["outside-freeze", "writer-not-director", "no-answer", "writer-running"])
+def test_a_refused_unfreeze_writes_no_record(engine, repo, case):
+    run = setup(engine, repo)
+    (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")
+    (repo / "cap.py").write_text("LIMIT = 10\n")
+    guide_on(engine, "impl", run, finish=case != "writer-running")
+    engine.wake_director("t1", "planner", {"kind": "guidance", "basis_id": "g"})
+    wake = wakes(engine)[-1]["key"]
+    planner = engine.start_run("t1", "planner", lambda *_: {"session_id": "p"}, timeout=60, item=wake)
+    before = (len(t(engine)["entries"]), item_state(t(engine), "impl"))
+    with pytest.raises(ItemRejected):
+        if case == "writer-not-director":
+            engine.report_item("t1", "impl", "done", roles=ROLES, form=OK, unfreeze=["test_cap.py"],
+                               agent_run={"run_id": run["id"], "item": "impl"})
+        elif case == "no-answer":
+            engine.report_item("t1", wake, "approved", roles=ROLES, items=[], unfreeze=["test_cap.py"],
+                               agent_run={"run_id": planner["id"], "item": wake})
+        else:
+            engine.report_item("t1", wake, "approved", roles=ROLES, answer=["impl/design"],
+                               unfreeze=["cap.py" if case == "outside-freeze" else "test_cap.py"],
+                               agent_run={"run_id": planner["id"], "item": wake})
+    assert (len(t(engine)["entries"]), item_state(t(engine), "impl")) == before  # no record was written
+
+
+def test_the_other_frozen_paths_of_the_same_freeze_item_stay_frozen(engine, repo):
+    from tests.test_tester import plan
+    plan(engine)
+    run_tester_tdd(engine, repo, {"test_cap.py": "def test_cap():\n    assert False\n",
+                                  "test_more.py": "def test_more():\n    assert False\n"})
+    run = impl_run(engine, repo)
+    (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")
+    (repo / "test_more.py").write_text("def test_more():\n    assert 1 == 2\n")
+    guide_on(engine, "impl", run)
+    planner_approves(engine, ["test_cap.py"])
+    run2 = impl_run(engine, repo)
+    with pytest.raises(ItemRejected, match=r"froze.*test_more\.py") as info:
+        engine.report_item("t1", "impl", "done", roles=ROLES, form=OK, agent_run={"run_id": run2["id"], "item": "impl"})
+    assert "test_cap.py" not in str(info.value)  # the approved file is no longer frozen
+
+
+def test_a_later_writer_of_the_container_starts_from_the_new_baseline(engine, repo, legacy_coding_fleet):
+    engine.pin_task_fleet("t1", legacy_coding_fleet)
+    engine.add_items("t1", [Item(key="feat", title="feat", role=None)], roles=ROLES)
+    engine.add_items("t1", [impl("feat/a", parent="feat", next="feat/b", form={"tdd": "tester"}),
+                            impl("feat/b", parent="feat", staged=True, next="done")], roles=ROLES)
+    tdd = next(k for k in items_of(t(engine)["entries"]) if k.endswith("/tdd"))
+    run_tester_tdd(engine, repo, {"test_cap.py": "def test_cap():\n    assert False\n"}, key=tdd)
+
+    def start(key):
+        return engine.start_run("t1", "implementer", lambda *_: {"base_tree": gittree.tree(str(repo))},
+                                timeout=60, item=key, cwd=str(repo))
+
+    run = start("feat/a")
+    (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")
+    guide_on(engine, "feat/a", run)
+    planner_approves(engine, ["test_cap.py"], key="feat/a")
+    run2 = start("feat/a")
+    (repo / "cap.py").write_text("LIMIT = 10\n")
+    engine.report_item("t1", "feat/a", "done", roles=ROLES, form=OK, agent_run={"run_id": run2["id"], "item": "feat/a"})
+    run3 = start("feat/b")
+    (repo / "b.py").write_text("B = 1\n")
+    engine.report_item("t1", "feat/b", "done", roles=ROLES, form=OK, agent_run={"run_id": run3["id"], "item": "feat/b"})
+    assert item_state(t(engine), "feat/b") == "done"  # the approved file is not frozen for the later writer
+
+
+def test_a_tester_rerun_after_the_approval_voids_it(engine, repo):
+    run = setup(engine, repo)
+    (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")
+    guide_on(engine, "impl", run)
+    planner_approves(engine, ["test_cap.py"])
+    run_tester_tdd(engine, repo, {"test_cap.py": "def test_cap():\n    assert 'v3'\n"}, key="red")
+    run2 = impl_run(engine, repo)
+    (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")  # the approved version, again
+    with pytest.raises(ItemRejected, match=r"froze.*test_cap\.py"):
+        engine.report_item("t1", "impl", "done", roles=ROLES, form=OK, agent_run={"run_id": run2["id"], "item": "impl"})

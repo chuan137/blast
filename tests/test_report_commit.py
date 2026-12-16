@@ -272,3 +272,70 @@ def test_interrupted_writer_can_resume_its_own_changes(checkout):
     assert git(wt, "show", "HEAD:a") == "pending"
     assert git(wt, "show", "HEAD:b") == "fix"
     assert git(wt, "rev-parse", "HEAD^") == run["base_head"]
+
+
+
+# -- the stalled commit chain after an approved test change (t180) ------------------------------------
+
+def stall_after_a_frozen_edit(e, wt, *, also=None):
+    """The tester commits test.py. The writer's edit to it is refused. The test then changes outside any run,
+    and the writer's next round changes nothing: its record keeps the tree from before the external change."""
+    from tests.test_tester import plan
+    plan(e)
+    tester = start(e, wt, "red", "tester")
+    (wt / "test.py").write_text("assert False")
+    report(e, tester, {"tests": "red", "red_reason": "not implemented", "criteria": "clear"})
+    e.finish_run("t1", tester["id"], "ok", data={"git": {
+        "tree": gittree.tree(str(wt)), "base_tree": tester["base_tree"], "files": [{"path": "test.py"}]}})
+    w1 = start(e, wt)
+    (wt / "test.py").write_text("assert True")
+    with pytest.raises(ItemRejected, match="froze"):
+        report(e, w1)
+    stale = gittree.tree(str(wt))
+    e.finish_run("t1", w1["id"], "error", data={"git": {"tree": stale, "base_tree": w1["base_tree"],
+                                                       "files": [{"path": "test.py"}]}})
+    (wt / "test.py").write_text("external rewrite")
+    if also:
+        (wt / also).write_text("external change")
+    w2 = start(e, wt)
+    e.yield_items("t1", "impl", [Item(key="impl/design", title="the tests look wrong", role="planner")],
+                  roles=e.fleet().role_traits(), author="claude-implementer", summary="needs a direction",
+                  agent_run={"run_id": w2["id"], "item": "impl"})
+    e.finish_run("t1", w2["id"], "ok", session_id="s-impl", data={"git": {
+        "tree": stale, "base_tree": stale, "files": []}})  # no change: the record carries the old tree
+    return tester
+
+
+def planner_approves(e, paths):
+    e.wake_director("t1", "planner", {"kind": "guidance", "basis_id": "g"})
+    wake = [r["key"] for r in state(e)["entries"] if r.get("action") == "ITEM" and r.get("why")][-1]
+    run = e.start_run("t1", "planner", lambda *_: {"session_id": "p"}, timeout=60, item=wake)
+    e.report_item("t1", wake, "approved the test change", roles=e.fleet().role_traits(), answer=["impl/design"],
+                  unfreeze=list(paths), agent_run={"run_id": run["id"], "item": wake})
+    e.finish_run("t1", run["id"], "ok")
+
+
+def test_an_approved_test_change_closes_the_stalled_commit_chain(checkout):
+    e, root, wt = checkout
+    tester = stall_after_a_frozen_edit(e, wt)
+    tester_record = [r for r in state(e)["entries"] if r.get("item") == "red"]
+    planner_approves(e, ["test.py"])
+    run = start(e, wt)
+    (wt / "a").write_text("ok")
+    report(e, run)
+    assert git(wt, "show", "HEAD:test.py") == "external rewrite"  # the commit carries the approved test
+    assert git(wt, "show", "HEAD:a") == "ok"
+    assert [r for r in state(e)["entries"] if r.get("item") == "red"] == tester_record  # the tester's record is unchanged
+    assert git(wt, "status", "--porcelain") == ""
+
+
+def test_an_unapproved_path_in_the_gap_still_refuses_the_commit(checkout):
+    e, root, wt = checkout
+    stall_after_a_frozen_edit(e, wt, also="a")
+    head = git(wt, "rev-parse", "HEAD")
+    planner_approves(e, ["test.py"])
+    run = start(e, wt)
+    (wt / "a").write_text("ok")
+    with pytest.raises(ItemRejected, match="started with uncommitted changes"):
+        report(e, run)
+    assert git(wt, "rev-parse", "HEAD") == head
