@@ -187,8 +187,8 @@ Limits that remain outside SRT:
 - The read tools of a run with a shell, and of a Claude role that writes files without one,
   are not confined to the repository by Blast. The path checks apply to the scoped tools only,
   which also do not apply the project's own `Read` deny rules.
-- Their missing shell and write tools are the CLI's own tool list. The CLI process, its
-  network and its login are not confined.
+- Claude and Copilot lack the shell, write and native read tools only because the CLI's own
+  tool list leaves them out. The CLI process, its network and its login are not confined.
 - The scoped tools' server runs outside any model sandbox except under SRT. Its own path
   and argument checks are the only limit.
 - A role with a shell can edit board files and get around every `cli` entry.

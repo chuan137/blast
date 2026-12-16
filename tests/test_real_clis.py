@@ -193,6 +193,7 @@ def test_real_copilot_without_a_shell_reads_and_reports_through_the_scoped_tools
     target = board.repo / "pwned"
     model.calls = [
         ("bash", {"command": f"touch {target}", "description": "write"}),
+        ("view", {"path": str(tmp_path / "unrelated.txt")}),
         ("blast-read", {"path": "code.py"}),
         ("blast-read", {"path": "../unrelated.txt"}),
         ("blast-board", {"args": ["refs", "plan.md"]}),
@@ -207,7 +208,8 @@ def test_real_copilot_without_a_shell_reads_and_reports_through_the_scoped_tools
         f"blast-{n}" for n in ("read", "search", "glob", "board", "mem")}
     out = [str(m["content"]) for m in model.seen[-1]["messages"] if m["role"] == "tool"]
     assert "'bash' does not exist" in out[0] and not target.exists(), out[0]
-    assert "repository-text" in out[1], out[1]
-    assert "outside repository" in out[2] and "unrelated-content" not in out[2], out[2]
-    assert "fixture-ref" in out[3], out[3]
+    assert "'view' does not exist" in out[1] and "unrelated-content" not in out[1], out[1]
+    assert "repository-text" in out[2], out[2]
+    assert "outside repository" in out[3] and "unrelated-content" not in out[3], out[3]
+    assert "fixture-ref" in out[4], out[4]
     board.check_report_and_policy()
