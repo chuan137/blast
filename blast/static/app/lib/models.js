@@ -300,11 +300,11 @@ export function renderStoryBlock(task, b) {
 }
 
 // A thread root's rolled-up diff (items_view `thread_git`: its steps' changes, summed), as a story block's `diff`;
-// the stat opens the task diff (no one step holds it). null when its steps changed nothing.
+// Review groups have their own Changes source. Legacy containers open the task diff. null when its steps changed nothing.
 export function threadDiff(it) {
   var g = it && it.thread_git;
   if (!g || !(g.files || []).length) return null;
-  return { item: '', files: plural(g.files.length, 'file'), added: g.added || 0, deleted: g.deleted || 0 };
+  return { item: it.review_steps ? it.key : '', files: plural(g.files.length, 'file'), added: g.added || 0, deleted: g.deleted || 0 };
 }
 
 // A done thread root's outcome icon: the result of its latest-reported done step (items_view `thread_verdict`,

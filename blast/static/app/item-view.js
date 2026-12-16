@@ -352,8 +352,8 @@ function takeawayOf(task, item, st) {
 // own; its steps are its thread.
 function ThreadOutcome({ item, take, st, ctx }) {
   const g = item.thread_git;
-  const diff = g && (g.files || []).length ? html`<button type="button" class="msg-diff" title="Open the task diff in the Changes tab"
-    onClick=${() => ctx.openDiff('')}>± ${plural(g.files.length, 'file')} · <span class="dv-a">+${g.added || 0}</span> <span class="dv-d">−${g.deleted || 0}</span></button>` : null;
+  const diff = g && (g.files || []).length ? html`<button type="button" class="msg-diff" title="Open this diff in the Changes tab"
+    onClick=${() => ctx.openDiff(item.review_steps ? item.key : '')}>± ${plural(g.files.length, 'file')} · <span class="dv-a">+${g.added || 0}</span> <span class="dv-d">−${g.deleted || 0}</span></button>` : null;
   const body = take ? take.bodyHtml : '';
   if (!body && !diff) return null;
   return html`<div class=${cx('msg-out', 'is-thread', st === 'done' ? 'is-done' : '')}>

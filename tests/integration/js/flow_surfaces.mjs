@@ -51,3 +51,27 @@ if (scenario === 'group') {
 } else {
   assert.deepEqual(reviewReports.map(f => f.verdict), ['pass']);
 }
+
+const { JSDOM } = await import('jsdom');
+const dom = new JSDOM('<div id="main"></div><div id="detail"></div>', { url: 'http://localhost' });
+globalThis.window = dom.window;
+globalThis.document = window.document;
+for (const k of ['Node','Element','HTMLElement','Text','MouseEvent','Event']) globalThis[k] = window[k];
+await import(process.env.STATIC + '/app/index.js');
+const { itemThread } = await import(process.env.STATIC + '/app/lib/thread.js');
+const opened = [], files = [];
+const ctx = {openItem() {}, openFile: path => files.push(path), openDiff: k => opened.push(k), fileModel: f => f, copyText() {}};
+const main = document.querySelector('#main'), detail = document.querySelector('#detail');
+window.blastUI.renderStream(main, {taskId: task.id, blocks: [{key: root, kind: 'story', model}], ctx});
+window.blastUI.renderItemView(detail, {task, item: block.it, thread: itemThread(task, root), ctx});
+for (const view of [main, detail]) view.querySelector('.msg-diff').click();
+if (scenario === 'group') {
+  for (const button of detail.querySelectorAll('[data-diff="B"]')) button.click();
+  assert.deepEqual(files, ['refs/t1/B.turn-1.diff', 'refs/t1/B.turn-2.diff']);
+} else {
+  if (scenario === 'human') detail.querySelectorAll('.msg-diff')[1].click();
+  const turns = scenario === 'human' ? [1, 2] : [1];
+  assert.deepEqual(files, turns.map(n => 'refs/t1/' + root + '.turn-' + n + '.diff'));
+}
+console.log(JSON.stringify(opened));
+dom.window.close();

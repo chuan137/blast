@@ -693,6 +693,23 @@ class _Handler(BaseHTTPRequestHandler):
                   "shared": bool(g.get("shared")), "stat": g.get("stat")}
                  for i in t.get("items") or [] for g in [i.get("git") or {}]
                  if i.get("role") not in directors and g.get("diff_ref") and (len(g.get("files") or []) > 0 or g.get("added") or g.get("deleted"))]
+        groups = {}
+        for root in t.get("items") or []:
+            if not root.get("review_steps") or not root.get("thread_git"):
+                continue
+            total = root["thread_git"]
+            groups[root["key"]] = root["review_steps"]
+            items.append({"item": root["key"], "title": root["headline"], "files": len(total["files"]),
+                          "added": total["added"], "deleted": total["deleted"]})
+        if key in groups:
+            members = [i for i in items if i["item"] in groups[key]]
+            try:
+                patches = [dashboard.read_ref_diff(p, i["diff_ref"])["content"] for i in members]
+            except dashboard.ProjectFileError as e:
+                raise HTTPError(e.code, str(e))
+            self._json(200, gitstate._diff_result(t["id"], "group", "\n".join(patches), item=key, items=items,
+                                                  shared=any(i["shared"] for i in members)))
+            return
         if key:
             it = next((i for i in items if i["item"] == key), None)
             if it is None:

@@ -345,6 +345,8 @@ def _roll_up_threads(items: List[Dict[str, Any]], entries: List[Dict[str, Any]],
         if it.get("role"):
             continue
         desc = below(it["key"])
+        if it.get("review"):
+            it["review_steps"] = [c["key"] for c in desc if (c.get("git") or {}).get("diff_ref")]
         # an item's ``git`` lists its files as records; ``task_total`` takes paths
         it["thread_git"] = task_total({c["key"]: {**c["git"], "files": [
             f.get("path") if isinstance(f, dict) else f for f in c["git"].get("files") or []]}

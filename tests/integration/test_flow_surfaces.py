@@ -1,5 +1,6 @@
 """One real board per case feeds the CLI, API and dashboard models."""
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -7,18 +8,20 @@ from pathlib import Path
 import pytest
 
 from blast.cli import main
+from blast.core.items import Item
 from blast.core.projects import load_project
 from blast.dashboard import replay_blackboard
 from blast.harness.scheduler import Scheduler
 from fakes import TEST_PROJECT
+from tests.test_dashboard import call
 from tests.test_flow_review import _flow_task, _gate, _submit, _verdict, _add_planner, step, seq, ROLES
-from tests.test_flow_review_regress import _run, _patch
+from tests.test_flow_review_regress import _write_ref, _patch
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("reuse_coding_fleet")]
 
 
 @pytest.mark.parametrize("case", ["single", "group", "human"])
-def test_flow_surfaces(engine, tmp_path, case, capsys):
+def test_flow_surfaces(engine, tmp_path, case, capsys, start_server):
     if not shutil.which("node"):
         pytest.skip("Node is required")
     tid = _flow_task(engine)
@@ -31,9 +34,20 @@ def test_flow_surfaces(engine, tmp_path, case, capsys):
 
     def work(key, n=1):
         path = key + ".py"
-        _run(engine, tid, key, turn=_patch(path, str(n)), turn_no=n, cumulative=_patch(path, "all"),
-             files=[path], turn_files=1)
+        started = engine.start_run(tid, "explorer", lambda *_: {"pid": os.getpid()}, timeout=60, item=key)
+        ref = f"refs/{tid}/{key}"
+        _write_ref(engine, ref + ".diff", _patch(path, "all"))
+        turn = f"{ref}.turn-{n}.diff"
+        _write_ref(engine, turn, _patch(path, str(n)))
+        engine.report_item(tid, key, "Done", roles=ROLES, form={"findings": "OK"})
+        engine.finish_run(tid, started["id"], "ok", data={"git": {
+            "files": [{"path": path}], "added": 1, "deleted": 0, "turn_files": 1,
+            "diff_ref": ref + ".diff", "turn_diff_ref": turn,
+        }})
 
+    if case == "group":
+        engine.add_items(tid, [Item("other", "Other", "explorer")], roles=ROLES)
+        work("other")
     work("A")
     if case != "group":
         _verdict(engine, tid, "A/review", "pass")
@@ -71,4 +85,15 @@ def test_flow_surfaces(engine, tmp_path, case, capsys):
     if case == "human":
         assert f"blast bb retry {tid}/B --note" in pretty
     script = Path(__file__).parent / "js" / "flow_surfaces.mjs"
-    subprocess.run(["node", str(script), case, root], input=json.dumps(task), text=True, check=True)
+    if not (script.parent / "node_modules/jsdom").exists():
+        pytest.skip("install jsdom in tests/integration/js")
+    env = dict(os.environ, STATIC=str(Path(__file__).resolve().parents[2] / "blast/static"))
+    result = subprocess.run(["node", "--import", "./register.mjs", script.name, case, root], cwd=script.parent,
+                            input=json.dumps(task), env=env, text=True, stdout=subprocess.PIPE, check=True)
+    opened = json.loads(result.stdout)
+    assert opened == ([root, root] if case == "group" else [root])
+    server = start_server(None, home=tmp_path)
+    for source in set(opened):
+        code, data = call(server, "GET", f"/api/diff?project={TEST_PROJECT}&task={tid}&item={source}")
+        assert code == 200
+        assert {file["path"] for file in data["files"]} == ({"A.py", "B.py"} if case == "group" else {root + ".py"})
