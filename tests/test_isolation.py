@@ -428,7 +428,8 @@ prompt = sys.argv[-1]
 # The task index lists dropped card titles, but must never include their full briefs.
 briefs = prompt.split("<reviewed_briefs>")[1].split("</reviewed_briefs>")[0]
 assert {spec_a!r} in briefs and {spec_b!r} in briefs
-assert "Preserve ordering." in briefs and "Unused brief" not in prompt
+# Task constraints are listed once, in their own block beside the briefs.
+assert prompt.count("Preserve ordering.") == 1 and "<constraints" in prompt and "Unused brief" not in prompt
 assert main(["bb", "report", "--summary", "Reviewed", "--field", "verdict=pass",
              "--field", "findings=OK"]) == 0
 print('{{"type":"turn.completed","usage":{{}}}}')

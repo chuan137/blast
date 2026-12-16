@@ -133,12 +133,11 @@ def _check_run_policy(args, eng: BlastEngine) -> None:
         op = "chat"
     elif args.group == "mem":
         op = op.removeprefix("mem_")
-        if op in MEMORY_READ:
-            return
-    elif op in BOARD_READ:
-        return
     elif op == "test_run":
         op = "test run"
+    if op in (MEMORY_READ if args.group == "mem" else BOARD_READ):
+        _check_read(args.group, op, run_id, eng)
+        return
 
     project = os.environ.get("BLAST_PROJECT")
     if project and project != eng.project_id:
@@ -167,6 +166,21 @@ def _check_run_policy(args, eng: BlastEngine) -> None:
     allowed = policy.get(key) if isinstance(policy, dict) else None
     if not isinstance(allowed, list) or op not in allowed:
         raise CliError(f"sandbox policy: run {run_id} cannot use blast {args.group} {op}", code=3)
+
+
+def _check_read(group: str, op: str, run_id: str, eng: BlastEngine) -> None:
+    """A read may name any task, but the run's own snapshot says whether it may read at all.
+    Without an active run or a recorded list (older boards) there is nothing to check against."""
+    project = os.environ.get("BLAST_PROJECT") or eng.project_id
+    board = eng if project == eng.project_id else BlastEngine(str(eng.root), project=project)
+    task = run_id.partition("#")[0]
+    state = board.get_blackboard_state(task) if task else None
+    start = next((r["started"] for r in pair_runs(state["entries"] if state else [])
+                  if r["started"]["id"] == run_id and r["finished"] is None), None)
+    policy = (start or {}).get("sandbox_policy")
+    allowed = policy.get("memory_ops" if group == "mem" else "board_ops") if isinstance(policy, dict) else None
+    if isinstance(allowed, list) and op not in allowed:
+        raise CliError(f"sandbox policy: run {run_id} cannot use blast {group} {op}", code=3)
 
 
 def main(argv: Optional[List[str]] = None, engine: Optional[BlastEngine] = None) -> int:

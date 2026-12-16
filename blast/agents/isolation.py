@@ -14,15 +14,16 @@ import socket
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Tuple
 
 from ..core.projects import project_env
 from ..core.runs import RUN_ID_ENV
+from ..core.sandbox import GATEWAY_NETWORK, LAUNCHER_PROCESSES, SandboxPolicy
 from .auth_gateway import (BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, CredentialError,
                            codex_credentials, run_auth_gateway)
-from .gateway import SOCKET, run_gateway
+from .gateway import SOCKET, TOKEN, run_gateway
 from .runtimes import CodexRuntime
 
 # Builds SRT's profile and appends the denials SRT itself cannot express.
@@ -34,6 +35,98 @@ SYSTEM_READS = ("/usr", "/bin", "/sbin", "/System", "/Library/Apple", "/Library/
                 "/etc", "/private/etc", "/private/var/select", "/private/var/db/timezone",
                 "/private/var/db/xcode_select_link", "/opt/homebrew/bin", "/opt/homebrew/opt",
                 "/opt/homebrew/Cellar", "/opt/homebrew/lib")
+
+# The services that hand out Keychain items (the Data Protection Keychain has no file to deny).
+KEYCHAIN_SERVICES = ("com.apple.SecurityServer", "com.apple.securityd.xpc")
+
+
+def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
+    """What enforces each field of ``policy`` as launched: ``os``, ``gateway``, ``tool`` (the
+    runtime's own restriction), ``cli`` or ``none``. An isolated policy raises ``ValueError``
+    unless the OS or a gateway can enforce every field; other runs are only described."""
+    scoped = policy.tool_surface == "mcp"
+    if policy.isolation != "srt":
+        # Copilot ignores the policy; a claimed session is a person's own shell.
+        tool = "tool" if runtime in ("claude", "codex") else "none"
+        shell_off = tool if not policy.general_shell and (runtime == "claude" or scoped) else "none"
+        read_only = tool if not policy.workspace_write and (runtime == "codex" or shell_off == "tool") else "none"
+        return {"workspace_read": "none", "workspace_write": read_only, "general_shell": shell_off,
+                "board_ops": "cli", "memory_ops": "cli", "external_refs": "cli",
+                "code_tool": "none" if policy.code_tool else shell_off,
+                "git_metadata_write": shell_off, "scratch_write": "none", "blast_home": "none",
+                "process_exec": "none", "network": "none", "credentials": "none", "keychain": "none"}
+    network = set(policy.network or ())
+    board = "board" in network
+    enforced = {
+        "workspace_read": "os",
+        "workspace_write": "none" if policy.workspace_write else "os",
+        "general_shell": "none" if policy.general_shell else "os",
+        "git_metadata_write": "none" if policy.git_metadata_write else "os",
+        "scratch_write": "os",
+        "blast_home": "os" if policy.blast_home.mode == "isolated" else "none",
+        "process_exec": "os" if {"python", "runtime"} <= set(policy.process_exec) <= set(LAUNCHER_PROCESSES) else "none",
+        "network": ("os" if policy.network is not None and "model" in network <= set(GATEWAY_NETWORK)
+                    and (board or not policy.board_ops) else "none"),
+        "credentials": "gateway" if policy.credentials == "gateway" else "none",
+        "keychain": "os" if policy.keychain == "deny" else "none",
+        "board_ops": "gateway",
+        "memory_ops": "none" if policy.memory_ops else "gateway",  # the board gateway serves no memory
+        "external_refs": "gateway",
+        "code_tool": "none" if policy.code_tool else "os",
+    }
+    unmet = sorted(k for k, v in enforced.items() if v not in ("os", "gateway"))
+    if not scoped:
+        unmet.append("tool_surface")
+    if unmet:
+        raise ValueError("not enforceable by the OS or a gateway: " + ", ".join(unmet))
+    return enforced
+
+
+@dataclass(frozen=True)
+class RunResources:
+    """What a launch resolves on this host. It grants nothing by itself: ``srt_settings`` picks
+    from it by policy. The tokens reach the child's environment only, never a record."""
+    cwd: Path
+    git_dirs: Tuple[Path, ...]
+    home: Path
+    scratch: Path
+    system_reads: Tuple[str, ...]
+    runtime_reads: Tuple[Path, ...]
+    executables: Dict[str, Tuple[Path, ...]]     # by process class
+    board_socket: str
+    auth_port: int
+    model: str
+    board_token: str = field(default="", repr=False)
+    auth_token: str = field(default="", repr=False)
+
+    def record(self) -> Dict[str, Any]:
+        return {"cwd": str(self.cwd), "git_dirs": _unique(self.git_dirs), "scratch": str(self.scratch),
+                "runtime_reads": _unique(self.runtime_reads), "board_socket": self.board_socket,
+                "auth_port": self.auth_port, "model": self.model}
+
+
+def srt_settings(policy: SandboxPolicy, res: RunResources) -> Dict[str, Any]:
+    """The SRT policy file of an enforceable ``policy`` (see ``enforcement``)."""
+    enforcement(policy, "codex")
+    repo = [res.cwd, *res.git_dirs]
+    network = set(policy.network or ())
+    executables = [p for name in policy.process_exec for p in res.executables.get(name, ())]
+    return {
+        "blastExecutables": _unique(executables),
+        "blastDeniedServices": list(KEYCHAIN_SERVICES) if policy.keychain == "deny" else [],
+        "filesystem": {
+            "denyRead": ["/"],
+            "allowRead": _unique([*res.system_reads, *(repo if policy.workspace_read else ()),
+                                  *res.runtime_reads, res.scratch]),
+            "allowWrite": [str(res.scratch)] if policy.scratch_write else [],
+            "denyWrite": _unique([res.home, *repo])},
+        # Both proxy ports point at the model gateway, so SRT starts no proxy of its own and
+        # the sandbox can reach that one port.
+        "network": {"allowedDomains": [VIRTUAL_HOST], "deniedDomains": [],
+                    "allowUnixSockets": [res.board_socket] if "board" in network else [],
+                    "httpProxyPort": res.auth_port, "socksProxyPort": res.auth_port},
+    }
+
 
 # Runs inside the same SRT invocation as the worker, before replacing itself. Anything other than
 # the expected refusal fails the launch. The board lock may still be held, so the board gateway is
@@ -80,13 +173,14 @@ for directory in spec["keychains"]:
 # the services themselves must be unreachable. 1100 is BOOTSTRAP_NOT_PRIVILEGED.
 system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
 bootstrap = ctypes.c_uint.in_dll(system, "bootstrap_port")
-for service in (b"com.apple.SecurityServer", b"com.apple.securityd.xpc"):
+for service in spec["services"]:
     found = ctypes.c_uint(0)
-    if system.bootstrap_look_up(bootstrap, service, ctypes.byref(found)) != 1100:
+    if system.bootstrap_look_up(bootstrap, service.encode(), ctypes.byref(found)) != 1100:
         sys.exit("SRT did not restrict security service access")
 for directory in spec["read_only"]:
     refused("writes to " + directory, lambda: write(directory))
-write(spec["scratch"])
+if spec["scratch"]:
+    write(spec["scratch"])
 refused("direct loopback connections", lambda: connect(("127.0.0.1", spec["canary"])))
 refused("direct network connections", lambda: connect(("192.0.2.1", 443)))
 
@@ -97,13 +191,14 @@ if model.getresponse().status != 405:
     sys.exit("model gateway check failed")
 model.close()
 
-with socket.socket(socket.AF_UNIX) as client:
-    client.settimeout(3)
-    client.connect(os.environ["BLAST_GATEWAY_SOCKET"])
-    client.sendall(json.dumps({"op": "ping", "token": os.environ["BLAST_GATEWAY_TOKEN"]}).encode() + b"\n")
-    with client.makefile("rb") as stream:
-        if json.loads(stream.readline(256)) != {"result": "pong"}:
-            sys.exit("gateway authentication failed")
+if spec["board"]:
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(3)
+        client.connect(os.environ["BLAST_GATEWAY_SOCKET"])
+        client.sendall(json.dumps({"op": "ping", "token": os.environ["BLAST_GATEWAY_TOKEN"]}).encode() + b"\n")
+        with client.makefile("rb") as stream:
+            if json.loads(stream.readline(256)) != {"result": "pong"}:
+                sys.exit("gateway authentication failed")
 os.execv(cmd[0], cmd)
 """
 
@@ -118,12 +213,13 @@ class Launch:
     probe: Dict[str, Any]
     scratch: Path
     executables: Tuple[str, ...] = ()
+    resources: Dict[str, Any] = field(default_factory=dict)  # ``RunResources.record``
 
     def record(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
-        """``snapshot`` with what this launch actually enforces: the temporary scratch is the
-        only writable place and the model gateway the only destination."""
+        """``snapshot`` with what this launch resolved: the temporary scratch, the model
+        gateway's name, the executable paths and the other non-secret resources."""
         return {**snapshot, "scratch": str(self.scratch), "network_allowlist": [VIRTUAL_HOST],
-                "process_allowlist": list(self.executables)}
+                "process_allowlist": list(self.executables), "resources": self.resources}
 
 
 def _overlaps(a: Path, b: Path) -> bool:
@@ -151,7 +247,9 @@ def _unique(paths: Iterable[object]) -> List[str]:
 
 def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
     """Everything one isolated run needs, torn down with ``stack``. Raises ``ValueError`` or
-    ``OSError`` rather than launching with less than the whole policy."""
+    ``OSError`` rather than launching with less than the whole of ``ctx.policy``."""
+    policy = ctx.policy
+    enforcement(policy, "codex")
     executable = shutil.which(os.environ.get("BLAST_SRT") or "srt")
     if sys.platform != "darwin" or not executable:
         raise ValueError("isolated Codex Reviewer requires macOS and SRT (set BLAST_SRT)")
@@ -211,31 +309,24 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
     canary = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
     port = auth.server_address[1]
 
-    config = root / "policy.json"
     # Start Python directly for the probe and reviewer MCP. Codex may use its bundled helpers.
-    executables = [Path(sys.executable).resolve(), Path(codex)]
-    for name in ("codex-code-mode-host", "codex-exec-server"):
-        helper = Path(codex).with_name(name)
-        if helper.is_file() and not helper.is_symlink():
-            executables.append(helper)
-    allowed = tuple(_unique(executables))
-    config.write_text(json.dumps({
-        "blastExecutables": allowed,
-        "filesystem": {"denyRead": ["/"],
-                       "allowRead": _unique([*SYSTEM_READS, *granted]),
-                       "allowWrite": [str(scratch)],
-                       "denyWrite": _unique([home, *repo])},
-        # Both proxy ports point at the model gateway, so SRT starts no proxy of its own and
-        # the sandbox can reach that one port.
-        "network": {"allowedDomains": [VIRTUAL_HOST], "deniedDomains": [],
-                    "allowUnixSockets": [board[SOCKET]], "httpProxyPort": port, "socksProxyPort": port},
-    }))
+    helpers = [Path(codex).with_name(n) for n in ("codex-code-mode-host", "codex-exec-server")]
+    res = RunResources(
+        cwd=cwd, git_dirs=tuple(repo[1:]), home=home, scratch=scratch, system_reads=SYSTEM_READS,
+        runtime_reads=tuple(runtime), board_socket=board[SOCKET], auth_port=port, model=name,
+        board_token=board[TOKEN], auth_token=auth.token,
+        executables={"python": (Path(sys.executable).resolve(),), "runtime": (Path(codex),),
+                     "runtime-helpers": tuple(h for h in helpers if h.is_file() and not h.is_symlink())})
+    settings = srt_settings(policy, res)
+    config = root / "policy.json"
+    config.write_text(json.dumps(settings))
 
     search = [Path(codex).parent, Path(node).parent,
               "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     env = {k: os.environ[k] for k in ("LANG", "LC_ALL", "LC_CTYPE") if k in os.environ}
     env.setdefault("LANG", "en_US.UTF-8")
-    env.update(board)
+    if "board" in policy.network:
+        env.update({SOCKET: res.board_socket, TOKEN: res.board_token})
     env.update({
         "PATH": os.pathsep.join(_unique(search)), "HOME": str(scratch / "home"), "SHELL": "/bin/sh",
         "TERM": "dumb", "TMPDIR": str(scratch), "TMP": str(scratch), "TEMP": str(scratch),
@@ -245,13 +336,16 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
         "BLAST_SCRATCH": str(scratch), "BLAST_HOME": str(home), "BLAST_PROJECT": ctx.project,
         "BLAST_TASK": ctx.task, "BLAST_AUTHOR": ctx.author, "BLAST_ITEM": ctx.item,
         RUN_ID_ENV: ctx.run_id,
-        MODEL_TOKEN: auth.token, BASE_URL: f"http://{VIRTUAL_HOST}/v1",
+        MODEL_TOKEN: res.auth_token, BASE_URL: f"http://{VIRTUAL_HOST}/v1",
     })
-    probe = {"home": str(home), "user_home": str(user_home), "login": str(login), "scratch": str(scratch),
-             "keychains": _unique(keychains),
+    probe = {"home": str(home), "user_home": str(user_home), "login": str(login),
+             "scratch": str(scratch) if policy.scratch_write else None,
+             "keychains": _unique(keychains), "services": settings["blastDeniedServices"],
+             "board": "board" in policy.network,
              "read_only": _unique([home, cwd]), "canary": canary.getsockname()[1], "port": port,
              "host": VIRTUAL_HOST}
-    return Launch(node, library, config, env, codex, probe, scratch, allowed)
+    return Launch(node, library, config, env, codex, probe, scratch,
+                  tuple(settings["blastExecutables"]), res.record())
 
 
 def wrap(ctx, launch: Launch, cmd: List[str]) -> Tuple[List[str], Dict[str, str]]:

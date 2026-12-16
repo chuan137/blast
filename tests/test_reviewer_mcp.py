@@ -8,18 +8,22 @@ import pytest
 from blast.agents import reviewer_mcp
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
+from blast.core.fleet import builtin_coding_fleet
+from blast.core.sandbox import effective
+
+REVIEWER = builtin_coding_fleet().roles["reviewer"]
 
 
 @pytest.mark.parametrize("resume", [False, True])
 def test_review_tool_profile(tmp_path, resume):
     ctx = RunContext(tmp_path, "prj", "t1", "reviewer", "agent", str(tmp_path), {}, "session", resume,
-                     reviewer_tools=True)
+                     policy=effective(REVIEWER, runtime="codex"))
     cmd = CodexRuntime().build_command(ctx, system="Review.", prompt="Check.")
     assert "features.shell_tool=false" in cmd and "features.unified_exec=false" in cmd
     config = next(arg for arg in cmd if arg.startswith("mcp_servers.blast="))
     assert "required = true" in config and "BLAST_GATEWAY_TOKEN" in config
     assert "BLAST_MODEL_TOKEN" not in config
-    ctx.reviewer_tools = False
+    ctx.policy = effective(REVIEWER)
     normal = CodexRuntime().build_command(ctx, system="Review.", prompt="Check.")
     assert "features.shell_tool=false" not in normal and config not in normal
 
@@ -43,7 +47,8 @@ def test_stdio_is_limited_to_repo_reads_and_board(tmp_path):
                 dict(id=1, method="tools/list")]
     requests.extend(dict(id=i, method="tools/call", params={"name": name, "arguments": args})
                     for i, (name, args) in enumerate(calls, 2))
-    result = subprocess.run([sys.executable, "-I", "-B", reviewer_mcp.__file__, str(root)],
+    granted = json.dumps({"board_ops": ["report"], "workspace_read": True})
+    result = subprocess.run([sys.executable, "-I", "-B", reviewer_mcp.__file__, str(root), granted],
                             input="".join(json.dumps(r) + "\n" for r in requests),
                             text=True, capture_output=True, check=True, env={"BLAST_RUN_ID": "t1#2"})
     init, listing, read, *denied = [json.loads(s)["result"] for s in result.stdout.splitlines()]
@@ -66,9 +71,10 @@ def test_board_report_keeps_gateway_identity_and_literal_input(monkeypatch):
 
     monkeypatch.setattr(gateway, "call_gateway", send)
     form = "<summary>\n$(echo hello)\n</summary>"
-    assert "t1.3" in reviewer_mcp.board(["report", "--form", "-"], form)
+    ops = effective(REVIEWER, runtime="codex").board_ops
+    assert "t1.3" in reviewer_mcp.board(ops, ["report", "--form", "-"], form)
     assert sent[0]["document"] == form and sent[0]["run"] == "t1#2"
-    monkeypatch.setenv("BLAST_TURN", "comment")
+    comment = effective(REVIEWER, "comment", runtime="codex").board_ops
     with pytest.raises(ValueError, match="unsupported board operation"):
-        reviewer_mcp.board(["report", "--form", "-"], form)
+        reviewer_mcp.board(comment, ["report", "--form", "-"], form)
     assert len(sent) == 1

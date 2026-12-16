@@ -22,7 +22,9 @@ def _active(t, run_id):
     if not start or not start.get("item") or t["run"] == "closed":
         raise ValueError("permission request expired")
     policy = start.get("sandbox_policy") or {}
-    if "ref" not in policy.get("board_ops", []) or policy.get("profile") == "comment":
+    # Records written before ``external_refs`` name the comment profile instead.
+    if "ref" not in policy.get("board_ops", []) or not policy.get("external_refs",
+                                                                  policy.get("profile") != "comment"):
         raise ValueError("this turn cannot request access")
     return start
 

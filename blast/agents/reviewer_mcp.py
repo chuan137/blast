@@ -10,18 +10,27 @@ from itertools import islice
 from pathlib import Path
 
 LIMIT = 64 * 1024
-BOARD_OPS = ("context", "refs", "ref", "diff", "report")
-TOOLS = [
-    {"name": "read", "description": "Read numbered repository lines or list a directory. start is one-based.",
-     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"},
-                     "start": {"type": "integer", "minimum": 1}, "count": {"type": "integer", "minimum": 1}},
-                     "required": ["path"], "additionalProperties": False}},
-    {"name": "board", "description": 'Run blast bb context, ref, refs, diff or report. Example: '
-     '{"args":["report","--form","-"],"stdin":"..."} with the full report form in stdin.',
-     "inputSchema": {"type": "object", "properties": {
-         "args": {"type": "array", "items": {"type": "string"}}, "stdin": {"type": "string"}},
-         "required": ["args"], "additionalProperties": False}},
-]
+
+
+def tools(policy: dict) -> list:
+    """The tools a run's policy (``board_ops``, ``workspace_read``) offers."""
+    ops = policy["board_ops"]
+    out = []
+    if policy["workspace_read"]:
+        out.append({"name": "read", "description": "Read numbered repository lines or list a directory. "
+                    "start is one-based.",
+                    "inputSchema": {"type": "object", "properties": {"path": {"type": "string"},
+                                    "start": {"type": "integer", "minimum": 1},
+                                    "count": {"type": "integer", "minimum": 1}},
+                                    "required": ["path"], "additionalProperties": False}})
+    if ops:
+        example = (' Example: {"args":["report","--form","-"],"stdin":"..."} with the full report form in stdin.'
+                   if "report" in ops else "")
+        out.append({"name": "board", "description": f"Run blast bb {', '.join(ops)}.{example}",
+                    "inputSchema": {"type": "object", "properties": {
+                        "args": {"type": "array", "items": {"type": "string"}}, "stdin": {"type": "string"}},
+                        "required": ["args"], "additionalProperties": False}})
+    return out
 
 
 def read(root: Path, path: str, start: int = 1, count: int = 300) -> str:
@@ -45,9 +54,9 @@ def read(root: Path, path: str, start: int = 1, count: int = 300) -> str:
         return text.getvalue()
 
 
-def board(args: list[str], stdin: str = "") -> str:
+def board(ops: list, args: list[str], stdin: str = "") -> str:
     if (not isinstance(args, list) or not args or not all(isinstance(a, str) for a in args)
-            or args[0] not in BOARD_OPS or (args[0] == "report" and os.environ.get("BLAST_TURN") == "comment")):
+            or args[0] not in ops):
         raise ValueError("unsupported board operation")
     if not os.environ.get("BLAST_RUN_ID"):
         raise ValueError("missing run identity")
@@ -74,24 +83,21 @@ def board(args: list[str], stdin: str = "") -> str:
     return output.getvalue()
 
 
-def dispatch(root: Path, method: str, params: dict) -> dict:
+def dispatch(root: Path, policy: dict, method: str, params: dict) -> dict:
     if method == "initialize":
         return {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
                 "serverInfo": {"name": "blast", "version": "1"}}
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": TOOLS}
+        return {"tools": tools(policy)}
     if method != "tools/call":
         raise KeyError(method)
     try:
         name, arguments = params["name"], params["arguments"]
-        if name == "read":
-            result = read(root, **arguments)
-        elif name == "board":
-            result = board(**arguments)
-        else:
+        if name not in {t["name"] for t in tools(policy)}:
             raise ValueError("unknown tool")
+        result = read(root, **arguments) if name == "read" else board(policy["board_ops"], **arguments)
         error = False
     except Exception as exc:
         result, error = str(exc), True
@@ -100,14 +106,14 @@ def dispatch(root: Path, method: str, params: dict) -> dict:
     return {"content": [{"type": "text", "text": result}], "isError": error}
 
 
-def serve(root: Path) -> None:
+def serve(root: Path, policy: dict) -> None:
     for line in sys.stdin:
         request = json.loads(line)
         if "id" not in request:
             continue
         reply = {"jsonrpc": "2.0", "id": request["id"]}
         try:
-            reply["result"] = dispatch(root, request["method"], request.get("params", {}))
+            reply["result"] = dispatch(root, policy, request["method"], request.get("params", {}))
         except KeyError:
             reply["error"] = {"code": -32601, "message": "Unsupported method"}
         print(json.dumps(reply), flush=True)
@@ -116,4 +122,4 @@ def serve(root: Path) -> None:
 if __name__ == "__main__":
     # -I avoids Python imports from a writable scratch directory.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    serve(Path(sys.argv[1]).resolve())
+    serve(Path(sys.argv[1]).resolve(), json.loads(sys.argv[2]))

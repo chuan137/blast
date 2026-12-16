@@ -447,13 +447,18 @@ class CodexRuntime:
         home = json.dumps([str(Path(ctx.home).resolve())])
         common = ["--json", "--skip-git-repo-check", "--ignore-user-config",
                   "-c", "approval_policy=never", "-c", "web_search=disabled"]
-        if getattr(ctx, "reviewer_tools", False):
+        policy = getattr(ctx, "policy", None)
+        scoped = policy is not None and policy.tool_surface == "mcp"
+        if scoped:
+            granted = json.dumps({"board_ops": policy.board_ops, "workspace_read": policy.workspace_read})
             server = {"command": sys.executable, "required": True,
-                      "args": ["-I", "-B", str(Path(__file__).resolve().with_name("reviewer_mcp.py")), str(ctx.cwd)],
+                      "args": ["-I", "-B", str(Path(__file__).resolve().with_name("reviewer_mcp.py")),
+                               str(ctx.cwd), granted],
                       "env_vars": ["BLAST_HOME", "BLAST_PROJECT", "BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM",
                                    "BLAST_RUN_ID", "BLAST_TURN", "BLAST_GATEWAY_SOCKET", "BLAST_GATEWAY_TOKEN"]}
-            common += ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
-                       "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
+            if not policy.general_shell:
+                common += ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false"]
+            common += ["-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
                        "-c", f"mcp_servers.blast={_toml(server)}"]
             system += ("\nUse the blast MCP tools only. Read repository paths with read(path). "
                        "For blast bb calls use board(args, stdin), omitting blast bb from the argument array. "
@@ -475,7 +480,7 @@ class CodexRuntime:
             cmd += ["-m", m]
         if ctx.resume:
             cmd.append(ctx.session_id)
-        cmd.append(prompt if getattr(ctx, "reviewer_tools", False) else self.task_prompt(ctx, prompt))
+        cmd.append(prompt if scoped else self.task_prompt(ctx, prompt))
         return cmd
 
     @staticmethod

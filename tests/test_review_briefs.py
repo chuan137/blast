@@ -31,5 +31,7 @@ def test_review_prompt_has_acceptance_text_and_constraints_without_board_lookup(
                                       cwd="/c", work=work, session_id="sid", resume=False, item=key))
     assert "Unused brief" not in prompt
     section = prompt.split("<reviewed_briefs>")[1].split("</reviewed_briefs>")[0]
-    for expected in ["Preserve ordering.", "A brief", "B brief", "explorer"]:
+    for expected in ["A brief", "B brief", "explorer"]:
         assert expected in section
+    # Task constraints are listed once, in their own block beside the briefs.
+    assert prompt.count("Preserve ordering.") == 1 and "<constraints" in prompt
