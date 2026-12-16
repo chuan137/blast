@@ -88,6 +88,33 @@ def _flows(st):
     return [r for r in st["entries"] if r.get("action") == "FLOW"]
 
 
+@pytest.mark.parametrize("flow", [step("map"), seq(step("first"), step("map"))])
+def test_director_observes_completed_flow_once(engine, flow):
+    from blast.harness.handlers import Wait, Wake
+    from coding_roles import drained_waiting
+
+    tid = _flow_task(engine)
+    _submit(engine, tid, flow)
+    if flow["type"] == "seq":
+        _work(engine, tid, "first", diff=False)
+    _work(engine, tid, "map", diff=False)
+    state = engine.get_blackboard_state(tid)
+    assert folded(state)["map"]["next_chosen"] == ["done"]
+    wake = on_idle(state)
+    assert isinstance(wake, Wake) and wake.why["kind"] == "drained"
+    assert not drained_waiting(state)
+    assert isinstance(on_idle(dict(state, director="none")), Wait)
+
+    engine.add_items(tid, [Item(PLANNER2, "Re-plan", "planner", why=wake.why)], roles=ROLES, from_handler=True)
+    started = engine.start_run(tid, "planner", lambda t, ts: {"pid": os.getpid(), "session_id": "p"},
+                               timeout=60, item=PLANNER2)
+    engine.report_item(tid, PLANNER2, "Awaiting decision.", roles=ROLES, author="claude-planner")
+    engine.finish_run(tid, started["id"], "ok")
+    state = engine.get_blackboard_state(tid)
+    assert isinstance(on_idle(state), Wait)
+    assert drained_waiting(state)
+
+
 def _bytes(engine, tid):
     return engine.board_file(tid).read_bytes()
 

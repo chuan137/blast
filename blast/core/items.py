@@ -1287,12 +1287,25 @@ def dead_ends(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> List
     ]
 
 def routes_done(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> bool:
+    """Explicit done parks a route. A compiled flow's implicit done returns to its director first."""
     every = folded(task)
     items = {k: it for k, it in every.items()
              if not is_director_item(it, director_roles) and not is_sub_item(every, k, director_roles)}
-    ends = any(not it.get("parent") and stored_state(it) == DONE and DONE in _as_keys(it.get("next_chosen"))
-               for it in items.values())
-    return ends and not dead_ends(task, director_roles=director_roles) and all(
+    ends = [it for it in items.values() if not it.get("parent") and stored_state(it) == DONE
+            and DONE in _as_keys(it.get("next_chosen"))]
+    if not ends:
+        return False
+    # Flow compilation adds next=done even for a single exploratory step. Give the
+    # planner one chance to act on a new result, including on boards written before this fix.
+    if is_directed_task(task) and any(it.get("flow_id") for it in ends):
+        entries = task["entries"]
+        positions = {r["id"]: i for i, r in enumerate(entries) if r.get("id")}
+        for it in ends:
+            if it.get("flow_id"):
+                role = task.get("director") or (every.get(it.get("by")) or {}).get("role")
+                if role in director_roles and positions.get(it.get("result"), -1) > observed_cursor(entries, role):
+                    return False
+    return not dead_ends(task, director_roles=director_roles) and all(
         stored_state(it) in (DONE, DROPPED, STAGED) for it in items.values()
     )
 
