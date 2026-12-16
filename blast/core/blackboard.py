@@ -631,7 +631,7 @@ class BlackboardMixin:
         checked_refs = validate_refs(refs) if refs else None
         tags = [g for g in normalize_tags(tags) if g != AUTO_TAG]  # running is a setting, not a tag
         batch = self._as_items(items)
-        first = validate_add({}, batch, roles=roles or {}, templates=self._fleet_templates(None),
+        first = validate_add({}, batch, roles=roles or {}, templates=self.task_templates(None),
                              form_defaults=self.form_defaults()) if batch else []
 
         # The number is claimed with mkdir before anything is written: of two declares that want the
@@ -1109,8 +1109,12 @@ class BlackboardMixin:
         except (OSError, ValueError):
             return None
 
-    def _fleet_templates(self, templates: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
-        return templates if templates is not None else self.fleet().templates()
+    def task_templates(self, task: Optional[str], templates: Optional[Mapping[str, Any]] = None) -> Mapping[str, Any]:
+        """Resolve role fields against the task's pinned fleet, even before its first delegation."""
+        if templates is not None:
+            return templates
+        snapshot = self.task_fleet_snapshot(task) if task else None
+        return (snapshot[0] if snapshot else self.fleet()).templates()
 
     def form_defaults(self) -> Dict[str, Any]:
         return project_form_defaults(self.root, self.project_id)
@@ -1146,7 +1150,7 @@ class BlackboardMixin:
         turn = Item(key=f"{prefix}{number}", role=role, input_prompt=prompt,
                     why=why, final=final, refs=tuple(refs))
         [bound] = validate_add(t, [turn], roles={r: RoleTraits(directs="planned") for r in roles},
-                               from_handler=True, templates=self._fleet_templates(None),
+                               from_handler=True, templates=self.task_templates(task),
                                form_defaults=self.form_defaults())
         return self._put_item(state, task, bound, author)
 
@@ -1450,13 +1454,14 @@ class BlackboardMixin:
             report = items[served]["delegating"]
             if helper is None:
                 source = items_of(t["entries"])[served]
-                schema = report_schema(source, self._fleet_templates(None), self.form_defaults()) or ()
+                templates, defaults = self.task_templates(task), self.form_defaults()
+                schema = report_schema(source, templates, defaults) or ()
                 f = next(x for x in schema if x.name == name)
                 before = f.phase == "before"
                 prompt = source.input_prompt if before else f"{name}: {source.title}\n\n{f.description or f.label}".rstrip()
                 new = bind_form(Item(key=key, input_prompt=prompt, role=items[served]["form_values"][name]["role"],
                                      parent=key[: -len(name) - 1], by=served, refs=source.refs if before else ()),
-                                self._fleet_templates(None), self.form_defaults())
+                                templates, defaults)
                 put(self._put_item(state, task, new, DEFAULT_HARNESS_AUTHOR))
                 rounds, handoff = 1, None
             else:
@@ -1472,9 +1477,8 @@ class BlackboardMixin:
         """What a finished run unblocks in the flows: a gate waits until its targets stop running."""
         out = self._flow(state, task)
         if out:
-            def put(entry: Dict[str, Any]) -> None:
-                out.extend([entry] + self._set_item(state, task, entry, director_roles=self._director_roles()))
-            self._delegate_before(state, task, put, self._director_roles())
+            # A skipped gate can activate a step with a before field. Open its helper in this batch.
+            out += self._delegate(state, task, out)
         return out
 
     def _delegate_before(self, state: Dict[str, Any], task: str, put: Callable[[Dict[str, Any]], None],
@@ -1492,7 +1496,7 @@ class BlackboardMixin:
         if not cand:
             return
         board = items_board(t, (), director_roles=d_roles)
-        templates, defaults = self._fleet_templates(None), self.form_defaults()
+        templates, defaults = self.task_templates(task), self.form_defaults()
         source = items_of(t["entries"])
         for k in cand:
             if not (board._deps_done(items[k]) and board._children_settled(items[k]) and not board.held):
@@ -1677,7 +1681,7 @@ class BlackboardMixin:
         board is skipped, so adding twice writes nothing. ItemRejected, writing nothing, when
         the batch breaks a rule."""
         batch = self._as_items(items)
-        resolved_templates = self._fleet_templates(templates)
+        resolved_templates = self.task_templates(task, templates)
         defaults = self.form_defaults()
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -2143,7 +2147,7 @@ class BlackboardMixin:
         if deferred and not retry_keys:
             raise ItemRejected("defer needs a retry target")
         closing = self._close_spec(close, summary)
-        resolved_templates = self._fleet_templates(templates)
+        resolved_templates = self.task_templates(task, templates)
         defaults = self.form_defaults()
         pushed: List[Dict[str, Any]] = []
         spilled: List[str] = []
@@ -2544,7 +2548,7 @@ class BlackboardMixin:
         ``fields`` the ids given."""
         if not isinstance(todos, list) or not todos or not all(isinstance(x, Mapping) for x in todos):
             raise ValueError("todos must be a non-empty JSON array of objects")
-        templates = self._fleet_templates(None)
+        templates = self.task_templates(task)
         defaults = self.form_defaults()
         if any(x.get("id") is not None and not isinstance(x["id"], str) for x in todos):
             raise ValueError("todos: id must be a string")
@@ -2747,7 +2751,7 @@ class BlackboardMixin:
         batch = self._as_items(children)
         if not batch:
             raise ItemRejected("a yield needs at least one child item")
-        resolved_templates = self._fleet_templates(templates)
+        resolved_templates = self.task_templates(task, templates)
         defaults = self.form_defaults()
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:

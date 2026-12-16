@@ -63,14 +63,5 @@ form:
         the constraint that drove it, or why an existing solution did not fit.
         Mention remaining risks or limitations. Omit when the summary and tests
         already cover what matters.
-    - name: review
-      default: role:reviewer
-      when: has_diff
-      max_rounds: 2
-      on_halt:
-        redesign: stop
-        default: resume
-      label: Review
-      description: Automated review of the working-tree diff by reviewer before completion.
 prompt:
   path: prompt.md

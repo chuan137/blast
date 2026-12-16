@@ -154,8 +154,24 @@ def test_halt_policy_uses_only_halting_values_and_stop_wins():
             Field.from_dict({**REVIEW, "on_halt": bad})
 
 
+@pytest.fixture
+def legacy_engine(engine, legacy_coding_fleet):
+    """Pin the coding form before the first post-upgrade delegation."""
+    engine.pin_task_fleet("t1", legacy_coding_fleet)
+    assert not any(e["action"] == "DELEGATE" for e in t(engine)["entries"])
+    return engine
+
+
+def test_new_coding_step_without_a_gate_finishes_without_delegation(engine, repo):
+    add(engine, Item("impl", "Update the parser", "implementer", next="done"))
+    change(engine, "impl", repo, "1\n")
+    assert item_state(t(engine), "impl") == "done"
+    assert not any(e["action"] == "DELEGATE" for e in t(engine)["entries"])
+
+
 @pytest.mark.parametrize("redesign_first", [False, True])
-def test_single_finish_even_after_early_redesign(engine, repo, redesign_first):
+def test_single_finish_even_after_early_redesign(legacy_engine, repo, redesign_first):
+    engine = legacy_engine
     add(engine, Item("impl", "Update the parser", "implementer", next="down"),
         impl("down", staged=True, next="done"))
     redesign = {"verdict": "redesign", "findings": "wrong layer"}
@@ -273,7 +289,8 @@ def test_a_container_reviews_once_after_every_step(engine, repo):
     assert fit(engine, "after")["state"] == "open"
 
 
-def test_blocked_final_reviewer_cannot_trigger_another_writer_turn(engine, repo):
+def test_blocked_final_reviewer_cannot_trigger_another_writer_turn(legacy_engine, repo):
+    engine = legacy_engine
     add(engine, Item("impl", "Update the parser", "implementer", next="done"))
     change(engine, "impl", repo, "1\n")
     review(engine, "impl/review", repo, {"verdict": "redesign", "findings": "wrong layer"})
@@ -290,7 +307,8 @@ def test_blocked_final_reviewer_cannot_trigger_another_writer_turn(engine, repo)
     assert item_state(t(engine), "impl") == "done"
 
 
-def test_scoped_reviews_keep_parallel_siblings_independent(engine, repo):
+def test_scoped_reviews_keep_parallel_siblings_independent(legacy_engine, repo):
+    engine = legacy_engine
     add(engine, Item("feature", "feature", None))
     add(engine, *(Item(key, "implement " + key, "implementer", parent="feature", next="done")
                   for key in ("first", "second")))
@@ -433,7 +451,8 @@ def test_implementer_design_notes_are_optional():
     validate_form(tpl.fields, base, filler="agent")
 
 
-def test_implementer_notes_reach_the_delegated_reviewer(engine, repo):
+def test_implementer_notes_reach_the_delegated_reviewer(legacy_engine, repo):
+    engine = legacy_engine
     add(engine, Item("impl", "Update the parser", "implementer"))
     run = Run(engine, "impl", repo)
     (repo / "a.txt").write_text("1\n")
@@ -515,3 +534,31 @@ def test_on_halt_resume_is_the_default_and_hands_the_findings_back(engine, repo)
 def ready_keys(e):
     from blast.core.items import ready
     return ready(t(e), director_roles=("planner",))
+
+
+@pytest.mark.parametrize("gated", [False, True])
+@pytest.mark.parametrize("snapshot", ["engine", "legacy_engine"])
+def test_coding_flow_only_reviews_explicit_gates(request, snapshot, repo, gated):
+    engine = request.getfixturevalue(snapshot)
+    if snapshot == "engine":
+        engine.pin_task_fleet("t1", engine.fleet())
+    engine.add_items("t1", [Item("planner@1", "Plan", "planner")], roles=ROLES, from_handler=True)
+    step = {"type": "step", "key": "impl", "role": "implementer", "input_prompt": "Update parser"}
+    flow = {"type": "review", "work": step} if gated else step
+    engine.report_item("t1", "planner@1", "Plan", roles=ROLES, flow=flow)
+    writer = Run(engine, "impl", repo)
+    (repo / "a.txt").write_text("1\n")
+    engine.report_item("t1", "impl", "Updated parser", roles=ROLES, form={"tests": "ok"})
+    ctx = agent_runner.RunContext(engine.root, TEST_PROJECT, "t1", "implementer", "agent",
+                                  str(repo), {}, "s-impl", False, item="impl")
+    git = agent_runner._record_git(engine, ctx, writer.run, writer.run["base_tree"])
+    assert git and git["diff_ref"]
+    engine.finish_run("t1", writer.run["id"], "ok", data={"git": git})
+    if gated:
+        assert item_state(t(engine), "impl/review") == "ready"
+        review(engine, "impl/review", repo, PASS)
+    state = t(engine)
+    assert item_state(state, "impl") == "done"
+    assert not any(e["action"] == "DELEGATE" for e in state["entries"])
+    reviewers = [k for k, item in items_of(state["entries"]).items() if item.role == "reviewer"]
+    assert reviewers == (["impl/review"] if gated else [])

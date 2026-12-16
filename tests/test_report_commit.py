@@ -64,8 +64,9 @@ def finish(e, run):
                                                      "base_tree": run["base_tree"], "files": ["a"]}})
 
 
-def test_commit_before_review_then_another_after_rework(checkout):
+def test_commit_before_review_then_another_after_rework(checkout, legacy_coding_fleet):
     e, root, wt = checkout
+    e.pin_task_fleet("t1", legacy_coding_fleet)
     add(e)
     parent = git(root, "rev-parse", "HEAD")
     for n, verdict in enumerate(["fail", "pass"]):
@@ -185,12 +186,12 @@ def test_fast_forward_preserves_whole_task_diff_and_pins(checkout):
     from blast.harness.gitstate import merge_task, task_total
     e, root, wt = checkout
     roots = [str(root)]
-    add(e, review=None)
+    add(e)
     run = start(e, wt)
     (wt / "a").write_text("first")
     rid = report(e, run)
     finish(e, run)
-    e.add_items("t1", [Item("second", "Another change", "implementer", form={"review": None})],
+    e.add_items("t1", [Item("second", "Another change", "implementer")],
                 roles=e.fleet().role_traits())
     run = start(e, wt, "second")
     (wt / "b").write_text("second")

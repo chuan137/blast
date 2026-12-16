@@ -1072,3 +1072,16 @@ def test_a_replay_with_a_forged_claim_credential_is_refused_and_not_answered_wit
         engine.report_item(tid, PLANNER, "Plan.", roles=ROLES, author="claude-planner", flow=CHAIN,
                            agent_run={"run_id": "t1.99", "item": PLANNER, "claim_token": "forged"})
     assert _bytes(engine, tid) == committed
+
+
+def test_skipped_gate_opens_the_next_steps_tdd_when_the_writer_finishes(engine):
+    tid = _flow_task(engine)
+    roles = {**ROLES, "tester": RoleTraits(writes=True, freeze_diff=True)}
+    impl = {**step("B", "implementer"), "input_form": {"values": {"tdd": "role:tester"}}}
+    engine.report_item(tid, PLANNER, "Plan.", roles=roles, flow=seq(_gate(step("A", "implementer")), impl))
+    started = engine.start_run(tid, "implementer", lambda *_: {"session_id": "s"}, timeout=60, item="A")
+    engine.report_item(tid, "A", "No changes.", roles=roles, form={"tests": "ok"})
+    engine.finish_run(tid, started["id"], "ok")
+    state = engine.get_blackboard_state(tid)
+    assert item_state(state, "A/review") == "dropped"
+    assert [i.key for i in ready(state, director_roles=("planner",))] == ["B/tdd"]

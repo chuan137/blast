@@ -280,7 +280,7 @@ def _report_doc(args, eng: BlastEngine, tid: str, key: str) -> Dict[str, Any]:
     item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     if item is None:
         raise CliError(f"no item {key!r} on task {tid}")
-    fields = {f.name: f for f in report_schema(item, eng.fleet().templates(), eng.form_defaults()) or ()}
+    fields = {f.name: f for f in report_schema(item, eng.task_templates(tid), eng.form_defaults()) or ()}
     doc = _doc_arg(args, ["summary", *fields])
     return {name: text if name == "summary" else _doc_value(fields[name], text) for name, text in doc.items()}
 
@@ -333,14 +333,15 @@ def _parse_booleans(args, form: Dict[str, Any], fields: Mapping[str, Field]) -> 
                 form[name] = word == "true"
 
 
-def _new_item_fields(eng: BlastEngine, item: Mapping[str, Any], form: Mapping[str, Any]) -> Dict[str, Field]:
+def _new_item_fields(eng: BlastEngine, item: Mapping[str, Any], form: Mapping[str, Any],
+                     tid: Optional[str] = None) -> Dict[str, Field]:
     """The fields of an item being added, by name: its custom schema, else its template's ({} when
     neither reads; adding the item then reports why)."""
     try:
         # the schema alone: the values in ``form`` are still raw text, so only a custom schema is read from it
         custom = FormSpec.parse(None, None, form).is_custom
         new = Item.from_record({**item, "form": form if custom else None})
-        templates = None if custom else eng.fleet().templates()
+        templates = None if custom else eng.task_templates(tid)
         if not custom and not new.template:
             base = default_template_for(new.role, templates)
             new = replace(new, template=base.id if base is not None else None)
@@ -354,7 +355,7 @@ def _report_fields(eng: BlastEngine, tid: str, key: str) -> Dict[str, Field]:
     """The fields of the item's report form by name ({} when it has none)."""
     item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
     try:
-        schema = report_schema(item, eng.fleet().templates(), eng.form_defaults()) if item is not None else None
+        schema = report_schema(item, eng.task_templates(tid), eng.form_defaults()) if item is not None else None
     except ItemRejected:
         schema = None
     return {f.name: f for f in schema or ()}
@@ -524,7 +525,7 @@ def cmd_check(args, eng):
     if item is None:
         raise CliError(f"task {tid} has no item {key!r} (blast bb show {tid} lists the task)")
     try:
-        schema = {f.name: f for f in item_schema(item, eng.fleet().templates()) or ()}
+        schema = {f.name: f for f in item_schema(item, eng.task_templates(tid)) or ()}
     except ItemRejected as e:
         raise CliError(str(e))
     patch: Dict[str, Any] = {}
@@ -580,7 +581,7 @@ def _fill_from_artifacts(eng: BlastEngine, tid: str, key: str, form: Dict[str, A
         from ..harness.worktree import task_cwd
         providers = {"tests.json": testrun.fill_provider}  # coding semantics (git tree check) live with the provider
         item = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
-        schema = report_schema(item, eng.fleet().templates()) if item is not None else None
+        schema = report_schema(item, eng.task_templates(tid)) if item is not None else None
         sources = [f for f in schema or () if f.fill_from]
         roots = list(eng.project.roots) if eng.project is not None else []
         if not sources or not roots:

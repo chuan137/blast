@@ -452,7 +452,7 @@ def _show_item(args, eng: BlastEngine, tid: str, key: str) -> None:
     item = items_of(t["entries"]).get(key)
     if item is None:
         raise CliError(f"task {tid} has no item {key!r} (blast bb show {tid} lists the task)")
-    templates = eng.fleet().templates()
+    templates = eng.task_templates(tid)
     work = item_work(item, t, running_keys(t["entries"]), form_defaults=eng.form_defaults(),
                      templates=templates)
     state = next(it["state"] for it in work["items"] if it["key"] == key)

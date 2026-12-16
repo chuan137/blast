@@ -162,7 +162,7 @@ def _add_prompt(args, words: List[str]) -> tuple[str, str]:
 
 
 def _add_item_dict(args, eng: BlastEngine, key: str, prompt: str, *, after: List[str],
-                   under: Optional[str]) -> Dict[str, Any]:
+                   under: Optional[str], tid: Optional[str] = None) -> Dict[str, Any]:
     item: Dict[str, Any] = {
         "key": key, "input_prompt": prompt, "refs": _refs(eng, args.ref),
         "role": args.role, "after": after, "under": under,
@@ -177,7 +177,7 @@ def _add_item_dict(args, eng: BlastEngine, key: str, prompt: str, *, after: List
             item[name] = data
     form = _form_arg(args, command=None)
     if form:
-        fields = _new_item_fields(eng, item, form)
+        fields = _new_item_fields(eng, item, form, tid)
         _parse_booleans(args, form, fields)
         if "fields" in form and args.field:
             # --field overrides belong to the custom schema's prefills, not beside the schema.
@@ -209,7 +209,7 @@ def cmd_add(args, eng):
     title, prompt = _add_prompt(args, words)
     t = eng.get_blackboard_state()["tasks"][tid]
     key = args.key or _derive_key(title, items_of(t["entries"]))
-    item = _add_item_dict(args, eng, key, prompt, after=_split_ids(args.after), under=_entry_id(tid, args.under))
+    item = _add_item_dict(args, eng, key, prompt, after=_split_ids(args.after), under=_entry_id(tid, args.under), tid=tid)
     roles = _roles(eng)
     _check_available([item], roles, eng)
     added = eng.add_items(tid, [item], roles=roles, author=_author(args, "human"))

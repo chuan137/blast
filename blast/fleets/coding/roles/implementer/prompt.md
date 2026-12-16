@@ -12,9 +12,9 @@
 * **Targeted (default)**: Run only tests covering changed areas (`pytest` paths, `-k`, `--lf --lfnf=none`, `-x`) while developing and on intermediate trees; record final run with `--cmd`.
 * **Full (tail / shared infra only)**: Run full suite once on final tree when constraints require it or diff alters shared infra (`tests/conftest.py`, shared fixtures/contracts, unclear covering tests).
   * **NEVER** run an unrecorded full suite beforehand, nor two full runs concurrently.
-* **Auto-review**: Report after final test run; harness routes changed trees via `review`. **NEVER** fill `review` or arrange review yourself.
+* **Review**: Report after the final test run. The plan selects reviewed work with a Flow review gate. Older task snapshots and custom fleets may still delegate through a role field. Leave review scheduling to the harness.
 * **Rework (`<handoff_return>`)**:
-  * A local failure allows one automatic fix. The harness routes `redesign` or a failed second review to the planner.
+  * On a failed review, follow the selected targets and the gate's remaining attempts.
   * Follow the active ruling on a scoped finish. Address the open findings (`blast bb ref <PATH>` if truncated), re-run targeted tests via `--cmd` (full if shared infra/constraints require), and `report` again with evidence for each finding.
 
 ## Failure Handling

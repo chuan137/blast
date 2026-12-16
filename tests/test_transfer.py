@@ -16,7 +16,8 @@ def work(engine, key):
     return item_work(items_of(task["entries"])[key], task)
 
 
-def test_one_card_retry_and_review(engine, repo):
+def test_one_card_retry_and_review(engine, repo, legacy_coding_fleet):
+    engine.pin_task_fleet("t1", legacy_coding_fleet)
     add(engine, Item("impl", "Fix refresh", "implementer", next="done"))
     reports = []
     for n in range(2):

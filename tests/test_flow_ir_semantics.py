@@ -97,18 +97,25 @@ def test_join_after_review_gate_waits_for_the_gate_not_the_work():
     assert by_key(c)["C"].after == ()
 
 
-def test_default_review_is_turned_off_but_tdd_stays():
+@pytest.mark.parametrize('legacy', [False, True])
+def test_default_review_is_turned_off_but_tdd_stays(legacy, legacy_coding_fleet):
     from blast.core.fleet import builtin_coding_fleet
     from blast.core.items import report_schema
-    fleet = builtin_coding_fleet()
+    fleet = legacy_coding_fleet if legacy else builtin_coding_fleet()
     templates = fleet.templates()
     kw = {"roles": fleet.role_traits(), "templates": templates}
     plain = compile_flow(step("A", role="implementer"), **kw).items[0]
     fields = {f.name: f for f in report_schema(plain, templates)}
-    assert fields["review"].value == {"role": None}
+    if legacy:
+        assert fields["review"].value == {"role": None}
+    else:
+        assert "review" not in fields
     tdd = compile_flow(step("A", role="implementer", input_form={"values": {"tdd": "role:tester"}}), **kw).items[0]
     fields = {f.name: f for f in report_schema(tdd, templates)}
-    assert fields["review"].value == {"role": None}
+    if legacy:
+        assert fields["review"].value == {"role": None}
+    else:
+        assert "review" not in fields
     assert fields["tdd"].value == "tester"
 
 
