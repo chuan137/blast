@@ -182,6 +182,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--retest", action="append", metavar="STEP[,STEP]",
                     help="with --answer, reopen an upstream frozen test step by key before the writer resumes "
                          "(field name for legacy delegates)")
+    sp.add_argument("--unfreeze", action="append", metavar="PATH[,PATH]",
+                    help="director only, with --retry or --answer: approve the writer's working-tree version of these "
+                         "frozen test files")
     sp.add_argument("--close", type=str.upper, choices=list(CLOSED),
                     help="director only: close the task with this status; the summary is the task's result")
     sp.add_argument("--learning", action="append", help="with --close: one reusable fact for LTM (repeatable)")

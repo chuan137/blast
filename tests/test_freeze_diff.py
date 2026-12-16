@@ -354,8 +354,9 @@ def test_the_other_frozen_paths_of_the_same_freeze_item_stay_frozen(engine, repo
 def test_a_later_writer_of_the_container_starts_from_the_new_baseline(engine, repo, legacy_coding_fleet):
     engine.pin_task_fleet("t1", legacy_coding_fleet)
     engine.add_items("t1", [Item(key="feat", title="feat", role=None)], roles=ROLES)
-    engine.add_items("t1", [impl("feat/a", parent="feat", next="feat/b", form={"tdd": "tester"}),
-                            impl("feat/b", parent="feat", staged=True, next="done")], roles=ROLES)
+    engine.add_items("t1", [impl("feat/a", parent="feat", next="feat/b", form={"tdd": "tester", "review": None}),
+                            impl("feat/b", parent="feat", staged=True, next="done", form={"review": None})],
+                     roles=ROLES)
     tdd = next(k for k in items_of(t(engine)["entries"]) if k.endswith("/tdd"))
     run_tester_tdd(engine, repo, {"test_cap.py": "def test_cap():\n    assert False\n"}, key=tdd)
 

@@ -25,7 +25,8 @@ def _git(cwd: str, *args: str, data: Optional[str] = None) -> str:
 
 
 def writer_run(task: Mapping[str, Any], key: str, role: str, roots: Sequence[str],
-               agent_run: Optional[Mapping[str, Any]]) -> Optional[dict]:
+               agent_run: Optional[Mapping[str, Any]],
+               approved: Optional[Mapping[str, str]] = None) -> Optional[dict]:
     """Never infer ownership from a dirty checkout or a REPORT's author."""
     if not task.get("worktree"):
         return None
@@ -54,10 +55,23 @@ def writer_run(task: Mapping[str, Any], key: str, role: str, roots: Sequence[str
         snapshot = ((previous["finished"] or {}).get("data") or {}).get("git") or {}
         if (not run.get("base_head") or start.get("base_head") != run["base_head"]
                 or start.get("cwd") != cwd or start.get("role") != role or snapshot.get("shared")
-                or snapshot.get("tree") != prior_base or not start.get("base_tree")):
+                or not snapshot.get("tree") or not start.get("base_tree")
+                or (snapshot["tree"] != prior_base
+                    and not _approved_gap(cwd, snapshot["tree"], prior_base, approved or {}))):
             break
         prior_base = start["base_tree"]
     return {**run, "prior_base": prior_base}
+
+
+def _approved_gap(cwd: str, old: str, new: str, approved: Mapping[str, str]) -> bool:
+    """Whether ``new`` differs from ``old`` only in approved paths that hold the approved content.
+    False when git cannot tell."""
+    def differ(a: str, b: str, *paths: str) -> Optional[list]:
+        out = gittree._git(cwd, "diff-tree", "-r", "--name-only", "-z", "--no-renames", a, b, "--", *paths)
+        return None if out is None else [p for p in out.split("\0") if p]
+
+    changed = differ(old, new)
+    return bool(changed) and all(p in approved and differ(approved[p], new, p) == [] for p in changed)
 
 
 def _pin(task: str, report: str) -> str:
