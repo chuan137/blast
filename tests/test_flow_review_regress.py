@@ -141,10 +141,6 @@ def _view(st):
     return {k: (item_state(st, k), v.get("review_state")) for k, v in folded(st).items()}
 
 
-def _loops(st):
-    return [r for r in st["entries"] if r.get("action") == "FLOW_LOOP"]
-
-
 def _reviewer_shelf(st, key="g/review"):
     """The reviewer's shelf: the latest report of each member, with its diff when it has one."""
     item = items_of(st["entries"])[key]
@@ -276,15 +272,13 @@ def test_a_committed_verdict_resent_by_its_own_run_returns_the_same_result_and_w
     run = _start_review(engine, tid)                       # the reviewer's run is still active
     first = _verdict(engine, tid, "g/review", "fail", fix_targets=["A"])
     before = _bytes(engine, tid)
-    loops = len(_loops(engine.get_blackboard_state(tid)))
 
     second = _verdict(engine, tid, "g/review", "fail", fix_targets=["A"])   # the response was lost
 
     assert second == first
     assert _bytes(engine, tid) == before
-    st = engine.get_blackboard_state(tid)
-    assert len(_loops(st)) == loops and _gate_rounds(st) == 1
     engine.finish_run(tid, run["id"], "ok")
+    assert _fails_until_planner(engine, tid, turn_no=2) == 2     # the resend was not a second round
 
 
 def test_a_verdict_resent_after_its_rework_ran_is_still_answered_with_the_committed_result(engine):
@@ -297,16 +291,26 @@ def test_a_verdict_resent_after_its_rework_ran_is_still_answered_with_the_commit
     _run(engine, tid, "A", turn=_patch("a.py", "a2"), turn_no=2, cumulative=_patch("a.py", "a1", "a2"),
          files=["a.py"], turn_files=1)                      # the state has moved on since the verdict
     before = _bytes(engine, tid)
-    loops = len(_loops(engine.get_blackboard_state(tid)))
 
     assert _verdict(engine, tid, "g/review", "fail", fix_targets=["A"]) == first
     assert _bytes(engine, tid) == before
-    assert len(_loops(engine.get_blackboard_state(tid))) == loops and _gate_rounds(engine.get_blackboard_state(tid)) == 1
     engine.finish_run(tid, run["id"], "ok")
+    assert _fails_until_planner(engine, tid, turn_no=3) == 2     # the resend counted no round
 
 
-def _gate_rounds(st):
-    return [r for r in _loops(st) if r.get("gate_key") == "g"][-1]["rounds"]
+def _fails_until_planner(engine, tid, turn_no):
+    """Rework and fail A until the gate stops for the planner; returns how many fails that took.
+    Public states only: a fail is one round, and the limit (max_rounds=3) stops the gate on the last one."""
+    fails = 0
+    while _view(engine.get_blackboard_state(tid))["g"] != ("blocked", "planner"):
+        if _view(engine.get_blackboard_state(tid))["A"][0] == "ready":
+            _run(engine, tid, "A", turn=_patch("a.py", f"r{turn_no}"), turn_no=turn_no,
+                 cumulative=_patch("a.py", "a1", f"r{turn_no}"), files=["a.py"], turn_files=1)
+            turn_no += 1
+        _verdict(engine, tid, "g/review", "fail", fix_targets=["A"])
+        fails += 1
+        assert fails < 5, "the gate never stopped for the planner"
+    return fails
 
 
 # -- 7. replay identity: archived fields, source run and reactivation ---------------------------------------
@@ -364,14 +368,11 @@ def test_a_reactivated_reviewer_resending_its_fail_is_identified_as_the_original
     first_run = _start_review(engine, tid)
     _verdict(engine, tid, "g/review", "fail", fix_targets=["A"])
     engine.finish_run(tid, first_run["id"], "ok")
-    loops = len(_loops(engine.get_blackboard_state(tid)))
 
     second_run = _start_review(engine, tid)                # the reviewer is activated again
     _verdict(engine, tid, "g/review", "fail", fix_targets=["A"])
-
-    st = engine.get_blackboard_state(tid)
-    assert len(_loops(st)) == loops and _gate_rounds(st) == 1
     engine.finish_run(tid, second_run["id"], "ok")
+    assert _fails_until_planner(engine, tid, turn_no=2) == 2     # one round so far, not two
 
 
 # -- 8. a root card's retry carries defer and pins to the rework; a dropped target is refused --------------
@@ -502,10 +503,9 @@ def test_an_unreadable_turn_patch_of_a_rework_is_missing_evidence_and_nothing_ra
 # -- 12. replay identity: the source run decides which committed report answers a resend -------------------
 
 def _snapshot(engine, tid):
-    """What a replay must leave unchanged: the board bytes, the rounds, the item count and the exit."""
+    """What a replay must leave unchanged: the board bytes, the item count and the exit."""
     st = engine.get_blackboard_state(tid)
-    return {"bytes": _bytes(engine, tid), "rounds": _gate_rounds(st), "items": len(folded(st)),
-            "exit": item_state(st, "C")}
+    return {"bytes": _bytes(engine, tid), "items": len(folded(st)), "exit": item_state(st, "C")}
 
 
 def _verdict_by(engine, tid, run, verdict, **form):
@@ -534,20 +534,22 @@ def test_a_verdict_replayed_by_its_source_run_returns_its_own_report_after_a_new
     tid, run1, first, run2 = _two_rounds(engine)
     newer = _verdict_by(engine, tid, run2, "fail", fix_targets=["A"])
     assert newer != first                                   # the newer report is a different record
+    engine.finish_run(tid, run2["id"], "ok")
     before = _snapshot(engine, tid)
 
     assert _verdict_by(engine, tid, run1, "fail", fix_targets=["A"]) == first
     assert _snapshot(engine, tid) == before
+    assert _fails_until_planner(engine, tid, turn_no=3) == 1     # two rounds counted: one more reaches the limit
 
 
 def test_a_new_run_resending_the_same_verdict_gets_a_new_report_and_counts_a_round(engine):
     tid, run1, first, run2 = _two_rounds(engine)
-    assert _gate_rounds(engine.get_blackboard_state(tid)) == 1
 
     newer = _verdict_by(engine, tid, run2, "fail", fix_targets=["A"])
+    engine.finish_run(tid, run2["id"], "ok")
 
     assert newer != first
-    assert _gate_rounds(engine.get_blackboard_state(tid)) == 2
+    assert _fails_until_planner(engine, tid, turn_no=3) == 1     # the new round was counted
 
 
 # -- 13. a planner's retry after a first block: B reworks, A stays done, the review is due again -----------
@@ -570,3 +572,20 @@ def test_a_planner_retry_after_a_first_block_reopens_b_keeps_a_done_and_the_revi
     view = _view(engine.get_blackboard_state(tid))
     assert view["A"][0] == "done"
     assert view["g/review"][0] == "ready"
+
+
+# -- 14. a serial default fix set with nothing changed: no sink fallback, the planner decides --------------
+
+from blast.core.items import _default_fix  # a rule over the gate's changed set; see the note below
+
+
+def test_a_serial_default_fix_never_falls_back_to_the_sink_when_no_target_changed():
+    """Not reachable through the engine: every open finding comes from a round that had a change, and a
+    withdrawn change still counts as changed (items._changed_items keeps every changing turn). So the
+    empty-set case is checked on the rule itself, with the serial line A -> B."""
+    edges = {"A": {"B"}, "B": set()}
+    assert _default_fix("route_or_last", ["A", "B"], edges, set()) == []         # no changed item: planner
+    assert _default_fix("route_or_last", ["A", "B"], edges, {"A"}) == ["A"]      # the last changed item
+    assert _default_fix("route_or_last", ["A", "B"], edges, {"B"}) == ["B"]
+    assert _default_fix("route_or_last", ["A", "B"], edges, {"A", "B"}) == ["B"]
+    assert _default_fix("last", ["A", "B"], edges, set()) == ["B"]               # last ignores the changes

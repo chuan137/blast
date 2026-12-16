@@ -1253,8 +1253,8 @@ def _default_fix(on_fail: str, eff: Sequence[str], edges: Mapping[str, Set[str]]
     sinks = [t for t in eff if not _descendants(edges, t).intersection(eff)]
     if on_fail == "last":
         return sinks[-1:]
-    # route_or_last: only a serial work has a default, its last item that changed (else its last item)
-    live = [t for t in eff if t in changed] or list(eff)
+    # route_or_last: only a serial work has a default, its last item that changed
+    live = [t for t in eff if t in changed]
     ends = [t for t in live if not _descendants(edges, t).intersection(live)]
     return ends if len(sinks) == 1 and len(ends) == 1 else []
 
