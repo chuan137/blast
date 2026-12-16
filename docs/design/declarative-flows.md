@@ -170,7 +170,7 @@ Planner 在 `review.work` 的 `seq.steps` 中显式安排测试和实现。测�
 ]}}
 ```
 
-编译器在下游写入步骤的 `bindings.frozen_by` 中记录测试步骤的键。执行者收到测试报告和冻结文件清单，修改冻结文件会导致报告被拒绝。Tester 报告 `criteria=unclear` 时，该步骤阻塞，Planner 澄清标准后用 `--retry red` 重试。实现者提出指导请求后，Planner 可以通过 `--answer GUIDE --retest red` 单独重开测试步骤。测试更新完毕后，实现者继续执行。旧快照仍按原表单解析委派字段。
+编译器在下游写入步骤的 `bindings.frozen_by` 中记录测试步骤的键。执行者收到测试报告和冻结文件清单，修改冻结文件会导致报告被拒绝。Tester 报告 `criteria=unclear` 时，该步骤阻塞，Planner 澄清标准后用 `--retry red` 重试。实现者提出指导请求后，Planner 可以通过 `--answer GUIDE --retest red` 单独重开测试步骤。测试更新完毕后，实现者继续执行。实现者已经改了冻结测试时，应保留改动并提出指导请求；Planner 看过 diff 后可用 `--unfreeze PATH` 批准（须配 `--answer` 或 `--retry`），批准内容成为这些路径的新基线。旧快照仍按原表单解析委派字段。
 
 ### 非目标（Non-Goals）
 

@@ -633,7 +633,8 @@ def cmd_report(args, eng):
     directing = [f for f, v in (("--flow", args.flow is not None), ("--items", args.items is not None),
                                 ("--drop", args.drop), ("--retry", args.retry),
                                 ("--defer", args.defer),
-                                ("--close", args.close), ("--answer", args.answer)) if v]
+                                ("--close", args.close), ("--answer", args.answer),
+                                ("--unfreeze", args.unfreeze)) if v]
     learns = args.learning
     if args.blocked is not None:
         others = directing + [f for f, v in (("--summary", args.summary),
@@ -692,6 +693,7 @@ def cmd_report(args, eng):
                           author=_author(args, "human") if cur is not None and cur.role == HUMAN_ROLE
                           else _author(args), form=form or None, next_=_next_arg(args.next),
                           agent_run=_agent_run(), retest=_split_ids(args.retest), answer=_split_ids(args.answer),
+                          unfreeze=_split_ids(args.unfreeze),
                           declined=args.decline)
     extra = _report_effects(eng, tid, eid) if directing else []
     if cur is not None and cur.role == HUMAN_ROLE:  # a person closes it: what happens next, not an agent's stop

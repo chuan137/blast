@@ -2040,6 +2040,45 @@ class BlackboardMixin:
                     out.append((helper, parent, name))
         return out
 
+    def _check_unfreeze(self, t: Mapping[str, Any], key: str, directs: bool, unfreeze: Optional[Sequence[str]],
+                        retries: Sequence[str], answers: Sequence[str],
+                        roles: Mapping[str, RoleTraits]) -> Optional[Tuple[str, str, List[Dict[str, Any]]]]:
+        """``(cwd, tree, refreeze)`` for a director's ``--unfreeze``. The writers are the retried items and the
+        items whose guide requests it answers; each path must already be frozen for one of them."""
+        paths = [p for p in dict.fromkeys(unfreeze or ()) if p]
+        if not paths:
+            return None
+        if not directs:
+            raise ItemRejected(f"item {key!r}: --unfreeze is for a director's REPORT")
+        if not (retries or answers):
+            raise ItemRejected(f"item {key!r}: --unfreeze goes with --retry or --answer")
+        items = folded(t)
+        named = [*retries, *((items.get(g) or {}).get("parent") for g in answers)]
+        writers: List[str] = []
+        frozen: Dict[str, List[str]] = {}  # freeze item -> approved paths
+        found: set = set()
+        for writer in dict.fromkeys(k for k in named if k):
+            for fk, _, held in delegation.frozen_for(items, t["entries"], writer, roles):
+                hit = [p for p in paths if p in held]
+                if hit:
+                    writers.append(writer)
+                    found.update(hit)
+                    frozen[fk] = list(dict.fromkeys([*frozen.get(fk, []), *hit]))
+        missing = [p for p in paths if p not in found]
+        if missing:
+            raise ItemRejected(f"unfreeze: not frozen for the retried or answered writer: {', '.join(missing)}")
+        cwds = set()
+        for writer in dict.fromkeys(writers):
+            if any(r["finished"] is None and not is_comment_run(r["started"])
+                   for r in pair_runs(t["entries"], item=writer)):
+                raise ItemRejected(f"unfreeze: item {writer!r} is still running")
+            cwds.add((delegation.run_start(t["entries"], writer)[1] or {}).get("cwd"))
+        cwd = cwds.pop() if len(cwds) == 1 else None
+        tree = gittree.tree(cwd) if cwd and os.path.isdir(cwd) else None
+        if not tree:
+            raise ItemRejected("unfreeze: cannot snapshot one worktree of the writer")
+        return cwd, tree, [{"item": fk, "tree": tree, "paths": held} for fk, held in frozen.items()]
+
     def _check_frozen(self, t: Mapping[str, Any], key: str, roles: Mapping[str, RoleTraits],
                       tree: Optional[str] = None) -> None:
         """A writer's REPORT may not change a file a ``freeze_diff`` item (the tester) froze: refused when any of
@@ -2100,6 +2139,7 @@ class BlackboardMixin:
         answer: Optional[Sequence[str]] = None,
         check: Optional[Mapping[str, Any]] = None,
         flow: Optional[Mapping[str, Any]] = None,
+        unfreeze: Optional[Sequence[str]] = None,
     ) -> str:
         """End item ``key`` with a REPORT: its form is complete.
 
@@ -2109,6 +2149,9 @@ class BlackboardMixin:
 
         ``retest`` names upstream frozen test steps or legacy before fields to reopen
         with the guide answer. The writer waits while the tester resumes its session.
+
+        ``unfreeze`` (director only, with ``retry`` or ``answer``) approves the writer's working-tree version of
+        frozen test paths: the REPORT keeps ``refreeze``, their new baseline (``delegation.approvals``).
 
         ``returns`` is for the harness closing a role-less container (docs/design/work-item-forms.md
         §3.3): the ``{child_key: form}`` its branch returned, kept as the container's output.
@@ -2156,7 +2199,7 @@ class BlackboardMixin:
         items = given
         request = hashlib.sha256(json.dumps(
             [flow, summary, form, next_, given, drop, retry, pins, deferred, verified, close, refs, answer,
-             retest, check, returns, declined],
+             retest, check, returns, declined, *([unfreeze] if unfreeze else [])],
             sort_keys=True, default=lambda v: v.to_fields() if isinstance(v, Item) else str(v)).encode()).hexdigest()
         replayed: List[str] = []
         bad_summary: Optional[str] = None
@@ -2258,6 +2301,8 @@ class BlackboardMixin:
                 drop_names = self._check_director_report(t, item, report_batch, drop_keys, retry_keys, closing, roles,
                                                          answering_guides=bool(answers))
 
+            refrozen = self._check_unfreeze(t, key, directs, unfreeze, retry_keys, answers, roles)
+
             if declined and item.role != HUMAN_ROLE:
                 raise ItemRejected(f"item {key!r} has role {item.role!r}: only a {HUMAN_ROLE!r} item may be declined")
             if declined and form:
@@ -2288,7 +2333,9 @@ class BlackboardMixin:
                     form_defaults=defaults, summary_errors=summary_errors)
             elif summary_errors:
                 raise ItemRejected(f"item {key!r}: {'; '.join(summary_errors)}")
-            writer = (report_commit.writer_run(t, key, item.role, self._bound().roots, agent_run)
+            writer = (report_commit.writer_run(
+                          t, key, item.role, self._bound().roots, agent_run,
+                          delegation.approved_paths(folded(t), t["entries"], key, roles))
                       if worker and traits.writes and item.role else None)
             tree = gittree.tree(writer["cwd"]) if writer else None
             if writer and not tree:
@@ -2422,6 +2469,10 @@ class BlackboardMixin:
                     raise ItemRejected("verified must reference open findings of this delegate")
                 target = cur["delegated_for"]["item"]
                 fields["dispositions"] = {target: dict.fromkeys(verified, "verified")}
+            if refrozen:
+                cwd, snapshot, fields["refreeze"] = refrozen
+                if gittree._git(cwd, "update-ref", f"refs/blast/{task}/unfreeze/{eid}", snapshot) is None:
+                    raise ItemRejected("unfreeze: cannot pin the approved tree")
             report = self._put(state, task, REPORT, **fields)
             if writer and tree:
                 checkpoint = report_commit.publish(writer, report, tree)

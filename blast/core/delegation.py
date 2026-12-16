@@ -14,7 +14,7 @@ from . import gittree
 from .common import AGENT_STARTED
 from .forms import ROLE, Field
 from .items import (BLOCKED_STATE, DONE, DROPPED, OPEN, RUNNING, flow_bindings, is_comment_run, is_planned_item, stored_state)
-from .runs import item_gits
+from .runs import item_gits, pair_runs
 
 Items = Mapping[str, Mapping[str, Any]]
 
@@ -185,22 +185,50 @@ def waived(items: Items, dropped: Sequence[str]) -> List[Tuple[str, List[Dict[st
     return out
 
 
-FROZEN_HINT = ("If you think the tests are wrong, do not edit them: `blast bb yield` to the planner and ask "
-               "(`--items '[{\"key\": \"<KEY>/guide\", \"role\": \"planner\", ...}]'`).")
+FROZEN_HINT = ("If you think the tests are wrong, keep your change to them and `blast bb yield` to the planner "
+               "(`--items '[{\"key\": \"<KEY>/guide\", \"role\": \"planner\", ...}]'`): the planner reads the diff "
+               "and may approve it (`--unfreeze`).")
+
+
+def approvals(entries: Sequence[Mapping[str, Any]]) -> Dict[Tuple[str, str], str]:
+    """``{(freeze item, path): tree}``: the test changes a director approved (``refreeze`` on its REPORT). An
+    approval is void once a later run of the freeze item has finished: that run's tree is the baseline."""
+    found: Dict[Tuple[str, str], Tuple[int, str]] = {}
+    for i, r in enumerate(entries):
+        for a in r.get("refreeze") or () if r.get("action") == "REPORT" else ():
+            for path in a["paths"]:
+                found[a["item"], path] = (i, a["tree"])
+    if not found:
+        return {}
+    finished: Dict[str, int] = {}
+    for run in pair_runs(entries):
+        if run["finish_idx"] is not None and not is_comment_run(run["started"]):
+            key = run["started"].get("item")
+            finished[key] = max(finished.get(key, -1), run["finish_idx"])
+    return {k: tree for k, (i, tree) in found.items() if finished.get(k[0], -1) < i}
+
+
+def approved_paths(items: Items, entries: Sequence[Mapping[str, Any]], key: str,
+                   traits: Mapping[str, Any]) -> Dict[str, str]:
+    """``{path: approved tree}`` among the files frozen for item ``key``."""
+    frozen = {(fk, path) for fk, _, paths in frozen_for(items, entries, key, traits) for path in paths}
+    return {path: tree for (fk, path), tree in approvals(entries).items() if (fk, path) in frozen}
 
 
 def frozen_for(items: Items, entries: Sequence[Mapping[str, Any]], key: str,
                traits: Mapping[str, Any]) -> List[Tuple[str, str, List[str]]]:
-    """``(freeze item, its final tree, frozen paths)`` for every ``freeze_diff`` item (role trait) that
+    """``(freeze item, baseline tree, frozen paths)`` for every ``freeze_diff`` item (role trait) that
     is done and froze what its diff changed (``git.files[].path`` of its latest finished run) for item ``key``:
     downstream Flow writers or, for field delegates, the served item and writers of its container.
-    A freeze item itself is never frozen by another one."""
+    A freeze item itself is never frozen by another one. A path with an approved change (``approvals``)
+    has the approval's tree as its baseline, so one freeze item may have several entries."""
     me = items.get(key) or {}
     t = traits.get(me.get("role") or "")
     if t is None or not getattr(t, "writes", False) or getattr(t, "freeze_diff", False):
         return []
     upstream = flow_bindings(entries).get(key, {}).get("frozen_by", ())
     gits = item_gits(entries)
+    approved = approvals(entries)
     out: List[Tuple[str, str, List[str]]] = []
     for fk, it in items.items():
         ft = traits.get(it.get("role") or "")
@@ -216,7 +244,10 @@ def frozen_for(items: Items, entries: Sequence[Mapping[str, Any]], key: str,
         scope = it.get("parent")
         same_scope = bool(scope) and not (items.get(scope) or {}).get("role") and me.get("parent") == scope
         if fk in upstream or (not it.get("flow_id") and (key == served or same_scope)):
-            out.append((fk, tree, paths))
+            by_tree: Dict[str, List[str]] = {}
+            for path in paths:
+                by_tree.setdefault(approved.get((fk, path), tree), []).append(path)
+            out.extend((fk, base, group) for base, group in by_tree.items())
     return out
 
 

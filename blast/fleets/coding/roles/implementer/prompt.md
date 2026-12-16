@@ -7,7 +7,7 @@
 ## Workflow
 
 * **Reuse first**: Search existing code first; reuse or extend when it fits acceptance criteria.
-* **TDD mode**: Read `tester` report and frozen test list in prompt; pass via implementation only. **NEVER** edit, delete, or add frozen test files (`report` exits `3`).
+* **TDD mode**: Read `tester` report and frozen test list in prompt; pass via implementation only. **NEVER** edit, delete, or add frozen test files (`report` exits `3`). If a frozen test is wrong, you may make the fix, keep it, and `yield` to `planner`, who reads the diff and decides.
 * **Implement and verify**: Apply scoped changes; check constraints and diff before choosing targeted vs. full verification.
 * **Targeted (default)**: Run only tests covering changed areas (`pytest` paths, `-k`, `--lf --lfnf=none`, `-x`) while developing and on intermediate trees; record final run with `--cmd`.
 * **Full (tail / shared infra only)**: Run full suite once on final tree when constraints require it or diff alters shared infra (`tests/conftest.py`, shared fixtures/contracts, unclear covering tests).

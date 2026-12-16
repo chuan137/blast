@@ -178,6 +178,16 @@ C 的细节见下文 C1–C3。
 - 检查：`report_item` 里所有 worker 的 report（含追问回合，不加放行开关）用 `_tree_of` 读当前树，`git diff-tree --name-only <freeze 树> <当前树> -- <冻结路径>`（`gittree.changed_paths`）非空即 `ItemRejected`（CLI exit 3），提示“认为测试有问题就 yield 给 planner”。被拒的 report 不写任何记录，不唤醒 planner。
 - Stop hook（`hooks.item_owed`）在“还欠 report”提示后追加同样的冻结提示。
 
+### 批准测试改动（`--unfreeze`，t181）
+
+**[DONE]**
+
+- 只限 director 的 REPORT，须配 `--retry` 或 `--answer`。writer 是 retry 的项和 guide 的 parent；每个路径必须已对它冻结，且它不在运行。writer 不能自批。
+- 批准的是 writer 工作树里已有的内容：锁内取树，REPORT 记 `refreeze: [{item, tree, paths}]`，树由 `refs/blast/<task>/unfreeze/<REPORT>` 钉住。
+- `frozen_for` 对这些路径用批准树，其余路径不变；之后再改仍被拒。freeze 项有新的完成 run 后，批准作废。tester 的 git 记录不改。
+- 提交链（`report_commit.writer_run`）：两轮之间的缺口只含已批准路径且内容等于批准树时继续串；否则（含 git 出错）不串。
+- 已知缺口：手改的测试进 writer 的 commit，但不在该项的 diff 里，评审看 commit 或任务总 diff。
+
 ### review 看到测试
 
 **[DONE]**
