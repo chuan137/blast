@@ -9,14 +9,19 @@ import { fieldKind, formRows, isBodyField, isFileValue, showVal } from './lib/fi
 const raw = markup => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 
-// The header already carries the first line. Retain a long first line if the headline was shortened.
-export function InputPrompt({ io, done, foldKey }) {
-  const prompt = io.inputPrompt.trim();
+// The server caps the headline. Use the complete first line once on the detail card.
+export function promptParts({ inputPrompt, headline }, expandTitle) {
+  const prompt = inputPrompt.trim();
   const [first, ...rest] = prompt.split(/\r?\n/);
-  const body = first.replace(/^(?:#{1,6}|[-*+]|\d+[.)])\s+/, '').trim() === io.headline
-    ? rest.join('\n').trim() : prompt;
+  const line = first.replace(/^(?:(?:#{1,6}|[-*+•]|\d+[.)])(?:\s+|$))+/, '').trim();
+  return line === headline || (expandTitle && headline && line.startsWith(headline))
+    ? { title: line, body: rest.join('\n').trim() }
+    : { title: headline, body: prompt };
+}
+
+export function InputPrompt({ body, done, foldKey }) {
   if (!body) return null;
-  const long = done && (body.length > 320 || rest.length > 4);
+  const long = done && (body.length > 320 || body.split('\n').length > 4);
   const folded = long && !expand.get(foldKey);
   return html`<div class=${cx('th-card-in', folded && 'is-folded')}>
     <div class="th-card-in-body"><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(body))}></div></div>
@@ -25,14 +30,14 @@ export function InputPrompt({ io, done, foldKey }) {
   </div>`;
 }
 
-// Run settings that every step carries (the fleet's shared `lang`): noise on a timeline card, so only
-// the full view (the item inspector) lists them.
+// Hide shared run settings on timeline cards and message details.
 const CARD_HIDDEN_INPUTS = new Set(['lang']);
 
-export function InputForm({ io, ctx, density = 'full' }) {
+export function InputForm({ io, ctx, density = 'full', message = false }) {
   if (!io) return null;
   const compact = density === 'compact';
-  const rows = formRows(io.inputForm).filter(({ f }) => !compact || !CARD_HIDDEN_INPUTS.has(f.name)), refs = io.refs;
+  const rows = formRows(io.inputForm).filter(({ f }) => !(compact || message) || !CARD_HIDDEN_INPUTS.has(f.name));
+  const refs = message ? io.refs.filter(r => r?.type !== 'record') : io.refs;
   if (!rows.length && !refs.length) return null;
   return html`<div class=${cx('io-input', compact && 'is-compact')}>
     ${rows.map(({ f, value }) => html`<div key=${f.name} class="th-card-kv" data-input=${f.name}>

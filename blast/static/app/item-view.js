@@ -13,14 +13,14 @@ import { expand } from './store.js';
 import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
 import { FileLinks, RefChips } from './file-link.js';
-import { MessageSource, InputPrompt, InputForm, OutputForm } from './item-io.js';
+import { promptParts, InputPrompt, InputForm, OutputForm } from './item-io.js';
 import { Message, runTools } from './blocks.js';
 import { statusChips } from './field-value.js';
 import { CostStack, RunHealth, healthOf } from './run-health.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, outputAttachments, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline, branchThread, personDrop,
-  messageSource, headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, generatedSummary, itemIO, itemHeadline, groupHeadline,
+  headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, generatedSummary, itemIO, itemHeadline, groupHeadline,
   messages as messageLabel, summaryText, summaryTitle, entriesOf, lastOf,
   composerModel, branchRoles, containerSpeaker, isThreadRoot, threadStoryState, threadTakeaway, runResumeCommand,
   fieldRows, reportFieldRows, isDirector,
@@ -362,7 +362,7 @@ function ThreadOutcome({ item, take, st, ctx }) {
   </div>`;
 }
 
-function Handoff({ task, item, ctx }) {
+function Handoff({ task, item, ctx, message = false }) {
   const [preview, setPreview] = useState(null);
   const transfer = item.transfer;
   if (!transfer || !item.role || item.role === 'human' || item.state === 'dropped') return null;
@@ -376,9 +376,9 @@ function Handoff({ task, item, ctx }) {
     try { setPreview(await ctx.previewItem(task.id, recipient, cwd)); }
     catch (error) { setPreview({ error: error.message }); }
   };
-  return html`<section class="th-handoff" aria-label=${'Handoff for ' + item.key}>
-    <div class="th-handoff-head"><strong>${item.key}</strong>
-      ${owner ? html`<span>With ${owner}</span>` : null}
+  return html`<section class=${cx('th-handoff', message && 'is-message')} aria-label=${'Handoff for ' + item.key}>
+    <div class="th-handoff-head">${message ? null : html`<strong>${item.key}</strong>`}
+      ${!message && owner ? html`<span>With ${owner}</span>` : null}
       ${canPreview ? html`<button type="button" class="msg-sys-btn" title=${'Preview the context for a fresh session on ' + recipient}
         aria-expanded=${preview !== null} disabled=${preview?.busy} onClick=${() => preview ? setPreview(null) : load()}>${preview === null ? 'Preview context' : 'Hide preview'}</button>` : null}
     </div>
@@ -400,6 +400,7 @@ function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, o
   const st = item.state === 'done' ? 'done' : root ? threadStoryState(task, item) : storyState(item);
   const tone = STATE_TONE[st] || '';
   const inp = itemIO(item);
+  const message = item.why?.kind === 'message';
   const questions = !item.parent && isDirector(item.role, task)
     ? itemsOf(task).filter(it => it.parent === item.key && it.role === 'human') : [];
   const card = thread.card || {};
@@ -418,17 +419,17 @@ function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, o
   if (!root && !human && includeOutput && st === 'done') chips.push(...statusChips(fieldRows(item)));
   const group = branch.steps.length > 0;
   const take = root && !group ? takeawayOf(task, item, st) : null;
+  const prompt = promptParts(inp, !group && !take);
   if (group) chips.push({ label: branch.steps.filter(s => s.state === 'done').length + '/' + branch.steps.length + ' done' });
   const model = {
     speaker, statKey: item.key, labelInHead: root, label: take ? { text: inp.headline, tip: inp.headline } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
     timeTitle: item.added_at ? fmtFull(item.added_at) : '', badge, chips,
     tools: runTools({ askKey: item.key, replyKey: task.run !== 'closed' && composerModel(task, item, null).visible ? item.key : '' }, ctx),
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
-    title: group ? { text: groupHeadline(item, branch.steps) } : take ? { html: take.titleHtml } : { text: inp.headline },
-    body: html`<${MessageSource} source=${messageSource(task, item)} ctx=${ctx} />
-      ${branch.items.filter(step => !group || !branch.cards.some(c => c.itemKey === step.key)).map(step => html`<${Handoff} key=${step.key + ':' + (task.total_entries || 0)} task=${task} item=${step} ctx=${ctx} />`)}
-      <${InputPrompt} io=${inp} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
-      <${InputForm} io=${inp} ctx=${ctx} />
+    title: group ? { text: groupHeadline(item, branch.steps) } : take ? { html: take.titleHtml } : { text: prompt.title },
+    body: html`<${InputPrompt} body=${prompt.body} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
+      <${InputForm} io=${inp} message=${message} ctx=${ctx} />
+      ${branch.items.filter(step => !group || !branch.cards.some(c => c.itemKey === step.key)).map(step => html`<${Handoff} key=${step.key + ':' + (task.total_entries || 0)} task=${task} item=${step} message=${message && step.key === item.key} ctx=${ctx} />`)}
       ${questions.map(q => html`<div key=${q.key} class="msg-muted">
         <a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(q.key)}>${itemHeadline(q)}</a> · ${q.output?.title || q.result || (q.waits_for === 'answer' ? 'Waiting for your answer' : q.state)}
       </div>`)}

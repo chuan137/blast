@@ -23,6 +23,27 @@ const draw = async (task, key) => {
 const T = (task) => c.querySelector('.msg.is-root').textContent;
 const q = (sel) => c.querySelector(sel);
 
+// A message's generated headline may be shorter than its first line.
+{
+  const task = structuredClone(base);
+  const title = '按用户要求重新开始。' + '独立验证每一步。'.repeat(16) + '保留测试和评审。';
+  Object.assign(L.itemByKey(task, 'a'), {
+    headline: title.slice(0, 120), input_prompt: title + '\n\n后续要求',
+    why: { kind: 'message' }, added_by: 'codex', transfer: { owner: 'planner', recipient: 'a' },
+    input_form: { fields: [{ name: 'lang', label: 'Language' }], values: { lang: 'zh' } },
+    refs: [{ type: 'record', value: 't179.5' }, { type: 'url', value: 'https://example.org' }],
+  });
+  ctx.previewItem = async () => ({ preview: 'context' });
+  await draw(task, 'a');
+  const card = q('.msg.is-root');
+  assert.equal(card.querySelector('.msg-title').textContent, title);
+  assert.equal(card.querySelector('.th-card-in').textContent.trim(), '后续要求');
+  assert.equal(card.querySelector('.th-handoff').textContent.trim(), 'Preview context');
+  assert.equal(card.querySelector('.msg-source, [data-input="lang"], .is-record'), null);
+  assert.ok(card.querySelector('.is-url'));
+  delete ctx.previewItem;
+}
+
 // done agent item, one run (stage A, docs/design/branch-routing-and-waterfall.md §2): the Brief card, then its
 // Deliverable right below it — no fake '1 message' micro-subthread; the run's numbers sit on the output head
 let th = await draw(base, 'a');
