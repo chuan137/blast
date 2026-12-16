@@ -38,7 +38,7 @@ from ..core.projects import project_env, project_form_defaults
 from ..core.items import TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.runs import RUN_ID_ENV, turn_of
-from ..core.sandbox import SandboxPolicy
+from ..core.sandbox import SandboxPolicy, claude_tool_lists, effective
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
@@ -47,16 +47,8 @@ from .traits import AVAILABLE_ROLES_ENV
 
 
 def _claude_tools(policy: SandboxPolicy) -> Tuple[str, List[str]]:
-    tools = ["Bash", "Read", "Grep", "Glob"]
-    if policy.workspace_write:
-        tools.extend(["Edit", "Write"])
-    if policy.general_shell:
-        return ",".join(tools), tools
-    allowed = [f"Bash(blast bb {op}:*)" for op in policy.board_ops]
-    allowed.extend(f"Bash(blast mem {op}:*)" for op in policy.memory_ops)
-    if policy.code_tool:
-        allowed.append("Bash(blast code:*)")
-    return ",".join(tools), allowed + tools[1:]
+    tools, allowed = claude_tool_lists(policy)
+    return ",".join(tools), allowed
 
 
 # Compatibility names for callers that inspect the built-in Claude presets.
@@ -151,8 +143,9 @@ def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_
     runner records it and it counts toward the task's ``max_cost_usd``). Claude's cap acts inside the turn
     and no pre-turn check exists to mirror, so a Codex comment turn is bounded by its tools, the sandbox
     and the role's timeout, and its estimated spend shows in the task's cost after it."""
+    tools, allowed = _claude_tools(ctx.policy or SandboxPolicy.comment())
     return claude_command(ctx, role=role, prompt=comment_prompt(ctx), system=comment_system(ctx),
-                          tools=READ_ONLY_TOOLS, allowed=COMMENT_ALLOWED, model=model, claude_bin=claude_bin,
+                          tools=tools, allowed=allowed, model=model, claude_bin=claude_bin,
                           max_budget_usd=budget)
 
 
@@ -249,13 +242,6 @@ def planner_prompt(ctx: RunContext) -> str:
     return director_prompt(ctx)
 
 
-def _tools_for_role(role_def: RoleDef) -> Tuple[str, List[str]]:
-    preset_tools, preset_allowed = _claude_tools(SandboxPolicy.for_role(role_def))
-    tools = ",".join(role_def.tools) if role_def.tools is not None else preset_tools
-    allowed = list(role_def.allowed) if role_def.allowed is not None else list(preset_allowed)
-    return tools, allowed
-
-
 def spec_from_role(
     role_def: RoleDef,
     *,
@@ -281,7 +267,10 @@ def spec_from_role(
     eff_max_per_cwd = role_def.max_per_cwd if max_per_cwd is None else int(max_per_cwd)
     eff_warm_start = role_def.warm_start if warm_start is None else bool(warm_start)
     eff_resume_within = role_def.resume_within if resume_within is ... else resume_within
-    tools, allowed = _tools_for_role(role_def)
+
+    def tool_lists(ctx: RunContext) -> Tuple[str, List[str]]:
+        # The run's recorded policy; a command built outside the runner resolves the same way.
+        return _claude_tools(ctx.policy or effective(role_def))
 
     if role_def.kind == "director":
         base_roles = roles if roles is not None else (fleet or builtin_coding_fleet()).worker_roles()
@@ -295,6 +284,7 @@ def spec_from_role(
             if is_comment_turn(ctx):
                 return comment_command(ctx, role=role_def.name, model=ctx.model or eff_model,
                                        claude_bin=claude_bin, budget=comment_budget)
+            tools, allowed = tool_lists(ctx)
             return claude_command(ctx, role=role_def.name, prompt=director_prompt(ctx),
                                   system=director_system(ctx, role_def, eff_roles, fleet=fleet),
                                   tools=tools, allowed=allowed, model=ctx.model or eff_model,
@@ -317,6 +307,7 @@ def spec_from_role(
                                    claude_bin=claude_bin, budget=comment_budget)
         if not is_item_run(ctx):
             raise ValueError(f"the {role_def.name} runs work items only")
+        tools, allowed = tool_lists(ctx)
         return claude_command(ctx, role=role_def.name, prompt=worker_prompt(ctx),
                               system=worker_system(ctx, role_def.name, role_instructions=role_def.prompt),
                               tools=tools, allowed=allowed, model=ctx.model or eff_model,

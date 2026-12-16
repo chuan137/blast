@@ -4,7 +4,7 @@ beside it what enforces each field (``agents.isolation.enforcement``)."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from .fleet import CAPABILITY_PRESETS, RoleDef
 from .home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
@@ -20,6 +20,10 @@ GIT_BOARD_OPS = ("commit", "merge")
 LAUNCHER_PROCESSES = ("python", "runtime", "runtime-helpers")
 # Destinations of an isolated run: the model gateway and the board gateway.
 GATEWAY_NETWORK = ("model", "board")
+# Claude's tools that read or change files, and the Bash rules that stay inside Blast's own commands.
+CLAUDE_READ_TOOLS = ("Read", "Grep", "Glob")
+CLAUDE_WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+CLAUDE_BLAST_RULES = ("Bash(blast bb ", "Bash(blast bb:", "Bash(blast mem ", "Bash(blast code:", "Bash(blast code ")
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,9 @@ class SandboxPolicy:
     isolation: str = "none"         # none | srt
     tool_surface: str = "runtime"   # runtime: its own tools; mcp: scoped repository and board tools
     external_refs: bool = True      # may ask a person for a file of another task
+    # A role's own Claude ``tools``/``allowed``, both resolved; None: derived from the fields above.
+    claude_tools: Optional[Tuple[str, ...]] = None
+    claude_allowed: Optional[Tuple[str, ...]] = None
 
     @classmethod
     def for_role(cls, role: RoleDef, *, comment: bool = False) -> SandboxPolicy:
@@ -85,6 +92,39 @@ class SandboxPolicy:
         return data
 
 
+def claude_tool_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
+    """Claude's ``--tools`` and ``--allowed-tools`` of ``policy``."""
+    if policy.claude_tools is not None and policy.claude_allowed is not None:
+        return list(policy.claude_tools), list(policy.claude_allowed)
+    tools = ["Bash", *CLAUDE_READ_TOOLS]
+    if policy.workspace_write:
+        tools.extend(["Edit", "Write"])
+    if policy.general_shell:
+        return tools, list(tools)
+    allowed = [f"Bash(blast bb {op}:*)" for op in policy.board_ops]
+    allowed.extend(f"Bash(blast mem {op}:*)" for op in policy.memory_ops)
+    if policy.code_tool:
+        allowed.append("Bash(blast code:*)")
+    return tools, allowed + tools[1:]
+
+
+def _with_claude_overrides(policy: SandboxPolicy, role: RoleDef) -> SandboxPolicy:
+    """``policy`` with the role's ``tools``/``allowed``, and the shell, file and code fields restated
+    as what those lists grant. ``board_ops``/``memory_ops`` stay: the CLI checks them whatever Claude allows."""
+    preset_tools, preset_allowed = claude_tool_lists(policy)
+    tools = tuple(preset_tools if role.tools is None else role.tools)
+    allowed = tuple(preset_allowed if role.allowed is None else role.allowed)
+    names = {t.partition("(")[0] for t in tools}
+    rules = [r for r in allowed if "default" in names or r.partition("(")[0] in names]
+    bash = [r for r in rules if r.partition("(")[0] == "Bash"]
+    shell = any(not r.startswith(CLAUDE_BLAST_RULES) for r in bash)
+    return replace(
+        policy, claude_tools=tools, claude_allowed=allowed, general_shell=shell,
+        workspace_write=any(r.partition("(")[0] in CLAUDE_WRITE_TOOLS for r in rules),
+        workspace_read=shell or "default" in names or bool(names & set(CLAUDE_READ_TOOLS)),
+        code_tool=any(r.startswith(("Bash(blast code:", "Bash(blast code ")) for r in bash))
+
+
 def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
               isolated: bool = False) -> SandboxPolicy:
     """The permissions of one run. ``mode`` is ``normal`` or ``comment``; ``runtime`` is the
@@ -104,6 +144,9 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
                tuple(op for op in policy.board_ops if op not in GIT_BOARD_OPS))
         policy = replace(policy, tool_surface="mcp", board_ops=ops, blast_home=THROUGH_TOOLS,
                          scratch_write=False, memory_ops=() if reviewer else policy.memory_ops)
+    # A comment turn keeps its own read-only lists; other runtimes have no counterpart.
+    if runtime == "claude" and mode == "normal" and (role.tools is not None or role.allowed is not None):
+        policy = _with_claude_overrides(policy, role)
     if isolated:
         policy = replace(policy, isolation="srt", blast_home=ISOLATED, process_exec=LAUNCHER_PROCESSES,
                          network=GATEWAY_NETWORK, credentials="gateway", keychain="deny",

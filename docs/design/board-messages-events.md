@@ -137,6 +137,16 @@ restriction), `cli` (the blast CLI's check) or `none`.
 Codex's `read-only` and `workspace-write` sandboxes restrict the model's tools, not the
 Codex process, the MCP server or hooks. That is why they count as `tool`.
 
+A role's own `tools`/`allowed` lists apply to Claude's normal turns only. `effective()`
+resolves them, and the command and the snapshot (`claude_tools`, `claude_allowed`) read
+the same result. `general_shell`, `workspace_write`, `workspace_read` and `code_tool` then
+describe what the lists grant: any Bash rule other than `blast bb`, `blast mem` or
+`blast code` counts as a general shell. `board_ops` and `memory_ops` do not change.
+Comment turns ignore these lists.
+
+An isolated start is also refused when `blast_home` carries any read or write grant, or
+when `workspace_read` is off and a runtime path overlaps the repository.
+
 #### Isolated Codex Reviewer
 
 The runner picks each scheduled run's isolation from its effective model. There

@@ -7,12 +7,13 @@ import pytest
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 from blast.agents import isolation, reviewer_mcp
-from blast.agents.roles import _claude_tools, _tools_for_role
+from blast.agents.roles import _claude_tools, spec_from_role
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.cli import main
 from blast.core.fleet import builtin_coding_fleet
 from blast.core.home_policy import TRUSTED, HomePolicy
+from blast.core.home_policy import ISOLATED, HomePolicy
 from blast.core.items import Item
 from blast.core.sandbox import BOARD_READ, SandboxPolicy, effective
 
@@ -40,11 +41,11 @@ def test_policy_matrix(role):
 
 def test_reviewer_and_custom_claude_overrides():
     reviewer = builtin_coding_fleet().roles["reviewer"]
-    _, allowed = _tools_for_role(reviewer)
+    _, allowed = _claude_tools(effective(reviewer))
     assert "Bash(blast bb refs:*)" in allowed and "Bash(blast bb report:*)" in allowed
     assert "Bash(blast bb:*)" not in allowed and "Bash(blast bb merge:*)" not in allowed
     custom = replace(reviewer, capabilities="director", tools=("Read",), allowed=())
-    assert _tools_for_role(custom) == ("Read", [])
+    assert _claude_tools(effective(custom)) == ("Read", [])
     assert "merge" not in SandboxPolicy.for_role(custom).board_ops
 
 
@@ -179,3 +180,55 @@ def test_codex_planner_tools_carry_its_board_verbs_but_no_git_writes(tmp_path, m
         reviewer_mcp.board(reviewer, ["report", "--items", "-"])
     with pytest.raises(ValueError, match="not allowed"):
         reviewer_mcp.code(tmp_path, ["log", "--output=x"])
+
+
+@pytest.mark.parametrize("tools, allowed, shell, write", [
+    (("Bash", "Read"), ("Bash", "Read"), True, False),
+    (None, ("Bash(python:*)",), True, False),
+    (None, ("Bash(blast:*)",), True, False),
+    (("Read", "Edit"), ("Read", "Edit"), False, True),
+    (None, ("Edit",), False, False),                     # allowed, but the tool is not offered
+    (("Read",), None, False, False),
+])
+def test_claude_overrides_reach_the_command_and_the_snapshot_alike(tmp_path, tools, allowed, shell, write):
+    role = replace(REVIEWER, tools=tools, allowed=allowed)
+    policy = effective(role)
+    enforced = isolation.enforcement(policy, "claude")
+    assert (policy.general_shell, policy.workspace_write) == (shell, write)
+    assert enforced["general_shell"] == ("none" if shell else "tool")
+    assert enforced["workspace_write"] == ("none" if shell or write else "tool")
+
+    def lists(command):
+        at = command.index("--tools")
+        end = command.index("--permission-mode")
+        return command[at + 1], command[command.index("--allowed-tools") + 1:end]
+
+    spec = spec_from_role(role)
+    ctx = RunContext(tmp_path, TEST_PROJECT, "t1", "reviewer", "agent", str(tmp_path), {"kind": "item"}, "s", False,
+                     item="a", model="sonnet", policy=policy)
+    command = spec.command(ctx)
+    snapshot = policy.snapshot()
+    assert lists(command) == (",".join(snapshot["claude_tools"]), snapshot["claude_allowed"])
+    ctx.work, ctx.policy = {"kind": "comment", "entry": {"id": "t1.1", "text": "why"}}, effective(role, "comment")
+    assert lists(spec.command(ctx)) == _claude_tools(SandboxPolicy.comment())
+    # Codex has no counterpart to these lists.
+    assert effective(role, runtime="codex") == effective(REVIEWER, runtime="codex")
+
+
+@pytest.mark.parametrize("grants", [{"read": (".",)}, {"write": ("refs",)}])
+def test_isolated_home_grants_are_refused(tmp_path, grants):
+    home = HomePolicy(**{"mode": "isolated", "read": (), "write": (), **grants})
+    assert home != ISOLATED
+    with pytest.raises(ValueError, match="blast_home"):
+        isolation.srt_settings(replace(ISOLATED_REVIEWER, blast_home=home), resources(tmp_path))
+
+
+@pytest.mark.parametrize("runtime", ["repo/blast", ".", "link"])
+def test_runtime_paths_cannot_restore_a_withheld_workspace(tmp_path, runtime):
+    """A source checkout reviewing itself keeps its own package inside the repository."""
+    (tmp_path / "repo" / "blast").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "repo" / "blast")
+    res = replace(resources(tmp_path), runtime_reads=(tmp_path / runtime,))
+    with pytest.raises(ValueError, match="workspace_read is off"):
+        isolation.srt_settings(replace(ISOLATED_REVIEWER, workspace_read=False), res)
+    assert isolation.srt_settings(ISOLATED_REVIEWER, res)

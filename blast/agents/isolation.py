@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Tuple
 
+from ..core.home_policy import ISOLATED
 from ..core.projects import project_env
 from ..core.runs import RUN_ID_ENV
 from ..core.sandbox import GATEWAY_NETWORK, LAUNCHER_PROCESSES, SandboxPolicy
@@ -65,7 +66,7 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
         "general_shell": "none" if policy.general_shell else "os",
         "git_metadata_write": "none" if policy.git_metadata_write else "os",
         "scratch_write": "os",
-        "blast_home": "os" if policy.blast_home.mode == "isolated" else "none",
+        "blast_home": "os" if policy.blast_home == ISOLATED else "none",  # no read or write grant exists
         "process_exec": "os" if {"python", "runtime"} <= set(policy.process_exec) <= set(LAUNCHER_PROCESSES) else "none",
         "network": ("os" if policy.network is not None and "model" in network <= set(GATEWAY_NETWORK)
                     and (board or not policy.board_ops) else "none"),
@@ -111,6 +112,12 @@ def srt_settings(policy: SandboxPolicy, res: RunResources) -> Dict[str, Any]:
     """The SRT policy file of an enforceable ``policy`` (see ``enforcement``)."""
     enforcement(policy, "codex")
     repo = [res.cwd, *res.git_dirs]
+    if not policy.workspace_read:  # a runtime path over the repository would grant it back
+        for granted in (*res.system_reads, *res.runtime_reads, res.scratch):
+            for root in repo:
+                if _overlaps(Path(granted).resolve(), root.resolve()):
+                    raise ValueError(f"workspace_read is off, but the runtime needs {granted}, "
+                                     f"which overlaps {root}")
     network = set(policy.network or ())
     executables = [p for name in policy.process_exec for p in res.executables.get(name, ())]
     return {
