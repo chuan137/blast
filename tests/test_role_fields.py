@@ -562,3 +562,34 @@ def test_coding_flow_only_reviews_explicit_gates(request, snapshot, repo, gated)
     assert not any(e["action"] == "DELEGATE" for e in state["entries"])
     reviewers = [k for k, item in items_of(state["entries"]).items() if item.role == "reviewer"]
     assert reviewers == (["impl/review"] if gated else [])
+
+
+def test_cli_delegates_to_pinned_custom_role_after_project_switch(engine, repo, monkeypatch, capsys):
+    from dataclasses import replace
+    from blast.cli import main
+
+    fleet = engine.fleet()
+    impl_role = fleet.roles["implementer"]
+    qa = replace(fleet.roles["reviewer"], name="qa")
+    field = Field.from_dict({**REVIEW, "role": "qa"})
+    roles = {**fleet.roles, "qa": qa, "implementer": replace(impl_role, form_fields=(*impl_role.form_fields, field))}
+    custom = replace(fleet, name="team", roles=roles)
+    engine.pin_task_fleet("t1", custom)
+    add(engine, Item("impl", "Implement parser", "implementer", next="done"))
+    engine = bound_engine(str(engine.root), embedder=FakeEmbedder())
+    assert "qa" not in engine.fleet().roles
+    writer = Run(engine, "impl", repo)
+    (repo / "a.txt").write_text("1\n")
+    args = ["bb", "report", "t1", "--item", "impl", "--summary", "Parser", "--field", "tests=ok"]
+    before = engine.board_file("t1").read_bytes()
+    monkeypatch.setenv("BLAST_PLAN_ROLES", "implementer")
+    assert main(args, engine=engine) != 0
+    assert "cannot be delegated to role 'qa'" in capsys.readouterr().err
+    assert engine.board_file("t1").read_bytes() == before
+    monkeypatch.setenv("BLAST_PLAN_ROLES", "implementer,qa")
+    assert main(args, engine=engine) == 0
+    engine.finish_run("t1", writer.run["id"], "ok")
+    assert items_of(t(engine)["entries"])["impl/review"].role == "qa"
+    assert main(["bb", "report", "t1", "--item", "impl/review", "--summary", "Approved",
+                 "--field", "verdict=pass", "--field", "findings=ok"], engine=engine) == 0
+    assert item_state(t(engine), "impl") == "done"

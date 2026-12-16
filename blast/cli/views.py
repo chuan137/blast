@@ -43,13 +43,13 @@ from ..core.items import (
 from .common import _closed_label, _is_open, _label, _split_ids
 
 
-def _roles(eng: Optional[BlastEngine] = None) -> Dict[str, RoleTraits]:
-    """The role -> traits mapping the engine validates items against: the project's fleet roles
+def _roles(eng: Optional[BlastEngine] = None, tid: Optional[str] = None) -> Dict[str, RoleTraits]:
+    """The role -> traits mapping the engine validates items against: the task's fleet roles
     (shared with the scheduler), limited to $BLAST_PLAN_ROLES in a director run."""
     raw = os.environ.get(AVAILABLE_ROLES_ENV)
     avail = None if raw is None else [r.strip() for r in raw.split(",") if r.strip()]
     if eng is not None:
-        return eng.fleet().role_traits(avail)
+        return eng.task_fleet(tid).role_traits(avail)
     return default_role_traits(avail)
 
 

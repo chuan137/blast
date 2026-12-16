@@ -202,10 +202,10 @@ def _items_arg(value: str, fields=FORM_ITEM_FIELDS, flag: str = "--items") -> Li
 
 
 def _check_available(items: List[Dict[str, Any]], roles: Dict[str, RoleTraits],
-                     eng: Optional[BlastEngine] = None) -> None:
+                     eng: Optional[BlastEngine] = None, tid: Optional[str] = None) -> None:
     """A role the board knows but this server does not run ($BLAST_PLAN_ROLES): refuse it with
     the roles that do run, before the engine calls it unknown."""
-    known = eng.fleet().role_traits() if eng is not None else default_role_traits()
+    known = eng.task_fleet(tid).role_traits() if eng is not None else default_role_traits()
     for it in items:
         role = it.get("role")
         if role not in roles and role in known:
@@ -411,9 +411,9 @@ def cmd_yield(args, eng):
         raise CliError("blast bb yield needs --item KEY (an item run has it in $BLAST_ITEM)")
     if in_comment_turn():
         raise CliError("blast bb yield is refused in a comment turn: it writes nothing to the board", code=3)
-    roles = _roles(eng)
+    roles = _roles(eng, tid)
     items = _items_arg(args.items, FORM_ITEM_FIELDS, "--items")
-    _check_available(items, roles, eng)
+    _check_available(items, roles, eng, tid)
     keys = eng.yield_items(tid, key, items, roles=roles,
                            summary=_summary(_text(args.summary), args.point, required=False),
                            author=_author(args), agent_run=_agent_run())
@@ -482,7 +482,7 @@ def _ask_person(args, eng, tid: str, key: str, question: str, fields: Optional[L
         child["output_form"] = {"fields": fields}
     else:
         child["template"] = "human"
-    keys = eng.yield_items(tid, key, [child], roles=_roles(eng), author=_author(args), agent_run=_agent_run())
+    keys = eng.yield_items(tid, key, [child], roles=_roles(eng, tid), author=_author(args), agent_run=_agent_run())
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"asked a person: {keys[0]}; end the run now: you resume in this session with their answer."], item=key)
 
@@ -549,7 +549,7 @@ def cmd_check(args, eng):
             except ValueError:
                 pass
         patch[name] = value
-    res = eng.check_human_item(tid, key, patch, roles=_roles(eng), author=_author(args, "human"))
+    res = eng.check_human_item(tid, key, patch, roles=_roles(eng, tid), author=_author(args, "human"))
     if res["settled"]:
         _wrote_item(args, eng, tid, res["report_id"], lambda t: _item_hint(t, key))
         return
@@ -565,7 +565,7 @@ def cmd_todo(args, eng):
     if not text:
         raise CliError("blast bb todo needs the to-do's text")
     todo = {"text": text, **({"cmd": args.todo_cmd} if args.todo_cmd else {})}
-    res = eng.upsert_human_todos(tid, "待办清单", [todo], roles=_roles(eng), author=_author(args, "human"))
+    res = eng.upsert_human_todos(tid, "待办清单", [todo], roles=_roles(eng, tid), author=_author(args, "human"))
     t = eng.get_blackboard_state()["tasks"][tid]
     _emit(args, {"task": tid, **res},
           [f"added {res['fields'][0]} to {tid}/{res['key']}"] + _checklist_lines(t, items_of(t["entries"])[res["key"]]))
@@ -660,7 +660,7 @@ def cmd_report(args, eng):
     if learns and not args.close:
         raise CliError("--learning goes with --close")
     cur = items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).get(key)
-    roles = _roles(eng)
+    roles = _roles(eng, tid)
     flow = None
     if args.flow is not None:
         if args.items is not None or args.close:
@@ -670,7 +670,7 @@ def cmd_report(args, eng):
             raise CliError("--flow requires a JSON object")
     items = _items_arg(args.items) if args.items is not None else None
     if items:
-        _check_available(items, roles, eng)
+        _check_available(items, roles, eng, tid)
     _warn_duplicate(eng, tid, summary)
     close_learnings = _learnings(args) if args.close else []
     if close_learnings:

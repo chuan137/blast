@@ -420,8 +420,7 @@ def item_preview(eng: BlastEngine, tid: str, key: str, *, cwd: Optional[str] = N
     item = items_of(task["entries"]).get(key)
     if not item or not item.role or item.role == "human":
         raise ValueError(f"{tid}/{key} must name an agent item")
-    snapshot = eng.task_fleet_snapshot(tid)
-    fleet = snapshot[0] if snapshot else eng.fleet()
+    fleet = eng.task_fleet(tid)
     work = item_work(item, task, form_defaults=eng.form_defaults(), templates=fleet.templates())
     roots = eng.project.roots if eng.project else []
     default = run_directory(roots, tid, bool(task.get("worktree")))

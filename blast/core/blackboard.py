@@ -1109,12 +1109,13 @@ class BlackboardMixin:
         except (OSError, ValueError):
             return None
 
-    def task_templates(self, task: Optional[str], templates: Optional[Mapping[str, Any]] = None) -> Mapping[str, Any]:
-        """Resolve role fields against the task's pinned fleet, even before its first delegation."""
-        if templates is not None:
-            return templates
+    def task_fleet(self, task: Optional[str]) -> Any:
+        """Use the same pinned roles and forms as the scheduler, including before the first delegation."""
         snapshot = self.task_fleet_snapshot(task) if task else None
-        return (snapshot[0] if snapshot else self.fleet()).templates()
+        return snapshot[0] if snapshot else self.fleet()
+
+    def task_templates(self, task: Optional[str], templates: Optional[Mapping[str, Any]] = None) -> Mapping[str, Any]:
+        return templates if templates is not None else self.task_fleet(task).templates()
 
     def form_defaults(self) -> Dict[str, Any]:
         return project_form_defaults(self.root, self.project_id)

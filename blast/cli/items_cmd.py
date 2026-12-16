@@ -210,8 +210,8 @@ def cmd_add(args, eng):
     t = eng.get_blackboard_state()["tasks"][tid]
     key = args.key or _derive_key(title, items_of(t["entries"]))
     item = _add_item_dict(args, eng, key, prompt, after=_split_ids(args.after), under=_entry_id(tid, args.under), tid=tid)
-    roles = _roles(eng)
-    _check_available([item], roles, eng)
+    roles = _roles(eng, tid)
+    _check_available([item], roles, eng, tid)
     added = eng.add_items(tid, [item], roles=roles, author=_author(args, "human"))
     if not added:
         _emit(args, {"id": None, "task": tid, "added": []},

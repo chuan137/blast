@@ -51,7 +51,7 @@ def hook_stop(role: str, stdin=None, env=None) -> Optional[str]:
                 t = eng.get_blackboard_state(task)
             except KeyError:
                 return None
-            fleet = eng.fleet()
+            fleet = eng.task_fleet(task)
             owed = item_owed(t, task, item, roles=fleet.role_traits(), templates=fleet.templates())
         if not owed:
             return None
