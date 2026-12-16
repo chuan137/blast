@@ -1,10 +1,13 @@
-"""The stdio MCP of a Codex run without a shell (the reviewer, a director, a comment turn). Only
-repository text and the operations the run's policy names cross this interface."""
+"""The stdio MCP tools of a run without a shell (``tool_surface="mcp"``), started by its runtime for
+that run only. Only repository text and the operations the run's policy names cross this interface.
+The server runs outside any sandbox of the model, so it checks every path and argument itself and
+never uses a shell."""
 from __future__ import annotations
 
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from contextlib import redirect_stderr, redirect_stdout
@@ -12,6 +15,11 @@ from itertools import islice
 from pathlib import Path
 
 LIMIT = 64 * 1024
+MATCHES = 200           # search results of one call
+FILES = 1000            # glob results of one call
+MATCH_WIDTH = 500       # characters of one matching line
+# Not walked by search and glob (``read`` still reaches them).
+SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".worktrees"}
 # No file-backed flags and no overrides of the run identity.
 FLAGS = {"--form", "--summary", "--point", "--field", "--blocked", "--verified",
          "--scope", "--reason", "--cards", "--json"}
@@ -39,6 +47,12 @@ def tools(policy: dict) -> list:
         out.append(_tool("read", "Read numbered repository lines or list a directory. start is one-based.",
                          {"path": {"type": "string"}, "start": {"type": "integer", "minimum": 1},
                           "count": {"type": "integer", "minimum": 1}}, "path"))
+        skipped = ", ".join(sorted(SKIP_DIRS))
+        out.append(_tool("search", "Search repository files with a Python regular expression, line by line. "
+                         f"glob limits the paths, e.g. src/**/*.py. Does not walk {skipped}.",
+                         {"pattern": {"type": "string"}, "glob": {"type": "string"}}, "pattern"))
+        out.append(_tool("glob", "List repository files matching a path glob (*, ?, [..], **). "
+                         f"Does not walk {skipped}.", {"pattern": {"type": "string"}}, "pattern"))
     if ops:
         example = (' Example: {"args":["report","--form","-"],"stdin":"..."} with the full report form in stdin.'
                    if "report" in ops else "")
@@ -47,15 +61,22 @@ def tools(policy: dict) -> list:
     if "query" in policy.get("memory_ops", ()):
         out.append(_tool("mem", "Run blast mem query on long-term memory.", {"query": {"type": "string"}}, "query"))
     if policy.get("code_tool"):
-        out.append(_tool("code", 'Run blast code, read-only git. Example: {"args":["log","--oneline","-n5"]}.',
+        out.append(_tool("git", "Read-only git: log, show, blame, diff, grep. "
+                         'Example: {"args":["log","--oneline","-n5"]}.',
                          {"args": strings}, "args"))
     return out
 
 
-def read(root: Path, path: str, start: int = 1, count: int = 300) -> str:
+def _inside(root: Path, path: str) -> Path:
+    """``path`` with every link resolved; refused when it leaves the repository."""
     target = (root / path).resolve()
     if not target.is_relative_to(root):
         raise ValueError("outside repository")
+    return target
+
+
+def read(root: Path, path: str, start: int = 1, count: int = 300) -> str:
+    target = _inside(root, path)
     if type(start) is not int or type(count) is not int or min(start, count) < 1:
         raise ValueError("start and count must be positive integers")
     end = start - 1 + min(count, 1000)
@@ -71,6 +92,69 @@ def read(root: Path, path: str, start: int = 1, count: int = 300) -> str:
             if text.tell() > LIMIT:
                 break
         return text.getvalue()
+
+
+def _glob_regex(pattern: str) -> re.Pattern:
+    """``*`` and ``?`` stay within one path part; ``**`` spans parts."""
+    out = []
+    for token in re.split(r"(\*\*/|\*\*|\*|\?|\[[^\]/]+\])", pattern):
+        if token in ("**/", "**", "*", "?"):
+            out.append({"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}[token])
+        elif len(token) > 2 and token[0] == "[" and token[-1] == "]":
+            body = token[1:-1].replace("\\", "\\\\")
+            out.append("[" + ("^" + body[1:] if body[0] == "!" else body) + "]")
+        else:
+            out.append(re.escape(token))
+    return re.compile("".join(out))
+
+
+def _files(root: Path, pattern: str):
+    """``(relative path, resolved file)`` of the regular files matching ``pattern``, in order. A
+    link that leaves the repository is left out."""
+    if not isinstance(pattern, str) or not pattern:
+        raise ValueError("glob must be text")
+    wanted = _glob_regex(pattern)
+    for directory, dirs, names in os.walk(root):  # does not follow linked directories
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in sorted(names):
+            path = Path(directory) / name
+            relative = path.relative_to(root).as_posix()
+            if not wanted.fullmatch(relative):
+                continue
+            target = path.resolve()
+            if target.is_relative_to(root) and target.is_file():
+                yield relative, target
+
+
+def glob(root: Path, pattern: str) -> str:
+    found = [relative for relative, _ in islice(_files(root, pattern), FILES + 1)]
+    if len(found) > FILES:
+        found[FILES:] = ["[more files: narrow the pattern]"]
+    return "\n".join(found)
+
+
+def search(root: Path, pattern: str, glob: str = "**") -> str:
+    if not isinstance(pattern, str) or not pattern:
+        raise ValueError("pattern must be text")
+    wanted = re.compile(pattern)
+    out, size = [], 0
+    for relative, target in _files(root, glob):
+        try:
+            with target.open(errors="replace") as stream:
+                if "\0" in stream.read(4096):  # binary
+                    continue
+                stream.seek(0)
+                for n, line in enumerate(stream, 1):
+                    line = line.rstrip("\n")
+                    if not wanted.search(line):
+                        continue
+                    out.append(f"{relative}:{n}: {line[:MATCH_WIDTH]}")
+                    size += len(out[-1]) + 1
+                    if len(out) >= MATCHES or size >= LIMIT - 1024:
+                        return "\n".join([*out, "[more matches: narrow the pattern or glob]"])
+        except OSError:
+            continue
+    return "\n".join(out)
 
 
 def board(ops: list, args: list[str], stdin: str = "") -> str:
@@ -95,12 +179,18 @@ def mem(query: str) -> str:
     return _cli(["mem", "query", "--", query], "")
 
 
-def code(root: Path, args: list[str]) -> str:
-    from blast.cli import code as git
+def git(root: Path, args: list[str]) -> str:
+    """``blast code``: its allow list of subcommands and options, without a shell."""
+    from blast.cli import code
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
-        raise ValueError("unsupported code arguments")
-    done = subprocess.run(git.git_argv(args), cwd=root, env=git.git_env(), stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, errors="replace")
+        raise ValueError("unsupported git arguments")
+    argv = code.git_argv(args)
+    if args[0] == "diff":  # git compares plain files, unasked, when a path is outside the repository
+        for i, arg in enumerate(args[1:], 1):
+            if not arg.startswith("-") or "--" in args[1:i]:
+                _inside(root, arg)
+    done = subprocess.run(argv, cwd=root, env=code.git_env(), stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, errors="replace", timeout=60)
     if done.returncode > 1:  # 1 is "differs" or "no match"
         raise ValueError(done.stderr)
     return done.stdout + done.stderr
@@ -140,14 +230,12 @@ def dispatch(root: Path, policy: dict, method: str, params: dict) -> dict:
         name, arguments = params["name"], params["arguments"]
         if name not in {t["name"] for t in tools(policy)}:
             raise ValueError("unknown tool")
-        if name == "read":
-            result = read(root, **arguments)
-        elif name == "board":
+        if name == "board":
             result = board(policy["board_ops"], **arguments)
         elif name == "mem":
             result = mem(**arguments)
-        else:
-            result = code(root, **arguments)
+        else:  # the repository tools
+            result = {"read": read, "search": search, "glob": glob, "git": git}[name](root, **arguments)
         error = False
     except Exception as exc:
         result, error = str(exc), True

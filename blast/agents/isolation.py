@@ -318,7 +318,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
     canary = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
     port = auth.server_address[1]
 
-    # Start Python directly for the probe and reviewer MCP. Codex may use its bundled helpers.
+    # Start Python directly for the probe and the scoped MCP server. Codex may use its bundled helpers.
     helpers = [Path(codex).with_name(n) for n in ("codex-code-mode-host", "codex-exec-server")]
     res = RunResources(
         cwd=cwd, git_dirs=tuple(repo[1:]), home=home, scratch=scratch, system_reads=SYSTEM_READS,

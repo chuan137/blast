@@ -93,14 +93,26 @@ A comment turn always gets the comment policy, even when resuming a writer's ses
 | Workspace writer | show, context, ref, refs, diff, ls | report, ask, yield, test run |
 | Director | show, context, ref, refs, diff, ls | report, ask, yield, commit, merge |
 
-A Codex run without a general shell works through the scoped tools of
-[reviewer_mcp.py](../../blast/agents/reviewer_mcp.py), which carry a narrower list:
+`effective()` sets `tool_surface=mcp` on every run without a general shell, decided after
+the role's own lists. Only the Codex adapter acts on it so far: it starts the scoped tools of
+[tools_mcp.py](../../blast/agents/tools_mcp.py), one process per run. For a Claude or Copilot
+run the value records the intent only, and their enforcement is as listed below.
+
+| Scoped tool | Policy field | Limit |
+| --- | --- | --- |
+| `read`, `search`, `glob` | `workspace_read` | paths resolve inside the repository, links included; `search` is a Python regex with result and size caps |
+| `git` | `code_tool` | the `blast code` allow list (`log`, `show`, `blame`, `diff`, `grep`); `diff` paths stay inside the repository |
+| `board` | `board_ops` | listed verbs and arguments; no `@file` |
+| `mem` | `memory_ops` | `mem query` |
+
+`search` and `glob` do not walk `.git`, `.venv`, `.worktrees`, `node_modules` or
+`__pycache__`. Codex's tools carry a narrower board list:
 
 | Codex turn without a shell | Board commands | Memory, git |
 | --- | --- | --- |
 | Reviewer (comment turns too, without report) | context, refs, ref, diff, report | none |
 | Comment turn of another role | show, context, ref, refs, diff, ls | mem query |
-| Director | report, ask, yield and the six reads; no commit or merge | mem query, blast code |
+| Director | report, ask, yield and the six reads; no commit or merge | mem query, git |
 
 Roles other than the reviewer can use `mem query`. The CLI checks `bb` and `mem`
 operations, reads included, against the active run's snapshot when `BLAST_RUN_ID` is
@@ -144,7 +156,9 @@ lists through.
 Before any of this, `effective()` splits each list entry as Claude does, at commas and
 spaces outside parentheses. `Skill`, `Skill()`, `Skill(*)` and `Skill(:*)` are then
 removed from the allowed rules; a qualified rule such as `Skill(name)` stays. A run whose
-entry is unbalanced, or reads two ways, does not start.
+entry is unbalanced, or reads two ways, does not start. Neither does a run with a rule that
+is not `Tool`, `Tool(argument)` or `mcp__server__tool`, or that holds a quote or a control
+character.
 
 A role's own `tools`/`allowed` lists apply to Claude's normal turns only. `effective()`
 resolves them, and the command and the snapshot (`claude_tools`, `claude_allowed`) read

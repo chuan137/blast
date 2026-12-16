@@ -6,7 +6,7 @@ import pytest
 
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
-from blast.agents import isolation, reviewer_mcp
+from blast.agents import isolation, tools_mcp
 from blast.agents.roles import _claude_tools, spec_from_role
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
@@ -121,8 +121,8 @@ def test_tools_follow_the_policy(tmp_path):
     assert granted(policy) == {"board_ops": list(policy.board_ops), "workspace_read": True,
                                "memory_ops": [], "code_tool": False}
     narrowed = replace(policy, board_ops=("refs",), workspace_read=False)
-    assert [t["name"] for t in reviewer_mcp.tools(granted(narrowed))] == ["board"]
-    assert reviewer_mcp.tools({"board_ops": [], "workspace_read": False}) == []
+    assert [t["name"] for t in tools_mcp.tools(granted(narrowed))] == ["board"]
+    assert tools_mcp.tools({"board_ops": [], "workspace_read": False}) == []
     assert "features.shell_tool=false" not in command(replace(policy, general_shell=True))
     assert "Edit" not in _claude_tools(policy)[1]
     assert "Edit" in _claude_tools(replace(policy, workspace_write=True))[1]
@@ -169,17 +169,17 @@ def test_codex_planner_tools_carry_its_board_verbs_but_no_git_writes(tmp_path, m
     assert not {"commit", "merge"} & set(planner.board_ops)
     granted = {"board_ops": planner.board_ops, "workspace_read": True,
                "memory_ops": planner.memory_ops, "code_tool": planner.code_tool}
-    assert [t["name"] for t in reviewer_mcp.tools(granted)] == ["read", "board", "mem", "code"]
-    monkeypatch.setattr(reviewer_mcp, "_cli", lambda argv, stdin: " ".join(argv))
-    assert reviewer_mcp.board(planner.board_ops, ["report", "--items", "-"]) == "bb report --items -"
+    assert [t["name"] for t in tools_mcp.tools(granted)] == ["read", "search", "glob", "board", "mem", "git"]
+    monkeypatch.setattr(tools_mcp, "_cli", lambda argv, stdin: " ".join(argv))
+    assert tools_mcp.board(planner.board_ops, ["report", "--items", "-"]) == "bb report --items -"
     for args in (["report", "--items", "/etc/passwd"], ["report", "--flow"], ["report", "--item", "x"]):
         with pytest.raises(ValueError):
-            reviewer_mcp.board(planner.board_ops, args)
+            tools_mcp.board(planner.board_ops, args)
     reviewer = effective(REVIEWER, runtime="codex").board_ops
     with pytest.raises(ValueError, match="unsupported board argument"):
-        reviewer_mcp.board(reviewer, ["report", "--items", "-"])
+        tools_mcp.board(reviewer, ["report", "--items", "-"])
     with pytest.raises(ValueError, match="not allowed"):
-        reviewer_mcp.code(tmp_path, ["log", "--output=x"])
+        tools_mcp.git(tmp_path, ["log", "--output=x"])
 
 
 @pytest.mark.parametrize("tools, allowed, shell, write", [
@@ -268,13 +268,17 @@ def test_the_recorded_claude_lists_are_the_ones_launched(tmp_path, tools, allowe
     ("Read, Skill(*),Skill()", ["Read"]),
     ("Bash(blast bb show:*),Skill", ["Bash(blast bb show:*)"]),
     ("Skill(note),Bash(git log *)", ["Skill(note)", "Bash(git log *)"]),
-    ('Bash(python -c "print(1)")', ['Bash(python -c "print(1)")']),
     ("Bash(echo a, Skill)", ["Bash(echo a, Skill)"]),
 ])
 def test_combined_claude_rules_never_carry_a_bare_skill(entry, kept):
     policy = effective(replace(REVIEWER, tools=("Read,Skill,Bash",), allowed=(entry,)))
     assert list(policy.claude_allowed) == kept
     assert list(policy.claude_tools) == ["Read", "Skill", "Bash"]
+
+
+def test_a_quoted_claude_rule_is_refused():
+    with pytest.raises(ValueError, match="is not a Claude tool rule"):
+        effective(replace(REVIEWER, allowed=('Bash(python -c "print(1)")',)))
 
 
 @pytest.mark.parametrize("entry", ["Bash(echo (a), Skill)", "Bash(a) b), Skill", "Bash(echo, Skill"])

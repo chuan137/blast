@@ -25,6 +25,8 @@ GATEWAY_NETWORK = ("model", "board")
 CLAUDE_READ_TOOLS = ("Read", "Grep", "Glob")
 CLAUDE_WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 CLAUDE_BLAST_RULES = ("Bash(blast bb ", "Bash(blast bb:", "Bash(blast mem ", "Bash(blast code:", "Bash(blast code ")
+# One Claude rule: a tool name (``mcp__server__tool`` included), optionally with one ``(argument)``.
+_CLAUDE_RULE = re.compile(r"""[A-Za-z][A-Za-z0-9_-]*(\([^"']*\))?""")
 # Every spelling of a rule for the whole Skill tool.
 _ANY_SKILL = re.compile(r"Skill(\((\*|:\*)?\))?")
 
@@ -114,9 +116,12 @@ def claude_tool_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
 def split_claude_rules(entries: Iterable[str]) -> List[str]:
     """The rules Claude reads from ``entries``: it separates them by commas and spaces outside
     parentheses. An entry that is unbalanced, or that splits differently depending on whether
-    nested parentheses are counted, raises ``ValueError``."""
+    nested parentheses are counted, raises ``ValueError``. So does a rule outside the grammar
+    (``_is_claude_rule``): each rule becomes a command argument, never an option of its own."""
     rules: List[str] = []
     for entry in entries:
+        if not entry.isprintable():  # a newline, tab or other control character
+            raise ValueError(f"Claude tool rule {entry!r} holds a control character")
         readings = []
         for nested in (True, False):
             depth, parts = 0, [""]
@@ -135,8 +140,23 @@ def split_claude_rules(entries: Iterable[str]) -> List[str]:
             readings.append((depth, [p for p in parts if p]))
         if readings[0] != readings[1] or readings[0][0] or entry.count("(") != entry.count(")"):
             raise ValueError(f"cannot tell which Claude tool rules {entry!r} holds; list each rule separately")
+        for rule in readings[0][1]:
+            if not _is_claude_rule(rule):
+                raise ValueError(f"{rule!r} is not a Claude tool rule: write Tool, Tool(argument) or "
+                                 "mcp__server__tool, without quotes")
         rules.extend(readings[0][1])
     return rules
+
+
+def _is_claude_rule(rule: str) -> bool:
+    if not _CLAUDE_RULE.fullmatch(rule):
+        return False
+    depth = 0
+    for i, char in enumerate(rule):
+        depth += (char == "(") - (char == ")")
+        if char == ")" and depth == 0 and i != len(rule) - 1:  # text after the argument
+            return False
+    return True
 
 
 def claude_skill_lists(tools: Iterable[str], allowed: Iterable[str], plugin: bool) -> Tuple[List[str], List[str]]:
@@ -184,7 +204,7 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
         reviewer = role.capabilities == "reviewer"  # its tools carry no memory access
         ops = (tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops) if reviewer else
                tuple(op for op in policy.board_ops if op not in GIT_BOARD_OPS))
-        policy = replace(policy, tool_surface="mcp", board_ops=ops, blast_home=THROUGH_TOOLS,
+        policy = replace(policy, board_ops=ops, blast_home=THROUGH_TOOLS,
                          scratch_write=False, memory_ops=() if reviewer else policy.memory_ops)
     if runtime == "claude":  # other runtimes have no counterpart to these lists
         # A comment turn keeps its own read-only lists.
@@ -192,6 +212,10 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
             policy = _with_claude_overrides(policy, role)
         tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
         policy = replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
+    # Without a general shell, a run's repository and board access is the scoped tools. Decided
+    # after the role's lists, which may add or remove the shell; adapters only translate it.
+    if not policy.general_shell:
+        policy = replace(policy, tool_surface="mcp")
     if isolated:
         policy = replace(policy, isolation="srt", blast_home=ISOLATED, process_exec=LAUNCHER_PROCESSES,
                          network=GATEWAY_NETWORK, credentials="gateway", keychain="deny",

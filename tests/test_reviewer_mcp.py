@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from blast.agents import reviewer_mcp
+from blast.agents import tools_mcp
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.core.fleet import builtin_coding_fleet
@@ -48,12 +48,12 @@ def test_stdio_is_limited_to_repo_reads_and_board(tmp_path):
     requests.extend(dict(id=i, method="tools/call", params={"name": name, "arguments": args})
                     for i, (name, args) in enumerate(calls, 2))
     granted = json.dumps({"board_ops": ["report"], "workspace_read": True})
-    result = subprocess.run([sys.executable, "-I", "-B", reviewer_mcp.__file__, str(root), granted],
+    result = subprocess.run([sys.executable, "-I", "-B", tools_mcp.__file__, str(root), granted],
                             input="".join(json.dumps(r) + "\n" for r in requests),
                             text=True, capture_output=True, check=True, env={"BLAST_RUN_ID": "t1#2"})
     init, listing, read, *denied = [json.loads(s)["result"] for s in result.stdout.splitlines()]
     assert init["protocolVersion"] == "2025-06-18"
-    assert {t["name"] for t in listing["tools"]} == {"read", "board"}
+    assert {t["name"] for t in listing["tools"]} == {"read", "search", "glob", "board"}
     assert read["content"][0]["text"] == "2: b\n"
     assert all(r["isError"] for r in denied) and "private" not in result.stdout
 
@@ -72,9 +72,24 @@ def test_board_report_keeps_gateway_identity_and_literal_input(monkeypatch):
     monkeypatch.setattr(gateway, "call_gateway", send)
     form = "<summary>\n$(echo hello)\n</summary>"
     ops = effective(REVIEWER, runtime="codex").board_ops
-    assert "t1.3" in reviewer_mcp.board(ops, ["report", "--form", "-"], form)
+    assert "t1.3" in tools_mcp.board(ops, ["report", "--form", "-"], form)
     assert sent[0]["document"] == form and sent[0]["run"] == "t1#2"
     comment = effective(REVIEWER, "comment", runtime="codex").board_ops
     with pytest.raises(ValueError, match="unsupported board operation"):
-        reviewer_mcp.board(comment, ["report", "--form", "-"], form)
+        tools_mcp.board(comment, ["report", "--form", "-"], form)
     assert len(sent) == 1
+
+
+def test_git_diff_never_compares_files_outside_the_repository(tmp_path):
+    """Git diffs plain files without ``--no-index`` when a path is outside the work tree."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / "a").write_text("a\n")
+    (tmp_path / "secret").write_text("private\n")
+    (root / "link").symlink_to(tmp_path / "secret")
+    for args in (["diff", "/dev/null", str(tmp_path / "secret")], ["diff", "a", "../secret"],
+                 ["diff", "--", "a", "../secret"], ["diff", "a", "link"]):
+        with pytest.raises(ValueError, match="outside repository"):
+            tools_mcp.git(root, args)
+    assert tools_mcp.git(root, ["diff", "--stat"]) == ""

@@ -305,7 +305,7 @@ class CodexRuntime:
     by absolute path. The permissions of the command come from ``ctx.policy`` alone (``build_command``):
     a run with a shell gets the ``workspace-write`` sandbox with the policy's BLAST_HOME grants as
     extra writable roots (board-write option (c), spike t68.10); a run without one gets ``read-only``,
-    no shell and the scoped MCP tools (reviewer_mcp.py), which write the board from outside the
+    no shell and the scoped MCP tools (tools_mcp.py), which write the board from outside the
     sandbox. ``CODEX_HOME`` is ``<run dir>/codex_home`` with the generated rules and a symlink to the
     user's ``auth.json``; the same dir on resume, since Codex keeps its sessions there. An isolated
     run (agents/isolation.py) gets the rules only: no login link, and the model is reached through the
@@ -459,18 +459,21 @@ class CodexRuntime:
             # Codex asks approval for a writing MCP tool, which approval_policy=never refuses
             # outside danger-full-access. The server offers only what the policy names.
             server = {"command": sys.executable, "required": True, "default_tools_approval_mode": "approve",
-                      "args": ["-I", "-B", str(Path(__file__).resolve().with_name("reviewer_mcp.py")),
+                      "args": ["-I", "-B", str(Path(__file__).resolve().with_name("tools_mcp.py")),
                                str(ctx.cwd), granted],
                       "env_vars": ["BLAST_HOME", "BLAST_PROJECT", "BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM",
                                    "BLAST_RUN_ID", "BLAST_TURN", "BLAST_GATEWAY_SOCKET", "BLAST_GATEWAY_TOKEN"]}
             common += ["-c", f"mcp_servers.blast={_toml(server)}"]
-            system += ("\nUse the blast MCP tools only. Read repository paths with read(path). "
-                       "For blast bb calls use board(args, stdin), omitting blast bb from the argument array. "
+            system += "\nUse the blast MCP tools only. "
+            if policy.workspace_read:
+                system += ("Read repository paths with read(path), search(pattern, glob) "
+                           "and glob(pattern). ")
+            system += ("For blast bb calls use board(args, stdin), omitting blast bb from the argument array. "
                        "Pass form documents as stdin with --form -.")
             if policy.memory_ops:
                 system += " For blast mem query use mem(query)."
             if policy.code_tool:
-                system += " For blast code use code(args)."
+                system += " For blast code use git(args)."
         # read-only leaves nothing writable, the run dir and its CODEX_HOME included
         mode = "workspace-write" if policy.scratch_write or policy.workspace_write else "read-only"
         if ctx.resume:
