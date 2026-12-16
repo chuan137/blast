@@ -128,4 +128,77 @@ def test_attached_header_is_shown_once_even_when_the_report_is_in_materials(engi
     out = preview_context(Path(engine.root), TEST_PROJECT, "t1", work, state=state)
     assert out.count("Policy — Check TTL.") == 1
     assert "Private evidence" not in out
-    assert "Review design" in out
+    assert "Review design" not in out
+
+
+def test_worker_index_keeps_decisions_and_explicit_refs_once(engine, history):
+    from blast.agents.prompting import worker_prompt
+
+    history.item = "map"
+    history.board_state["entries"].extend([
+        dict(id="t1.4", action="REPORT", kind="msg", item="a", summary=summary_of("Latest finding")),
+        dict(id="t1.5", action="HUMAN_REPLY", kind="msg", item="a", author="human",
+             summary=summary_of("Keep isolation"), prompt="Never downgrade"),
+    ])
+    history.work = {
+        "item": "map", "input_prompt": "Map permissions",
+        "task": {"title": "Sandbox", "goal": "Later implementation", "constraints": ["Offline"]},
+        "items": [{"key": "a", "role": "planner", "state": "done", "title": "Plan the task",
+                   "result": "Latest finding"}],
+        "refs": [{"type": "file", "value": "refs/t1/current.md", "relation": "baseline"}],
+        "transfer": {"owner": "explorer"},
+    }
+    out = worker_prompt(history)
+    assert "Sandbox" in out and out.count("Offline") == 1
+    assert "Later implementation" not in out and "<materials" not in out
+    assert "During run" not in out and "Plan the task" not in out
+    assert out.count("Latest finding") == 1 and "t1.4" in out
+    assert "Keep isolation" in out and "Never downgrade" in out
+    assert out.count("refs/t1/current.md") == out.count("Current material") == 1
+    assert "baseline" in out and "Private body" not in out
+    assert out.index("current.md") < out.index("old.txt")
+
+
+def test_worker_limits_shared_headers_without_truncating_explicit_refs(engine, history):
+    from blast.agents.prompting import worker_prompt
+
+    for i in range(50):
+        (engine.refs_dir("t1") / f"a{i}.txt").write_text("x" * 120)
+    history.work = {"input_prompt": "Inspect", "refs": [{"type": "file", "value": "refs/t1/old.txt"}]}
+    out = worker_prompt(history)
+    assert "Historic material" in out and "more: blast bb refs" in out
+    assert "Current material" not in out
+
+
+def test_worker_hides_scheduling_and_report_copies_but_keeps_decision(engine, history):
+    from blast.agents.prompting import worker_prompt
+    from blast.core.ref_header import document
+
+    history.item = "core"
+    history.board_state["entries"].extend([
+        dict(id="t1.4", kind="msg", action="ITEM", key="planner@2", role="planner",
+             input_prompt="Re-plan the task"),
+        dict(id="t1.5", kind="msg", action="REPORT", item="planner@2",
+             summary={"title": "Schedule work", "points": ["First step", "决策：Keep isolation"]}),
+        dict(id="t1.6", kind="msg", action="ITEM", key="unify", role=None, input_prompt="Review group unify"),
+        dict(id="t1.7", kind="msg", action="ITEM", key="unify/review", role="reviewer",
+             input_prompt="Review core"),
+    ])
+    history.work = {"item": "core", "input_prompt": "Implement", "items": [
+        dict(key="planner@2", role="planner", state="done", title="Re-plan the task", result="Schedule work"),
+        dict(key="unify", role=None, state="waiting", title="Review group unify"),
+        dict(key="unify/review", role="reviewer", state="staged", title="Review core"),
+    ]}
+    root = engine.refs_dir("t1")
+    (root / "planner@2.report.md").write_text(document("REPORT t1.5", "Schedule work", "Body"))
+    (root / "a.report.md").write_text(document("REPORT t1.2", "During run", "Body"))
+    (root / "custom.report.md").write_text("Independent report")
+    out = worker_prompt(history)
+    assert "t1.5 决策：Keep isolation" in out and "unify/review reviewer staged" in out
+    assert "Independent report" in out and out.count("During run") == 1
+    for noise in ("planner@2", "Schedule work", "First step", "Review group unify", "a.report.md"):
+        assert noise not in out
+    history.work["refs"] = [{"type": "file", "value": "refs/t1/a.report.md"}]
+    assert worker_prompt(history).count("refs/t1/a.report.md") == 1
+    full = format_context(task_context(engine, "t1", state=history.board_state))
+    assert "First step" in full and "planner@2.report.md" in full

@@ -1,13 +1,16 @@
 """One task's published cards and material headers, shared by prompts and the CLI."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from shlex import quote
 
 from ..core.blackboard import entry_text
-from ..core.items import fold, folded, stored_state
+from ..core.common import summary_points, summary_title
+from ..core.items import directors_of, fold, folded, is_director_item, stored_state
 from ..core.projects import load_project
 from ..core.runs import pair_runs
+from .manifest import file_stem
 from .ref_index import ref_rows, task_files
 
 
@@ -99,6 +102,73 @@ def _baseline(entries, session):
     return None
 
 
+def _worker_index(ctx, work, data):
+    """Use the scheduler's current item summaries, keeping decisions and replies verbatim."""
+    lines = []
+    items = {it["key"]: it for it in work.get("items") or ()}
+    cards = data["cards"]
+    visible = {c["id"] for c in cards}
+    changed = {c["item"] for c in cards}
+    entries = ctx.board_state["entries"]
+    roles = directors_of(ctx.board_state)
+    directors = {e["key"] for e in entries if e.get("action") == "ITEM" and is_director_item(e, roles)}
+    reports = {}
+    generated = {}
+    for entry in entries:
+        if entry.get("action") != "REPORT" or not entry.get("item"):
+            continue
+        key, rid = entry["item"], entry["id"]
+        reports[key] = rid
+        generated[f"refs/{ctx.task}/{file_stem(key)}.report.md"] = f"REPORT {rid}"
+        if key in directors and rid in visible:
+            # Scheduling summaries are redundant. Keep explicit decisions with their source.
+            summary = entry.get("summary")
+            for point in (summary_title(summary), *summary_points(summary)):
+                if re.match(r"^\s*(?:决策|裁决|决定|decision|ruling)\s*[:：]", point, re.I):
+                    lines.append(f"- {rid} {point}")
+    for key, it in items.items():
+        if not it["role"] or (key in directors and it["state"] != "blocked"):
+            continue
+        if key == ctx.item or it["role"] == "human" or key not in changed:
+            continue
+        rid = reports.get(key) if it["state"] == "done" else None
+        if rid and rid not in visible:
+            continue
+        source = f" {rid}" if rid else ""
+        lines.append(f"- {key} {it['role']} {it['state']}{source}: {it.get('result') or it['title']}")
+    for card in cards:
+        if (card["item"] in items and card["role"] != "human"
+                and card["action"] in ("ITEM", "REPORT")):
+            continue
+        lines.append(f"- {card['id']} {card['action']} {card['item'] or ''}: {card['text']}")
+
+    headers = {row["path"]: row["summary"] for row in data["refs"]}
+    refs = []
+    disclosed = {r.get("ref") for r in ctx.disclosed}
+    for path, label in work.get("worker_refs", ()):
+        if path in disclosed:
+            continue
+        summary = headers.pop(path, "")
+        refs.append(f"- {label}" + (f" — {summary}" if summary else ""))
+    # Manifest copies repeat the board report. Explicit attachments above still win.
+    for path, label in generated.items():
+        if path in headers and headers[path].split(" — ", 1)[0] == label:
+            del headers[path]
+    if refs or headers:
+        lines.append("Refs:")
+        lines.extend(refs)
+        # Keep explicit refs and upstream materials outside the shared file budget.
+        remaining = 4000
+        for index, (path, summary) in enumerate(headers.items()):
+            line = f"- {path} — {summary}"
+            remaining -= len(line) + 1
+            if remaining < 0:
+                lines.append(f"… {len(headers) - index} more: blast bb refs")
+                break
+            lines.append(line)
+    return lines
+
+
 def context_lines(ctx, work):
     """Additional context after the manifest and targeted handoff blocks have been assembled."""
     state = ctx.board_state
@@ -117,5 +187,7 @@ def context_lines(ctx, work):
     data = task_context(project, ctx.task, state=state, current=ctx.item, cards_only=project is None,
                         since_seq=_baseline(state["entries"], ctx.session_id) if ctx.resume and not ctx.rebuild else None,
                         exclude_ids=covered, exclude_refs=(r.get("ref") for r in ctx.disclosed))
+    if work.get("worker_view"):
+        return _worker_index(ctx, work, data)
     # Directors already have a dedicated task declaration.
     return format_context(data, include_goal=not work.get("why") and not ctx.resume).splitlines()

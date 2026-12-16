@@ -299,8 +299,7 @@ def test_continuation_prompts(e, resume, reported, handoff):
     assert ("<handoff_return>" in out) == handoff
     assert ("Measure it." in out) == (not resume) and ('"choices"' in out) == (not resume)
     assert ("Your yield (t1.9) is done." in out) == resume
-    # worker_prompt never injects task_context; resumed continuations omit input_prompt and closing tails
-    assert "Pick a cache" not in out
+    assert ("Pick a cache" in out) == (not resume)
     assert ("<input_prompt>" in out) == (not resume)
     if resume:
         assert "Finish with" not in out and "supersedes" not in out
@@ -377,7 +376,7 @@ def test_only_a_fresh_run_is_told_what_the_item_reported_before(resume):
 
 
 @pytest.mark.parametrize("resume", [False, True])
-def test_worker_prompt_includes_goal_without_full_task_context_or_report_bash_template(e, resume):
+def test_worker_prompt_keeps_task_title_and_constraints_only_on_fresh_runs(e, resume):
     from pathlib import Path
 
     from blast.agents.prompting import worker_prompt
@@ -390,8 +389,9 @@ def test_worker_prompt_includes_goal_without_full_task_context_or_report_bash_te
                      work=work, session_id="sid", resume=resume, item="scan")
     out = worker_prompt(ctx)
     assert "<task_context" not in out
-    assert "Goal: Task level goal" in out
-    assert "Secret Task Title" not in out and "Global cap" not in out
+    assert "Task level goal" not in out and "Inspect blast/" in out
+    assert ("Secret Task Title" in out) == (not resume)
+    assert out.count("Global cap") == int(not resume)
     assert "<input_prompt>" in out and "<output_form>" in out
     assert "blast bb report" not in out and "```bash" not in out
 

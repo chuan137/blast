@@ -377,8 +377,15 @@ def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[s
     inputs = thaw(work.get("input_form")) or {}
     values = inputs.get("values", {})
     descriptions = work.get("field_descriptions")
+    if work.get("worker_view"):
+        # Simple scalar fields already show their type, requiredness and locked value.
+        descriptions = dict(descriptions or {})
+        for field in [*inputs.get("fields", ()), *(work.get("output_form") or {}).get("fields", ())]:
+            if (field.get("type") in ("text", "number", "boolean") and field.get("description")
+                    and not field.get("multi") and not field.get("options") and (field.get("locked") or field.get("default") is None)):
+                descriptions[field["name"]] = f"含义：{field['description']}"
     locked = form_input_lines([{**f, "value": values.get(f["name"])} for f in inputs.get("fields", ())], descriptions)
-    refs = ref_lines(work.get("refs"))
+    refs = [] if "worker_refs" in work else ref_lines(work.get("refs"))
     # The run-specific output selection excludes disabled delegates.
     fields = [f for f in (work.get("output_form") or {}).get("fields", ())
               if f.get("type") != "role" or values.get(f["name"])]
@@ -481,9 +488,9 @@ def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str
     focus = []
     if transfer and not over:
         goal = (work.get("task") or {}).get("goal")
-        if goal and not (ctx.board_state or {}).get("goal"):
+        if goal and not work.get("worker_view") and not (ctx.board_state or {}).get("goal"):
             focus.append(f"Goal: {goal}")
-        if transfer.get("owner"):
+        if transfer.get("owner") and (not work.get("worker_view") or transfer["owner"] != ctx.role):
             focus.append(f"Current owner: {transfer['owner']}")
         if work.get("delegated"):
             focus.append(f"Delegated by {work['delegated']}.")
@@ -517,7 +524,7 @@ def worker_prompt(ctx: RunContext) -> str:
     session gets what is new, in causal order (handoff, yield return, person reply), then the materials."""
     ctx.disclosed.clear()
     # ``materials`` are a director's decision reports: a worker lists what it waits for.
-    work = {**(ctx.work or {}), "materials": []}
+    work = {**(ctx.work or {}), "materials": [], "worker_view": True}
     yielded = thaw(work.get("yielded"))
     handoff = (handoff_lines(work.get("handoff"), work.get("delegated"))
                if work.get("handoff") is not None else None)
@@ -532,18 +539,25 @@ def worker_prompt(ctx: RunContext) -> str:
                                          item=ctx.item, role=ctx.role)
                 return "\n\n".join([assignment] + listed + cont)
             return "\n\n".join(cont + listed)
+    if ctx.board_state is not None:
+        work["worker_refs"] = list(dict.fromkeys(
+            (r["value"], ref_text(r)) for r in work.get("refs") or () if r.get("value")))
     inputs, outputs = _form_blocks(work)
     if not work.get("delegated"):
         _returned(ctx, work.get("handoff"))
     _returned(ctx, yielded)
     blocks = inputs + _untrusted(("frozen_files", frozen_lines(work.get("before")) if work.get("before") else []))
+    task = work.get("task") or ctx.board_state or {}
+    if not ctx.resume:
+        title = task.get("title")
+        blocks += _untrusted(("task", [title] if title else []),
+                             ("constraints", list(task.get("constraints") or ())))
     if work.get("reviewed_briefs"):
-        constraints = (work.get("task") or {}).get("constraints") or ()
-        lines = ["Task constraints:", *constraints, "Reviewed work:"]
+        lines = ["Reviewed work:"]
         for brief in work["reviewed_briefs"]:
             lines.extend([f"{brief['key']} ({brief['role']})", brief["input_prompt"]])
         blocks.append(xml_section("reviewed_briefs", lines, untrusted=True))
-    blocks += material_blocks(ctx, work, [] if work.get("after") else ["It waits for no other item."])
+    blocks += material_blocks(ctx, work)
     blocks += outputs + _untrusted(
         # A delegate's fresh run reads what it judges in materials.
         ("handoff_return", handoff if handoff and not work.get("delegated") else []),

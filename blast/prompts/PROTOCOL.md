@@ -14,7 +14,7 @@
 
 ```bash
 blast bb show                           # item, form, upstream reports, task change total
-blast bb context [--cards]              # recover task history and headers, or cards alone
+blast bb context [--cards]              # read the full goal, constraints, history and file summaries (--cards skips files)
 blast bb diff t12.3..t12.9 [--scope ITEM] # index messages and files after the first ID through the second
 blast bb refs                           # list file summaries for this task
 blast bb refs <FILE>                    # read by name, e.g. design.md (relative path if ambiguous)

@@ -155,7 +155,7 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e, 
     p = cmd[2]
     system = flag(cmd, "--append-system-prompt")
     assert p.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer.')
-    assert "<task_context" not in p and "Pick a cache" not in p
+    assert "Pick a cache" in p and "land one" not in p and p.count("16MB") == 1
     assert "<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim\n\n- a verdict per claim\n</input_prompt>" in p
     assert f"- `lru` REPORT {rep} | new | LRU fits: 11.8 MB RSS. | " in p
     assert "`blast bb ref refs/t1/lru.report.md`" in p and "`blast bb ref refs/t1/lru.md`" in p
@@ -164,7 +164,7 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e, 
     assert '<role_instructions role="reviewer">' in system and "blast bb report --blocked" in system
     c = _item_ctx(e, "lru", EXPLORER)
     p = explorer_spec().command(c)[2]
-    assert "Do item `lru`" in p and "Form outputs" in p and "It waits for no other item." in p
+    assert "Do item `lru`" in p and "Form outputs" in p and "It waits for no other item." not in p
 
 
 def test_worker_prompt_pins_retry_guidance_before_reports(e):
