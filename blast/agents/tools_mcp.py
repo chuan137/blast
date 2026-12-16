@@ -27,6 +27,7 @@ FLAGS = {"--form", "--summary", "--point", "--field", "--blocked", "--verified",
 # checks which role may use each.
 WIDE_FLAGS = {"--questions", "--todos", "--output-fields", "--items", "--flow", "--drop", "--retry",
               "--next", "--close", "--learning", "--pin", "--defer", "--answer", "--retest",
+              "--verified", "-m", "--message", "--keep-worktree", "--ltm",
               "--form-json", "--decline", "--ref", "--full", "--all", "--preview", "--tag"}
 REVIEWER_OPS = {"context", "refs", "ref", "diff", "report"}
 INLINE_ONLY = {"--items", "--flow"}  # any other value of these would name a file to read
@@ -40,31 +41,27 @@ def _tool(name: str, description: str, properties: dict, required: str) -> dict:
 
 def tools(policy: dict) -> list:
     """The tools a run's policy (``board_ops``, ``memory_ops``, ``code_tool``, ``workspace_read``) offers."""
+    from blast.core.sandbox import scoped_tools
     ops = policy["board_ops"]
-    out = []
+    defs = {}
     strings = {"type": "array", "items": {"type": "string"}}
-    if policy["workspace_read"]:
-        out.append(_tool("read", "Read numbered repository lines or list a directory. start is one-based.",
+    skipped = ", ".join(sorted(SKIP_DIRS))
+    defs["read"] = _tool("read", "Read numbered repository lines or list a directory. start is one-based.",
                          {"path": {"type": "string"}, "start": {"type": "integer", "minimum": 1},
-                          "count": {"type": "integer", "minimum": 1}}, "path"))
-        skipped = ", ".join(sorted(SKIP_DIRS))
-        out.append(_tool("search", "Search repository files with a Python regular expression, line by line. "
-                         f"glob limits the paths, e.g. src/**/*.py. Does not walk {skipped}.",
-                         {"pattern": {"type": "string"}, "glob": {"type": "string"}}, "pattern"))
-        out.append(_tool("glob", "List repository files matching a path glob (*, ?, [..], **). "
-                         f"Does not walk {skipped}.", {"pattern": {"type": "string"}}, "pattern"))
-    if ops:
-        example = (' Example: {"args":["report","--form","-"],"stdin":"..."} with the full report form in stdin.'
-                   if "report" in ops else "")
-        out.append(_tool("board", f"Run blast bb {', '.join(ops)}.{example}",
-                         {"args": strings, "stdin": {"type": "string"}}, "args"))
-    if "query" in policy.get("memory_ops", ()):
-        out.append(_tool("mem", "Run blast mem query on long-term memory.", {"query": {"type": "string"}}, "query"))
-    if policy.get("code_tool"):
-        out.append(_tool("git", "Read-only git: log, show, blame, diff, grep. "
-                         'Example: {"args":["log","--oneline","-n5"]}.',
-                         {"args": strings}, "args"))
-    return out
+                          "count": {"type": "integer", "minimum": 1}}, "path")
+    defs["search"] = _tool("search", "Search repository files with a Python regular expression, line by line. "
+                           f"glob limits the paths, e.g. src/**/*.py. Does not walk {skipped}.",
+                           {"pattern": {"type": "string"}, "glob": {"type": "string"}}, "pattern")
+    defs["glob"] = _tool("glob", "List repository files matching a path glob (*, ?, [..], **). "
+                         f"Does not walk {skipped}.", {"pattern": {"type": "string"}}, "pattern")
+    example = (' Example: {"args":["report","--form","-"],"stdin":"..."} with the full report form in stdin.'
+               if "report" in ops else "")
+    defs["board"] = _tool("board", f"Run blast bb {', '.join(ops)}.{example}",
+                          {"args": strings, "stdin": {"type": "string"}}, "args")
+    defs["mem"] = _tool("mem", "Run blast mem query on long-term memory.", {"query": {"type": "string"}}, "query")
+    defs["git"] = _tool("git", "Read-only git: log, show, blame, diff, grep. "
+                        'Example: {"args":["log","--oneline","-n5"]}.', {"args": strings}, "args")
+    return [defs[name] for name in scoped_tools(policy)]
 
 
 def _inside(root: Path, path: str) -> Path:
@@ -166,7 +163,7 @@ def board(ops: list, args: list[str], stdin: str = "") -> str:
     for i, arg in enumerate(args):
         if arg.startswith("@") or (arg.startswith("-") and arg != "-" and arg not in flags):
             raise ValueError("unsupported board argument")
-        if arg in INLINE_ONLY:
+        if arg in INLINE_ONLY and args[0] != "ls":  # ``ls --items`` takes no value
             value = args[i + 1] if i + 1 < len(args) else ""
             if value != "-" and not value.lstrip().startswith(("[", "{")):
                 raise ValueError(f"{arg} takes inline JSON or -")

@@ -94,9 +94,20 @@ A comment turn always gets the comment policy, even when resuming a writer's ses
 | Director | show, context, ref, refs, diff, ls | report, ask, yield, commit, merge |
 
 `effective()` sets `tool_surface=mcp` on every run without a general shell, decided after
-the role's own lists. Only the Codex adapter acts on it so far: it starts the scoped tools of
-[tools_mcp.py](../../blast/agents/tools_mcp.py), one process per run. For a Claude or Copilot
-run the value records the intent only, and their enforcement is as listed below.
+the role's own lists. The Claude, Codex and Copilot adapters then start the scoped tools of
+[tools_mcp.py](../../blast/agents/tools_mcp.py), one process per run, and tell the model that
+`blast ...` commands are tool calls:
+
+| Runtime | Server | Shell | Rules |
+| --- | --- | --- | --- |
+| Claude | `--mcp-config` inline, beside `--strict-mcp-config` | `Bash` is not in `--tools` | `mcp__blast__<tool>`, one argument each |
+| Codex | `-c mcp_servers.blast=` | shell features off | the server's tool list |
+| Copilot | `--additional-mcp-config` | `bash` is not in `--available-tools` | `blast(<tool>)` |
+
+A Claude role's own `tools`/`allowed` that leave no shell lose their `Bash` rules to these
+tools, and `board_ops`, `memory_ops` and `code_tool` keep only what a `blast` rule of the lists
+allowed with any arguments: a narrower rule such as `Bash(blast bb report --form:*)` grants
+nothing. A list that grants any other `Bash` command keeps the shell and its rules.
 
 | Scoped tool | Policy field | Limit |
 | --- | --- | --- |
@@ -121,7 +132,7 @@ without snapshots retain their existing command rules. These checks cover CLI op
 only: a run with a shell can change its environment or edit board files directly.
 
 Claude tool defaults derive from the same policy. Explicit Fleet tool overrides still
-replace them on ordinary turns, and the snapshot does not show the override.
+replace them on ordinary turns, and `claude_tools` / `claude_allowed` record the result.
 
 #### Permission mapping
 
@@ -132,15 +143,15 @@ restriction), `cli` (the blast CLI's check) or `none`.
 | Field | `codex-srt` | Codex, no shell | Codex with a shell | Claude | Copilot |
 | --- | --- | --- | --- | --- | --- |
 | `workspace_read` | os: repository, git directories, runtime paths | none | none | none | none |
-| `workspace_write` (false) | os | tool: `read-only` sandbox | tool: repository outside the writable roots | tool without a shell, else none | none |
-| `general_shell` (false) | os: executable allowlist | tool: `shell_tool`, `unified_exec`, sub-agents off | (true) | tool: Bash allow list | none |
+| `workspace_write` (false) | os | tool: `read-only` sandbox | tool: repository outside the writable roots | tool without a shell, else none | tool without a shell, else none |
+| `general_shell` (false) | os: executable allowlist | tool: `shell_tool`, `unified_exec`, sub-agents off | (true) | tool: no Bash | tool: no `bash` |
 | `scratch_write` | os: SRT scratch only | (false) tool: `read-only` sandbox | none | none | none |
-| `git_metadata_write` (false) | os | tool | none | tool without a shell, else none | none |
+| `git_metadata_write` (false) | os | tool | none | tool without a shell, else none | tool without a shell, else none |
 | `blast_home` | os: no access | tool: no writable root | none: the home is a writable root | none | none |
-| `board_ops` | gateway | cli, through the MCP tool list | cli | cli, plus the Bash allow list | cli, plus `--allow-tool` |
+| `board_ops` | gateway | cli, through the MCP tool list | cli | cli, through the MCP tool list or the Bash allow list | cli, through the MCP tool list or `--allow-tool` |
 | `memory_ops` | gateway: none served | cli | cli | cli | cli |
 | `external_refs` | gateway | cli | cli | cli | cli |
-| `code_tool` | os (false) | tool (false), none (true) | tool or none | tool without a shell, else none | none |
+| `code_tool` | os (false) | tool (false), none (true) | tool or none | tool without a shell, else none | tool without a shell, else none |
 | `process_exec` | os | none | none | none | none |
 | `network` | os, through two gateways | none | none | none | none |
 | `credentials` | gateway: run bearer | none | none | none | none |
@@ -164,7 +175,8 @@ A role's own `tools`/`allowed` lists apply to Claude's normal turns only. `effec
 resolves them, and the command and the snapshot (`claude_tools`, `claude_allowed`) read
 the same result. `general_shell`, `workspace_write`, `workspace_read` and `code_tool` then
 describe what the lists grant: any Bash rule other than `blast bb`, `blast mem` or
-`blast code` counts as a general shell. `board_ops` and `memory_ops` do not change.
+`blast code` counts as a general shell. `board_ops` and `memory_ops` change only when no
+shell is left, as above.
 Comment turns ignore these lists.
 
 An isolated start is also refused when `blast_home` carries any read or write grant, or

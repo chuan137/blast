@@ -1,7 +1,8 @@
 """The agent roles: one isolated ``claude -p`` per run.
 
-Every child loads none of the caller's Claude Code setup (``ISOLATION``: no MCP servers,
-user settings, plugins or hooks; its only skills are the role's, ``skills``), gets an explicit tool list, runs with
+Every child loads none of the caller's Claude Code setup (``ISOLATION``: none of their MCP servers,
+user settings, plugins or hooks; its only skills are the role's, ``skills``), gets an explicit tool list (a role
+without a shell has no ``Bash``: the scoped MCP tools of ``tools_mcp.py`` stand for Blast's commands), runs with
 ``--permission-mode dontAsk`` (anything not allowed is denied, never prompted), and
 carries a Stop hook (``python -m blast.agents hook-stop ROLE``) that sends it back once
 if it owes the board a write.
@@ -38,11 +39,11 @@ from ..core.projects import project_env, project_form_defaults
 from ..core.items import TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.runs import RUN_ID_ENV, turn_of
-from ..core.sandbox import SandboxPolicy, claude_skill_lists, claude_tool_lists, effective
+from ..core.sandbox import SandboxPolicy, claude_tool_lists, effective
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
-from .runtimes import ClaudeRuntime, runtime_for
+from .runtimes import CLAUDE, ClaudeRuntime, runtime_for
 from .skills import role_skills
 from .traits import AVAILABLE_ROLES_ENV
 
@@ -148,12 +149,7 @@ def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_
     runner records it and it counts toward the task's ``max_cost_usd``). Claude's cap acts inside the turn
     and no pre-turn check exists to mirror, so a Codex comment turn is bounded by its tools, the sandbox
     and the role's timeout, and its estimated spend shows in the task's cost after it."""
-    policy = ctx.policy
-    if policy is None:  # built outside the runner
-        listed, rules = claude_skill_lists(*claude_tool_lists(SandboxPolicy.comment()), _has_skills(ctx))
-        tools, allowed = ",".join(listed), rules
-    else:
-        tools, allowed = _claude_tools(policy)
+    tools, allowed = _claude_tools(ctx.policy or SandboxPolicy.comment())
     return claude_command(ctx, role=role, prompt=comment_prompt(ctx), system=comment_system(ctx),
                           tools=tools, allowed=allowed, model=model, claude_bin=claude_bin,
                           max_budget_usd=budget)
@@ -278,8 +274,13 @@ def spec_from_role(
     eff_warm_start = role_def.warm_start if warm_start is None else bool(warm_start)
     eff_resume_within = role_def.resume_within if resume_within is ... else resume_within
 
+    def resolve(ctx: RunContext) -> None:
+        # The run's recorded policy; a Claude command built outside the runner resolves the same way.
+        if ctx.policy is None and runtime_for(ctx.model or eff_model) is CLAUDE:
+            ctx.policy = effective(role_def, "comment" if is_comment_turn(ctx) else "normal",
+                                   plugin=_has_skills(ctx))
+
     def tool_lists(ctx: RunContext) -> Tuple[str, List[str]]:
-        # The run's recorded policy; a command built outside the runner resolves the same way.
         return _claude_tools(ctx.policy or effective(role_def, plugin=_has_skills(ctx)))
 
     if role_def.kind == "director":
@@ -291,6 +292,7 @@ def spec_from_role(
             eff_roles = dict(base_roles)
 
         def command(ctx: RunContext) -> List[str]:
+            resolve(ctx)
             if is_comment_turn(ctx):
                 return comment_command(ctx, role=role_def.name, model=ctx.model or eff_model,
                                        claude_bin=claude_bin, budget=comment_budget)
@@ -312,6 +314,7 @@ def spec_from_role(
         )
 
     def worker_cmd(ctx: RunContext) -> List[str]:
+        resolve(ctx)
         if is_comment_turn(ctx):
             return comment_command(ctx, role=role_def.name, model=ctx.model or eff_model,
                                    claude_bin=claude_bin, budget=comment_budget)

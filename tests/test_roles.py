@@ -85,14 +85,15 @@ def test_harness_cli_and_legacy_agent_entry_point(module):
 def test_planner_command_is_isolated_and_read_only():
     cmd = planner_spec().command(ctx())
     assert cmd[:2] == ["claude", "-p"] and all(f in cmd for f in ISOLATION)
-    assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob,Skill" and flag(cmd, "--permission-mode") == "dontAsk"
+    assert flag(cmd, "--tools") == "Read,Grep,Glob,Skill" and flag(cmd, "--permission-mode") == "dontAsk"
     assert "--disable-slash-commands" not in cmd and "--plugin-dir" in cmd
     allowed = cmd[cmd.index("--allowed-tools") + 1: cmd.index("--permission-mode")]
-    assert "Skill" not in allowed and "Bash(blast code:*)" in allowed
-    assert not any(a.startswith(("Bash(git", "Bash(rg")) for a in allowed)
-    assert allowed == PLANNER_ALLOWED and "Bash(blast bb report:*)" in allowed
-    # no blanket `blast bb`: the people commands (add, resolve, approve, ...) are not allowed
-    assert "Bash(blast bb:*)" not in allowed
+    assert "Skill" not in allowed and "mcp__blast__git" in allowed
+    assert not any(a.startswith("Bash") for a in allowed)
+    assert allowed == PLANNER_ALLOWED and "mcp__blast__board" in allowed
+    # the board tool takes only the policy's verbs: no people commands (add, resolve, approve, ...)
+    granted = json.loads(json.loads(flag(cmd, "--mcp-config"))["mcpServers"]["blast"]["args"][-1])
+    assert "report" in granted["board_ops"] and not {"add", "resolve", "approve"} & set(granted["board_ops"])
     assert flag(cmd, "--model") == "opus"
     hook = json.loads(flag(cmd, "--settings"))["hooks"]["Stop"][0]["hooks"][0]["command"]
     assert hook.endswith("-m blast.agents hook-stop planner")

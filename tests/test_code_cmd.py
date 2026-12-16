@@ -97,5 +97,5 @@ def test_repository_external_diff_is_not_run(repo, monkeypatch, capfd):
 
 
 def test_allow_lists_name_blast_code():
-    assert "Bash(blast code:*)" in PLANNER_ALLOWED
+    assert "mcp__blast__git" in PLANNER_ALLOWED
     assert "shell(blast code:*)" in COPILOT.shell_rules(SandboxPolicy.preset("director"))

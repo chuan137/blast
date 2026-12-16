@@ -17,6 +17,7 @@ from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, PLANNER, REVI
 from blast.agents import roles, runner
 from blast.agents.runner import RunContext, _wait
 from blast.agents.runtimes import CLAUDE, CLAUDE_MODELS, ISOLATION, ClaudeRuntime, runtime_for
+from blast.agents.runtimes import scoped_note, scoped_server
 from blast.agents.skills import role_plugin, skill_settings
 from blast.core.fleet import builtin_coding_fleet
 from fakes import reviewer_spec, role_spec
@@ -47,12 +48,18 @@ def _legacy_claude_command(ctx: RunContext, *, role: str, prompt: str, system: s
                            hook: Optional[Dict[str, object]] = None,
                            max_budget_usd: Optional[float] = None) -> List[str]:
     plugin_args, settings, tools = _skill_args(ctx, hook or _legacy_hook_settings(role), tools)
+    scoped = []
+    if ctx.policy is not None and ctx.policy.tool_surface == "mcp":  # added since: the scoped tools
+        server = {"type": "stdio", **scoped_server(ctx, ctx.policy)}
+        scoped = ["--mcp-config", json.dumps({"mcpServers": {"blast": server}})]
+        system += scoped_note(ctx.policy)
     cmd = [
         claude_bin, "-p", prompt,
         "--output-format", "json",
         *LEGACY_ISOLATION,
         *plugin_args,
         "--settings", settings,
+        *scoped,
         "--tools", tools,
         "--allowed-tools", *allowed,
         "--permission-mode", "dontAsk",

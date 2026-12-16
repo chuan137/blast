@@ -36,14 +36,15 @@ def test_a_rule_outside_the_grammar_is_refused_by_effective(entry, field):
 
 @pytest.mark.parametrize("entry, kept", [
     ("mcp__blast__read", ["mcp__blast__read"]),
-    ("Bash(blast bb show:*)", ["Bash(blast bb show:*)"]),
+    ("Bash(blast bb show:*)", []),
     ("Bash(git log *)", ["Bash(git log *)"]),
     ("Skill(note)", ["Skill(note)"]),
     ("Read, Grep", ["Read", "Grep"]),
     ("Edit", ["Edit"]),
 ])
 def test_legal_rules_keep_their_result(entry, kept):
-    assert list(effective(replace(REVIEWER, allowed=(entry,))).claude_allowed) == kept
+    allowed = effective(replace(REVIEWER, allowed=(entry,))).claude_allowed
+    assert [rule for rule in allowed if rule == entry or not rule.startswith("mcp__blast__")] == kept
 
 
 def test_codex_reads_no_claude_rule_list():

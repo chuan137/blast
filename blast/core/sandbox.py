@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, replace
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable, List, Mapping, Optional, Tuple
 
 from .fleet import CAPABILITY_PRESETS, RoleDef
 from .home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
@@ -97,10 +97,43 @@ class SandboxPolicy:
         return data
 
 
+def scoped_tools(granted: Mapping) -> List[str]:
+    """The names of the scoped tools (``agents.tools_mcp``) that ``granted`` (``board_ops``,
+    ``memory_ops``, ``code_tool``, ``workspace_read``) offers."""
+    names = ["read", "search", "glob"] if granted["workspace_read"] else []
+    if granted["board_ops"]:
+        names.append("board")
+    if "query" in granted.get("memory_ops", ()):
+        names.append("mem")
+    if granted.get("code_tool"):
+        names.append("git")
+    return names
+
+
+def scoped_grant(policy: SandboxPolicy) -> dict:
+    """What the scoped tools' server is told of ``policy``."""
+    return {"board_ops": policy.board_ops, "workspace_read": policy.workspace_read,
+            "memory_ops": policy.memory_ops, "code_tool": policy.code_tool}
+
+
+def _claude_mcp_rules(policy: SandboxPolicy) -> List[str]:
+    return [f"mcp__blast__{name}" for name in scoped_tools(scoped_grant(policy))]
+
+
 def claude_tool_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
-    """Claude's ``--tools`` and ``--allowed-tools`` of ``policy``."""
+    """Claude's ``--tools`` and ``--allowed-tools`` of ``policy``: without a general shell there
+    is no ``Bash``, and the scoped MCP tools stand for Blast's commands."""
     if policy.claude_tools is not None and policy.claude_allowed is not None:
         return list(policy.claude_tools), list(policy.claude_allowed)
+    tools, allowed = _claude_command_lists(policy)
+    if policy.general_shell:
+        return tools, allowed
+    tools = tools[1:]
+    return tools, _claude_mcp_rules(policy) + tools
+
+
+def _claude_command_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
+    """The lists that name Blast's commands as Bash rules: what a role's overrides start from."""
     tools = ["Bash", *CLAUDE_READ_TOOLS]
     if policy.workspace_write:
         tools.extend(["Edit", "Write"])
@@ -169,21 +202,55 @@ def claude_skill_lists(tools: Iterable[str], allowed: Iterable[str], plugin: boo
     return tools, [rule for rule in split_claude_rules(allowed) if not _ANY_SKILL.fullmatch(rule)]
 
 
+def _without_shell(policy: SandboxPolicy) -> SandboxPolicy:
+    """``policy``, which has no general shell, with no ``Bash`` in the role's own lists: its Blast
+    rules are replaced by the scoped tools' rules."""
+    tools: List[str] = []
+    for tool in policy.claude_tools:
+        # Claude's default set holds Bash: name the file tools instead.
+        named = ([*CLAUDE_READ_TOOLS, *(("Edit", "Write") if policy.workspace_write else ())]
+                 if tool == "default" else [tool])
+        tools.extend(t for t in named if t.partition("(")[0] != "Bash" and t not in tools)
+    kept = [r for r in policy.claude_allowed
+            if r.partition("(")[0] != "Bash" and not r.startswith("mcp__blast__")]
+    return replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(_claude_mcp_rules(policy) + kept))
+
+
+def _grants(rules: Iterable[str], command: str) -> bool:
+    """Whether a Bash rule of ``rules`` allows ``command`` with any arguments. A narrower rule does not."""
+    for rule in rules:
+        body = rule.partition("(")[2][:-1]
+        for suffix in (":*", " *", "*"):
+            if body.endswith(suffix):
+                body = body[:-len(suffix)]
+                break
+        if command == body or command.startswith(body + " "):
+            return True
+    return False
+
+
 def _with_claude_overrides(policy: SandboxPolicy, role: RoleDef) -> SandboxPolicy:
     """``policy`` with the role's ``tools``/``allowed``, and the shell, file and code fields restated
-    as what those lists grant. ``board_ops``/``memory_ops`` stay: the CLI checks them whatever Claude allows."""
-    preset_tools, preset_allowed = claude_tool_lists(policy)
+    as what those lists grant. With a shell ``board_ops``/``memory_ops`` stay: the CLI checks them
+    whatever Claude allows. Without one the scoped tools follow them, so they keep only what a
+    Blast rule of the lists allows."""
+    preset_tools, preset_allowed = _claude_command_lists(policy)
     tools = tuple(split_claude_rules(preset_tools if role.tools is None else role.tools))
     allowed = tuple(split_claude_rules(preset_allowed if role.allowed is None else role.allowed))
     names = {t.partition("(")[0] for t in tools}
     rules = [r for r in allowed if "default" in names or r.partition("(")[0] in names]
     bash = [r for r in rules if r.partition("(")[0] == "Bash"]
     shell = any(not r.startswith(CLAUDE_BLAST_RULES) for r in bash)
+    code_tool = any(r.startswith(("Bash(blast code:", "Bash(blast code ")) for r in bash)
+    if not shell:
+        policy = replace(policy, board_ops=tuple(op for op in policy.board_ops if _grants(bash, f"blast bb {op}")),
+                         memory_ops=tuple(op for op in policy.memory_ops if _grants(bash, f"blast mem {op}")))
+        code_tool = _grants(bash, "blast code")
     return replace(
         policy, claude_tools=tools, claude_allowed=allowed, general_shell=shell,
         workspace_write=any(r.partition("(")[0] in CLAUDE_WRITE_TOOLS for r in rules),
         workspace_read=shell or "default" in names or bool(names & set(CLAUDE_READ_TOOLS)),
-        code_tool=any(r.startswith(("Bash(blast code:", "Bash(blast code ")) for r in bash))
+        code_tool=code_tool)
 
 
 def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
@@ -206,16 +273,18 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
                tuple(op for op in policy.board_ops if op not in GIT_BOARD_OPS))
         policy = replace(policy, board_ops=ops, blast_home=THROUGH_TOOLS,
                          scratch_write=False, memory_ops=() if reviewer else policy.memory_ops)
-    if runtime == "claude":  # other runtimes have no counterpart to these lists
-        # A comment turn keeps its own read-only lists.
-        if mode == "normal" and (role.tools is not None or role.allowed is not None):
-            policy = _with_claude_overrides(policy, role)
-        tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
-        policy = replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
+    # A comment turn keeps its own read-only lists.
+    if runtime == "claude" and mode == "normal" and (role.tools is not None or role.allowed is not None):
+        policy = _with_claude_overrides(policy, role)
     # Without a general shell, a run's repository and board access is the scoped tools. Decided
     # after the role's lists, which may add or remove the shell; adapters only translate it.
     if not policy.general_shell:
         policy = replace(policy, tool_surface="mcp")
+    if runtime == "claude":  # other runtimes have no counterpart to these lists
+        if policy.claude_tools is not None and not policy.general_shell:
+            policy = _without_shell(policy)
+        tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
+        policy = replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
     if isolated:
         policy = replace(policy, isolation="srt", blast_home=ISOLATED, process_exec=LAUNCHER_PROCESSES,
                          network=GATEWAY_NETWORK, credentials="gateway", keychain="deny",

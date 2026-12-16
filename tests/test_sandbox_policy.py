@@ -42,10 +42,10 @@ def test_policy_matrix(role):
 def test_reviewer_and_custom_claude_overrides():
     reviewer = builtin_coding_fleet().roles["reviewer"]
     _, allowed = _claude_tools(effective(reviewer))
-    assert "Bash(blast bb refs:*)" in allowed and "Bash(blast bb report:*)" in allowed
-    assert "Bash(blast bb:*)" not in allowed and "Bash(blast bb merge:*)" not in allowed
+    assert "mcp__blast__board" in allowed and not any(r.startswith("Bash") for r in allowed)
+    assert "merge" not in effective(reviewer).board_ops
     custom = replace(reviewer, capabilities="director", tools=("Read",), allowed=())
-    assert _claude_tools(effective(custom)) == ("Read", [])
+    assert _claude_tools(effective(custom)) == ("Read", [f"mcp__blast__{n}" for n in ("read", "search", "glob")])
     assert "merge" not in SandboxPolicy.for_role(custom).board_ops
 
 
@@ -103,7 +103,8 @@ def test_enforcement_separates_tool_limits_from_the_os():
     explorer = builtin_coding_fleet().roles["explorer"]
     assert isolation.enforcement(effective(explorer), "claude")["workspace_write"] == "none"  # Bash can write
     assert isolation.enforcement(effective(explorer, runtime="codex"), "codex")["general_shell"] == "none"
-    assert isolation.enforcement(effective(REVIEWER), "copilot")["general_shell"] == "none"
+    assert isolation.enforcement(effective(REVIEWER, runtime="copilot"), "copilot")["general_shell"] == "tool"
+    assert isolation.enforcement(effective(explorer, runtime="copilot"), "copilot")["general_shell"] == "none"
 
 
 def test_tools_follow_the_policy(tmp_path):
@@ -266,14 +267,14 @@ def test_the_recorded_claude_lists_are_the_ones_launched(tmp_path, tools, allowe
     ("Read,Skill", ["Read"]),
     ("Skill Read", ["Read"]),
     ("Read, Skill(*),Skill()", ["Read"]),
-    ("Bash(blast bb show:*),Skill", ["Bash(blast bb show:*)"]),
+    ("Bash(blast bb show:*),Skill", []),
     ("Skill(note),Bash(git log *)", ["Skill(note)", "Bash(git log *)"]),
     ("Bash(echo a, Skill)", ["Bash(echo a, Skill)"]),
 ])
 def test_combined_claude_rules_never_carry_a_bare_skill(entry, kept):
     policy = effective(replace(REVIEWER, tools=("Read,Skill,Bash",), allowed=(entry,)))
-    assert list(policy.claude_allowed) == kept
-    assert list(policy.claude_tools) == ["Read", "Skill", "Bash"]
+    assert [r for r in policy.claude_allowed if not r.startswith("mcp__blast__")] == kept
+    assert list(policy.claude_tools) == ["Read", "Skill", *(["Bash"] if policy.general_shell else [])]
 
 
 def test_a_quoted_claude_rule_is_refused():

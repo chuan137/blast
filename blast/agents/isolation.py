@@ -47,8 +47,8 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
     unless the OS or a gateway can enforce every field; other runs are only described."""
     scoped = policy.tool_surface == "mcp"
     if policy.isolation != "srt":
-        # Copilot ignores the policy; a claimed session is a person's own shell.
-        tool = "tool" if runtime in ("claude", "codex") else "none"
+        # A claimed session is a person's own shell; Copilot with one is held by its tool rules only.
+        tool = "tool" if runtime in ("claude", "codex") or (runtime == "copilot" and scoped) else "none"
         shell_off = tool if not policy.general_shell and (runtime == "claude" or scoped) else "none"
         read_only = tool if not policy.workspace_write and (runtime == "codex" or shell_off == "tool") else "none"
         codex = "tool" if runtime == "codex" else "none"  # Codex's read-only sandbox

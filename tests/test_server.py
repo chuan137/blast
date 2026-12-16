@@ -520,10 +520,11 @@ def test_post_tasks_commit_and_merge_worktree_end_to_end(start_server, tmp_path)
     from blast.agents.roles import PLANNER_ALLOWED
     from blast.core import BlastEngine
     from blast.core.projects import init_project
+    from blast.core.sandbox import SandboxPolicy
     from blast.harness.worktree import ensure_worktree
 
-    assert "Bash(blast bb commit:*)" in PLANNER_ALLOWED
-    assert "Bash(blast bb merge:*)" in PLANNER_ALLOWED
+    assert "mcp__blast__board" in PLANNER_ALLOWED
+    assert {"commit", "merge"} <= set(SandboxPolicy.preset("director").board_ops)
 
     repo = tmp_path / "repo"
     repo.mkdir()
