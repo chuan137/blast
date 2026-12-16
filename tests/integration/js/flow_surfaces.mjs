@@ -28,3 +28,26 @@ if (scenario === 'human') {
 if (scenario === 'group') {
   assert.ok(outputContext(task, 'B', [], {turn: 2}).some(r => r.path?.endsWith('B.turn-2.diff')));
 }
+const row = key => rows.find(r => r.key === key);
+const reviewReports = thread.cards.filter(c => c.itemKey === root + '/review' && c.counted)
+  .map(c => (c.turn?.report || c.e).form);
+if (scenario === 'group') {
+  assert.deepEqual(reviewReports.map(f => f.verdict), ['fail', 'pass']);
+  assert.deepEqual(reviewReports[0].fix_targets, ['B']);
+  for (const key of ['A', 'B']) {
+    assert.equal(row(key).depth, 1);
+    assert.equal(row(key).parent, root);
+  }
+  assert.deepEqual(block.it.thread_git.files.sort(), ['A.py', 'B.py']);
+} else if (scenario === 'human') {
+  for (const key of ['A', 'B']) {
+    assert.equal(row(key).depth, 0);
+    assert.equal(row(key + '/review').parent, key);
+    assert.equal(row(key + '/review').depth, 1);
+    assert.deepEqual(branchThread(task, key).items.map(it => it.key).sort(), [key, key + '/review']);
+    assert.deepEqual(story.byKey[key].it.git.files.map(f => f.path), [key + '.py']);
+    assert.deepEqual(outputContext(task, key, []).filter(r => r.kind === 'diff').map(r => r.item), [key]);
+  }
+} else {
+  assert.deepEqual(reviewReports.map(f => f.verdict), ['pass']);
+}

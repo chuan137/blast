@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from blast.cli.comm import _items_block, _items_json
-from blast.cli.views import _item_hint
+from blast.cli import main
 from blast.core.projects import load_project
 from blast.dashboard import replay_blackboard
 from blast.harness.scheduler import Scheduler
@@ -19,7 +18,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("reuse_coding_fle
 
 
 @pytest.mark.parametrize("case", ["single", "group", "human"])
-def test_flow_surfaces(engine, tmp_path, case):
+def test_flow_surfaces(engine, tmp_path, case, capsys):
     if not shutil.which("node"):
         pytest.skip("Node is required")
     tid = _flow_task(engine)
@@ -51,17 +50,25 @@ def test_flow_surfaces(engine, tmp_path, case):
     if case == "group":
         scheduler = Scheduler(tmp_path).subscribe(load_project(tmp_path, TEST_PROJECT))
         assert scheduler._close_containers(TEST_PROJECT, engine, tid, engine.get_blackboard_state(tid)) == 1
-    state = engine.get_blackboard_state(tid)
     task = next(t for t in replay_blackboard(load_project(tmp_path, TEST_PROJECT))["tasks"] if t["id"] == tid)
-    cli = {i["key"]: i for i in _items_json(state)["items"]}
-    pretty = "\n".join(_items_block(state))
+    capsys.readouterr()
+    assert main(["bb", "show", tid, "--json"], engine=engine) == 0
+    cli = {i["key"]: i for i in json.loads(capsys.readouterr().out)["items"]["items"]}
+    assert main(["bb", "show", tid], engine=engine) == 0
+    pretty = capsys.readouterr().out
     for item in task["items"]:
         assert cli[item["key"]]["state"] == item["state"]
         assert cli[item["key"]].get("review") == item.get("review")
     root = {"single": "A", "group": "g", "human": "B"}[case]
     assert cli[root]["review"]["rounds"] == (1 if case == "single" else 2)
-    assert "↳" in pretty and "round" in pretty
+    for key, row in cli.items():
+        line = next(line for line in pretty.splitlines() if f"[{key}]" in line)
+        if row.get("parent"):
+            assert "↳" in line
+        if row.get("review"):
+            assert f"{row['review']['rounds']} round" in line
+            assert row["review"]["stage"] in line
     if case == "human":
-        assert "--note" in _item_hint(state, "B")
+        assert f"blast bb retry {tid}/B --note" in pretty
     script = Path(__file__).parent / "js" / "flow_surfaces.mjs"
     subprocess.run(["node", str(script), case, root], input=json.dumps(task), text=True, check=True)
