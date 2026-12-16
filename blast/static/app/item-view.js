@@ -20,9 +20,9 @@ import { CostStack, RunHealth, healthOf } from './run-health.js';
 import {
   ROLE_HUE, ITEM_MARK, renderLead, renderRich, cleanLead, outputAttachments, fmtClock, fmtFull, plural,
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline, branchThread, personDrop,
-  messageSource, headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, generatedSummary, itemIO, itemHeadline,
+  messageSource, headline, speakerModel, askerOf, workingLine, storyState, hasCard, cardOpen, generatedSummary, itemIO, itemHeadline, groupHeadline,
   messages as messageLabel, summaryText, summaryTitle, entriesOf, lastOf,
-  composerModel, containerSpeaker, isThreadRoot, threadStoryState, threadTakeaway, runResumeCommand,
+  composerModel, branchRoles, containerSpeaker, isThreadRoot, threadStoryState, threadTakeaway, runResumeCommand,
   fieldRows, reportFieldRows, isDirector,
 } from './lib/index.js';
 
@@ -95,9 +95,9 @@ function TurnMessage({ t, model, ctx }) {
 }
 
 // One settled (or failed) run as its own card; the failed attempts before it stay light, on top of it
-function Turn({ card, health = null, open = false, label = null, of, attrs, ctx }) {
+function Turn({ card, roleLabel, health = null, open = false, label = null, of, attrs, ctx }) {
   const t = card.turn, item = card.item, itemKey = card.itemKey;
-  const sp = speakerModel({ author: t.role || t.author });
+  const sp = { ...speakerModel({ author: t.role || t.author }), ...roleLabel };
   const rep = t.report;
   const out = rep ? outcomeOf(rep.summary) : null;
   const stop = t.blocked ? outcomeOf(t.blocked.summary) : null;
@@ -173,8 +173,8 @@ function ReplyCount({ n }) {
   return html`<div class="msg-divider"><span>${messageLabel(n)}</span></div>`;
 }
 
-function Record({ e, item, replyKey = '', label = null, of, attrs, ctx }) {
-  const sp = speakerModel(e);
+function Record({ e, item, roleLabel, replyKey = '', label = null, of, attrs, ctx }) {
+  const sp = { ...speakerModel(e), ...roleLabel };
   const out = outcomeOf(e.summary);
   const rows = e.form ? reportFieldRows(item, e) : [];
   const { files, refs } = outputAttachments([e], rows);
@@ -424,7 +424,7 @@ function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, o
     timeTitle: item.added_at ? fmtFull(item.added_at) : '', badge, chips,
     tools: runTools({ askKey: item.key, replyKey: task.run !== 'closed' && composerModel(task, item, null).visible ? item.key : '' }, ctx),
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
-    title: group ? { text: item.key } : take ? { html: take.titleHtml } : { text: inp.headline },
+    title: group ? { text: groupHeadline(item, branch.steps) } : take ? { html: take.titleHtml } : { text: inp.headline },
     body: html`<${MessageSource} source=${messageSource(task, item)} ctx=${ctx} />
       ${branch.items.filter(step => !group || !branch.cards.some(c => c.itemKey === step.key)).map(step => html`<${Handoff} key=${step.key + ':' + (task.total_entries || 0)} task=${task} item=${step} ctx=${ctx} />`)}
       <${InputPrompt} io=${inp} foldKey=${'brief:' + task.id + ':' + item.key} done=${st === 'done'} />
@@ -455,7 +455,7 @@ function RunningOut({ t, item, open = false, ctx, inStream, sp, of = null, attrs
 }
 
 // One card of the branch (lib/thread.js branchThread). A card of a step below the root names that step.
-function BranchCard({ task, card, root, keys, selected, ctx, step }) {
+function BranchCard({ task, card, roleLabel, root, keys, selected, ctx, step }) {
   const { item, itemKey } = card;
   const child = itemKey !== root;
   const open = task.run !== 'closed';
@@ -475,9 +475,9 @@ function BranchCard({ task, card, root, keys, selected, ctx, step }) {
   if (card.kind === 'turn') {
     const t = card.turn;
     const priors = html`<${Priors} turns=${card.priors} itemKey=${itemKey} task=${task} />`;
-    if (t.report || t.blocked || t.finish) return html`${priors}<${Turn} card=${card} health=${healthOf(task, t.id)} open=${!!replyKey} label=${ctxLabel} of=${stepName} attrs=${attrs} ctx=${ctx} />`;
+    if (t.report || t.blocked || t.finish) return html`${priors}<${Turn} card=${card} roleLabel=${roleLabel} health=${healthOf(task, t.id)} open=${!!replyKey} label=${ctxLabel} of=${stepName} attrs=${attrs} ctx=${ctx} />`;
     const role = item.role || t.role || 'agent';
-    const sp = { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: t.model || role };
+    const sp = { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: t.model || role, ...roleLabel };
     return html`${priors}<${RunningOut} t=${t} item=${item} open=${!!replyKey} ctx=${ctx} inStream=${true} sp=${sp} of=${stepName} attrs=${attrs} />`;
   }
   if (card.kind === 'question') {
@@ -496,7 +496,7 @@ function BranchCard({ task, card, root, keys, selected, ctx, step }) {
   }
   if (card.kind === 'reply') return html`<${Reply} r=${card.r} item=${item} keys=${keys} label=${ctxLabel} of=${null} attrs=${attrs} ctx=${ctx} />`;
   if (card.kind === 'comment') return html`<${Comment} c=${card.c} itemKey=${itemKey} keys=${keys} label=${ctxLabel} of=${null} ofInline=${of} attrs=${attrs} ctx=${ctx} />`;
-  if (card.kind === 'record') return html`<${Record} e=${card.e} item=${item} replyKey=${replyKey} label=${ctxLabel} of=${stepName} attrs=${attrs} ctx=${ctx} />`;
+  if (card.kind === 'record') return html`<${Record} e=${card.e} roleLabel=${roleLabel} item=${item} replyKey=${replyKey} label=${ctxLabel} of=${stepName} attrs=${attrs} ctx=${ctx} />`;
   if (card.kind === 'exhausted') {
     return html`<div class="msg-divider is-warn" ...${attrs} title=${summaryText(card.e.summary)}>${of}restarts ran out · ${summaryTitle(card.e.summary) || 'the item is blocked'}${isDirector(item.role, task) ? ' · Retry or drop it' : ' · the item waits for your reply'}</div>`;
   }
@@ -506,7 +506,7 @@ function BranchCard({ task, card, root, keys, selected, ctx, step }) {
   }
   // not started: the same two lines (who and how it stands, then the step's title); no message, never picked
   const role = item.role || 'step';
-  const model = { speaker: { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: role },
+  const model = { speaker: { person: false, name: role, hue: ROLE_HUE[role] || 'var(--text-faint)', title: role, ...roleLabel },
     headExtra: stepName, cls: cx('is-status', item.state === 'dropped' ? 'st-dropped' : 'st-planned', item.state === 'staged' && 'is-staged'),
     attrs: { ...attrs, 'data-status': item.state }, chips: [{ label: item.state, cls: 'is-tag' }],
     tools: runTools({ replyKey }, ctx),
@@ -528,6 +528,7 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
   const keys = itemsOf(task).map((i) => i.key);
   const branch = branchThread(task, item.key);
   const cards = branch.cards;
+  const labels = branchRoles(task, item, branch.steps);
   const steps = new Set(branch.steps.map(step => step.key));
   const lastCard = new Map(cards.map(c => [c.itemKey, c]));
   const root = isThreadRoot(item);   // a thread root never has an output of its own: its steps are its thread
@@ -564,7 +565,7 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
     <div class="th-convo">
       ${branch.messageCount > 0 ? html`<${ReplyCount} n=${branch.messageCount} />` : null}
       ${single ? null : cards.map((c) => html`<${Fragment} key=${c.kind + ':' + c.id}>
-        <${BranchCard} step=${steps.has(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />
+        <${BranchCard} roleLabel=${labels.get(c.itemKey)} step=${steps.has(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />
         ${steps.size && lastCard.get(c.itemKey) === c ? html`<${Handoff} key=${c.itemKey + ':' + (task.total_entries || 0)} task=${task} item=${c.item} ctx=${ctx} />` : null}
       <//>`)}
       ${composerReason ? html`<div class="msg-divider">${composerReason}</div>` : null}

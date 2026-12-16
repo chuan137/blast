@@ -42,7 +42,7 @@ Planner ──(blast bb report --flow JSON|FILE|-)──▶ board.jsonl: FLOW �
 | `step` | `key`, `role`, `input_prompt` | `model`, `input_form`, `output_form`, `refs`, `template`, `template_diff`, `max_attempts`, `group`, `goal`, `constraints` | 生成单个可执行工作项；Flow 显式控制评审。绑定表单时仅对声明了默认后置 review 的角色抑制该默认值，拒绝同时指定隐式 review。保留前置 tdd。 |
 | `seq` | `steps`（非空） | `key` | 首节点继承入口，各后继等待前一子流程成功，末节点提供出口。 |
 | `par` | `branches`（非空） | `key` | 所有分支继承同一入口，全部成功才释放出口。 |
-| `review` | `work` | `key`, `reviewer`, `max_rounds`（默认 2）, `on_fail`（默认 `route_or_last`） | 入口交给 work，出口由 gate 持有。reviewer 默认角色为 reviewer，可指定 model、max_attempts、input_prompt、refs。 |
+| `review` | `work` | `key`, `title`（仅多步，由 Planner 用用户的语言概括共同目标，单行最多 120 字符）, `reviewer`, `max_rounds`（默认 2）, `on_fail`（默认 `route_or_last`） | 入口交给 work，出口由 gate 持有。reviewer 默认角色为 reviewer，可指定 model、max_attempts、input_prompt、refs。 |
 | `branch` | `from`, `on`（非空 choice → Flow 或 null） | `default` | 读取同一 seq 紧邻前驱 step 的路由选择，仅选中路径贡献出口。未匹配时取 default，缺省或 null 停交 Planner。 |
 
 ### 组合规则

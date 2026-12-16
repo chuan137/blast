@@ -175,6 +175,13 @@ def test_joint_tail_review_wraps_the_sequence_in_a_roleless_container():
     assert gate["reviewer"] == "srt/review"
 
 
+def test_group_title_is_independent_of_the_key_and_reviewer_prompt():
+    spec = review(seq(step("A"), step("B")), key="cache", title="修复缓存失效", input_prompt="Check stale reads")
+    items = by_key(compile_(spec))
+    assert items["cache"].title == "修复缓存失效"
+    assert items["cache/review"].input_prompt == "Check stale reads"
+
+
 def test_implicit_group_key_is_the_first_step_plus_group():
     c = compile_(review(seq(step("A"), step("B"))))
     assert set(by_key(c)) == {"A-group", "A", "B", "A-group/review"}
@@ -254,6 +261,8 @@ BAD_FIELDS = [
     pytest.param(step("A", after=["X"]), "after", id="unknown-step-field-after"),
     pytest.param(step("A", next="done"), "next", id="unknown-step-field-next"),
     pytest.param(review(step("A"), on_fail="bogus"), "on_fail", id="unknown-on-fail"),
+    pytest.param(review(step("A"), title="Single"), "title", id="single-review-title"),
+    pytest.param(review(seq(step("A"), step("B")), title="  "), "title", id="blank-group-title"),
     pytest.param(review(step("A"), max_rounds=0), "max_rounds", id="zero-max-rounds"),
     pytest.param(review(step("A"), max_rounds=-1), "max_rounds", id="negative-max-rounds"),
     pytest.param(review(step("A"), max_rounds="2"), "max_rounds", id="string-max-rounds"),

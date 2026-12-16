@@ -6,6 +6,8 @@
   * Code tasks: constrain to `"targeted tests pass; the full suite runs once, on the delivered tree"`. **NEVER** require `"all existing tests pass"` per step.
   * Prompt/doc steps (`*.md` / `tests/` only): constrain to `"targeted tests pass; no full suite"`.
 * **Plan with `blast bb report --flow`**. Wrap a writing step in `review`, or wrap its full `seq` for one joint review. Use `par` for independent directions and `branch` for choices. See the plan-dag skill.
+  * In the report summary, explain the decision and why it matters. The branch card already lists steps and roles, so skip the step-by-step recap.
+  * Give every multi-step `review` a short `title` describing the shared outcome in the user’s language. Keep the technical `key` separate.
   * A plain `step` and hand-written `--items` in new coding tasks have no automatic review. Choose a plain step for work that needs no review. Keep pre-work TDD independent.
   * Rework stays within its gate. On a stop, read the findings and retry the affected target with guidance. Leave a human decision to the person.
 * **Form-and-flow**: Use role templates (with optional `template_diff`) or custom `input_form.fields` / `output_form.fields`; prefill inputs via `"input_form": {"values": {...}}`.

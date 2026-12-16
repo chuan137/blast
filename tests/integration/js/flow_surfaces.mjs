@@ -81,6 +81,10 @@ if (scenario === 'group') {
     turns: task.turns.map(t => ({entries: t.entries.filter(e => e.seq <= start.seq)})),
     items: task.items.slice().reverse().map(it => ({...it, state: it.key === root ? 'waiting' : it.key === 'A' ? 'running' : 'staged'})),
   };
+  delete live._threadCounts; // The completed task's cached messages don't exist yet.
+  for (const step of live.items.filter(it => ['A', 'B'].includes(it.key))) step.role = 'implementer';
+  live.items.find(it => it.key === 'A').headline = 'Fix cache invalidation';
+  live.items.find(it => it.key === 'B').headline = 'Add regression tests';
   const expected = ['A', 'B', 'g/review'];
   const group = storyItems(live).byKey[root];
   const preview = renderStoryBlock(live, group).model;
@@ -91,8 +95,25 @@ if (scenario === 'group') {
   for (const step of main.querySelectorAll('[data-step]')) step.click();
   assert.deepEqual(clicks, expected);
   window.blastUI.renderItemView(detail, {task: live, item: group.it, thread: itemThread(live, root), ctx});
+  for (const view of [main, detail]) {
+    assert.equal(view.querySelector('.msg-title').textContent, 'Prevent stale cache reads');
+  }
+  const avatars = () => [...main.querySelectorAll('.msg-reply-av')].map(a => a.textContent.trim());
+  assert.deepEqual(avatars(), ['I1', 'I2', 'R']);
+  assert.equal(main.querySelector('.msg-reply-av.is-busy').textContent.trim(), 'I1');
+  assert.equal(main.querySelector('.msg-reply-av.is-waiting').textContent.trim(), 'I2');
+  const legacy = {...group, it: {...group.it, headline: 'Review group g'}};
+  assert.equal(renderStoryBlock(live, legacy).model.title, 'Fix cache invalidation · Add regression tests');
   const children = [...detail.querySelectorAll('[data-child]')];
   assert.deepEqual(children.map(el => el.dataset.child), expected);
+  assert.deepEqual(children.map(el => el.querySelector('.msg-avatar').textContent), ['I1', 'I2', 'R']);
+  live.items.find(it => it.key === 'A').state = 'done';
+  live.items.find(it => it.key === 'B').state = 'running';
+  delete live._threadCounts;
+  const next = renderStoryBlock(live, group).model;
+  window.blastUI.renderStream(main, {taskId: live.id, blocks: [{key: root, kind: 'story', model: next}], ctx});
+  assert.deepEqual(avatars(), ['I1', 'I2', 'R']);
+  assert.equal(main.querySelector('.msg-reply-av.is-busy').textContent.trim(), 'I2');
   assert.deepEqual(children.map(el => el.querySelector('.msg-head strong').textContent), expected);
   assert.ok(!detail.querySelector('.is-root').textContent.includes('Review group'));
 }

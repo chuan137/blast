@@ -38,16 +38,12 @@ export function DaySep({ model }) {
 // shows their initials, or a figure for "You". speaker: lib/models.js speakerModel. size: 'sm' for a compact row.
 export function SpeakerMark({ speaker: sp, badge }) {
   const hue = sp.person ? 'var(--person)' : sp.hue;
-  const face = sp.container ? html`<${Icon} name="branch" />` : sp.person ? (sp.initials || html`<${Icon} name="person" />`) : String(sp.name || '?').charAt(0).toUpperCase();
+  const face = sp.container ? html`<${Icon} name="branch" />` : sp.person ? (sp.initials || html`<${Icon} name="person" />`) : sp.initials || String(sp.name || '?').charAt(0).toUpperCase();
   return html`<span class="msg-avatar" style=${'--hue: ' + hue} title=${sp.title} aria-hidden="true">${face}</span>`;
 }
 
 // Who, on the head line: the speaker's name in their colour (and who typed it for a person)
-// A container (a role-less thread root) shows its branch key, followed by the step it is on.
 export function SpeakerName({ speaker: sp }) {
-  if (sp.container) {
-    return html`<span class="msg-name is-container" style="--hue: var(--text-sub)" title=${sp.title}>${sp.name}</span>${sp.step ? html`<span class=${cx('msg-step', sp.step.active && 'is-active')} title=${sp.step.tip}>${sp.step.text}</span>` : null}`;
-  }
   const hue = sp.person ? 'var(--person)' : sp.hue;
   return html`<span class="msg-name" style=${'--hue: ' + hue} title=${sp.title}>${sp.name}</span>${sp.via ? html`<span class="msg-via">via ${sp.via}</span>` : null}`;
 }
@@ -98,14 +94,14 @@ export function Message({ model: m, ctx }) {
   };
 
   // A whole row can open its thread: not when the click was on a control, a form, text being selected, or a nested row (which has its own)
-  const ownClick = (e) => e.defaultPrevented || e.target.closest('a, button, input, textarea, select, label, .qc, .msg-text.is-clamped')
+  const ownClick = (e) => e.defaultPrevented || e.target.closest('a, button, input, textarea, select, label, summary, .qc, .msg-text.is-clamped')
     || String(window.getSelection() || '') || e.target.closest('.msg') !== e.currentTarget;
   const onRow = m.onSelect || m.onOpen ? (e) => {
     if (ownClick(e)) return;
     (m.onSelect || m.onOpen)(e);
   } : null;
   const onRowDbl = m.onSelect && m.onOpen ? (e) => {
-    if (e.defaultPrevented || e.target.closest('a, button, input, textarea, select, label, .qc') || e.target.closest('.msg') !== e.currentTarget) return;
+    if (e.defaultPrevented || e.target.closest('a, button, input, textarea, select, label, summary, .qc') || e.target.closest('.msg') !== e.currentTarget) return;
     const s = window.getSelection && window.getSelection();
     if (s) s.removeAllRanges();  // a double click selects a word; opening is what was meant
     m.onOpen(e);
@@ -117,7 +113,7 @@ export function Message({ model: m, ctx }) {
     m.foldMeta && 'has-meta', open && 'is-open', hasMore && 'has-more', m.tools && m.tools.length && 'has-tools');
   const attrs = { ...(m.attrs || {}) };
   if (m.eid && !m.anchors) attrs.id = 'entry-' + m.eid;
-  const idKey = m.copyId && m.eid ? m.eid : m.statKey || (sp.container ? sp.name : null);
+  const idKey = m.copyId && m.eid ? m.eid : m.statKey || (sp.container ? sp.key : null);
   const timeEl = m.time ? html`<span class="msg-time" title=${m.timeTitle || null}>${m.time}</span>` : null;
   return html`<article class=${cls} data-eid=${m.eid || null} onClick=${onRow} onDblClick=${onRowDbl} ref=${root} style=${'--hue: ' + (sp.person ? 'var(--person)' : sp.hue) + (m.style ? '; ' + m.style : '')} ...${attrs}>
     ${(m.anchors || []).map((id, i) => html`<a key=${i} class="ac-anchor" id=${'entry-' + id}></a>`)}
@@ -128,7 +124,7 @@ export function Message({ model: m, ctx }) {
     <div class="msg-gutter">${m.cont ? (timeEl ? html`<span class="msg-time is-hover" title=${m.timeTitle || null}>${m.time}</span>` : null) : html`<${SpeakerMark} speaker=${sp} />`}</div>
     <div class="msg-main">
       <header class="msg-head">
-        ${m.cont || sp.container ? null : html`<${SpeakerName} speaker=${sp} />`}
+        ${m.cont ? null : html`<${SpeakerName} speaker=${sp} />`}
         ${m.labelInHead && m.label ? html`<span class="msg-context" title=${m.label.tip || m.label.text}>${m.label.text}</span>` : null}
         ${m.kind ? html`<span class="msg-kind">${m.kind.label}</span>` : null}
         ${m.cont ? null : timeEl}

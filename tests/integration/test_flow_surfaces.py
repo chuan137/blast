@@ -27,7 +27,7 @@ def test_flow_surfaces(engine, tmp_path, case, capsys, start_server):
     tid = _flow_task(engine)
     flows = {
         "single": _gate(step("A")),
-        "group": _gate(seq(step("A"), step("B"))),
+        "group": _gate(seq(step("A"), step("B")), title="Prevent stale cache reads"),
         "human": {"type": "par", "branches": [_gate(step("A"), key="x"), _gate(step("B"), key="y", max_rounds=1)]},
     }
     _submit(engine, tid, flows[case])

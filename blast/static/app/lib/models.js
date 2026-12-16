@@ -1,7 +1,7 @@
 // Thread model builders: turn board data into the plain models the stream components draw.
 // Pure apart from `fileModel`, which the page owns (it knows the open project) and injects.
 
-import { itemHeadline, itemIO } from './item-io.js';
+import { groupHeadline, itemHeadline, itemIO } from './item-io.js';
 import * as B from './board.js';
 import * as T from './text.js';
 import * as F from './format.js';
@@ -105,9 +105,27 @@ function askRefs(b) {
   });
 }
 
+// Number repeated roles by planned step order, independent of message order and retries.
+export function branchRoles(task, root, steps) {
+  const roles = new Map(), labels = new Map();
+  if (!B.isThreadRoot(root)) return labels;
+  for (const step of steps.length ? steps : B.descendantsOf(task, root.key)) {
+    if (!step.role || step.role === 'human') continue;
+    if (!roles.has(step.role)) roles.set(step.role, []);
+    roles.get(step.role).push(step);
+  }
+  for (const [role, group] of roles) {
+    if (group.length < 2) continue;
+    group.forEach((step, i) => labels.set(step.key, {
+      name: role + ' ' + (i + 1), initials: role[0].toUpperCase() + (i + 1),
+    }));
+  }
+  return labels;
+}
+
 // The head line of a role-less thread root's card: a branch mark and its key
 export function containerSpeaker(task, it, st) {
-  return { person: false, container: true, name: it.key, hue: 'var(--text-sub)', title: 'Branch ' + it.key };
+  return { person: false, container: true, name: 'Branch', key: it.key, hue: 'var(--text-sub)', title: 'Branch ' + it.key };
 }
 
 // A work item's block. The task's Result is not one of these: renderResultCard draws it.
@@ -214,7 +232,9 @@ export function renderStoryBlock(task, b) {
   // thread's composer holds Reply, Resolve, Reject and Drop.
   var actionsModel = null;
   var needsYou = st === 'you' || st === 'blocked';
-  var link = threadLink(task, it);
+  const steps = B.reviewSteps(task, it);
+  var link = threadLink(task, it, steps);
+  if (root && link) link.waiting = st === 'planned' && it.state === 'waiting';
   // a step below this card that is stuck: the block names it, in place of the embedded cards
   var stuck = (b.embedded || []).filter(function(cb) { return cb.it.state === 'blocked'; })[0];
   if (link && stuck) link.blocked = stuck.it.role || 'agent';
@@ -240,9 +260,8 @@ export function renderStoryBlock(task, b) {
   if (!said && !question && !root && (st === 'done' || st === 'blocked')) said = it.output;
   const instruction = isDirectorTurn && !it.why && lastOf((b.priorEntries || []).concat(b.entries).filter(e => e.action === 'HUMAN_REPLY' && !e.agent));
   var name = (instruction && summaryTitle(instruction.summary)) || itemHeadline(it), label = null, titleHtml = '', mainLine = name;
-  const steps = B.reviewSteps(task, it);
+  if (steps.length) mainLine = name = groupHeadline(it, steps);
   if (steps.length && st !== 'blocked' && st !== 'done') {
-    mainLine = it.key;
     body = '';
     said = null;
     tag = '';
@@ -280,6 +299,8 @@ export function renderStoryBlock(task, b) {
     container: root ? containerSpeaker(task, it, st) : null,
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: [it.added_id, ...(b.priorEntries || []).concat(b.entries).map(e => e.id)].filter(Boolean),
     source: isDirectorTurn ? messageSource(task, it) : null,
+    foldPlan: !!(isDirectorTurn && st === 'done' && rep?.flow_id && !rep.close && !it.final &&
+      B.itemsOf(task).some(child => child.review?.scope === 'group' && child.review.flow_id === rep.flow_id)),
     owner: it.transfer?.owner !== it.role ? it.transfer?.owner : null,
     running: st === 'running', mark: mark, stateTip: stateTip,
     title: mainLine, titleHtml: titleHtml, label: label,
@@ -583,7 +604,7 @@ export function messages(n) { return n + (n === 1 ? ' message' : ' messages'); }
 // (Gmail's count: nothing besides the output, no link): "3 messages · you, explorer", plus live status when queued or working.
 // Counts are cached on the task object (a refresh brings new objects). null: nothing in thread yet.
 // { key, label, people: [{ name, hue, person }], lastTs, note }
-export function threadLink(task, it) {
+export function threadLink(task, it, steps = B.reviewSteps(task, it)) {
   if (!task._threadCounts) task._threadCounts = threadCounts(task);
   var c = task._threadCounts[it.key];
   if (!c) return null;
@@ -591,14 +612,29 @@ export function threadLink(task, it) {
     : c.queued ? replies(c.queued) + ' queued · runs after this turn'
     : c.pending && it.role !== 'human' && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn'
     : c.childRunning ? c.childRunning + ' working…' : '';
-  if (!c.count && !note) return null;
+  // Branch roles are known before their first message. Keep the actual message count independent.
+  const planned = B.isThreadRoot(it)
+    ? (steps.length ? steps : B.descendantsOf(task, it.key)).filter(step => step.role && step.state !== 'dropped')
+    : [];
+  if (!c.count && !note && !planned.length) return null;
   var seenPpl = {}, people = [];
   var addPerson = function(name, hue, person) {
     if (!name || seenPpl[name]) return;
     seenPpl[name] = 1;
-    people.push({ name: name, hue: hue, person: person });
+    people.push({ name, hue, person });
   };
   c.people.forEach(function(a) { addPerson(/^human$/i.test(a) ? 'you' : a, 'var(--person)', true); });
+  const labels = branchRoles(task, it, steps);
+  for (const step of planned) {
+    if (step.role === 'human') {
+      addPerson('you', 'var(--person)', true);
+      continue;
+    }
+    const label = labels.get(step.key);
+    people.push({ name: step.role, ...label, hue: ROLE_HUE[step.role] || 'var(--text-sub)', person: false,
+      waiting: ['waiting', 'staged', 'ready', 'planned'].includes(step.state), busy: step.state === 'running' });
+    seenPpl[step.role] = 1;
+  }
   if (c.answers) addPerson(it.role || 'agent', ROLE_HUE[it.role] || 'var(--text-sub)', false);
   (c.children || []).forEach(function(ch) {
     if (ch.role === 'human') addPerson('you', 'var(--person)', true);
@@ -612,7 +648,7 @@ export function threadLink(task, it) {
   var q = it.role === 'human';
   var busy = c.childRunning || (it.state === 'running' && it.role) || '';
   if (busy) addPerson(busy, ROLE_HUE[busy] || 'var(--text-sub)', false);
-  return { busy: busy, key: it.key, label: c.count ? messages(c.count) : '', people: people, lastTs: c.lastTs, note: note,
+  return { busy: busy, key: it.key, label: c.count || !note ? messages(c.count) : '', people: people, lastTs: c.lastTs, note: note,
     last: (q || c.thread) && c.count && c.last && c.last.text ? { who: c.last.person ? (/^human$/i.test(c.last.author) ? 'you' : c.last.author) : c.last.author, text: c.last.text } : null };
 }
 

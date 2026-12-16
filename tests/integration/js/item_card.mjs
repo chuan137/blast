@@ -310,6 +310,7 @@ assert.equal(q('.qc'), null);
   assert.equal(q('.th-deliverable'), null, 'a thread root has no Deliverable');
   const head = () => q('.msg.is-root');
   const noPlanner = (why) => {
+    assert.equal(head().querySelector('.msg-head .msg-name').textContent, 'Branch');
     assert.equal(head().querySelector('.msg-id').textContent, 'th', why + ': the container is marked by its branch key');
     assert.ok(head().querySelector('.msg-avatar svg'), why + ': branch icon, not a role initial');
     assert.doesNotMatch(head().querySelector('.msg-head').textContent + head().querySelector('.msg-avatar').title, /planner/, why);

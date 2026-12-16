@@ -1867,7 +1867,8 @@ console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dum
     live, done = res["live"], res["done"]
     assert live["past"] == ["planner", "th"] and live["future"] == [], "an active thread is in the story, not under Planned"
     assert live["ts"] == 10 and live["st"] == "running" and live["role"] == ""
-    assert live["container"]["name"] == "th" and "planner" not in json.dumps(live["container"])
+    assert live["container"]["name"] == "Branch"
+    assert live["container"]["key"] == "th" and "planner" not in json.dumps(live["container"])
     assert "the cache key" in live["title"].lower()  # the explorer's takeaway, rendered as a lead
     assert live["diff"] == {"item": "", "files": "2 files", "added": 7, "deleted": 2}
     assert live["label"] == "1 message" and live["n"] == 2   # the timeline counts the branch's cards: the explorer's report

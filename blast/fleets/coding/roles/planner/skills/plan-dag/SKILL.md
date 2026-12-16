@@ -15,12 +15,13 @@ description: >-
 Pass one JSON object to `blast bb report --flow` with a summary. For example, give two steps one review after both finish.
 
 ```json
-{"type":"review","key":"parser","work":{"type":"seq","steps":[
+{"type":"review","key":"parser","title":"Parse and format records with round-trip validation","work":{"type":"seq","steps":[
   {"type":"step","key":"parse","role":"implementer","input_prompt":"Parse valid records and reject malformed input."},
   {"type":"step","key":"format","role":"implementer","input_prompt":"Format parsed records and verify round trips."}
 ]}}
 ```
 
+* For multi-step reviews, write a one-line `title` (up to 120 characters) naming the branch outcome in the user’s language. Omit it for single-step reviews. The reviewer’s instructions go in `input_prompt`.
 * Use a plain `step` for unreviewed work. Wrap one step in `review` for a single review card. Add `"input_form":{"values":{"tdd":"role:tester"}}` to a step for independent tests before implementation.
 * Put independent directions in `par.branches`. Wrap each direction in its own review so an unresolved finding in one branch leaves others free to finish. Follow the parallel node with a step in `seq.steps` for a join.
 * Place a `branch` immediately after its source step within a sequence. Set `from` to the step key, map each choice to a node or null in `on`, and supply a `default` if needed. A null route stops for planning.

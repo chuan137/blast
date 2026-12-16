@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .common import legacy_item_prompt
+from .common import legacy_item_prompt, validate_title
 from .forms import ROLE, FormSpec, default_template_for
 from .items import (DEFAULT_LIMITS, HUMAN_ROLE, Item, ItemLimits, ItemRejected, bind_form, item_schema,
                     next_targets, validate_add, _spec)
@@ -27,7 +27,7 @@ STEP_FIELDS = frozenset({"type", "key", "role", "input_prompt", "model", "max_at
                          "template_diff", "input_form", "output_form", "group", "goal", "constraints"})
 SEQ_FIELDS = frozenset({"type", "key", "steps"})
 PAR_FIELDS = frozenset({"type", "key", "branches"})
-REVIEW_FIELDS = frozenset({"type", "key", "work", "reviewer", "max_rounds", "on_fail", "model", "max_attempts",
+REVIEW_FIELDS = frozenset({"type", "key", "title", "work", "reviewer", "max_rounds", "on_fail", "model", "max_attempts",
                            "input_prompt", "refs"})
 _ITEM_OPTIONS = ("model", "max_attempts", "refs", "template", "template_diff", "input_form", "output_form", "group")
 
@@ -369,8 +369,16 @@ class _Compiler:
         gate_key = gkey_given or card_key
         if gate_key in self.gates:
             raise _reject(f"review gate key {gate_key!r} is used twice in the flow")
+        if single and "title" in node:
+            raise _reject("review title applies only to multi-step groups")
         if not single:
-            self.add(card_key, None, f"Review group {card_key}", parent)
+            title = f"Review group {card_key}"
+            if "title" in node:
+                try:
+                    title = validate_title(node["title"], "review group title")
+                except ValueError as exc:
+                    raise _reject(str(exc)) from exc
+            self.add(card_key, None, title, parent)
         # Nested reviews are forbidden, so only items and bindings need to move.
         for key, rec in scratch.d.items():
             if key in self.d:

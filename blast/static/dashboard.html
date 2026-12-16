@@ -454,6 +454,9 @@
     .rh-row { padding: 6px 0; border-top: 1px solid var(--bg-elevated); font-size: 12px; }
     .rh-badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
     .rh-details { font-size: 11px; color: var(--text-sub); margin: 4px 0; }
+    .plan-details > summary { cursor: pointer; color: var(--text-sub); font-size: var(--fs-meta); }
+    .plan-details > summary::before { content: '▸ '; }
+    .plan-details[open] > summary::before { content: '▾ '; }
     .rh-details summary { cursor: pointer; }
     .rh-h { font-weight: 600; margin-top: 6px; }
     .rh-table td, .rh-table th { text-align: left; padding: 1px 12px 1px 0; font-weight: inherit; overflow-wrap: anywhere; }
@@ -1908,10 +1911,12 @@
 
     .stream button.msg-replies { display: flex; flex-wrap: nowrap; width: 100%; height: 39px; gap: 12px; margin-top: 12px; padding: 0 14px;
       border-radius: 10px; background: var(--bg-canvas); color: var(--text-faint); font-size: 12px; font-weight: 400; transition: filter .15s; }
+    .stream button.msg-replies.is-waiting { background: color-mix(in srgb, var(--text-faint) 10%, var(--bg-canvas)); }
+    .stream button.msg-replies .msg-reply-av.is-waiting { filter: grayscale(1); color: var(--text-faint); }
     .stream button.msg-replies:hover { filter: brightness(.975); }
     html.dark .stream button.msg-replies:hover { filter: brightness(1.15); }
-    .stream button.msg-replies .msg-reply-avatars { gap: 0; flex: none; }
-    .stream button.msg-replies .msg-reply-av { width: 22px; height: 22px; border-radius: 50%; font-size: 10px; margin-left: -4px; }
+    .stream button.msg-replies .msg-reply-avatars { gap: 0; min-width: 0; padding: 7px; margin: -7px; overflow-x: auto; scrollbar-width: none; }
+    .stream button.msg-replies .msg-reply-av { flex: none; width: 22px; height: 22px; border-radius: 50%; font-size: 10px; margin-left: -4px; }
     .stream button.msg-replies .msg-reply-av:first-child { margin-left: 0; }
     .stream button.msg-replies .msg-reply-av { background: color-mix(in srgb, var(--hue) 16%, var(--bg-canvas)); }
     .stream button.msg-replies :is(.msg-reply-count, .msg-reply-note, .msg-reply-state) { font-size: 12px; font-weight: 400; color: var(--text-faint);
