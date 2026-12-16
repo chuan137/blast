@@ -9,7 +9,6 @@ import { renderRich } from './lib/text.js';
 import { buddyConversation } from './lib/models.js';
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
-const raw = (markup) => ({ __html: markup });
 const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   .then((r) => r.json().catch(() => ({})).then((b) => ({ ok: r.ok, b })));
 
@@ -66,7 +65,6 @@ export function targetOf(contexts) {
 // ---- Turns in the stream --------------------------------------------------------------------------
 
 const BUDDY = { name: 'Buddy', hue: 'var(--accent-purple)', title: 'Buddy' };
-const rich = (s) => html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(String(s || '')))}></div>`;
 
 // What a proposal's button does: [label, label once used, the call]
 const PROPOSALS = {
@@ -95,19 +93,17 @@ function Proposal({ p, id, ctx, topic }) {
     <span class="bd-proposal-l">${dispatch ? p.label : p.title}</span></div>`;
 }
 
-// Keep the human input above the response, using the same attribution as Planner topics.
 export function BuddyTurn({ model, ctx }) {
   const t = model.turn;
   const topic = { conversation_id: t.conversation_id || t.id, anchor_item: t.anchor_item };
   const proposals = (t.proposals || []).filter(p => PROPOSALS[p.type] && (!model.closed || p.type === 'task'));
   const message = {
-    speaker: BUDDY, eid: 'buddy:' + model.key, cls: 'is-buddy',
+    speaker: BUDDY, eid: 'buddy:' + model.key, cls: 'is-buddy is-activity',
     time: t.ts ? fmtClock(t.ts) : '', timeTitle: t.ts ? fmtFull(t.ts) : '',
-    body: rich(t.answer), attrs: { 'data-turn-kind': 'chat' },
+    leadHtml: renderRich(String(t.answer || '')), attrs: { 'data-turn-kind': 'chat' },
     attach: proposals.map((p, i) => html`<${Proposal} key=${i} p=${p} topic=${topic} id=${'buddy-done:' + model.key + ':' + i} ctx=${ctx} />`),
   };
-  return html`<div class="topic-input"><div class="msg-muted msg-source">From You</div><div class="topic-question">${t.question}</div></div>
-    <${Message} ctx=${ctx} model=${message} />`;
+  return html`<${Message} ctx=${ctx} model=${message} />`;
 }
 
 // The stream blocks of the thread, oldest first: [{ key, ts, kind: 'buddy', model }].
@@ -201,10 +197,10 @@ function ConversationInput({ recipient, select, canDispatch, onSend, inline, lea
   const [more, setMore] = useState(false);
   const [fresh, setFresh] = useState(false);
   const planner = canDispatch && recipient === 'planner';
-  const header = busy => html`<div class="bd-recipients" role="group" aria-label="收件人">
+  const header = inline ? null : busy => html`<div class="bd-recipients" role="group" aria-label="收件人">
     <button type="button" data-recipient="buddy" disabled=${busy} aria-pressed=${String(!planner)} onClick=${() => select('buddy')}>咨询 Buddy</button>
     <button type="button" data-recipient="planner" disabled=${busy || !canDispatch} aria-pressed=${String(!!planner)}
-      onClick=${() => select('planner')}>${inline ? '回复 Planner' : '派工 Planner'}</button>
+      onClick=${() => select('planner')}>派工 Planner</button>
     <button class="bd-more" type="button" aria-label="更多" aria-expanded=${String(more)} onClick=${() => setMore(!more)}>⋯</button>
     ${more || fresh ? html`<button type="button" disabled=${busy} data-act="fresh" aria-pressed=${String(fresh)} title="仅重置模型会话，保留话题"
       onClick=${() => { setFresh(!fresh); setMore(false); }}>${fresh ? '✓ ' : ''}Start fresh</button>` : null}
@@ -216,15 +212,14 @@ function ConversationInput({ recipient, select, canDispatch, onSend, inline, lea
     return ok;
   };
   return html`<${Composer} ...${composer} header=${header} lead=${lead} compact=${inline}
-    placeholder=${inline ? '继续讨论…' : '新话题，@ 引用工作项…'}
+    placeholder=${inline ? '继续讨论…' : '继续对话，@ 引用工作项…'}
     buttons=${[{ act: planner ? 'send' : 'ask', label: '发送', title: planner ? '发送给 Planner' : '发送给 Buddy', kind: 'primary' }]}
     onAction=${send} />`;
 }
 
-export function TopicComposer({ ctx, conversationId, anchorItem, target, recipient = 'buddy', autoFocus, onEscape, replyTo }) {
-  const [selected, select] = useState(null);
+export function TopicComposer({ ctx, conversationId, anchorItem, target, autoFocus, onEscape, onSent }) {
   if (!ctx.topicContext || !conversationId) return null;
-  const { task, project, redraw, candidates, canDispatch } = ctx.topicContext();
+  const { task, project, redraw, candidates } = ctx.topicContext();
   const draftKey = 'topic:' + project + '/' + task.id + '/' + conversationId;
   const quote = key => {
     const list = contexts.peek(draftKey);
@@ -232,29 +227,30 @@ export function TopicComposer({ ctx, conversationId, anchorItem, target, recipie
   };
   const send = (act, text, fresh) => {
     const topic = { conversation_id: conversationId, anchor_item: anchorItem || undefined, fresh };
-    if (act === 'send') {
-      const refs = target?.kind === 'diff' ? [{ type: 'file', value: target.path, relation: 'diff' }] : undefined;
-      return ctx.dispatch(text, refs, { ...topic, reply_to: replyTo });
-    }
     return askBuddy({ project, task: task.id, question: text, draftKey, topic, redraw,
       target: target || (anchorItem ? { kind: 'item', item: anchorItem } : targetOf(contexts.peek(draftKey))) });
   };
-  return html`<${ConversationInput} key=${draftKey} inline canDispatch=${canDispatch} draftKey=${draftKey}
-    recipient=${selected || recipient} select=${select} candidates=${candidates} onPickQuote=${quote}
-    autoFocus=${autoFocus} onEscape=${onEscape} onSend=${send} />`;
+  return html`<${ConversationInput} key=${draftKey} inline draftKey=${draftKey}
+    candidates=${candidates} onPickQuote=${quote}
+    autoFocus=${autoFocus} onEscape=${onEscape} onSend=${async (...args) => {
+      const ok = await send(...args);
+      if (ok) onSent?.();
+      return ok;
+    }} />`;
 }
 
-export function BuddyDock({ task, model, onAsk, onDispatch, onDrive, ctx, filter, onFilter, ...composer }) {
+export function BuddyDock({ task, model, onAsk, onDispatch, onDrive, recovery = [], onRecover, ctx, filter, onFilter, ...composer }) {
   const [adding, setAdding] = useState(false);
   const [recipient, select] = useState('buddy');
-  const trail = html`${model ? model.drive.map((d) => html`<button type="button" key=${d.act} data-act=${d.act} class="cmp-btn is-ghost"
+  const trail = html`${recovery.map(({ key, role, buttons }) => buttons.map(b => html`
+    <button type="button" class="cmp-btn is-ghost" data-act=${b.act} title=${b.title}
+      onClick=${() => onRecover(key, b.act)}>${b.label} ${role}</button>`))}
+    ${model ? model.drive.map((d) => html`<button type="button" key=${d.act} data-act=${d.act} class="cmp-btn is-ghost"
     onClick=${() => onDrive(d.change)}>${d.label}</button>`) : null}`;
   const lead = html`<button type="button" class="cmp-trig" data-act="add-todo" aria-label="新增待办" title="新增待办" aria-expanded=${String(adding)} onClick=${() => setAdding(!adding)}>＋</button>`;
-  const send = async (act, text, fresh) => {
-    const topic = { conversation_id: newConversationId(), fresh };
-    const ok = await (act === 'ask' ? onAsk(text, topic) : onDispatch(fresh ? 'fresh' : 'send', text, topic));
-    if (ok) select('buddy');  // execution is selected for this new topic only
-    return ok;
+  const send = (act, text, fresh) => {
+    const topic = { conversation_id: 'task-' + (task?.id || composer.draftKey), fresh };
+    return act === 'ask' ? onAsk(text, topic) : onDispatch(fresh ? 'fresh' : 'send', text, topic);
   };
   return html`${onFilter && (filter === 'buddy' || buddy.turns.length || buddy.pending.length) ? html`<div class="bd-filter" role="group" aria-label="Filter the stream">${[['all', 'All'], ['buddy', 'Buddy']].map(([v, label]) => html`
       <button type="button" key=${v} data-filter=${v} class=${cx(filter === v && 'is-active')} aria-pressed=${String(filter === v)} onClick=${() => onFilter(v)}>${label}</button>`)}</div>` : null}

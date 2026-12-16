@@ -770,7 +770,7 @@ export function composerModel(task, it, thread) {
     placeholder: 'The ' + directorOf(task) + ' is blocked: retry or drop it (optional note)…', root: false, needNote: false,
     buttons: [{ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason): the harness plans anew' },
               { act: 'retry', label: 'Retry', kind: 'primary', title: 'Run the item again with a fresh attempt count (the text is a note)' }] };
-  if (isDirectorItem(it, task) && task.run === 'paused') return { visible: false, reason: 'Resume the task to reply.', buttons: [] };
+  if (isDirectorItem(it, task)) return { visible: false, reason: 'Use the task conversation.', buttons: [] };
   const human = it.role === 'human';
   // a form card (a field a person fills) submits and closes it (question-card.js)
   const card = human && (it.output_form ? hasCard(it) : itemIO(it).outputForm.fields.length > 0);
@@ -778,7 +778,7 @@ export function composerModel(task, it, thread) {
   const ran = !!(thread && thread.turns.length);
   const command = thread ? resumeCommand(thread) : '';
   const b = [];
-  if (it.state !== 'done' && !isDirectorItem(it, task)) b.push({ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason)' });
+  if (it.state !== 'done') b.push({ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason)' });
   // a root waits for a person (a question): Reply is a comment, Resolve closes it with a note
   const root = human || !!it.waits_for;
   const proposal = root && thread ? thread.proposal : '';
@@ -793,9 +793,8 @@ export function composerModel(task, it, thread) {
   if ((ran && !root) || sessionLost) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });
   if (resolveBtn) b.push(resolveBtn);
   b.push({ act: 'reply', label: card ? 'Comment' : 'Reply', kind: 'primary',
-    title: isDirectorItem(it, task) ? 'Send as a new turn' : root ? 'Send a comment: the agent answers with a comment' : it.state === 'running' ? 'Queued: runs after this turn' : ran ? 'Resume the session with this reply' : 'The first run reads it' });
+    title: root ? 'Send a comment: the agent answers with a comment' : it.state === 'running' ? 'Queued: runs after this turn' : ran ? 'Resume the session with this reply' : 'The first run reads it' });
   const placeholder = card ? 'Discuss with the agent before submitting…'
-    : isDirectorItem(it, task) ? 'Send a new instruction…'
     : human ? 'Your answer…'
     : root ? 'Reply to the agent…'
     : it.state === 'blocked' ? 'Reply to clear the block…'
@@ -905,7 +904,7 @@ export function completionCandidates(task, files, trigger, query, limit) {
   const q = String(query || '').toLowerCase();
   let all = [];
   if (trigger === '@') {
-    all = itemsOf(task).map(function(it) { return { value: '@' + it.key, label: it.key, hint: it.headline || it.title || '' }; });
+    all = itemsOf(task).filter(it => !isDirectorItem(it, task)).map(function(it) { return { value: '@' + it.key, label: it.key, hint: it.headline || it.title || '' }; });
   } else if (trigger === '#') {
     all = entriesOf(task).filter(function(e) { return e.id && e.action !== 'ITEM'; }).reverse().map(function(e) {
       return { value: e.id, label: e.id, hint: (e.action || '').toLowerCase() + ' · ' + cleanLead(summaryTitle(e.summary)) };
@@ -1022,10 +1021,11 @@ export function taskDockModel(task) {
     drained: !!(task && task.drained_waiting), drive: [{ act: 'pause', label: '⏸ Pause', change: { state: 'pause' }, kind: '' }] };
 }
 
-// The compact timeline has a row for each visible item, including director turns.
+// The compact timeline has a row for each visible item, excluding director turns.
 export function compactTimeline(task, openKey) {
   const counts = threadCounts(task);
   const its = itemsOf(task);
+  const directors = new Set(its.filter(it => isDirectorItem(it, task)).map(it => it.key));
   const lastTs = {};
   entriesOf(task).concat(eventsOf(task)).forEach(function(e) {
     if (typeof e.item === 'string' && typeof e.timestamp === 'number') lastTs[e.item] = Math.max(lastTs[e.item] || 0, e.timestamp);
@@ -1037,6 +1037,7 @@ export function compactTimeline(task, openKey) {
   const title = function(k) { const i = itemByKey(task, k); return i ? itemHeadline(i) : k; };
   const detours = detourParents(task);
   const visible = its.filter(function(it) {
+    if (directors.has(it.key)) return false;
     if (it.key === openKey) return true;
     if (it.state === 'dropped') return false;
     return true;
@@ -1083,7 +1084,7 @@ export function compactTimeline(task, openKey) {
       preview: preview.replace(/`/g, ''), tone: tone, count: c.count, open: it.key === openKey,
       question: it.role === 'human',  // its marker is the question badge: ? while open, ✓ once resolved
       group: it.group || '', accept: st === 'done' || st === 'blocked' || st === 'running' ? '' : acceptLine(it),
-      parent: it.parent || detourOf, detour: !!detourOf,
+      parent: directors.has(it.parent) ? '' : it.parent || detourOf, detour: !!detourOf,
       verdict: verdict, owes: owes, facts: facts, diff: diff,
     };
   });
@@ -1437,7 +1438,7 @@ export function routeQuery(view, tab, diff) {
 // Who the docked composer of a thread root can write to; a role-less root offers waking the director.
 export function branchReplyTargets(task, root) {
   var list = itemsOf(task).filter(function(x) {
-    return x.role !== null && branchRoot(task, x.key) === root && composerModel(task, x, null).visible;
+    return x.role !== null && !isDirectorItem(x, task) && branchRoot(task, x.key) === root && composerModel(task, x, null).visible;
   }).map(function(x) { return { key: x.key, role: x.role || '', title: itemHeadline(x) }; });
   var rootItem = itemByKey(task, root);
   if (rootItem && rootItem.role === null && composerModel(task, rootItem, null).visible) {

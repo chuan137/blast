@@ -172,9 +172,9 @@ function Record({ e, item, roleLabel, replyKey = '', label = null, attrs, ctx })
   const rows = e.form ? reportFieldRows(item, e) : [];
   const { files, refs } = outputAttachments([e], rows);
   const model = { speaker: sp, label, time: fmtClock(e.timestamp), timeTitle: fmtFull(e.timestamp),
-    chips: [{ label: String(e.action || '').toLowerCase() }, ...statusChips(rows)], attrs, statKey: item.key,
+    chips: [{ label: String(e.action || '').toLowerCase() }, ...statusChips(rows)], attrs, statKey: attrs['data-activity'] ? null : item.key,
     tools: runTools({ replyKey }, ctx),
-    cls: e.action === 'BLOCKED' ? 'is-blocked' : '', title: mainLine(out), bodyHtml: out.bodyHtml };
+    cls: cx(attrs['data-activity'] && 'is-activity', e.action === 'BLOCKED' && 'is-blocked'), title: mainLine(out), bodyHtml: out.bodyHtml };
   if (rows.length) model.body = html`<${OutputForm} rows=${rows} ctx=${ctx} />`;
   model.attach = html`<${CardAttachments} rows=${rows} refs=${refs} files=${files.map(ctx.fileModel)} ctx=${ctx} />`;
   return html`<${Message} model=${model} ctx=${ctx} />`;
@@ -310,12 +310,15 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
   if (open && hasForm) {
     // in the stream an open question is a card of its own (like the changes card): no avatar, name or chips, just
     // the question and its options; once answered it becomes an ordinary message (the `done` branch below)
+    const form = html`<${OutputForm} mode="editable" task=${task} item=${item} thread=${thread} ctx=${ctx}
+      inThread=${!discussable} hideGoal=${!inStream || !question} />
+      <${InlineDiscussion} ctx=${ctx} target=${{ kind: 'item', item: item.key }} />`;
     if (inStream) {
       return html`<div class="qc-solo" ...${{ ...attrs, ...(pt ? { 'data-turn': pt.n } : null) }}>
-        <${OutputForm} mode="editable" task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${!discussable} hideGoal=${!question} />
+        ${form}
         ${question ? html`<${InputForm} inlineRefs io=${itemIO(item)} ctx=${ctx} />` : null}</div>`;
     }
-    return wrap('is-open', null, html`<${OutputForm} mode="editable" task=${task} item=${item} thread=${thread} ctx=${ctx} inThread=${!discussable} hideGoal=${true} />`, null, [{ label: 'asks you', cls: 'is-ask' }]);
+    return wrap('is-open', null, form, null, [{ label: 'asks you', cls: 'is-ask' }]);
   }
   if (open || item.waits_for) {
     return wrap('is-waiting', null, html`<div class="msg-muted">Waiting for your answer…</div>`);
@@ -410,11 +413,11 @@ function BranchCard({ task, card, roleLabel, root, keys, selected, ctx }) {
   const ctxLabel = child ? { text: label, tip: label } : null;
   // `of`: inline step label for compact / divider rows; full cards take `label` and use @ in .msg-tools
   const of = child ? html`<span class="msg-context" title=${label}>${label}</span>` : null;
-  const attrs = { 'data-card': card.id, ...(child ? { 'data-child': itemKey } : null), ...(selected ? { 'data-selected': 'true' } : null) };
+  const attrs = { 'data-card': card.id, 'data-activity': card.kind === 'routing' || null, ...(child ? { 'data-child': itemKey } : null), ...(selected ? { 'data-selected': 'true' } : null) };
   if (card.kind === 'routing') {
     if (card.full) return html`<${Record} e=${card.e} item=${item} roleLabel=${speakerModel({ author: item.role })} attrs=${attrs} ctx=${ctx} />`;
     return html`<div class="th-route" data-card=${card.id}>
-      <button type="button" class="msg-sys-btn" onClick=${() => ctx.openItem(itemKey)}>${itemKey} ↗</button>
+      <span class="msg-context">${speakerModel({ author: item.role }).name}</span>
       ${summaryTitle(card.e.summary)}</div>`;
   }
   if (card.kind === 'turn') {

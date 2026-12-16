@@ -30,7 +30,7 @@ Nov 21, 2026
 
 **[DONE]**
 
-**统一读路径**　`lib/item-io.js` 的 `itemIO(item, report?)` 提供指令、表单、产出和编辑状态。主时间线、子页和右栏使用相同的 Item 和轮次。主线通过 `InputPrompt`、`InputForm` 和 `OutputForm` 紧凑展示标题、非空输入和结果。子页只展示正文字段和头部状态 chip，其他非空字段在右栏查看。Changes Diff 使用同一 key 与派生标题。每条新指令与自主唤醒各有一张顶层 director 卡。旧单例在主线上保留一张卡，历史指令和报告仍可在线程内查看，详见[主线上的指令与回复](conversation-containers.md)。
+**统一读路径**　`lib/item-io.js` 的 `itemIO(item, report?)` 提供指令、表单、产出和编辑状态。主时间线、子页和右栏使用相同的 Item 和轮次。主线通过 `InputPrompt`、`InputForm` 和 `OutputForm` 紧凑展示标题、非空输入和结果。子页只展示正文字段和头部状态 chip，其他非空字段在右栏查看。Changes Diff 使用同一 key 与派生标题。顶层 director 的指令和决策按时间进入任务对话，工作项列表只展示可独立查看的工作，详见[主线上的指令与回复](conversation-containers.md)。
 
 0. **一个消息骨架，回答优先**：
    - 主线卡、Thread 内的轮次 / 子项 / 回复 / 未开始卡、`role: null` 容器卡都是无框透明底的 `.msg` 行：头像 + 第 1 行（角色、任务轻标签、时间等元信息）+ 第 2 行主行（`.msg-title`）+ 正文与附件。只有开放的问题卡（`.is-open`）和 `blocked`（`.is-blocked` / `.st-blocked` / `.st-you`）有琥珀语义底色；任务目标卡 `.brief.msg` 保留底色。
@@ -53,6 +53,7 @@ Nov 21, 2026
      - **讨论进行中（`Discuss` 激活未发首评，或 `commentInFlight` 等待/执行 Agent 评论回复）**：子页收起 `<HumanCard />`（首次点 `[Discuss]` 未发消息时提供轻量 `Show form` 切换），主页在 `commentInFlight` 期间同样收起表单并展示回复动态，避免陈旧大卡片霸屏。
    - **未回答（`open`）且无表单（`!hasCard(item)`）**：主页展示目标正文（点击整行进入并聚焦 Composer），子页展示 `Waiting for your answer…`，通过底部 Composer 完成讨论或结项。
    - **已结项（`done`：已提交答案或 `declined`）**：与普通 Agent 工作项统一——主页主楼为 `<asker> asked <title>`，下方 `.msg-thread-preview` 展示紧凑已选答案胶囊（`.msg-qa-chip`）或 `Declined` 标记及用户补充说明；子页在原输出位（无前置讨论时位于 `.th-deliverable`，有前置讨论时按 `seq` 留在卡片流中）渲染 `.msg.is-output.is-done`：正常回答时 `OutputForm` **仅展示已选中的选项**（含对应说明与 `other` 自定义输入，不再罗列未选中的干扰项）与用户补充说明；`declined` 时展示 `Declined` 状态与可选说明。
+   - 主线中用户已提交的结构化回答默认折叠为一行，显示回答项数与各字段的实际值。展开后可查看原题、背景、已选答案和补充说明。
 3. **跨视图计数一致（单一事实源 `branchThread`）**：
    - 根节点的 `threadCounts().count` 取 `branchThread(task, R).messageCount`，主页底栏 `<n> messages` 与子页分割线 `── <n> messages ──` 是同一个数。`itemThread(task, key)` 仍是每个 item 的素材来源。
    - 只有真正的失败重试进入 prior attempts（不计数）；没有 `REPORT` 的正常 `yield` 轮不出卡，它派出的子项卡就是其内容。

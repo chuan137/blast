@@ -1,20 +1,32 @@
-.discussion-topic {
-  margin: 8px 0;
-  border-left: 2px solid var(--border-medium);
-  padding-left: 8px;
-  min-width: 0;
+.request-text { font-size: var(--fs-meta); color: var(--text-sub); }
+.request-text:hover, .request-text[aria-expanded="true"] { color: var(--text-main); text-decoration: underline; }
+.activity-entry { min-width: 0; margin-top: var(--card-gap, 10px); }
+:is(.activity-entry, .th-convo) > .msg.is-activity:not(.is-cont):not(.is-compact) {
+  --gutter: 24px;
+  margin: 0;
+  padding: 8px 20px;
+  background: transparent;
+  column-gap: 18px;
 }
-.discussion-topic > summary {
-  cursor: pointer;
-  padding: 6px 8px;
-  font-size: 13px;
-  color: var(--text-sub);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.activity-entry > .msg + .msg.is-activity { margin-top: 6px; }
+:is(.activity-entry, .th-convo) > .is-activity > .msg-gutter > .msg-avatar { font-size: 11px; }
+:is(.activity-entry, .th-convo) > .is-activity > .msg-gutter::before {
+  content: '';
+  position: absolute;
+  top: 32px;
+  bottom: 0;
+  width: 1px;
+  background: var(--border-medium);
 }
-.discussion-topic > summary strong { margin-right: 8px; text-transform: capitalize; }
-.discussion-topic > summary small { margin-left: 8px; color: var(--text-faint); }
-.discussion-topic:not([open]) > summary { color: var(--text-faint); }
-.topic-input { padding: 8px 12px 0 40px; }
-.topic-question { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-main); user-select: text; }
+.activity-entry > .is-activity.is-buddy:not(.is-open) > .msg-main > .msg-text { max-height: 4.86em; }
+.activity-entry > .is-activity .planner-question:has(.planner-answers) {
+  border: 0;
+  padding: 0;
+  margin-top: 4px;
+}
+@media (max-width: 640px) {
+  :is(.activity-entry, .th-convo) > .msg.is-activity:not(.is-cont):not(.is-compact) { padding: 6px 8px; column-gap: 10px; }
+}
+.activity-entry + .activity-entry:has(> .is-activity:first-child) { margin-top: 0; }
+.activity-entry:has(+ .activity-entry > .is-activity:first-child) > .is-activity > .msg-gutter::before { bottom: -16px; }
+.activity-entry > .is-activity .planner-question { padding-top: 0; margin-top: 0; border: 0; }

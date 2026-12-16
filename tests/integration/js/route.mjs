@@ -48,7 +48,11 @@ assert.equal(w.eval('currentTaskId'), pick, 'the hash task is selected on load')
 assert.equal(w.eval('currentItemKey'), null);
 
 // #<task>/<item> opens that item's thread
-const it = withItems.items[0].key;
+const director = withItems.items.find(item => item.role === 'planner');
+w = await open('#' + withItems.id + '/' + director.key);
+assert.equal(w.eval('currentItemKey'), null);
+assert.equal(w.location.hash, '#' + withItems.id);
+const it = withItems.items.find(item => item.role !== 'planner' && !item.parent).key;
 w = await open('#' + withItems.id + '/' + it);
 assert.equal(w.eval('currentTaskId'), withItems.id);
 assert.equal(w.eval('currentItemKey'), it, 'the item thread opens on load');
@@ -114,14 +118,14 @@ assert.equal(w.eval('inspectedItemKey'), inspectKey);
 assert.equal(w.document.querySelector('#view-thread .msg.is-inspected').dataset.eid, 'item:' + inspectKey);
 assert.equal(w.scrolledItem, 'item:' + inspectKey);
 w.document.body.classList.add('hide-logic');
-assert.notEqual(w.getComputedStyle(w.document.querySelector('#view-thread .msg.is-inspected')).display, 'none', 'inspecting a director shows its item');
+assert.notEqual(w.getComputedStyle(w.document.querySelector('#view-thread .msg.is-inspected')).display, 'none', 'inspecting a worker shows its item');
 assert.equal(w.document.querySelector('#right-timeline .rt-row.is-open').dataset.key, inspectKey);
 w.renderActiveView(); await settle();
 assert.equal(w.document.querySelector('#view-thread .msg.is-inspected').dataset.eid, 'item:' + inspectKey, 'refresh keeps the highlight');
 timelineRows().find(row => row.dataset.key === nextKey).click(); await settle();
 assert.equal(w.document.querySelectorAll('#view-thread .msg.is-inspected').length, 1);
 assert.equal(w.document.querySelector('#view-thread .msg.is-inspected').dataset.eid, 'item:' + nextKey);
-assert.notEqual(w.getComputedStyle(w.document.querySelector('#view-thread [data-eid="item:' + inspectKey + '"]')).display, 'none', 'director items stay visible after inspecting another item');
+assert.notEqual(w.getComputedStyle(w.document.querySelector('#view-thread [data-eid="item:' + inspectKey + '"]')).display, 'none', 'worker items stay visible after inspecting another item');
 w.openItem(inspectKey); await settle();
 assert.equal(w.eval('currentItemKey'), inspectKey, 'the explicit title/thread action still opens the subview');
 timelineRows().find(row => row.dataset.key === nextKey).click(); await settle();

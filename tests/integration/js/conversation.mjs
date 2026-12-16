@@ -19,45 +19,41 @@ const task = { id: 't1', run: 'running', items: [
 ] }] };
 const c = document.getElementById('c');
 const calls = [];
-const ctx = { openItem: (key, opts) => calls.push([key, opts]) };
-const draw = async () => {
-  const blocks = L.storyItems(task).past.map(x => ({ key: x.it.key, ...L.renderStoryBlock(task, x) }));
-  ui.renderStream(c, { taskId: task.id, blocks, emptyHtml: '', ctx });
-  await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(c.querySelectorAll('.stream > .msg').length, 2);
-};
-await draw();
+const ctx = { fileModel: f => f, openItem: (key, opts) => calls.push([key, opts]) };
 const card = key => c.querySelector('[data-eid="item:' + key + '"]');
-assert.match(card('planner@1').textContent, /Plan ready/);
-assert.match(card('planner@1').textContent, /Check the plan/);
-assert.match(card('planner@1').textContent, /You/);
-assert.match(card('planner@2').textContent, /queued/);
-assert.match(card('planner@2').textContent, /Alex via Buddy/);
-card('planner@2').querySelector('.msg-source button').click();
-assert.deepEqual(calls, [['planner@1', { replyTo: 'r2' }]]);
 task.items[1].state = 'blocked';
 task.items[1].queued = false;
 task.turns[0].entries.push({ id: 'r4', action: 'BLOCKED', item: 'planner@2', timestamp: 14, summary: { title: 'Test failure' } });
-await draw();
-assert.match(card('planner@2').textContent, /Test failure/);
-assert.doesNotMatch(card('planner@1').textContent, /Test failure/);
-
-// Task-aware rendering folds replies without losing entry navigation or run details.
-const sent = [];
-const renderTopics = () => {
-  const blocks = L.storyItems(task).past.filter(x => x.it).map(x => ({ key: x.it.key, ...L.renderStoryBlock(task, x) }));
-  blocks.push({ kind: 'buddy', key: 'b1', model: { key: 'b1', turn: { id: 'b1', ts: 12.5, conversation_id: 'r1',
+const renderTopics = (item = null) => {
+  const blocks = L.activityRows(task, L.storyItems(task).past).filter(x => x.it).map(x => ({ ts: x.ts, key: x.activityKey || x.it.key, ...L.renderStoryBlock(task, x) }));
+  blocks.push({ ts: 12.5, kind: 'buddy', key: 'b1', model: { key: 'b1', turn: { id: 'b1', ts: 12.5, conversation_id: 'r1',
     question: 'What failed?', answer: 'The tests' } } });
-  ui.renderStream(c, { taskId: task.id, task, blocks, emptyHtml: '', ctx: { ...ctx,
-    dispatch: async (text, refs, topic) => { sent.push({ text, topic }); return true; },
-    topicContext: () => ({ task, project: 'demo', canDispatch: true }) } });
+  blocks.push({ ts: 12.7, kind: 'msg', key: 'middle', model: {
+    eid: 'middle', speaker: { name: 'Explorer' }, title: { text: 'Audit complete' },
+  } });
+  blocks.sort((a, b) => a.ts - b.ts);
+  const context = { ...ctx,
+    topicContext: () => ({ task, project: 'demo', canDispatch: true }) };
+  if (item) {
+    context.topics = L.topicBlocks(blocks, task).filter(b => b.kind === 'topic').map(b => b.model);
+    ui.renderItemView(c, { task, item, thread: L.itemThread(task, item.key), ctx: context });
+  } else ui.renderStream(c, { taskId: task.id, task, blocks, emptyHtml: '', ctx: context });
 };
 renderTopics();
-assert.equal(c.querySelectorAll('.discussion-topic').length, 1);
-assert.deepEqual([...c.querySelectorAll('.topic-turns .msg')].map(e => e.dataset.eid),
-  ['item:planner@1', 'buddy:b1', 'item:planner@2']);
+assert.equal(c.querySelectorAll('[data-topic=r1]').length, 5);
+assert.equal(c.querySelector('.discussion-topic, .msg-replies, .topic-input'), null);
+assert.equal(c.querySelector('[data-eid="activity:r1"] .msg-name').textContent, 'You');
+const request = c.querySelector('[data-eid="activity:r3"]');
+assert.equal(request.querySelector('.msg-name').textContent, 'Alex');
+assert.equal(request.querySelector('.msg-via').textContent, 'via Buddy');
+assert.deepEqual([...c.querySelectorAll('.is-activity, [data-eid=middle]')].map(e => e.dataset.eid),
+  ['activity:r1', 'decision:r1', 'request:buddy:b1', 'buddy:b1', 'middle', 'activity:r3', 'decision:r3']);
 assert.ok(c.querySelector('#entry-r2'));
-assert.equal(c.querySelector('[data-recipient=planner]').getAttribute('aria-pressed'), 'true');
+assert.match(c.textContent, /Plan ready.*Test failure/s);
+assert.doesNotMatch(c.textContent, /planner@/);
+assert.equal(c.querySelector('textarea, .is-item, [data-act=topic-reply], [data-act=open], [data-act=quote]'), null);
+request.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+assert.deepEqual(calls, []);
 
 const entries = task.turns[0].entries;
 function wake(n, why) {
@@ -74,21 +70,69 @@ wake(7, { kind: 'stuck', blocked: [{ key: 'wire' }] });
 wake(8, { kind: 'message', conversation_id: 'new' });
 task.items.push({ key: 'wire', role: 'worker', state: 'done', headline: 'Wire it', added_id: 'worker' });
 renderTopics();
-assert.equal(c.querySelector('[data-topic=p3]').open, false);
-assert.equal(c.querySelectorAll('[data-about=wire] [data-topic=p4] .msg').length, 3);
-assert.equal(c.querySelectorAll('[data-topic=p4]').length, 1);
-assert.ok(c.querySelector('[data-about=wire] [data-topic=p7]'));
+assert.ok(c.querySelector('[data-topic=p3] .is-activity'));
 assert.ok(c.querySelector('.stream > [data-topic=new]'));
-
-const issue = c.querySelector('[data-topic=p4]');
-const box = issue.querySelector('textarea');
-box.value = 'Already changed';
-box.dispatchEvent(new Event('input', { bubbles: true }));
+assert.equal(c.querySelector('[data-topic=new] summary'), null);
+assert.equal(c.querySelector('[data-topic=p4]'), null);
+assert.equal(c.querySelector('[data-topic=p7]'), null);
+renderTopics(L.itemByKey(task, 'wire'));
+assert.equal(c.querySelectorAll('[data-about=wire] [data-topic=p4] .is-activity').length, 4);
+assert.equal(c.querySelector('[data-act=topic-reply]'), null);
+assert.ok(c.querySelector('[data-about=wire] [data-topic=p7]'));
+// Sidecar progress updates the owning work item without creating a conversation message.
+const flow = { id: 't2', run: 'running', items: [
+  { key: 'planner@9', role: 'planner', state: 'done', headline: 'Replan', added_id: 'p9', added_at: 1,
+    added_by: 'codex', why: { kind: 'message' }, input_prompt: 'Replan\nLong instruction kept on the source only' },
+  { key: 'audit', role: 'explorer', state: 'done', headline: 'Inspect', added_at: 2 },
+], turns: [{ entries: [
+  { id: 'p9', action: 'ITEM', key: 'planner@9', timestamp: 1, seq: 1 },
+  { id: 's1', action: 'PROGRESS', item: 'audit', timestamp: 2, seq: 2, summary: { title: 'Reading code' } },
+  { id: 'a1', action: 'REPORT', item: 'audit', timestamp: 3, seq: 3, summary: { title: 'Checked constraints' } },
+  { id: 's2', action: 'PROGRESS', item: 'planner@9', timestamp: 4, seq: 4, summary: { title: 'Choosing scope' } },
+  { id: 's3', action: 'REPORT', item: 'planner@9', timestamp: 5, seq: 5, summary: { title: 'Plan approved' } },
+] }] };
+const live = structuredClone(flow);
+live.items[1].state = 'running';
+live.turns[0].entries = live.turns[0].entries.filter(e => e.id !== 'a1');
+const liveRows = L.activityRows(live, L.storyItems(live).past);
+ui.renderStream(c, { taskId: live.id, task: live, ctx, blocks: liveRows.map(x => ({
+  key: x.activityKey || x.it.key, ...L.renderStoryBlock(live, x),
+})) });
+assert.match(card('audit').textContent, /Reading code/);
+assert.doesNotMatch(c.textContent, /Choosing scope/);
+assert.equal(c.querySelectorAll('.activity-entry').length, 2);
+const rows = L.activityRows(flow, L.storyItems(flow).past);
+assert.deepEqual(rows.map(x => x.ts), [1, 3, 5]);
+ui.renderStream(c, { taskId: flow.id, task: flow, ctx, blocks: rows.map(x => ({
+  key: x.activityKey || x.it.key, ...L.renderStoryBlock(flow, x),
+})) });
+assert.deepEqual([...c.querySelectorAll('.msg-title')].map(e => e.textContent),
+  ['Replan', 'Checked constraints', 'Plan approved']);
+assert.doesNotMatch(c.textContent, /Reading code|Choosing scope/);
+assert.equal(c.querySelectorAll('#entry-s1').length, 1);
+const codex = c.querySelector('[data-eid="activity:p9"]');
+assert.ok(codex.matches('.activity-entry > .is-activity'));
+assert.equal(codex.closest('[data-topic]').dataset.topic, c.querySelector('[data-eid="decision:p9"]').closest('[data-topic]').dataset.topic);
+assert.equal(card('audit').classList.contains('is-activity'), false);
+assert.doesNotMatch(c.textContent, /Long instruction/);
+c.querySelector('[data-act=request-text]').click();
 await new Promise(resolve => setTimeout(resolve, 20));
-issue.querySelector('[data-act=send]').click();
-await new Promise(resolve => setTimeout(resolve, 20));
-assert.deepEqual(sent, [{ text: 'Already changed', topic: {
-  conversation_id: 'p4', anchor_item: 'wire', reply_to: 'p6', fresh: false,
-} }]);
-assert.equal(calls.length, 1, 'inline reply leaves the current view intact');
+assert.match(c.textContent, /Long instruction/);
+assert.doesNotMatch(c.querySelector('[data-eid="decision:p9"]').textContent, /Long instruction|Replan/);
+assert.equal(c.querySelectorAll('.is-item').length, 1);
+// The user answer belongs at submission time, even across intervening progress.
+flow.items.push({ key: 'q', role: 'human', parent: 'planner@9', title: 'Choose scope', state: 'done',
+  added_id: 'q1', added_at: 2.5, form: { fields: [{ name: 'scope', type: 'text', fill: 'output' }], values: { scope: 'all' } } });
+flow.turns[0].entries.push({ id: 'q1', action: 'ITEM', key: 'q', timestamp: 2.5 },
+  { id: 'q2', action: 'REPORT', item: 'q', timestamp: 4.5, summary: { title: 'Answered' } });
+const timeline = L.activityRows(flow, L.storyItems(flow).past);
+const blocks = timeline.map(x => ({ key: x.activityKey || x.it.key, ...L.renderStoryBlock(flow, x) }));
+blocks.push({ key: 'pending', kind: 'buddy-pending', model: { pending: [{ id: 1, conversation_id: 'p9', question: 'Next?' }] } });
+ui.renderStream(c, { taskId: flow.id, task: flow, ctx, blocks });
+assert.deepEqual(timeline.map(row => row.ts), [1, 2.5, 3, 4.5, 5]);
+assert.equal(c.querySelector('[data-eid="activity:q1"] .msg-name').textContent, 'planner');
+assert.equal(c.querySelector('[data-eid="activity:q2"] .msg-name').textContent, 'You');
+assert.equal(c.querySelector('.planner-answers').open, false);
+assert.equal(c.querySelectorAll('#entry-q1').length, 1);
+assert.equal(c.querySelector('.stream').lastElementChild.querySelector('.bd-q').textContent, 'Next?');
 console.log('CONVERSATION OK');

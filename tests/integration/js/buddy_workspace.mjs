@@ -85,14 +85,14 @@ d.querySelector('[data-act="send"]').click(); await tick();
 assert.deepEqual(dispatched, [['send', 'diff:x.py do it']]);
 
 assert.ok(topics[0].conversation_id && topics[1].conversation_id);
-assert.notEqual(topics[0].conversation_id, topics[1].conversation_id);
+assert.equal(topics[0].conversation_id, topics[1].conversation_id);
 
-// The same text can be directed to either agent explicitly. A session reset leaves the topic intact.
+assert.equal(d.querySelector('[data-recipient="planner"]').getAttribute('aria-pressed'), 'true');
+// An item consultation only writes to Buddy.
 const { render, h } = await import('preact');
 const inline = document.createElement('div');
 const inlineCtx = { ...ctx, topicContext: () => ({ task: { id: 't1' }, project: 'p', canDispatch: true, redraw }) };
-render(h(W.TopicComposer, { ctx: inlineCtx, conversationId: 'wire-topic', anchorItem: 'wire', recipient: 'planner' }), inline);
-const clickInline = async selector => { inline.querySelector(selector).click(); await tick(); };
+render(h(W.TopicComposer, { ctx: inlineCtx, conversationId: 'wire-topic', anchorItem: 'wire' }), inline);
 const submit = async () => {
   const box = inline.querySelector('textarea');
   box.value = 'continue';
@@ -101,13 +101,7 @@ const submit = async () => {
   box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await tick();
 };
-assert.equal(inline.querySelector('[data-act="fresh"]'), null);
-await clickInline('.bd-more');
-await clickInline('[data-act="fresh"]');
-await submit();
-assert.deepEqual(handoffs.at(-1), { conversation_id: 'wire-topic', anchor_item: 'wire', fresh: true, reply_to: undefined });
-assert.equal(inline.querySelector('[data-act="fresh"]'), null);
-await clickInline('[data-recipient="buddy"]');
+assert.equal(inline.querySelector('[data-recipient="planner"]'), null);
 await submit();
 assert.deepEqual(posts.pop()[1], { project: 'p', task: 't1', conversation_id: 'wire-topic', anchor_item: 'wire',
   question: 'continue', target: { kind: 'item', item: 'wire' }, fresh: false });
@@ -120,11 +114,11 @@ await p;
 assert.deepEqual(posts.pop(), ['/api/tasks/buddy', { project: 'p', task: 't1', question: 'q2', target: { kind: 'task' } }]);
 assert.deepEqual([W.buddy.pending.length, W.buddy.turns.length], [0, 2]);
 await draw();
-const cards = c.querySelectorAll('.stream > .msg');
+const cards = c.querySelectorAll('.stream .is-buddy');
 assert.equal(cards.length, 2);
 assert.match(cards[0].textContent, /all green/);
-assert.equal(cards[1].previousElementSibling.querySelector('.msg-source').textContent, 'From You');
-assert.equal(cards[1].previousElementSibling.querySelector('.topic-question').textContent, 'q2');
+assert.equal(cards[1].previousElementSibling.querySelector('.msg-name').textContent, 'You');
+assert.equal(cards[1].previousElementSibling.querySelector('.msg-title').textContent, 'q2');
 assert.match(cards[1].textContent, /fine/);
 reply = { ok: false, body: { error: 'claude failed' } };
 await W.askBuddy({ project: 'p', task: 't1', question: 'q3', target: { kind: 'task' }, redraw });

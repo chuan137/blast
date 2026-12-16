@@ -2,8 +2,8 @@
 // a run that belongs to no item. The page script builds each model; these draw it, keep the
 // open/closed choices and the reply being typed in the store, and call back for anything
 // that reaches the server.
-import { InlineDiscussion } from './inline-discussion.js';
 import { html } from './html.js';
+import { showVal } from './lib/fields.js';
 import { Icon } from './icons.js';
 import { Message, SpeakerName, runTools } from './blocks.js';
 import { fmtClock, plural } from './lib/index.js';
@@ -69,7 +69,7 @@ function AskRefs({ asks, ctx }) {
 
 // One work item of the main thread: the unified Message row (blocks.js) with the item's state as its badge
 // and its main line (the conclusion, else the title), then the body, attachments and replies.
-export function StoryBlock({ model: m, ctx, inline = false, inTopic = false }) {
+export function StoryBlock({ model: m, ctx, inline = false }) {
   // an open question is a card of its own: no avatar, name or chips, just the question and its options
   if (m.card) {
     return html`<div class="qc-solo" data-eid=${m.eid}>
@@ -113,34 +113,40 @@ export function StoryBlock({ model: m, ctx, inline = false, inTopic = false }) {
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
   const threadKey = th?.key || m.key;
   const openThread = threadKey ? () => ctx.openItem(threadKey, th?.replyTo ? { turn: th.turn, replyTo: th.replyTo } : th?.reply ? { focus: !th.label } : undefined) : null;
-  if (inline) return html`<section data-eid=${m.eid}>
-    ${anchors(m.anchors)}
-    <button type="button" class="msg-sys-btn" onClick=${openThread}>${m.title}</button>
-    <${InputForm} io=${m.io} ctx=${ctx} density="compact" />
-    ${body}${attach}
-    ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
-  </section>`;
+  if (inline) {
+    const content = html`
+      <button type="button" class="msg-sys-btn" onClick=${openThread}>${m.title}</button>
+      <${InputForm} io=${m.io} ctx=${ctx} density="compact" />
+      ${body}${attach}
+      ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}`;
+    const answered = m.answers?.length && !m.declined && !m.dropped;
+    return html`<section data-eid=${m.eid}>
+      ${anchors(m.anchors)}
+      ${answered ? html`<details class="plan-details planner-answers">
+        <summary>已回答 ${m.answers.length} 项 · ${m.answers.map(({ f, value }) => f.name + ' = ' + showVal(value)).join(' · ')}</summary>
+        ${content}
+      </details>` : content}
+    </section>`;
+  }
   const extra = [];
   // the main thread picks a card on click; its messages open from this tool (or the replies row, a double click, Enter)
   if (openThread && ctx.selectItem && !turnCard) extra.push({ icon: 'messages', title: 'Open the messages (Enter)', act: 'open', onClick: openThread });
   if (m.acts && m.acts.reply) extra.push({ icon: 'reply', label: 'Reply in thread', act: 'reply', onClick: () => ctx.openItem(m.thread ? m.thread.key : m.key, { focus: true }) });
   const tools = runTools({ quoteKey: m.mentionKey, promptRef: m.acts && m.acts.prompt, sessionCmd: m.acts && m.acts.session, extra }, ctx);
   const source = html`<${MessageSource} source=${m.source} ctx=${ctx} />`;
-  const input = inTopic && m.source ? html`<div class="topic-input">${source}
-    <div class="topic-question">${m.prompt || m.label?.text || m.title}</div></div>` : null;
   const model = {
     speaker, statKey: m.key, eid: m.eid, anchors: m.anchors, isNew: m.isNew, time: m.meta, timeTitle: m.metaTip, stats: m.stats,
-    cls: cx('is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.logic && 'is-logic', inBar && 'has-bar', inBar && th.blocked && 'has-blocked-child', m.cls),
+    cls: cx(m.key && 'is-item', 'st-' + m.st, m.ready && 'is-ready', m.staged && 'is-staged', m.logic && 'is-logic', inBar && 'has-bar', inBar && th.blocked && 'has-blocked-child', m.cls),
     attrs: { title: m.tip, ...(m.attrs || {}), ...(turnCard ? {
       tabIndex: 0, role: 'link', onKeyDown: e => {
         if (e.target === e.currentTarget && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); openThread(); }
       },
     } : {}) }, badge, chips,
-    label: input ? null : m.label,
-    title: m.title && (!input || m.label) ? { text: m.title, html: m.titleHtml || null, onOpen: ctx.selectItem ? null : openThread } : null,
+    label: m.label,
+    title: m.title ? { text: m.title, html: m.titleHtml || null, onOpen: ctx.selectItem ? null : openThread } : null,
     onOpen: openThread,
     onSelect: m.key && ctx.selectItem && !turnCard ? () => ctx.selectItem(m.key) : null,  // the main thread: a click picks the card, its thread opens on purpose
-    body: html`${input ? null : source}<${InputForm} io=${m.io} ctx=${ctx} density="compact" />
+    body: html`${source}<${InputForm} io=${m.io} ctx=${ctx} density="compact" />
       ${m.steps?.length ? html`<div class="flow-steps">${m.steps.map(step => html`
         <button type="button" key=${step.key} data-step=${step.key} title=${step.title} onClick=${() => ctx.openItem(step.key)}>
           <strong>${step.key}</strong><span>${step.title}</span><small class=${'st-' + step.state}>${step.state}</small>
@@ -153,8 +159,7 @@ export function StoryBlock({ model: m, ctx, inline = false, inTopic = false }) {
       ${asks.length ? html`<${AskRefs} asks=${asks} ctx=${ctx} />` : null}
       ${embedded.length ? html`<div class="msg-embedded">${embedded.map((em) => html`<${StoryBlock} key=${em.key} model=${em} ctx=${ctx} />`)}</div>` : null}`,
   };
-  return html`${input}<${Message} model=${model} ctx=${ctx} />
-    ${!inTopic && !m.result && m.key && ctx.topicContext ? html`<${InlineDiscussion} target=${{ kind: 'item', item: m.key }} ctx=${ctx} />` : null}`;
+  return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
 // A run that belongs to no item

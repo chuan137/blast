@@ -30,40 +30,23 @@ function plannerTopics(task) {
   return topics;
 }
 
-// Preserve the first position of a topic, including when a later turn is by another agent.
-// Standalone work items, event rows, result cards and attachments retain their normal shape.
+// Keep each activity at its position in the stream. Topic identity only supplies
+// the item that owns the discussion and the Buddy filter.
 export function topicBlocks(blocks, task) {
   const planners = plannerTopics(task);
-  const groups = new Map(), result = [];
-  for (const block of blocks) {
+  const topics = new Map();
+  return blocks.map(block => {
     const m = block.model;
     const turn = block.kind === 'buddy' && m.turn;
     const planner = block.kind === 'story' && !m.result && planners.get(m.key);
-    if (!planner && !turn) { result.push(block); continue; }
+    if (!planner && !turn) return block;
     const id = planner ? planner.id : turn.conversation_id || turn.id || m.key;
-    const it = planner?.it;
-    const anchorItem = planner ? planner.anchorItem : turn.anchor_item;
-    if (!groups.has(id)) {
-      const model = { id, task, blocks: [], anchorItem: anchorItem || '', activity: true };
-      groups.set(id, model);
-      result.push({ kind: 'topic', key: 'topic:' + id, model });
-    }
-    const group = groups.get(id);
-    group.anchorItem ||= anchorItem || '';
-    const diff = it?.refs?.find(ref => ref.relation === 'diff' && ref.type === 'file');
-    group.target ||= diff ? { kind: 'diff', path: diff.value } : turn?.target;
-    group.blocks.push(block);
-    if (!it || !it.why || it.why.kind === 'message' || it.why.kind === 'start' ||
-        m.questions?.length || m.asks?.length || m.st !== 'done' || group.anchorItem) group.activity = false;
-  }
-  for (const group of groups.values()) {
-    const time = b => b.kind === 'buddy' ? b.model.turn.ts : planners.get(b.model.key).it.added_at;
-    group.blocks.sort((a, b) => (time(a) || 0) - (time(b) || 0));
-    const first = group.blocks[0].model;
-    group.title = first.turn?.question || first.label?.text || first.title || 'Discussion';
-    const last = group.blocks.at(-1);
-    group.recipient = last.kind === 'buddy' ? 'buddy' : 'planner';
-    if (group.recipient === 'planner') group.replyTo = planners.get(last.model.key).it.added_id;
-  }
-  return result;
+    if (!topics.has(id)) topics.set(id, { id, anchorItem: '' });
+    const topic = topics.get(id);
+    topic.anchorItem ||= planner ? planner.anchorItem : turn.anchor_item || '';
+    const diff = planner?.it?.refs?.find(ref => ref.relation === 'diff' && ref.type === 'file');
+    topic.target ||= diff ? { kind: 'diff', path: diff.value } : turn?.target;
+    if (turn) topic.hasBuddy = true;
+    return { kind: 'topic', key: block.key, model: { block, topic } };
+  });
 }

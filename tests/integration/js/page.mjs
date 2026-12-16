@@ -144,10 +144,11 @@ if (spec) {
   assert.equal(you.querySelector('.msg-actions'), null, 'no Resolve / Reject on the timeline');
   assert.deepEqual([...you.querySelectorAll('.msg-tools button')].map((b) => b.dataset.act), ['quote', 'open'], 'and no second reply button');
   const k = you.dataset.eid.replace('item:', '');
-  assert.ok(you.nextElementSibling.querySelector('[data-act="ask-buddy"]'), 'Ask Buddy is visible outside the hover toolbar');
+  assert.equal(thread().querySelector('[data-act="ask-buddy"]'), null);
   you.querySelector('.msg-main').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash, '#t_plan', 'a click on the main thread picks the card, it opens nothing');
-  you.querySelector('.msg-tools [data-act="open"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
+  you.querySelector('.msg-main').dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true })); await settle();
+  assert.ok(w.document.querySelector('#view-item [data-act="ask-buddy"]'));
   assert.equal(w.location.hash, '#t_plan/' + k, 'the item thread opens');
   assert.ok(w.document.querySelector('#item-dock textarea'), 'the thread docks its composer');
   w.closeItem(); await settle();
@@ -340,6 +341,34 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
   assert.equal(row(), 'audit');
   w.closeItem(); await settle();
   tPlan.items.pop();
+}
+{
+  // A branch decision is already a chronological routing card in its subthread.
+  const plan = state.tasks.find(t => t.id === 't_plan');
+  const key = 'planner@local';
+  const entries = plan.turns.at(-1).entries;
+  plan.items.push({ key, role: 'planner', state: 'done', headline: 'Unblock the task: audit',
+    added_id: 't1.81', why: { kind: 'stuck', blocked: [{ key: 'audit' }] }, transfer: { scopes: ['audit'] } });
+  entries.push({ id: 't1.81', kind: 'msg', action: 'ITEM', key, timestamp: 1760000800 },
+    { id: 't1.82', kind: 'msg', action: 'REPORT', item: key, timestamp: 1760000801,
+      retry: ['audit'], summary: { title: 'Retry only the audit' } });
+  w.loadLiveState(); await settle();
+  w.selectTask('t_plan'); await settle();
+  const activity = thread().querySelector('.activity-entry .is-activity');
+  assert.ok(activity);
+  assert.equal(thread().querySelector('[data-eid="item:planner@init"], [data-act=topic-reply]'), null);
+  activity.dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true })); await settle();
+  assert.equal(w.eval('currentItemKey'), null);
+  w.openItem('planner@init'); await settle();
+  assert.equal(w.eval('currentItemKey'), null);
+  assert.doesNotMatch(thread().textContent, /Retry only the audit/);
+  w.openItem('audit'); await settle();
+  const view = w.document.querySelector('#view-item .th-view');
+  assert.match(view.querySelector('[data-card="planner@local:routing"]').textContent, /Retry only the audit/);
+  assert.equal(view.textContent.split('Retry only the audit').length, 2);
+  w.closeItem(); await settle();
+  plan.items.pop();
+  entries.splice(-2);
 }
 {
   // The phone composer opens explicitly and keeps its draft while collapsed.

@@ -706,7 +706,7 @@ console.log(JSON.stringify(out));
     assert res["asked"] == ["drop", "resolve", "reply*"]
     assert res["human"] == ["drop", "reject", "resolve", "reply*"]
     assert res["humanDone"].startswith("hidden") and res["dropped"].startswith("hidden")
-    assert res["director"] == ["fresh", "reply*"]
+    assert res["director"] == "hidden: Use the task conversation."
     assert res["closed"].startswith("hidden") and "closed" in res["closed"]
     assert res["placeholders"] == ["Reply to clear the block…", "Follow up: the item reopens…", "Reply: queued until this turn ends…"]
     assert res["requests"] == [
@@ -1600,11 +1600,10 @@ console.log(JSON.stringify({{
         ["review1/run-tests", 1, False],
         ["fix1", 1, True],
         ["review1b", 1, True],
-        ["planner", 0, False],
         ["phase2", 0, False],
         ["review2", 0, False],
     ]
-    assert res["rows"][6][3:] == ["planned", "staged"]
+    assert res["rows"][5][3:] == ["planned", "staged"]
     assert res["p2In"] == [["after", "review1b", "next"]]
     assert res["endRows"] == [["r", 0, False], ["f", 1, True], ["ok1", 0, False], ["ok2", 0, False]]
 

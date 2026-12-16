@@ -1,23 +1,58 @@
+import { useState } from 'preact/hooks';
 import { html } from './html.js';
-import { StoryBlock } from './story.js';
-import { buddy, BuddyTurn, BuddyPending, TopicComposer } from './buddy-workspace.js';
+import { Message, runTools } from './blocks.js';
+import { speakerModel, renderLead, fmtClock } from './lib/index.js';
+import { CardAttachments, OutputForm } from './item-io.js';
+import { StoryBlock, DiffPill } from './story.js';
+import { BuddyTurn } from './buddy-workspace.js';
 
-// The original run cards still own record anchors, prompts, files and navigation.
-export function Topic({ model: m, ctx }) {
-  const { blocks } = m;
-  const agent = blocks[0].kind === 'buddy' ? 'Buddy' : blocks[0].model.role;
-  const pending = buddy.pending.filter(p => p.conversation_id === m.id);
-  return html`<details class="discussion-topic" data-topic=${m.id} open=${!m.activity}>
-    <summary>
-      <strong>${m.activity ? 'Task activity' : m.anchorItem || agent}</strong>
-      <span>${m.title}</span>
-      ${blocks.length > 1 ? html`<small>${blocks.length} turns</small>` : null}
-    </summary>
-    <div class="topic-turns">${blocks.map(b => b.kind === 'buddy'
-      ? html`<${BuddyTurn} key=${b.key || b.model.key} model=${b.model} ctx=${ctx} />`
-      : html`<${StoryBlock} key=${b.model.key} model=${b.model} ctx=${ctx} inTopic />`)}</div>
-    ${pending.length ? html`<${BuddyPending} model=${{ pending }} />` : null}
-    ${ctx.topicContext ? html`<${TopicComposer} key=${m.id} conversationId=${m.id} anchorItem=${m.anchorItem}
-      replyTo=${m.replyTo} target=${m.target} recipient=${m.recipient} ctx=${ctx} />` : null}
-  </details>`;
+function Request({ model: m, ctx }) {
+  const source = m.source || {};
+  const author = m.turn || source.author === 'You' ? 'human' : source.author || 'agent';
+  const prompt = (m.turn?.question || m.prompt || '').trim();
+  const first = prompt.split('\n', 1)[0].trim();
+  const preview = first.length > 64 ? first.slice(0, 63) + '…' : first;
+  const [expanded, setExpanded] = useState(false);
+  if (!prompt) return null;
+  const model = {
+    speaker: speakerModel({ author, via: source.via }), cls: 'is-activity',
+    time: m.turn ? fmtClock(m.turn.ts) : m.meta,
+    eid: m.turn ? 'request:buddy:' + m.key : m.eid, anchors: m.anchors,
+    title: expanded ? null : { text: preview },
+    bodyHtml: expanded ? renderLead(prompt) : null,
+    children: preview !== prompt ? html`<button class="request-text" type="button" data-act="request-text"
+      aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>${expanded ? '收起' : '查看原文'}</button>` : null,
+  };
+  return html`<${Message} model=${model} ctx=${ctx} />`;
+}
+
+function Activity({ model: m, ctx }) {
+  const decision = m.activity === 'decision';
+  const title = decision ? (m.hasDecision ? m.title : m.running ? 'working…' : m.tag || m.stateTip) : m.note;
+  const details = m.details || m.bodyHtml;
+  const record = {
+    speaker: speakerModel({ author: m.role }), time: m.meta, eid: m.eid, anchors: m.anchors,
+    cls: 'is-activity', kind: m.eventLabel ? { label: m.eventLabel } : null,
+    title: title ? { text: title, html: m.titleHtml || null } : null,
+    stats: m.stats, isNew: m.isNew,
+    tools: m.acts && runTools({ promptRef: m.acts.prompt, sessionCmd: m.acts.session }, ctx),
+    body: html`${m.question ? html`<div class="planner-question"><${StoryBlock} model=${m.question} ctx=${ctx} inline /></div>` : null}
+      ${details ? html`<details class="plan-details"><summary>详情</summary>
+        <div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: details }}></div></details>` : null}
+      ${m.bodyFields?.length ? html`<${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />` : null}`,
+    attach: decision && html`<${CardAttachments} compact rows=${m.fields} bodyFields=${m.bodyFields}
+      refs=${m.outputRefs} files=${m.files} ctx=${ctx}
+      diff=${m.diff && html`<${DiffPill} diff=${m.diff} onOpen=${ctx.openDiff} />`} />`,
+  };
+  return html`<${Message} model=${record} ctx=${ctx} />`;
+}
+
+export function Topic({ model: { block, topic }, ctx }) {
+  const m = block.model;
+  const isBuddy = block.kind === 'buddy';
+  return html`<div class="activity-entry" data-topic=${topic.id}>
+    ${isBuddy || m.activity === 'request' ? html`<${Request} model=${m} ctx=${ctx} />` : null}
+    ${isBuddy ? html`<${BuddyTurn} model=${m} ctx=${ctx} />`
+      : m.activity !== 'request' ? html`<${Activity} model=${m} ctx=${ctx} />` : null}
+  </div>`;
 }

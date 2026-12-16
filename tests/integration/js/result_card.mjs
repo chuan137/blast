@@ -66,9 +66,8 @@ function result(w, id) {
   assert.match(text(card.querySelector('.msg-title')), /Tree-pair diffs for every step/);
   assert.equal(card.querySelector('.msg-replies'), null);
   click(w, card); await settle();
-  assert.equal(w.eval('currentItemKey'), 'planner@close');
-  assert.match(text(w.document.querySelector('#view-item')), /Tree-pair diffs for every step/);
-  assert.ok(w.document.querySelector('#view-item [data-card="planner@close:1"]'));
+  assert.equal(w.eval('currentItemKey'), null);
+  assert.equal(card.querySelector('[data-act=open]'), null);
 }
 
 // ---- 1b. while the total loads: the steps' recorded summaries ---------------------------------------------
@@ -131,19 +130,13 @@ function result(w, id) {
 {
   const w = await open('#t_request');
   const stream = w.document.querySelector('#view-thread .stream');
-  assert.equal(stream.querySelectorAll('[data-eid="item:planner"]').length, 1);
-  const card = stream.querySelector('[data-eid="item:planner"]');
-  assert.match(text(card), /Close this task as RESOLVED/);
-  assert.ok(card.matches('.is-result'));
+  const card = stream.querySelector('.is-result');
+  assert.match(text(stream), /Prior round.*Close this task as RESOLVED.*Tree-pair diffs/);
+  assert.doesNotMatch(text(card), /Close this task as RESOLVED/);
   assert.match(text(card.querySelector('.msg-head')), /planner/i);
-  assert.ok(card.querySelector('.msg-context'));
-  assert.equal(card.querySelector('.msg-replies'), null);
-  assert.doesNotMatch(text(card), /\d+ messages/);
+  assert.equal(card.querySelector('.msg-context, .msg-replies, [data-act=open]'), null);
   click(w, card.querySelector('.msg-title')); await settle();
-  assert.equal(w.eval('currentItemKey'), 'planner');
-  assert.ok(w.document.querySelector('#view-item [data-card="planner:2"]'));
-  assert.equal(blastUI.store.expand.peek('prior:t_request:planner:2'), true);
-  assert.match(text(w.document.querySelector('#view-item')), /Close this task as RESOLVED/);
+  assert.equal(w.eval('currentItemKey'), null);
   assert.equal(stream.querySelectorAll('.is-result').length, 1);
   assert.equal(text(stream).split('Tree-pair diffs for every step').length, 2);
   assert.equal(stream.querySelector('[data-changes-card]'), null);

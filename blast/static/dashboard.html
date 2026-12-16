@@ -595,6 +595,8 @@
     .msg-card .qc { margin: 2px 0 0; }
     .qc-solo { margin: 8px 0; }
     .planner-question { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+    .planner-answers > summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .planner-answers[open] > summary { margin-bottom: 8px; }
     .planner-question .qc-solo { margin: 0; }
     html .planner-question .qc-solo .qc { background: transparent; padding: 0; box-shadow: none; }
     .qc-solo .qc { margin: 0; }
@@ -1233,7 +1235,6 @@
     .th-crumb-sep { color: var(--text-faint); }
     .th-crumb-item { font-size: 15px; font-weight: 600; color: var(--text-main); min-width: 0; max-width: clamp(160px, 44cqw, 520px); }
     .inline-discussion { min-width: 0; margin: 4px 0 10px; overflow-wrap: anywhere; }
-    .stream > .inline-discussion { margin: -4px 0 8px 40px; }
     .dv-file .inline-discussion { padding: 0 10px; white-space: normal; font-family: var(--font-sans, sans-serif); }
     .inline-discussion > .msg-btn { color: var(--text-sub); font-size: 12px; }
     /* ---- Task Buddy Workspace (app/buddy-workspace.js) and checklist cards (app/question-card.js) ---- */
@@ -1819,7 +1820,7 @@
     }
     :is(.stream, .th-view) :is(.msg, [data-card]) { transition: box-shadow .22s ease, background-color .15s ease; }
     :is(.stream, .th-view):not(:has([tabindex="-1"]:focus-visible)) :is(.msg.is-inspected, [data-card][data-selected]),
-    :is(.stream > .msg, .topic-turns > .msg, .th-view > .msg, .th-view [data-card])[tabindex="-1"]:focus-visible {
+    :is(.stream > .msg, .activity-entry > .msg, .th-view > .msg, .th-view [data-card])[tabindex="-1"]:focus-visible {
       z-index: 1;
       outline: none;
       border-radius: 10px;
@@ -2965,18 +2966,14 @@
       return { due: due, upTo: function(ts) { while (due(ts)) { var b = left.shift(); blocks.add(b.key, b); } } };
     }
 
-    function branchDecision(row, task) {
-      return row.kind === 'block' && decisionBranch(task, row.it, lastOf(row.entries, 'REPORT'));
-    }
-
     // Subthreads and file diffs can be opened directly, without mounting the main stream.
     function discussionContext(task, base) {
       var ui = window.blastUI;
       var blocks = ui.buddy.buddy.key === currentProjectId + '/' + task.id ? ui.buddy.buddyBlocks(task.id, task) : [];
       if (isPlanTask(task)) {
-        storyItems(task).past.forEach(function(row) {
-          if (row.kind !== 'block' || !isDirectorItem(row.it, task) || (row.covered && !branchDecision(row, task))) return;
-          blocks.push(Object.assign({ key: 'p:item:' + row.it.key, ts: row.ts }, renderStoryBlock(task, row)));
+        activityRows(task, storyItems(task).past).forEach(function(row) {
+          if (row.kind !== 'block' || !isDirectorItem(row.it, task) || row.covered) return;
+          blocks.push(Object.assign({ key: row.activityKey || 'p:item:' + row.it.key, ts: row.ts }, renderStoryBlock(task, row)));
         });
         blocks.sort(function(a, b) { return a.ts - b.ts; });
       }
@@ -3169,7 +3166,7 @@
       var drawEntry = function(it) {
         var out, key;
         if (it.kind === 'block') {
-          out = renderStoryBlock(task, it); key = 'item:' + it.it.key;
+          out = renderStoryBlock(task, it); key = it.activityKey || 'item:' + it.it.key;
         } else if (it.kind === 'quiet') {
           out = renderQuietRow(task, it.e); key = it.e.id;
         } else {
@@ -3180,7 +3177,7 @@
         }
         return { key: key, out: out };
       };
-      story.past.forEach(function(it) {
+      activityRows(task, story.past, story.closing?.block).forEach(function(it) {
         var out, key;
         if (it.ts && turns.due(it.ts)) { flush(); turns.upTo(it.ts); }
         if (it.kind === 'entry' && it.e.kind === 'event' && it.e.id && !(it.e.reason || '').trim()) { pend.push(it.e); return; }
@@ -3193,8 +3190,8 @@
             blocks.add('q:' + qb.it.key, mark(renderStoryBlock(task, qb), 'item:' + qb.it.key));
           });
         };
-        var under = it.kind === 'block' ? 'item:' + it.it.key : it.kind === 'entry' ? 'msg:' + it.e.id : '';
-        if (it.covered && !branchDecision(it, task)) { drawNested(under); return; }
+        var under = it.kind === 'block' && !it.activity ? 'item:' + it.it.key : it.kind === 'entry' ? 'msg:' + it.e.id : '';
+        if (it.covered) { drawNested(under); return; }
         var drawn = drawEntry(it);
         out = drawn.out; key = drawn.key;
         blocks.add(key ? 'p:' + key : 'x', key ? mark(out, key) : out);
@@ -3252,7 +3249,11 @@
         show: function(item, dismiss) {
           el.querySelector('span').textContent = '✓ ' + itemHeadline(item);
           el.classList.remove('hidden');
-          el.onclick = function() { scrollToTimelineItem(item.key); dismiss(); };
+          el.onclick = function() {
+            if (conversationRoot(task, item.key)) openItem(item.key);
+            else scrollToTimelineItem(item.key);
+            dismiss();
+          };
         },
         hide: function() { el.classList.add('hidden'); },
       }, window);
@@ -3334,10 +3335,18 @@
 
     // Only a branch root has a page: a URL naming a step below it is replaced (no history entry, the query kept)
     // by the root's, and the next view flashes that step.
+    // Old links to a director wake lead to the conversation that owns it.
+    function conversationRoot(task, key) {
+      var root = branchRoot(task, key), it = itemByKey(task, root);
+      if (!isDirectorItem(it, task)) return root;
+      if (root !== key) return key;
+      var anchor = it.why?.anchor_item || (it.transfer?.scopes?.length === 1 && it.transfer.scopes[0]);
+      return anchor && !isDirectorItem(itemByKey(task, anchor), task) && itemByKey(task, anchor) ? branchRoot(task, anchor) : null;
+    }
     function toBranchRoot(task, key) {
-      var root = branchRoot(task, key);
+      var root = conversationRoot(task, key);
       if (root === key) return key;
-      focusChildOnce = { id: task.id + '/' + root, child: key };
+      focusChildOnce = root && !isDirectorItem(itemByKey(task, key), task) ? { id: task.id + '/' + root, child: key } : null;
       var h = window.location.hash, q = h.indexOf('?');
       writeRoute(itemRoute(task.id, root) + (q === -1 ? '' : h.slice(q)), true);
       return root;
@@ -3393,10 +3402,11 @@
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
       var target = itemByKey(task, key);
-      var origin = (opts && opts.replyTo) || (isDirectorItem(target, task) && target.added_id);
+      var origin = opts && opts.replyTo;
       itemReplyOrigin = origin ? { project: currentProjectId, task: task.id, item: key, record: origin } : null;
       focusComposerOnce = !!(opts && opts.focus);
-      var root = branchRoot(task, key), id = task.id + '/' + root;
+      var root = conversationRoot(task, key), id = task.id + '/' + root;
+      if (isDirectorItem(target, task)) { key = root; opts = null; focusComposerOnce = false; }
       var child = (opts && opts.child) || (root !== key && !(opts && opts.turn) ? key : null);
       focusTurnOnce = opts && opts.turn ? { id: id, item: key, n: opts.turn } : null;
       focusChildOnce = child ? { id: id, child: child } : null;
@@ -3410,7 +3420,7 @@
       closePeek();
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key)) { showToast('This item is no longer available'); return; }
-      if (currentItemKey || isPhoneNow()) { openItem(key); return; }
+      if (currentItemKey || isPhoneNow() || isDirectorItem(itemByKey(task, key), task)) { openItem(key); return; }
       setInspectedItem(key);
       if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
       else renderActiveView();
@@ -3430,7 +3440,7 @@
     }
     // j / k: move between visible cards in the active thread.
     function stepStreamSelection(dir) {
-      var selector = currentItemKey ? '#view-item .th-view > .msg, #view-item .th-view [data-card]' : '#view-thread .stream > .msg, #view-thread .topic-turns > .msg';
+      var selector = currentItemKey ? '#view-item .th-view > .msg, #view-item .th-view [data-card]' : '#view-thread .stream > .msg, #view-thread .activity-entry > .msg';
       var cards = Array.prototype.filter.call(document.querySelectorAll(selector), function(el) {
         return el.getClientRects().length > 0;
       });
@@ -3445,7 +3455,7 @@
       return true;
     }
     function openSelectedStreamItem() {
-      var focusedCard = document.activeElement.matches('#view-thread .stream > .msg, #view-thread .topic-turns > .msg') && document.activeElement;
+      var focusedCard = document.activeElement.matches('#view-thread .stream > .msg, #view-thread .activity-entry > .msg') && document.activeElement;
       if (focusedCard) {
         var action = focusedCard.querySelector(':scope > .msg-tools > [data-act="open"]');
         if (action) action.click();
@@ -3657,6 +3667,11 @@
     // Back on the timeline: put the item the thread was opened from where the reader can see it.
     function scrollToTimelineItem(key) {
       var el = document.querySelector('[data-eid="item:' + key + '"]');
+      if (!el) {
+        var task = TASKS_DATA.find(t => t.id === currentTaskId);
+        var it = task && itemByKey(task, key);
+        if (isDirectorItem(it, task)) el = document.querySelector('[data-eid="decision:' + (it.added_id || key) + '"]');
+      }
       var sc = document.getElementById('center-scroll');
       if (el) sc.scrollTop += el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 64;  // below the Needs you banner
     }
@@ -3965,6 +3980,12 @@
             });
           }
           return completionCandidates(task, FILES_DATA, trigger, query);
+        },
+        recovery: itemsOf(task).filter(it => isDirectorItem(it, task) && it.state === 'blocked')
+          .map(it => ({ key: it.key, role: it.role, buttons: composerModel(task, it, null).buttons })),
+        onRecover: function(key, act) {
+          if (act === 'drop' && !window.confirm('Drop this blocked planning attempt?')) return;
+          return itemComposerAction(task.id, key, act, '');
         },
         onDrive: driveTask,
         onDispatch: function(act, text, topic) { return sendPlannerMessage(task.id, act, text, undefined, undefined, topic); },

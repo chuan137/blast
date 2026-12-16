@@ -128,8 +128,59 @@ export function containerSpeaker(task, it, st) {
   return { person: false, container: true, name: 'Branch', key: it.key, hue: 'var(--text-sub)', title: 'Branch ' + it.key };
 }
 
-// A work item's block. The task's Result is not one of these: renderResultCard draws it.
+// Instructions and decisions have their own timestamps. Sidecar progress
+// stays on the running worker card or in the director's live status line.
+export function activityRows(task, past, closing) {
+  return past.flatMap(b => {
+    if (b.kind !== 'block' || (b.covered && b !== closing) || !B.isDirectorItem(b.it, task)) return [b];
+    return directorRows(b);
+  }).sort((a, b) => a.ts - b.ts);
+}
+
+function directorRows(b) {
+  const it = b.it, rows = [], moved = new Set();
+  function add(id, ts, activity) {
+    if (id) moved.add(id);
+    rows.push({ kind: 'block', it, ts: ts || b.ts, activity, activityKey: id || it.key + ':' + activity.kind });
+  }
+  if (it.why?.kind === 'message') add(it.added_id, it.added_at, { kind: 'request' });
+  const records = [...(b.priorEntries || []), ...b.entries];
+  const outcome = it.state === 'done' ? lastOf(b.entries, 'REPORT') : currentBlock(b.entries);
+  for (const e of records) {
+    if (e === outcome || moved.has(e.id) || !summaryTitle(e.summary)) continue;
+    if (e.action === 'HUMAN_REPLY' && !e.agent)
+      add(e.id, e.timestamp, { kind: 'request', e });
+    else if (['NOTE', 'CHECKPOINT', 'REPORT', 'BLOCKED'].includes(e.action))
+      add(e.id, e.timestamp, { kind: 'note', e });
+  }
+  for (const q of b.questions || []) {
+    const answer = lastOf(q.entries, 'REPORT');
+    const id = q.it.added_id || q.it.key;
+    if (answer) {
+      add(id, q.it.added_at || q.ts, { kind: 'ask', title: itemHeadline(q.it) });
+      add(answer.id, answer.timestamp, { kind: 'answer', q });
+    } else add(id, q.it.added_at || q.ts, { kind: 'question', q });
+  }
+  const ts = outcome?.timestamp || b.runs.at(-1)?.started_at || b.ts;
+  // A paused question already explains why the planner is waiting.
+  if (it.state !== 'waiting' || !b.questions?.some(q => q.it.waits_for))
+    rows.push({ ...b, ts, questions: [], activityIds: moved });
+  return rows;
+}
+
 export function renderStoryBlock(task, b) {
+  if (b.activity) {
+    const { it, activity: a } = b;
+    return { kind: 'story', model: {
+      key: it.key, role: a.kind === 'answer' ? 'human' : it.role, meta: b.ts ? fmtClock(b.ts) : '', activity: a.kind,
+      eid: 'activity:' + b.activityKey, anchors: a.q ? [] : [b.activityKey],
+      source: a.kind === 'request' ? (a.e || messageSource(task, it)) : null,
+      prompt: a.kind === 'request' ? (a.e ? summaryText(a.e.summary) : itemIO(it).inputPrompt) : null,
+      eventLabel: a.kind === 'ask' ? '提问' : a.e && ({ NOTE: '记录', CHECKPOINT: '检查点', REPORT: '决策', BLOCKED: '受阻' })[a.e.action],
+      note: a.title || a.e && summaryTitle(a.e.summary), details: a.e && pointsHtml(summaryPoints(a.e.summary)),
+      question: a.q && renderStoryBlock(task, a.kind === 'answer' ? { ...a.q, it: { ...a.q.it, added_id: null } } : a.q).model,
+    } };
+  }
   // a role-less thread root (docs/design/work-item-ui-unification.md §4.6) is headed as a container, not as an
   // agent; it reads as its thread's state and shows the thread's latest takeaway, rolled-up diff and replies
   var root = B.isThreadRoot(b.it);
@@ -174,10 +225,10 @@ export function renderStoryBlock(task, b) {
     body = latest ? titleOf(latest.summary) : '';
   } else if (st === 'running') {
     var note = lastOf(b.entries.filter(function(e) { return !FOLDED[e.action] && e.action !== 'WAKE' && !(isDirectorTurn && e.action === 'PROGRESS'); }));
-    body = note ? escapeHtml(noTitle(summaryTitle(note.summary))) : '';
+    body = note && !b.activityIds?.has(note.id) ? escapeHtml(noTitle(summaryTitle(note.summary))) : '';
     // a reopened item (a reply or resume) keeps its prior report above the live indicator until a newer note replaces it
-    if (!note && rep && !isLogic) { body = titleOf(rep.summary); attachment = rep; }
-  } else if (st === 'planned' && rep && !isLogic) {
+    if (!note && rep && !isLogic && !b.activityIds?.has(rep.id)) { body = titleOf(rep.summary); attachment = rep; }
+  } else if (st === 'planned' && rep && !isLogic && !b.activityIds?.has(rep.id)) {
     body = titleOf(rep.summary); attachment = rep;   // reopened to ready/waiting after a reply: the prior report stays
   } else if (st === 'done' && rep) {
     if (!isLogic) attachment = rep;   // a step that wrote a file (a ref .md, say) shows its icon
@@ -212,7 +263,7 @@ export function renderStoryBlock(task, b) {
     runs.forEach(function(r) {
       if (r.finished_at && r.started_at) { secs += r.finished_at - r.started_at; timed = true; }
     });
-    meta.push(fmtClock((isDirectorTurn && it.added_at) || b.firstStart || runs[0].started_at || run.started_at));   // first run: where the block sits   // the row shows only the time; the rest is its hover
+    meta.push(fmtClock((b.activityIds && b.ts) || (isDirectorTurn && it.added_at) || b.firstStart || runs[0].started_at || run.started_at));   // first run: where the block sits   // the row shows only the time; the rest is its hover
     // the head's numbers (blocks.js `stats`), next to the time: model · cost · duration · attempts, the order of a turn's own line
     if (run && runModelName(run)) stats.push(runModelName(run));
     // the item's cost comes from the stored fold (the total across its attempts), not summed from runs here
@@ -298,9 +349,10 @@ export function renderStoryBlock(task, b) {
     st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: root ? 'var(--text-sub)' : ROLE_HUE[speaker] || 'var(--text-faint)',
     steps: steps.map(step => ({ key: step.key, title: itemHeadline(step), state: B.displayItemState(step) })),
     container: root ? containerSpeaker(task, it, st) : null,
-    key: it.key, eid: 'item:' + it.key, tip: tip, anchors: [it.added_id, ...(b.priorEntries || []).concat(b.entries).map(e => e.id)].filter(Boolean),
-    source: isDirectorTurn ? messageSource(task, it) : null,
-    prompt: isDirectorTurn && it.why?.kind === 'message' ? it.input_prompt : null,
+    key: it.key, eid: b.activityIds ? 'decision:' + (it.added_id || it.key) : 'item:' + it.key, tip: tip, anchors: [it.added_id, ...(b.priorEntries || []).concat(b.entries).map(e => e.id)].filter(id => id && !b.activityIds?.has(id)),
+    source: isDirectorTurn && !b.activityIds ? messageSource(task, it) : null,
+    activity: b.activityIds ? 'decision' : null,
+    hasDecision: !!concl?.title,
     foldPlan: !!(isDirectorTurn && st === 'done' && rep?.flow_id && !rep.close && !it.final &&
       B.itemsOf(task).some(child => child.review?.scope === 'group' && child.review.flow_id === rep.flow_id)),
     owner: it.transfer?.owner !== it.role ? it.transfer?.owner : null,
@@ -575,15 +627,16 @@ export function renderResultCard(task, story, total) {
   const review = parts.chips.find(chip => chip.kind === 'review' && ['is-fail', 'is-warn'].includes(chip.cls));
   const key = b ? 'item:' + b.it.key : 'result:' + (from.id || task.id);
   const outcome = statusLabel(status);
-  const turn = b && B.isDirectorItem(b.it, task) ? renderStoryBlock(task, b).model : null;
+  const turn = b && B.isDirectorItem(b.it, task) ? renderStoryBlock(task, directorRows(b).at(-1)).model : null;
   return { key, out: { kind: 'story', model: {
     ...turn, result: true,
-    key: it?.key, eid: b ? key : from.id || '', cls: 'is-result', st: 'done',
+    key: turn ? null : it?.key, eid: turn ? 'result:' + from.id : b ? key : from.id || '', cls: 'is-result',
+    label: null, source: null, tip: null, mentionKey: null, io: null, st: 'done',
     speaker: speakerModel({ author: directorOf(task) }), title: head || outcome,
     tag: head ? outcome : '', bad: review?.label || '', meta: turn?.meta || (stamp ? fmtClock(stamp) : ''),
     anchors: turn?.anchors || (b ? (b.priorEntries || []).concat(b.entries).map(e => e.id || '') : [from.id || '']),
     bodyHtml: turn?.bodyHtml || (!it && head ? pointsHtml(summaryPoints(said)) : ''), files: it ? [] : parts.files,
-    thread: it ? workTurnThread(task, it, rep) : null,
+    thread: it && !turn ? workTurnThread(task, it, rep) : null,
   } } };
 }
 

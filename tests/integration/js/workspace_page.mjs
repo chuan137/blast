@@ -82,8 +82,10 @@ assert.deepEqual($$('#view-inbox [data-todo]').map((e) => e.dataset.todo), ['c']
 w.selectTask('t1'); await settle();
 
 // Ask from the checklist, then follow up without moving or touching the new-topic draft.
-const here = '#view-thread [data-about="todos"]';
+const here = '#view-item [data-about="todos"]';
+assert.equal($('#view-thread [data-act="ask-buddy"]'), null);
 await type($('#item-dock textarea'), 'save for later');
+w.openItem('todos'); await settle();
 await click($(here + ' [data-act="ask-buddy"]'));
 await type($(here + ' textarea'), 'what is left?');
 await click($(here + ' [data-act="ask"]'));
@@ -92,10 +94,15 @@ assert.equal(url, '/api/tasks/buddy');
 assert.deepEqual([asked.question, asked.anchor_item, asked.target], ['what is left?', 'todos', { kind: 'item', item: 'todos' }]);
 assert.ok(asked.conversation_id);
 assert.match($(here).textContent, /Answered\./);
-await type($(here + ' [data-topic] textarea'), 'why?');
-await click($(here + ' [data-topic] [data-act="ask"]'));
+assert.equal($(here + ' textarea'), null);
+await click($(here + ' [data-act="ask-buddy"]'));
+await type($(here + ' textarea'), 'why?');
+await click($(here + ' [data-act="ask"]'));
 assert.equal(posts.at(-1)[1].conversation_id, asked.conversation_id);
-assert.equal($$(here + ' [data-topic]').length, 1);
+assert.equal($$(here + ' [data-topic]').length, 2);
+assert.equal($$(here + ' [data-act="topic-reply"]').length, 0);
+w.closeItem(); await settle();
+assert.doesNotMatch($('#view-thread').textContent, /Answered\./);
 assert.equal($('#item-dock textarea').value, 'save for later');
 
 // dispatch goes to the planner; the quick-add line to the to-dos
