@@ -1102,6 +1102,13 @@ class BlackboardMixin:
         except ValueError:
             return False
 
+    def _read_ref(self, path: Optional[str]) -> Optional[str]:
+        """The text of a ref file; None when there is none or it cannot be read."""
+        try:
+            return self.resolve_ref_path(path).read_text(encoding="utf-8") if path else None
+        except (OSError, ValueError):
+            return None
+
     def _fleet_templates(self, templates: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
         return templates if templates is not None else self.fleet().templates()
 
@@ -1304,7 +1311,7 @@ class BlackboardMixin:
         d_roles = self._director_roles()
         out: List[Dict[str, Any]] = []
         for _ in range(1000):
-            actions = flow_next(t, self._ref_file_exists)
+            actions = flow_next(t, lambda ref: self._read_ref(ref) is not None)
             if not actions:
                 return out
             for kind, payload in actions:
@@ -1329,17 +1336,14 @@ class BlackboardMixin:
         gits = step_gits(t["entries"])
         versions = diff_versions(t["entries"])
 
-        def read(ref: Optional[str]) -> str:
-            return self.resolve_ref_path(ref).read_text(encoding="utf-8") if ref and self._ref_file_exists(ref) else ""
-
         out: Dict[str, Any] = {}
         for key, seen in gate["baseline"].items():
             turns = turns_after(t["entries"], key, seen["run"])
             if not turns:
                 continue
             total = gits.get(key) or {}
-            cumulative = read(total.get("diff_ref"))
-            patches = [read(g.get("turn_diff_ref")) for g in turns]
+            cumulative = self._read_ref(total.get("diff_ref")) or ""
+            patches = [self._read_ref(g.get("turn_diff_ref")) or "" for g in turns]
             parts = [
                 patch.rstrip("\n") + "\n" if patch else
                 f"# MISSING EVIDENCE: {key} changing turn {i} since the last review has no readable patch.\n"

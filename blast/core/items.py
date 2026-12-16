@@ -950,7 +950,7 @@ def retry_set(task: Mapping[str, Any], gate: Mapping[str, Any], named: Sequence[
     picked = [k for k in eff if k in (named or gate["fix"] or ())]
     if not picked:
         edges = _flow_edges(items, flow_bindings(list(task.get("entries") or ())))
-        picked = _default_fix(gate["on_fail"], eff, edges) or eff
+        picked = _default_fix(gate["on_fail"], eff, edges, _changed_items(list(task.get("entries") or ()))) or eff
     if not picked:
         raise ItemRejected(f"retry: review gate {gate['gate_key']!r} has no live target")
     return picked
@@ -977,6 +977,11 @@ def turns_after(entries: Entries, key: str, run: Optional[str]) -> List[Mapping[
         return [git for _, git in mine]
     at = next((i for i, (rid, _) in enumerate(mine) if rid == run), None)
     return [] if at is None else [git for _, git in mine[at + 1:]]
+
+
+def _changed_items(entries: Entries) -> Set[str]:
+    """Items with work to fix: a cumulative diff, or a changing turn that may since be withdrawn."""
+    return {k for k, g in step_gits(entries).items() if g["files"]} | set(diff_versions(entries))
 
 
 def diff_patches(text: str) -> List[str]:
@@ -1193,7 +1198,8 @@ def _gate_next(task: Mapping[str, Any], gate: Mapping[str, Any], items: Mapping[
                     changes[card]["next_chosen"] = [DONE]
                 return [judged(loop("passed", changes, source=source, review_state=None, fix=[]))]
             listed = [k for k in eff if k in (form.get("fix_targets") or ())]
-            selected = listed or _default_fix(gate["on_fail"], eff, _flow_edges(items, bindings))
+            selected = listed or _default_fix(gate["on_fail"], eff, _flow_edges(items, bindings),
+                                              _changed_items(entries))
             if rs == "finish":
                 acts = stop("human", source, listed or fix or selected)
             elif verdict != "fail" or rounds >= gate["max_rounds"] or not selected:
@@ -1238,7 +1244,7 @@ def _gate_next(task: Mapping[str, Any], gate: Mapping[str, Any], items: Mapping[
                                       "handoff": last if rounds else None}})]
 
 
-def _default_fix(on_fail: str, eff: Sequence[str], edges: Mapping[str, Set[str]]) -> List[str]:
+def _default_fix(on_fail: str, eff: Sequence[str], edges: Mapping[str, Set[str]], changed: Set[str]) -> List[str]:
     """The targets a ``fail`` that lists none reopens; [] leaves the choice to the planner."""
     if len(eff) == 1:
         return list(eff)
@@ -1247,7 +1253,10 @@ def _default_fix(on_fail: str, eff: Sequence[str], edges: Mapping[str, Set[str]]
     sinks = [t for t in eff if not _descendants(edges, t).intersection(eff)]
     if on_fail == "last":
         return sinks[-1:]
-    return sinks if len(sinks) == 1 else []
+    # route_or_last: only a serial work has a default, its last item that changed (else its last item)
+    live = [t for t in eff if t in changed] or list(eff)
+    ends = [t for t in live if not _descendants(edges, t).intersection(live)]
+    return ends if len(sinks) == 1 and len(ends) == 1 else []
 
 
 def dead_ends(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> List[str]:
