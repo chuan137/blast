@@ -1,8 +1,8 @@
 # Declarative Flows：Planner 声明式工作流与统一评审闭环
 
-**[TODO]**
+**[DONE]**
 
-目标代码依据：`blast/core/flow_ir.py`（新增） · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/core/transfer.py](../../blast/core/transfer.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/cli/report.py](../../blast/cli/report.py)。
+代码依据：[blast/core/flow_ir.py](../../blast/core/flow_ir.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/core/transfer.py](../../blast/core/transfer.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/cli/report.py](../../blast/cli/report.py)。
 
 实施计划：[declarative-flows-plan.md](declarative-flows-plan.md)。相关契约：[work-items.md](work-items.md) · [branch-routing-and-waterfall.md](branch-routing-and-waterfall.md) · [form-role-fields.md](form-role-fields.md) · [work-item-ui-unification.md](work-item-ui-unification.md)。
 
@@ -10,7 +10,7 @@
 
 ## 1. 问题与证据
 
-当前 Blast 的任务编排分裂在三套互不统一、且边界脆弱的机制里：手工在 `--items` 中拼接 `after` / `next` / `staged` / `parent` 的底层图、附着在表单输出字段上的 1 对 1 后置 `role` 委派（[blast/core/delegation.py](../../blast/core/delegation.py)），以及仅支持 Python 启动期注册、无崩溃重放的 [blast/harness/flowspec.py](../../blast/harness/flowspec.py)。`t176` 的完整执行暴露出四类具体回归：
+引入声明式流程前，Blast 的任务编排分裂在三套互不统一、且边界脆弱的机制里：手工在 `--items` 中拼接 `after` / `next` / `staged` / `parent` 的底层图、附着在表单输出字段上的 1 对 1 后置 `role` 委派（[blast/core/delegation.py](../../blast/core/delegation.py)），以及仅支持 Python 启动期注册、无崩溃重放的 [blast/harness/flowspec.py](../../blast/harness/flowspec.py)。`t176` 的完整执行暴露出四类具体回归：
 
 1. **1 对 1 委派无法对多个 `impl` 做统一评审反应**：`DELEGATE` 将 `delegated_for` 绑定为单个 `{"item": served, "field": name}`，打回返工只能恢复单一 `served` 项的会话并扣减其额度。当 [implementer/role.yaml](../../blast/fleets/coding/roles/implementer/role.yaml) 将 `review` 设为映射型 `on_halt` 时，[delegation.py:95-96](../../blast/core/delegation.py#L95-L96) 对容器内工作项强制写入 `pending["individual"] = True`，使 [planner/prompt.md:10](../../blast/fleets/coding/roles/planner/prompt.md#L10) 约定的“串行步骤放进 `role: null` 容器以做一次尾审”静默退化为逐项自审（`runtime/review` 与 `select/review` 各自独立触发）。
 2. **手工布线极易漏写 `next: "done"` 导致容器僵尸与空 `stuck` 唤醒**：`t176` 的末尾步骤 `select` 遗漏 `next: "done"`，使 [items.py:1056-1063](../../blast/core/items.py#L1056-L1063) 的 `ready_containers()` 拒绝关闭容器 `srt`。任务随后的空闲判定落入 [items.py:1081-1086](../../blast/core/items.py#L1081-L1086) `why_idle()` 的兜底分支，以 `kind="stuck"`、`blocked=[]`（标题 `Unblock the task`）错误唤醒 `planner@3`，把 `srt` 分支从 `<changes>` 中漏掉，并在人工结项后仍把 `srt` 留在 `ready 1/9`。

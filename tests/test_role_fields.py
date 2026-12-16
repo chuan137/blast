@@ -593,3 +593,56 @@ def test_cli_delegates_to_pinned_custom_role_after_project_switch(engine, repo, 
     assert main(["bb", "report", "t1", "--item", "impl/review", "--summary", "Approved",
                  "--field", "verdict=pass", "--field", "findings=ok"], engine=engine) == 0
     assert item_state(t(engine), "impl") == "done"
+
+
+def test_pre_flow_board_replays_in_cli_and_dashboard(tmp_path, capsys):
+    """Captured with 15562da before FLOW existed, with the temporary cwd and hostname anonymized."""
+    import json
+    from pathlib import Path
+    from blast.cli import main
+    from blast.core.projects import load_project
+    from blast.dashboard import replay_blackboard
+
+    engine = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    board_file = engine.board_file("t1")
+    board_file.parent.mkdir(parents=True, exist_ok=True)
+    original = (Path(__file__).parent / "fixtures" / "delegated-review.jsonl").read_bytes()
+    board_file.write_bytes(original)
+    assert main(["bb", "show", "t1", "--json"], engine=engine) == 0
+    cli = json.loads(capsys.readouterr().out)["items"]["items"]
+    dashboard = replay_blackboard(load_project(tmp_path, TEST_PROJECT))["tasks"][0]["items"]
+    for rows in (cli, dashboard):
+        assert [(r["key"], r.get("parent"), r.get("by"), r["role"], r["state"]) for r in rows] == [
+            ("impl", None, None, "implementer", "done"),
+            ("impl/review", "impl", "impl", "reviewer", "done"),
+        ]
+        assert rows[0]["transfer"]["dispositions"] == {"t1.5": "verified"}
+        assert not rows[0]["transfer"]["open"]
+    assert dashboard[1]["turns"] == 2
+    assert board_file.read_bytes() == original
+
+
+@pytest.mark.parametrize("custom", [False, True], ids=["old-coding", "custom-fleet"])
+def test_restart_before_first_delegation_preserves_review_and_rework(engine, repo, legacy_coding_fleet, custom):
+    from dataclasses import replace
+
+    fleet = legacy_coding_fleet
+    if custom:
+        impl_role = fleet.roles["implementer"]
+        fields = tuple(Field.from_dict(REVIEW) if f.name == "review" else f for f in impl_role.form_fields)
+        fleet = replace(fleet, name="team", roles={**fleet.roles, "implementer": replace(impl_role, form_fields=fields)})
+    engine.pin_task_fleet("t1", fleet)
+    add(engine, Item("impl", "Implement parser", "implementer", next="done"))
+    assert not any(e["action"] == "DELEGATE" for e in t(engine)["entries"])
+
+    reopened = bound_engine(str(engine.root), embedder=FakeEmbedder())
+    assert "review" not in {f.name for f in reopened.fleet().roles["implementer"].form_fields}
+    change(reopened, "impl", repo, "1\n")
+    assert item_state(t(reopened), "impl/review") == "ready"
+    review(reopened, "impl/review", repo, FAIL)
+    assert item_state(t(reopened), "impl") == "ready"
+    change(reopened, "impl", repo, "2\n")
+    review(reopened, "impl/review", repo, PASS)
+    state = t(reopened)
+    assert [r["rounds"] for r in state["entries"] if r["action"] == "DELEGATE"] == [1, 2]
+    assert item_state(state, "impl") == item_state(state, "impl/review") == "done"

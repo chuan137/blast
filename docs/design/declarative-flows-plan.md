@@ -1,6 +1,6 @@
 # Declarative Flows — 实施计划
 
-**[TODO]**
+**[DONE]**
 
 [设计规范](declarative-flows.md) 定义行为与状态。以下六阶段按依赖顺序交付。Phase 0 独立合入，Phase 1–2 仅提供内部能力，Phase 3 通过端到端验收后开放 CLI，Phase 4 才切换 coding fleet。
 
@@ -57,3 +57,9 @@
 检查 `blast/core/delegation.py`、`blackboard.py` 的 individual 与容器合并调用者。仅删除无调用者的过渡代码。只要旧快照或自定义 fleet 仍可触发后置委派，就保留对应创建、结算和重试路径。保留 `items.py` 与 `thread.js` 的历史 DELEGATE 折叠与展示。没有可删代码时以兼容测试完成本阶段。
 
 重跑 Phase 3、4 验证，额外加载旧 board.jsonl 对照 CLI 与 Dashboard，并用尚未产生 DELEGATE 的旧 fleet 快照跑完一次后置委派。
+
+### 兼容性检查结果
+
+保留两种委派范围。`delegation.role_values` 在带逐裁决策略的旧表单中写入 `individual`，由 `delegate_scope` 选择当前工作项。自定义后置字段仍可通过 `container_of` 合并同一容器的改动。`blackboard._delegate` 通过 `due` 创建或重新打开委派，`_settlement` 通过 `covered` 结算关联工作项。两条路径都有调用者，创建、返工、结算及历史记录展示都需要保留。
+
+[角色字段测试](../../tests/test_role_fields.py) 覆盖首次委派前重启、项目切换后旧角色仍可委派、容器联合评审和各分支独立返工。[旧看板样本](../../tests/fixtures/delegated-review.jsonl) 来自引入 FLOW 前的提交 `15562da`，仅替换了临时工作目录和主机名。测试对照 CLI 与 Dashboard 的委派关系、最终状态和已验证的发现，并检查回放没有改写看板。
