@@ -179,9 +179,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="director only: answer these open guide requests (an implementer's yield to the planner) with this "
                          "REPORT's summary; the implementer resumes in its own session. The summary says continue (and the "
                          "direction) or stop and report")
-    sp.add_argument("--retest", action="append", metavar="FIELD[,FIELD]",
-                    help="director only, answering an implementer's guide request: have the tester rewrite the tests of "
-                         "this role field (e.g. tdd): it resumes its session with this answer, then the implementer resumes")
+    sp.add_argument("--retest", action="append", metavar="STEP[,STEP]",
+                    help="with --answer, reopen an upstream frozen test step by key before the writer resumes "
+                         "(field name for legacy delegates)")
     sp.add_argument("--close", type=str.upper, choices=list(CLOSED),
                     help="director only: close the task with this status; the summary is the task's result")
     sp.add_argument("--learning", action="append", help="with --close: one reusable fact for LTM (repeatable)")

@@ -117,6 +117,7 @@ from .items import (
     unpatched,
     validate_add,
     GATE_ENDED,
+    flow_bindings,
     flow_controlled,
     flow_gates,
     retry_set,
@@ -1991,19 +1992,26 @@ class BlackboardMixin:
 
     @staticmethod
     def _check_retest(t: Mapping[str, Any], key: str, answers: Sequence[str], retest: Optional[Sequence[str]],
-                      roles: Mapping[str, RoleTraits]) -> List[Tuple[str, str, str]]:
-        """``(delegate, item it serves, field)`` per field a guide answer asks to retest. The delegate must be
-        a settled ``freeze_diff`` item: the same ``<scope>/<field>`` the field was delegated to, reopened as is."""
+                      roles: Mapping[str, RoleTraits]) -> List[Tuple[str, str, Optional[str]]]:
+        """Return the test step, requesting writer and optional legacy delegation field."""
         names = [n for n in dict.fromkeys(retest or ()) if n]
         if not names:
             return []
         items = folded(t)
         if not answers:
             raise ItemRejected(f"item {key!r}: --retest goes with --answer (the answer to a guide request)")
-        out: List[Tuple[str, str, str]] = []
+        bindings = flow_bindings(t["entries"])
+        out: List[Tuple[str, str, Optional[str]]] = []
         for g in answers:
             parent = items[g].get("parent")
+            frozen = bindings.get(parent, {}).get("frozen_by", ())
             for name in names:
+                if name in frozen:
+                    if stored_state(items[name]) != DONE_KEY or items[name].get("run"):
+                        raise ItemRejected(f"item {key!r}: test step {name!r} is not settled")
+                    if not any(helper == name for helper, _, _ in out):
+                        out.append((name, parent, None))
+                    continue
                 helper = f"{delegation.container_of(items, parent) or parent}/{name}"
                 value = (items[parent].get("form_values") or {}).get(name)
                 h = items.get(helper)
@@ -2012,7 +2020,7 @@ class BlackboardMixin:
                       and stored_state(h) in (DONE_KEY, BLOCKED_STATE))
                 if not ok:
                     raise ItemRejected(f"item {key!r}: nothing to retest as {name!r}: {parent!r} has no settled "
-                                       f"freeze_diff delegate {helper!r} for that field")
+                                       f"upstream test step or frozen delegate for {name!r}")
                 if (helper, parent, name) not in out:
                     out.append((helper, parent, name))
         return out
@@ -2084,9 +2092,8 @@ class BlackboardMixin:
         (an implementer's yield to the planner); the REPORT's summary is written as the planner's REPORT on each
         (next ``done``), and the waiting implementer resumes with it in its own session. Answering never drops it.
 
-        ``retest`` (field names, e.g. ``["tdd"]``) goes with ``answer``: in the
-        same append the settled ``phase: before`` delegate of each field (the tester) is reopened and
-        resumes its session with this answer as its handoff; the requester waits for it too.
+        ``retest`` names upstream frozen test steps or legacy before fields to reopen
+        with the guide answer. The writer waits while the tester resumes its session.
 
         ``returns`` is for the harness closing a role-less container (docs/design/work-item-forms.md
         §3.3): the ``{child_key: form}`` its branch returned, kept as the container's output.
@@ -2281,7 +2288,13 @@ class BlackboardMixin:
                 self._spill_long_values(t, task, key, report_schema(item, resolved_templates, defaults) or (),
                                         formd, list(form), spilled)
 
-            if passed:
+            # A halting test report must not release a plain seq edge or count as completed work.
+            halted = bool(item.flow_id and require_red and formd and any(
+                f.halt_on and halts(formd, {f.name: f.halt_on})
+                for f in report_schema(item, resolved_templates, defaults) or ()))
+            if halted:
+                nxt, activates = None, []
+            elif passed:
                 nxt = _as_next(cur.get("next_chosen"))
             pending: List[str] = []
             if worker and not queued and not declined and formd is not None:
@@ -2361,6 +2374,8 @@ class BlackboardMixin:
                     fields["form"] = formd
                 if activates:
                     fields["activates"] = activates
+            if halted:
+                fields["halted"] = True
             if pending:
                 fields["delegating"] = True
                 if delegation.container_of(folded(t), key) and not any(values[n].get("individual") for n in pending):
@@ -2405,6 +2420,13 @@ class BlackboardMixin:
                 writes += [self._put_item(state, task, replace(it, by=key, under=report["id"]), author)
                            for it in compiled.items]
             for helper, parent, name in retests:
+                if name is None:
+                    changes = {helper: {"result": None, "attempts": 0, "handoff": report["id"]}}
+                    entry = self._put(state, task, "FLOW_LOOP", author=DEFAULT_HARNESS_AUTHOR,
+                                      flow_id=folded(t)[helper]["flow_id"], gate_key="@bindings",
+                                      source=report["id"], changes=changes)
+                    writes += [entry] + self._set_item(state, task, entry, director_roles=self._director_roles())
+                    continue
                 rounds = int(folded(t)[helper].get("rounds") or 1) + 1  # a settled delegate has run once
                 entry = self._put(state, task, DELEGATE, author=DEFAULT_HARNESS_AUTHOR, item=helper,
                                   delegated_for={"item": parent, "field": name}, rounds=rounds, handoff=report["id"],

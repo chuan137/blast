@@ -743,27 +743,42 @@ def test_an_approval_cannot_be_answered_before_the_flow_reaches_it(engine):
     assert item_state(st, "B") == "ready" and _releases(st, "B") == 1
 
 
-# -- plan item: a step's front tdd runs the tester first, and no implicit review follows -----------------------
-
-def test_a_flow_step_with_tdd_runs_the_tester_first_and_takes_no_review_after(engine):
+def test_flow_tester_is_a_counted_step_and_hands_tests_to_each_writer(engine):
     tid = _flow_task(engine)
-    impl = {**step("A", "implementer"), "input_form": {"values": {"tdd": "role:tester"}}}
     roles = {**ROLES, "tester": RoleTraits(writes=True, freeze_diff=True)}
-    engine.report_item(tid, PLANNER, "Plan.", roles=roles, author="claude-planner", flow=seq(impl, step("C")))
+    engine.report_item(tid, PLANNER, "Plan.", roles=roles, author="claude-planner", flow=_gate(seq(
+        step("red", "tester"), step("A", "implementer"), step("B", "implementer"))))
     st = engine.get_blackboard_state(tid)
-    assert items_of(st["entries"])["A/tdd"].role == "tester"
-    assert [i.key for i in ready(st, director_roles=("planner",))] == ["A/tdd"]
-    assert item_state(st, "A") == "waiting"
-
-    engine.report_item(tid, "A/tdd", "Tests written.", roles=roles, author="agent",
+    assert _flows(st)[0]["review_gates"]["g"]["targets"] == ["red", "A", "B"]
+    assert [i.key for i in ready(st, director_roles=("planner",))] == ["red"]
+    assert not any(e["action"] == "DELEGATE" for e in st["entries"])
+    engine.report_item(tid, "red", "Tests written.", roles=roles, author="agent",
                        form={"tests": "1 failed", "red_reason": "missing", "criteria": "clear"})
-    st = engine.get_blackboard_state(tid)
-    assert [i.key for i in ready(st, director_roles=("planner",))] == ["A"]
+    from blast.core.items import item_work
+    for key in ["A", "B"]:
+        st = engine.get_blackboard_state(tid)
+        assert [i.key for i in ready(st, director_roles=("planner",))] == [key]
+        assert [b["item"] for b in item_work(items_of(st["entries"])[key], st)["before"]] == ["red"]
+        engine.report_item(tid, key, "Done", roles=roles, form={"tests": "ok"})
 
-    _work(engine, tid, "A")                            # a diff would start the role's default review
+
+def test_unclear_test_step_in_a_group_can_be_retried_without_releasing_work(engine):
+    tid = _flow_task(engine)
+    roles = {**ROLES, "tester": RoleTraits(writes=True, freeze_diff=True)}
+    engine.report_item(tid, PLANNER, "Plan", roles=roles,
+                       flow=_gate(seq(step("red", "tester"), step("impl", "implementer"))))
+    form = {"tests": "No tests", "red_reason": "Which boundary?", "criteria": "unclear"}
+    engine.report_item(tid, "red", "Need criteria", roles=roles, form=form)
     st = engine.get_blackboard_state(tid)
-    assert set(items_of(st["entries"])) == {PLANNER, "A", "A/tdd", "C"}
-    assert item_state(st, "A") == "done" and item_state(st, "C") == "ready"
+    assert item_state(st, "red") == "blocked"
+    assert item_state(st, "impl") == item_state(st, "g/review") == "staged"
+    assert [stop["key"] for stop in unrouted_stops(st)] == ["red"]
+    _add_planner(engine, tid, PLANNER2)
+    engine.report_item(tid, PLANNER2, "Include the boundary", roles=roles, retry=["red"])
+    assert item_state(engine.get_blackboard_state(tid), "red") == "ready"
+    engine.report_item(tid, "red", "Tests ready", roles=roles,
+                       form={"tests": "1 failed", "red_reason": "Missing limit", "criteria": "clear"})
+    assert item_state(engine.get_blackboard_state(tid), "impl") == "ready"
 
 
 # -- Phase 2d: runtime defects of the Phase 2 review (refs/t177/phase2-review-1-findings.md) ----------------
@@ -1104,11 +1119,11 @@ def test_a_replay_with_a_forged_claim_credential_is_refused_and_not_answered_wit
 def test_skipped_gate_opens_the_next_steps_tdd_when_the_writer_finishes(engine):
     tid = _flow_task(engine)
     roles = {**ROLES, "tester": RoleTraits(writes=True, freeze_diff=True)}
-    impl = {**step("B", "implementer"), "input_form": {"values": {"tdd": "role:tester"}}}
+    impl = seq(step("red", "tester"), step("B", "implementer"))
     engine.report_item(tid, PLANNER, "Plan.", roles=roles, flow=seq(_gate(step("A", "implementer")), impl))
     started = engine.start_run(tid, "implementer", lambda *_: {"session_id": "s"}, timeout=60, item="A")
     engine.report_item(tid, "A", "No changes.", roles=roles, form={"tests": "ok"})
     engine.finish_run(tid, started["id"], "ok")
     state = engine.get_blackboard_state(tid)
     assert item_state(state, "A/review") == "dropped"
-    assert [i.key for i in ready(state, director_roles=("planner",))] == ["B/tdd"]
+    assert [i.key for i in ready(state, director_roles=("planner",))] == ["red"]

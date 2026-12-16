@@ -1868,7 +1868,7 @@ def test_add_and_director_items_enforce_forms_and_accept_form_fields(run, engine
     code, _, err = run("bb", "report", "--summary", "Implement then review.", "--items", batch, item=PLANNER_KEY)
     assert code == 0, err
     by_key = items_of(_entries(engine))
-    assert by_key["impl"].template == "implementer@2" and by_key["impl"].form == {"files": ["blast/cache.py"], "lang": "en"}
+    assert by_key["impl"].template == "implementer@3" and by_key["impl"].form == {"files": ["blast/cache.py"], "lang": "en"}
     assert by_key["rev"].template == "reviewer@1" and by_key["rev"].staged is True
     assert _state(engine, "impl") == "ready" and _state(engine, "rev") == "staged"
     # blast bb add supports --goal, --field, --next, --staged and auto-pins template
@@ -1885,12 +1885,11 @@ def test_add_and_director_items_enforce_forms_and_accept_form_fields(run, engine
 
 
 @pytest.mark.parametrize("value", ["tester", "role:tester"])
-def test_add_enables_tdd_with_a_scalar_field(run, engine, value):
+def test_new_implementers_reject_the_legacy_tdd_field(run, engine, value):
     _items_task(engine)
     code, _, err = run("bb", "add", "t1", "Write code", "--role", "implementer",
                        "--key", "impl", "--field", f"tdd={value}")
-    assert code == 0, err
-    assert _state(engine, "impl/tdd") == "ready"
+    assert code != 0 and "tdd" in err
 
 
 def test_yield_hands_children_to_the_harness_and_ask_is_a_human_child(run, engine):
@@ -2088,7 +2087,7 @@ def test_show_role_items_list_required_and_optional(run, engine, role):
     assert any(f["kind"] == "output" for f in fields)
     if role == "implementer":
         assert "pr" not in _fields(json.loads(js))
-        assert _fields(json.loads(js))["tdd"]["kind"] == "input"
+        assert "tdd" not in _fields(json.loads(js))
     assert "Input Prompt:\nWork\n\ndo it" in out
 
 

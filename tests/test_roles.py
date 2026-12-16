@@ -649,7 +649,7 @@ def test_worker_prompt_renders_the_goal_and_creator_inputs_and_director_renders_
     p = worker_prompt(_item_ctx(e, "impl", "implementer"))
     assert "<input_prompt>\nCap cache\n\nEnforce a 10k entry cap and add unit tests." in p
     assert "- files: blast/cache.py, tests/test_cache.py — Files\n    含义：Files to change." in p
-    assert "- tdd: (disabled) — TDD\n    含义：Independent tests prepared before implementation" in p
+    assert "- tdd:" not in p
     assert "<field_descriptions>" not in p
     assert 'prefilled next = "done"' in p
     why = {"kind": "stuck", "blocked": [], "dead_ends": ["rev"],
@@ -758,15 +758,12 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
     assert_xml("worker:untrusted_reply", escaped_reply, max_depth=1)
 
 
-def test_planner_reads_tdd_contract_from_the_implementer_form():
+def test_planner_schedules_tdd_as_a_step():
     from blast.core.fleet import builtin_coding_fleet
 
     fleet = builtin_coding_fleet()
-    tdd = next(f for f in fleet.templates()["implementer"].fields if f.name == "tdd")
-    instructions = tdd.instructions()
-    assert instructions in plan_rules(fleet=fleet)
-    assert "--field" not in instructions and "默认值：关闭" in instructions
-    assert "null — 关闭" in instructions and '"tester" —' in instructions
+    assert "tdd" not in {f.name for f in fleet.templates()["implementer"].fields}
+    assert "separate `tester` step" in fleet.roles["planner"].prompt
 
 
 def test_canonical_prompt_sections_are_separate_and_literal_tags_are_escaped():

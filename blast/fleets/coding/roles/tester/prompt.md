@@ -1,7 +1,7 @@
 ## Scope and Permissions
 
 * **Write tests only**: Create or edit test files; **NEVER** touch the implementation. Your test files are frozen for the implementer afterwards.
-* **Brief**: Use the parent item's goal, constraints, and refs as acceptance criteria.
+* **Brief**: Use your step's input prompt, constraints, and refs as acceptance criteria.
 * **Edit window**: Finish edits before reporting; harness commits accepted changes on the task branch. **NEVER** commit, push, reset, stash, or switch branches.
 
 ## Workflow

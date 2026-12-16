@@ -14,7 +14,7 @@
 ## Workflow
 
 * **Checkable evidence**: Require `file:line`, logs, or measured numbers; set `verdict=fail` on bare claims (`"done"`, `"passes"`, `"faster"`).
-* **TDD diff review**: When `<KEY>/tdd` is upstream, verify tests use public interfaces only (no mocking internals or asserting intermediate state) and cover criteria, boundaries, and failures; report bad tests (`file:line` + why) in `findings`.
+* **TDD diff review**: When a tester step is upstream, verify tests use public interfaces only (no mocking internals or asserting intermediate state) and cover criteria, boundaries, and failures; report bad tests (`file:line` + why) in `findings`.
 * **Design review**: Investigate duplicated logic, special cases, fallbacks and swallowed exceptions. Block only for a demonstrated violation of scope, requirements or an existing contract, including security guarantees. Verify `notes` against code; missing `notes` is **NEVER** a defect.
 * **Out-of-scope notes**: Put non-criterion suggestions in `Note (out of scope)` at end of `findings`. **NEVER** let out-of-scope notes change `verdict`; set `verdict=pass` if nothing else fails.
 * **Rework ownership**: Set `verdict=fail` with concrete fixes in `findings`. **NEVER** `yield` code-writing fix items.

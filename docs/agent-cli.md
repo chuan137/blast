@@ -242,7 +242,7 @@ blast bb report t15 --item planner@1 --summary "Plan parser work" --field output
 JSON
 ```
 
-Pass inline JSON, a file path or `-` for stdin. Use `seq.steps` for ordered work, `par.branches` for independent work and `branch.on` to route a choice from the immediately preceding step named by `from`. Wrap a sequence in `review` for one joint review. The compiler binds role templates and preserves pre-work TDD. New coding snapshots give plain steps and manual `--items` no automatic review. Older snapshots and custom fleets can still delegate through role fields on manual items.
+Pass inline JSON, a file path or `-` for stdin. Use `seq.steps` for ordered work, `par.branches` for independent work and `branch.on` to route a choice from the immediately preceding step named by `from`. Wrap a sequence in `review` for one joint review. For test-first work, put a `tester` step before the `implementer` in the same sequence and include both in the review. Give the tester the criteria and refs. Answer a guide request about incorrect tests with `--answer GUIDE --retest TESTER_STEP_KEY`. New coding snapshots give plain steps and manual `--items` no automatic review. Older snapshots and custom fleets can still delegate through role fields on manual items.
 
 You can combine a report flow with `--retry` and `--drop`. Submit `--items` or `--close` separately. At task creation, `--flow NAME` still selects a registered Python flow. See [declarative flows](design/declarative-flows.md).
 

@@ -432,7 +432,7 @@ def test_add_rejects_unknown_role_and_disallowed_model():
 
 def test_add_binds_default_template_and_validates_prefilled_form():
     [bound] = add(Board(), mk("impl", role="implementer", form={"files": ["a.py"]}))
-    assert bound.template == "implementer@2" and bound.form == {"files": ["a.py"]}
+    assert bound.template == "implementer@3" and bound.form == {"files": ["a.py"]}
     with pytest.raises(ItemRejected, match="invalid prefilled form values"):
         add(Board(), mk("bad", role="implementer", form={"bogus": "x"}))
     with pytest.raises(ItemRejected, match="invalid prefilled form values"):

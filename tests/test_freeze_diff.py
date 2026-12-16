@@ -50,12 +50,10 @@ def fit(e, key):
 
 def impl(key="impl", **kw):
     return Item(key=key, title=f"do {key}", role="implementer", goal="cap at 10",
-                constraints=("11th call raises",), form={"tdd": "tester"}, **kw)
+                constraints=("11th call raises",), **kw)
 
 
-def run_tester_tdd(e, repo, files, sid="s-tester", exit_code=1):
-    """The tester's run of ``impl/tdd``: it writes ``files`` (name -> text) and reports; its git is recorded."""
-    key = "impl/tdd"
+def run_tester_tdd(e, repo, files, sid="s-tester", exit_code=1, key="red"):
     base = gittree.tree(str(repo))
     run = e.start_run("t1", "tester", lambda *_: {"session_id": sid, "work": {"kind": "item"}, "base_tree": base},
                       timeout=60, item=key, cwd=str(repo))
@@ -84,8 +82,9 @@ def wakes(e):
     return [r for r in t(e)["entries"] if r.get("action") == "ITEM" and r.get("why")]
 
 
-def setup(engine, repo, **kw):
-    engine.add_items("t1", [impl(next="done", **kw)], roles=ROLES)
+def setup(engine, repo):
+    from tests.test_tester import plan
+    plan(engine)
     run_tester_tdd(engine, repo, {"test_cap.py": "def test_cap():\n    assert False\n"})
     return impl_run(engine, repo)
 
@@ -98,7 +97,7 @@ def test_the_implementer_cannot_report_over_a_frozen_file_and_no_planner_is_woke
     (repo / "test_cap.py").write_text("def test_cap():\n    assert True\n")
     (repo / "cap.py").write_text("LIMIT = 10\n")  # its own file is fine
     n = len(wakes(engine))
-    with pytest.raises(ItemRejected, match=r"froze \(impl/tdd: test_cap\.py\).*yield.*planner"):
+    with pytest.raises(ItemRejected, match=r"froze \(red: test_cap\.py\).*yield.*planner"):
         engine.report_item("t1", "impl", "done", roles=ROLES, form=OK, agent_run=agent)
     assert item_state(t(engine), "impl") != "done" and len(wakes(engine)) == n
     (repo / "test_cap.py").write_text("def test_cap():\n    assert False\n")  # restored: only its own work is left
@@ -159,10 +158,12 @@ def test_the_freeze_covers_the_later_writers_of_the_container_not_the_tester(eng
 
 def test_the_review_delegate_is_given_the_testers_diff_and_report(engine, repo, legacy_coding_fleet):
     engine.pin_task_fleet("t1", legacy_coding_fleet)
-    run = setup(engine, repo)
-    impl = item_work(items_of(t(engine)["entries"])["impl"], t(engine))
-    assert impl["input_form"]["values"]["tdd"]["item"] == "impl/tdd"
-    assert "tdd" not in impl["output_form"]["values"]
+    engine.add_items("t1", [impl(next="done", form={"tdd": "tester"})], roles=ROLES)
+    run_tester_tdd(engine, repo, {"test_cap.py": "assert False"}, key="impl/tdd")
+    run = impl_run(engine, repo)
+    work = item_work(items_of(t(engine)["entries"])["impl"], t(engine), templates=legacy_coding_fleet.templates())
+    assert work["input_form"]["values"]["tdd"]["item"] == "impl/tdd"
+    assert "tdd" not in work["output_form"]["values"]
     (repo / "cap.py").write_text("LIMIT = 10\n")
     engine.report_item("t1", "impl", "done", roles=ROLES, form=OK, agent_run={"run_id": run["id"], "item": "impl"})
     engine.finish_run("t1", run["id"], "ok", data={"git": {
@@ -197,11 +198,11 @@ def test_a_retest_reopens_the_same_tester_in_its_session_and_the_baseline_moves(
     run = setup(engine, repo)
     engine.wake_director("t1", "planner", {"kind": "start", "basis_id": "x"})
     ask_guide(engine, run)
-    planner_answers(engine, retest=["tdd"])
-    helper = fit(engine, "impl/tdd")
-    assert helper["rounds"] == 2 and helper["handoff"] and item_state(t(engine), "impl/tdd") == "ready"
+    planner_answers(engine, retest=["red"])
+    helper = fit(engine, "red")
+    assert helper["handoff"] and item_state(t(engine), "red") == "ready"
     assert item_state(t(engine), "impl") == "waiting"  # the implementer waits for the rewritten tests
-    assert sorted(items_of(t(engine)["entries"])) == ["impl", "impl/design", "impl/tdd", "planner@1"]  # the same item, no tdd2
+    assert sorted(items_of(t(engine)["entries"])) == ["impl", "impl/design", "plan", "planner@1", "red"]  # the same item, no tdd2
     seen = []
 
     def command(ctx):
@@ -209,20 +210,20 @@ def test_a_retest_reopens_the_same_tester_in_its_session_and_the_baseline_moves(
         return ["true"]
 
     from blast.agents.runner import RoleSpec, RunAssignment
-    work = item_work(items_of(t(engine)["entries"])["impl/tdd"], t(engine))
-    agent_runner.run(tmp_path / "home", TEST_PROJECT, RunAssignment(task="t1", cwd=str(repo), work=work, item="impl/tdd"),
+    work = item_work(items_of(t(engine)["entries"])["red"], t(engine))
+    agent_runner.run(tmp_path / "home", TEST_PROJECT, RunAssignment(task="t1", cwd=str(repo), work=work, item="red"),
                      RoleSpec(name="tester", author="claude-tester", command=command, timeout=60, freeze_diff=True),
                      popen=lambda *a, **kw: subprocess.Popen(["echo", "{}"], **kw))
     assert seen == [("s-tester", True)]  # the tester's own session, resumed
     # the rewritten tests: round 2 (the runner records the accumulated files); the new baseline is the new tree
     run2 = engine.start_run("t1", "tester", lambda *_: {"session_id": "s-tester", "work": {"kind": "item", "handoff": []},
                                                           "base_tree": gittree.tree(str(repo))},
-                            timeout=60, item="impl/tdd", cwd=str(repo))
+                            timeout=60, item="red", cwd=str(repo))
     (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")
     (repo / "test_more.py").write_text("def test_more():\n    assert False\n")
     form = {"tests": "pytest: 2 failed\ntests: refs/t1/impl_tdd.tests.json", "red_reason": "still missing",
             "criteria": "clear"}
-    engine.report_item("t1", "impl/tdd", "tests rewritten", roles=ROLES, form=form)
+    engine.report_item("t1", "red", "tests rewritten", roles=ROLES, form=form)
     engine.finish_run("t1", run2["id"], "ok", session_id="s-tester", data={"git": {
         "files": [{"path": "test_cap.py"}, {"path": "test_more.py"}], "tree": gittree.tree(str(repo)),
         "diff_ref": "refs/t1/impl_tdd.2.diff", "added": 2, "deleted": 0}})
@@ -236,14 +237,14 @@ def test_the_new_baseline_freezes_the_rewritten_files(engine, repo):
     run = setup(engine, repo)
     engine.wake_director("t1", "planner", {"kind": "start", "basis_id": "x"})
     ask_guide(engine, run)
-    planner_answers(engine, retest=["tdd"])
+    planner_answers(engine, retest=["red"])
     run2 = engine.start_run("t1", "tester", lambda *_: {"session_id": "s-tester", "work": {"kind": "item"},
                                                           "base_tree": gittree.tree(str(repo))},
-                            timeout=60, item="impl/tdd", cwd=str(repo))
+                            timeout=60, item="red", cwd=str(repo))
     (repo / "test_more.py").write_text("def test_more():\n    assert False\n")
     form = {"tests": "pytest: 2 failed\ntests: refs/t1/impl_tdd.tests.json", "red_reason": "still missing",
             "criteria": "clear"}
-    engine.report_item("t1", "impl/tdd", "tests rewritten", roles=ROLES, form=form)
+    engine.report_item("t1", "red", "tests rewritten", roles=ROLES, form=form)
     engine.finish_run("t1", run2["id"], "ok", data={"git": {
         "files": [{"path": "test_cap.py"}, {"path": "test_more.py"}], "tree": gittree.tree(str(repo)),
         "diff_ref": "refs/t1/impl_tdd.2.diff", "added": 2, "deleted": 0}})
@@ -260,4 +261,4 @@ def test_a_retest_needs_a_guide_answer_and_a_settled_freeze_delegate(engine, rep
     with pytest.raises(ItemRejected, match="nothing to retest"):
         planner_answers(engine, retest=["nope"])
     with pytest.raises(ItemRejected, match="goes with --answer"):
-        engine.report_item("t1", wakes(engine)[-1]["key"], "x", roles=ROLES, retest=["tdd"], items=[])
+        engine.report_item("t1", wakes(engine)[-1]["key"], "x", roles=ROLES, retest=["red"], items=[])

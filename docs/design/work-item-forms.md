@@ -162,7 +162,7 @@ t21 暴露了这套割裂的后果：人在线程里点了 Resolve，任务却�
 
 - `planner`：无角色字段（`planner@1` 只有 `shared_fields`）。
 - `explorer`：`findings`（必填，`text`）、可选 `recommendation`（`choice`）。
-- `implementer@2`：创建者可用 `files` 指定目标文件，按需用 `tdd=tester` 启用测试先行。报告必须填写 `tests`（最终验证命令、计数、结果或未运行原因），可用 `test_stats` 概括结果。通过报告的 `--ref pr:128` 或 `--ref commit:abc1234` 引用已有交付物。可选的 `notes` 说明不明显的设计取舍、约束和遗留风险。新 coding 快照由 `--flow` 中的 `review` 显式安排评审，普通 step 和手写 `--items` 都没有默认尾审。实现者可向 `explorer`、`planner` 或 `human` 求助。
+- `implementer@3`：创建者可用 `files` 指定目标文件。需要测试先行时，Planner 在同一 Flow 序列中先安排 `tester` 步骤。报告必须填写 `tests`（最终验证命令、计数、结果或未运行原因），可用 `test_stats` 概括结果。通过报告的 `--ref pr:128` 或 `--ref commit:abc1234` 引用已有交付物。可选的 `notes` 说明不明显的设计取舍、约束和遗留风险。新 coding 快照由 `--flow` 中的 `review` 显式安排评审，普通 step 和手写 `--items` 都没有默认尾审。实现者可向 `explorer`、`planner` 或 `human` 求助。
 - `reviewer` 填写 `verdict`（pass、fail 或 redesign）与 `findings`。联合评审失败时可用 `fix_targets` 指定返工项。可选的 `tests` 和 `test_stats` 记录已核实的测试证据与统计。
 - `test_stats` 不推断未知计数或把未运行检查记为通过；无测试运行时写明原因。不改写旧记录，不要求回填该可选字段；默认模板展开时包含新字段，自定义表单不自动添加（`shared_fields` 同样不添加）。主线尾部优先显示 stats，旧报告则只展示 `tests` 首行预览，详细记录仍在 Output，见 [字段呈现合同](work-item-ui-unification.md#33-agent-表单字段与右栏-inputoutput)。
 - `chair` / `discussant`：分别记录会议议题/结论/分歧，与发言立场/论据/`changed_mind`。

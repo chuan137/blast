@@ -22,7 +22,7 @@ yields_to:
 - human
 form:
   schema_version: 2
-  version: 2
+  version: 3
   fields:
     input:
     - name: files
@@ -30,14 +30,6 @@ form:
       label: Files
       description: Files to change.
       kind: file
-    - name: tdd
-      default: null
-      options:
-      - value: role:tester
-        description: Write failing tests from acceptance criteria.
-      on_halt: stop
-      label: TDD
-      description: Independent tests prepared before implementation and frozen for this step.
     output:
     - name: tests
       display: compact

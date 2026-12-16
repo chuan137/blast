@@ -51,7 +51,7 @@ def test_field_round_trips_through_a_dict_with_only_non_defaults():
 def test_builtin_templates_hold_role_fields_only():
     assert set(BUILTIN_TEMPLATES) == {"planner", "explorer", "implementer", "tester", "reviewer", "chair", "discussant", "human"}
     for t in BUILTIN_TEMPLATES.values():
-        assert t.version == (2 if t.name == "implementer" else 1)
+        assert t.version == (3 if t.name == "implementer" else 1)
         assert not set(RESERVED_FIELDS) & {f.name for f in t.fields}
     assert BUILTIN_TEMPLATES["planner"].fields[1:] == SHARED_FIELDS and BUILTIN_TEMPLATES["human"].fields == ()
     assert BUILTIN_TEMPLATES["planner"].fields[0].name == "notes"
