@@ -260,3 +260,45 @@ def test_the_recorded_claude_lists_are_the_ones_launched(tmp_path, tools, allowe
     assert "Skill" not in rules and ("--plugin-dir" in command) == plugin
     if plugin:
         assert "Skill" in listed.split(",")
+
+
+@pytest.mark.parametrize("entry, kept", [
+    ("Read,Skill", ["Read"]),
+    ("Skill Read", ["Read"]),
+    ("Read, Skill(*),Skill()", ["Read"]),
+    ("Bash(blast bb show:*),Skill", ["Bash(blast bb show:*)"]),
+    ("Skill(note),Bash(git log *)", ["Skill(note)", "Bash(git log *)"]),
+    ('Bash(python -c "print(1)")', ['Bash(python -c "print(1)")']),
+    ("Bash(echo a, Skill)", ["Bash(echo a, Skill)"]),
+])
+def test_combined_claude_rules_never_carry_a_bare_skill(entry, kept):
+    policy = effective(replace(REVIEWER, tools=("Read,Skill,Bash",), allowed=(entry,)))
+    assert list(policy.claude_allowed) == kept
+    assert list(policy.claude_tools) == ["Read", "Skill", "Bash"]
+
+
+@pytest.mark.parametrize("entry", ["Bash(echo (a), Skill)", "Bash(a) b), Skill", "Bash(echo, Skill"])
+def test_claude_rules_that_read_two_ways_are_refused(entry):
+    with pytest.raises(ValueError, match="cannot tell which Claude tool rules"):
+        effective(replace(REVIEWER, allowed=(entry,)))
+    assert effective(replace(REVIEWER, allowed=(entry,)), runtime="codex")  # Codex reads no such list
+
+
+@pytest.mark.parametrize("entry", ["Read,Bash", "Bash(blast bb show:*),Bash(python:*)"])
+def test_a_combined_rule_counts_every_shell_rule_it_holds(entry):
+    assert effective(replace(REVIEWER, allowed=(entry,))).general_shell
+
+
+def test_an_unreadable_claude_rule_fails_the_start(tmp_path, monkeypatch):
+    from blast.agents import runner as agent_runner
+
+    engine = bound_engine(tmp_path, embedder=FakeEmbedder())
+    engine.declare_task("t1", title="Read", auto=True)
+    engine.add_items("t1", [Item("a", "Read", "explorer")], roles=engine.fleet().role_traits(), author="human")
+    monkeypatch.setattr(agent_runner, "effective",
+                        lambda role, *a, **kw: effective(replace(role, allowed=("Bash(x, Skill",)), *a, **kw))
+    spec = agent_runner.RoleSpec("explorer", "agent", lambda ctx: pytest.fail("unexpected launch"),
+                                 model="sonnet", timeout=30)
+    out = agent_runner.run(tmp_path, TEST_PROJECT, agent_runner.RunAssignment(
+        "t1", str(tmp_path), {"kind": "item"}, item="a"), spec)
+    assert out["subtype"] == "spawn_failed" and "cannot tell which" in out["result"], out

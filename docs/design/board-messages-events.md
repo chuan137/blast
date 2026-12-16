@@ -141,6 +141,11 @@ For every Claude run `effective()` also decides the final lists: with role or pr
 to load it offers `Skill`, and it never allows a bare `Skill` rule. The adapter passes the
 lists through.
 
+Before any of this, `effective()` splits each list entry as Claude does, at commas and
+spaces outside parentheses. `Skill`, `Skill()`, `Skill(*)` and `Skill(:*)` are then
+removed from the allowed rules; a qualified rule such as `Skill(name)` stays. A run whose
+entry is unbalanced, or reads two ways, does not start.
+
 A role's own `tools`/`allowed` lists apply to Claude's normal turns only. `effective()`
 resolves them, and the command and the snapshot (`claude_tools`, `claude_allowed`) read
 the same result. `general_shell`, `workspace_write`, `workspace_read` and `code_tool` then

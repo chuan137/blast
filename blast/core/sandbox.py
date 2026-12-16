@@ -3,6 +3,7 @@ adapters translate and enforce. A run snapshot is not proof of OS isolation: the
 beside it what enforces each field (``agents.isolation.enforcement``)."""
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, replace
 from typing import Iterable, List, Optional, Tuple
 
@@ -24,6 +25,8 @@ GATEWAY_NETWORK = ("model", "board")
 CLAUDE_READ_TOOLS = ("Read", "Grep", "Glob")
 CLAUDE_WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 CLAUDE_BLAST_RULES = ("Bash(blast bb ", "Bash(blast bb:", "Bash(blast mem ", "Bash(blast code:", "Bash(blast code ")
+# Every spelling of a rule for the whole Skill tool.
+_ANY_SKILL = re.compile(r"Skill(\((\*|:\*)?\))?")
 
 
 @dataclass(frozen=True)
@@ -108,22 +111,50 @@ def claude_tool_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
     return tools, allowed + tools[1:]
 
 
+def split_claude_rules(entries: Iterable[str]) -> List[str]:
+    """The rules Claude reads from ``entries``: it separates them by commas and spaces outside
+    parentheses. An entry that is unbalanced, or that splits differently depending on whether
+    nested parentheses are counted, raises ``ValueError``."""
+    rules: List[str] = []
+    for entry in entries:
+        readings = []
+        for nested in (True, False):
+            depth, parts = 0, [""]
+            for char in entry:
+                if char == "(":
+                    depth = depth + 1 if nested else 1
+                elif char == ")":
+                    depth -= 1
+                    if depth < 0 and nested:
+                        break
+                    depth = max(depth, 0)
+                if depth == 0 and (char == "," or char.isspace()):
+                    parts.append("")
+                else:
+                    parts[-1] += char
+            readings.append((depth, [p for p in parts if p]))
+        if readings[0] != readings[1] or readings[0][0] or entry.count("(") != entry.count(")"):
+            raise ValueError(f"cannot tell which Claude tool rules {entry!r} holds; list each rule separately")
+        rules.extend(readings[0][1])
+    return rules
+
+
 def claude_skill_lists(tools: Iterable[str], allowed: Iterable[str], plugin: bool) -> Tuple[List[str], List[str]]:
     """Claude's lists for a run with (``plugin``) or without skills of its own. ``Skill`` is offered
     with them but never allowed bare: that rule lets a skill's own ``allowed-tools`` run commands the
     role may not (a plain skill runs without any rule)."""
-    tools = list(tools)
-    if plugin and "Skill" not in (name for t in tools for name in t.split(",")):
+    tools = split_claude_rules(tools)
+    if plugin and "Skill" not in tools:
         tools.append("Skill")
-    return tools, [rule for rule in allowed if rule != "Skill"]
+    return tools, [rule for rule in split_claude_rules(allowed) if not _ANY_SKILL.fullmatch(rule)]
 
 
 def _with_claude_overrides(policy: SandboxPolicy, role: RoleDef) -> SandboxPolicy:
     """``policy`` with the role's ``tools``/``allowed``, and the shell, file and code fields restated
     as what those lists grant. ``board_ops``/``memory_ops`` stay: the CLI checks them whatever Claude allows."""
     preset_tools, preset_allowed = claude_tool_lists(policy)
-    tools = tuple(preset_tools if role.tools is None else role.tools)
-    allowed = tuple(preset_allowed if role.allowed is None else role.allowed)
+    tools = tuple(split_claude_rules(preset_tools if role.tools is None else role.tools))
+    allowed = tuple(split_claude_rules(preset_allowed if role.allowed is None else role.allowed))
     names = {t.partition("(")[0] for t in tools}
     rules = [r for r in allowed if "default" in names or r.partition("(")[0] in names]
     bash = [r for r in rules if r.partition("(")[0] == "Bash"]

@@ -535,9 +535,13 @@ def _run(
         if model:  # Keep the effective model even when isolation setup fails before spawn.
             fields["model"] = model
         isolate = is_codex_srt(model)
-        policy = ctx.policy = effective(role_def, "comment" if is_comment(work) else "normal",
-                                        runtime=rt.name, isolated=isolate,
-                                        plugin=bool(role_skills(home, project, spec.name, spec.skill_dirs)))
+        try:
+            policy = ctx.policy = effective(role_def, "comment" if is_comment(work) else "normal",
+                                            runtime=rt.name, isolated=isolate,
+                                            plugin=bool(role_skills(home, project, spec.name, spec.skill_dirs)))
+        except ValueError as exc:  # no policy, so nothing to launch or record
+            box.update(ctx=ctx, spawn_error=SpawnFailed(str(exc)))
+            return fields
         fields["sandbox_policy"] = policy.snapshot()
         isolated = None
         if isolate:
