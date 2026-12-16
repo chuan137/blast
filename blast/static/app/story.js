@@ -5,10 +5,10 @@
 import { html } from './html.js';
 import { Icon } from './icons.js';
 import { Message, SpeakerName, runTools } from './blocks.js';
-import { fmtClock } from './lib/index.js';
-import { FileLinks, RefChips } from './file-link.js';
-import { MessageSource, InputForm, OutputForm } from './item-io.js';
-import { CompactFields, hasAttachFields, statusChips } from './field-value.js';
+import { fmtClock, plural } from './lib/index.js';
+import { FileLinks } from './file-link.js';
+import { CardAttachments, MessageSource, InputForm, OutputForm } from './item-io.js';
+import { statusChips } from './field-value.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -41,7 +41,7 @@ export function ReplyBar({ th, onOpen, expanded }) {
   const tip = 'Open the thread' + (th.lastTs ? ' · last reply ' + fmtClock(th.lastTs) : '');
   return html`<button type="button" class=${cx('msg-replies', th.waiting && 'is-waiting', th.blocked && 'is-blocked')} title=${tip} aria-expanded=${expanded} onClick=${(e) => { e.stopPropagation(); if (onOpen) onOpen(e); }}>
     ${people.length ? html`<span class="msg-reply-avatars" aria-hidden="true">${people.map((p, i) => html`
-      <span key=${(p.name || '') + i} class=${cx('msg-reply-av', p.waiting && 'is-waiting', !p.person && (p.busy ?? p.name === th.busy) && 'is-busy')} style=${'--hue: ' + (p.person ? 'var(--person)' : p.hue)} title=${p.name}>
+      <span key=${(p.name || '') + i} class=${cx('msg-reply-av', p.waiting && 'is-waiting', !p.person && (p.busy ?? p.name === th.busy) && 'is-busy')} style=${'--hue: ' + (p.person ? 'var(--person)' : p.hue)} title=${p.tip || p.name}>
         ${p.person ? (p.name === 'you' ? html`<${Icon} name="person" />` : String(p.name || '?').slice(0, 2).toUpperCase()) : p.initials || String(p.name || '?').charAt(0).toUpperCase()}
       </span>`)}</span>` : null}
     ${th.blocked ? html`<span class="msg-reply-state">${th.blocked} is <em>blocked</em></span>` : null}
@@ -72,7 +72,7 @@ export function StoryBlock({ model: m, ctx }) {
   // an open question is a card of its own: no avatar, name or chips, just the question and its options
   if (m.card) {
     return html`<div class="qc-solo" data-eid=${m.eid}>
-      <${OutputForm} mode="editable" inputs=${html`<${InputForm} io=${m.io} ctx=${ctx} density="compact" />`} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${false} /></div>`;
+      <${OutputForm} mode="editable" inputs=${html`<${InputForm} inlineRefs io=${m.io} ctx=${ctx} density="compact" />`} task=${m.card.task} item=${m.card.item} thread=${m.card.thread} ctx=${ctx} inThread=${false} hideGoal=${false} /></div>`;
   }
   const embedded = m.embedded || [];
   const asks = m.asks || [];
@@ -94,9 +94,9 @@ export function StoryBlock({ model: m, ctx }) {
   const badge = m.mark && m.st !== 'done' && !m.running && !(m.ask && m.st === 'you') ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
   const hasReplyBar = !turnCard && !!(th && (th.label || th.note || th.blocked));
   const inBar = !!(ctx.selectItem && hasReplyBar);
-  const diff = m.diff ? html`<${DiffPill} diff=${m.diff} inBar=${inBar} onOpen=${ctx.openDiff} />` : null;
-  const attach = (hasAttachFields(m.fields) || m.outputRefs?.length || (m.files && m.files.length) || (diff && !inBar)) ? html`<div class="msg-attach">
-    <${CompactFields} rows=${m.fields} ctx=${ctx} /><${RefChips} refs=${m.outputRefs} ctx=${ctx} /><${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />${inBar ? null : diff}</div>` : null;
+  const diff = m.diff ? html`<${DiffPill} diff=${m.diff} onOpen=${ctx.openDiff} />` : null;
+  const attach = html`<${CardAttachments} compact inputForm=${m.io?.inputForm} bodyFields=${m.bodyFields} rows=${m.fields} refs=${[...(m.io?.refs || []), ...(m.outputRefs || [])]}
+    files=${m.files} diff=${diff} ctx=${ctx} />`;
   const hasQa = !!(m.answers && m.answers.length) || !!m.declined || !!m.dropped;
   const usePreview = !m.card && (m.bodyHtml || hasQa || m.processing || m.running || (m.bodyFields && m.bodyFields.length));
   const report = m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null;
@@ -135,7 +135,6 @@ export function StoryBlock({ model: m, ctx }) {
           <strong>${step.key}</strong><span>${step.title}</span><small class=${'st-' + step.state}>${step.state}</small>
         </button>`)}</div>` : null}${body}`, attach, tools,
     children: html`${hasReplyBar ? html`<${ReplyBar} th=${th} onOpen=${openThread} />` : null}
-      ${inBar ? diff : null}
       ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
       ${asks.length ? html`<${AskRefs} asks=${asks} ctx=${ctx} />` : null}
       ${embedded.length ? html`<div class="msg-embedded">${embedded.map((em) => html`<${StoryBlock} key=${em.key} model=${em} ctx=${ctx} />`)}</div>` : null}`,
@@ -157,7 +156,9 @@ export function AgentCard({ model: m, ctx }) {
   </article>`;
 }
 
-export function DiffPill({ diff, inBar, onOpen, title = 'Open this diff in the Changes tab' }) {
-  return html`<button type="button" class=${cx('msg-diff', inBar && 'in-bar')} data-diff=${diff.item} title=${title}
-    onClick=${() => onOpen(diff.item)}>± ${diff.files} · <span class="dv-a">+${diff.added}</span> <span class="dv-d">−${diff.deleted}</span></button>`;
+export function DiffPill({ diff, onOpen, title = 'Open this diff in the Changes tab' }) {
+  const files = typeof diff.files === 'number' ? plural(diff.files, 'file') : diff.files;
+  return html`<button type="button" class="msg-diff" data-diff=${diff.item} title=${title}
+    onClick=${() => onOpen(diff.item)}>± ${diff.turn ? 'turn ' + diff.turn + ' · ' + files
+      : html`${files} · <span class="dv-a">+${diff.added}</span> <span class="dv-d">−${diff.deleted}</span>`}</button>`;
 }

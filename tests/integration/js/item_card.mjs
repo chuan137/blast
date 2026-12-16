@@ -33,15 +33,13 @@ const q = (sel) => c.querySelector(sel);
     input_form: { fields: [{ name: 'lang', label: 'Language' }], values: { lang: 'zh' } },
     refs: [{ type: 'record', value: 't179.5' }, { type: 'url', value: 'https://example.org' }],
   });
-  ctx.previewItem = async () => ({ preview: 'context' });
   await draw(task, 'a');
   const card = q('.msg.is-root');
   assert.equal(card.querySelector('.msg-title').textContent, title);
   assert.equal(card.querySelector('.th-card-in').textContent.trim(), '后续要求');
-  assert.equal(card.querySelector('.th-handoff').textContent.trim(), 'Preview context');
+  assert.equal(card.querySelector('.th-handoff'), null);
   assert.equal(card.querySelector('.msg-source, [data-input="lang"], .is-record'), null);
   assert.ok(card.querySelector('.is-url'));
-  delete ctx.previewItem;
 }
 
 // done agent item, one run (stage A, docs/design/branch-routing-and-waterfall.md §2): the Brief card, then its
@@ -98,15 +96,11 @@ limited.events.push({ id: 't1#13', seq: 13, kind: 'event', action: 'AGENT_FINISH
   started: 't1#12', outcome: 'error', timestamp: 1302, data: { subtype: 'success', result: reason, billing_error: true, returncode: 1 } });
 limited.events.find(e => e.id === 't1#12').prompt_ref = 'refs/t1/run-prompt.md';
 await draw(limited, worker.key);
-const toggle = q('.th-turn-toggle');
+assert.equal(q('.th-turn-toggle'), null);
+assert.equal(q('.msg.is-turn .msg-head span.th-turn').textContent, 'turn 1');
 assert.match(q('.msg-fail').textContent, /Exit code 1/);
 assert.equal(q('[data-act="prompt"], .msg-prompt'), null);
-toggle.click(); await tick();
-assert.equal(toggle.getAttribute('aria-expanded'), 'false');
-assert.equal(q('.msg-fail'), null);
-toggle.click(); await tick();
 assert.ok(q('.msg-fail').textContent.includes(reason));
-assert.match(q('.msg.is-turn .msg-head').textContent, /turn 1 · error/);
 assert.doesNotMatch(q('.msg-fail').textContent, /success|\berror\b/i);
 
 // blocked, waiting, dropped, running, start (0 messages): a blocked or running output is the Deliverable below the
@@ -188,6 +182,18 @@ assert.equal(q('.th-deliverable'), null);
     assert.equal(c.querySelectorAll('.msg.is-output.is-done[data-turn="2"]').length, 0, 'running: no settled output over the live turn');
     assert.ok(t1.compareDocumentPosition(q('.th-convo .msg.is-reply')) & 4 && q('.th-convo .msg.is-reply').compareDocumentPosition(live) & 4,
       'running: Turn 1 → Reply → live output');
+  }
+  // A verification-only second turn inherits the first patch in its git snapshot.
+  {
+    const t = reopen('done', 'done');
+    const git = { files: [{ path: 'a.py' }], diff_ref: 'refs/t1/a.diff', turn_diff_ref: 'refs/t1/a.turn-1.diff', turn_files: 1 };
+    t.events.find(e => e.id === 't1#3').data.git = git;
+    t.events.find(e => e.id === 't1#93').data.git = { ...git, turn_files: 0 };
+    L.itemByKey(t, 'a').git = { ...git, turn_files: 0 };
+    await draw(t, 'a');
+    assert.match(q('[data-turn="1"] .msg-diff').textContent, /turn 1 · 1 file/);
+    assert.equal(q('[data-turn="2"] .msg-diff'), null);
+    assert.ok(L.renderStoryBlock(t, L.storyItems(t).byKey.a).model.diff, 'item still has its cumulative diff');
   }
   // done turn 2: Turn 1 + Reply + Turn 2 = 3 messages; turn 1 folds above the reply, turn 2 is the highlighted output
   {
@@ -347,7 +353,7 @@ assert.equal(q('.qc'), null);
   noPlanner('settled step');
   im.state = 'ready';
   await draw(t, 'th');
-  assert.match(q('.msg.is-root .msg-out.is-thread .msg-diff').textContent, /1 file.*\+3.*−1/);
+  assert.match(q('.msg.is-root .msg-main > .msg-attach:last-child .msg-diff').textContent, /1 file.*\+3.*−1/);
   assert.equal(c.querySelectorAll('.msg.is-output').length, 0, 'no synthetic output row');
   assert.equal(q('.msg-divider').textContent.trim(), '1 message');
   assert.equal(L.threadLink(t, L.itemByKey(t, 'th')).label, '1 message');
@@ -449,12 +455,12 @@ assert.equal(q('.qc'), null);
   assert.equal(cards[0].querySelector('.msg-context'), null, 'the root\'s own cards carry no step label');
   assert.equal(c.querySelector('.is-folded, .is-child, .th-nest, .th-deliverable'), null);
   const prior = cards[1].previousElementSibling.querySelector('.th-fold');
-  cards[1].querySelector('.th-turn-toggle').click();
+  assert.equal(cards[1].querySelector('span.th-turn').textContent, 'turn 2');
   prior.click();
   await tick();
   assert.equal(prior.getAttribute('aria-expanded'), 'true');
   assert.match(q('.th-prior-body').textContent, /No diagnostic message was recorded/);
-  assert.equal(cards[1].querySelector('.th-turn-toggle').getAttribute('aria-expanded'), 'false');
+  assert.ok(cards[1].querySelector('.msg-title'));
   assert.equal(c.querySelectorAll('.th-prior').length, 1);
   assert.equal(q('.msg-divider').textContent.trim(), '8 messages');
   assert.equal(L.threadCounts(t).impl.count, 8);
@@ -466,6 +472,23 @@ assert.equal(q('.qc'), null);
   d.items[0].parent = 'planner';
   assert.equal(L.branchRoot(d, 'impl/review'), 'impl');
   assert.deepEqual(L.branchThread(d, 'planner').items.map(i => i.key), ['planner']);
+}
+// A shared review is shown once while one step retries and another waits.
+{
+  const task = structuredClone(base);
+  task.items.push({ key: 'group', state: 'waiting', review: { scope: 'group', reviewer: 'a' } });
+  const review = task.turns[0].entries.find(e => e.id === 't1.2');
+  for (const key of ['wait', 'run', 'a']) {
+    Object.assign(L.itemByKey(task, key), { parent: 'group', transfer: { open: [review] } });
+  }
+  L.itemByKey(task, 'a').role = 'reviewer';
+  await draw(task, 'group');
+  assert.match(c.textContent, /Phase 0 is done/);
+  assert.equal(q('.th-handoff'), null);
+  L.itemByKey(task, 'run').transfer.open = [review, { id: 't1.99', summary: { title: 'Separate issue' } }];
+  await draw(task, 'group');
+  assert.match(q('.th-handoff').textContent, /Separate issue/);
+  assert.doesNotMatch(q('.th-handoff').textContent, /Phase 0 is done/);
 }
 // One routing decision may be in several branches without becoming a child of any one.
 {
@@ -484,10 +507,6 @@ assert.equal(q('.qc'), null);
   assert.ok(comp.needNote && comp.buttons.some(b => b.act === 'retry'));
   assert.equal(L.composerRequest('retry', ' ', comp), null);
   assert.deepEqual(L.composerRequest('retry', 'Fix it', comp), { endpoint: 'retry', body: { note: 'Fix it' } });
-  ctx.previewItem = async (id, key, cwd) => ({
-    cwd: cwd || '/first', directories: ['/first', '/second'],
-    preview: cwd || id + '/' + key + ' <evidence>Proof</evidence>'
-  });
   await draw(task, 'blk');
   assert.match(q('.th-handoff').textContent, /With human/);
   assert.equal(q('.th-handoff button'), null);
@@ -502,17 +521,11 @@ assert.equal(q('.qc'), null);
     summary: { title: 'Old constraint' } });
   await draw(assigned, 'blk');
   assert.match(c.textContent, /Superseded review · t1.21.*Old constraint/);
-  assert.equal(q('.th-handoff').textContent.includes('Old constraint'), false);
-  q('.th-handoff button').click();
-  await tick();
-  assert.equal(q('.th-handoff pre').textContent, 't1/blk/review <evidence>Proof</evidence>');
-  assert.equal(q('.th-handoff evidence'), null);
-  const directory = q('.th-handoff select');
-  directory.value = '/second';
-  directory.dispatchEvent(new Event('change'));
-  await tick();
-  assert.equal(q('.th-handoff pre').textContent, '/second');
-  delete ctx.previewItem;
+  assert.equal(q('.th-handoff'), null);
+  assert.doesNotMatch(c.textContent, /Preview context/);
+  assigned.items.find(it => it.key === 'blk').transfer.pins = ['refs/t1/proof.md'];
+  await draw(assigned, 'blk');
+  assert.match(q('.th-handoff').textContent, /Next attempt · refs\/t1\/proof.md/);
   const dock = document.createElement('div');
   let sent;
   ui.renderComposer(dock, { draftKey: 't1:blk', buttons: comp.buttons, pinFiles: ['refs/t1/proof.md'],
@@ -529,15 +542,15 @@ assert.equal(q('.qc'), null);
   assert.deepEqual(sent, ['retry', 'check totals', ['refs/t1/proof.md']]);
   assert.equal(pin.value, '');
 }
-// run health: badges and context on the run's output and its failed attempt, the cost bar of an item that ran twice
+// run health: only warning badges on the run's output and its failed attempt, the cost bar of an item that ran twice
 {
   const health = (category, warnings, extra = {}) => ({ category, warnings, ...extra });
-  const one = { ...base, runs: [{ started: 't1#1', item: 'a', cost_usd: 0.5, health: health('first', ['dup_large_ref'], {
+  const one = { ...base, runs: [{ started: 't1#1', item: 'a', cost_usd: 0.5, health: health('first', ['session_snowball'], {
     prompt_sections: { materials: 40 }, refs_read: [{ path: 'refs/t1/a.diff', reads: 2, chars: 30000 }] }) }] };
   await draw(one, 'a');
-  assert.ok(q('.th-deliverable [data-warning="dup_large_ref"]'), 'badge on the output');
-  assert.match(q('.th-deliverable [data-detail="sections"]').textContent, /materials40/);
-  assert.match(q('.th-deliverable [data-detail="refs"]').textContent, /a\.diff230,000/);
+  assert.equal(q('.th-deliverable .msg-head [data-warning="session_snowball"]').textContent, 'session snowball');
+  assert.equal(q('.rh-details, .rh-run'), null);
+  assert.doesNotMatch(c.textContent, /Run context/);
   assert.equal(q('.rh-cost'), null, 'one run: no cost bar');
   const two = { ...base, runs: [
     { started: 't1#4', item: 'retry', cost_usd: 1, health: health('first', ['ref_storm']) },

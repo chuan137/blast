@@ -154,10 +154,10 @@ export function Message({ model: m, ctx }) {
         ${m.facts && m.facts.length ? html`<div class="msg-facts">${m.facts.map((f, i) => html`<span key=${i}>${f.k} <b>${f.v}</b></span>`)}</div>` : null}
         <${FileLinks} files=${m.files} cls="msg-files" ctx=${ctx} />
       </div>` : null}
-      ${m.attach || null}
       ${m.meta ? html`<div class="msg-details" title=${m.metaTip || null}>${m.meta}</div>` : null}
       ${m.label && !m.labelInHead ? html`<div class="msg-context" title=${m.label.tip || m.label.text}><${Icon} name="prompt" /><span>${m.label.text}</span></div>` : null}
       ${m.children || null}
+      ${m.attach || null}
     </div>
   </article>`;
 }

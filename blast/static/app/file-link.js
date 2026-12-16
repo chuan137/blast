@@ -36,6 +36,11 @@ export function RefChip({ r, ctx }) {
     return html`<a class="ref-chip is-pr" href=${r.value} target="_blank" rel="noopener noreferrer" title=${r.value}>
       ${rel}<span class="ref-type">pr</span> <code>${number ? number[1] : r.value}</code></a>`;
   }
+  if (r.type === 'commit' && ctx.copyText) {
+    const hash = /^[a-f0-9]{12,64}$/i.test(r.value) ? r.value.slice(0, 8) : r.value;
+    return html`<button type="button" class="ref-chip is-commit" title=${'Copy commit ' + r.value}
+      onClick=${() => ctx.copyText(r.value)}><${Icon} name="commit" />${rel}<span class="ref-type">commit</span> <code>${hash}</code></button>`;
+  }
   if (r.type === 'file') {
     return html`<span class="ref-chip is-file">${rel}<${FileLink} f=${ctx.fileModel({ path: r.value, modified: false })} ctx=${ctx} /></span>`;
   }

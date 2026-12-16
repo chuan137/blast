@@ -4,10 +4,10 @@ import { dropSummarized, fieldKind, fieldLabel, isBodyField, isCompactField, isE
 import { withLegacy } from './lib/legacy-fields.js';
 
 // A field saved under refs/ ({type: 'file', value, preview, chars}): its preview, then the link to the full text.
-export function StoredFile({ value, ctx }) {
+export function StoredFile({ value, ctx, previewOnly = false }) {
   return html`<div class="msg-stored">
     ${value.preview ? html`<div class="msg-stored-preview" dangerouslySetInnerHTML=${{ __html: renderRich(value.preview) }}></div>` : null}
-    <${RefChips} refs=${[{ type: 'file', value: value.value }]} ctx=${ctx} />
+    ${previewOnly ? null : html`<${RefChips} refs=${[{ type: 'file', value: value.value }]} ctx=${ctx} />`}
   </div>`;
 }
 
@@ -72,6 +72,7 @@ export function CompactFields({ rows, ctx }) {
 
 export function BodyFields({ rows, ctx }) {
   return (rows || []).filter(({ f }) => isBodyField(f)).map(({ f, value }) => html`<div key=${f.name} class="msg-body-field" data-field=${f.name}>
-    <${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} />
+    ${isFileValue(value) ? html`<${StoredFile} value=${value} previewOnly />`
+      : html`<${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} />`}
   </div>`);
 }

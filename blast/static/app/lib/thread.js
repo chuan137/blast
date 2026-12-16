@@ -4,7 +4,7 @@
 // records that carry the item key.
 
 import { itemHeadline, itemIO } from './item-io.js';
-import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, runModelName, itemActions, planCost,
+import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, displayItemState, runModelName, itemActions, planCost,
   isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder, personDrop,
   branchRoot, descendantsOf, reviewSteps } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
@@ -1049,7 +1049,7 @@ export function compactTimeline(task, openKey) {
       const left = (it.after || []).filter(function(k) { const d = itemByKey(task, k); return !d || d.state !== 'done'; });
       preview = left.length ? 'waits for ' + left.map(title).join(', ') : 'waiting';
     } else if (it.state === 'ready') preview = 'ready to start';
-    const meta = it.queued ? 'queued' : st === 'running' ? 'working' : st === 'planned' ? (it.state === 'ready' ? 'ready' : it.state === 'staged' ? 'staged' : 'planned')
+    const meta = it.queued ? 'queued' : st === 'running' ? 'working' : st === 'planned' ? (it.state === 'staged' ? displayItemState(it) : it.state === 'ready' ? 'ready' : 'planned')
       : firstRun[it.key] ? fmtClock(firstRun[it.key]) : lastTs[it.key] ? fmtClock(lastTs[it.key]) : '';
     const verdict = st === 'done' && it.role !== 'human' ? rowVerdict(it) : null;
     const { outputForm } = itemIO(it);

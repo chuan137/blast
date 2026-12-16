@@ -132,7 +132,7 @@ console.log(JSON.stringify({{
     assert b["planner@init"]["st"] == "done" and b["planner@init"]["title"] == "Explorer audits calc.py"
     assert "why" in b["planner@init"]["bodyHtml"] and "Explorer audits" not in b["planner@init"]["bodyHtml"]
     assert b["audit"]["st"] == "done" and "subtracts &lt;b&gt;" in b["audit"]["titleHtml"]
-    assert b["audit"]["files"] == []  # step file references live in the right panel Output card
+    assert [f["path"] for f in b["audit"]["files"]] == ["refs/t4.4-handoff.md"]
     assert b["audit"]["meta"] == "12:00 AM" and b["audit"]["stats"] == "$0.020 · 10s" and b["audit"]["label"]["text"] == "Audit calc.py"
     assert b["fix"]["st"] == "running" and b["fix"]["title"] == "Fix add()" and b["fix"]["label"] is None and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
     assert b["fix"]["tag"] == "" and b["fix"]["running"] is True

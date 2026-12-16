@@ -93,6 +93,27 @@ for (const view of [main, thread, panel]) {
   assert.equal(view.querySelectorAll('.ref-chip.is-commit').length, 1, 'a report commit appears once');
 }
 assert.equal(main.querySelectorAll('.ref-chip.is-pr').length, 1, 'a legacy PR field already represents its ref');
+const sha = 'abcd1234'.repeat(5);
+const copied = [];
+ctx.copyText = value => copied.push(value);
+implReport.refs = [{ type: 'commit', relation: 'report', value: sha }];
+const impl = L.itemByKey(task, 'implementer');
+impl.refs = [{ type: 'task', value: 't12' }];
+impl.git = { files: [{ path: 'a.py' }], diff_ref: 'refs/impl.diff' };
+await draw('implementer');
+for (const view of [main, thread]) {
+  const footer = view.querySelector('.msg-main > .msg-attach:last-child:has(.is-commit)');
+  assert.ok(footer.querySelector('.msg-diff'));
+  assert.ok(view.querySelector('.msg-attach [data-input="files"] .file-link'));
+  assert.equal(footer.querySelector('.is-commit code').textContent, sha.slice(0, 8));
+  footer.querySelector('button.is-commit').click();
+  assert.ok(view.querySelector('.msg-main > .msg-attach:last-child .ref-chip.is-task'));
+}
+assert.deepEqual(copied, [sha, sha]);
+assert.ok(main.querySelector('.msg-main > .msg-context').compareDocumentPosition(main.querySelector('.msg-attach')) & 4);
+impl.refs = [];
+impl.git = null;
+implReport.refs = [{ type: 'pr', value: 'https://github.com/example/demo/pull/128' }];
 delete L.itemByKey(task, 'implementer').form.values.pr;
 await draw('implementer');
 for (const view of [main, thread, panel]) {
@@ -198,7 +219,7 @@ const explorerReport = task.turns[0].entries.find(e => e.action === 'REPORT' && 
 explorerReport.form = { ...explorer.form.values };   // the REPORT record carries the form too
 await draw('explorer');
 for (const [view, root] of [['main timeline', main], ['subthread', thread]]) {
-  const link = root.querySelector('[data-field="findings"] .file-link');
+  const link = root.querySelector('.msg-attach:last-child [data-field="findings"] .file-link');
   assert.ok(link, `a findings file value is a file link in the ${view}`);
   assert.equal(link.dataset.path, 'refs/tFields/findings.md');
   assert.match(root.querySelector('[data-field="findings"]').textContent, /Stored findings preview\./, `the ${view} shows the preview`);

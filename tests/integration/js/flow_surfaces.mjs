@@ -79,7 +79,8 @@ if (scenario === 'group') {
   const live = {
     ...task, runs: [], events: task.events.filter(e => e.seq <= start.seq),
     turns: task.turns.map(t => ({entries: t.entries.filter(e => e.seq <= start.seq)})),
-    items: task.items.slice().reverse().map(it => ({...it, state: it.key === root ? 'waiting' : it.key === 'A' ? 'running' : 'staged'})),
+    items: task.items.slice().reverse().map(it => ({...it, turns: it.key === 'A' ? 1 : 0,
+      state: it.key === root ? 'waiting' : it.key === 'A' ? 'running' : 'staged'})),
   };
   delete live._threadCounts; // The completed task's cached messages don't exist yet.
   for (const step of live.items.filter(it => ['A', 'B'].includes(it.key))) step.role = 'implementer';
@@ -114,7 +115,8 @@ if (scenario === 'group') {
   window.blastUI.renderStream(main, {taskId: live.id, blocks: [{key: root, kind: 'story', model: next}], ctx});
   assert.deepEqual(avatars(), ['I1', 'I2', 'R']);
   assert.equal(main.querySelector('.msg-reply-av.is-busy').textContent.trim(), 'I2');
-  assert.deepEqual(children.map(el => el.querySelector('.msg-head strong').textContent), expected);
+  assert.deepEqual(children.map(el => el.querySelector('.msg-head .msg-stats .msg-id').textContent), expected);
+  assert.ok(children.every(el => !el.querySelector('.msg-head strong')));
   assert.ok(!detail.querySelector('.is-root').textContent.includes('Review group'));
 }
 console.log(JSON.stringify(opened));

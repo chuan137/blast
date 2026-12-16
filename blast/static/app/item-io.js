@@ -1,8 +1,8 @@
 import { html } from './html.js';
 import { expand } from './store.js';
-import { RefChip, RefChips } from './file-link.js';
+import { FileLinks, RefChip, RefChips } from './file-link.js';
 import { HumanCard } from './question-card.js';
-import { FieldValue, BodyFields } from './field-value.js';
+import { FieldValue, BodyFields, CompactFields, hasAttachFields } from './field-value.js';
 import { renderRich, renderInline, renderLead } from './lib/text.js';
 import { fieldKind, formRows, isBodyField, isFileValue, showVal } from './lib/fields.js';
 
@@ -33,11 +33,12 @@ export function InputPrompt({ body, done, foldKey }) {
 // Hide shared run settings on timeline cards and message details.
 const CARD_HIDDEN_INPUTS = new Set(['lang']);
 
-export function InputForm({ io, ctx, density = 'full', message = false }) {
+export function InputForm({ io, ctx, density = 'full', message = false, inlineRefs = false }) {
   if (!io) return null;
   const compact = density === 'compact';
-  const rows = formRows(io.inputForm).filter(({ f }) => !(compact || message) || !CARD_HIDDEN_INPUTS.has(f.name));
-  const refs = message ? io.refs.filter(r => r?.type !== 'record') : io.refs;
+  const rows = formRows(io.inputForm).filter(({ f }) =>
+    (inlineRefs || fieldKind(f) !== 'ref') && (!(compact || message) || !CARD_HIDDEN_INPUTS.has(f.name)));
+  const refs = inlineRefs ? io.refs : [];
   if (!rows.length && !refs.length) return null;
   return html`<div class=${cx('io-input', compact && 'is-compact')}>
     ${rows.map(({ f, value }) => html`<div key=${f.name} class="th-card-kv" data-input=${f.name}>
@@ -45,20 +46,42 @@ export function InputForm({ io, ctx, density = 'full', message = false }) {
       ${compact ? html`<span class="th-card-v truncate" title=${showVal(value)}>${showVal(value).split('\n')[0]}</span>`
         : html`<div class="th-card-v"><${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} /></div>`}
     </div>`)}
-    <${RefChips} refs=${refs} ctx=${ctx} />
+    <${CardAttachments} refs=${refs} ctx=${ctx} />
   </div>`;
 }
 
-// A thread shows what the step wrote: its body fields, and in full mode its links (a PR). The message header
-// owns chip fields; every other submitted field (verdict, tests, run settings) is listed in the item inspector.
+// One wrapping footer per card, after the prompt and any thread controls.
+export function CardAttachments({ refs = [], files = [], rows = [], inputForm, bodyFields = [], compact = false, diff, ctx }) {
+  const inputs = inputForm ? formRows(inputForm).filter(({ f }) => fieldKind(f) === 'ref') : [];
+  const stored = (compact ? bodyFields || [] : rows).filter(({ f, value }) => isBodyField(f) && isFileValue(value));
+  const links = compact ? [] : rows.filter(({ f }) => fieldKind(f) === 'ref' && !isBodyField(f));
+  const fields = compact && hasAttachFields(rows);
+  const seen = new Set(stored.map(({ value }) => 'file:' + value.value));
+  const unique = refs.filter(r => {
+    if (!r?.value) return false;
+    const key = r.type + ':' + r.value;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const paths = (files || []).filter(f => !seen.has('file:' + f.path));
+  if (!inputs.length && !stored.length && !fields && !links.length && !unique.length && !paths.length && !diff) return null;
+  return html`<div class="msg-attach">
+    ${inputs.map(({ f, value }) => html`<div key=${'in:' + f.name} data-input=${f.name}>
+      <${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} /></div>`)}
+    ${stored.map(({ f, value }) => html`<div key=${f.name} data-field=${f.name}><${RefChip} r=${value} ctx=${ctx} /></div>`)}
+    ${fields ? html`<${CompactFields} rows=${rows} ctx=${ctx} />` : null}
+    ${links.map(({ f, value }) => html`<div key=${f.name} data-field=${f.name}>
+      <${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} /></div>`)}
+    <${RefChips} refs=${unique} ctx=${ctx} />
+    <${FileLinks} files=${paths} cls="msg-files" ctx=${ctx} />
+    ${diff}
+  </div>`;
+}
+
 export function OutputForm({ mode = 'full', rows = [], ctx, noteText, answers, ...props }) {
   if (mode === 'editable') return html`<${HumanCard} ...${props} ctx=${ctx} />`;
-  if (!answers) {
-    const links = mode === 'full' ? rows.filter(({ f }) => fieldKind(f) === 'ref' && !isBodyField(f)) : [];
-    return html`<${BodyFields} rows=${rows} ctx=${ctx} />
-      ${links.map(({ f, value }) => html`<div key=${f.name} data-field=${f.name}>
-        <${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} /></div>`)}`;
-  }
+  if (!answers) return html`<${BodyFields} rows=${rows} ctx=${ctx} />`;
   if (mode === 'compact') {
     return html`<div class="msg-text is-full msg-qa-list">${rows.map(({ f, value }) => html`
       <span key=${f.name} class="msg-qa-chip" data-qa=${f.name}>

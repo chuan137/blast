@@ -142,13 +142,14 @@ export function renderStoryBlock(task, b) {
   var isLogic = role === 'logic';
   var isDirectorTurn = B.isDirectorItem(it, task);
   var isReady = st === 'planned' && it.state === 'ready';
-  var isStaged = st === 'planned' && it.state === 'staged';
+  var displayState = B.displayItemState(it);
+  var isStaged = st === 'planned' && displayState === 'staged';
   var text = function(s) { return renderLead(cleanLead(String(s || '').trim())); };
   // planned work says whether it is ready, waiting or staged; the rest says how it stands
   var plannedTag = it.queued ? 'queued' : isReady ? 'ready' : isStaged ? 'staged' : 'waiting';   // whether it can start now
   var tag = { blocked: 'blocked', dropped: 'dropped', running: '', done: '',
     planned: plannedTag }[st];   // running shows its live indicator in the reply preview area; an item that waits for a person says so with its ! marker alone
-  var stateTip = { planned: it.queued ? 'Queued' : isReady ? 'Ready' : isStaged ? 'Staged' : 'Planned', running: 'Working', done: 'Done',
+  var stateTip = { planned: it.queued ? 'Queued' : isReady ? 'Ready' : isStaged ? 'Staged' : it.state === 'staged' ? 'Waiting' : 'Planned', running: 'Working', done: 'Done',
     blocked: 'Blocked', dropped: 'Dropped',
     you: 'Needs your answer' }[st] || st;
 
@@ -295,7 +296,7 @@ export function renderStoryBlock(task, b) {
   }
   return { kind: 'story', model: {
     st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: root ? 'var(--text-sub)' : ROLE_HUE[speaker] || 'var(--text-faint)',
-    steps: steps.map(step => ({ key: step.key, title: itemHeadline(step), state: step.state })),
+    steps: steps.map(step => ({ key: step.key, title: itemHeadline(step), state: B.displayItemState(step) })),
     container: root ? containerSpeaker(task, it, st) : null,
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: [it.added_id, ...(b.priorEntries || []).concat(b.entries).map(e => e.id)].filter(Boolean),
     source: isDirectorTurn ? messageSource(task, it) : null,
@@ -314,7 +315,7 @@ export function renderStoryBlock(task, b) {
     actions: actionsModel,
     diff: root ? threadDiff(it) : it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
-    files: compact ? [] : extra.files.map(fileModel), outputRefs: extra.refs, fields: compact ? fields : null, bodyFields: bodyFields, thread: link, outcome: outcome,
+    files: extra.files.map(fileModel), outputRefs: extra.refs, fields: compact ? fields : null, bodyFields: bodyFields, thread: link, outcome: outcome,
     embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb).model; }),
     asks: askRefs(b),
     card: card ? { task: task, item: it, thread: qThread } : null,
@@ -631,8 +632,12 @@ export function threadLink(task, it, steps = B.reviewSteps(task, it)) {
       continue;
     }
     const label = labels.get(step.key);
+    // Staging a later round doesn't undo participation in earlier turns.
+    const started = step.turns > 0;
     people.push({ name: step.role, ...label, hue: ROLE_HUE[step.role] || 'var(--text-sub)', person: false,
-      waiting: ['waiting', 'staged', 'ready', 'planned'].includes(step.state), busy: step.state === 'running' });
+      waiting: !started && ['waiting', 'staged', 'ready', 'planned'].includes(step.state),
+      busy: step.state === 'running',
+      tip: started && step.state === 'staged' ? (label?.name || step.role) + ' · ' + plural(step.turns, 'turn') + ' · waiting for next round' : '' });
     seenPpl[step.role] = 1;
   }
   if (c.answers) addPerson(it.role || 'agent', ROLE_HUE[it.role] || 'var(--text-sub)', false);

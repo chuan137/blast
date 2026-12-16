@@ -44,7 +44,7 @@ Nov 21, 2026
    - 单卡是 `cards = 1` 的退化态；发生回复、`delegate`、`ask`/`yield` 或子步时原地长成 Thread。
    - **整棵子树展平为独立卡片**：`{R}` 与其后代的每个已结算轮次、每条人类回复与 Agent 评论、每张问题卡都是同级的完整卡片，按 `seq` 排列；不嵌套、不把旧轮次压成细条。只有同一轮之前的失败重试保留轻量的 prior attempts。
    - **消息计数（Gmail 式）**：卡片中已结算者计一条消息；整条 Thread 只有 R 自己最新一轮产出时为 0。
-   - **主页面（Main Timeline）**只展示顶层工作项（`!parent`）：主楼（头像 + 角色 + 时间 + 主行）下方以 `.msg-thread-preview` 承接 points 和 findings 正文；结论级字段在正文后的 `.msg-attach` 尾部淡显，与 Diff 入口并列。其他详细字段和产出文件在右栏 Timeline 的 Input/Output 卡片内。之后展示**参与者迷你头像 + `<n> messages` 链接（`1 message` / `N messages`，与子页分割线数字一致；`messageCount = 0` 时不显示）+ 最新时间 + 实时状态**。顶行 `.msg-head` 不再塞入消息数胶囊。
+   - **主页面（Main Timeline）**只展示顶层工作项（`!parent`）：主楼（头像 + 角色 + 时间 + 主行）下方以 `.msg-thread-preview` 承接 points 和 findings 正文；正文后展示**参与者迷你头像 + `<n> messages` 链接（`1 message` / `N messages`，与子页分割线数字一致；`messageCount = 0` 时不显示）+ 最新时间 + 实时状态**。主线与支线卡片的附件区 `.msg-attach` 位于提示词和消息栏下方。文件、引用、PR、报告提交和 Diff 统一显示为可换行的 chip，点击提交短哈希可复制完整值。
    - **Thread View（`#<task>/<R>`）**顶部是同一条主楼（`ItemFullCard`），下面是整棵子树的卡片流；下文的“子页”均指这个根 Thread 页面（详见 §4）。
 2. **互动项（`role: human`）按统一 Deliverable 生命周期渲染，视觉呼应发起项**：
    - **视觉同构**：`HumanCard` 保留自身卡片表面与左侧 3px 角色色条（外层 `.msg` 无框，开放时淡琥珀底）（`--hue` 取发起提问项 `askerOf` 的角色色，如 `planner` 蓝、`explorer` 紫、`implementer` 绿；无发起 Agent 时回退琥珀色），在主时间线与子页中呼应发起提问的 item。
@@ -188,11 +188,11 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 
 #### 交接和首屏预览
 
-每个独立工作项展示当前接手人、有效裁决、未决事项及其处理结果。委派复审沿用原工作项的交接信息。并行步骤各自保留交接信息。主线在接手人改变时标注新角色。
+工作项有有效裁决、未决事项、处理结果或下次尝试的必读材料时才显示交接信息。消息卡片省略接手人。委派复审沿用原工作项的交接信息。并行步骤各自保留交接信息。主线在接手人改变时标注新角色。
 
-点击 **Preview context** 或执行 `blast bb show t1/build --preview`，都由 `blast.cli.comm.item_preview` 读取当前接手项，使用任务固定的角色配置，调用 `blast.agents.prompting.preview_context`。仪表板按需请求 `POST /api/items/preview`，请求体为 `{"project":"demo","task":"t1","item":"build"}`。服务端返回接手项的 key 和预览正文。预览不修改看板，也不消耗下次交接的必读引用。
+执行 `blast bb show t1/build --preview` 时，由 `blast.cli.comm.item_preview` 读取当前接手项，使用任务固定的角色配置，调用 `blast.agents.prompting.preview_context`。也可直接请求 `POST /api/items/preview`，请求体为 `{"project":"demo","task":"t1","item":"build"}`。服务端返回接手项的 key 和预览正文。预览不修改看板，也不消耗下次交接的必读引用。
 
-首屏依次呈现目标和当前裁决、接手原因与直接证据、上次复审以来的改动、同分支材料目录。每份材料标明来源。复审者上次核验 v1，修复者先后提交 v2 和 v3 时，复审者看到 v1 到 v3 的累计差异。无可靠基线时提供当前结果和证据入口。预览和调度器默认使用项目首个注册目录或任务工作树。启动时若传入临时目录，预览时也传同一目录，例如 `blast bb show t1/build --preview --cwd /path/to/checkout`。该路径直接作为运行目录使用。网页可在项目注册目录和默认任务工作树之间切换，选择只影响本次预览。
+首屏依次呈现目标和当前裁决、接手原因与直接证据、上次复审以来的改动、同分支材料目录。每份材料标明来源。复审者上次核验 v1，修复者先后提交 v2 和 v3 时，复审者看到 v1 到 v3 的累计差异。无可靠基线时提供当前结果和证据入口。预览和调度器默认使用项目首个注册目录或任务工作树。启动时若传入临时目录，预览时也传同一目录，例如 `blast bb show t1/build --preview --cwd /path/to/checkout`。该路径直接作为运行目录使用。
 
 一次失败评审以它的报告 ID 为单位跟踪。没有明示处理结果的报告保持 `still_open`，复审通过后该复审者的未决报告转为 `verified`。延期的报告保留 `deferred`，仍能从历史中查看。裁决变化后返回的旧评审或阻塞记录标为 `STALE_REPORT`，供查阅，不改变当前交接。
 

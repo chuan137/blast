@@ -23,7 +23,7 @@ export function CostStack({ runs }) {
 }
 
 export function RunBadges({ health }) {
-  return (health?.warnings || []).map((w) => html`<span key=${w} class="msg-chip is-amber" data-warning=${w}>${w}</span>`);
+  return (health?.warnings || []).map((w) => html`<span key=${w} class="msg-chip is-amber" data-warning=${w}>${w.replaceAll('_', ' ')}</span>`);
 }
 
 function Table({ title, head, rows, attr }) {

@@ -161,6 +161,11 @@ export const FOLDED = { REPORT: 1, STALE_REPORT: 1, BLOCKED: 1, HUMAN_REPLY: 1, 
 
 export const QUIET = { DROP: 1 };
 
+// Flow stages both first runs and retries. Only the first looks unstarted in the UI.
+export function displayItemState(it) {
+  return it.state === 'staged' && it.turns > 0 ? 'waiting' : it.state;
+}
+
 export function storyState(it) {
   var s = itemStateKey(it);
   return s === 'waiting' || s === 'ready' || s === 'staged' ? 'planned' : s;

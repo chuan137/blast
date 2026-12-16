@@ -403,7 +403,8 @@
     .flow-steps { display: grid; margin: 4px 0; }
     .flow-steps button { display: flex; align-items: baseline; gap: 10px; padding: 5px 0; text-align: left; min-width: 0; font-size: var(--fs-meta); }
     .flow-steps button:hover strong, .flow-steps .st-running { color: var(--accent-blue); }
-    .flow-steps strong { max-width: 42%; }
+    .flow-steps strong { display: none; max-width: 42%; }
+    .flow-steps button:hover strong { display: inline; }
     .flow-steps :is(strong, span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
     .flow-steps span { flex: 1; color: var(--text-sub); }
     .flow-steps small { color: var(--text-faint); font-size: inherit; }
@@ -417,15 +418,15 @@
     .msg-head > .msg-time { order: 90; margin-left: auto; padding-left: 12px; white-space: nowrap; transition: color .15s; }
     .msg:hover .msg-head > .msg-time, .msg:focus-within .msg-head > .msg-time { color: var(--text-sub); }
     .msg-head > .msg-stats { order: 88; }
-    .msg:is(:hover, :focus-within) .msg-head:has(> .msg-stats) > .msg-time { margin-left: 0; }
-    .msg:is(:hover, :focus-within) .msg-head > .msg-stats { margin-left: auto; padding-left: 12px; }
+    .msg:hover > .msg-main > .msg-head:has(> .msg-stats) > .msg-time { margin-left: 0; }
+    .msg:hover > .msg-main > .msg-head > .msg-stats { margin-left: auto; padding-left: 12px; }
     /* an item's operation data (model, duration, cost): in the head beside the time; shrinks to stay on one line, never wraps on hover */
     .msg-stats { display: none; flex: 1 1 0; justify-content: flex-end; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
     .msg-id { flex-shrink: 0; font: inherit; color: var(--text-faint); white-space: nowrap; }
     /* hover-only facts, one group at the head's right edge: the item key first, then the model, then run stats */
     .msg-stats { gap: 6px; align-items: center; }
     .msg-stats > * + *::before { content: '·'; margin-right: 6px; color: var(--text-faint); }
-    .msg:hover > .msg-main > .msg-head .msg-stats, .msg:focus-within > .msg-main > .msg-head .msg-stats { display: inline-flex; }
+    .msg:hover > .msg-main > .msg-head .msg-stats { display: inline-flex; }
     .msg-stats > .msg-id { flex: none; margin: 0; padding: 0; }
     .msg-stats > .msg-stat-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .msg-id { cursor: pointer; transition: color .15s; }
@@ -546,9 +547,8 @@
     .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 16px; margin-top: 6px; min-width: 0; }
     .msg-attach > .msg-outcomes { margin-top: 0; }
     .msg-files, .sr-files { display: contents; }
-    .msg-diff, .sr-stat { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: 6px;
+    .sr-stat { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: 6px;
       background: var(--bg-surface); font-size: var(--fs-small); line-height: 18px; color: var(--text-sub); }
-    /* attached files: a light wrapped list, not a stack of bordered chips */
     .msg-attach .file-link { max-width: 100%; font-size: var(--fs-meta); line-height: 18px; color: var(--text-faint); }
     .msg-attach .file-link svg { width: 12px; height: 12px; }
     .msg-attach button.file-link, .msg-diff, .sr-stat { cursor: pointer; }
@@ -1057,6 +1057,7 @@
       .msg:is(.is-inspected, [data-selected]) > .msg-tools, .msg > .msg-tools:focus-within { display: flex; }
       .msg-tools button { height: 32px; min-width: 32px; justify-content: center; }
       .msg > .msg-main > .msg-head .msg-stats { display: inline-flex; }
+      .msg-stats > .msg-id, .msg-stats > .msg-id + .msg-stat-text::before { display: none; }
       .msg-details, .msg-reply-chev, .evt.is-expandable .evt-chev, .msg-time.is-hover { opacity: 1; }
       .msg-time.is-hover { display: block; }
     }
@@ -1257,15 +1258,12 @@
     .th-back .kbd, .item-crumb .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; border: 1px solid var(--border-medium); border-radius: 4px; padding: 0 4px; }
     body.item-open #task-status-pill, body.view-settings #task-lifecycle-actions { display: none; }
     .th-view { max-width: 848px; margin: 0 auto; user-select: text; }
-    .th-view .msg-attach { margin-top: 12px; }
     .th-handoff, .th-route { margin: 8px 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
     .th-handoff { border-left: 2px solid var(--accent-blue); padding-left: 12px; }
     .th-handoff.is-message { border: 0; padding: 0; }
+    .th-handoff:not(:hover) .th-handoff-head strong { display: none; }
     .th-handoff-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; color: var(--text-sub); }
-    .th-handoff-head button { margin-left: auto; }
-    .th-handoff select { max-width: 100%; font: inherit; color: inherit; background: var(--bg); }
-    .th-ruling, .th-handoff pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-    .th-handoff pre { max-height: 40vh; overflow-y: auto; font-size: 12px; margin: 6px 0; }
+    .th-ruling { white-space: pre-wrap; overflow-wrap: anywhere; }
     .th-route { margin-left: var(--text-x); color: var(--text-sub); }
     .is-amber { color: var(--accent-amber) !important; }
     .is-blue { color: var(--accent-blue) !important; }
@@ -1844,8 +1842,6 @@
     body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) > .msg-gutter::after { display: none; }
     body.is-phone :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact) > .msg-main > .msg-head, body.is-phone .brief.msg > .msg-main > .msg-head { min-height: 24px; padding-left: 32px; }
     body.is-phone .msg:not(.is-compact) .msg-avatar { border-radius: 7px; font-size: 12px; }
-    /* the picked main-thread card keeps its tools showing: the first one (act open) opens its messages */
-    .msg.is-inspected > .msg-tools { display: flex; }
 
     /* ---- A blocked card is an ordinary card: its amber "blocked" label says it ---- */
     :is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact):is(.st-blocked, .is-blocked) { background: var(--bg-surface); }
@@ -1894,7 +1890,6 @@
     .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-text .rich li, .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-text .rich li + li { margin-top: 2px; margin-bottom: 2px; }
     /* footer: ~16px below the message, its two rows 6px apart */
     .stream .msg-main > .msg-context, .stream .msg-main > button.msg-replies { margin-top: 14px; }
-    .stream .msg-main > .msg-attach + :is(.msg-context, button.msg-replies) { margin-top: 8px; }   /* the attach row above already brings 6px of its own */
     .stream .msg-main > .msg-context + button.msg-replies { margin-top: 6px; }
     .msg-text .rich strong { color: var(--text-main); }
     .rich li::marker { color: var(--marker); }
@@ -1934,10 +1929,7 @@
     .msg-reply-av.is-busy::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
       box-shadow: 0 0 0 1px currentColor; animation: msg-halo 1.6s ease-out infinite; }
     @media (prefers-reduced-motion: reduce) { .msg-reply-av.is-busy::after { animation: none; } }
-    /* the diff stat sits on the block's row, at its right (it is its own button, so it overlaps rather than nests) */
-    .stream .msg-diff.in-bar { position: relative; z-index: 1; display: flex; align-items: center; width: max-content; height: 39px;
-      margin: -39px 32px 0 auto; padding: 0 6px; border: 0; background: none; font-size: 12px; line-height: 1; }
-    .stream .msg.has-bar > .msg-main > .msg-attach > .msg-outcomes { display: none; }
+    .stream .msg.has-bar > .msg-main > .msg-attach > .msg-outcomes > .msg-field-line { display: none; }
     .stream .msg.has-blocked-child > .msg-main > .msg-embedded { display: none; }
 
     /* a drop is bookkeeping: one gray line, not a card */
@@ -1951,13 +1943,30 @@
 
     /* one radius for containers, one for controls, one label style */
     .bl-col, .ib-row, .cm-card, .ts-card, .rt-io-card { border-radius: 12px; }
-    .bl-card, .msg-btn, .msg-qa-chip, .msg-diff, .sr-stat, .dlv-stat-btn, .bl-start, .text-btn, .icon-btn, .cmp-btn, .chip, .dv-badge, .bl-card.is-failed .bl-report { border-radius: 8px; }
+    .bl-card, .msg-btn, .msg-qa-chip, .sr-stat, .dlv-stat-btn, .bl-start, .text-btn, .icon-btn, .cmp-btn, .chip, .dv-badge, .bl-card.is-failed .bl-report { border-radius: 8px; }
     .msg-chip, .msg-kind, .link-chip, .ib-kind, .cmp-ctx-pill, .ts-tag { border: 0; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 18px; padding: 0 8px;
       background: color-mix(in srgb, var(--text-faint) 12%, transparent); }
     .msg-outcomes .msg-chip { padding: 0; background: none; font-weight: 400; }
     .ib-kind.is-blocked::before { display: none; }
     .ib-kind.is-blocked, .link-chip.is-held { color: var(--accent-amber); }
-    .msg-diff, .bl-start { border: 0; background: color-mix(in srgb, var(--text-faint) 10%, transparent); }
+    .bl-start { border: 0; background: color-mix(in srgb, var(--text-faint) 10%, transparent); }
+    /* Card attachments share a wrapping row below the prompt and thread controls. */
+    .msg-attach { gap: 6px; margin-top: 12px; }
+    .msg-attach:empty { display: none; }
+    .msg-attach :is(.ref-chips, .msg-outcomes, .msg-tags, .msg-chip.is-pr), .msg-attach > :is([data-input], [data-field]) { display: contents; }
+    .msg-diff, .msg-attach :is(.ref-chip, .msg-files > .file-link, .msg-field-line) {
+      display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 3px 9px;
+      border: 0; border-radius: 999px; background: color-mix(in srgb, var(--text-faint) 11%, transparent);
+      color: var(--text-sub); font-size: 12px; line-height: 18px; font-weight: 500; margin: 0;
+    }
+    .msg-attach .ref-chip { flex-wrap: nowrap; }
+    .msg-attach .ref-chip code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .msg-attach .ref-chip .file-link { color: inherit; font-size: inherit; }
+    .msg-attach .ref-chip svg { flex: none; width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+    .msg-diff:hover, .msg-attach :is(a.ref-chip, button.ref-chip, .ref-chip:has(button), .msg-files > button):hover {
+      background: color-mix(in srgb, var(--text-faint) 20%, transparent); color: var(--text-main); text-decoration: none; cursor: pointer;
+    }
+    .msg-attach :is(button, a):focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
     .msg-blocked, .msg-text.msg-blocked { border: 0; padding-left: 0; }
     .msg-blocked > b { font-weight: 500; font-size: 12px; }
 
@@ -3697,11 +3706,6 @@
     }
 
     var ITEM_CTX = {
-      previewItem: async function(t, k, cwd) {
-        var result = await postJson('/api/items/preview', { task: t, item: k, cwd: cwd });
-        if (!result.ok) throw new Error(result.b.error || 'Could not load the handoff');
-        return result.b;
-      },
       openDiff: function(k, p) { openDiff(k, p); },
       openFile: function(k) { openWorkspaceFile(k); },
       openItem: function(k, opts) { openItem(k, opts); },
