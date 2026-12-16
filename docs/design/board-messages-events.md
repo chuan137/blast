@@ -86,6 +86,10 @@ isolated. The runtime adapters translate that policy. The runner records it as
 `AGENT_STARTED.sandbox_policy`, with `enforcement` naming what holds each field.
 A comment turn always gets the comment policy, even when resuming a writer's session.
 
+In the coding fleet the **restricted roles**, those without a general shell, are the
+Reviewer, the planner (director) and every comment turn. The implementer, tester,
+explorer, chair and discussant keep a shell, so nothing below confines their shell.
+
 | Turn (Claude, Copilot, Codex with a shell) | Board reads | Additional board commands |
 | --- | --- | --- |
 | Comment | show, context, ref, refs, diff, ls | none |
@@ -159,6 +163,31 @@ restriction), `cli` (the blast CLI's check) or `none`.
 
 Codex's `read-only` and `workspace-write` sandboxes restrict the model's tools, not the
 Codex process, the MCP server or hooks. That is why they count as `tool`.
+
+Only the `codex-srt` column is operating-system enforcement. Under SRT the fields become
+these settings (`srt_settings` in [isolation.py](../../blast/agents/isolation.py)):
+
+| Field | SRT setting |
+| --- | --- |
+| `workspace_read` | the repository and git directories join `filesystem.allowRead`; `/` is denied |
+| `workspace_write`, `git_metadata_write`, `blast_home` | BLAST_HOME, repository and git directories in `filesystem.denyWrite` |
+| `scratch_write` | `filesystem.allowWrite` holds the scratch only |
+| `process_exec`, `general_shell` | Seatbelt `process-exec` allowlist |
+| `network` | the model gateway's port and the board socket |
+| `keychain` | Seatbelt `mach-lookup` denial of the security services |
+
+Limits that remain outside SRT:
+
+- Claude's and Copilot's own read tools (`Read`, `Grep`, `Glob`, `view`) are not confined
+  to the repository by Blast. The path checks apply to the scoped tools only.
+- Their missing shell and write tools are the CLI's own tool list. The CLI process, its
+  network and its login are not confined.
+- The scoped tools' server runs outside any model sandbox except under SRT. Its own path
+  and argument checks are the only limit.
+- A role with a shell can edit board files and get around every `cli` entry.
+
+[agent-runtime.md](agent-runtime.md#restricted-run-verification) lists what has been run
+against the real CLIs.
 
 For every Claude run `effective()` also decides the final lists: with role or project skills
 to load it offers `Skill`, and it never allows a bare `Skill` rule. The adapter passes the
