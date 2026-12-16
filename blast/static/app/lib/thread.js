@@ -388,7 +388,7 @@ export function branchThread(task, root, threads) {
     return d.key !== root && inThreadItem(task, d);
   });
   const items = (rootItem ? [rootItem] : []).concat(under);
-  const cards = [];
+  const cards = [], staged = [];
   items.forEach(function(item) {
     const key = item.key, own = key === root, th = threadOf(key), human = item.role === 'human';
     const mine = [];
@@ -460,7 +460,9 @@ export function branchThread(task, root, threads) {
       add({ id: key + ':status', kind: 'status', seq: opened?.seq ?? END,
         ts: opened?.timestamp || item.added_at || 0 });
     }
-    cards.push.apply(cards, mine);
+    // A staged placeholder describes future work. Its ITEM date only says when the plan was filed.
+    if (item.state === 'staged' && mine.length === 1 && mine[0].kind === 'status') staged.push(mine[0]);
+    else cards.push.apply(cards, mine);
   });
   if (!director && rootItem) {
     // Keep the director's own discussion and attempts in its thread. Project one decision per wake.
@@ -478,19 +480,23 @@ export function branchThread(task, root, threads) {
   }
   cards.forEach(function(c, i) { c.order = i; });
   cards.sort(function(a, b) { return (a.seq - b.seq) || (a.rank - b.rank) || (a.order - b.order); });
-  // Place the initial work cards in flow order. Keep discussion slots and later review rounds chronological.
+  // Only the uninterrupted first set of steps follows the plan. A later turn
+  // must never swap places with a placeholder across a question or reply.
   const steps = reviewSteps(task, rootItem);
   if (steps.length) {
     const order = new Map(steps.map((step, i) => [step.key, i]));
-    const slots = [];
-    for (const [i, card] of cards.entries()) {
-      if (!order.has(card.itemKey) || !['turn', 'record', 'status'].includes(card.kind)) continue;
-      slots.push(i);
+    const initial = [];
+    for (const card of cards) {
+      if (!order.has(card.itemKey) || !['turn', 'record', 'status'].includes(card.kind)
+          || card.turn?.n > 1 || initial.some(c => c.itemKey === card.itemKey)) break;
+      initial.push(card);
       if (card.itemKey === rootItem.review.reviewer && card.counted) break;
     }
-    const planned = slots.map(i => cards[i]).sort((a, b) => order.get(a.itemKey) - order.get(b.itemKey));
-    slots.forEach((slot, i) => { cards[slot] = planned[i]; });
+    initial.sort((a, b) => order.get(a.itemKey) - order.get(b.itemKey));
+    cards.splice(0, initial.length, ...initial);
+    staged.sort((a, b) => (order.get(a.itemKey) ?? Infinity) - (order.get(b.itemKey) ?? Infinity));
   }
+  cards.push(...staged);
   const counted = cards.filter(function(c) { return c.counted; });
   // nothing besides the root's own latest output is no conversation (single-pass: 0)
   const only = counted.length === 1 ? counted[0] : null;

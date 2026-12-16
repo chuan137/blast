@@ -108,6 +108,18 @@ if (scenario === 'group') {
   const children = [...detail.querySelectorAll('[data-child]')];
   assert.deepEqual(children.map(el => el.dataset.child), expected);
   assert.deepEqual(children.map(el => el.querySelector('.msg-avatar').textContent), ['I1', 'I2', 'R']);
+  // A resumed worker must not jump over its answered question into a pending step's slot.
+  const ask = {key: 'ask', role: 'human', parent: 'A', title: 'Ready?', state: 'done', after: []};
+  const resumed = {...live, items: live.items.concat(ask),
+    events: live.events.map(e => e === start ? {...e, seq: start.seq + 2} : e),
+    turns: live.turns.concat({entries: [
+      {...ask, id: 'q', action: 'ITEM', seq: start.seq},
+      {id: 'answer', action: 'REPORT', item: 'ask', author: 'human', summary: {title: 'Ready'}, seq: start.seq + 1},
+    ]})};
+  window.blastUI.renderItemView(detail, {task: resumed, item: group.it, thread: itemThread(resumed, root), ctx});
+  const order = [...detail.querySelectorAll('[data-child]')].map(el => el.dataset.child);
+  assert.deepEqual(order, ['ask', 'A', 'B', 'g/review']);
+
   live.items.find(it => it.key === 'A').state = 'done';
   live.items.find(it => it.key === 'B').state = 'running';
   delete live._threadCounts;
