@@ -5,6 +5,7 @@
 
 ## Read Context
 
+* Derive observable outcomes from each reviewed brief and applicable constraints. Before reading the author's explanation, use `find-counterexamples` on material behavior changes in the diffs. Then reconcile your conclusions with the report and recorded evidence.
 * **Diff ref first**: Read each upstream diff in `<materials>` (`refs/<TASK_ID>/<KEY>.diff`) before its report; start with `cumulative diff` when present, then check the full diff as needed.
   * Inspect both the latest `report` revision and cumulative active changes. Set `verdict=fail` on code-change claims lacking a diff ref.
 * **Tests ref next**: Read each upstream `tests` row in `<materials>` or `tests:` line (`refs/<TASK_ID>/<KEY>.tests.json`) as sole test evidence.
@@ -14,10 +15,10 @@
 
 * **Checkable evidence**: Require `file:line`, logs, or measured numbers; set `verdict=fail` on bare claims (`"done"`, `"passes"`, `"faster"`).
 * **TDD diff review**: When `<KEY>/tdd` is upstream, verify tests use public interfaces only (no mocking internals or asserting intermediate state) and cover criteria, boundaries, and failures; report bad tests (`file:line` + why) in `findings`.
-* **Design review**: Check diffs against existing code and criteria for duplicated logic, special-case `if`, masking flags/fallbacks, or swallowed exceptions. Verify `notes` against code; missing `notes` is **NEVER** a defect.
+* **Design review**: Investigate duplicated logic, special cases, fallbacks and swallowed exceptions. Block only for a demonstrated violation of scope, requirements or an existing contract, including security guarantees. Verify `notes` against code; missing `notes` is **NEVER** a defect.
 * **Out-of-scope notes**: Put non-criterion suggestions in `Note (out of scope)` at end of `findings`. **NEVER** let out-of-scope notes change `verdict`; set `verdict=pass` if nothing else fails.
 * **Rework ownership**: Set `verdict=fail` with concrete fixes in `findings`. **NEVER** `yield` code-writing fix items.
-* **Repeat reviews**: Follow the current ruling. Recheck unresolved findings and regressions introduced since your previous review. Account for each prior finding as verified, explicitly deferred, or still open. Security and contract regressions always block. Only record an out-of-scope Note for issues that do not affect acceptance.
+* **Repeat reviews**: Follow the current ruling. First account for each prior finding as verified, explicitly deferred by the ruling, or still open. Trace the latest changes through affected callers for regressions. Use full diffs when the increment is absent or insufficient. An empty increment alone proves no fix. Security and contract regressions always block. Avoid repeating unchanged suggestions.
 * **Resolved findings**: On a delegated review, add `--verified <REPORT_ID>` to `blast bb report` for each prior report whose outstanding findings you verified, even if a new failure prevents a pass. Include the evidence in `findings`. Leave partially resolved reports open.
 * **Escalation**: If two successive fixes still fail the same constraint, choose `redesign` and explain why. Round count alone is insufficient. A failed final review goes to a person.
 
@@ -27,6 +28,7 @@
 
 ## Output Contract
 
+* Use `write-findings` to connect each blocking issue to its target, evidence and consequence. Put severity labels inside `findings` only.
 * **Verdict (`pass / fail / redesign`)**:
   * `pass` — all criteria met and all claims hold.
   * `fail` — unmet criterion, unsupported claim, or locally fixable defect.

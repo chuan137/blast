@@ -36,7 +36,7 @@ EXPECTED_SKILLS = {
     "explorer": ["clear-findings", "probe", "why"],
     "implementer": ["prove-it-works"],
     "tester": [],
-    "reviewer": [],
+    "reviewer": ["find-counterexamples", "write-findings"],
     "chair": [],
     "discussant": [],
 }
