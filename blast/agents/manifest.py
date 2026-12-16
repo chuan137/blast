@@ -19,16 +19,16 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
-from ..core import run_context
+from ..core import ref_header, run_context
 from ..core.common import summary_text, summary_title
 from ..core.items import diff_line, tests_line, thaw
 from ..core.projects import load_project, resolve_task_ref
-from . import testrun
+from . import ref_index, testrun
 
 log = logging.getLogger("blast.agents")
 
 MANIFEST_ROWS = 24
-INLINE_CHARS = 8000  # all inlined bodies of one prompt together; a file is inlined whole or not at all
+INLINE_CHARS = 0  # Default to the index. Explicit inline budgets still admit whole files only.
 _SUMMARY_CHARS = 100
 _FAILING = ("fail", "redesign")
 # Relevance, most relevant first.
@@ -112,11 +112,7 @@ class _Refs:
 
     def head(self, ref: str) -> str:
         path = self.path(ref)
-        try:
-            with path.open(encoding="utf-8", errors="replace") as stream:  # type: ignore[union-attr]
-                return _one_line(stream.read(512))
-        except (OSError, AttributeError):
-            return "(unreadable)"
+        return ref_index.preview(path) if path else "(unreadable)"
 
     def write(self, name: str, text: str) -> Optional[str]:
         """Atomically write ``refs/<task>/<name>``; the ref, or None when it cannot be written."""
@@ -248,7 +244,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         head = f"{who} REPORT {rid}" if rid else f"{who} (no REPORT)"
         title = _one_line(summary_title(entry.get("summary")) or "(no summary)")
         body = "\n".join([f"{key} ({'REPORT ' + rid if rid else 'no REPORT'})"] + render(entry)) + "\n"
-        ref = refs.write(f"{file_stem(key)}.report.md", body)
+        label = f"REPORT {rid}" if rid else "Item " + _one_line(key, 60)
+        ref = refs.write(f"{file_stem(key)}.report.md", ref_header.document(label, title, body))
         if ref:
             add(rank, True, head, change, title, ref, failing=failed(entry), item=key,
                 **({"report": rid} if rid else {}))

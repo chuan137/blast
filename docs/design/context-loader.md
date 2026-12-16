@@ -1,8 +1,6 @@
 # Board as Context Loader: Unified Task Context & Memory Assembly
 
-**[PARTIAL]**（已有上游结果与 planner 增量，worker 地图、四轮决策轨迹及自动记忆检索仍是提案。）
-
-代码依据：[blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/core/engine.py](../../blast/core/engine.py)。
+**Historical proposal.** The current [handoff protocol](../agent-cli.md#hand-off-a-task) shares [task context](../../blast/agents/context.py) across roles and the CLI. It includes sibling cards, decisions and document summaries. The five-layer model and automatic memory retrieval below describe the original proposal.
 
 This proposal extends the existing upstream and planner context. Complements [interactive-planner.md](interactive-planner.md) and [step-outputs-and-diff.md](step-outputs-and-diff.md). Implementation plan: [context-loader-plan.md](context-loader-plan.md).
 

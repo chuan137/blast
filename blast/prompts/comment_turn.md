@@ -11,8 +11,9 @@
 
 ```bash
 blast bb show
+blast bb context [--cards]              # recover task history and headers, or cards alone
 blast bb diff t12.3..t12.9 [--scope ITEM] # index messages and files after the first ID through the second
-blast bb refs                           # list all files in this task with short previews
+blast bb refs                           # list file summaries for this task
 blast bb refs <FILE>                    # read by name, e.g. design.md (relative path if ambiguous)
 blast bb ref <RECORD_ID>
 blast bb ls

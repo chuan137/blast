@@ -18,7 +18,8 @@ FINDINGS = "FINDING " * 60
 
 
 @pytest.fixture
-def e(tmp_path):
+def e(tmp_path, monkeypatch):
+    monkeypatch.setattr(manifest, "INLINE_CHARS", 8000)
     eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
     eng.declare_task("t1", title="Inline", auto=True)
     eng.add_items("t1", [Item("up", "Up", EXPLORER), Item("work", "Work", EXPLORER, after=("up",))], roles=ROLES)

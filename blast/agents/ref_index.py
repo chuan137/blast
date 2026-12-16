@@ -4,17 +4,52 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from ..core.ref_header import HEADER_CHARS, SUMMARY_CHARS, ref_header
 
-def _preview(path: Path) -> str:
+
+def task_files(root: Path) -> list[str]:
+    """List regular task files without following links into other tasks."""
+    if root.is_symlink():
+        raise ValueError(f"refusing linked refs directory for {root.parent.name}")
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
+                  if not p.is_symlink() and p.is_file())
+
+
+def _diff_summary(sample: str, partial: bool) -> str:
+    """Summarize a bounded prefix. Only count changes inside hunks."""
+    names = []
+    added = deleted = 0
+    in_hunk = False
+    for line in sample.splitlines():
+        if line.startswith("diff --git "):
+            names.append(line.rsplit(" b/", 1)[-1])
+            in_hunk = False
+        elif line.startswith("@@ "):
+            in_hunk = True
+        elif in_hunk:
+            added += line.startswith("+")
+            deleted += line.startswith("-")
+    label = "partial " if partial else ""
+    files = "file" if len(names) == 1 else "files"
+    return f"{label}{len(names)} {files}, +{added}/-{deleted}: {', '.join(names)}"
+
+
+def preview(path: Path) -> str:
     """Bound the work per file even for large diffs and logs."""
+    diff = path.suffix in (".diff", ".patch")
+    limit = 64 * 1024 if diff else HEADER_CHARS
     try:
         with path.open(encoding="utf-8", errors="replace") as stream:
-            sample = stream.read(2048)
-        text = " ".join(sample.split())
-        if path.suffix == ".diff" and sample.startswith("diff --git "):
-            text = sample.splitlines()[0]
+            sample = stream.read(limit + 1)
     except OSError:
         return "(unreadable)"
+    if diff and sample.startswith("diff --git "):
+        text = _diff_summary(sample[:limit], len(sample) > limit)
+    else:
+        header = ref_header(sample)
+        if header:
+            return header
+        text = " ".join(sample[:limit].split())
     return (text[:119] + "…" if len(text) > 120 else text) or "(empty)"
 
 
@@ -28,7 +63,7 @@ def _test_result(path: Path) -> Optional[dict]:
         if path.stat().st_size > _TEST_JSON_LIMIT:
             return None
         res = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     ok = isinstance(res, dict) and all(isinstance(res.get(k), str) for k in ("cmd", "cwd", "tree"))
     return res if ok and "exit_code" in res else None
@@ -66,7 +101,7 @@ def ref_rows(tid, root: Path, files):
     for f in files:
         if f in folded:
             continue
-        summary = _test_summary(results[f]) if f in results else _preview(root / f)
+        summary = _test_summary(results[f]) if f in results else preview(root / f)
         if f in copies:
             summary += f" (also {', '.join(copies[f])})"
         rows.append({"name": f, "path": f"refs/{tid}/{f}", "summary": summary})
@@ -81,7 +116,7 @@ def summarize_diff(root, data):
         for ref in msg["refs"]:
             if ref["summary"]:
                 summary = " ".join(str(ref["summary"]).split())
-                ref["summary"] = summary[:119] + "…" if len(summary) > 120 else summary
+                ref["summary"] = summary[:SUMMARY_CHARS - 1] + "…" if len(summary) > SUMMARY_CHARS else summary
                 ref["source"] = "record"
                 continue
             name = ref["path"].removeprefix(f"refs/{tid}/")

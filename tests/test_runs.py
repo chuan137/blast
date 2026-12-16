@@ -1631,6 +1631,12 @@ def test_run_gateway(tmp_path, engine, monkeypatch, capsys):
         for key, value in dict(env, BLAST_HOME="/nonexistent", BLAST_PROJECT=TEST_PROJECT, BLAST_TASK=tid,
                                BLAST_ITEM="work", BLAST_RUN_ID=sid).items():
             monkeypatch.setenv(key, value)
+        assert main(["bb", "context"]) == 0
+        index = capsys.readouterr().out
+        assert "plan.md" in index and "link" not in index and "Work" in index
+        assert main(["bb", "context", "--cards"]) == 0
+        assert "plan.md" not in capsys.readouterr().out
+        assert main(["bb", "context", "t99"]) == 3
         assert main(["bb", "refs"]) == 0
         assert "plan.md" in capsys.readouterr().out
         assert main(["bb", "refs", "plan.md"]) == 0
@@ -1655,7 +1661,8 @@ def test_run_gateway(tmp_path, engine, monkeypatch, capsys):
     reports = [e for e in entries if e["action"] == "REPORT"]
     assert len(reports) == 1 and reports[0]["author"] == "bound-author"
     context = engine.resolve_ref(end)["record"]["data"]["context"]
-    assert context["refs_listed"] == 1 and context["refs_read"][0]["chars"] == 7
+    # Both context and refs list files. A cards-only read skips the file index.
+    assert context["refs_listed"] == 2 and context["refs_read"][0]["chars"] == 7
 
 
 @pytest.mark.skipif(not os.environ.get("BLAST_TEST_SRT"), reason="set BLAST_TEST_SRT to the srt executable")

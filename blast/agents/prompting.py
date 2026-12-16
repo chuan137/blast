@@ -163,6 +163,7 @@ def comment_prompt(ctx: RunContext) -> str:
     for c in unanswered:
         lines += ["", f"{c.get('author') or 'a person'} ({c.get('reply')}):", _indent(c.get("text") or "(empty)")]
     refs = expanded_lines(reply.get("expanded"), ctx)
+    blocks += _context_blocks(ctx, work)
     blocks.append(xml_section("new_comments", lines + ([""] + refs if refs else []), untrusted=True))
     if not ctx.resume:
         blocks.append(xml_section("read_hints",
@@ -464,6 +465,14 @@ def _changes_block(ctx, work, transfer):
     return [xml_section("changes", text, untrusted=True, **{"from": delta["from"], "to": delta["to"]})]
 
 
+def _context_blocks(ctx: RunContext, work: Mapping[str, Any]) -> List[str]:
+    """Append the task index after recording the turn's explicit disclosures."""
+    if ctx.board_state is None or (work.get("why") or {}).get("kind") == "over_budget":
+        return []
+    from .context import context_lines
+    return _untrusted(("task_index", context_lines(ctx, work)))
+
+
 def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
     """The ``<materials>`` block of ``work``: ``note``, then the list of what there is to read. Woken over
     budget, a director only closes the task: titles and the list, no bodies."""
@@ -472,7 +481,7 @@ def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str
     focus = []
     if transfer and not over:
         goal = (work.get("task") or {}).get("goal")
-        if goal:
+        if goal and not (ctx.board_state or {}).get("goal"):
             focus.append(f"Goal: {goal}")
         if transfer.get("owner"):
             focus.append(f"Current owner: {transfer['owner']}")
@@ -500,7 +509,7 @@ def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str
     lines = [*focus, *note, *listed]
     if lines:
         blocks.append(xml_section("materials", lines, untrusted=True, scope=transfer.get("scope")))
-    return blocks
+    return blocks + _context_blocks(ctx, {**work, "transfer": transfer})
 
 
 def worker_prompt(ctx: RunContext) -> str:
@@ -516,7 +525,8 @@ def worker_prompt(ctx: RunContext) -> str:
         cont = _continuation_blocks(ctx, work, handoff=handoff)
         if cont:  # what it waits for stays listed, with or without an increment: the full diffs are the fallback
             found = any(failed(v) for v in (thaw(work.get("handoff")) or {}).values())
-            listed = material_blocks(ctx, work) if work.get("after") or ctx.increment or found or work.get("transfer") else []
+            listed = (material_blocks(ctx, work) if work.get("after") or ctx.increment or found or work.get("transfer")
+                      else _context_blocks(ctx, work))
             if work.get("transfer") and (handoff or yielded is not None):
                 assignment = xml_section("assignment", f"Continue item `{ctx.item}`.", task=ctx.task,
                                          item=ctx.item, role=ctx.role)
@@ -711,7 +721,7 @@ def preview_context(home: Path, project: str, task: str, work: Mapping[str, Any]
 
     item, role = work["item"], work.get("role") or ""
     ctx = RunContext(home=Path(home), project=project, task=task, role=role, author="", cwd="",
-                     work=work, session_id="", resume=False, item=item, preview=True)
+                     work=work, session_id="", resume=False, item=item, preview=True, board_state=state)
     if state:
         ctx.rebuild = runs.lost_session(state.get("entries") or (), role, item)
     if getattr(role_def, "capabilities", None) == "reviewer" and state:

@@ -16,8 +16,10 @@ def forward(args):
         req = dict(project=_project_arg(args) or env["BLAST_PROJECT"], task=env["BLAST_TASK"],
                    item=env["BLAST_ITEM"], run=env["BLAST_RUN_ID"])
         if args.group != "bb" or args.home:
-            raise ValueError("only bb diff, refs, ref and report are supported")
-        if args.cmd == "diff":
+            raise ValueError("only bb context, diff, refs, ref and report are supported")
+        if args.cmd == "context":
+            req.update(op="context", task=args.task or req["task"], cards=args.cards)
+        elif args.cmd == "diff":
             req.update(op="diff", range=args.range, scope=args.scope)
         elif args.cmd == "refs":
             if args.file is not None or re.fullmatch(r"#?\d+|t[1-9]\d*", args.target or ""):
@@ -45,7 +47,7 @@ def forward(args):
                        blocked=_text(args.blocked), summary=_text(args.summary), points=args.point, form=_form_arg(args),
                        document=_read_stdin() if args.form else None, fields=args.field)
         else:
-            raise ValueError("only bb diff, refs, task file ref and report are supported")
+            raise ValueError("only bb context, diff, refs, task file ref and report are supported")
         result = call_gateway(env, req)
     except (OSError, KeyError, ValueError) as exc:
         raise CliError(f"gateway: {exc}", code=3) from exc
@@ -57,6 +59,9 @@ def forward(args):
     elif args.cmd == "report":
         action = "BLOCKED" if args.blocked is not None else "REPORT"
         print(f"recorded {result['id']} {action}")
+    elif args.cmd == "context":
+        from ..agents.context import format_context
+        print(format_context(result))
     elif args.cmd == "diff":
         from ..agents.ref_index import format_diff
         print(format_diff(result))

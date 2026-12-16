@@ -23,6 +23,19 @@ from .common import CliError, _author, _resolve_task, _text
 from .views import _ltm_scope
 
 
+def cmd_context(args, eng):
+    from ..agents.context import format_context, task_context
+
+    tid = _resolve_task(eng, args.task)
+    try:
+        data = task_context(eng, tid, cards_only=args.cards)
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
+    print(json.dumps(data, ensure_ascii=False) if args.json else format_context(data))
+    if not args.cards:
+        run_context.record(eng)
+
+
 def cmd_diff(args, eng):
     from ..core.board_diff import message_diff, range_task
     from ..agents.ref_index import format_diff, summarize_diff
@@ -59,11 +72,13 @@ def format_refs(tid, rows):
 
 def task_refs(eng, tid, name):
     """Return a task-scoped directory listing or the unique canonical ref path."""
+    from ..agents.ref_index import ref_rows, task_files
+
     root = eng.refs_dir(tid)
-    if root.is_symlink():
-        raise CliError(f"refusing linked refs directory for {tid}")
-    files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
-                   if not p.is_symlink() and p.is_file())
+    try:
+        files = task_files(root)
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
     if name is not None:
         name = name.removeprefix(f"refs/{tid}/")
         if "/" in name:
@@ -77,7 +92,6 @@ def task_refs(eng, tid, name):
             raise CliError(f"ambiguous file {name!r}; use a relative path: " + ", ".join(f"./{f}" for f in matches))
         return f"refs/{tid}/{matches[0]}"
 
-    from ..agents.ref_index import ref_rows
     return ref_rows(tid, root, files)
 
 

@@ -18,6 +18,8 @@ import sys
 from pathlib import Path
 from typing import Any, List, Mapping
 
+BOARD_READS = ("context", "show", "ls", "ref", "refs", "diff")
+
 # long options of status|log|show|diff that write a file or run a command; git also takes abbreviations
 _GIT_UNSAFE = ("--output", "--ext-diff", "--textconv")
 _BRANCH_FLAGS = ("-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "-l", "--list", "--show-current",
@@ -101,9 +103,9 @@ def bash_allowed(command: str) -> bool:
         return False
     if argv[:2] == ["blast", "code"]:
         return not repo_runs_programs([])  # its own allow list checks every argument (blast/cli/code.py)
-    if argv[:3] in (["blast", "bb", "show"], ["blast", "bb", "ls"], ["blast", "bb", "ref"], ["blast", "bb", "refs"],
-                    ["blast", "mem", "query"],
-                    ["blast", "mem", "stale"]):
+    if len(argv) >= 3 and argv[:2] == ["blast", "bb"] and argv[2] in BOARD_READS:
+        return True
+    if argv[:3] in (["blast", "mem", "query"], ["blast", "mem", "stale"]):
         return True
     if argv[:1] != ["git"] or not _git_allowed(argv[1:]):
         return False
@@ -173,7 +175,7 @@ def main() -> int:
         data = json.load(sys.stdin)
         if tool_allowed(data["tool_name"], data["tool_input"], os.environ):
             return 0
-        sys.stderr.write("Buddy may not do this. Bash: one of blast bb show|ls|ref|refs, blast mem query|stale, blast "
+        sys.stderr.write(f"Buddy may not do this. Bash: one of blast bb {'|'.join(BOARD_READS)}, blast mem query|stale, blast "
                          "code, git [-C dir] status|log|show|diff|worktree list|branch (listing), without pipes or "
                          "redirects (Git is refused in a repository whose config runs filters or diff programs: use "
                          "Read and Grep there). Writing: only docs/**/*.md of a task's worktree, when this turn "

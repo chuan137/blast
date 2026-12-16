@@ -108,6 +108,24 @@ def _declare(run, budget=3):
     return json.loads(out)["task"]
 
 
+def test_context_reads_card_text_and_ref_headers_only(run, engine, monkeypatch):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    doc = "---\ntitle: Cache\ndescription: Check freshness before reuse.\n---\n" + "private body " * 35
+    code, _, err = run("bb", "report", "--summary", "Cache invalidated", "--point", "TTL expired",
+                       "--field", f"findings={doc}", item="a")
+    assert code == 0, err
+    monkeypatch.setenv("BLAST_TASK", "t1")
+    code, text, err = run("bb", "context")
+    assert code == 0, err
+    assert "Cache invalidated" in text and "TTL expired" in text
+    assert "Check freshness before reuse." in text and "private body" not in text
+    index = json.loads(run("bb", "context", "t1", "--json")[1])
+    assert index["refs"] == json.loads(run("bb", "refs", "--json")[1])
+    cards = json.loads(run("bb", "context", "--cards", "--json")[1])
+    assert cards["cards"] == index["cards"] and cards["refs"] == []
+    assert run("bb", "refs", index["refs"][0]["name"])[1].rstrip() == doc.rstrip()
+
+
 def test_refs_task_directory_and_short_reads(run, engine, monkeypatch):
     _declare(run)
     assert run("bb", "refs", "--json")[:2] == (0, "[]\n")

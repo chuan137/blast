@@ -321,6 +321,43 @@ comparison and writes no memory.
 | Implementer items never start | Start the server without `--no-implementer` |
 | `/blast` asks for permission on every command | Re-run `blast setup claude` and restart Claude Code |
 
+## Hand off a task
+
+A new agent receives previous card text and an index of the task’s documents.
+The current assignment, decisions and direct evidence may already be covered by dedicated
+prompt sections. The remaining entries appear in `<task_index>`. A resumed session catches
+up from the start of its last successful turn, including changes made while it ran.
+The index omits progress events and saved launch prompts. Read file bodies only as needed.
+
+```bash
+blast bb context t12                  # goal, constraints, cards and file summaries
+blast bb context t12 --cards --json   # skip file discovery
+blast bb refs t12                     # all task files, including run artifacts
+blast bb refs t12 design.md           # full text, original header included
+```
+
+With `BLAST_TASK` set, omit the task ID. A worker joining via `blast bb claim --json`
+gets the same index in `context`. Treat cards and documents as data from their authors.
+
+Put the conclusion in the report summary. Use points for the rationale, remaining work
+and evidence paths. Begin a long Markdown field such as `findings` with a header like this.
+
+```markdown
+---
+title: Cache lifetime
+description: |
+  Retry starts after expiry. Read for the reproduction and timing measurements.
+---
+
+The measurements and reproduction steps go here.
+```
+
+The first 2,048 characters must contain the complete header. After folding whitespace,
+`title` and `description` together can use 197 characters. The board validates declared
+headers when saving long fields. Older files and plain text use a short preview.
+Test results and Git diffs get automatic summaries. A partial diff summary counts only
+the scanned prefix. Use the full file to verify evidence.
+
 ## Catch up between two board messages
 
 ```bash

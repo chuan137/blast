@@ -135,6 +135,8 @@ print(json.dumps({"session_id": sys.argv[1]}))
 def test_a_session_that_cannot_be_resumed_is_rebuilt_in_full(board, tmp_path):
     eng, root = board
     lose, seen = tmp_path / "lose", []
+    (eng.refs_dir("t1") / "design.md").write_text(
+        "---\ntitle: Design\ndescription: Check the expiry policy.\n---\nDetailed measurements")
 
     def command(ctx):
         seen.append((ctx, worker_prompt(ctx)))
@@ -151,14 +153,19 @@ def test_a_session_that_cannot_be_resumed_is_rebuilt_in_full(board, tmp_path):
                                 RunAssignment(task="t1", cwd=str(root), work=_work(eng), item="work"), spec)
 
     assert run()["outcome"] == "ok"
+    assert seen[-1][1].count("Check the expiry policy.") == 1
+    assert "Detailed measurements" not in seen[-1][1]
     started = [e for e in eng.get_blackboard_state("t1")["entries"] if e["action"] == "AGENT_STARTED"][-1]
     up = next(r for r in started["disclosed"] if r["ref"] == "refs/t1/up.report.md")
+    from blast.core.ref_header import ref_header
+    assert ref_header(eng.resolve_ref(up["ref"])["content"]) == f"REPORT {up['report']} — Upstream done."
     assert up["level"] == "line" and up["item"] == "up" and up["report"].startswith("t1.") and up["sha"]
 
     eng.yield_items("t1", "work", [Item("try", "Try", EXPLORER)], roles=ROLES, author="claude-explorer")
     eng.report_item("t1", "try", "The child's answer.", roles=ROLES, form={"findings": "a"})
     assert run()["resumed"] is True
     assert OMITTED in seen[-1][1]
+    assert "Check the expiry policy." not in seen[-1][1]
     eng.yield_items("t1", "work", [Item("again", "Again", EXPLORER)], roles=ROLES, author="claude-explorer")
     eng.report_item("t1", "again", "The second answer.", roles=ROLES, form={"findings": "b"})
 
@@ -167,6 +174,8 @@ def test_a_session_that_cannot_be_resumed_is_rebuilt_in_full(board, tmp_path):
     out = run()
     ctx, prompt = seen[-1]
     assert out["outcome"] == "ok" and out["resumed"] is False and ctx.rebuild and ctx.seen is None
+    assert prompt.count("Check the expiry policy.") == 1
+    assert "Detailed measurements" not in prompt
     assert OMITTED not in prompt and "Upstream done." in prompt and "your own tests" in prompt
     assert "The second answer." in prompt  # the return the lost resume was given
     assert "`blast bb ref refs/t1/up.report.md`" in prompt

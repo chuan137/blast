@@ -29,6 +29,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it)
     blast bb checkpoint [TASK] --summary TITLE [--point ...]
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)
+    blast bb context  [TASK] [--cards]    read task cards and document summaries
     blast bb diff     A..B [--scope ITEM]    index messages and refs after A through B
     blast bb refs     [TASK] [FILE]    list task files with previews or read one by name
     blast room create TITLE [--task t12]        open a project discussion

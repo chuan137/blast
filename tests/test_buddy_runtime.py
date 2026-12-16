@@ -75,6 +75,9 @@ def _board(project):
 def test_command_runs_in_the_repo_read_only_and_resumes_with_a_delta(setup):
     eng, _, repo, project, fake, runner = setup
     eng.checkpoint_task("t1", "CHECKPOINT-MARK", author="human")
+    root = eng.refs_dir("t1")
+    root.mkdir(exist_ok=True)
+    (root / "overview.md").write_text("---\ntitle: Policy\ndescription: Check TTL.\n---\nPrivate body")
     before = _board(project)
     first = runner.chat(project, "t1", "Why?")
     cmd, cwd, env = fake.calls[0]
@@ -87,6 +90,8 @@ def test_command_runs_in_the_repo_read_only_and_resumes_with_a_delta(setup):
     assert "buddy_guard.py" in cmd[cmd.index("--settings") + 1]
     assert env["BLAST_TURN"] == "comment" and "--resume" not in cmd
     prompt = fake.prompt()
+    assert "Bash(blast bb context:*)" in allowed
+    assert "Check TTL." in prompt and "Private body" not in prompt
     assert "<board_snapshot" in prompt and "CHECKPOINT-MARK" in prompt and "LRU-RESULT-MARK" in prompt
 
     _item(eng, "next")
@@ -96,6 +101,7 @@ def test_command_runs_in_the_repo_read_only_and_resumes_with_a_delta(setup):
     assert cmd[cmd.index("--resume") + 1] == first["session_id"]
     prompt = fake.prompt()
     assert "<board_delta" in prompt and "<board_snapshot" not in prompt
+    assert "Check TTL." not in prompt
     assert "SECOND-MARK" in prompt and "LRU-RESULT-MARK" not in prompt
     assert second["board_seq"] > first["board_seq"]
     assert second["cost_usd"] == pytest.approx(0.01)
@@ -124,7 +130,7 @@ def test_actions_become_proposals_and_leave_the_answer(setup):
 
 
 @pytest.mark.parametrize("command", [
-    "blast bb refs", "blast bb refs t1 plan.md",
+    "blast bb context t1 --cards", "blast bb diff t1.1..t1.2", "blast bb refs", "blast bb refs t1 plan.md",
     "blast bb show t1", "blast bb ref t1.2", "blast mem query 'a; b'", "blast code log -n 3",
     "git status", "git -C /a/b log --oneline -5", "git diff HEAD -- a.py", "git show HEAD:a.py",
     "git worktree list --porcelain", "git branch -a -v", "git branch --contains abc", "git branch --list 'blast/*'",

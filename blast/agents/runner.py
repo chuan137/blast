@@ -93,6 +93,8 @@ class RunContext:
     rebuild: bool = False  # a fresh run in place of a session that could not be resumed: send everything
     disclosed: List[Dict[str, Any]] = field(default_factory=list)  # filled by the prompt builder
     preview: bool = False  # generate launch artifacts in memory
+    # Prompt assembly runs inside the board lock. Reuse its snapshot without reopening the board.
+    board_state: Optional[Mapping[str, Any]] = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -523,7 +525,7 @@ def _run(
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=author,
                          cwd=cwd, work=work, session_id=sid, resume=resume, model=assignment.model,
                          item=assignment.item, effort=assignment.effort or spec.effort,
-                         run_id=t.get("run_id"), skill_dirs=spec.skill_dirs, increment=increment)
+                         run_id=t.get("run_id"), skill_dirs=spec.skill_dirs, increment=increment, board_state=t)
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}, "fleet_digest": fleet_digest,
                                   "prompt_hash": role_def.prompt_hash, "form_version": role_def.form_version}
@@ -542,7 +544,7 @@ def _run(
             # Scratch and session data expire together. Never resume a trusted session here.
             ctx.resume = False
             fields.update(resumed=False,
-                          sandbox_policy=replace(policy, board_ops=("refs", "ref", "diff", "report"), memory_ops=(),
+                          sandbox_policy=replace(policy, board_ops=("context", "refs", "ref", "diff", "report"), memory_ops=(),
                                                  network_allowlist=()).snapshot())
             if resume:
                 ctx.session_id = fields["session_id"] = str(uuid.uuid4())

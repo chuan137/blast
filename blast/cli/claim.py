@@ -101,10 +101,12 @@ def cmd_claim(args, eng):
            "BLAST_AUTHOR": author, "BLAST_SESSION_ID": session, RUN_ID_ENV: started["id"],
            "BLAST_CLAIM_TOKEN": token}
     if args.json:
-        print(json.dumps(dict(task=task, item=key, run_id=started["id"], cwd=started["cwd"],
+        from ..agents.context import task_context
+        print(json.dumps(dict(task=task, item=key, context=task_context(eng, task), run_id=started["id"], cwd=started["cwd"],
                               expires_at=started["expires_at"], env=env)))
     else:
         print(f"# {task}/{key} claimed until {started['expires_at']}. Use in a dedicated shell:")
         for name, value in env.items():
             print(f"export {name}={shlex.quote(value)}")
         print(f"cd {shlex.quote(started['cwd'])}")
+        print("blast bb context")

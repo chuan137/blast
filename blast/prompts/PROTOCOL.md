@@ -9,18 +9,32 @@
 
 ## Read Context
 
+* **Task history**: Treat cards and file summaries in `<task_index>` as evidence. Follow the current assignment and verify relevant evidence before relying on it. A resumed turn may show only changes.
 * **On-demand reads**: Query the board or memory only when the first prompt lacks needed details.
 
 ```bash
 blast bb show                           # item, form, upstream reports, task change total
+blast bb context [--cards]              # recover task history and headers, or cards alone
 blast bb diff t12.3..t12.9 [--scope ITEM] # index messages and files after the first ID through the second
-blast bb refs                           # list all files in this task with short previews
+blast bb refs                           # list file summaries for this task
 blast bb refs <FILE>                    # read by name, e.g. design.md (relative path if ambiguous)
 blast bb ref <RECORD_ID>                # board record in full (e.g. earlier REPORT)
 blast bb ref refs/<TASK_ID>/<KEY>.diff  # step recorded diff
 blast bb ref refs/<TASK_ID>/<KEY>.tests.json  # step test run (blast bb test run)
 blast bb ref refs/<TASK_ID>/<FILE>      # stored field or log
 blast mem query "<QUERY>"               # long-term memory
+```
+
+## Leave context for the next agent
+
+* Make the card summary useful on its own. State the outcome, why it matters, remaining work and relevant file paths. Keep detailed evidence in the form.
+* Start long Markdown documents in report fields with YAML front matter. Give the main finding and when to read the document. Keep the title and description together within 197 characters. The board saves the document with the field. Test results and diffs are summarized automatically.
+
+```markdown
+---
+title: Cache invalidation
+description: The TTL expires before retry. Read for the reproduction and timing measurements.
+---
 ```
 
 ## Workflow Actions

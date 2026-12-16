@@ -7,7 +7,7 @@ from typing import Optional, Tuple
 from .fleet import CAPABILITY_PRESETS, RoleDef
 from .home_policy import TRUSTED, HomePolicy
 
-BOARD_READ = ("show", "ref", "refs", "diff", "ls")
+BOARD_READ = ("show", "context", "ref", "refs", "diff", "ls")
 MEMORY_READ = ("query",)
 
 

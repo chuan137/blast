@@ -29,8 +29,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
+from .buddy_guard import BOARD_READS
 from ..core import BlastEngine
-from ..core.common import ITEM_UPDATED, apply_task_changes, iter_board_records, summary_points, summary_title
+from ..core.common import ITEM_UPDATED, apply_task_changes, iter_board_records, summary_points, summary_title, xml_section
 from ..core.delegation import run_start
 from ..core.items import (DIRECTOR_ROLES, HUMAN_ROLE, Item, drained_waiting, folded, is_runnable_task,
                           item_schema, items_of, ready, stored_state)
@@ -61,7 +62,7 @@ HISTORY_MAX_CHARS = 6_000
 GUARD = Path(__file__).with_name("buddy_guard.py")
 
 TOOLS = "Read,Grep,Glob,Bash"
-ALLOWED = ["Read", "Grep", "Glob", "Bash(blast bb show:*)", "Bash(blast bb ls:*)", "Bash(blast bb ref:*)", "Bash(blast bb refs:*)", "Bash(blast bb diff:*)",
+ALLOWED = ["Read", "Grep", "Glob", *(f"Bash(blast bb {op}:*)" for op in BOARD_READS),
            "Bash(blast mem query:*)", "Bash(blast mem stale:*)", "Bash(blast code:*)",
            *(f"Bash(git {pre}{sub}:*)" for pre in ("", "-C * ")
              for sub in ("status", "log", "show", "diff", "worktree", "branch"))]
@@ -69,11 +70,12 @@ WRITE_TOOLS = TOOLS + ",Edit,Write"
 WRITE_ALLOWED = [*ALLOWED, "Edit", "Write"]
 HOOK_MATCHER = "Bash|Write|Edit|MultiEdit|NotebookEdit"
 
-_SYSTEM_READS = """You can read files and run only: blast bb show|ls|ref|refs, blast mem query|stale, blast code, and git \
+_SYSTEM_READS = f"""You can read files and run only: blast bb {'|'.join(BOARD_READS)}, blast mem query|stale, blast code, and git \
 [-C dir] status|log|show|diff|worktree list|branch. One command at a time, no pipes."""
 
 _SYSTEM_BOARD = """The board is given to you as <board_snapshot>, later turns as <board_delta> (what is new since \
-your last turn); <project_pulse> lists the other open tasks of the project. Check the repository when the board \
+your last turn). Use <task_index> to locate evidence and blast bb refs <path> to read it on demand. \
+<project_pulse> lists the other open tasks of the project. Check the repository when the board \
 does not answer. Be brief and concrete.
 When you found something the person should look at, end your reply with
 <buddy_finding>{"severity": "info"|"warn"|"problem"|"resolved", "title": str, "issue_key"?: str,
@@ -518,7 +520,7 @@ def _pulse(project: Project, task: str) -> str:
 
 
 def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *, target: Optional[Mapping[str, Any]] = None,
-                       question: Optional[str] = None,
+                       question: Optional[str] = None, refs_since: Optional[float] = None,
                        digest_of: Optional[List[Tuple[int, str]]] = None,
                        patrol: Optional[Mapping[str, Any]] = None) -> Tuple[str, int, Optional[str]]:
     """(the prompt of one turn, the board_seq it covers, the milestone a digest is of: the latest of
@@ -544,6 +546,20 @@ def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *,
                      f"blast bb show {task} has the current state.)")
         parts.append(f'<board_delta from_seq="{since_seq}" to_seq="{covered}">\n{body}\n</board_delta>')
         seq = covered
+    from .context import format_context, task_context
+    # The snapshot already includes current reports and checkpoints. Delta turns
+    # cover a bounded prefix, so never expose cards beyond that cursor.
+    covered_ids = {r.get("id") for r in records[since_seq:seq]} if since_seq is not None else set()
+    if since_seq is None:
+        latest = {r.get("item"): r.get("id") for r in records if r.get("action") in ("REPORT", "BLOCKED")}
+        covered_ids.update(latest.values())
+        covered_ids.update(r.get("id") for r in records if r.get("action") == "CHECKPOINT")
+        covered_ids.update(r.get("id") for r in records if r.get("action") == "ITEM")
+    data = task_context(project, task, state=t, records=records[:seq], since_seq=since_seq,
+                        refs_since=refs_since, exclude_ids=covered_ids)
+    index = format_context(data, include_goal=False)
+    if index:
+        parts.append(xml_section("task_index", index, untrusted=True))
     basis = next((rid for n, rid in reversed(digest_of or []) if n <= seq), None)
     pulse = _pulse(project, task)
     if pulse:
@@ -876,7 +892,10 @@ class BuddyRunner:
         sid, since = _last(turns, "session_id"), _last(turns, "board_seq")
         resume = bool(sid) and since is not None and _last(turns, "cwd") == cwd
         while True:
-            prompt, seq, basis = build_buddy_prompt(project, task, since if resume else None, **ask)
+            # Files can change without advancing the board cursor.
+            scanned_at = time.time()
+            prompt, seq, basis = build_buddy_prompt(project, task, since if resume else None,
+                                                   refs_since=_last(turns, "refs_since") if resume else None, **ask)
             session = sid if resume else str(uuid.uuid4())
             cmd, env = self.command(project, task, prompt=prompt, cwd=cwd, session_id=session, resume=resume,
                                     allow_doc_writes=allow_doc_writes)
@@ -909,7 +928,7 @@ class BuddyRunner:
         before = float(_last(turns, "session_cost_usd") or 0.0) if resume else 0.0
         return {**({"basis_id": basis} if basis else {}), **({"finding": finding} if finding else {}),
                 **({"silent": True} if silent else {}),
-                "answer": answer, "proposals": proposals, "board_seq": seq,
+                "answer": answer, "proposals": proposals, "board_seq": seq, "refs_since": scanned_at,
                 "session_id": res.get("session_id") or session, "cwd": cwd, "model": self.model(project),
                 "cost_usd": max(0.0, total - before), "session_cost_usd": total}
 
@@ -999,7 +1018,7 @@ class BuddyRunner:
                 if turn.pop("silent", False) and not (turn.get("finding") or turn["proposals"]
                                                       or turn.get("doc_edits")):
                     outcome = "silent"
-                    kept = ("board_seq", "session_id", "cwd", "cost_usd", "session_cost_usd")
+                    kept = ("board_seq", "refs_since", "session_id", "cwd", "cost_usd", "session_cost_usd")
                     append_buddy_turn(project, task, {"kind": "cursor", **{k: turn[k] for k in kept},
                                                       "signal_keys": signal["signal_keys"]})
                 else:

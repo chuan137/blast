@@ -25,6 +25,7 @@ def test_chat_claim_and_submit(checkout, monkeypatch, capsys):
     monkeypatch.setenv("BLAST_SESSION_ID", "first")
     cli("join", "t1", "--name", "alice")
     claim = json.loads(cli("claim", "t1/impl", "--json"))
+    assert any(card["item"] == "impl" for card in claim["context"]["cards"])
     assert claim["cwd"] == str(worktree)
     assert claim["env"]["BLAST_AUTHOR"] == "alice"
     cli("claim", "t1/impl", "--session", "second", expected=3)

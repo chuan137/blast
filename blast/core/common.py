@@ -933,7 +933,7 @@ def xml_section(tag: str, content: Any, *, untrusted: bool = False, **attrs: Any
     body = body.strip("\n")
     if untrusted:
         # A quoted message must not be able to introduce another handoff section.
-        names = rf"(?:{re.escape(tag)}|assignment|ruling|changes|materials)"
+        names = rf"(?:{re.escape(tag)}|assignment|ruling|changes|materials|task_index)"
         body = re.sub(rf"</\s*({names})\s*>", lambda m: f"<\\/{m[1]}>", body, flags=re.I)
         body = re.sub(rf"<\s*({names})(?=[\s>/])", lambda m: f"<\\{m[1]}", body, flags=re.I)
     attr_str = "".join(f' {k}="{html.escape(str(v), quote=True)}"' for k, v in attrs.items() if v not in (None, ""))

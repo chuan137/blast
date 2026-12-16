@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass, field, fields as dc_fields, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from .ref_header import SUMMARY_CHARS as PREVIEW_CHARS, ref_header
 from .common import SUMMARY_MAX_CHARS, SUMMARY_POINT_MAX_CHARS, SUMMARY_TITLE_MAX_CHARS
 
 FIELD_TYPES = ("text", "choice", "number", "ref", "boolean", "role")
@@ -24,7 +25,6 @@ ROLE_ON_HALT = ("resume", "stop")  # role fields: a halting verdict resumes the 
 # A ``text`` field takes a string of any length or a stored file ``{"type": "file", "value": path,
 # "preview": ..., "chars": n}``; a string over LONG_TEXT_CHARS is saved under refs/ when it is reported.
 LONG_TEXT_CHARS = 300
-PREVIEW_CHARS = 200
 # The one definition of a step-artifact citation line, ``<field>: refs/<task>/<key>.<artifact>.json``
 # (``blast bb test run`` writes ``...tests.json``); any field may carry one. Used by the preview
 # below and by the prompt's citation line.
@@ -433,9 +433,9 @@ def type_label(t: Any) -> str:
 
 
 def preview_of(text: str) -> str:
-    """The first paragraph of ``text``, at most PREVIEW_CHARS; a ``<field>: refs/....<artifact>.json`` citation
+    """The ref header or first paragraph of ``text``, at most PREVIEW_CHARS; a ``<field>: refs/....<artifact>.json`` citation
     that this cuts off is kept on a line of its own, so it can still be read from the value."""
-    head = re.split(r"\n\s*\n", text.strip(), maxsplit=1)[0]
+    head = ref_header(text, strict=True) or re.split(r"\n\s*\n", text.strip(), maxsplit=1)[0]
     head = head if len(head) <= PREVIEW_CHARS else head[:PREVIEW_CHARS - 1] + "…"
     m = ARTIFACT_REF_RE.search(text)
     return head if not m or m.group(0) in head else f"{head}\n{m.group(0)}"

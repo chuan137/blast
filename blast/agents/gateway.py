@@ -53,6 +53,15 @@ def _dispatch(engine, task, run_id, request):
         result = read_external_ref(engine, task, run_id, request["ref"], request["reason"], LIMIT)
         run_context.record_run(engine, task, run_id, result["path"], result["content"])
         return result
+    if op == "context" and not extra - {"cards"}:
+        from .context import task_context
+        cards = request.get("cards", False)
+        if not isinstance(cards, bool):
+            raise ValueError("invalid cards option")
+        result = task_context(engine, task, state=state, cards_only=cards)
+        if not cards:
+            run_context.record_run(engine, task, run_id)
+        return result
     if op == "diff" and extra == {"range", "scope"}:
         from ..core.board_diff import message_diff, range_task
         from .ref_index import summarize_diff

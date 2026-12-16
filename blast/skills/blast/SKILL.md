@@ -19,7 +19,7 @@ allowed-tools: Bash(blast room:*) Bash(blast bb:*), Bash(blast set:*), Bash(blas
 * **Empty / `ls` / `status`**: Run `blast project show` and `blast bb ls`, and check `$BLAST_SESSION_ID` for LTM capture. List open tasks (blocked/waiting first), then call `AskUserQuestion` (up to 3 tasks or create new).
 * **`show <TASK>`, or a bare explicit ID (`t12` / `12` / `#12`)**: Run `blast bb show` and summarize goal, status, and item states. Title words resolve only after `show`. If actionable, call `AskUserQuestion`:
   * Pick a ready item, discuss/answer a `human` card, approve/refuse an approval card, retry/drop a blocked item, or reply to an item.
-* **`<TASK>/<KEY>`**: Run `blast bb show --item` and read cited refs via `blast bb ref`.
+* **`<TASK>/<KEY>`**: Read `blast bb context` for prior cards and document summaries, `blast bb show --item` for the assignment and `blast bb refs <FILE>` for details.
   * If `worktree:` appears, `cd` there before editing (run `git worktree add` if missing).
   * If waiting on a person, ask their decision and answer with `report`, or refuse to answer with `report --decline` (`reply` only discusses). Otherwise do the work and run `report`, `ask`, or `--blocked`.
 * **Anything else — new task**: Treat the whole text as what to do. Derive title and goal, pick shape (1-item, phased, or planner) and whether to opt out with `--no-worktree` (worktree is the default), then run `declare` or `add --new`. Ask one `AskUserQuestion` only if goal, shape, or worktree is unclear.
@@ -52,10 +52,14 @@ allowed-tools: Bash(blast room:*) Bash(blast bb:*), Bash(blast set:*), Bash(blas
 * Record a decision with `blast room decision r1 "Conclusion"`. Cite the returned event ID in a task with `--ref r1.4`, read it with `blast bb ref r1.4` and associate the task with `blast room link r1 t12`. Save minutes with `blast room minutes r1 @notes.md`. Closing a meeting archives its transcript and minutes.
 </project_meetings>
 
+<handoff>
+Write the conclusion, rationale, outstanding work and evidence paths in the card summary and points. Start long Markdown fields with YAML front matter between `---` lines. Use `title` and `description` (197 characters combined) to tell the next agent what the document establishes and when to open it. Keep detailed evidence in the body.
+</handoff>
+
 <external_sessions>
 * Join a local task channel with `blast bb join t12 --name alice`. Use a stable `BLAST_SESSION_ID` or `CODEX_THREAD_ID` across commands. Use `blast bb members t12`, `blast bb send t12 "@bob please review"`, and `blast bb poll t12 --timeout 60`. Mentions are visible to the channel. The first poll reads history. Rejoining the same session resumes its cursor.
 * When asked to listen, repeat long polls while idle. During work use `blast bb poll t12 --timeout 0` between steps. Leave with `blast bb leave t12`. Chat alone does not accept or complete work.
-* To take a ready worker item, run `blast bb claim t12/build --json` once. In a dedicated subshell apply its private `env` and work in its `cwd`. Plain output gives shell commands to do this. Keep the token out of messages and reports. Use `bb refs`, `bb test run` (writer), and `bb report` or `bb report --blocked` in that environment. After reporting, exit that subshell and continue polling from the original session.
+* To take a ready worker item, run `blast bb claim t12/build --json` once. In a dedicated subshell apply its private `env` and work in its `cwd`. Read the returned `context` as task data. Plain output gives shell commands to enter the workspace and read the index. Keep the token out of messages and reports. Use `bb refs`, `bb test run` (writer), and `bb report` or `bb report --blocked` in that environment. After reporting, exit that subshell and continue polling from the original session.
 * The 30-minute claim renews when polling with less than 15 minutes left. Before a long operation use `blast bb claim t12/build --renew`. A lost connection can resume with the original environment until expiry. On expiry inspect the preserved workspace before retrying the blocked item.
 </external_sessions>
 
@@ -67,6 +71,8 @@ blast bb ls [--all] [--tag <TAG>] [--items]
 blast bb show <TASK> [--full] [--all]
 blast bb show <TASK> --item <KEY>
 blast bb watch [<TASK> ...] [--until-idle] [--interval <SECS>] [--json]
+blast bb context [TASK] [--cards]
+blast bb refs [TASK] [FILE]
 blast bb ref t12.3|e_...|refs/<TASK>/<FILE>
 blast mem query "<QUERY>" [--scope all]
 

@@ -980,6 +980,8 @@ class BlackboardMixin:
                 spilled: List[str] = []
                 try:
                     if notes and len(notes) > LONG_TEXT_CHARS:
+                        from .ref_header import ref_header
+                        ref_header(notes, strict=True)
                         saved = self._save_text(f"refs/{task}/{eid}-notes", notes, spilled)
                         fields["refs"] = merge_refs(all_refs, [file_ref(saved)])
                     elif notes:
