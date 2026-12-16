@@ -12,6 +12,7 @@ from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.cli import main
 from blast.core.fleet import builtin_coding_fleet
+from blast.core.home_policy import TRUSTED, HomePolicy
 from blast.core.items import Item
 from blast.core.sandbox import BOARD_READ, SandboxPolicy, effective
 
@@ -116,7 +117,8 @@ def test_tools_follow_the_policy(tmp_path):
         args = json.loads(config[config.index('args = ') + 7:config.index(', env_vars')])
         return json.loads(args[-1])
 
-    assert granted(policy) == {"board_ops": list(policy.board_ops), "workspace_read": True}
+    assert granted(policy) == {"board_ops": list(policy.board_ops), "workspace_read": True,
+                               "memory_ops": [], "code_tool": False}
     narrowed = replace(policy, board_ops=("refs",), workspace_read=False)
     assert [t["name"] for t in reviewer_mcp.tools(granted(narrowed))] == ["board"]
     assert reviewer_mcp.tools({"board_ops": [], "workspace_read": False}) == []
@@ -140,3 +142,40 @@ def test_cli_admission_follows_the_recorded_policy(tmp_path, monkeypatch, capsys
         assert main(["bb", "show", "t1"], engine=engine) == show
         assert main(["mem", "query", "anything"], engine=engine) == query
         engine.finish_run("t1", sid, "ok")
+
+
+def test_codex_launch_follows_the_policy(tmp_path):
+    def command(role, mode="normal", **change):
+        definition = builtin_coding_fleet().roles[role]
+        policy = replace(effective(definition, mode, runtime="codex"), **change)
+        ctx = RunContext(tmp_path, "prj", "t1", role, "agent", str(tmp_path), {}, "s", False, policy=policy)
+        return CodexRuntime().build_command(ctx, system="S", prompt="P")
+
+    roots = f"sandbox_workspace_write.writable_roots={json.dumps([str(tmp_path.resolve())])}"
+    for cmd in (command("reviewer"), command("planner"), command("explorer", "comment")):
+        assert "features.shell_tool=false" in cmd and "agents.enabled=false" in cmd
+        assert cmd[cmd.index("-s") + 1] == "read-only" and roots not in cmd
+    explorer = command("explorer")
+    assert explorer[explorer.index("-s") + 1] == "workspace-write" and roots in explorer
+    assert roots not in command("explorer", blast_home=HomePolicy("trusted", (".",), ()))
+    assert "features.shell_tool=false" in command("explorer", general_shell=False)
+    assert roots in command("reviewer", blast_home=TRUSTED)
+
+
+def test_codex_planner_tools_carry_its_board_verbs_but_no_git_writes(tmp_path, monkeypatch):
+    planner = effective(builtin_coding_fleet().roles["planner"], runtime="codex")
+    assert {"report", "ask", "yield", "show", "ls"} <= set(planner.board_ops)
+    assert not {"commit", "merge"} & set(planner.board_ops)
+    granted = {"board_ops": planner.board_ops, "workspace_read": True,
+               "memory_ops": planner.memory_ops, "code_tool": planner.code_tool}
+    assert [t["name"] for t in reviewer_mcp.tools(granted)] == ["read", "board", "mem", "code"]
+    monkeypatch.setattr(reviewer_mcp, "_cli", lambda argv, stdin: " ".join(argv))
+    assert reviewer_mcp.board(planner.board_ops, ["report", "--items", "-"]) == "bb report --items -"
+    for args in (["report", "--items", "/etc/passwd"], ["report", "--flow"], ["report", "--item", "x"]):
+        with pytest.raises(ValueError):
+            reviewer_mcp.board(planner.board_ops, args)
+    reviewer = effective(REVIEWER, runtime="codex").board_ops
+    with pytest.raises(ValueError, match="unsupported board argument"):
+        reviewer_mcp.board(reviewer, ["report", "--items", "-"])
+    with pytest.raises(ValueError, match="not allowed"):
+        reviewer_mcp.code(tmp_path, ["log", "--output=x"])

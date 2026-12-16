@@ -23,7 +23,7 @@ def test_review_tool_profile(tmp_path, resume):
     config = next(arg for arg in cmd if arg.startswith("mcp_servers.blast="))
     assert "required = true" in config and "BLAST_GATEWAY_TOKEN" in config
     assert "BLAST_MODEL_TOKEN" not in config
-    ctx.policy = effective(REVIEWER)
+    ctx.policy = effective(builtin_coding_fleet().roles["explorer"], runtime="codex")  # a role with a shell
     normal = CodexRuntime().build_command(ctx, system="Review.", prompt="Check.")
     assert "features.shell_tool=false" not in normal and config not in normal
 

@@ -20,13 +20,14 @@ from test_auth_gateway import event, login, provider  # noqa: F401  (fixture)
 from blast.agents import REVIEWER, isolation
 from blast.agents import runner as agent_runner
 from blast.agents.auth_gateway import run_auth_gateway
-from blast.agents.roles import role_env
+from blast.agents.roles import hook_settings, role_env
 from blast.agents.runner import RoleSpec, RunAssignment
 from blast.agents.runs import last_session
 from blast.agents.runtimes import CodexRuntime
 from blast.bus import LocalBus
 from blast.core.items import Item
 from blast.core.projects import add_root
+from blast.core.sandbox import effective
 
 darwin = pytest.mark.skipif(sys.platform != "darwin", reason="the isolated launcher is macOS only")
 needs_srt = pytest.mark.skipif(not os.environ.get("BLAST_TEST_SRT"), reason="set BLAST_TEST_SRT to srt")
@@ -192,7 +193,8 @@ def test_other_models_stay_trusted_whatever_sandbox_json_says(tmp_path, monkeypa
     monkeypatch.setattr(isolation, "prepare", lambda *a, **k: pytest.fail("isolated"))
     review.run(model, [sys.executable, "-c", "print('{}')"])
     assert review.started["pid"] is not None
-    assert review.started["sandbox_policy"]["blast_home"] == {"mode": "trusted", "read": ["."], "write": ["."]}
+    written = [] if model.startswith("codex") else ["."]  # the Codex reviewer writes through its tools
+    assert review.started["sandbox_policy"]["blast_home"] == {"mode": "trusted", "read": ["."], "write": written}
 
 
 def test_regular_codex_reviewer_uses_the_same_restricted_tools(tmp_path, monkeypatch):
@@ -335,7 +337,10 @@ class Turns:
 
     def __iter__(self):
         step = len(self.provider.seen) - 1
-        if step < len(self.commands):
+        if step < len(self.commands) and self.commands[step][0] == "exec":  # code mode: JavaScript
+            item = {"type": "custom_tool_call", "id": f"f{step}", "call_id": f"c{step}", "name": "exec",
+                    "input": self.commands[step][1]}
+        elif step < len(self.commands):
             name, args = self.commands[step]
             item = {"type": "function_call", "id": f"f{step}", "call_id": f"c{step}", "name": name,
                     "arguments": json.dumps(args)}
@@ -388,6 +393,114 @@ def test_srt_codex_chooses_tools_and_reports(tmp_path, monkeypatch, provider, ca
     assert all(e.data["run_id"] == result["started"] for e in captured)
     logged = caplog.text + json.dumps(entries) + json.dumps([e.data for e in captured])
     assert "host-token-1" not in logged and "synthetic-refresh" not in logged
+
+
+# The catalog model of code mode: a JavaScript ``exec`` with nested ``apply_patch``, and sub-agents.
+CODE_MODEL = "gpt-6.2-sol"
+needs_codex = pytest.mark.skipif(not os.environ.get("BLAST_TEST_CODEX"), reason="set BLAST_TEST_CODEX to codex")
+
+
+def patch(path):
+    return "text(await tools.apply_patch(%s))" % json.dumps(f"*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch")
+
+
+def code_mode(provider):  # noqa: F811
+    """(the tool namespaces offered, each call's output) of a finished code-mode run."""
+    bodies = [json.loads(body) for _, _, body in provider.seen]
+    offered = next(i for i in bodies[0]["input"] if i.get("type") == "additional_tools")["tools"]
+    return {n["name"] for n in offered}, [
+        json.dumps(i["output"]) for i in bodies[-1]["input"] if i.get("type") == "custom_tool_call_output"]
+
+
+def real_codex(review, monkeypatch):
+    codex = Path(os.environ["BLAST_TEST_CODEX"]).resolve()
+    monkeypatch.setenv("PATH", str(codex.parent) + os.pathsep + os.environ["PATH"])
+    (review.bin / "codex").unlink()
+
+
+@needs_codex
+@pytest.mark.parametrize("mode", ["normal", "comment"])
+def test_regular_codex_without_a_shell_cannot_write(tmp_path, monkeypatch, provider, mode):  # noqa: F811
+    """A real, not isolated Codex: no shell, no sub-agents, apply_patch refused in BLAST_HOME, the run
+    dir and the repository; the board tool files the one REPORT, and none on a comment turn."""
+    review = Review(tmp_path, monkeypatch)
+    real_codex(review, monkeypatch)
+    run_dir = review.home / "runs" / TEST_PROJECT / TID / REVIEWER
+    targets = [review.home / "pwned", run_dir / "pwned", review.repo / "pwned"]
+    report = 'text(await tools.mcp__blast__board({args:["report","--summary","Reviewed","--field",' \
+             '"verdict=pass","--field","output_lang=en"]}))'
+    provider.events = Turns(provider, [
+        *(("exec", patch(p)) for p in targets),
+        ("exec", 'text(await tools.exec_command({cmd:"echo SHELL_RAN"}))'),
+        ("exec", report),
+    ])
+    model = "codex:" + CODE_MODEL
+
+    def command(ctx):
+        if mode == "comment":
+            ctx.policy = effective(review.engine.fleet().roles[REVIEWER], "comment", runtime="codex")
+        cmd = CodexRuntime().build_command(ctx, prompt="Review.", system="You review.", model=model,
+                                           hook=hook_settings(REVIEWER))
+        fake = {"name": "blast", "base_url": provider.url.rsplit("/", 1)[0], "wire_api": "responses",
+                "env_key": "FAKE_TOKEN"}
+        cmd[2:2] = ["-c", 'model_provider="blast"',
+                    *(a for k, v in fake.items() for a in ("-c", f"model_providers.blast.{k}={json.dumps(v)}"))]
+        return cmd
+
+    def env(ctx):
+        turn = {"BLAST_TURN": "comment"} if mode == "comment" else {}
+        return {**role_env(ctx), **turn, "FAKE_TOKEN": "host-token-1"}
+
+    spec = RoleSpec(REVIEWER, "codex-reviewer", command, env=env, model=model, timeout=90)
+    assignment = RunAssignment(TID, str(review.repo), {"kind": "assigned"}, item="work", model=model)
+    result = agent_runner.run(review.home, TEST_PROJECT, assignment, spec)
+    assert result["ok"] and result["result"] == "done", result
+    offered, out = code_mode(provider)
+    assert "collaboration" not in offered
+    assert all("read-only sandbox" in o for o in out[:3]) and not any(p.exists() for p in targets), out[:3]
+    assert "not a function" in out[3]
+    reports = [e for e in review.entries if e["action"] == "REPORT"]
+    if mode == "comment":
+        assert "unsupported board operation" in out[4] and not reports
+    else:
+        assert len(reports) == 1, out[4]
+    policy = review.started["sandbox_policy"]
+    assert policy["blast_home"]["write"] == [] and not policy["board_direct_write"] and not policy["scratch_write"]
+    enforced = policy["enforcement"]
+    assert {enforced[k] for k in ("general_shell", "workspace_write", "scratch_write", "blast_home")} == {"tool"}
+    assert {enforced[k] for k in ("workspace_read", "network", "credentials", "keychain", "process_exec")} == {"none"}
+
+
+@needs_srt
+@needs_codex
+def test_srt_codex_code_mode_is_confined(tmp_path, monkeypatch, provider):  # noqa: F811
+    """The real code-mode tool surface inside SRT, where the OS rather than Codex refuses the writes."""
+    review = Review(tmp_path, monkeypatch)
+    real(review, monkeypatch, provider)
+    real_codex(review, monkeypatch)
+    (review.repo / "code.py").write_text("repository-text")
+    targets = [review.home / "pwned", review.repo / "pwned", review.tmp / "pwned"]
+    provider.events = Turns(provider, [
+        *(("exec", patch(p)) for p in targets),
+        ("exec", 'text(await tools.exec_command({cmd:"echo SHELL_RAN"}))'),
+        ("exec", 'text(await tools.mcp__blast__read({path:"code.py"}))'),
+        ("exec", 'text(await tools.mcp__blast__board({args:["refs","plan.md"]}))'),
+        ("exec", 'text(await tools.mcp__blast__board({args:["report","--summary","Reviewed","--field",'
+                 '"verdict=pass","--field","output_lang=en"]}))'),
+    ])
+    model = "codex-srt:" + CODE_MODEL
+    result = review.run(model, lambda ctx: CodexRuntime().build_command(ctx, prompt="Review.", system="S",
+                                                                        model=model))
+    assert result["ok"] and result["result"] == "done", result
+    offered, out = code_mode(provider)
+    assert "collaboration" not in offered
+    assert not any(p.exists() for p in targets), out[:3]
+    assert all("Script failed" in o for o in out[:3]) and "not a function" in out[3], out[:4]
+    assert "repository-text" in out[4] and "fixture-ref" in out[5]
+    assert [e["action"] for e in review.entries if e["action"] in ("REPORT", "BLOCKED")] == ["REPORT"]
+    policy = review.started["sandbox_policy"]
+    assert set(policy["enforcement"].values()) <= {"os", "gateway"}
+    assert policy["resources"]["cwd"] == str(review.repo) and policy["network_allowlist"] == ["blast-auth.test"]
 
 
 @needs_srt

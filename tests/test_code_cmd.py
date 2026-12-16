@@ -4,9 +4,10 @@ import subprocess
 import pytest
 
 from blast.agents.roles import PLANNER_ALLOWED
-from blast.agents.runtimes import COPILOT_ALLOWED
+from blast.agents.runtimes import COPILOT
 from blast.cli import main
 from blast.cli.code import Refused, git_argv
+from blast.core.sandbox import SandboxPolicy
 
 
 @pytest.fixture
@@ -96,4 +97,5 @@ def test_repository_external_diff_is_not_run(repo, monkeypatch, capfd):
 
 
 def test_allow_lists_name_blast_code():
-    assert "Bash(blast code:*)" in PLANNER_ALLOWED and "shell(blast code:*)" in COPILOT_ALLOWED
+    assert "Bash(blast code:*)" in PLANNER_ALLOWED
+    assert "shell(blast code:*)" in COPILOT.shell_rules(SandboxPolicy.preset("director"))

@@ -6,6 +6,7 @@ from blast.agents.runner import RunContext
 from blast.agents.runtimes import CLAUDE, CODEX, COPILOT, COPILOT_TOOLS, CopilotRuntime, is_copilot, runtime_for
 from blast.core.fleet import builtin_coding_fleet
 from blast.core.items import model_allowed
+from blast.core.sandbox import effective
 from blast.core.settings import model_roles
 from fakes import reviewer_spec
 
@@ -13,7 +14,8 @@ from fakes import reviewer_spec
 def _ctx(resume=False, model="copilot:gpt-5"):
     return RunContext(home="/h", project="p", task="t1", role=REVIEWER, author="copilot-reviewer", cwd="/repo",
                       work={"kind": "item", "item": "r", "title": "R"}, session_id="s-1", resume=resume,
-                      model=model, item="r")
+                      model=model, item="r",
+                      policy=effective(builtin_coding_fleet().roles[REVIEWER], runtime="copilot"))
 
 
 def test_runtime_for_picks_copilot_only_for_its_alias():
@@ -36,7 +38,9 @@ def test_command_restricts_tools_to_reading():
     assert cmd[0] == "copilot" and cmd[cmd.index("-p") + 1] == "S\n\nP"
     assert cmd[cmd.index("--available-tools") + 1:cmd.index("--available-tools") + 1 + len(COPILOT_TOOLS)] == list(COPILOT_TOOLS)
     assert not {"edit", "create", "write"} & set(COPILOT_TOOLS)
-    assert "--deny-tool=write" in cmd and "--allow-tool=shell(blast bb:*)" in cmd
+    allowed = {a.removeprefix("--allow-tool=") for a in cmd if a.startswith("--allow-tool=shell")}
+    assert "--deny-tool=write" in cmd and "shell(blast bb report:*)" in allowed
+    assert not {"shell(blast bb:*)", "shell(blast bb merge:*)", "shell(blast code:*)"} & allowed
     assert "--allow-all" not in cmd and "--allow-all-tools" not in cmd and "--yolo" not in cmd
     assert "--session-id=s-1" in cmd and cmd[cmd.index("--model") + 1] == "gpt-5"
     assert "--resume=s-1" in COPILOT.build_command(_ctx(resume=True), prompt="P", system="S", model="copilot")

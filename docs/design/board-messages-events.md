@@ -80,28 +80,62 @@ Required: `id`, `task`, `kind`, `action`, `timestamp`; per-action fields validat
 other way round). Runtime events are rendered from their fields. A task declaration can also carry an optional `summary`
 (`blast.core.event_text`).
 
-The runner records `AGENT_STARTED.sandbox_policy` from the pinned Fleet role and turn
-([SandboxPolicy](../../blast/core/sandbox.py)). The snapshot describes intended permissions.
+`effective()` ([sandbox.py](../../blast/core/sandbox.py)) is the one place that decides
+a run's permissions, from the pinned Fleet role, the turn, the runtime and whether it is
+isolated. The runtime adapters translate that policy. The runner records it as
+`AGENT_STARTED.sandbox_policy`, with `enforcement` naming what holds each field.
 A comment turn always gets the comment policy, even when resuming a writer's session.
 
-| Scheduled turn | Board reads | Additional board commands |
+| Turn (Claude, Copilot, Codex with a shell) | Board reads | Additional board commands |
 | --- | --- | --- |
-| Comment | show, ref, refs, ls | none |
-| Worker | show, ref, refs, ls | report, ask, yield |
-| Workspace writer | show, ref, refs, ls | report, ask, yield, test run |
-| Director | show, ref, refs, ls | report, ask, yield, commit, merge |
+| Comment | show, context, ref, refs, diff, ls | none |
+| Worker | show, context, ref, refs, diff, ls | report, ask, yield |
+| Workspace writer | show, context, ref, refs, diff, ls | report, ask, yield, test run |
+| Director | show, context, ref, refs, diff, ls | report, ask, yield, commit, merge |
 
-All profiles can use `mem query`. The CLI checks other `bb` and `mem` operations against
-the active run's snapshot when `BLAST_RUN_ID` is present. Existing command and item
-checks still apply. Interactive calls and older runs without snapshots retain their
-existing command rules. These checks cover CLI operations only. A process can change its
-environment or access board files directly until an isolated gateway mediates writes.
+A Codex run without a general shell works through the scoped tools of
+[reviewer_mcp.py](../../blast/agents/reviewer_mcp.py), which carry a narrower list:
+
+| Codex turn without a shell | Board commands | Memory, git |
+| --- | --- | --- |
+| Reviewer (comment turns too, without report) | context, refs, ref, diff, report | none |
+| Comment turn of another role | show, context, ref, refs, diff, ls | mem query |
+| Director | report, ask, yield and the six reads; no commit or merge | mem query, blast code |
+
+Roles other than the reviewer can use `mem query`. The CLI checks `bb` and `mem`
+operations, reads included, against the active run's snapshot when `BLAST_RUN_ID` is
+present. Existing command and item checks still apply. Interactive calls and older runs
+without snapshots retain their existing command rules. These checks cover CLI operations
+only: a run with a shell can change its environment or edit board files directly.
 
 Claude tool defaults derive from the same policy. Explicit Fleet tool overrides still
-apply to ordinary turns. Filesystem and network fields record intent for runtime adapters.
-`network_allowlist` is shared by the model and shell. A null value inherits the runtime
-network settings, while an empty list represents offline operation. The runner does
-not enforce these fields at the OS level yet.
+replace them on ordinary turns, and the snapshot does not show the override.
+
+#### Permission mapping
+
+The value in each cell is what enforces the field, as recorded in `enforcement`:
+`os` (the SRT profile), `gateway` (the board or model gateway), `tool` (the runtime's own
+restriction), `cli` (the blast CLI's check) or `none`.
+
+| Field | `codex-srt` | Codex, no shell | Codex with a shell | Claude | Copilot |
+| --- | --- | --- | --- | --- | --- |
+| `workspace_read` | os: repository, git directories, runtime paths | none | none | none | none |
+| `workspace_write` (false) | os | tool: `read-only` sandbox | tool: repository outside the writable roots | tool without a shell, else none | none |
+| `general_shell` (false) | os: executable allowlist | tool: `shell_tool`, `unified_exec`, sub-agents off | (true) | tool: Bash allow list | none |
+| `scratch_write` | os: SRT scratch only | (false) tool: `read-only` sandbox | none | none | none |
+| `git_metadata_write` (false) | os | tool | none | tool without a shell, else none | none |
+| `blast_home` | os: no access | tool: no writable root | none: the home is a writable root | none | none |
+| `board_ops` | gateway | cli, through the MCP tool list | cli | cli, plus the Bash allow list | cli, plus `--allow-tool` |
+| `memory_ops` | gateway: none served | cli | cli | cli | cli |
+| `external_refs` | gateway | cli | cli | cli | cli |
+| `code_tool` | os (false) | tool (false), none (true) | tool or none | tool without a shell, else none | none |
+| `process_exec` | os | none | none | none | none |
+| `network` | os, through two gateways | none | none | none | none |
+| `credentials` | gateway: run bearer | none | none | none | none |
+| `keychain` | os | none | none | none | none |
+
+Codex's `read-only` and `workspace-write` sandboxes restrict the model's tools, not the
+Codex process, the MCP server or hooks. That is why they count as `tool`.
 
 #### Isolated Codex Reviewer
 
@@ -112,9 +146,10 @@ version is ignored.
 | Model | Run |
 | --- | --- |
 | `codex-srt:<model>` | isolated by SRT (Reviewer items only) |
-| anything else | trusted: Blast adds no restriction on direct home access |
+| anything else | trusted: not isolated; see the mapping above |
 
-Existing OS and runtime restrictions still apply to trusted runs. Project
+Trusted refers to the recorded `blast_home` mode. A trusted Codex run without a
+shell still gets no direct write to the home. Project
 settings offer the Reviewer `codex-srt:gpt-6.2-sol` and
 `codex-srt:gpt-6.2-astra`. An isolated run has no direct home access. Only the
 gateway handles its board requests. Manual CLI calls and the separate Buddy
@@ -147,9 +182,12 @@ a client's text as a command or a host file argument. Successful ref accesses
 contribute to the same run context as local CLI reads.
 
 The gateway does not support show, ask, yield, memory or director operations.
-Codex Reviewer runs disable the general shell tools and use a required stdio MCP
-server for repository reads and `context`, `ref`, `refs`, `diff` and `report`.
-Comment turns cannot report. With SRT the same board calls go through the socket.
+Codex runs without a general shell (the Reviewer, a director, every comment turn)
+disable the shell tools and sub-agents, run in the `read-only` sandbox and use a
+required stdio MCP server for repository reads and the board commands above. The
+server is pre-approved, because `approval_policy=never` otherwise refuses a writing
+tool. It runs outside Codex's sandbox, so `report` needs no writable home. Reviewer
+comment turns cannot report. With SRT the same board calls go through the socket.
 On macOS with SRT, the runner starts an isolated run only for a fresh Codex
 Reviewer item with a read-only workspace. It rejects comments, continuations
 and unsupported roles without falling back to trusted execution. The failed
@@ -172,7 +210,8 @@ BLAST_HOME, holds the login or holds the user's home.
   executable allowlist contains Python for the probe and MCP, Codex and its
   installed code-mode and exec helpers. Shells and arbitrary commands cannot
   start there. The probe checks that direct shell execution fails before
-  handing control to Codex. Ordinary Codex runs lack this outer restriction.
+  handing control to Codex. Ordinary Codex runs lack this outer restriction:
+  their shell and write limits are Codex's own.
 - **Probe:** the same SRT invocation checks these limits before starting Codex.
   A failed check ends the run.
 

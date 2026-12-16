@@ -144,11 +144,12 @@ def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_
     tools, only read-only board commands allowed (no REPORT), a cost cap, and a system prompt that
     makes the final message the comment. The role's Stop hook is carried; it owes nothing here
     (``item_owed`` lets a ``human`` item stop). On Codex (``model`` ``codex`` / ``codex:<model>``) the
-    same call builds a ``codex exec`` turn in the read-only sandbox: ``tools``/``allowed`` have no Codex
+    same call builds a ``codex exec`` turn without a shell, in the read-only sandbox, with the scoped
+    board and repository tools (``ctx.policy``): ``tools``/``allowed`` have no Codex
     equivalent and are ignored. Neither has the cost cap ``budget`` (COMMENT_BUDGET_USD): Codex has no
     budget flag and its cost is only known, as a token-priced estimate, once the turn has finished (the
     runner records it and it counts toward the task's ``max_cost_usd``). Claude's cap acts inside the turn
-    and no pre-turn check exists to mirror, so a Codex comment turn is bounded by the sandbox, the denylist
+    and no pre-turn check exists to mirror, so a Codex comment turn is bounded by its tools, the sandbox
     and the role's timeout, and its estimated spend shows in the task's cost after it."""
     return claude_command(ctx, role=role, prompt=comment_prompt(ctx), system=comment_system(ctx),
                           tools=READ_ONLY_TOOLS, allowed=COMMENT_ALLOWED, model=model, claude_bin=claude_bin,

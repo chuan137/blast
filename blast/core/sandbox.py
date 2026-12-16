@@ -7,12 +7,15 @@ from dataclasses import asdict, dataclass, replace
 from typing import Optional, Tuple
 
 from .fleet import CAPABILITY_PRESETS, RoleDef
-from .home_policy import ISOLATED, TRUSTED, HomePolicy
+from .home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
 
 BOARD_READ = ("show", "context", "ref", "refs", "diff", "ls")
 MEMORY_READ = ("query",)
-# The verbs a restricted tool surface (``tool_surface="mcp"``) may carry.
+# The verbs of a reviewer's scoped tools (``tool_surface="mcp"``).
 TOOL_BOARD_OPS = ("context", "refs", "ref", "diff", "report")
+# Verbs that need the repository's git written. A Codex run never had that, so its scoped tools,
+# which run outside Codex's sandbox, do not carry them.
+GIT_BOARD_OPS = ("commit", "merge")
 # Process classes an isolated run may execute, resolved to paths at launch. ("any",) is unrestricted.
 LAUNCHER_PROCESSES = ("python", "runtime", "runtime-helpers")
 # Destinations of an isolated run: the model gateway and the board gateway.
@@ -67,7 +70,7 @@ class SandboxPolicy:
 
     @property
     def board_direct_write(self) -> bool:
-        return self.blast_home.mode == "trusted"
+        return bool(self.blast_home.write)
 
     def snapshot(self) -> dict:
         """Use the same JSON types for in-memory and replayed start events."""
@@ -93,11 +96,16 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
     if runtime == "external":  # a person's session: no worker questions or delegation, plus its chat and claim
         ops = tuple(op for op in policy.board_ops if op not in ("ask", "yield"))
         policy = replace(policy, board_ops=ops + ("chat", "claim"))
-    # The Codex reviewer works through scoped tools, which carry no memory access.
-    if runtime == "codex" and role.capabilities == "reviewer" and not policy.general_shell:
-        policy = replace(policy, tool_surface="mcp", memory_ops=(),
-                         board_ops=tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops))
+    # A Codex run without a general shell has no way to reach the board but scoped tools, and
+    # needs no writable place of its own.
+    if runtime == "codex" and not policy.general_shell:
+        reviewer = role.capabilities == "reviewer"  # its tools carry no memory access
+        ops = (tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops) if reviewer else
+               tuple(op for op in policy.board_ops if op not in GIT_BOARD_OPS))
+        policy = replace(policy, tool_surface="mcp", board_ops=ops, blast_home=THROUGH_TOOLS,
+                         scratch_write=False, memory_ops=() if reviewer else policy.memory_ops)
     if isolated:
         policy = replace(policy, isolation="srt", blast_home=ISOLATED, process_exec=LAUNCHER_PROCESSES,
-                         network=GATEWAY_NETWORK, credentials="gateway", keychain="deny")
+                         network=GATEWAY_NETWORK, credentials="gateway", keychain="deny",
+                         scratch_write=True)  # SRT's own temporary directory
     return policy

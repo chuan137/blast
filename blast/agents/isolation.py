@@ -50,10 +50,12 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
         tool = "tool" if runtime in ("claude", "codex") else "none"
         shell_off = tool if not policy.general_shell and (runtime == "claude" or scoped) else "none"
         read_only = tool if not policy.workspace_write and (runtime == "codex" or shell_off == "tool") else "none"
+        codex = "tool" if runtime == "codex" else "none"  # Codex's read-only sandbox
         return {"workspace_read": "none", "workspace_write": read_only, "general_shell": shell_off,
                 "board_ops": "cli", "memory_ops": "cli", "external_refs": "cli",
                 "code_tool": "none" if policy.code_tool else shell_off,
-                "git_metadata_write": shell_off, "scratch_write": "none", "blast_home": "none",
+                "git_metadata_write": shell_off, "scratch_write": "none" if policy.scratch_write else codex,
+                "blast_home": "none" if policy.blast_home.write else codex,
                 "process_exec": "none", "network": "none", "credentials": "none", "keychain": "none"}
     network = set(policy.network or ())
     board = "board" in network

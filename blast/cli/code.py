@@ -108,10 +108,15 @@ def main(args: List[str]) -> int:
     except Refused as e:
         print(e, file=sys.stderr)
         return 2
+    sys.stdout.flush()
+    return subprocess.run(cmd, env=git_env(), stdin=subprocess.DEVNULL).returncode
+
+
+def git_env() -> dict:
+    """The environment of the git command: no pager or external diff, nothing that writes."""
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_EXTERNAL_DIFF", "GIT_PAGER", "PAGER")}
     env.update(GIT_PAGER="cat", PAGER="cat", GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
-    sys.stdout.flush()
-    return subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL).returncode
+    return env
 
 
-__all__ = ["RULES", "Refused", "git_argv", "main"]
+__all__ = ["RULES", "Refused", "git_argv", "git_env", "main"]

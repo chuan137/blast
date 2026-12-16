@@ -41,7 +41,26 @@ Three local experiments used Codex CLI 0.177.4 and disposable directories.
 
 Since then, the opt-in real-SRT forwarding test
 ([test_isolation.py](../../tests/test_isolation.py)) covers three scripted tool
-calls and a final reply. Forwarding beyond three tool-call turns is untested.
+calls and a final reply.
+
+The same file runs Codex 0.178.0 against a local fake model with the code-mode
+catalog entry `gpt-6.2-sol`, both ordinary and under SRT:
+
+- `apply_patch` is refused in BLAST_HOME, the run directory and the repository.
+- The nested tools hold no `exec_command`, and `agents.enabled=false` removes the
+  `collaboration` namespace (`spawn_agent`). `features.multi_agent=false` alone did not.
+- One REPORT is filed through the MCP tool. A comment turn files none.
+
+Limits that remain:
+
+- An ordinary Codex run restricts tools only. Reads (`view_image` among them),
+  network and the login are not confined. SRT is the OS boundary.
+- Codex roles with a general shell (explorer, chair, discussant) keep BLAST_HOME
+  writable and can bypass the CLI checks. Sub-agents of those runs are not verified.
+- Copilot takes only its board, memory and code allow list from the policy. Its
+  other limits are recorded as `none` and no real Copilot run has checked them.
+- A Codex director's tools carry no `commit`, `merge` or `test run`.
+- Real subscription models, and Codex versions other than 0.178.0, are untested.
 
 Reproduce with synthetic fixtures and a local fake upstream by default.
 Keep live subscription tests separate and opt-in. Never include a real

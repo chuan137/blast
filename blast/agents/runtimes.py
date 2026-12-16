@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Uni
 from .skills import role_plugin, skill_settings
 
 if TYPE_CHECKING:  # runner imports this module
+    from ..core.sandbox import SandboxPolicy
     from .runner import RunContext
 
 # The child loads none of the caller's Claude Code setup: no MCP servers, no user settings,
@@ -305,12 +306,15 @@ def codex_rules() -> str:
 class CodexRuntime:
     """``codex exec --json``: JSONL events on stdout, the Stop hook passed inline with ``-c hooks.Stop``.
 
-    Every run starts in a scratch directory inside BLAST_HOME (``run_dir``) with the sandbox
-    ``workspace-write``: the run dir and BLAST_HOME (the board) are writable, the repository is read
-    by absolute path and stays read-only (board-write option (c), spike t68.10). ``CODEX_HOME`` is
-    ``<run dir>/codex_home`` with the generated rules and a symlink to the user's ``auth.json``; the
-    same dir on resume, since Codex keeps its sessions there. An isolated run (agents/isolation.py)
-    gets the rules only: no login link, and the model is reached through the host's auth gateway."""
+    Every run starts in a scratch directory inside BLAST_HOME (``run_dir``); the repository is read
+    by absolute path. The permissions of the command come from ``ctx.policy`` alone (``build_command``):
+    a run with a shell gets the ``workspace-write`` sandbox with the policy's BLAST_HOME grants as
+    extra writable roots (board-write option (c), spike t68.10); a run without one gets ``read-only``,
+    no shell and the scoped MCP tools (reviewer_mcp.py), which write the board from outside the
+    sandbox. ``CODEX_HOME`` is ``<run dir>/codex_home`` with the generated rules and a symlink to the
+    user's ``auth.json``; the same dir on resume, since Codex keeps its sessions there. An isolated
+    run (agents/isolation.py) gets the rules only: no login link, and the model is reached through the
+    host's auth gateway."""
     name = "codex"
     default_bin = "codex"
     cumulative_usage = True  # turn.completed usage is the thread's total so far (measured, t68.2)
@@ -444,31 +448,43 @@ class CodexRuntime:
         ``max_budget_usd`` none either (no in-turn cap: the run's cost is estimated after it finishes); they
         are accepted for the role builders' sake."""
         exe = bin if bin and Path(bin).name.startswith("codex") else self.default_bin
-        home = json.dumps([str(Path(ctx.home).resolve())])
+        policy = ctx.policy
+        if policy is None:
+            raise ValueError("a Codex run needs its sandbox policy")
+        scoped = policy.tool_surface == "mcp"
         common = ["--json", "--skip-git-repo-check", "--ignore-user-config",
                   "-c", "approval_policy=never", "-c", "web_search=disabled"]
-        policy = getattr(ctx, "policy", None)
-        scoped = policy is not None and policy.tool_surface == "mcp"
+        if not policy.general_shell:
+            common += ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
+                       "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
+                       "-c", "agents.enabled=false"]  # some models offer spawn_agent despite the features
         if scoped:
-            granted = json.dumps({"board_ops": policy.board_ops, "workspace_read": policy.workspace_read})
-            server = {"command": sys.executable, "required": True,
+            granted = json.dumps({"board_ops": policy.board_ops, "workspace_read": policy.workspace_read,
+                                  "memory_ops": policy.memory_ops, "code_tool": policy.code_tool})
+            # Codex asks approval for a writing MCP tool, which approval_policy=never refuses
+            # outside danger-full-access. The server offers only what the policy names.
+            server = {"command": sys.executable, "required": True, "default_tools_approval_mode": "approve",
                       "args": ["-I", "-B", str(Path(__file__).resolve().with_name("reviewer_mcp.py")),
                                str(ctx.cwd), granted],
                       "env_vars": ["BLAST_HOME", "BLAST_PROJECT", "BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM",
                                    "BLAST_RUN_ID", "BLAST_TURN", "BLAST_GATEWAY_SOCKET", "BLAST_GATEWAY_TOKEN"]}
-            if not policy.general_shell:
-                common += ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false"]
-            common += ["-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
-                       "-c", f"mcp_servers.blast={_toml(server)}"]
+            common += ["-c", f"mcp_servers.blast={_toml(server)}"]
             system += ("\nUse the blast MCP tools only. Read repository paths with read(path). "
                        "For blast bb calls use board(args, stdin), omitting blast bb from the argument array. "
                        "Pass form documents as stdin with --form -.")
+            if policy.memory_ops:
+                system += " For blast mem query use mem(query)."
+            if policy.code_tool:
+                system += " For blast code use code(args)."
+        # read-only leaves nothing writable, the run dir and its CODEX_HOME included
+        mode = "workspace-write" if policy.scratch_write or policy.workspace_write else "read-only"
         if ctx.resume:
-            cmd = [exe, "exec", "resume", *common, "-c", "sandbox_mode=workspace-write"]
+            cmd = [exe, "exec", "resume", *common, "-c", f"sandbox_mode={mode}"]
         else:
-            cmd = [exe, "exec", *common, "-s", "workspace-write", "-C", str(self.run_dir(ctx))]
-        # /tmp and $TMPDIR are writable roots by default; a run writes only the run dir and BLAST_HOME (t69.21)
-        cmd += ["-c", f"sandbox_workspace_write.writable_roots={home}",
+            cmd = [exe, "exec", *common, "-s", mode, "-C", str(self.run_dir(ctx))]
+        roots = [str((Path(ctx.home).resolve() / p).resolve()) for p in policy.blast_home.write]
+        # /tmp and $TMPDIR are writable roots by default; a run writes only the run dir and these (t69.21)
+        cmd += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}",
                 "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
                 "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
                 "-c", f"developer_instructions={_toml(system)}",
@@ -576,8 +592,7 @@ class CodexDecoder(EventDecoder):
 COPILOT_MODEL = "copilot"  # the alias: Copilot CLI's default model (``copilot:<model>`` names one)
 # Read-only tool surface: the model sees only these tools (no edit/create), and writes are denied outright.
 COPILOT_TOOLS = ("bash", "view", "grep", "glob")
-COPILOT_ALLOWED = ("view", "read", "grep", "glob", "shell(blast bb:*)", "shell(blast mem query:*)",
-                   "shell(blast code:*)")
+COPILOT_ALLOWED = ("view", "read", "grep", "glob")  # the shell's board and code commands come from the policy
 # Deny rules beat every allow: a guardrail against mutating commands, on top of the tool list.
 COPILOT_DENIED = ("write", "shell(git commit)", "shell(git push)", "shell(git add)", "shell(rm)")
 
@@ -622,17 +637,28 @@ class CopilotRuntime:
                 return cmd[i + 1]
         return None
 
+    @staticmethod
+    def shell_rules(policy: Optional["SandboxPolicy"]) -> List[str]:
+        """The shell commands the policy allows. ``code`` stays for a role with a general shell."""
+        if policy is None:
+            raise ValueError("a Copilot run needs its sandbox policy")
+        rules = [f"shell(blast bb {op}:*)" for op in policy.board_ops]
+        rules += [f"shell(blast mem {op}:*)" for op in policy.memory_ops]
+        if policy.code_tool or policy.general_shell:
+            rules.append("shell(blast code:*)")
+        return rules
+
     def build_command(self, ctx: "RunContext", *, prompt: str, system: str, tools: str = "",
                       allowed: Optional[List[str]] = None, hook: Optional[Dict[str, Any]] = None,
                       model: Optional[str] = None, bin: Optional[str] = None,
                       max_budget_usd: Optional[float] = None) -> List[str]:
         """``tools``/``allowed``/``hook``/``max_budget_usd`` have no Copilot counterpart (``COPILOT_*``
-        fix the tool surface); they are accepted for the role builders' sake."""
+        and ``ctx.policy`` fix the tool surface); they are accepted for the role builders' sake."""
         exe = bin if bin and Path(bin).name.startswith("copilot") else self.default_bin
         cmd = [exe, "-p", f"{system}\n\n{prompt}", "--output-format", "json", "--no-ask-user",
                "--no-custom-instructions", "--disable-builtin-mcps", "--no-auto-update",
                "--available-tools", *COPILOT_TOOLS]
-        for rule in COPILOT_ALLOWED:
+        for rule in (*COPILOT_ALLOWED, *self.shell_rules(ctx.policy)):
             cmd.append(f"--allow-tool={rule}")
         for rule in COPILOT_DENIED:
             cmd.append(f"--deny-tool={rule}")
