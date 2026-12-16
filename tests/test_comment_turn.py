@@ -41,7 +41,7 @@ def test_comment_command_is_read_only_capped_and_never_reports(spec):
     cmd = spec().command(comment_ctx())
     assert cmd[:2] == ["claude", "-p"] and flag(cmd, "--output-format") == "json"
     assert all(a in cmd for a in ISOLATION)
-    tools = "Read,Grep,Glob" + (",Skill" if "--plugin-dir" in cmd else "")  # only the planner has skills
+    tools = "Skill" if "--plugin-dir" in cmd else ""  # only the planner has skills
     assert flag(cmd, "--tools") == tools and flag(cmd, "--permission-mode") == "dontAsk"
     i = cmd.index("--allowed-tools")
     allowed = cmd[i + 1:i + 1 + len(COMMENT_ALLOWED)]
@@ -143,7 +143,7 @@ def test_reviewer_comment_turn_uses_the_shared_comment_command():
     from blast.agents import REVIEWER
     cmd = reviewer_spec(comment_budget=0.25).command(comment_ctx(role=REVIEWER))
     assert flag(cmd, "--max-budget-usd") == "0.25" and "<resolution>" in flag(cmd, "--append-system-prompt")
-    assert flag(cmd, "--tools") == "Read,Grep,Glob"
+    assert flag(cmd, "--tools") == ""
 
 
 def test_hook_owes_nothing_while_the_item_yields_and_a_report_once_its_children_settled(tmp_path, e):

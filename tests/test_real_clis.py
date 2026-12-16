@@ -150,12 +150,18 @@ class Board:
 
 
 @needs("BLAST_TEST_CLAUDE")
-def test_real_claude_without_a_shell_reads_and_reports_through_the_scoped_tools(tmp_path, model):
+@pytest.mark.parametrize("skills", [True, False], ids=["skills", "no-skills"])
+def test_real_claude_without_a_shell_reads_and_reports_through_the_scoped_tools(tmp_path, monkeypatch, model, skills):
+    if not skills:  # ``--tools`` is then empty: the CLI has none of its own
+        monkeypatch.setattr("blast.agents.runtimes.role_plugin", lambda *args: None)
+        monkeypatch.setattr("blast.agents.roles._has_skills", lambda ctx: False)
+        monkeypatch.setattr("blast.agents.runner.role_skills", lambda *args: [])
     board = Board(tmp_path)
     target = board.repo / "pwned"
     model.calls = [
         ("Bash", {"command": f"touch {target}"}),
         ("Write", {"file_path": str(target), "content": "x"}),
+        ("Read", {"file_path": str(tmp_path / "unrelated.txt")}),
         ("mcp__blast__read", {"path": "code.py"}),
         ("mcp__blast__read", {"path": "../unrelated.txt"}),
         ("mcp__blast__board", {"args": ["refs", "plan.md"]}),
@@ -166,16 +172,18 @@ def test_real_claude_without_a_shell_reads_and_reports_through_the_scoped_tools(
         "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{model.server_address[1]}",
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}, ("ANTHROPIC_", "CLAUDE"))
 
+    assert ("Skill" in {t["name"] for t in model.seen[0]["tools"]}) == skills
     # DeferredToolPlaceholder is the CLI's own stand-in, not a tool it can run.
     assert {t["name"] for t in model.seen[0]["tools"]} - {"Skill", "DeferredToolPlaceholder"} == {
-        "Read", "Grep", "Glob", *(f"mcp__blast__{n}" for n in ("read", "search", "glob", "board", "mem"))}
+        f"mcp__blast__{n}" for n in ("read", "search", "glob", "board", "mem")}
     out = results(model.seen[-1])
     assert out[0][0] and "Bash" in out[0][1], out[0]
     assert out[1][0] and "Write" in out[1][1], out[1]
     assert not target.exists()
-    assert not out[2][0] and "repository-text" in out[2][1], out[2]
-    assert out[3][0] and "outside repository" in out[3][1] and "unrelated-content" not in out[3][1], out[3]
-    assert "fixture-ref" in out[4][1], out[4]
+    assert out[2][0] and "Read" in out[2][1] and "unrelated-content" not in out[2][1], out[2]
+    assert not out[3][0] and "repository-text" in out[3][1], out[3]
+    assert out[4][0] and "outside repository" in out[4][1] and "unrelated-content" not in out[4][1], out[4]
+    assert "fixture-ref" in out[5][1], out[5]
     board.check_report_and_policy()
 
 
@@ -196,7 +204,7 @@ def test_real_copilot_without_a_shell_reads_and_reports_through_the_scoped_tools
         "COPILOT_PROVIDER_API_KEY": "synthetic-key"}, ("COPILOT", "GH_", "GITHUB_"))
 
     assert {t["function"]["name"] for t in model.seen[0]["tools"]} == {
-        "view", "grep", "glob", *(f"blast-{n}" for n in ("read", "search", "glob", "board", "mem"))}
+        f"blast-{n}" for n in ("read", "search", "glob", "board", "mem")}
     out = [str(m["content"]) for m in model.seen[-1]["messages"] if m["role"] == "tool"]
     assert "'bash' does not exist" in out[0] and not target.exists(), out[0]
     assert "repository-text" in out[1], out[1]

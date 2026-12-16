@@ -40,7 +40,8 @@ def _tool(name: str, description: str, properties: dict, required: str) -> dict:
 
 
 def tools(policy: dict) -> list:
-    """The tools a run's policy (``board_ops``, ``memory_ops``, ``code_tool``, ``workspace_read``) offers."""
+    """The tools a run's policy (``board_ops``, ``memory_ops``, ``code_tool``, ``workspace_read``,
+    ``read_tools``) offers."""
     from blast.core.sandbox import scoped_tools
     ops = policy["board_ops"]
     defs = {}
@@ -227,6 +228,9 @@ def dispatch(root: Path, policy: dict, method: str, params: dict) -> dict:
         name, arguments = params["name"], params["arguments"]
         if name not in {t["name"] for t in tools(policy)}:
             raise ValueError("unknown tool")
+        offered = {t["name"] for t in tools(policy)}
+        if name == "read" and "glob" not in offered and _inside(root, arguments["path"]).is_dir():
+            raise ValueError("listing a directory needs glob")
         if name == "board":
             result = board(policy["board_ops"], **arguments)
         elif name == "mem":

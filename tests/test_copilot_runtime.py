@@ -37,7 +37,7 @@ def test_command_restricts_tools_to_reading():
     cmd = COPILOT.build_command(_ctx(), prompt="P", system="S", model="copilot:gpt-5")
     assert cmd[0] == "copilot" and "blast MCP tools only" in cmd[cmd.index("-p") + 1]
     at = cmd.index("--available-tools") + 1
-    available = ["view", "grep", "glob", "blast-read", "blast-search", "blast-glob", "blast-board", "blast-mem"]
+    available = ["blast-read", "blast-search", "blast-glob", "blast-board", "blast-mem"]
     assert cmd[at:at + len(available)] == available and cmd[at + len(available)].startswith("--")
     server = json.loads(cmd[cmd.index("--additional-mcp-config") + 1])["mcpServers"]["blast"]
     assert server["args"][2].endswith("tools_mcp.py") and "report" in json.loads(server["args"][-1])["board_ops"]

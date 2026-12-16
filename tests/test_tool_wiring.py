@@ -10,7 +10,7 @@ from blast.agents.runner import RunContext
 from blast.core.fleet import builtin_coding_fleet
 from blast.core.items import HUMAN_ROLE, Item
 from blast.core.projects import add_root
-from blast.core.sandbox import effective
+from blast.core.sandbox import effective, scoped_grant
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 ROLES = builtin_coding_fleet().roles
@@ -43,8 +43,40 @@ def test_another_bash_rule_keeps_the_shell_and_its_rules():
 
 def test_the_default_tool_set_is_named_without_bash():
     policy = effective(replace(REVIEWER, tools=("default",), allowed=("Read",)))
-    assert policy.claude_tools == ("Read", "Grep", "Glob")
+    assert policy.claude_tools == () and mcp_names(policy) == {"read", "search", "glob"}
 
+
+@pytest.mark.parametrize("own, scoped", [("Read", "read"), ("Grep", "search"), ("Glob", "glob")])
+def test_each_read_tool_of_a_role_grants_only_its_scoped_counterpart(own, scoped):
+    policy = effective(replace(REVIEWER, tools=(own,), allowed=(own,)))
+    assert mcp_names(policy) == {scoped} and policy.claude_tools == ()
+
+
+def test_a_list_only_grant_cannot_read_through_the_server(tmp_path):
+    from blast.agents import tools_mcp
+    (tmp_path / "code.py").write_text("secret\n")
+    grant = scoped_grant(effective(replace(REVIEWER, tools=("Glob",), allowed=())))
+    for name, arguments in (("read", {"path": "code.py"}), ("search", {"pattern": "secret"})):
+        out = tools_mcp.dispatch(tmp_path, grant, "tools/call", {"name": name, "arguments": arguments})
+        assert out["isError"] and "secret" not in out["content"][0]["text"], out
+
+
+def test_a_read_grant_without_glob_lists_no_directory(tmp_path):
+    from blast.agents import tools_mcp
+    grant = scoped_grant(effective(replace(REVIEWER, tools=("Read",), allowed=())))
+    out = tools_mcp.dispatch(tmp_path, grant, "tools/call", {"name": "read", "arguments": {"path": "."}})
+    assert out["isError"] and "needs glob" in out["content"][0]["text"], out
+
+
+@pytest.mark.parametrize("rule", ["Bash(blast bb report)", "Bash(blast bb report --form -)"])
+def test_an_exact_blast_rule_grants_no_board_verb(rule):
+    policy = effective(replace(REVIEWER, allowed=(rule,)))
+    assert policy.board_ops == () and "board" not in mcp_names(policy)
+
+
+def test_a_writer_without_a_shell_keeps_the_file_tools_edit_needs():
+    policy = effective(replace(REVIEWER, tools=("Read", "Edit"), allowed=("Edit",)))
+    assert policy.claude_tools == ("Read", "Edit") and policy.workspace_write
 
 def test_a_run_with_a_shell_gets_no_server(tmp_path):
     from blast.agents.roles import spec_from_role
@@ -59,7 +91,7 @@ FAKE = """
 import json, subprocess, sys
 argv = sys.argv[1:]
 rules = argv[argv.index("--allowed-tools") + 1:argv.index("--permission-mode")]
-assert "Bash" not in argv[argv.index("--tools") + 1] and not any(r.startswith("Bash") for r in rules), argv
+assert not {"Bash", "Read", "Grep", "Glob"} & set(argv[argv.index("--tools") + 1].split(",")) and not any(r.startswith("Bash") for r in rules), argv
 assert "--strict-mcp-config" in argv
 server = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["blast"]
 calls = json.loads(open(__file__ + ".calls").read())

@@ -45,7 +45,7 @@ def test_reviewer_and_custom_claude_overrides():
     assert "mcp__blast__board" in allowed and not any(r.startswith("Bash") for r in allowed)
     assert "merge" not in effective(reviewer).board_ops
     custom = replace(reviewer, capabilities="director", tools=("Read",), allowed=())
-    assert _claude_tools(effective(custom)) == ("Read", [f"mcp__blast__{n}" for n in ("read", "search", "glob")])
+    assert _claude_tools(effective(custom)) == ("", ["mcp__blast__read"])
     assert "merge" not in SandboxPolicy.for_role(custom).board_ops
 
 
@@ -120,7 +120,8 @@ def test_tools_follow_the_policy(tmp_path):
         return json.loads(args[-1])
 
     assert granted(policy) == {"board_ops": list(policy.board_ops), "workspace_read": True,
-                               "memory_ops": [], "code_tool": False}
+                               "memory_ops": [], "code_tool": False,
+                               "read_tools": ["read", "search", "glob"]}
     narrowed = replace(policy, board_ops=("refs",), workspace_read=False)
     assert [t["name"] for t in tools_mcp.tools(granted(narrowed))] == ["board"]
     assert tools_mcp.tools({"board_ops": [], "workspace_read": False}) == []
@@ -274,7 +275,7 @@ def test_the_recorded_claude_lists_are_the_ones_launched(tmp_path, tools, allowe
 def test_combined_claude_rules_never_carry_a_bare_skill(entry, kept):
     policy = effective(replace(REVIEWER, tools=("Read,Skill,Bash",), allowed=(entry,)))
     assert [r for r in policy.claude_allowed if not r.startswith("mcp__blast__")] == kept
-    assert list(policy.claude_tools) == ["Read", "Skill", *(["Bash"] if policy.general_shell else [])]
+    assert list(policy.claude_tools) == (["Read", "Skill", "Bash"] if policy.general_shell else ["Skill"])
 
 
 def test_a_quoted_claude_rule_is_refused():

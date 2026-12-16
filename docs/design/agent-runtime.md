@@ -60,7 +60,7 @@ catalog entry `gpt-6.2-sol`, both ordinary and under SRT:
 Copilot CLI 1.0.117 as Reviewers against a local fake model. Set `BLAST_TEST_CLAUDE` or
 `BLAST_TEST_COPILOT` to the executable. Each loads the scoped server, reads the
 repository and a ref, is refused a path outside the repository and files one REPORT.
-The shell tool does not exist for either; Claude also has no `Write`.
+Neither has a shell tool or its own read tools; Claude also has no `Write`.
 
 Limits that remain:
 

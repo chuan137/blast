@@ -43,6 +43,7 @@ class SandboxPolicy:
     git_metadata_write: bool = False
     blast_home: HomePolicy = TRUSTED
     workspace_read: bool = True
+    read_tools: Tuple[str, ...] = ("read", "search", "glob")  # of the scoped tools, with workspace_read
     process_exec: Tuple[str, ...] = ("any",)
     # None inherits the runtime's networking, () is offline, else classes of GATEWAY_NETWORK.
     network: Optional[Tuple[str, ...]] = None
@@ -97,10 +98,15 @@ class SandboxPolicy:
         return data
 
 
+# Claude's read tool -> the scoped tool that does the same.
+SCOPED_READS = {"Read": "read", "Grep": "search", "Glob": "glob"}
+
+
 def scoped_tools(granted: Mapping) -> List[str]:
     """The names of the scoped tools (``agents.tools_mcp``) that ``granted`` (``board_ops``,
-    ``memory_ops``, ``code_tool``, ``workspace_read``) offers."""
-    names = ["read", "search", "glob"] if granted["workspace_read"] else []
+    ``memory_ops``, ``code_tool``, ``workspace_read``, ``read_tools``) offers."""
+    reads = granted.get("read_tools", SCOPED_READS.values())
+    names = [n for n in SCOPED_READS.values() if n in reads] if granted["workspace_read"] else []
     if granted["board_ops"]:
         names.append("board")
     if "query" in granted.get("memory_ops", ()):
@@ -113,7 +119,7 @@ def scoped_tools(granted: Mapping) -> List[str]:
 def scoped_grant(policy: SandboxPolicy) -> dict:
     """What the scoped tools' server is told of ``policy``."""
     return {"board_ops": policy.board_ops, "workspace_read": policy.workspace_read,
-            "memory_ops": policy.memory_ops, "code_tool": policy.code_tool}
+            "memory_ops": policy.memory_ops, "code_tool": policy.code_tool, "read_tools": policy.read_tools}
 
 
 def _claude_mcp_rules(policy: SandboxPolicy) -> List[str]:
@@ -122,13 +128,15 @@ def _claude_mcp_rules(policy: SandboxPolicy) -> List[str]:
 
 def claude_tool_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
     """Claude's ``--tools`` and ``--allowed-tools`` of ``policy``: without a general shell there
-    is no ``Bash``, and the scoped MCP tools stand for Blast's commands."""
+    is no ``Bash``, and the scoped MCP tools stand for Blast's commands. A run that also writes
+    nothing has no read tool of Claude's own either: no path check confines those to the
+    repository. A writer keeps them, as ``Edit`` needs ``Read``."""
     if policy.claude_tools is not None and policy.claude_allowed is not None:
         return list(policy.claude_tools), list(policy.claude_allowed)
     tools, allowed = _claude_command_lists(policy)
     if policy.general_shell:
         return tools, allowed
-    tools = tools[1:]
+    tools = [t for t in tools[1:] if policy.workspace_write or t not in SCOPED_READS]
     return tools, _claude_mcp_rules(policy) + tools
 
 
@@ -203,29 +211,32 @@ def claude_skill_lists(tools: Iterable[str], allowed: Iterable[str], plugin: boo
 
 
 def _without_shell(policy: SandboxPolicy) -> SandboxPolicy:
-    """``policy``, which has no general shell, with no ``Bash`` in the role's own lists: its Blast
-    rules are replaced by the scoped tools' rules."""
+    """``policy``, which has no general shell, with no ``Bash`` in the role's own lists: the scoped
+    tools' rules replace its Blast rules. Unless it writes, Claude's own read tools go too; their
+    rules stay but name tools the run does not have."""
+    dropped = ("Bash",) if policy.workspace_write else ("Bash", *SCOPED_READS)
     tools: List[str] = []
     for tool in policy.claude_tools:
-        # Claude's default set holds Bash: name the file tools instead.
-        named = ([*CLAUDE_READ_TOOLS, *(("Edit", "Write") if policy.workspace_write else ())]
-                 if tool == "default" else [tool])
-        tools.extend(t for t in named if t.partition("(")[0] != "Bash" and t not in tools)
+        # Claude's default set holds Bash: a writer's file tools are named instead, a reader has none.
+        named = ([*CLAUDE_READ_TOOLS, "Edit", "Write"] if policy.workspace_write else []) if tool == "default" \
+            else [tool]
+        tools.extend(t for t in named if t.partition("(")[0] not in dropped and t not in tools)
     kept = [r for r in policy.claude_allowed
             if r.partition("(")[0] != "Bash" and not r.startswith("mcp__blast__")]
     return replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(_claude_mcp_rules(policy) + kept))
 
 
 def _grants(rules: Iterable[str], command: str) -> bool:
-    """Whether a Bash rule of ``rules`` allows ``command`` with any arguments. A narrower rule does not."""
+    """Whether a Bash rule of ``rules`` allows ``command`` with any arguments: it ends in a wildcard
+    over a prefix of it. An exact or narrower rule does not."""
     for rule in rules:
         body = rule.partition("(")[2][:-1]
         for suffix in (":*", " *", "*"):
             if body.endswith(suffix):
                 body = body[:-len(suffix)]
+                if command == body or command.startswith(body + " "):
+                    return True
                 break
-        if command == body or command.startswith(body + " "):
-            return True
     return False
 
 
@@ -246,10 +257,11 @@ def _with_claude_overrides(policy: SandboxPolicy, role: RoleDef) -> SandboxPolic
         policy = replace(policy, board_ops=tuple(op for op in policy.board_ops if _grants(bash, f"blast bb {op}")),
                          memory_ops=tuple(op for op in policy.memory_ops if _grants(bash, f"blast mem {op}")))
         code_tool = _grants(bash, "blast code")
+    reads = tuple(scoped for own, scoped in SCOPED_READS.items() if "default" in names or own in names)
     return replace(
-        policy, claude_tools=tools, claude_allowed=allowed, general_shell=shell,
+        policy, claude_tools=tools, claude_allowed=allowed, general_shell=shell, read_tools=reads,
         workspace_write=any(r.partition("(")[0] in CLAUDE_WRITE_TOOLS for r in rules),
-        workspace_read=shell or "default" in names or bool(names & set(CLAUDE_READ_TOOLS)),
+        workspace_read=shell or bool(reads),
         code_tool=code_tool)
 
 

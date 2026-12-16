@@ -110,8 +110,14 @@ the role's own lists. The Claude, Codex and Copilot adapters then start the scop
 
 A Claude role's own `tools`/`allowed` that leave no shell lose their `Bash` rules to these
 tools, and `board_ops`, `memory_ops` and `code_tool` keep only what a `blast` rule of the lists
-allowed with any arguments: a narrower rule such as `Bash(blast bb report --form:*)` grants
-nothing. A list that grants any other `Bash` command keeps the shell and its rules.
+allowed with any arguments: an exact rule such as `Bash(blast bb report)`, or a narrower one
+such as `Bash(blast bb report --form:*)`, grants nothing. A list that grants any other `Bash` command keeps the shell and its rules.
+
+A run that has no shell and writes nothing also loses the runtime's own read tools (Claude's
+`Read`, `Grep`, `Glob`; Copilot's `view`, `grep`, `glob`), so repository reads pass the path
+checks of the scoped tools. A Claude role's lists map one to one: `Read` to `read`, `Grep` to
+`search`, `Glob` to `glob`. Without `glob`, `read` lists no directory. A role that writes files
+without a shell keeps Claude's own file tools, which nothing confines to the repository.
 
 | Scoped tool | Policy field | Limit |
 | --- | --- | --- |
@@ -178,8 +184,9 @@ these settings (`srt_settings` in [isolation.py](../../blast/agents/isolation.py
 
 Limits that remain outside SRT:
 
-- Claude's and Copilot's own read tools (`Read`, `Grep`, `Glob`, `view`) are not confined
-  to the repository by Blast. The path checks apply to the scoped tools only.
+- The read tools of a run with a shell, and of a Claude role that writes files without one,
+  are not confined to the repository by Blast. The path checks apply to the scoped tools only,
+  which also do not apply the project's own `Read` deny rules.
 - Their missing shell and write tools are the CLI's own tool list. The CLI process, its
   network and its login are not confined.
 - The scoped tools' server runs outside any model sandbox except under SRT. Its own path

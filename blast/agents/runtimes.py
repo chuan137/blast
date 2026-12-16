@@ -34,7 +34,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Union
 
-from ..core.sandbox import scoped_grant, scoped_tools
+from ..core.sandbox import SCOPED_READS, scoped_grant, scoped_tools
 from .skills import role_plugin, skill_settings
 
 if TYPE_CHECKING:  # runner imports this module
@@ -64,8 +64,10 @@ def scoped_note(policy: "SandboxPolicy") -> str:
     """What a run without a shell is told: its commands are the scoped tools."""
     note = ("\nUse the blast MCP tools only. You have no shell: a command these instructions write as "
             "`blast ...` is a tool call. ")
-    if policy.workspace_read:
-        note += "Read repository paths with read(path), search(pattern, glob) and glob(pattern). "
+    usage = {"read": "read(path)", "search": "search(pattern, glob)", "glob": "glob(pattern)"}
+    reads = [usage[n] for n in scoped_tools(scoped_grant(policy)) if n in SCOPED_READS.values()]
+    if reads:
+        note += f"Read repository paths with {', '.join(reads)}. "
     note += ("For blast bb calls use board(args, stdin), omitting blast bb from the argument array. "
              "Pass form documents as stdin with --form -.")
     if "report" in policy.board_ops and "yield" in policy.board_ops:
@@ -612,7 +614,7 @@ class CodexDecoder(EventDecoder):
 
 COPILOT_MODEL = "copilot"  # the alias: Copilot CLI's default model (``copilot:<model>`` names one)
 # Read-only tool surface: the model sees only these tools (no edit/create), and writes are denied outright.
-# Without a general shell, ``bash`` is not among them: the scoped MCP tools are (``blast-<name>``).
+# A run without a general shell has none of these, only the scoped MCP tools (``blast-<name>``).
 COPILOT_TOOLS = ("bash", "view", "grep", "glob")
 COPILOT_ALLOWED = ("view", "read", "grep", "glob")  # the shell's board and code commands come from the policy
 # Deny rules beat every allow: a guardrail against mutating commands, on top of the tool list.
@@ -622,10 +624,10 @@ COPILOT_DENIED = ("write", "shell(git commit)", "shell(git push)", "shell(git ad
 class CopilotRuntime:
     """``copilot -p --output-format json``: JSONL events on stdout, read-only.
 
-    The run starts in the repository (``ctx.cwd``); ``view``, ``grep`` and ``glob`` exist for the model,
-    and every write is denied, so it suits the roles that never change files (reviewer). A run without
-    a general shell reaches the board through the scoped MCP tools (tools_mcp.py, added with
-    ``--additional-mcp-config``); one with a shell gets ``bash`` for read-only commands plus
+    The run starts in the repository (``ctx.cwd``) and every write is denied, so it suits the roles
+    that never change files (reviewer). A run without a general shell reads the repository and reaches
+    the board through the scoped MCP tools only (tools_mcp.py, added with ``--additional-mcp-config``);
+    one with a shell gets ``view``, ``grep``, ``glob`` and ``bash`` for read-only commands plus
     ``blast bb`` / ``blast mem query`` / ``blast code``. The CLI has no
     system-prompt flag, so the system prompt leads the prompt, and no Stop hook can be passed per run, so
     ``hook`` is ignored. It reports premium requests, not tokens or dollars: a run carries no usage or cost."""
@@ -687,9 +689,9 @@ class CopilotRuntime:
             names = scoped_tools(scoped_grant(policy))
             server = {"type": "local", **scoped_server(ctx, policy), "tools": ["*"]}
             extra = ["--additional-mcp-config", json.dumps({"mcpServers": {"blast": server}})]
-            readers = [t for t in COPILOT_TOOLS if t != "bash" and policy.workspace_read]
-            available = [*readers, *(f"blast-{n}" for n in names)]
-            allowed_rules = [*COPILOT_ALLOWED, *(f"blast({n})" for n in names)]
+            # Not Copilot's own view/grep/glob: no path check confines those to the repository.
+            available = [f"blast-{n}" for n in names]
+            allowed_rules = [f"blast({n})" for n in names]
             system += scoped_note(policy)
         else:
             available = list(COPILOT_TOOLS)
