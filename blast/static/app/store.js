@@ -97,3 +97,5 @@ export const quotes = keyed(null);        // composer draft key -> { source, lin
 export const contexts = keyed([]);        // composer draft key -> [{ key, title }] items attached as context
 export const forms = keyed(null);         // item id -> { name: value } a person edited in the item's form card
 export const ticks = keyed(null);         // item id -> { name: value } sent to /api/items/check, not yet read back
+// The unsent consultation follows its item across the stream and the item view.
+export const consultations = keyed('');

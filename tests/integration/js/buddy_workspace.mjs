@@ -30,8 +30,8 @@ const blocks = W.buddyBlocks('t1');
 assert.deepEqual(blocks.map((b) => [b.kind, b.ts]), [['buddy', 10]]);
 
 // a digest card and its proposals, each used once
-const done = [];
-const ctx = { copyText() {}, canDispatch: true, dispatch: (m, refs) => { done.push([m, refs]); return Promise.resolve(true); },
+const done = [], handoffs = [];
+const ctx = { copyText() {}, canDispatch: true, dispatch: (m, refs, topic) => { handoffs.push(topic); done.push([m, refs]); return Promise.resolve(true); },
   addTodos: (title, items) => { done.push([title, items.length]); return Promise.resolve(true); } };
 const draw = async () => { ui.renderStream(c, { blocks: W.buddyBlocks('t1'), taskId: 't1', ctx, emptyHtml: '' }); await tick(); };
 await draw();
@@ -39,6 +39,7 @@ assert.match(c.textContent, /status\?/);
 assert.equal(c.querySelector('strong').textContent, 'green');
 c.querySelector('[data-act="dispatch"]').click(); await tick();
 c.querySelector('[data-act="todos"]').click(); await tick();
+assert.equal(handoffs[0].conversation_id, 'b1');
 assert.deepEqual(done, [['please fix', ['docs/a.md']], ['Release', 1]]);
 assert.ok(c.querySelector('[data-act="dispatch"]').disabled && c.querySelector('[data-act="todos"]').disabled);
 
@@ -59,10 +60,10 @@ assert.deepEqual(W.buddyBlocks('t9'), []);
 // the dock: Enter asks Buddy, even for a closed task; dispatch only where the planner takes messages
 turns = first;
 await W.loadBuddy('p', 't1', redraw);
-const asked = [], dispatched = [], driven = [];
+const asked = [], dispatched = [], driven = [], topics = [];
 const dock = async (model) => {
-  ui.renderBuddyDock(d, { model, draftKey: 'buddy:t1', ctx, onAsk: (t) => { asked.push(t); return true; },
-    onDispatch: (a, t) => { dispatched.push([a, t]); return true; }, onDrive: (ch) => driven.push(ch) });
+  ui.renderBuddyDock(d, { model, draftKey: 'buddy:t1', ctx, onAsk: (t, topic) => { topics.push(topic); asked.push(t); return true; },
+    onDispatch: (a, t, topic) => { topics.push(topic); dispatched.push([a, t]); return true; }, onDrive: (ch) => driven.push(ch) });
   await tick();
 };
 const type = async (v) => { const box = d.querySelector('textarea'); box.value = v; box.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await tick(); };
@@ -79,8 +80,38 @@ assert.deepEqual(W.targetOf(ui.store.contexts.peek('buddy:t1')), { kind: 'diff',
 assert.deepEqual(W.targetOf([{ key: 'impl' }]), { kind: 'item', item: 'impl' });
 await dock({ input: true, status: '', drive: [] });
 await type('do it');
+d.querySelector('[data-recipient="planner"]').click(); await tick();
 d.querySelector('[data-act="send"]').click(); await tick();
 assert.deepEqual(dispatched, [['send', 'diff:x.py do it']]);
+
+assert.ok(topics[0].conversation_id && topics[1].conversation_id);
+assert.notEqual(topics[0].conversation_id, topics[1].conversation_id);
+
+// The same text can be directed to either agent explicitly. A session reset leaves the topic intact.
+const { render, h } = await import('preact');
+const inline = document.createElement('div');
+const inlineCtx = { ...ctx, topicContext: () => ({ task: { id: 't1' }, project: 'p', canDispatch: true, redraw }) };
+render(h(W.TopicComposer, { ctx: inlineCtx, conversationId: 'wire-topic', anchorItem: 'wire', recipient: 'planner' }), inline);
+const clickInline = async selector => { inline.querySelector(selector).click(); await tick(); };
+const submit = async () => {
+  const box = inline.querySelector('textarea');
+  box.value = 'continue';
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+  await tick();
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await tick();
+};
+assert.equal(inline.querySelector('[data-act="fresh"]'), null);
+await clickInline('.bd-more');
+await clickInline('[data-act="fresh"]');
+await submit();
+assert.deepEqual(handoffs.at(-1), { conversation_id: 'wire-topic', anchor_item: 'wire', fresh: true, reply_to: undefined });
+assert.equal(inline.querySelector('[data-act="fresh"]'), null);
+await clickInline('[data-recipient="buddy"]');
+await submit();
+assert.deepEqual(posts.pop()[1], { project: 'p', task: 't1', conversation_id: 'wire-topic', anchor_item: 'wire',
+  question: 'continue', target: { kind: 'item', item: 'wire' }, fresh: false });
+await W.loadBuddy('p', 't1', redraw);
 
 // a question is pending until answered; a failed one goes back into the box
 let p = W.askBuddy({ project: 'p', task: 't1', question: 'q2', target: { kind: 'task' }, redraw });
@@ -92,7 +123,8 @@ await draw();
 const cards = c.querySelectorAll('.stream > .msg');
 assert.equal(cards.length, 2);
 assert.match(cards[0].textContent, /all green/);
-assert.match(cards[1].textContent, /q2/);
+assert.equal(cards[1].previousElementSibling.querySelector('.msg-source').textContent, 'From You');
+assert.equal(cards[1].previousElementSibling.querySelector('.topic-question').textContent, 'q2');
 assert.match(cards[1].textContent, /fine/);
 reply = { ok: false, body: { error: 'claude failed' } };
 await W.askBuddy({ project: 'p', task: 't1', question: 'q3', target: { kind: 'task' }, redraw });
@@ -144,10 +176,5 @@ assert.ok(d.querySelector('.bd-hint'));
 await draw();
 assert.doesNotMatch(c.textContent, /Start Phase B|Not merged/);
 
-// ? on a card asks Buddy about that item
-const { runTools } = await import(S + '/app/blocks.js');
-const opened = [];
-runTools({ askKey: 'a' }, { askBuddy: (t) => opened.push(t) }).find((t) => t.act === 'ask-buddy').onClick();
-assert.deepEqual(opened, [{ kind: 'item', item: 'a' }]);
 console.log('BUDDY OK');
 process.exit(0);

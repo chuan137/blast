@@ -300,6 +300,7 @@ export function renderStoryBlock(task, b) {
     container: root ? containerSpeaker(task, it, st) : null,
     key: it.key, eid: 'item:' + it.key, tip: tip, anchors: [it.added_id, ...(b.priorEntries || []).concat(b.entries).map(e => e.id)].filter(Boolean),
     source: isDirectorTurn ? messageSource(task, it) : null,
+    prompt: isDirectorTurn && it.why?.kind === 'message' ? it.input_prompt : null,
     foldPlan: !!(isDirectorTurn && st === 'done' && rep?.flow_id && !rep.close && !it.final &&
       B.itemsOf(task).some(child => child.review?.scope === 'group' && child.review.flow_id === rep.flow_id)),
     owner: it.transfer?.owner !== it.role ? it.transfer?.owner : null,
@@ -576,7 +577,7 @@ export function renderResultCard(task, story, total) {
   const outcome = statusLabel(status);
   const turn = b && B.isDirectorItem(b.it, task) ? renderStoryBlock(task, b).model : null;
   return { key, out: { kind: 'story', model: {
-    ...turn,
+    ...turn, result: true,
     key: it?.key, eid: b ? key : from.id || '', cls: 'is-result', st: 'done',
     speaker: speakerModel({ author: directorOf(task) }), title: head || outcome,
     tag: head ? outcome : '', bad: review?.label || '', meta: turn?.meta || (stamp ? fmtClock(stamp) : ''),

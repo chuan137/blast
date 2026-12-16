@@ -1,3 +1,4 @@
+import { InlineDiscussion } from './inline-discussion.js';
 // The form card of an open `role: human` item (docs/design/work-item-forms.md §3.4): its goal, then one input
 // per field the person fills (text, choice, number, ref), a Submit that writes the REPORT. The agent's proposed
 // conclusion prefills the free-text field; the person confirms it by submitting.
@@ -142,7 +143,8 @@ export function Commands({ cmds, ctx }) {
 // inThread: the card sits in the item's own thread (no [Discuss]); hideGoal: an enclosing card already shows the title.
 // Only an open card is drawn: a submitted or dropped one transitions into the enclosing card's structured output.
 export function HumanCard(props) {
-  return isChecklist(props.item) ? html`<${ChecklistCard} ...${props} />` : html`<${QuestionCard} ...${props} />`;
+  const Card = isChecklist(props.item) ? ChecklistCard : QuestionCard;
+  return html`<${Card} ...${props} /><${InlineDiscussion} ctx=${props.ctx} target=${{ kind: 'item', item: props.item.key }} />`;
 }
 
 function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false, inputs = null }) {

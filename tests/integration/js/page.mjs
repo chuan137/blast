@@ -142,8 +142,9 @@ if (spec) {
 {
   const you = thread().querySelector('.msg.st-you');
   assert.equal(you.querySelector('.msg-actions'), null, 'no Resolve / Reject on the timeline');
-  assert.deepEqual([...you.querySelectorAll('.msg-tools button')].map((b) => b.dataset.act), ['quote', 'ask-buddy', 'open'], 'and no second reply button');
+  assert.deepEqual([...you.querySelectorAll('.msg-tools button')].map((b) => b.dataset.act), ['quote', 'open'], 'and no second reply button');
   const k = you.dataset.eid.replace('item:', '');
+  assert.ok(you.nextElementSibling.querySelector('[data-act="ask-buddy"]'), 'Ask Buddy is visible outside the hover toolbar');
   you.querySelector('.msg-main').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash, '#t_plan', 'a click on the main thread picks the card, it opens nothing');
   you.querySelector('.msg-tools [data-act="open"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();

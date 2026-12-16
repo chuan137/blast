@@ -3,7 +3,7 @@
 One thread per task in ``tasks/<T>/buddy.jsonl``, apart from ``board.jsonl``: a Buddy turn reads the board
 and the repository and never writes the board, so it never wakes the scheduler. A ``chat`` turn answers a
 person; the background turns (``digest``, ``inspect``, ``doc_sync``) are run by the pipeline
-(``agents.buddy_pipeline``). All resume one claude session and are told only what the board gained since the
+(``agents.buddy_pipeline``). Explicit topics have separate sessions. Other turns resume the task session and are told only what the board gained since the
 last turn (``board_seq``: records of the board seen). A background turn on signals may answer
 ``<buddy_silent/>``: only a ``cursor`` record is written. Findings that share an ``issue_key`` are one problem
 (``open_findings``). ``next_hint`` projects the one next-step hint of a task from the latest background turn,
@@ -519,7 +519,73 @@ def _pulse(project: Project, task: str) -> str:
     return "\n".join(lines)
 
 
+def _topic_items(records: List[Dict[str, Any]]) -> Dict[str, str]:
+    """Recover the same legacy reply chains and worker issues as app/lib/topics.js."""
+    topics: Dict[str, str] = {}
+    owners: Dict[str, str] = {}
+    issues: Dict[str, str] = {}
+    for r in records:
+        action = r.get("action")
+        item = r.get("item")
+        if action == "REPORT":
+            issues.pop(item, None)
+        elif action == "DROP":
+            for key in r.get("keys") or [item]:
+                issues.pop(key, None)
+        if action == "ITEM":
+            item = r["key"]
+            why = r.get("why") or {}
+            workers = {w["key"] for group in ("blocked", "stops") for w in why.get(group) or [] if w.get("key")}
+            workers.update(g.get("parent") or g["key"] for g in why.get("guides") or [])
+            worker = next(iter(workers)) if len(workers) == 1 and why.get("kind") != "message" else None
+            explicit = why.get("conversation_id")
+            topics[item] = (owners.get(explicit) or explicit or owners.get(why.get("reply_to"))
+                            or issues.get(worker) or r["id"])
+            if worker:
+                issues[worker] = topics[item]
+        if item in topics and r.get("id"):
+            owners[r["id"]] = topics[item]
+    return topics
+
+
+def topic_history(project: Project, task: str, conversation_id: Optional[str], anchor_item: Optional[str],
+                  *, records: List[Dict[str, Any]], before: Optional[str] = None) -> str:
+    """Bounded, chronological context across both logs. Only the current message authorizes work."""
+    if not conversation_id and not anchor_item:
+        return ""
+    rows = []
+    cutoff = float("inf")
+    topics = _topic_items(records)
+    keys = {key for key, topic in topics.items() if topic == conversation_id}
+    if anchor_item:
+        keys.add(anchor_item)
+    for r in records:
+        when = r.get("timestamp") or 0
+        if r.get("action") == "ITEM":
+            key = r.get("key")
+            if before and key == before:
+                cutoff = when
+                break
+            if key in keys:
+                rows.append((when, f"{r.get('author')} → {key}: {r.get('input_prompt')}"))
+        elif r.get("item") in keys and r.get("action") in ("REPORT", "BLOCKED", "HUMAN_REPLY"):
+            rows.append((when, f"{r.get('author')} ({r['item']}): {r.get('summary')}"))
+    for turn in buddy_turns(project, task):
+        when = turn.get("ts") or 0
+        if turn.get("kind") != "chat":
+            continue
+        if conversation_id and (turn.get("conversation_id") or turn.get("id")) == conversation_id and when <= cutoff:
+            target = turn.get("target") or {}
+            focus = target.get("path") or target.get("item")
+            question = f"Human: {turn.get('question')}" if turn.get("question") else ""
+            rows.append((when, f"{focus or ''} {question}\nBuddy: {turn.get('answer')}"))
+    lines = [text for _, text in sorted(rows, key=lambda row: row[0])]
+    focus = f"Work item: {anchor_item}\n" if anchor_item else ""
+    return focus + "\n".join(lines)[-HISTORY_MAX_CHARS:]
+
+
 def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *, target: Optional[Mapping[str, Any]] = None,
+                       conversation_id: Optional[str] = None, anchor_item: Optional[str] = None,
                        question: Optional[str] = None, refs_since: Optional[float] = None,
                        digest_of: Optional[List[Tuple[int, str]]] = None,
                        patrol: Optional[Mapping[str, Any]] = None) -> Tuple[str, int, Optional[str]]:
@@ -536,7 +602,7 @@ def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *,
         parts.append(f'<board_snapshot seq="{seq}">\n{_snapshot(t)}\n</board_snapshot>')
         prior = "\n\n".join(
             (f"Q: {h.get('question')}\n" if h.get("kind") == "chat" else "Digest:\n") + f"A: {h.get('answer')}"
-            for h in buddy_turns(project, task))
+            for h in buddy_turns(project, task) if not conversation_id and not h.get("conversation_id"))
         if prior:
             parts.append(f"<previous_conversation>\n{prior[-HISTORY_MAX_CHARS:]}\n</previous_conversation>")
     else:
@@ -582,6 +648,11 @@ def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *,
         parts.append(f'<patrol_request mode="{patrol["mode"]}">\n{PATROL_REQUESTS[patrol["mode"]]}\n'
                      f'Focus: {patrol.get("focus") or "the state of the task"}\n{facts}</patrol_request>')
     else:
+        if anchor_item and anchor_item not in items_of(t["entries"]):
+            raise ValueError(f"unknown item {anchor_item!r}")
+        history = topic_history(project, task, conversation_id, anchor_item, records=records[:seq])
+        if history:
+            parts.append(xml_section("topic_history", history, untrusted=True))
         kind = (target or {}).get("kind")
         if kind == "item":
             it = items_of(t["entries"]).get(target.get("item"))
@@ -888,9 +959,10 @@ class BuddyRunner:
 
     def _run_turn(self, project: Project, task: str, cancel: threading.Event, cwd: str, allow_doc_writes: bool,
                   **ask: Any) -> Optional[Dict[str, Any]]:
-        turns = _thread(project, task)
+        turns = [t for t in _thread(project, task) if t.get("conversation_id") == ask.get("conversation_id")]
+        fresh = ask.pop("fresh", False)
         sid, since = _last(turns, "session_id"), _last(turns, "board_seq")
-        resume = bool(sid) and since is not None and _last(turns, "cwd") == cwd
+        resume = not fresh and bool(sid) and since is not None and _last(turns, "cwd") == cwd
         while True:
             # Files can change without advancing the board cursor.
             scanned_at = time.time()
@@ -932,14 +1004,17 @@ class BuddyRunner:
                 "session_id": res.get("session_id") or session, "cwd": cwd, "model": self.model(project),
                 "cost_usd": max(0.0, total - before), "session_cost_usd": total}
 
-    def chat(self, project: Project, task: str, question: Any, target: Any = None) -> Dict[str, Any]:
+    def chat(self, project: Project, task: str, question: Any, target: Any = None, *,
+             conversation_id: Optional[str] = None, anchor_item: Optional[str] = None,
+             fresh: bool = False) -> Dict[str, Any]:
         """Answer a person. A running digest is stopped (this turn covers its records). ValueError for a bad
         request, BuddyError for a failed run; either way nothing is written."""
         question = str(question or "").strip()
         target = {"kind": "task"} if target is None else target
         if not question or not isinstance(target, dict) or target.get("kind") not in TARGET_KINDS:
             raise ValueError("need a question and a target of kind task|item|diff")
-        build_buddy_prompt(project, task, None, target=target, question=question)  # refuse before waiting
+        topic = {k: v for k, v in (("conversation_id", conversation_id), ("anchor_item", anchor_item)) if v}
+        build_buddy_prompt(project, task, None, target=target, question=question, **topic)  # refuse before waiting
         st = self._state(project, task)
         with st.mutex:
             st.chats += 1
@@ -951,11 +1026,12 @@ class BuddyRunner:
                 st.running, st.cancel = "chat", threading.Event()
             try:
                 with self._task_lock(project, task, wait=True):  # another process's turn ends first
-                    turn = self._turn(project, task, st.cancel, writes=False, target=target, question=question)
+                    turn = self._turn(project, task, st.cancel, writes=False, target=target, question=question,
+                                      fresh=fresh, **topic)
                     if turn is None:
                         raise BuddyError("the turn was cancelled")
                     return append_buddy_turn(project, task,
-                                             {"kind": "chat", "target": target, "question": question, **turn})
+                                             {"kind": "chat", "target": target, "question": question, **topic, **turn})
             finally:
                 st.running = None
 

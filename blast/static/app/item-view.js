@@ -1,3 +1,4 @@
+import { InlineDiscussion } from './inline-discussion.js';
 import { PolicyCard } from './policy-card.js';
 import { policyRequests } from './lib/inbox.js';
 // The thread view of one item (docs/design/work-item-ui-unification.md §4): the item as one card (ItemFullCard),
@@ -368,7 +369,7 @@ function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, o
   const model = {
     speaker, statKey: item.key, labelInHead: root, label: take ? { text: inp.headline, tip: inp.headline } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
     timeTitle: item.added_at ? fmtFull(item.added_at) : '', badge, chips,
-    tools: runTools({ askKey: item.key, replyKey: task.run !== 'closed' && composerModel(task, item, null).visible ? item.key : '' }, ctx),
+    tools: runTools({ replyKey: task.run !== 'closed' && composerModel(task, item, null).visible ? item.key : '' }, ctx),
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
     title: group ? { text: groupHeadline(item, branch.steps) } : take ? { html: take.titleHtml } : { text: prompt.title },
     attach: html`<${CardAttachments} inputForm=${inp.inputForm} refs=${refs} ctx=${ctx}
@@ -474,6 +475,11 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
   const branch = branchThread(task, item.key);
   const cards = branch.cards;
   const labels = branchRoles(task, item, branch.steps);
+  // One consultation per item, immediately after its latest output even in a multi-step branch.
+  const latest = new Map();
+  for (const c of cards) {
+    if (c.kind === 'turn' || c.kind === 'record') latest.set(c.itemKey, c);
+  }
   const root = isThreadRoot(item);   // a thread root never has an output of its own: its steps are its thread
   const openForm = item.role === 'human' && cardOpen(item);
   const discussKey = 'discuss:' + task.id + ':' + item.key;
@@ -504,10 +510,12 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
     ${policyRequests(task).filter(r => r.item === item.key).map(r =>
       html`<${PolicyCard} key=${r.id} taskId=${task.id} request=${r} ctx=${ctx} />`)}
     ${deliverable}
+    ${(!openForm || hideOpenCard) && (single || !latest.has(item.key)) ? html`<${InlineDiscussion} ctx=${ctx} target=${{ kind: 'item', item: item.key }} />` : null}
     ${ownRuns.length > 1 ? html`<${CostStack} runs=${ownRuns} />` : null}
     <div class="th-convo">
       ${branch.messageCount > 0 ? html`<${ReplyCount} n=${branch.messageCount} />` : null}
-      ${single ? null : cards.map((c) => html`<${BranchCard} key=${c.kind + ':' + c.id} roleLabel=${labels.get(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />`)}
+      ${single ? null : cards.map((c) => html`<${BranchCard} key=${c.kind + ':' + c.id} roleLabel=${labels.get(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />
+        ${latest.get(c.itemKey) === c ? html`<${InlineDiscussion} ctx=${ctx} target=${{ kind: 'item', item: c.itemKey }} />` : null}`)}
       ${composerReason ? html`<div class="msg-divider">${composerReason}</div>` : null}
     </div>
   </div>`;

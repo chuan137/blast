@@ -1,3 +1,4 @@
+import { InlineDiscussion } from './inline-discussion.js';
 // The right panel's Changes tab: ONE diff view (docs/design/step-outputs-and-diff.md) and its Tier 2 nav row
 // (docs/design/inspector-toolbar.md). The row (DvSub, drawn into #inspector-sub under the tab bar): the source
 // picker (the task total or one step's run), ‹ › through the sources, "All changes" back to the total, ↑ n / N ↓
@@ -185,7 +186,7 @@ function FileNav({ onPrev, onNext }) {
   return html`<span class="dv-fnav">${b('dv-fnav-prev', '↑', 'Previous file', onPrev)}${b('dv-fnav-next', '↓', 'Next file', onNext)}</span>`;
 }
 
-function File({ f, open, onToggle, onPrev, onNext, onAsk, nav }) {
+function File({ f, open, onToggle, onPrev, onNext, ctx, source, nav }) {
   const n = lineCount(f);
   return html`<section class=${cx('dv-file', !open && 'is-collapsed')} data-path=${f.path}>
     <header class="dv-file-h" role="button" tabindex="0" aria-expanded=${String(open)} title=${open ? 'Collapse this file' : 'Expand this file'}
@@ -195,9 +196,9 @@ function File({ f, open, onToggle, onPrev, onNext, onAsk, nav }) {
       <${PathLabel} path=${f.path} />
       ${f.status === 'renamed' && f.old_path && f.old_path !== f.path ? html`<span class="dv-from" title=${'from ' + f.old_path}>← ${splitPath(f.old_path)[1]}</span>` : null}
       <span class="dv-fstat">${f.binary ? html`<span class="dv-muted">binary</span>` : html`<${Stat} a=${f.added} d=${f.deleted} />`}</span>
-      ${onAsk ? html`<button type="button" class="dv-ask" data-act="ask-buddy" title="Ask Buddy about this file" onClick=${(e) => { e.stopPropagation(); onAsk(f.path); }}>?</button>` : null}
       ${nav ? html`<${FileNav} onPrev=${onPrev} onNext=${onNext} />` : null}
     </header>
+    <${InlineDiscussion} ctx=${ctx} target=${{ kind: 'diff', path: f.path }} anchorItem=${source || ''} />
     ${open ? html`<${FileBody} f=${f} />` : !f.binary && n > LARGE ? html`<button type="button" class="dv-more" onClick=${onToggle}>Show ${n} diff lines</button>` : null}
   </section>`;
 }
@@ -304,7 +305,7 @@ let keyTarget = null;
 export function changesKey(key) { return !!(keyTarget && keyTarget.key(key)); }
 export function changesMenuOpen() { return !!(keyTarget && keyTarget.open()); }
 
-export function Diff({ data, items, source, focus, taskId, sub, onPick, onFocus, onAsk }) {
+export function Diff({ data, items, source, focus, taskId, sub, onPick, onFocus, ctx }) {
   const body = useRef(null);
   const root = useRef(null);
   const quiet = useRef(0);   // until then, scrolling does not move the active file (a jump is settling)
@@ -408,7 +409,7 @@ export function Diff({ data, items, source, focus, taskId, sub, onPick, onFocus,
     content = files.map((f, i) => {
       const open = isOpen(taskId, source, f);
       return html`<${File} key=${f.path} f=${f} open=${open} onToggle=${() => expand.set(foldKey(taskId, source, f.path), !open)}
-        onAsk=${onAsk} nav=${files.length > 1} onPrev=${i > 0 ? () => jumpTo(i - 1) : null} onNext=${i < files.length - 1 ? () => jumpTo(i + 1) : null} />`;
+        ctx=${ctx} source=${source} nav=${files.length > 1} onPrev=${i > 0 ? () => jumpTo(i - 1) : null} onNext=${i < files.length - 1 ? () => jumpTo(i + 1) : null} />`;
     });
   }
   // On the page the row goes into #inspector-sub (Tier 2); drawn alone (no host) it leads the view

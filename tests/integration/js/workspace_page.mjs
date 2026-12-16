@@ -37,7 +37,7 @@ const dom = new JSDOM(body, { url: 'http://localhost/?project=demo#t1', runScrip
         const b = JSON.parse(opts.body);
         posts.push([url, b]);
         if (url === '/api/items/check') { Object.assign(values, b.form); return json({ settled: false, form_values: values }); }
-        return json(url === '/api/tasks/buddy' ? { id: 'b2', ts: 400, kind: 'chat', question: b.question, answer: 'Answered.', proposals: [] } : {});
+        return json(url === '/api/tasks/buddy' ? { ...b, id: 'chat-' + posts.length, ts: 400, kind: 'chat', question: b.question, answer: 'Answered.', proposals: [] } : {});
       }
       if (/api\/tasks\/buddy/.test(url)) return json({ turns, running: null });
       if (/api\/projects/.test(url)) return json({ projects: [{ id: 'demo', name: 'demo' }] });
@@ -81,18 +81,26 @@ assert.deepEqual(posts.pop()[1].form, { b: true });
 assert.deepEqual($$('#view-inbox [data-todo]').map((e) => e.dataset.todo), ['c']);
 w.selectTask('t1'); await settle();
 
-// ? tags the dock; Enter-style Ask goes to Buddy about that item, never to the planner
-w.eval('STREAM_CTX').askBuddy({ kind: 'item', item: 'todos' }); await settle();
-assert.deepEqual($$('#item-dock [data-ctx]').map((e) => e.dataset.ctx), ['todos']);
-await type($('#item-dock textarea'), 'what is left?');
-await click($('#item-dock [data-act="ask"]'));
-const [url, asked] = posts.pop();
+// Ask from the checklist, then follow up without moving or touching the new-topic draft.
+const here = '#view-thread [data-about="todos"]';
+await type($('#item-dock textarea'), 'save for later');
+await click($(here + ' [data-act="ask-buddy"]'));
+await type($(here + ' textarea'), 'what is left?');
+await click($(here + ' [data-act="ask"]'));
+const [url, asked] = posts.at(-1);
 assert.equal(url, '/api/tasks/buddy');
-assert.deepEqual([asked.question, asked.target], ['@todos what is left?', { kind: 'item', item: 'todos' }]);
-assert.match($('#view-thread').textContent, /Answered\./);
+assert.deepEqual([asked.question, asked.anchor_item, asked.target], ['what is left?', 'todos', { kind: 'item', item: 'todos' }]);
+assert.ok(asked.conversation_id);
+assert.match($(here).textContent, /Answered\./);
+await type($(here + ' [data-topic] textarea'), 'why?');
+await click($(here + ' [data-topic] [data-act="ask"]'));
+assert.equal(posts.at(-1)[1].conversation_id, asked.conversation_id);
+assert.equal($$(here + ' [data-topic]').length, 1);
+assert.equal($('#item-dock textarea').value, 'save for later');
 
 // dispatch goes to the planner; the quick-add line to the to-dos
 await type($('#item-dock textarea'), 'ship it');
+await click($('#item-dock [data-recipient="planner"]'));
 await click($('#item-dock [data-act="send"]'));
 assert.deepEqual([posts.at(-1)[0], posts.pop()[1].text], ['/api/tasks/message', 'ship it']);
 await click($('#item-dock [data-act="add-todo"]'));

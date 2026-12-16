@@ -371,6 +371,16 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   const q = s => sub.querySelector(s), qa = s => [...sub.querySelectorAll(s)];
   const frame = () => new Promise(r => setTimeout(r, 150));   // effects run after paint (preact falls back to a timer)
   const down = el => el.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
+  // Consulting on one file leaves the diff open, including its selected step and file.
+  const ctx = { topicContext: () => ({ task: { id: 'T' }, project: 'demo', canDispatch: true }) };
+  ui.renderChanges(cc, props({ ctx, source: 'k' })); await tick();
+  const file = cc.querySelector('[data-path="pkg/a.py"]');
+  file.querySelector('[data-act="ask-buddy"]').click(); await tick();
+  assert.ok(file.querySelector('textarea'));
+  assert.equal(cc.querySelectorAll('textarea').length, 1);
+  assert.equal(file.querySelector('[data-recipient="buddy"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(file.querySelector('header').getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(picks, []);
   ui.renderChanges(cc, props()); await tick();
   // one row, in the host: picker, step arrows, file nav, stat, ⋯ — no boxed bar, no jump strip, nothing in the view
   assert.equal(cc.querySelector('.sub-inline, .sub-pick, .sub-count'), null, 'with a host, the row is not drawn in the view');

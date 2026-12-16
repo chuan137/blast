@@ -1232,12 +1232,19 @@
     body.item-open #task-title-text:hover { text-decoration: underline; text-underline-offset: 3px; }
     .th-crumb-sep { color: var(--text-faint); }
     .th-crumb-item { font-size: 15px; font-weight: 600; color: var(--text-main); min-width: 0; max-width: clamp(160px, 44cqw, 520px); }
-    .dv-ask { font-size: 12px; color: var(--text-sub); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 1px 8px; background: transparent; cursor: pointer; }
-    .dv-ask:hover { color: var(--text-main); background: var(--bg-hover, rgba(127,127,127,.12)); }
+    .inline-discussion { min-width: 0; margin: 4px 0 10px; overflow-wrap: anywhere; }
+    .stream > .inline-discussion { margin: -4px 0 8px 40px; }
+    .dv-file .inline-discussion { padding: 0 10px; white-space: normal; font-family: var(--font-sans, sans-serif); }
+    .inline-discussion > .msg-btn { color: var(--text-sub); font-size: 12px; }
     /* ---- Task Buddy Workspace (app/buddy-workspace.js) and checklist cards (app/question-card.js) ---- */
     .bd-proposal-l { color: var(--text-faint); }
     .bd-add { display: flex; gap: 6px; margin: 4px 0; } .bd-add input { flex: 1; min-width: 0; }
     .item-dock > .bd-add { max-width: 864px; margin-left: auto; margin-right: auto; }
+    .bd-recipients { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 8px 10px 0; font-size: 12px; }
+    .bd-recipients button { border-radius: 6px; padding: 4px 8px; color: var(--text-sub); }
+    .bd-recipients button[aria-pressed=true] { color: var(--text-main); background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-medium); font-weight: 600; }
+    .bd-recipients button:disabled { opacity: .5; }
+    .bd-recipients .bd-more { margin-left: auto; }
     .bd-filter { display: flex; gap: 4px; justify-content: flex-end; font-size: 12px; }
     .bd-filter button { color: var(--text-faint); border-radius: 6px; padding: 1px 8px; } .bd-filter button.is-active { color: var(--text-main); background: var(--bg-hover, rgba(127,127,127,.12)); }
     .bd-proposals { margin-top: 6px; } .bd-proposal { display: flex; gap: 8px; align-items: center; margin-top: 4px; font-size: 12px; }
@@ -1810,18 +1817,17 @@
     html.dark :is(.stream, .th-view) {
       --selected-card-shadow: 0 16px 36px rgba(0, 0, 0, .65), 0 4px 12px rgba(0, 0, 0, .38);
     }
-    :is(.stream, .th-view) :is(.msg, [data-card]) { transition: box-shadow .22s ease, transform .22s ease, background-color .15s ease; }
+    :is(.stream, .th-view) :is(.msg, [data-card]) { transition: box-shadow .22s ease, background-color .15s ease; }
     :is(.stream, .th-view):not(:has([tabindex="-1"]:focus-visible)) :is(.msg.is-inspected, [data-card][data-selected]),
-    :is(.stream > .msg, .th-view > .msg, .th-view [data-card])[tabindex="-1"]:focus-visible {
+    :is(.stream > .msg, .topic-turns > .msg, .th-view > .msg, .th-view [data-card])[tabindex="-1"]:focus-visible {
       z-index: 1;
       outline: none;
       border-radius: 10px;
       background: var(--bg-surface);
-      transform: translateY(-4px);
       box-shadow: var(--selected-card-shadow);
     }
     @media (prefers-reduced-motion: reduce) {
-      :is(.stream, .th-view) :is(.msg, [data-card]) { transition: none; transform: none !important; }
+      :is(.stream, .th-view) :is(.msg, [data-card]) { transition: none; }
     }
     /* Phone: the file panel (Timeline / Files / Changes) is a bottom sheet: it slides up, takes the full width
        and most of the height, and a strip of the thread stays above it (a tap there closes it) */
@@ -1932,7 +1938,7 @@
 
     /* a drop is bookkeeping: one gray line, not a card */
     :is(.stream, .th-view) .msg.is-drop:not(.is-cont):not(.is-compact) { padding-top: 2px; padding-bottom: 2px; }
-    :is(.stream, .th-view) .msg.is-drop:not(.is-cont):not(.is-compact):not(:focus-visible):not(.is-inspected, [data-selected]) { background: none; box-shadow: none; transform: none; }
+    :is(.stream, .th-view) .msg.is-drop:not(.is-cont):not(.is-compact):not(:focus-visible):not(.is-inspected, [data-selected]) { background: none; box-shadow: none; }
     .msg.is-drop > .msg-gutter { visibility: hidden; height: 0; overflow: hidden; }
     .msg.is-drop > .msg-main { display: flex; align-items: baseline; gap: 8px; }
     .msg.is-drop > .msg-main > .msg-head > :not(.msg-name) { display: none; }
@@ -1991,6 +1997,7 @@
   <!-- after the page rules, as the Play CDN placed it: utilities such as .hidden must beat component rules like .icon-btn -->
   <link rel="stylesheet" href="/static/tailwind.css">
   <link rel="stylesheet" href="/static/rooms.css">
+  <link rel="stylesheet" href="/static/topics.css">
 </head>
 <body class="antialiased h-screen min-h-[600px] flex flex-col overflow-hidden text-[13px] select-none">
 
@@ -2834,22 +2841,6 @@
 
     function buddyDraftKey(taskId) { return 'buddy:' + taskId; }
 
-    // A `?` on a card or a diff file: tag it into the dock under the main thread and put the cursor there
-    function askAbout(target) {
-      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
-      if (!task) return;
-      if (currentItemKey) leaveItemRoute();
-      var store = window.blastUI.store, draftKey = buddyDraftKey(task.id);
-      var it = target.item ? itemByKey(task, target.item) : null;
-      var tag = target.kind === 'diff' ? { key: 'diff:' + target.path, token: 'diff:' + target.path, path: target.path }
-        : { key: target.item, title: (it && (it.headline || it.title)) || target.item };
-      var cur = store.contexts.peek(draftKey) || [];
-      if (!cur.some(function(c) { return c.key === tag.key; })) store.contexts.set(draftKey, cur.concat([tag]));
-      if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
-      else renderActiveView();
-      focusDockComposer();
-    }
-
     function buddyFilter() { return window.blastUI.store.expand.peek('buddy:only') === true ? 'buddy' : 'all'; }
 
     function renderActiveView() {
@@ -2936,7 +2927,13 @@
       decidePolicy: decidePolicy, checkItem: checkItem,
       addTodos: addTodos,
       canDispatch: true,
-      dispatch: function(message, refs) { return sendPlannerMessage(currentTaskId, 'send', message, refs); },
+      dispatch: function(message, refs, topic) { return sendPlannerMessage(currentTaskId, topic && topic.fresh ? 'fresh' : 'send', message, refs, topic && topic.reply_to, topic); },
+      topicContext: !isServerMode ? null : function() {
+        var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+        return { task: task, project: currentProjectId, redraw: renderActiveView,
+          canDispatch: !!(task && isServerMode && (isPlanTask(task) || task.run === 'draft') && taskDockModel(task).input),
+          candidates: function(trigger, query) { return completionCandidates(task, FILES_DATA, trigger, query); } };
+      },
       dropItem: dropItem,
       openDiff: function(k, p) { openDiff(k, p); },
       copyText: function(t) { copyText(t); },
@@ -2948,7 +2945,6 @@
       selectItem: function(k) { selectStreamItem(k); },
       mentionItem: function(k) { mentionItem(k); },
       configTask: function(change) { return configTask(change); },
-      askBuddy: function(t) { askAbout(t); },
       focusComposer: function() { focusDockComposer(); },
     };
 
@@ -2969,19 +2965,37 @@
       return { due: due, upTo: function(ts) { while (due(ts)) { var b = left.shift(); blocks.add(b.key, b); } } };
     }
 
+    function branchDecision(row, task) {
+      return row.kind === 'block' && decisionBranch(task, row.it, lastOf(row.entries, 'REPORT'));
+    }
+
+    // Subthreads and file diffs can be opened directly, without mounting the main stream.
+    function discussionContext(task, base) {
+      var ui = window.blastUI;
+      var blocks = ui.buddy.buddy.key === currentProjectId + '/' + task.id ? ui.buddy.buddyBlocks(task.id, task) : [];
+      if (isPlanTask(task)) {
+        storyItems(task).past.forEach(function(row) {
+          if (row.kind !== 'block' || !isDirectorItem(row.it, task) || (row.covered && !branchDecision(row, task))) return;
+          blocks.push(Object.assign({ key: 'p:item:' + row.it.key, ts: row.ts }, renderStoryBlock(task, row)));
+        });
+        blocks.sort(function(a, b) { return a.ts - b.ts; });
+      }
+      var topics = ui.lib.topicBlocks(blocks, task).filter(b => b.kind === 'topic').map(b => b.model);
+      return Object.assign({}, STREAM_CTX, base, { topics: topics });
+    }
+
     function drawStream(container, task, blocks) {
       var b = window.blastUI.buddy.buddy;
       if (b.key === currentProjectId + '/' + task.id) {
         if (b.pending.length || b.error) {
           blocks.add('buddy-pending', { kind: 'buddy-pending', model: { pending: b.pending, error: b.error } });
         }
-        if (buddyFilter() === 'buddy') blocks.list = blocks.list.filter(function(x) { return x.kind === 'buddy' || x.kind === 'buddy-pending'; });
       }
       window.blastUI.lib.policyRequests(task).forEach(function(request) {
         if (request.status === 'pending') blocks.add('policy:' + request.id, { kind: 'policy', model: request });
       });
       window.blastUI.renderStream(container, {
-        blocks: blocks.list, taskId: task.id, ctx: STREAM_CTX,
+        blocks: blocks.list, task: task, taskId: task.id, ctx: STREAM_CTX, buddyOnly: buddyFilter() === 'buddy',
         emptyHtml: '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>',
       });
     }
@@ -3180,7 +3194,7 @@
           });
         };
         var under = it.kind === 'block' ? 'item:' + it.it.key : it.kind === 'entry' ? 'msg:' + it.e.id : '';
-        if (it.covered) { drawNested(under); return; }
+        if (it.covered && !branchDecision(it, task)) { drawNested(under); return; }
         var drawn = drawEntry(it);
         out = drawn.out; key = drawn.key;
         blocks.add(key ? 'p:' + key : 'x', key ? mark(out, key) : out);
@@ -3416,7 +3430,7 @@
     }
     // j / k: move between visible cards in the active thread.
     function stepStreamSelection(dir) {
-      var selector = currentItemKey ? '#view-item .th-view > .msg, #view-item .th-view [data-card]' : '#view-thread .stream > .msg';
+      var selector = currentItemKey ? '#view-item .th-view > .msg, #view-item .th-view [data-card]' : '#view-thread .stream > .msg, #view-thread .topic-turns > .msg';
       var cards = Array.prototype.filter.call(document.querySelectorAll(selector), function(el) {
         return el.getClientRects().length > 0;
       });
@@ -3431,7 +3445,7 @@
       return true;
     }
     function openSelectedStreamItem() {
-      var focusedCard = document.activeElement.matches('#view-thread .stream > .msg') && document.activeElement;
+      var focusedCard = document.activeElement.matches('#view-thread .stream > .msg, #view-thread .topic-turns > .msg') && document.activeElement;
       if (focusedCard) {
         var action = focusedCard.querySelector(':scope > .msg-tools > [data-act="open"]');
         if (action) action.click();
@@ -3712,7 +3726,6 @@
       copyText: function(t) { copyText(t); },
       retryComment: function(k) { return itemComposerAction(currentTaskId, k || currentItemKey, 'retry_comment', ''); },
       replyTo: replyTo,
-      askBuddy: function(t) { askAbout(t); },
       decidePolicy: decidePolicy, checkItem: checkItem,
       mentionItem: mentionItem,
       selectCard: selectCard,
@@ -3809,7 +3822,7 @@
         if (ch.source && !run) fetchChanges(task.id, ch.source);
         window.blastUI.renderChanges(document.getElementById('right-changes'), {
           data: ch.source ? run : ch.total, items: diffItems(task, ch, run), source: ch.source,
-          onAsk: function(path) { askAbout({ kind: 'diff', path: path }); },
+          ctx: discussionContext(task),
           focus: ch.focus, taskId: task.id, sub: document.getElementById('inspector-sub-changes'),
           onPick: function(src) { ch.source = src; ch.focus = { path: '', seq: ch.focus.seq }; syncRoute(); renderActiveView(); },
           onFocus: function(path) { if (ch.focus.path !== path) { ch.focus = { path: path, seq: ch.focus.seq }; syncRoute(); } } });
@@ -3862,7 +3875,7 @@
       if (child) focusChildOnce = null;
       var sel = selectionOf(task, it.key);
       window.blastUI.renderItemView(document.getElementById('view-item'), {
-        task: task, item: it, thread: thread, composerReason: comp.visible ? '' : comp.reason, selected: sel ? sel.id : '', ctx: ITEM_CTX });
+        task: task, item: it, thread: thread, composerReason: comp.visible ? '' : comp.reason, selected: sel ? sel.id : '', ctx: discussionContext(task, ITEM_CTX) });
       var dock = document.getElementById('item-dock');
       setDockView(comp.visible ? currentProjectId + '/' + id : '');
       if (comp.visible) {
@@ -3954,12 +3967,12 @@
           return completionCandidates(task, FILES_DATA, trigger, query);
         },
         onDrive: driveTask,
-        onDispatch: function(act, text) { return sendPlannerMessage(task.id, act, text); },
-        onAsk: function(text) {
+        onDispatch: function(act, text, topic) { return sendPlannerMessage(task.id, act, text, undefined, undefined, topic); },
+        onAsk: function(text, topic) {
           if (!String(text || '').trim()) { showToast('Write a question first'); return false; }
           // the box clears at once: the question shows as pending in the stream, and comes back if it fails
           var target = window.blastUI.buddy.targetOf(window.blastUI.store.contexts.peek(draftKey));
-          window.blastUI.buddy.askBuddy({ project: currentProjectId, task: task.id, question: text, target: target, redraw: renderActiveView });
+          window.blastUI.buddy.askBuddy({ project: currentProjectId, task: task.id, question: text, target: target, topic: topic, redraw: renderActiveView });
           return true;
         },
       });
@@ -4000,11 +4013,12 @@
     }
 
     // POST /api/tasks/message: Send, or Start fresh (the planner begins a new session). True when the server took it.
-    function sendPlannerMessage(taskId, act, text, refs, replyTo) {
+    function sendPlannerMessage(taskId, act, text, refs, replyTo, topic) {
       if (!String(text || '').trim()) { showToast('Write a message first'); return false; }
       return fetch('/api/tasks/message', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project: currentProjectId, task: taskId, text: text, refs: refs, fresh: act === 'fresh', reply_to: replyTo, author: 'human' }),
+        body: JSON.stringify({ project: currentProjectId, task: taskId, text: text, refs: refs, fresh: act === 'fresh', reply_to: replyTo,
+          conversation_id: topic && topic.conversation_id, anchor_item: topic && topic.anchor_item, author: 'human' }),
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) {
           if (res.ok) showToast('✓ message sent'); else showToast(b.error || 'Failed');
@@ -4444,6 +4458,7 @@
 
     function flashElement(el) {
       if (!el) return;
+      for (var parent = el.closest('details'); parent; parent = parent.parentElement?.closest('details')) parent.open = true;
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       el.classList.remove('flash');
       void el.offsetWidth;  // restart the animation

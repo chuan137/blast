@@ -3,7 +3,7 @@ import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { Message } from './blocks.js';
 import { Composer } from './composer.js';
-import { drafts, expand } from './store.js';
+import { contexts, drafts, expand, notes } from './store.js';
 import { fmtClock, fmtFull } from './lib/format.js';
 import { renderRich } from './lib/text.js';
 import { buddyConversation } from './lib/models.js';
@@ -34,24 +34,25 @@ export function loadBuddy(project, task, redraw) {
 }
 
 // A question to Buddy: shown as pending at once; a failed one goes back into the box
-export function askBuddy({ project, task, question, target, redraw }) {
-  const visit = gen, mine = { id: ++asked, question };
+export function askBuddy({ project, task, question, target, topic, draftKey, redraw }) {
+  const visit = gen, mine = { id: ++asked, question, ...topic };
   buddy.pending = buddy.pending.concat([mine]);
   buddy.error = '';
   redraw();
   const failed = (why) => ({ ok: false, b: { error: why } });
-  return post('/api/tasks/buddy', { project, task, question, target }).catch((e) => failed(String(e.message || e))).then((r) => {
+  return post('/api/tasks/buddy', { project, task, question, target, ...topic }).catch((e) => failed(String(e.message || e))).then((r) => {
     if (visit !== gen) return false;   // the reader moved to another task
     buddy.pending = buddy.pending.filter((p) => p !== mine);
     if (r.ok && r.b.answer !== undefined) {
       if (!buddy.turns.some((t) => t.id === r.b.id)) buddy.turns = buddy.turns.concat([Object.assign({ kind: 'chat' }, r.b)]);
     } else {
       buddy.error = r.b.error || 'Failed';
-      const key = 'buddy:' + task;
+      if (draftKey) notes.set(draftKey, buddy.error);
+      const key = draftKey || 'buddy:' + task;
       if (!drafts.peek(key)) drafts.set(key, question);
     }
     redraw();
-    return r.ok;
+    return r.ok && r.b.answer !== undefined;
   });
 }
 
@@ -69,14 +70,14 @@ const rich = (s) => html`<div class="msg-text is-full" dangerouslySetInnerHTML=$
 
 // What a proposal's button does: [label, label once used, the call]
 const PROPOSALS = {
-  dispatch: ['▶ 派工执行', '✓ 已派工', (p, ctx) => ctx.dispatch(p.message, p.refs)],
+  dispatch: ['交给 Planner 执行', '✓ 已派工', (p, ctx, topic) => ctx.dispatch(p.message, p.refs, topic)],
   todos: ['+ 加入待办清单', '✓ 已加入待办', (p, ctx) => ctx.addTodos(p.title, p.items)],
   task: ['+ 新建任务', '✓ 已新建任务', (p, ctx) => ctx.declareTask(p)],
 };
 
 // A proposal's button: dispatch it to the planner, put its to-dos on the board, or declare a task. Used once;
 // `onDone` runs after it succeeded.
-function Proposal({ p, id, ctx }) {
+function Proposal({ p, id, ctx, topic }) {
   const [busy, setBusy] = useState(false);
   const done = expand.get(id) === true;
   const dispatch = p.type === 'dispatch';
@@ -84,27 +85,29 @@ function Proposal({ p, id, ctx }) {
   const run = async () => {
     setBusy(true);
     try {
-      if (await call(p, ctx)) expand.set(id, true);
+      if (await call(p, ctx, topic)) expand.set(id, true);
     } finally { setBusy(false); }
   };
   const detail = dispatch ? p.message : p.type === 'task' ? p.goal : p.items.map((i) => i.text).join('\n');
   return html`<div class="bd-proposal">
-    <button type="button" class="cmp-btn" data-act=${p.type} disabled=${busy || done || (dispatch && !ctx.canDispatch)}
+    <button type="button" class="cmp-btn" data-act=${p.type} disabled=${busy || done || (dispatch && !(ctx.topicContext ? ctx.topicContext().canDispatch : ctx.canDispatch))}
       title=${detail} onClick=${run}>${done ? used : label}</button>
     <span class="bd-proposal-l">${dispatch ? p.label : p.title}</span></div>`;
 }
 
-// A direct question and its reply share one message in the task thread.
+// Keep the human input above the response, using the same attribution as Planner topics.
 export function BuddyTurn({ model, ctx }) {
   const t = model.turn;
+  const topic = { conversation_id: t.conversation_id || t.id, anchor_item: t.anchor_item };
   const proposals = (t.proposals || []).filter(p => PROPOSALS[p.type] && (!model.closed || p.type === 'task'));
   const message = {
-    speaker: BUDDY, eid: 'buddy:' + model.key, cls: 'is-buddy', title: { text: t.question },
+    speaker: BUDDY, eid: 'buddy:' + model.key, cls: 'is-buddy',
     time: t.ts ? fmtClock(t.ts) : '', timeTitle: t.ts ? fmtFull(t.ts) : '',
     body: rich(t.answer), attrs: { 'data-turn-kind': 'chat' },
-    attach: proposals.map((p, i) => html`<${Proposal} key=${i} p=${p} id=${'buddy-done:' + model.key + ':' + i} ctx=${ctx} />`),
+    attach: proposals.map((p, i) => html`<${Proposal} key=${i} p=${p} topic=${topic} id=${'buddy-done:' + model.key + ':' + i} ctx=${ctx} />`),
   };
-  return html`<${Message} ctx=${ctx} model=${message} />`;
+  return html`<div class="topic-input"><div class="msg-muted msg-source">From You</div><div class="topic-question">${t.question}</div></div>
+    <${Message} ctx=${ctx} model=${message} />`;
 }
 
 // The stream blocks of the thread, oldest first: [{ key, ts, kind: 'buddy', model }].
@@ -146,7 +149,7 @@ const NEXT_QUESTION = '下一步该怎么做？';
 
 // The task's one `buddy_hint` (/api/state), or nothing. [×] dismisses a patrol hint on the server and only
 // folds a fallback one away here; both go at once. Props: { task, draftKey, ctx }
-export function BuddyHint({ task, draftKey, ctx }) {
+export function BuddyHint({ task, draftKey, ctx, onConsult }) {
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
   const hint = task && task.buddy_hint;
@@ -166,6 +169,7 @@ export function BuddyHint({ task, draftKey, ctx }) {
   };
   const ask = () => {
     if (!drafts.peek(draftKey)) drafts.set(draftKey, NEXT_QUESTION);
+    onConsult();
     ctx.focusComposer();
   };
   const edits = (hint.doc_edits || []).map((e) => e.path);
@@ -187,22 +191,75 @@ export function BuddyHint({ task, draftKey, ctx }) {
 
 // ---- The dock -------------------------------------------------------------------------------------
 
-// The one box under the main thread. Enter asks Buddy, whatever the task is doing; `dispatch` is the
-// planner's model (lib/thread.js taskDockModel), null for a task without one.
-// Props: { task (its buddy_hint shows above the box), model, draftKey, candidates, onPickQuote, onAsk(text), onDispatch(act, text), onDrive(change), ctx }
+// Allocate a new identity on every footer send. Inline replies keep their identity even with a fresh session.
+export function newConversationId() {
+  const crypto = window.crypto;
+  return crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function ConversationInput({ recipient, select, canDispatch, onSend, inline, lead, ...composer }) {
+  const [more, setMore] = useState(false);
+  const [fresh, setFresh] = useState(false);
+  const planner = canDispatch && recipient === 'planner';
+  const header = busy => html`<div class="bd-recipients" role="group" aria-label="收件人">
+    <button type="button" data-recipient="buddy" disabled=${busy} aria-pressed=${String(!planner)} onClick=${() => select('buddy')}>咨询 Buddy</button>
+    <button type="button" data-recipient="planner" disabled=${busy || !canDispatch} aria-pressed=${String(!!planner)}
+      onClick=${() => select('planner')}>${inline ? '回复 Planner' : '派工 Planner'}</button>
+    <button class="bd-more" type="button" aria-label="更多" aria-expanded=${String(more)} onClick=${() => setMore(!more)}>⋯</button>
+    ${more || fresh ? html`<button type="button" disabled=${busy} data-act="fresh" aria-pressed=${String(fresh)} title="仅重置模型会话，保留话题"
+      onClick=${() => { setFresh(!fresh); setMore(false); }}>${fresh ? '✓ ' : ''}Start fresh</button>` : null}
+  </div>`;
+  const send = async (act, text) => {
+    if (!text.trim()) return false;
+    const ok = await onSend(act, text, fresh);
+    if (ok) { setFresh(false); setMore(false); }
+    return ok;
+  };
+  return html`<${Composer} ...${composer} header=${header} lead=${lead} compact=${inline}
+    placeholder=${inline ? '继续讨论…' : '新话题，@ 引用工作项…'}
+    buttons=${[{ act: planner ? 'send' : 'ask', label: '发送', title: planner ? '发送给 Planner' : '发送给 Buddy', kind: 'primary' }]}
+    onAction=${send} />`;
+}
+
+export function TopicComposer({ ctx, conversationId, anchorItem, target, recipient = 'buddy', autoFocus, onEscape, replyTo }) {
+  const [selected, select] = useState(null);
+  if (!ctx.topicContext || !conversationId) return null;
+  const { task, project, redraw, candidates, canDispatch } = ctx.topicContext();
+  const draftKey = 'topic:' + project + '/' + task.id + '/' + conversationId;
+  const quote = key => {
+    const list = contexts.peek(draftKey);
+    if (!list.some(c => c.key === key)) contexts.set(draftKey, list.concat({ key }));
+  };
+  const send = (act, text, fresh) => {
+    const topic = { conversation_id: conversationId, anchor_item: anchorItem || undefined, fresh };
+    if (act === 'send') {
+      const refs = target?.kind === 'diff' ? [{ type: 'file', value: target.path, relation: 'diff' }] : undefined;
+      return ctx.dispatch(text, refs, { ...topic, reply_to: replyTo });
+    }
+    return askBuddy({ project, task: task.id, question: text, draftKey, topic, redraw,
+      target: target || (anchorItem ? { kind: 'item', item: anchorItem } : targetOf(contexts.peek(draftKey))) });
+  };
+  return html`<${ConversationInput} key=${draftKey} inline canDispatch=${canDispatch} draftKey=${draftKey}
+    recipient=${selected || recipient} select=${select} candidates=${candidates} onPickQuote=${quote}
+    autoFocus=${autoFocus} onEscape=${onEscape} onSend=${send} />`;
+}
+
 export function BuddyDock({ task, model, onAsk, onDispatch, onDrive, ctx, filter, onFilter, ...composer }) {
   const [adding, setAdding] = useState(false);
-  const send = model && model.input ? [{ act: 'fresh', label: 'Start fresh', kind: 'ghost', title: 'Message the planner in a new session' },
-    { act: 'send', label: '▶ 直接派工', kind: '', title: 'Send to the planner' }] : [];
+  const [recipient, select] = useState('buddy');
   const trail = html`${model ? model.drive.map((d) => html`<button type="button" key=${d.act} data-act=${d.act} class="cmp-btn is-ghost"
     onClick=${() => onDrive(d.change)}>${d.label}</button>`) : null}`;
-  const lead = html`<button type="button" class="cmp-trig" data-act="add-todo" aria-expanded=${String(adding)} onClick=${() => setAdding(!adding)}>+ 待办</button>`;
+  const lead = html`<button type="button" class="cmp-trig" data-act="add-todo" aria-label="新增待办" title="新增待办" aria-expanded=${String(adding)} onClick=${() => setAdding(!adding)}>＋</button>`;
+  const send = async (act, text, fresh) => {
+    const topic = { conversation_id: newConversationId(), fresh };
+    const ok = await (act === 'ask' ? onAsk(text, topic) : onDispatch(fresh ? 'fresh' : 'send', text, topic));
+    if (ok) select('buddy');  // execution is selected for this new topic only
+    return ok;
+  };
   return html`${onFilter && (filter === 'buddy' || buddy.turns.length || buddy.pending.length) ? html`<div class="bd-filter" role="group" aria-label="Filter the stream">${[['all', 'All'], ['buddy', 'Buddy']].map(([v, label]) => html`
       <button type="button" key=${v} data-filter=${v} class=${cx(filter === v && 'is-active')} aria-pressed=${String(filter === v)} onClick=${() => onFilter(v)}>${label}</button>`)}</div>` : null}
     ${adding ? html`<${QuickTodo} ctx=${ctx} />` : null}
-    <${BuddyHint} key=${task && task.buddy_hint && task.id + ':' + task.buddy_hint.id} task=${task} draftKey=${composer.draftKey} ctx=${ctx} />
-    <${Composer} ...${composer} lead=${lead} trail=${trail} status=${model && model.status ? { tone: 'dock', text: model.status } : null}
-      placeholder="问 Buddy…（随时可问；@item 引用步骤）"
-      buttons=${send.concat([{ act: 'ask', label: 'Ask Buddy', kind: 'primary' }])}
-      onAction=${(act, text) => (act === 'ask' ? onAsk(text) : onDispatch(act, text))} />`;
+    <${BuddyHint} key=${task && task.buddy_hint && task.id + ':' + task.buddy_hint.id} task=${task} draftKey=${composer.draftKey} ctx=${ctx} onConsult=${() => select('buddy')} />
+    <${ConversationInput} ...${composer} lead=${lead} trail=${trail} status=${model && model.status ? { tone: 'dock', text: model.status } : null}
+      canDispatch=${!!model?.input} recipient=${recipient} select=${select} onSend=${send} />`;
 }

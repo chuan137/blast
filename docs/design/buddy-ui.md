@@ -1,4 +1,4 @@
-# Buddy UI：单一对话入口、事件驱动总结与原生可勾选待办
+# Buddy UI：按话题咨询、派工与原生可勾选待办
 
 当前界面只展示主动问答。自动总结、巡检和文档维护的记录供后台使用，历史设计中的报告卡、巡检按钮和 Inbox 提示已撤下。
 
@@ -26,7 +26,7 @@
 
 **[DONE]**
 
-**一句话定义**：每个任务以 **Task Buddy Workspace** 为唯一交互主界面——主线内展示**看板原生的可勾选待办与运行状态**，下方由**带增量看板游标的持久化 Buddy 会话**承接日常对话、关键节点总结/巡检与一键原子化派工；跨任务 `Inbox` 直接投影同一批待办复选框（后台三阶段主动巡检循环与受控 `docs/**/*.md` 文档维护扩展见 [buddy-pipeline.md](buddy-pipeline.md)）。
+任务看板以工作项为主体。一个话题（Conversation）承载围绕同一个问题的多轮沟通，既可包含 Buddy 的只读建议，也可包含 Planner 的执行决定。每次运行（Run）保留独立记录、费用、提示词与文件。
 
 ```text
 ┌─ Global: Waiting for you (Inbox) ──┬─ Task Buddy Workspace (#view-thread + #item-dock) ──────────┐
@@ -45,7 +45,7 @@
 | --- | --- | --- |
 | **Human Checklist（待办清单）** | `board.jsonl`（`role: human` 工作项，`boolean` 输入字段 + `ITEM_UPDATED.form_values`） | 唯一待办实体。支持增量勾选持久化；满足全部必填条件时零打字自动写入 `REPORT` 推进调度；同步投影至任务主线、全局 `Inbox` 与 CLI `bb show`。 |
 | **Buddy Session（任务参谋会话）** | `tasks/<T>/buddy.jsonl`（独立于 `board.jsonl` 折叠与写锁） | 持有持久化可恢复 `session_id` 与看板观察游标 `board_seq`。执行即时响应的 **`chat`** 与后台事件驱动回合（基础里程碑 **`digest`** 已落地；三阶段门控巡检 **`inspect`** 与受控 **`docs/**/*.md` 文档维护**见 [buddy-pipeline.md](buddy-pipeline.md)）。绝不改写业务代码或直接写 `board.jsonl`。 |
-| **Action Escalation（原子派工/落单）** | 用户点击 Buddy 动作按钮，或输入框显式选 `▶ 直接派工` | 经 `/api/tasks/message`（唤醒 `planner`）、`/api/tasks/todos`（写入 `role: human` 待办项）或扩展的新建任务提案（[buddy-pipeline.md](buddy-pipeline.md) §3.3）落入 `board.jsonl`。 |
+| **Action Escalation（原子派工/落单）** | 用户点击 Buddy 动作按钮，或输入框显式选 `派工 Planner` | 经 `/api/tasks/message`（唤醒 `planner`）、`/api/tasks/todos`（写入 `role: human` 待办项）或扩展的新建任务提案（[buddy-pipeline.md](buddy-pipeline.md) §3.3）落入 `board.jsonl`。 |
 
 ---
 
@@ -90,7 +90,7 @@
 Buddy 是每个任务的持久化参谋会话，存储在 `tasks/<T>/buddy.jsonl`（读取时兼容旧 `sidetasks.jsonl`），绝不写入 `board.jsonl` 或触发调度器唤醒循环。
 
 1. **存储记录结构（`tasks/<T>/buddy.jsonl`）**：
-   - `chat` 记录：`{id, ts, kind: "chat", target, question, answer, proposals, board_seq, session_id, model, cost_usd}`；
+   - `chat` 记录：`{id, ts, kind: "chat", target, conversation_id?, anchor_item?, question, answer, proposals, board_seq, session_id, model, cost_usd}`；
    - `digest` 记录：`{id, ts, kind: "digest", basis_id, from_seq, board_seq, answer, proposals, session_id, model, cost_usd}`；
    - `meta` 状态从尾部最新记录推导：`session_id`（可恢复会话 ID）与 `board_seq`（Buddy 已观察到的最新 `board.jsonl` 记录序号/ID）。
 
@@ -99,7 +99,7 @@ Buddy 是每个任务的持久化参谋会话，存储在 `tasks/<T>/buddy.jsonl
    - **只读权限边界**：通过 `ClaudeRuntime`（或项目配置的只读 runtime，`--permission-mode dontAsk`）仅开放严格只读能力：
      - 文件与搜索：`Read`、`Grep`、`Glob`（允许读取项目 `roots` 及任务 `CLAUDE.md` / `refs` 中引用的本地关联仓库 worktree，如 `~/ccloud/repos/*`）；
      - 只读命令白名单：`blast bb show`、`blast bb ref`、`blast mem query`、`blast code`，以及只读 Git 查询（`git status`、`git log`、`git show`、`git diff`、`git worktree list`、`git branch`，允许 `-C <path>`）。严禁任何业务代码改写、写型 Git 命令或写型 `blast bb` 命令（受控维护 `<cwd>/docs/**/*.md` 活文档的白名单扩展见 [buddy-pipeline.md](buddy-pipeline.md) §3.2）。
-   - **会话连续性**：同一任务内，`chat` 与 `digest` 共用一条单飞（single-flight per task）可恢复 `session_id`（超时或报错自动回退冷启动并注入完整快照）。
+   - **会话连续性**：Buddy 按 `conversation_id` 恢复会话，旧记录与后台处理保留任务级会话。同一任务内的运行串行执行。Start fresh 只重置模型会话，原话题和关联工作项保持不变。
 
 3. **全量首轮快照 + 增量看板注入（`<board_snapshot>` / `<board_delta>`）**：
    - **首轮（无有效 session）**：注入完整任务快照——`goal`、`constraints`、`refs`、所有 `CHECKPOINT` 全文、所有工作项状态与最新 `REPORT`（含 `result`、`result_points`、`form_values`、diff 文件索引）、当前未结待办清单。
@@ -128,10 +128,10 @@ Buddy 不采用轮询死循环，而是通过双层机制实现“全程在线�
 
 **[DONE]**（`dispatch` 与 `todos` 已落地；跨任务巡检发现与 `task` 新建任务提案扩展见 [buddy-pipeline.md](buddy-pipeline.md) §3.3。）
 
-1. **统一底部输入框（`BuddyDock` 取代旧 `TaskDock` + `SideDock`）**：
-   - 默认主按钮发送给 **Buddy**（Enter 即发，后台 `planner` 或 `implementer` 运行中亦可随时对话，零阻塞）。
-   - 右侧辅助动作保留 **`▶ 直接派工`**（确认需求明确时直接投递 `/api/tasks/message` 唤醒 `planner`）以及任务运行态开关（`▶ Start` / `⏸ Pause` / `▶ Resume`）。
-   - 在任何工作项卡片或 `Changes` Diff 文件头上点击 `?`，不再切换页面隐藏主视图，而是将 `@<item>` 或 `diff:<path>` 作为上下文引用标签插入底部同一个 `BuddyDock` 并聚焦输入框。
+1. **收件人与话题**
+   - `BuddyDock` 在任务底部新建话题。默认咨询 Buddy，显式选择「派工 Planner」后才发送执行消息。运行开关和新增待办独立于收件人。
+   - `InlineDiscussion` 在工作项、提问卡或文件变更处开启咨询，附带工作项键或文件路径。`TopicComposer` 默认回复最近发言的 Agent。切换收件人和点击派工建议沿用同一话题。
+   - Buddy 记录与 Planner 的 `why` 共享 `conversation_id` 和可选的 `anchor_item`。两端读取有长度限制的话题历史。历史记录按显式回复关系归组。单个工作项的自动指导和阻塞在该项报告或被丢弃前归入同一讨论。已完成且无需处理的任务级自动检查折叠显示。
 
 2. **结构化行动建议（`proposals` 一键落地）**：
    - Buddy 在回答或总结中识别出可执行动作时，可附带结构化建议块（后端解析为消息的 `proposals` 数组，正文不露原始 JSON）：
@@ -164,6 +164,6 @@ Buddy 不采用轮询死循环，而是通过双层机制实现“全程在线�
 
 **[DONE]**
 
-- **废除孤立的 `#view-item` Side 跳转模式与 `#side-btn` 顶栏按钮**：`?` 入口统一改为向底部 `BuddyDock` 插入上下文标签（`@item` / `diff:path`），删除 `sideOpen` 视图切换分支与 `SideLink` 折叠跳链（`blast/static/app/side-view.js` 升级合并为 Buddy 组件）。
+- 工作项、提问卡和文件变更中的咨询在原处展开，任务底部的草稿独立保留。
 - **废除 `sidetask` 的空临时目录 `--tools ""` 裸调路径**：`dashboard.py` 中基于 `ClaudeCLIEngine(..., "--tools", "")` 的 `Fast/Deep` 双档切换由统一带只读工具与增量游标的 `BuddyRunner` 取代（不再让用户猜测何时该切 `Deep`）。
 - **消除待办与提问的双轨割裂**：`lib/cards.js` 补齐 `boolean` 字段支持并接入 `/api/items/check` 增量勾选，单选卡支持一键确认，无需另造一套独立于 `role: human` 之外的 Todo 状态机。

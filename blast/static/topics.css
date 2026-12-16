@@ -1,0 +1,20 @@
+.discussion-topic {
+  margin: 8px 0;
+  border-left: 2px solid var(--border-medium);
+  padding-left: 8px;
+  min-width: 0;
+}
+.discussion-topic > summary {
+  cursor: pointer;
+  padding: 6px 8px;
+  font-size: 13px;
+  color: var(--text-sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.discussion-topic > summary strong { margin-right: 8px; text-transform: capitalize; }
+.discussion-topic > summary small { margin-left: 8px; color: var(--text-faint); }
+.discussion-topic:not([open]) > summary { color: var(--text-faint); }
+.topic-input { padding: 8px 12px 0 40px; }
+.topic-question { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-main); user-select: text; }

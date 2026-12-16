@@ -11,3 +11,4 @@ export * from './backlog.js';
 export * from './inbox.js';
 export * from './ticker.js';
 export * from './item-io.js';
+export * from './topics.js';

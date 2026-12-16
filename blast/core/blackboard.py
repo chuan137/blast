@@ -1020,7 +1020,8 @@ class BlackboardMixin:
                    refs: Optional[List[Mapping[str, str]]] = None, reject: bool = False, fresh: bool = False,
                    roles: Optional[Mapping[str, RoleTraits]] = None, via: Optional[str] = None,
                    open: Optional[bool] = None, mode: Optional[str] = None, reply_to: Optional[str] = None,
-                   may_start: bool = True) -> str:
+                   may_start: bool = True, conversation_id: Optional[str] = None,
+                   anchor_item: Optional[str] = None) -> str:
         """A person's HUMAN_REPLY on item ``item`` of ``task`` (docs/design/item-threads.md, Reply semantics).
 
         ``open``: the reply only discusses (docs/design/question-thread-plan.md): it is a comment in
@@ -1055,8 +1056,14 @@ class BlackboardMixin:
             roles = self._director_roles()
             existing = items_of(t["entries"]).get(item)
             if not reject and not open and (is_director_item(existing, roles) or (not existing and item in roles)):
+                if existing and not conversation_id:
+                    root = next(r for r in t["entries"] if r.get("action") == ITEM and r.get("key") == item)
+                    topic = (existing.why or {}).get("conversation_id") or root["id"]
+                else:
+                    topic = conversation_id
                 return self._message_turn(state, task, t, summary, author, fresh, refs,
-                                          existing.role if existing else item, via, None, may_start, reply_to)
+                                          existing.role if existing else item, via, None, may_start, reply_to,
+                                          topic, anchor_item or (existing and (existing.why or {}).get("anchor_item")))
             target = self._item_of(t, item)
             body = _require_summary(summary)
             thread = target.role is None and not reject  # a role-less thread root: nobody runs it
@@ -1161,17 +1168,19 @@ class BlackboardMixin:
     def message_planner(self, task: str, summary: Summary, *, author: str = "human", fresh: bool = False,
                         refs: Optional[List[Mapping[str, str]]] = None, role: Optional[str] = None,
                         via: Optional[str] = None, side: Optional[str] = None, may_start: bool = True,
-                        reply_to: Optional[str] = None) -> str:
+                        reply_to: Optional[str] = None, conversation_id: Optional[str] = None,
+                        anchor_item: Optional[str] = None) -> str:
         """Append one message turn and return its ITEM id, starting a draft atomically."""
         def build(state, t):
             return self._message_turn(state, task, t, summary, author, fresh, refs, role, via,
-                                      side, may_start, reply_to)
+                                      side, may_start, reply_to, conversation_id, anchor_item)
         return next(w["id"] for w in self._write_items(task, build) if w["action"] == ITEM)
 
     def _message_turn(self, state: Dict[str, Any], task: str, t: Dict[str, Any], summary: Summary,
                       author: str, fresh: bool, refs: Optional[List[Mapping[str, str]]], role: Optional[str],
                       via: Optional[str], side: Optional[str], may_start: bool,
-                      reply_to: Optional[str]) -> List[Dict[str, Any]]:
+                      reply_to: Optional[str], conversation_id: Optional[str],
+                      anchor_item: Optional[str]) -> List[Dict[str, Any]]:
         if side not in (None, "close"):
             raise ItemRejected(f"side must be 'close', got {side!r}")
         prompt = summary if isinstance(summary, str) else summary_text(_require_summary(summary))
@@ -1196,7 +1205,13 @@ class BlackboardMixin:
         d_roles = self._director_roles()
         who = role or (t.get("director") if t.get("director") in d_roles else None) or self._default_director()
         found = [parse_ref(r) for r in _reply_refs(prompt, items_of(t["entries"])) if not r.startswith("@")]
+        if anchor_item is not None:
+            self._item_of(t, anchor_item)
         why = {"kind": "message", "fresh": bool(fresh)}
+        if conversation_id:
+            why["conversation_id"] = conversation_id
+        if anchor_item:
+            why["anchor_item"] = anchor_item
         why.update({k: v for k, v in (("via", via), ("side", side), ("reply_to", reply_to)) if v})
         writes.append(self._director_turn(state, task, t, who, author, prompt, why,
                                           refs=merge_refs(validate_refs(refs), found)))

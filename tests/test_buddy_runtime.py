@@ -811,3 +811,48 @@ def test_patrols_at_a_turning_point_are_asked_for_the_next_step(setup):
         signal = {"lane": "inspect", "signals": [{"facts": facts}]}
         prompt = buddy.build_buddy_prompt(project, "t1", None, patrol={"mode": "inspect", "signal": signal})[0]
         assert (buddy.NEXT_STEP_NOTE in prompt) is asked, facts
+
+
+def test_inline_consultation_handoff_and_session_reset(setup):
+    from blast.agents.prompting import director_prompt
+    from blast.agents.runner import RunContext
+    from blast.core.items import item_work, items_of
+
+    eng, home, repo, project, fake, runner = setup
+    topic = {"conversation_id": "review-cache", "anchor_item": "impl"}
+    before = _board(project)
+    first = runner.chat(project, "t1", "Can we reuse this?", {"kind": "item", "item": "impl"}, **topic)
+    runner.chat(project, "t1", "Different subject", conversation_id="unrelated")
+    again = runner.chat(project, "t1", "Explain", **topic)
+    assert again["session_id"] == first["session_id"]
+    assert _board(project) == before
+
+    eng.message_planner("t1", "Apply the proposed change", **topic)
+    state = eng.get_blackboard_state("t1")
+    turn = items_of(state["entries"])["planner@1"]
+    ctx = RunContext(home=home, project="p", task="t1", role="planner", author="a", cwd=str(repo),
+                     work=item_work(turn, state), session_id="s", resume=True, item=turn.key, board_state=state)
+    prompt = director_prompt(ctx)
+    assert "Can we reuse this?" in prompt and "Apply the proposed change" in prompt
+    assert "Different subject" not in prompt
+
+    reset = runner.chat(project, "t1", "Check the decision", fresh=True, **topic)
+    assert reset["session_id"] != first["session_id"]
+    assert reset["conversation_id"] == first["conversation_id"]
+    assert "Apply the proposed change" in fake.prompt()
+    assert "Different subject" not in fake.prompt()
+
+
+def test_legacy_guidance_and_reply_history_stops_at_worker_completion():
+    rows = [
+        {"id": "p1", "action": "ITEM", "key": "planner@1",
+         "why": {"kind": "guidance", "guides": [{"key": "wire-guide", "parent": "wire"}]}},
+        {"id": "p2", "action": "ITEM", "key": "planner@2",
+         "why": {"kind": "stuck", "blocked": [{"key": "wire"}]}},
+        {"id": "r2", "action": "REPORT", "item": "planner@2"},
+        {"id": "p3", "action": "ITEM", "key": "planner@3", "why": {"kind": "message", "reply_to": "r2"}},
+        {"id": "done", "action": "REPORT", "item": "wire"},
+        {"id": "p4", "action": "ITEM", "key": "planner@4",
+         "why": {"kind": "stuck", "blocked": [{"key": "wire"}]}},
+    ]
+    assert buddy._topic_items(rows) == {"planner@1": "p1", "planner@2": "p1", "planner@3": "p1", "planner@4": "p4"}

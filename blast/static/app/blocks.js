@@ -12,13 +12,10 @@ const cx = (...parts) => parts.filter(Boolean).join(' ');
 const escapeText = (t) => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // Shared hover-toolbar actions: quote (“) as context on main timeline, @ reply-to in threads, >_ prompt, copy session.
-export function runTools({ quoteKey, askKey, replyKey, promptRef, promptTitle, sessionCmd, extra }, ctx) {
+export function runTools({ quoteKey, replyKey, promptRef, promptTitle, sessionCmd, extra }, ctx) {
   const tools = [];
   if (quoteKey && ctx && ctx.mentionItem) {
     tools.push({ icon: 'quote', title: 'Quote @' + quoteKey + ' as context', act: 'quote', onClick: () => ctx.mentionItem(quoteKey) });
-  }
-  if (askKey && ctx && ctx.askBuddy) {
-    tools.push({ icon: 'help', title: 'Ask Buddy about @' + askKey, act: 'ask-buddy', onClick: () => ctx.askBuddy({ kind: 'item', item: askKey }) });
   }
   if (replyKey && ctx && ctx.replyTo) {
     tools.push({ icon: 'at', title: 'Reply to @' + replyKey, act: 'reply-to', onClick: () => ctx.replyTo(replyKey) });

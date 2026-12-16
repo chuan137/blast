@@ -896,7 +896,8 @@ class _Handler(BaseHTTPRequestHandler):
         eng = BlastEngine(str(self.server.home), project=p.id)
         try:
             eid = eng.message_planner(b["task"], text, author=author, fresh=bool(b.get("fresh")), side=b.get("side"),
-                                      reply_to=reply_to, refs=[parse_ref(r) if isinstance(r, str) else r for r in refs or []])
+                                      reply_to=reply_to, **self._topic(b),
+                                      refs=[parse_ref(r) if isinstance(r, str) else r for r in refs or []])
         except (TaskClosedError, ItemRejected) as e:
             self._json(409, {"status": "refused", "error": str(e)})
             return
@@ -908,6 +909,17 @@ class _Handler(BaseHTTPRequestHandler):
         if self.server.scheduler is not None:
             self.server.scheduler.poke()
         self._json(200, {"status": "ok", "project": p.id, "id": eid, "item": key})
+
+    @staticmethod
+    def _topic(body: Dict[str, Any]) -> Dict[str, str]:
+        fields = {}
+        for name in ("conversation_id", "anchor_item"):
+            value = body.get(name)
+            if value is not None:
+                if not isinstance(value, str) or not value.strip() or len(value) > 256 or not value.isprintable():
+                    raise HTTPError(400, f"invalid {name}")
+                fields[name] = value
+        return fields
 
     @staticmethod
     def _reply_to(b: Dict[str, Any]) -> Optional[str]:
@@ -982,7 +994,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._buddy_check(p, tid, "inspect" if b.get("mode") is None else b["mode"])
         else:
             try:
-                turn = self.server.buddy.chat(p, tid, b.get("question"), b.get("target"))
+                if b.get("fresh") is not None and not isinstance(b["fresh"], bool):
+                    raise HTTPError(400, "fresh must be true or false")
+                opts = self._topic(b)
+                turn = self.server.buddy.chat(p, tid, b.get("question"), b.get("target"),
+                                              **opts, **({"fresh": True} if b.get("fresh") else {}))
             except ValueError as e:
                 raise HTTPError(400, str(e))
             except buddy.BuddyError as e:
@@ -1139,6 +1155,7 @@ class _Handler(BaseHTTPRequestHandler):
                 reply_to = self._reply_to(b)
                 if reply_to:
                     extra["reply_to"] = reply_to
+                extra.update(self._topic(b))
                 eid = eng.reply_task(tid, text("summary", True), author=author, item=key,
                                      fresh=bool(b.get("fresh")), roles=fleet_roles, **extra)
             elif action == "report":
