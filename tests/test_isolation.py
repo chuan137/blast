@@ -329,6 +329,44 @@ print('{{"type":"turn.completed","usage":{{}}}}')
     assert headers["Authorization"] == "Bearer host-token-1"
 
 
+@darwin
+@needs_srt
+def test_srt_reviewer_scoped_tools_read_the_repository_only(tmp_path, monkeypatch, provider):  # noqa: F811
+    """The scoped server a launch gives the reviewer runs inside SRT: it lists search and glob, answers
+    from the repository, and refuses a link and a path out of it (the reviewer has no shell)."""
+    review = Review(tmp_path, monkeypatch)
+    real(review, monkeypatch, provider)
+    (review.repo / "code.py").write_text("x = 1\n")
+    (review.tmp / "unrelated.txt").write_text("unrelated")
+    (review.repo / "leak").symlink_to(review.tmp / "unrelated.txt")
+    review.codex("""
+import json, os, subprocess, sys
+flag = next(a for a in sys.argv if a.startswith("mcp_servers.blast="))
+config = flag.split("=", 1)[1]
+args = json.loads(config[config.index("args = ") + 7:config.index(", env_vars")])
+calls = [
+    {"id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+    {"id": 1, "method": "tools/list"},
+    {"id": 2, "method": "tools/call", "params": {"name": "search", "arguments": {"pattern": "x = 1"}}},
+    {"id": 3, "method": "tools/call", "params": {"name": "read", "arguments": {"path": "leak"}}},
+    {"id": 4, "method": "tools/call", "params": {"name": "read", "arguments": {"path": "../unrelated.txt"}}},
+    {"id": 5, "method": "tools/call", "params": {"name": "glob", "arguments": {"pattern": "../*"}}},
+]
+done = subprocess.run([sys.executable, *args], input="".join(json.dumps(c) + "\\n" for c in calls),
+                      text=True, capture_output=True, timeout=60, env={"PATH": os.environ["PATH"]})
+replies = {r["id"]: r for r in map(json.loads, done.stdout.splitlines())}
+assert {"read", "search", "glob"} <= {t["name"] for t in replies[1]["result"]["tools"]}, replies[1]
+assert not replies[2]["result"]["isError"] and "code.py" in json.dumps(replies[2]), replies[2]
+for i in (3, 4):
+    assert replies[i]["result"]["isError"] and "unrelated" not in json.dumps(replies[i]), replies[i]
+assert "unrelated" not in json.dumps(replies[5]), replies[5]
+print('{"type":"turn.completed","usage":{}}')
+""")
+    result = review.run(MODEL, codex_exec(MODEL))
+    assert result["ok"], result.get("result")
+    assert review.started["sandbox_policy"]["tool_surface"] == "mcp"
+
+
 class Turns:
     """A scripted model: one tool call per request, then a final message."""
 
