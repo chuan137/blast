@@ -147,6 +147,9 @@ a client's text as a command or a host file argument. Successful ref accesses
 contribute to the same run context as local CLI reads.
 
 The gateway does not support show, ask, yield, memory or director operations.
+Codex Reviewer runs disable the general shell tools and use a required stdio MCP
+server for repository reads and `context`, `ref`, `refs`, `diff` and `report`.
+Comment turns cannot report. With SRT the same board calls go through the socket.
 On macOS with SRT, the runner starts an isolated run only for a fresh Codex
 Reviewer item with a read-only workspace. It rejects comments, continuations
 and unsupported roles without falling back to trusted execution. The failed
@@ -165,6 +168,11 @@ BLAST_HOME, holds the login or holds the user's home.
   not inherited.
 - **Network:** the board socket and the run's [auth gateway](agent-runtime.md#auth-gateway).
   Provider domains are not reachable.
+- **Processes:** the launcher runs the probe directly inside Seatbelt. The
+  executable allowlist contains Python for the probe and MCP, Codex and its
+  installed code-mode and exec helpers. Shells and arbitrary commands cannot
+  start there. The probe checks that direct shell execution fails before
+  handing control to Codex. Ordinary Codex runs lack this outer restriction.
 - **Probe:** the same SRT invocation checks these limits before starting Codex.
   A failed check ends the run.
 

@@ -17,6 +17,7 @@ from blast.harness.scheduler import (
     Scheduler,
     SchedulerAlreadyRunning,
     _is_billing_error,
+    _item_model,
     check_batch,
 )
 from blast.agents import EXPLORER, IMPLEMENTER, PLANNER, REVIEWER, REVIEWER_AUTHOR
@@ -103,6 +104,7 @@ class FakeRunner:
         started = eng.claim_run(
             assignment.task, spec.name,
             lambda task_state, tasks: {"pid": os.getpid(), "session_id": f"fake-{assignment.task}",
+                                       "model": assignment.model or spec.model,
                                        **_work_fields(assignment.work)},
             timeout=spec.timeout, author=spec.author, cwd=assignment.cwd,
             validate=kw["validate"], model=assignment.model, item=assignment.item,
@@ -200,6 +202,40 @@ def test_project_models_apply_to_every_item(home):
     runner.release.set()
     assert _wait(lambda: not d.running())
     d.stop()
+
+
+def test_legacy_isolated_start_without_model_requires_an_isolated_retry():
+    item = _item("review", REVIEWER)
+    state = {"entries": [{"action": "AGENT_STARTED", "item": item.key,
+                          "sandbox_policy": {"blast_home": {"mode": "isolated"}}}]}
+    assert _item_model(state, item, "codex") == "codex-srt"
+    assert _item_model(state, item, "codex-srt:gpt-6.2-sol") == "codex-srt:gpt-6.2-sol"
+    assert _item_model(state, _item("other", REVIEWER), "codex") == "codex"
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_reviewer_retry_preserves_srt_after_project_model_change(home, manual):
+    from blast.core.projects import update_project_settings
+
+    eng = _eng(home, "alpha")
+    task = _item_task(eng, None, _item("review", REVIEWER))
+    isolated = "codex-srt:gpt-6.2-sol"
+    update_project_settings(home, "alpha", models={REVIEWER: isolated})
+    runner = FakeRunner(outcome="error")
+    runner.release.set()
+    scheduler = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(REVIEWER))
+    try:
+        assert scheduler.scan() == [("alpha", task)]
+        assert _wait(lambda: not scheduler.running())
+        update_project_settings(home, "alpha", models={REVIEWER: "codex:gpt-6.2-sol"})
+        if manual:
+            eng.block_item(task, "review", "blocked")
+            eng.retry_item(task, "review")
+        assert scheduler.scan() == [("alpha", task)]
+        assert _wait(lambda: not scheduler.running())
+        assert [call[4].model for call in runner.calls] == [isolated, isolated]
+    finally:
+        scheduler.stop()
 
 
 def test_spawn_failures_are_recorded_and_retry_budget_stops_hot_loop(home):

@@ -117,6 +117,7 @@ class _Events:
 
     def __init__(self):
         self.failed = False
+        self.typed = False
         self._partial: list = []  # pieces of the unfinished line
         self._name = ""
         self._data: list = []
@@ -163,6 +164,7 @@ class _Events:
             if error is None and isinstance(response, dict):
                 error = response.get("error")
             if error is None and not {kind, name} & {"error", "response.failed"}:
+                self.typed = isinstance(kind, str) and bool(_EVENT_NAME.fullmatch(kind))
                 head = b"event: %s\n" % name.encode() if _EVENT_NAME.fullmatch(name) else b""
                 # Re-encoded, so the client reads the values checked here.
                 return head + b"data: %s\n\n" % json.dumps(event).encode()
@@ -174,6 +176,28 @@ class _Events:
         if code is None and isinstance(event, dict):
             code = event.get("code")
         return _failure(code if isinstance(code, str) else None)
+
+
+def _first_event(response: http.client.HTTPResponse, events: _Events) -> bytes:
+    """Some Codex streams omit Content-Type. Require a complete, typed SSE event
+    before accepting one, using the same redaction and framing as the rest."""
+    remaining = MAX_EVENT
+    try:
+        while remaining > 0:
+            line = response.readline(remaining)
+            remaining -= len(line)
+            if not line.endswith(b"\n") or not line.startswith(
+                    (b"event:", b"data:", b":", b"id:", b"retry:", b"\n", b"\r\n")):
+                break
+            ready = events.feed(line)
+            if not ready or ready == b":\n\n":
+                continue
+            if events.typed and not events.failed:
+                return ready
+            break
+    except (OSError, http.client.HTTPException):
+        pass
+    raise _Refused(502, "upstream reply is not an event stream")
 
 
 class AuthGateway(ThreadingHTTPServer):
@@ -418,7 +442,12 @@ class _Handler(BaseHTTPRequestHandler):
             retry_after = response.getheader("Retry-After", "")
             raise _Refused(status if status >= 400 else 502, f"upstream returned HTTP {status}",
                            retry_after if re.fullmatch(r"[0-9]{1,6}", retry_after) else "")
-        if not response.getheader("Content-Type", "").lower().startswith("text/event-stream"):
+        events = _Events()
+        first = b""
+        content_type = response.getheader("Content-Type")
+        if content_type is None:
+            first = _first_event(response, events)
+        elif content_type.partition(";")[0].strip().lower() != "text/event-stream":
             raise _Refused(502, "upstream reply is not an event stream")
         self.send_response_only(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -427,8 +456,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.end_headers()
         # A cut stream gets no terminating chunk, so the client cannot take it as complete.
-        events = _Events()
         try:
+            if first:
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(first), first))
             while not events.failed and (chunk := response.read1(65536)):
                 if cancelled.is_set() or self.server.dead:
                     return

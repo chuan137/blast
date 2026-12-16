@@ -1,0 +1,74 @@
+"""The Codex reviewer gets no general command input, even on a resumed turn."""
+import json
+import subprocess
+import sys
+
+import pytest
+
+from blast.agents import reviewer_mcp
+from blast.agents.runner import RunContext
+from blast.agents.runtimes import CodexRuntime
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_review_tool_profile(tmp_path, resume):
+    ctx = RunContext(tmp_path, "prj", "t1", "reviewer", "agent", str(tmp_path), {}, "session", resume,
+                     reviewer_tools=True)
+    cmd = CodexRuntime().build_command(ctx, system="Review.", prompt="Check.")
+    assert "features.shell_tool=false" in cmd and "features.unified_exec=false" in cmd
+    config = next(arg for arg in cmd if arg.startswith("mcp_servers.blast="))
+    assert "required = true" in config and "BLAST_GATEWAY_TOKEN" in config
+    assert "BLAST_MODEL_TOKEN" not in config
+    ctx.reviewer_tools = False
+    normal = CodexRuntime().build_command(ctx, system="Review.", prompt="Check.")
+    assert "features.shell_tool=false" not in normal and config not in normal
+
+
+def test_stdio_is_limited_to_repo_reads_and_board(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "src").write_text("a\nb\nc\n")
+    (tmp_path / "secret").write_text("private")
+    (root / "link").symlink_to(tmp_path / "secret")
+    calls = [
+        ("read", {"path": "src", "start": 2, "count": 1}),
+        ("read", {"path": "../secret"}),
+        ("read", {"path": "link"}),
+        ("board", {"args": ["test", "run"]}),
+        ("board", {"args": ["report", "--form", "@../secret"]}),
+        ("board", {"args": ["report", "--item", "other"]}),
+        ("exec_command", {"cmd": "echo bad"}),
+    ]
+    requests = [dict(id=0, method="initialize", params={"protocolVersion": "2025-06-18"}),
+                dict(id=1, method="tools/list")]
+    requests.extend(dict(id=i, method="tools/call", params={"name": name, "arguments": args})
+                    for i, (name, args) in enumerate(calls, 2))
+    result = subprocess.run([sys.executable, "-I", "-B", reviewer_mcp.__file__, str(root)],
+                            input="".join(json.dumps(r) + "\n" for r in requests),
+                            text=True, capture_output=True, check=True, env={"BLAST_RUN_ID": "t1#2"})
+    init, listing, read, *denied = [json.loads(s)["result"] for s in result.stdout.splitlines()]
+    assert init["protocolVersion"] == "2025-06-18"
+    assert {t["name"] for t in listing["tools"]} == {"read", "board"}
+    assert read["content"][0]["text"] == "2: b\n"
+    assert all(r["isError"] for r in denied) and "private" not in result.stdout
+
+
+def test_board_report_keeps_gateway_identity_and_literal_input(monkeypatch):
+    from blast.cli import gateway
+    sent = []
+    for key, value in {"BLAST_PROJECT": "prj", "BLAST_RUN_ID": "t1#2", "BLAST_ITEM": "review",
+                       "BLAST_TASK": "t1", "BLAST_GATEWAY_SOCKET": "socket"}.items():
+        monkeypatch.setenv(key, value)
+
+    def send(env, req):
+        sent.append(req)
+        return {"id": "t1.3"}
+
+    monkeypatch.setattr(gateway, "call_gateway", send)
+    form = "<summary>\n$(echo hello)\n</summary>"
+    assert "t1.3" in reviewer_mcp.board(["report", "--form", "-"], form)
+    assert sent[0]["document"] == form and sent[0]["run"] == "t1#2"
+    monkeypatch.setenv("BLAST_TURN", "comment")
+    with pytest.raises(ValueError, match="unsupported board operation"):
+        reviewer_mcp.board(["report", "--form", "-"], form)
+    assert len(sent) == 1

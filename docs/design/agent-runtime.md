@@ -171,8 +171,10 @@ one hour by default, or when the context exits.
 The stream is rebuilt event by event. An error event is replaced by a generic
 `response.failed` that keeps only a known error code, and the stream ends.
 
-It connects to the upstream directly and ignores host `HTTPS_PROXY`. It has been
-checked against local fake providers only, not against the live endpoint.
+It connects to the upstream directly and ignores host `HTTPS_PROXY`. Some
+successful Codex responses omit `Content-Type`. In that case the gateway waits
+for a complete SSE event with a valid JSON event type, bounded by the event size
+limit, before sending a success status. An explicit non-SSE media type fails.
 
 ## Delivery gates
 

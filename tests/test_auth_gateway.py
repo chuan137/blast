@@ -224,6 +224,13 @@ def test_upstream_is_fixed(auth):
     ((500, {}, b"host-token-1 in an error page"), 500),
     ((429, {"Retry-After": "7"}, b"host-token-1"), 429),
     ((200, {"Content-Type": "text/html"}, b"host-token-1"), 502),
+    ((200, {"Content-Type": "application/json"}, FIRST), 502),
+    ((200, {}, b"<html>host-token-1</html>\n\n" + FIRST), 502),
+    ((200, {}, b'{"detail":"host-token-1"}\n\n'), 502),
+    ((200, {}, b'data: {"detail":"host-token-1"}\n\n'), 502),
+    ((200, {}, event("error", message="host-token-1")), 502),
+    ((200, {}, FIRST.rstrip()), 502),
+    ((200, {}, b": ping\n\n"), 502),
 ])
 def test_upstream_errors_are_not_forwarded(provider, auth, reply, expected):
     provider.reply = reply
@@ -232,6 +239,17 @@ def test_upstream_errors_are_not_forwarded(provider, auth, reply, expected):
     assert status == expected and "host-token" not in text and "Location" not in headers
     assert headers.get("Retry-After") == reply[1].get("Retry-After")
     assert len(provider.seen) == 1
+
+
+@pytest.mark.parametrize("first", [FIRST, FIRST.split(b"\n", 1)[1]])
+def test_missing_content_type_checks_first_event_and_redacts_rest(provider, auth, first):
+    provider.reply = (200, {}, b": ping\r\n\r\n" + first.replace(b"\n", b"\r\n") +
+                      LAST + event("error", message="host-token-1"))
+    with gateway_for(provider, auth) as gateway:
+        status, text, headers = call(gateway)
+    assert status == 200 and headers["Content-Type"] == "text/event-stream"
+    assert text.startswith((first + LAST).decode())
+    assert "upstream_error" in text and "host-token" not in text
 
 
 SECRET = "host-secret-detail"

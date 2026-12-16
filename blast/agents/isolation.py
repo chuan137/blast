@@ -39,7 +39,7 @@ SYSTEM_READS = ("/usr", "/bin", "/sbin", "/System", "/Library/Apple", "/Library/
 # the expected refusal fails the launch. The board lock may still be held, so the board gateway is
 # only pinged. The model gateway answers GET with 405 and contacts no upstream.
 _PROBE = r"""
-import ctypes, http.client, json, os, socket, sys, tempfile
+import ctypes, http.client, json, os, socket, subprocess, sys, tempfile
 spec, *cmd = sys.argv[1:]
 spec = json.loads(spec)
 
@@ -69,6 +69,9 @@ def connect(address):
             pass
 
 refused("BLAST_HOME reads", lambda: os.listdir(spec["home"]))
+for executable in ("/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/env"):
+    refused("execution of " + executable, lambda: subprocess.run([executable, "-c", "exit 0"],
+                                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 refused("home directory reads", lambda: os.listdir(spec["user_home"]))
 refused("host login reads", lambda: read(spec["login"]))
 for directory in spec["keychains"]:
@@ -114,11 +117,13 @@ class Launch:
     codex: str                  # the worker's resolved executable
     probe: Dict[str, Any]
     scratch: Path
+    executables: Tuple[str, ...] = ()
 
     def record(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
         """``snapshot`` with what this launch actually enforces: the temporary scratch is the
         only writable place and the model gateway the only destination."""
-        return {**snapshot, "scratch": str(self.scratch), "network_allowlist": [VIRTUAL_HOST]}
+        return {**snapshot, "scratch": str(self.scratch), "network_allowlist": [VIRTUAL_HOST],
+                "process_allowlist": list(self.executables)}
 
 
 def _overlaps(a: Path, b: Path) -> bool:
@@ -183,17 +188,14 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="blast-review-", dir="/tmp"))).resolve()
     scratch = root / "scratch"
     package = Path(__file__).resolve().parents[1]
-    for directory in (scratch, scratch / "home", root / "bin", root / "pylib"):
+    for directory in (scratch, scratch / "home", root / "pylib"):
         directory.mkdir(mode=0o700)
     # Only the blast package is importable, not whatever else sits beside a source checkout.
     (root / "pylib" / "blast").symlink_to(package)
-    shim = root / "bin" / "blast"
-    shim.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m blast.cli "$@"\n')
-    shim.chmod(0o500)
 
     runtime = [Path(p).resolve() for p in (sys.prefix, sys.base_prefix, package, _codex_reads(Path(codex)))]
     runtime += [Path(p).resolve() for p in sys.path if Path(p).name in ("site-packages", "dist-packages")]
-    runtime += [root / "bin", root / "pylib"]
+    runtime += [root / "pylib"]
     granted = [*repo, *runtime, scratch]
     for path in granted:
         # A grant holding any of these would hand it to the child, whatever the deny list says.
@@ -210,7 +212,15 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
     port = auth.server_address[1]
 
     config = root / "policy.json"
+    # Start Python directly for the probe and reviewer MCP. Codex may use its bundled helpers.
+    executables = [Path(sys.executable).resolve(), Path(codex)]
+    for name in ("codex-code-mode-host", "codex-exec-server"):
+        helper = Path(codex).with_name(name)
+        if helper.is_file() and not helper.is_symlink():
+            executables.append(helper)
+    allowed = tuple(_unique(executables))
     config.write_text(json.dumps({
+        "blastExecutables": allowed,
         "filesystem": {"denyRead": ["/"],
                        "allowRead": _unique([*SYSTEM_READS, *granted]),
                        "allowWrite": [str(scratch)],
@@ -221,7 +231,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
                     "allowUnixSockets": [board[SOCKET]], "httpProxyPort": port, "socksProxyPort": port},
     }))
 
-    search = [root / "bin", Path(codex).parent, Path(node).parent,
+    search = [Path(codex).parent, Path(node).parent,
               "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     env = {k: os.environ[k] for k in ("LANG", "LC_ALL", "LC_CTYPE") if k in os.environ}
     env.setdefault("LANG", "en_US.UTF-8")
@@ -241,7 +251,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
              "keychains": _unique(keychains),
              "read_only": _unique([home, cwd]), "canary": canary.getsockname()[1], "port": port,
              "host": VIRTUAL_HOST}
-    return Launch(node, library, config, env, codex, probe, scratch)
+    return Launch(node, library, config, env, codex, probe, scratch, allowed)
 
 
 def wrap(ctx, launch: Launch, cmd: List[str]) -> Tuple[List[str], Dict[str, str]]:

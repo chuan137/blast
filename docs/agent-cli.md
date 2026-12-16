@@ -146,6 +146,9 @@ the reviewer), bare `codex-srt` and other models are rejected.
   `node` and Codex signed in with a ChatGPT login. An API key login does not work.
 - It cannot answer comments or continue an earlier session. Those runs fail.
 - A launch that cannot be isolated fails. It never falls back to an unsandboxed run.
+- Automatic and manual retries keep the item's previous SRT model when the
+  project switches to a regular model. Selecting another SRT model changes
+  the model while preserving isolation. New items use the current setting.
 
 The Settings page saves role models, effort and language in
 `$BLAST_HOME/projects/<id>/project.json`. To change global defaults, edit

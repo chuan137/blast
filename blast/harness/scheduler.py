@@ -45,6 +45,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 from ..agents import runner as agent_runner
 from ..agents.runner import LiveRuns, RoleSpec, RunAssignment, log_run
+from ..agents.runtimes import CODEX_SRT_MODEL, is_codex_srt
 from ..agents.prompting import item_work
 from ..agents.runs import HOST, Alive, pid_alive, reconcile_runs, run_is_active, running_keys
 from ..agents.traits import default_role_traits
@@ -138,6 +139,22 @@ def check_batch(result: Any) -> Union[List[Item], Close]:
     if not any(not it.after for it in items):
         raise HandlerError("the batch has no root: at least one item must wait for nothing")
     return items
+
+
+def _item_model(state: Dict[str, Any], item: Item, default: Optional[str]) -> Optional[str]:
+    """Keep isolation across retries, even when project settings change or the server restarts."""
+    model = (state.get("models") or {}).get(item.role) or default
+    if is_codex_srt(model):
+        return model
+    _, previous = run_start(state["entries"], item.key)
+    if previous:
+        if is_codex_srt(previous.get("model")):
+            return previous["model"]
+        # Older failed preparations recorded the isolation policy without the model.
+        # Bare codex-srt fails closed until an explicit isolated model is selected.
+        if (previous.get("sandbox_policy") or {}).get("blast_home", {}).get("mode") == "isolated":
+            return CODEX_SRT_MODEL
+    return model
 
 
 def _same_item(on_board: Optional[Item], item: Item) -> bool:
@@ -922,11 +939,15 @@ class Scheduler:
                 why = self._tree_held(project, task, cwd)
                 if why is not None:
                     return self._defer(project, task, item.key, why)
+            default_model = settings.models.get(item.role)
+            model = _item_model(state, item, default_model)
             # The runner calls this under the board lock when it claims the run, before it
             # creates the child process: the item must still be ready, and pass the
             # deterministic gates, given what runs then (excluding its own reservation).
             def validate_run(t: Dict[str, Any]) -> bool:
                 if t.get("run") == "closed" or not _same_item(items_of(t["entries"]).get(item.key), item):
+                    return False
+                if _item_model(t, item, default_model) != model:
                     return False
                 # The start is the observation cursor. Rebuild stale director prompts
                 # before they could consume results or guide requests they never saw.
@@ -951,7 +972,7 @@ class Scheduler:
             work = item_work(item, state, form_defaults=project_form_defaults(self.home, project),
                              templates=fleet.templates())
             assignment = RunAssignment(task=task, cwd=cwd, work=work, item=item.key,
-                                       model=((state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)), effort=settings.efforts.get(spec.name),
+                                       model=model, effort=settings.efforts.get(spec.name),
                                        fleet_digest=digest, prompt_hash=role_def.prompt_hash,
                                        form_version=role_def.form_version)
             call = self._launch(project, spec, assignment, key, validate_run)

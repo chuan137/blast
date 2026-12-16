@@ -41,6 +41,7 @@ from . import usage as usage_ledger
 from ..extract import interactive
 from ..extract.native import Identity
 from .limits import DEFAULT_MAX_ATTEMPTS
+from .reviewer_mcp import BOARD_OPS as REVIEWER_BOARD_OPS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session, lost_session
 from .runtimes import ClaudeRuntime, EventDecoder, is_codex_srt, runtime_for
 
@@ -95,6 +96,7 @@ class RunContext:
     preview: bool = False  # generate launch artifacts in memory
     # Prompt assembly runs inside the board lock. Reuse its snapshot without reopening the board.
     board_state: Optional[Mapping[str, Any]] = field(default=None, repr=False, compare=False)
+    reviewer_tools: bool = False  # Codex reviewers use scoped tools instead of general shell access
 
 
 @dataclass(frozen=True)
@@ -530,22 +532,27 @@ def _run(
                                   "work": {"kind": work.get("kind")}, "fleet_digest": fleet_digest,
                                   "prompt_hash": role_def.prompt_hash, "form_version": role_def.form_version}
         policy = SandboxPolicy.for_role(role_def, comment=is_comment(work))
-        isolate = is_codex_srt(assignment.model or spec.model)  # the model alone decides
+        ctx.reviewer_tools = rt.name == "codex" and role_def.capabilities == "reviewer" and not policy.general_shell
+        if ctx.reviewer_tools:
+            policy = replace(policy, board_ops=tuple(op for op in REVIEWER_BOARD_OPS if op in policy.board_ops),
+                             memory_ops=())
+        model = assignment.model or spec.model
+        if model:  # Keep the effective model even when isolation setup fails before spawn.
+            fields["model"] = model
+        isolate = is_codex_srt(model)
         if isolate:
             policy = replace(policy, blast_home=ISOLATED)
         fields["sandbox_policy"] = policy.snapshot()
         isolated = None
         if isolate:
-            if (rt.name != "codex" or policy.profile != "reviewer" or policy.workspace_write
+            if (not ctx.reviewer_tools or policy.profile != "reviewer" or policy.workspace_write
                     or not ctx.item or comment or turn):  # these expect a session; isolated runs have none
                 box.update(ctx=ctx, spawn_error=SpawnFailed(
                     f"{rt.name} cannot enforce isolated for this role or continuation"))
                 return fields
             # Scratch and session data expire together. Never resume a trusted session here.
             ctx.resume = False
-            fields.update(resumed=False,
-                          sandbox_policy=replace(policy, board_ops=("context", "refs", "ref", "diff", "report"), memory_ops=(),
-                                                 network_allowlist=()).snapshot())
+            fields.update(resumed=False, sandbox_policy=replace(policy, network_allowlist=()).snapshot())
             if resume:
                 ctx.session_id = fields["session_id"] = str(uuid.uuid4())
             try:
@@ -581,9 +588,6 @@ def _run(
                 fields["work"]["from"] = sources
         if work.get("failed"):
             fields["work"]["failed"] = list(work["failed"])
-        model = assignment.model or spec.model
-        if model:
-            fields["model"] = model
         if cannot_resume is not None:  # fails fast: the turn lands in the thread as a failed run
             box.update(ctx=ctx, spawn_error=SpawnFailed(cannot_resume), subtype="resume_failed")
             return fields

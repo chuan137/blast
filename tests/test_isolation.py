@@ -90,7 +90,7 @@ def unsandboxed_srt(tmp_path, monkeypatch):
     (package / "package.json").write_text('{"type": "module"}')
     (package / "index.js").write_text(
         "export const SandboxManager = { initialize: async () => {},\n"
-        "  wrapWithSandbox: async (command) => `: '(version 1)' /bin/sh -c x\\n${command}` }\n")
+        "  wrapWithSandbox: async () => `skip() { shift; \"$@\"; }; skip '(version 1)' /bin/sh -c true` }\n")
     cli = package / "cli.js"
     cli.write_text("#!/usr/bin/env node\n")
     cli.chmod(0o700)
@@ -145,6 +145,10 @@ def test_launch_builds_its_own_environment_and_records_the_policy(tmp_path, monk
     assert network["httpProxyPort"] == network["socksProxyPort"]
 
     policy = review.started["sandbox_policy"]
+    assert policy["general_shell"] is False
+    assert policy["process_allowlist"] == config["blastExecutables"]
+    assert policy["board_ops"] == ["context", "refs", "ref", "diff", "report"]
+    assert set(config["blastExecutables"]) == {str(Path(sys.executable).resolve()), str(review.bin / "codex")}
     assert policy["scratch"] == str(scratch) and policy["network_allowlist"] == ["blast-auth.test"]
     assert policy["blast_home"] == {"mode": "isolated", "read": [], "write": []}
 
@@ -191,6 +195,22 @@ def test_other_models_stay_trusted_whatever_sandbox_json_says(tmp_path, monkeypa
     assert review.started["sandbox_policy"]["blast_home"] == {"mode": "trusted", "read": ["."], "write": ["."]}
 
 
+def test_regular_codex_reviewer_uses_the_same_restricted_tools(tmp_path, monkeypatch):
+    review = Review(tmp_path, monkeypatch)
+    model = "codex:synthetic-model"
+    review.codex("""
+import sys
+assert 'features.shell_tool=false' in sys.argv and 'features.unified_exec=false' in sys.argv
+assert any(arg.startswith('mcp_servers.blast=') for arg in sys.argv)
+print('{"type":"turn.completed","usage":{}}')
+""")
+    result = review.run(model, codex_exec(model))
+    assert result["ok"], result.get("result")
+    policy = review.started["sandbox_policy"]
+    assert policy["board_ops"] == ["context", "refs", "ref", "diff", "report"]
+    assert not policy["memory_ops"] and not policy["general_shell"]
+
+
 @darwin
 @pytest.mark.parametrize("case, message", [
     ("alias", "explicit model (codex-srt:<model>)"),
@@ -228,6 +248,7 @@ def test_refuses_to_launch(tmp_path, monkeypatch, case, message):
         command = ["codex", "exec", "resume", "-s", "workspace-write"]
     result = review.run(model, command)
     assert result["subtype"] == "spawn_failed" and message in result["result"], result["result"]
+    assert review.started["model"] == model
     assert review.started["pid"] is None and review.started["sandbox_policy"]["blast_home"]["mode"] == "isolated"
 
 
@@ -282,9 +303,14 @@ request = urllib.request.Request(os.environ["BLAST_MODEL_BASE_URL"] + "/response
     headers={{"Authorization": "Bearer " + os.environ["BLAST_MODEL_TOKEN"],
              "Content-Type": "application/json"}})
 assert b"synthetic.last" in urllib.request.urlopen(request, timeout=10).read()
-assert subprocess.run("blast bb refs plan.md", shell=True, capture_output=True,
-                      text=True, check=True).stdout.strip() == "fixture-ref"
+for executable in ("/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/env", "/usr/bin/git"):
+    try:
+        subprocess.run([executable, "-c", "exit 0"], check=False)
+    except PermissionError:
+        continue
+    raise AssertionError("executable allowed: " + executable)
 from blast.cli import main
+assert main(["bb", "refs", "plan.md"]) == 0
 from blast.harness.hooks import hook_stop
 assert hook_stop("reviewer", io.StringIO("{{}}"))
 assert main(["bb", "report", "--summary", "Reviewed", "--field", "verdict=pass"]) == 0
@@ -302,7 +328,7 @@ print('{{"type":"turn.completed","usage":{{}}}}')
 
 
 class Turns:
-    """A scripted model: one shell tool call per request, then a final message."""
+    """A scripted model: one tool call per request, then a final message."""
 
     def __init__(self, provider, commands):  # noqa: F811
         self.provider, self.commands = provider, commands
@@ -310,8 +336,11 @@ class Turns:
     def __iter__(self):
         step = len(self.provider.seen) - 1
         if step < len(self.commands):
-            item = {"type": "function_call", "id": f"f{step}", "call_id": f"c{step}", "name": "exec_command",
-                    "arguments": json.dumps({"cmd": self.commands[step]})}
+            name, args = self.commands[step]
+            item = {"type": "function_call", "id": f"f{step}", "call_id": f"c{step}", "name": name,
+                    "arguments": json.dumps(args)}
+            if name != "exec_command":
+                item["namespace"] = "mcp__blast"
         else:
             item = {"type": "message", "id": "m1", "role": "assistant",
                     "content": [{"type": "output_text", "text": "done"}]}
@@ -334,9 +363,10 @@ def test_srt_codex_chooses_tools_and_reports(tmp_path, monkeypatch, provider, ca
     monkeypatch.setenv("PATH", str(real_codex.parent) + os.pathsep + os.environ["PATH"])
     (review.bin / "codex").unlink()
     provider.events = Turns(provider, [
-        "blast bb refs plan.md",
-        f"cat {review.auth}",
-        "blast bb report --summary Reviewed --field verdict=pass",
+        ("exec_command", {"cmd": "echo SHELL_RAN"}),
+        ("board", {"args": ["refs", "plan.md"]}),
+        ("read", {"path": str(review.auth)}),
+        ("board", {"args": ["report", "--summary", "Reviewed", "--field", "verdict=pass"]}),
     ])
 
     def command(ctx):
@@ -348,8 +378,9 @@ def test_srt_codex_chooses_tools_and_reports(tmp_path, monkeypatch, provider, ca
     result = agent_runner.run(review.home, TEST_PROJECT, assignment, spec)
     assert result["ok"] and result["result"] == "done", result
     bodies = [body.decode() for _, _, body in provider.seen]
-    assert "fixture-ref" in bodies[1]
-    assert "Operation not permitted" in bodies[2] and "host-token-1" not in bodies[2]
+    assert "unsupported call: exec_command" in bodies[1]
+    assert "fixture-ref" in bodies[2]
+    assert "outside repository" in bodies[3] and "host-token-1" not in bodies[3]
     entries = review.entries
     assert [e["action"] for e in entries if e["action"] in ("REPORT", "BLOCKED")] == ["REPORT"]
     captured = LocalBus(review.home).read("extract")[0]
@@ -377,7 +408,8 @@ def test_reviewed_briefs_in_isolated_first_prompt(tmp_path, monkeypatch, provide
         engine.add_items(tid, [Item(PLANNER, "Plan", "planner")], roles=ROLES, from_handler=True)
         _submit(engine, tid, _gate(seq({**step("A"), "output_form": _ROUTE, "input_prompt": spec_a},
                                       {"type": "branch", "from": "A", "on": {
-                                          "proceed": {**step("B"), "input_prompt": spec_b}, "stop": step("Unused")}})))
+                                          "proceed": {**step("B"), "input_prompt": spec_b},
+                                          "stop": {**step("Unused"), "input_prompt": "Skip this branch.\n\nUnused brief"}}})))
         engine.report_item(tid, "A", "Proceed.", roles=ROLES, author="agent", form={"route": "proceed"})
         key = "g/review"
     else:
@@ -393,8 +425,10 @@ import sys
 from blast.cli import main
 assert main(["bb", "show", "t1"]) != 0
 prompt = sys.argv[-1]
-assert {spec_a!r} in prompt and {spec_b!r} in prompt
-assert "Preserve ordering." in prompt and "Unused brief" not in prompt
+# The task index lists dropped card titles, but must never include their full briefs.
+briefs = prompt.split("<reviewed_briefs>")[1].split("</reviewed_briefs>")[0]
+assert {spec_a!r} in briefs and {spec_b!r} in briefs
+assert "Preserve ordering." in briefs and "Unused brief" not in prompt
 assert main(["bb", "report", "--summary", "Reviewed", "--field", "verdict=pass",
              "--field", "findings=OK"]) == 0
 print('{{"type":"turn.completed","usage":{{}}}}')
