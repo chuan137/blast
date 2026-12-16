@@ -97,8 +97,19 @@ def test_join_after_review_gate_waits_for_the_gate_not_the_work():
     assert by_key(c)["C"].after == ()
 
 
+@pytest.mark.parametrize("approve", ["none", "writes"])
+def test_test_files_follow_only_downstream_writers_in_a_review(approve):
+    from blast.core.fleet import builtin_coding_fleet
+    fleet = builtin_coding_fleet()
+    flow = review(seq(par(seq(step("red", "tester"), step("core", "implementer")),
+                          step("other", "implementer")), step("verify", "implementer")))
+    compiled = comp(flow, roles=fleet.role_traits(), templates=fleet.templates(), approve=approve)
+    assert {k: b["frozen_by"] for k, b in compiled.bindings.items() if "frozen_by" in b} == {
+        "core": ["red"], "verify": ["red"]}
+
+
 @pytest.mark.parametrize('legacy', [False, True])
-def test_default_review_is_turned_off_but_tdd_stays(legacy, legacy_coding_fleet):
+def test_flow_preserves_tdd_fields_only_on_legacy_snapshots(legacy, legacy_coding_fleet):
     from blast.core.fleet import builtin_coding_fleet
     from blast.core.items import report_schema
     fleet = legacy_coding_fleet if legacy else builtin_coding_fleet()
@@ -109,13 +120,11 @@ def test_default_review_is_turned_off_but_tdd_stays(legacy, legacy_coding_fleet)
     if legacy:
         assert fields["review"].value == {"role": None}
     else:
-        assert "review" not in fields
+        assert "review" not in fields and "tdd" not in fields
+        return
     tdd = compile_flow(step("A", role="implementer", input_form={"values": {"tdd": "role:tester"}}), **kw).items[0]
     fields = {f.name: f for f in report_schema(tdd, templates)}
-    if legacy:
-        assert fields["review"].value == {"role": None}
-    else:
-        assert "review" not in fields
+    assert fields["review"].value == {"role": None}
     assert fields["tdd"].value == "tester"
 
 

@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from .common import legacy_item_prompt, validate_title
 from .forms import ROLE, FormSpec, default_template_for
 from .items import (DEFAULT_LIMITS, HUMAN_ROLE, Item, ItemLimits, ItemRejected, bind_form, item_schema,
-                    next_targets, validate_add, _spec)
+                    next_targets, validate_add, _descendants, _flow_edges, _spec)
 
 DONE = "done"
 FLOW_VERSION = 1
@@ -117,6 +117,16 @@ class _Compiler:
                                                    templates=templates, form_defaults=form_defaults)}
         final = tuple(accepted.get(i.key) or bind_form(i, templates, form_defaults) for i in items)
         gates = {k: {n: v for n, v in g.items() if n != "card"} for k, g in self.gates.items()}
+        # Persist the relationship for prompts, freeze checks and guide-driven retests.
+        # A plain sequence can have no parent and only a next edge.
+        edges = _flow_edges(self.d, self.bindings)
+        for source in final:
+            if not getattr(roles.get(source.role), "freeze_diff", False):
+                continue
+            for key in sorted(_descendants(edges, source.key)):
+                target = roles.get(self.d[key]["role"])
+                if getattr(target, "writes", False) and not getattr(target, "freeze_diff", False):
+                    self.bindings.setdefault(key, {}).setdefault("frozen_by", []).append(source.key)
         roots = tuple(i.key for i in final if not i.staged and i.role is not None)
         return CompiledFlow(self.flow_id, roots, final, self.bindings, gates)
 

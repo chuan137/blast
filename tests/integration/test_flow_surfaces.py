@@ -14,7 +14,7 @@ from blast.dashboard import replay_blackboard
 from blast.harness.scheduler import Scheduler
 from fakes import TEST_PROJECT
 from tests.test_dashboard import call
-from tests.test_flow_review import _flow_task, _gate, _submit, _verdict, _add_planner, step, seq, ROLES
+from tests.test_flow_review import PLANNER, _flow_task, _gate, _submit, _verdict, _add_planner, step, seq, ROLES
 from tests.test_flow_review_regress import _write_ref, _patch
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("reuse_coding_fleet")]
@@ -97,3 +97,19 @@ def test_flow_surfaces(engine, tmp_path, case, capsys, start_server):
         code, data = call(server, "GET", f"/api/diff?project={TEST_PROJECT}&task={tid}&item={source}")
         assert code == 200
         assert {file["path"] for file in data["files"]} == ({"A.py", "B.py"} if case == "group" else {root + ".py"})
+
+
+def test_tdd_group_shows_running_tester_first_and_counts_all_steps(engine, tmp_path):
+    """Run the same projection as the dashboard with a real, in-flight TDD sequence."""
+    script = Path(__file__).parent / "js" / "tdd_group.mjs"
+    if not shutil.which("node") or not (script.parent / "node_modules/jsdom").exists():
+        pytest.skip("install node and jsdom in tests/integration/js")
+    tid = _flow_task(engine)
+    roles = engine.fleet().role_traits()
+    work = seq(step("red", "tester"), *(step(k, "implementer") for k in ("core", "wire", "verify")))
+    engine.report_item(tid, PLANNER, "Plan", roles=roles, flow=_gate(work, title="Test first"))
+    engine.start_run(tid, "tester", lambda *_: {"pid": os.getpid()}, timeout=60, item="red")
+    task = next(t for t in replay_blackboard(load_project(tmp_path, TEST_PROJECT))["tasks"] if t["id"] == tid)
+    env = dict(os.environ, STATIC=str(Path(__file__).resolve().parents[2] / "blast/static"))
+    subprocess.run(["node", "--import", "./register.mjs", script.name], cwd=script.parent, env=env,
+                   input=json.dumps(task), text=True, check=True)

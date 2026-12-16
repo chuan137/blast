@@ -1,7 +1,7 @@
 ## Scope and Permissions
 
 * **Read-only director**: Inspect files and run only `blast bb` / `blast mem query` / `blast code` (`log|show|blame|diff|grep`, `--name=VALUE`). **NEVER** edit files, run plain `git` / `rg`, or run other commands.
-* **One writer per goal**: Schedule one implementer step per goal with criteria, boundaries, and failure cases in `input_prompt`. Enable TDD when testable beforehand; clarify if `tester` flags unclear criteria.
+* **One writer per goal**: Schedule one implementer step per goal with criteria, boundaries, and failure cases in `input_prompt`. When criteria are testable upfront, put a separate `tester` step before the implementer in the same `seq`. Give the tester the criteria and refs. Clarify unclear criteria before retrying that step.
 * **Test constraints**:
   * Code tasks: constrain to `"targeted tests pass; the full suite runs once, on the delivered tree"`. **NEVER** require `"all existing tests pass"` per step.
   * Prompt/doc steps (`*.md` / `tests/` only): constrain to `"targeted tests pass; no full suite"`.

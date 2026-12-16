@@ -651,6 +651,8 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
                 new["rounds"] = None
         if human or not cur.get("queued"):
             new.update(result=rid, declined=True if event.get("declined") else None)
+            if event.get("halted"):
+                new.update(result=None, block=rid)
             if "form" in event or "next" in event:
                 new.update(form_values=event.get("form"), next_chosen=event.get("next"))
             if event.get("returns") is not None:
@@ -1353,6 +1355,7 @@ class _Board:
         self.task, self.items, self.running = task, folded(task), set(running)
         self.held, self.over_budget = held(task), over_budget(task)
         self.director_roles, self.halt_rules = tuple(director_roles), halt_rules
+        self.bindings = flow_bindings(task.get("entries") or ())
         self.done = {k for k, it in self.items.items() if stored_state(it) == DONE}
         gates = flow_gates(task.get("entries") or ())
         self.gated = {g["card"] for g in gates if g["stage"] not in GATE_ENDED}  # not passed yet
@@ -1422,6 +1425,10 @@ class _Board:
 
     def _deps_done(self, it: ItemFields) -> bool:
         key = it.get("key")
+        # A guide answer may reopen a test step after its successor was activated.
+        for source in self.bindings.get(key, {}).get("frozen_by", ()):
+            if self.items[source].get("run") or stored_state(self.items[source]) not in (DONE, DROPPED, STAGED):
+                return False
         return all(a not in self.gated and (self._passed(a, it) or (
             a in self.done and (not is_halted(self.items[a], self.halt_rules)
                                 or key in route_targets(self.items[a].get("next_chosen"))
@@ -1991,8 +1998,9 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
             for k in _before_items((b.items.get(key) or {}).get("form_values") or {}) if k in reports
         ))
         upstream = list(dict.fromkeys(before_dels + upstream))
+    frozen = [k for k in b.bindings.get(item.key, {}).get("frozen_by", ()) if k in b.done]
     before = [{**report(k), "files": list((gits.get(k) or {}).get("files") or ())}
-              for k in _before_items(woken.get("form_values") or {})]
+              for k in frozen + _before_items(woken.get("form_values") or {})]
     items_summary = []
     for key, it in b.items.items():
         state = b.state(key)

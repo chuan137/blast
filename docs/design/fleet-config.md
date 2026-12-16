@@ -63,8 +63,7 @@ fields:
       when: has_diff
 ```
 
-Here TDD is off by default. Both `--field tdd=tester` and `--field tdd=role:tester`
-enable it. Keep field descriptions focused on what the delegate provides.
+This example applies to custom fleets and older snapshots. The bundled coding fleet schedules a `tester` step in the [flow](declarative-flows.md#测试先行). Keep field descriptions focused on what the delegate provides.
 Use report refs for delivery links such as `pr:128` and `commit:abc1234`.
 The harness records diffs automatically.
 

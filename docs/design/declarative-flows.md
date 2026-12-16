@@ -39,7 +39,7 @@ Planner ──(blast bb report --flow JSON|FILE|-)──▶ board.jsonl: FLOW �
 
 | 原语 (`type`) | 必填字段 | 可选字段 | 编译后的 `Item` 投影与键值规则 |
 |---|---|---|---|
-| `step` | `key`, `role`, `input_prompt` | `model`, `input_form`, `output_form`, `refs`, `template`, `template_diff`, `max_attempts`, `group`, `goal`, `constraints` | 生成单个可执行工作项；Flow 显式控制评审。绑定表单时仅对声明了默认后置 review 的角色抑制该默认值，拒绝同时指定隐式 review。保留前置 tdd。 |
+| `step` | `key`, `role`, `input_prompt` | `model`, `input_form`, `output_form`, `refs`, `template`, `template_diff`, `max_attempts`, `group`, `goal`, `constraints` | 生成单个可执行工作项；Flow 显式控制评审。绑定表单时仅对声明了默认后置 review 的角色抑制该默认值，拒绝同时指定隐式 review。测试先行时，在同一序列中先声明 `tester`，再声明 `implementer`。 |
 | `seq` | `steps`（非空） | `key` | 首节点继承入口，各后继等待前一子流程成功，末节点提供出口。 |
 | `par` | `branches`（非空） | `key` | 所有分支继承同一入口，全部成功才释放出口。 |
 | `review` | `work` | `key`, `title`（仅多步，由 Planner 用用户的语言概括共同目标，单行最多 120 字符）, `reviewer`, `max_rounds`（默认 2）, `on_fail`（默认 `route_or_last`） | 入口交给 work，出口由 gate 持有。reviewer 默认角色为 reviewer，可指定 model、max_attempts、input_prompt、refs。 |
@@ -155,11 +155,23 @@ UI 与 API 接触点：[dashboard.py:420](../../blast/dashboard.py#L420) 继续�
 
 | 目标位置 | 清理内容 | 时机 | 历史兼容性 |
 |---|---|---|---|
-| [implementer/role.yaml](../../blast/fleets/coding/roles/implementer/role.yaml) | 移除默认 `review` 后置 `role` 字段（`tdd` 前置字段暂保留） | Phase 4 同步切换 | 已启动旧任务快照仍按当时 `fleet.json` 跑完 |
+| [implementer/role.yaml](../../blast/fleets/coding/roles/implementer/role.yaml) | 移除 `review` 后置字段和 `tdd` 前置字段 | Phase 4 同步切换 | 已启动旧任务快照仍按当时 `fleet.json` 跑完 |
 | [blast/core/delegation.py](../../blast/core/delegation.py) & [blackboard.py](../../blast/core/blackboard.py) | 仅删除已无调用者的过渡代码。旧快照和自定义 fleet 仍可首次创建及结算后置委派 | Phase 5 按兼容测试决定 | `items.py` / `thread.js` 保留历史 `DELEGATE` 记录的只读折叠与渲染 |
 | [planner/prompt.md](../../blast/fleets/coding/roles/planner/prompt.md) & [plan-dag/SKILL.md](../../blast/fleets/coding/roles/planner/skills/plan-dag/SKILL.md) | 删去“为做一次尾审而套 `role: null` 容器”及手工 `staged`/`next` 样板说明，改以 `--flow` 为默认规划接口 | Phase 4 | 人工 `blast bb add` 与 `--items` 低层接口继续可用 |
+
+### 测试先行
+
+Planner 在 `review.work` 的 `seq.steps` 中显式安排测试和实现。测试步骤与实现步骤共用评审，分别计入分支进度。每个步骤都有自己的验收标准和引用。
+
+```json
+{"type":"review","key":"cap","title":"限制调用次数","work":{"type":"seq","steps":[
+  {"type":"step","key":"red","role":"tester","input_prompt":"验证前十次调用成功，第十一次抛出异常。确认测试因缺少限制而失败。"},
+  {"type":"step","key":"limit","role":"implementer","input_prompt":"限制前十次调用成功，第十一次抛出异常。运行上游测试。"}
+]}}
+```
+
+编译器在下游写入步骤的 `bindings.frozen_by` 中记录测试步骤的键。执行者收到测试报告和冻结文件清单，修改冻结文件会导致报告被拒绝。Tester 报告 `criteria=unclear` 时，该步骤阻塞，Planner 澄清标准后用 `--retry red` 重试。实现者提出指导请求后，Planner 可以通过 `--answer GUIDE --retest red` 单独重开测试步骤。测试更新完毕后，实现者继续执行。旧快照仍按原表单解析委派字段。
 
 ### 非目标（Non-Goals）
 
 * **不改动遗留 Python Flow API**：[blast/harness/flowspec.py](../../blast/harness/flowspec.py) 与 `blast/flows/`（由 `task["flow"]` 指定的 Python 运行期注册流程）不在本设计范围内，保持现状不变。
-* **暂不迁移前置 `tdd`（`phase: before`）**：`tdd` 仍通过现有 `delegation.py` 前置机制运行，待 Flow 评审闭环稳定后再评估是否纳入同一节点模型。

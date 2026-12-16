@@ -99,8 +99,9 @@ def test_commit_before_review_then_another_after_rework(checkout, legacy_coding_
 
 def test_tester_and_implementer_get_separate_commits(checkout):
     e, root, wt = checkout
-    add(e, tdd="tester")
-    run = start(e, wt, "impl/tdd", "tester")
+    from tests.test_tester import plan
+    plan(e)
+    run = start(e, wt, "red", "tester")
     (wt / "test.py").write_text("assert False")
     report(e, run, {"tests": "red", "red_reason": "not implemented", "criteria": "clear"})
     finish(e, run)

@@ -4,7 +4,7 @@
 
 代码依据：[blast/core/delegation.py](../../blast/core/delegation.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/fleets/coding/roles/tester/role.yaml](../../blast/fleets/coding/roles/tester/role.yaml)。
 
-本文按代码现状记录 t112 的 A–D 四部分。与 spec（`refs/t112/plan.md`）不一致处以代码为准，见末尾“与 spec 的差异”。
+新任务使用 [显式测试步骤](declarative-flows.md#测试先行)。本文记录 t112 时期的实现，适用于仍使用 `tdd` 字段的历史快照。与 spec（`refs/t112/plan.md`）不一致处以代码为准，见末尾“与 spec 的差异”。
 
 ## 总览
 

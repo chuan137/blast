@@ -28,10 +28,12 @@ def legacy_coding_fleet(bundled_coding_fleet):
 
     fleet = bundled_coding_fleet
     impl = fleet.roles["implementer"]
+    tdd = Field.from_dict({"name": "tdd", "fill": "input", "options": ["role:tester"],
+                           "on_halt": "stop"}, schema_version=2)
     review = Field.from_dict({"name": "review", "default": "role:reviewer", "when": "has_diff",
                               "max_rounds": 2, "on_halt": {"redesign": "stop", "default": "resume"}},
                              schema_version=2)
-    roles = {**fleet.roles, "implementer": replace(impl, form_fields=(*impl.form_fields, review))}
+    roles = {**fleet.roles, "implementer": replace(impl, form_version=2, form_fields=(*impl.form_fields, tdd, review))}
     return replace(fleet, roles=roles)
 
 

@@ -400,8 +400,8 @@ def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[s
 
 
 def frozen_lines(before: Any) -> List[str]:
-    """The files the ``phase: before`` delegates (the tester) changed, which the item must not change."""
-    out = ["Delegates that ran before your first turn (their files are frozen: you may not change them):"]
+    """Files protected by an upstream step or before delegate."""
+    out = ["Upstream tests are frozen. Do not change these files:"]
     for b in thaw(before) or []:
         files = b.get("files") or []
         out.append(f"- `{b.get('item')}` files: {', '.join(files) if files else '(none)'}")
@@ -534,9 +534,11 @@ def worker_prompt(ctx: RunContext) -> str:
     yielded = thaw(work.get("yielded"))
     handoff = (handoff_lines(work.get("handoff"), work.get("delegated"))
                if work.get("handoff") is not None else None)
+    frozen = _untrusted(("frozen_files", frozen_lines(work["before"]) if work.get("before") else []))
     if ctx.resume:
         cont = _continuation_blocks(ctx, work, handoff=handoff)
         if cont:  # what it waits for stays listed, with or without an increment: the full diffs are the fallback
+            cont += frozen
             found = any(failed(v) for v in (thaw(work.get("handoff")) or {}).values())
             listed = (material_blocks(ctx, work) if work.get("after") or ctx.increment or found or work.get("transfer")
                       else _context_blocks(ctx, work))
@@ -549,7 +551,7 @@ def worker_prompt(ctx: RunContext) -> str:
     if not work.get("delegated"):
         _returned(ctx, work.get("handoff"))
     _returned(ctx, yielded)
-    blocks = inputs + _untrusted(("frozen_files", frozen_lines(work.get("before")) if work.get("before") else []))
+    blocks = inputs + frozen
     task = work.get("task") or ctx.board_state or {}
     if not ctx.resume:
         title = task.get("title")

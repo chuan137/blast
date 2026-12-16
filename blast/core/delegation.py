@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from . import gittree
 from .common import AGENT_STARTED
 from .forms import ROLE, Field
-from .items import (BLOCKED_STATE, DONE, DROPPED, OPEN, RUNNING, is_comment_run, is_planned_item, stored_state)
+from .items import (BLOCKED_STATE, DONE, DROPPED, OPEN, RUNNING, flow_bindings, is_comment_run, is_planned_item, stored_state)
 from .runs import item_gits
 
 Items = Mapping[str, Mapping[str, Any]]
@@ -193,12 +193,13 @@ def frozen_for(items: Items, entries: Sequence[Mapping[str, Any]], key: str,
                traits: Mapping[str, Any]) -> List[Tuple[str, str, List[str]]]:
     """``(freeze item, its final tree, frozen paths)`` for every ``freeze_diff`` item (role trait) that
     is done and froze what its diff changed (``git.files[].path`` of its latest finished run) for item ``key``:
-    the item it serves (``by``) and the other writing items of its container (``container_of``;
-    the scope the delegate lives in). A freeze item itself is never frozen by another one."""
+    downstream Flow writers or, for field delegates, the served item and writers of its container.
+    A freeze item itself is never frozen by another one."""
     me = items.get(key) or {}
     t = traits.get(me.get("role") or "")
     if t is None or not getattr(t, "writes", False) or getattr(t, "freeze_diff", False):
         return []
+    upstream = flow_bindings(entries).get(key, {}).get("frozen_by", ())
     gits = item_gits(entries)
     out: List[Tuple[str, str, List[str]]] = []
     for fk, it in items.items():
@@ -206,14 +207,15 @@ def frozen_for(items: Items, entries: Sequence[Mapping[str, Any]], key: str,
         if fk == key or ft is None or not getattr(ft, "freeze_diff", False) or stored_state(it) != DONE:
             continue
         g = gits.get(fk) or {}
-        paths = [f["path"] for f in g.get("files") or () if isinstance(f, Mapping) and f.get("path")]
+        paths = [f.get("path") if isinstance(f, Mapping) else f for f in g.get("files") or ()]
+        paths = [path for path in paths if isinstance(path, str) and path]
         tree = g.get("tree")
         if not paths or not tree:
             continue
         served = it.get("by") or (it.get("delegated_for") or {}).get("item")
         scope = it.get("parent")
         same_scope = bool(scope) and not (items.get(scope) or {}).get("role") and me.get("parent") == scope
-        if key == served or same_scope:
+        if fk in upstream or (not it.get("flow_id") and (key == served or same_scope)):
             out.append((fk, tree, paths))
     return out
 

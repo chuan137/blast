@@ -1,5 +1,4 @@
-"""The tester (t112 part C2): an implementer's ``tdd`` role field (phase: before, on_halt: stop) delegates
-``<scope>/tdd`` before its first run; the tester's tests must be red; unclear criteria stop the branch."""
+"""Planner-declared test steps freeze their red tests before implementation."""
 import json
 import subprocess
 
@@ -42,13 +41,12 @@ def fit(e, key):
     return fold(t(e)["entries"] + t(e)["patches"])[key]
 
 
-def add(e, *items):
-    e.add_items("t1", list(items), roles=ROLES)
-
-
-def impl(key="impl", **kw):
-    return Item(key=key, title=f"do {key}", role="implementer", goal="cap at 10",
-                constraints=("11th call raises",), **kw)
+def plan(e):
+    from tests.test_flow_review import seq, step
+    e.add_items("t1", [Item("plan", "Plan", "planner")], roles=ROLES, from_handler=True)
+    e.report_item("t1", "plan", "Plan", roles=ROLES, flow=seq(
+        {**step("red", "tester"), "input_prompt": "Cap at 10. The 11th call raises."},
+        step("impl", "implementer")))
 
 
 def ready_keys(e):
@@ -56,8 +54,8 @@ def ready_keys(e):
 
 
 def run_tester(e, repo, exit_code, form, write_test=True):
-    """The tester's run of ``impl/tdd``: it adds a test file, has a tests ref of ``exit_code``, reports."""
-    key = "impl/tdd"
+    """The tester's run of ``red``: it adds a test file, has a tests ref of ``exit_code``, reports."""
+    key = "red"
     base = gittree.tree(str(repo))
     run = e.start_run("t1", "tester", lambda *_: {"session_id": "s-t", "work": {"kind": "item"},
                                                   **({"base_tree": base} if base else {})},
@@ -77,18 +75,18 @@ def run_tester(e, repo, exit_code, form, write_test=True):
 
 
 def test_implementer_waits_for_its_tester_and_starts_after_it_passes(engine, repo):
-    add(engine, impl(form={"tdd": "tester"}, next="done"))
-    helper = items_of(t(engine)["entries"])["impl/tdd"]
-    assert (helper.role, helper.parent) == ("tester", "impl")
-    assert item_state(t(engine), "impl") == "waiting" and fit(engine, "impl")["turns"] == 0
-    assert ready_keys(engine) == ["impl/tdd"]
+    plan(engine)
+    helper = items_of(t(engine)["entries"])["red"]
+    assert (helper.role, helper.parent) == ("tester", None)
+    assert item_state(t(engine), "impl") == "staged" and fit(engine, "impl")["turns"] == 0
+    assert ready_keys(engine) == ["red"]
     assert [a for a in item_work(helper, t(engine))["after"]] == []
-    assert helper.input_prompt == "do impl\n\ncap at 10\n\n- 11th call raises"
+    assert helper.input_prompt == "Cap at 10. The 11th call raises."
     rid = run_tester(engine, repo, 1, {})
     assert ready_keys(engine) == ["impl"]
     work = item_work(items_of(t(engine)["entries"])["impl"], t(engine))
     (before,) = work["before"]
-    assert before["item"] == "impl/tdd" and before["report"] == rid and before["files"] == ["test_cap.py"]
+    assert before["item"] == "red" and before["report"] == rid and before["files"] == ["test_cap.py"]
     text = "\n".join(frozen_lines(work["before"]))
     assert "frozen" in text and "test_cap.py" in text
 
@@ -98,7 +96,7 @@ def test_the_first_prompt_of_the_implementer_carries_the_testers_report(engine, 
     from blast.agents.prompting import worker_prompt
     from blast.agents.runner import RoleSpec, RunAssignment
     from fakes import TEST_PROJECT
-    add(engine, impl(form={"tdd": "tester"}, next="done"))
+    plan(engine)
     run_tester(engine, repo, 1, {})
     seen = []
 
@@ -111,39 +109,38 @@ def test_the_first_prompt_of_the_implementer_carries_the_testers_report(engine, 
                            RoleSpec(name="implementer", author="claude-implementer", command=command, timeout=60),
                            popen=lambda *a, **kw: subprocess.Popen(["echo", "{}"], **kw))
     assert out["outcome"] == "ok" and "<frozen_files>" in seen[0] and "test_cap.py" in seen[0]
-    assert "`impl/tdd` REPORT" in seen[0] and "`blast bb ref refs/t1/impl+tdd.report.md`" in seen[0]
+    assert "`red` REPORT" in seen[0] and "`blast bb ref refs/t1/red.report.md`" in seen[0]
     assert "tests written" in seen[0] and "cap is missing" not in seen[0]
     from blast import BlastEngine
-    report = BlastEngine(str(tmp_path / "home"), project=TEST_PROJECT).refs_dir("t1") / "impl+tdd.report.md"
+    report = BlastEngine(str(tmp_path / "home"), project=TEST_PROJECT).refs_dir("t1") / "red.report.md"
     assert "cap is missing" in report.read_text()
 
 
 def test_unclear_criteria_stop_the_branch_and_wake_the_planner_once(engine, repo):
-    add(engine, impl(form={"tdd": "tester"}, next="done"),
-        impl("other", form={"tdd": "tester"}, next="done"))
+    plan(engine)
+    engine.add_items("t1", [Item("other", "Other", "implementer")], roles=ROLES)
     run_tester(engine, repo, 1, {"criteria": "unclear"}, write_test=False)
-    assert item_state(t(engine), "impl") == "blocked" and fit(engine, "impl")["turns"] == 0
+    assert item_state(t(engine), "red") == "blocked" and fit(engine, "impl")["turns"] == 0
     assert "impl" not in ready_keys(engine)
     stop = on_route_stop(t(engine))
-    assert stop is not None and stop.why["stops"] == [{"key": "impl", "kind": "blocked"}]
+    assert stop is not None and stop.why["stops"] == [{"key": "red", "kind": "blocked"}]
     assert engine.wake_director("t1", "planner", stop.why) is not None
     assert engine.wake_director("t1", "planner", stop.why) is None
 
 
-@pytest.mark.parametrize("form", [None, {"tdd": None}])
-def test_an_implementer_starts_without_a_tester_unless_enabled(engine, form):
-    add(engine, impl(form=form, next="done"))
-    assert "impl/tdd" not in items_of(t(engine)["entries"])
+def test_an_implementer_starts_without_a_tester_unless_enabled(engine):
+    engine.add_items("t1", [Item("impl", "Implement", "implementer", next="done")], roles=ROLES)
+    assert "red" not in items_of(t(engine)["entries"])
     assert item_state(t(engine), "impl") == "ready" and ready_keys(engine) == ["impl"]
 
 
 def test_a_report_whose_tests_all_pass_is_refused_unless_the_criteria_are_unclear(engine, repo):
-    add(engine, impl(form={"tdd": "tester"}, next="done"))
+    plan(engine)
     with pytest.raises(ItemRejected, match="nothing is red"):
         run_tester(engine, repo, 0, {})
-    assert item_state(t(engine), "impl") == "waiting"
+    assert item_state(t(engine), "impl") == "staged"
     run_tester(engine, repo, 0, {"criteria": "unclear"}, write_test=False)
-    assert item_state(t(engine), "impl") == "blocked"
+    assert item_state(t(engine), "red") == "blocked"
 
 
 @pytest.mark.parametrize("form, expected", [({}, "reviewer"), ({"review": None}, None)])
