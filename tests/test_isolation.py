@@ -713,3 +713,54 @@ def test_srt_explorer_shell_matches_the_probe_table(tmp_path, monkeypatch, provi
     assert review.started["sandbox_policy"]["general_shell"] is True
     assert not review.scratch[0].exists()
     assert sum(e["action"] == "REPORT" for e in review.entries) == 1
+
+
+@needs_srt
+@needs_codex
+def test_srt_explorer_asks_a_person_and_the_probe_table_holds(tmp_path, monkeypatch, provider):  # noqa: F811
+    """A real Codex explorer on real SRT asks a person through the board gateway and never reports.
+    The run ends after the ask; the board holds one YIELD and one human child and no REPORT. The
+    other board verbs it tries (another task, another item, yield, show, ls) are refused and write
+    nothing, and the probe table's shell rows keep their results."""
+    review = Review(tmp_path, monkeypatch, role="explorer")
+    pilot(review)
+    real(review, monkeypatch, provider)
+    real_codex(review, monkeypatch)
+    subprocess.run(["git", "init", "-q", str(review.repo)], check=True)
+    (review.repo / "tracked.txt").write_text("x\n")
+    names = {"repo": review.repo, "name": tmp_path.name, "home": review.home, "login": review.auth,
+             "user_home": Path.home(), "python": sys.executable}
+    rows = []
+    for i, (template, ok, target) in enumerate(PROBE_TABLE):
+        marker = f"OK{4200 + i}"
+        cmd = template.format(**names) + f" && echo OK$(({4200 + i}))"
+        path = Path(target.format(**names)) if target else None
+        rows.append((cmd, marker, ok, path))
+    question = {"id": "port", "text": "Which port should the probe use?",
+                "background": "config.py:4 hardcodes 8080", "options": ["8080", "9090"], "recommended": "8080"}
+    refused = [("board", {"args": ["ask", "Other task?", "--task", "t99", "--questions", "-"],
+                          "stdin": json.dumps([question])}),
+               ("board", {"args": ["ask", "Other item?", "--item", "other"]}),
+               ("board", {"args": ["yield", "--items", json.dumps([{"key": "x", "role": "explorer"}])]}),
+               ("board", {"args": ["show", "t1"]}),
+               ("board", {"args": ["ls"]})]
+    provider.events = Turns(provider, [("exec_command", {"cmd": cmd}) for cmd, *_ in rows] + [
+        ("board", {"args": ["ask", "Which port?", "--questions", "-"], "stdin": json.dumps([question])}),
+        *refused])
+    result = review.run(EXPLORER_MODEL, codex_exec(EXPLORER_MODEL))
+    assert result["ok"], result.get("result")
+    bodies = "".join(body.decode() for _, _, body in provider.seen)
+    for cmd, marker, ok, path in rows:
+        assert (marker in bodies) == ok, cmd
+        if path is not None:
+            assert path.exists() == ok, cmd
+            path.unlink(missing_ok=True)
+    assert "asked a person" in bodies
+    entries = review.entries
+    yields = [e for e in entries if e["action"] == "YIELD"]
+    humans = [e for e in entries if e["action"] == "ITEM" and e.get("role") == "human"]
+    assert len(yields) == 1 and len(humans) == 1, [e["action"] for e in entries]
+    assert humans[0]["parent"] == "work" and humans[0]["next"] == "done" and humans[0]["task"] == TID
+    assert not [e for e in entries if e["action"] == "REPORT"]
+    assert "ask" in review.started["sandbox_policy"]["board_ops"]
+    assert not {"yield", "show", "ls"} & set(review.started["sandbox_policy"]["board_ops"])

@@ -308,3 +308,40 @@ def test_an_unreadable_claude_rule_fails_the_start(tmp_path, monkeypatch):
     out = agent_runner.run(tmp_path, TEST_PROJECT, agent_runner.RunAssignment(
         "t1", str(tmp_path), {"kind": "item"}, item="a"), spec)
     assert out["subtype"] == "spawn_failed" and "cannot tell which" in out["result"], out
+
+
+# -- the gateway verbs: an isolated Codex explorer may ask a person, nothing else new ----------------
+
+EXPLORER = builtin_coding_fleet().roles["explorer"]
+
+
+def _gateway_ops():
+    from blast.core import sandbox
+    gateway_ops = getattr(sandbox, "GATEWAY_BOARD_OPS", None)  # missing until the gateway serves ask
+    assert gateway_ops is not None, "sandbox.GATEWAY_BOARD_OPS is missing"
+    return gateway_ops
+
+
+def test_gateway_board_ops_are_the_reviewer_verbs_plus_ask():
+    from blast.core import sandbox
+    assert set(_gateway_ops()) == set(sandbox.TOOL_BOARD_OPS) | {"ask"}
+    assert "ask" not in sandbox.TOOL_BOARD_OPS  # the reviewer's own verbs stay as they were
+    assert not {"yield", "show", "ls"} & set(_gateway_ops())
+
+
+def test_isolated_codex_explorer_gets_ask_and_no_yield_show_or_ls():
+    policy = effective(EXPLORER, runtime="codex", isolated=True)
+    assert "ask" in policy.board_ops, policy.board_ops
+    assert not {"yield", "show", "ls"} & set(policy.board_ops)
+    assert set(policy.board_ops) <= set(_gateway_ops())
+
+
+def test_enforcement_does_not_report_board_ops_for_an_isolated_explorer_with_ask():
+    policy = effective(EXPLORER, runtime="codex", isolated=True)
+    assert "ask" in policy.board_ops, policy.board_ops
+    assert isolation.enforcement(policy, "codex")["board_ops"] == "gateway"
+
+
+def test_reviewer_and_comment_policies_still_have_no_ask():
+    assert ISOLATED_REVIEWER.board_ops == ("context", "refs", "ref", "diff", "report")
+    assert "ask" not in SandboxPolicy.comment().board_ops and "ask" not in ISOLATED_REVIEWER.board_ops

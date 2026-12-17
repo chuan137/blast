@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from blast.agents import tools_mcp
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.core.fleet import builtin_coding_fleet
@@ -241,6 +242,57 @@ def test_board_report_form_stdin_reaches_the_gateway(repo, monkeypatch):
                             {"name": "board", "arguments": {"args": ["report", "--form", "-"], "stdin": form}})
     assert not reply["isError"] and "t1.3" in text(reply)
     assert sent[0]["document"] == form and sent[0]["run"] == "t1#2"
+
+
+# -- board: an isolated explorer's grant adds ask, and only its question flag ----------------------
+
+ISOLATED_EXPLORER = effective(ROLES["explorer"], runtime="codex", isolated=True)
+
+
+def test_an_isolated_explorer_lists_ask_in_the_board_tool_and_no_yield_show_or_ls():
+    ops = ISOLATED_EXPLORER.board_ops
+    assert "ask" in ops, ops
+    granted = {"board_ops": ops, "workspace_read": True, "memory_ops": (), "code_tool": False}
+    board = next(t for t in tools_mcp.tools(granted) if t["name"] == "board")
+    assert "ask" in board["description"]
+    assert not {"yield", "show", "ls"} & set(ops)
+
+
+@pytest.mark.parametrize("args", [
+    ["ask", "Which port?", "--questions", "-"],
+    ["ask", "Which port?"],
+])
+def test_board_accepts_ask_with_questions_from_stdin(monkeypatch, args):
+    monkeypatch.setattr(tools_mcp, "_cli", lambda argv, stdin: " ".join(argv) + "|" + stdin)
+    ops = ISOLATED_EXPLORER.board_ops
+    assert "ask" in ops, ops
+    assert tools_mcp.board(ops, args, '[{"id": "q"}]').startswith("bb ask ")
+
+
+@pytest.mark.parametrize("args", [
+    ["ask", "Which port?", "--items", "-"],
+    ["ask", "Which port?", "--flow", "-"],
+    ["ask", "Which port?", "--close", "t44"],
+    ["ask", "Which port?", "--todos", "[]"],
+    ["ask", "Which port?", "--output-fields", "[]"],
+    ["ask", "Which port?", "--author", "someone"],
+    ["ask", "@/etc/passwd"],
+    ["ask", "Which port?", "--questions", "@/etc/passwd"],
+    ["ask", "Which port?", "--questions", "[]", "--ref", "@/etc/passwd"],
+])
+def test_an_ask_grant_keeps_every_other_wide_flag_refused(monkeypatch, args):
+    monkeypatch.setattr(tools_mcp, "_cli", lambda argv, stdin: " ".join(argv))
+    ops = ISOLATED_EXPLORER.board_ops
+    assert "ask" in ops, ops
+    with pytest.raises(ValueError):
+        tools_mcp.board(ops, args, "")
+
+
+@pytest.mark.parametrize("args", [["yield", "--items", "-"], ["show", "t44"], ["ls"]])
+def test_an_isolated_explorer_cannot_reach_yield_show_or_ls(monkeypatch, args):
+    monkeypatch.setattr(tools_mcp, "_cli", lambda argv, stdin: " ".join(argv))
+    with pytest.raises(ValueError, match="unsupported board operation"):
+        tools_mcp.board(ISOLATED_EXPLORER.board_ops, args, "")
 
 
 # -- the Codex configuration records the policy it was built from -------------------------------
