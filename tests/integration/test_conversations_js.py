@@ -1,6 +1,7 @@
 """Director items in the main timeline and their threads, run with Node.js."""
 import json
 import os
+import sys
 import shutil
 import subprocess
 from importlib import resources
@@ -9,6 +10,9 @@ from pathlib import Path
 import pytest
 
 pytestmark = pytest.mark.integration
+
+JS = Path(__file__).parent / "js"
+sys.path.insert(0, str(Path(__file__).parent))
 
 LIB = resources.files("blast").joinpath("static", "app", "lib", "index.js")
 
@@ -185,3 +189,60 @@ def test_director_messages_share_the_task_stream():
     res = subprocess.run([node, "--import", "./register.mjs", "conversation.mjs"], cwd=here, env=env,
                          capture_output=True, text=True, timeout=120)
     assert res.returncode == 0 and "CONVERSATION OK" in res.stdout, res.stdout + res.stderr
+
+
+def bookmark_state():
+    """Task t_bm: planner@a plans, an explorer audits (a work card), planner@b plans, and planner@c discusses
+    the audit in its branch. The first planner turn settles before the audit card, so it folds; the two main-line
+    turns sit in two different work cards."""
+    from test_dashboard_dom import _shaped, replay_records
+    T0, T = 1_760_000_000.0, "t_bm"
+
+    def rec(n, kind, action, ts, **f):
+        sep = "." if kind == "msg" else "#"
+        author = f.pop("author", "agent")
+        return {"id": f"t1{sep}{n}", "task": T, "kind": kind, "action": action, "timestamp": ts,
+                "author": author, **_shaped(f)}
+
+    def item(n, key, role, ts, title, why=None):
+        extra = {"why": why} if why else {}
+        return rec(n, "msg", "ITEM", ts, author="claude-planner", key=key, title=title, role=role, model=None,
+                   after=[], max_attempts=3, final=False, group=None, **extra)
+
+    recs = [
+        rec(1, "event", "TASK_CREATED", T0, author="human", number=1, title="Keep the turns", goal="Mark turns", constraints=[]),
+        item(2, "planner@a", "planner", T0 + 1, "Plan one"),
+        rec(3, "event", "AGENT_STARTED", T0 + 2, role="planner", item="planner@a", pid=1, session_id="s1", model="opus", author="claude-planner"),
+        rec(4, "msg", "REPORT", T0 + 3, item="planner@a", author="claude-planner", summary="Plan one ready"),
+        rec(5, "event", "AGENT_FINISHED", T0 + 4, started="t1#3", outcome="ok", cost_usd=0.01, author="claude-planner"),
+        item(6, "audit", "explorer", T0 + 5, "Audit"),
+        rec(7, "event", "AGENT_STARTED", T0 + 6, role="explorer", item="audit", pid=2, session_id="s2", model="sonnet", author="claude-explorer"),
+        rec(8, "msg", "REPORT", T0 + 7, item="audit", author="claude-explorer", summary="Audit done"),
+        rec(9, "event", "AGENT_FINISHED", T0 + 8, started="t1#7", outcome="ok", cost_usd=0.01, author="claude-explorer"),
+        item(10, "planner@b", "planner", T0 + 9, "Plan two"),
+        rec(11, "msg", "REPORT", T0 + 10, item="planner@b", author="claude-planner", summary="Plan two ready"),
+        # a branch: a planner turn anchored to the audit item, shown only in that item's thread
+        item(12, "planner@c", "planner", T0 + 11, "Discuss the audit", why={"kind": "message", "anchor_item": "audit"}),
+    ]
+    return replay_records(recs)
+
+
+@pytest.fixture
+def node():
+    exe = shutil.which("node")
+    if not exe:
+        pytest.skip("node is not installed")
+    if not (JS / "node_modules" / "jsdom").exists():
+        pytest.skip("needs `npm install` in tests/integration/js")
+    return exe
+
+
+def test_the_bookmark_flow_works_from_the_page(node, tmp_path):
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps(bookmark_state()))
+    env = {"PATH": os.environ["PATH"], "STATE": str(state),
+           "STATIC": str(resources.files("blast").joinpath("static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "bookmarks_page.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0 and "BOOKMARKS PAGE OK" in res.stdout, res.stdout + res.stderr
