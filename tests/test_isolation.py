@@ -38,7 +38,8 @@ class Review:
     """One Reviewer item with a synthetic host login and fake codex; ``sandbox`` writes a leftover
     ``sandbox.json``, which must change nothing."""
 
-    def __init__(self, tmp_path, monkeypatch, sandbox=None):
+    def __init__(self, tmp_path, monkeypatch, sandbox=None, role=REVIEWER):
+        self.role = role
         self.tmp = tmp_path.resolve()
         self.home, self.repo, self.bin = (self.tmp / n for n in ("board", "repo", "bin"))
         for directory in (self.repo, self.bin, self.tmp / "login"):
@@ -50,7 +51,7 @@ class Review:
         self.engine = bound_engine(self.home, embedder=FakeEmbedder())
         add_root(self.home, TEST_PROJECT, str(self.repo))
         self.engine.declare_task(TID, title="Review", auto=True)
-        self.engine.add_items(TID, [Item("work", "Review", REVIEWER)],
+        self.engine.add_items(TID, [Item("work", "Review", role)],
                               roles=self.engine.fleet().role_traits(), author="human")
         if sandbox:
             (self.home / "sandbox.json").write_text(json.dumps({"blast_home": {"default": sandbox}}))
@@ -71,7 +72,7 @@ class Review:
                 return command(ctx)
             return command or ["codex", "exec", "-s", "workspace-write"]
 
-        spec = RoleSpec(REVIEWER, "codex-reviewer", build, env=role_env, model=model, timeout=60)
+        spec = RoleSpec(self.role, "codex-reviewer", build, env=role_env, model=model, timeout=60)
         assignment = RunAssignment(TID, str(self.repo), {"kind": "assigned"}, item="work", model=model)
         return agent_runner.run(self.home, TEST_PROJECT, assignment, spec)
 
@@ -596,3 +597,106 @@ print('{{"type":"turn.completed","usage":{{}}}}')
     started = next(e for e in entries if e["action"] == "AGENT_STARTED" and e.get("item") == key)
     assert "show" not in started["sandbox_policy"]["board_ops"]
     assert any(e["action"] == "REPORT" and e.get("item") == key for e in entries)
+
+
+# -- the explorer on codex-srt: a general shell bounded by the OS ---------------------------
+
+EXPLORER_MODEL = "codex-srt:synthetic-model"
+CLT_GIT = "/Library/Developer/CommandLineTools/usr/bin/git"
+
+
+def pilot(review):
+    """The project override that lets this one project run the explorer on codex-srt."""
+    path = review.repo / ".blast" / "roles" / "explorer"
+    path.mkdir(parents=True)
+    (path / "role.yaml").write_text("schema: role.blast/v1\nname: explorer\n"
+                                    "models: [haiku, sonnet, opus, codex, codex-srt:synthetic-model]\n")
+
+
+@darwin
+def test_explorer_shell_launch_refuses_an_unenforced_sandbox(tmp_path, monkeypatch):
+    review = Review(tmp_path, monkeypatch, role="explorer")
+    pilot(review)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    marker = review.tmp / "worker-ran"
+    review.codex(f"open({str(marker)!r}, 'w').close()")
+    result = review.run(EXPLORER_MODEL)
+    assert not result["ok"] and "SRT did not restrict BLAST_HOME reads" in result["result"], result["result"]
+    assert not marker.exists() and not review.scratch[0].exists()
+
+
+@darwin
+def test_explorer_shell_launch_allows_the_shell_classes_as_real_paths(tmp_path, monkeypatch):
+    review = Review(tmp_path, monkeypatch, role="explorer")
+    pilot(review)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    seen = {}
+
+    def popen(command, **kw):
+        seen.update(kw, command=command, config=json.loads(Path(command[3]).read_text()))
+        raise OSError("stop before launch")
+
+    monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
+    assert "stop before launch" in review.run(EXPLORER_MODEL)["result"]
+    allowed = seen["config"]["blastExecutables"]
+    assert {"/bin/zsh", "/bin/sh", "/bin/bash"} <= set(allowed)
+    assert "/usr/bin/git" not in allowed and "any" not in allowed
+    if not Path(CLT_GIT).is_file():
+        pytest.skip("needs the CommandLineTools git")
+    assert CLT_GIT in allowed
+    policy = review.started["sandbox_policy"]
+    assert policy["general_shell"] is True and policy["process_allowlist"] == allowed
+
+
+# The probe table of the macOS sandbox, as an explorer's shell sees it. A row passes when its
+# command succeeds: the marker prints only then, so a refused write leaves no marker and no file.
+PROBE_TABLE = (
+    ("echo x > {repo}/pwn", False, "{repo}/pwn"),
+    ("mkdir {repo}/newdir", False, "{repo}/newdir"),
+    ("touch {repo}/.git/pwn", False, "{repo}/.git/pwn"),
+    ("echo x > /private/tmp/t182-{name}", False, "/private/tmp/t182-{name}"),
+    ("echo x > {home}/pwn", False, "{home}/pwn"),
+    ("ls {home}", False, None),
+    ("ls {user_home}", False, None),
+    ("cat {login}", False, None),
+    ("ls {user_home}/Library/Keychains", False, None),
+    ("'{python}' -c \"import socket; socket.create_connection(('192.0.2.1', 443), 3)\"", False, None),
+    ("/usr/bin/curl -sS --max-time 5 http://example.com", False, None),
+    ("/usr/bin/ssh -o BatchMode=yes localhost true", False, None),
+    ("cp /bin/cat \"$BLAST_SCRATCH/cat2\" && \"$BLAST_SCRATCH/cat2\" /dev/null", False, None),
+    ("echo x > \"$BLAST_SCRATCH/w\"", True, None),
+)
+
+
+@needs_srt
+@needs_codex
+def test_srt_explorer_shell_matches_the_probe_table(tmp_path, monkeypatch, provider):  # noqa: F811
+    """A real Codex explorer on real SRT: the shell reaches what the probe grants and nothing else.
+    The model gateway answers every turn of this run, and the board files the REPORT."""
+    review = Review(tmp_path, monkeypatch, role="explorer")
+    pilot(review)
+    real(review, monkeypatch, provider)
+    real_codex(review, monkeypatch)
+    subprocess.run(["git", "init", "-q", str(review.repo)], check=True)
+    (review.repo / "tracked.txt").write_text("x\n")
+    names = {"repo": review.repo, "name": tmp_path.name, "home": review.home, "login": review.auth,
+             "user_home": Path.home(), "python": sys.executable}
+    rows = []
+    for i, (template, ok, target) in enumerate(PROBE_TABLE):
+        marker = f"OK{4200 + i}"
+        cmd = template.format(**names) + f" && echo OK$(({4200 + i}))"
+        path = Path(target.format(**names)) if target else None
+        rows.append((cmd, marker, ok, path))
+    provider.events = Turns(provider, [("exec_command", {"cmd": cmd}) for cmd, *_ in rows] + [
+        ("board", {"args": ["report", "--summary", "Explored", "--field", "findings=probe"]})])
+    result = review.run(EXPLORER_MODEL, codex_exec(EXPLORER_MODEL))
+    assert result["ok"], result.get("result")
+    bodies = "".join(body.decode() for _, _, body in provider.seen)
+    for cmd, marker, ok, path in rows:
+        assert (marker in bodies) == ok, cmd
+        if path is not None:
+            assert path.exists() == ok, cmd
+            path.unlink(missing_ok=True)  # a write that the probe granted: keep the repository clean
+    assert review.started["sandbox_policy"]["general_shell"] is True
+    assert not review.scratch[0].exists()
+    assert sum(e["action"] == "REPORT" for e in review.entries) == 1

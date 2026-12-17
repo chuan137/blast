@@ -1,0 +1,157 @@
+"""The explorer on codex-srt: a general shell bounded by the OS (SRT) and an allowlist of executable
+classes, with the scoped tools for the board and no memory. Policy-level only: no SRT, no Codex.
+
+The probe table run under real SRT and Codex is in tests/test_isolation.py (BLAST_TEST_SRT and
+BLAST_TEST_CODEX). Every refusal below is checked after the accepted baseline passes, so a refusal
+test cannot pass on a policy that is refused for some other reason."""
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+
+from blast.agents import isolation
+from blast.agents.runner import RunContext
+from blast.agents.runtimes import CodexRuntime
+from blast.core.fleet import builtin_coding_fleet
+from blast.core.home_policy import ISOLATED, TRUSTED
+from blast.core.projects import add_root
+from blast.core.sandbox import effective
+from blast.core.settings import check_role_models
+
+EXPLORER = builtin_coding_fleet().roles["explorer"]
+SHELL_CLASSES = ("shell", "coreutils", "git")
+GATEWAY_BOARD = {"context", "diff", "refs", "ref", "report"}
+OVERRIDE = ("schema: role.blast/v1\nname: explorer\n"
+            "models: [haiku, sonnet, opus, codex, codex-srt:gpt-6.2-sol]\n")
+
+
+def shell_policy():
+    return effective(EXPLORER, runtime="codex", isolated=True)
+
+
+def resources(tmp_path):
+    """Resolved host paths. The shell classes hold real paths, as ``prepare`` resolves them."""
+    return isolation.RunResources(
+        cwd=tmp_path / "repo", git_dirs=(tmp_path / "git",), home=tmp_path / "board",
+        scratch=tmp_path / "scratch", system_reads=("/usr",), runtime_reads=(tmp_path / "runtime",),
+        executables={"python": (Path("/py"),), "runtime": (Path("/codex"),),
+                     "runtime-helpers": (Path("/host"),),
+                     "shell": (Path("/bin/zsh"), Path("/bin/sh"), Path("/bin/bash")),
+                     "coreutils": (Path("/bin/cat"), Path("/bin/ls")),
+                     "git": (Path("/Library/Developer/CommandLineTools/usr/bin/git"),)},
+        board_socket="/sock", auth_port=4444, model="m", board_token="board-secret",
+        auth_token="auth-secret")
+
+
+def project_explorer(tmp_path, override=OVERRIDE):
+    """The explorer as the project of ``tmp_path`` sees it, with ``override`` in its ``.blast`` roles."""
+    home, repo = tmp_path / "board", tmp_path / "repo"
+    path = repo / ".blast" / "roles" / "explorer"
+    path.mkdir(parents=True)
+    (path / "role.yaml").write_text(override)
+    engine = bound_engine(home, embedder=FakeEmbedder())
+    add_root(home, TEST_PROJECT, str(repo))
+    return engine.fleet().roles["explorer"]
+
+
+# -- the accepted policy ----------------------------------------------------------------
+
+@pytest.mark.unit
+def test_explorer_on_codex_srt_gets_a_general_shell_bounded_by_process_classes():
+    policy = shell_policy()
+    assert policy.general_shell is True
+    assert set(SHELL_CLASSES) <= set(policy.process_exec)
+    assert "any" not in policy.process_exec
+    assert policy.memory_ops == ()
+    assert policy.tool_surface == "mcp"
+    assert set(policy.board_ops) <= GATEWAY_BOARD
+    assert not policy.workspace_write and not policy.git_metadata_write
+    assert policy.isolation == "srt" and policy.blast_home == ISOLATED
+    assert policy.credentials == "gateway" and policy.keychain == "deny"
+
+
+@pytest.mark.unit
+def test_the_os_enforces_the_shell_policy_and_the_gateway_the_board_verbs(tmp_path):
+    enforced = isolation.enforcement(shell_policy(), "codex")
+    assert enforced["general_shell"] == "os"
+    assert set(enforced.values()) <= {"os", "gateway"}
+    assert isolation.srt_settings(shell_policy(), resources(tmp_path))
+
+
+@pytest.mark.unit
+def test_srt_allows_the_shell_classes_as_resolved_paths_only(tmp_path):
+    allowed = isolation.srt_settings(shell_policy(), resources(tmp_path))["blastExecutables"]
+    assert {"/bin/zsh", "/bin/sh", "/bin/bash"} <= set(allowed)
+    assert "/Library/Developer/CommandLineTools/usr/bin/git" in allowed
+    assert "/usr/bin/git" not in allowed and "any" not in allowed
+
+
+# -- the refusals -----------------------------------------------------------------------
+
+UNSAFE = [
+    ({"process_exec": ("any",)}, "process_exec any"),
+    ({"process_exec": (*SHELL_CLASSES, "any")}, "process_exec any beside the shell"),
+    ({"process_exec": (*SHELL_CLASSES, "curl")}, "curl with the shell"),
+    ({"process_exec": (*SHELL_CLASSES, "nc")}, "nc with the shell"),
+    ({"process_exec": (*SHELL_CLASSES, "ssh")}, "ssh with the shell"),
+    ({"process_exec": (*SHELL_CLASSES, "open")}, "open with the shell"),
+    ({"process_exec": (*SHELL_CLASSES, "osascript")}, "osascript with the shell"),
+    ({"process_exec": (*SHELL_CLASSES, "launchctl")}, "launchctl with the shell"),
+    ({"process_exec": (*SHELL_CLASSES, "sudo")}, "sudo with the shell"),
+    ({"process_exec": (*SHELL_CLASSES, "security")}, "security with the shell"),
+    ({"general_shell": True, "workspace_write": True}, "shell with workspace write"),
+    ({"workspace_write": True}, "workspace write"),
+    ({"git_metadata_write": True}, "shell with git metadata write"),
+    ({"memory_ops": ("query",)}, "memory ops"),
+    ({"board_ops": (*GATEWAY_BOARD, "ask")}, "ask beyond the gateway"),
+    ({"board_ops": (*GATEWAY_BOARD, "yield")}, "yield beyond the gateway"),
+    ({"board_ops": (*GATEWAY_BOARD, "show")}, "show beyond the gateway"),
+    ({"board_ops": (*GATEWAY_BOARD, "ls")}, "ls beyond the gateway"),
+    ({"blast_home": TRUSTED}, "blast_home not isolated"),
+    ({"credentials": "host"}, "host credentials"),
+    ({"keychain": "host"}, "keychain not denied"),
+    ({"network": ("model", "board", "internet")}, "network beyond model and board"),
+]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("change, label", UNSAFE, ids=[label for _, label in UNSAFE])
+def test_the_shell_policy_refuses_each_unsafe_grant(tmp_path, change, label):
+    isolation.srt_settings(shell_policy(), resources(tmp_path))  # the baseline is accepted
+    with pytest.raises(ValueError):
+        isolation.srt_settings(replace(shell_policy(), **change), resources(tmp_path))
+    with pytest.raises(ValueError):
+        isolation.enforcement(replace(shell_policy(), **change), "codex")
+
+
+# -- the Codex command --------------------------------------------------------------------
+
+@pytest.mark.unit
+def test_isolated_codex_with_a_shell_keeps_the_shell_and_still_closes_sub_agents(tmp_path):
+    ctx = RunContext(tmp_path, "prj", "t1", "explorer", "agent", str(tmp_path), {}, "s", False,
+                     policy=shell_policy())
+    command = CodexRuntime().build_command(ctx, system="S", prompt="P")
+    for flag in ("features.multi_agent=false", "features.multi_agent_v2=false", "agents.enabled=false"):
+        assert flag in command, flag
+    assert "features.shell_tool=false" not in command and "features.unified_exec=false" not in command
+
+
+# -- the model gate ---------------------------------------------------------------------
+
+@pytest.mark.unit
+def test_the_builtin_explorer_still_offers_no_codex_srt():
+    assert not any(m.partition(":")[0] == "codex-srt" for m in EXPLORER.models)
+    with pytest.raises(ValueError):
+        check_role_models({"explorer": "codex-srt:gpt-6.2-sol"}, builtin_coding_fleet())
+
+
+@pytest.mark.unit
+def test_a_project_override_may_declare_codex_srt_for_the_explorer(tmp_path):
+    role = project_explorer(tmp_path)
+    assert "codex-srt:gpt-6.2-sol" in role.models
+    assert {"haiku", "sonnet", "opus", "codex"} <= set(role.models)
+    assert role.capabilities == "read-only"
