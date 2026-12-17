@@ -636,8 +636,10 @@ def _validate_document_schema(raw: Mapping[str, Any], schema_id: str, source: Pa
 def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
                         source: str = "<memory>",
                         base: Optional[RoleDef] = None,
-                        skill_dirs: Tuple[str, ...] = ()) -> Tuple[RoleDef, Optional[str], bool]:
-    """Parse one role Markdown file.
+                        skill_dirs: Tuple[str, ...] = (),
+                        project_override: bool = False) -> Tuple[RoleDef, Optional[str], bool]:
+    """Parse one role Markdown file. ``project_override``: a project's ``.blast`` overlay, the only
+    source that may declare ``codex-srt`` for a role other than the reviewer.
 
     Returns ``(role_def, extends_role_name, replace_flag)``. When ``base`` is supplied and
     ``replace`` is not True, omitted frontmatter keys inherit from ``base`` and an empty body
@@ -712,7 +714,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     else:
         models = DEFAULT_WRITE_MODELS if writes else DEFAULT_READ_MODELS
     # codex-srt is the reviewer's, or a project's explicit declaration over a built-in role: never inherited
-    if name != "reviewer" and not ("models" in meta and base is not None):
+    if name != "reviewer" and not (project_override and "models" in meta and base is not None):
         models = tuple(m for m in models if m.partition(":")[0] != "codex-srt")
 
     if "default_model" in meta:
@@ -890,7 +892,7 @@ def _own_skill_dirs(path: Path) -> Tuple[str, ...]:
     return tuple(str(d.resolve()) for d in dirs if d.is_dir())
 
 
-def _parse_role_yaml(path: Path, text: str, base: Optional[RoleDef]) -> Tuple[RoleDef, Optional[str], bool]:
+def _parse_role_yaml(path: Path, text: str, base: Optional[RoleDef], project_override: bool = False) -> Tuple[RoleDef, Optional[str], bool]:
     raw = _read_role_yaml(path, text)
     prompt_spec = raw.get("prompt")
     if prompt_spec is None:
@@ -913,10 +915,11 @@ def _parse_role_yaml(path: Path, text: str, base: Optional[RoleDef]) -> Tuple[Ro
     frontmatter = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True)
     normalized = f"---\n{frontmatter}---\n{prompt}\n"
     return parse_role_markdown(normalized, default_name=_role_stem(path), source=str(path), base=base,
-                               skill_dirs=_own_skill_dirs(path))
+                               skill_dirs=_own_skill_dirs(path), project_override=project_override)
 
 
-def _apply_role_files(roles: Dict[str, RoleDef], role_files: Mapping[str, Tuple[Path, str]]) -> Dict[str, RoleDef]:
+def _apply_role_files(roles: Dict[str, RoleDef], role_files: Mapping[str, Tuple[Path, str]],
+                      project_override: bool = False) -> Dict[str, RoleDef]:
     """Merge ``role_files`` onto ``roles``, resolving intra-fleet ``extends: <role>`` cleanly."""
     out = dict(roles)
     # First pass: inspect frontmatter for `name` and `extends` so we resolve dependencies in order.
@@ -952,9 +955,10 @@ def _apply_role_files(roles: Dict[str, RoleDef], role_files: Mapping[str, Tuple[
             elif name in roles:
                 base = roles[name]
         if path.suffix == ".yaml":
-            role_def, _, _ = _parse_role_yaml(path, text, base)
+            role_def, _, _ = _parse_role_yaml(path, text, base, project_override)
         else:
-            role_def, _, _ = parse_role_markdown(text, default_name=_role_stem(path), source=str(path), base=base)
+            role_def, _, _ = parse_role_markdown(text, default_name=_role_stem(path), source=str(path), base=base,
+                                                   project_override=project_override)
         resolving.remove(name)
         pending.pop(name, None)
         out[role_def.name] = role_def
@@ -1043,7 +1047,7 @@ def _apply_manifest_and_dir(base: Optional[FleetDef], directory: Path, *,
     if extends is not None and not isinstance(extends, str):
         raise FleetError(f"{directory / FLEET_MANIFEST}: extends must be a fleet name")
 
-    roles = _apply_role_files(dict(base.roles) if base else {}, role_files)
+    roles = _apply_role_files(dict(base.roles) if base else {}, role_files, project_override=is_overlay)
 
     roles_cfg = manifest.get("roles")
     if roles_cfg is not None:

@@ -63,12 +63,14 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
     classes = set(policy.process_exec)
     # A shell is bounded by the OS when it can neither write the repository nor start anything but
     # the listed classes; the other fields are checked on their own.
-    shell_bounded = (not policy.workspace_write and not policy.git_metadata_write
-                     and bool(classes & set(SHELL_PROCESSES)))
+    # ``shell`` and a general shell go together: either alone is a grant the other half contradicts.
+    consistent = policy.general_shell == ("shell" in classes) and (
+        "shell" in classes or not classes & set(SHELL_PROCESSES))
+    shell_bounded = not policy.workspace_write and not policy.git_metadata_write and consistent
     enforced = {
         "workspace_read": "os",
         "workspace_write": "none" if policy.workspace_write else "os",
-        "general_shell": ("os" if shell_bounded else "none") if policy.general_shell else "os",
+        "general_shell": "os" if consistent and (shell_bounded or not policy.general_shell) else "none",
         "git_metadata_write": "none" if policy.git_metadata_write else "os",
         "scratch_write": "os",
         "blast_home": "os" if policy.blast_home == ISOLATED else "none",  # no read or write grant exists
