@@ -166,6 +166,21 @@ def test_task_required_when_ambiguous(run):
     assert code == 2 and "several open tasks" in err
 
 
+def test_extend_task_brief(run, engine):
+    code, out, _ = run("bb", "declare", "Plan", "--goal", "First", "--constraint", "Keep", "--json")
+    assert code == 0
+    tid = json.loads(out)["task"]
+    args = ("set", tid, "--add-goal", "Second", "--add-constraint", "Keep", "--add-constraint", "Verify")
+    assert run(*args)[0] == 0
+    assert run(*args)[1].startswith("no change")
+    assert run("set", tid, "--add-goal", "Third", "--add-constraint", "a\nb")[0] == 2
+    task = engine.get_blackboard_state(tid)
+    assert task["goal"] == "First\n\nSecond"
+    assert task["constraints"] == ["Keep", "Verify"]
+    assert task["run"] == "draft"
+    assert len([e for e in task["events"] if e["action"] == "TASK_UPDATED"]) == 1
+
+
 def test_tags_declare_tag_ls_and_show(run, engine):
     code, out, _ = run("bb", "declare", "Tagged", "--tag", "Perf", "--tag", "cli,ux", "--json")
     assert code == 0

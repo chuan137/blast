@@ -399,6 +399,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the role that directs the task when it idles (e.g. planner, chair, custom director, or none)")
     sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
     sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
+    sp.add_argument("--add-goal", metavar="TEXT", help="append a paragraph to the task goal")
+    sp.add_argument("--add-constraint", action="append", metavar="TEXT", help="append a constraint or acceptance criterion (repeatable)")
     sp.add_argument("--effort", action="append", metavar="ROLE=LEVEL",
                     help="project role effort: low, medium or high (ROLE= inherits global)")
     sp.add_argument("--model", action="append", metavar="ROLE=MODEL", help="project role model (ROLE= inherits global)")

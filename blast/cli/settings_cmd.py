@@ -58,7 +58,7 @@ def cmd_set(args, eng):
         task = args.task_scope or task
     task_scope = bool(task) or args.task_scope is not None
     task_flags = (args.run, args.director, args.max_cost, args.max_attempts,
-                  args.tag, args.untag, args.reason, args.author)
+                  args.tag, args.untag, args.reason, args.author, args.add_goal, args.add_constraint)
     project_scope = args.project_sub == "" or args.show_env
     project_write = (args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
                      or args.max_running is not None or args.unset_max_running
@@ -160,7 +160,10 @@ def cmd_task_set(args, eng):
             except ValueError:
                 raise CliError("--max-attempts takes a whole number, or 'each' for each item's own")
     add, remove = _tags(args.tag), _tags(args.untag)
-    if not (changes or add or remove):
+    brief = args.add_goal is not None or args.add_constraint
+    if brief and (changes or add or remove):
+        raise CliError("update the task brief separately from settings and tags")
+    if not (changes or add or remove or brief):
         if args.reason is not None:
             raise CliError("--reason explains a change: pass a setting or tag to change with it")
         view = _settings_view(eng, tid)
@@ -169,6 +172,10 @@ def cmd_task_set(args, eng):
     _refuse_write_in_item_run()
     ids: List[str] = []
     try:
+        if brief:
+            eid = eng.extend_task_brief(tid, goal=_text(args.add_goal) or "", constraints=args.add_constraint,
+                                        author=author, reason=_text(args.reason) or "")
+            ids += [eid] if eid else []
         if changes:
             eid = eng.set_task_settings(tid, changes, author=author, note=(_text(args.reason) or "").strip())
             ids += [eid] if eid else []

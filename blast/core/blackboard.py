@@ -816,6 +816,37 @@ class BlackboardMixin:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
+    def extend_task_brief(self, task: str, *, goal: str = "", constraints: Optional[List[str]] = None,
+                          author: str = "human", reason: str = "") -> Optional[str]:
+        """Append to an open task's brief without starting a turn or losing concurrent edits."""
+        goal = validate_goal(goal)
+        additions = validate_constraints(constraints)
+        if not goal and not additions:
+            raise ValueError("provide a non-empty goal or constraint")
+        with self._open_board(task) as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                state = self._load_for_write(f, task)
+                if task not in state["tasks"]:
+                    raise ValueError(f"unknown task {task!r}")
+                t = state["tasks"][task]
+                if t["run"] == RUN_CLOSED:
+                    raise TaskClosedError(f"task {task!r} is closed ({t['outcome']})")
+                changes: Dict[str, Any] = {}
+                if goal and f"\n\n{goal}\n\n" not in f"\n\n{t['goal']}\n\n":
+                    changes["goal"] = validate_goal(t["goal"] + "\n\n" + goal)
+                extra = [c for c in dict.fromkeys(additions) if c not in t["constraints"]]
+                if extra:
+                    changes["constraints"] = validate_constraints(t["constraints"] + extra)
+                if not changes:
+                    return None
+                fields = {"reason": _require_reason(reason)} if reason.strip() else {}
+                entry = self._event(state, task, TASK_UPDATED, author=author, changes=changes, **fields)
+                self._commit(f, state, entry)
+                return entry["id"]
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
     def tag_task(
         self,
         task: str,
