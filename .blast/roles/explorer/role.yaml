@@ -1,0 +1,4 @@
+schema: role.blast/v1
+name: explorer
+# Pilot: the Explorer may run isolated by SRT with a shell. Project-only; the built-in role and global defaults are unchanged.
+models: [haiku, sonnet, opus, codex, codex-srt:gpt-6.2-sol]

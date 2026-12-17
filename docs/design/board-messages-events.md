@@ -187,14 +187,25 @@ these settings (`srt_settings` in [isolation.py](../../blast/agents/isolation.py
 
 Limits that remain outside SRT:
 
-- An Explorer on `codex-srt` has a shell bounded by the executable allowlist, no write to the
-  repository or git directories, and the board only through the gateway verbs (`context`,
-  `diff`, `refs`, `ref`, `report`); `ask`, `yield`, `show`, `ls` and memory are not available.
-  Sub-agents are off under SRT. Repository files, ignored ones included, can be read and sent
-  to the model gateway; report text is not checked. Each allowed binary keeps all its features,
-  and `git config --global` in scratch and signals to other processes of the same user are
-  not determined. The real `gpt-6.2-sol` catalog, `workspace_write` with a shell and a warm
-  start (no comment turns or turns under isolation) are not covered.
+- An Explorer reaches `codex-srt` only through a project override
+  (`.blast/roles/explorer/role.yaml` with `models` naming `codex-srt:<model>`). The built-in
+  Explorer and the global defaults are unchanged. Under SRT it has a shell bounded by the
+  executable allowlist, no write to the repository or git directories, and the board only
+  through the gateway verbs (`context`, `diff`, `refs`, `ref`, `report`); `ask`, `yield`,
+  `show`, `ls` and memory are not available (`board_ops` narrowed, `memory_ops` none).
+  Sub-agents are off under SRT.
+- Remaining limits of that Explorer:
+  - Repository files, ignored ones included, can be read and sent out through the model
+    gateway. Report text is not checked.
+  - `osascript` runs and `launchservicesd` is reachable by mach lookup; only the allowlist
+    keeps them from being used. `open` and application control fail without a policy denial.
+  - Each allowed binary keeps all its features. Signals to other processes of the same user,
+    sub-agent inheritance of the sandbox, and `workspace_write` with a shell are not verified.
+    `git config --global` in scratch is not determined.
+  - Forks and resources (CPU, memory, processes) have no quota.
+  - The model name must be explicit (`codex-srt:<model>`); bare `codex-srt` is rejected.
+  - Comment turns and warm start are not available under isolation.
+  - The real `gpt-6.2-sol` catalog is not covered by the automated tests.
 
 - The read tools of a run with a shell are not confined to the repository by Blast. The path
   checks apply to the scoped tools only. A restricted Claude run refuses to start when the project's
