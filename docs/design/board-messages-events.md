@@ -191,8 +191,13 @@ Limits that remain outside SRT:
   (`.blast/roles/explorer/role.yaml` with `models` naming `codex-srt:<model>`). The built-in
   Explorer and the global defaults are unchanged. Under SRT it has a shell bounded by the
   executable allowlist, no write to the repository or git directories, and the board only
-  through the gateway verbs (`context`, `diff`, `refs`, `ref`, `report`); `ask`, `yield`,
+  through the gateway verbs (`context`, `diff`, `refs`, `ref`, `report`, `ask`); `yield`,
   `show`, `ls` and memory are not available (`board_ops` narrowed, `memory_ops` none).
+  `ask` creates one `human` child of the run's own item in the current task (the server builds
+  the child; the request takes only `question` and `questions`). `--todos`, `--output-fields`,
+  `--author`, a different `--task`/`--item` and `@file` text are refused by the client. After an
+  ask the run ends and the answer resumes the item in a new session, because an isolated run is
+  never resumed. `sandbox.GATEWAY_BOARD_OPS` is the single list; `gateway.OPS` is tested to match it.
   Sub-agents are off under SRT.
 - Remaining limits of that Explorer:
   - Repository files, ignored ones included, can be read and sent out through the model

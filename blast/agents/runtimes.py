@@ -95,6 +95,8 @@ def scoped_note(policy: "SandboxPolicy") -> str:
              "Pass form documents as stdin with --form -.")
     if "report" in policy.board_ops and "yield" in policy.board_ops:
         note += " --flow - and --items - read their JSON from stdin too."
+    if "ask" in policy.board_ops:
+        note += " For ask, pass --questions - and the JSON array of questions in stdin."
     if policy.memory_ops:
         note += " For blast mem query use mem(query)."
     if policy.code_tool:

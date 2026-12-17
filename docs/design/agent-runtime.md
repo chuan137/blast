@@ -164,6 +164,10 @@ stream reader keeps turns of real `claude -p` requests are not measured.
   commands, reply and comment turns, overlapping repo and board roots, or
   missing enforcement. Record actual temporary scratch policy. Never retry as
   trusted.
+- The gateway serves `context`, `diff`, `refs`, `ref` and `report`; an Explorer under
+  `codex-srt` also gets `ask` (one `human` child of its own item, `--questions -` read from
+  stdin). Not served: `yield`, `show`, `ls`, `--todos`, `--output-fields`. After an ask the item
+  resumes in a new session.
 - Build a minimal child environment and empty per-run CODEX_HOME without
   creating a credential link. Restrict host credential, unrelated home and
   board reads. Grant only required runtime and repo reads, scratch writes,

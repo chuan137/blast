@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 from ..core.home_policy import ISOLATED
 from ..core.projects import project_env
 from ..core.runs import RUN_ID_ENV
-from ..core.sandbox import GATEWAY_NETWORK, LAUNCHER_PROCESSES, SHELL_PROCESSES, TOOL_BOARD_OPS, SandboxPolicy
+from ..core.sandbox import GATEWAY_NETWORK, LAUNCHER_PROCESSES, SHELL_PROCESSES, GATEWAY_BOARD_OPS, SandboxPolicy
 from .auth_gateway import (BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, CredentialError,
                            codex_credentials, run_auth_gateway)
 from .gateway import SOCKET, TOKEN, run_gateway
@@ -79,7 +79,7 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
                     and (board or not policy.board_ops) else "none"),
         "credentials": "gateway" if policy.credentials == "gateway" else "none",
         "keychain": "os" if policy.keychain == "deny" else "none",
-        "board_ops": "gateway" if set(policy.board_ops) <= set(TOOL_BOARD_OPS) else "none",
+        "board_ops": "gateway" if set(policy.board_ops) <= set(GATEWAY_BOARD_OPS) else "none",
         "memory_ops": "none" if policy.memory_ops else "gateway",  # the board gateway serves no memory
         "external_refs": "gateway",
         "code_tool": "none" if policy.code_tool else "os",

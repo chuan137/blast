@@ -23,13 +23,13 @@ SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".worktrees"}
 # No file-backed flags and no overrides of the run identity.
 FLAGS = {"--form", "--summary", "--point", "--field", "--blocked", "--verified",
          "--scope", "--reason", "--cards", "--json"}
-# For a run granted more than a reviewer's verbs (``core.sandbox.TOOL_BOARD_OPS``); the CLI still
+# For a run granted more than the gateway's verbs (``core.sandbox.GATEWAY_BOARD_OPS``); the CLI still
 # checks which role may use each.
 WIDE_FLAGS = {"--questions", "--todos", "--output-fields", "--items", "--flow", "--drop", "--retry",
               "--next", "--close", "--learning", "--pin", "--defer", "--answer", "--retest",
               "--verified", "-m", "--message", "--keep-worktree", "--ltm",
               "--form-json", "--decline", "--ref", "--full", "--all", "--preview", "--tag"}
-REVIEWER_OPS = {"context", "refs", "ref", "diff", "report"}
+ASK_FLAGS = {"--questions"}  # the only extra flag of ``ask`` on the gateway; its value comes from stdin
 INLINE_ONLY = {"--items", "--flow"}  # any other value of these would name a file to read
 
 
@@ -160,7 +160,10 @@ def board(ops: list, args: list[str], stdin: str = "") -> str:
             or args[0] not in ops):
         raise ValueError("unsupported board operation")
     # Keep the CLI's normal run authorization. No model input is parsed as shell syntax.
-    flags = FLAGS if set(ops) <= REVIEWER_OPS else FLAGS | WIDE_FLAGS
+    from blast.core.sandbox import GATEWAY_BOARD_OPS
+    flags = FLAGS | (ASK_FLAGS if "ask" in ops else set())
+    if not set(ops) <= set(GATEWAY_BOARD_OPS):
+        flags |= WIDE_FLAGS
     for i, arg in enumerate(args):
         if arg.startswith("@") or (arg.startswith("-") and arg != "-" and arg not in flags):
             raise ValueError("unsupported board argument")

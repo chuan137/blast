@@ -24,7 +24,7 @@ from blast.core.settings import check_role_models
 
 EXPLORER = builtin_coding_fleet().roles["explorer"]
 SHELL_CLASSES = ("shell", "coreutils", "git")
-GATEWAY_BOARD = {"context", "diff", "refs", "ref", "report"}
+GATEWAY_BOARD = {"context", "diff", "refs", "ref", "report", "ask"}
 OVERRIDE = ("schema: role.blast/v1\nname: explorer\n"
             "models: [haiku, sonnet, opus, codex, codex-srt:gpt-6.2-sol]\n")
 
@@ -107,7 +107,6 @@ UNSAFE = [
     ({"workspace_write": True}, "workspace write"),
     ({"git_metadata_write": True}, "shell with git metadata write"),
     ({"memory_ops": ("query",)}, "memory ops"),
-    ({"board_ops": (*GATEWAY_BOARD, "ask")}, "ask beyond the gateway"),
     ({"board_ops": (*GATEWAY_BOARD, "yield")}, "yield beyond the gateway"),
     ({"board_ops": (*GATEWAY_BOARD, "show")}, "show beyond the gateway"),
     ({"board_ops": (*GATEWAY_BOARD, "ls")}, "ls beyond the gateway"),
