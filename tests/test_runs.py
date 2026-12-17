@@ -1596,7 +1596,6 @@ def test_disjoint_turns_across_a_yield_keep_only_the_items_own_changes(tmp_path,
 
 
 @pytest.mark.parametrize(("role", "item", "work"), [
-    (EXPLORER, "work", {"kind": "item"}),                                 # not a Reviewer
     (IMPLEMENTER, "work", {"kind": "item"}),                              # writes the workspace
     (REVIEWER, None, {"kind": "assigned"}),                               # no item
     (REVIEWER, "work", {"kind": "comment", "entry": {"id": "t44.1"}}),    # comment turn

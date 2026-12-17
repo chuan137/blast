@@ -1093,7 +1093,9 @@ class BlackboardMixin:
     def fleet(self) -> Any:
         """The active ``FleetDef`` for this engine's project (built-in ``coding`` when unbound)."""
         from .fleet import load_project_fleet
-        return load_project_fleet(getattr(self, "root", None), project=getattr(self, "project", None))
+        # The roots are read afresh: a root added after this engine was bound brings its overlay.
+        return load_project_fleet(getattr(self, "root", None), getattr(self, "project_id", None),
+                                  project=getattr(self, "project", None))
 
     def _director_roles(self) -> Tuple[str, ...]:
         return self.fleet().director_roles()
