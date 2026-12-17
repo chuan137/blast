@@ -2931,7 +2931,7 @@
       var btn = document.getElementById('bookmark-filter');
       if (!btn) return;
       var n = bookmarkSet().length, on = bookmarkFilterOn();
-      btn.classList.toggle('hidden', !isServerMode || !currentTaskId || currentViewMode !== 'THREAD' || (!n && !on));
+      btn.classList.toggle('hidden', !isServerMode || !currentTaskId || currentViewMode !== 'THREAD' || false);
       btn.setAttribute('data-count', String(n));
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
       btn.title = on ? '退出收藏筛选' : '只看收藏';
@@ -2953,11 +2953,18 @@
       renderActiveView();
       var tries = 0;
       (function reveal() {
-        var el = Array.prototype.find.call(document.querySelectorAll('[data-turn="' + opts.turn + '"]'), function(e) { return e.getClientRects().length; });
+        var els = document.querySelectorAll('[data-turn="' + opts.turn + '"]');
+        var el = els[0];
         if (!el) { if (tries++ < 30) setTimeout(reveal, 50); return; }
-        var fold = el.closest('details.topic-history');
-        if (fold && !fold.open) window.blastUI.store.expand.set(fold.dataset.fold, true);
-        flashElement(el);
+        // Unfold every group around the turn (no layout needed), then show it once the page has redrawn.
+        for (var f = el.closest('details.topic-history'); f; f = f.parentElement && f.parentElement.closest('details.topic-history')) {
+          if (f.dataset.fold) window.blastUI.store.expand.set(f.dataset.fold, true);
+          f.open = true;
+        }
+        setTimeout(function() {
+          var now = document.querySelector('[data-turn="' + opts.turn + '"]') || el;
+          flashElement(now);
+        }, 60);
       })();
     }
 

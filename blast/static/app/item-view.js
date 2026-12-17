@@ -550,9 +550,15 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
     timeline.push(card);
   }
   timeline.push(...topics.slice(next));
-  const marked = new Set(ctx.bookmarks || []);
+  // The marked turns follow the prop; a click switches them here at once while the server is told.
+  const mine = useRef({ src: null, set: new Set() });
+  const [, redraw] = useState(0);
+  if (mine.current.src !== ctx.bookmarks || !mine.current.src) mine.current = { src: ctx.bookmarks, set: new Set(ctx.bookmarks || []) };
+  const marked = mine.current.set;
   const marks = ctx.bookmarks ? { has: t => marked.has(t), set: (t, on) => {
+    if (on) marked.add(t); else marked.delete(t);
     if (ctx.bookmarked) ctx.bookmarked(t, on);
+    redraw(n => n + 1);
     postBookmark(ctx, task.id, t, on);
   } } : null;
   leadTurns(topics, marks);

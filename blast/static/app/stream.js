@@ -39,6 +39,9 @@ export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly, bookma
     postBookmark(ctx, taskId, t, on);
   } } : null;
   const isMarked = t => !!t && t.block && set.has(turnIdOf(t.block));
+  // The result is pinned to the bottom, even for consultations sent after closure.
+  const advances = b => b.kind === 'story' && !b.model.logic && !b.model.result && !b.model.staged &&
+    ['running', 'done', 'blocked', 'you'].includes(b.model.st);
   const count = rows => new Set(rows.map(t => turnIdOf(t.block)).filter(t => set.has(t))).size;
   if (task || blocks.some(b => b.kind === 'buddy')) {
     blocks = topicBlocks(blocks, task || {});
@@ -48,8 +51,17 @@ export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly, bookma
       (b.kind === 'topic' && b.model.topic.hasBuddy));
     // Item conversations live in their subthread. The Buddy filter explicitly includes all consultations.
     const inSubthread = key => key && ctx.topicContext && !buddyOnly && !bookmarkedOnly;
-    if (bookmarkedOnly) blocks = blocks.filter(b => b.kind === 'topic' && isMarked(b.model));
     blocks = blocks.filter(b => b.kind !== 'topic' || !inSubthread(b.model.topic.anchorItem));
+    // The bookmark view keeps the work card each marked turn follows, so the groups stay in their original order.
+    if (bookmarkedOnly) {
+      const keep = new Set();
+      let card = null;
+      for (const b of blocks) {
+        if (advances(b)) card = b;
+        else if (b.kind === 'topic' && isMarked(b.model)) { if (card) keep.add(card); keep.add(b); }
+      }
+      blocks = blocks.filter(b => keep.has(b));
+    }
   }
   if (bookmarkedOnly && !blocks.length) {
     return html`<div class="stream-empty" key=${'bookmarks:' + taskId} data-empty="bookmarks">还没有收藏。把鼠标移到对话上，点书签图标即可收藏。</div>`;
@@ -59,9 +71,6 @@ export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly, bookma
     const C = KINDS[b.kind];
     return C ? h(C, { key: b.key, model: b.model, ctx, ...(b.kind === 'topic' ? { marks, context: !!bookmarkedOnly } : null) }) : h(Block, { key: b.key, html: b.html });
   };
-  // The result is pinned to the bottom, even for consultations sent after closure.
-  const advances = b => b.kind === 'story' && !b.model.logic && !b.model.result && !b.model.staged &&
-    ['running', 'done', 'blocked', 'you'].includes(b.model.st);
   return h('div', { class: 'stream', key: taskId }, buddyOnly || bookmarkedOnly ? blocks.map(draw)
     : withHistory(blocks, b => b.kind === 'topic' && b.model, advances, draw, count));
 }
