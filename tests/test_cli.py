@@ -14,6 +14,7 @@ from blast.agents.prompting import item_work
 from blast.cli import _on_person, build_parser, main
 from blast.core.items import items_of
 from blast.core.run_context import fingerprint
+from conftest import AGENT_RUN_ENV
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -1372,7 +1373,9 @@ def test_add_new_torn_after_its_first_record_leaves_no_task(run, engine, monkeyp
     monkeypatch.setattr(blackboard, "write_locked_many", tear)
     with contextlib.suppress(OSError):
         assert run("bb", "add", "--new", "Torn", "--role", "explorer")[0] != 0
-    monkeypatch.undo()
+    monkeypatch.undo()  # also restores the agent-run env the autouse fixture cleared
+    for name in AGENT_RUN_ENV:
+        monkeypatch.delenv(name, raising=False)
     code, out, err = run("bb", "ls", "--all")
     assert code == 0 and "Torn" not in out, out
     assert engine.get_blackboard_state()["tasks"] == {}
@@ -1790,7 +1793,7 @@ def test_liveness_healthy_and_beat(tmp_path):
 def test_cli_replaces_scheduler_hint_with_server_warning(engine, capsys, monkeypatch):
     from blast.core import liveness
     monkeypatch.undo()  # the real server check, not the autouse stub
-    for name in ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "CLAUDECODE", "BLAST_TURN"):
+    for name in AGENT_RUN_ENV:
         monkeypatch.delenv(name, raising=False)
 
     def go(*argv):
