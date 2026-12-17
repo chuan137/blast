@@ -15,7 +15,7 @@ const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Typ
 // ---- The thread of the task on screen -------------------------------------------------------------
 
 // The filter belongs to the current task visit, just like its loaded turns.
-const emptyThread = key => ({ key, turns: [], pending: [], filter: 'all' });
+const emptyThread = key => ({ key, turns: [], pending: [], filter: 'all', bookmarks: [], bookmarkedOnly: false });
 export const buddy = emptyThread(null);
 let gen = 0, asked = 0;   // gen: which visit of a task an answer belongs to; asked: ids of pending questions
 
@@ -24,7 +24,7 @@ export function loadBuddy(project, task, redraw) {
   const key = project + '/' + task;
   if (buddy.key !== key) { gen += 1; Object.assign(buddy, emptyThread(key)); }
   const visit = gen;
-  return fetch('/api/tasks/buddy?project=' + encodeURIComponent(project) + '&task=' + encodeURIComponent(task))
+  const loaded = fetch('/api/tasks/buddy?project=' + encodeURIComponent(project) + '&task=' + encodeURIComponent(task))
     .then((r) => r.json()).then((b) => {
       if (visit !== gen) return;
       const turns = (b.turns || []).filter(t => t.kind === 'chat');
@@ -32,6 +32,21 @@ export function loadBuddy(project, task, redraw) {
       buddy.turns = turns;
       if (changed) redraw();
     }).catch(() => {});
+  const marks = fetch('/api/tasks/bookmarks?project=' + encodeURIComponent(project) + '&task=' + encodeURIComponent(task))
+    .then((r) => r.json()).then((b) => {
+      const turns = (Array.isArray(b.turns) ? b.turns : []).filter((t) => typeof t === 'string');
+      if (visit !== gen || JSON.stringify(turns) === JSON.stringify(buddy.bookmarks)) return;
+      buddy.bookmarks = turns;
+      redraw();
+    }).catch(() => {});
+  return Promise.all([loaded, marks]);
+}
+
+// Switch one turn's bookmark in the loaded set (a new array, so a stream sees the change)
+export function markBookmark(turn, on) {
+  const has = buddy.bookmarks.includes(turn);
+  if (on && !has) buddy.bookmarks = buddy.bookmarks.concat([turn]);
+  if (!on && has) buddy.bookmarks = buddy.bookmarks.filter((t) => t !== turn);
 }
 
 // A question to Buddy: shown as pending at once; a failed one goes back into the box

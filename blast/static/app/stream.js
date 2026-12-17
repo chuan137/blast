@@ -11,6 +11,8 @@ import { DaySep, Message, EventRow } from './blocks.js';
 import { StoryBlock, AgentCard } from './story.js';
 import { DeliveryCard } from './delivery.js';
 import { NeedsYou } from './right-timeline.js';
+import { useRef, useState } from 'preact/hooks';
+import { turnIdOf, postBookmark, leadTurns } from './bookmarks.js';
 
 // "Needs you": the items waiting on a person, each a link to its thread. model: lib/thread.js needsYouModel
 function NeedsBlock({ model, ctx }) {
@@ -24,24 +26,42 @@ function PolicyBlock({ model, ctx }) {
 const KINDS = { topic: Topic, meeting: MeetingCard, policy: PolicyBlock, sep: DaySep, msg: Message, evt: EventRow, story: StoryBlock, card: AgentCard,
   needs: NeedsBlock, delivery: DeliveryCard };
 
-export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly }) {
+export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly, bookmarks, bookmarkedOnly }) {
+  // The marked turns follow the prop; a click switches them here at once while the server is told.
+  const mine = useRef({ src: null, set: new Set() });
+  const [, redraw] = useState(0);
+  if (mine.current.src !== bookmarks || !mine.current.src) mine.current = { src: bookmarks, set: new Set(bookmarks || []) };
+  const set = mine.current.set;
+  const marks = bookmarks ? { has: t => set.has(t), set: (t, on) => {
+    if (on) set.add(t); else set.delete(t);
+    if (ctx.bookmarked) ctx.bookmarked(t, on);
+    redraw(n => n + 1);
+    postBookmark(ctx, taskId, t, on);
+  } } : null;
+  const isMarked = t => !!t && t.block && set.has(turnIdOf(t.block));
+  const count = rows => new Set(rows.map(t => turnIdOf(t.block)).filter(t => set.has(t))).size;
   if (task || blocks.some(b => b.kind === 'buddy')) {
     blocks = topicBlocks(blocks, task || {});
+    leadTurns(blocks.filter(b => b.kind === 'topic').map(b => b.model), marks);
     // Filtering chooses conversations. Keep the Planner handoff visible with the Buddy advice.
     if (buddyOnly) blocks = blocks.filter(b => b.kind === 'policy' ||
       (b.kind === 'topic' && b.model.topic.hasBuddy));
     // Item conversations live in their subthread. The Buddy filter explicitly includes all consultations.
-    const inSubthread = key => key && ctx.topicContext && !buddyOnly;
+    const inSubthread = key => key && ctx.topicContext && !buddyOnly && !bookmarkedOnly;
+    if (bookmarkedOnly) blocks = blocks.filter(b => b.kind === 'topic' && isMarked(b.model));
     blocks = blocks.filter(b => b.kind !== 'topic' || !inSubthread(b.model.topic.anchorItem));
+  }
+  if (bookmarkedOnly && !blocks.length) {
+    return html`<div class="stream-empty" key=${'bookmarks:' + taskId} data-empty="bookmarks">还没有收藏。把鼠标移到对话上，点书签图标即可收藏。</div>`;
   }
   if (!blocks.length) return html`<${Block} key="empty" html=${emptyHtml} />`;
   const draw = b => {
     const C = KINDS[b.kind];
-    return C ? h(C, { key: b.key, model: b.model, ctx }) : h(Block, { key: b.key, html: b.html });
+    return C ? h(C, { key: b.key, model: b.model, ctx, ...(b.kind === 'topic' ? { marks, context: !!bookmarkedOnly } : null) }) : h(Block, { key: b.key, html: b.html });
   };
   // The result is pinned to the bottom, even for consultations sent after closure.
   const advances = b => b.kind === 'story' && !b.model.logic && !b.model.result && !b.model.staged &&
     ['running', 'done', 'blocked', 'you'].includes(b.model.st);
-  return h('div', { class: 'stream', key: taskId }, buddyOnly ? blocks.map(draw)
-    : withHistory(blocks, b => b.kind === 'topic' && b.model, advances, draw));
+  return h('div', { class: 'stream', key: taskId }, buddyOnly || bookmarkedOnly ? blocks.map(draw)
+    : withHistory(blocks, b => b.kind === 'topic' && b.model, advances, draw, count));
 }

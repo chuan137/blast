@@ -32,6 +32,7 @@
   <link rel="modulepreload" href="/static/app/task-settings.js">
   <link rel="modulepreload" href="/static/app/settings-page.js">
   <link rel="modulepreload" href="/static/app/memory-panel.js">
+  <link rel="modulepreload" href="/static/app/bookmarks.js">
   <link rel="modulepreload" href="/static/app/buddy-workspace.js">
   <link rel="modulepreload" href="/static/app/blocks.js">
   <link rel="modulepreload" href="/static/app/chrome.js">
@@ -926,6 +927,23 @@
     .file-meta .dot-sep { margin: 0 2px; }
 
     /* Task tags: plain "#tag" words; a click filters the task list by that tag */
+    .bookmark-filter { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 6px; font-size: var(--fs-meta); color: var(--text-sub); }
+    .bookmark-filter svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .bookmark-filter:hover { background: var(--bg-elevated); color: var(--text-main); }
+    .bookmark-filter[aria-pressed="true"] { background: var(--bg-elevated); color: var(--accent-amber); }
+    /* Bookmarks on a conversation: hover or focus shows the switch, a marked turn keeps it, a phone can always tap it */
+    .activity-entry { position: relative; }
+    .topic-tools { position: absolute; top: 4px; right: 8px; z-index: 2; display: flex; gap: 2px; opacity: 0; }
+    .activity-entry:hover > .topic-tools, .topic-tools:focus-within, .activity-entry.is-bookmarked > .topic-tools { opacity: 1; }
+    .topic-tools button { display: inline-flex; align-items: center; justify-content: center; height: 24px; min-width: 24px; border-radius: 6px; color: var(--text-faint); }
+    .topic-tools button:hover { background: var(--bg-elevated); color: var(--text-main); }
+    .topic-tools button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .topic-tools .is-bookmarked { color: var(--accent-amber); }
+    .topic-tools .is-bookmarked svg { fill: currentColor; }
+    .topic-history-marks { color: var(--accent-amber) !important; }
+    .stream-empty { padding: 32px 12px; color: var(--text-faint); text-align: center; }
+    body.is-phone .topic-tools { opacity: 1; }
+    body.is-phone .topic-tools button { height: 32px; min-width: 32px; }
     .task-tags { display: flex; gap: 8px; flex-shrink: 0; max-width: 35%; margin-left: 4px; overflow: hidden; }
     .task-tags:empty { display: none; }
     @container centerbar (max-width: 560px) { #task-tags { display: none; } }
@@ -2146,6 +2164,8 @@
           <span id="task-status-pill" class="status-quiet"><span class="dot"></span><span id="task-status-text"></span><span class="sep hidden">·</span><span id="task-turns-badge" class="fact"></span><span class="sep hidden" id="task-cost-sep">·</span><span id="task-cost-badge" class="fact"></span></span>
           <!-- tags: plain "#tag" words after the status; a click filters the task list -->
           <div id="task-tags" class="task-tags"></div>
+          <!-- bookmarks: filter the thread to the turns the reader marked -->
+          <button id="bookmark-filter" type="button" class="bookmark-filter hidden" data-act="bookmark-filter" data-count="0" aria-pressed="false" onclick="toggleBookmarkFilter()"></button>
           <!-- the open item (#<task>/<item>): " / Item title  ← Back to timeline" -->
           <span id="item-crumb" class="item-crumb hidden"></span>
         </div>
@@ -2898,12 +2918,56 @@
 
     function buddyDraftKey(taskId) { return 'buddy:' + taskId; }
 
+    // ---- Bookmarks: the turns of the task on screen the reader marked ----
+    function bookmarkSet() {
+      var b = window.blastUI.buddy.buddy;
+      return b.key === currentProjectId + '/' + currentTaskId ? b.bookmarks : [];
+    }
+    function bookmarkFilterOn() {
+      var b = window.blastUI.buddy.buddy;
+      return b.key === currentProjectId + '/' + currentTaskId && b.bookmarkedOnly;
+    }
+    function syncBookmarkBar() {
+      var btn = document.getElementById('bookmark-filter');
+      if (!btn) return;
+      var n = bookmarkSet().length, on = bookmarkFilterOn();
+      btn.classList.toggle('hidden', !isServerMode || !currentTaskId || currentViewMode !== 'THREAD' || (!n && !on));
+      btn.setAttribute('data-count', String(n));
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.title = on ? '退出收藏筛选' : '只看收藏';
+      btn.textContent = '收藏 ' + n;
+    }
+    function toggleBookmarkFilter() {
+      var b = window.blastUI.buddy.buddy;
+      if (!currentTaskId) return;
+      if (!b.bookmarkedOnly && currentItemKey) leaveItemRoute();
+      b.bookmarkedOnly = !b.bookmarkedOnly;
+      renderActiveView();
+    }
+    // View a bookmarked turn in its place: leave the filter, open its branch, unfold its group, flash it
+    function showBookmarkContext(opts) {
+      window.blastUI.buddy.buddy.bookmarkedOnly = false;
+      if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
+      if (opts.anchor) openItem(opts.anchor);
+      else if (currentItemKey) leaveItemRoute();
+      renderActiveView();
+      var tries = 0;
+      (function reveal() {
+        var el = Array.prototype.find.call(document.querySelectorAll('[data-turn="' + opts.turn + '"]'), function(e) { return e.getClientRects().length; });
+        if (!el) { if (tries++ < 30) setTimeout(reveal, 50); return; }
+        var fold = el.closest('details.topic-history');
+        if (fold && !fold.open) window.blastUI.store.expand.set(fold.dataset.fold, true);
+        flashElement(el);
+      })();
+    }
+
     function buddyFilter() {
       var b = window.blastUI.buddy.buddy;
       return b.key === currentProjectId + '/' + currentTaskId && (b.turns.length || b.pending.length) ? b.filter : 'all';
     }
 
     function renderActiveView() {
+      syncBookmarkBar();
       var itask = currentItemKey ? TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) : null;
       var itemOpen = !!(itask && isPlanTask(itask) && itemByKey(itask, currentItemKey));
       if (!itemOpen) currentItemKey = null;
@@ -3006,6 +3070,10 @@
       mentionItem: function(k) { mentionItem(k); },
       configTask: function(change) { return configTask(change); },
       focusComposer: function() { focusDockComposer(); },
+      get bookmarks() { return bookmarkSet(); },
+      // A switch the reader made: keep the loaded set and the title bar in step; a refused one goes back
+      bookmarked: function(turn, on) { window.blastUI.buddy.markBookmark(turn, on); syncBookmarkBar(); },
+      bookmarkFailed: function(turn, on) { window.blastUI.buddy.markBookmark(turn, !on); showToast('收藏失败'); renderActiveView(); },
     };
 
     function meetingBlocks(task) {
@@ -3046,6 +3114,7 @@
       });
       window.blastUI.renderStream(container, {
         blocks: blocks.list, task: task, taskId: task.id, ctx: STREAM_CTX, buddyOnly: buddyFilter() === 'buddy',
+        bookmarks: isServerMode ? bookmarkSet() : null, bookmarkedOnly: isServerMode && bookmarkFilterOn(),
         emptyHtml: '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>',
       });
     }
@@ -3454,6 +3523,7 @@
     }
 
     function openItem(key, opts) {
+      if (opts && typeof opts.turn === 'string') { showBookmarkContext(opts); return; }   // a bookmark turn id, not a step number
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
       var target = itemByKey(task, key);

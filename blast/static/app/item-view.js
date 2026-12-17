@@ -1,4 +1,5 @@
 import { Topic, withHistory } from './topic.js';
+import { turnIdOf, postBookmark, leadTurns } from './bookmarks.js';
 import { PolicyCard } from './policy-card.js';
 import { policyRequests } from './lib/inbox.js';
 // The thread view of one item (docs/design/work-item-ui-unification.md §4): the item as one card (ItemFullCard),
@@ -549,6 +550,12 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
     timeline.push(card);
   }
   timeline.push(...topics.slice(next));
+  const marked = new Set(ctx.bookmarks || []);
+  const marks = ctx.bookmarks ? { has: t => marked.has(t), set: (t, on) => {
+    if (ctx.bookmarked) ctx.bookmarked(t, on);
+    postBookmark(ctx, task.id, t, on);
+  } } : null;
+  leadTurns(topics, marks);
   const root = isThreadRoot(item);   // a thread root never has an output of its own: its steps are its thread
   const openForm = item.role === 'human' && cardOpen(item);
   const discussKey = 'discuss:' + task.id + ':' + item.key;
@@ -585,8 +592,9 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
       ${withHistory(timeline, c => c.topic && c,
         c => ['turn', 'question', 'record'].includes(c.kind) || (c.kind === 'event' && c.b.e.action === 'RETRY'),
         c => c.topic
-        ? html`<${Topic} key=${'topic:' + c.block.key} model=${c} ctx=${ctx} about=${c.topic.anchorItem} />`
-        : single ? null : html`<${BranchCard} key=${c.kind + ':' + c.id} roleLabel=${labels.get(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />`)}
+        ? html`<${Topic} key=${'topic:' + c.block.key} model=${c} ctx=${ctx} about=${c.topic.anchorItem} marks=${marks} />`
+        : single ? null : html`<${BranchCard} key=${c.kind + ':' + c.id} roleLabel=${labels.get(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />`,
+        rows => new Set(rows.map(c => turnIdOf(c.block)).filter(t => marked.has(t))).size)}
       ${ctx.reviewAction && task.run !== 'closed' && branch.items.filter(i => i.state === 'blocked' && i.review_state)
         .map(i => html`<${ReviewDecision} key=${'review:' + i.key + ':' + i.review_state} item=${i} ctx=${ctx} />`)}
       ${composerReason ? html`<div class="msg-divider">${composerReason}</div>` : null}

@@ -5,6 +5,8 @@ import { speakerModel, renderLead, fmtClock } from './lib/index.js';
 import { CardAttachments, OutputForm } from './item-io.js';
 import { StoryBlock, DiffPill } from './story.js';
 import { BuddyTurn } from './buddy-workspace.js';
+import { BookmarkTools, turnIdOf } from './bookmarks.js';
+import { expand } from './store.js';
 
 function Request({ model: m, ctx }) {
   const source = m.source || {};
@@ -47,10 +49,15 @@ function Activity({ model: m, ctx }) {
   return html`<${Message} model=${record} ctx=${ctx} />`;
 }
 
-export function Topic({ model: { block, topic }, ctx, about }) {
+// marks: { has(turn), set(turn, on) }; context: show the way back to the thread (the bookmark view)
+export function Topic({ model: { block, topic }, ctx, about, marks, context }) {
   const m = block.model;
   const isBuddy = block.kind === 'buddy';
-  return html`<div class="activity-entry" data-topic=${topic.id} data-about=${about}>
+  const turn = marks ? turnIdOf(block) : '';
+  const marked = !!turn && marks.has(turn);
+  const open = t => ctx.openItem && ctx.openItem(topic.anchorItem || (isBuddy ? '' : m.key), { turn: t, anchor: topic.anchorItem || '' });
+  return html`<div class=${'activity-entry' + (marked ? ' is-bookmarked' : '')} data-topic=${topic.id} data-about=${about} data-turn=${turn || null}>
+    ${turn && marks.lead.has(block.key) ? html`<${BookmarkTools} turn=${turn} marked=${marked} onMark=${marks.set} context=${context} onContext=${open} />` : null}
     ${isBuddy || m.activity === 'request' ? html`<${Request} model=${m} ctx=${ctx} />` : null}
     ${isBuddy ? html`<${BuddyTurn} model=${m} ctx=${ctx} />`
       : m.activity !== 'request' ? html`<${Activity} model=${m} ctx=${ctx} />` : null}
@@ -59,7 +66,7 @@ export function Topic({ model: { block, topic }, ctx, about }) {
 
 // Evaluate progress within the visible timeline. A conversation id can span many
 // requests, so a newer turn in the same conversation must stay independent.
-export function withHistory(rows, topicOf, advances, draw) {
+export function withHistory(rows, topicOf, advances, draw, marked) {
   const cutoff = rows.findLastIndex(advances);
   if (cutoff < 1) return rows.map(draw);
   // Keep the initiating request visible when its Planner decision comes after the card.
@@ -75,8 +82,11 @@ export function withHistory(rows, topicOf, advances, draw) {
     if (!group.length) return;
     const names = new Set(group.map(row => topicOf(row).block.kind === 'buddy' ? 'Buddy' : 'Planner'));
     const key = 'history:' + topicOf(group[0]).block.key;
-    result.splice(position, 0, html`<details class="topic-history" key=${key}>
-      <summary>之前的对话 <span>${[...names].join(' · ')}</span></summary>
+    const count = marked ? marked(group.map(topicOf)) : 0;
+    result.splice(position, 0, html`<details class="topic-history" key=${key} data-fold=${count ? key : null} open=${expand.get(key) === true}
+      onToggle=${e => { if (e.currentTarget.open !== (expand.peek(key) === true)) expand.set(key, e.currentTarget.open); }}>
+      <summary>之前的对话 <span>${[...names].join(' · ')}</span>
+        ${count ? html`<span class="topic-history-marks" data-bookmark-count title="本组收藏">${count}</span>` : null}</summary>
       ${group.map(draw)}
     </details>`);
     group = [];
