@@ -711,7 +711,8 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         models = inherit.models
     else:
         models = DEFAULT_WRITE_MODELS if writes else DEFAULT_READ_MODELS
-    if name != "reviewer":  # codex-srt is the reviewer's alone: never inherited or declared by another role
+    # codex-srt is the reviewer's, or a project's explicit declaration over a built-in role: never inherited
+    if name != "reviewer" and not ("models" in meta and base is not None):
         models = tuple(m for m in models if m.partition(":")[0] != "codex-srt")
 
     if "default_model" in meta:
@@ -1169,12 +1170,12 @@ def project_overlay_dirs(roots: Sequence[str]) -> List[Path]:
 def load_project_fleet(home: Optional[Path] = None, project_id: Optional[str] = None, *,
                        project: Any = None) -> FleetDef:
     """Resolve the active ``FleetDef`` for a project (falling back to built-in ``coding`` when unbound)."""
-    if project is None and home is not None and project_id:
+    if home is not None and project_id:
         from .projects import ProjectError, load_project
         try:
             project = load_project(Path(home), project_id)
         except (ProjectError, OSError, ValueError):
-            project = None
+            pass
     fleet_name = (getattr(project, "fleet", None) or DEFAULT_FLEET) if project is not None else DEFAULT_FLEET
     overlays = project_overlay_dirs(getattr(project, "roots", ()) or ()) if project is not None else []
     # Allow a repo-local .blast/fleet.yaml to declare `extends: <other>` even when project.fleet is unset

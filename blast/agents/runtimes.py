@@ -513,9 +513,11 @@ class CodexRuntime:
         common = ["--json", "--skip-git-repo-check", "--ignore-user-config",
                   "-c", "approval_policy=never", "-c", "web_search=disabled"]
         if not policy.general_shell:
-            common += ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
-                       "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
-                       "-c", "agents.enabled=false"]  # some models offer spawn_agent despite the features
+            common += ["-c", "features.shell_tool=false", "-c", "features.unified_exec=false"]
+        if not policy.general_shell or policy.isolation == "srt":
+            # some models offer spawn_agent despite the features; a sub-agent's sandbox is unverified
+            common += ["-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
+                       "-c", "agents.enabled=false"]
         if scoped:
             # Codex asks approval for a writing MCP tool, which approval_policy=never refuses
             # outside danger-full-access. The server offers only what the policy names.
