@@ -105,7 +105,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import dashboard
-from .agents import buddy, buddy_pipeline, proxycost
+from .agents import bookmarks, buddy, buddy_pipeline, proxycost
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .core import config, liveness, rooms
@@ -302,6 +302,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/diff": self._diff,
             "/api/tasks/sidetask": self._sidetask_get,
             "/api/tasks/buddy": self._buddy_get,
+            "/api/tasks/bookmarks": self._bookmarks_get,
             "/api/memories": self._memories,
             "/api/bus": self._bus_channels,
             "/api/bus/*": self._bus_stream,
@@ -316,6 +317,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/tasks/commit-draft": self._task_commit_draft,
             "/api/tasks/sidetask": self._task_buddy,
             "/api/tasks/buddy": self._task_buddy,
+            "/api/tasks/bookmarks": self._bookmarks_post,
             "/api/tasks/declare": self._task_declare,
             "/api/tasks/commit": self._task_commit,
             "/api/tasks/merge": self._task_merge,
@@ -744,7 +746,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True  # stream has no length; end it with the socket
 
         def stamp():
-            return dashboard.fold_signature(project), buddy.signature(project), rooms.signature(project)
+            return dashboard.fold_signature(project), buddy.signature(project), bookmarks.signature(project), rooms.signature(project)
 
         last, last_write = stamp(), time.monotonic()
         try:
@@ -965,6 +967,26 @@ class _Handler(BaseHTTPRequestHandler):
         seq = next((t["board_seq"] for t in reversed(turns) if t.get("board_seq") is not None), None)
         self._json(200, {"project": p.id, "task": tid, "turns": turns, "board_seq": seq,
                          "running": self.server.buddy.running(p, tid)})
+
+    def _bookmarks_get(self) -> None:
+        p = self.server.project(self._query("project"))
+        tid = self._buddy_tid(p, self._query("task"))
+        turns = bookmarks.list_bookmarks(p, tid)
+        self._json(200, {"turns": turns, "count": len(turns)})
+
+    def _bookmarks_post(self) -> None:
+        """Bookmark (``on`` true) or unbookmark one turn (``turn_id``: ``buddy:<id>`` / ``planner:<key>``)."""
+        b = self._body()
+        if not isinstance(b, dict):
+            raise HTTPError(400, "expected a JSON object")
+        p = self.server.project(b.get("project") or self._query("project"))
+        tid = self._buddy_tid(p, b.get("task"))
+        turn_id = b.get("turn_id")
+        if not bookmarks.valid_turn_id(turn_id):
+            raise HTTPError(400, "turn_id must be buddy:<id> or planner:<item key>")
+        on = bool(b.get("on", True))
+        bookmarks.set_bookmark(p, tid, str(turn_id), on)
+        self._json(200, {"status": "ok", "bookmarked": on, "count": len(bookmarks.list_bookmarks(p, tid))})
 
     def _sidetask_get(self) -> None:
         """The old side view: the chat turns only."""
