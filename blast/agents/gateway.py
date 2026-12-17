@@ -107,8 +107,7 @@ def _op_ask(c):
     question = c.request.get("question")
     if not isinstance(question, str) or not question.strip() or len(question) > ASK_LIMIT:
         raise ValueError("ask needs the question for a person (text, at most 20000 characters)")
-    raw = c.request.get("questions")
-    fields = questions_to_fields(raw) if raw is not None else None
+    fields = questions_to_fields(c.request["questions"]) if "questions" in c.request else None
     engine, task, item = c.engine, c.task, c.item
     child = ask_child(engine, task, item, question, fields)
     keys = engine.yield_items(task, item, [child], roles=engine.task_fleet(task).role_traits(),

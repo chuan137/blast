@@ -51,6 +51,8 @@ def forward(args):
                     req["questions"] = json.loads(raw)
                 except json.JSONDecodeError as exc:
                     raise ValueError(f"--questions is not valid JSON: {exc}")
+                if not isinstance(req["questions"], list) or not req["questions"]:
+                    raise ValueError("--questions must be a non-empty JSON array of questions")
         elif args.cmd == "report":
             allowed = {"home", "project", "project_sub", "group", "cmd", "json", "fn", "task",
                        "item", "blocked", "summary", "point", "form", "field", "form_json", "verified"}
