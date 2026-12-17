@@ -2036,7 +2036,8 @@
     :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main > .msg-attach:not(:empty) { flex: 1 1 100%; align-items: center; align-content: center; margin-left: calc(-1 * var(--foot-left)); margin-right: calc(-1 * var(--foot-right));
       padding: 8px var(--foot-right) 8px var(--foot-left); border-radius: 0 0 12px 12px; }
     :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main > button.msg-replies ~ .msg-attach:not(:empty) { flex: 0 1 auto; max-width: 65%; margin-left: 0; padding-left: 8px; border-bottom-left-radius: 0; }
-    :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main:not(:has(> .msg-attach:not(:empty))) > button.msg-replies { margin-right: calc(-1 * var(--foot-right)); border-radius: 0 0 12px 12px; }
+    /* With both negative margins, a zero basis lets the replies bar fit beside the last body row. */
+    :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main:not(:has(> .msg-attach:not(:empty))) > button.msg-replies { flex-basis: 100%; margin-right: calc(-1 * var(--foot-right)); border-radius: 0 0 12px 12px; }
     .stream .msg-main > .msg-context { display: none; }
 
     /* hovering the replies row tints the whole strip; its chevron sits after the count and shows only then */
