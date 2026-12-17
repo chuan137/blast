@@ -165,16 +165,33 @@ const drawHistory = (rows, buddyOnly = false) => ui.renderStream(c, { taskId: fl
 drawHistory([old, latest, planned]);
 assert.equal(c.querySelector('.topic-history'), null);
 const progress = blocks.find(b => b.model.key === 'audit');
-const advanced = [old, chat('also old'), pending, progress, latest, planned];
+const next = { ...progress, key: 'next', model: { ...progress.model, key: 'next', eid: 'next' } };
+// Board events and hidden logic steps between Buddy and Planner turns aren't work cards.
+const logic = { ...progress, key: 'logic', model: { ...progress.model, key: 'logic', eid: 'logic', logic: true } };
+const planner = blocks.filter(b => b.model.key === 'planner@9');
+drawHistory([old, L.renderQuietRow(flow, { action: 'DROP', keys: [] }), planner[0], logic, ...planner.slice(1),
+  progress, chat('after audit'), next]);
+const mixed = c.querySelectorAll('.stream > .topic-history');
+assert.equal(mixed.length, 2);
+assert.match(mixed[0].querySelector('summary').textContent, /Buddy · Planner/);
+assert.equal(mixed[0].querySelectorAll('.activity-entry').length, 1 + planner.length);
+assert.match(mixed[1].textContent, /after audit/);
+const advanced = [chat('before audit'), progress, old, pending, chat('also old'), next, latest, planned];
 drawHistory(advanced);
-const history = c.querySelector('.topic-history');
+const folds = c.querySelectorAll('.stream > .topic-history');
+assert.equal(folds.length, 2);
+const [before, history] = folds;
+assert.match(before.textContent, /before audit/);
+assert.equal(before.nextElementSibling.nextElementSibling, history);
+assert.match(history.nextElementSibling.textContent, /思考中/);
+assert.match(history.textContent, /also old/);
 assert.equal(history.open, false);
 assert.equal(history.querySelectorAll('.activity-entry').length, 2);
 assert.match(history.textContent, /earlier/);
 assert.doesNotMatch(history.textContent, /latest|思考中/);
 history.querySelector('summary').click();
 drawHistory(advanced);
-assert.equal(c.querySelector('.topic-history').open, true);
+assert.deepEqual([...c.querySelectorAll('.topic-history')].map(f => f.open), [false, true]);
 drawHistory(advanced, true);
 assert.equal(c.querySelector('.topic-history'), null);
 assert.match(c.textContent, /earlier/);

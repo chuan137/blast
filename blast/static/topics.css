@@ -40,6 +40,13 @@
   width: 1px;
   background: var(--border-subtle);
 }
+.activity-entry > .is-buddy > .msg-main > .msg-text,
+.activity-entry > .is-buddy > .msg-main > .msg-text :is(.rich, li) {
+  font-size: 13px;
+  color: var(--text-sub);
+}
+.activity-entry > .is-buddy .msg-text .rich > p:first-child { color: inherit; font-weight: 400; }
+.activity-entry > .is-buddy .msg-text .rich strong { color: var(--text-body); font-weight: 500; }
 .activity-entry > .is-activity.is-buddy:not(.is-open) > .msg-main > .msg-text { max-height: 4.86em; }
 .activity-entry > .is-activity .planner-question:has(.planner-answers) {
   border: 0;
