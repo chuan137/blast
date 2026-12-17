@@ -970,12 +970,15 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _bookmarks_get(self) -> None:
         p = self.server.project(self._query("project"))
+        if self._query("scope") == "project":
+            self._json(200, {"bookmarks": bookmarks.project_bookmarks(p)})
+            return
         tid = self._buddy_tid(p, self._query("task"))
         turns = bookmarks.list_bookmarks(p, tid)
         self._json(200, {"turns": turns, "count": len(turns)})
 
     def _bookmarks_post(self) -> None:
-        """Bookmark (``on`` true) or unbookmark one turn (``turn_id``: ``buddy:<id>`` / ``planner:<key>``)."""
+        """Bookmark (``on`` true) or unbookmark one turn (``turn_id``: ``buddy:<id>`` / ``answer:<id>`` / ``planner:<key>``)."""
         b = self._body()
         if not isinstance(b, dict):
             raise HTTPError(400, "expected a JSON object")
@@ -983,7 +986,7 @@ class _Handler(BaseHTTPRequestHandler):
         tid = self._buddy_tid(p, b.get("task"))
         turn_id = b.get("turn_id")
         if not bookmarks.valid_turn_id(turn_id):
-            raise HTTPError(400, "turn_id must be buddy:<id> or planner:<item key>")
+            raise HTTPError(400, "turn_id must be buddy:<id>, answer:<id> or planner:<item key>")
         on = bool(b.get("on", True))
         bookmarks.set_bookmark(p, tid, str(turn_id), on)
         self._json(200, {"status": "ok", "bookmarked": on, "count": len(bookmarks.list_bookmarks(p, tid))})

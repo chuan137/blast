@@ -1,5 +1,5 @@
 import { Topic, withHistory } from './topic.js';
-import { turnIdOf, postBookmark, leadTurns } from './bookmarks.js';
+import { markedIds, postBookmark, leadTurns } from './bookmarks.js';
 import { PolicyCard } from './policy-card.js';
 import { policyRequests } from './lib/inbox.js';
 // The thread view of one item (docs/design/work-item-ui-unification.md §4): the item as one card (ItemFullCard),
@@ -600,7 +600,7 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
         c => c.topic
         ? html`<${Topic} key=${'topic:' + c.block.key} model=${c} ctx=${ctx} about=${c.topic.anchorItem} marks=${marks} />`
         : single ? null : html`<${BranchCard} key=${c.kind + ':' + c.id} roleLabel=${labels.get(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />`,
-        rows => new Set(rows.map(c => turnIdOf(c.block)).filter(t => marked.has(t))).size)}
+        rows => new Set(rows.flatMap(c => markedIds(c, marked))).size)}
       ${ctx.reviewAction && task.run !== 'closed' && branch.items.filter(i => i.state === 'blocked' && i.review_state)
         .map(i => html`<${ReviewDecision} key=${'review:' + i.key + ':' + i.review_state} item=${i} ctx=${ctx} />`)}
       ${composerReason ? html`<div class="msg-divider">${composerReason}</div>` : null}

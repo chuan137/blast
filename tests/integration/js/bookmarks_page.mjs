@@ -29,6 +29,10 @@ const stub = (url, opts = {}) => {
         if (b.on) saved.add(b.turn_id); else saved.delete(b.turn_id);
         return json({ status: 'ok', bookmarked: !!b.on, count: saved.size });
       }
+      if (u.includes('scope=project')) return json({ bookmarks: [
+        { task: 't_other', turn: 'answer:b9', answer: 'Only this reply' },
+        ...[...saved].map(turn => ({ task: 't_bm', turn })),
+      ] });
       return json({ turns: [...saved], count: saved.size });
     }
     return /api\/projects/.test(u) ? json({ projects: [{ id: 'demo', name: 'demo' }] })
@@ -150,6 +154,19 @@ await check('a branch turn bookmark toggles at once and each click posts the rev
   assert.equal(mark().getAttribute('aria-pressed'), 'true', 'on again at once');
   assert.deepEqual(posts.slice(pre).map(p => [p.turn_id, p.on]),
     [['planner:planner@c', false], ['planner:planner@c', true]], 'each click posts the new state');
+});
+
+await check('project page lists multiple tasks and opens the original branch', async () => {
+  w.document.getElementById('bookmarks-btn').click();
+  const entries = () => w.document.querySelectorAll('#view-bookmarks .saved-entry');
+  assert.ok(await waitFor(() => entries().length === 4));
+  assert.equal(w.location.hash, '#?view=bookmarks');
+  assert.match(entries()[0].textContent, /Only this reply/);
+  entries()[0].querySelectorAll('button')[1].click(); await settle();
+  assert.equal(entries().length, 3);
+  assert.equal(posts.at(-1).task, 't_other');
+  entries()[2].querySelector('button').click();
+  assert.ok(await waitFor(() => w.location.hash === '#t_bm/audit'));
 });
 
 if (failures.length) {

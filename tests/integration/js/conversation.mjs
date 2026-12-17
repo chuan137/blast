@@ -262,6 +262,18 @@ await bmCheck('1 every topic has one bookmark button, unbookmarked by default', 
   }
 });
 
+await bmCheck('save just the last Buddy answer without its question', async () => {
+  const v = box(); bmDraw(v, { bookmarks: [] });
+  const button = v.querySelector('[data-answer="answer:b2"] [data-act="bookmark-answer"]');
+  button.click(); await tick();
+  assert.equal(bmCalls.at(-1).body.turn_id, 'answer:b2');
+  assert.equal(bookmarkBtn(v, 'buddy:b2').getAttribute('aria-pressed'), 'false');
+  bmDraw(v, { bookmarks: ['answer:b2'], bookmarkedOnly: true });
+  assert.match(v.textContent, /The cache/);
+  assert.doesNotMatch(v.textContent, /Why again|The tests/);
+  assert.ok(v.querySelector('[data-answer="answer:b2"] [data-act="bookmark-context"]'));
+});
+
 await bmCheck('1b a bookmarked topic shows aria-pressed and .is-bookmarked', () => {
   const v = box(); bmDraw(v, { bookmarks: ['buddy:b1'] });
   const btn = bookmarkBtn(v, 'buddy:b1');

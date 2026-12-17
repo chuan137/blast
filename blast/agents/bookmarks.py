@@ -1,6 +1,6 @@
 """Task bookmarks: ``tasks/<T>/bookmarks.json`` = ``{"v":1,"turns":{"<turn_id>":{"ts":...}}}``.
 
-A turn id is ``buddy:<b-id>`` (a ``buddy.jsonl`` turn) or ``planner:<item key>`` (a board item). Records of
+A turn id is ``buddy:<b-id>`` (a ``buddy.jsonl`` turn), ``answer:<b-id>`` (only the reply) or ``planner:<item key>`` (a board item). Records of
 turns that no longer exist (a cleared Buddy thread) stay in the file but are not listed or counted."""
 from __future__ import annotations
 import fcntl
@@ -13,7 +13,7 @@ from ..core.projects import Project
 from . import buddy
 
 BOOKMARKS_FILE = "bookmarks.json"
-KINDS = ("buddy", "planner")
+KINDS = ("buddy", "answer", "planner")
 
 
 def bookmarks_file(project: Project, task: str):
@@ -74,20 +74,40 @@ def _item_keys(project: Project, task: str) -> set:
 
 def list_bookmarks(project: Project, task: str) -> List[str]:
     """The bookmarked turns that still exist, oldest bookmark first."""
+    return [row["turn"] for row in _rows(project, task)]
+
+
+def project_bookmarks(project: Project) -> List[dict]:
+    """Newest first across tasks, including closed tasks and branch conversations."""
+    rows = (row for path in project.tasks_dir.glob(f"t*/{BOOKMARKS_FILE}")
+            for row in _rows(project, path.parent.name))
+    return sorted(rows, key=lambda row: row["ts"], reverse=True)
+
+
+def _rows(project: Project, task: str) -> List[dict]:
     try:
         turns = _read(bookmarks_file(project, task))
     except (OSError, ValueError):
         return []  # reading only: show none, the file stays as it is
     if not turns:
         return []
-    buddy_ids = {str(t.get("id")) for t in buddy.buddy_turns(project, task)}
-    items = _item_keys(project, task)
+    chats = {str(t.get("id")): t for t in buddy.buddy_turns(project, task)}
+    items = _item_keys(project, task) if any(k.startswith("planner:") for k in turns) else set()
     out = []
-    for tid, meta in sorted(turns.items(), key=lambda kv: (kv[1] or {}).get("ts", 0) if isinstance(kv[1], dict) else 0):
+    for tid, meta in turns.items():
         kind, _, ref = tid.partition(":")
-        if (kind == "buddy" and ref in buddy_ids) or (kind == "planner" and ref in items):
-            out.append(tid)
-    return out
+        row = {"task": task, "turn": tid, "ts": meta.get("ts", 0) if isinstance(meta, dict) else 0}
+        if kind in ("buddy", "answer") and ref in chats:
+            chat = chats[ref]
+            if kind == "answer" and not chat.get("answer"):
+                continue
+            row.update(answer=chat.get("answer"), anchor=chat.get("anchor_item"))
+            if kind == "buddy":
+                row["question"] = chat.get("question")
+        elif kind != "planner" or ref not in items:
+            continue
+        out.append(row)
+    return sorted(out, key=lambda row: row["ts"])
 
 
 def signature(project: Project) -> Tuple[Any, ...]:

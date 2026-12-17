@@ -19,6 +19,7 @@ import { ItemView, ItemCrumb } from './item-view.js';
 import { Composer } from './composer.js';
 import { RightTimeline, RightTabs } from './right-timeline.js';
 import { Diff, changesKey, changesMenuOpen } from './changes.js';
+import { BookmarkPage } from './bookmarks.js';
 import { Backlog } from './backlog.js';
 import { SettingsPage } from './settings-page.js';
 import * as workspace from './buddy-workspace.js';
@@ -45,6 +46,7 @@ window.blastUI = {
   renderAudit(container, props) {
     render(html`<${Audit} ...${props} />`, container);
   },
+  renderBookmarks(container, props) { render(props && html`<${BookmarkPage} key=${props.project} ...${props} />`, container); },
   renderBacklog(container, props) { render(html`<${Backlog} ...${props} />`, container); },
   renderSettings(container, props) {
     render(html`<${SettingsPage} ...${props} />`, container);

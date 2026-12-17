@@ -5,7 +5,7 @@ import { speakerModel, renderLead, fmtClock } from './lib/index.js';
 import { CardAttachments, OutputForm } from './item-io.js';
 import { StoryBlock, DiffPill } from './story.js';
 import { BuddyTurn } from './buddy-workspace.js';
-import { BookmarkTools, turnIdOf } from './bookmarks.js';
+import { BookmarkTools, turnIdOf, answerIdOf } from './bookmarks.js';
 import { expand } from './store.js';
 
 function Request({ model: m, ctx }) {
@@ -55,11 +55,17 @@ export function Topic({ model: { block, topic }, ctx, about, marks, context }) {
   const isBuddy = block.kind === 'buddy';
   const turn = marks ? turnIdOf(block) : '';
   const marked = !!turn && marks.has(turn);
+  const answer = marks && answerIdOf(block);
+  const saved = !!answer && marks.has(answer);
+  const answerOnly = context && saved && !marked;
   const open = t => ctx.openItem && ctx.openItem(topic.anchorItem || (isBuddy ? '' : m.key), { turn: t, anchor: topic.anchorItem || '' });
   return html`<div class=${'activity-entry' + (marked ? ' is-bookmarked' : '')} data-topic=${topic.id} data-about=${about} data-turn=${turn || null}>
-    ${turn && marks.lead.has(block.key) ? html`<${BookmarkTools} turn=${turn} marked=${marked} onMark=${marks.set} context=${context} onContext=${open} />` : null}
-    ${isBuddy || m.activity === 'request' ? html`<${Request} model=${m} ctx=${ctx} />` : null}
-    ${isBuddy ? html`<${BuddyTurn} model=${m} ctx=${ctx} />`
+    ${!answerOnly && turn && marks.lead.has(block.key) ? html`<${BookmarkTools} turn=${turn} marked=${marked} onMark=${marks.set} context=${context} onContext=${open} />` : null}
+    ${!answerOnly && (isBuddy || m.activity === 'request') ? html`<${Request} model=${m} ctx=${ctx} />` : null}
+    ${isBuddy ? html`<div class="buddy-answer" data-answer=${answer || null}>
+      ${answer ? html`<${BookmarkTools} turn=${answer} marked=${saved} onMark=${marks.set} context=${context && saved} onContext=${open} />` : null}
+      <${BuddyTurn} model=${m} ctx=${ctx} />
+    </div>`
       : m.activity !== 'request' ? html`<${Activity} model=${m} ctx=${ctx} />` : null}
   </div>`;
 }

@@ -112,3 +112,25 @@ def test_bookmarks_survive_a_reload_of_the_project(setup):
     assert _list(reloaded) == [turn]
     _set(reloaded, turn, False)
     assert _list(load_project(home, "p")) == []
+
+
+def test_project_bookmarks_include_independent_answers_newest_first(setup):
+    from blast.agents.bookmarks import project_bookmarks
+    eng, _, project = setup
+    first = _chat(project)
+    _set(project, "buddy:" + first)
+    eng.declare_task("t2", title="Review", goal="Check it.")
+    second = buddy.append_buddy_turn(project, "t2", {
+        "kind": "chat", "question": "why?", "answer": "because", "anchor_item": "audit",
+    })["id"]
+    _set(project, "answer:" + second, task="t2")
+    _set(project, "answer:" + first)
+    rows = project_bookmarks(project)
+    assert [(r["task"], r["turn"]) for r in rows] == [
+        ("t1", "answer:" + first), ("t2", "answer:" + second), ("t1", "buddy:" + first)]
+    assert rows[1]["answer"] == "because" and rows[1]["anchor"] == "audit"
+    assert "question" not in rows[1]
+    _set(project, "answer:" + first, False)
+    assert _list(project) == ["buddy:" + first]
+    buddy.buddy_clear(project, "t2", 0)
+    assert len(project_bookmarks(project)) == 1

@@ -12,7 +12,7 @@ import { StoryBlock, AgentCard } from './story.js';
 import { DeliveryCard } from './delivery.js';
 import { NeedsYou } from './right-timeline.js';
 import { useRef, useState } from 'preact/hooks';
-import { turnIdOf, postBookmark, leadTurns } from './bookmarks.js';
+import { markedIds, postBookmark, leadTurns } from './bookmarks.js';
 
 // "Needs you": the items waiting on a person, each a link to its thread. model: lib/thread.js needsYouModel
 function NeedsBlock({ model, ctx }) {
@@ -38,16 +38,16 @@ export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly, bookma
     redraw(n => n + 1);
     postBookmark(ctx, taskId, t, on);
   } } : null;
-  const isMarked = t => !!t && t.block && set.has(turnIdOf(t.block));
+  const isMarked = t => !!t && t.block && markedIds(t, set).length > 0;
   // The result is pinned to the bottom, even for consultations sent after closure.
   const advances = b => b.kind === 'story' && !b.model.logic && !b.model.result && !b.model.staged &&
     ['running', 'done', 'blocked', 'you'].includes(b.model.st);
-  const count = rows => new Set(rows.map(t => turnIdOf(t.block)).filter(t => set.has(t))).size;
+  const count = rows => new Set(rows.flatMap(t => markedIds(t, set))).size;
   if (task || blocks.some(b => b.kind === 'buddy')) {
     blocks = topicBlocks(blocks, task || {});
     leadTurns(blocks.filter(b => b.kind === 'topic').map(b => b.model), marks);
     // Filtering chooses conversations. Keep the Planner handoff visible with the Buddy advice.
-    if (buddyOnly) blocks = blocks.filter(b => b.kind === 'policy' ||
+    if (buddyOnly && !bookmarkedOnly) blocks = blocks.filter(b => b.kind === 'policy' ||
       (b.kind === 'topic' && b.model.topic.hasBuddy));
     // Item conversations live in their subthread. The Buddy filter explicitly includes all consultations.
     const inSubthread = key => key && ctx.topicContext && !buddyOnly && !bookmarkedOnly;

@@ -932,7 +932,16 @@
     .bookmark-filter:hover { background: var(--bg-elevated); color: var(--text-main); }
     .bookmark-filter[aria-pressed="true"] { background: var(--bg-elevated); color: var(--accent-amber); }
     /* Bookmarks on a conversation: hover or focus shows the switch, a marked turn keeps it, a phone can always tap it */
-    .activity-entry { position: relative; }
+    .activity-entry, .buddy-answer { position: relative; }
+    .buddy-answer > .topic-tools { opacity: 1; }
+    .activity-entry .topic-tools { top: 14px; right: 12px; }
+    .topic-tools + .msg > .msg-main > .msg-head { padding-right: 32px; }
+    .topic-tools:has([data-act="bookmark-context"]) + .msg > .msg-main > .msg-head { padding-right: 68px; }
+    body.is-phone .activity-entry .topic-tools { top: 8px; right: 8px; }
+    .saved-entry { padding: 20px 0; border-bottom: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+    .saved-entry header { display: flex; gap: 12px; color: var(--text-sub); font-size: var(--fs-meta); margin-bottom: 10px; }
+    .saved-entry header span { flex: 1; }
+    .saved-entry header button:hover { color: var(--text-main); text-decoration: underline; }
     .topic-tools { position: absolute; top: 4px; right: 8px; z-index: 2; display: flex; gap: 2px; opacity: 0; }
     .activity-entry:hover > .topic-tools, .topic-tools:focus-within, .activity-entry.is-bookmarked > .topic-tools { opacity: 1; }
     .topic-tools button { display: inline-flex; align-items: center; justify-content: center; height: 24px; min-width: 24px; border-radius: 6px; color: var(--text-faint); }
@@ -955,9 +964,9 @@
        full and its constraints folded. A rule under it sets it apart from the work that follows. */
     .brief { margin-bottom: 16px; user-select: text; }
     .brief.hidden, .brief.is-item-hidden { display: none; }
-    body:is(.view-audit, .view-settings, .view-inbox, .view-backlog) #task-brief { display: none; }
-    body:is(.view-inbox, .view-backlog) #task-bar-context > :not(#task-title-text),
-    body:is(.view-inbox, .view-backlog) #view-menu-wrap { display: none; }
+    body:is(.view-audit, .view-settings, .view-inbox, .view-bookmarks, .view-backlog) #task-brief { display: none; }
+    body:is(.view-inbox, .view-bookmarks, .view-backlog) #task-bar-context > :not(#task-title-text),
+    body:is(.view-inbox, .view-bookmarks, .view-backlog) #view-menu-wrap { display: none; }
     /* Inbox action rows */
     .policy-card { display: grid; gap: 7px; padding: 14px; margin: 8px 0; border-radius: 9px; background: var(--bg-surface); border: 1px solid var(--border-medium); border-left: 3px solid var(--accent-amber); font-size: 13px; overflow-wrap: anywhere; }
     .policy-meta, .policy-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -1073,7 +1082,7 @@
     body.is-phone #list-scroll.is-inbox > #phone-inbox { display: block; }
     body.is-phone #list-scroll.is-inbox > :not(#phone-inbox) { display: none; }
     /* The phone home is the sidebar itself. */
-    body.is-phone #inbox-btn, body:is(.view-inbox, .view-backlog, .view-settings) #inspector-open-btn { display: none; }
+    body.is-phone #inbox-btn, body:is(.view-inbox, .view-bookmarks, .view-backlog, .view-settings) #inspector-open-btn { display: none; }
     body.is-phone #backlog-btn { margin-left: auto; }
     body.is-phone #phone-theme-btn { display: inline-flex; }
     body.is-phone .ib-title, body.is-phone .ib-note, body.is-phone .task-row-title { white-space: normal; overflow-wrap: anywhere; }
@@ -1869,7 +1878,7 @@
     }
     :is(.stream, .th-view) :is(.msg, [data-card]) { transition: box-shadow .22s ease, background-color .15s ease; }
     :is(.stream, .th-view):not(:has([tabindex="-1"]:focus-visible)) :is(.msg.is-inspected, [data-card][data-selected]),
-    :is(.stream > .msg, .activity-entry > .msg, .th-view > .msg, .th-view [data-card])[tabindex="-1"]:focus-visible {
+    :is(.stream > .msg, .activity-entry .msg, .th-view > .msg, .th-view [data-card])[tabindex="-1"]:focus-visible {
       z-index: 1;
       outline: none;
       border-radius: 10px;
@@ -2114,6 +2123,10 @@
         </label>
       </div>
 
+      <button id="bookmarks-btn" onclick="openBoardPage('BOOKMARKS')" class="nav-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" width="17" height="17"><path d="M6 4h12v17l-6-4-6 4z"/></svg>
+        全部收藏
+      </button>
       <button id="rooms-btn" onclick="openRooms()" class="nav-item">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" width="17" height="17"><path d="M4 4h16v13H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>
         Rooms
@@ -2235,6 +2248,7 @@
           <div id="view-timeline" class="hidden"></div>
           <div id="view-audit" class="hidden space-y-4"></div>
           <div id="view-inbox" class="hidden"></div>
+          <div id="view-bookmarks" class="hidden"></div>
           <div id="view-backlog" class="hidden"></div>
           <section id="view-settings" class="hidden" aria-labelledby="settings-title"></section>
           <div id="view-item" class="hidden"></div>
@@ -2382,6 +2396,7 @@
     let sidebarWidth = 288;  // the width (SIDEBAR_WIDTH, app/lib/layout.js) the user dragged the task list to
     let panelPrefWidth = 420;  // the width (DEFAULT_PANEL_WIDTH, app/lib/layout.js) the user dragged to; it renders narrower when space is short
     let isServerMode = window.location.protocol.startsWith('http');
+    document.getElementById('bookmarks-btn').classList.toggle('hidden', !isServerMode);
 
     // Modal state
     let chosenResolveStatus = 'RESOLVED';
@@ -2570,13 +2585,13 @@
       currentTaskId = tid;
       if (!keepItem) {
         currentItemKey = null;
-        if (['INBOX', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) {
+        if (['INBOX', 'BOOKMARKS', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) {
           writeRoute(itemRoute(tid, null));
           switchViewMode('THREAD');
         } else writeRoute(routeFor(tid, null));
       }
       renderTasksList();
-      if (!['INBOX', 'BACKLOG'].includes(currentViewMode)) renderTaskHeader();
+      if (!['INBOX', 'BOOKMARKS', 'BACKLOG'].includes(currentViewMode)) renderTaskHeader();
       renderActiveView();
       populateInspectorFiles();
       loadChanges();   // the viewed task's Changes total (the Result card's numbers)
@@ -2804,13 +2819,13 @@
 
     function switchViewMode(mode, fromRoute) {
       if (currentItemKey && !fromRoute) leaveItemRoute();
-      var pageModes = ['SETTINGS', 'INBOX', 'BACKLOG'];
+      var pageModes = ['SETTINGS', 'INBOX', 'BOOKMARKS', 'BACKLOG'];
       if (pageModes.indexOf(mode) >= 0 && pageModes.indexOf(currentViewMode) < 0) viewBeforeSettings = currentViewMode;
       currentViewMode = mode;
       renderTasksList();
       // a reload or a shared URL stays on this page; from the phone's list a page is a step of its own, Back returns
       if (!fromRoute) {
-        if (mode === 'INBOX' || mode === 'BACKLOG') writeRoute(boardRoute(mode), true);
+        if (['INBOX', 'BOOKMARKS', 'BACKLOG'].includes(mode)) writeRoute(boardRoute(mode), true);
         else if (!onPhoneList() && currentTaskId) syncRoute();
         else if (pageModes.includes(mode)) writeRoute('#' + routeQuery(mode, 'timeline', null));
       }
@@ -2818,13 +2833,16 @@
       document.body.classList.toggle('view-audit', mode === 'AUDIT');  // the audit and settings pages have no goal above them
       document.body.classList.toggle('view-settings', settings);
       document.body.classList.toggle('view-inbox', mode === 'INBOX');
+      document.body.classList.toggle('view-bookmarks', mode === 'BOOKMARKS');
+      document.getElementById('bookmarks-btn').classList.toggle('is-active', mode === 'BOOKMARKS');
+      if (mode !== 'BOOKMARKS') window.blastUI.renderBookmarks(document.getElementById('view-bookmarks'), null);
       document.body.classList.toggle('view-backlog', mode === 'BACKLOG');
       document.getElementById('backlog-btn').classList.toggle('is-active', mode === 'BACKLOG');
       document.getElementById('inbox-btn').classList.toggle('is-active', mode === 'INBOX');
       document.getElementById('settings-btn').classList.toggle('is-active', settings);
       document.getElementById('task-bar-context').classList.toggle('hidden', settings);
-      if (mode === 'INBOX' || mode === 'BACKLOG') {
-        var title = mode === 'INBOX' ? 'Inbox' : 'Plan / Design';
+      if (['INBOX', 'BOOKMARKS', 'BACKLOG'].includes(mode)) {
+        var title = mode === 'INBOX' ? 'Inbox' : mode === 'BOOKMARKS' ? '全部收藏' : 'Plan / Design';
         var heading = document.getElementById('task-title-text');
         heading.textContent = title;
         heading.title = title;
@@ -2832,7 +2850,7 @@
       }
       if (pageModes.indexOf(mode) < 0 && currentTaskId) renderTaskHeader();
       document.getElementById('settings-title').classList.toggle('hidden', !settings);
-      ['thread', 'timeline', 'audit', 'settings', 'inbox', 'backlog'].forEach(function(m) {
+      ['thread', 'timeline', 'audit', 'settings', 'inbox', 'bookmarks', 'backlog'].forEach(function(m) {
         const on = m.toUpperCase() === mode;
         const btn = document.getElementById('mode-btn-' + m);  // the settings page has no entry in the view menu
         if (btn) btn.classList.toggle('is-active', on);
@@ -2947,6 +2965,7 @@
     // View a bookmarked turn in its place: leave the filter, open its branch, unfold its group, flash it
     function showBookmarkContext(opts) {
       window.blastUI.buddy.buddy.bookmarkedOnly = false;
+      window.blastUI.buddy.buddy.filter = 'all';
       if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
       if (opts.anchor) openItem(opts.anchor);
       else if (currentItemKey) leaveItemRoute();
@@ -2954,7 +2973,7 @@
       var tries = 0;
       (function reveal() {
         var scope = document.getElementById(opts.anchor ? 'view-item' : 'view-thread') || document;
-        var sel = '[data-turn="' + opts.turn + '"]';
+        var sel = (opts.turn.startsWith('answer:') ? '[data-answer="' : '[data-turn="') + opts.turn + '"]';
         var el = scope.querySelector(sel);
         if (!el) { if (tries++ < 75) setTimeout(reveal, 20); return; }
         // Unfold every group around the turn (no layout needed), then show it once the page has redrawn.
@@ -2990,6 +3009,16 @@
       else if (currentViewMode === 'AUDIT') renderAudit();
       else if (currentViewMode === 'SETTINGS') renderSettings();
       else if (currentViewMode === 'INBOX') renderInbox(document.getElementById('view-inbox'));
+      else if (currentViewMode === 'BOOKMARKS') {
+        window.blastUI.renderBookmarks(document.getElementById('view-bookmarks'), {
+          project: currentProjectId, tasks: TASKS_DATA,
+          topicsFor: task => discussionContext(task).topics,
+          open(row) { selectTask(row.task); showBookmarkContext(row); },
+          removed(row) {
+            if (row.task === currentTaskId) window.blastUI.buddy.markBookmark(row.turn, false);
+          },
+        });
+      }
       else if (currentViewMode === 'BACKLOG') renderBacklog();
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (inspectedItemKey && (!task || !itemByKey(task, inspectedItemKey))) setInspectedItem(null);
@@ -3575,7 +3604,7 @@
     }
     // j / k: move between visible cards in the active thread.
     function stepStreamSelection(dir) {
-      var selector = currentItemKey ? '#view-item .th-view > .msg, #view-item .th-view [data-card]' : '#view-thread .stream > .msg, #view-thread .activity-entry > .msg';
+      var selector = currentItemKey ? '#view-item .th-view > .msg, #view-item .th-view [data-card]' : '#view-thread .stream > .msg, #view-thread .activity-entry .msg';
       var cards = Array.prototype.filter.call(document.querySelectorAll(selector), function(el) {
         return el.getClientRects().length > 0;
       });
@@ -3590,7 +3619,7 @@
       return true;
     }
     function openSelectedStreamItem() {
-      var focusedCard = document.activeElement.matches('#view-thread .stream > .msg, #view-thread .activity-entry > .msg') && document.activeElement;
+      var focusedCard = document.activeElement.matches('#view-thread .stream > .msg, #view-thread .activity-entry .msg') && document.activeElement;
       if (focusedCard) {
         var action = focusedCard.querySelector(':scope > .msg-tools > [data-act="open"]');
         if (action) action.click();
@@ -3644,7 +3673,7 @@
       var v = parseRouteView(window.location.hash);
       readRouteTab(v);
       if (!window.location.hash && !isPhoneNow()) return 'INBOX';
-      return v.view === 'settings' ? 'SETTINGS' : v.view === 'backlog' ? 'BACKLOG' : v.view === 'inbox' ? 'INBOX' : v.view === 'audit' ? 'AUDIT' : v.view === 'timeline' ? 'TIMELINE' : 'THREAD';
+      return v.view === 'settings' ? 'SETTINGS' : v.view === 'bookmarks' ? 'BOOKMARKS' : v.view === 'backlog' ? 'BACKLOG' : v.view === 'inbox' ? 'INBOX' : v.view === 'audit' ? 'AUDIT' : v.view === 'timeline' ? 'TIMELINE' : 'THREAD';
     }
 
     // Write the route into the URL without a hashchange (the caller renders); replace: no history entry.
@@ -4523,7 +4552,7 @@
       change();
       var after = panelState();
       if (JSON.stringify(after) !== JSON.stringify(before)) {
-        var pageView = !currentTaskId || onPhoneList() || ['INBOX', 'BACKLOG', 'SETTINGS'].includes(currentViewMode);
+        var pageView = !currentTaskId || onPhoneList() || ['INBOX', 'BOOKMARKS', 'BACKLOG', 'SETTINGS'].includes(currentViewMode);
         var h = pageView ? window.location.hash : routeFor(currentTaskId, currentItemKey);
         try {
           history.replaceState(Object.assign(entryState(true), { blastPanel: before }), '');
@@ -4987,7 +5016,7 @@
     function renderInspectorLayout() {
       const inspector = document.getElementById('right-inspector');
       const resizer = document.getElementById('right-resizer');
-      const showPanel = rightInspectorOpen && !['INBOX', 'BACKLOG', 'SETTINGS'].includes(currentViewMode);
+      const showPanel = rightInspectorOpen && !['INBOX', 'BOOKMARKS', 'BACKLOG', 'SETTINGS'].includes(currentViewMode);
       inspector.classList.toggle('hidden', !showPanel);
       inspector.classList.toggle('is-overlay', showPanel && inspectorOverlay);
       if (resizer) resizer.classList.toggle('hidden', !showPanel || inspectorOverlay);
@@ -5418,7 +5447,7 @@
       renderTasksList();
       renderPhoneInbox();
       renderFilesList();
-      if (!['INBOX', 'BACKLOG'].includes(currentViewMode)) renderTaskHeader();
+      if (!['INBOX', 'BOOKMARKS', 'BACKLOG'].includes(currentViewMode)) renderTaskHeader();
       renderActiveView();
       populateInspectorFiles();
       loadLiveState();
@@ -5447,7 +5476,7 @@
               else seedPhoneHistory();
             }
             // a step's URL was already replaced by its root's, query and all
-            if (currentTaskId && !['INBOX', 'BACKLOG'].includes(bootViewMode) && !(route && currentItemKey && route.item !== currentItemKey)) writeRoute(routeFor(currentTaskId, currentItemKey), true);  // an unknown or missing task: the URL names the one shown
+            if (currentTaskId && !['INBOX', 'BOOKMARKS', 'BACKLOG'].includes(bootViewMode) && !(route && currentItemKey && route.item !== currentItemKey)) writeRoute(routeFor(currentTaskId, currentItemKey), true);  // an unknown or missing task: the URL names the one shown
           } else if (!onPhoneList() && !TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
             currentTaskId = topTaskId() || defaultTaskId();
           }
@@ -5457,7 +5486,7 @@
           renderFilesList();
           if (firstLoad && bootViewMode !== 'THREAD' && !currentItemKey) switchViewMode(bootViewMode);
           else {
-            if (!['INBOX', 'BACKLOG'].includes(currentViewMode)) renderTaskHeader();
+            if (!['INBOX', 'BOOKMARKS', 'BACKLOG'].includes(currentViewMode)) renderTaskHeader();
             renderActiveView();
           }
           loadBuddyThread();
@@ -5549,7 +5578,7 @@
                stepStreamSelection(e.key === 'j' ? 1 : -1)) e.preventDefault();
       else if (onMainThread() && (e.key === 'Enter' || e.key === 'ArrowRight') && !e.target.closest('button, a, [role="button"]') && openSelectedStreamItem()) e.preventDefault();
       else if (e.key === '[') toggleLeftSidebar();
-      else if (e.key === ']' && !['INBOX', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) toggleRightInspector();
+      else if (e.key === ']' && !['INBOX', 'BOOKMARKS', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) toggleRightInspector();
       else if (e.key === 't' || e.key === 'T') toggleTheme();
       else if (e.key === '1') switchViewMode('THREAD');
       else if (e.key === '2') switchViewMode('TIMELINE');
