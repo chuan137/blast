@@ -85,7 +85,7 @@ Planner ──(blast bb report --flow JSON|FILE|-)──▶ board.jsonl: FLOW �
 | 自动阶段 fail | 每个有效 verdict 计一轮。递增后仍小于 max_rounds 时按下节选目标，保留 session，handoff 指向评审报告。reviewer 回到 staged。否则停交 Planner。 |
 | 自动阶段 redesign、reviewer BLOCKED 或无法选目标 | 进入 planner，保留发现与 scope。其他分支运行时走 on_route_stop，否则 on_idle。BLOCKED 不计 verdict。 |
 | Planner retry | 仅接受同一受阻 gate 的有效目标，进入 finish，按选择返工后终审。保留 --defer 与 --pin 校验，--pin 只允许一个 retry 目标。 |
-| finish 下 fail、redesign 或 reviewer BLOCKED | 进入 human，禁止 Planner 自动重试或被该停点唤醒。人工 bb retry TASK/KEY --note 授权一次 finish，失败再次回到 human。 |
+| finish 下 fail、redesign 或 reviewer BLOCKED | 进入 human，禁止 Planner 自动重试或被该停点唤醒。人工 bb retry TASK/KEY --note 清零尝试次数和评审轮次，保留修复范围、基线和未决发现，按 max_rounds 重新自动评审。再次达到上限后交 Planner。 |
 | 过期 REPORT 或 BLOCKED | 比较启动时与当前 ruling_id 及评审轮次，记录过期结果，释放旧运行占用，仍需评审时重新排队。不得计轮、覆盖发现或释放出口。 |
 | DROP | 未选路径不进入有效集合。拒绝单独删除有效目标或 reviewer。显式取消整个 gate 时取消未运行成员并传播不可达状态，禁止当作 pass；存在运行项时拒绝取消。 |
 
@@ -124,7 +124,7 @@ Planner ──(blast bb report --flow JSON|FILE|-)──▶ board.jsonl: FLOW �
 |---|---|---|---|---|---|
 | **最小 / 单步 `review(impl)`**（1 轮 pass） | 1 张 `impl` 卡片，显示结论 + diff + `[I][R] 2 messages`（无额外顶层 review 卡） | `impl` Brief + Turn 1 + `impl/review` Pass 卡（均在 `#<task>/impl` 内） | `impl` 下缩进展示 `impl/review`（`pass`） | `impl` 下缩进 `↳ impl/review` | 按 `impl` 展示单次提交 diff |
 | **多步 `review(srt: seq(runtime, select))`**（R1 fail 指定 `select` → R2 pass） | 1 张 `srt` 根卡，展示汇总结论、累计 diff 与 `[I][R] N messages` | `#<task>/srt` 内按时间序展平：`runtime` → `select` (Turn 1) → `srt/review` (Fail, `fix_targets: [select]`) → `select` (Turn 2) → `srt/review` (Pass) | `srt` 下缩进 `runtime`、`select`、`srt/review` | `srt` 下缩进全部子项与轮次计数 | 顶层 `srt` 聚合总 diff；各子项展示自身增量 diff |
-| **多方向 `par(dirA, dirB)`**（`dirA` pass，`dirB` 耗尽额度进入 `review_state: "human"`） | `dirA` 显示 `done`；`dirB` 独立标红 `Needs your decision` 提示条，不阻塞其他方向 | `#<task>/dirB` 底部弹出人工重试框（要求 `--note`）；`#<task>/dirA` 已安静收尾 | 两棵树各自独立展开与标色 | `dirA` 与 `dirB` 分列；`dirB` 下提示 `blast bb retry ... --note` | 各自展示对应分支范围 diff |
+| **多方向 `par(dirA, dirB)`**（`dirA` pass，`dirB` 耗尽额度进入 `review_state: "human"`） | `dirA` 显示 `done`；`dirB` 独立标红 `Needs your decision` 提示条，不阻塞其他方向 | `#<task>/dirB` 时间线末尾显示「待你决定」卡片（重试要求 `--note`）；`#<task>/dirA` 已安静收尾 | 两棵树各自独立展开与标色 | `dirA` 与 `dirB` 分列；`dirB` 下提示 `blast bb retry ... --note` | 各自展示对应分支范围 diff |
 
 UI 与 API 接触点：[dashboard.py:420](../../blast/dashboard.py#L420) 继续沿用 `review_state` 与 `transfer` 投影；[models.js:56](../../blast/static/app/lib/models.js#L56) 维持 `review_state === 'human'` 状态栏文案；[thread.js:283,438,729](../../blast/static/app/lib/thread.js#L283) 在计算子项最近打开轮次时同步识别 `FLOW_LOOP`与历史 `DELEGATE`，不引入任何新卡片类型或重复聊天消息。
 

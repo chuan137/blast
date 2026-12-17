@@ -756,15 +756,8 @@ export function composerModel(task, it, thread) {
   if (!it) return { visible: false, reason: '', buttons: [] };
   if (task.run === 'closed') return { visible: false, reason: 'The task is closed: it takes no replies.', buttons: [] };
   if (it.state === 'dropped') return { visible: false, reason: 'This item is dropped.', buttons: [] };
-  if (it.review_state && it.state === 'blocked') {
-    const needNote = it.review_state === 'human';
-    return {
-      visible: true, root: false, needNote,
-      reason: needNote ? 'The final review needs your decision.' : 'The review is waiting for the planner.',
-      placeholder: needNote ? 'Explain what should change in one more attempt…' : 'Add an optional note for one more attempt…',
-      buttons: [{ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop this item and its dependants' },
-        { act: 'retry', label: 'Allow one attempt', kind: 'primary', needNote, title: needNote ? 'Retry once with your note' : 'Retry once' }] };
-  }
+  // The review decision has its own form in ItemView, independent of the reply target.
+  if (it.review_state && it.state === 'blocked') return { visible: false, reason: '', buttons: [] };
   // a blocked planner item takes no replies either, but waits for a person: Retry (a fresh attempt count) or Drop
   if (isDirectorItem(it, task) && it.state === 'blocked') return { visible: true, reason: 'The ' + directorOf(task) + ' is blocked: retry or drop it.',
     placeholder: 'The ' + directorOf(task) + ' is blocked: retry or drop it (optional note)…', root: false, needNote: false,

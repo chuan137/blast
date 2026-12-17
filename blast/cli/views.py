@@ -248,7 +248,7 @@ def _item_hint(t: Dict[str, Any], key: str) -> str:
         return f"{key} is dropped. " + _task_hint(t)
     if st == "blocked":
         if folded(t)[key].get("review_state") == "human":
-            return (f"{key} needs a person after its final review. To allow one more attempt, "
+            return (f"{key} needs a person after its final review. To reset attempts and restart the review cycle, "
                     f'run blast bb retry {tid}/{key} --note "what to change".')
         return (f"{key} is blocked: blast bb retry {tid}/{key} runs it again; otherwise the planner gets it "
                 f"(why: stuck) when nothing else on {tid} runs.")

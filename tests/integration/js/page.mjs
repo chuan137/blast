@@ -148,7 +148,8 @@ if (spec) {
   you.querySelector('.msg-main').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await settle();
   assert.equal(w.location.hash, '#t_plan', 'a click on the main thread picks the card, it opens nothing');
   you.querySelector('.msg-main').dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true })); await settle();
-  assert.ok(w.document.querySelector('#view-item [data-act="ask-buddy"]'));
+  assert.equal(w.document.querySelector('#view-item [data-act="ask-buddy"]'), null);
+  assert.ok(w.document.querySelector('#item-dock [data-recipient="buddy"]'));
   assert.equal(w.location.hash, '#t_plan/' + k, 'the item thread opens');
   assert.ok(w.document.querySelector('#item-dock textarea'), 'the thread docks its composer');
   w.closeItem(); await settle();

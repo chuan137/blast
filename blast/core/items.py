@@ -693,7 +693,7 @@ def next_state(item: Optional[Mapping[str, Any]], event: Mapping[str, Any],
         else:
             new.update(block=None, attempts=0)
             if cur.get("review_state"):
-                new["review_state"] = "finish"
+                new["review_state"] = None if event.get("reset_review") else "finish"
             if human:
                 new["comment_seen"] = None
     elif act == FLOW_LOOP:
@@ -920,7 +920,7 @@ def flow_gates(entries: Entries) -> List[Dict[str, Any]]:
 
 def review_cards(entries: Entries) -> Dict[str, Dict[str, Any]]:
     """One summary per gate root, shared by dashboard and CLI."""
-    return {g["card"]: {k: g[k] for k in ("flow_id", "gate_key", "reviewer", "scope", "stage", "rounds", "review_state")}
+    return {g["card"]: {k: g[k] for k in ("flow_id", "gate_key", "reviewer", "scope", "stage", "rounds", "max_rounds", "review_state")}
             for g in flow_gates(entries)}
 
 
@@ -1180,13 +1180,19 @@ def _gate_next(task: Mapping[str, Any], gate: Mapping[str, Any], items: Mapping[
         return [loop("cancelled", {}), *([("drop", (left, "review gate cancelled"))] if left else [])]
 
     if stage == "stopped":
-        if items[card].get("block") or items[card].get("review_state") != "finish":
+        if items[card].get("block"):
             return []
         at = _rfind(entries, lambda r: r.get("id") == gate["loop"])
-        asked = [k for r in entries[at + 1:] if r.get("action") == RETRY and r.get("item") == card
-                 and not r.get("comment") for k in r.get("targets") or ()]
-        source = entries[at].get("source") if at >= 0 else None  # what stopped the gate
-        return rework([k for k in eff if k in (asked or fix)], source, "finish")
+        retry = next((r for r in reversed(entries[at + 1:]) if r.get("action") == RETRY
+                      and r.get("item") == card and not r.get("comment")), None)
+        if not retry:
+            return []
+        # Human approval starts a new review budget. Planner rulings retain their final pass.
+        if retry.get("reset_review"):
+            rounds = 0
+        selected = retry.get("targets") or fix
+        source = entries[at].get("source") if at >= 0 else None
+        return rework([k for k in eff if k in selected], source, None if retry.get("reset_review") else "finish")
 
     if stage == "reviewing":
         source = rev.get("result")

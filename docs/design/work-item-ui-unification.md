@@ -197,7 +197,9 @@ Work-item forms / Close the loop…                        ← Back to timeline 
 
 一次失败评审以它的报告 ID 为单位跟踪。没有明示处理结果的报告保持 `still_open`，复审通过后该复审者的未决报告转为 `verified`。延期的报告保留 `deferred`，仍能从历史中查看。裁决变化后返回的旧评审或阻塞记录标为 `STALE_REPORT`，供查阅，不改变当前交接。
 
-收尾复审失败后，人工可填写理由并点击 **Allow one attempt**。选择 **Pin for next attempt** 可指定一份本任务文件。CLI 等价命令为 `blast bb retry t1/build --note "核验刷新场景" --pin refs/t1/proof.md`，重复传入 `--pin` 可选择多份文件。Planner 可在指定单个 `--retry` 目标的报告上使用 `--pin`，并用 `--defer REPORT_ID` 记录推迟事项。复审者可用 `--verified REPORT_ID` 标记已核验事项。
+支线时间线末尾为每个停在评审的工作项显示独立决策卡。人工接手时显示「待你决定」，Planner 接手时显示「等待 Planner 处理」。收起后保留工作项标识和展开入口，折叠不清除填写中的内容。重新打开支线时尚未处理的卡片默认展开。点击「重置并重试」填写说明（人工接手时必填），可附上一份任务文件，再点击「确认重试」。放弃工作项需独立确认。聊天草稿不参与这两种操作。
+
+CLI 等价命令为 `blast bb retry t1/build --note "核验刷新场景" --pin refs/t1/proof.md`，重复传入 `--pin` 可选择多份文件。Planner 可在指定单个 `--retry` 目标的报告上使用 `--pin`，并用 `--defer REPORT_ID` 记录推迟事项。复审者可用 `--verified REPORT_ID` 标记已核验事项。
 
 ### 4.2 卡片流（`branchThread(task, R)`）
 

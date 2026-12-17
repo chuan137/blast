@@ -1486,6 +1486,15 @@ class BlackboardMixin:
             else:
                 rounds = int(helper.get("rounds") or 0)
                 rounds = rounds or 1 if stored_state(helper) == "blocked" else rounds + 1
+                # Legacy role fields count rounds on the helper. Apply a manual reset only
+                # on the first delegation after the retry, without changing past verdicts.
+                if rounds > 1:
+                    for event in reversed(t["entries"]):
+                        if event.get("action") == DELEGATE and event.get("item") == key:
+                            break
+                        if event.get("action") == RETRY and event.get("item") == served and event.get("reset_review"):
+                            rounds = 1
+                            break
                 handoff = report
             put(self._put(state, task, DELEGATE, author=DEFAULT_HARNESS_AUTHOR, item=key,
                           delegated_for={"item": served, "field": name}, rounds=rounds, handoff=handoff,
@@ -1765,8 +1774,11 @@ class BlackboardMixin:
 
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
             self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses a non-blocked one
-            self._check_review_retry(folded(t), key, human=human, note=note)
+            items = folded(t)
+            self._check_review_retry(items, key, human=human, note=note)
             extra: Dict[str, Any] = {"prompt": note} if note else {}
+            if human and items[key].get("review_state"):
+                extra["reset_review"] = True
             if pins:
                 extra["pins"] = self._pins(task, pins)
             gate = next((g for g in flow_gates(t["entries"]) if g["card"] == key and g["stage"] == "stopped"), None)

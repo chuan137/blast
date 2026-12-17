@@ -47,12 +47,44 @@ function Activity({ model: m, ctx }) {
   return html`<${Message} model=${record} ctx=${ctx} />`;
 }
 
-export function Topic({ model: { block, topic }, ctx }) {
+export function Topic({ model: { block, topic }, ctx, about }) {
   const m = block.model;
   const isBuddy = block.kind === 'buddy';
-  return html`<div class="activity-entry" data-topic=${topic.id}>
+  return html`<div class="activity-entry" data-topic=${topic.id} data-about=${about}>
     ${isBuddy || m.activity === 'request' ? html`<${Request} model=${m} ctx=${ctx} />` : null}
     ${isBuddy ? html`<${BuddyTurn} model=${m} ctx=${ctx} />`
       : m.activity !== 'request' ? html`<${Activity} model=${m} ctx=${ctx} />` : null}
   </div>`;
+}
+
+// Evaluate progress within the visible timeline. A conversation id can span many
+// requests, so a newer turn in the same conversation must stay independent.
+export function withHistory(rows, topicOf, advances, draw) {
+  const cutoff = rows.findLastIndex(advances);
+  if (cutoff < 1) return rows.map(draw);
+  // Keep the initiating request visible when its Planner decision comes after the card.
+  const recent = new Set();
+  for (const row of rows.slice(cutoff)) {
+    const t = topicOf(row);
+    if (t && t.block.kind === 'story') recent.add(t.block.model.key);
+  }
+  const result = [];
+  let group = [];
+  const flush = () => {
+    if (!group.length) return;
+    const names = new Set(group.map(row => topicOf(row).block.kind === 'buddy' ? 'Buddy' : 'Planner'));
+    const key = 'history:' + topicOf(group[0]).block.key;
+    result.push(html`<details class="topic-history" key=${key}>
+      <summary>之前的对话 <span>${[...names].join(' · ')}</span></summary>
+      ${group.map(draw)}
+    </details>`);
+    group = [];
+  };
+  rows.forEach((row, i) => {
+    const t = topicOf(row);
+    if (i < cutoff && t?.settled && !recent.has(t.block.model.key)) group.push(row);
+    else { flush(); result.push(draw(row)); }
+  });
+  flush();
+  return result;
 }

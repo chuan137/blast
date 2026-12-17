@@ -47,6 +47,7 @@ export function topicBlocks(blocks, task) {
     const diff = planner?.it?.refs?.find(ref => ref.relation === 'diff' && ref.type === 'file');
     topic.target ||= diff ? { kind: 'diff', path: diff.value } : turn?.target;
     if (turn) topic.hasBuddy = true;
-    return { kind: 'topic', key: block.key, model: { block, topic } };
+    const settled = turn ? !turn.pending : ['done', 'dropped'].includes(planner.it.state) && m.activity !== 'question';
+    return { kind: 'topic', key: block.key, model: { block, topic, settled } };
   });
 }

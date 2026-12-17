@@ -773,6 +773,13 @@ def _state(**extra):
             "turns": [{"turn": 1, "entries": [{"id": "t1.5", "action": "REPORT", "seq": 4}]}], **extra}
 
 
+def test_buddy_sees_review_handoffs_and_clears():
+    update = {"action": "ITEM_UPDATED", "item": "unify", "changes": {"review_state": "human"}}
+    assert buddy._delta_line(update) == "Item unify review_state=human"
+    update["changes"]["review_state"] = None
+    assert buddy._delta_line(update) == "Item unify review_state=cleared"
+
+
 def test_next_hint_falls_back_to_the_board_without_a_model(setup):
     _, _, _, project, fake, _ = setup
     for state, kind, named in (({"blocked": ["impl"], "waiting_on_person": ["ask"]}, "blocked", "Step impl"),

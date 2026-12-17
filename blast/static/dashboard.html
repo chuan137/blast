@@ -360,6 +360,29 @@
     /* Every card is the same box-less row; only an open question or a blocked outcome tints it amber */
     .msg.is-output.is-open, .msg.is-output.is-open:hover { background: color-mix(in srgb, var(--accent-amber) 5%, transparent); }
     .msg.is-blocked, .msg.is-blocked:hover { background: color-mix(in srgb, var(--accent-amber) 9%, transparent); }
+    .review-decision {
+      margin: 14px 0 6px; border: 1px solid color-mix(in srgb, var(--accent-amber) 32%, var(--border-subtle));
+      background: var(--bg-surface); border-radius: 14px; color: var(--text-main); font-size: 13px;
+    }
+    .review-heading {
+      display: flex; align-items: center; gap: 9px; width: 100%; padding: 14px 16px;
+      background: color-mix(in srgb, var(--accent-amber) 6%, transparent); border-radius: 13px;
+    }
+    .review-heading::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-amber); }
+    .review-heading[aria-expanded=true] { border-radius: 13px 13px 0 0; }
+    .review-heading strong, .review-heading span { flex: none; }
+    .review-heading code { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; color: var(--text-sub); font-size: 12px; }
+    .review-heading span { margin-left: auto; font-size: 12px; color: var(--text-sub); }
+    .review-body { padding: 12px 16px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .review-body p { color: var(--text-body); line-height: 1.6; margin: 0; }
+    .review-body :is(textarea, select) { display: block; width: 100%; padding: 9px 10px; background: var(--bg-elevated);
+      border: 1px solid var(--border-medium); border-radius: 8px; font-size: 14px; }
+    .review-body textarea { margin-top: 6px; resize: vertical; }
+    .review-body :is(textarea, select):focus { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
+    .review-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+    .review-actions .cmp-btn { padding: 7px 12px; min-height: 34px; }
+    .review-actions .cmp-btn.is-danger { color: var(--diff-del-fg); border-color: currentColor; }
+    body.is-phone .review-actions .cmp-btn { min-height: 42px; }
     .th-deliverable { padding-top: 8px; }
     .th-deliverable > .msg-priors { margin-left: var(--text-x); }
     .stream .msg, .stream .evt { position: relative; }
@@ -1258,7 +1281,6 @@
     .bd-hint-text.is-open { display: block; max-height: 30vh; overflow-y: auto; white-space: pre-wrap; }
     .bd-hint-x { color: var(--text-faint); padding: 0 4px; }
     .bd-hint-acts { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; } .bd-hint-acts .bd-proposal { margin-top: 4px; } .bd-hint-acts > .cmp-btn { margin-top: 4px; }
-    .bd-wait { font-size: 13px; padding: 6px 0; } .bd-q { white-space: pre-wrap; }
     .qc-progress { font-size: 12px; color: var(--text-faint); }
     .qc-check { padding: 4px 0; } .qc-check-l, .ib-todo label { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
     .qc-check.is-on .qc-check-t { color: var(--text-faint); text-decoration: line-through; }
@@ -2845,7 +2867,10 @@
 
     function buddyDraftKey(taskId) { return 'buddy:' + taskId; }
 
-    function buddyFilter() { return window.blastUI.store.expand.peek('buddy:only') === true ? 'buddy' : 'all'; }
+    function buddyFilter() {
+      var b = window.blastUI.buddy.buddy;
+      return b.key === currentProjectId + '/' + currentTaskId && (b.turns.length || b.pending.length) ? b.filter : 'all';
+    }
 
     function renderActiveView() {
       var itask = currentItemKey ? TASKS_DATA.find(function(t) { return t.id === currentTaskId; }) : null;
@@ -2985,12 +3010,6 @@
     }
 
     function drawStream(container, task, blocks) {
-      var b = window.blastUI.buddy.buddy;
-      if (b.key === currentProjectId + '/' + task.id) {
-        if (b.pending.length || b.error) {
-          blocks.add('buddy-pending', { kind: 'buddy-pending', model: { pending: b.pending, error: b.error } });
-        }
-      }
       window.blastUI.lib.policyRequests(task).forEach(function(request) {
         if (request.status === 'pending') blocks.add('policy:' + request.id, { kind: 'policy', model: request });
       });
@@ -3316,6 +3335,7 @@
 
     var focusComposerOnce = false;  // the next item view puts the cursor in its composer
     var itemReplyOrigin = null;
+    var consultingBranch = false;
     var focusTurnOnce = null;       // { id: '<task>/<root>', item, n }: the next view of that thread shows this turn
     var focusChildOnce = null;      // { id: '<task>/<root>', child }: the next view of that thread shows this step's last card
     var replyTargets = {};          // '<task>/<root>' -> the step below the root the composer replies to (default: the root)
@@ -3370,6 +3390,7 @@
       return targets.length === 1 ? targets[0].key : root;
     }
     function branchDraftKey(task, root) {
+      if (consultingBranch) return 'buddy-branch:' + currentProjectId + '/' + task.id + '/' + root;
       var target = replyTargetOf(task, root);
       return target ? task.id + ':' + target : task.id + ':branch:' + root;
     }
@@ -3726,7 +3747,7 @@
       if (!box) return;
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task) return;
-      var draftKey = currentItemKey ? task.id + ':' + replyTargetOf(task, currentItemKey) : buddyDraftKey(task.id);
+      var draftKey = currentItemKey ? branchDraftKey(task, currentItemKey) : buddyDraftKey(task.id);
       var cur = window.blastUI.store.contexts.peek(draftKey) || [];
       if (!cur.some(function(c) { return c.key === key; })) {
         var it = (task.items || []).find(function(x) { return x.key === key; });
@@ -3867,6 +3888,8 @@
       var thread = itemThread(task, it.key);
       var branchTargets = branchReplyTargets(task, it.key);
       var explicit = needsExplicitReplyTarget(task, it.key);
+      var id = task.id + '/' + it.key;
+      var switched = itemViewState.key !== id;
       var target = replyTargetOf(task, it.key);
       var to = target ? itemByKey(task, target) : null;
       var toThread = target ? (target === it.key ? thread : itemThread(task, target)) : null;
@@ -3876,8 +3899,6 @@
               buttons: [{ act: 'reply', label: 'Reply', kind: 'primary', title: 'Use @ to pick who should handle this reply' }] }
           : composerModel(task, it, thread));
       var scroller = document.getElementById('center-scroll');
-      var id = task.id + '/' + it.key;
-      var switched = itemViewState.key !== id;
       var nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
       var cardCount = branchThread(task, it.key).cards.length;
       var grew = cardCount > itemViewState.blocks;
@@ -3892,19 +3913,27 @@
       var child = focusChildOnce && focusChildOnce.id === id ? focusChildOnce.child : null;
       if (child) focusChildOnce = null;
       var sel = selectionOf(task, it.key);
+      var branchCtx = discussionContext(task, ITEM_CTX);
+      if (isServerMode && task.run !== 'closed') {
+        branchCtx.reviewFiles = Array.from(new Set((task.files || []).concat(Object.keys(FILES_DATA))))
+          .filter(path => path.startsWith('refs/' + task.id + '/'));
+        branchCtx.reviewAction = (item, act, note, pins) =>
+          itemComposerAction(task.id, item.key, act, note, { needNote: item.review_state === 'human' }, pins);
+      }
+      if (switched || focusComposerOnce) consultingBranch = false;
+      if (!comp.visible && branchCtx.topicContext) consultingBranch = true;
       window.blastUI.renderItemView(document.getElementById('view-item'), {
-        task: task, item: it, thread: thread, composerReason: comp.visible ? '' : comp.reason, selected: sel ? sel.id : '', ctx: discussionContext(task, ITEM_CTX) });
+        task: task, item: it, thread: thread, composerReason: comp.visible ? '' : comp.reason, selected: sel ? sel.id : '', ctx: branchCtx });
       var dock = document.getElementById('item-dock');
-      setDockView(comp.visible ? currentProjectId + '/' + id : '');
-      if (comp.visible) {
-        var draftKey = target ? task.id + ':' + target : task.id + ':branch:' + it.key;
+      setDockView(comp.visible || consultingBranch ? currentProjectId + '/' + id : '');
+      if (comp.visible || consultingBranch) {
+        var draftKey = branchDraftKey(task, it.key);
         var toRole = to ? (to.role === null ? directorOf(task) : to.role) : '';
-        window.blastUI.renderComposer(dock, {
+        window.blastUI.renderBranchDock(dock, {
+          ctx: branchCtx, anchorItem: it.key, consulting: consultingBranch, canReply: comp.visible,
+          select: function(value) { consultingBranch = value; renderActiveView(); focusDockComposer(); },
           draftKey: draftKey, buttons: comp.buttons, placeholder: comp.placeholder,
-          pinFiles: comp.buttons.some(function(b) { return b.act === 'retry'; })
-            ? Array.from(new Set((task.files || []).concat(Object.keys(FILES_DATA)))).filter(function(path) {
-              return path.startsWith('refs/' + task.id + '/');
-            }) : null,
+          pinFiles: branchCtx.reviewFiles,
           status: to ? composerStatus(to, toThread, task) : null,
           requireTarget: explicit,
           onPickTarget: explicit ? replyTo : null,
@@ -3973,7 +4002,7 @@
       window.blastUI.renderBuddyDock(dock, {
         task: task,
         model: isPlanTask(task) || task.run === 'draft' ? taskDockModel(task) : null, draftKey: draftKey, ctx: STREAM_CTX, filter: buddyFilter(),
-        onFilter: function(v) { window.blastUI.store.expand.set('buddy:only', v === 'buddy'); renderActiveView(); },
+        onFilter: function(v) { window.blastUI.buddy.buddy.filter = v; renderActiveView(); },
         onPickQuote: mentionItem,
         candidates: function(trigger, query) {
           if (trigger === '@') {
@@ -4089,7 +4118,7 @@
       }
       var draftKey = taskId + ':' + key, notes = window.blastUI.store.notes;
       var req = composerRequest(act, text, { open: !!(comp && comp.root), needNote: !!(comp && comp.needNote) });
-      if (!req && act === 'retry') { notes.set(draftKey, 'Explain why you want to allow another attempt.'); return false; }
+      if (!req && act === 'retry') { notes.set(draftKey, '请填写重试说明，告诉执行者这次要调整什么。'); return false; }
       if (act === 'retry' && pins) req.body.pins = pins;
       if (!req && act === 'resolve') { notes.set(draftKey, 'Write your answer first: the item runs again with it.'); return false; }
       if (!req) { showToast(act === 'reject' ? 'Write the reason first' : 'Write a reply first'); return false; }
@@ -5374,7 +5403,7 @@
         onCreated: async function(room) {
           dialog.close();
           if (currentTaskId !== task || currentProjectId !== project) return;
-          window.blastUI.store.expand.set('buddy:only', false);
+          window.blastUI.buddy.buddy.filter = 'all';
           switchViewMode('THREAD');
           await loadLiveState();
           const card = document.querySelector('#view-thread .meeting-card[data-room="' + room.id + '"]');

@@ -1,4 +1,4 @@
-import { InlineDiscussion } from './inline-discussion.js';
+import { Topic, withHistory } from './topic.js';
 import { PolicyCard } from './policy-card.js';
 import { policyRequests } from './lib/inbox.js';
 // The thread view of one item (docs/design/work-item-ui-unification.md §4): the item as one card (ItemFullCard),
@@ -8,6 +8,7 @@ import { policyRequests } from './lib/inbox.js';
 // ctx: { openFile(key), openDiff(item), fileModel(f), copyText(text), replyTo(item), retryComment(item),
 //   selectCard({ itemKey, turn, id }) }; selected: the id of the card the right panel is showing
 import { Fragment } from 'preact';
+import { useState, useRef, useEffect } from 'preact/hooks';
 import { html } from './html.js';
 import { expand } from './store.js';
 import { useTick } from './hooks.js';
@@ -311,8 +312,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     // in the stream an open question is a card of its own (like the changes card): no avatar, name or chips, just
     // the question and its options; once answered it becomes an ordinary message (the `done` branch below)
     const form = html`<${OutputForm} mode="editable" task=${task} item=${item} thread=${thread} ctx=${ctx}
-      inThread=${!discussable} hideGoal=${!inStream || !question} />
-      <${InlineDiscussion} ctx=${ctx} target=${{ kind: 'item', item: item.key }} />`;
+      inThread=${!discussable} hideGoal=${!inStream || !question} />`;
     if (inStream) {
       return html`<div class="qc-solo" ...${{ ...attrs, ...(pt ? { 'data-turn': pt.n } : null) }}>
         ${form}
@@ -468,6 +468,65 @@ const PICKABLE = { turn: 1, reply: 1, comment: 1, question: 1, record: 1 };
 // a click on one of these does its own job and picks nothing
 const OWN_CLICK = 'a, button, input, textarea, select, label, summary, [role="button"], .qc, .th-prior, .msg-text.is-clamped';
 
+// The review belongs to one item. Neither its note nor its attachment uses the chat draft.
+function ReviewDecision({ item, ctx }) {
+  const [mode, setMode] = useState('');
+  const [collapsed, setCollapsed] = useState(false);
+  const [note, setNote] = useState('');
+  const [pin, setPin] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const panel = useRef(null);
+  const human = item.review_state === 'human';
+  const retry = mode === 'retry';
+  const files = ctx.reviewFiles || [];
+  const attachment = files.includes(pin) ? pin : '';
+  useEffect(() => {
+    if (!mode || collapsed) return;
+    panel.current.querySelector(retry ? 'textarea' : '[data-act="cancel"]')?.focus();
+    panel.current.scrollIntoView?.({ block: 'nearest' });
+  }, [mode, collapsed]);
+  const submit = async () => {
+    if (busy || (retry && human && !note.trim())) return;
+    setBusy(true);
+    setError('');
+    const ok = await ctx.reviewAction(item, mode, retry ? note.trim() : '', retry && attachment ? [attachment] : undefined);
+    if (!ok) {
+      setBusy(false);
+      setError('提交失败，请检查工作项状态后再试。');
+    }
+  };
+  return html`<section class="review-decision" ref=${panel} data-review=${item.key} aria-label=${item.key + ' 评审决定'}>
+    <button class="review-heading" type="button" aria-expanded=${String(!collapsed)} disabled=${busy}
+      onClick=${() => setCollapsed(!collapsed)}><strong>${human ? '待你决定' : '等待 Planner 处理'}</strong><code>${item.key}</code>
+      <span>${collapsed ? '展开 ▾' : '收起 ▴'}</span>
+    </button>
+    ${!collapsed && html`<div class="review-body">
+    <p>${mode === 'drop' ? '确认放弃此工作项？依赖它的后续工作也会被丢弃。'
+      : item.review?.max_rounds ? '重试会清零尝试次数，重新开始最多 ' + item.review.max_rounds + ' 轮自动评审。'
+      : '重试会重置尝试次数和评审轮次，按原配置继续执行。'}</p>
+    ${retry ? html`<label>重试说明${human ? '（必填）' : '（可选）'}
+      <textarea rows="3" required=${human} disabled=${busy} value=${note}
+        onInput=${e => setNote(e.currentTarget.value)} placeholder="这次需要修改或验证什么？"></textarea></label>
+      ${files.length ? html`<select aria-label="附上任务文件" disabled=${busy} value=${attachment}
+        onChange=${e => setPin(e.currentTarget.value)}>
+        <option value="">附上任务文件（可选）</option>
+        ${files.map(path => html`<option key=${path} value=${path}>${path}</option>`)}
+      </select>` : null}` : null}
+    ${error ? html`<div class="qc-err" role="alert">${error}</div>` : null}
+    <div class="review-actions">
+      ${!mode ? html`
+        <button type="button" class="cmp-btn is-ghost" data-act="drop" onClick=${() => setMode('drop')}>放弃工作项</button>
+        <button type="button" class="cmp-btn is-primary" data-act="retry" title="Retry" onClick=${() => setMode('retry')}>重置并重试</button>`
+      : html`
+        <button type="button" class="cmp-btn is-ghost" data-act="cancel" disabled=${busy} onClick=${() => { setError(''); setMode(''); }}>取消</button>
+        <button type="button" class=${cx('cmp-btn', retry ? 'is-primary' : 'is-danger')} data-act="confirm"
+          disabled=${busy || (retry && human && !note.trim())} onClick=${submit}>${busy ? '提交中…' : retry ? '确认重试' : '确认放弃'}</button>`}
+    </div>
+    </div>`}
+  </section>`;
+}
+
 // Thread view: the root's Brief, then every card of its branch as a sibling, in board order
 // (docs/design/work-item-ui-unification.md §4).
 // - The root has produced nothing yet (planned / waiting / dropped): its status stays inline on the Brief card.
@@ -478,11 +537,18 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
   const branch = branchThread(task, item.key);
   const cards = branch.cards;
   const labels = branchRoles(task, item, branch.steps);
-  // One consultation per item, immediately after its latest output even in a multi-step branch.
-  const latest = new Map();
-  for (const c of cards) {
-    if (c.kind === 'turn' || c.kind === 'record') latest.set(c.itemKey, c);
+  // Preserve branchThread's retry, review and staged order. Insert each conversation
+  // record at its own timestamp, independent of later turns on the same step.
+  const members = new Set(branch.items.map(i => i.key));
+  const topics = (ctx.topics || []).filter(({ topic }) => members.has(topic.anchorItem) && topic.target?.kind !== 'diff');
+  const timeline = [];
+  let next = 0;
+  for (const card of cards) {
+    const staged = card.kind === 'status' && card.item.state === 'staged';
+    while (next < topics.length && (staged || topics[next].block.ts < card.ts)) timeline.push(topics[next++]);
+    timeline.push(card);
   }
+  timeline.push(...topics.slice(next));
   const root = isThreadRoot(item);   // a thread root never has an output of its own: its steps are its thread
   const openForm = item.role === 'human' && cardOpen(item);
   const discussKey = 'discuss:' + task.id + ':' + item.key;
@@ -493,7 +559,7 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
   const only = cards.length === 1 && cards[0].itemKey === item.key ? cards[0] : null;
   const pt = thread.card.primaryTurn;
   const ownRuns = (task.runs || []).filter((r) => r.item === item.key && r.health);
-  const single = !!only && !hideOpenCard && (only.kind === 'question'
+  const single = !!only && timeline[0] === only && !hideOpenCard && (only.kind === 'question'
     || (only.kind === 'record' && only.e === (thread.card.output || {}).e)
     || (only.kind === 'turn' && pt && only.turn.n === pt.n
       && (!!(pt.report || pt.blocked || !pt.finish) || item.state === 'done' || item.state === 'blocked')));
@@ -513,12 +579,16 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
     ${policyRequests(task).filter(r => r.item === item.key).map(r =>
       html`<${PolicyCard} key=${r.id} taskId=${task.id} request=${r} ctx=${ctx} />`)}
     ${deliverable}
-    ${(!openForm || hideOpenCard) && (single || !latest.has(item.key)) ? html`<${InlineDiscussion} ctx=${ctx} target=${{ kind: 'item', item: item.key }} />` : null}
     ${ownRuns.length > 1 ? html`<${CostStack} runs=${ownRuns} />` : null}
     <div class="th-convo">
       ${branch.messageCount > 0 ? html`<${ReplyCount} n=${branch.messageCount} />` : null}
-      ${single ? null : cards.map((c) => html`<${BranchCard} key=${c.kind + ':' + c.id} roleLabel=${labels.get(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />
-        ${latest.get(c.itemKey) === c ? html`<${InlineDiscussion} ctx=${ctx} target=${{ kind: 'item', item: c.itemKey }} />` : null}`)}
+      ${withHistory(timeline, c => c.topic && c,
+        c => ['turn', 'question', 'record'].includes(c.kind) || (c.kind === 'event' && c.b.e.action === 'RETRY'),
+        c => c.topic
+        ? html`<${Topic} key=${'topic:' + c.block.key} model=${c} ctx=${ctx} about=${c.topic.anchorItem} />`
+        : single ? null : html`<${BranchCard} key=${c.kind + ':' + c.id} roleLabel=${labels.get(c.itemKey)} task=${task} card=${c} root=${item.key} keys=${keys} selected=${selected === c.id} ctx=${ctx} />`)}
+      ${ctx.reviewAction && task.run !== 'closed' && branch.items.filter(i => i.state === 'blocked' && i.review_state)
+        .map(i => html`<${ReviewDecision} key=${'review:' + i.key + ':' + i.review_state} item=${i} ctx=${ctx} />`)}
       ${composerReason ? html`<div class="msg-divider">${composerReason}</div>` : null}
     </div>
   </div>`;

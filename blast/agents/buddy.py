@@ -77,6 +77,10 @@ _SYSTEM_BOARD = """The board is given to you as <board_snapshot>, later turns as
 your last turn). Use <task_index> to locate evidence and blast bb refs <path> to read it on demand. \
 <project_pulse> lists the other open tasks of the project. Check the repository when the board \
 does not answer. Be brief and concrete.
+For dashboard instructions, check the item's role and review state. For a blocked review, open the item, \
+expand the review card at the end of the thread, click 重置并重试, enter the note (required for human review), \
+then click 确认重试. Manual retry resets the attempt count and restarts the configured review rounds. \
+A blocked planner has Retry. Ordinary blocked workers use Reply to clear the block. Do not invent controls.
 When you found something the person should look at, end your reply with
 <buddy_finding>{"severity": "info"|"warn"|"problem"|"resolved", "title": str, "issue_key"?: str,
 "supersedes"?: [str]}</buddy_finding>  (title under 60 characters; issue_key: a kebab-case slug that names the
@@ -342,7 +346,7 @@ def _fallback_hint(project: Project, task: str, task_state: Mapping[str, Any]) -
                 "items": items, "proposals": [], "doc_edits": []}
 
     for kind, field, zh_text, en_text in (
-            ("blocked", "blocked", "有工作项受阻，请重试或丢弃：", "Blocked, retry or drop: "),
+            ("blocked", "blocked", "请打开受阻工作项查看可用操作：", "Open blocked items to see available actions: "),
             ("waiting", "waiting_on_person", "有问题等你回答：", "Waiting for your answer: ")):
         keys = list(task_state.get(field) or ())
         if keys:
@@ -431,6 +435,8 @@ def _snapshot(t: Mapping[str, Any]) -> str:
         fit = stored.get(key, {})
         state = stored_state(fit)
         lines = [f"Item {key} [{state}] role={it.role}: {it.title}"]
+        if fit.get("review_state"):
+            lines.append(f"review_state={fit['review_state']}")
         rec = reports.get(key)
         if rec is not None:
             lines.append(f"{rec['action']}:")
@@ -454,9 +460,12 @@ def _delta_line(r: Mapping[str, Any]) -> Optional[str]:
     action, item = r.get("action"), r.get("item") or r.get("key")
     changes = r.get("changes") or {}
     if action == ITEM_UPDATED:
-        if "form_values" not in changes:
-            return None
-        return f"to-do values of {item}: {_json(changes['form_values'])}"
+        updates = []
+        if "review_state" in changes:
+            updates.append(f"Item {item} review_state={changes['review_state'] or 'cleared'}")
+        if "form_values" in changes:
+            updates.append(f"to-do values of {item}: {_json(changes['form_values'])}")
+        return "\n".join(updates) or None
     if action == "TASK_UPDATED":
         if changes.get("merge"):
             return "MERGED " + _json(changes["merge"])
@@ -661,6 +670,9 @@ def build_buddy_prompt(project: Project, task: str, since_seq: Optional[int], *,
             report = next((r for r in reversed(t["entries"])
                            if r.get("action") in ("REPORT", "BLOCKED") and r.get("item") == it.key), None)
             lines = [f"The question is about item {it.key}: {it.input_prompt}"]
+            review = folded(t).get(it.key, {}).get("review_state")
+            if review:
+                lines.append(f"review_state={review}")
             if report:
                 lines += ["Report:", *_summary_lines(report.get("summary"))]
             parts.append("\n".join(lines))

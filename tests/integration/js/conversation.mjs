@@ -76,9 +76,24 @@ assert.equal(c.querySelector('[data-topic=new] summary'), null);
 assert.equal(c.querySelector('[data-topic=p4]'), null);
 assert.equal(c.querySelector('[data-topic=p7]'), null);
 renderTopics(L.itemByKey(task, 'wire'));
-assert.equal(c.querySelectorAll('[data-about=wire] [data-topic=p4] .is-activity').length, 4);
+assert.equal(c.querySelector('[data-act=ask-buddy], .inline-discussion textarea'), null);
+assert.equal(c.querySelectorAll('[data-about=wire][data-topic=p4] .is-activity').length, 4);
 assert.equal(c.querySelector('[data-act=topic-reply]'), null);
-assert.ok(c.querySelector('[data-about=wire] [data-topic=p7]'));
+assert.ok(c.querySelector('[data-about=wire][data-topic=p7]'));
+// A next-day retry must not move yesterday's discussion after the running turn.
+const wire = L.itemByKey(task, 'wire');
+wire.state = 'running';
+entries.forEach((e, i) => { e.seq = i + 1; });
+Object.assign(entries.find(e => e.id === 'r7'), { summary: { title: 'Wire complete' } });
+entries.push({ id: 'retry', action: 'RETRY', item: 'wire', author: 'human', seq: 29, timestamp: 86429, summary: 'Continue' });
+task.events = [{ id: 'start', kind: 'event', action: 'AGENT_STARTED', item: 'wire', role: 'worker',
+  author: 'worker', seq: 30, timestamp: 86430, work: { kind: 'item' } }];
+renderTopics(wire);
+const order = [...c.querySelectorAll('.th-convo [data-card], .th-convo [data-topic]')].map(e => e.dataset.card || e.dataset.topic);
+assert.deepEqual(order.slice(-4), ['wire:r7', 'p7', 'wire:retry', 'wire:1']);
+assert.equal(order.filter(id => id === 'p4').length, 4);
+assert.ok(c.querySelector('.th-convo .topic-history [data-topic=p4]'));
+assert.ok(c.querySelector('.th-convo .topic-history [data-topic=p7]'));
 // Sidecar progress updates the owning work item without creating a conversation message.
 const flow = { id: 't2', run: 'running', items: [
   { key: 'planner@9', role: 'planner', state: 'done', headline: 'Replan', added_id: 'p9', added_at: 1,
@@ -127,12 +142,40 @@ flow.turns[0].entries.push({ id: 'q1', action: 'ITEM', key: 'q', timestamp: 2.5 
   { id: 'q2', action: 'REPORT', item: 'q', timestamp: 4.5, summary: { title: 'Answered' } });
 const timeline = L.activityRows(flow, L.storyItems(flow).past);
 const blocks = timeline.map(x => ({ key: x.activityKey || x.it.key, ...L.renderStoryBlock(flow, x) }));
-blocks.push({ key: 'pending', kind: 'buddy-pending', model: { pending: [{ id: 1, conversation_id: 'p9', question: 'Next?' }] } });
+ui.buddy.buddy.pending = [{ id: 'pending-1', ts: 6, pending: true, conversation_id: 'p9', question: 'Next?' }];
+blocks.push(...ui.buddy.buddyBlocks(flow.id));
 ui.renderStream(c, { taskId: flow.id, task: flow, ctx, blocks });
 assert.deepEqual(timeline.map(row => row.ts), [1, 2.5, 3, 4.5, 5]);
 assert.equal(c.querySelector('[data-eid="activity:q1"] .msg-name').textContent, 'planner');
 assert.equal(c.querySelector('[data-eid="activity:q2"] .msg-name').textContent, 'You');
 assert.equal(c.querySelector('.planner-answers').open, false);
 assert.equal(c.querySelectorAll('#entry-q1').length, 1);
-assert.equal(c.querySelector('.stream').lastElementChild.querySelector('.bd-q').textContent, 'Next?');
+const waiting = c.querySelector('.stream').lastElementChild;
+assert.equal(waiting.dataset.topic, 'p9');
+assert.equal(waiting.querySelector('.msg-title').textContent, 'Next?');
+assert.equal(waiting.querySelector('.is-buddy [role=status]').textContent, '思考中…');
+// Advancing work folds only older, settled exchanges. A staged card, new message
+// or a pending question is never evidence that work progressed.
+const chat = (id, pending = false) => ({ kind: 'buddy', key: id, model: { key: id,
+  turn: { id, conversation_id: 'p9', question: id, answer: pending ? '' : 'Advice', pending } } });
+const planned = { kind: 'story', key: 'future', model: { ...blocks.find(b => b.model.key === 'audit').model,
+  key: 'future', eid: 'future', st: 'planned', staged: true } };
+const old = chat('earlier'), latest = chat('latest'), pending = chat('pending', true);
+const drawHistory = (rows, buddyOnly = false) => ui.renderStream(c, { taskId: flow.id, task: flow, ctx, blocks: rows, buddyOnly });
+drawHistory([old, latest, planned]);
+assert.equal(c.querySelector('.topic-history'), null);
+const progress = blocks.find(b => b.model.key === 'audit');
+const advanced = [old, chat('also old'), pending, progress, latest, planned];
+drawHistory(advanced);
+const history = c.querySelector('.topic-history');
+assert.equal(history.open, false);
+assert.equal(history.querySelectorAll('.activity-entry').length, 2);
+assert.match(history.textContent, /earlier/);
+assert.doesNotMatch(history.textContent, /latest|思考中/);
+history.querySelector('summary').click();
+drawHistory(advanced);
+assert.equal(c.querySelector('.topic-history').open, true);
+drawHistory(advanced, true);
+assert.equal(c.querySelector('.topic-history'), null);
+assert.match(c.textContent, /earlier/);
 console.log('CONVERSATION OK');

@@ -19,7 +19,7 @@ const keys = thread.cards.filter(c => c.counted && ['turn', 'record'].includes(c
 if (scenario === 'human') {
   assert.equal(story.byKey.A.it.state, 'done');
   assert.equal(model.tag, 'Needs your decision');
-  assert.ok(composerModel(task, block.it, thread).needNote);
+  assert.equal(composerModel(task, block.it, thread).visible, false);
 } else {
   assert.equal(model.outcome.v, 'pass');
   assert.deepEqual(keys, scenario === 'group' ? ['A','B','g/review','B','g/review'] : ['A','A/review']);
@@ -60,10 +60,12 @@ for (const k of ['Node','Element','HTMLElement','Text','MouseEvent','Event']) gl
 await import(process.env.STATIC + '/app/index.js');
 const { itemThread } = await import(process.env.STATIC + '/app/lib/thread.js');
 const opened = [], files = [];
-const ctx = {openItem() {}, openFile: path => files.push(path), openDiff: k => opened.push(k), fileModel: f => f, copyText() {}};
+const ctx = {reviewAction() {}, openItem() {}, openFile: path => files.push(path), openDiff: k => opened.push(k), fileModel: f => f, copyText() {}};
 const main = document.querySelector('#main'), detail = document.querySelector('#detail');
 window.blastUI.renderStream(main, {taskId: task.id, blocks: [{key: root, kind: 'story', model}], ctx});
 window.blastUI.renderItemView(detail, {task, item: block.it, thread: itemThread(task, root), ctx});
+assert.equal(detail.querySelectorAll('[data-review]').length, scenario === 'human' ? 1 : 0);
+if (scenario === 'human') assert.match(detail.querySelector('[data-review]').textContent, /待你决定.*轮自动评审/s);
 for (const view of [main, detail]) view.querySelector('.msg-diff').click();
 if (scenario === 'group') {
   for (const button of detail.querySelectorAll('[data-diff="B"]')) button.click();

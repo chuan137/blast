@@ -579,29 +579,37 @@ def test_a_parallel_middle_gives_the_same_states_in_either_order(engine, order):
     assert _view(engine.get_blackboard_state(tid))["D"][0] == "ready"
 
 
-# -- plan row: R1 fail at the limit → planner → finish → human; a person's note authorizes one round ------
+# -- plan row: fail at the limit → planner → finish → human; a person's note resets the budget ------
 
-def test_a_person_authorizes_one_final_round_and_a_failure_returns_to_human(engine):
+def test_a_person_restarts_the_review_budget_after_planner_finish(engine):
     tid = _flow_task(engine)
-    _submit(engine, tid, flow=_ab(max_rounds=1))
+    _submit(engine, tid, flow=_ab(max_rounds=2))
     _work(engine, tid, "A")
     _work(engine, tid, "B")
-    _verdict(engine, tid, "g/review", "fail")          # R1 at the limit: the planner
+    _verdict(engine, tid, "g/review", "fail", fix_targets=["B"])
+    _work(engine, tid, "B")
+    _verdict(engine, tid, "g/review", "fail")          # R2 at the limit: the planner
     assert _view(engine.get_blackboard_state(tid))["g"][1] == "planner"
 
     engine.add_items(tid, [Item(key="planner@t1#2", title="retry", role="planner")], roles=ROLES,
                      from_handler=True)
     engine.report_item(tid, "planner@t1#2", "Retry A.", roles=ROLES, author="claude-planner", retry=["A"])
     _work(engine, tid, "A")
-    _verdict(engine, tid, "g/review", "fail")          # R2 in finish: the person's turn
+    _verdict(engine, tid, "g/review", "fail")          # R3 in finish: the person's turn
     assert _view(engine.get_blackboard_state(tid))["g"][1] == "human"
 
     with pytest.raises(ItemRejected, match="note"):    # no note, no allowance
         engine.retry_item(tid, "g", author="human", human=True)
     engine.retry_item(tid, "g", author="human", prompt="Fix the parser only.", human=True)
+    assert _loops(engine.get_blackboard_state(tid))[-1]["rounds"] == 0
     _work(engine, tid, "A")
-    _verdict(engine, tid, "g/review", "fail")          # the allowance is spent: back to the person
-    assert _view(engine.get_blackboard_state(tid))["g"][1] == "human"
+    _verdict(engine, tid, "g/review", "fail", fix_targets=["A"])
+    st = engine.get_blackboard_state(tid)
+    assert _view(st)["A"][0] == "ready" and _loops(st)[-1]["rounds"] == 1
+    _work(engine, tid, "A")
+    _verdict(engine, tid, "g/review", "fail")
+    st = engine.get_blackboard_state(tid)
+    assert _view(st)["g"][1] == "planner" and _loops(st)[-1]["rounds"] == 2
 
 
 # -- plan row: seq(A, branch(...)) reporting stop drops the whole unchosen subtree, one planner stop ------------

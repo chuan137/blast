@@ -34,7 +34,7 @@
 | `seq(review(A), B)` | A 首报后 B 仍等待，失败返工期间无提前激活或 drained，通过后仅激活一次 |
 | `review(seq(A,B,C))` 指定 A、C | A 后 C，B 不重跑，原 session 和前轮发现保留 |
 | `seq(A, branch(from=A, on={proceed: review(seq(B,C)), stop: null}))` | stop 丢弃完整未选子树，只产生一次停点 |
-| R1、R2 fail → planner → finish → human | 人工带 note 只授权一次，再败仍停 human，其他分支可推进 |
+| R1、R2 fail → planner → finish → human | 人工带 note 重置计数并重新进入自动评审，其他分支可推进 |
 | 首次提交和返工批次逐行截断、尾行撕裂、提交后丢响应 | 重放仅见完整批次，重试不重复建项、计轮或释放出口，旧板可读 |
 
 运行 `uv run pytest -q tests/test_flow_ir.py tests/test_flow_review.py tests/test_blackboard.py tests/test_items.py tests/test_transfer.py tests/test_handlers.py tests/test_role_fields.py`。

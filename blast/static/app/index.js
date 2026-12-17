@@ -67,6 +67,7 @@ window.blastUI = {
   // Task Buddy Workspace (app/buddy-workspace.js): the dock and the thread's calls
   renderBuddyDock(container, props) { render(html`<${workspace.BuddyDock} key=${props.draftKey} ...${props} />`, container); },
   buddy: workspace,
+  renderBranchDock(container, props) { render(html`<${workspace.BranchDock} ...${props} />`, container); },
   renderComposer(container, props) { render(html`<${Composer} ...${props} />`, container); },
   renderItemCrumb(container, props) { render(html`<${ItemCrumb} ...${props} />`, container); },
   renderRefPeek(container, props) { render(html`<${RefPeek} ...${props} />`, container); },

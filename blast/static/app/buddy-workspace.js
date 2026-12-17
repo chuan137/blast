@@ -14,13 +14,15 @@ const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Typ
 
 // ---- The thread of the task on screen -------------------------------------------------------------
 
-export const buddy = { key: null, turns: [], pending: [], error: '' };
+// The filter belongs to the current task visit, just like its loaded turns.
+const emptyThread = key => ({ key, turns: [], pending: [], filter: 'all' });
+export const buddy = emptyThread(null);
 let gen = 0, asked = 0;   // gen: which visit of a task an answer belongs to; asked: ids of pending questions
 
 // Read the task's turns; `redraw` is called when they changed
 export function loadBuddy(project, task, redraw) {
   const key = project + '/' + task;
-  if (buddy.key !== key) { gen += 1; Object.assign(buddy, { key, turns: [], pending: [], error: '' }); }
+  if (buddy.key !== key) { gen += 1; Object.assign(buddy, emptyThread(key)); }
   const visit = gen;
   return fetch('/api/tasks/buddy?project=' + encodeURIComponent(project) + '&task=' + encodeURIComponent(task))
     .then((r) => r.json()).then((b) => {
@@ -34,9 +36,10 @@ export function loadBuddy(project, task, redraw) {
 
 // A question to Buddy: shown as pending at once; a failed one goes back into the box
 export function askBuddy({ project, task, question, target, topic, draftKey, redraw }) {
-  const visit = gen, mine = { id: ++asked, question, ...topic };
+  const visit = gen, mine = { id: 'pending-' + ++asked, ts: Date.now() / 1000, question, target, draftKey, pending: true, ...topic };
   buddy.pending = buddy.pending.concat([mine]);
-  buddy.error = '';
+  const key = draftKey || 'buddy:' + task;
+  notes.delete(key);
   redraw();
   const failed = (why) => ({ ok: false, b: { error: why } });
   return post('/api/tasks/buddy', { project, task, question, target, ...topic }).catch((e) => failed(String(e.message || e))).then((r) => {
@@ -45,9 +48,7 @@ export function askBuddy({ project, task, question, target, topic, draftKey, red
     if (r.ok && r.b.answer !== undefined) {
       if (!buddy.turns.some((t) => t.id === r.b.id)) buddy.turns = buddy.turns.concat([Object.assign({ kind: 'chat' }, r.b)]);
     } else {
-      buddy.error = r.b.error || 'Failed';
-      if (draftKey) notes.set(draftKey, buddy.error);
-      const key = draftKey || 'buddy:' + task;
+      notes.set(key, r.b.error || 'Failed');
       if (!drafts.peek(key)) drafts.set(key, question);
     }
     redraw();
@@ -100,7 +101,9 @@ export function BuddyTurn({ model, ctx }) {
   const message = {
     speaker: BUDDY, eid: 'buddy:' + model.key, cls: 'is-buddy is-activity',
     time: t.ts ? fmtClock(t.ts) : '', timeTitle: t.ts ? fmtFull(t.ts) : '',
-    leadHtml: renderRich(String(t.answer || '')), attrs: { 'data-turn-kind': 'chat' },
+    leadHtml: t.pending ? undefined : renderRich(String(t.answer || '')),
+    body: t.pending && html`<span class="msg-muted" role="status">思考中…</span>`,
+    attrs: { 'data-turn-kind': 'chat' },
     attach: proposals.map((p, i) => html`<${Proposal} key=${i} p=${p} topic=${topic} id=${'buddy-done:' + model.key + ':' + i} ctx=${ctx} />`),
   };
   return html`<${Message} ctx=${ctx} model=${message} />`;
@@ -110,18 +113,10 @@ export function BuddyTurn({ model, ctx }) {
 // `state` is the task as /api/state has it: its open findings, and whether it is closed.
 export function buddyBlocks(task, state) {
   const closed = !!state && state.run === 'closed';
-  return buddy.turns.map((t) => {
+  return buddy.turns.concat(buddy.pending).map((t) => {
     const c = buddyConversation(task, t);
     return { key: c.id, ts: c.ts, kind: 'buddy', model: { turn: t, key: c.key, task, closed } };
   });
-}
-
-// What is in flight, at the end of the stream
-export function BuddyPending({ model }) {
-  return html`<div class="bd-pending">
-    ${model.pending.map((p) => html`<div key=${p.id} class="bd-wait"><span class="bd-q">${p.question}</span> <span class="msg-muted">Buddy is thinking…</span></div>`)}
-    ${model.error ? html`<div class="bd-wait qc-err">${model.error}</div>` : null}
-  </div>`;
 }
 
 // The one-line input that adds a to-do to the task (ctx.addTodos)
@@ -187,7 +182,7 @@ export function BuddyHint({ task, draftKey, ctx, onConsult }) {
 
 // ---- The dock -------------------------------------------------------------------------------------
 
-// Allocate a new identity on every footer send. Inline replies keep their identity even with a fresh session.
+// A new file or branch consultation gets its own identity.
 export function newConversationId() {
   const crypto = window.crypto;
   return crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
@@ -230,13 +225,39 @@ export function TopicComposer({ ctx, conversationId, anchorItem, target, autoFoc
     return askBuddy({ project, task: task.id, question: text, draftKey, topic, redraw,
       target: target || (anchorItem ? { kind: 'item', item: anchorItem } : targetOf(contexts.peek(draftKey))) });
   };
-  return html`<${ConversationInput} key=${draftKey} inline draftKey=${draftKey}
+  return html`<${ConversationInput} key=${draftKey} inline draftKey=${draftKey} sending=${buddy.pending.some(p => p.draftKey === draftKey)}
     candidates=${candidates} onPickQuote=${quote}
     autoFocus=${autoFocus} onEscape=${onEscape} onSend=${async (...args) => {
       const ok = await send(...args);
       if (ok) onSent?.();
       return ok;
     }} />`;
+}
+
+export function BranchDock({ ctx, anchorItem, consulting, select, canReply, ...composer }) {
+  const [more, setMore] = useState(false);
+  const secondary = b => b.act === 'fresh' || b.act === 'drop';
+  const header = busy => html`<div class="bd-recipients" role="group" aria-label="收件人">
+    ${canReply ? html`<button type="button" data-recipient="worker" disabled=${busy}
+      aria-pressed=${String(!consulting)} onClick=${() => select(false)}>回复工作项</button>` : null}
+    <button type="button" data-recipient="buddy" disabled=${busy}
+      aria-pressed=${String(consulting)} onClick=${() => select(true)}>咨询 Buddy</button>
+    ${!consulting && composer.buttons.some(secondary) ? html`<button class="bd-more" type="button" aria-label="更多工作项操作"
+      aria-expanded=${String(more)} onClick=${() => setMore(!more)}>⋯</button>` : null}
+  </div>`;
+  if (!consulting) return html`<${Composer} ...${composer} buttons=${more || !ctx.topicContext ? composer.buttons : composer.buttons.filter(b => !secondary(b))} header=${ctx.topicContext ? header : null} />`;
+  const { project, task, redraw, candidates } = ctx.topicContext();
+  const previous = ctx.topics.filter(t => t.block.kind === 'buddy' && t.topic.anchorItem === anchorItem &&
+    t.block.model.turn.target?.kind !== 'diff').at(-1);
+  const draftKey = composer.draftKey;
+  const send = (act, question) => question.trim() && askBuddy({
+    project, task: task.id, question, draftKey, redraw, target: { kind: 'item', item: anchorItem },
+    topic: { conversation_id: previous?.topic.id || newConversationId(), anchor_item: anchorItem, fresh: false },
+  });
+  return html`<${Composer} key="buddy" header=${header} draftKey=${draftKey} candidates=${candidates}
+    sending=${buddy.pending.some(p => p.draftKey === draftKey)}
+    onPickQuote=${ctx.mentionItem} placeholder="在当前支线咨询 Buddy…"
+    buttons=${[{ act: 'ask', label: '发送', title: '发送给 Buddy', kind: 'primary' }]} onAction=${send} />`;
 }
 
 export function BuddyDock({ task, model, onAsk, onDispatch, onDrive, recovery = [], onRecover, ctx, filter, onFilter, ...composer }) {

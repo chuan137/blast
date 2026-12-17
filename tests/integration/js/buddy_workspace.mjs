@@ -122,7 +122,7 @@ assert.equal(cards[1].previousElementSibling.querySelector('.msg-title').textCon
 assert.match(cards[1].textContent, /fine/);
 reply = { ok: false, body: { error: 'claude failed' } };
 await W.askBuddy({ project: 'p', task: 't1', question: 'q3', target: { kind: 'task' }, redraw });
-assert.deepEqual([W.buddy.error, ui.store.drafts.peek('buddy:t1')], ['claude failed', 'q3']);
+assert.deepEqual([ui.store.notes.peek('buddy:t1'), ui.store.drafts.peek('buddy:t1')], ['claude failed', 'q3']);
 
 // the next-step hint above the composer: nothing without one; [×] dismisses a patrol one on the server
 const used = [];

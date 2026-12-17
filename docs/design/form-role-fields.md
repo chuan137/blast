@@ -13,7 +13,7 @@
 下文保留原始设计。字符串 `on_halt` 沿用原有容器尾审。编码团队的 `review` 使用按值映射，评审按项独立，下面的容器合审示例只适用于字符串策略。
 
 - 委派方的 `on_halt` 可填 `resume`、`stop` 或包含 `default` 的映射。只有命中委派表单 `halt_on` 的值参与匹配，任一 `stop` 即停止。在无角色容器里，使用映射的后置委派按项创建 `<key>/<field>`，并行项分别持有修复和收尾额度。
-- 编码评审 R1 允许一次自动自修。R2 未通过或更早命中 `redesign` 时，父项阻塞，调度器发起一个顶层规划回合。重试派发与额度消费在同一次写入中完成。收尾复审再失败（包括 `redesign`）只交给人，由人工 `blast bb retry <KEY> --note <TEXT>` 显式授权再试一次。过期裁决的结果仅留在历史中。
+- 编码评审 R1 允许一次自动自修。R2 未通过或更早命中 `redesign` 时，父项阻塞，调度器发起一个顶层规划回合。重试派发与额度消费在同一次写入中完成。收尾复审再失败（包括 `redesign`）只交给人，由人工 `blast bb retry <KEY> --note <TEXT>` 重置尝试次数并按原上限重新开始评审。过期裁决的结果仅留在历史中。
 - 支持 `blast bb report --retry <KEY> --defer <REPORT_ID> --pin refs/<TASK_ID>/<FILE>`。仅可推迟非阻塞问题。复审者可用 `--verified <REPORT_ID>` 标明已解决的上一轮问题，即使本次另外发现了回归。
 相关：[work-item-forms.md](work-item-forms.md)（§2–§4）、[form-contracts-and-lang.md](form-contracts-and-lang.md)、[turn-continuations.md](turn-continuations.md)、[branch-routing-and-waterfall.md](branch-routing-and-waterfall.md)、[interactive-planner.md](interactive-planner.md)、[fleet-config.md](fleet-config.md)。
 

@@ -13,6 +13,7 @@
 //   target        { key, label, onClear } when the reply goes to a step below the thread's root: a chip above the box
 //   status        { tone, text }: a line above the box (a question's state); Start fresh and Open session
 //                 sit on its right as icon buttons whose label shows on hover
+//   sending       a question is already in the timeline. Keep its draft for recovery until answered.
 //   header        (busy) => controls above the textarea, e.g. explicit conversation recipient
 //   lead          nodes at the footer's left, after the triggers
 //   trail         nodes in the footer's right group, before the buttons (the Buddy dock's play/pause)
@@ -30,7 +31,7 @@ const TRIGGER_TIP = { '@': 'Cite item as context', '#': 'Cite a record', '[[': '
 // Session tools sit above the box on the right, as icons; the label slides out on hover / focus
 const TOOL_ACTS = { session: true };
 
-export function Composer({ header, lead, trail, target, requireTarget, onPickTarget, onPickQuote, status, draftKey, buttons, onAction, candidates, pinFiles, placeholder, compact, disabled, note, autoFocus, onEscape }) {
+export function Composer({ header, lead, trail, target, requireTarget, onPickTarget, onPickQuote, status, draftKey, buttons, onAction, candidates, pinFiles, placeholder, compact, disabled, sending, note, autoFocus, onEscape }) {
   const value = drafts.get(draftKey);
   const quote = quotes.get(draftKey);
   const ctxList = contexts.get(draftKey) || [];
@@ -41,7 +42,8 @@ export function Composer({ header, lead, trail, target, requireTarget, onPickTar
   };
   const [popState, setPop] = useState(null);   // { key, token, list, sel }: a list for another draft is not shown
   const pop = popState && popState.key === draftKey ? popState : null;
-  const [busy, setBusy] = useState(false);
+  const [acting, setBusy] = useState(false);
+  const busy = acting || sending;
   const [pin, setPin] = useState(null);
   const pinned = pin?.key === draftKey && pinFiles?.includes(pin.file) ? pin.file : '';
   const [armedState, setArmed] = useState(null);   // { key, act }: the button whose consequence is shown, waiting for Confirm
@@ -168,8 +170,8 @@ export function Composer({ header, lead, trail, target, requireTarget, onPickTar
       <div key=${c.value} role="option" aria-selected=${String(i === pop.sel)} class=${cx('cmp-opt', i === pop.sel && 'is-sel')}
         onMouseDown=${(e) => { e.preventDefault(); pick(c); }}>
         <span class="cmp-opt-l">${c.label}</span>${c.hint ? html`<span class="cmp-opt-h">${c.hint}</span>` : null}</div>`)}</div>` : null}
-    <textarea ref=${box} class="cmp-in" rows=${compact ? 1 : 2} placeholder=${placeholder || 'Reply…'} value=${value}
-      disabled=${!!disabled || (header && busy)} onInput=${onInput} onKeyDown=${onKey} onBlur=${() => setTimeout(() => setPop(null), 100)}
+    <textarea ref=${box} class="cmp-in" rows=${compact ? 1 : 2} placeholder=${placeholder || 'Reply…'} value=${sending ? '' : value}
+      disabled=${!!disabled || sending || (header && busy)} onInput=${onInput} onKeyDown=${onKey} onBlur=${() => setTimeout(() => setPop(null), 100)}
       onClick=${(e) => complete(e.currentTarget.value, e.currentTarget.selectionStart)}></textarea>
     ${armed ? html`<div class="cmp-confirm" role="alert"><span class="cmp-confirm-t"><b>${armed.label.replace(/…$/, '')}:</b> ${armed.confirm}</span>
       <button type="button" class="cmp-btn is-ghost" data-act="cancel" onClick=${() => setArmed(null)}>Cancel</button>

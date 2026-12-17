@@ -202,15 +202,15 @@ def test_single_finish_even_after_early_redesign(legacy_engine, repo, redesign_f
         engine.retry_item("t1", "impl", author="human", prompt="spoof")
     with pytest.raises(ItemRejected, match="--note"):
         engine.reply_task("t1", "another try", item="impl", open=False)
-    engine.retry_item("t1", "impl", human=True, prompt="one more try")
-    change(engine, "impl", repo, "4\n")
-    review(engine, "impl/review", repo, FAIL)
-    assert fit(engine, "impl")["review_state"] == "human" and not wakes(engine)
-    assert fit(engine, "down")["state"] == "staged"
     engine.add_items("t1", [Item("plan", "Retry", "planner")], roles=ROLES, from_handler=True)
     with pytest.raises(ItemRejected, match="--note"):
         engine.report_item("t1", "plan", "Again", roles=ROLES, retry=["impl"])
     engine.retry_item("t1", "impl", human=True, prompt="verify the correction")
+    change(engine, "impl", repo, "4\n")
+    assert fit(engine, "impl/review")["rounds"] == 1
+    review(engine, "impl/review", repo, FAIL)
+    assert not fit(engine, "impl").get("review_state") and not wakes(engine)
+    assert fit(engine, "down")["state"] == "staged"
     change(engine, "impl", repo, "5\n")
     review(engine, "impl/review", repo, PASS)
     assert not fit(engine, "impl").get("review_state")
