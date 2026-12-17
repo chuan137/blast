@@ -408,7 +408,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const ct = { id: 'tc', run: 'running', events: [], runs: [], items: [
       { key: 'planner', role: 'planner', title: 'Planner', state: 'done', after: [] },
       { key: 'th', role: null, title: 'Fix the pipeline', state: 'ready', after: [], parent: null, by: 'planner' },
-      { key: 's1', role: 'explorer', title: 'One', state: 'running', after: [], parent: 'th' },
+      { key: 's1', role: 'tester', title: 'One', state: 'running', after: [], parent: 'th' },
       { key: 's2', role: 'implementer', title: 'Two', state: 'waiting', after: ['s1'], parent: 'th' },
     ], turns: [{ entries: [
       { id: 'tc.1', seq: 1, timestamp: 1, kind: 'msg', action: 'REPORT', author: 'claude-planner', item: 'planner', summary: { title: 'Planned two steps.', points: [] } },
@@ -428,7 +428,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   };
   const live = await drawRoot();
   assert.ok(live.querySelector('.msg-reply-note'));
-  assert.equal(live.querySelector('.msg-reply-av.is-busy').title, 'explorer');
+  assert.equal(live.querySelector('.msg-reply-av.is-busy').title, 'tester');
   assert.equal(live.querySelector('.msg-reply-av.is-waiting').title, 'implementer');
   const reviewer = { key: 'rev', role: 'reviewer', state: 'staged', turns: 0, parent: 'th' };
   ct.items.push(reviewer);
@@ -452,7 +452,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const waiting = await drawRoot();
   assert.ok(waiting.classList.contains('is-waiting'));
   assert.equal(waiting.querySelector('.msg-reply-count').textContent, '0 messages');
-  assert.deepEqual([...waiting.querySelectorAll('.msg-reply-av.is-waiting')].map(a => a.title), ['explorer', 'implementer']);
+  assert.deepEqual([...waiting.querySelectorAll('.msg-reply-av.is-waiting')].map(a => a.title), ['tester', 'implementer']);
   click(waiting);
   assert.deepEqual(calls.pop().slice(0, 2), ['open', 'th']);
   ct.items[3].state = 'done'; ct.items[1].state = 'done'; ct.items[2].state = 'done';
@@ -460,6 +460,9 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const done = await drawRoot();
   assert.equal(done.querySelector('.msg-reply-count').textContent, '0 messages');
   assert.ok(!done.classList.contains('is-waiting'));
+  const testerHue = done.querySelector('.msg-reply-av[title="tester"]').style.getPropertyValue('--hue');
+  assert.equal(testerHue, 'var(--accent-cyan)');
+  assert.equal(testerHue, L.speakerModel({ author: 'claude-tester' }).hue);
   const plan = ct.turns[0].entries[0];
   plan.flow_id = 'f1';
   plan.summary.points = ['One then two'];
