@@ -1,5 +1,7 @@
 import { JSDOM } from 'jsdom';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 const dom = new JSDOM('<div id="c"></div>');
 globalThis.window = dom.window; globalThis.document = dom.window.document;
 for (const k of ['Node', 'Element', 'HTMLElement', 'Text', 'MouseEvent', 'Event', 'HTMLInputElement', 'HTMLTextAreaElement']) globalThis[k] = dom.window[k];
@@ -195,4 +197,156 @@ assert.deepEqual([...c.querySelectorAll('.topic-history')].map(f => f.open), [fa
 drawHistory(advanced, true);
 assert.equal(c.querySelector('.topic-history'), null);
 assert.match(c.textContent, /earlier/);
-console.log('CONVERSATION OK');
+
+// ---- Task bookmarks (red) --------------------------------------------------
+// Contract under test (blast/static/app): the stream takes `bookmarks` (turn ids
+// `buddy:b<N>` / `planner:<item key>`) and `bookmarkedOnly` (the title-bar filter).
+// Each Topic root carries data-turn=<turn id> and one <button data-act="bookmark"
+// aria-pressed>; the button toggles by POST /api/tasks/bookmarks {turn_id, on}.
+// The folded group summary shows [data-bookmark-count] only when it is > 0.
+// The bookmarked-only view with nothing bookmarked shows [data-empty="bookmarks"].
+// Each use case runs as a check; failures are collected so one run lists every gap.
+const bmFailures = [];
+const bmCheck = async (name, fn) => {
+  try { await fn(); } catch (e) { bmFailures.push(`- ${name}: ${String(e.message).split('\n')[0]}`); }
+};
+const tick = () => new Promise(resolve => setTimeout(resolve, 20));
+const box = () => { const d = document.createElement('div'); document.body.append(d); return d; };
+const turnsIn = el => [...new Set([...el.querySelectorAll('[data-turn]')].map(e => e.dataset.turn))];
+const bookmarkBtn = (el, turn) => el.querySelector(`[data-turn="${turn}"] [data-act="bookmark"]`);
+const bmCalls = [];
+const bmOpenCalls = [];
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, opts = {}) => {
+  const body = JSON.parse(opts.body || '{}');
+  bmCalls.push({ url: String(url), method: opts.method, body });
+  return new Response(JSON.stringify({ status: 'ok', bookmarked: body.on, count: 1 }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } });
+};
+const bmTask = { id: 'bm', run: 'running', items: [
+  { key: 'planner@1', role: 'planner', state: 'done', headline: 'Plan the cache', added_id: 'pa', added_at: 11, added_by: 'human', why: { kind: 'message' } },
+  { key: 'audit', role: 'explorer', state: 'done', headline: 'Inspect', added_at: 13 },
+  { key: 'planner@2', role: 'planner', state: 'done', headline: 'Revise the plan', added_id: 'pb', added_at: 15, added_by: 'human', why: { kind: 'message' } },
+], turns: [{ entries: [
+  { id: 'pa', action: 'ITEM', key: 'planner@1', timestamp: 11, seq: 1 },
+  { id: 'ra', action: 'REPORT', item: 'planner@1', timestamp: 12, seq: 2, summary: { title: 'Plan ready' } },
+  { id: 'au', action: 'ITEM', key: 'audit', timestamp: 13, seq: 3 },
+  { id: 'ar', action: 'REPORT', item: 'audit', timestamp: 13.5, seq: 4, summary: { title: 'Checked constraints' } },
+  { id: 'pb', action: 'ITEM', key: 'planner@2', timestamp: 15, seq: 5 },
+  { id: 'rb', action: 'REPORT', item: 'planner@2', timestamp: 16, seq: 6, summary: { title: 'Revised plan' } },
+] }] };
+const bmBuddy = [
+  { id: 'b1', ts: 12.2, conversation_id: 'c1', question: 'What failed?', answer: 'The tests' },
+  { id: 'b2', ts: 14.5, conversation_id: 'c1', question: 'Why again?', answer: 'The cache' },
+];
+const bmBlocks = () => {
+  const rows = L.activityRows(bmTask, L.storyItems(bmTask).past).filter(x => x.it)
+    .map(x => ({ ts: x.ts, key: x.activityKey || x.it.key, ...L.renderStoryBlock(bmTask, x) }));
+  for (const t of bmBuddy) rows.push({ ts: t.ts, kind: 'buddy', key: t.id, model: { key: t.id, turn: { ...t } } });
+  return rows.sort((a, b) => a.ts - b.ts);
+};
+const bmDraw = (el, extra = {}) => ui.renderStream(el, { taskId: bmTask.id, task: bmTask, blocks: bmBlocks(), emptyHtml: '',
+  ctx: { fileModel: f => f, openItem: (key, opts) => bmOpenCalls.push([key, opts]),
+    topicContext: () => ({ task: bmTask, project: 'demo', canDispatch: true }) }, ...extra });
+
+await bmCheck('1 every topic has one bookmark button, unbookmarked by default', () => {
+  const v = box(); bmDraw(v, { bookmarks: [] });
+  const turns = turnsIn(v).sort();
+  assert.deepEqual(turns, ['buddy:b1', 'buddy:b2', 'planner:planner@1', 'planner:planner@2']);
+  assert.equal(v.querySelectorAll('[data-act="bookmark"]').length, turns.length);
+  for (const t of turns) {
+    const btn = bookmarkBtn(v, t);
+    assert.ok(btn, `button in ${t}`);
+    assert.equal(btn.getAttribute('aria-pressed'), 'false', t);
+    assert.equal(btn.classList.contains('is-bookmarked'), false, t);
+  }
+});
+
+await bmCheck('1b a bookmarked topic shows aria-pressed and .is-bookmarked', () => {
+  const v = box(); bmDraw(v, { bookmarks: ['buddy:b1'] });
+  const btn = bookmarkBtn(v, 'buddy:b1');
+  assert.equal(btn.getAttribute('aria-pressed'), 'true');
+  assert.equal(btn.classList.contains('is-bookmarked'), true);
+  assert.equal(bookmarkBtn(v, 'buddy:b2').getAttribute('aria-pressed'), 'false');
+});
+
+await bmCheck('2 click POSTs {turn_id,on} and switches the state', async () => {
+  bmCalls.length = 0;
+  const v = box(); bmDraw(v, { bookmarks: [] });
+  bookmarkBtn(v, 'planner:planner@1').click(); await tick();
+  assert.equal(bmCalls.length, 1, 'one POST');
+  assert.match(bmCalls[0].url, /\/api\/tasks\/bookmarks$/);
+  assert.equal(bmCalls[0].method, 'POST');
+  assert.equal(bmCalls[0].body.turn_id, 'planner:planner@1');
+  assert.equal(bmCalls[0].body.on, true);
+  assert.equal(bookmarkBtn(v, 'planner:planner@1').getAttribute('aria-pressed'), 'true');
+  bookmarkBtn(v, 'planner:planner@1').click(); await tick();
+  assert.equal(bmCalls[1].body.on, false);
+  assert.equal(bookmarkBtn(v, 'planner:planner@1').getAttribute('aria-pressed'), 'false');
+});
+
+await bmCheck('2b unbookmarking in filter mode removes the turn', async () => {
+  const v = box(); bmDraw(v, { bookmarks: ['planner:planner@1', 'buddy:b1'], bookmarkedOnly: true });
+  assert.deepEqual(turnsIn(v).sort(), ['buddy:b1', 'planner:planner@1']);
+  bookmarkBtn(v, 'planner:planner@1').click(); await tick();
+  assert.equal(v.querySelector('[data-turn="planner:planner@1"]'), null, 'turn gone');
+  assert.ok(v.querySelector('[data-turn="buddy:b1"]'), 'other bookmark stays');
+});
+
+await bmCheck('3 filter shows only bookmarked turns in original time order', () => {
+  const v = box(); bmDraw(v, { bookmarks: ['planner:planner@2', 'buddy:b2', 'buddy:b1'], bookmarkedOnly: true });
+  assert.deepEqual(turnsIn(v), ['buddy:b1', 'buddy:b2', 'planner:planner@2']);
+});
+
+await bmCheck('3b title bar has a bookmark filter button with a count', () => {
+  const markup = readFileSync(join(process.env.STATIC, 'dashboard.html'), 'utf8');
+  assert.match(markup, /data-act="bookmark-filter"[^>]*data-count|id="bookmark-filter"[^>]*data-count/);
+});
+
+await bmCheck('4 folded group summary shows its bookmark count, none when zero', () => {
+  const none = box(); bmDraw(none, { bookmarks: [] });
+  const folds = none.querySelectorAll('.stream > .topic-history');
+  assert.equal(folds.length, 1, 'precondition: planner@1 and buddy b1 fold before the audit card');
+  assert.deepEqual(turnsIn(folds[0]), ['planner:planner@1', 'buddy:b1']);
+  assert.equal(folds[0].querySelector('[data-bookmark-count]'), null);
+  const two = box(); bmDraw(two, { bookmarks: ['buddy:b1', 'planner:planner@1'] });
+  const count = two.querySelector('.stream > .topic-history [data-bookmark-count]');
+  assert.ok(count, 'count element in the group summary');
+  assert.equal(count.textContent.trim(), '2');
+});
+
+await bmCheck('5 filter with no bookmarks shows an empty state', () => {
+  const v = box(); bmDraw(v, { bookmarks: [], bookmarkedOnly: true });
+  assert.equal(v.querySelector('[data-turn]'), null);
+  const empty = v.querySelector('[data-empty="bookmarks"]');
+  assert.ok(empty, 'empty state element');
+  assert.ok(empty.textContent.trim().length > 0, 'empty state has text');
+});
+
+await bmCheck('6 context from the filter opens the branch at that turn', async () => {
+  bmOpenCalls.length = 0;
+  const v = box(); bmDraw(v, { bookmarks: ['planner:planner@1'], bookmarkedOnly: true });
+  const btn = v.querySelector('[data-turn="planner:planner@1"] [data-act="bookmark-context"]');
+  assert.ok(btn, 'context button on the bookmarked turn');
+  btn.click(); await tick();
+  assert.equal(bmOpenCalls.length, 1);
+  assert.equal(bmOpenCalls[0][0], 'planner@1');
+  assert.equal(bmOpenCalls[0][1]?.turn, 'planner:planner@1');
+});
+
+await bmCheck('7 two turns of one conversation bookmark independently', async () => {
+  bmCalls.length = 0;
+  const v = box(); bmDraw(v, { bookmarks: ['buddy:b1'] });
+  assert.equal(bookmarkBtn(v, 'buddy:b1').getAttribute('aria-pressed'), 'true');
+  assert.equal(bookmarkBtn(v, 'buddy:b2').getAttribute('aria-pressed'), 'false');
+  bookmarkBtn(v, 'buddy:b2').click(); await tick();
+  assert.equal(bmCalls[0].body.turn_id, 'buddy:b2');
+  assert.equal(bookmarkBtn(v, 'buddy:b1').getAttribute('aria-pressed'), 'true');
+  assert.equal(bookmarkBtn(v, 'buddy:b2').getAttribute('aria-pressed'), 'true');
+});
+
+globalThis.fetch = realFetch;
+if (bmFailures.length) {
+  console.error('BOOKMARK UI RED (missing behavior):\n' + bmFailures.join('\n'));
+  process.exitCode = 1;
+} else console.log('CONVERSATION OK');
