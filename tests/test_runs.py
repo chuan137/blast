@@ -1833,7 +1833,7 @@ def test_gateway_ask_refuses_any_field_the_gateway_does_not_take(engine):
 
 @pytest.mark.parametrize("extra", [
     {"question": ""}, {"question": "   "}, {"question": 5}, {"question": ["x"]},
-    {"questions": []}, {"questions": "port"},
+    {"questions": []}, {"questions": "port"}, {"questions": None},
     {"questions": [{**QUESTION, "options": ["8080"]}]},               # fewer than two options
     {"questions": [{**QUESTION, "recommended": "7000"}]},             # recommended is not an option
     {"questions": [QUESTION, QUESTION]},                              # duplicate id
@@ -1894,6 +1894,7 @@ def test_gateway_ask_cli_refuses_what_the_gateway_does_not_serve(engine, monkeyp
             ["bb", "ask", "Again?", "--todos", '[{"id": "a", "text": "A", "cmd": "x"}]'],
             ["bb", "ask", "Again?", "--output-fields", '[{"name": "a"}]'],
             ["bb", "ask", "Again?", "--author", "someone"],
+            ["bb", "ask", "Again?", "--questions", "null"],
             ["bb", "yield", "--items", '[{"key": "x", "role": "explorer"}]'],
             ["bb", "show", "t44"],
             ["bb", "ls"],

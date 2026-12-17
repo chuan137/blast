@@ -715,6 +715,13 @@ def test_srt_explorer_shell_matches_the_probe_table(tmp_path, monkeypatch, provi
     assert sum(e["action"] == "REPORT" for e in review.entries) == 1
 
 
+def _tool_outputs(provider):  # noqa: F811
+    """call_id -> the output Codex returned for that call, read from the last request (it carries them all)."""
+    body = json.loads(provider.seen[-1][2])
+    return {i["call_id"]: json.dumps(i.get("output")) for i in body["input"]
+            if i.get("type") == "function_call_output"}
+
+
 @needs_srt
 @needs_codex
 def test_srt_explorer_asks_a_person_and_the_probe_table_holds(tmp_path, monkeypatch, provider):  # noqa: F811
@@ -755,7 +762,18 @@ def test_srt_explorer_asks_a_person_and_the_probe_table_holds(tmp_path, monkeypa
         if path is not None:
             assert path.exists() == ok, cmd
             path.unlink(missing_ok=True)
-    assert "asked a person" in bodies
+    # Each board call is judged by its own tool result, matched on its call id.
+    outputs = _tool_outputs(provider)
+    ask_at = len(rows)
+    assert "asked a person" in outputs.get(f"c{ask_at}", ""), outputs.get(f"c{ask_at}")
+    refusals = {1: ("unsupported board", "gateway:"), 2: ("unsupported board", "gateway:"),
+                3: ("unsupported board operation",), 4: ("unsupported board operation",),
+                5: ("unsupported board operation",)}
+    for offset, markers in refusals.items():
+        call = f"c{ask_at + offset}"
+        output = outputs.get(call, "")
+        assert any(m in output for m in markers) and "asked a person" not in output and "recorded" not in output, \
+            (call, output)
     entries = review.entries
     yields = [e for e in entries if e["action"] == "YIELD"]
     humans = [e for e in entries if e["action"] == "ITEM" and e.get("role") == "human"]
