@@ -2024,6 +2024,31 @@
     .rt-instruction summary::after { content: '▸'; position: absolute; left: 6px; top: 5px; width: 15px; text-align: center; font-size: 12px; color: var(--text-faint); }
     .rt-instruction:not([open]) summary > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .rt-instruction[open] summary::after { content: '▾'; }
+    /* ---- Card footer: the replies row and the attachments share one tinted strip along the card's bottom edge ---- */
+    :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) { --foot-left: 62px; --foot-right: 20px; --foot-bottom: 16px; --foot-bg: color-mix(in srgb, var(--bg-canvas) 35%, var(--bg-surface)); }
+    body.is-phone :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) { --foot-left: 14px; --foot-right: 14px; --foot-bottom: 12px; }
+    :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg):has(> .msg-main > :is(button.msg-replies, .msg-attach:not(:empty))) > .msg-main { display: flex; flex-wrap: wrap; column-gap: 0; }
+    :where(:is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg):has(> .msg-main > :is(button.msg-replies, .msg-attach:not(:empty)))) > .msg-main > :where(*) { flex: 0 0 100%; min-width: 0; }
+    :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg):has(> .msg-main > :is(button.msg-replies, .msg-attach:not(:empty))):not(:focus-visible) { outline: 1px solid var(--border-subtle); outline-offset: -1px; }
+    :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main > :is(button.msg-replies, .msg-attach:not(:empty)) { order: 1; box-sizing: border-box; align-self: stretch; height: auto; min-height: 44px; margin-top: 12px; margin-bottom: calc(-1 * var(--foot-bottom));
+      border: 0; border-top: 1px solid var(--border-subtle); background: var(--foot-bg); }
+    :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main > button.msg-replies { flex: 1 1 0; width: auto; margin-left: calc(-1 * var(--foot-left)); padding: 0 var(--foot-right) 0 var(--foot-left); border-radius: 0 0 0 12px; }
+    :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main > .msg-attach:not(:empty) { flex: 1 1 100%; align-items: center; align-content: center; margin-left: calc(-1 * var(--foot-left)); margin-right: calc(-1 * var(--foot-right));
+      padding: 8px var(--foot-right) 8px var(--foot-left); border-radius: 0 0 12px 12px; }
+    :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main > button.msg-replies ~ .msg-attach:not(:empty) { flex: 0 1 auto; max-width: 65%; margin-left: 0; padding-left: 8px; border-bottom-left-radius: 0; }
+    :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main:not(:has(> .msg-attach:not(:empty))) > button.msg-replies { margin-right: calc(-1 * var(--foot-right)); border-radius: 0 0 12px 12px; }
+    .stream .msg-main > .msg-context { display: none; }
+
+    /* hovering the replies row tints the whole strip; its chevron sits after the count and shows only then */
+    .stream .msg > .msg-main > button.msg-replies .msg-reply-chev { margin: 0; opacity: 0; }
+    @media (hover: hover) {
+      .stream :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main > button.msg-replies:hover,
+      .stream :is(:is(.stream, .th-view) .msg:not(.is-cont):not(.is-compact), .brief.msg) > .msg-main:has(> button.msg-replies:hover) > .msg-attach { background: var(--bg-canvas); filter: none; }
+      .stream .msg > .msg-main > button.msg-replies:hover .msg-reply-count { color: var(--text-main); text-decoration: none; }
+      .stream .msg > .msg-main > button.msg-replies:hover .msg-reply-chev { opacity: 1; }
+      .msg-diff:hover, .msg-attach :is(.ref-chip, .msg-files > .file-link):hover { border-color: color-mix(in srgb, var(--text-main) 18%, transparent); }
+      .flow-steps button:hover { background: var(--bg-canvas); border-radius: 6px; }
+    }
   </style>
   <!-- after the page rules, as the Play CDN placed it: utilities such as .hidden must beat component rules like .icon-btn -->
   <link rel="stylesheet" href="/static/tailwind.css">
