@@ -223,6 +223,11 @@ def bookmark_state():
         rec(11, "msg", "REPORT", T0 + 10, item="planner@b", author="claude-planner", summary="Plan two ready"),
         # a branch: a planner turn anchored to the audit item, shown only in that item's thread
         item(12, "planner@c", "planner", T0 + 11, "Discuss the audit", why={"kind": "message", "anchor_item": "audit"}),
+        rec(13, "msg", "REPORT", T0 + 11.5, item="planner@c", author="claude-planner", summary="Discussed"),
+        # the audit runs again after the branch turn: the settled planner@c turn above that card folds
+        rec(14, "event", "AGENT_STARTED", T0 + 12.2, role="explorer", item="audit", pid=4, session_id="s4", model="sonnet", author="claude-explorer"),
+        rec(15, "msg", "REPORT", T0 + 12.4, item="audit", author="claude-explorer", summary="Audit follow-up"),
+        rec(16, "event", "AGENT_FINISHED", T0 + 12.6, started="t1#14", outcome="ok", cost_usd=0.01, author="claude-explorer"),
     ]
     return replay_records(recs)
 

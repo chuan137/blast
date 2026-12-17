@@ -94,46 +94,62 @@ await check('the filter keeps the work card between two bookmarked turns', async
   assert.ok(seq.slice(a + 1, b).some(x => x.startsWith('item:')), 'a work card between them: ' + seq.join(' | '));
 });
 
-await check('context from the filter exits it, opens the folded group and reveals the turn', async () => {
-  const store = blastUI.store;
-  const origSet = store.expand.set;
-  const writes = [];
-  store.expand.set = (k, v) => { writes.push([k, v]); return origSet(k, v); };
-  const origScroll = w.Element.prototype.scrollIntoView;
+// Wait until a condition holds (routes and filter changes apply asynchronously).
+const waitFor = async (pred, ms = 1500) => {
+  for (let t = 0; t < ms; t += 20) { if (pred()) return true; await pause(20); }
+  return pred();
+};
+const branchView = () => w.document.getElementById('view-item');
+const branchTurn = () => branchView().querySelector('[data-turn="planner:planner@c"]');
+const branchFold = () => branchTurn()?.closest('details.topic-history');
+
+await check('a bookmarked branch turn is in the filter results, and its context opens the branch group', async () => {
+  // bookmark the branch turn inside its branch, then go back to the main line
+  w.location.hash = '#t_bm/audit';
+  assert.ok(await waitFor(() => branchTurn()), 'the audit branch shows its turn');
+  let mark = branchTurn().querySelector('[data-act="bookmark"]');
+  if (mark.getAttribute('aria-pressed') !== 'true') { mark.click(); await settle(); }
+  assert.ok(branchFold(), 'the branch turn sits in a folded group');
+  assert.equal(branchFold().open, false, 'precondition: the group starts closed');
+  w.location.hash = '#t_bm'; await settle();
+  assert.ok(await waitFor(() => thread().querySelector('[data-turn]')), 'the main line is drawn');
+  if (filterBtn().getAttribute('aria-pressed') !== 'true') { filterBtn().click(); await settle(); }
+  const btn = thread().querySelector('[data-turn="planner:planner@c"] [data-act="bookmark-context"]');
+  assert.ok(btn, 'the bookmarked branch turn is in the filter results, with its context button');
+
   const scrolled = [];
+  const origScroll = w.Element.prototype.scrollIntoView;
   w.Element.prototype.scrollIntoView = function () { scrolled.push(this); };
   try {
-    const btn = thread().querySelector('[data-turn="planner:planner@a"] [data-act="bookmark-context"]');
-    assert.ok(btn, 'a context button on the bookmarked turn in filter mode');
-    btn.click(); await settle(); await pause(); await settle();
-    assert.equal(filterBtn().getAttribute('aria-pressed'), 'false', 'filter exited');
-    const turn = thread().querySelector('[data-turn="planner:planner@a"]');
-    assert.ok(turn, 'the turn is drawn');
-    const fold = turn.closest('details.topic-history');
-    assert.ok(fold, 'the turn sits in a folded group');
-    assert.equal(fold.open, true, 'the group is opened');
-    assert.ok(writes.some(([, v]) => v === true), 'the open state is written to the expand store: ' + JSON.stringify(writes));
-    assert.ok(scrolled.some(el => el === turn || turn.contains(el)), 'the turn is scrolled into view');
+    btn.click();
+    assert.ok(await waitFor(() => w.location.hash === '#t_bm/audit'), 'the route opens the audit branch: ' + w.location.hash);
+    await settle(); await pause();
+    assert.equal(filterBtn().getAttribute('aria-pressed'), 'false', 'the filter is exited');
+    assert.ok(branchTurn(), 'the branch turn is in the opened branch');
+    assert.equal(branchFold().open, true, 'its group is opened');
+    assert.ok(scrolled.some(el => el === branchTurn() || branchTurn().contains(el)), 'the turn is scrolled into view');
+    assert.ok(scrolled.every(el => branchView().contains(el)), 'the scroll target is inside the branch view');
   } finally {
-    store.expand.set = origSet;
     w.Element.prototype.scrollIntoView = origScroll;
   }
 });
 
+await check('an opened group stays open after leaving the branch and coming back', async () => {
+  w.location.hash = '#t_bm'; await settle(); await pause();
+  w.location.hash = '#t_bm/audit';
+  assert.ok(await waitFor(() => branchTurn()), 'the branch is drawn again');
+  assert.equal(branchFold().open, true, 'the group is still open');
+});
+
 await check('a branch turn bookmark toggles at once and each click posts the reverse', async () => {
-  w.eval("openItem('audit')"); await settle();
-  const view = w.document.getElementById('view-item');
-  const btn = () => view.querySelector('[data-turn="planner:planner@c"] [data-act="bookmark"]');
-  assert.ok(btn(), 'the branch turn has a bookmark button in its item view');
+  const mark = () => branchTurn().querySelector('[data-act="bookmark"]');
   const pre = posts.length;
-  btn().click(); await settle();
-  assert.equal(btn().getAttribute('aria-pressed'), 'true', 'on at once');
-  btn().click(); await settle();
-  assert.equal(btn().getAttribute('aria-pressed'), 'false', 'off at once');
-  btn().click(); await settle();
-  assert.equal(btn().getAttribute('aria-pressed'), 'true', 'on again');
+  mark().click(); await settle();
+  assert.equal(mark().getAttribute('aria-pressed'), 'false', 'off at once');
+  mark().click(); await settle();
+  assert.equal(mark().getAttribute('aria-pressed'), 'true', 'on again at once');
   assert.deepEqual(posts.slice(pre).map(p => [p.turn_id, p.on]),
-    [['planner:planner@c', true], ['planner:planner@c', false], ['planner:planner@c', true]], 'each click posts the new state');
+    [['planner:planner@c', false], ['planner:planner@c', true]], 'each click posts the new state');
 });
 
 if (failures.length) {
