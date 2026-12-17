@@ -26,12 +26,17 @@ def valid_turn_id(turn_id: Any) -> bool:
 
 
 def _read(path) -> Dict[str, Any]:
+    """The stored turns; ``{}`` only when the file does not exist. An unreadable or corrupt file raises,
+    so a write never replaces records it could not read."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {}
+    data = json.loads(text)
     turns = data.get("turns") if isinstance(data, dict) else None
-    return turns if isinstance(turns, dict) else {}
+    if not isinstance(turns, dict):
+        raise ValueError(f"{path.name}: no turns table")
+    return turns
 
 
 def set_bookmark(project: Project, task: str, turn_id: str, on: bool) -> bool:
@@ -69,7 +74,10 @@ def _item_keys(project: Project, task: str) -> set:
 
 def list_bookmarks(project: Project, task: str) -> List[str]:
     """The bookmarked turns that still exist, oldest bookmark first."""
-    turns = _read(bookmarks_file(project, task))
+    try:
+        turns = _read(bookmarks_file(project, task))
+    except (OSError, ValueError):
+        return []  # reading only: show none, the file stays as it is
     if not turns:
         return []
     buddy_ids = {str(t.get("id")) for t in buddy.buddy_turns(project, task)}
