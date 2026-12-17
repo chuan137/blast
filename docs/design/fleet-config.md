@@ -98,7 +98,7 @@ form:
         halt_on: [fail]
 ```
 
-Outside the Reviewer, only a `codex-srt:<model>` declared in the project's `.blast/roles/*/role.yaml` is kept. User-level or derived fleet layers drop it (`parse_role_markdown` with `project_override` in `blast/core/fleet.py`).
+Outside the Reviewer, a `codex-srt:<model>` is kept only when a project role file (for example `.blast/roles/explorer/role.yaml`, or a flat `.md` or `.yaml`) sets `models` explicitly on a role that already exists. User-level or derived fleet layers drop it (`parse_role_markdown` with `project_override` in `blast/core/fleet.py`).
 
 A role can append a multiline `extra_instructions` string to its resolved prompt. Omit `prompt.path` on an overlay to extend the inherited prompt. An explicit prompt body replaces the inherited text before the local instructions are appended. Task snapshots pin the resulting prompt.
 
