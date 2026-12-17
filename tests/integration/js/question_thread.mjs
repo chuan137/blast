@@ -74,7 +74,7 @@ await draw();
 assert.ok(c.querySelector('.msg.is-root.st-you:not(.is-running)'), 'the opening question stays static during a comment');
 const wait = c.querySelector('.msg.is-comment-run');
 assert.ok(wait.classList.contains('is-running'), 'the active comment shows the running halo');
-assert.match(wait.textContent, /working… 1m 1\ds/);
+assert.match(wait.textContent, /运行中 1m 1\ds/);
 assert.match(wait.textContent, /taking long/);
 assert.equal(wait.querySelector('.dots'), null);
 console.log('QUESTION OK');

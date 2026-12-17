@@ -117,8 +117,8 @@ await draw();
 const cards = c.querySelectorAll('.stream .is-buddy');
 assert.equal(cards.length, 2);
 assert.match(cards[0].textContent, /all green/);
-assert.equal(cards[1].previousElementSibling.querySelector('.msg-name').textContent, 'You');
-assert.equal(cards[1].previousElementSibling.querySelector('.msg-title').textContent, 'q2');
+assert.equal(cards[1].closest('.buddy-answer').previousElementSibling.querySelector('.msg-name').textContent, '你');
+assert.equal(cards[1].closest('.buddy-answer').previousElementSibling.querySelector('.msg-title').textContent, 'q2');
 assert.match(cards[1].textContent, /fine/);
 reply = { ok: false, body: { error: 'claude failed' } };
 await W.askBuddy({ project: 'p', task: 't1', question: 'q3', target: { kind: 'task' }, redraw });
@@ -170,5 +170,12 @@ assert.ok(d.querySelector('.bd-hint'));
 await draw();
 assert.doesNotMatch(c.textContent, /Start Phase B|Not merged/);
 
+ui.renderConclusion(d, { task: { ...patrol, timeline_status: {state: 'decision', action: 'item', item: 'bm-ui', reason: '请检查'},
+  buddy_hint: {...patrol.buddy_hint, id: 'markdown', text: '**重点**：检查 `ui`'} }, ctx: hctx, draftKey: 'buddy:t1' });
+await tick();
+assert.equal(d.querySelector('.bd-hint').open, false);
+assert.equal(d.querySelector('.bd-hint strong').textContent, '重点');
+assert.equal(d.querySelector('.bd-hint code').textContent, 'ui');
+assert.equal(act('review-changes'), null);
 console.log('BUDDY OK');
 process.exit(0);

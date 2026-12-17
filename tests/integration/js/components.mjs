@@ -75,10 +75,18 @@ await tick();
 const chips = c.querySelectorAll('.task-row-links .link-chip');
 assert.equal(chips.length, 2);
 assert.ok(chips[0].classList.contains('link-blocks') && chips[0].classList.contains('is-held'));
-assert.equal(chips[0].textContent.trim(), 'blocked by t1');
-assert.equal(chips[0].getAttribute('title'), 'Held back until t1 is resolved');
+assert.equal(chips[0].textContent.trim(), '受阻于 t1');
+assert.equal(chips[0].getAttribute('title'), '等待 t1 解决');
 assert.ok(chips[1].classList.contains('link-part-of') && !chips[1].classList.contains('is-held'));
-assert.equal(chips[1].getAttribute('title'), 'part-of t0');
+assert.equal(chips[1].getAttribute('title'), '属于 t0');
+for (const n of [2, 3, 5]) {
+  const links = Array.from({length: n}, (_, i) => ({type: 'relates', label: 'relates', task: 't' + i}));
+  ui.renderTasksList(c, base([row('a', {links: [...links, {type: 'blocks', label: 'blocks', task: 't9'}]})]));
+  await tick();
+  assert.equal(c.querySelectorAll('.link-relates').length, n < 3 ? n : 1);
+  if (n >= 3) assert.equal(c.querySelector('.link-relates').textContent, '关联 ' + n);
+  assert.ok(c.querySelector('.link-blocks'));
+}
 // --- files list
 const fc = document.createElement('div');
 const opened = [];
@@ -110,18 +118,18 @@ const groups = [{ title: 'Plan', count: 2, rows: [
 ui.renderTimeline(tc, { groups, onJump: id => jumped.push(id) });
 await tick();
 assert.equal(tc.querySelector('.tl-head b').textContent, 'Plan');
-assert.equal(tc.querySelector('.tl-head span').textContent, '2 entries');
+assert.equal(tc.querySelector('.tl-head span').textContent, '2 条记录');
 const trows = tc.querySelectorAll('.nav-item');
 assert.equal(trows.length, 2);
 assert.equal(trows[0].querySelector('.label').innerHTML, 'Did <b>it</b>', 'head is inline HTML');
-assert.equal(trows[0].querySelector('.tl-kind').textContent, 'report');
+assert.equal(trows[0].querySelector('.tl-kind').textContent, '报告');
 assert.equal(trows[0].querySelector('.aside').textContent, 'explorer');
 trows[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(jumped, ['e2']);
 ui.renderTimeline(tc, { groups: [{ ...groups[0], count: 1, rows: [{ ...groups[0].rows[0], author: 'x' }] }], onJump() {} });
 await tick();
 assert.equal(tc.querySelectorAll('.nav-item')[0], trows[0], 'timeline row keeps its node');
-assert.equal(tc.querySelector('.tl-head span').textContent, '1 entry');
+assert.equal(tc.querySelector('.tl-head span').textContent, '1 条记录');
 ui.renderTimeline(tc, { groups: [], onJump() {} });
 await tick();
 assert.equal(tc.innerHTML, '');
@@ -263,11 +271,11 @@ stream([{ key: 'm', kind: 'msg', model: msgModel({ person: false, name: 'explore
 let msg = c.querySelector('.msg');
 assert.ok(!msg.classList.contains('is-person') && !msg.querySelector('.msg-dot'));
 assert.equal(msg.querySelector('.msg-avatar').textContent, 'E');
-assert.equal(msg.querySelector('.msg-name').textContent, 'explorer'); assert.equal(msg.querySelector('.msg-name').getAttribute('title'), 'claude-explorer');
+assert.equal(msg.querySelector('.msg-name').textContent, '调研'); assert.equal(msg.querySelector('.msg-name').getAttribute('title'), 'claude-explorer');
 stream([{ key: 'm', kind: 'msg', model: msgModel({ person: true, name: 'Chuan', initials: 'CH', via: 'claude', title: 'Chuan via claude' }) }]); await tick();
 msg = c.querySelector('.msg');
 assert.ok(msg.classList.contains('is-person')); assert.equal(msg.querySelector('.msg-avatar').textContent, 'CH');
-assert.equal(msg.querySelector('.msg-name').textContent, 'Chuan'); assert.equal(msg.querySelector('.msg-via').textContent, 'via claude');
+assert.equal(msg.querySelector('.msg-name').textContent, 'Chuan'); assert.equal(msg.querySelector('.msg-via').textContent, '经 claude');
 stream([{ key: 'm', kind: 'msg', model: msgModel({ person: true, name: 'You', initials: '', via: '', title: 'human' }) }]); await tick();
 assert.ok(c.querySelector('.msg-avatar svg'), '"You" gets a figure'); assert.equal(c.querySelector('.msg-via'), null);
 
@@ -310,7 +318,7 @@ tabEls[1].querySelector('.tab-close').dispatchEvent(new dom.window.MouseEvent('c
 assert.deepEqual(tabCalls, [['close', 'b.md']], 'closing does not also activate');
 ui.renderTabs(tb, tabsOf('x/a.md')); await tick();
 assert.equal(tb.querySelectorAll('.file-tab')[0], tabEls[0]); assert.ok(tabEls[0].classList.contains('is-active') && !tabEls[1].classList.contains('is-active'));
-ui.renderTabs(tb, { tabs: [], onActivate() {}, onClose() {} }); await tick(); assert.equal(tb.textContent, 'No file open');
+ui.renderTabs(tb, { tabs: [], onActivate() {}, onClose() {} }); await tick(); assert.equal(tb.textContent, '未打开文件');
 
 const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); document.body.append(svg);
 ui.renderThemeIcon(svg, true); await tick(); assert.equal(svg.querySelectorAll('path').length, 1); assert.equal(svg.querySelector('path').namespaceURI, 'http://www.w3.org/2000/svg');
@@ -645,7 +653,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   await tick();
   const secs = [...rt.querySelectorAll('.rt-sec')].map(e => e.textContent.replace(/\s+/g, ' ').trim());
   assert.equal(secs.length, 1);
-  assert.match(secs[0], /^References\s*1$/);
+  assert.match(secs[0], /^引用\s*1$/);
   assert.equal(rt.querySelectorAll('.rt-art').length, 1, 'only this item artifacts shown');
   assert.ok(!/Other task artifacts/.test(rt.textContent));
   // nothing of its own: card is hidden
@@ -664,7 +672,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   const items = rt.querySelectorAll('.rt-row');
   assert.equal(items.length, 3);
   assert.ok(items[0].classList.contains('is-done') && items[0].querySelector('.rt-glyph.is-done'));
-  assert.ok(items[1].classList.contains('is-open') && items[1].querySelector('.rt-trail.is-running').textContent === 'working');
+  assert.ok(items[1].classList.contains('is-open') && items[1].querySelector('.rt-trail.is-running').textContent === '运行中');
   assert.ok(items[2].querySelector('.rt-glyph.is-fail'));
   for (const sel of ['.rt-summary', '.rt-sub', '.rt-diff', '.rt-fact', '.rt-card', '.rt-owes', '.rt-acc']) assert.ok(!rt.querySelector(sel), 'restrained 1-line rows omit ' + sel);
 

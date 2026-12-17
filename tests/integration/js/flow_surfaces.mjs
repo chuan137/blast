@@ -18,7 +18,7 @@ assert.equal(model.diff.files, scenario === 'group' ? '2 files' : '1 file');
 const keys = thread.cards.filter(c => c.counted && ['turn', 'record'].includes(c.kind)).map(c => c.itemKey);
 if (scenario === 'human') {
   assert.equal(story.byKey.A.it.state, 'done');
-  assert.equal(model.tag, 'Needs your decision');
+  assert.equal(model.tag, '需决定');
   assert.equal(composerModel(task, block.it, thread).visible, false);
 } else {
   assert.equal(model.outcome.v, 'pass');

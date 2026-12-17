@@ -679,17 +679,17 @@ export function composerStatus(it, thread, task) {
   if (!root) return null;
   const turns = th.turns || [], last = turns[turns.length - 1] || null;
   if (th.commentRunning || (last && !last.finish)) return null;   // the running turn shows its own timer
-  if (th.retryWaiting) return { tone: 'open', text: 'retrying: the agent answers next' };
-  if (th.commentFailed) return { tone: 'open', text: 'comment failed · retry or write again' };
+  if (th.retryWaiting) return { tone: 'open', text: '正在重试，等待助手回复' };
+  if (th.commentFailed) return { tone: 'open', text: '评论失败，请重试或重新输入' };
   const attempt = [last && last.start, comments.length ? comments[comments.length - 1].start : null]
     .filter(Boolean).sort(bySeq).pop() || null;
   const replies = (th.replies || []).filter(function(r) { return !r.reject; });
   const lastReply = replies[replies.length - 1] || null;
   if (lastReply && (!attempt || lastReply.seq > attempt.seq)) {
     if (task && task.max_cost_usd != null && planCost(task) >= Number(task.max_cost_usd)) {
-      return { tone: 'open', text: 'budget spent: raise it and the agent answers' };
+      return { tone: 'open', text: '预算耗尽，提高预算后可继续回复' };
     }
-    return { tone: 'open', text: 'reply waiting for agent' };
+    return { tone: 'open', text: '等待助手回复' };
   }
   return null;
 }
@@ -698,7 +698,7 @@ export function composerStatus(it, thread, task) {
 export function workingLine(startTs, nowSecs) {
   const secs = Math.max(0, Math.floor((nowSecs || 0) - (startTs || 0)));
   const slow = secs >= 60;
-  return { text: 'working… ' + (secs >= 60 ? Math.floor(secs / 60) + 'm ' + (secs % 60) + 's' : secs + 's'), secs: secs, slow: slow,
+  return { text: '运行中 ' + (secs >= 60 ? Math.floor(secs / 60) + 'm ' + (secs % 60) + 's' : secs + 's'), secs: secs, slow: slow,
     hint: slow ? 'taking long: a cold session can be slow. You can wait, or open the session in a terminal.' : '' };
 }
 
@@ -754,24 +754,24 @@ export function rootConsequences(task, it) {
 // act: reply | fresh | session | drop | approve | reject. 'session' copies `command`.
 export function composerModel(task, it, thread) {
   if (!it) return { visible: false, reason: '', buttons: [] };
-  if (task.run === 'closed') return { visible: false, reason: 'The task is closed: it takes no replies.', buttons: [] };
-  if (it.state === 'dropped') return { visible: false, reason: 'This item is dropped.', buttons: [] };
+  if (task.run === 'closed') return { visible: false, reason: '任务已关闭，无法回复。', buttons: [] };
+  if (it.state === 'dropped') return { visible: false, reason: '工作项已放弃。', buttons: [] };
   // The review decision has its own form in ItemView, independent of the reply target.
   if (it.review_state && it.state === 'blocked') return { visible: false, reason: '', buttons: [] };
   // a blocked planner item takes no replies either, but waits for a person: Retry (a fresh attempt count) or Drop
-  if (isDirectorItem(it, task) && it.state === 'blocked') return { visible: true, reason: 'The ' + directorOf(task) + ' is blocked: retry or drop it.',
-    placeholder: 'The ' + directorOf(task) + ' is blocked: retry or drop it (optional note)…', root: false, needNote: false,
-    buttons: [{ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason): the harness plans anew' },
-              { act: 'retry', label: 'Retry', kind: 'primary', title: 'Run the item again with a fresh attempt count (the text is a note)' }] };
-  if (isDirectorItem(it, task)) return { visible: false, reason: 'Use the task conversation.', buttons: [] };
+  if (isDirectorItem(it, task) && it.state === 'blocked') return { visible: true, reason: directorOf(task) + ' 受阻，可重试或放弃。',
+    placeholder: directorOf(task) + ' 受阻，可重试或放弃（备注选填）…', root: false, needNote: false,
+    buttons: [{ act: 'drop', label: '放弃', kind: 'ghost', title: 'Drop the item (the text is the reason): the harness plans anew' },
+              { act: 'retry', label: '重试', kind: 'primary', title: 'Run the item again with a fresh attempt count (the text is a note)' }] };
+  if (isDirectorItem(it, task)) return { visible: false, reason: '请在主时间线回复。', buttons: [] };
   const human = it.role === 'human';
   // a form card (a field a person fills) submits and closes it (question-card.js)
   const card = human && (it.output_form ? hasCard(it) : itemIO(it).outputForm.fields.length > 0);
-  if (human && it.state === 'done') return { visible: false, reason: 'Answered.', buttons: [] };
+  if (human && it.state === 'done') return { visible: false, reason: '已答复。', buttons: [] };
   const ran = !!(thread && thread.turns.length);
   const command = thread ? resumeCommand(thread) : '';
   const b = [];
-  if (it.state !== 'done') b.push({ act: 'drop', label: 'Drop', kind: 'ghost', title: 'Drop the item (the text is the reason)' });
+  if (it.state !== 'done') b.push({ act: 'drop', label: '放弃', kind: 'ghost', title: '放弃工作项，输入内容将作为原因' });
   // a root waits for a person (a question): Reply is a comment, Resolve closes it with a note
   const root = human || !!it.waits_for;
   const proposal = root && thread ? thread.proposal : '';
@@ -779,22 +779,22 @@ export function composerModel(task, it, thread) {
   const does = root ? rootConsequences(task, it) : null;
   // Reply & resolve sends at once (no confirm): the text is the closing note, or the agent's proposed conclusion
   // when the box is empty; it sits next to Reply, after the other buttons
-  const resolveBtn = root && !card && it.state !== 'done' ? { act: 'resolve', label: 'Reply & resolve', kind: '', proposal: proposal,
+  const resolveBtn = root && !card && it.state !== 'done' ? { act: 'resolve', label: '回复并解决', kind: '', proposal: proposal,
     needNote: kind.needNote, title: 'Manual override: ' + does.resolve + (proposal ? " With an empty box the note is the agent's proposed conclusion." : '') } : null;
-  if (human && !card) b.push({ act: 'reject', label: 'Reject', kind: '', confirm: does.reject, title: 'Block the item with the text as the reason' });
+  if (human && !card) b.push({ act: 'reject', label: '拒绝', kind: '', confirm: does.reject, title: 'Block the item with the text as the reason' });
   const sessionLost = root && !!(thread && thread.commentFailed && thread.commentFailed.resumeFailed);
-  if ((ran && !root) || sessionLost) b.push({ act: 'fresh', label: 'Start fresh', kind: '', title: 'Reply in a new session instead of resuming the last one' });
+  if ((ran && !root) || sessionLost) b.push({ act: 'fresh', label: '新会话', kind: '', title: '在新会话中回复' });
   if (resolveBtn) b.push(resolveBtn);
-  b.push({ act: 'reply', label: card ? 'Comment' : 'Reply', kind: 'primary',
-    title: root ? 'Send a comment: the agent answers with a comment' : it.state === 'running' ? 'Queued: runs after this turn' : ran ? 'Resume the session with this reply' : 'The first run reads it' });
-  const placeholder = card ? 'Discuss with the agent before submitting…'
-    : human ? 'Your answer…'
-    : root ? 'Reply to the agent…'
-    : it.state === 'blocked' ? 'Reply to clear the block…'
-    : it.state === 'done' ? 'Follow up: the item reopens…'
-    : it.state === 'running' ? 'Reply: queued until this turn ends…'
-    : ran ? 'Reply: the next turn reads it…'
-    : 'Add to the brief…';
+  b.push({ act: 'reply', label: card ? '评论' : '回复', kind: 'primary',
+    title: root ? '发送评论，等待助手回复' : it.state === 'running' ? '本轮结束后执行' : ran ? '在原会话中回复' : '首次运行时读取' });
+  const placeholder = card ? '提交前与助手讨论…'
+    : human ? '输入答复…'
+    : root ? '回复助手…'
+    : it.state === 'blocked' ? '回复以解除阻塞…'
+    : it.state === 'done' ? '继续追问会重新打开工作项…'
+    : it.state === 'running' ? '回复将在本轮结束后发送…'
+    : ran ? '回复将在下一轮读取…'
+    : '补充任务说明…';
   return { visible: true, reason: '', placeholder: placeholder, buttons: b, root: root, needNote: root && kind.needNote };
 }
 

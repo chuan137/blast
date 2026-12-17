@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="zh-CN" class="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -90,18 +90,18 @@
       --border-medium: rgba(28, 25, 23, 0.13);
       --text-main: #1c1917;
       --text-body: #44403c;
-      --text-sub: #6b6560;
-      --text-faint: #8f8983;  /* 3.7:1 on the canvas; #a1a1aa was 2.5:1 and timestamps washed out */
-      --accent-green: #16a34a;
-      --accent-blue: #2f6fdf;
-      --accent-amber: #d97706;
+      --text-sub: #554f49;
+      --text-faint: #605a55;
+      --accent-green: #136834;
+      --accent-blue: #2157af;
+      --accent-amber: #904807;
       --accent-purple: #7c5cd6;
       --accent-pink: #db2777;
       --accent-cyan: #0891b2;
       --fs-body: 14px;  /* one type scale for the message row, the Timeline and the diff panel */
       --fs-meta: 12px;
       --fs-small: 11px;
-      --person: #d97706;  /* you: not one of the agents' blue, purple, green or pink */
+      --person: #904807;  /* you: not one of the agents' blue, purple, green or pink */
       --code-fg: #57534e;
       --code-bg: #f2f0ec;
       --code-border: transparent;
@@ -136,8 +136,8 @@
       --border-medium: rgba(255, 255, 255, 0.10);
       --text-main: #dcdde1;
       --text-body: #c6c8ce;
-      --text-sub: #979ca7;
-      --text-faint: #7f8591;
+      --text-sub: #bdc2cd;
+      --text-faint: #adb4c1;
       --accent-green: #6cc4a1;
       --accent-blue: #82aee6;
       --accent-amber: #dfbb6a;
@@ -236,7 +236,7 @@
     .hljs-comment, .hljs-quote { color: var(--text-faint); font-style: italic; }
     .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-built_in { color: #7c3aed; }
     .hljs-string, .hljs-regexp, .hljs-template-variable, .hljs-addition { color: #047857; }
-    .hljs-number, .hljs-symbol, .hljs-bullet { color: #b45309; }
+    .hljs-number, .hljs-symbol, .hljs-bullet { color: var(--accent-amber); }
     .hljs-title, .hljs-section, .hljs-name { color: #2563eb; }
     .hljs-attr, .hljs-attribute, .hljs-variable, .hljs-property { color: #0e7490; }
     .hljs-type, .hljs-title.class_ { color: #c2410c; }
@@ -299,12 +299,12 @@
       font-size: 13px; font-weight: 500; color: var(--text-sub); }
     .task-row:hover .task-row-title, .task-row.is-active .task-row-title { color: var(--text-main); }
     .task-row-waits { flex-shrink: 0; font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 7px; border-radius: 999px;
-      color: #b45309; background: color-mix(in srgb, var(--accent-amber) 14%, transparent); font-variant-numeric: tabular-nums; }
+      color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 14%, transparent); font-variant-numeric: tabular-nums; }
     html.dark .task-row-waits { color: var(--accent-amber); }
     .task-row-links { margin-top: 3px; padding-left: 14px; display: flex; flex-wrap: wrap; gap: 4px; }
     .link-chip { font-size: 10.5px; line-height: 1.5; padding: 0 6px; border-radius: 8px; color: var(--text-faint);
       border: 1px solid var(--border, rgba(128,128,128,.35)); }
-    .link-chip.link-blocks.is-held { color: #b45309; border-color: #b45309; }
+    .link-chip.link-blocks.is-held { color: var(--accent-amber); border-color: var(--accent-amber); }
     .task-row-meta { margin-top: 2px; padding-left: 14px; font-size: 11.5px; color: var(--text-faint);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .task-row-running { color: var(--accent-blue); }
@@ -402,8 +402,8 @@
     .msg-avatar svg { width: 58%; height: 58%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .msg.is-compact { --gutter: 20px; --gap: 8px; padding-top: 4px; padding-bottom: 4px; }
     .msg.is-compact .msg-avatar { border-radius: 5px; font-size: var(--fs-small); }
-    .msg.st-planned .msg-avatar { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 45%, transparent); opacity: .7; }
-    .msg.st-dropped .msg-avatar { opacity: .4; }
+    .msg.st-planned .msg-avatar { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 45%, transparent); }
+    .msg.st-dropped .msg-avatar { color: var(--text-sub); }
     .msg:is(.st-running, .is-running):not(.is-person, .is-root) > .msg-gutter > .msg-avatar { position: relative; }
     .msg:is(.st-running, .is-running):not(.is-person, .is-root) > .msg-gutter > .msg-avatar::after {
       content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
@@ -427,6 +427,11 @@
     .msg-main > .msg-context > svg { flex: none; width: 12px; height: 12px; margin-top: 2.5px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .75; }
     .msg-head > .msg-context { flex: 0 1 auto; color: var(--text-sub); font-weight: 500; }
     .msg.is-compact .msg-context { max-width: 28ch; }
+    .run-progress { font-size: 13px; color: var(--text-sub); min-width: 0; overflow-wrap: anywhere; }
+    .run-progress > div { display: flex; gap: 12px; align-items: baseline; }
+    .run-progress time { flex: none; font-variant-numeric: tabular-nums; }
+    .run-progress summary { cursor: pointer; color: var(--accent-blue); font-size: 12px; }
+    .run-progress pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code-bg); padding: 8px; border-radius: 6px; }
     .flow-steps { display: grid; margin: 4px 0; }
     .stream .msg-main > .flow-steps + .msg-context { margin-top: 16px; }
     .flow-steps button { display: flex; align-items: center; gap: 8px; padding: 5px 0; text-align: left; min-width: 0; font-size: var(--fs-meta); }
@@ -623,7 +628,7 @@
       border: 1px solid var(--border-subtle); font-size: var(--fs-meta); color: var(--text-faint); cursor: pointer; }
     .msg-ask-ref i { font-style: normal; font-weight: 700; }
     .msg-ask-ref:hover { border-color: var(--text-faint); color: var(--text-main); }
-    .msg-ask-ref.is-open { border-color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 14%, transparent); color: #b45309; font-weight: 600; }
+    .msg-ask-ref.is-open { border-color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 14%, transparent); color: var(--accent-amber); font-weight: 600; }
     html.dark .msg-ask-ref.is-open { color: var(--accent-amber); }
     .msg-card .qc { margin: 2px 0 0; }
     .qc-solo { margin: 8px 0; }
@@ -682,8 +687,7 @@
     /* Planned work is one quiet line; staged items read as a muted/dashed blueprint; logic steps dissolve once work steps exist (View menu, L) */
     .msg.st-planned > .msg-main > .msg-text:not(.msg-card), .msg.st-planned > .msg-main > .msg-thread-preview { display: none; }
     .msg.st-planned .msg-title { color: var(--text-sub); font-weight: 450; }
-    .msg.is-staged { opacity: .72; }
-    .msg.is-staged:hover { opacity: 1; }
+    .cmp-in::placeholder, .field::placeholder { color: var(--text-faint); opacity: 1; }
     .msg.is-staged .msg-avatar { background: transparent; color: var(--text-faint); border: 1px dashed var(--border-main); }
     .msg.is-staged .msg-name, .msg.is-staged .msg-title { color: var(--text-faint); font-weight: 400; }
     .msg.is-staged .msg-badge.is-planned { background: transparent; border: 1px dashed var(--border-main); }
@@ -808,6 +812,9 @@
     .jump-latest svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
     /* Timeline and audit views: same quiet language, no boxes */
+    .tl-turn .nav-item:has(.run-progress) { height: auto; padding-block: 6px; align-items: flex-start; }
+    .tl-turn .nav-item .label:has(.run-progress) { white-space: normal; }
+    body.is-phone .tl-turn .tl-kind { width: 52px; }
     .tl-turn + .tl-turn { margin-top: 24px; }
     .tl-head { display: flex; align-items: baseline; justify-content: space-between; padding: 0 8px 4px; font-size: 12px; color: var(--text-faint); }
     .tl-head b { font-weight: 500; color: var(--text-main); font-size: 13px; }
@@ -879,9 +886,8 @@
     .status-quiet.s-resolved { --dot: var(--accent-green); }
     .status-quiet.s-exploring { --dot: var(--accent-blue); }
     .status-quiet.s-budget { --dot: var(--accent-amber); }
-    .status-quiet.s-blocked { --dot: var(--accent-amber); color: #b45309; padding: 0 7px; border-radius: 999px;
+    .status-quiet.s-blocked { --dot: var(--accent-amber); color: var(--accent-amber); padding: 0 7px; border-radius: 999px;
       border: 1px solid color-mix(in srgb, var(--accent-amber) 45%, transparent); }
-    html.dark .status-quiet.s-blocked { color: var(--accent-amber); }
     @container centerbar (max-width: 460px) { #center-bar .status-quiet .sep, #task-turns-badge, #task-cost-badge { display: none; } }
     #center-bar .status-quiet .fact.is-over { color: var(--accent-amber); }
     .pane-title { flex: 1; min-width: 0; padding-left: 6px; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1130,8 +1136,8 @@
     body.is-phone .ac-head > .ac-model:not(svg + .ac-model),
     body.is-phone .msg > .msg-main > .msg-head .msg-stats,
     body.is-phone .msg:is(.is-reply, .is-ready) > .msg-main > .msg-head > .msg-chip.is-tag,
-    body.is-phone .task-row-links .link-chip:not(.is-held),
-    body.is-phone .task-row-links:not(:has(.is-held)) { display: none; }
+    body.is-phone .task-row-links .link-chip:not(.is-held, .link-relates),
+    body.is-phone .task-row-links:not(:has(.is-held, .link-relates)) { display: none; }
 
     /* Planning: three quiet columns */
     .bl-plan .bl-col { background: transparent; border: 0; padding: 0; min-height: 60px; }
@@ -1303,15 +1309,30 @@
     .bd-recipients { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 8px 10px 0; font-size: 12px; }
     .bd-recipients button { border-radius: 6px; padding: 4px 8px; color: var(--text-sub); }
     .bd-recipients button[aria-pressed=true] { color: var(--text-main); background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--border-medium); font-weight: 600; }
-    .bd-recipients button:disabled { opacity: .5; }
+    .bd-recipients button:disabled { color: var(--text-faint); opacity: 1; cursor: not-allowed; }
     .bd-recipients .bd-more { margin-left: auto; }
     .bd-filter { display: flex; gap: 4px; justify-content: flex-end; font-size: 12px; }
     .bd-filter button { color: var(--text-faint); border-radius: 6px; padding: 1px 8px; } .bd-filter button.is-active { color: var(--text-main); background: var(--bg-hover, rgba(127,127,127,.12)); }
     .bd-proposals { margin-top: 6px; } .bd-proposal { display: flex; gap: 8px; align-items: center; margin-top: 4px; font-size: 12px; }
-    .bd-hint { max-width: 864px; margin: 0 auto 6px; padding: 4px 8px; border: 1px solid var(--border-subtle); border-radius: 8px; font-size: 12px; color: var(--text-sub); }
+    #task-conclusion:not(:empty) { flex: none; max-height: 34dvh; overflow: auto; border-bottom: 1px solid var(--border-medium); background: var(--bg-surface); }
+    .conclusion { --signal: var(--accent-blue); margin: auto; max-width: 896px; padding: 11px 24px; font-size: 13px; }
+    .conclusion[data-state=decision] { --signal: var(--accent-amber); }
+    .conclusion[data-state=done] { --signal: var(--accent-green); }
+    .conclusion-row { display: flex; align-items: center; gap: 12px; }
+    main:has(.conclusion) #task-status-text, main:has(.conclusion) #task-status-pill :is(.dot, .sep) { display: none; }
+    .conclusion-row strong { color: var(--signal); white-space: nowrap; }
+    .conclusion-row strong::before { content: ''; display: inline-block; vertical-align: 2px; margin-right: 7px; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .conclusion-row .cmp-btn { flex: none; }
+    .conclusion[data-state=done] .conclusion-reason { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .conclusion-reason { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text-body); }
+    .branch-status { flex: none; white-space: nowrap; color: var(--text-sub); font-size: var(--fs-meta); }
+    body.is-phone .conclusion { padding: 9px 14px; }
+    body.is-phone .conclusion-row { gap: 8px; }
+    .bd-hint summary { cursor: pointer; color: var(--text-sub); }
+    .bd-hint[open] summary { margin-bottom: 8px; }
+    .bd-hint { max-width: 864px; margin: 4px auto 0; font-size: 12px; color: var(--text-sub); }
     .bd-hint-row { display: flex; gap: 8px; align-items: flex-start; }
-    .bd-hint-text { flex: 1; min-width: 0; text-align: left; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-    .bd-hint-text.is-open { display: block; max-height: 30vh; overflow-y: auto; white-space: pre-wrap; }
+    .bd-hint-text { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; overflow-x: auto; }
     .bd-hint-x { color: var(--text-faint); padding: 0 4px; }
     .bd-hint-acts { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; } .bd-hint-acts .bd-proposal { margin-top: 4px; } .bd-hint-acts > .cmp-btn { margin-top: 4px; }
     .qc-progress { font-size: 12px; color: var(--text-faint); }
@@ -1347,7 +1368,7 @@
     .th-form-schema { margin: 8px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12px; color: var(--text-faint); }
     .th-form-schema-l { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
     .th-form-field { color: var(--text-sub); font-family: var(--mono, ui-monospace, monospace); font-size: 11.5px; }
-    .th-form-field b { color: #b45309; margin-left: 1px; }
+    .th-form-field b { color: var(--accent-amber); margin-left: 1px; }
     html.dark .th-form-field b { color: var(--accent-amber); }
     .th-form-field i { font-style: normal; color: var(--text-faint); }
     .th-convo { padding: 8px 0 12px; }
@@ -1379,7 +1400,7 @@
     .qc-summary.is-optional > .qc-l { font-size: 12px; font-weight: 500; color: var(--text-sub); margin-bottom: 4px; }
     .qc-step { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 999px;
       background: var(--bg-surface); border: 1px solid var(--border-subtle); font-size: 11px; font-weight: 700; color: var(--text-sub); flex-shrink: 0; }
-    .qc-req { color: #b45309; margin-left: -2px; font-weight: 600; }
+    .qc-req { color: var(--accent-amber); margin-left: -2px; font-weight: 600; }
     html.dark .qc-req { color: var(--accent-amber); }
     .qc-pre { font-size: 11px; font-weight: 500; padding: 0 6px; border-radius: 999px; color: var(--hue, var(--accent-blue)); background: color-mix(in srgb, var(--hue, var(--accent-blue)) 12%, transparent); }
     .qc-in { width: 100%; box-sizing: border-box; padding: 7px 10px; font: inherit; font-size: 13px; color: var(--text-main);
@@ -1548,7 +1569,7 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 18px;
       color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
       border: 1px solid color-mix(in srgb, var(--accent-blue) 22%, transparent); white-space: nowrap; }
-    .cmp-ctx-pill.is-target { max-width: 260px; color: var(--diff-add-fg); background: color-mix(in srgb, var(--diff-add-fg) 11%, transparent);
+    .cmp-ctx-pill.is-target { max-width: 260px; color: var(--accent-green); background: color-mix(in srgb, var(--diff-add-fg) 11%, transparent);
       border-color: color-mix(in srgb, var(--accent-green) 26%, transparent); }
     .cmp-ctx-at { opacity: .65; flex-shrink: 0; }
     .cmp-ctx-k { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1569,7 +1590,7 @@
     .cmp-note { font-size: 11.5px; color: var(--text-faint); }
     .cmp-btn { font-size: 12px; font-weight: 500; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 4px 10px; color: var(--text-sub); background: var(--bg-elevated); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
     .cmp-btn:hover:not(:disabled) { color: var(--text-main); border-color: var(--border-medium); }
-    .cmp-btn.is-primary { border-color: var(--accent-green); color: var(--diff-add-fg); background: color-mix(in srgb, var(--diff-add-fg) 8%, var(--bg-surface)); }
+    .cmp-btn.is-primary { border-color: var(--accent-green); color: var(--accent-green); background: color-mix(in srgb, var(--diff-add-fg) 8%, var(--bg-surface)); }
     .cmp-btn.is-primary.is-warn { border-color: var(--accent-amber); color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 10%, var(--bg-surface)); }
     .cmp-btn.is-primary.is-unready { border-color: var(--border-subtle); color: var(--text-faint); background: transparent; }
     .cmp-btn.is-primary.is-unready:hover:not(:disabled) { border-color: var(--border-medium); color: var(--text-sub); }
@@ -1648,7 +1669,7 @@
     html.dark .needs-you { background: rgba(251, 191, 36, .08); border-color: rgba(251, 191, 36, .3); color: var(--accent-amber); }
     .needs-you b { font-weight: 600; }
     .needs-items { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 6px; }
-    .needs-go { color: #b45309; font-weight: 500; text-decoration: underline; text-decoration-color: rgba(180, 83, 9, .35); text-underline-offset: 2px; }
+    .needs-go { color: var(--accent-amber); font-weight: 500; text-decoration: underline; text-decoration-color: rgba(180, 83, 9, .35); text-underline-offset: 2px; }
     html.dark .needs-go { color: var(--accent-amber); }
     .needs-you.is-compact { margin: 12px 14px 4px; padding: 6px 10px; font-size: 12px; }
     .needs-you.is-compact .needs-go { margin-left: auto; }
@@ -1919,13 +1940,14 @@
     .msg-ask-ref.is-open i { display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 999px; font-size: 11px;
       color: #fff; background: var(--accent-amber); }
     .msg-ask-ref.is-open .msg-ask-q { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .msg-ask-ref.is-open .msg-ask-go { flex: none; font-weight: 700; color: #b45309; }
+    .msg-ask-ref.is-open .msg-ask-go { flex: none; font-weight: 700; color: var(--accent-amber); }
     html.dark .msg-ask-ref.is-open { color: var(--text-main); }
     html.dark .msg-ask-ref.is-open .msg-ask-go { color: var(--accent-amber); }
     /* the replies row is a button that opens the thread */
     button.msg-replies { padding: 0; border: 0; background: none; font: inherit; font-size: var(--fs-meta); text-align: left; cursor: pointer; }
     button.msg-replies:hover .msg-reply-count { text-decoration: underline; text-underline-offset: 2px; }
 
+    .msg-avatar, .msg-reply-av { color: var(--text-main); }
     .msg-avatar { border-radius: 999px; box-shadow: none; background: color-mix(in srgb, var(--hue) 13%, var(--bg-surface)); font-size: 12px; }
     .msg:hover .msg-avatar { box-shadow: none; }
     .msg:not(.is-compact):not(.is-cont) .msg-gutter::after { display: none; }
@@ -2119,7 +2141,7 @@
       <div class="px-3 pb-2 flex-shrink-0">
         <label class="relative block">
           <svg class="w-4 h-4 absolute left-2.5 top-2 text-[var(--text-faint)]" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path stroke-linecap="round" d="M20 20l-4.2-4.2"/></svg>
-          <input type="text" id="search-input" placeholder="Search" oninput="handleSearch()" class="field w-full" style="padding-left: 32px" />
+          <input type="text" id="search-input" placeholder="搜索任务" oninput="handleSearch()" class="field w-full" style="padding-left: 32px" />
         </label>
       </div>
 
@@ -2129,22 +2151,22 @@
       </button>
       <button id="rooms-btn" onclick="openRooms()" class="nav-item">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" width="17" height="17"><path d="M4 4h16v13H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>
-        Rooms
+        讨论室
       </button>
       <div id="list-scroll" class="flex-1 overflow-y-auto px-2 pb-3">
         <!-- Phones only: the Inbox (app/backlog.js); a search shows the task list instead -->
         <div id="phone-inbox"></div>
         <div class="section-label">
-          <span>Tasks <span id="nav-count-tasks" class="count"></span></span>
+          <span>任务 <span id="nav-count-tasks" class="count"></span></span>
           <span class="flex items-center gap-2">
             <select id="task-tag-filter" onchange="handleFilterChange()" class="quiet-select hidden" title="Filter tasks by tag">
-              <option value="">Any tag</option>
+              <option value="">所有标签</option>
             </select>
             <select id="task-status-filter" onchange="handleFilterChange()" class="quiet-select" title="Filter tasks">
-              <option value="ALL" selected>All</option>
-              <option value="ACTIVE">Active</option>
-              <option value="BLOCKED">Blocked</option>
-              <option value="RESOLVED">Resolved</option>
+              <option value="ALL" selected>全部</option>
+              <option value="ACTIVE">进行中</option>
+              <option value="BLOCKED">受阻</option>
+              <option value="RESOLVED">已解决</option>
             </select>
           </span>
         </div>
@@ -2153,7 +2175,7 @@
         <!-- Files list: hidden; files open from entry links and the file panel's picker -->
         <div id="nav-files-section" class="hidden">
           <div class="section-label mt-4">
-            <span>Files <span id="nav-count-files" class="count"></span></span>
+            <span>文件 <span id="nav-count-files" class="count"></span></span>
           </div>
           <div id="nav-view-files"></div>
         </div>
@@ -2182,30 +2204,30 @@
           <!-- the open item (#<task>/<item>): " / Item title  ← Back to timeline" -->
           <span id="item-crumb" class="item-crumb hidden"></span>
         </div>
-        <h2 id="settings-title" class="bar-title flex-1 hidden">Settings</h2>
+        <h2 id="settings-title" class="bar-title flex-1 hidden">设置</h2>
 
         <div id="view-menu-wrap" class="menu-wrap">
           <button id="view-menu-btn" onclick="toggleViewMenu(event)" class="icon-btn" title="View and task actions" aria-haspopup="menu" aria-expanded="false">
             <svg viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="12" cy="5.5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="18.5" r="1.6"/></g></svg>
           </button>
           <div id="view-menu" class="menu hidden" role="menu">
-            <div class="menu-label">View</div>
-            <button id="mode-btn-thread" class="menu-item is-active" role="menuitemradio" onclick="switchViewMode('THREAD'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Deliberation</span><span class="kbd">1</span></button>
-            <button id="mode-btn-timeline" class="menu-item" role="menuitemradio" onclick="switchViewMode('TIMELINE'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Timeline</span><span class="kbd">2</span></button>
-            <button id="mode-btn-audit" class="menu-item" role="menuitemradio" onclick="switchViewMode('AUDIT'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Audit</span><span class="kbd">3</span></button>
-            <button id="mode-btn-logic" class="menu-item" role="menuitemcheckbox" onclick="toggleShowLogic(); closeViewMenu()" aria-keyshortcuts="L"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Planner steps</span><span class="kbd">L</span></button>
+            <div class="menu-label">视图</div>
+            <button id="mode-btn-thread" class="menu-item is-active" role="menuitemradio" onclick="switchViewMode('THREAD'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>主时间线</span><span class="kbd">1</span></button>
+            <button id="mode-btn-timeline" class="menu-item" role="menuitemradio" onclick="switchViewMode('TIMELINE'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>时间线</span><span class="kbd">2</span></button>
+            <button id="mode-btn-audit" class="menu-item" role="menuitemradio" onclick="switchViewMode('AUDIT'); closeViewMenu()"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>审计</span><span class="kbd">3</span></button>
+            <button id="mode-btn-logic" class="menu-item" role="menuitemcheckbox" onclick="toggleShowLogic(); closeViewMenu()" aria-keyshortcuts="L"><svg class="check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>规划步骤</span><span class="kbd">L</span></button>
             <div class="menu-sep"></div>
-            <div class="menu-label">Task</div>
+            <div class="menu-label">任务</div>
             <div id="task-lifecycle-actions" onclick="closeViewMenu()"></div>
-            <button id="room-task-btn" class="menu-item" role="menuitem" onclick="closeViewMenu(); startMeeting()"><svg class="icon" viewBox="0 0 24 24"><path d="M4 4h16v13H9l-5 4zM8 9h8M8 12h5"/></svg><span>Start meeting…</span></button>
-            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openResolveModal()"><svg class="icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5.5 8.5v10a1 1 0 001 1h11a1 1 0 001-1v-10M10 12.5h4"/></svg><span>Close task…</span></button>
-            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); copyTaskId()"><svg class="icon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg><span>Copy task id</span><span id="task-id-text" class="kbd font-mono"></span></button>
+            <button id="room-task-btn" class="menu-item" role="menuitem" onclick="closeViewMenu(); startMeeting()"><svg class="icon" viewBox="0 0 24 24"><path d="M4 4h16v13H9l-5 4zM8 9h8M8 12h5"/></svg><span>发起会议…</span></button>
+            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openResolveModal()"><svg class="icon" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5.5 8.5v10a1 1 0 001 1h11a1 1 0 001-1v-10M10 12.5h4"/></svg><span>关闭任务…</span></button>
+            <button class="menu-item" role="menuitem" onclick="closeViewMenu(); copyTaskId()"><svg class="icon" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></svg><span>复制任务编号</span><span id="task-id-text" class="kbd font-mono"></span></button>
             <!-- Phones only: what the top bar has no room for -->
             <div class="phone-only">
               <div class="menu-sep"></div>
-              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openBoardPage('INBOX')" aria-keyshortcuts="M"><span>Inbox</span><span class="kbd">M</span></button>
-              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleRightInspector()"><span>File panel</span></button>
-              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleTheme()"><span>Toggle theme</span></button>
+              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); openBoardPage('INBOX')" aria-keyshortcuts="M"><span>收件箱</span><span class="kbd">M</span></button>
+              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleRightInspector()"><span>文件面板</span></button>
+              <button class="menu-item" role="menuitem" onclick="closeViewMenu(); toggleTheme()"><span>切换主题</span></button>
             </div>
           </div>
         </div>
@@ -2222,6 +2244,7 @@
         </div>
       </div>
 
+      <div id="task-conclusion"></div>
       <div id="center-scroll" class="flex-1 overflow-y-auto">
         <div class="max-w-4xl mx-auto px-6 pt-5 pb-10">
           <!-- the task's goal: the thread's first message, from whoever opened the task; constraints fold under it -->
@@ -2230,7 +2253,7 @@
             <div class="msg-main">
               <header class="msg-head">
                 <span id="task-brief-who" style="display: contents"></span>
-                <span class="msg-kind">goal</span>
+                <span class="msg-kind">目标</span>
                 <span id="task-brief-time" class="msg-time"></span>
               </header>
               <div id="task-brief-text" class="brief-text msg-text is-full"></div>
@@ -2257,7 +2280,7 @@
       <!-- the open item's composer, docked under its thread -->
       <div id="item-dock" class="item-dock hidden"></div>
       <button id="phone-composer-toggle" class="phone-composer-toggle" type="button" aria-controls="item-dock"
-        aria-expanded="false" onclick="togglePhoneComposer()">Write a message</button>
+        aria-expanded="false" onclick="togglePhoneComposer()">写消息</button>
       <button id="director-ticker" type="button" class="jump-latest director-ticker hidden"><span></span></button>
       <button id="jump-latest" type="button" class="jump-latest hidden" onclick="jumpToLatest()">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg><span></span>
@@ -2344,7 +2367,7 @@
       <div class="cm-field">
         <span class="cm-label">Resolution</span>
         <div class="cm-seg">
-          <button type="button" onclick="setResolveStatus('RESOLVED')" id="btn-status-resolved" class="cm-seg-btn is-resolved is-active">Resolved</button>
+          <button type="button" onclick="setResolveStatus('RESOLVED')" id="btn-status-resolved" class="cm-seg-btn is-resolved is-active">已解决</button>
           <button type="button" onclick="setResolveStatus('ABANDONED')" id="btn-status-abandoned" class="cm-seg-btn is-abandoned">Abandoned</button>
           <button type="button" onclick="setResolveStatus('BUDGET_LIMITED')" id="btn-status-budget-limited" class="cm-seg-btn is-budget">Budget</button>
         </div>
@@ -2448,7 +2471,7 @@
         active: t.id === currentTaskId,
         waits: waits.length,
         waitsTitle: waits.length ? 'Waits for you: ' + waits.join(', ') : '',
-        runningTitle: t.active_run ? t.active_run.role + ' working' : '',
+        runningTitle: t.active_run ? t.active_run.role + ' 运行中' : '',
         mode: t.run === 'closed' ? 'closed · ' + t.outcome :
           isBlocked(t) ? 'blocked' : t.held ? 'held' : t.overview_section === 'waiting' ? taskStateLabel(t) :
           t.run === 'running' ? 'auto' : '',
@@ -2599,6 +2622,7 @@
 
     // Center bar breadcrumb + task intro
     function clearTaskView() {
+      window.blastUI.clear(document.getElementById('task-conclusion'));
       const titleEl = document.getElementById('task-title-text');
       titleEl.innerText = currentProjectId ? 'No tasks in ' + currentProjectId : 'No tasks';
       titleEl.title = '';
@@ -2651,12 +2675,12 @@
           lifeEl.appendChild(btn);
         };
         (taskDockModel(task).drive || []).forEach(function(d) {
-          addAction(d.act, d.label.replace(/^[▶⏸] /, ''),
+          addAction(d.act, { start: '开始', pause: '暂停', resume: '恢复' }[d.act],
             d.act === 'pause' ? '<path d="M9 6v12M15 6v12"/>' : '<path d="M8 5.5l10 6.5-10 6.5z"/>',
             function() { driveTask(d.change); });
         });
         if (task.closing && task.run !== 'closed') {
-          addAction('close-direct', 'Close without summary', '<path d="M6 6l12 12M18 6L6 18"/>', function() {
+          addAction('close-direct', '直接关闭，不生成摘要', '<path d="M6 6l12 12M18 6L6 18"/>', function() {
             resolveTaskFromDock(task.id, true).then(function(r) { if (!r.ok) showToast(r.error); });
           });
         }
@@ -2670,7 +2694,7 @@
       document.getElementById('task-status-pill').classList.toggle('is-busy', !!fact.running);
       if (task.run !== 'closed' && !isBlocked(task) && !fact.running &&
           changesCardModel(task, CHANGES[task.id] && CHANGES[task.id].total || null).tone === 'merged') {
-        document.getElementById('task-status-text').innerText = 'Merged';
+        document.getElementById('task-status-text').innerText = '已合并';
         document.getElementById('task-status-pill').classList.remove('s-exploring');
         document.getElementById('task-status-pill').classList.add('s-resolved');
       }
@@ -2709,7 +2733,7 @@
       const declares = [];
       eventsOf(task).forEach(function(e) { if (e.action === 'TASK_CREATED') declares.push(e); });
       const fmtWhen = function(ts) {
-        return ts ? new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+        return ts ? new Date(ts * 1000).toLocaleString("zh-CN", { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
       };
       // Who opened the task: in the status tooltip
       var tip = [taskStateLabel(task)];
@@ -2739,9 +2763,9 @@
     function statusFact(task) {
       var runs = isPlanTask(task) ? activePlanRuns(task).map(function(x) { return x.run.role; }) : [];
       if (!runs.length && task.active_run) runs = [task.active_run.role];
-      if (runs.length) return { text: runs.join(', ') + ' working', running: true };
+      if (runs.length) return { text: runs.join(', ') + ' 运行中', running: true };
       var its = workItemsOf(task);
-      if (task.outcome !== 'RESOLVED' && its.length) return { text: countItems(its, 'done') + '/' + its.length + ' done', running: false };
+      if (task.outcome !== 'RESOLVED' && its.length) return { text: countItems(its, 'done') + '/' + its.length + ' 已完成', running: false };
       return { text: '', running: false };
     }
 
@@ -3002,6 +3026,21 @@
       if (!itemOpen) currentItemKey = null;
       if (currentTaskId && window.blastUI.buddy.buddy.key !== currentProjectId + '/' + currentTaskId) loadBuddyThread();
       syncItemMode(itemOpen);
+      const current = TASKS_DATA.find(t => t.id === currentTaskId);
+      const showConclusion = !itemOpen && current?.timeline_status && ['THREAD', 'TIMELINE'].includes(currentViewMode);
+      window.blastUI.renderConclusion(document.getElementById('task-conclusion'), showConclusion ? {
+        task: current, draftKey: buddyDraftKey(current.id), ctx: STREAM_CTX,
+        onConsult() {
+          if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
+          document.querySelector('#item-dock [data-recipient="buddy"]')?.click();
+        },
+        onPolicy(id) {
+          window.blastUI.buddy.buddy.filter = 'all';
+          window.blastUI.buddy.buddy.bookmarkedOnly = false;
+          switchViewMode('THREAD');
+          document.querySelector('[data-policy="' + CSS.escape(id) + '"]')?.scrollIntoView({ block: 'center' });
+        },
+      } : null);
       renderPeek();
       if (itemOpen) { renderItemView(itask); syncJumpLatest(); return; }
       if (currentViewMode === 'THREAD') { renderThread(); renderBuddyDock(); }
@@ -3154,7 +3193,7 @@
       window.blastUI.renderStream(container, {
         blocks: blocks.list, task: task, taskId: task.id, ctx: STREAM_CTX, buddyOnly: buddyFilter() === 'buddy',
         bookmarks: isServerMode ? bookmarkSet() : null, bookmarkedOnly: isServerMode && bookmarkFilterOn(),
-        emptyHtml: '<div class="py-8 text-[var(--text-faint)]">No entries yet.</div>',
+        emptyHtml: '<div class="py-8 text-[var(--text-faint)]">暂无记录。</div>',
       });
     }
 
@@ -3709,7 +3748,7 @@
       }
       dock.classList.toggle('is-expanded', expanded);
       toggle.setAttribute('aria-expanded', String(expanded));
-      toggle.textContent = expanded ? 'Hide message box' : 'Write a message';
+      toggle.textContent = expanded ? '收起输入框' : '写消息';
       if (atBottom) scroller.scrollTop = scroller.scrollHeight;
     }
 
@@ -4035,15 +4074,20 @@
       var toThread = target ? (target === it.key ? thread : itemThread(task, target)) : null;
       var comp = to ? composerModel(task, to, toThread)
         : (task.run !== 'closed' && it.state !== 'dropped'
-          ? { visible: true, reason: '', placeholder: '@ an agent in this thread to reply…',
-              buttons: [{ act: 'reply', label: 'Reply', kind: 'primary', title: 'Use @ to pick who should handle this reply' }] }
+          ? { visible: true, reason: '', placeholder: '用 @ 选择支线中的回复对象…',
+              buttons: [{ act: 'reply', label: '回复', kind: 'primary', title: '请用 @ 选择回复对象' }] }
           : composerModel(task, it, thread));
       var scroller = document.getElementById('center-scroll');
       var nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
-      var cardCount = branchThread(task, it.key).cards.length;
+      var branch = branchThread(task, it.key);
+      var cardCount = branch.cards.length;
       var grew = cardCount > itemViewState.blocks;
 
       var header = itemHeader(task, it, thread);
+      header.cost = branch.items.reduce((sum, item) => sum + (item.cost_usd || 0), 0);
+      if (branch.items.some(i => i.state === 'blocked')) header.state = 'blocked';
+      else if (branch.items.some(i => i.waits_for)) header.state = 'you';
+      else if (branch.items.some(i => i.state === 'running')) header.state = 'running';
       var turn = focusTurnOnce && focusTurnOnce.id === id ? focusTurnOnce.n : null;
       var turnItem = turn ? focusTurnOnce.item : null;
       if (turn) {  // unfold it before the draw
@@ -4110,7 +4154,7 @@
         focusComposerOnce = false;
         focusDockComposer();
       }
-      window.blastUI.renderItemCrumb(document.getElementById('item-crumb'), { title: header.title, onBack: closeItem });
+      window.blastUI.renderItemCrumb(document.getElementById('item-crumb'), { title: header.title, state: header.state, cost: header.cost, onBack: closeItem });
       renderRightPanel(task, it.key, thread, sel);
       document.title = header.title + ' · ' + task.title + ' · BLAST';
 
@@ -4207,7 +4251,7 @@
 
     // POST /api/tasks/message: Send, or Start fresh (the planner begins a new session). True when the server took it.
     function sendPlannerMessage(taskId, act, text, refs, replyTo, topic) {
-      if (!String(text || '').trim()) { showToast('Write a message first'); return false; }
+      if (!String(text || '').trim()) { showToast('请先输入消息'); return false; }
       return fetch('/api/tasks/message', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project: currentProjectId, task: taskId, text: text, refs: refs, fresh: act === 'fresh', reply_to: replyTo,
@@ -4439,7 +4483,7 @@
       const entries = entriesOf(task).concat(meetingBlocks(task).map(b => ({
         id: b.key, timestamp: b.ts, meeting: b.model,
       }))).sort((a, b) => a.timestamp - b.timestamp);
-      var groups = [{ title: isPlanTask(task) ? 'Plan' : 'Entries', entries: entries }]
+      var groups = [{ title: isPlanTask(task) ? '计划' : '记录', entries: entries }]
         .filter(function(g) { return g.entries.length; });
       window.blastUI.renderTimeline(document.getElementById('view-timeline'), {
         groups: groups.map(function(g) {
@@ -4449,6 +4493,11 @@
             rows: g.entries.map(function(e) {
               if (e.meeting) return e;
               var kind = entryKind(e).label;
+              if (e.action === 'PROGRESS') {
+                const run = (task.runs || []).find(r => r.started === e.started);
+                return { id: e.id, kind, author: e.author, progress: { summary: e.summary,
+                  started: run?.started_at, finished: e.timestamp } };
+              }
               var head = summaryTitle(e.summary);
               return { id: e.id, kind: kind, headHtml: renderInline(head || ''), author: e.author || '' };
             }),
@@ -4770,7 +4819,7 @@
     function showNoFile() {
       shownSig = null;
       window.blastUI.renderHtml(document.getElementById('inspector-file-content'),
-        '<div class="p-4 text-center text-xs text-[var(--text-faint)]">Open a file from an entry, or pick one of this task\'s files above.</div>');
+        '<div class="p-4 text-center text-xs text-[var(--text-faint)]">从时间线或上方列表打开文件。</div>');
       const meta = document.getElementById('inspector-file-meta');
       window.blastUI.clear(meta);
       meta.classList.remove('is-open', 'is-clipped');

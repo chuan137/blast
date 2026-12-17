@@ -155,9 +155,32 @@ const NEXT_QUESTION = '下一步该怎么做？';
 
 // The task's one `buddy_hint` (/api/state), or nothing. [×] dismisses a patrol hint on the server and only
 // folds a fallback one away here; both go at once. Props: { task, draftKey, ctx }
+const states = { running: '运行中', decision: '需决定', done: '已完成', closed: '已关闭', draft: '草稿', paused: '已暂停' };
+
+export function Conclusion({ task, draftKey, ctx, onConsult, onPolicy }) {
+  const c = task.timeline_status;
+  const actions = {
+    item: ['去处理', () => ctx.openItem(c.item, { focus: true })],
+    policy: ['查看请求', () => onPolicy(c.request)],
+    changes: ['查看改动', () => ctx.openDiff('')],
+  };
+  const action = actions[c.action];
+  const active = task.active_run;
+  const runningItem = active && task.items?.find(i => i.key === active.item);
+  const detail = c.reason || (c.state === 'running' && active && (runningItem?.headline || active.item || active.role)) ||
+    (c.state === 'done' && task.conclusion?.split('\n')[0]) || '';
+  return html`<section class="conclusion" data-state=${c.state}>
+    <div class="conclusion-row">
+      <strong role="status">${states[c.state]}</strong>
+      <span class="conclusion-reason">${detail}</span>
+      ${action ? html`<button type="button" class="cmp-btn is-primary" onClick=${action[1]}>${action[0]}</button>` : null}
+    </div>
+    <${BuddyHint} key=${task.buddy_hint?.id} task=${task} draftKey=${draftKey} ctx=${ctx} onConsult=${onConsult} />
+  </section>`;
+}
+
 export function BuddyHint({ task, draftKey, ctx, onConsult }) {
   const [error, setError] = useState('');
-  const [open, setOpen] = useState(false);
   const hint = task && task.buddy_hint;
   if (!hint) return null;
   const id = buddy.key + ':' + hint.id, gone = 'buddy-hint:' + id;
@@ -179,12 +202,16 @@ export function BuddyHint({ task, draftKey, ctx, onConsult }) {
     ctx.focusComposer();
   };
   const edits = (hint.doc_edits || []).map((e) => e.path);
-  const unmerged = task.worktree && !task.merge && (hint.kind === 'merge' || task.drained_waiting || task.run === 'closed');
+  const unmerged = (!task.timeline_status || task.timeline_status.action === 'changes') && task.worktree && !task.merge && (hint.kind === 'merge' || task.drained_waiting || task.run === 'closed');
   const proposals = (hint.proposals || []).filter((p) => PROPOSALS[p.type]);
-  const text = hint.text || (edits.length ? 'Buddy 更新了文档：' + edits.join('、') : '');
-  return html`<div class="bd-hint" data-hint=${hint.source}>
+  const fallback = hint.source === 'fallback' && hint.items?.length && hint.items.map(key => {
+    const item = task.items?.find(i => i.key === key);
+    return '- ' + (item?.headline || key) + ' (`' + key + '`)';
+  }).join('\n');
+  const text = fallback || hint.text || (edits.length ? 'Buddy 更新了文档：' + edits.join('、') : '');
+  return html`<details class="bd-hint" data-hint=${hint.source}><summary>查看依据</summary>
     <div class="bd-hint-row">
-      <button type="button" class=${cx('bd-hint-text', open && 'is-open')} title=${text} aria-expanded=${String(open)} onClick=${() => setOpen(!open)}>${text}</button>
+      <div class="bd-hint-text rich" dangerouslySetInnerHTML=${{ __html: renderRich(text) }}></div>
       <button type="button" class="bd-hint-x" data-act="dismiss-hint" aria-label="关闭提示" title="关闭提示" onClick=${dismiss}>×</button>
     </div>
     ${error ? html`<div class="qc-err">${error}</div>` : null}
@@ -192,7 +219,7 @@ export function BuddyHint({ task, draftKey, ctx, onConsult }) {
       ${unmerged || edits.length ? html`<button type="button" class="cmp-btn" data-act="review-changes" onClick=${() => ctx.openDiff('')}>${unmerged ? '查看/合并改动' : '查看改动'}</button>` : null}
       ${proposals.map((p, i) => html`<${Proposal} key=${id + ':' + i} p=${p} id=${'buddy-done:' + id + ':' + i} ctx=${ctx} />`)}
       ${hint.kind === 'merge' ? null : html`<button type="button" class="cmp-btn is-ghost" data-act="ask-next" onClick=${ask}>问 Buddy</button>`}
-    </div></div>`;
+    </div></details>`;
 }
 
 // ---- The dock -------------------------------------------------------------------------------------
@@ -203,18 +230,26 @@ export function newConversationId() {
   return crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 }
 
+function Recipients({ options, active, busy, canDispatch, select, more, onMore, children }) {
+  const names = { buddy: '咨询 Buddy', planner: '派工 Planner', worker: '回复工作项' };
+  return html`<div class="bd-recipients" role="group" aria-label="收件人">
+    ${options.map(id => html`<button key=${id} type="button" data-recipient=${id} disabled=${busy || (id === 'planner' && !canDispatch)}
+      aria-pressed=${String(id === active)} onClick=${() => select(id)}>${names[id]}</button>`)}
+    ${onMore ? html`<button class="bd-more" type="button" aria-label="更多" aria-expanded=${String(more)}
+      onClick=${() => onMore(!more)}>⋯</button>` : null}
+    ${children}
+  </div>`;
+}
+
 function ConversationInput({ recipient, select, canDispatch, onSend, inline, lead, ...composer }) {
   const [more, setMore] = useState(false);
   const [fresh, setFresh] = useState(false);
   const planner = canDispatch && recipient === 'planner';
-  const header = inline ? null : busy => html`<div class="bd-recipients" role="group" aria-label="收件人">
-    <button type="button" data-recipient="buddy" disabled=${busy} aria-pressed=${String(!planner)} onClick=${() => select('buddy')}>咨询 Buddy</button>
-    <button type="button" data-recipient="planner" disabled=${busy || !canDispatch} aria-pressed=${String(!!planner)}
-      onClick=${() => select('planner')}>派工 Planner</button>
-    <button class="bd-more" type="button" aria-label="更多" aria-expanded=${String(more)} onClick=${() => setMore(!more)}>⋯</button>
+  const header = inline ? null : busy => html`<${Recipients} busy=${busy} active=${planner ? 'planner' : 'buddy'}
+    options=${['buddy', 'planner']} canDispatch=${canDispatch} select=${select} more=${more} onMore=${setMore}>
     ${more || fresh ? html`<button type="button" disabled=${busy} data-act="fresh" aria-pressed=${String(fresh)} title="仅重置模型会话，保留话题"
-      onClick=${() => { setFresh(!fresh); setMore(false); }}>${fresh ? '✓ ' : ''}Start fresh</button>` : null}
-  </div>`;
+      onClick=${() => { setFresh(!fresh); setMore(false); }}>${fresh ? '✓ ' : ''}新会话</button>` : null}
+  <//>`;
   const send = async (act, text) => {
     if (!text.trim()) return false;
     const ok = await onSend(act, text, fresh);
@@ -252,14 +287,9 @@ export function TopicComposer({ ctx, conversationId, anchorItem, target, autoFoc
 export function BranchDock({ ctx, anchorItem, consulting, select, canReply, ...composer }) {
   const [more, setMore] = useState(false);
   const secondary = b => b.act === 'fresh' || b.act === 'drop';
-  const header = busy => html`<div class="bd-recipients" role="group" aria-label="收件人">
-    ${canReply ? html`<button type="button" data-recipient="worker" disabled=${busy}
-      aria-pressed=${String(!consulting)} onClick=${() => select(false)}>回复工作项</button>` : null}
-    <button type="button" data-recipient="buddy" disabled=${busy}
-      aria-pressed=${String(consulting)} onClick=${() => select(true)}>咨询 Buddy</button>
-    ${!consulting && composer.buttons.some(secondary) ? html`<button class="bd-more" type="button" aria-label="更多工作项操作"
-      aria-expanded=${String(more)} onClick=${() => setMore(!more)}>⋯</button>` : null}
-  </div>`;
+  const header = busy => html`<${Recipients} busy=${busy} active=${consulting ? 'buddy' : 'worker'}
+    options=${canReply ? ['worker', 'buddy'] : ['buddy']} select=${id => select(id === 'buddy')}
+    more=${more} onMore=${!consulting && composer.buttons.some(secondary) ? setMore : null} />`;
   if (!consulting) return html`<${Composer} ...${composer} buttons=${more || !ctx.topicContext ? composer.buttons : composer.buttons.filter(b => !secondary(b))} header=${ctx.topicContext ? header : null} />`;
   const { project, task, redraw, candidates } = ctx.topicContext();
   const previous = ctx.topics.filter(t => t.block.kind === 'buddy' && t.topic.anchorItem === anchorItem &&
@@ -282,16 +312,16 @@ export function BuddyDock({ task, model, onAsk, onDispatch, onDrive, recovery = 
     <button type="button" class="cmp-btn is-ghost" data-act=${b.act} title=${b.title}
       onClick=${() => onRecover(key, b.act)}>${b.label} ${role}</button>`))}
     ${model ? model.drive.map((d) => html`<button type="button" key=${d.act} data-act=${d.act} class="cmp-btn is-ghost"
-    onClick=${() => onDrive(d.change)}>${d.label}</button>`) : null}`;
+    onClick=${() => onDrive(d.change)}>${{ start: '开始', pause: '暂停', resume: '恢复' }[d.act]}</button>`) : null}`;
   const lead = html`<button type="button" class="cmp-trig" data-act="add-todo" aria-label="新增待办" title="新增待办" aria-expanded=${String(adding)} onClick=${() => setAdding(!adding)}>＋</button>`;
   const send = (act, text, fresh) => {
     const topic = { conversation_id: 'task-' + (task?.id || composer.draftKey), fresh };
     return act === 'ask' ? onAsk(text, topic) : onDispatch(fresh ? 'fresh' : 'send', text, topic);
   };
-  return html`${onFilter && (filter === 'buddy' || buddy.turns.length || buddy.pending.length) ? html`<div class="bd-filter" role="group" aria-label="Filter the stream">${[['all', 'All'], ['buddy', 'Buddy']].map(([v, label]) => html`
+  return html`${onFilter && (filter === 'buddy' || buddy.turns.length || buddy.pending.length) ? html`<div class="bd-filter" role="group" aria-label="筛选对话">${[['all', '全部'], ['buddy', 'Buddy']].map(([v, label]) => html`
       <button type="button" key=${v} data-filter=${v} class=${cx(filter === v && 'is-active')} aria-pressed=${String(filter === v)} onClick=${() => onFilter(v)}>${label}</button>`)}</div>` : null}
     ${adding ? html`<${QuickTodo} ctx=${ctx} />` : null}
-    <${BuddyHint} key=${task && task.buddy_hint && task.id + ':' + task.buddy_hint.id} task=${task} draftKey=${composer.draftKey} ctx=${ctx} onConsult=${() => select('buddy')} />
-    <${ConversationInput} ...${composer} lead=${lead} trail=${trail} status=${model && model.status ? { tone: 'dock', text: model.status } : null}
+    ${!task?.timeline_status ? html`<${BuddyHint} task=${task} draftKey=${composer.draftKey} ctx=${ctx} onConsult=${() => select('buddy')} />` : null}
+    <${ConversationInput} ...${composer} lead=${lead} trail=${trail}
       canDispatch=${!!model?.input} recipient=${recipient} select=${select} onSend=${send} />`;
 }

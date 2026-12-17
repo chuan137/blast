@@ -3,6 +3,8 @@
 // reader's open/closed choices in the store.
 import { useState, useLayoutEffect, useRef, useEffect } from 'preact/hooks';
 import { html } from './html.js';
+import { useTick } from './hooks.js';
+import { fmtSpan } from './lib/thread.js';
 import { expand } from './store.js';
 import { Icon } from './icons.js';
 import { FileLinks } from './file-link.js';
@@ -26,9 +28,35 @@ export function runTools({ quoteKey, replyKey, promptRef, promptTitle, sessionCm
   return tools.length ? tools : null;
 }
 
-// A day, or "Planned" above the work not started yet (cls: 'is-plan')
+// Translate UI labels only. User text and field values pass through unchanged.
+const labels = new Map(Object.entries({
+  blocked: '受阻', running: '运行中', ready: '就绪', waiting: '等待中', staged: '待启动', queued: '排队中',
+  dropped: '已放弃', planned: '待执行', done: '已完成', failed: '失败', 'asks you': '待答复', 'needs your answer': '待答复',
+  'closed · resolved': '已解决', 'closed · abandoned': '已放弃', 'closed · budget limited': '预算耗尽',
+  report: '报告', progress: '进度', reply: '回复', '✕ blocked': '受阻', item: '工作项', note: '记录',
+  checkpoint: '检查点', drop: '放弃', retry: '重试', yield: '交接', delegate: '委派', reject: '拒绝',
+  Resolved: '已解决', Abandoned: '已放弃', 'Budget limited': '预算耗尽', Planned: '待执行',
+}));
+export function stateText(label) { return labels.get(label) || label; }
+
+export function RunProgress({ started, finished, summary, title }) {
+  useTick(1000);
+  const points = Array.isArray(summary?.points) ? summary.points : [];
+  const note = points.find(p => typeof p === 'string' && p.startsWith('Agent 说明：'));
+  const rawTitle = String(summary?.title || (typeof summary === 'string' ? summary : '')).replace(/^运行中检查点.*?·\s*/, '');
+  const [sentence, tool] = rawTitle.split(/(?:^|\s*·\s*)(?=(?:Bash|Grep|Glob|Read|Write|Edit) )/, 2);
+  const command = points.find(p => typeof p === 'string' && p.startsWith('当前步骤（最近记录）：'));
+  const detail = command?.slice('当前步骤（最近记录）：'.length) || tool || (/^Bash /.test(rawTitle) ? rawTitle : '');
+  const line = note?.slice('Agent 说明：'.length) || (sentence !== detail && !/^Bash /.test(sentence) && sentence) || title || '正在执行';
+  const elapsed = started ? fmtSpan(Math.max(1, (finished || Date.now() / 1000) - started)) : '';
+  return html`<div class="run-progress">
+    <div><span>${line.split('\n')[0]}</span><time>${elapsed}</time></div>
+    ${detail ? html`<details><summary>查看命令</summary><pre>${detail}</pre></details>` : null}
+  </div>`;
+}
+
 export function DaySep({ model }) {
-  return html`<div class=${cx('day-sep', model.cls)}><span>${model.label}</span></div>`;
+  return html`<div class=${cx('day-sep', model.cls)}><span>${stateText(model.label)}</span></div>`;
 }
 
 // The avatar of a message: a rounded square in the speaker's colour with the role's initial; a person's
@@ -40,9 +68,13 @@ export function SpeakerMark({ speaker: sp, badge }) {
 }
 
 // Who, on the head line: the speaker's name in their colour (and who typed it for a person)
+const speakerLabels = new Map(Object.entries({
+  You: '你', Branch: '支线', Agent: '助手', agent: '助手', explorer: '调研', planner: '规划',
+  reviewer: '评审', implementer: '实现', tester: '测试',
+}));
 export function SpeakerName({ speaker: sp }) {
   const hue = sp.person ? 'var(--person)' : sp.hue;
-  return html`<span class="msg-name" style=${'--hue: ' + hue} title=${sp.title}>${sp.name}</span>${sp.via ? html`<span class="msg-via">via ${sp.via}</span>` : null}`;
+  return html`<span class="msg-name" style=${'--hue: ' + hue} title=${sp.title}>${speakerLabels.get(sp.name) || sp.name}</span>${sp.via ? html`<span class="msg-via">经 ${sp.via}</span>` : null}`;
 }
 
 // The one message row, used by the main thread, the sub thread and the Changes timeline (compact).
@@ -123,14 +155,14 @@ export function Message({ model: m, ctx }) {
       <header class="msg-head">
         ${m.cont ? null : html`<${SpeakerName} speaker=${sp} />`}
         ${m.labelInHead && m.label ? html`<span class="msg-context" title=${m.label.tip || m.label.text}>${m.label.text}</span>` : null}
-        ${m.kind ? html`<span class="msg-kind">${m.kind.label}</span>` : null}
+        ${m.kind ? html`<span class="msg-kind">${stateText(m.kind.label)}</span>` : null}
         ${m.cont ? null : timeEl}
         ${idKey || m.stats ? html`<span class="msg-stats">
           ${idKey ? html`<button type="button" class="msg-id" onClick=${() => ctx.copyText(idKey)} title="Copy item key">${idKey}</button>` : null}
           ${m.stats ? html`<span class="msg-stat-text">${m.stats}</span>` : null}
         </span>` : null}
         ${m.badge ? html`<span class=${cx('msg-badge', m.badge.cls)} title=${m.badge.title || null}>${m.badge.label}</span>` : null}
-        ${(m.chips || []).map((c, i) => html`<span key=${i} class=${cx('msg-chip', c.cls)} data-field=${c.field || null} title=${c.tip || null}>${c.label}${c.code ? html` <code>${c.code}</code>` : null}</span>`)}
+        ${(m.chips || []).map((c, i) => html`<span key=${i} class=${cx('msg-chip', c.cls)} data-field=${c.field || null} title=${c.tip || null}>${c.field ? c.label : stateText(c.label)}${c.code ? html` <code>${c.code}</code>` : null}</span>`)}
         ${m.headExtra || null}
       </header>
       ${t ? (t.href || t.onOpen
@@ -140,7 +172,7 @@ export function Message({ model: m, ctx }) {
       ${m.leadHtml !== undefined ? html`<div class=${cx('msg-text', !open && clamped && 'is-clamped')} ref=${text} onClick=${onText}
         dangerouslySetInnerHTML=${raw(m.leadHtml || '<div class="rich-empty">No summary.</div>')}></div>
       <button type="button" class="msg-more" onClick=${() => setOpen(!open)}>
-        <span class="more">Show more</span><span class="less">Show less</span>
+        <span class="more">展开</span><span class="less">收起</span>
         ${m.counts ? html`<span class="cnt">${m.counts}</span>` : null}
         <${Icon} name="chev" />
       </button>` : null}

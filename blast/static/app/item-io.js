@@ -42,7 +42,7 @@ export function InputForm({ io, ctx, density = 'full', message = false, inlineRe
   if (!rows.length && !refs.length) return null;
   return html`<div class=${cx('io-input', compact && 'is-compact')}>
     ${rows.map(({ f, value }) => html`<div key=${f.name} class="th-card-kv" data-input=${f.name}>
-      <span class="th-card-k">${f.label || f.name}</span>
+      <span class="th-card-k">${f.name === 'lang' ? '语言' : f.label || f.name}</span>
       ${compact ? html`<span class="th-card-v truncate" title=${showVal(value)}>${showVal(value).split('\n')[0]}</span>`
         : html`<div class="th-card-v"><${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} /></div>`}
     </div>`)}
@@ -110,7 +110,7 @@ function SubmittedFields({ fields, noteText, ctx }) {
           <span class="qc-ot">
             <span class="qc-oh">
               <span class="qc-ov">${o}</span>
-              ${f.recommended === o ? html`<span class="qc-rec">recommended</span>` : null}
+              ${f.recommended === o ? html`<span class="qc-rec">推荐</span>` : null}
             </span>
             ${notes[o] ? html`<span class="qc-note" dangerouslySetInnerHTML=${raw(renderInline(notes[o]))}></span>` : null}
           </span>

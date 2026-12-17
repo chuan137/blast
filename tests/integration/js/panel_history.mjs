@@ -43,6 +43,7 @@ state.files = Object.fromEntries(FILES.map(k => [k, { path: k, filename: k.slice
 const plan = state.tasks.find(t => t.id === 't_plan');
 plan.worktree = '/tmp/wt';
 plan.drained_waiting = true;
+plan.timeline_status = { state: 'decision', action: 'changes' };
 plan.buddy_hint = { kind: 'merge', source: 'harness', text: 'Merge the diff?', created_at: 1 };
 plan.files = ['refs/zz.md'];   // the task's own file: what the Files tab holds before anything is clicked
 plan.refs = [{ type: 'file', value: 'refs/brief.md' }];
@@ -146,7 +147,7 @@ await step('file ref in a ref view', '#t_plan/audit', q('#right-peek ' + fileRef
   await click(w, w.document.querySelector('#view-item ' + fileRef('refs/t1.15-handoff.md')));
   const depth = ev(w, 'routeDepth');
   const tab = name => [...w.document.querySelectorAll('#right-tabs [role=tab]')].find(t => t.textContent.includes(name));
-  await click(w, tab('Timeline')); await click(w, tab('Changes')); await click(w, tab('Files'));
+  await click(w, tab('时间线')); await click(w, tab('改动')); await click(w, tab('文件'));
   await click(w, w.document.querySelector('#file-tabs [role=tab]'));
   w.pickWorkspaceFile('refs/brief.md'); await wait();
   assert.equal(ev(w, 'routeDepth'), depth, 'no entry for the panel\'s own controls');

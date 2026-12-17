@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
-import { Message, runTools } from './blocks.js';
+import { RunProgress, Message, runTools } from './blocks.js';
 import { speakerModel, renderLead, fmtClock } from './lib/index.js';
 import { CardAttachments, OutputForm } from './item-io.js';
 import { StoryBlock, DiffPill } from './story.js';
@@ -30,7 +30,7 @@ function Request({ model: m, ctx }) {
 
 function Activity({ model: m, ctx }) {
   const decision = m.activity === 'decision';
-  const title = decision ? (m.hasDecision ? m.title : m.running ? 'working…' : m.tag || m.stateTip) : m.note;
+  const title = decision ? (m.hasDecision ? m.title : m.running ? '运行中' : m.tag || m.stateTip) : m.note;
   const details = m.details || m.bodyHtml;
   const record = {
     speaker: speakerModel({ author: m.role }), time: m.meta, eid: m.eid, anchors: m.anchors,
@@ -38,7 +38,7 @@ function Activity({ model: m, ctx }) {
     title: title ? { text: title, html: m.titleHtml || null } : null,
     stats: m.stats, isNew: m.isNew,
     tools: m.acts && runTools({ promptRef: m.acts.prompt, sessionCmd: m.acts.session }, ctx),
-    body: html`${m.question ? html`<div class="planner-question"><${StoryBlock} model=${m.question} ctx=${ctx} inline /></div>` : null}
+    body: html`${m.progress ? html`<${RunProgress} ...${m.progress} />` : null}${m.question ? html`<div class="planner-question"><${StoryBlock} model=${m.question} ctx=${ctx} inline /></div>` : null}
       ${details ? html`<details class="plan-details"><summary>详情</summary>
         <div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: details }}></div></details>` : null}
       ${m.bodyFields?.length ? html`<${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />` : null}`,

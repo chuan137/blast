@@ -491,6 +491,13 @@ def test_state_moves_running_task_to_merge_inbox_after_report(server, home):
         write_board(p, "t1", "".join(json.dumps(r) + "\n" for r in [created, *with_patches(list(records))]))
         t = task(server)
         assert t["run"] == "running"
+        status = t["timeline_status"]
+        if t["waiting_on_person"]:
+            assert status["item"] == "q" and status["blocks_merge"]
+        elif "merge" in t["inbox_completion"]:
+            assert status["action"] == "changes" and not status.get("blocks_merge")
+        elif any(i["state"] == "ready" for i in t["items"]):
+            assert status["state"] == "running"
         return t["overview_section"], t["inbox_completion"]
 
     report = msg(2, "REPORT", item="a", summary={"title": "Implemented"})
@@ -503,6 +510,7 @@ def test_state_moves_running_task_to_merge_inbox_after_report(server, home):
     assert replay(work, report, event(4, "TASK_UPDATED", changes={"merge": {"commit": "abc"}})) == ("running", [])
     write_settings(home, "t1", {"run": "closed", "outcome": "RESOLVED"})
     t = task(server)
+    assert t["timeline_status"]["state"] == "done"
     assert (t["overview_section"], t["inbox_completion"]) == ("done", [])
 
 
@@ -548,6 +556,11 @@ def test_state_exposes_items_and_idle(server, home):
         ("a", "blocked", "dead end", "Do a\n\nmap repo\n\n- report path", [{"type": "task", "value": "t9", "relation": "follow-up"}])]
     assert "payload" not in t["items"][0] and "why" not in t["items"][0]
     assert "kind" not in t and t["idle"] == "stuck" and t["held"] is None and t["waiting_on_person"] == []
+    status = t["timeline_status"]
+    assert status["state"] == "decision" and status["item"] == "a" and status["blocks_merge"]
+    assert "dead end" in status["reason"]
+    code, result = call(server, "POST", "/api/tasks/merge", {"task": "t1"})
+    assert code == 400 and "暂不能合并" in result["error"]
     assert t["blocked"] == ["a"] and t["items"][0]["result_points"] == []  # a blocked item waits for a retry or a drop
 
 
@@ -789,7 +802,7 @@ def test_ui_has_the_blocked_task_state(server):
     """The page draws a blocked task: its own amber dot, the Blocked pill, and a Blocked filter."""
     _, page = call(server, "GET", "/")
     assert b".task-row-dot.dot-blocked" in page and b".status-quiet.s-blocked" in page
-    assert b'<option value="BLOCKED">Blocked</option>' in page and b"filter === 'BLOCKED'" in page
+    assert '<option value="BLOCKED">受阻</option>'.encode() in page and b"filter === 'BLOCKED'" in page
     _, fmt = call(server, "GET", "/static/app/lib/format.js")
     assert b"'dot-blocked'" in fmt and b"'Blocked'" in fmt
 

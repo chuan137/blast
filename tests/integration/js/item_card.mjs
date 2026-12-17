@@ -42,11 +42,11 @@ const q = (sel) => c.querySelector(sel);
 }
 
 // done agent item, one run (stage A, docs/design/branch-routing-and-waterfall.md §2): the Brief card, then its
-// Deliverable right below it — no fake '1 message' micro-subthread; the run's numbers sit on the output head
+// Deliverable right below it — no fake '1 条消息' micro-subthread; the run's numbers sit on the output head
 let th = await draw(base, 'a');
 assert.equal(c.querySelectorAll('.msg.is-root').length, 1);
 assert.match(q('.msg.is-root .msg-title').textContent, /Phase 0/);
-assert.match(q('.msg.is-root .msg-decl').textContent, /after init.*template implementer@1/);
+assert.match(q('.msg.is-root .msg-decl').textContent, /after init.*模板 implementer@1/);
 assert.ok(!/brief\s*—/i.test(c.textContent), 'no chat-style BRIEF — signature');
 assert.equal(q('.th-card-in .th-card-eyebrow'), null, 'no boxed BRIEF eyebrow: goal renders plain under header');
 assert.ok(q('.msg.is-root .msg-head').compareDocumentPosition(q('.th-card-in')) & 4, 'goal body follows header');
@@ -78,7 +78,7 @@ assert.equal(out.querySelector('.th-next'), null);
 th = await draw(base, 'retry');
 assert.equal(th.messageCount, 0);
 assert.equal(c.querySelectorAll('.th-deliverable > .msg-priors .th-prior').length, 1);
-assert.match(q('.th-prior').textContent, /turn 1 · error/);
+assert.match(q('.th-prior').textContent, /第 1 轮 · error/);
 q('.th-prior .th-fold').click();
 await tick();
 assert.ok(q('.th-prior-body'));
@@ -96,7 +96,7 @@ limited.events.push({ id: 't1#13', seq: 13, kind: 'event', action: 'AGENT_FINISH
 limited.events.find(e => e.id === 't1#12').prompt_ref = 'refs/t1/run-prompt.md';
 await draw(limited, worker.key);
 assert.equal(q('.th-turn-toggle'), null);
-assert.equal(q('.msg.is-turn .msg-head span.th-turn').textContent, 'turn 1');
+assert.equal(q('.msg.is-turn .msg-head span.th-turn').textContent, '第 1 轮');
 assert.match(q('.msg-fail').textContent, /Exit code 1/);
 assert.equal(q('[data-act="prompt"], .msg-prompt'), null);
 assert.ok(q('.msg-fail').textContent.includes(reason));
@@ -106,22 +106,22 @@ assert.doesNotMatch(q('.msg-fail').textContent, /success|\berror\b/i);
 // Brief; a status with no output yet (waiting, dropped, not started) stays on the card
 await draw(base, 'blk');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.th-deliverable > .msg.is-output.is-blocked').textContent, /No benchmark.*Blocked/i);
+assert.match(q('.th-deliverable > .msg.is-output.is-blocked').textContent, /No benchmark.*受阻/i);
 await draw(base, 'wait');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg.is-root .msg-out').textContent, /Waiting for dependencies…/);
+assert.match(q('.msg.is-root .msg-out').textContent, /等待依赖完成…/);
 assert.equal(q('.th-deliverable'), null, 'no Deliverable before any output');
 await draw(base, 'drop');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg.is-root .msg-out').textContent, /Dropped/);
+assert.match(q('.msg.is-root .msg-out').textContent, /已放弃/);
 assert.equal(q('.th-deliverable'), null);
 await draw(base, 'run');
 assert.equal(q('.msg-divider'), null);
 assert.match(q('.th-deliverable > .msg.is-output.is-running .msg-head .msg-stats').textContent, /sonnet-5-5/);
-assert.match(q('.th-deliverable > .msg.is-output.is-running .msg-wait').textContent, /working…/);
+assert.match(q('.th-deliverable > .msg.is-output.is-running .run-progress time').textContent, /\d+[smh]/);
 await draw(base, 'start');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg.is-root .msg-out').textContent, /Waiting to start…/);
+assert.match(q('.msg.is-root .msg-out').textContent, /等待启动…/);
 assert.equal(q('.th-deliverable'), null);
 
 // a reply reopens a done item (Gmail-style, docs/design/branch-routing-and-waterfall.md §2): once anything besides
@@ -151,8 +151,8 @@ assert.equal(q('.th-deliverable'), null);
     const rt = await draw(t, 'a');
     assert.equal(rt.messageCount, 2, 'ready: Output + Reply = 2 messages');
     assert.equal(rt.card.primaryTurn.n, 1);
-    assert.equal(q('.msg-divider').textContent.trim(), '2 messages');
-    assert.equal(label(t).label, '2 messages', 'ready: timeline label matches the divider');
+    assert.equal(q('.msg-divider').textContent.trim(), '2 条消息');
+    assert.equal(label(t).label, '2 条消息', 'ready: timeline label matches the divider');
     assert.equal(settledRows().length, 2, 'ready: N = settled rows under the divider');
     assert.equal(q('.th-deliverable'), null, 'ready: the Brief card is compact');
     const o = q('.th-convo > .msg.is-output.is-done');
@@ -170,8 +170,8 @@ assert.equal(q('.th-deliverable'), null);
     const rt = await draw(t, 'a');
     assert.equal(rt.card.primaryTurn.n, 2, 'running: the latest turn is the Deliverable');
     assert.equal(rt.messageCount, 2, 'running: Turn 1 + Reply = 2; the live output is none');
-    assert.equal(q('.msg-divider').textContent.trim(), '2 messages');
-    assert.equal(label(t).label, '2 messages');
+    assert.equal(q('.msg-divider').textContent.trim(), '2 条消息');
+    assert.equal(label(t).label, '2 条消息');
     assert.equal(settledRows().length, 2, 'running: N = settled rows under the divider');
     const t1 = q('.th-convo > .msg.is-turn[data-turn="1"]');
     assert.ok(t1 && !t1.classList.contains('is-folded'), 'running: turn 1 is unfolded while turn 2 runs');
@@ -201,8 +201,8 @@ assert.equal(q('.th-deliverable'), null);
     assert.equal(rt.card.primaryTurn.n, 2);
     assert.equal(rt.messageCount, 3, 'Turn1 + Reply + Turn2 = 3 messages');
     assert.equal(L.threadCounts(t).a.count, 3);
-    assert.equal(q('.msg-divider').textContent.trim(), '3 messages');
-    assert.equal(label(t).label, '3 messages', 'timeline label matches the divider');
+    assert.equal(q('.msg-divider').textContent.trim(), '3 条消息');
+    assert.equal(label(t).label, '3 条消息', 'timeline label matches the divider');
     assert.deepEqual(label(t).people.map(p => p.name), ['Chuan', 'implementer'], 'the output author is a participant');
     assert.equal(settledRows().length, 3, 'N = settled rows under the divider');
     const t1 = q('.th-convo > .msg.is-turn[data-turn="1"]');
@@ -220,11 +220,11 @@ assert.equal(q('.th-deliverable'), null);
   }
 }
 
-// human items without a form: Waiting for your answer…
+// human items without a form: 等待答复…
 await draw(base, 'hq');
 assert.equal(q('.msg-divider'), null);
-assert.match(q('.msg-out.is-waiting').textContent, /Waiting for your answer…/);
-assert.match(q('.msg.is-root .msg-chip.is-ask').textContent, /asks you/);
+assert.match(q('.msg-out.is-waiting').textContent, /等待答复…/);
+assert.match(q('.msg.is-root .msg-chip.is-ask').textContent, /待答复/);
 assert.equal(q('.qc'), null);
 // a step with a diff: one button opens it in the Changes tab (openDiff), no raw ref; no diff_ref, no button
 {
@@ -291,11 +291,11 @@ assert.equal(q('.qc'), null);
   const pth = await drawSub('review');
   assert.equal(pth.messageCount, 3, 'yield child + Output + Reply = 3 messages');
   assert.equal(L.threadCounts(t).review.count, 3);
-  assert.equal(L.threadLink(t, L.itemByKey(t, 'review')).label, '3 messages', 'timeline label matches the divider');
+  assert.equal(L.threadLink(t, L.itemByKey(t, 'review')).label, '3 条消息', 'timeline label matches the divider');
   assert.equal(c.querySelectorAll('.th-convo > .msg').length, 3, 'N = settled rows under the divider');
   assert.equal(q('.th-deliverable'), null, 'a child yielded before the output: the Brief card stays compact');
   assert.equal(q('.th-prior'), null, 'a normal YIELD turn is not mislabeled as a failed priorAttempt');
-  assert.equal(q('.msg-divider').textContent.trim(), '3 messages');
+  assert.equal(q('.msg-divider').textContent.trim(), '3 条消息');
   const childEl = q('.th-convo > .msg[data-child="review/verify"]');
   assert.ok(childEl && childEl.querySelector('.msg-gutter'), 'the child\'s report is a card of its own');
   assert.match(childEl.querySelector('.msg-context').textContent, /Rerun t44 tests/);
@@ -304,7 +304,7 @@ assert.equal(q('.qc'), null);
   const outEl = q('.th-convo > .msg.is-output.is-done');
   assert.ok(outEl && outEl.querySelector('.msg-gutter'), 'Output sits chronologically in .th-convo as a flat .msg row');
   assert.equal(q('.msg.is-root .msg-out'), null, 'top root holds Header + goal only');
-  assert.match(outEl.querySelector('.msg-head .msg-name').textContent, /reviewer/, 'Output message shows the role as its speaker');
+  assert.match(outEl.querySelector('.msg-head .msg-name').textContent, /评审/, 'Output message shows the role as its speaker');
   assert.doesNotMatch(outEl.querySelector('.msg-head').textContent, /resumed/, 'no internal resumed pill in output header');
   assert.ok(childEl.compareDocumentPosition(outEl) & 4, 'yielded child appears BEFORE parent Output');
   assert.ok(outEl.compareDocumentPosition(q('.msg.is-reply')) & 4, 'parent Output appears BEFORE post-output human reply');
@@ -336,7 +336,7 @@ assert.equal(q('.qc'), null);
   assert.equal(q('.th-deliverable'), null, 'a thread root has no Deliverable');
   const head = () => q('.msg.is-root');
   const noPlanner = (why) => {
-    assert.equal(head().querySelector('.msg-head .msg-name').textContent, 'Branch');
+    assert.equal(head().querySelector('.msg-head .msg-name').textContent, '支线');
     assert.equal(head().querySelector('.msg-id').textContent, 'th', why + ': the container is marked by its branch key');
     assert.ok(head().querySelector('.msg-avatar svg'), why + ': branch icon, not a role initial');
     assert.doesNotMatch(head().querySelector('.msg-head').textContent + head().querySelector('.msg-avatar').title, /planner/, why);
@@ -354,11 +354,11 @@ assert.equal(q('.qc'), null);
   await draw(t, 'th');
   assert.match(q('.msg.is-root .msg-main > .msg-attach:last-child .msg-diff').textContent, /1 file.*\+3.*−1/);
   assert.equal(c.querySelectorAll('.msg.is-output').length, 0, 'no synthetic output row');
-  assert.equal(q('.msg-divider').textContent.trim(), '1 message');
-  assert.equal(L.threadLink(t, L.itemByKey(t, 'th')).label, '1 message');
+  assert.equal(q('.msg-divider').textContent.trim(), '1 条消息');
+  assert.equal(L.threadLink(t, L.itemByKey(t, 'th')).label, '1 条消息');
   const st = q('.th-convo > .msg.is-status[data-status="ready"][data-child="im"][data-card]');
   assert.ok(st.querySelector('.msg-avatar'), 'an unstarted step is a two-line card with an avatar');
-  assert.match(st.querySelector('.msg-head').textContent, /implementer.*ready/);
+  assert.match(st.querySelector('.msg-head').textContent, /实现.*就绪/);
   assert.equal(st.querySelector('.msg-title').textContent, 'Implement');
 }
 // a running item that yielded a child: compact card, the live output at the bottom of .th-convo; a reply queued
@@ -416,7 +416,7 @@ assert.equal(q('.qc'), null);
   const rb = wt.discussionBlocks.find(b => b.kind === 'reply');
   assert.ok(rb.queued && rb.seq < wt.card.outputSeq, 'the reply was written during the run that wrote the output');
   assert.equal(wt.messageCount, 3, 'child + Output + queued Reply = 3 messages');
-  assert.equal(q('.msg-divider').textContent.trim(), '3 messages');
+  assert.equal(q('.msg-divider').textContent.trim(), '3 条消息');
   assert.equal(q('.th-deliverable'), null);
   const out2 = q('.th-convo > .msg.is-output.is-done');
   assert.ok(out2, 'the output sits in .th-convo');
@@ -454,16 +454,16 @@ assert.equal(q('.qc'), null);
   assert.equal(cards[0].querySelector('.msg-context'), null, 'the root\'s own cards carry no step label');
   assert.equal(c.querySelector('.is-folded, .is-child, .th-nest, .th-deliverable'), null);
   const prior = cards[1].previousElementSibling.querySelector('.th-fold');
-  assert.equal(cards[1].querySelector('span.th-turn').textContent, 'turn 2');
+  assert.equal(cards[1].querySelector('span.th-turn').textContent, '第 2 轮');
   prior.click();
   await tick();
   assert.equal(prior.getAttribute('aria-expanded'), 'true');
   assert.match(q('.th-prior-body').textContent, /No diagnostic message was recorded/);
   assert.ok(cards[1].querySelector('.msg-title'));
   assert.equal(c.querySelectorAll('.th-prior').length, 1);
-  assert.equal(q('.msg-divider').textContent.trim(), '8 messages');
+  assert.equal(q('.msg-divider').textContent.trim(), '8 条消息');
   assert.equal(L.threadCounts(t).impl.count, 8);
-  assert.equal(L.threadLink(t, L.itemByKey(t, 'impl')).label, '8 messages');
+  assert.equal(L.threadLink(t, L.itemByKey(t, 'impl')).label, '8 条消息');
   assert.equal(L.branchRoot(t, 'impl/review'), 'impl');
   // a director's thread holds only its own records
   const d = JSON.parse(JSON.stringify(t));
@@ -525,7 +525,7 @@ assert.equal(q('.qc'), null);
   await draw(local, 'blk');
   assert.equal(q('.th-route'), null);
   const decision = q('.msg[data-card="planner@2:routing"]');
-  assert.match(decision.textContent, /planner/i);
+  assert.match(decision.textContent, /规划/i);
   assert.match(decision.textContent, /Only check quantity/);
   assert.match(decision.textContent, /Verify refresh/);
   assert.equal(c.textContent.split('Verify refresh').length, 2);

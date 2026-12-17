@@ -55,7 +55,7 @@ function kids(node, dyn) {
 function canon(node, dynamic = false) {
   if (node.nodeType === 3) return dynamic ? '"~"' : JSON.stringify(node.data);
   if (node.nodeType !== 1) return '';
-  const dyn = dynamic || DYNAMIC.test(node.getAttribute('class') || '') || node.hasAttribute('data-since') || node.hasAttribute('data-age');
+  const dyn = dynamic || node.matches('.run-progress time') || DYNAMIC.test(node.getAttribute('class') || '') || node.hasAttribute('data-since') || node.hasAttribute('data-age');
   const attrs = [...node.attributes].filter(a => !a.name.startsWith('on') && !(['input','textarea'].includes(node.localName) && a.name === 'value') && !(dyn && a.name === 'title'))
     .map(a => `${a.name}=${JSON.stringify(a.name === 'style' ? a.value.replace(/;\s*$/, '') : a.value)}`).sort().join(' ');
   const extra = ['input','textarea'].includes(node.localName) ? ` .value=${JSON.stringify(node.value)}` : '';
@@ -287,7 +287,7 @@ assert.equal(asked.filter(u => /api\/state/.test(u)).length >= 1, true);
   // a branch has no default addressee: the reply waits until @ or a card's Reply picks one
   await send('to nobody');
   assert.equal(posted.length, 0);
-  assert.match(dock().querySelector('.cmp-err').textContent, /Use @ to pick/);
+  assert.match(dock().querySelector('.cmp-err').textContent, /用 @ 选择/);
   await press(cardReply('audit/review'));
   assert.equal(target().dataset.target, 'audit/review');
   assert.match(target().textContent, /@reviewer · audit\/review/);

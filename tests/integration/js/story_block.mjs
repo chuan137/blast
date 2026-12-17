@@ -36,7 +36,7 @@ const card = c.querySelector('.qc-solo[data-eid="item:q"] .qc[data-card="q"]');
 assert.ok(card, 'the form card is drawn on the main timeline');
 assert.equal(card.querySelector('.qc-goal').textContent, 'Which port?', 'the standalone card states its question');
 assert.ok(card.querySelector('.qc-foot .qc-submit') && card.querySelector('.qc-foot .qc-drop') && card.querySelector('.qc-foot .qc-discuss'), '[Submit], [Drop], and [Discuss]');
-assert.equal(model(task, 'q').thread.label, '2 messages');
+assert.equal(model(task, 'q').thread.label, '2 条消息');
 assert.equal(L.itemThread(task, 'q').messageCount, 2);
 
 // [Discuss] opens the thread and focuses its composer
@@ -58,7 +58,7 @@ di.state = 'done'; di.stored = 'done'; di.waits_for = null;
 done.turns[0].entries.push({ id: 't1.9', seq: 9, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'human', item: 'q', summary: { title: 'Use 8080 over tcp.', points: [] } });
 sb = await draw(done, 'q');
 assert.equal(sb.querySelector('.qc'), null, 'no form once answered');
-assert.match(sb.querySelector('.msg-chip.is-ask').textContent, /asked/);
+assert.match(sb.querySelector('.msg-chip.is-ask').textContent, /已提问/);
 assert.equal(sb.querySelector('.msg-badge'), null, 'a done item carries no status badge');
 assert.match(sb.querySelector('.msg-text').textContent, /Use 8080 over tcp/);
 
@@ -120,7 +120,7 @@ const plain = { id: 't1', run: 'running', files: [], events: [],
     attempts: 0, turns: 0, cost_usd: 0, parent: null, next: null, yields: 0 }] };
 sb = await draw(plain, 'p');
 assert.equal(sb.querySelector('.qc'), null, 'no card without a form');
-assert.match(sb.querySelector('.msg-head').textContent, /planner.*asks you/);
+assert.match(sb.querySelector('.msg-head').textContent, /规划.*待答复/);
 assert.equal(sb.querySelector('.msg-replies'), null, 'nothing in the thread yet: no count');
 click(sb.querySelector('.msg-main'));
 assert.deepEqual(calls.pop(), ['open', 'p', { focus: true }]);
@@ -129,10 +129,10 @@ delete legacy._threadCounts;
 legacy.items[0].state = 'done'; legacy.items[0].stored = 'done'; legacy.items[0].waits_for = null;
 legacy.turns[0].entries.push({ id: 't1.2', seq: 2, timestamp: 1010, kind: 'msg', action: 'HUMAN_REPLY', author: 'Chuan', item: 'p', summary: { title: 'Yes, drop it.', points: [] } });
 sb = await draw(legacy, 'p');
-// answered once: the answer is the card's output, inline (single-pass: no '1 message' micro-subthread)
+// answered once: the answer is the card's output, inline (single-pass: no '1 条消息' micro-subthread)
 assert.match(sb.querySelector('.msg-text').textContent, /Yes, drop it/);
 assert.equal(sb.querySelector('.msg-replies'), null);
-assert.match(sb.querySelector('.msg-head').textContent, /planner.*asked/);
+assert.match(sb.querySelector('.msg-head').textContent, /规划.*已提问/);
 
 // the asker falls back to the item's parent
 const viaParent = JSON.parse(JSON.stringify(plain));
@@ -198,8 +198,8 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const s = L.storyItems(ytask);
   assert.deepEqual(s.past.concat(s.future).filter(x => x.kind === 'block').map(x => x.it.key), ['review'], 'only top-level item appears on main stream');
   const rev = await draw(ytask, 'review');
-  assert.match(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 message/);
-  assert.equal(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer working…');
+  assert.match(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 条消息/);
+  assert.equal(rev.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer 运行中…');
   const askIcon = (el) => el.querySelector('[data-ask="review/verify/ask"]');
   assert.equal(rev.querySelector('.msg-embedded'), null, 'a question card is not embedded in the top-level ancestor');
   assert.equal(rev.querySelector('.qc'), null);
@@ -217,7 +217,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   const revProc = await draw(yproc, 'review');
   assert.equal(askIcon(revProc), null);
   assert.equal(revProc.querySelector('.msg-embedded'), null);
-  assert.equal(revProc.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer working…');
+  assert.equal(revProc.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note').textContent, 'explorer 运行中…');
   // a card the person dropped ("not now") leaves no hint and stays in its subthread; a director's own DROP of a stale card leaves neither
   const ydrop = JSON.parse(JSON.stringify(ytask));
   delete ydrop._threadCounts;
@@ -280,8 +280,8 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   await tick();
   assert.ok(ic.querySelector('[data-child="explore/ask"] [data-declined="1"]'), 'declined child card renders in subthread');
   assert.equal(ic.querySelector('[data-processing]'), null, 'no duplicate processing indicator on settled child card in subthread');
-  assert.equal(ic.querySelectorAll('.msg-wait').length, 1, 'only the parent item RunningOut renders working…');
-  assert.match(ic.querySelector('.is-output.is-running .msg-wait').textContent, /working…/);
+  assert.equal(ic.querySelectorAll('.run-progress').length, 1, 'only the parent item RunningOut renders working…');
+  assert.match(ic.querySelector('.is-output.is-running .run-progress time').textContent, /\d+[smh]/);
   ui.clear(ic);
   // once the ancestors finish, the card is still read in the subthread and the main line has no hint
   const ydone = JSON.parse(JSON.stringify(ytask));
@@ -294,7 +294,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(askIcon(revDone), null);
   assert.equal(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-note'), null, 'no working note once child is done');
   // the count is the branch's cards: the answered question (neither step wrote a report in this fixture)
-  assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 message/);
+  assert.match(revDone.querySelector(':scope > .msg-main > .msg-replies .msg-reply-count').textContent, /1 条消息/);
 }
 // DeliveryCard lifecycle: Attention Needed -> inline commit message -> Processing -> Result
 {
@@ -317,18 +317,18 @@ assert.equal(sb.querySelector('.msg-diff'), null);
     return c.querySelector('.dlv-card');
   };
   let dlv = await renderDlv();
-  assert.match(dlv.querySelector('.dlv-title').textContent, /Uncommitted changes/);
+  assert.match(dlv.querySelector('.dlv-title').textContent, /可提交并合并/);
   assert.ok(dlv.querySelector('[data-act="commit"]') && dlv.querySelector('[data-act="merge"]'));
   click(dlv.querySelector('[data-act="commit"]')); await tick();
   const msgIn = dlv.querySelector('textarea[name="commit_message"]');
   assert.ok(msgIn && msgIn.value === 't64: Draft tasks', 'prefills task commit message');
   click(dlv.querySelector('.dlv-drawer [data-act="confirm"]')); await tick();
   assert.equal(commitCalls[0], 't64: Draft tasks');
-  assert.match(dlv.querySelector('[data-dlv-processing="commit"]').textContent, /Committing changes on blast\/t64/);
+  assert.match(dlv.querySelector('[data-dlv-processing="commit"]').textContent, /正在提交改动 · blast\/t64/);
   resolveCommit({ ok: true, commit: 'abc123456789', branch: 'blast/t64', message: 't64: Draft tasks' });
   await tick(); await tick();
   assert.equal(dlv.querySelector('[data-dlv-processing]'), null);
-  assert.match(dlv.querySelector('[data-dlv-result="commit"]').textContent, /Committed abc1234 on blast\/t64/);
+  assert.match(dlv.querySelector('[data-dlv-result="commit"]').textContent, /已提交 abc1234 · blast\/t64/);
 }
 // DeliveryCard draft: loading, fill, keep what the person typed, Redraft, fallback, keys, no draft for a clean merge
 {
@@ -398,7 +398,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(run.files.length, done.files.length);
   ui.renderStream(c, { taskId: 't', blocks: [{ key: 'rx', kind: 'story', model: run }], emptyHtml: '', ctx }); await tick();
   assert.match(c.querySelector('.msg').textContent, /Prior report headline/);
-  assert.ok(/working/i.test(c.querySelector('.msg').textContent), 'live working indicator remains');
+  assert.ok(/正在执行/i.test(c.querySelector('.msg').textContent), 'live working indicator remains');
   const note = mk('running', [rep, { id: 'n1', action: 'NOTE', summary: { title: 'newer progress', points: [] } }]);
   assert.match(note.bodyHtml, /newer progress/i); assert.doesNotMatch(note.bodyHtml, /Prior report/);
 }
@@ -417,7 +417,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
     const m = L.renderStoryBlock(ct, { it: ct.items[1], entries: [], runs: [] }).model;
     ui.renderStream(c, { taskId: 'tc', blocks: [{ key: 'th', kind: 'story', model: m }], emptyHtml: '', ctx }); await tick();
     const el = c.querySelector('.msg.is-item');
-    assert.equal(el.querySelector('.msg-head .msg-name').textContent, 'Branch');
+    assert.equal(el.querySelector('.msg-head .msg-name').textContent, '支线');
     assert.equal(el.querySelector('.msg-id').textContent, 'th');
     assert.equal(el.querySelector('.msg-main > .msg-title').textContent, 'Fix the pipeline', 'no takeaway: the title is the main line');
     assert.ok(el.querySelector('.msg-avatar svg'), 'branch icon');
@@ -435,7 +435,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   ct.items[1].review = { scope: 'group', reviewer: 'rev' };
   const reviewAvatar = async state => {
     const bar = await drawRoot();
-    assert.equal(c.querySelector('[data-step="rev"] small').textContent, state);
+    assert.equal(c.querySelector('[data-step="rev"] small').textContent, state === 'staged' ? '待启动' : '等待中');
     assert.equal(L.compactTimeline(ct, '').find(row => row.key === 'rev').meta, state);
     assert.equal(reviewer.state, 'staged');
     return bar.querySelector('.msg-reply-av[title^="reviewer"]');
@@ -451,14 +451,14 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   delete ct._threadCounts;
   const waiting = await drawRoot();
   assert.ok(waiting.classList.contains('is-waiting'));
-  assert.equal(waiting.querySelector('.msg-reply-count').textContent, '0 messages');
+  assert.equal(waiting.querySelector('.msg-reply-count').textContent, '0 条消息');
   assert.deepEqual([...waiting.querySelectorAll('.msg-reply-av.is-waiting')].map(a => a.title), ['tester', 'implementer']);
   click(waiting);
   assert.deepEqual(calls.pop().slice(0, 2), ['open', 'th']);
   ct.items[3].state = 'done'; ct.items[1].state = 'done'; ct.items[2].state = 'done';
   delete ct._threadCounts;
   const done = await drawRoot();
-  assert.equal(done.querySelector('.msg-reply-count').textContent, '0 messages');
+  assert.equal(done.querySelector('.msg-reply-count').textContent, '0 条消息');
   assert.ok(!done.classList.contains('is-waiting'));
   const testerHue = done.querySelector('.msg-reply-av[title="tester"]').style.getPropertyValue('--hue');
   assert.equal(testerHue, 'var(--accent-cyan)');

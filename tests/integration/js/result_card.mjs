@@ -62,7 +62,7 @@ function result(w, id) {
   assert.ok(asked.some(u => /api\/diff\?.*task=t_close/.test(u) && !/item=/.test(u)), 'the viewed task fetches its total lazily');
   assert.ok(![...stream.querySelectorAll('.msg:not(.is-result)')].some(m => /cache now fits/.test(m.textContent)),
     'the close is not a second, plain message');
-  assert.match(text(card.querySelector('.msg-head')), /planner/i);
+  assert.match(text(card.querySelector('.msg-head')), /规划/i);
   assert.match(text(card.querySelector('.msg-title')), /Tree-pair diffs for every step/);
   assert.equal(card.querySelector('.msg-replies'), null);
   click(w, card); await settle();
@@ -77,10 +77,10 @@ function result(w, id) {
   const r = L.resultParts(t, null, [], 'RESOLVED');
   assert.equal(r.changes.files, '2 files');
   assert.equal(r.changes.added, 42); assert.equal(r.changes.deleted, 5); assert.equal(r.changes.branch, 'blast/t_close');
-  assert.deepEqual(r.chips.map(c => c.label), ['review: pass']);
+  assert.deepEqual(r.chips.map(c => c.label), ['评审：通过']);
   assert.deepEqual(Object.keys(r).sort(), ['changes', 'chips', 'files']);
   const merged = L.resultParts({ ...t, merge: { commit: 'abcdef1234567', branch: 'blast/t_close' } }, null, [], 'RESOLVED');
-  assert.deepEqual(merged.chips.map(c => c.label + (c.sha ? ' ' + c.sha : '')), ['review: pass', 'merged abcdef1']);
+  assert.deepEqual(merged.chips.map(c => c.label + (c.sha ? ' ' + c.sha : '')), ['评审：通过', 'merged abcdef1']);
   assert.equal(merged.changes.state, 'merged');
 }
 
@@ -117,7 +117,7 @@ function result(w, id) {
   assert.equal(stream.querySelectorAll('.msg.is-result').length, 1);
   const card = stream.querySelector('[data-changes-card="t_close"]');
   assert.ok(card, 'the merge card stays on a closed task');
-  assert.match(text(card), /Merged into main/);
+  assert.match(text(card), /已合并至 main/);
   assert.match(text(card), /abcdef1/);
   const pill = card.querySelector('.msg-diff');
   assert.match(text(pill), /± 3/);
@@ -133,7 +133,7 @@ function result(w, id) {
   const card = stream.querySelector('.is-result');
   assert.match(text(stream), /Prior round.*Close this task as RESOLVED.*Tree-pair diffs/);
   assert.doesNotMatch(text(card), /Close this task as RESOLVED/);
-  assert.match(text(card.querySelector('.msg-head')), /planner/i);
+  assert.match(text(card.querySelector('.msg-head')), /规划/i);
   assert.equal(card.querySelector('.msg-context, .msg-replies, [data-act=open]'), null);
   click(w, card.querySelector('.msg-title')); await settle();
   assert.equal(w.eval('currentItemKey'), null);
@@ -147,7 +147,7 @@ function result(w, id) {
   const w = await open('#t_close');
   const card = w.document.querySelector('.is-result');
   assert.equal(card.querySelector('.msg-embedded'), null);
-  assert.match(text(card.querySelector('.msg-head')), /review: fail/);
-  assert.equal(text(card).split('review: fail').length, 2);
+  assert.match(text(card.querySelector('.msg-head')), /评审：未通过/);
+  assert.equal(text(card).split('评审：未通过').length, 2);
 }
 console.log('RESULT OK'); process.exit(0);

@@ -67,6 +67,7 @@ window.blastUI = {
   // center bar, and the right panel's Timeline tab
   renderItemView(container, props) { render(html`<${ItemView} ...${props} />`, container); },
   // Task Buddy Workspace (app/buddy-workspace.js): the dock and the thread's calls
+  renderConclusion(container, props) { render(props ? html`<${workspace.Conclusion} key=${props.draftKey} ...${props} />` : null, container); },
   renderBuddyDock(container, props) { render(html`<${workspace.BuddyDock} key=${props.draftKey} ...${props} />`, container); },
   buddy: workspace,
   renderBranchDock(container, props) { render(html`<${workspace.BranchDock} ...${props} />`, container); },

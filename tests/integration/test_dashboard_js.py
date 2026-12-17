@@ -133,7 +133,7 @@ console.log(JSON.stringify({{
     assert "why" in b["planner@init"]["bodyHtml"] and "Explorer audits" not in b["planner@init"]["bodyHtml"]
     assert b["audit"]["st"] == "done" and "subtracts &lt;b&gt;" in b["audit"]["titleHtml"]
     assert [f["path"] for f in b["audit"]["files"]] == ["refs/t4.4-handoff.md"]
-    assert b["audit"]["meta"] == "12:00 AM" and b["audit"]["stats"] == "$0.020 · 10s" and b["audit"]["label"]["text"] == "Audit calc.py"
+    assert b["audit"]["meta"] == "00:00" and b["audit"]["stats"] == "$0.020 · 10s" and b["audit"]["label"]["text"] == "Audit calc.py"
     assert b["fix"]["st"] == "running" and b["fix"]["title"] == "Fix add()" and b["fix"]["label"] is None and b["fix"]["running"] and "diting calc.py" in b["fix"]["bodyHtml"]
     assert b["fix"]["tag"] == "" and b["fix"]["running"] is True
     assert b["check"]["st"] == "planned" and b["check"]["meta"] == ""
@@ -410,7 +410,7 @@ def test_the_inspector_has_two_quiet_tiers_and_no_legacy_diff_toolbar():
     # keys: j k , . for the diff only through changesKeyTarget; [ ] stay the sidebar / panel toggles
     assert "['j', 'k', ',', '.'].indexOf(e.key) < 0" in html
     assert "closest('input, select, textarea, [contenteditable=\"\"], [contenteditable=\"true\"]')" in html
-    assert "else if (e.key === '[') toggleLeftSidebar();" in html and "else if (e.key === ']' && !['INBOX', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) toggleRightInspector();" in html
+    assert "else if (e.key === '[') toggleLeftSidebar();" in html and "else if (e.key === ']' && !['INBOX', 'BOOKMARKS', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) toggleRightInspector();" in html
     assert "e.key === '['" not in js and "'['" not in js and "']'" not in js
     # the row reuses the page's primitives, no new button dialect
     for prim in ("project-pick sub-pick", "class=${'icon-btn ' + cls}", "btn('sub-src-prev'", "btn('sub-file-next'", "icon-btn sub-more", "menu-wrap sub-pop",
@@ -706,9 +706,9 @@ console.log(JSON.stringify(out));
     assert res["asked"] == ["drop", "resolve", "reply*"]
     assert res["human"] == ["drop", "reject", "resolve", "reply*"]
     assert res["humanDone"].startswith("hidden") and res["dropped"].startswith("hidden")
-    assert res["director"] == "hidden: Use the task conversation."
-    assert res["closed"].startswith("hidden") and "closed" in res["closed"]
-    assert res["placeholders"] == ["Reply to clear the block…", "Follow up: the item reopens…", "Reply: queued until this turn ends…"]
+    assert res["director"] == "hidden: 请在主时间线回复。"
+    assert res["closed"].startswith("hidden") and "关闭" in res["closed"]
+    assert res["placeholders"] == ["回复以解除阻塞…", "继续追问会重新打开工作项…", "回复将在本轮结束后发送…"]
     assert res["requests"] == [
         {"endpoint": "reply", "body": {"summary": "hi"}}, None, {"endpoint": "reply", "body": {"summary": "go", "fresh": True}},
         None, {"endpoint": "drop", "body": {"reason": "dropped from the dashboard"}}, {"endpoint": "drop", "body": {"reason": "dup"}},
@@ -816,12 +816,12 @@ console.log(JSON.stringify({{
   noBy: renderStoryBlock(t, {{kind: 'block', it: {{...q, by: undefined}}, runs: [], entries: []}}).model.ask,
 }}));
 """)
-    assert res["open"]["ask"]["name"] == "planner" and res["open"]["ask"]["verb"] == "asks you"
+    assert res["open"]["ask"]["name"] == "planner" and res["open"]["ask"]["verb"] == "待答复"
     assert res["open"]["role"] == "" and res["open"]["tag"] == ""
     # no buttons on the timeline: the thread link is the one way in (Resolve and Reject are in the thread)
     assert res["open"]["actions"] is None and res["open"]["acts"] is None and res["open"]["reply"] is True
-    assert res["open"]["thread"] == "1 message"                  # its reply is a turn of the conversation
-    assert res["done"]["ask"]["verb"] == "asked" and res["done"]["answer"] is None and "Use 10k." in res["done"]["body"]   # the legacy HUMAN_REPLY is the `↳` answer
+    assert res["open"]["thread"] == "1 条消息"                  # its reply is a turn of the conversation
+    assert res["done"]["ask"]["verb"] == "已提问" and res["done"]["answer"] is None and "Use 10k." in res["done"]["body"]   # the legacy HUMAN_REPLY is the `↳` answer
     assert res["done"]["session"] == "cd /r && claude --resume s9"
     assert res["noBy"]["name"] == ""                                 # an older board: no asker is named
 
@@ -905,9 +905,9 @@ console.log(JSON.stringify({{
     assert f1["reason"] == "timed out after 300s\nsecond line" and not f1["latest"] and f2["latest"] and f2["resumeFailed"]
     assert res["proposal"] == "Use 8080." and res["failed"] is True and res["running"] is False
     assert res["status"]["text"] == "Unresolved · the agent could not answer · retry or write again"
-    assert "fresh:Start fresh" in res["composer"] and res["composer"][-1] == "reply:Reply"   # a lost session offers Start fresh
-    assert "resolve:Reply & resolve" in res["composer"]                                     # Reply & resolve sends at once; the note starts from the proposal
-    assert res["link"]["label"] == "4 messages"
+    assert "fresh:新会话" in res["composer"] and res["composer"][-1] == "reply:回复"   # a lost session offers Start fresh
+    assert "resolve:回复并解决" in res["composer"]                                     # Reply & resolve sends at once; the note starts from the proposal
+    assert res["link"]["label"] == "4 条消息"
     assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"}
 
 
@@ -925,9 +925,9 @@ console.log(JSON.stringify({{
 """)
     assert res["running"] and res["failed"] is None
     assert res["status"] == {"tone": "working", "text": "Unresolved · agent session working"}
-    assert res["w18"] == {"text": "working… 18s", "secs": 18, "slow": False, "hint": ""}
-    assert res["w75"]["text"] == "working… 1m 15s" and res["w75"]["slow"] and "taking long" in res["w75"]["hint"]
-    assert res["early"]["text"] == "working… 0s"
+    assert res["w18"] == {"text": "运行中 18s", "secs": 18, "slow": False, "hint": ""}
+    assert res["w75"]["text"] == "运行中 1m 15s" and res["w75"]["slow"] and "taking long" in res["w75"]["hint"]
+    assert res["early"]["text"] == "运行中 0s"
     assert res["counts"]["turns"] == 0 and res["counts"]["answers"] == 1   # only the ok comment is an answer
 
 
@@ -968,7 +968,7 @@ console.log(JSON.stringify({{ c: {{count: c.count, answers: c.answers, last: c.l
 """)
     # 3 replies of the person (only the first has an answer) + 1 agent comment = 4 comments
     assert res["c"]["count"] == 4 and res["c"]["answers"] == 1
-    assert res["link"]["label"] == "4 messages"
+    assert res["link"]["label"] == "4 条消息"
     assert res["link"]["last"] == {"who": "Chuan", "text": "Hello?"} and res["row"] == 4
 
 
@@ -984,7 +984,7 @@ console.log(JSON.stringify({{ q: lab(mq), root: mq.root,
 """)
     # Reply & resolve sits next to Reply and sends at once (dc1a90f); the item's needNote decides whether an
     # empty box is allowed
-    assert "resolve:Reply & resolve" in res["q"] and res["q"][-1] == "reply:Reply*" and res["root"]
+    assert "resolve:回复并解决" in res["q"] and res["q"][-1] == "reply:回复*" and res["root"]
     assert res["req"] == [{"endpoint": "reply", "body": {"summary": "hi", "open": True}},
                           {"endpoint": "reply", "body": {"summary": "x", "fresh": True, "open": True}},
                           {"endpoint": "reply", "body": {"summary": "hi"}},
@@ -1000,8 +1000,8 @@ const th = itemThread(t, 'q');
 console.log(JSON.stringify({{ kinds: [...new Set(th.blocks.map(b => b.kind))].sort(), card: !!th.card, root: 'isRoot' in th, link: threadLink(t, itemByKey(t, 'q')).label,
   resolve: composerModel(t, itemByKey(t, 'q'), th).buttons.find(b => b.act === 'resolve').label }}));
 """)
-    assert res["kinds"] == ["comment", "reply"] and not res["root"] and res["card"] and res["link"] == "4 messages"
-    assert res["resolve"] == "Reply & resolve"
+    assert res["kinds"] == ["comment", "reply"] and not res["root"] and res["card"] and res["link"] == "4 条消息"
+    assert res["resolve"] == "回复并解决"
 
 
 def test_compact_timeline_clusters_grouped_items_and_extracts_acceptance_lines():
@@ -1175,11 +1175,11 @@ console.log(JSON.stringify({{
     return [m.placeholder, m.buttons[m.buttons.length - 1].label, m.buttons.some(b => b.act === 'resolve')]; }})(),
 }}));
 """)
-    assert res["failed"] == "comment failed · retry or write again"
+    assert res["failed"] == "评论失败，请重试或重新输入"
     assert res["running"] is None and res["done"] is None and res["dropped"] is None and res["plain"] is None
-    assert res["waiting"] == "reply waiting for agent" and res["spent"] == "budget spent: raise it and the agent answers"
-    assert res["retry"] == "retrying: the agent answers next"
-    assert res["composer"] == ["Discuss with the agent before submitting…", "Comment", False]
+    assert res["waiting"] == "等待助手回复" and res["spent"] == "预算耗尽，提高预算后可继续回复"
+    assert res["retry"] == "正在重试，等待助手回复"
+    assert res["composer"] == ["提交前与助手讨论…", "评论", False]
 
 
 def test_zero_change_diffs_merge_events_and_auto_close_result_summary():
@@ -1314,10 +1314,10 @@ console.log(JSON.stringify({pastKeys, story, rows, depths, parentThread: renderS
     res = json.loads(subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
                                     capture_output=True, text=True, check=True).stdout)
     assert res["pastKeys"] == ["review-2"]  # yielded child lives in review-2's subthread, not top-level stream
-    assert res["story"]["review-2"] == "09:08 AM" and res["story"]["review-2/suite"] == "09:10 AM"
+    assert res["story"]["review-2"] == "09:08" and res["story"]["review-2/suite"] == "09:10"
     assert res["rows"] == res["story"]
     assert res["depths"] == {"review-2": 0, "review-2/suite": 1}  # right timeline keeps indented tree
-    assert res["parentThread"]["label"] == "2 messages"  # the yielded child + the parent's settled output
+    assert res["parentThread"]["label"] == "2 条消息"  # the yielded child + the parent's settled output
     assert [p["name"] for p in res["parentThread"]["people"]] == ["reviewer"]
 
 
@@ -1699,6 +1699,9 @@ const baseTask = {
     { key: 'rev', role: 'reviewer', state: 'done', form: { fields: [], values: { verdict: 'pass' } } },
   ],
 };
+const blocked = [{blocked: ['bm-ui']}, {waiting_on_person: ['q']}, {timeline_status: {blocks_merge: true}}]
+  .flatMap(gate => [true, false].map(dirty => changesCardModel({...baseTask, ...gate},
+    {source: 'worktree', state: 'active', dirty, ahead: 1, files: [{path: 'x'}]})));
 const dirtyWt = changesCardModel(baseTask, { source: 'worktree', state: 'active', branch: 'blast/t64', base: 'main',
   dirty: true, uncommitted: 2, ahead: 1, files: [{ path: 'a.py', added: 12, deleted: 3 }], added: 12, deleted: 3 });
 const cleanWt = changesCardModel(baseTask, { source: 'worktree', state: 'active', branch: 'blast/t64', base: 'main',
@@ -1717,16 +1720,19 @@ const rec = { ...baseTask, merge: { commit: '9876543210', branch: 'blast/t64', b
 const recordedBase = changesCardModel(rec, { source: 'commit', commit: '9876543210', base: 'dev', files: [{ path: 'a.py', added: 1, deleted: 0 }] });
 const again = changesCardModel(rec, { source: 'worktree', state: 'active', branch: 'blast/t64', base: 'main', dirty: true, uncommitted: 1,
   files: [{ path: 'a.py', added: 1, deleted: 0 }] });
-console.log(JSON.stringify({ dirtyWt, cleanWt, mergedWt, nonWtClean, nonWtDirty, closedTitle: closedRes.title, recordedBase, again }));
+console.log(JSON.stringify({ blocked, dirtyWt, cleanWt, mergedWt, nonWtClean, nonWtDirty, closedTitle: closedRes.title, recordedBase, again }));
 """)
+    for card in res["blocked"]:
+        assert not card["canMerge"] and card["primaryAct"] != "merge" and card["canReview"]
+        assert "暂不能合并" in card["headline"] and card["review"] is None
     assert res["dirtyWt"]["canCommit"] is True and res["dirtyWt"]["canMerge"] is True and res["dirtyWt"]["primaryAct"] == "merge"
-    assert res["dirtyWt"]["review"]["label"] == "review: pass"
+    assert res["dirtyWt"]["review"]["label"] == "评审：通过"
     assert res["cleanWt"]["canCommit"] is False and res["cleanWt"]["canMerge"] is True and res["cleanWt"]["primaryAct"] == "merge"
     assert res["mergedWt"]["canCommit"] is False and res["mergedWt"]["canMerge"] is False and res["mergedWt"]["primaryAct"] == ""
     assert res["nonWtClean"]["filesCount"] == "1 file" and res["nonWtClean"]["canCommit"] is False and res["nonWtClean"]["primaryAct"] == ""
     assert res["nonWtDirty"]["filesCount"] == "1 file" and res["nonWtDirty"]["canCommit"] is True and res["nonWtDirty"]["primaryAct"] == "commit"
     assert res["closedTitle"] == "Default declare to draft."
-    assert res["recordedBase"]["headline"] == "Merged into main" and res["recordedBase"]["base"] == "main"
+    assert res["recordedBase"]["headline"] == "已合并至 main" and res["recordedBase"]["base"] == "main"
     assert res["again"]["merged"] is False and res["again"]["canMerge"] is True
 
 
@@ -1826,7 +1832,7 @@ def test_a_single_pass_item_has_no_replies_and_grows_a_thread_on_a_reply_or_a_ch
 const pick = t => {{ const th = itemThread(t, 'w'); const l = threadLink(t, itemByKey(t, 'w')); return [th.hasOwnOutput, th.messageCount, threadCounts(t).w.count, !!l, l ? l.people.map(p => p.name) : []]; }};
 console.log(JSON.stringify({{ atomic: pick({json.dumps(atomic)}), replied: pick({json.dumps(replied)}), child: pick({json.dumps(child)}) }}));
 """)
-    assert res["atomic"] == [True, 0, 0, False, []], "single-pass: no fake '1 message' micro-subthread"
+    assert res["atomic"] == [True, 0, 0, False, []], "single-pass: no fake '1 条消息' micro-subthread"
     assert res["replied"] == [True, 2, 2, True, ["Chuan", "implementer"]], "Output + Reply = 2 messages"
     assert res["child"] == [True, 2, 2, True, ["you", "implementer"]], "yield child + Output = 2 messages"
 
@@ -1872,7 +1878,7 @@ console.log(JSON.stringify({{ live: out({json.dumps(live)}), done: out({json.dum
     assert live["container"]["key"] == "th" and "planner" not in json.dumps(live["container"])
     assert "the cache key" in live["title"].lower()  # the explorer's takeaway, rendered as a lead
     assert live["diff"] == {"item": "", "files": "2 files", "added": 7, "deleted": 2}
-    assert live["label"] == "1 message" and live["n"] == 2   # the timeline counts the branch's cards: the explorer's report
+    assert live["label"] == "1 条消息" and live["n"] == 2   # the timeline counts the branch's cards: the explorer's report
     assert done["st"] == "done" and "Cache key fixed" in done["title"] and done["outcome"] == "pass"
     assert done["n"] == 2, "the close REPORT is no synthetic extra message"
 
@@ -1961,7 +1967,7 @@ console.log(JSON.stringify([
   label([{{ name: 'port', fill: 'person' }}]), label([{{ name: 'lang' }}, {{ name: 'a' }}]),
 ]));
 """)
-    assert res == ["Reply"] * 5 + ["Comment"] * 2
+    assert res == ["回复"] * 5 + ["评论"] * 2
 
 
 def test_halted_item_reads_the_schemas_halt_on():

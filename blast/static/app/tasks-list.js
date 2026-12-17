@@ -30,6 +30,10 @@ export function TaskRow({ row, onSelect, shortAge }) {
   const { cat, rest } = splitTitle(row.title);
   const meta = taskMeta(row, age);
   const open = () => onSelect(row.id);
+  const links = row.links || [];
+  const related = links.filter(l => l.type === 'relates');
+  const visible = related.length < 3 ? links : links.filter(l => l.type !== 'relates');
+  const labels = { blocks: '阻塞', 'blocked by': '受阻于', 'part-of': '属于', 'has part': '包含', relates: '关联' };
   return html`
     <div class=${'task-row' + (row.active ? ' is-active' : '')} title=${row.tip}
          role="button" tabIndex="0" aria-current=${row.active ? 'true' : null}
@@ -47,8 +51,9 @@ export function TaskRow({ row, onSelect, shortAge }) {
         </div>` : null}
       ${row.links && row.links.length ? html`
         <div class="task-row-links">
-          ${row.links.map((l) => html`<span key=${l.label + l.task} class=${'link-chip link-' + l.type + (l.held ? ' is-held' : '')}
-              title=${l.held ? 'Held back until ' + l.task + ' is resolved' : l.label + ' ' + l.task}>${l.label} ${l.task}</span>`)}
+          ${visible.map((l) => html`<span key=${l.label + l.task} class=${'link-chip link-' + l.type + (l.held ? ' is-held' : '')}
+              title=${l.held ? '等待 ' + l.task + ' 解决' : labels[l.label] + ' ' + l.task}>${labels[l.label] || l.label} ${l.task}</span>`)}
+          ${related.length >= 3 ? html`<span class="link-chip link-relates" title=${related.map(l => l.task).join('、')}>关联 ${related.length}</span>` : null}
         </div>` : null}
     </div>`;
 }

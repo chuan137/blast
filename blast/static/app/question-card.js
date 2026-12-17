@@ -43,7 +43,7 @@ function Choice({ f, set, disabled, onPick }) {
         disabled=${locked} onChange=${() => toggle(o)} onClick=${onPick && !locked ? () => onPick(o) : null} />
       <span class=${cx('qc-mark', f.multi && 'is-multi')} aria-hidden="true"></span>
       <span class="qc-ot">
-        <span class="qc-oh"><span class="qc-ov">${o}</span>${f.recommended === o ? html`<span class="qc-rec">recommended</span>` : null}</span>
+        <span class="qc-oh"><span class="qc-ov">${o}</span>${f.recommended === o ? html`<span class="qc-rec">推荐</span>` : null}</span>
         ${notes[o] ? html`<span class="qc-note" dangerouslySetInnerHTML=${raw(renderInline(notes[o]))}></span>` : null}
       </span></label>`;
   })}
@@ -51,9 +51,9 @@ function Choice({ f, set, disabled, onPick }) {
       <input type=${f.multi ? 'checkbox' : 'radio'} name=${'qc-' + f.name} value="__other__" checked=${otherOn}
         disabled=${locked} onChange=${() => (otherOn && f.multi ? (setOther(false), setText('')) : pickOther())} />
       <span class=${cx('qc-mark', f.multi && 'is-multi')} aria-hidden="true"></span>
-      <span class="qc-other-l">Other</span>
+      <span class="qc-other-l">其他</span>
       <input class="qc-in qc-other-in" type="text" name=${f.name + '_other'} value=${text}
-        placeholder=${f.other_placeholder || 'your own answer'}
+        placeholder=${f.other_placeholder || '自定义回答'}
         disabled=${locked} onFocus=${() => { if (!otherOn) pickOther(); }} onInput=${(e) => { setOther(true); setText(e.target.value); }} />
     </label>` : null}</div>`;
 }
@@ -119,24 +119,24 @@ function useDrop(id, item, ctx, setRefused) {
 function DropButton({ d, disabled, multi }) {
   return html`<button type="button" class=${cx('qc-drop', d.dropping && 'is-on')} data-act="drop" disabled=${disabled} aria-expanded=${d.dropping ? 'true' : 'false'}
     title=${multi ? 'Not now: drop this card (all its questions); the agent stops and waits for you' : 'Not now: drop this question; the agent stops and waits for you'}
-    onClick=${d.toggle}>Drop</button>`;
+    onClick=${d.toggle}>放弃</button>`;
 }
 
 function DropRow({ d, disabled }) {
   if (!d.dropping) return null;
   return html`<div class="qc-drop-row" data-drop-row="1">
     <input class="qc-in qc-drop-in" type="text" name="drop_reason" value=${d.reason} disabled=${disabled} autofocus
-      placeholder="Why drop it? (optional)"
+      placeholder="放弃原因（选填）"
       onInput=${(e) => d.setReason(e.target.value)}
       onKeyDown=${(e) => { if (e.key === 'Enter') { e.preventDefault(); d.drop(); } else if (e.key === 'Escape') d.close(); }} />
     <button type="button" class=${cx('qc-drop-go', d.busy && 'is-busy')} data-act="drop-confirm" disabled=${disabled} onClick=${d.drop}>
-      ${d.busy ? html`<${Icon} name="dots" /><span>Dropping…</span>` : 'Confirm drop'}</button>
+      ${d.busy ? html`<${Icon} name="dots" /><span>正在放弃…</span>` : '确认放弃'}</button>
   </div>`;
 }
 
 export function Commands({ cmds, ctx }) {
   return (cmds || []).map((c, i) => html`<span key=${i} class="qc-cmd"><code>${c}</code>
-    <button type="button" data-act="copy" title="Copy the command" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); ctx.copyText(c); }}>Copy</button></span>`);
+    <button type="button" data-act="copy" title="复制命令" onClick=${(e) => { e.preventDefault(); e.stopPropagation(); ctx.copyText(c); }}>复制</button></span>`);
 }
 
 // inThread: the card sits in the item's own thread (no [Discuss]); hideGoal: an enclosing card already shows the title.
@@ -191,7 +191,7 @@ function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false, in
     ${model.rows.map((r) => html`<div key=${r.name} class=${cx('qc-check', r.checked && 'is-on')} data-field=${r.name} data-type="boolean">
       <label class="qc-check-l"><input type="checkbox" name=${r.name} checked=${r.checked} disabled=${busy || settled}
         onChange=${(e) => check({ [r.name]: e.target.checked })} />
-        <span class="qc-check-t">${r.label}</span>${r.required ? null : html`<span class="qc-pre">optional</span>`}</label>
+        <span class="qc-check-t">${r.label}</span>${r.required ? null : html`<span class="qc-pre">选填</span>`}</label>
       ${r.notes ? html`<div class="qc-bg rich" dangerouslySetInnerHTML=${raw(renderRich(r.notes))}></div>` : null}
       <${Commands} cmds=${r.cmds} ctx=${ctx} />
     </div>`)}
@@ -203,10 +203,10 @@ function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false, in
       ${f.error && edits[f.name] !== undefined ? html`<div class="qc-err">${f.error}</div>` : null}
     </div>`)}
     <div class="qc-foot">
-      ${model.manual ? html`<button type="button" class="qc-submit" disabled=${!body || busy} onClick=${submit}>Submit</button>` : null}
+      ${model.manual ? html`<button type="button" class="qc-submit" disabled=${!body || busy} onClick=${submit}>提交</button>` : null}
       <${DropButton} d=${d} disabled=${busy} multi=${model.total > 1} />
-      ${inThread ? null : html`<button type="button" class="qc-discuss" disabled=${busy} onClick=${d.discuss}>Discuss</button>`}
-      ${settled ? html`<span class="qc-status">All done</span>` : null}
+      ${inThread ? null : html`<button type="button" class="qc-discuss" disabled=${busy} onClick=${d.discuss}>讨论</button>`}
+      ${settled ? html`<span class="qc-status">全部完成</span>` : null}
       ${refused ? html`<span class="qc-err">${refused}</span>` : null}</div>
     <${DropRow} d=${d} disabled=${busy} />
   </section>`;
@@ -248,27 +248,27 @@ function QuestionCard({ task, item, thread, ctx, inThread = false, hideGoal = fa
     ${inputs}
     ${model.fields.map((f, idx) => html`<div key=${f.name} class=${cx('qc-f', multiQ && 'is-step', f.error && 'has-error')} data-field=${f.name} data-type=${f.type}>
       <label class="qc-l">${multiQ ? html`<span class="qc-step">${idx + 1}</span>` : null}<span>${f.label || f.name}</span>${f.required ? html`<span class="qc-req" title="Required">*</span>` : null}
-        ${f.prefilled ? html`<span class="qc-pre" title="The agent proposed this: edit it, then submit">proposed by the agent</span>` : null}</label>
+        ${f.prefilled ? html`<span class="qc-pre" title="可修改助手建议后提交">助手建议</span>` : null}</label>
       ${f.background ? html`<div class="qc-bg rich" data-bg=${f.name} dangerouslySetInnerHTML=${raw(renderRich(f.background))}></div>` : null}
       <${Input} f=${f} set=${set(f.name)} disabled=${busy} onPick=${quick ? pick : null} />
       ${f.error && model.open && edits[f.name] !== undefined ? html`<div class="qc-err">${f.error}</div>` : null}
     </div>`)}
     ${showNote ? html`<div class=${cx('qc-f', 'qc-summary', !model.summary.required && 'is-optional', !model.summary.value && model.summary.required && 'has-error')} data-field="summary" data-type="text">
-        <label class="qc-l">${model.summary.required ? 'Your answer' : 'Add a note'}${model.summary.required ? html`<span class="qc-req" title="Required">*</span>` : null}
-          ${model.summary.prefilled ? html`<span class="qc-pre" title="The agent proposed this: edit it, then submit">proposed by the agent</span>` : null}</label>
+        <label class="qc-l">${model.summary.required ? '你的答复' : '添加备注'}${model.summary.required ? html`<span class="qc-req" title="Required">*</span>` : null}
+          ${model.summary.prefilled ? html`<span class="qc-pre" title="可修改助手建议后提交">助手建议</span>` : null}</label>
         <textarea class=${cx('qc-in', noteRows > 1 ? 'qc-text' : 'qc-note-in')} name="summary" rows=${noteRows} value=${show(model.summary.value)}
           disabled=${busy || !model.summary.editable}
-          placeholder=${model.summary.required ? 'Write your answer…' : 'Optional context or instructions for the agent…'}
+          placeholder=${model.summary.required ? '填写答复…' : '可补充背景或指示…'}
           onInput=${(e) => set('summary')(e.target.value)}></textarea>
       </div>`
-      : html`<button type="button" class="qc-addnote" data-act="add-note" onClick=${() => setNoteOpen(true)}>Add a note</button>`}
+      : html`<button type="button" class="qc-addnote" data-act="add-note" onClick=${() => setNoteOpen(true)}>添加备注</button>`}
     <div class="qc-foot">
       <button type="button" class=${cx('qc-submit', submitting && 'is-busy')} disabled=${!body || busy} onClick=${submit}>
-        ${submitting ? html`<${Icon} name="dots" /><span>Submitting…</span>` : 'Submit'}</button>
+        ${submitting ? html`<${Icon} name="dots" /><span>正在提交…</span>` : '提交'}</button>
       <${DropButton} d=${d} disabled=${busy} multi=${multiQ} />
-      ${inThread ? null : html`<button type="button" class="qc-discuss" disabled=${busy} onClick=${d.discuss}>Discuss</button>`}
-      ${submitting ? html`<span class="qc-status">Recording your answer…</span>` : null}
-      ${d.busy ? html`<span class="qc-status">Dropping…</span>` : null}
+      ${inThread ? null : html`<button type="button" class="qc-discuss" disabled=${busy} onClick=${d.discuss}>讨论</button>`}
+      ${submitting ? html`<span class="qc-status">正在保存答复…</span>` : null}
+      ${d.busy ? html`<span class="qc-status">正在放弃…</span>` : null}
       ${refused ? html`<span class="qc-err">${refused}</span>` : null}</div>
     <${DropRow} d=${d} disabled=${busy} />
   </section>`;

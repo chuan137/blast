@@ -188,6 +188,13 @@ def _closing(records: Sequence[Mapping[str, Any]], stored: Mapping[str, Mapping[
                for it in stored.values())
 
 
+def _steps_finished(task: Mapping[str, Any]) -> bool:
+    items = task["items"]
+    return not task["active_run"] and (
+        task["drained_waiting"] or (bool(items) and all(item["state"] == "done" for item in items))
+    )
+
+
 def _overview(task: Mapping[str, Any]) -> Dict[str, Any]:
     """Derive the home section and completion actions from the same folded task."""
     run = task["run"]
@@ -197,9 +204,7 @@ def _overview(task: Mapping[str, Any]) -> Dict[str, Any]:
     needs_person = bool(task["waiting_on_person"] or task["blocked"])
     items = task["items"]
     can_progress = task["active_run"] or any(item["state"] == "ready" for item in items)
-    finished = not task["active_run"] and (
-        task["drained_waiting"] or (items and all(item["state"] == "done" for item in items))
-    )
+    finished = _steps_finished(task)
     completion = []
     if not needs_person and finished:
         if task["worktree"] and not task.get("merge"):
@@ -215,6 +220,35 @@ def _overview(task: Mapping[str, Any]) -> Dict[str, Any]:
     elif run == "running":
         section = "running"
     return {"overview_section": section, "inbox_completion": completion}
+
+
+def _conclusion(task: Mapping[str, Any]) -> Dict[str, Any]:
+    """Board facts only. A Buddy suggestion cannot grant merge readiness."""
+    if task["run"] == "closed":
+        return {"state": "done" if task.get("outcome") == "RESOLVED" else "closed"}
+    events = task["events"]
+    ended = {e.get("started") for e in events if e.get("action") == "AGENT_FINISHED"}
+    decided = {e.get("request") for e in events if e.get("action") == "POLICY_DECISION"}
+    for e in events:
+        if e.get("action") == "POLICY_REQUEST" and e.get("started") not in ended and e["id"] not in decided:
+            return {"state": "decision", "action": "policy", "blocks_merge": True, "request": e["id"], "reason": "有文件读取请求等待授权。"}
+    for field, reason in (("blocked", "受阻，需要你处理"), ("waiting_on_person", "等待你的答复")):
+        if task[field]:
+            key = task[field][0]
+            item = next(i for i in task["items"] if i["key"] == key)
+            detail = item["result"] if field == "blocked" else item["headline"]
+            line = str(detail or "").strip().split("\n", 1)[0]
+            if len(line) > 80:
+                line = line[:79] + "…"
+            return {"state": "decision", "action": "item", "blocks_merge": True, "item": key,
+                    "reason": f"{key} {reason}" + (f" · {line}" if line else "。")}
+    if task["run"] in ("paused", "draft"):
+        return {"state": task["run"]}
+    if "merge" in task["inbox_completion"]:
+        return {"state": "decision", "action": "changes", "reason": "步骤已完成，请检查分支改动并决定是否合并。"}
+    if _steps_finished(task):
+        return {"state": "done"}
+    return {"state": "running"}
 
 
 def fold_blackboard(project: Project, only: str | None = None) -> Tuple[List[Dict[str, Any]], set[str]]:
@@ -272,6 +306,7 @@ def fold_blackboard(project: Project, only: str | None = None) -> Tuple[List[Dic
         t["active_run"] = next((r for r in reversed(t["runs"]) if r["active"]), None)
         t.update(items_view(t.pop("records"), t, t["run"], fleet=fleet))
         t.update(_overview(t))
+        t["timeline_status"] = _conclusion(t)
         t["model_roles"] = {role: list(ms) for role, ms in fleet.model_roles().items()}  # the choices for t["models"]
         t["director_roles"] = list(d_roles)
         t["fleet_roles"] = {n: {"label": r.display_name, "verdict_field": r.verdict} for n, r in fleet.roles.items()}
@@ -1019,10 +1054,13 @@ def merge_task_action(project: Project, task: str, *, message: str = "", keep_wo
     if not task:
         raise ValueError("missing task")
     eng = BlastEngine(project.dir.parent.parent, project=project.id)
-    tasks = eng.get_blackboard_state()["tasks"]
-    if task not in tasks:
+    tasks, _ = fold_blackboard(project, only=task)
+    if not tasks:
         raise ValueError(f"unknown task {task!r}")
-    t = tasks[task]
+    t = tasks[0]
+    status = t["timeline_status"]
+    if status.get("blocks_merge"):
+        raise ValueError(status["reason"] + " 暂不能合并。")
     msg = (message or "").strip() or f"{task}: {t.get('title') or 'changes'}"
     rec = merge_task(list(project.roots), task, bool(t.get("worktree")),
                      commit_message=msg, remove_worktree=not keep_worktree, home=project.dir.parent.parent)

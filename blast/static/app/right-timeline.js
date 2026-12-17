@@ -20,10 +20,10 @@ export function NeedsYou({ needs, onOpen, compact }) {
   if (!needs) return null;
   const first = needs.items[0];
   return html`<div class=${cx('needs-you', compact && 'is-compact')}>
-    <span class="needs-flag">⚑</span><b>Needs you</b><span> · ${needs.label}</span>
+    <span class="needs-flag">⚑</span><b>待处理</b><span> · ${needs.label}</span>
     ${compact ? null : html`<span class="needs-items">${needs.items.map((it) => html`<button type="button" key=${it.key}
       class="needs-go" onClick=${() => onOpen(it.key)}>${it.title}</button>`)}</span>`}
-    ${compact && first ? html`<button type="button" class="needs-go" onClick=${() => onOpen(first.key)}>open</button>` : null}
+    ${compact && first ? html`<button type="button" class="needs-go" onClick=${() => onOpen(first.key)}>打开</button>` : null}
   </div>`;
 }
 
@@ -57,7 +57,7 @@ function Row({ r, onOpen, fold }) {
     ${r.detour ? html`<span class="rt-branch" aria-hidden="true">↳</span>` : null}
     <${StatusGlyph} r=${r} />
     <span class="rt-title">${r.title}</span>
-    ${r.st === 'running' && r.meta ? html`<span class="rt-trail is-running">${r.meta}</span>` : null}
+    ${r.st === 'running' && r.meta ? html`<span class="rt-trail is-running">${r.meta === 'working' ? '运行中' : r.meta}</span>` : null}
     ${r.kids ? html`<button type="button" class="rt-fold" title=${fold.folded ? 'Show the ' + r.kids + ' inside' : 'Fold the ' + r.kids + ' inside'}
       onClick=${(e) => { e.stopPropagation(); fold.toggle(); }}>${fold.folded ? '▸' : '▾'}</button>` : null}
   </div>`;
@@ -115,7 +115,7 @@ function FieldRow({ row, taskId, openKey, onOpenFile }) {
   const labels = html`
       <span class="rt-field-name">${row.name}</span>
       ${open ? null : html`<span class=${cx('rt-field-preview', short && 'is-stats', tone)} title=${preview}>${preview}</span>`}
-      ${row.locked ? html`<span class="rt-field-lock">locked</span>` : null}
+      ${row.locked ? html`<span class="rt-field-lock">已锁定</span>` : null}
       ${row.note ? html`<span class="rt-art-from">${row.note}</span>` : null}
     `;
   const head = simple ? html`<div class="rt-art rt-field-head is-simple" title=${title}>${labels}</div>`
@@ -181,7 +181,7 @@ function outputRows(list, onOpenFile, onOpenDiff, scope, title) {
           onClick=${() => (o.path ? onOpenFile && onOpenFile(o.path) : onOpenDiff && onOpenDiff(o.item || ''))}>
           <span class="rt-io-ic" aria-hidden="true">±</span>
           <span class="rt-art-label">${o.files} changed${o.path ? ' · turn ' + o.turn : ''}</span>
-          ${o.cumulative ? html`<span class="rt-art-from rt-io-cum">cumulative</span>` : null}
+          ${o.cumulative ? html`<span class="rt-art-from rt-io-cum">累计</span>` : null}
           <span class="rt-art-from rt-io-stat">${o.path ? null : html`<span class="dv-a">+${o.added}</span> <span class="dv-d">-${o.deleted}</span>`}<span class="rt-io-chev">›</span></span></button>`;
       }
       return html`<button type="button" key=${o.path} class=${cx('rt-art', o.fileKind ? 'is-' + o.fileKind : 'is-file')}
@@ -208,10 +208,10 @@ function ioCard(context, outList, onOpen, onOpenFile, onOpenDiff, scope) {
   const refs = outList.filter(o => o.kind !== 'field');
   if (!inList.length && !outList.length && !prompts.length) return null;
   return html`<section class="rt-io-card">
-    ${prompts.length ? html`<div class="rt-io-part">${inputRows(prompts, onOpen, onOpenFile, scope, 'Input Prompt')}</div>` : null}
-    ${inList.length ? html`<div class="rt-io-part">${inputRows(inList, onOpen, onOpenFile, scope, scope.openKey ? 'Input Form' : 'Input')}</div>` : null}
-    ${fields.length ? html`<div class="rt-io-part">${outputRows(fields, onOpenFile, onOpenDiff, scope, 'Output Form')}</div>` : null}
-    ${refs.length ? html`<div class="rt-io-part">${outputRows(refs, onOpenFile, onOpenDiff, scope, 'References')}</div>` : null}
+    ${prompts.length ? html`<div class="rt-io-part">${inputRows(prompts, onOpen, onOpenFile, scope, '输入提示')}</div>` : null}
+    ${inList.length ? html`<div class="rt-io-part">${inputRows(inList, onOpen, onOpenFile, scope, scope.openKey ? '输入表单' : '输入')}</div>` : null}
+    ${fields.length ? html`<div class="rt-io-part">${outputRows(fields, onOpenFile, onOpenDiff, scope, '输出表单')}</div>` : null}
+    ${refs.length ? html`<div class="rt-io-part">${outputRows(refs, onOpenFile, onOpenDiff, scope, '引用')}</div>` : null}
   </section>`;
 }
 
@@ -229,6 +229,6 @@ export function RightTimeline({ needs, rows, artifacts, context, outputs, taskId
 export function RightTabs({ active, timelineCount, filesCount, changesCount, onPick }) {
   const tab = (key, label, n) => html`<button type="button" role="tab" aria-selected=${String(active === key)}
     class=${cx('rt-tab', active === key && 'is-active')} onClick=${() => onPick(key)}>${label}${n ? html` <span class="c">${n}</span>` : null}</button>`;
-  return [tab('timeline', 'Timeline', timelineCount), tab('files', 'Files', filesCount),
-    ...(changesCount == null ? [] : [tab('changes', 'Changes', changesCount)])];
+  return [tab('timeline', '时间线', timelineCount), tab('files', '文件', filesCount),
+    ...(changesCount == null ? [] : [tab('changes', '改动', changesCount)])];
 }

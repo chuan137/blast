@@ -23,7 +23,7 @@ await draw();
 const card = c.querySelector('.qc[data-card="q"]');
 assert.match(card.querySelector('[data-bg="env"]').textContent, /runner inherits os.environ/);
 assert.match(card.querySelector('.qc-note').textContent, /keep the shell/);
-assert.match(card.querySelector('.qc-rec').textContent, /recommended/);
+assert.match(card.querySelector('.qc-rec').textContent, /推荐/);
 const radios = [...card.querySelectorAll('input[type=radio]')];
 assert.deepEqual(radios.map(r => r.value), ['fill_gaps', 'override', '__other__']);
 assert.equal(radios.find(r => r.checked).value, 'fill_gaps', 'the recommended option is preselected');

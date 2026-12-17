@@ -16,7 +16,7 @@ import { useTick } from './hooks.js';
 import { Icon } from './icons.js';
 import { DiffPill } from './story.js';
 import { CardAttachments, promptParts, InputPrompt, InputForm, OutputForm } from './item-io.js';
-import { Message, runTools } from './blocks.js';
+import { Message, runTools, RunProgress } from './blocks.js';
 import { statusChips } from './field-value.js';
 import { CostStack, RunBadges, healthOf } from './run-health.js';
 import {
@@ -78,7 +78,7 @@ function outcomeOf(summary) {
 const mainLine = (out) => (out && out.title ? { html: out.titleHtml } : null);
 // The Blocked line of a card whose main line is the reason's title: the rest of the reason, if any
 function BlockedNote({ html: body }) {
-  return html`<div class="msg-text is-full msg-blocked"><b>Blocked</b>${body ? html` · <span dangerouslySetInnerHTML=${raw(body)}></span>` : null}</div>`;
+  return html`<div class="msg-text is-full msg-blocked"><b>受阻</b>${body ? html` · <span dangerouslySetInnerHTML=${raw(body)}></span>` : null}</div>`;
 }
 
 function turnTools(t, sid, replyKey, ctx) {
@@ -86,7 +86,7 @@ function turnTools(t, sid, replyKey, ctx) {
 }
 
 function TurnMessage({ t, model, ctx }) {
-  const headExtra = html`${t ? html`<span class="msg-chip th-turn">turn ${t.n}</span>` : null}${model.headExtra}`;
+  const headExtra = html`${t ? html`<span class="msg-chip th-turn">第 ${t.n} 轮</span>` : null}${model.headExtra}`;
   return html`<${Message} ctx=${ctx} model=${{ ...model, headExtra }} />`;
 }
 
@@ -190,7 +190,7 @@ function PriorAttempt({ t, itemKey, task }) {
   return html`<div class=${cx('th-prior', open && 'is-open')} data-prior=${t.n} data-turn=${t.n} data-card=${itemKey + ':' + t.n}>
     <button type="button" class="th-fold" aria-expanded=${open} title=${open ? 'Fold this attempt' : 'Show this attempt'} onClick=${() => expand.set(key, !open)}>
       <span class="th-chev">${open ? '▾' : '▸'}</span>
-      <span class="msg-muted">turn ${t.n} · ${word} · ${fmtClock(t.ts)}</span>
+      <span class="msg-muted">第 ${t.n} 轮 · ${word} · ${fmtClock(t.ts)}</span>
       ${!t.failure && turnHeadline(t) ? html`<span class="th-fold-pv">— ${turnHeadline(t)}</span>` : null}
     </button>
     ${open ? html`<div class="th-prior-body">
@@ -322,15 +322,15 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
     return wrap('is-open', null, form, null, [{ label: 'asks you', cls: 'is-ask' }]);
   }
   if (open || item.waits_for) {
-    return wrap('is-waiting', null, html`<div class="msg-muted">Waiting for your answer…</div>`);
+    return wrap('is-waiting', null, html`<div class="msg-muted">等待答复…</div>`);
   }
   if (item.state === 'dropped') {
     const drop = human ? personDrop(task, item.key) : null;
     const why = drop ? String(summaryText(drop.summary) || '').trim() : '';
-    return wrap('is-dropped', null, drop ? html`<span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Dropped</b>${why ? html`<span class="msg-qa-k">: ${why}</span>` : null}</span>`
-      : html`<div class="msg-muted">Dropped</div>`);
+    return wrap('is-dropped', null, drop ? html`<span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">已放弃</b>${why ? html`<span class="msg-qa-k">: ${why}</span>` : null}</span>`
+      : html`<div class="msg-muted">已放弃</div>`);
   }
-  return wrap('is-waiting', null, html`<div class="msg-muted">${item.queued ? 'Queued for the next turn…' : item.state === 'staged' ? (displayItemState(item) === 'waiting' ? 'Waiting for next round…' : 'Staged · waiting for upstream step…') : st === 'waiting' || (item.after || []).length && st === 'planned' ? 'Waiting for dependencies…' : 'Waiting to start…'}</div>`);
+  return wrap('is-waiting', null, html`<div class="msg-muted">${item.queued ? '已排入下一轮…' : item.state === 'staged' ? (displayItemState(item) === 'waiting' ? '等待下一轮…' : '等待上游步骤…') : st === 'waiting' || (item.after || []).length && st === 'planned' ? '等待依赖完成…' : '等待启动…'}</div>`);
 }
 
 // The thread root (docs/design/work-item-ui-unification.md §4.1): header + goal matching the main timeline's
@@ -357,7 +357,7 @@ function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, o
   const after = item.after || [];
   const decl = [];
   if (after.length) decl.push(html`<span key="after">after ${after.map((k, i) => html`<${Fragment} key=${k}>${i ? ', ' : ''}<a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(k)}>${k}</a><//>`)}</span>`);
-  if (item.template) decl.push(html`<span key="template">template ${item.template}</span>`);
+  if (item.template) decl.push(html`<span key="template">模板 ${item.template}</span>`);
   const speaker = root ? containerSpeaker(task, item, st) : { person: false, name: human ? (asker.role || item.added_by || 'agent') : by || 'agent', hue, title: by || 'agent' };
   const badge = st === 'done' || st === 'running' || (human && st === 'you') ? null : { label: ITEM_MARK[st] || '○', cls: 'is-' + st, title: st };
   const chips = [];
@@ -389,12 +389,7 @@ function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, o
 }
 
 function RunningOut({ t, item, open = false, ctx, inStream, sp, attrs = null }) {
-  useTick(1000);
-  const w = t && t.ts ? workingLine(t.ts, Date.now() / 1000) : { text: 'working…' };
-  const note = t && t.notes && t.notes.length ? t.notes[t.notes.length - 1] : null;
-  const inner = html`
-    <div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${w.text}</span></div>
-    ${note ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderInline(summaryTitle(note.summary)))}></div>` : null}`;
+  const inner = html`<${RunProgress} started=${t?.ts} summary=${t?.notes?.at(-1)?.summary} title=${itemHeadline(item)} />`;
   if (!inStream) return html`<div class="msg-out is-running">${inner}</div>`;
   const stats = t && t.model;
   const model = { speaker: sp, cls: 'is-output is-running', title: { text: itemHeadline(item) }, time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
@@ -616,9 +611,10 @@ function crumbTitle(title, max = 32) {
   return (at > 12 ? cut.slice(0, at) : t.slice(0, max)).replace(/[\s,;:.\-–—]+$/, '') + '…';
 }
 
-// " / Item title    ← Back to timeline  Esc" after the task title in the center bar: no "Tasks /", no t<n>
-export function ItemCrumb({ title, onBack }) {
+// " / Item title    ← 返回时间线  Esc" after the task title in the center bar: no "Tasks /", no t<n>
+export function ItemCrumb({ title, onBack, state, cost }) {
   return html`<span class="th-crumb-sep">/</span><b class="th-crumb-item truncate" title=${title}>${crumbTitle(title)}</b>
-    <button type="button" class="th-back" onClick=${onBack} title="Back to the timeline (Esc)">← Back to timeline <span class="kbd">Esc</span></button>`;
+    ${state ? html`<span class="branch-status">${{ running: '运行中', done: '已完成', blocked: '受阻', you: '需答复', planned: '待执行', dropped: '已放弃' }[state]} · $${(cost || 0).toFixed(3)}</span>` : null}
+    <button type="button" class="th-back" onClick=${onBack} title="返回时间线 (Esc)">← 返回时间线 <span class="kbd">Esc</span></button>`;
 }
 

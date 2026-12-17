@@ -27,7 +27,7 @@ import { tokenAt, applyCompletion, composeText, quoteLabel } from './lib/thread.
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 const TRIGGERS = ['@', '#', '[['];
-const TRIGGER_TIP = { '@': 'Cite item as context', '#': 'Cite a record', '[[': 'Cite a ref' };
+const TRIGGER_TIP = { '@': '引用工作项', '#': '引用记录', '[[': '引用文件' };
 // Session tools sit above the box on the right, as icons; the label slides out on hover / focus
 const TOOL_ACTS = { session: true };
 
@@ -96,7 +96,7 @@ export function Composer({ header, lead, trail, target, requireTarget, onPickTar
   const run = (act, confirmed) => {
     if (busy || disabled) return;
     if (requireTarget && !target && act !== 'session') {
-      notes.set(draftKey, 'Use @ to pick who should handle this reply.');
+      notes.set(draftKey, '请用 @ 选择回复对象。');
       if (box.current) box.current.focus();
       return;
     }
@@ -157,12 +157,12 @@ export function Composer({ header, lead, trail, target, requireTarget, onPickTar
     ${tools.map((b) => html`<button type="button" key=${b.act} data-act=${b.act} class="cmp-tool" aria-label=${b.label}
       disabled=${busy || !!disabled} onClick=${() => run(b.act)}>
       <${Icon} name=${b.act === 'session' ? 'copy' : 'reopen'} class=${cx('cmp-tool-i', b.act === 'session' && 'is-static')} />
-      <span class="cmp-tool-l">${b.act === 'session' ? b.label + ' · copy command' : b.label}</span></button>`)}
+      <span class="cmp-tool-l">${b.act === 'session' ? b.label + ' · 复制命令' : b.label}</span></button>`)}
   </div>` : null;
 
   const to = target ? html`<div class="cmp-target" data-target=${target.key} title=${target.label || target.key}>
     <span class="cmp-ctx-pill is-target"><span class="cmp-ctx-at">@</span><span class="cmp-ctx-k">${target.display || (target.role ? target.role + ' · ' + target.key : target.label)}</span>
-    ${target.onClear ? html`<button type="button" class="cmp-x" aria-label="Clear reply target" onClick=${target.onClear}>×</button>` : null}</span></div>` : null;
+    ${target.onClear ? html`<button type="button" class="cmp-x" aria-label="清除回复对象" onClick=${target.onClear}>×</button>` : null}</span></div>` : null;
 
   return html`${top}<div class=${cx('cmp', compact && 'is-compact', disabled && 'is-disabled')} data-draft=${draftKey}>
     ${header ? header(busy) : null}
@@ -170,29 +170,29 @@ export function Composer({ header, lead, trail, target, requireTarget, onPickTar
       <div key=${c.value} role="option" aria-selected=${String(i === pop.sel)} class=${cx('cmp-opt', i === pop.sel && 'is-sel')}
         onMouseDown=${(e) => { e.preventDefault(); pick(c); }}>
         <span class="cmp-opt-l">${c.label}</span>${c.hint ? html`<span class="cmp-opt-h">${c.hint}</span>` : null}</div>`)}</div>` : null}
-    <textarea ref=${box} class="cmp-in" rows=${compact ? 1 : 2} placeholder=${placeholder || 'Reply…'} value=${sending ? '' : value}
+    <textarea ref=${box} class="cmp-in" rows=${compact ? 1 : 2} placeholder=${placeholder || '回复…'} value=${sending ? '' : value}
       disabled=${!!disabled || sending || (header && busy)} onInput=${onInput} onKeyDown=${onKey} onBlur=${() => setTimeout(() => setPop(null), 100)}
       onClick=${(e) => complete(e.currentTarget.value, e.currentTarget.selectionStart)}></textarea>
     ${armed ? html`<div class="cmp-confirm" role="alert"><span class="cmp-confirm-t"><b>${armed.label.replace(/…$/, '')}:</b> ${armed.confirm}</span>
-      <button type="button" class="cmp-btn is-ghost" data-act="cancel" onClick=${() => setArmed(null)}>Cancel</button>
-      <button type="button" class="cmp-btn is-primary" data-act="confirm" disabled=${busy || !!disabled} onClick=${() => run(armed.act, true)}>Confirm</button></div>` : null}
+      <button type="button" class="cmp-btn is-ghost" data-act="cancel" onClick=${() => setArmed(null)}>取消</button>
+      <button type="button" class="cmp-btn is-primary" data-act="confirm" disabled=${busy || !!disabled} onClick=${() => run(armed.act, true)}>确认</button></div>` : null}
     <div class="cmp-foot">
       ${to}
       ${primary?.act === 'retry' && pinFiles?.length ? html`
-        <select class="cmp-pin" aria-label="Pin a file for the next attempt" value=${pinned} disabled=${busy || disabled}
+        <select class="cmp-pin" aria-label="为下次尝试固定文件" value=${pinned} disabled=${busy || disabled}
           onChange=${e => setPin({ key: draftKey, file: e.currentTarget.value })}>
           <option value="">Pin for next attempt…</option>
           ${pinFiles.map(file => html`<option value=${file} key=${file}>${file}</option>`)}
         </select>` : null}
       ${ctxList.map((c) => html`<span key=${c.key} class="cmp-ctx-pill" data-ctx=${c.key} title=${c.title || c.key}>
         <span class="cmp-ctx-at">❝</span><span class="cmp-ctx-k">${c.key}</span>
-        <button type="button" class="cmp-x" aria-label=${'Remove ' + c.key + ' from quote'} onClick=${() => removeContext(c.key)}>×</button>
+        <button type="button" class="cmp-x" aria-label=${'移除引用 ' + c.key} onClick=${() => removeContext(c.key)}>×</button>
       </span>`)}
       ${quote ? html`<span class="cmp-quote" title=${quote.text}>❝ ${quoteLabel(quote)}
-        <button type="button" class="cmp-x" aria-label="Remove quote" onClick=${() => quotes.delete(draftKey)}>×</button></span>` : null}
-      ${candidates && onPickQuote ? html`<button type="button" class="cmp-trig" title="Quote an item as context"
+        <button type="button" class="cmp-x" aria-label="移除引用" onClick=${() => quotes.delete(draftKey)}>×</button></span>` : null}
+      ${candidates && onPickQuote ? html`<button type="button" class="cmp-trig" title="引用工作项"
         disabled=${!!disabled} onMouseDown=${(e) => e.preventDefault()} onClick=${openQuotePicker}>“</button>` : null}
-      ${candidates ? (onPickTarget ? TRIGGERS : TRIGGERS.filter((t) => t !== '@')).map((t) => html`<button type="button" key=${t} class="cmp-trig" title=${t === '@' ? 'Reply to an agent' : TRIGGER_TIP[t]}
+      ${candidates ? (onPickTarget ? TRIGGERS : TRIGGERS.filter((t) => t !== '@')).map((t) => html`<button type="button" key=${t} class="cmp-trig" title=${t === '@' ? '选择回复对象' : TRIGGER_TIP[t]}
         disabled=${!!disabled} onClick=${() => insertTrigger(t)}>${t}</button>`) : null}
       ${notes.get(draftKey) ? html`<span class="cmp-err" role="alert">${notes.get(draftKey)}</span>` : null}
       ${note ? html`<span class="cmp-note">${note}</span>` : null}

@@ -134,7 +134,7 @@ await tick();
 assert.equal(row('rationale').querySelector('.rt-field-preview'), null);
 assert.match(row('rationale').querySelector('.rt-field-body .rich-h').textContent, /Rationale/);
 assert.equal(head('topic'), null, 'short locked input has no toggle');
-assert.equal(row('topic').querySelector('.rt-field-lock').textContent, 'locked');
+assert.equal(row('topic').querySelector('.rt-field-lock').textContent, '已锁定');
 head('dissent').click();
 await tick();
 assert.ok(row('rationale').querySelector('.rt-field-body') && row('dissent').querySelector('.rt-field-body'), 'multiple fields stay open');
@@ -344,7 +344,7 @@ assert.equal(panel.querySelector('.rt-io-card'), null);
   assert.equal(main.querySelector('[data-input="lang"]'), null, 'timeline cards hide the shared lang input');
   assert.match(thread.querySelector('[data-input="lang"]').textContent, /Python/);
   assert.deepEqual([...panel.querySelectorAll('.rt-sec span:first-child')].map(e => e.textContent),
-    ['Input Prompt', 'Input Form', 'Output Form', 'References']);
+    ['输入提示', '输入表单', '输出表单', '引用']);
   assert.match(panel.querySelector('.rt-instruction').textContent, /Look at zero/);
   assert.match(panel.querySelector('[data-field="lang"]').textContent, /Python/);
   assert.equal(panel.querySelector('.rt-out [data-field="lang"]'), null);

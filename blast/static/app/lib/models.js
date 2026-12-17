@@ -62,6 +62,7 @@ export function planNext(task) {
 
 export function renderPlanTail(task, { hasDock = false } = {}) {
   const runs = activePlanRuns(task);
+  if (task.timeline_status) return '';  // the persistent bar owns the live status
   if (runs.length) return workingRow(runs.map(x => x.run), directorActivity(task));
   if (!isOpen(task)) return '';
   var next = planNext(task);
@@ -168,6 +169,12 @@ function directorRows(b) {
   return rows;
 }
 
+export function runProgress(task, key, run = (task.runs || []).find(r => r.active && r.item === key)) {
+  const started = run?.started_at;
+  const note = lastOf(timelineOf(task).filter(e => e.item === key && (!started || e.timestamp >= started)), 'PROGRESS');
+  return { started, summary: note?.summary };
+}
+
 export function renderStoryBlock(task, b) {
   if (b.activity) {
     const { it, activity: a } = b;
@@ -204,7 +211,7 @@ export function renderStoryBlock(task, b) {
     blocked: 'Blocked', dropped: 'Dropped',
     you: 'Needs your answer' }[st] || st;
 
-  if (st === 'blocked' && it.review_state === 'human') tag = stateTip = 'Needs your decision';
+  if (st === 'blocked' && it.review_state === 'human') tag = stateTip = '需决定';
   var question = role === 'human';
   var asker = question ? askerOf(task, it) : null;
   // The main timeline is a clean line of what happened: one line per item (the head of its latest outcome) and
@@ -347,7 +354,9 @@ export function renderStoryBlock(task, b) {
   }
   return { kind: 'story', model: {
     st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: root ? 'var(--text-sub)' : ROLE_HUE[speaker] || 'var(--text-faint)',
-    steps: steps.map(step => ({ key: step.key, title: itemHeadline(step), state: B.displayItemState(step) })),
+    progress: st === 'running' && !steps.length ? runProgress(task, it.key, run) : null,
+    steps: steps.map(step => ({ key: step.key, title: itemHeadline(step), state: B.displayItemState(step),
+      progress: step.state === 'running' ? runProgress(task, step.key) : null })),
     container: root ? containerSpeaker(task, it, st) : null,
     key: it.key, eid: b.activityIds ? 'decision:' + (it.added_id || it.key) : 'item:' + it.key, tip: tip, anchors: [it.added_id, ...(b.priorEntries || []).concat(b.entries).map(e => e.id)].filter(id => id && !b.activityIds?.has(id)),
     source: isDirectorTurn && !b.activityIds ? messageSource(task, it) : null,
@@ -361,7 +370,7 @@ export function renderStoryBlock(task, b) {
     // a question is not an agent's work: its pill is the agent that asks, in front of the title
     role: question ? '' : speaker, model: run ? runModelName(run) : '',
     ask: question ? { name: asker.role || '', hue: asker.role && ROLE_HUE[asker.role] || 'var(--text-sub)',
-      verb: st === 'done' || dropped ? 'asked' : 'asks you' } : null,
+      verb: st === 'done' || dropped ? '已提问' : '待答复' } : null,
     tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: generated ? '' : body, answer: answer,
     io: { headline: name, inputForm, refs }, answers: answers, declined: declined, dropped: dropped, processing: processing,
@@ -479,12 +488,12 @@ function isVerdict(it, res, task) { return !!res && res.f.name === verdictField(
 function reviewChip(task) {
   // by when each verdict was reported: a review item reruns under one key, so item order is not report order
   var at = {};
-  (task.entries || []).forEach(function(e) { if (e.action === 'REPORT') at[e.item] = e.seq || 0; });
-  var rv = workItemsOf(task).filter(function(it) { return it.state === 'done' && isVerdict(it, coreResult(it), task); })
+  (task.entries || B.entriesOf(task)).forEach(function(e) { if (e.action === 'REPORT') at[e.item] = e.seq || 0; });
+  var rv = workItemsOf(task).filter(function(it) { return it.state === 'done' && verdictField(it.role, task) === 'verdict' && isVerdict(it, coreResult(it), task); })
     .sort(function(a, b) { return (at[a.key] || 0) - (at[b.key] || 0); }).pop();
   if (!rv) return null;
   var res = coreResult(rv), tone = formTone(res.f, res.v);
-  return { kind: 'review', label: 'review: ' + res.v, cls: tone ? 'is-' + tone : '', tip: itemHeadline(rv) };
+  return { kind: 'review', label: '评审：' + ({ pass: '通过', fail: '未通过', redesign: '重新设计' }[res.v] || res.v), cls: tone ? 'is-' + tone : '', tip: rv.key + ' · ' + itemHeadline(rv) };
 }
 
 // The parts around the Result's summary. own: the closing record's files (its handoff); status: how it closed.
@@ -568,31 +577,39 @@ export function changesCardModel(task, total) {
   var isMerged = d.state === 'merged' || !!d.commit;
   var wt = !!task.worktree;
   var defaultMsg = (taskLabel(task) || task.id || 'task') + ': ' + (task.title || 'changes');
-  var tone = 'ready', headline = 'All steps finished', subtitle = '', canCommit = false, canMerge = false;
+  var tone = 'ready', headline = '所有步骤已完成', subtitle = '', canCommit = false, canMerge = false;
   if (isMerged) {
     tone = 'merged';
-    headline = 'Merged into ' + (d.base || 'main');
+    headline = '已合并至 ' + (d.base || 'main');
     subtitle = (d.branch ? d.branch + ' · ' : '') + (d.commit ? String(d.commit).slice(0, 7) : '');
   } else if (wt && d.dirty) {
     tone = 'attention';
-    headline = 'Uncommitted changes · ready to merge';
-    subtitle = plural(d.uncommitted || n || 1, 'uncommitted file') + (d.branch ? ' on ' + d.branch + ' → ' + (d.base || 'main') : '');
+    headline = '可提交并合并';
+    subtitle = (d.uncommitted || n || 1) + ' 个文件未提交' + (d.branch ? ' · ' + d.branch + ' → ' + (d.base || 'main') : '');
     canCommit = true;
     canMerge = true;
   } else if (wt && (d.ahead > 0 || n > 0 || d.loading)) {
     tone = 'attention';
-    headline = 'Ready to merge';
-    subtitle = (d.ahead ? plural(d.ahead, 'commit') + ' on ' : '') + (d.branch || 'blast/' + task.id) + ' → ' + (d.base || 'main');
+    headline = '可合并';
+    subtitle = (d.ahead ? d.ahead + ' 次提交 · ' : '') + (d.branch || 'blast/' + task.id) + ' → ' + (d.base || 'main');
     canMerge = true;
   } else if (!wt && d.dirty) {
     tone = 'attention';
-    headline = 'Uncommitted changes';
-    subtitle = plural(d.uncommitted || n || 1, 'uncommitted file') + (d.branch ? ' on ' + d.branch : '');
+    headline = '有未提交的改动';
+    subtitle = (d.uncommitted || n || 1) + ' 个文件未提交' + (d.branch ? ' · ' + d.branch : '');
     canCommit = true;
   } else if (n > 0) {
     tone = 'ready';
-    headline = 'All changes committed';
+    headline = '所有改动已提交';
     subtitle = [d.branch, d.head ? String(d.head).slice(0, 7) : ''].filter(Boolean).join(' · ');
+  }
+  const pending = task.timeline_status?.blocks_merge || task.blocked?.length || task.waiting_on_person?.length ||
+    (!task.timeline_status && task.run !== 'closed' && task.items?.some(i => i.state === 'blocked' || i.waits_for));
+  if (pending && !isMerged && wt) {
+    headline = '有待处理事项，暂不能合并';
+    tone = 'attention';
+    canMerge = false;
+    rv = null;
   }
   var primaryAct = canMerge ? 'merge' : canCommit ? 'commit' : '';
   return {
@@ -654,7 +671,7 @@ export function commentCount(n) { return n + (n === 1 ? ' comment' : ' comments'
 
 export function replies(n) { return n + (n === 1 ? ' reply' : ' replies'); }
 
-export function messages(n) { return n + (n === 1 ? ' message' : ' messages'); }
+export function messages(n) { return n + ' 条消息'; }
 
 // The line under an item once its thread has activity — replies, comments, or yielded child items
 // (Gmail's count: nothing besides the output, no link): "3 messages · you, explorer", plus live status when queued or working.
@@ -667,7 +684,7 @@ export function threadLink(task, it, steps = B.reviewSteps(task, it)) {
   var note = c.thread ? ''   // a root's replies wait for the agent's comment turn, not for a run of the item
     : c.queued ? replies(c.queued) + ' queued · runs after this turn'
     : c.pending && it.role !== 'human' && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn'
-    : c.childRunning ? c.childRunning + ' working…' : '';
+    : c.childRunning ? c.childRunning + ' 运行中…' : '';
   // Branch roles are known before their first message. Keep the actual message count independent.
   const planned = B.isThreadRoot(it)
     ? (steps.length ? steps : B.descendantsOf(task, it.key)).filter(step => step.role && step.state !== 'dropped')
@@ -776,8 +793,8 @@ export function avatarModel(author) {
 export function renderDaySep(ts) {
   var d = new Date(ts * 1000), today = new Date(), yday = new Date();
   yday.setDate(today.getDate() - 1);
-  var label = d.toDateString() === today.toDateString() ? 'Today'
-    : d.toDateString() === yday.toDateString() ? 'Yesterday'
+  var label = d.toDateString() === today.toDateString() ? '今天'
+    : d.toDateString() === yday.toDateString() ? '昨天'
     : d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric',
         year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
   return { kind: 'sep', model: { label: label } };

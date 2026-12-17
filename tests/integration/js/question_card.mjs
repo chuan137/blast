@@ -38,21 +38,21 @@ assert.ok(c.querySelector('.th-convo .msg.is-comment').compareDocumentPosition(o
 assert.equal(card.querySelector('.qc-discuss'), null, 'in its own thread there is no Discuss');
 assert.ok(card.querySelector('.qc-drop'), 'Drop button is offered on the card');
 assert.equal(card.querySelector('.qc-decline'), null, 'there is no Decline any more');
-assert.match(c.querySelector('.msg-divider').textContent, /^2 messages$/, 'a human item counts items in thread');
+assert.match(c.querySelector('.msg-divider').textContent, /^2 条消息$/, 'a human item counts items in thread');
 assert.deepEqual([...card.querySelectorAll('.qc-f')].map(f => f.dataset.type), ['choice', 'number', 'ref', 'text']);   // the note box is last
 const submit = card.querySelector('.qc-submit');
 
 // the agent's proposed conclusion is in the free-text box, marked, and nothing was sent
 const summary = card.querySelector('.qc-summary textarea[name="summary"]');
 assert.equal(summary.value, 'Use 8080.');
-assert.match(card.querySelector('.qc-pre').textContent, /proposed by the agent/);
+assert.match(card.querySelector('.qc-pre').textContent, /助手建议/);
 assert.equal(sent.length, 0);
 
 // a choice: the recommended option is marked and preselected; a required one with no value disables Submit, but NOT Drop
 const radios = [...card.querySelectorAll('input[type=radio]')];
 assert.equal(radios.length, 2);
 assert.equal(radios.find(r => r.checked).value, 'tcp');
-assert.match(card.querySelector('.qc-rec').textContent, /recommended/);
+assert.match(card.querySelector('.qc-rec').textContent, /推荐/);
 await type(card.querySelector('input[name="port"]'), '');
 assert.ok(card.querySelector('.qc-submit').disabled, 'a required number with no value blocks Submit');
 assert.ok(!card.querySelector('.qc-drop').disabled, 'Drop remains enabled even when required fields are empty');
@@ -164,7 +164,7 @@ assert.match(scopeQa.querySelector('.th-qa-l').textContent, /Which migration sco
 assert.match(scopeQa.querySelector('[data-bg="scope"]').textContent, /blackboard\.jsonl/);
 assert.equal(scopeQa.querySelectorAll('.th-qa-opt').length, 1, 'only the picked option renders');
 assert.match(scopeQa.querySelector('.th-qa-opt.is-picked .qc-note').textContent, /Keep legacy shim/);
-assert.match(scopeQa.querySelector('.qc-rec').textContent, /recommended/, 'recommended badge stays when recommended option was picked');
+assert.match(scopeQa.querySelector('.qc-rec').textContent, /推荐/, 'recommended badge stays when recommended option was picked');
 assert.doesNotMatch(scopeQa.textContent, /Rewrite all readers/, 'unpicked option note is omitted');
 const targetQa = qa2.querySelector('[data-field="target"]');
 assert.equal(targetQa.querySelectorAll('.th-qa-opt').length, 1, 'only custom Other answer renders');

@@ -32,7 +32,7 @@ export function DeliveryCard({ model: m, ctx }) {
     const ok = !!(res && res.ok !== false && res.message);
     if (!edited.current) setMsg(ok ? res.message : m.defaultMessage || '');
     const why = (res && res.error) || '';
-    setDraftNote(!ok || why ? 'Drafting failed, using a basic message' + (why ? ': ' + why : '') : '');
+    setDraftNote(!ok || why ? '起草失败，使用默认说明' + (why ? ': ' + why : '') : '');
   };
 
   const runAction = async (act, commitMsg) => {
@@ -74,14 +74,14 @@ export function DeliveryCard({ model: m, ctx }) {
   };
 
   const confirmArm = () => {
-    if (!armed || busy) return;
+    if (!armed || busy || (armed === 'merge' && !m.canMerge)) return;
     const trimmed = String(msg || '').trim();
-    if (needsMessage && !trimmed) { setErr('Enter a commit message first.'); return; }
+    if (needsMessage && !trimmed) { setErr('请先输入提交说明。'); return; }
     runAction(armed, trimmed);
   };
 
-  const processingText = busyAct === 'merge' ? 'Merging ' + (m.branch || 'branch') + ' into ' + (m.base || 'main') + '…'
-    : 'Committing changes' + (m.branch ? ' on ' + m.branch : '') + '…';
+  const processingText = busyAct === 'merge' ? '正在合并 ' + (m.branch || 'branch') + ' 到 ' + (m.base || 'main') + '…'
+    : '正在提交改动' + (m.branch ? ' · ' + m.branch : '') + '…';
 
   const showCommitResult = !busy && !m.merged && lastResult && lastResult.kind === 'commit';
   const showMergeResult = !busy && (m.merged || (lastResult && lastResult.kind === 'merge'));
@@ -97,7 +97,7 @@ export function DeliveryCard({ model: m, ctx }) {
       </span>
       <div class="dlv-main">
         <div class="dlv-title-row">
-          <span class="dlv-title cmp-strip-t">${m.headline || m.text || 'All steps finished'}</span>
+          <span class="dlv-title cmp-strip-t">${m.headline || m.text || '所有步骤已完成'}</span>
           ${m.review ? html`<span class=${cx('msg-chip', m.review.cls)} title=${m.review.tip || null}>${m.review.label}</span>` : null}
 
         </div>
@@ -105,11 +105,11 @@ export function DeliveryCard({ model: m, ctx }) {
       </div>
       <div class="dlv-actions">
         ${m.canReview ? html`<${DiffPill} diff=${{ item: '', files: m.files.length, added: m.added, deleted: m.deleted }}
-          title="Open the task diff in the Changes tab" onOpen=${ctx.openDiff} />` : null}
+          title="查看任务改动" onOpen=${ctx.openDiff} />` : null}
         ${m.canCommit ? html`<button type="button" data-act="commit" disabled=${busy}
-          class=${cx('cmp-btn', m.primaryAct === 'commit' && 'is-primary', armed === 'commit' && 'is-active')} onClick=${() => onArm('commit')}>Commit</button>` : null}
+          class=${cx('cmp-btn', m.primaryAct === 'commit' && 'is-primary', armed === 'commit' && 'is-active')} onClick=${() => onArm('commit')}>提交</button>` : null}
         ${m.canMerge ? html`<button type="button" data-act="merge" disabled=${busy}
-          class=${cx('cmp-btn', m.primaryAct === 'merge' && 'is-primary', armed === 'merge' && 'is-active')} onClick=${() => onArm('merge')}>Merge</button>` : null}
+          class=${cx('cmp-btn', m.primaryAct === 'merge' && 'is-primary', armed === 'merge' && 'is-active')} onClick=${() => onArm('merge')}>合并</button>` : null}
       </div>
     </div>
 
@@ -121,44 +121,44 @@ export function DeliveryCard({ model: m, ctx }) {
     ${!busy && err ? html`<div class="dlv-status is-error" role="alert">
       <span class="dlv-err-ic" aria-hidden="true">✕</span>
       <span class="dlv-err-t">${err}</span>
-      <button type="button" class="cmp-btn is-ghost" onClick=${() => setErr('')}>Dismiss</button>
+      <button type="button" class="cmp-btn is-ghost" onClick=${() => setErr('')}>关闭</button>
     </div>` : null}
 
     ${showCommitResult ? html`<div class="dlv-status is-result" data-dlv-result="commit">
       <span class="dlv-ok-ic" aria-hidden="true">✓</span>
-      <span>Committed ${lastResult.commit ? html`<code>${String(lastResult.commit).slice(0, 7)}</code>` : null}${lastResult.branch ? ' on ' + lastResult.branch : ''}${lastResult.message ? ' — ' + String(lastResult.message).split('\n')[0] : ''}</span>
+      <span>已提交 ${lastResult.commit ? html`<code>${String(lastResult.commit).slice(0, 7)}</code>` : null}${lastResult.branch ? ' · ' + lastResult.branch : ''}${lastResult.message ? ' — ' + String(lastResult.message).split('\n')[0] : ''}</span>
     </div>` : null}
 
     ${showMergeStrip ? html`<div class="dlv-status is-result" data-dlv-result="merge">
       <span class="dlv-ok-ic" aria-hidden="true">✓</span>
-      <span>Merged ${m.branch ? html`<code>${m.branch}</code> into ` : ''}<code>${m.base || 'main'}</code>${mergedSha ? html` · <code>${mergedSha}</code>` : null}</span>
+      <span>已合并 ${m.branch ? html`<code>${m.branch}</code> 到 ` : ''}<code>${m.base || 'main'}</code>${mergedSha ? html` · <code>${mergedSha}</code>` : null}</span>
     </div>` : null}
 
-    ${!busy && armed ? html`<div class="dlv-drawer cmp-strip-confirm" data-armed=${armed}>
+    ${!busy && armed && (armed !== 'merge' || m.canMerge) ? html`<div class="dlv-drawer cmp-strip-confirm" data-armed=${armed}>
       ${needsMessage ? html`<div class="dlv-form">
         <label class="dlv-drawer-l">${armed === 'merge'
-          ? 'Stage uncommitted changes, commit, and merge ' + (m.branch || 'branch') + ' into ' + (m.base || 'main') + ':'
-          : 'Stage and commit all changes' + (m.branch ? ' on ' + m.branch : '') + ':'}</label>
+          ? '暂存并提交改动，然后合并 ' + (m.branch || 'branch') + ' 到 ' + (m.base || 'main') + ':'
+          : '暂存并提交所有改动' + (m.branch ? ' · ' + m.branch : '') + ':'}</label>
         <div class="dlv-form-row">
-          <textarea class="dlv-msg-in" name="commit_message" rows="5" value=${msg} placeholder=${drafting ? 'Drafting commit message…' : 'Commit message…'}
+          <textarea class="dlv-msg-in" name="commit_message" rows="5" value=${msg} placeholder=${drafting ? '正在起草提交说明…' : '提交说明…'}
             onInput=${(e) => { edited.current = true; setMsg(e.target.value); }}
             onKeyDown=${(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); confirmArm(); } else if (e.key === 'Escape') { e.preventDefault(); setArmed(null); } }}></textarea>
         </div>
-        ${drafting ? html`<div class="dlv-draft" data-dlv-draft="loading" role="status"><${Icon} name="dots" /> Drafting commit message…</div>`
+        ${drafting ? html`<div class="dlv-draft" data-dlv-draft="loading" role="status"><${Icon} name="dots" /> 正在起草提交说明…</div>`
           : draftNote ? html`<div class="dlv-draft" data-dlv-draft="error">${draftNote}</div>` : null}
         <div class="dlv-form-row">
           <button type="button" data-act="confirm" class="cmp-btn is-primary" disabled=${!String(msg || '').trim()} onClick=${confirmArm}>
-            ${armed === 'merge' ? 'Commit & Merge' : 'Commit'}</button>
-          <button type="button" data-act="cancel" class="cmp-btn is-ghost" onClick=${() => setArmed(null)}>Cancel</button>
-          ${m.onDraft ? html`<button type="button" data-act="redraft" class="cmp-btn is-ghost" disabled=${drafting} onClick=${() => requestDraft(true)}>Redraft</button>` : null}
+            ${armed === 'merge' ? '提交并合并' : '提交'}</button>
+          <button type="button" data-act="cancel" class="cmp-btn is-ghost" onClick=${() => setArmed(null)}>取消</button>
+          ${m.onDraft ? html`<button type="button" data-act="redraft" class="cmp-btn is-ghost" disabled=${drafting} onClick=${() => requestDraft(true)}>重新起草</button>` : null}
           <span class="cmp-gap"></span>
-          <span class="dlv-hint">⌘/Ctrl+Enter to confirm · Esc to cancel</span>
+          <span class="dlv-hint">⌘/Ctrl+Enter 确认 · Esc 取消</span>
         </div>
       </div>` : html`<div class="dlv-confirm-row">
-        <span>Merge <code>${m.branch || 'branch'}</code> into <code>${m.base || 'main'}</code> and remove worktree?</span>
+        <span>合并 <code>${m.branch || 'branch'}</code> 到 <code>${m.base || 'main'}</code> 并移除工作树？</span>
         <span class="cmp-gap"></span>
-        <button type="button" data-act="confirm" class="cmp-btn is-primary" onClick=${confirmArm}>Merge into ${m.base || 'main'}</button>
-        <button type="button" data-act="cancel" class="cmp-btn is-ghost" onClick=${() => setArmed(null)}>Cancel</button>
+        <button type="button" data-act="confirm" class="cmp-btn is-primary" onClick=${confirmArm}>合并至 ${m.base || 'main'}</button>
+        <button type="button" data-act="cancel" class="cmp-btn is-ghost" onClick=${() => setArmed(null)}>取消</button>
       </div>`}
     </div>` : null}
 

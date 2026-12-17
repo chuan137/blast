@@ -21,7 +21,7 @@ export function Options({ options }) {
 
 // tabs: [{ key, active, dir, name }]
 export function FileTabs({ tabs, onActivate, onClose }) {
-  if (!tabs.length) return html`<span class="file-tabs-empty">No file open</span>`;
+  if (!tabs.length) return html`<span class="file-tabs-empty">未打开文件</span>`;
   return tabs.map((t) => html`<div key=${t.key} class=${'file-tab' + (t.active ? ' is-active' : '')} role="tab" aria-selected=${String(t.active)}
       data-key=${t.key} title=${t.key} onClick=${() => onActivate(t.key)} onAuxClick=${(e) => { if (e.button === 1) onClose(t.key); }}>
     <span class="tab-label">${t.dir ? html`<span class="tab-dir">${t.dir}</span>` : null}${t.name}</span>

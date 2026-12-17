@@ -5,7 +5,7 @@
 import { html } from './html.js';
 import { showVal } from './lib/fields.js';
 import { Icon } from './icons.js';
-import { Message, SpeakerName, runTools } from './blocks.js';
+import { Message, RunProgress, stateText, SpeakerName, runTools } from './blocks.js';
 import { fmtClock, plural } from './lib/index.js';
 import { FileLinks } from './file-link.js';
 import { CardAttachments, MessageSource, InputForm, OutputForm } from './item-io.js';
@@ -48,7 +48,7 @@ export function ReplyBar({ th, onOpen, expanded }) {
     ${th.blocked ? html`<span class="msg-reply-state">${th.blocked} is <em>blocked</em></span>` : null}
     ${th.label ? html`<span class="msg-reply-count">${th.label}</span>` : null}
     ${th.lastTs && th.label ? html`<span class="msg-reply-time">${fmtClock(th.lastTs)}</span>` : null}
-    ${th.note ? html`<span class=${cx('msg-reply-note', th.label && th.busy && th.note === th.busy + ' working…' && 'is-live')}>${th.note}</span>` : null}
+    ${th.note ? html`<span class=${cx('msg-reply-note', th.label && th.busy && th.note === th.busy + ' 运行中' && 'is-live')}>${th.note}</span>` : null}
     <span class="msg-reply-chev" aria-hidden="true">›</span>
   </button>`;
 }
@@ -88,8 +88,8 @@ export function StoryBlock({ model: m, ctx, inline = false }) {
   // on the main thread a running step with nothing said yet gets the same block as a thread with messages
   // A turn opens the same thread at a specific record. Its item-wide reply count is out of scope.
   const turnCard = !!m.thread?.replyTo;
-  const solo = !!(!m.steps?.length && ctx.selectItem && m.running && !m.runningText && !(m.thread && (m.thread.label || m.thread.note)));
-  const th = solo && !turnCard ? { key: m.key, label: '', lastTs: 0, busy: speaker.name, note: speaker.name + ' working',
+  const solo = !!(!m.progress && !m.steps?.length && ctx.selectItem && m.running && !m.runningText && !(m.thread && (m.thread.label || m.thread.note)));
+  const th = solo && !turnCard ? { key: m.key, label: '', lastTs: 0, busy: speaker.name, note: speaker.name + ' 运行中',
     people: [{ name: speaker.name, hue: speaker.hue, person: false }] } : m.thread;
   // a running item says so once, in its `working` chip (models.js tag): no dots badge beside it; an open question already shows `asks you`
   const badge = m.mark && m.st !== 'done' && !m.running && !(m.ask && m.st === 'you') ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
@@ -100,15 +100,16 @@ export function StoryBlock({ model: m, ctx, inline = false }) {
     files=${m.files} diff=${diff} ctx=${ctx} />`;
   const hasQa = !!(m.answers && m.answers.length) || !!m.declined || !!m.dropped;
   const usePreview = !m.card && (m.bodyHtml || hasQa || m.processing || m.running || (m.bodyFields && m.bodyFields.length));
-  const report = m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null;
+  const report = !m.progress?.summary && m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null;
   const body = usePreview ? html`<div class="msg-thread-preview">
-      ${m.dropped ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Dropped</b>${m.dropped.reason ? html`<span class="msg-qa-k">: ${m.dropped.reason}</span>` : null}</span></div>`
-        : m.declined ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-declined="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">Declined</b></span></div>`
+      ${m.dropped ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">已放弃</b>${m.dropped.reason ? html`<span class="msg-qa-k">: ${m.dropped.reason}</span>` : null}</span></div>`
+        : m.declined ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-declined="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">已拒绝</b></span></div>`
         : hasQa ? html`<${OutputForm} mode=${inline ? 'full' : 'compact'} answers rows=${m.answers} ctx=${ctx} />` : null}
-      ${m.foldPlan && report ? html`<details class="plan-details"><summary>Plan details</summary>${report}</details>` : report}
+      ${m.foldPlan && report ? html`<details class="plan-details"><summary>查看计划</summary>${report}</details>` : report}
+      ${m.progress ? html`<${RunProgress} ...${m.progress} />` : null}
       <${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />
       ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}
-      ${m.running && !m.steps?.length && !solo && !(inBar && th.busy) ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || 'working…'}</span></div>` : null}
+      ${m.running && !m.progress && !m.steps?.length && !solo && !(inBar && th.busy) ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || '运行中…'}</span></div>` : null}
     </div>`
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
   const threadKey = th?.key || m.key;
@@ -149,8 +150,9 @@ export function StoryBlock({ model: m, ctx, inline = false }) {
     body: html`${source}<${InputForm} io=${m.io} ctx=${ctx} density="compact" />
       ${m.steps?.length ? html`<div class="flow-steps">${m.steps.map(step => html`
         <button type="button" key=${step.key} data-step=${step.key} title=${step.title} onClick=${() => ctx.openItem(step.key)}>
-          <strong>${step.key}</strong><span>${step.title}</span><small class=${'st-' + step.state}>${step.state}</small>
-        </button>`)}</div>` : null}${body}`, attach, tools,
+          <strong>${step.key}</strong><span>${step.title}</span><small class=${'st-' + step.state}>${stateText(step.state)}</small>
+        </button>
+        ${step.progress ? html`<${RunProgress} ...${step.progress} />` : null}`)}</div>` : null}${body}`, attach, tools,
     children: html`${m.questions?.map(q => html`<div class="planner-question" key=${q.key}>
       <${StoryBlock} model=${q} ctx=${ctx} inline />
     </div>`)}
@@ -168,7 +170,7 @@ export function AgentCard({ model: m, ctx }) {
     ${anchors(m.anchors)}
     <header class="ac-head"><b class="ac-role">${m.role}</b>
       ${m.model ? html`<span class="ac-model">${m.model}</span>` : null}
-      ${m.working ? html`<${Icon} name="dots" /><span class="ac-model">working</span>` : null}
+      ${m.working ? html`<${Icon} name="dots" /><span class="ac-model">运行中</span>` : null}
       ${m.bad ? html`<span class="ac-bad">${m.bad}</span>` : null}
       <span class="ac-meta">${m.meta}</span></header>
     ${m.outHtml ? html`<div class="ac-out msg-text is-full" dangerouslySetInnerHTML=${raw(m.outHtml)}></div>` : null}
