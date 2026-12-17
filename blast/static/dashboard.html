@@ -427,12 +427,20 @@
     .msg-head > .msg-context { flex: 0 1 auto; color: var(--text-sub); font-weight: 500; }
     .msg.is-compact .msg-context { max-width: 28ch; }
     .flow-steps { display: grid; margin: 4px 0; }
-    .flow-steps button { display: flex; align-items: baseline; gap: 10px; padding: 5px 0; text-align: left; min-width: 0; font-size: var(--fs-meta); }
+    .stream .msg-main > .flow-steps + .msg-context { margin-top: 16px; }
+    .flow-steps button { display: flex; align-items: center; gap: 8px; padding: 5px 0; text-align: left; min-width: 0; font-size: var(--fs-meta); }
+    .flow-steps button::before { content: ""; flex: none; width: 15px; text-align: center; font-size: 11px; font-weight: 600; }
+    .flow-steps button:has(> .st-done)::before { content: "✓" / ""; color: var(--diff-add-fg); opacity: .7; }
+    .flow-steps button:has(> .st-running)::before { content: "●" / ""; color: var(--accent-blue); font-size: 8px; }
+    .flow-steps button:has(> .st-blocked)::before { content: "!" / ""; color: var(--accent-amber); }
+    .flow-steps button:has(> .st-failed)::before { content: "×" / ""; color: var(--diff-del-fg); }
+    /* Keep the completion state in the button's accessible name. */
+    .flow-steps .st-done { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .flow-steps button:hover strong, .flow-steps .st-running { color: var(--accent-blue); }
     .flow-steps strong { display: none; max-width: 42%; }
     .flow-steps button:hover strong { display: inline; }
     .flow-steps :is(strong, span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .flow-steps span { flex: 1; color: var(--text-sub); }
+    .flow-steps span { flex: 1; min-width: 0; color: var(--text-body); }
     .flow-steps small { color: var(--text-faint); font-size: inherit; }
     .flow-steps .st-blocked { color: var(--accent-amber); }
     .msg-step { flex-shrink: 0; font-size: var(--fs-meta); color: var(--text-faint); white-space: nowrap; }
@@ -570,16 +578,14 @@
       color: color-mix(in srgb, var(--c, var(--text-faint)) 40%, var(--text-faint)); }
     .msg-outcomes .msg-field-line { font-size: var(--fs-meta); color: var(--text-sub); }
     .msg-outcomes .msg-field-name { color: var(--text-faint); }
-    .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 16px; margin-top: 6px; min-width: 0; }
+    .msg-attach, .sr-foot { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
+    .sr-foot { gap: 3px 16px; margin-top: 6px; }
     .msg-attach > .msg-outcomes { margin-top: 0; }
     .msg-files, .sr-files { display: contents; }
     .sr-stat { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: 6px;
       background: var(--bg-surface); font-size: var(--fs-small); line-height: 18px; color: var(--text-sub); }
-    .msg-attach .file-link { max-width: 100%; font-size: var(--fs-meta); line-height: 18px; color: var(--text-faint); }
-    .msg-attach .file-link svg { width: 12px; height: 12px; }
     .msg-attach button.file-link, .msg-diff, .sr-stat { cursor: pointer; }
-    .msg-attach button.file-link:hover { color: var(--text-main); text-decoration: underline; text-underline-offset: 3px; }
-    .msg-diff:hover, .sr-stat:hover { color: var(--text-main); border-color: var(--text-faint); text-decoration: none; }
+    .sr-stat:hover { color: var(--text-main); border-color: var(--text-faint); text-decoration: none; }
     .msg-diff:focus-visible, .sr-stat:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 1px; }
     .msg-diff, .sr-stat { font-variant-numeric: tabular-nums; }
     .sr-stat { flex-wrap: wrap; gap: 2px 8px; text-align: left; }
@@ -1981,21 +1987,20 @@
     .ib-kind.is-blocked, .link-chip.is-held { color: var(--accent-amber); }
     .bl-start { border: 0; background: color-mix(in srgb, var(--text-faint) 10%, transparent); }
     /* Card attachments share a wrapping row below the prompt and thread controls. */
-    .msg-attach { gap: 6px; margin-top: 12px; }
+    .msg-attach { gap: 6px; margin-top: 8px; }
     .msg-attach:empty { display: none; }
     .msg-attach :is(.ref-chips, .msg-outcomes, .msg-tags, .msg-chip.is-pr), .msg-attach > :is([data-input], [data-field]) { display: contents; }
     .msg-diff, .msg-attach :is(.ref-chip, .msg-files > .file-link, .msg-field-line) {
-      display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 3px 9px;
-      border: 0; border-radius: 999px; background: color-mix(in srgb, var(--text-faint) 11%, transparent);
-      color: var(--text-sub); font-size: 12px; line-height: 18px; font-weight: 500; margin: 0;
+      display: inline-flex; align-items: center; gap: 5px; box-sizing: border-box; min-width: 0; max-width: 100%; min-height: 26px; padding: 0 9px;
+      border: 1px solid color-mix(in srgb, var(--text-main) 9%, transparent); border-radius: 7px; background: transparent;
+      color: var(--text-sub); font-size: var(--fs-meta); line-height: 1; font-weight: 400; margin: 0;
     }
-    .msg-attach .ref-chip { flex-wrap: nowrap; }
-    .msg-attach .ref-chip code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .msg-attach .ref-chip .file-link { color: inherit; font-size: inherit; }
-    .msg-attach .ref-chip svg { flex: none; width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; }
-    .msg-diff:hover, .msg-attach :is(a.ref-chip, button.ref-chip, .ref-chip:has(button), .msg-files > button):hover {
-      background: color-mix(in srgb, var(--text-faint) 20%, transparent); color: var(--text-main); text-decoration: none; cursor: pointer;
-    }
+    .msg-attach .ref-chip { flex-wrap: nowrap; white-space: nowrap; }
+    .msg-attach .ref-chip code { background: transparent; padding: 0; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
+    .msg-attach .ref-chip :is(.ref-rel, .ref-type) { flex: none; max-width: 8em; text-transform: none; letter-spacing: 0; font: inherit; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; }
+    .msg-attach .ref-chip .file-link { gap: 5px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; }
+    .msg-attach svg { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+    .msg-diff:hover, .msg-attach :is(.ref-chip, .msg-files > .file-link):hover { background: var(--bg-canvas); text-decoration: none; }
     .msg-attach :is(button, a):focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
     .msg-blocked, .msg-text.msg-blocked { border: 0; padding-left: 0; }
     .msg-blocked > b { font-weight: 500; font-size: 12px; }
