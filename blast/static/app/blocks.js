@@ -147,7 +147,8 @@ export function Message({ model: m, ctx }) {
   return html`<article class=${cls} data-eid=${m.eid || null} onClick=${onRow} onDblClick=${onRowDbl} ref=${root} style=${'--hue: ' + (sp.person ? 'var(--person)' : sp.hue) + (m.style ? '; ' + m.style : '')} ...${attrs}>
     ${(m.anchors || []).map((id, i) => html`<a key=${i} class="ac-anchor" id=${'entry-' + id}></a>`)}
     ${m.tools && m.tools.length ? html`<div class="msg-tools" role="toolbar" aria-label="Message actions">
-      ${m.tools.map((x, i) => html`<button key=${i} type="button" data-act=${x.act || null} title=${x.title || x.label} aria-label=${x.title || x.label}
+      ${m.tools.map((x, i) => html`<button key=${i} type="button" class=${x.cls || null} aria-pressed=${x.pressed == null ? null : String(x.pressed)}
+        data-act=${x.act || null} title=${x.title || x.label} aria-label=${x.title || x.label}
         onClick=${x.onClick}><${Icon} name=${x.icon} />${x.label ? html`<span>${x.label}</span>` : null}</button>`)}
     </div>` : null}
     <div class="msg-gutter">${m.cont ? (timeEl ? html`<span class="msg-time is-hover" title=${m.timeTitle || null}>${m.time}</span>` : null) : html`<${SpeakerMark} speaker=${sp} />`}</div>

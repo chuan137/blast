@@ -109,16 +109,16 @@ function Proposal({ p, id, ctx, topic }) {
     <span class="bd-proposal-l">${dispatch ? p.label : p.title}</span></div>`;
 }
 
-export function BuddyTurn({ model, ctx }) {
+export function BuddyTurn({ model, ctx, tools, answerId }) {
   const t = model.turn;
   const topic = { conversation_id: t.conversation_id || t.id, anchor_item: t.anchor_item };
   const proposals = (t.proposals || []).filter(p => PROPOSALS[p.type] && (!model.closed || p.type === 'task'));
   const message = {
-    speaker: BUDDY, eid: 'buddy:' + model.key, cls: 'is-buddy is-activity',
+    speaker: BUDDY, tools, eid: 'buddy:' + model.key, cls: 'is-buddy is-activity',
     time: t.ts ? fmtClock(t.ts) : '', timeTitle: t.ts ? fmtFull(t.ts) : '',
     leadHtml: t.pending ? undefined : renderRich(String(t.answer || '')),
     body: t.pending && html`<span class="msg-muted" role="status">思考中…</span>`,
-    attrs: { 'data-turn-kind': 'chat' },
+    attrs: { 'data-turn-kind': 'chat', 'data-answer': answerId || null },
     attach: proposals.map((p, i) => html`<${Proposal} key=${i} p=${p} topic=${topic} id=${'buddy-done:' + model.key + ':' + i} ctx=${ctx} />`),
   };
   return html`<${Message} ctx=${ctx} model=${message} />`;

@@ -44,10 +44,10 @@ const renderTopics = (item = null) => {
 renderTopics();
 assert.equal(c.querySelectorAll('[data-topic=r1]').length, 5);
 assert.equal(c.querySelector('.discussion-topic, .msg-replies, .topic-input'), null);
-assert.equal(c.querySelector('[data-eid="activity:r1"] .msg-name').textContent, 'You');
+assert.equal(c.querySelector('[data-eid="activity:r1"] .msg-name').textContent, '你');
 const request = c.querySelector('[data-eid="activity:r3"]');
 assert.equal(request.querySelector('.msg-name').textContent, 'Alex');
-assert.equal(request.querySelector('.msg-via').textContent, 'via Buddy');
+assert.equal(request.querySelector('.msg-via').textContent, '经 Buddy');
 assert.deepEqual([...c.querySelectorAll('.is-activity, [data-eid=middle]')].map(e => e.dataset.eid),
   ['activity:r1', 'decision:r1', 'request:buddy:b1', 'buddy:b1', 'middle', 'activity:r3', 'decision:r3']);
 assert.ok(c.querySelector('#entry-r2'));
@@ -148,8 +148,8 @@ ui.buddy.buddy.pending = [{ id: 'pending-1', ts: 6, pending: true, conversation_
 blocks.push(...ui.buddy.buddyBlocks(flow.id));
 ui.renderStream(c, { taskId: flow.id, task: flow, ctx, blocks });
 assert.deepEqual(timeline.map(row => row.ts), [1, 2.5, 3, 4.5, 5]);
-assert.equal(c.querySelector('[data-eid="activity:q1"] .msg-name').textContent, 'planner');
-assert.equal(c.querySelector('[data-eid="activity:q2"] .msg-name').textContent, 'You');
+assert.equal(c.querySelector('[data-eid="activity:q1"] .msg-name').textContent, '规划');
+assert.equal(c.querySelector('[data-eid="activity:q2"] .msg-name').textContent, '你');
 assert.equal(c.querySelector('.planner-answers').open, false);
 assert.equal(c.querySelectorAll('#entry-q1').length, 1);
 const waiting = c.querySelector('.stream').lastElementChild;
@@ -213,7 +213,7 @@ const bmCheck = async (name, fn) => {
 const tick = () => new Promise(resolve => setTimeout(resolve, 20));
 const box = () => { const d = document.createElement('div'); document.body.append(d); return d; };
 const turnsIn = el => [...new Set([...el.querySelectorAll('[data-turn]')].map(e => e.dataset.turn))];
-const bookmarkBtn = (el, turn) => el.querySelector(`[data-turn="${turn}"] [data-act="bookmark"]`);
+const bookmarkBtn = (el, turn) => el.querySelector(`[data-turn="${turn}"] .msg-tools > [data-act="bookmark"]`);
 const bmCalls = [];
 const bmOpenCalls = [];
 const realFetch = globalThis.fetch;
@@ -264,7 +264,7 @@ await bmCheck('1 every topic has one bookmark button, unbookmarked by default', 
 
 await bmCheck('save just the last Buddy answer without its question', async () => {
   const v = box(); bmDraw(v, { bookmarks: [] });
-  const button = v.querySelector('[data-answer="answer:b2"] [data-act="bookmark-answer"]');
+  const button = v.querySelector('[data-answer="answer:b2"] .msg-tools > [data-act="bookmark-answer"]');
   button.click(); await tick();
   assert.equal(bmCalls.at(-1).body.turn_id, 'answer:b2');
   assert.equal(bookmarkBtn(v, 'buddy:b2').getAttribute('aria-pressed'), 'false');

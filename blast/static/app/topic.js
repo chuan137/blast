@@ -5,10 +5,10 @@ import { speakerModel, renderLead, fmtClock } from './lib/index.js';
 import { CardAttachments, OutputForm } from './item-io.js';
 import { StoryBlock, DiffPill } from './story.js';
 import { BuddyTurn } from './buddy-workspace.js';
-import { BookmarkTools, turnIdOf, answerIdOf } from './bookmarks.js';
+import { bookmarkTools, turnIdOf, answerIdOf } from './bookmarks.js';
 import { expand } from './store.js';
 
-function Request({ model: m, ctx }) {
+function Request({ model: m, ctx, tools }) {
   const source = m.source || {};
   const author = m.turn || source.author === 'You' ? 'human' : source.author || 'agent';
   const prompt = (m.turn?.question || m.prompt || '').trim();
@@ -17,7 +17,7 @@ function Request({ model: m, ctx }) {
   const [expanded, setExpanded] = useState(false);
   if (!prompt) return null;
   const model = {
-    speaker: speakerModel({ author, via: source.via }), cls: 'is-activity',
+    tools, speaker: speakerModel({ author, via: source.via }), cls: 'is-activity',
     time: m.turn ? fmtClock(m.turn.ts) : m.meta,
     eid: m.turn ? 'request:buddy:' + m.key : m.eid, anchors: m.anchors,
     title: expanded ? null : { text: preview },
@@ -28,7 +28,7 @@ function Request({ model: m, ctx }) {
   return html`<${Message} model=${model} ctx=${ctx} />`;
 }
 
-function Activity({ model: m, ctx }) {
+function Activity({ model: m, ctx, tools }) {
   const decision = m.activity === 'decision';
   const title = decision ? (m.hasDecision ? m.title : m.running ? '运行中' : m.tag || m.stateTip) : m.note;
   const details = m.details || m.bodyHtml;
@@ -37,7 +37,7 @@ function Activity({ model: m, ctx }) {
     cls: 'is-activity', kind: m.eventLabel ? { label: m.eventLabel } : null,
     title: title ? { text: title, html: m.titleHtml || null } : null,
     stats: m.stats, isNew: m.isNew,
-    tools: m.acts && runTools({ promptRef: m.acts.prompt, sessionCmd: m.acts.session }, ctx),
+    tools: runTools({ promptRef: m.acts?.prompt, sessionCmd: m.acts?.session, extra: tools }, ctx),
     body: html`${m.progress ? html`<${RunProgress} ...${m.progress} />` : null}${m.question ? html`<div class="planner-question"><${StoryBlock} model=${m.question} ctx=${ctx} inline /></div>` : null}
       ${details ? html`<details class="plan-details"><summary>详情</summary>
         <div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: details }}></div></details>` : null}
@@ -59,14 +59,13 @@ export function Topic({ model: { block, topic }, ctx, about, marks, context }) {
   const saved = !!answer && marks.has(answer);
   const answerOnly = context && saved && !marked;
   const open = t => ctx.openItem && ctx.openItem(topic.anchorItem || (isBuddy ? '' : m.key), { turn: t, anchor: topic.anchorItem || '' });
+  const tools = !answerOnly && turn && marks.lead.has(block.key)
+    ? bookmarkTools({ turn, marked, onMark: marks.set, context, onContext: open }) : null;
+  const answerTools = answer ? bookmarkTools({ turn: answer, marked: saved, onMark: marks.set, context: context && saved, onContext: open }) : null;
   return html`<div class=${'activity-entry' + (marked ? ' is-bookmarked' : '')} data-topic=${topic.id} data-about=${about} data-turn=${turn || null}>
-    ${!answerOnly && turn && marks.lead.has(block.key) ? html`<${BookmarkTools} turn=${turn} marked=${marked} onMark=${marks.set} context=${context} onContext=${open} />` : null}
-    ${!answerOnly && (isBuddy || m.activity === 'request') ? html`<${Request} model=${m} ctx=${ctx} />` : null}
-    ${isBuddy ? html`<div class="buddy-answer" data-answer=${answer || null}>
-      ${answer ? html`<${BookmarkTools} turn=${answer} marked=${saved} onMark=${marks.set} context=${context && saved} onContext=${open} />` : null}
-      <${BuddyTurn} model=${m} ctx=${ctx} />
-    </div>`
-      : m.activity !== 'request' ? html`<${Activity} model=${m} ctx=${ctx} />` : null}
+    ${!answerOnly && (isBuddy || m.activity === 'request') ? html`<${Request} tools=${tools} model=${m} ctx=${ctx} />` : null}
+    ${isBuddy ? html`<${BuddyTurn} answerId=${answer} tools=${answerTools} model=${m} ctx=${ctx} />`
+      : m.activity !== 'request' ? html`<${Activity} tools=${tools} model=${m} ctx=${ctx} />` : null}
   </div>`;
 }
 

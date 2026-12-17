@@ -272,6 +272,7 @@
     .section-label .count { margin-left: 4px; }
     .nav-item { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: 8px; font-size: 13px;
       color: var(--text-sub); cursor: pointer; transition: background-color .15s, color .15s; }
+    #left-sidebar > .nav-item { margin: 0 10px 6px; flex-shrink: 0; }
     .nav-item:hover { background: var(--bg-elevated); color: var(--text-main); }
     .nav-item.is-active { background: var(--bg-elevated); color: var(--text-main); }
     .nav-item .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -937,28 +938,21 @@
     .bookmark-filter svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     .bookmark-filter:hover { background: var(--bg-elevated); color: var(--text-main); }
     .bookmark-filter[aria-pressed="true"] { background: var(--bg-elevated); color: var(--accent-amber); }
-    /* Bookmarks on a conversation: hover or focus shows the switch, a marked turn keeps it, a phone can always tap it */
-    .activity-entry, .buddy-answer { position: relative; }
-    .buddy-answer > .topic-tools { opacity: 1; }
-    .activity-entry .topic-tools { top: 14px; right: 12px; }
-    .topic-tools + .msg > .msg-main > .msg-head { padding-right: 32px; }
-    .topic-tools:has([data-act="bookmark-context"]) + .msg > .msg-main > .msg-head { padding-right: 68px; }
-    body.is-phone .activity-entry .topic-tools { top: 8px; right: 8px; }
-    .saved-entry { padding: 20px 0; border-bottom: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
-    .saved-entry header { display: flex; gap: 12px; color: var(--text-sub); font-size: var(--fs-meta); margin-bottom: 10px; }
-    .saved-entry header span { flex: 1; }
+    .bookmark-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .saved-entry { padding: clamp(12px, 2vw, 20px); border: 1px solid var(--border-subtle); border-radius: 12px;
+      background: var(--bg-surface); overflow-wrap: anywhere; }
+    .saved-entry header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--text-sub); font-size: var(--fs-meta); margin-bottom: 12px; }
+    .saved-entry header span { flex: 1 1 160px; }
     .saved-entry header button:hover { color: var(--text-main); text-decoration: underline; }
-    .topic-tools { position: absolute; top: 4px; right: 8px; z-index: 2; display: flex; gap: 2px; opacity: 0; }
-    .activity-entry:hover > .topic-tools, .topic-tools:focus-within, .activity-entry.is-bookmarked > .topic-tools { opacity: 1; }
-    .topic-tools button { display: inline-flex; align-items: center; justify-content: center; height: 24px; min-width: 24px; border-radius: 6px; color: var(--text-faint); }
-    .topic-tools button:hover { background: var(--bg-elevated); color: var(--text-main); }
-    .topic-tools button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-    .topic-tools .is-bookmarked { color: var(--accent-amber); }
-    .topic-tools .is-bookmarked svg { fill: currentColor; }
+    .saved-entry > strong { display: block; margin-bottom: 8px; white-space: pre-wrap; }
+    /* Keep bookmark actions reachable by Tab while the hover bar is hidden. */
+    .msg > .msg-tools:has([data-act^="bookmark"]) { display: flex; }
+    body:not(.is-phone) .msg:not(:hover) > .msg-tools:has([data-act^="bookmark"]):not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
+    .msg-tools .is-bookmarked { color: var(--accent-amber); }
+    .msg-tools .is-bookmarked svg { fill: currentColor; }
     .topic-history-marks { color: var(--accent-amber) !important; }
     .stream-empty { padding: 32px 12px; color: var(--text-faint); text-align: center; }
-    body.is-phone .topic-tools { opacity: 1; }
-    body.is-phone .topic-tools button { height: 32px; min-width: 32px; }
+
     .task-tags { display: flex; gap: 8px; flex-shrink: 0; max-width: 35%; margin-left: 4px; overflow: hidden; }
     .task-tags:empty { display: none; }
     @container centerbar (max-width: 560px) { #task-tags { display: none; } }
@@ -2008,6 +2002,7 @@
     .stream button.msg-replies .msg-reply-chev { flex: none; width: 6px; height: 6px; margin: 0 2px 0 auto; opacity: 1; font-size: 0;
       border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; transform: rotate(45deg); }
     .stream .msg:is(:hover, :focus-within) button.msg-replies .msg-reply-chev { transform: translateX(2px) rotate(45deg); }
+    body.is-phone .msg > .msg-tools:has([data-act^="bookmark"]) { display: flex; }
     body.is-phone .msg > .msg-tools,
     body.is-phone .msg .msg-reply-chev { display: none; }
     .msg-reply-av.is-busy { position: relative; z-index: 1; }

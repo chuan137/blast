@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { renderRich } from './lib/text.js';
 import { html } from './html.js';
-import { Icon } from './icons.js';
 
 // The turn id of a Topic block, or '' when it has none yet (a pending question)
 export function turnIdOf(block) {
@@ -32,16 +31,15 @@ export function postBookmark(ctx, taskId, turn, on) {
 }
 
 // The tools on one Topic: the bookmark switch, and in the bookmark view a way back to the context
-export function BookmarkTools({ turn, marked, onMark, context, onContext }) {
+export function bookmarkTools({ turn, marked, onMark, context, onContext }) {
   if (!turn) return null;
   const answer = turn.startsWith('answer:');
   const label = marked ? '取消收藏' : answer ? '收藏这条回答' : '收藏这一轮';
-  return html`<div class="topic-tools">
-    ${context ? html`<button type="button" data-act="bookmark-context" title="查看上下文" aria-label="查看上下文"
-      onClick=${() => onContext(turn)}><${Icon} name="branch" /></button>` : null}
-    <button type="button" class=${'topic-bookmark' + (marked ? ' is-bookmarked' : '')} data-act=${answer ? 'bookmark-answer' : 'bookmark'} aria-pressed=${marked ? 'true' : 'false'}
-      title=${label} aria-label=${label} onClick=${() => onMark(turn, !marked)}><${Icon} name="bookmark" /></button>
-  </div>`;
+  const tools = [];
+  if (context) tools.push({ icon: 'branch', act: 'bookmark-context', title: '查看上下文', onClick: () => onContext(turn) });
+  tools.push({ icon: 'bookmark', act: answer ? 'bookmark-answer' : 'bookmark', title: label,
+    cls: marked ? 'is-bookmarked' : null, pressed: marked, onClick: () => onMark(turn, !marked) });
+  return tools;
 }
 
 // One turn can draw as several blocks (the request, then the decision). Only the first carries the tools.
@@ -91,7 +89,7 @@ export function BookmarkPage({ project, tasks, topicsFor, open, removed }) {
   return html`<section class="bookmark-page">
     ${error && html`<p role="alert">收藏同步失败，请重试。</p>`}
     ${!rows && !error && html`<p class="stream-empty">正在加载收藏…</p>`}
-    ${rows?.length === 0 && html`<p class="stream-empty">这个项目还没有收藏。点击 Buddy 回答旁的书签即可收藏。</p>`}
+    ${rows?.length === 0 && html`<p class="stream-empty">这个项目还没有收藏。点击消息操作栏中的书签即可收藏。</p>`}
     ${rows?.map(row => html`<article key=${row.task + '/' + row.turn} class="saved-entry">
       <header><span>${row.title} · ${row.turn.startsWith('planner:') ? 'Planner' : row.question ? 'Buddy 对话' : 'Buddy 回答'}</span>
         <button type="button" onClick=${() => open(row)}>查看上下文</button>
