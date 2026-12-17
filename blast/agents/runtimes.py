@@ -66,7 +66,7 @@ def scoped_server(ctx: "RunContext", policy: "SandboxPolicy") -> Dict[str, Any]:
 def refuse_project_read_denials(cwd: Path) -> None:
     """The scoped tools do not apply the project's own ``Read`` deny rules, so a restricted run
     in a project that has any refuses to start rather than read what the project forbids."""
-    for name in ("settings.json", "settings.local.json"):
+    for name in ("settings.json",):  # the only source `--setting-sources project` loads
         try:
             data = json.loads((Path(cwd) / ".claude" / name).read_text())
             deny = data.get("permissions", {}).get("deny", []) if isinstance(data, dict) else []
