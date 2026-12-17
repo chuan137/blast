@@ -26,12 +26,6 @@
   font-weight: 500;
 }
 :is(.stream, .th-view) .msg.is-activity > .msg-main > .msg-head > .msg-time { font-size: 11px; }
-:is(.stream, .th-view) :is(.activity-entry, .th-convo) > .msg.is-activity > .msg-main > .msg-title {
-  color: var(--text-body);
-  font-size: 14px;
-  font-weight: 400;
-  margin-bottom: 0;
-}
 :is(.activity-entry, .th-convo) > .is-activity > .msg-gutter::before {
   content: '';
   position: absolute;
@@ -40,6 +34,23 @@
   width: 1px;
   background: var(--border-subtle);
 }
+/* Requests, Planner updates and Buddy replies share the same reading size. */
+.msg.is-activity > .msg-main > .msg-title,
+.msg.is-activity > .msg-main > .msg-text,
+.msg.is-activity > .msg-main > .plan-details > .msg-text {
+  font-size: 13px;
+  color: var(--text-sub);
+  font-weight: 400;
+  line-height: 1.62;
+  margin-bottom: 0;
+}
+.msg.is-activity > .msg-main > :is(.msg-text, .plan-details) .rich,
+.msg.is-activity > .msg-main > :is(.msg-text, .plan-details) .rich li {
+  font-size: inherit;
+  color: inherit;
+}
+.msg.is-activity > .msg-main > :is(.msg-text, .plan-details) .rich > p:first-child { color: inherit; font-weight: 400; }
+.msg.is-activity > .msg-main > :is(.msg-text, .plan-details, .msg-title) strong { color: var(--text-body); font-weight: 500; }
 .activity-entry > .is-activity.is-buddy:not(.is-open) > .msg-main > .msg-text { max-height: 4.86em; }
 .activity-entry > .is-activity .planner-question:has(.planner-answers) {
   border: 0;

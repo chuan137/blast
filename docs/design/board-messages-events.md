@@ -157,15 +157,15 @@ restriction), `cli` (the blast CLI's check) or `none`.
 | --- | --- | --- | --- | --- | --- |
 | `workspace_read` | os: repository, git directories, runtime paths | none | none | none | none |
 | `workspace_write` (false) | os | tool: `read-only` sandbox | tool: repository outside the writable roots | tool without a shell, else none | tool without a shell, else none |
-| `general_shell` (false) | os: executable allowlist | tool: `shell_tool`, `unified_exec`, sub-agents off | (true) | tool: no Bash | tool: no `bash` |
+| `general_shell` | os: executable allowlist; a shell (true) only with the `shell` process class, no workspace or git write | tool: `shell_tool`, `unified_exec`, sub-agents off | (true) | tool: no Bash | tool: no `bash` |
 | `scratch_write` | os: SRT scratch only | (false) tool: `read-only` sandbox | none | none | none |
 | `git_metadata_write` (false) | os | tool | none | tool without a shell, else none | tool without a shell, else none |
 | `blast_home` | os: no access | tool: no writable root | none: the home is a writable root | none | none |
 | `board_ops` | gateway | cli, through the MCP tool list | cli | cli, through the MCP tool list or the Bash allow list | cli, through the MCP tool list or `--allow-tool` |
-| `memory_ops` | gateway: none served | cli | cli | cli | cli |
+| `memory_ops` | gateway: none served (narrowed to none) | cli | cli | cli | cli |
 | `external_refs` | gateway | cli | cli | cli | cli |
 | `code_tool` | os (false) | tool (false), none (true) | tool or none | tool without a shell, else none | tool without a shell, else none |
-| `process_exec` | os | none | none | none | none |
+| `process_exec` | os: launcher classes, plus `shell`, `coreutils`, `git` as real paths for a shell; never `any`, curl, nc, ssh, open, osascript, launchctl, sudo, security | none | none | none | none |
 | `network` | os, through two gateways | none | none | none | none |
 | `credentials` | gateway: run bearer | none | none | none | none |
 | `keychain` | os | none | none | none | none |
@@ -186,6 +186,26 @@ these settings (`srt_settings` in [isolation.py](../../blast/agents/isolation.py
 | `keychain` | Seatbelt `mach-lookup` denial of the security services |
 
 Limits that remain outside SRT:
+
+- An Explorer reaches `codex-srt` only through a project override
+  (`.blast/roles/explorer/role.yaml` with `models` naming `codex-srt:<model>`). The built-in
+  Explorer and the global defaults are unchanged. Under SRT it has a shell bounded by the
+  executable allowlist, no write to the repository or git directories, and the board only
+  through the gateway verbs (`context`, `diff`, `refs`, `ref`, `report`); `ask`, `yield`,
+  `show`, `ls` and memory are not available (`board_ops` narrowed, `memory_ops` none).
+  Sub-agents are off under SRT.
+- Remaining limits of that Explorer:
+  - Repository files, ignored ones included, can be read and sent out through the model
+    gateway. Report text is not checked.
+  - `osascript` runs and `launchservicesd` is reachable by mach lookup; only the allowlist
+    keeps them from being used. `open` and application control fail without a policy denial.
+  - Each allowed binary keeps all its features. Signals to other processes of the same user,
+    sub-agent inheritance of the sandbox, and `workspace_write` with a shell are not verified.
+    `git config --global` in scratch is not determined.
+  - Forks and resources (CPU, memory, processes) have no quota.
+  - The model name must be explicit (`codex-srt:<model>`); bare `codex-srt` is rejected.
+  - Comment turns and warm start are not available under isolation.
+  - The real `gpt-6.2-sol` catalog is not covered by the automated tests.
 
 - The read tools of a run with a shell are not confined to the repository by Blast. The path
   checks apply to the scoped tools only. A restricted Claude run refuses to start when the project's
@@ -230,7 +250,7 @@ version is ignored.
 
 | Model | Run |
 | --- | --- |
-| `codex-srt:<model>` | isolated by SRT (Reviewer items only) |
+| `codex-srt:<model>` | isolated by SRT (Reviewer items; the Explorer only where a project's `.blast/roles/explorer/role.yaml` declares it) |
 | anything else | trusted: not isolated; see the mapping above |
 
 Trusted refers to the recorded `blast_home` mode. A trusted Codex run without a

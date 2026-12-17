@@ -98,6 +98,8 @@ form:
         halt_on: [fail]
 ```
 
+Outside the Reviewer, a `codex-srt:<model>` is kept only when a project role file (for example `.blast/roles/explorer/role.yaml`, or a flat `.md` or `.yaml`) sets `models` explicitly on a role that already exists. User-level or derived fleet layers drop it (`parse_role_markdown` with `project_override` in `blast/core/fleet.py`).
+
 A role can append a multiline `extra_instructions` string to its resolved prompt. Omit `prompt.path` on an overlay to extend the inherited prompt. An explicit prompt body replaces the inherited text before the local instructions are appended. Task snapshots pin the resulting prompt.
 
 There is one active source definition per fleet and role. Older source revisions remain in Git history; parallel version directories are not required. A task pins the fully resolved fleet and referenced prompt contents when it first starts. Later runs on that task use the pinned snapshot; new tasks use the current project configuration. A task without a snapshot (including a pre-existing task) is pinned on its first agent run.

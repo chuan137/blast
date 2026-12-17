@@ -1935,11 +1935,11 @@
        2. the footer: prompt row and replies bar, 6px apart, about 16px below the message. */
     .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-name { font-size: 14px; font-weight: 500; color: var(--text-sub); }
     .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) > .msg-main > .msg-head { min-height: 0; padding-top: 2px; margin-bottom: 4px; line-height: 20px; }
-    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) :is(.msg-title, .msg-text .rich:first-child > p:first-child) { font-size: 15px; line-height: 1.45; letter-spacing: -.005em; }
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic, .is-activity) :is(.msg-title, .msg-text .rich:first-child > p:first-child) { font-size: 15px; line-height: 1.45; letter-spacing: -.005em; }
     .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-title { margin-bottom: 0; }
     .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-thread-preview { margin-top: 2px; }
     .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-text .rich + .rich { margin-top: 4px; }   /* a report's first line is its own .rich block: same 4px to the list as a titled card */
-    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) :is(.msg-text, .msg-text .rich, .msg-text .rich li) { font-size: 14px; }
+    .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic, .is-activity) :is(.msg-text, .msg-text .rich, .msg-text .rich li) { font-size: 14px; }
     .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-text .rich li { line-height: 1.6; }
     .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-text .rich li, .stream .msg:not(.is-compact):not(.is-cont):not(.is-drop):not(.is-logic) .msg-text .rich li + li { margin-top: 2px; margin-bottom: 2px; }
     /* footer: ~16px below the message, its two rows 6px apart */

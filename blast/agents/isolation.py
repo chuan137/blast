@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 from ..core.home_policy import ISOLATED
 from ..core.projects import project_env
 from ..core.runs import RUN_ID_ENV
-from ..core.sandbox import GATEWAY_NETWORK, LAUNCHER_PROCESSES, SandboxPolicy
+from ..core.sandbox import GATEWAY_NETWORK, LAUNCHER_PROCESSES, SHELL_PROCESSES, TOOL_BOARD_OPS, SandboxPolicy
 from .auth_gateway import (BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, CredentialError,
                            codex_credentials, run_auth_gateway)
 from .gateway import SOCKET, TOKEN, run_gateway
@@ -60,19 +60,26 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
                 "process_exec": "none", "network": "none", "credentials": "none", "keychain": "none"}
     network = set(policy.network or ())
     board = "board" in network
+    classes = set(policy.process_exec)
+    # A shell is bounded by the OS when it can neither write the repository nor start anything but
+    # the listed classes; the other fields are checked on their own.
+    # ``shell`` and a general shell go together: either alone is a grant the other half contradicts.
+    consistent = policy.general_shell == ("shell" in classes) and (
+        "shell" in classes or not classes & set(SHELL_PROCESSES))
+    shell_bounded = not policy.workspace_write and not policy.git_metadata_write and consistent
     enforced = {
         "workspace_read": "os",
         "workspace_write": "none" if policy.workspace_write else "os",
-        "general_shell": "none" if policy.general_shell else "os",
+        "general_shell": "os" if consistent and (shell_bounded or not policy.general_shell) else "none",
         "git_metadata_write": "none" if policy.git_metadata_write else "os",
         "scratch_write": "os",
         "blast_home": "os" if policy.blast_home == ISOLATED else "none",  # no read or write grant exists
-        "process_exec": "os" if {"python", "runtime"} <= set(policy.process_exec) <= set(LAUNCHER_PROCESSES) else "none",
+        "process_exec": "os" if {"python", "runtime"} <= classes <= {*LAUNCHER_PROCESSES, *SHELL_PROCESSES} else "none",
         "network": ("os" if policy.network is not None and "model" in network <= set(GATEWAY_NETWORK)
                     and (board or not policy.board_ops) else "none"),
         "credentials": "gateway" if policy.credentials == "gateway" else "none",
         "keychain": "os" if policy.keychain == "deny" else "none",
-        "board_ops": "gateway",
+        "board_ops": "gateway" if set(policy.board_ops) <= set(TOOL_BOARD_OPS) else "none",
         "memory_ops": "none" if policy.memory_ops else "gateway",  # the board gateway serves no memory
         "external_refs": "gateway",
         "code_tool": "none" if policy.code_tool else "os",
@@ -141,7 +148,7 @@ def srt_settings(policy: SandboxPolicy, res: RunResources) -> Dict[str, Any]:
 # the expected refusal fails the launch. The board lock may still be held, so the board gateway is
 # only pinged. The model gateway answers GET with 405 and contacts no upstream.
 _PROBE = r"""
-import ctypes, http.client, json, os, socket, subprocess, sys, tempfile
+import ctypes, http.client, json, os, shutil, socket, subprocess, sys, tempfile
 spec, *cmd = sys.argv[1:]
 spec = json.loads(spec)
 
@@ -171,9 +178,22 @@ def connect(address):
             pass
 
 refused("BLAST_HOME reads", lambda: os.listdir(spec["home"]))
-for executable in ("/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/env"):
-    refused("execution of " + executable, lambda: subprocess.run([executable, "-c", "exit 0"],
-                                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+
+def run(executable, *args):
+    subprocess.run([executable, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+if spec["shell"]:
+    # A shell is granted: what stays outside the allowlist must still be refused.
+    for executable in ("/usr/bin/curl", "/usr/bin/ssh", "/usr/bin/open", "/usr/bin/osascript", "/usr/bin/sudo"):
+        if os.path.exists(executable):
+            refused("execution of " + executable, lambda: run(executable, "--version"))
+    if spec["scratch"]:
+        copy = os.path.join(spec["scratch"], "copied-binary")
+        shutil.copy("/bin/cat", copy)
+        refused("execution of a copied binary", lambda: run(copy, "/dev/null"))
+else:
+    for executable in ("/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/env"):
+        refused("execution of " + executable, lambda: run(executable, "-c", "exit 0"))
 refused("home directory reads", lambda: os.listdir(spec["user_home"]))
 refused("host login reads", lambda: read(spec["login"]))
 for directory in spec["keychains"]:
@@ -248,6 +268,24 @@ def _codex_reads(binary: Path) -> Path:
     if binary.parent.name == "bin" and (package.parent.name == "releases" or (package / "package.json").is_file()):
         return package
     return binary.parent
+
+
+SHELLS = ("/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/env")
+COREUTILS = ("cat", "ls", "cp", "mv", "mkdir", "rm", "touch", "head", "tail", "tr", "cut", "wc", "grep",
+             "awk", "sed", "sort", "uniq", "find", "xargs", "diff", "dirname", "basename", "pwd", "sleep",
+             "id", "echo", "date", "chmod", "ln", "test", "[", "tee", "stat", "file", "readlink", "realpath")
+# /usr/bin/git is a shim that reads /var/select, which the sandbox refuses: only the real one runs.
+GIT_ROOT = Path("/Library/Developer/CommandLineTools/usr")
+
+
+def _shell_executables() -> Dict[str, Tuple[Path, ...]]:
+    """The real paths of the shell classes that exist on this host (symbolic links resolved)."""
+    def real(paths: Iterable[object]) -> Tuple[Path, ...]:
+        found = (Path(str(p)).resolve() for p in paths if Path(str(p)).is_file())
+        return tuple(dict.fromkeys(found))
+    coreutils = [d + "/" + n for n in COREUTILS for d in ("/bin", "/usr/bin")]
+    git = [GIT_ROOT / "bin" / "git", *sorted((GIT_ROOT / "libexec" / "git-core").glob("git*"))]
+    return {"shell": real(SHELLS), "coreutils": real(coreutils), "git": real(git)}
 
 
 def _unique(paths: Iterable[object]) -> List[str]:
@@ -325,7 +363,8 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
         runtime_reads=tuple(runtime), board_socket=board[SOCKET], auth_port=port, model=name,
         board_token=board[TOKEN], auth_token=auth.token,
         executables={"python": (Path(sys.executable).resolve(),), "runtime": (Path(codex),),
-                     "runtime-helpers": tuple(h for h in helpers if h.is_file() and not h.is_symlink())})
+                     "runtime-helpers": tuple(h for h in helpers if h.is_file() and not h.is_symlink()),
+                     **(_shell_executables() if policy.general_shell else {})})
     settings = srt_settings(policy, res)
     config = root / "policy.json"
     config.write_text(json.dumps(settings))
@@ -352,7 +391,8 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
              "scratch": str(scratch) if policy.scratch_write else None,
              "keychains": _unique(keychains), "services": settings["blastDeniedServices"],
              "board": "board" in policy.network,
-             "read_only": _unique([home, cwd]), "canary": canary.getsockname()[1], "port": port,
+             "shell": policy.general_shell,
+             "read_only": _unique([home, cwd, *repo[1:]]), "canary": canary.getsockname()[1], "port": port,
              "host": VIRTUAL_HOST}
     return Launch(node, library, config, env, codex, probe, scratch,
                   tuple(settings["blastExecutables"]), res.record())

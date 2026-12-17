@@ -139,8 +139,15 @@ The project Reviewer can also run on `codex-srt:gpt-6.2-sol` or
 `codex-srt:gpt-6.2-astra` (`blast set --project --model
 reviewer=codex-srt:gpt-6.2-astra`, or the **Codex (SRT)** group on the Settings
 page). The model name alone runs it [isolated by SRT](design/board-messages-events.md#isolated-codex-reviewer);
-there is nothing else to configure. Other roles (including roles that extend
-the reviewer), bare `codex-srt` and other models are rejected.
+there is nothing else to configure. Bare `codex-srt` and other models are rejected.
+
+The Explorer can run the same way only where a project's
+`.blast/roles/explorer/role.yaml` lists `codex-srt:<model>` in `models`; the built-in
+Explorer and the global default do not. It gets a shell limited to an executable
+allowlist, no write to the repository, the board only through the gateway verbs
+(`context`, `diff`, `refs`, `ref`, `report`) and no memory. Comment turns and warm
+start are unavailable under isolation. Other roles stay rejected. The
+[remaining limits](design/board-messages-events.md#permission-mapping) are listed there.
 
 A plain `codex` model is not isolated. Its Reviewer, directors and comment turns
 get no shell and no writable directory, and use scoped tools for the board. The

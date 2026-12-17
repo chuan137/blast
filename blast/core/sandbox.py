@@ -19,6 +19,9 @@ TOOL_BOARD_OPS = ("context", "refs", "ref", "diff", "report")
 GIT_BOARD_OPS = ("commit", "merge")
 # Process classes an isolated run may execute, resolved to paths at launch. ("any",) is unrestricted.
 LAUNCHER_PROCESSES = ("python", "runtime", "runtime-helpers")
+# Classes a general shell on an isolated run adds, each a fixed list of real paths (no network tool,
+# no ``open``/``osascript``/``launchctl``/``sudo``/``security``).
+SHELL_PROCESSES = ("shell", "coreutils", "git")
 # Destinations of an isolated run: the model gateway and the board gateway.
 GATEWAY_NETWORK = ("model", "board")
 # Claude's tools that read or change files, and the Bash rules that stay inside Blast's own commands.
@@ -309,7 +312,10 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
         tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
         policy = replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
     if isolated:
-        policy = replace(policy, isolation="srt", blast_home=ISOLATED, process_exec=LAUNCHER_PROCESSES,
-                         network=GATEWAY_NETWORK, credentials="gateway", keychain="deny",
+        # Only narrows: no memory (the board gateway serves none) and the verbs the gateway serves.
+        policy = replace(policy, isolation="srt", blast_home=ISOLATED, network=GATEWAY_NETWORK,
+                         process_exec=(*LAUNCHER_PROCESSES, *(SHELL_PROCESSES if policy.general_shell else ())),
+                         credentials="gateway", keychain="deny", memory_ops=(), tool_surface="mcp",
+                         board_ops=tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops),
                          scratch_write=True)  # SRT's own temporary directory
     return policy
