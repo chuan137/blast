@@ -63,6 +63,26 @@ def scoped_server(ctx: "RunContext", policy: "SandboxPolicy") -> Dict[str, Any]:
                      str(ctx.cwd), json.dumps(grant)]}
 
 
+def refuse_project_read_denials(cwd: Path) -> None:
+    """The scoped tools do not apply the project's own ``Read`` deny rules, so a restricted run
+    in a project that has any refuses to start rather than read what the project forbids."""
+    for name in ("settings.json", "settings.local.json"):
+        try:
+            data = json.loads((Path(cwd) / ".claude" / name).read_text())
+            deny = data.get("permissions", {}).get("deny", []) if isinstance(data, dict) else []
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, AttributeError):
+            raise ValueError(f"project settings .claude/{name} cannot be read: refusing to start without "
+                             "the project's read rules") from None
+        if not isinstance(deny, list):
+            raise ValueError(f".claude/{name}: permissions.deny is not a list")
+        for rule in deny:
+            if not isinstance(rule, str) or rule.split("(")[0].strip() in ("Read", "Grep", "Glob", "Edit"):
+                raise ValueError(f"project rule {rule!r} in .claude/{name} limits reads, and the scoped tools "
+                                 "cannot apply it: refusing to start")
+
+
 def scoped_note(policy: "SandboxPolicy") -> str:
     """What a run without a shell is told: its commands are the scoped tools."""
     note = ("\nUse the blast MCP tools only. You have no shell: a command these instructions write as "
@@ -174,6 +194,8 @@ class ClaudeRuntime:
         plugin = role_plugin(ctx.home, ctx.project, ctx.task, ctx.role, ctx.skill_dirs)
         scoped: List[str] = []
         if ctx.policy is not None and ctx.policy.tool_surface == "mcp":
+            if {"read", "search", "glob", "git"} & set(scoped_tools(scoped_grant(ctx.policy))):
+                refuse_project_read_denials(ctx.cwd)
             server = {"type": "stdio", **scoped_server(ctx, ctx.policy)}
             scoped = ["--mcp-config", json.dumps({"mcpServers": {"blast": server}})]
             system += scoped_note(ctx.policy)

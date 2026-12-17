@@ -188,8 +188,8 @@ these settings (`srt_settings` in [isolation.py](../../blast/agents/isolation.py
 Limits that remain outside SRT:
 
 - The read tools of a run with a shell are not confined to the repository by Blast. The path
-  checks apply to the scoped tools only, which also do not apply the project's own `Read`
-  deny rules.
+  checks apply to the scoped tools only. A restricted Claude run refuses to start when the project's
+  `.claude/settings*.json` has a `Read`-type deny rule, since the scoped tools cannot apply it.
 - Claude and Copilot lack the shell, write and native read tools only because the CLI's own
   tool list leaves them out. The CLI process, its network and its login are not confined.
 - The scoped tools' server runs outside any model sandbox except under SRT. Its own path
