@@ -70,11 +70,12 @@ export function withHistory(rows, topicOf, advances, draw) {
   }
   const result = [];
   let group = [];
+  let position;
   const flush = () => {
     if (!group.length) return;
     const names = new Set(group.map(row => topicOf(row).block.kind === 'buddy' ? 'Buddy' : 'Planner'));
     const key = 'history:' + topicOf(group[0]).block.key;
-    result.push(html`<details class="topic-history" key=${key}>
+    result.splice(position, 0, html`<details class="topic-history" key=${key}>
       <summary>之前的对话 <span>${[...names].join(' · ')}</span></summary>
       ${group.map(draw)}
     </details>`);
@@ -82,8 +83,12 @@ export function withHistory(rows, topicOf, advances, draw) {
   };
   rows.forEach((row, i) => {
     const t = topicOf(row);
-    if (i < cutoff && t?.settled && !recent.has(t.block.model.key)) group.push(row);
-    else { flush(); result.push(draw(row)); }
+    // One fold between cards. Pending topics stay visible without splitting the fold.
+    if (advances(row)) flush();
+    if (i < cutoff && t?.settled && !recent.has(t.block.model.key)) {
+      if (!group.length) position = result.length;
+      group.push(row);
+    } else result.push(draw(row));
   });
   flush();
   return result;

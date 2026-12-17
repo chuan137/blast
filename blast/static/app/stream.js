@@ -40,7 +40,7 @@ export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly }) {
     return C ? h(C, { key: b.key, model: b.model, ctx }) : h(Block, { key: b.key, html: b.html });
   };
   // The result is pinned to the bottom, even for consultations sent after closure.
-  const advances = b => b.kind === 'story' && !b.model.result && !b.model.staged &&
+  const advances = b => b.kind === 'story' && !b.model.logic && !b.model.result && !b.model.staged &&
     ['running', 'done', 'blocked', 'you'].includes(b.model.st);
   return h('div', { class: 'stream', key: taskId }, buddyOnly ? blocks.map(draw)
     : withHistory(blocks, b => b.kind === 'topic' && b.model, advances, draw));
