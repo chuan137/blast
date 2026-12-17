@@ -121,7 +121,9 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
     const value = patch[field] && Object.hasOwn(patch[field], role)
       ? patch[field][role] || '' : saved[field]?.[role] || '';
     const models = field === 'models';
-    const choices = models ? expandModels(new Set(row.choices)) : new Set(row.choices);
+    const choices = models
+      ? expandModels(new Set(fleetInfo?.fleet?.roles?.[role]?.models ?? row.choices))
+      : new Set(row.choices);
     if (value) choices.add(value);
     const label = field === 'models' ? 'model' : 'effort';
     const inherited = row.value ? 'Global default (' + modelLabel(row.value) + ')' : 'Runtime default';

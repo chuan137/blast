@@ -164,6 +164,26 @@ assert.equal(q('.th-deliverable'), null);
     o.querySelector('.msg-tools [data-act="session"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
     assert.deepEqual(copied.slice(0, 1), ['claude --resume sid123456789'], 'the output offers its session');
   }
+  {
+    const t = reopen('ready', false);
+    const start = t.events.find(e => e.item === 'a' && e.action === 'AGENT_STARTED');
+    const finish = t.events.find(e => e.started === start.id);
+    finish.session_id = 'thread-id';
+    start.model = 'codex-srt:gpt-6.2-sol';
+    start.cwd = '/repo';
+    await draw(t, 'a');
+    assert.equal(q('.msg.is-output [data-act="session"]'), null);
+    assert.equal(L.resumeCommand(L.itemThread(t, 'a')), '');
+    assert.equal(L.runResumeCommand(start), '');
+    start.model = 'codex:gpt-6.2-sol';
+    start.codex_home = '/run dir/codex_home';
+    await draw(t, 'a');
+    const cmd = "cd /repo && CODEX_HOME='/run dir/codex_home' codex resume thread-id";
+    assert.equal(L.resumeCommand(L.itemThread(t, 'a')), cmd);
+    assert.equal(q('.msg.is-output [data-act="session"]').title, 'Copy session: ' + cmd);
+    assert.equal(L.runResumeCommand({...start, session_id: finish.session_id}), cmd);
+    assert.equal(L.runResumeCommand({model: 'copilot:auto', session_id: 's1'}), 'copilot --resume=s1');
+  }
   // running turn 2: turn 1 stays unfolded above the reply, the live output is the Deliverable and no message yet
   {
     const t = reopen('running', 'running');

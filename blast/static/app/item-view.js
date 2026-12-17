@@ -24,7 +24,7 @@ import {
   pendingLabel, OUTCOME_WORD, renderReplyText, turnHeadline, itemsOf, renderInline, branchThread, personDrop,
   headline, speakerModel, askerOf, workingLine, storyState, displayItemState, hasCard, cardOpen, generatedSummary, itemIO, itemHeadline, groupHeadline,
   messages as messageLabel, summaryText, summaryTitle, entriesOf, lastOf,
-  composerModel, branchRoles, containerSpeaker, isThreadRoot, threadStoryState, threadDiff, threadTakeaway, runResumeCommand,
+  composerModel, branchRoles, containerSpeaker, isThreadRoot, threadStoryState, threadDiff, threadTakeaway, turnResumeCommand,
   fieldRows, reportFieldRows, isDirector,
 } from './lib/index.js';
 
@@ -81,8 +81,8 @@ function BlockedNote({ html: body }) {
   return html`<div class="msg-text is-full msg-blocked"><b>受阻</b>${body ? html` · <span dangerouslySetInnerHTML=${raw(body)}></span>` : null}</div>`;
 }
 
-function turnTools(t, sid, replyKey, ctx) {
-  return runTools({ replyKey, sessionCmd: runResumeCommand({ session_id: sid, cwd: t && t.cwd }) }, ctx);
+function turnTools(t, replyKey, ctx) {
+  return runTools({ replyKey, sessionCmd: turnResumeCommand(t) }, ctx);
 }
 
 function TurnMessage({ t, model, ctx }) {
@@ -115,7 +115,7 @@ function Turn({ card, roleLabel, health = null, open = false, label = null, attr
     attach: html`<${CardAttachments} rows=${outputRows} refs=${refs} files=${files.map(ctx.fileModel)}
       diff=${(card.latest || git?.turn_diff_ref) && diffLink(git, itemKey, ctx, t.n)} ctx=${ctx} />`,
     stats: turnMeta(t) || null,
-    tools: turnTools(t, t.sid, open ? itemKey : '', ctx),
+    tools: turnTools(t, open ? itemKey : '', ctx),
   };
   return html`<${TurnMessage} t=${t} model=${model} ctx=${ctx} />`;
 }
@@ -233,7 +233,6 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
   const outputReport = rep || out && out.e;
   const outputRows = outputReport && outputReport.form ? reportFieldRows(item, outputReport) : fieldRows(item);
   const git = (pt && pt.git) || item.git;
-  const sid = pt ? pt.sid : '';
   const finishTs = open ? (item.added_at || 0) : pt && pt.finish && pt.finish.timestamp ? pt.finish.timestamp : (out && out.e && out.e.timestamp) || (rep && rep.timestamp) || 0;
   const model = pt && pt.model;
   const turns = item.turns || thread.turns.length;
@@ -264,7 +263,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
       stats: stats || null, statKey: item.key,
       attrs: { ...attrs, ...(pt ? { 'data-turn': pt.n } : null) },
       headExtra: html`${of}${headTags}${health}`, body: inner, attach,
-      tools: turnTools(pt, sid, task.run !== 'closed' ? item.key : '', ctx) };
+      tools: turnTools(pt, task.run !== 'closed' ? item.key : '', ctx) };
     return html`<${TurnMessage} t=${pt} model=${model} ctx=${ctx} />`;
   };
   if (st === 'done') {
@@ -394,7 +393,7 @@ function RunningOut({ t, item, open = false, ctx, inStream, sp, attrs = null }) 
   const stats = t && t.model;
   const model = { speaker: sp, cls: 'is-output is-running', title: { text: itemHeadline(item) }, time: t && t.ts ? fmtClock(t.ts) : '', stats, body: inner,
     attrs: { ...attrs, ...(t ? { 'data-turn': t.n } : null) }, statKey: item.key,
-    tools: turnTools(t, t && t.sid, open ? item.key : '', ctx) };
+    tools: turnTools(t, open ? item.key : '', ctx) };
   return html`<${TurnMessage} t=${t} model=${model} ctx=${ctx} />`;
 }
 

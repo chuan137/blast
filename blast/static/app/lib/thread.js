@@ -627,17 +627,29 @@ export const STATE_LABEL = {
 
 function shellArg(s) { return /^[A-Za-z0-9_\/.@%+=:,-]+$/.test(s) ? s : "'" + String(s).replace(/'/g, "'\\''") + "'"; }
 
-// `cd <cwd> && claude --resume <sid>` for a run record, or '' without a session.
+// Use the requested runtime, not the display name returned by the model provider.
 export function runResumeCommand(run) {
-  if (!run || !run.session_id) return '';
-  return (run.cwd ? 'cd ' + shellArg(run.cwd) + ' && ' : '') + 'claude --resume ' + run.session_id;
+  if (!run?.session_id) return '';
+  const runtime = (run.model || '').split(':')[0];
+  const cd = run.cwd ? 'cd ' + shellArg(run.cwd) + ' && ' : '';
+  const sid = shellArg(run.session_id);
+  if (runtime === 'codex-srt' || run.sandbox_policy?.isolation === 'srt') return '';
+  if (runtime === 'codex') {
+    return run.codex_home ? cd + 'CODEX_HOME=' + shellArg(run.codex_home) + ' codex resume ' + sid : '';
+  }
+  if (runtime === 'copilot') return cd + 'copilot --resume=' + sid;
+  return cd + 'claude --resume ' + sid;
 }
 
-// `cd <cwd> && claude --resume <sid>` for the item's latest session, or '' without one.
+export function turnResumeCommand(turn) {
+  if (!turn || turn.resumeFailed) return '';
+  return runResumeCommand({ ...turn.start, session_id: turn.sid });
+}
+
 export function resumeCommand(thread) {
   for (let i = thread.turns.length - 1; i >= 0; i--) {
     const t = thread.turns[i];
-    if (t.sid && !t.resumeFailed) return (t.cwd ? 'cd ' + shellArg(t.cwd) + ' && ' : '') + 'claude --resume ' + t.sid;
+    if (t.sid && !t.resumeFailed) return turnResumeCommand(t);
   }
   return '';
 }

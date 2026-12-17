@@ -39,6 +39,10 @@ async function fetcher(url, opts) {
     return {ok: true, json: async () => payload};
   }
   const project = new URL(url, 'http://localhost').searchParams.get('project');
+  if (url.startsWith('/api/projects/fleet?') && project === 'other') {
+    const explorer = {models: ['sonnet', 'codex', 'codex-srt:gpt-6.2-sol']};
+    return {ok: true, json: async () => ({fleet: {roles: {explorer}}})};
+  }
   const current = projects[project];
   if (opts) {
     const patch = JSON.parse(opts.body);
@@ -138,4 +142,18 @@ await tick();
 assert.equal(await save(), true);
 assert.deepEqual(writes.at(-1), ['demo', {models: {reviewer: null}}]);
 assert.equal(select(reviewerModel).value, '');
+render('other');
+await tick();
+assert.deepEqual(groups(select(model))[1], ['Codex (SRT)', ['codex-srt:gpt-6.2-sol']]);
+assert.ok(!select(model).querySelector('option[value="opus"]'));
+edit(model, 'codex-srt:gpt-6.2-sol');
+await tick();
+assert.equal(await save(), true);
+assert.deepEqual(writes.at(-1), ['other', {models: {explorer: 'codex-srt:gpt-6.2-sol'}}]);
+render('demo');
+await tick();
+assert.deepEqual(groups(select(model)).map(([label]) => label), ['Codex']);
+render('other');
+await tick();
+assert.equal(select(model).value, 'codex-srt:gpt-6.2-sol');
 console.log('SETTINGS OK');

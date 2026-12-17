@@ -401,10 +401,14 @@ class CodexRuntime:
         return m or None
 
     @staticmethod
-    def run_dir(ctx: "RunContext") -> Path:
+    def persistent_run_dir(home: Path, project: str, task: str, role: str) -> Path:
+        return Path(home).resolve() / "runs" / project / task / role
+
+    @classmethod
+    def run_dir(cls, ctx: "RunContext") -> Path:
         """The run's scratch cwd: one per task and role, so every session of the role on the task
         (a comment turn resuming an item's) finds its CODEX_HOME."""
-        return getattr(ctx, "scratch", None) or Path(ctx.home).resolve() / "runs" / ctx.project / ctx.task / ctx.role
+        return getattr(ctx, "scratch", None) or cls.persistent_run_dir(ctx.home, ctx.project, ctx.task, ctx.role)
 
     @classmethod
     def codex_home(cls, ctx: "RunContext") -> Path:

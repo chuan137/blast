@@ -264,6 +264,7 @@ def run_summary(run: Run, now: Optional[float] = None, alive: Alive = pid_alive)
         "session_id": f.get("session_id") or s.get("session_id"),
         "resumed": s.get("resumed"),
         "cwd": s.get("cwd"),
+        **({"codex_home": s["codex_home"]} if s.get("codex_home") else {}),
         "work": s.get("work"),
         "started_at": s.get("timestamp"),
         "finished_at": f.get("timestamp"),

@@ -432,6 +432,24 @@ def test_workspace_hidden_path_refused_even_when_missing(workspace):
     assert call(srv, "GET", "/api/file?path=.secrets")[0] == 403  # no existence probe
 
 
+def test_only_persistent_codex_runs_expose_a_session_home(home, tmp_path):
+    entries = [
+        event(2, "AGENT_STARTED", role="explorer", session_id="initial", model="codex:gpt-6.2-sol"),
+        event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", session_id="thread"),
+        event(4, "AGENT_STARTED", role="explorer", session_id="temp", model="codex-srt:gpt-6.2-sol"),
+        event(5, "AGENT_FINISHED", started="t1#4", outcome="ok", session_id="isolated"),
+    ]
+    with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:
+        f.writelines(json.dumps(r) + "\n" for r in entries)
+    task = replay_blackboard(P(home))["tasks"][0]
+    regular, isolated = task["runs"]
+    starts = [e for e in task["events"] if e["action"] == "AGENT_STARTED"]
+    assert regular["session_id"] == "thread"
+    assert regular["codex_home"] == starts[0]["codex_home"] == str(
+        tmp_path.resolve() / "runs/demo/t1/explorer/codex_home")
+    assert "codex_home" not in isolated and "codex_home" not in starts[1]
+
+
 def test_state_exposes_run_models_and_usage(server, home):
     entries = [
         event(2, "AGENT_STARTED", role="planner", item="planner@init", pid=1, session_id="s", model="opus"),
