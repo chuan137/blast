@@ -259,6 +259,9 @@ def serve(root: Path, policy: dict) -> None:
 
 
 if __name__ == "__main__":
-    # -I avoids Python imports from a writable scratch directory.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    serve(Path(sys.argv[1]).resolve(), json.loads(sys.argv[2]))
+    policy = json.loads(sys.argv[2])
+    # -I ignores PYTHONPATH. SRT exposes the package through its own read-only
+    # link and may deny the checkout parent. Ignore ambient overrides elsewhere.
+    pylib = os.environ.get("BLAST_PYLIB") if policy.get("isolation") == "srt" else None
+    sys.path.insert(0, pylib or str(Path(__file__).resolve().parents[2]))
+    serve(Path(sys.argv[1]).resolve(), policy)

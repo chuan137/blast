@@ -342,6 +342,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
         "CLAUDE_CODE_TMPDIR": str(scratch),  # SRT replaces TMPDIR with this one
         "TMPPREFIX": str(scratch / "zsh"), "CODEX_HOME": str(CodexRuntime.codex_home(ctx)),
         "PYTHONPATH": str(root / "pylib"), "PYTHONDONTWRITEBYTECODE": "1",
+        "BLAST_PYLIB": str(root / "pylib"),  # for the reviewer MCP, whose -I ignores PYTHONPATH
         "BLAST_SCRATCH": str(scratch), "BLAST_HOME": str(home), "BLAST_PROJECT": ctx.project,
         "BLAST_TASK": ctx.task, "BLAST_AUTHOR": ctx.author, "BLAST_ITEM": ctx.item,
         RUN_ID_ENV: ctx.run_id,

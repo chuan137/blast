@@ -238,6 +238,30 @@ def test_reviewer_retry_preserves_srt_after_project_model_change(home, manual):
         scheduler.stop()
 
 
+def test_comment_turn_on_an_isolated_item_preserves_srt_after_project_model_change(home):
+    """A comment turn runs on the question an item asked, in that item's role and isolation."""
+    from blast.core.projects import update_project_settings
+
+    eng = _eng(home, "alpha")
+    task = _item_task(eng, None, _item("review", REVIEWER))
+    isolated = "codex-srt:gpt-6.2-sol"
+    update_project_settings(home, "alpha", models={REVIEWER: isolated})
+    runner = FakeRunner(report=True)
+    runner.release.set()
+    scheduler = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(REVIEWER))
+    try:
+        assert scheduler.scan() == [("alpha", task)]
+        assert _wait(lambda: not scheduler.running())
+        eng.add_items(task, [_item("q", "human", title="Which port?", by="review")], roles=ROLES, author="human")
+        update_project_settings(home, "alpha", models={REVIEWER: "codex:gpt-6.2-sol"})
+        eng.reply_task(task, "9443.", item="q")
+        assert scheduler.scan() == [("alpha", task)]
+        assert _wait(lambda: not scheduler.running())
+        assert [(call[4].item, call[4].model) for call in runner.calls] == [("review", isolated), ("q", isolated)]
+    finally:
+        scheduler.stop()
+
+
 def test_spawn_failures_are_recorded_and_retry_budget_stops_hot_loop(home):
     eng = _eng(home, "alpha")
     _item_task(eng, None)

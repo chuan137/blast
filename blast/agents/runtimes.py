@@ -55,9 +55,12 @@ SCOPED_ENV = ("BLAST_HOME", "BLAST_PROJECT", "BLAST_TASK", "BLAST_AUTHOR", "BLAS
 
 def scoped_server(ctx: "RunContext", policy: "SandboxPolicy") -> Dict[str, Any]:
     """The ``command`` and ``args`` of the run's scoped tools (tools_mcp.py), the same on every runtime."""
+    grant = scoped_grant(policy)
+    if policy.isolation == "srt":
+        grant["isolation"] = "srt"
     return {"command": sys.executable,
             "args": ["-I", "-B", str(Path(__file__).resolve().with_name("tools_mcp.py")),
-                     str(ctx.cwd), json.dumps(scoped_grant(policy))]}
+                     str(ctx.cwd), json.dumps(grant)]}
 
 
 def scoped_note(policy: "SandboxPolicy") -> str:
@@ -497,6 +500,8 @@ class CodexRuntime:
             launch = scoped_server(ctx, policy)
             server = {"command": launch["command"], "required": True, "default_tools_approval_mode": "approve",
                       "args": launch["args"], "env_vars": list(SCOPED_ENV)}
+            if policy.isolation == "srt":
+                server["env_vars"].append("BLAST_PYLIB")
             common += ["-c", f"mcp_servers.blast={_toml(server)}"]
             system += scoped_note(policy)
         # read-only leaves nothing writable, the run dir and its CODEX_HOME included
