@@ -16,7 +16,7 @@ from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 from blast.agents import isolation
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
-from blast.core.fleet import builtin_coding_fleet
+from blast.core.fleet import builtin_coding_fleet, load_fleet
 from blast.core.home_policy import ISOLATED, TRUSTED
 from blast.core.projects import add_root
 from blast.core.sandbox import effective
@@ -111,6 +111,9 @@ UNSAFE = [
     ({"board_ops": (*GATEWAY_BOARD, "yield")}, "yield beyond the gateway"),
     ({"board_ops": (*GATEWAY_BOARD, "show")}, "show beyond the gateway"),
     ({"board_ops": (*GATEWAY_BOARD, "ls")}, "ls beyond the gateway"),
+    ({"process_exec": ("python", "runtime", "runtime-helpers", "git")}, "general shell without a shell class"),
+    ({"process_exec": ("python", "runtime", "runtime-helpers", "coreutils")}, "coreutils without a shell class"),
+    ({"general_shell": False}, "shell classes without a general shell"),
     ({"blast_home": TRUSTED}, "blast_home not isolated"),
     ({"credentials": "host"}, "host credentials"),
     ({"keychain": "host"}, "keychain not denied"),
@@ -155,3 +158,18 @@ def test_a_project_override_may_declare_codex_srt_for_the_explorer(tmp_path):
     assert "codex-srt:gpt-6.2-sol" in role.models
     assert {"haiku", "sonnet", "opus", "codex"} <= set(role.models)
     assert role.capabilities == "read-only"
+
+
+@pytest.mark.unit
+def test_a_user_fleet_cannot_offer_codex_srt_to_the_explorer_even_when_it_lists_it(tmp_path):
+    """The model gate follows where the role came from: a user-level fleet derived from the
+    built-in one may not grant codex-srt, whatever its own role file lists."""
+    fdir = tmp_path / "fleets" / "mine"
+    (fdir / "roles" / "explorer").mkdir(parents=True)
+    (fdir / "fleet.yaml").write_text("name: mine\nversion: 1\nextends: coding\n")
+    (fdir / "roles" / "explorer" / "role.yaml").write_text(
+        "schema: role.blast/v1\nname: explorer\nmodels: [haiku, codex-srt:gpt-6.2-sol]\n")
+    fleet = load_fleet("mine", tmp_path)
+    assert not any(m.partition(":")[0] == "codex-srt" for m in fleet.roles["explorer"].models)
+    with pytest.raises(ValueError):
+        check_role_models({"explorer": "codex-srt:gpt-6.2-sol"}, fleet)

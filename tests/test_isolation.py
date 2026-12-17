@@ -8,6 +8,8 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -625,27 +627,38 @@ def test_explorer_shell_launch_refuses_an_unenforced_sandbox(tmp_path, monkeypat
     assert not marker.exists() and not review.scratch[0].exists()
 
 
+def recording_srt(tmp_path, monkeypatch):
+    """An SRT that enforces nothing but writes the profile it is given, rules included, to a file.
+    The profile's ``process-exec`` rules are the process allowlist the child really gets."""
+    record = tmp_path / "profile.txt"
+    package = tmp_path / "bin" / "fake-srt"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text('{"type": "module"}')
+    (package / "index.js").write_text(
+        "export const SandboxManager = { initialize: async () => {},\n"
+        "  wrapWithSandbox: async () => `skip() { printf '%s' \"$1\" > '" + str(record) + "'; shift; \"$@\"; }; "
+        "skip '(version 1)' /bin/sh -c true` }\n")
+    cli = package / "cli.js"
+    cli.write_text("#!/usr/bin/env node\n")
+    cli.chmod(0o700)
+    monkeypatch.setenv("BLAST_SRT", str(cli))
+    return record
+
+
 @darwin
-def test_explorer_shell_launch_allows_the_shell_classes_as_real_paths(tmp_path, monkeypatch):
+def test_explorer_shell_launch_allows_exactly_the_shell_classes(tmp_path, monkeypatch):
     review = Review(tmp_path, monkeypatch, role="explorer")
     pilot(review)
-    unsandboxed_srt(tmp_path, monkeypatch)
-    seen = {}
-
-    def popen(command, **kw):
-        seen.update(kw, command=command, config=json.loads(Path(command[3]).read_text()))
-        raise OSError("stop before launch")
-
-    monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
-    assert "stop before launch" in review.run(EXPLORER_MODEL)["result"]
-    allowed = seen["config"]["blastExecutables"]
-    assert {"/bin/zsh", "/bin/sh", "/bin/bash"} <= set(allowed)
-    assert "/usr/bin/git" not in allowed and "any" not in allowed
+    profile = recording_srt(tmp_path, monkeypatch)
+    result = review.run(EXPLORER_MODEL)
+    assert "SRT did not restrict BLAST_HOME reads" in result["result"], result["result"]
+    allowed = re.findall(r'\(literal "([^"]+)"\)', profile.read_text())
+    assert {"/bin/zsh", "/bin/sh", "/bin/bash"} <= set(allowed), allowed
+    assert "/usr/bin/git" not in allowed and "/usr/bin/curl" not in allowed and "any" not in allowed
     if not Path(CLT_GIT).is_file():
         pytest.skip("needs the CommandLineTools git")
     assert CLT_GIT in allowed
-    policy = review.started["sandbox_policy"]
-    assert policy["general_shell"] is True and policy["process_allowlist"] == allowed
+    assert set(review.started["sandbox_policy"]["process_allowlist"]) == set(allowed)
 
 
 # The probe table of the macOS sandbox, as an explorer's shell sees it. A row passes when its
