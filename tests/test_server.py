@@ -786,3 +786,36 @@ def test_post_tasks_declare_gives_a_git_project_a_worktree(start_server, tmp_pat
 def test_post_tasks_declare_refuses_bad_input(start_server, tmp_path, body):
     srv, _ = _task_server(start_server, tmp_path)
     assert _api(srv, "/api/tasks/declare", body)[0] == 400
+
+
+def test_bookmark_post_and_get_round_trip(start_server, tmp_path):
+    from blast.agents import buddy
+    from blast.core.projects import load_project
+    srv, eng = _task_server(start_server, tmp_path)
+    project = load_project(srv.home, eng.project.id)
+    turn = buddy.append_buddy_turn(project, "t1", {"kind": "chat", "question": "q", "answer": "a"})
+    turn_id = "buddy:" + turn["id"]
+    body = {"project": eng.project.id, "task": "t1", "turn_id": turn_id, "on": True}
+    assert _api(srv, "/api/tasks/bookmarks", body) == (200, {"status": "ok", "bookmarked": True, "count": 1})
+    assert _api(srv, "/api/tasks/bookmarks", body) == (200, {"status": "ok", "bookmarked": True, "count": 1})
+    assert _get(srv, f"/api/tasks/bookmarks?project={eng.project.id}&task=t1") == (200, {"turns": [turn_id], "count": 1})
+    off = {**body, "on": False}
+    assert _api(srv, "/api/tasks/bookmarks", off) == (200, {"status": "ok", "bookmarked": False, "count": 0})
+    assert _api(srv, "/api/tasks/bookmarks", off)[0] == 200  # repeat unbookmark is quiet
+    assert _get(srv, f"/api/tasks/bookmarks?project={eng.project.id}&task=t1") == (200, {"turns": [], "count": 0})
+
+
+def test_bookmark_refuses_unknown_task_and_bad_turn_ids(start_server, tmp_path):
+    from blast.agents import buddy
+    from blast.core.projects import load_project
+    srv, eng = _task_server(start_server, tmp_path)
+    pid = eng.project.id
+    turn = buddy.append_buddy_turn(load_project(srv.home, pid), "t1", {"kind": "chat", "question": "q", "answer": "a"})
+    good = {"project": pid, "task": "t1", "turn_id": "buddy:" + turn["id"], "on": True}
+    # the valid request must work first, so a missing route cannot pass the 404/400 checks below
+    assert _api(srv, "/api/tasks/bookmarks", good)[0] == 200
+    assert _api(srv, "/api/tasks/bookmarks", {**good, "task": "t9"})[0] == 404
+    assert _get(srv, f"/api/tasks/bookmarks?project={pid}&task=t9")[0] == 404
+    assert _api(srv, "/api/tasks/bookmarks", {"project": pid, "task": "t1", "on": True})[0] == 400
+    assert _api(srv, "/api/tasks/bookmarks", {**good, "turn_id": turn["id"]})[0] == 400
+    assert _api(srv, "/api/tasks/bookmarks", {**good, "turn_id": "x:" + turn["id"]})[0] == 400
