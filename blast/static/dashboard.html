@@ -2953,17 +2953,20 @@
       renderActiveView();
       var tries = 0;
       (function reveal() {
-        var els = document.querySelectorAll('[data-turn="' + opts.turn + '"]');
-        var el = els[0];
-        if (!el) { if (tries++ < 30) setTimeout(reveal, 50); return; }
+        var scope = document.getElementById(opts.anchor ? 'view-item' : 'view-thread') || document;
+        var sel = '[data-turn="' + opts.turn + '"]';
+        var el = scope.querySelector(sel);
+        if (!el) { if (tries++ < 75) setTimeout(reveal, 20); return; }
         // Unfold every group around the turn (no layout needed), then show it once the page has redrawn.
         for (var f = el.closest('details.topic-history'); f; f = f.parentElement && f.parentElement.closest('details.topic-history')) {
           if (f.dataset.fold) window.blastUI.store.expand.set(f.dataset.fold, true);
           f.open = true;
         }
+        flashElement(el);
+        // The group opening redraws the page: if the turn was drawn again, show the new one too.
         setTimeout(function() {
-          var now = document.querySelector('[data-turn="' + opts.turn + '"]') || el;
-          flashElement(now);
+          var now = scope.querySelector(sel);
+          if (now && now !== el) flashElement(now);
         }, 60);
       })();
     }
