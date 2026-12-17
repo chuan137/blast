@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from blast.agents import tools_mcp
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.core.fleet import builtin_coding_fleet
@@ -241,6 +242,91 @@ def test_board_report_form_stdin_reaches_the_gateway(repo, monkeypatch):
                             {"name": "board", "arguments": {"args": ["report", "--form", "-"], "stdin": form}})
     assert not reply["isError"] and "t1.3" in text(reply)
     assert sent[0]["document"] == form and sent[0]["run"] == "t1#2"
+
+
+# -- board: an isolated explorer's grant adds ask, and only its question flag ----------------------
+
+ISOLATED_EXPLORER = effective(ROLES["explorer"], runtime="codex", isolated=True)
+
+
+def test_an_isolated_explorer_lists_ask_in_the_board_tool_and_no_yield_show_or_ls():
+    ops = ISOLATED_EXPLORER.board_ops
+    assert "ask" in ops, ops
+    granted = {"board_ops": ops, "workspace_read": True, "memory_ops": (), "code_tool": False}
+    board = next(t for t in tools_mcp.tools(granted) if t["name"] == "board")
+    assert "ask" in board["description"]
+    assert not {"yield", "show", "ls"} & set(ops)
+
+
+QUESTION = {"id": "port", "text": "Which port?", "background": "config.py:4 hardcodes 8080",
+            "options": ["8080", "9090"], "recommended": "8080"}
+
+
+def _board_server(repo, policy, monkeypatch):
+    """The run's MCP server; its board calls go through the real CLI to a fake gateway client.
+    Returns (server, granted config, the requests the gateway client was sent)."""
+    from blast.cli import gateway
+    sent = []
+    for key, value in {"BLAST_PROJECT": "prj", "BLAST_RUN_ID": "t1#2", "BLAST_ITEM": "review",
+                       "BLAST_TASK": "t1", "BLAST_GATEWAY_SOCKET": "socket"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(gateway, "call_gateway",
+                        lambda env, req: sent.append(req) or {"id": "t1.3", "task": "t1"})
+    spec = importlib.util.spec_from_file_location("tools_mcp_under_test", server_args(policy, repo)[2])
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    return server, json.loads(server_args(policy, repo)[-1]), sent
+
+
+def _board_call(server, repo, granted, args, stdin=""):
+    return server.dispatch(repo, granted, "tools/call", {"name": "board", "arguments": {"args": args, "stdin": stdin}})
+
+
+def test_an_isolated_explorer_asks_through_the_board_tool(repo, monkeypatch):
+    assert "ask" in ISOLATED_EXPLORER.board_ops, ISOLATED_EXPLORER.board_ops
+    server, granted, sent = _board_server(repo, ISOLATED_EXPLORER, monkeypatch)
+    reply = _board_call(server, repo, granted, ["ask", "Which port?", "--questions", "-"], json.dumps([QUESTION]))
+    assert not reply["isError"] and "asked a person" in text(reply), reply
+    assert len(sent) == 1 and sent[0]["op"] == "ask" and sent[0]["question"] == "Which port?"
+    assert sent[0]["questions"] == [QUESTION] and sent[0]["task"] == "t1" and sent[0]["run"] == "t1#2"
+
+
+def test_an_isolated_explorer_asks_a_plain_question_without_questions(repo, monkeypatch):
+    server, granted, sent = _board_server(repo, ISOLATED_EXPLORER, monkeypatch)
+    reply = _board_call(server, repo, granted, ["ask", "Which port?"])
+    assert not reply["isError"], reply
+    assert sent[0]["op"] == "ask" and sent[0]["question"] == "Which port?" and "questions" not in sent[0]
+
+
+def test_the_board_tool_refuses_a_null_questions_value_before_the_gateway(repo, monkeypatch):
+    server, granted, sent = _board_server(repo, ISOLATED_EXPLORER, monkeypatch)
+    reply = _board_call(server, repo, granted, ["ask", "Which port?", "--questions", "null"])
+    assert reply["isError"] and sent == [], reply
+
+
+@pytest.mark.parametrize("args", [
+    ["ask", "Which port?", "--items", "-"],
+    ["ask", "Which port?", "--flow", "-"],
+    ["ask", "Which port?", "--close", "t44"],
+    ["ask", "Which port?", "--todos", "[]"],
+    ["ask", "Which port?", "--output-fields", "[]"],
+    ["ask", "Which port?", "--author", "someone"],
+    ["ask", "@/etc/passwd"],
+    ["ask", "Which port?", "--questions", "@/etc/passwd"],
+    ["ask", "Which port?", "--questions", "[]", "--ref", "@/etc/passwd"],
+])
+def test_an_ask_grant_keeps_every_other_wide_flag_refused(repo, monkeypatch, args):
+    server, granted, sent = _board_server(repo, ISOLATED_EXPLORER, monkeypatch)
+    assert "ask" in granted["board_ops"], granted["board_ops"]
+    reply = _board_call(server, repo, granted, args, "[]")
+    assert reply["isError"] and sent == [], (args, reply)
+
+
+@pytest.mark.parametrize("args", [["yield", "--items", "-"], ["show", "t44"], ["ls"]])
+def test_an_isolated_explorer_cannot_reach_yield_show_or_ls(repo, monkeypatch, args):
+    server, granted, sent = _board_server(repo, ISOLATED_EXPLORER, monkeypatch)
+    reply = _board_call(server, repo, granted, args)
+    assert reply["isError"] and "unsupported board operation" in text(reply) and sent == [], reply
 
 
 # -- the Codex configuration records the policy it was built from -------------------------------

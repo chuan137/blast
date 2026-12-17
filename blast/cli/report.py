@@ -472,8 +472,8 @@ def questions_to_fields(raw: Any) -> List[Dict[str, Any]]:
     return fields
 
 
-def _ask_person(args, eng, tid: str, key: str, question: str, fields: Optional[List[Dict[str, Any]]] = None) -> None:
-    """A yield of one ``human`` child: a question card; the answer resumes this item's session."""
+def ask_child(eng, tid: str, key: str, question: str, fields: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """The one ``human`` child item of a question card. Shared by the CLI and the run gateway."""
     taken = {it.key for it in items_of(eng.get_blackboard_state()["tasks"][tid]["entries"]).values()}
     title = item_headline(question, "question")
     child = {"key": _derive_key(f"{key} ask {title}", taken), "input_prompt": question, "role": HUMAN_ROLE,
@@ -482,6 +482,12 @@ def _ask_person(args, eng, tid: str, key: str, question: str, fields: Optional[L
         child["output_form"] = {"fields": fields}
     else:
         child["template"] = "human"
+    return child
+
+
+def _ask_person(args, eng, tid: str, key: str, question: str, fields: Optional[List[Dict[str, Any]]] = None) -> None:
+    """A yield of one ``human`` child: a question card; the answer resumes this item's session."""
+    child = ask_child(eng, tid, key, question, fields)
     keys = eng.yield_items(tid, key, [child], roles=_roles(eng, tid), author=_author(args), agent_run=_agent_run())
     _wrote(args, eng, tid, _last_yield(eng, tid, key),
            [f"asked a person: {keys[0]}; end the run now: you resume in this session with their answer."], item=key)

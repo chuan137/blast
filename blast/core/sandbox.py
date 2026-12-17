@@ -13,7 +13,9 @@ from .home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
 BOARD_READ = ("show", "context", "ref", "refs", "diff", "ls")
 MEMORY_READ = ("query",)
 # The verbs of a reviewer's scoped tools (``tool_surface="mcp"``).
-TOOL_BOARD_OPS = ("context", "refs", "ref", "diff", "report")
+TOOL_BOARD_OPS = ("context", "refs", "ref", "diff", "report")  # a reviewer's tool surface
+# What the run gateway serves: the reviewer's verbs plus ``ask`` (one human child of the run's item).
+GATEWAY_BOARD_OPS = (*TOOL_BOARD_OPS, "ask")
 # Verbs that need the repository's git written. A Codex run never had that, so its scoped tools,
 # which run outside Codex's sandbox, do not carry them.
 GIT_BOARD_OPS = ("commit", "merge")
@@ -316,6 +318,6 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
         policy = replace(policy, isolation="srt", blast_home=ISOLATED, network=GATEWAY_NETWORK,
                          process_exec=(*LAUNCHER_PROCESSES, *(SHELL_PROCESSES if policy.general_shell else ())),
                          credentials="gateway", keychain="deny", memory_ops=(), tool_surface="mcp",
-                         board_ops=tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops),
+                         board_ops=tuple(op for op in GATEWAY_BOARD_OPS if op in policy.board_ops),
                          scratch_write=True)  # SRT's own temporary directory
     return policy

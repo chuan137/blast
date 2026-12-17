@@ -22,73 +22,106 @@ TOKEN = "BLAST_GATEWAY_TOKEN"
 LIMIT = 2 ** 20
 
 
-def _dispatch(engine, task, run_id, request):
-    from ..cli.common import _summary
-    from ..cli.misc import task_refs
-    from ..cli.report import _doc_value, _parse_booleans, _report_fields
+def _unsupported():
+    raise ValueError("unsupported gateway operation")
 
-    state = engine.get_blackboard_state(task)
-    entries = state["entries"]
-    start = next((r["started"] for r in pair_runs(entries)
-                  if r["started"]["id"] == run_id and not r["finished"]), None)
-    if not start or not start.get("item"):
-        raise ValueError("no active item run")
-    item = start["item"]
-    op = request.get("op")
-    identity = dict(project=engine.project_id, task=task, item=item, run=run_id)
-    if any(request.get(k) != v for k, v in identity.items()):
-        raise ValueError("wrong gateway target")
-    allowed = start.get("sandbox_policy", {}).get("board_ops")
-    if op == "hook_stop" and set(request) == set(identity) | {"token", "op"}:
-        from .stop import item_owed
-        if not isinstance(allowed, list) or "report" not in allowed:
-            return None
-        fleet = engine.task_fleet(task)
-        return item_owed(state, task, item, fleet.role_traits(), fleet.templates())
-    if not isinstance(allowed, list) or op not in allowed:
-        raise ValueError("operation denied by run policy")
-    extra = request.keys() - identity.keys() - {"op", "token"}
-    if op == "ref" and extra == {"ref", "reason"}:
-        from ..core.permissions import read_external_ref
-        result = read_external_ref(engine, task, run_id, request["ref"], request["reason"], LIMIT)
-        run_context.record_run(engine, task, run_id, result["path"], result["content"])
-        return result
-    if op == "context" and not extra - {"cards"}:
-        from .context import task_context
-        cards = request.get("cards", False)
-        if not isinstance(cards, bool):
-            raise ValueError("invalid cards option")
-        result = task_context(engine, task, state=state, cards_only=cards)
-        if not cards:
-            run_context.record_run(engine, task, run_id)
-        return result
-    if op == "diff" and extra == {"range", "scope"}:
-        from ..core.board_diff import message_diff, range_task
-        from .ref_index import summarize_diff
-        spec = request["range"]
-        if not isinstance(spec, str) or range_task(spec) != task:
-            raise ValueError("diff must target the current task")
-        data = message_diff(state, spec, request["scope"])
+
+def _op_ping(c):
+    return "pong"
+
+
+def _op_hook_stop(c):
+    from .stop import item_owed
+    if not isinstance(c.allowed, list) or "report" not in c.allowed:
+        return None
+    fleet = c.engine.task_fleet(c.task)
+    return item_owed(c.state, c.task, c.item, fleet.role_traits(), fleet.templates())
+
+
+def _op_ref(c):
+    from ..core.permissions import read_external_ref
+    if c.extra != {"ref", "reason"}:
+        _unsupported()
+    result = read_external_ref(c.engine, c.task, c.run_id, c.request["ref"], c.request["reason"], LIMIT)
+    run_context.record_run(c.engine, c.task, c.run_id, result["path"], result["content"])
+    return result
+
+
+def _op_context(c):
+    from .context import task_context
+    if c.extra - {"cards"}:
+        _unsupported()
+    cards = c.request.get("cards", False)
+    if not isinstance(cards, bool):
+        raise ValueError("invalid cards option")
+    result = task_context(c.engine, c.task, state=c.state, cards_only=cards)
+    if not cards:
+        run_context.record_run(c.engine, c.task, c.run_id)
+    return result
+
+
+def _op_diff(c):
+    from ..core.board_diff import message_diff, range_task
+    from .ref_index import summarize_diff
+    if c.extra != {"range", "scope"}:
+        _unsupported()
+    spec = c.request["range"]
+    if not isinstance(spec, str) or range_task(spec) != c.task:
+        raise ValueError("diff must target the current task")
+    data = message_diff(c.state, spec, c.request["scope"])
+    run_context.record_run(c.engine, c.task, c.run_id)
+    return summarize_diff(c.engine.refs_dir(c.task), data)
+
+
+def _op_refs(c):
+    from ..cli.misc import task_refs
+    if c.extra - {"name"}:
+        _unsupported()
+    engine, task, run_id = c.engine, c.task, c.run_id
+    name = c.request.get("name")
+    if name is not None and not isinstance(name, str):
+        raise ValueError("invalid filename")
+    ref = task_refs(engine, task, name, entries=c.entries)
+    if name is None:
         run_context.record_run(engine, task, run_id)
-        return summarize_diff(engine.refs_dir(task), data)
-    if op == "refs" and not extra - {"name"}:
-        name = request.get("name")
-        if name is not None and not isinstance(name, str):
-            raise ValueError("invalid filename")
-        ref = task_refs(engine, task, name, entries=entries)
-        if name is None:
-            run_context.record_run(engine, task, run_id)
-            return ref
-        path = engine.resolve_ref_path(ref)
-        if path.stat().st_size > LIMIT:
-            raise ValueError("ref too large")
-        result = engine.resolve_ref(ref)
-        if not result or result.get("path") != ref or result.get("project") != engine.project_id:
-            raise ValueError("invalid task ref")
-        run_context.record_run(engine, task, run_id, ref, result["content"])
-        return result
-    if op != "report" or extra - {"summary", "points", "form", "document", "fields", "blocked", "verified"}:
-        raise ValueError("unsupported gateway operation")
+        return ref
+    path = engine.resolve_ref_path(ref)
+    if path.stat().st_size > LIMIT:
+        raise ValueError("ref too large")
+    result = engine.resolve_ref(ref)
+    if not result or result.get("path") != ref or result.get("project") != engine.project_id:
+        raise ValueError("invalid task ref")
+    run_context.record_run(engine, task, run_id, ref, result["content"])
+    return result
+
+
+ASK_LIMIT = 20_000
+
+
+def _op_ask(c):
+    """One ``human`` child of the run's own item. The server builds the child; the client only
+    supplies the question text and, optionally, ``questions``."""
+    from ..cli.report import ask_child, questions_to_fields
+    if c.extra - {"question", "questions"}:
+        _unsupported()
+    question = c.request.get("question")
+    if not isinstance(question, str) or not question.strip() or len(question) > ASK_LIMIT:
+        raise ValueError("ask needs the question for a person (text, at most 20000 characters)")
+    fields = questions_to_fields(c.request["questions"]) if "questions" in c.request else None
+    engine, task, item = c.engine, c.task, c.item
+    child = ask_child(engine, task, item, question, fields)
+    keys = engine.yield_items(task, item, [child], roles=engine.task_fleet(task).role_traits(),
+                              author=c.start["author"], agent_run={"run_id": c.run_id, "item": item})
+    return {"id": keys[0], "task": task}
+
+
+def _op_report(c):
+    from ..cli.common import _summary
+    from ..cli.report import _doc_value, _parse_booleans, _report_fields
+    engine, task, run_id, item, request = c.engine, c.task, c.run_id, c.item, c.request
+    start, entries = c.start, c.entries
+    if c.extra - {"summary", "points", "form", "document", "fields", "blocked", "verified"}:
+        _unsupported()
     if any(e.get("action") in ("REPORT", "BLOCKED", "STALE_REPORT") and e.get("item") == item
            for e in entries[entries.index(start) + 1:]):
         raise ValueError("already reported")
@@ -127,6 +160,43 @@ def _dispatch(engine, task, run_id, request):
     return {"id": eid, "task": task, **({"warnings": warnings} if warnings else {})}
 
 
+# op name -> handler. Its keys are ``core.sandbox.GATEWAY_BOARD_OPS`` plus the internal ops, so what a
+# run policy may name and what the gateway serves cannot drift apart (tests/test_runs.py checks it).
+OPS = {"context": _op_context, "refs": _op_refs, "ref": _op_ref, "diff": _op_diff, "report": _op_report,
+       "ask": _op_ask, "hook_stop": _op_hook_stop, "ping": _op_ping}
+
+
+def _dispatch(engine, task, run_id, request):
+    op = request.get("op")
+    if op == "ping":
+        if request.keys() != {"op", "token"}:
+            _unsupported()
+        return _op_ping(None)
+    state = engine.get_blackboard_state(task)
+    entries = state["entries"]
+    start = next((r["started"] for r in pair_runs(entries)
+                  if r["started"]["id"] == run_id and not r["finished"]), None)
+    if not start or not start.get("item"):
+        raise ValueError("no active item run")
+    item = start["item"]
+    identity = dict(project=engine.project_id, task=task, item=item, run=run_id)
+    if any(request.get(k) != v for k, v in identity.items()):
+        raise ValueError("wrong gateway target")
+    allowed = start.get("sandbox_policy", {}).get("board_ops")
+    extra = request.keys() - identity.keys() - {"op", "token"}
+    if op == "hook_stop":
+        if extra:
+            _unsupported()
+    elif not isinstance(allowed, list) or op not in allowed:
+        raise ValueError("operation denied by run policy")
+    handler = OPS.get(op) if isinstance(op, str) else None
+    if handler is None:
+        _unsupported()
+    ctx = SimpleNamespace(engine=engine, task=task, run_id=run_id, request=request, state=state,
+                          entries=entries, start=start, item=item, allowed=allowed, extra=extra)
+    return handler(ctx)
+
+
 def _encode(data):
     raw = json.dumps(data, ensure_ascii=False).encode() + b"\n"
     if len(raw) > LIMIT:
@@ -161,10 +231,7 @@ def run_gateway(engine, task, run_id):
                 if not isinstance(supplied, str) or not secrets.compare_digest(token.encode(), supplied.encode()):
                     raise ValueError("invalid gateway credentials")
                 # Launcher preflight runs while the runner still holds the board lock.
-                if request == {"op": "ping", "token": token}:
-                    reply = _encode({"result": "pong"})
-                else:
-                    reply = _encode({"result": _dispatch(engine, task, run_id, request)})
+                reply = _encode({"result": _dispatch(engine, task, run_id, request)})
             except (CliError, ItemRejected, TaskClosedError, ValueError) as exc:
                 reply = _encode({"error": str(exc)[:1024]})
             except Exception:

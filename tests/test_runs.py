@@ -1743,6 +1743,212 @@ def test_gateway_raw_requests_respect_comment_policy(engine):
     engine.finish_run(tid, sid, "ok")
 
 
+# -- ask: one human child of the run's item, served by the gateway -------------------------------
+
+QUESTION = {"id": "port", "text": "Which port should the probe use?", "background": "config.py:4 hardcodes 8080",
+            "options": [{"value": "8080", "note": "keep the default"}, "9090"], "recommended": "8080"}
+
+
+def _ask_run(engine, tid, policy=None):
+    from blast.core.sandbox import SandboxPolicy
+    policy = policy or SandboxPolicy.for_role(engine.fleet().roles[EXPLORER]).snapshot()
+    return engine.start_run(tid, EXPLORER, _launch(sandbox_policy=policy), timeout=60, item="work",
+                            author="bound-author")["id"]
+
+
+def _export(monkeypatch, env, tid, sid):
+    for key, value in dict(env, BLAST_PROJECT=TEST_PROJECT, BLAST_TASK=tid, BLAST_ITEM="work",
+                           BLAST_RUN_ID=sid).items():
+        monkeypatch.setenv(key, value)
+
+
+def _asks(engine, tid):
+    """(YIELD records, human child records) on the board."""
+    entries = _state(engine, tid)["entries"]
+    return ([e for e in entries if e["action"] == "YIELD"],
+            [e for e in entries if e["action"] == "ITEM" and e.get("role") == "human"])
+
+
+def test_gateway_ask_writes_one_yield_and_one_human_child(engine, monkeypatch):
+    import io
+    from blast.agents.gateway import run_gateway
+    from blast.cli import main
+    from blast.harness.hooks import hook_stop
+
+    tid = _item_task(engine)
+    sid = _ask_run(engine, tid)
+    with run_gateway(engine, tid, sid) as env:
+        _export(monkeypatch, env, tid, sid)
+        assert hook_stop(EXPLORER, io.StringIO("{}"))  # the item is still owed
+        assert main(["bb", "ask", "Which port should the probe use?"]) == 0
+        assert not hook_stop(EXPLORER, io.StringIO("{}"))  # the question is what the run owes: Stop lets it end
+    engine.finish_run(tid, sid, "ok")
+    [yielded], [child] = _asks(engine, tid)
+    assert yielded["item"] == "work" and yielded["author"] == "bound-author"
+    assert child["parent"] == "work" and child["next"] == "done" and child["task"] == tid
+    assert child["author"] == "bound-author"
+    assert not [e for e in _state(engine, tid)["entries"] if e["action"] == "REPORT"]
+
+
+def test_gateway_ask_questions_compile_to_the_cli_fields(engine, monkeypatch):
+    import io
+    import json
+    from blast.agents.gateway import run_gateway
+    from blast.cli import main
+    from blast.cli.report import questions_to_fields
+
+    tid = _item_task(engine)
+    sid = _ask_run(engine, tid)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps([QUESTION])))
+    with run_gateway(engine, tid, sid) as env:
+        _export(monkeypatch, env, tid, sid)
+        assert main(["bb", "ask", "Which port?", "--questions", "-"]) == 0
+    engine.finish_run(tid, sid, "ok")
+    [_], [child] = _asks(engine, tid)
+    # The CLI's own path (cmd_ask) compiles --questions with questions_to_fields; the gateway must match it.
+    assert child["output_form"]["fields"] == questions_to_fields([QUESTION])
+
+
+def test_gateway_ask_refuses_any_field_the_gateway_does_not_take(engine):
+    from blast.agents.gateway import call_gateway, run_gateway
+
+    tid = _item_task(engine)
+    sid = _ask_run(engine, tid)
+    base = dict(project=TEST_PROJECT, task=tid, item="work", run=sid, op="ask", question="Which port?")
+    with run_gateway(engine, tid, sid) as env:
+        call_gateway(env, base)  # the plain question is accepted
+        before = list(_state(engine, tid)["entries"])
+        for extra in ({"role": "explorer"}, {"parent": "other"}, {"model": "x"}, {"next": "review"},
+                      {"template": "human"}, {"author": "someone"}, {"items": [{"key": "x"}]}, {"fields": []}):
+            with pytest.raises(ValueError):
+                call_gateway(env, {**base, **extra})
+            assert _state(engine, tid)["entries"] == before, extra
+        for field in ("item", "task", "project", "run"):
+            with pytest.raises(ValueError, match="wrong gateway target"):
+                call_gateway(env, {**base, field: "another"})
+        assert _state(engine, tid)["entries"] == before
+    engine.finish_run(tid, sid, "ok")
+    assert len(_asks(engine, tid)[1]) == 1
+
+
+@pytest.mark.parametrize("extra", [
+    {"question": ""}, {"question": "   "}, {"question": 5}, {"question": ["x"]},
+    {"questions": []}, {"questions": "port"}, {"questions": None},
+    {"questions": [{**QUESTION, "options": ["8080"]}]},               # fewer than two options
+    {"questions": [{**QUESTION, "recommended": "7000"}]},             # recommended is not an option
+    {"questions": [QUESTION, QUESTION]},                              # duplicate id
+    {"questions": [{**QUESTION, "extra": 1}]},                        # unknown attribute
+    {"questions": [{"id": "port", "text": "Port?", "options": ["a", "b"], "recommended": "a"}]},  # no background
+])
+def test_gateway_ask_refuses_a_bad_question_and_writes_nothing(engine, extra):
+    from blast.agents.gateway import call_gateway, run_gateway
+
+    tid = _item_task(engine)
+    sid = _ask_run(engine, tid)
+    base = dict(project=TEST_PROJECT, task=tid, item="work", run=sid, op="ask", question="Which port?")
+    with run_gateway(engine, tid, sid) as env:
+        call_gateway(env, base)  # precondition: a valid question is accepted
+        before = list(_state(engine, tid)["entries"])
+        with pytest.raises(ValueError):
+            call_gateway(env, {**base, **extra})
+        assert _state(engine, tid)["entries"] == before, extra
+    engine.finish_run(tid, sid, "ok")
+
+
+@pytest.mark.parametrize("policy", ["comment", "reviewer"])
+def test_gateway_ask_needs_the_ask_verb_in_the_run_policy(engine, policy):
+    from blast.agents.gateway import call_gateway, run_gateway
+    from blast.core.sandbox import SandboxPolicy, effective
+
+    if policy == "comment":
+        snapshot = SandboxPolicy.comment().snapshot()
+    else:
+        snapshot = effective(engine.fleet().roles["reviewer"], runtime="codex", isolated=True).snapshot()
+    tid = _item_task(engine)
+    sid = _ask_run(engine, tid, snapshot)
+    request = dict(project=TEST_PROJECT, task=tid, item="work", run=sid, op="ask", question="Which port?")
+    with run_gateway(engine, tid, sid) as env:
+        with pytest.raises(ValueError, match="denied by run policy"):
+            call_gateway(env, request)
+        assert _asks(engine, tid) == ([], [])
+    engine.finish_run(tid, sid, "ok")
+
+
+def test_gateway_ask_cli_refuses_what_the_gateway_does_not_serve(engine, monkeypatch, tmp_path):
+    from blast.agents.gateway import run_gateway
+    from blast.cli import main
+
+    tid = _item_task(engine)
+    sid = _ask_run(engine, tid)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("private")
+    with run_gateway(engine, tid, sid) as env:
+        _export(monkeypatch, env, tid, sid)
+        assert main(["bb", "ask", "Which port?"]) == 0  # precondition
+        before = list(_state(engine, tid)["entries"])
+        refused = [
+            ["bb", "ask", "Again?", "--task", "t99"],
+            ["bb", "ask", "Again?", "--item", "other"],
+            ["bb", "ask", f"@{secret}"],
+            ["bb", "ask", "Again?", "--questions", f"@{secret}"],
+            ["bb", "ask", "Again?", "--todos", '[{"id": "a", "text": "A", "cmd": "x"}]'],
+            ["bb", "ask", "Again?", "--output-fields", '[{"name": "a"}]'],
+            ["bb", "ask", "Again?", "--author", "someone"],
+            ["bb", "ask", "Again?", "--questions", "null"],
+            ["bb", "yield", "--items", '[{"key": "x", "role": "explorer"}]'],
+            ["bb", "show", "t44"],
+            ["bb", "ls"],
+        ]
+        for argv in refused:
+            assert main(argv) == 3, argv
+        assert list(_state(engine, tid)["entries"]) == before
+    engine.finish_run(tid, sid, "ok")
+
+
+def test_gateway_ask_stops_at_the_items_yield_limit(engine, monkeypatch):
+    from blast.agents.gateway import run_gateway
+    from blast.cli import main
+
+    tid = _item_task(engine)
+    sid = _ask_run(engine, tid)
+    with run_gateway(engine, tid, sid) as env:
+        _export(monkeypatch, env, tid, sid)
+        for n in range(5):
+            assert main(["bb", "ask", f"Question {n}"]) == 0, n
+        assert main(["bb", "ask", "Question 6"]) == 3
+    engine.finish_run(tid, sid, "ok")
+    assert len(_asks(engine, tid)[1]) == 5
+
+
+def test_gateway_report_after_an_ask_keeps_the_engines_current_behaviour(engine, monkeypatch):
+    # Measured 2026-12-17 on the yield path the ask reuses (probe: a REPORT after a YIELD was accepted,
+    # t44.4, while the human child stayed open). This pins that behaviour; change it on purpose.
+    from blast.agents.gateway import run_gateway
+    from blast.cli import main
+
+    tid = _item_task(engine)
+    sid = _ask_run(engine, tid)
+    with run_gateway(engine, tid, sid) as env:
+        _export(monkeypatch, env, tid, sid)
+        assert main(["bb", "ask", "Which port?"]) == 0
+        assert main(["bb", "report", "--summary", "Done", "--field", "findings=fixture"]) == 0
+    engine.finish_run(tid, sid, "ok")
+    reports = [e for e in _state(engine, tid)["entries"] if e["action"] == "REPORT"]
+    assert len(reports) == 1 and reports[0]["item"] == "work" and reports[0]["author"] == "bound-author"
+    assert len(_asks(engine, tid)[1]) == 1
+
+
+def test_the_gateway_op_table_serves_exactly_the_policy_board_ops():
+    from blast.agents import gateway
+    from blast.core import sandbox
+
+    table = getattr(gateway, "OPS", None)  # op name -> handler; the drift guard for GATEWAY_BOARD_OPS
+    assert table is not None, "gateway.OPS (the op table) is missing"
+    gateway_ops = getattr(sandbox, "GATEWAY_BOARD_OPS", None)
+    assert gateway_ops is not None, "sandbox.GATEWAY_BOARD_OPS is missing"
+    assert set(table) == set(gateway_ops) | {"hook_stop", "ping"}
+
+
 def test_permission_gateway_and_dashboard(tmp_path, engine, start_server, monkeypatch, capsys):
     import json
     from blast import embeddings
