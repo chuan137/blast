@@ -33,7 +33,7 @@ from . import isolation
 from ..core import BlastEngine, config, report_commit, telemetry
 from ..core.home_policy import ISOLATED
 from ..core.items import COMMENT, ItemRejected, start_sources
-from ..core.sandbox import SandboxPolicy
+from ..core.sandbox import SandboxPolicy, effective
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import collect, gitsnap, ledger, procio, progress, proxycost, review
@@ -41,9 +41,9 @@ from . import usage as usage_ledger
 from ..extract import interactive
 from ..extract.native import Identity
 from .limits import DEFAULT_MAX_ATTEMPTS
-from .reviewer_mcp import BOARD_OPS as REVIEWER_BOARD_OPS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session, lost_session
 from .runtimes import ClaudeRuntime, EventDecoder, is_codex_srt, runtime_for
+from .skills import role_skills
 
 log = logging.getLogger("blast.agents")
 
@@ -96,7 +96,7 @@ class RunContext:
     preview: bool = False  # generate launch artifacts in memory
     # Prompt assembly runs inside the board lock. Reuse its snapshot without reopening the board.
     board_state: Optional[Mapping[str, Any]] = field(default=None, repr=False, compare=False)
-    reviewer_tools: bool = False  # Codex reviewers use scoped tools instead of general shell access
+    policy: Optional[SandboxPolicy] = None  # the run's permissions (``core.sandbox.effective``)
 
 
 @dataclass(frozen=True)
@@ -531,37 +531,43 @@ def _run(
         fields: Dict[str, Any] = {"pid": None, "session_id": sid, "resumed": resume,
                                   "work": {"kind": work.get("kind")}, "fleet_digest": fleet_digest,
                                   "prompt_hash": role_def.prompt_hash, "form_version": role_def.form_version}
-        policy = SandboxPolicy.for_role(role_def, comment=is_comment(work))
-        ctx.reviewer_tools = rt.name == "codex" and role_def.capabilities == "reviewer" and not policy.general_shell
-        if ctx.reviewer_tools:
-            policy = replace(policy, board_ops=tuple(op for op in REVIEWER_BOARD_OPS if op in policy.board_ops),
-                             memory_ops=())
         model = assignment.model or spec.model
         if model:  # Keep the effective model even when isolation setup fails before spawn.
             fields["model"] = model
         isolate = is_codex_srt(model)
-        if isolate:
-            policy = replace(policy, blast_home=ISOLATED)
+        try:
+            policy = ctx.policy = effective(role_def, "comment" if is_comment(work) else "normal",
+                                            runtime=rt.name, isolated=isolate,
+                                            plugin=bool(role_skills(home, project, spec.name, spec.skill_dirs)))
+        except ValueError as exc:  # no policy, so nothing to launch or record
+            box.update(ctx=ctx, spawn_error=SpawnFailed(str(exc)))
+            return fields
         fields["sandbox_policy"] = policy.snapshot()
         isolated = None
         if isolate:
-            if (not ctx.reviewer_tools or policy.profile != "reviewer" or policy.workspace_write
-                    or not ctx.item or comment or turn):  # these expect a session; isolated runs have none
+            try:
+                if not ctx.item or is_comment(work) or turn:  # these expect a session; isolated runs have none
+                    raise ValueError("no session to continue")
+                enforced = isolation.enforcement(policy, rt.name)
+            except ValueError as exc:
                 box.update(ctx=ctx, spawn_error=SpawnFailed(
-                    f"{rt.name} cannot enforce isolated for this role or continuation"))
+                    f"{rt.name} cannot enforce isolated for this role or continuation: {exc}"))
                 return fields
             # Scratch and session data expire together. Never resume a trusted session here.
             ctx.resume = False
-            fields.update(resumed=False, sandbox_policy=replace(policy, network_allowlist=()).snapshot())
+            fields["resumed"] = False
             if resume:
                 ctx.session_id = fields["session_id"] = str(uuid.uuid4())
             try:
                 isolated = isolation.prepare(resources, eng, ctx,
                                              model=assignment.model or spec.model, timeout=spec.timeout)
-                fields["sandbox_policy"] = isolated.record(fields["sandbox_policy"])
+                fields["sandbox_policy"] = {**isolated.record(fields["sandbox_policy"]), "enforcement": enforced}
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 box.update(ctx=ctx, spawn_error=SpawnFailed(str(exc)))
                 return fields
+        else:
+            fields["sandbox_policy"].update(enforcement=isolation.enforcement(policy, rt.name),
+                                            resources={"cwd": cwd})
         if ctx.resume:  # decided last: an isolated run never resumes, so it is sent everything
             try:
                 ctx.seen = ledger.seen(t.get("entries") or [], sid)

@@ -41,12 +41,13 @@ def test_comment_command_is_read_only_capped_and_never_reports(spec):
     cmd = spec().command(comment_ctx())
     assert cmd[:2] == ["claude", "-p"] and flag(cmd, "--output-format") == "json"
     assert all(a in cmd for a in ISOLATION)
-    tools = "Bash,Read,Grep,Glob" + (",Skill" if "--plugin-dir" in cmd else "")  # only the planner has skills
+    tools = "Skill" if "--plugin-dir" in cmd else ""  # only the planner has skills
     assert flag(cmd, "--tools") == tools and flag(cmd, "--permission-mode") == "dontAsk"
     i = cmd.index("--allowed-tools")
     allowed = cmd[i + 1:i + 1 + len(COMMENT_ALLOWED)]
-    assert allowed == COMMENT_ALLOWED and not any("report" in a for a in allowed)
-    assert not any("report" in a for a in cmd[i + 1:i + 9] if a.startswith("Bash("))
+    assert allowed == COMMENT_ALLOWED and not any(a.startswith("Bash") for a in allowed)
+    server = json.loads(flag(cmd, "--mcp-config"))["mcpServers"]["blast"]
+    assert "report" not in json.loads(server["args"][-1])["board_ops"]
     assert flag(cmd, "--max-budget-usd") == f"{COMMENT_BUDGET_USD:g}" and "--max-turns" not in cmd
     system = flag(cmd, "--append-system-prompt")
     assert "<resolution>" in system and "**NEVER** run `blast bb report`" in system and "<comment_protocol>" in system
@@ -66,7 +67,8 @@ def test_item_runs_are_unchanged():
     ctx = comment_ctx()
     ctx = RunContext(**{**ctx.__dict__, "work": work, "item": "planner@t1.1"})
     cmd = planner_spec().command(ctx)
-    assert "--max-budget-usd" not in cmd and "blast bb report:*" in " ".join(cmd)
+    assert "--max-budget-usd" not in cmd
+    assert "report" in json.loads(json.loads(flag(cmd, "--mcp-config"))["mcpServers"]["blast"]["args"][-1])["board_ops"]
 
 
 def test_resumed_prompt_has_the_comments_only():
@@ -90,7 +92,7 @@ def test_fresh_prompt_for_a_persons_question_points_at_the_message_it_hangs_unde
     prompt = flag(planner_spec().command(ctx), "-p")
     assert "a person wrote this question" in prompt and "asked by" not in prompt
     assert "`blast bb ref t1.6`" in prompt and "`blast bb ref refs/t1.6.md`" in prompt
-    assert any(a == "Bash(blast bb ref:*)" for a in COMMENT_ALLOWED)
+    assert "mcp__blast__board" in COMMENT_ALLOWED
     system = flag(planner_spec().command(ctx), "--append-system-prompt")
     assert "planned" not in system and "the planner makes it" not in system
 
@@ -141,7 +143,7 @@ def test_reviewer_comment_turn_uses_the_shared_comment_command():
     from blast.agents import REVIEWER
     cmd = reviewer_spec(comment_budget=0.25).command(comment_ctx(role=REVIEWER))
     assert flag(cmd, "--max-budget-usd") == "0.25" and "<resolution>" in flag(cmd, "--append-system-prompt")
-    assert flag(cmd, "--tools") == "Bash,Read,Grep,Glob"
+    assert flag(cmd, "--tools") == ""
 
 
 def test_hook_owes_nothing_while_the_item_yields_and_a_report_once_its_children_settled(tmp_path, e):

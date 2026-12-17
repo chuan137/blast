@@ -3,7 +3,9 @@
 A permission rule like ``Bash(git log:*)`` is a prefix match: ``--output=F`` writes a file and
 ``git grep -O<cmd>`` runs a command behind it. Here every argument the shell hands over is checked
 against an allow list, option by option, and git runs without a shell, pager, external diff or
-textconv. What is not listed is refused, including abbreviations of listed options.
+textconv. What is not listed is refused, including abbreviations of listed options. A history format
+is a built-in name or a format string without a signature placeholder: ``%G?`` and the like make git
+run the configured signature verifier.
 
 An option's separate value never starts with ``-`` (except the pattern after ``grep -e``), so a
 value git might not consume cannot turn into an unchecked option.
@@ -41,6 +43,17 @@ _HISTORY_ATTACHED = ("--since", "--until", "--after", "--before", "--author", "-
                      "--max-count", "--skip", "--format", "--pretty", "--date", "--decorate")
 _HISTORY = Rules(flags=_DIFF_FLAGS + _HISTORY_FLAGS, attached=_DIFF_ATTACHED + _HISTORY_ATTACHED,
                  valued=("-n", "-S", "-G", "-L"), patterns=_DIFF_PATTERNS + (_NUM,), forced=_NO_EXEC)
+
+# ``--format``/``--pretty`` values. Any other name is an alias from git's configuration.
+_PRETTY_NAMES = ("oneline", "short", "medium", "full", "fuller", "reference", "email", "raw", "mboxrd")
+_SIGNATURE = re.compile(r"%[-+ ]?G")  # also refuses the literal ``%%G``
+
+
+def _safe_format(value: str) -> bool:
+    if value and value not in _PRETTY_NAMES and "%" not in value and not value.startswith(("format:", "tformat:")):
+        return False
+    return not _SIGNATURE.search(value)
+
 
 RULES = {
     "log": _HISTORY,
@@ -82,8 +95,11 @@ def git_argv(args: List[str]) -> List[str]:
             break  # only paths (or a grep pattern) follow: git reads no option after it
         if not arg.startswith("-") or arg in rules.flags:
             continue
-        name, eq, _ = arg.partition("=")
+        name, eq, value = arg.partition("=")
         if eq and name in rules.attached:
+            if name in ("--format", "--pretty") and not _safe_format(value):
+                raise Refused(f"blast code {sub}: {arg!r} is not allowed: use a built-in format name or a format "
+                              "string without %G (signature) placeholders")
             continue
         if any(re.fullmatch(p, arg) for p in rules.patterns):
             continue
@@ -96,7 +112,7 @@ def git_argv(args: List[str]) -> List[str]:
             continue  # -n5, -Sword, -L1,5:file
         raise Refused(f"blast code {sub}: option {arg!r} is not allowed")
     return ["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false",
-            "-c", "diff.autoRefreshIndex=false", sub, *rules.forced, *rest]
+            "-c", "format.pretty=medium", "-c", "diff.autoRefreshIndex=false", sub, *rules.forced, *rest]
 
 
 def main(args: List[str]) -> int:
@@ -108,10 +124,15 @@ def main(args: List[str]) -> int:
     except Refused as e:
         print(e, file=sys.stderr)
         return 2
+    sys.stdout.flush()
+    return subprocess.run(cmd, env=git_env(), stdin=subprocess.DEVNULL).returncode
+
+
+def git_env() -> dict:
+    """The environment of the git command: no pager or external diff, nothing that writes."""
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_EXTERNAL_DIFF", "GIT_PAGER", "PAGER")}
     env.update(GIT_PAGER="cat", PAGER="cat", GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
-    sys.stdout.flush()
-    return subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL).returncode
+    return env
 
 
-__all__ = ["RULES", "Refused", "git_argv", "main"]
+__all__ = ["RULES", "Refused", "git_argv", "git_env", "main"]

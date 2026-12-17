@@ -25,13 +25,16 @@ from blast.core.fleet import builtin_coding_fleet
 from blast.core.items import Item, ItemRejected, model_allowed, over_budget, run_cost, validate_add
 from blast.core.projects import add_root
 from blast.core.settings import check_role_models, model_roles
+from blast.core.sandbox import effective
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec, role_spec
 
 
 def _ctx(home: Path, *, resume=False, model="codex", work=None, role=REVIEWER) -> RunContext:
+    work = work or {"kind": "item", "item": "r", "title": "R"}
+    policy = effective(builtin_coding_fleet().roles[role], "comment" if work["kind"] == "comment" else "normal",
+                       runtime="codex")
     return RunContext(home=home, project="p", task="t1", role=role, author="codex-reviewer", cwd="/repo",
-                      work=work or {"kind": "item", "item": "r", "title": "R"}, session_id="th-1",
-                      resume=resume, model=model, item="r")
+                      work=work, session_id="th-1", resume=resume, model=model, item="r", policy=policy)
 
 
 # -- selection, author, validation --------------------------------------------------------
@@ -152,9 +155,10 @@ def test_comment_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role, res
     cmd = spec(model="codex").command(_ctx(tmp_path, resume=resume, model=None, work=_comment_work(), role=role))
     assert cmd[:2] == ["codex", "exec"] and ("resume" in cmd[:3]) == resume
     assert "--max-budget-usd" not in cmd and "--allowed-tools" not in cmd  # COMMENT_BUDGET_USD has no Codex flag
-    joined = " ".join(cmd)  # the t68.25 sandbox: scratch cwd, only BLAST_HOME writable
-    assert ("sandbox_mode=workspace-write" if resume else "-s workspace-write") in joined
-    assert f"sandbox_workspace_write.writable_roots=[{json.dumps(str(tmp_path.resolve()))}]" in joined
+    joined = " ".join(cmd)  # no shell and nothing writable: the board goes through the scoped tools
+    assert ("sandbox_mode=read-only" if resume else "-s read-only") in joined
+    assert "sandbox_workspace_write.writable_roots=[]" in cmd
+    assert "features.shell_tool=false" in cmd and "agents.enabled=false" in cmd
 
 
 @pytest.mark.parametrize("spec,role", [(partial(role_spec, "chair"), "chair"), (partial(role_spec, "discussant"), "discussant"),
@@ -179,8 +183,8 @@ def test_fresh_reviewer_command(tmp_path):
     assert cmd[2:8] == ["--json", "--skip-git-repo-check", "--ignore-user-config",
                         "-c", "approval_policy=never", "-c"]
     i = cmd.index("-s")
-    assert cmd[i + 1] == "workspace-write" and cmd[cmd.index("-C") + 1] == run_dir
-    assert f"sandbox_workspace_write.writable_roots={json.dumps([home])}" in cmd
+    assert cmd[i + 1] == "read-only" and cmd[cmd.index("-C") + 1] == run_dir
+    assert "sandbox_workspace_write.writable_roots=[]" in cmd
     assert "sandbox_workspace_write.exclude_slash_tmp=true" in cmd
     assert "sandbox_workspace_write.exclude_tmpdir_env_var=true" in cmd
     assert any(a.startswith("developer_instructions=") for a in cmd)
@@ -189,14 +193,14 @@ def test_fresh_reviewer_command(tmp_path):
     assert "blast.agents hook-stop reviewer" in hook and "timeout = 30" in hook
     assert "-m" not in cmd and "resume" not in cmd
     assert "--allowed-tools" not in cmd and "-p" not in cmd  # no Claude flags
-    assert cmd[-1].startswith("The repository is at /repo") and "th-1" not in cmd
+    assert cmd[-1] != "th-1" and "th-1" not in cmd
     assert CodexRuntime.prompt_of(cmd) == cmd[-1]
 
 
 def test_resume_command_names_the_thread_and_the_model(tmp_path):
     cmd = reviewer_spec().command(_ctx(tmp_path, resume=True, model="codex:gpt-5"))
     assert cmd[:3] == ["codex", "exec", "resume"]
-    assert "-C" not in cmd and "sandbox_mode=workspace-write" in cmd
+    assert "-C" not in cmd and "sandbox_mode=read-only" in cmd
     assert cmd[cmd.index("-m") + 1] == "gpt-5"
     assert cmd[-2] == "th-1"
     assert "sandbox_workspace_write.exclude_slash_tmp=true" in cmd
@@ -496,3 +500,15 @@ def test_last_ctx_tokens_reads_this_runs_latest_call_from_the_threads_rollout(tm
         count(n, 1).replace('"input_tokens"', f'"cached_input_tokens": {c}, "input_tokens"')
         for n, c in ((100, 40), (250, 200))) + "\n")
     assert CodexRuntime.first_call(ctx, "th-3", start) == {"first_call_in": 60, "first_call_cr": 40}
+
+
+def test_a_codex_role_with_a_shell_keeps_its_board_writes(tmp_path):
+    ctx = _ctx(tmp_path, role=EXPLORER)
+    cmd = CodexRuntime().build_command(ctx, prompt="P", system="S")
+    assert cmd[cmd.index("-s") + 1] == "workspace-write"
+    assert f"sandbox_workspace_write.writable_roots={json.dumps([str(tmp_path.resolve())])}" in cmd
+    assert "features.shell_tool=false" not in cmd and not any(a.startswith("mcp_servers.") for a in cmd)
+    assert cmd[-1].startswith("The repository is at /repo")
+    ctx.policy = None
+    with pytest.raises(ValueError, match="needs its sandbox policy"):
+        CodexRuntime().build_command(ctx, prompt="P", system="S")

@@ -11,7 +11,7 @@ from blast.server import make_server
 from fakes import FakeAPI, FakeEmbedder, bound_engine
 
 
-AGENT_RUN_ENV = ("BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP", "BLAST_TURN",
+AGENT_RUN_ENV = ("BLAST_PROJECT", "BLAST_TASK", "BLAST_AUTHOR", "BLAST_ITEM", "BLAST_PLAN_ROLES", "BLAST_STEP", "BLAST_TURN",
                  "BLAST_SESSION_ID", "BLAST_RUN_ID", "CLAUDECODE")
 
 

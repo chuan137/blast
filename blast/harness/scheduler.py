@@ -55,7 +55,7 @@ from ..core.gittree import run_directory
 from ..core.delegation import run_start
 from ..core.worktree_lock import is_cwd_exclusively_locked, write_holds
 from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks, Item, RoleTraits, branch_returns,
-                          comment_due, comment_responder, comment_work, folded, held, idle, is_comment_run, is_runnable_task,
+                          comment_due, comment_responder, comment_work, folded, held, HUMAN_ROLE, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, why_idle)
 from ..core.items import board as items_board
 from ..core.fleet import FleetDef, builtin_coding_fleet, load_project_fleet
@@ -1076,6 +1076,11 @@ class Scheduler:
         self._deferred.pop((project, task, root.key), None)
         key: RunKey = (project, task, root.key)
         settings = load_project(self.home, project)
+        # The turn answers for the item that asked: it keeps that item's isolation.
+        asker = items_of(entries).get(root.by) if root.role == HUMAN_ROLE and root.by else None
+        source = asker or root
+        default_model = (state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)
+        model = _item_model(state, source, default_model)
         if not self._reserve(key, spec, cwd, settings.max_running):
             return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or this item is already running)")
         with self._lock:
@@ -1085,6 +1090,8 @@ class Scheduler:
         try:
             def validate_run(t: Dict[str, Any]) -> bool:
                 if t.get("run") == "closed" or not _same_item(items_of(t["entries"]).get(root.key), root):
+                    return False
+                if _item_model(t, source, default_model) != model:
                     return False
                 others = self._running(project, task, t["entries"], but=root.key)
                 return (run_item_gates(gates, root, t, frozenset(others)).allowed
@@ -1102,7 +1109,7 @@ class Scheduler:
                                 form_defaults=project_form_defaults(self.home, project))
             assignment = RunAssignment(task=task, cwd=cwd, work=work,
                                        item=root.key,
-                                       model=((state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)), effort=settings.efforts.get(spec.name),
+                                       model=model, effort=settings.efforts.get(spec.name),
                                        fleet_digest=digest, prompt_hash=role_def.prompt_hash,
                                        form_version=role_def.form_version)
             call = self._launch(project, spec, assignment, key, validate_run)

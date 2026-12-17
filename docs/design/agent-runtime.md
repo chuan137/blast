@@ -39,9 +39,42 @@ Three local experiments used Codex CLI 0.177.4 and disposable directories.
    rebuilt the prompt. Autonomous tool calls, arbitrary multi-turn forwarding,
    comprehensive isolation and concurrent refresh remain unverified.
 
+### Restricted run verification
+
 Since then, the opt-in real-SRT forwarding test
 ([test_isolation.py](../../tests/test_isolation.py)) covers three scripted tool
-calls and a final reply. Forwarding beyond three tool-call turns is untested.
+calls and a final reply.
+
+The same file runs Codex 0.178.0 against a local fake model with the code-mode
+catalog entry `gpt-6.2-sol`, both ordinary and under SRT:
+
+- `apply_patch` is refused in BLAST_HOME, the run directory and the repository.
+- The nested tools hold no `exec_command`, and `agents.enabled=false` removes the
+  `collaboration` namespace (`spawn_agent`). `features.multi_agent=false` alone did not.
+- One REPORT is filed through the MCP tool. A comment turn files none.
+- Under SRT, shells, `env` and `git` cannot start, repository writes and reads of the
+  login are refused, and provider domains are unreachable. A fake `codex` makes these
+  attempts, because the real one offers no shell to try them with.
+
+[test_real_clis.py](../../tests/test_real_clis.py) runs the real Claude Code 2.1.349 and
+Copilot CLI 1.0.117 as Reviewers against a local fake model. Set `BLAST_TEST_CLAUDE` or
+`BLAST_TEST_COPILOT` to the executable. Each loads the scoped server, reads the
+repository and a ref, is refused a path outside the repository and files one REPORT.
+Neither has a shell tool or its own read tools; Claude also has no `Write`.
+
+Limits that remain:
+
+- An ordinary Codex run restricts tools only. Reads (`view_image` among them),
+  network and the login are not confined. SRT is the OS boundary.
+- Codex roles with a general shell (explorer, chair, discussant) keep BLAST_HOME
+  writable and can bypass the CLI checks. Sub-agents of those runs are not verified.
+- Claude and Copilot without a shell are restricted by their own tool lists only.
+  Their processes, networks and logins are not confined.
+- Copilot with a shell takes only its board, memory and code allow list from the
+  policy. Its other limits are recorded as `none`.
+- A Codex director's tools carry no `commit`, `merge` or `test run`.
+- Real subscription models, other CLI versions and comment turns of the real Claude
+  and Copilot CLIs are untested.
 
 Reproduce with synthetic fixtures and a local fake upstream by default.
 Keep live subscription tests separate and opt-in. Never include a real

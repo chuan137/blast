@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..core.items import ItemRejected, blocked_by_tasks, items_of
 from ..core.runs import RUN_ID_ENV, claim_digest, pair_runs
-from ..core.sandbox import SandboxPolicy
+from ..core.sandbox import effective
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from .chat import session_id
 from .common import CliError
@@ -54,9 +54,7 @@ def _start(eng, task, key, session, author, token):
     home = Path(eng.root)
 
     def launch(current, tasks):
-        policy = SandboxPolicy.for_role(role).snapshot()
-        policy["board_ops"] = [op for op in policy["board_ops"] if op not in ("ask", "yield")]
-        policy["board_ops"] += ["chat", "claim"]
+        policy = effective(role, runtime="external").snapshot()
         fields = dict(external=True, session_id=session, claim_digest=claim_digest(token),
                       writes=role.writes, fleet_digest=digest, sandbox_policy=policy,
                       work={"kind": "item"}, base_tree=gitsnap.tree(cwd))

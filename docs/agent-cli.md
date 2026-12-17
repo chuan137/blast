@@ -142,6 +142,11 @@ page). The model name alone runs it [isolated by SRT](design/board-messages-even
 there is nothing else to configure. Other roles (including roles that extend
 the reviewer), bare `codex-srt` and other models are rejected.
 
+A plain `codex` model is not isolated. Its Reviewer, directors and comment turns
+get no shell and no writable directory, and use scoped tools for the board. The
+limits are Codex's own, not the operating system's. See the
+[permission mapping](design/board-messages-events.md#permission-mapping).
+
 - It needs macOS, [SRT](https://github.com/anthropic-experimental/sandbox-runtime),
   `node` and Codex signed in with a ChatGPT login. An API key login does not work.
 - It cannot answer comments or continue an earlier session. Those runs fail.
