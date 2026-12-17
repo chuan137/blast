@@ -24,6 +24,8 @@ GATEWAY_NETWORK = ("model", "board")
 # Claude's tools that read or change files, and the Bash rules that stay inside Blast's own commands.
 CLAUDE_READ_TOOLS = ("Read", "Grep", "Glob")
 CLAUDE_WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+# Claude's tools on files that no scoped tool stands for.
+UNMAPPED_FILE_TOOLS = (*CLAUDE_WRITE_TOOLS, "NotebookRead", "LSP")
 CLAUDE_BLAST_RULES = ("Bash(blast bb ", "Bash(blast bb:", "Bash(blast mem ", "Bash(blast code:", "Bash(blast code ")
 # One Claude rule: a tool name (``mcp__server__tool`` included), optionally with one ``(argument)``.
 _CLAUDE_RULE = re.compile(r"""[A-Za-z][A-Za-z0-9_-]*(\([^"']*\))?""")
@@ -128,15 +130,14 @@ def _claude_mcp_rules(policy: SandboxPolicy) -> List[str]:
 
 def claude_tool_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
     """Claude's ``--tools`` and ``--allowed-tools`` of ``policy``: without a general shell there
-    is no ``Bash``, and the scoped MCP tools stand for Blast's commands. A run that also writes
-    nothing has no read tool of Claude's own either: no path check confines those to the
-    repository. A writer keeps them, as ``Edit`` needs ``Read``."""
+    is no ``Bash`` and no read tool of Claude's own (no path check confines those to the repository);
+    the scoped MCP tools stand for them and for Blast's commands."""
     if policy.claude_tools is not None and policy.claude_allowed is not None:
         return list(policy.claude_tools), list(policy.claude_allowed)
     tools, allowed = _claude_command_lists(policy)
     if policy.general_shell:
         return tools, allowed
-    tools = [t for t in tools[1:] if policy.workspace_write or t not in SCOPED_READS]
+    tools = [t for t in tools[1:] if t not in SCOPED_READS]
     return tools, _claude_mcp_rules(policy) + tools
 
 
@@ -211,16 +212,23 @@ def claude_skill_lists(tools: Iterable[str], allowed: Iterable[str], plugin: boo
 
 
 def _without_shell(policy: SandboxPolicy) -> SandboxPolicy:
-    """``policy``, which has no general shell, with no ``Bash`` in the role's own lists: the scoped
-    tools' rules replace its Blast rules. Unless it writes, Claude's own read tools go too; their
-    rules stay but name tools the run does not have."""
-    dropped = ("Bash",) if policy.workspace_write else ("Bash", *SCOPED_READS)
-    tools: List[str] = []
-    for tool in policy.claude_tools:
-        # Claude's default set holds Bash: a writer's file tools are named instead, a reader has none.
-        named = ([*CLAUDE_READ_TOOLS, "Edit", "Write"] if policy.workspace_write else []) if tool == "default" \
-            else [tool]
-        tools.extend(t for t in named if t.partition("(")[0] not in dropped and t not in tools)
+    """``policy``, which has no general shell, with no ``Bash`` and no read tool of Claude's own in
+    the role's lists: the scoped tools' rules replace its Blast rules. Its read rules stay but name
+    tools the run does not have. Raises ``ValueError`` for a grant the scoped tools cannot hold to:
+    writing or another of Claude's file tools, or a read limited to some paths."""
+    names = [t.partition("(")[0] for t in policy.claude_tools]
+    unmapped = sorted({n for n in names if n in UNMAPPED_FILE_TOOLS})
+    if policy.workspace_write or unmapped:
+        raise ValueError(f"a role without a shell cannot have {', '.join(unmapped) or 'write access'}: the scoped "
+                         "tools cannot do it, and Claude's own file tools are not confined to the repository")
+    limited = [r for r in (*policy.claude_tools, *policy.claude_allowed)
+               if "(" in r and r.partition("(")[0] in SCOPED_READS]
+    if limited and policy.workspace_read:
+        raise ValueError(f"a role without a shell cannot limit reads to paths ({', '.join(limited)}): "
+                         "the scoped tools read the whole repository")
+    # ``default`` holds Bash and every file tool: nothing of it stays.
+    tools = [t for t in policy.claude_tools
+             if t != "default" and t.partition("(")[0] not in ("Bash", *SCOPED_READS)]
     kept = [r for r in policy.claude_allowed
             if r.partition("(")[0] != "Bash" and not r.startswith("mcp__blast__")]
     return replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(_claude_mcp_rules(policy) + kept))
@@ -272,6 +280,9 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
     ``plugin``: the run has role or project skills to load."""
     if mode not in ("normal", "comment"):
         raise ValueError(f"unknown run mode {mode!r}")
+    # A role's lists are checked on every turn, also where they do not apply.
+    for entries in (role.tools, role.allowed):
+        split_claude_rules(entries or ())
     policy = (SandboxPolicy.comment() if mode == "comment" else
               SandboxPolicy._build(role.capabilities, director=role.is_director, writes=role.writes))
     if runtime == "external":  # a person's session: no worker questions or delegation, plus its chat and claim

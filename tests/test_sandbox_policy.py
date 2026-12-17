@@ -188,7 +188,6 @@ def test_codex_planner_tools_carry_its_board_verbs_but_no_git_writes(tmp_path, m
     (("Bash", "Read"), ("Bash", "Read"), True, False),
     (None, ("Bash(python:*)",), True, False),
     (None, ("Bash(blast:*)",), True, False),
-    (("Read", "Edit"), ("Read", "Edit"), False, True),
     (None, ("Edit",), False, False),                     # allowed, but the tool is not offered
     (("Read",), None, False, False),
 ])
@@ -287,7 +286,8 @@ def test_a_quoted_claude_rule_is_refused():
 def test_claude_rules_that_read_two_ways_are_refused(entry):
     with pytest.raises(ValueError, match="cannot tell which Claude tool rules"):
         effective(replace(REVIEWER, allowed=(entry,)))
-    assert effective(replace(REVIEWER, allowed=(entry,)), runtime="codex")  # Codex reads no such list
+    with pytest.raises(ValueError, match="cannot tell which Claude tool rules"):  # on every runtime
+        effective(replace(REVIEWER, allowed=(entry,)), runtime="codex")
 
 
 @pytest.mark.parametrize("entry", ["Read,Bash", "Bash(blast bb show:*),Bash(python:*)"])

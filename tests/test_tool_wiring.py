@@ -74,16 +74,35 @@ def test_an_exact_blast_rule_grants_no_board_verb(rule):
     assert policy.board_ops == () and "board" not in mcp_names(policy)
 
 
-def test_a_writer_without_a_shell_keeps_the_file_tools_edit_needs():
-    policy = effective(replace(REVIEWER, tools=("Read", "Edit"), allowed=("Edit",)))
-    assert policy.claude_tools == ("Read", "Edit") and policy.workspace_write
+@pytest.mark.parametrize("tools, allowed", [
+    (("Read", "Edit"), ("Edit",)),
+    (("Read", "Write"), ()),            # offered without a rule: a project setting could allow it
+    (("default",), ("Edit",)),
+    (("Read", "LSP"), ()),
+])
+def test_a_file_tool_the_scoped_tools_lack_refuses_a_run_without_a_shell(tools, allowed):
+    with pytest.raises(ValueError, match="without a shell cannot have"):
+        effective(replace(REVIEWER, tools=tools, allowed=allowed))
 
-def test_a_run_with_a_shell_gets_no_server(tmp_path):
-    from blast.agents.roles import spec_from_role
-    ctx = RunContext(tmp_path, TEST_PROJECT, "t1", "explorer", "agent", str(tmp_path), {"kind": "item"}, "s", False,
-                     item="a", model="sonnet")
-    cmd = spec_from_role(EXPLORER).command(ctx)
-    assert "--mcp-config" not in cmd and "Bash" in cmd[cmd.index("--tools") + 1]
+
+@pytest.mark.parametrize("tools, allowed", [
+    (("Read",), ("Read(./docs/**)",)),
+    (("Grep",), ("Read(./docs/**)",)),  # Claude applies a Read path rule to its searches too
+    (("Read(./docs/**)",), ()),
+])
+def test_a_read_limited_to_paths_refuses_a_run_without_a_shell(tools, allowed):
+    with pytest.raises(ValueError, match="cannot limit reads to paths"):
+        effective(replace(REVIEWER, tools=tools, allowed=allowed))
+    with_shell = replace(REVIEWER, tools=("Bash", *tools), allowed=("Bash", *allowed))
+    assert effective(with_shell).general_shell
+
+
+@pytest.mark.parametrize("entry", ["Read --verbose", "Read,--verbose", "Read\nBash", "'Read'"])
+@pytest.mark.parametrize("runtime, mode", [("claude", "comment"), ("codex", "comment"), ("copilot", "normal")])
+def test_a_malformed_rule_refuses_turns_that_do_not_apply_it(entry, runtime, mode):
+    for field in ("tools", "allowed"):
+        with pytest.raises(ValueError):
+            effective(replace(REVIEWER, **{field: (entry,)}), mode, runtime=runtime)
 
 
 # What the fake ``claude`` runs: it keeps no tool of its own but the ones its command names.

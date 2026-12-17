@@ -116,8 +116,11 @@ such as `Bash(blast bb report --form:*)`, grants nothing. A list that grants any
 A run that has no shell and writes nothing also loses the runtime's own read tools (Claude's
 `Read`, `Grep`, `Glob`; Copilot's `view`, `grep`, `glob`), so repository reads pass the path
 checks of the scoped tools. A Claude role's lists map one to one: `Read` to `read`, `Grep` to
-`search`, `Glob` to `glob`. Without `glob`, `read` lists no directory. A role that writes files
-without a shell keeps Claude's own file tools, which nothing confines to the repository.
+`search`, `Glob` to `glob`. Without `glob`, `read` lists no directory.
+
+A Claude start is refused when the lists leave no shell but grant what the scoped tools cannot
+hold to: writing, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `NotebookRead` or `LSP`, or a
+read limited to paths such as `Read(./docs/**)`.
 
 | Scoped tool | Policy field | Limit |
 | --- | --- | --- |
@@ -184,9 +187,9 @@ these settings (`srt_settings` in [isolation.py](../../blast/agents/isolation.py
 
 Limits that remain outside SRT:
 
-- The read tools of a run with a shell, and of a Claude role that writes files without one,
-  are not confined to the repository by Blast. The path checks apply to the scoped tools only,
-  which also do not apply the project's own `Read` deny rules.
+- The read tools of a run with a shell are not confined to the repository by Blast. The path
+  checks apply to the scoped tools only, which also do not apply the project's own `Read`
+  deny rules.
 - Claude and Copilot lack the shell, write and native read tools only because the CLI's own
   tool list leaves them out. The CLI process, its network and its login are not confined.
 - The scoped tools' server runs outside any model sandbox except under SRT. Its own path
@@ -213,7 +216,8 @@ the same result. `general_shell`, `workspace_write`, `workspace_read` and `code_
 describe what the lists grant: any Bash rule other than `blast bb`, `blast mem` or
 `blast code` counts as a general shell. `board_ops` and `memory_ops` change only when no
 shell is left, as above.
-Comment turns ignore these lists.
+Comment turns, Codex and Copilot ignore these lists, but a malformed rule in them refuses
+every start.
 
 An isolated start is also refused when `blast_home` carries any read or write grant, or
 when `workspace_read` is off and a runtime path overlaps the repository.

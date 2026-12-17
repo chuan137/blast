@@ -48,7 +48,10 @@ def test_legal_rules_keep_their_result(entry, kept):
 
 
 def test_codex_reads_no_claude_rule_list():
-    assert effective(replace(REVIEWER, allowed=("Read --dangerously-skip",)), runtime="codex")
+    with pytest.raises(ValueError):  # checked like on any runtime
+        effective(replace(REVIEWER, allowed=("Read --dangerously-skip",)), runtime="codex")
+    legal = replace(REVIEWER, allowed=("Bash(git log *)",))  # would give a Claude run a shell
+    assert effective(legal, runtime="codex") == effective(REVIEWER, runtime="codex")
 
 
 def test_a_rule_outside_the_grammar_fails_the_start(tmp_path, monkeypatch):
