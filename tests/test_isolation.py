@@ -9,6 +9,7 @@ import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ import pytest
 
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 from test_auth_gateway import event, login, provider  # noqa: F401  (fixture)
+from test_runs import _isolated_run, _past_session, engine, project_root  # noqa: F401  (fixtures)
 
 from blast.agents import REVIEWER, isolation
 from blast.agents import runner as agent_runner
@@ -792,3 +794,96 @@ def test_srt_explorer_asks_a_person_and_the_probe_table_holds(tmp_path, monkeypa
     assert not [e for e in entries if e["action"] == "REPORT"]
     assert "ask" in review.started["sandbox_policy"]["board_ops"]
     assert not {"yield", "show", "ls"} & set(review.started["sandbox_policy"]["board_ops"])
+
+
+# -- P5 red: a writable (implementer, tester) isolated run (F3 launch refusals, F4 probe) ----------
+
+WRITER_ROLES = ("implementer", "tester")
+
+
+@darwin
+@pytest.mark.parametrize("role", WRITER_ROLES)
+@pytest.mark.parametrize("missing, phrase", [
+    ("srt", "requires macOS and SRT"), ("node", "requires node"),
+    ("codex", "requires codex on PATH"), ("model", "explicit model"),
+])
+def test_a_writer_refuses_a_missing_prerequisite_before_the_command(tmp_path, monkeypatch, role, missing, phrase):
+    review = Review(tmp_path, monkeypatch, role=role)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    marker = review.tmp / "worker-ran"
+    review.codex(f"open({str(marker)!r}, 'w').close()")
+    model = MODEL
+    real_which = shutil.which
+    if missing == "srt":
+        monkeypatch.setenv("BLAST_SRT", str(review.tmp / "absent-srt"))
+    elif missing in ("node", "codex"):
+        monkeypatch.setattr(isolation.shutil, "which",
+                            lambda name, *a, **k: None if name == missing else real_which(name, *a, **k))
+    else:
+        model = "codex-srt"  # the bare alias names no model
+    result = review.run(model)
+    assert not result["ok"] and phrase in result["result"], result.get("result")
+    assert "Reviewer" not in result["result"], result.get("result")  # the message names the role it launches
+    assert not marker.exists() and not any(s.exists() for s in review.scratch)
+
+
+@pytest.mark.parametrize("role", WRITER_ROLES)
+@pytest.mark.parametrize(("extra", "starts"), [
+    ({"handoff": {}}, True), ({"yielded": {}}, True),
+    ({"handoff": {}, "reply": {"reply": "t44.9", "pending": True, "ran": True, "text": "go"}}, False),
+])
+def test_an_isolated_writer_continuation_starts_fresh_or_is_refused(tmp_path, engine, project_root, monkeypatch,
+                                                                    role, extra, starts):
+    """As for the Reviewer: no session is resumed under isolation, and a person's reply is refused."""
+    cwd = str(project_root.resolve())
+    tid = "t44"
+    engine.declare_task(tid, title="Write", auto=True)
+    engine.add_items(tid, [Item("work", "Write", role)], roles=engine.fleet().role_traits(), author="human")
+    _past_session(engine, tid, cwd, 5, role=role)
+    launch = isolation.Launch("node", tmp_path / "index.js", tmp_path / "policy.json", {}, "codex", {}, tmp_path)
+    monkeypatch.setattr(isolation, "prepare", lambda *a, **k: launch)
+    monkeypatch.setattr(isolation, "wrap", lambda ctx, l, cmd: (cmd, {}))
+    seen = []
+    spec = RoleSpec(name=role, author="codex-writer", timeout=30.0, model="codex-srt:m",
+                    command=lambda ctx: seen.append(ctx) or [sys.executable, "-c", "print('{}')"])
+    out = agent_runner.run(tmp_path, TEST_PROJECT,
+                           RunAssignment(task=tid, cwd=cwd, work={"kind": "item", **extra}, item="work"), spec)
+    if starts:
+        assert [(c.resume, c.session_id != "s-old", c.seen) for c in seen] == [(False, True, None)], out
+    else:
+        assert not seen and "cannot enforce isolated" in out["result"], out
+
+
+@pytest.mark.parametrize("role", WRITER_ROLES)
+def test_an_isolated_writer_comment_turn_is_refused_before_the_command(tmp_path, engine, project_root, role):
+    out = _isolated_run(tmp_path, engine, project_root, role=role, model="codex-srt:m", item="work",
+                        work={"kind": "comment", "entry": {"id": "t44.1"}}, isolation="srt")
+    assert out["subtype"] == "spawn_failed" and "cannot enforce isolated" in out["result"], out
+
+
+# F4: the probe of a writable run leaves the worktree out of its read-only list and keeps git metadata in it.
+
+@darwin
+@pytest.mark.parametrize("layout", ["repo", "worktree"])
+def test_a_writable_probe_leaves_the_worktree_out_of_read_only(tmp_path, monkeypatch, layout):
+    review = Review(tmp_path, monkeypatch, role="implementer")
+    if layout == "repo":
+        _probe_repo(review.repo)
+    else:  # ``git worktree add`` into the empty directory the review already holds
+        main = tmp_path / "main"
+        _probe_repo(main)
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "wa", str(review.repo)], check=True)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    launched = []
+
+    def capture(ctx, launch, cmd):  # the probe is the thing under test, not the sandbox that would enforce it
+        launched.append(launch)
+        return ["/usr/bin/true"], launch.env
+
+    monkeypatch.setattr(isolation, "wrap", capture)
+    result = review.run()
+    assert result["ok"], result.get("result")
+    cwd = review.repo.resolve()
+    read_only = launched[0].probe["read_only"]
+    assert str(cwd) not in read_only
+    assert {str(cwd / ".git"), *map(str, isolation._git_dirs(cwd))} <= set(read_only)

@@ -2198,11 +2198,11 @@ def test_the_runners_finish_records_the_last_call_context(tmp_path, engine, proj
 def test_a_role_that_declares_srt_on_a_claude_model_is_refused_before_command(tmp_path, engine, project_root):
     from dataclasses import replace
     from blast.core.fleet import builtin_coding_fleet
-    from blast.agents.roles import _claude_policy
+    from blast.core.sandbox import effective
 
     declared = replace(builtin_coding_fleet().roles[REVIEWER], isolation="srt")
     with pytest.raises(ValueError, match=r"(?i)srt.*unavailable.*claude"):
-        _claude_policy(declared, "normal", False)
+        effective(declared, runtime="claude", isolated=True)
 
 
 def test_resolve_accepts_srt_for_codex_and_the_claude_adapter_refuses_it():

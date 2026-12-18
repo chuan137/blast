@@ -1,6 +1,7 @@
 import dataclasses
 import inspect
 import json
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -13,11 +14,12 @@ from blast.agents.roles import _claude_tools, spec_from_role
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.cli import main
-from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
+from blast.core.fleet import FleetError, builtin_coding_fleet, clear_cache, load_fleet, load_project_fleet
 from blast.core.home_policy import ISOLATED, TRUSTED, HomePolicy
 from blast.core.items import Item
+from blast.core.projects import init_project
 from blast.core import sandbox as sandbox_module
-from blast.core.sandbox import BOARD_READ, TOOL_BOARD_OPS, SandboxPolicy, effective
+from blast.core.sandbox import BOARD_READ, TOOL_BOARD_OPS, SandboxPolicy, effective, resolve_isolation
 from blast.policy import resolve
 
 REVIEWER = builtin_coding_fleet().roles["reviewer"]
@@ -528,3 +530,120 @@ def test_the_recorded_baseline_is_todays_effective_policy(role, mode):
     policy = effective(builtin_coding_fleet().roles[role], mode, runtime="claude")
     for field, want in BASELINE[(role, mode)].items():
         assert _norm(getattr(policy, field)) == _norm(want), f"{role}/{mode}: {field}"
+
+
+# -- P5 red: a writable SRT policy opens its own worktree and nothing else (F1-F3). Read-only is unchanged.
+
+WRITERS = ("implementer", "tester")
+
+
+def writer_policy(role):
+    return resolve(builtin_coding_fleet().roles[role], role, "normal", "srt")
+
+
+def _git(*args, cwd):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def _repo(path):
+    path.mkdir(parents=True)
+    _git("init", "-q", cwd=path)
+    (path / "f.txt").write_text("x\n")
+    _git("add", "f.txt", cwd=path)
+    _git("-c", "user.name=P5", "-c", "user.email=p5@example.invalid", "commit", "--no-gpg-sign", "-qm", "init",
+         cwd=path)
+    return path.resolve()
+
+
+def _worktree(main, name):
+    path = main.parent / name
+    _git("worktree", "add", "-q", "-b", name, str(path), cwd=main)
+    return path.resolve()
+
+
+# F1: the settings of a writable policy (plain repository and ``git worktree add``, one case each)
+
+@pytest.mark.unit
+@pytest.mark.parametrize("layout", ["repo", "worktree"])
+@pytest.mark.parametrize("role", WRITERS)
+def test_a_writable_srt_settings_open_the_worktree_and_its_scratch(tmp_path, role, layout):
+    main = _repo(tmp_path / "main")
+    cwd = main if layout == "repo" else _worktree(main, "wa")
+    git = tuple(Path(p) for p in isolation._git_dirs(cwd))
+    res = replace(resources(tmp_path), cwd=cwd, git_dirs=git)
+    fs = isolation.srt_settings(writer_policy(role), res)["filesystem"]
+    assert str(cwd) in fs["allowWrite"] and str(tmp_path / "scratch") in fs["allowWrite"]
+    assert {str(tmp_path / "board"), str(cwd / ".git"), *map(str, git)} <= set(fs["denyWrite"])
+    assert str(cwd) not in fs["denyWrite"]
+
+
+@pytest.mark.unit
+def test_a_read_only_srt_settings_keep_the_repository_read_only(tmp_path):
+    cwd = _repo(tmp_path / "repo")
+    git = tuple(Path(p) for p in isolation._git_dirs(cwd))
+    res = replace(resources(tmp_path), cwd=cwd, git_dirs=git)
+    assert isolation.srt_settings(ISOLATED_REVIEWER, res) == {
+        "blastExecutables": ["/py", "/codex", "/host"],
+        "blastDeniedServices": ["com.apple.SecurityServer", "com.apple.securityd.xpc"],
+        "filesystem": {
+            "denyRead": ["/"],
+            "allowRead": ["/usr", str(cwd), str(cwd / ".git"), str(tmp_path / "runtime"), str(tmp_path / "scratch")],
+            "allowWrite": [str(tmp_path / "scratch")],
+            "denyWrite": [str(tmp_path / "board"), str(cwd), str(cwd / ".git")],
+        },
+        "network": {"allowedDomains": [isolation.VIRTUAL_HOST], "deniedDomains": [], "allowUnixSockets": ["/sock"],
+                    "httpProxyPort": 4444, "socksProxyPort": 4444},
+    }
+
+
+# F2: the enforcement of a writable policy
+
+@pytest.mark.unit
+@pytest.mark.parametrize("role", WRITERS)
+def test_a_writable_srt_policy_is_enforced_by_the_os(role):
+    assert isolation._srt_enforcement(writer_policy(role))["workspace_write"] == "os"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("role", WRITERS)
+def test_a_writable_srt_policy_still_refuses_git_metadata_writes(role):
+    with pytest.raises(ValueError, match="git_metadata_write"):
+        isolation._srt_enforcement(replace(writer_policy(role), git_metadata_write=True))
+
+
+@pytest.mark.unit
+def test_a_writable_profile_cannot_declare_git_metadata_writes_under_srt(tmp_path):
+    with pytest.raises(ValueError, match="git_metadata_write"):
+        role = user_role(tmp_path, "implementer", "sandbox:\n  git_metadata_write: true\n")
+        isolation._srt_enforcement(effective(role, runtime="codex", isolated=True))
+
+
+# F3: who may declare srt, and the default
+
+@pytest.mark.unit
+@pytest.mark.parametrize("role", WRITERS)
+def test_a_built_in_writer_is_not_isolated_by_default(role):
+    declared = builtin_coding_fleet().roles[role].isolation
+    assert declared is None
+    assert resolve_isolation("codex:m", role=declared) == "none"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("role", WRITERS)
+def test_a_user_fleet_cannot_declare_srt_on_a_built_in_writer(tmp_path, role):
+    with pytest.raises(FleetError, match="cannot declare isolation: srt"):
+        user_role(tmp_path, role, "isolation: srt\n")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("role", WRITERS)
+def test_a_project_override_may_isolate_a_writer_and_the_os_enforces_it(tmp_path, role):
+    repo = tmp_path / "repo"
+    (repo / ".blast" / "roles" / role).mkdir(parents=True)
+    (repo / ".blast" / "roles" / role / "role.yaml").write_text(
+        f"schema: role.blast/v1\nname: {role}\nisolation: srt\n")
+    init_project(tmp_path, "app", roots=[str(repo)])
+    clear_cache()
+    definition = load_project_fleet(tmp_path, "app").roles[role]
+    assert definition.isolation == "srt"
+    assert isolation._srt_enforcement(effective(definition, runtime="codex", isolated=True))["workspace_write"] == "os"

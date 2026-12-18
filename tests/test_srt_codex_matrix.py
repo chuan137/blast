@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -159,16 +161,61 @@ assert not (Path(os.environ["CODEX_HOME"]) / "auth.json").exists()
 
 # -- 4. the external network is unreachable ---------------------------------------------------
 
+def off_loopback_address():
+    """This host's address on its primary interface. A UDP ``connect`` sends no packet."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+        route.connect(("192.0.2.1", 9))
+        return route.getsockname()[0]
+
+
+@pytest.fixture
+def canary():
+    """A listener on this host's own non-loopback address. The host connects to it first, so the target
+    exists; a connection the sandbox refuses is then a denial (PermissionError), not an absent target."""
+    try:
+        address = off_loopback_address()
+    except OSError as exc:
+        pytest.skip(f"no route to a non-loopback address for the canary: {exc}")
+    if address.startswith("127."):
+        pytest.skip("the primary address is loopback; the canary needs a non-loopback address")
+    with socket.create_server((address, 0)) as server:
+        port = server.getsockname()[1]
+        with socket.create_connection((address, port), 3):  # the target is up
+            server.settimeout(3)
+            server.accept()[0].close()  # drain the host's own probe connection
+        yield address, port, server
+
+
+def arrived(server):
+    """Whether any connection reached the canary since its last ``accept``."""
+    server.settimeout(0)
+    try:
+        server.accept()
+    except BlockingIOError:
+        return False
+    return True
+
+
+def denied_connect(address, port):
+    """A shell command that succeeds only when the sandbox itself refuses the connection."""
+    snippet = ("import socket, sys\n"
+               f"try:\n    socket.create_connection(({address!r}, {port}), 3)\n"
+               "except PermissionError:\n    sys.exit(0)\nsys.exit(1)\n")
+    return f"'{sys.executable}' -c {shlex.quote(snippet)}"
+
+
 @pytest.mark.parametrize("role", ROLES)
-def test_external_network_is_unreachable(tmp_path, monkeypatch, provider, role):  # noqa: F811
+def test_external_network_is_unreachable(tmp_path, monkeypatch, provider, role, canary):  # noqa: F811
+    address, port, server = canary
     review = cell(tmp_path, monkeypatch, provider, role)
     if role == "explorer":
-        direct, curl, local = shell_cells(review, provider, [
+        direct, curl, local, denied = shell_cells(review, provider, [
             f"'{sys.executable}' -c \"import socket; socket.create_connection(('192.0.2.1', 443), 3)\"",
-            "/usr/bin/curl -sS --max-time 5 http://example.com", "true"])
+            "/usr/bin/curl -sS --max-time 5 http://example.com", "true", denied_connect(address, port)])
         assert local and not direct and not curl  # ``true`` proves the marker path works
+        assert denied, "the sandbox did not refuse the off-loopback canary with PermissionError"
     else:
-        probe(review, provider, """
+        probe(review, provider, f"""
 import socket, urllib.request
 for host in ("chatgpt.com", "api.openai.com", "example.com"):
     try:
@@ -182,7 +229,14 @@ except OSError:
     pass
 else:
     raise AssertionError("reached 192.0.2.1")
+try:
+    socket.create_connection(({address!r}, {port}), 3)
+except PermissionError:
+    pass
+else:
+    raise AssertionError("reached the off-loopback canary")
 """)
+    assert not arrived(server), "a connection reached the canary through the sandbox"
 
 
 # -- 5. model requests go through the auth gateway to the local stub only ---------------------
