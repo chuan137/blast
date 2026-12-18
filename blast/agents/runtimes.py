@@ -84,9 +84,12 @@ def refuse_project_read_denials(cwd: Path) -> None:
 
 
 def scoped_note(policy: "SandboxPolicy") -> str:
-    """What a run without a shell is told: its commands are the scoped tools."""
-    note = ("\nUse the blast MCP tools only. You have no shell: a command these instructions write as "
-            "`blast ...` is a tool call. ")
+    """Explain MCP access independently of shell access."""
+    if policy.general_shell:
+        note = "\nYour shell is available. "
+    else:
+        note = ("\nUse the blast MCP tools only. You have no shell: a command these instructions write as "
+                "`blast ...` is a tool call. ")
     usage = {"read": "read(path)", "search": "search(pattern, glob)", "glob": "glob(pattern)"}
     reads = [usage[n] for n in scoped_tools(scoped_grant(policy)) if n in SCOPED_READS.values()]
     if reads:
@@ -500,7 +503,9 @@ class CodexRuntime:
 
     @staticmethod
     def task_prompt(ctx: "RunContext", prompt: str) -> str:
-        """The prompt, led by where the repository is: the shell starts in the scratch run dir."""
+        """The prompt, led by where the repository is; the shell start dir is named only for a run with a shell."""
+        if ctx.policy is not None and not ctx.policy.general_shell:
+            return f"The repository is at {ctx.cwd} (an absolute path): read it with the tools you have.\n\n{prompt}"
         return (f"The repository is at {ctx.cwd} (an absolute path): read it there. Your shell starts in "
                 f"a scratch directory, so use absolute paths for repository files.\n\n{prompt}")
 

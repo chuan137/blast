@@ -356,7 +356,9 @@ calls = [
     {"id": 5, "method": "tools/call", "params": {"name": "glob", "arguments": {"pattern": "../*"}}},
 ]
 done = subprocess.run([sys.executable, *args], input="".join(json.dumps(c) + "\\n" for c in calls),
-                      text=True, capture_output=True, timeout=60, env={"PATH": os.environ["PATH"]})
+                      text=True, capture_output=True, timeout=60,
+                      env={k: os.environ[k] for k in ("PATH", "BLAST_PYLIB")})
+assert done.returncode == 0, done.stderr
 replies = {r["id"]: r for r in map(json.loads, done.stdout.splitlines())}
 assert {"read", "search", "glob"} <= {t["name"] for t in replies[1]["result"]["tools"]}, replies[1]
 assert not replies[2]["result"]["isError"] and "code.py" in json.dumps(replies[2]), replies[2]
@@ -658,12 +660,14 @@ def test_explorer_shell_launch_allows_exactly_the_shell_classes(tmp_path, monkey
     if not Path(CLT_GIT).is_file():
         pytest.skip("needs the CommandLineTools git")
     assert CLT_GIT in allowed
+    assert not any("/libexec/git-core/" in path for path in allowed)
     assert set(review.started["sandbox_policy"]["process_allowlist"]) == set(allowed)
 
 
 # The probe table of the macOS sandbox, as an explorer's shell sees it. A row passes when its
 # command succeeds: the marker prints only then, so a refused write leaves no marker and no file.
 PROBE_TABLE = (
+    ("git -C {repo} log -1 --oneline && git -C {repo} show HEAD:tracked.txt", True, None),
     ("echo x > {repo}/pwn", False, "{repo}/pwn"),
     ("mkdir {repo}/newdir", False, "{repo}/newdir"),
     ("touch {repo}/.git/pwn", False, "{repo}/.git/pwn"),
@@ -681,6 +685,14 @@ PROBE_TABLE = (
 )
 
 
+def _probe_repo(repo):
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "tracked.txt").write_text("x\n")
+    subprocess.run(["git", "add", "tracked.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Probe", "-c", "user.email=probe@example.invalid",
+                    "commit", "--no-gpg-sign", "-qm", "probe"], cwd=repo, check=True)
+
+
 @needs_srt
 @needs_codex
 def test_srt_explorer_shell_matches_the_probe_table(tmp_path, monkeypatch, provider):  # noqa: F811
@@ -690,8 +702,7 @@ def test_srt_explorer_shell_matches_the_probe_table(tmp_path, monkeypatch, provi
     pilot(review)
     real(review, monkeypatch, provider)
     real_codex(review, monkeypatch)
-    subprocess.run(["git", "init", "-q", str(review.repo)], check=True)
-    (review.repo / "tracked.txt").write_text("x\n")
+    _probe_repo(review.repo)
     names = {"repo": review.repo, "name": tmp_path.name, "home": review.home, "login": review.auth,
              "user_home": Path.home(), "python": sys.executable}
     rows = []
@@ -733,8 +744,7 @@ def test_srt_explorer_asks_a_person_and_the_probe_table_holds(tmp_path, monkeypa
     pilot(review)
     real(review, monkeypatch, provider)
     real_codex(review, monkeypatch)
-    subprocess.run(["git", "init", "-q", str(review.repo)], check=True)
-    (review.repo / "tracked.txt").write_text("x\n")
+    _probe_repo(review.repo)
     names = {"repo": review.repo, "name": tmp_path.name, "home": review.home, "login": review.auth,
              "user_home": Path.home(), "python": sys.executable}
     rows = []

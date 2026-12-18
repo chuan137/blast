@@ -137,6 +137,8 @@ def test_isolated_codex_with_a_shell_keeps_the_shell_and_still_closes_sub_agents
     ctx = RunContext(tmp_path, "prj", "t1", "explorer", "agent", str(tmp_path), {}, "s", False,
                      policy=shell_policy())
     command = CodexRuntime().build_command(ctx, system="S", prompt="P")
+    assert "Your shell is available" in " ".join(command)
+    assert "no shell" not in " ".join(command)
     for flag in ("features.multi_agent=false", "features.multi_agent_v2=false", "agents.enabled=false"):
         assert flag in command, flag
     assert "features.shell_tool=false" not in command and "features.unified_exec=false" not in command

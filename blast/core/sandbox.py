@@ -63,6 +63,10 @@ class SandboxPolicy:
     claude_tools: Optional[Tuple[str, ...]] = None
     claude_allowed: Optional[Tuple[str, ...]] = None
 
+    @property
+    def isolated_processes(self) -> Tuple[str, ...]:
+        return LAUNCHER_PROCESSES + SHELL_PROCESSES if self.general_shell else LAUNCHER_PROCESSES
+
     @classmethod
     def for_role(cls, role: RoleDef, *, comment: bool = False) -> SandboxPolicy:
         return effective(role, "comment" if comment else "normal")
@@ -316,7 +320,7 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
     if isolated:
         # Only narrows: no memory (the board gateway serves none) and the verbs the gateway serves.
         policy = replace(policy, isolation="srt", blast_home=ISOLATED, network=GATEWAY_NETWORK,
-                         process_exec=(*LAUNCHER_PROCESSES, *(SHELL_PROCESSES if policy.general_shell else ())),
+                         process_exec=policy.isolated_processes,
                          credentials="gateway", keychain="deny", memory_ops=(), tool_surface="mcp",
                          board_ops=tuple(op for op in GATEWAY_BOARD_OPS if op in policy.board_ops),
                          scratch_write=True)  # SRT's own temporary directory

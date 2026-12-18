@@ -157,6 +157,36 @@ equivalent input, not that Claude Code writes equivalent input. Model calls it
 does not report on its stream (side calls, for example) and whether the text
 stream reader keeps turns of real `claude -p` requests are not measured.
 
+## Role permissions across runtimes
+
+An isolated Explorer can use the shell while sending board requests through
+MCP. Inferring shell access from the MCP connection gives this worker the
+wrong instructions. Compute the run policy once in
+[effective](../../blast/core/sandbox.py) and record it before launch.
+Adapters consume the same decision for tool flags, working directory guidance
+and the instructions the model sees.
+
+| Role in the coding fleet | Repository | General shell | Board through the isolated gateway |
+| --- | --- | --- | --- |
+| Explorer | read | yes | context, refs, ref, diff, report, ask |
+| Reviewer | read | no | context, refs, ref, diff, report |
+
+- `general_shell` controls command execution. `tool_surface` selects how the
+  worker reaches Blast. An MCP tool list can coexist with a shell. With no
+  shell, the worker needs scoped repository tools and a way to report.
+- A shell starting in scratch needs the absolute checkout path for commands
+  such as `git -C <checkout> log`. A Reviewer uses scoped paths and receives
+  no shell instructions. Neither role gets `bb test run`.
+- The gateway binds requests to the run and enforces the board verbs.
+  Hooks can explain or stop individual tool requests. A missed hook must
+  leave filesystem, credential and network isolation intact.
+- Check command construction for Claude, Codex and Copilot separately from
+  OS enforcement. Only the Codex SRT pilot currently qualifies for the
+  isolated launch below. Reject unsupported isolated runs before spawn.
+  Evidence for a new adapter must include a real sandbox run with synthetic
+  credentials, a denied write, a refused network connection and a successful
+  authorized report. Never infer isolation from a prompt or a CLI flag.
+
 ## Restricted Reviewer contract
 
 - Only fresh read-only Codex Reviewer items qualify. An automatic handoff or

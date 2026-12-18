@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 from ..core.home_policy import ISOLATED
 from ..core.projects import project_env
 from ..core.runs import RUN_ID_ENV
-from ..core.sandbox import GATEWAY_NETWORK, LAUNCHER_PROCESSES, SHELL_PROCESSES, GATEWAY_BOARD_OPS, SandboxPolicy
+from ..core.sandbox import GATEWAY_NETWORK, SHELL_PROCESSES, GATEWAY_BOARD_OPS, SandboxPolicy
 from .auth_gateway import (BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, CredentialError,
                            codex_credentials, run_auth_gateway)
 from .gateway import SOCKET, TOKEN, run_gateway
@@ -61,8 +61,6 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
     network = set(policy.network or ())
     board = "board" in network
     classes = set(policy.process_exec)
-    # A shell is bounded by the OS when it can neither write the repository nor start anything but
-    # the listed classes; the other fields are checked on their own.
     # ``shell`` and a general shell go together: either alone is a grant the other half contradicts.
     consistent = policy.general_shell == ("shell" in classes) and (
         "shell" in classes or not classes & set(SHELL_PROCESSES))
@@ -74,7 +72,7 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
         "git_metadata_write": "none" if policy.git_metadata_write else "os",
         "scratch_write": "os",
         "blast_home": "os" if policy.blast_home == ISOLATED else "none",  # no read or write grant exists
-        "process_exec": "os" if {"python", "runtime"} <= classes <= {*LAUNCHER_PROCESSES, *SHELL_PROCESSES} else "none",
+        "process_exec": "os" if {"python", "runtime"} <= classes <= set(policy.isolated_processes) else "none",
         "network": ("os" if policy.network is not None and "model" in network <= set(GATEWAY_NETWORK)
                     and (board or not policy.board_ops) else "none"),
         "credentials": "gateway" if policy.credentials == "gateway" else "none",
@@ -284,7 +282,7 @@ def _shell_executables() -> Dict[str, Tuple[Path, ...]]:
         found = (Path(str(p)).resolve() for p in paths if Path(str(p)).is_file())
         return tuple(dict.fromkeys(found))
     coreutils = [d + "/" + n for n in COREUTILS for d in ("/bin", "/usr/bin")]
-    git = [GIT_ROOT / "bin" / "git", *sorted((GIT_ROOT / "libexec" / "git-core").glob("git*"))]
+    git = [GIT_ROOT / "bin" / "git"]
     return {"shell": real(SHELLS), "coreutils": real(coreutils), "git": real(git)}
 
 
@@ -371,6 +369,8 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
 
     search = [Path(codex).parent, Path(node).parent,
               "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    if "git" in policy.process_exec:
+        search.insert(0, GIT_ROOT / "bin")
     env = {k: os.environ[k] for k in ("LANG", "LC_ALL", "LC_CTYPE") if k in os.environ}
     env.setdefault("LANG", "en_US.UTF-8")
     if "board" in policy.network:
