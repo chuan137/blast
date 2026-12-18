@@ -961,7 +961,8 @@ class Scheduler:
                 why = self._tree_held(project, task, cwd)
                 if why is not None:
                     return self._defer(project, task, item.key, why)
-            default_model = settings.models.get(item.role)
+            # the runner runs ``assignment.model or spec.model``: resolve isolation on that same model
+            default_model = settings.models.get(item.role) or spec.model
             model = _item_model(state, item, default_model)
             role_iso = getattr(self._fleet_for(project, task).roles.get(item.role), "isolation", None)
             try:
@@ -1109,7 +1110,8 @@ class Scheduler:
         # The turn answers for the item that asked: it keeps that item's isolation.
         asker = items_of(entries).get(root.by) if root.role == HUMAN_ROLE and root.by else None
         source = asker or root
-        default_model = (state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)
+        default_model = ((state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)
+                         or spec.model)
         model = _item_model(state, source, default_model)
         role_iso = getattr(self._fleet_for(project, task).roles.get(source.role), "isolation", None)
         try:

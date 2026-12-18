@@ -84,13 +84,14 @@ def test_an_isolated_comment_turn_is_refused_before_launch_with_its_reason(tmp_p
 
 
 def test_a_contradictory_project_role_stops_a_pinned_task_and_says_why(home):
-    """The task's fleet is pinned; the project's role file now says none beside a codex-srt model. The
-    load error reaches the public scan: nothing is dispatched, and the reason is recorded."""
+    """The first run was isolated (codex-srt); the project's role file now says isolation none. The
+    single-item start refuses with the reason, and nothing is dispatched."""
     from blast.core.projects import update_project_settings
+    from blast.harness.scheduler import Refusal
 
     eng = _eng(home, "alpha")
     task = _item_task(eng, None, _item("review", REVIEWER))
-    update_project_settings(home, "alpha", models={REVIEWER: "codex:gpt-6.2-sol"})
+    update_project_settings(home, "alpha", models={REVIEWER: "codex-srt:gpt-6.2-sol"})
     runner = FakeRunner(outcome="error")
     runner.release.set()
     scheduler = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(REVIEWER))
@@ -100,12 +101,29 @@ def test_a_contradictory_project_role_stops_a_pinned_task_and_says_why(home):
         root = home / "repo-alpha" / ".blast" / "roles" / "reviewer"
         root.mkdir(parents=True)
         (root / "role.yaml").write_text(
-            "schema: role.blast/v1\nname: reviewer\nisolation: none\nmodels: [codex-srt:gpt-6.2-sol]\n")
-        try:
-            scheduler.scan()
-        except ValueError:
-            pass
+            "schema: role.blast/v1\nname: reviewer\nisolation: none\n")
+        out = scheduler._submit_item("alpha", task, REVIEWER, "review", str(home / "repo-alpha"))
+        assert isinstance(out, Refusal) and out.outcome == "error", out
+        assert "cannot load" in out.reason or ("none" in out.reason and "srt" in out.reason), out
+        assert len(runner.calls) == 1
+    finally:
+        scheduler.stop()
+
+
+def test_a_spec_model_codex_srt_alone_runs_isolated_as_codex(home):
+    """Only the role's own model says codex-srt (global setting or role default_model): no models entry."""
+    eng = _eng(home, "alpha")
+    _item_task(eng, None, _item("review", REVIEWER))
+    runner = FakeRunner()
+    runner.release.set()
+    spec = _spec(REVIEWER)
+    spec.model = "codex-srt:m"
+    scheduler = Scheduler(home, runner=runner, alive=DEAD).subscribe(spec)
+    try:
+        scheduler.scan()
         assert _wait(lambda: not scheduler.running())
         assert len(runner.calls) == 1
+        assignment = runner.calls[0][-1]
+        assert getattr(assignment, "model", None) == "codex:m" and assignment.isolation == "srt", runner.calls
     finally:
         scheduler.stop()
