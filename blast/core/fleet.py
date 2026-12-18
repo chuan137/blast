@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -58,13 +59,100 @@ ROLE_KINDS = ("worker", "director")
 CAPABILITY_PRESETS = ("read-only", "workspace-write", "director", "reviewer", "custom")
 EFFORT_LEVELS = ("low", "medium", "high")
 ISOLATIONS = ("none", "srt")
-# A profile name -> (capabilities preset, writes). The role-named profiles are the built-in roles' own.
-PROFILES: Dict[str, Tuple[str, bool]] = {
-    "read-only": ("read-only", False), "workspace-write": ("workspace-write", True),
-    "director": ("director", False), "reviewer": ("reviewer", False), "custom": ("custom", False),
-    "explorer": ("read-only", False), "implementer": ("workspace-write", True),
-    "tester": ("workspace-write", True), "planner": ("director", False),
-}
+PROFILES_DIR_NAME = "profiles"
+BUILTIN_PROFILES_DIR = Path(__file__).resolve().parent.parent / PROFILES_DIR_NAME
+PROFILE_FIELDS = ("workspace", "scratch", "shell", "network", "board_ops")
+_log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Profile:
+    """One permission profile, as its ``profiles/<name>.yaml`` declares it."""
+    name: str
+    workspace: str                       # ro | rw
+    scratch: bool
+    shell: bool
+    network: Optional[Tuple[str, ...]]   # None inherits the runtime's networking, () is offline
+    board_ops: Tuple[str, ...]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"name": self.name, "workspace": self.workspace, "scratch": self.scratch, "shell": self.shell,
+                "network": None if self.network is None else list(self.network), "board_ops": list(self.board_ops)}
+
+
+def _profile_from_mapping(name: str, raw: Any, where: str) -> Profile:
+    if not isinstance(raw, Mapping):
+        raise FleetError(f"{where}: a profile must be a mapping of {', '.join(PROFILE_FIELDS)}")
+    missing = [f for f in PROFILE_FIELDS if f not in raw]
+    unknown = sorted(str(k) for k in raw if k not in PROFILE_FIELDS and k != "name")
+    if missing or unknown:
+        raise FleetError(f"{where}: profile fields must be exactly {', '.join(PROFILE_FIELDS)}"
+                         + (f"; missing {', '.join(missing)}" if missing else "")
+                         + (f"; unknown {', '.join(unknown)}" if unknown else ""))
+    if raw["workspace"] not in ("ro", "rw"):
+        raise FleetError(f"{where}: workspace must be ro or rw, got {raw['workspace']!r}")
+    for key in ("scratch", "shell"):
+        if not isinstance(raw[key], bool):
+            raise FleetError(f"{where}: {key} must be true or false")
+    net = raw["network"]
+    if net is not None and not (isinstance(net, list) and all(isinstance(v, str) for v in net)):
+        raise FleetError(f"{where}: network must be null or a list of destination classes")
+    ops = raw["board_ops"]
+    if not (isinstance(ops, list) and all(isinstance(v, str) for v in ops)):
+        raise FleetError(f"{where}: board_ops must be a list of board verbs")
+    return Profile(name, raw["workspace"], raw["scratch"], raw["shell"],
+                   None if net is None else tuple(net), tuple(ops))
+
+
+def _read_profile(path: Path) -> Profile:
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise FleetError(f"{path}: invalid profile YAML: {exc}") from exc
+    return _profile_from_mapping(path.stem, raw, str(path))
+
+
+def profile_names(dirs: Sequence[Path] = ()) -> List[str]:
+    names: List[str] = []
+    for d in (*dirs, BUILTIN_PROFILES_DIR):
+        if d.is_dir():
+            names += [p.stem for p in sorted(d.glob("*.yaml")) if p.stem not in names]
+    return names
+
+
+def load_profile(name: str, dirs: Sequence[Path] = ()) -> Profile:
+    """The profile ``name``: a project or fleet ``profiles/`` directory of ``dirs`` first, then the package's."""
+    if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        for d in (*dirs, BUILTIN_PROFILES_DIR):
+            path = d / f"{name}.yaml"
+            if path.is_file():
+                return _read_profile(path)
+    raise FleetError(f"unknown profile {name!r} (known: {', '.join(profile_names(dirs))})")
+
+
+def profile_capabilities(profile: Profile) -> str:
+    """The capabilities label a profile stands for (``RoleDef.capabilities``, ``SandboxPolicy.profile``)."""
+    if profile.name == "custom":
+        return "custom"
+    if "commit" in profile.board_ops:
+        return "director"
+    if profile.workspace == "rw":
+        return "workspace-write"
+    if not profile.shell and "ask" not in profile.board_ops:
+        return "reviewer"
+    return "read-only"
+
+
+def legacy_profile(capabilities: str, writes: bool) -> Profile:
+    """The profile that the old ``capabilities`` + ``writes`` pair stands for."""
+    base = load_profile(capabilities)
+    director = capabilities == "director"
+    ops = tuple(op for op in base.board_ops if op != "test run")
+    if writes and not director and capabilities == "workspace-write":
+        ops += ("test run",)
+    return replace(base, name=capabilities, workspace="rw" if writes and not director else "ro", board_ops=ops)
+
+
 # SandboxPolicy fields an inline ``sandbox:`` block may narrow.
 SANDBOX_NARROWING = ("workspace_read", "workspace_write", "general_shell", "scratch_write", "code_tool",
                      "network", "board_ops", "memory_ops")
@@ -103,7 +191,8 @@ class RoleDef:
     description: str = ""
     capabilities: str = "read-only"           # read-only | workspace-write | director | reviewer | custom
     writes: bool = False
-    profile: Optional[str] = None             # a PROFILES name; it decides capabilities and writes
+    profile: Optional[str] = None             # a profile file's name; it decides capabilities and writes
+    profile_spec: Optional[Profile] = None    # that profile's content; None: built from capabilities and writes
     sandbox: Tuple[Tuple[str, Any], ...] = () # inline narrowing of the profile, (field, value) pairs
     isolation: Optional[str] = None           # None: undeclared; none | srt: declared, apart from the model
     tools: Optional[Tuple[str, ...]] = None
@@ -146,9 +235,8 @@ class RoleDef:
         if self.isolation is not None and self.isolation not in ISOLATIONS:
             raise FleetError(f"role {self.name!r}: isolation must be one of {', '.join(ISOLATIONS)}, "
                              f"got {self.isolation!r}")
-        if self.profile is not None and self.profile not in PROFILES:
-            raise FleetError(f"role {self.name!r}: unknown profile {self.profile!r} "
-                             f"(known: {', '.join(PROFILES)})")
+        if self.profile is not None and self.profile_spec is None:
+            load_profile(self.profile)  # raises FleetError for an unknown name
         if not self.models or not all(isinstance(m, str) and m.strip() for m in self.models):
             raise FleetError(f"role {self.name!r}: models must be a non-empty list of model names")
         if self.default_model is not None and not model_allowed(self.default_model, self.models):
@@ -379,6 +467,10 @@ def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
         out["sandbox"] = {k: list(v) if isinstance(v, tuple) else v for k, v in role.sandbox}
     if role.isolation is not None:
         out["isolation"] = role.isolation
+    # a profile the capabilities and writes cannot rebuild (a project's own file) travels with the snapshot
+    if role.profile_spec is not None and role.profile_spec.to_dict() != legacy_profile(
+            role.capabilities, role.writes).to_dict() | {"name": role.profile_spec.name}:
+        out["profile_spec"] = role.profile_spec.to_dict()
     return out
 
 
@@ -405,6 +497,13 @@ def _snapshot_warm_start(name: str, value: Mapping[str, Any]) -> bool:
     if "warm_start" in value and "resume" in value:
         raise FleetError(f"task fleet snapshot role {name!r} has both warm_start and resume")
     return value["warm_start"] if "warm_start" in value else value["resume"]
+
+
+def _snapshot_profile(value: Mapping[str, Any]) -> Optional[Profile]:
+    raw = value.get("profile_spec")
+    if not raw:
+        return None
+    return _profile_from_mapping(str(raw.get("name")), raw, f"snapshot role {value.get('name')!r}")
 
 
 def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
@@ -456,6 +555,8 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
                 description=value["description"],
                 capabilities=value["capabilities"],
                 writes=value["writes"],
+                profile_spec=_snapshot_profile(value),
+                profile=value["profile_spec"]["name"] if value.get("profile_spec") else None,
                 tools=tuple(value["tools"]) if value.get("tools") is not None else None,
                 allowed=tuple(value["allowed"]) if value.get("allowed") is not None else None,
                 models=tuple(value["models"]),
@@ -663,7 +764,8 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
                         source: str = "<memory>",
                         base: Optional[RoleDef] = None,
                         skill_dirs: Tuple[str, ...] = (),
-                        project_override: bool = False) -> Tuple[RoleDef, Optional[str], bool]:
+                        project_override: bool = False,
+                        profile_dirs: Sequence[Path] = ()) -> Tuple[RoleDef, Optional[str], bool]:
     """Parse one role Markdown file. ``project_override``: a project's ``.blast`` overlay, the only
     source that may declare ``codex-srt`` for a role other than the reviewer.
 
@@ -691,11 +793,22 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     if kind not in ROLE_KINDS:
         raise FleetError(f"{source}: role {name!r}: kind must be one of {', '.join(ROLE_KINDS)}, got {kind!r}")
 
-    profile = meta.get("profile") if "profile" in meta else (inherit.profile if inherit else None)
-    if "profile" in meta and (not isinstance(profile, str) or profile not in PROFILES):
-        raise FleetError(f"{source}: role {name!r}: unknown profile {profile!r} (known: {', '.join(PROFILES)})")
-    if "profile" in meta:  # the profile decides; a capabilities or writes beside it must say the same
-        capabilities, profile_writes = PROFILES[profile]
+    profile = None
+    profile_spec: Optional[Profile] = None
+    if "profile" in meta:
+        profile = meta["profile"]
+        if not isinstance(profile, str):
+            raise FleetError(f"{source}: role {name!r}: unknown profile {profile!r}")
+        try:
+            profile_spec = load_profile(profile, profile_dirs)
+        except FleetError as exc:
+            raise FleetError(f"{source}: role {name!r}: {exc}") from exc
+    elif "capabilities" in meta or "writes" in meta:
+        _log.warning("role %r (%s): capabilities/writes are deprecated (弃用); declare `profile:` instead",
+                     name, source)
+    if profile_spec is not None:  # the profile decides; a capabilities or writes beside it must say the same
+        capabilities = profile_capabilities(profile_spec)
+        profile_writes = profile_spec.workspace == "rw"
         if "capabilities" in meta and meta["capabilities"] != capabilities:
             raise FleetError(f"{source}: role {name!r}: profile {profile!r} is {capabilities!r} but "
                              f"capabilities says {meta['capabilities']!r}")
@@ -723,6 +836,13 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         writes = inherit.writes
     else:
         writes = capabilities == "workspace-write"
+
+    if profile_spec is None:
+        if (inherit is not None and inherit.profile_spec is not None and "capabilities" not in meta
+                and "writes" not in meta and capabilities == inherit.capabilities and writes == inherit.writes):
+            profile, profile_spec = inherit.profile, inherit.profile_spec
+        else:
+            profile_spec = legacy_profile(capabilities, writes)
 
     if "can_direct" in meta:
         if not isinstance(meta["can_direct"], bool):
@@ -778,7 +898,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         if isolation == "srt" and not may_isolate:
             isolation = None
     if "sandbox" in meta:
-        sandbox = _narrowing(meta["sandbox"], capabilities, kind == "director", writes, name, source)
+        sandbox = _narrowing(meta["sandbox"], profile_spec, name, source)
     else:
         sandbox = inherit.sandbox if inherit and "profile" not in meta else ()
 
@@ -856,6 +976,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         capabilities=capabilities,
         writes=writes,
         profile=profile,
+        profile_spec=profile_spec,
         sandbox=sandbox,
         isolation=isolation,
         tools=tools,
@@ -892,14 +1013,14 @@ def _sandbox_pairs(raw: Any) -> Tuple[Tuple[str, Any], ...]:
     return tuple((k, tuple(v) if isinstance(v, list) else v) for k, v in raw.items())
 
 
-def _narrowing(raw: Any, capabilities: str, director: bool, writes: bool, name: str, source: str):
+def _narrowing(raw: Any, profile: Profile, name: str, source: str):
     """An inline ``sandbox:`` block: SandboxPolicy field names, each one only narrowing the profile's grant."""
     from .sandbox import SandboxPolicy  # sandbox imports this module
 
     where = f"{source}: role {name!r}: sandbox"
     if not isinstance(raw, Mapping):
         raise FleetError(f"{where} must be a mapping")
-    base = SandboxPolicy._build(capabilities, director=director, writes=writes)
+    base = SandboxPolicy.from_profile(profile)
     out = []
     for key, value in raw.items():
         if key not in SANDBOX_NARROWING:
@@ -985,6 +1106,12 @@ def _read_role_files(directory: Path) -> Dict[str, Tuple[Path, str]]:
     return out
 
 
+def _profile_dirs(path: Path) -> Tuple[Path, ...]:
+    """The ``profiles/`` directory beside the ``roles/`` directory that holds the role file ``path``."""
+    roles_dir = path.parent.parent if path.name == ROLE_FILE_NAME else path.parent
+    return (roles_dir.parent / PROFILES_DIR_NAME,)
+
+
 def _own_skill_dirs(path: Path) -> Tuple[str, ...]:
     """``roles/_shared/skills`` (every role of the fleet) then ``roles/<role>/skills`` of a role directory's
     ``role.yaml``, each when it exists."""
@@ -1017,7 +1144,8 @@ def _parse_role_yaml(path: Path, text: str, base: Optional[RoleDef], project_ove
     frontmatter = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True)
     normalized = f"---\n{frontmatter}---\n{prompt}\n"
     return parse_role_markdown(normalized, default_name=_role_stem(path), source=str(path), base=base,
-                               skill_dirs=_own_skill_dirs(path), project_override=project_override)
+                               skill_dirs=_own_skill_dirs(path), project_override=project_override,
+                               profile_dirs=_profile_dirs(path))
 
 
 def _apply_role_files(roles: Dict[str, RoleDef], role_files: Mapping[str, Tuple[Path, str]],
@@ -1060,7 +1188,8 @@ def _apply_role_files(roles: Dict[str, RoleDef], role_files: Mapping[str, Tuple[
             role_def, _, _ = _parse_role_yaml(path, text, base, project_override)
         else:
             role_def, _, _ = parse_role_markdown(text, default_name=_role_stem(path), source=str(path), base=base,
-                                                   project_override=project_override)
+                                                   project_override=project_override,
+                                                   profile_dirs=_profile_dirs(path))
         resolving.remove(name)
         pending.pop(name, None)
         out[role_def.name] = role_def
@@ -1104,6 +1233,11 @@ def _fingerprint_dirs(dirs: Sequence[Path]) -> Tuple[Tuple[str, int, int], ...]:
         if manifest.is_file():
             st = manifest.stat()
             items.append((str(manifest), st.st_mtime_ns, st.st_size))
+        pdir = d / PROFILES_DIR_NAME
+        if pdir.is_dir():
+            for p in sorted(pdir.glob("*.yaml")):
+                st = p.stat()
+                items.append((str(p), st.st_mtime_ns, st.st_size))
         rdir = d / ROLES_DIR_NAME
         if rdir.is_dir():
             files = [p for p in (*rdir.glob("*.md"), *rdir.glob("*.yaml")) if p.is_file()]

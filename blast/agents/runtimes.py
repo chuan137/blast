@@ -540,12 +540,17 @@ class CodexRuntime:
             common += ["-c", f"mcp_servers.blast={_toml(server)}"]
             system += scoped_note(policy)
         # read-only leaves nothing writable, the run dir and its CODEX_HOME included
-        mode = "workspace-write" if policy.scratch_write or policy.workspace_write else "read-only"
+        # no shell (and no SRT): the board is written by the scoped tools, outside this sandbox, so
+        # the run needs no scratch of its own and no writable home root. A snapshot that still holds
+        # a scratch is the runtime-free one from ``resolve``; ``effective`` has already reduced the rest.
+        shellless = not policy.general_shell and policy.isolation != "srt" and policy.scratch_write
+        scratch = policy.scratch_write and not shellless
+        mode = "workspace-write" if scratch or policy.workspace_write else "read-only"
         if ctx.resume:
             cmd = [exe, "exec", "resume", *common, "-c", f"sandbox_mode={mode}"]
         else:
             cmd = [exe, "exec", *common, "-s", mode, "-C", str(self.run_dir(ctx))]
-        roots = [str((Path(ctx.home).resolve() / p).resolve()) for p in policy.blast_home.write]
+        roots = [str((Path(ctx.home).resolve() / p).resolve()) for p in (() if shellless else policy.blast_home.write)]
         # /tmp and $TMPDIR are writable roots by default; a run writes only the run dir and these (t69.21)
         cmd += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}",
                 "-c", "sandbox_workspace_write.exclude_slash_tmp=true",

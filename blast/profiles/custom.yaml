@@ -1,0 +1,5 @@
+workspace: ro
+scratch: true
+shell: true
+network: null
+board_ops: [report, ask, yield, show, context, ref, refs, diff, ls]

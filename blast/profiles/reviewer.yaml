@@ -1,0 +1,5 @@
+workspace: ro
+scratch: true
+shell: false
+network: null
+board_ops: [context, refs, ref, diff, report]

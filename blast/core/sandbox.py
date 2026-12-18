@@ -1,5 +1,6 @@
-"""Runtime-neutral intended permissions. ``effective`` is the one place that decides them; runtime
-adapters translate and enforce. A run snapshot is not proof of OS isolation: the runner records
+"""Runtime-neutral intended permissions. ``resolve`` is the one place that decides them (a pure
+function of role, profile, mode and isolation: no runtime); ``effective`` adds the runtime-bound
+mappings on top of it until the adapters take them over. Runtime adapters translate and enforce. A run snapshot is not proof of OS isolation: the runner records
 beside it what enforces each field (``agents.isolation.enforcement``)."""
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ import re
 from dataclasses import asdict, dataclass, replace
 from typing import Iterable, List, Mapping, Optional, Tuple
 
-from .fleet import CAPABILITY_PRESETS, RoleDef
+from .fleet import CAPABILITY_PRESETS, Profile, RoleDef, legacy_profile, load_profile, profile_capabilities
 from .home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
 
 BOARD_READ = ("show", "context", "ref", "refs", "diff", "ls")
@@ -39,7 +40,7 @@ _ANY_SKILL = re.compile(r"Skill(\((\*|:\*)?\))?")
 
 
 @dataclass(frozen=True)
-class SandboxPolicy:
+class PermissionSnapshot:
     profile: str
     workspace_write: bool
     general_shell: bool
@@ -68,29 +69,25 @@ class SandboxPolicy:
         return LAUNCHER_PROCESSES + SHELL_PROCESSES if self.general_shell else LAUNCHER_PROCESSES
 
     @classmethod
-    def for_role(cls, role: RoleDef, *, comment: bool = False) -> SandboxPolicy:
+    def for_role(cls, role: RoleDef, *, comment: bool = False) -> PermissionSnapshot:
         return effective(role, "comment" if comment else "normal")
 
     @classmethod
-    def comment(cls) -> SandboxPolicy:
+    def comment(cls) -> PermissionSnapshot:
         return cls("comment", False, False, BOARD_READ, external_refs=False)
 
     @classmethod
-    def preset(cls, name: str) -> SandboxPolicy:
+    def preset(cls, name: str) -> PermissionSnapshot:
         if name not in CAPABILITY_PRESETS:
             raise ValueError(f"unknown sandbox profile {name!r}")
-        return cls._build(name, director=name == "director", writes=name == "workspace-write")
+        return cls.from_profile(legacy_profile(name, name == "workspace-write"))
 
     @classmethod
-    def _build(cls, profile: str, *, director: bool, writes: bool) -> SandboxPolicy:
-        writes = writes and not director
-        ops = ("report", "ask", "yield") + BOARD_READ
-        if director:
-            ops += ("commit", "merge")
-        elif writes and profile == "workspace-write":
-            ops += ("test run",)
-        return cls(profile, writes, profile in ("read-only", "workspace-write", "custom"),
-                   ops, code_tool=profile == "director")
+    def from_profile(cls, profile: Profile) -> PermissionSnapshot:
+        label = profile_capabilities(profile)
+        return cls(label, profile.workspace == "rw", profile.shell, profile.board_ops,
+                   memory_ops=() if label == "reviewer" else MEMORY_READ, code_tool="commit" in profile.board_ops,
+                   scratch_write=profile.scratch, network=profile.network)
 
     @property
     def board_direct_write(self) -> bool:
@@ -107,6 +104,9 @@ class SandboxPolicy:
                 if isinstance(value, tuple):
                     section[key] = list(value)
         return data
+
+
+SandboxPolicy = PermissionSnapshot  # the name older callers use
 
 
 # Claude's read tool -> the scoped tool that does the same.
@@ -127,17 +127,17 @@ def scoped_tools(granted: Mapping) -> List[str]:
     return names
 
 
-def scoped_grant(policy: SandboxPolicy) -> dict:
+def scoped_grant(policy: PermissionSnapshot) -> dict:
     """What the scoped tools' server is told of ``policy``."""
     return {"board_ops": policy.board_ops, "workspace_read": policy.workspace_read,
             "memory_ops": policy.memory_ops, "code_tool": policy.code_tool, "read_tools": policy.read_tools}
 
 
-def _claude_mcp_rules(policy: SandboxPolicy) -> List[str]:
+def _claude_mcp_rules(policy: PermissionSnapshot) -> List[str]:
     return [f"mcp__blast__{name}" for name in scoped_tools(scoped_grant(policy))]
 
 
-def claude_tool_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
+def claude_tool_lists(policy: PermissionSnapshot) -> Tuple[List[str], List[str]]:
     """Claude's ``--tools`` and ``--allowed-tools`` of ``policy``: without a general shell there
     is no ``Bash`` and no read tool of Claude's own (no path check confines those to the repository);
     the scoped MCP tools stand for them and for Blast's commands."""
@@ -150,7 +150,7 @@ def claude_tool_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
     return tools, _claude_mcp_rules(policy) + tools
 
 
-def _claude_command_lists(policy: SandboxPolicy) -> Tuple[List[str], List[str]]:
+def _claude_command_lists(policy: PermissionSnapshot) -> Tuple[List[str], List[str]]:
     """The lists that name Blast's commands as Bash rules: what a role's overrides start from."""
     tools = ["Bash", *CLAUDE_READ_TOOLS]
     if policy.workspace_write:
@@ -220,7 +220,7 @@ def claude_skill_lists(tools: Iterable[str], allowed: Iterable[str], plugin: boo
     return tools, [rule for rule in split_claude_rules(allowed) if not _ANY_SKILL.fullmatch(rule)]
 
 
-def _without_shell(policy: SandboxPolicy) -> SandboxPolicy:
+def _without_shell(policy: PermissionSnapshot) -> PermissionSnapshot:
     """``policy``, which has no general shell, with no ``Bash`` and no read tool of Claude's own in
     the role's lists: the scoped tools' rules replace its Blast rules. Its read rules stay but name
     tools the run does not have. Raises ``ValueError`` for a grant the scoped tools cannot hold to:
@@ -257,7 +257,7 @@ def _grants(rules: Iterable[str], command: str) -> bool:
     return False
 
 
-def _with_claude_overrides(policy: SandboxPolicy, role: RoleDef) -> SandboxPolicy:
+def _with_claude_overrides(policy: PermissionSnapshot, role: RoleDef) -> PermissionSnapshot:
     """``policy`` with the role's ``tools``/``allowed``, and the shell, file and code fields restated
     as what those lists grant. With a shell ``board_ops``/``memory_ops`` stay: the CLI checks them
     whatever Claude allows. Without one the scoped tools follow them, so they keep only what a
@@ -305,7 +305,7 @@ def resolve_isolation(model: Optional[str] = None, *, history: bool = False,
     return "srt" if srts else "none"
 
 
-def _narrowed(policy: SandboxPolicy, narrowing) -> SandboxPolicy:
+def _narrowed(policy: PermissionSnapshot, narrowing) -> PermissionSnapshot:
     """Apply a role's inline ``sandbox`` block. It only narrows (the loader refuses a wider one);
     each field is intersected here too, so no declaration can grant what the profile did not."""
     changes = {}
@@ -321,47 +321,39 @@ def _narrowed(policy: SandboxPolicy, narrowing) -> SandboxPolicy:
     return replace(policy, **changes) if changes else policy
 
 
-def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
-              isolated: bool = False, plugin: bool = False) -> SandboxPolicy:
-    """The permissions of one run. ``mode`` is ``normal`` or ``comment``; ``runtime`` is the
-    adapter's name, or ``external`` for a claimed session; ``isolated`` is the SRT launcher;
-    ``plugin``: the run has role or project skills to load."""
-    isolated = isolated or role.isolation == "srt"  # the role's own declaration, apart from its model
-    if isolated and runtime != "codex":
-        raise ValueError(f"SRT isolation is unavailable for {runtime}")
+def _role_profile(role: RoleDef, profile: str) -> Profile:
+    """The profile ``profile`` names for ``role``: the role's own (project) file, what its old
+    ``capabilities``/``writes`` stand for, or a built-in."""
+    if role.profile_spec is not None and role.profile_spec.name == profile:
+        return role.profile_spec
+    legacy = legacy_profile(role.capabilities, role.writes)
+    if legacy.name == profile:
+        return legacy
+    return load_profile(profile)
+
+
+def role_profile_name(role: RoleDef) -> str:
+    return role.profile or (role.profile_spec.name if role.profile_spec else None) or role.capabilities
+
+
+def resolve(role, profile, mode, isolation) -> PermissionSnapshot:
+    """The runtime-free permissions of one run: ``profile`` (a name), narrowed by the role's
+    ``sandbox`` block, for ``mode`` (``normal`` or ``comment``) and ``isolation`` (``none`` or ``srt``,
+    chosen by the caller through ``resolve_isolation``). Reads no runtime and no board."""
     if mode not in ("normal", "comment"):
         raise ValueError(f"unknown run mode {mode!r}")
-    # A role's lists are checked on every turn, also where they do not apply.
-    for entries in (role.tools, role.allowed):
-        split_claude_rules(entries or ())
-    policy = (SandboxPolicy.comment() if mode == "comment" else
-              SandboxPolicy._build(role.capabilities, director=role.is_director, writes=role.writes))
+    if isolation not in ("none", "srt"):
+        raise ValueError(f"isolation must be none or srt, got {isolation!r}")
+    spec = _role_profile(role, profile)
+    policy = PermissionSnapshot.comment() if mode == "comment" else PermissionSnapshot.from_profile(spec)
     policy = _narrowed(policy, role.sandbox)
-    if runtime == "external":  # a person's session: no worker questions or delegation, plus its chat and claim
-        ops = tuple(op for op in policy.board_ops if op not in ("ask", "yield"))
-        policy = replace(policy, board_ops=ops + ("chat", "claim"))
-    # A Codex run without a general shell has no way to reach the board but scoped tools, and
-    # needs no writable place of its own.
-    if runtime == "codex" and not policy.general_shell:
-        policy = replace(policy, board_ops=tuple(op for op in policy.board_ops if op not in GIT_BOARD_OPS),
-                         blast_home=THROUGH_TOOLS, scratch_write=False)
-    # A comment turn keeps its own read-only lists.
-    if runtime == "claude" and mode == "normal" and (role.tools is not None or role.allowed is not None):
-        policy = _with_claude_overrides(policy, role)
-    elif runtime in ("claude", "codex") and role.capabilities == "reviewer":
-        # Intersect with the turn's grants so comments cannot gain report.
+    if profile_capabilities(spec) == "reviewer":
+        # Scoped tools only, and in a comment turn no report.
         policy = replace(policy, memory_ops=(),
                          board_ops=tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops))
-    # Without a general shell, a run's repository and board access is the scoped tools. Decided
-    # after the role's lists, which may add or remove the shell; adapters only translate it.
     if not policy.general_shell:
         policy = replace(policy, tool_surface="mcp")
-    if runtime == "claude":  # other runtimes have no counterpart to these lists
-        if policy.claude_tools is not None and not policy.general_shell:
-            policy = _without_shell(policy)
-        tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
-        policy = replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
-    if isolated:
+    if isolation == "srt":
         # SRT fixes these two; a declared narrowing it would overwrite is a conflict, not a silent override.
         declared = dict(role.sandbox)
         if declared.get("network") is not None and tuple(declared["network"]) != tuple(GATEWAY_NETWORK):
@@ -375,4 +367,51 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
                          credentials="gateway", keychain="deny", memory_ops=(), tool_surface="mcp",
                          board_ops=tuple(op for op in GATEWAY_BOARD_OPS if op in policy.board_ops),
                          scratch_write=True)  # SRT's own temporary directory
+    return policy
+
+
+def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
+              isolated: bool = False, plugin: bool = False) -> PermissionSnapshot:
+    """The permissions of one run: ``resolve`` plus what depends on the runtime (Codex without a
+    shell, Claude's lists), until the adapters take that over. ``mode`` is ``normal`` or ``comment``;
+    ``runtime`` is the adapter's name, or ``external`` for a claimed session; ``isolated`` is the SRT
+    launcher; ``plugin``: the run has role or project skills to load."""
+    isolated = isolated or role.isolation == "srt"  # the role's own declaration, apart from its model
+    if isolated and runtime != "codex":
+        raise ValueError(f"SRT isolation is unavailable for {runtime}")
+    if mode not in ("normal", "comment"):
+        raise ValueError(f"unknown run mode {mode!r}")
+    # A role's lists are checked on every turn, also where they do not apply.
+    for entries in (role.tools, role.allowed):
+        split_claude_rules(entries or ())
+    name = role_profile_name(role)
+    policy = resolve(role, name, mode, "srt" if isolated else "none")
+    override = runtime == "claude" and mode == "normal" and (role.tools is not None or role.allowed is not None)
+    if profile_capabilities(_role_profile(role, name)) == "reviewer" and (override or runtime not in ("claude", "codex")):
+        # Only a Claude or Codex run is held to the reviewer's scoped verbs; a role's own lists and
+        # other runtimes start from the read-only grant (the adapter step moves this out).
+        wide = BOARD_READ if mode == "comment" else load_profile("read-only").board_ops
+        policy = _narrowed(replace(policy, memory_ops=() if isolated else MEMORY_READ, board_ops=wide), role.sandbox)
+        if isolated:
+            policy = replace(policy, board_ops=tuple(op for op in GATEWAY_BOARD_OPS if op in policy.board_ops))
+    if runtime == "external":  # a person's session: no worker questions or delegation, plus its chat and claim
+        ops = tuple(op for op in policy.board_ops if op not in ("ask", "yield"))
+        policy = replace(policy, board_ops=ops + ("chat", "claim"))
+    # A Codex run without a general shell has no way to reach the board but scoped tools, and
+    # needs no writable place of its own. (An SRT run keeps what resolve gave it.)
+    if runtime == "codex" and not policy.general_shell and not isolated:
+        policy = replace(policy, board_ops=tuple(op for op in policy.board_ops if op not in GIT_BOARD_OPS),
+                         blast_home=THROUGH_TOOLS, scratch_write=False)
+    # A comment turn keeps its own read-only lists.
+    if override:
+        policy = _with_claude_overrides(policy, role)
+    # Without a general shell, a run's repository and board access is the scoped tools. Decided
+    # after the role's lists, which may add or remove the shell; adapters only translate it.
+    if not policy.general_shell:
+        policy = replace(policy, tool_surface="mcp")
+    if runtime == "claude":  # other runtimes have no counterpart to these lists
+        if policy.claude_tools is not None and not policy.general_shell:
+            policy = _without_shell(policy)
+        tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
+        policy = replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
     return policy
