@@ -12,8 +12,7 @@ from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.cli import main
 from blast.core.fleet import builtin_coding_fleet
-from blast.core.home_policy import TRUSTED, HomePolicy
-from blast.core.home_policy import ISOLATED, HomePolicy
+from blast.core.home_policy import ISOLATED, TRUSTED, HomePolicy
 from blast.core.items import Item
 from blast.core.sandbox import BOARD_READ, TOOL_BOARD_OPS, SandboxPolicy, effective
 
@@ -44,6 +43,14 @@ def test_policy_matrix(role):
     assert comment.board_ops == (tuple(o for o in TOOL_BOARD_OPS if o in BOARD_READ) if role == "reviewer" else BOARD_READ)
     assert p.snapshot()["network_allowlist"] is None
     assert replace(p, network=()).snapshot()["network_allowlist"] == []
+
+
+@pytest.mark.parametrize("runtime", ["claude", "codex"])
+def test_reviewer_comments_ignore_normal_turn_overrides(runtime):
+    role = replace(REVIEWER, allowed=("Bash(blast bb:*)", "Bash(blast mem query:*)"))
+    policy = effective(role, "comment", runtime=runtime)
+    assert policy.board_ops == ("context", "refs", "ref", "diff")
+    assert not policy.memory_ops and not policy.general_shell
 
 
 def test_reviewer_and_custom_claude_overrides():
@@ -218,7 +225,7 @@ def test_claude_overrides_reach_the_command_and_the_snapshot_alike(tmp_path, too
     snapshot = policy.snapshot()
     assert lists(command) == (",".join(snapshot["claude_tools"]), snapshot["claude_allowed"])
     ctx.work, ctx.policy = {"kind": "comment", "entry": {"id": "t1.1", "text": "why"}}, effective(role, "comment")
-    assert lists(spec.command(ctx)) == _claude_tools(SandboxPolicy.comment())
+    assert lists(spec.command(ctx)) == _claude_tools(effective(REVIEWER, "comment"))
     # Codex has no counterpart to these lists.
     assert effective(role, runtime="codex") == effective(REVIEWER, runtime="codex")
 

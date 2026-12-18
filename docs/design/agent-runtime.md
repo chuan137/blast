@@ -18,35 +18,26 @@ The [board gateway](board-messages-events.md#run-gateway-pilot) authorizes
 board operations. The auth gateway authorizes model requests. Neither service
 needs raw capture, an interception CA or a learning database.
 
-### Admission of an isolated runtime
+### Policy and enforcement
 
-A successful process start proves little about a role. A candidate qualifies
-per role and runtime. A Reviewer result cannot qualify an Explorer with shell
-access. Keep the existing fleet defaults until the relevant combination passes
-all of the following checks.
+[SandboxPolicy](../../blast/core/sandbox.py) resolves the role and turn once.
+The default Claude and Codex Reviewer receives only `context`, `refs`, `ref`,
+`diff` and `report`, with no memory access. Comment turns also lose `report`.
+Explicit Claude tool overrides remain available on normal turns. The runtime
+translates the result into tool flags. The board gateway checks the run snapshot.
 
-| Owner | Decision | Evidence required |
-| --- | --- | --- |
-| `core/sandbox.py:effective` | Resolve role, mode, shell, tools and board verbs once | The snapshot agrees with the actual tools and model instructions |
-| `agents/isolation.py` | Prepare scratch, minimal environment, per-run gateways and process restrictions | A probe in the worker sandbox confirms denied reads, writes, service lookup and direct network access |
-| Runtime adapter | Translate the grant to the CLI and decode its events | The actual CLI receives only the intended tools and has no access to a host login |
-| Model gateway | Authorize one provider protocol for this run | A local provider sees only an approved model and endpoint. Wrong credentials, wrong destinations and expired runs fail |
-| Board gateway | Authorize each operation against the active run | A fresh ref value returns through the CLI and exactly one report belongs to that run |
+[The SRT backend](../../blast/agents/isolation.py) accepts only an isolated
+policy. It denies reads by default, grants the repository and runtime paths,
+limits writes to scratch and restricts communication to the model gateway
+and the permitted board socket. Keep Keychain and process restrictions.
+The launcher probes these boundaries before handing control to the worker.
+They apply equally to an interactive utility and an inline script without
+inspecting command text. Tool visibility alone provides no OS isolation.
 
-For Claude, first exercise the Messages protocol against a loopback fixture
-with a synthetic credential. This tests the client and MCP path independently
-of production authentication. A fixture answering Messages cannot qualify the
-existing Responses gateway. Keep endpoint checks and stream validation specific
-to each protocol. Never forward a client-selected upstream address or client
-credentials. The isolated launcher must also exclude untrusted project hooks
-and settings before exposing a production route.
-
-The shortest positive scenario is a Reviewer reading a fixture ref and reporting
-its value. The model fixture must see the tool result before issuing the report
-request. The test driver cannot submit a report on the worker's behalf. If a
-required check fails, keep the combination unavailable and record the first
-failed operation separately from untested steps. A missing executable is a
-skipped experiment. No production permission follows from a skip.
+The Codex pilot exercises these boundaries. Claude's Messages endpoint is
+unsupported by the Responses gateway. Keep isolated Claude unavailable until
+a real sandboxed client can read a fresh ref and report through the gateway.
+An ordinary Claude session provides no such isolation guarantee.
 
 ## Evidence and limits
 

@@ -307,10 +307,8 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
     # A comment turn keeps its own read-only lists.
     if runtime == "claude" and mode == "normal" and (role.tools is not None or role.allowed is not None):
         policy = _with_claude_overrides(policy, role)
-    # A shell-less reviewer of either runtime gets the same scoped tools: no memory, no ask/yield.
-    # A role's own tools/allowed lists are an explicit grant and stay as written.
-    if (runtime in ("claude", "codex") and role.capabilities == "reviewer" and not policy.general_shell
-            and (runtime == "codex" or (role.tools is None and role.allowed is None))):
+    elif runtime in ("claude", "codex") and role.capabilities == "reviewer":
+        # Intersect with the turn's grants so comments cannot gain report.
         policy = replace(policy, memory_ops=(),
                          board_ops=tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops))
     # Without a general shell, a run's repository and board access is the scoped tools. Decided

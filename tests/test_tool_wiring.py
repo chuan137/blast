@@ -6,7 +6,6 @@ from dataclasses import replace
 
 import pytest
 
-from blast.agents.runner import RunContext
 from blast.core.fleet import builtin_coding_fleet
 from blast.core.items import HUMAN_ROLE, Item
 from blast.core.projects import add_root
