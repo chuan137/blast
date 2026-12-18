@@ -119,6 +119,8 @@ UNSAFE = [
     ({"process_exec": ("python", "runtime", "runtime-helpers", "git")}, "general shell without a shell class"),
     ({"process_exec": ("python", "runtime", "runtime-helpers", "coreutils")}, "coreutils without a shell class"),
     ({"general_shell": False}, "shell classes without a general shell"),
+    ({"general_shell": False, "process_exec": ("python", "runtime", "runtime-helpers", "git")},
+     "git class without a general shell"),
     ({"blast_home": TRUSTED}, "blast_home not isolated"),
     ({"credentials": "host"}, "host credentials"),
     ({"keychain": "host"}, "keychain not denied"),
