@@ -34,7 +34,7 @@ from ..core import BlastEngine, config, report_commit, telemetry
 from ..core.delegation import run_start
 from ..core.home_policy import ISOLATED
 from ..core.items import COMMENT, ItemRejected, items_of, start_sources
-from ..policy import PermissionSnapshot, resolve, resolve_isolation, role_profile_name
+from ..policy import PermissionSnapshot, resolve, resolve_isolation, resolve_without_lists, role_profile_name
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import collect, gitsnap, ledger, procio, progress, proxycost, review
@@ -551,7 +551,8 @@ def _run(
                 assignment=assignment.isolation) == "srt"
             if isolate and rt.name != "codex":
                 raise ValueError(f"isolation srt needs a Codex model, not {model!r}")
-            decided = resolve(role_def, role_profile_name(role_def), "comment" if is_comment(work) else "normal",
+            decide = resolve if rt.reads_claude_lists else resolve_without_lists
+            decided = decide(role_def, role_profile_name(role_def), "comment" if is_comment(work) else "normal",
                               "srt" if isolate else "none")
             policy = ctx.policy = rt.view(role_def, decided,
                                           bool(role_skills(home, project, spec.name, spec.skill_dirs)))

@@ -11,7 +11,7 @@ from ..policy import (BOARD_READ, CLAUDE_BLAST_RULES, CLAUDE_READ_TOOLS, CLAUDE_
                       GATEWAY_NETWORK, GIT_BOARD_OPS, LAUNCHER_PROCESSES, MEMORY_READ, SCOPED_READS,
                       SHELL_PROCESSES, TOOL_BOARD_OPS, UNMAPPED_FILE_TOOLS, PermissionSnapshot, SandboxPolicy,
                       claude_command_lists, claude_mcp_rules, load_profile, lower_claude_lists, profile_capabilities,
-                      resolve, resolve_isolation, role_profile_name, scoped_grant, scoped_tools, split_claude_rules)
+                      resolve, resolve_isolation, resolve_without_lists, role_profile_name, scoped_grant, scoped_tools, split_claude_rules)
 from ..policy.engine import _narrowed, _role_profile
 from .fleet import RoleDef
 from .home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED  # noqa: F401  (ISOLATED etc.: used by callers of this module)
@@ -50,5 +50,6 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
     isolated = isolated or role.isolation == "srt"  # the role's own declaration, apart from its model
     if isolated and not adapter.supports_srt:
         raise ValueError(f"SRT isolation is unavailable for {runtime}")
-    policy = resolve(role, role_profile_name(role), mode, "srt" if isolated else "none")
+    decide = resolve if adapter.reads_claude_lists else resolve_without_lists
+    policy = decide(role, role_profile_name(role), mode, "srt" if isolated else "none")
     return adapter.view(role, policy, plugin)

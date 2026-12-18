@@ -11,7 +11,7 @@ from pathlib import Path
 from ..core.items import ItemRejected, blocked_by_tasks, items_of
 from ..core.runs import RUN_ID_ENV, claim_digest, pair_runs
 from ..agents.runtimes import view_for
-from ..policy import resolve, role_profile_name
+from ..policy import resolve_without_lists, role_profile_name
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from .chat import session_id
 from .common import CliError
@@ -55,7 +55,7 @@ def _start(eng, task, key, session, author, token):
     home = Path(eng.root)
 
     def launch(current, tasks):
-        policy = view_for("external").view(role, resolve(role, role_profile_name(role), "normal", "none"), False).snapshot()
+        policy = view_for("external").view(role, resolve_without_lists(role, role_profile_name(role), "normal", "none"), False).snapshot()
         fields = dict(external=True, session_id=session, claim_digest=claim_digest(token),
                       writes=role.writes, fleet_digest=digest, sandbox_policy=policy,
                       work={"kind": "item"}, base_tree=gitsnap.tree(cwd))

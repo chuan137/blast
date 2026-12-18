@@ -252,6 +252,7 @@ class ClaudeRuntime:
     recovers_usage = True     # by the capture proxy
     estimates_cost = False    # its result carries a dollar figure
     supports_srt = False
+    reads_claude_lists = True  # ``tools``/``allowed`` of a role are its Claude lists
     view = staticmethod(lambda role, policy, plugin: claude_view(role, policy, plugin))
 
     @staticmethod
@@ -476,6 +477,7 @@ class CodexRuntime:
     wraps_capture = transcript_progress = recovers_usage = False
     estimates_cost = True    # tokens only: the runner prices them at ``codex_rates`` (an estimate)
     supports_srt = True
+    reads_claude_lists = False
     view = staticmethod(lambda role, policy, plugin: codex_view(role, policy, plugin))
 
     @staticmethod
@@ -770,6 +772,7 @@ class CopilotRuntime:
     wraps_capture = transcript_progress = recovers_usage = False
     estimates_cost = False
     supports_srt = False
+    reads_claude_lists = False
     view = staticmethod(lambda role, policy, plugin: copilot_view(role, policy, plugin))
 
     @staticmethod
@@ -931,6 +934,7 @@ class ExternalSession:
     """A person's claimed session: it has no command to build, only the snapshot it records."""
     name = "external"
     supports_srt = False
+    reads_claude_lists = False
     view = staticmethod(lambda role, policy, plugin: external_view(role, policy, plugin))
 
 

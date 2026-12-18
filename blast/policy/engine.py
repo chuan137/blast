@@ -155,9 +155,21 @@ def role_profile_name(role) -> str:
 
 
 def resolve(role, profile, mode, isolation) -> PermissionSnapshot:
+    return _resolve(role, profile, mode, isolation, True)
+
+
+def resolve_without_lists(role, profile, mode, isolation) -> PermissionSnapshot:
+    """``resolve`` for a runtime that has no Claude lists: the role's ``tools``/``allowed`` are checked but
+    grant nothing."""
+    return _resolve(role, profile, mode, isolation, False)
+
+
+def _resolve(role, profile, mode, isolation, claude_lists: bool) -> PermissionSnapshot:
     """The runtime-free permissions of one run: ``profile`` (a name), narrowed by the role's
     ``sandbox`` block, for ``mode`` (``normal`` or ``comment``) and ``isolation`` (``none`` or ``srt``,
-    chosen by the caller through ``resolve_isolation``). Reads no runtime and no board."""
+    chosen by the caller through ``resolve_isolation``). Reads no runtime and no board. ``claude_lists``: the
+    role's deprecated ``tools``/``allowed`` count (a caller whose adapter has no such lists says False;
+    they are still checked)."""
     if mode not in ("normal", "comment"):
         raise ValueError(f"unknown run mode {mode!r}")
     if isolation not in ("none", "srt"):
@@ -165,7 +177,7 @@ def resolve(role, profile, mode, isolation) -> PermissionSnapshot:
     # A role's lists are checked on every turn, also where they do not apply.
     for entries in (role.tools, role.allowed):
         split_claude_rules(entries or ())
-    lists = mode == "normal" and (role.tools is not None or role.allowed is not None)
+    lists = claude_lists and mode == "normal" and (role.tools is not None or role.allowed is not None)
     spec = _role_profile(role, profile)
     policy = PermissionSnapshot.comment() if mode == "comment" else PermissionSnapshot.from_profile(spec)
     policy = _narrowed(policy, role.sandbox)

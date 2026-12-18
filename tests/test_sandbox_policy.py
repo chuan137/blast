@@ -230,8 +230,8 @@ def test_claude_overrides_reach_the_command_and_the_snapshot_alike(tmp_path, too
     assert lists(command) == (",".join(snapshot["claude_tools"]), snapshot["claude_allowed"])
     ctx.work, ctx.policy = {"kind": "comment", "entry": {"id": "t1.1", "text": "why"}}, effective(role, "comment")
     assert lists(spec.command(ctx)) == _claude_tools(effective(REVIEWER, "comment"))
-    # The lists are profile fields (P2c): Codex gets the shell they grant, and nothing else of them.
-    assert effective(role, runtime="codex").general_shell == shell
+    # Codex has no counterpart to these lists.
+    assert effective(role, runtime="codex") == effective(REVIEWER, runtime="codex")
 
 
 @pytest.mark.parametrize("grants", [{"read": (".",)}, {"write": ("refs",)}])
