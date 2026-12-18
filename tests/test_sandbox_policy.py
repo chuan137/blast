@@ -374,12 +374,22 @@ def user_role(home, role, body):
     return load_fleet("mine", home).roles[role]
 
 
+# The original built-in declarations, written out here so the legacy side never depends on the
+# built-in roles, which already use profiles.
+ORIGINAL_DECLARATIONS = {
+    "explorer": ("read-only", False), "reviewer": ("reviewer", False),
+    "implementer": ("workspace-write", True), "tester": ("workspace-write", True),
+    "planner": ("director", False),
+}
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("runtime", ["claude", "codex"])
-@pytest.mark.parametrize("role", ["explorer", "reviewer", "implementer", "tester", "planner"])
+@pytest.mark.parametrize("role", list(ORIGINAL_DECLARATIONS))
 def test_a_same_named_profile_gives_the_legacy_policy(tmp_path, role, runtime):
-    legacy = builtin_coding_fleet().roles[role]
-    profiled = user_role(tmp_path, role, f"profile: {role}\n")
+    capabilities, writes = ORIGINAL_DECLARATIONS[role]
+    legacy = user_role(tmp_path / "legacy", role, f"capabilities: {capabilities}\nwrites: {str(writes).lower()}\n")
+    profiled = user_role(tmp_path / "profile", role, f"profile: {role}\n")
     assert effective(profiled, runtime=runtime).snapshot() == effective(legacy, runtime=runtime).snapshot()
 
 
@@ -417,3 +427,16 @@ def test_an_inline_sandbox_may_narrow_the_profile(tmp_path):
                                  "profile: explorer\nsandbox:\n  memory_ops: []\n"))
     assert base.memory_ops == ("query",) and narrow.memory_ops == ()
     assert narrow.snapshot() != base.snapshot() and not narrow.workspace_write
+
+
+# -- SRT must not widen a declared narrowing: refuse before the command, never overwrite (gate t193.20)
+
+@pytest.mark.unit
+@pytest.mark.parametrize("body, field", [
+    ("isolation: srt\nsandbox:\n  network: []\n", "network"),
+    ("isolation: srt\nsandbox:\n  scratch_write: false\n", "scratch_write"),
+])
+def test_srt_refuses_narrowings_it_cannot_keep(tmp_path, body, field):
+    role = user_role(tmp_path, "reviewer", body)
+    with pytest.raises(ValueError, match=field):
+        effective(role, runtime="codex")

@@ -1,5 +1,6 @@
 """Agent runs on the board: AGENT_STARTED / AGENT_FINISHED and assignment execution."""
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -1659,6 +1660,13 @@ def test_a_project_override_cannot_drop_an_isolated_reviewer_on_resume(tmp_path,
         task=tid, cwd=str(project_root.resolve()), work={"kind": "item", "item": "work"}, item="work",
         model="codex:m", isolation="none"), spec)
     assert out["subtype"] == "spawn_failed" and "isolat" in out["result"], out
+
+
+def test_an_explicit_none_beside_a_codex_srt_model_is_a_refused_contradiction(tmp_path, engine, project_root):
+    """Two isolation sources disagree: the marker says srt, the assignment says none. Refuse, never pick one."""
+    out = _isolated_run(tmp_path, engine, project_root, role=REVIEWER, model="codex-srt:m", item=None,
+                        work={"kind": "assigned"}, isolation="none")
+    assert out["subtype"] == "spawn_failed" and re.search(r"none.*srt|srt.*none", out["result"]), out
 
 
 def test_run_gateway(tmp_path, engine, monkeypatch, capsys):

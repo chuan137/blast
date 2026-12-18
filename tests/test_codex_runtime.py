@@ -532,8 +532,10 @@ def test_codex_model_with_isolation_srt_matches_the_old_codex_srt_marker(tmp_pat
     assert codex_rates(old) == codex_rates(new)
     assert _rates(tmp_path, old, {}) == _rates(tmp_path, new, {})
     role = _user_reviewer(tmp_path / "new", "models: [codex:gpt-6.2-sol]\nisolation: srt\n")
-    isolated = effective(builtin_coding_fleet().roles[REVIEWER], runtime="codex", isolated=True)
-    assert effective(role, runtime="codex").snapshot() == isolated.snapshot()
+    assert role.isolation == "srt"  # the field carries the isolation, not the model name
+    builtin = builtin_coding_fleet().roles[REVIEWER]
+    old_policy = effective(builtin, runtime="codex", isolated=is_codex_srt(old))
+    assert effective(role, runtime="codex").snapshot() == old_policy.snapshot()
 
 
 def test_codex_srt_marker_with_isolation_none_is_refused(tmp_path):

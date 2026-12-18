@@ -234,7 +234,7 @@ def test_reviewer_retry_preserves_srt_after_project_model_change(home, manual):
         assert scheduler.scan() == [("alpha", task)]
         assert _wait(lambda: not scheduler.running())
         # The project now runs plain codex: the retry takes that model and keeps the isolation.
-        assert [call[4].model for call in runner.calls] == [isolated, "codex:gpt-6.2-sol"]
+        assert [call[4].model for call in runner.calls] == ["codex:gpt-6.2-sol", "codex:gpt-6.2-sol"]
         assert [call[4].isolation for call in runner.calls] == ["srt", "srt"]
     finally:
         scheduler.stop()
@@ -254,6 +254,34 @@ def test_isolation_on_the_item_holds_without_any_srt_history(home):
         assert scheduler.scan() == [("alpha", task)]
         assert _wait(lambda: not scheduler.running())
         assert [(call[4].model, call[4].isolation) for call in runner.calls] == [("codex:gpt-6.2-sol", "srt")]
+    finally:
+        scheduler.stop()
+
+
+def test_an_explicit_project_downgrade_is_not_masked_by_srt_history(home):
+    """History says srt; the project now declares its reviewer isolation none. Never start it unisolated."""
+    from blast.core.projects import update_project_settings
+
+    eng = _eng(home, "alpha")
+    task = _item_task(eng, None, _item("review", REVIEWER))
+    update_project_settings(home, "alpha", models={REVIEWER: "codex:gpt-6.2-sol"})
+    root = home / "repo-alpha" / ".blast" / "roles" / "reviewer"
+    root.mkdir(parents=True)
+    (root / "role.yaml").write_text("schema: role.blast/v1\nname: reviewer\nisolation: srt\n")
+    runner = FakeRunner(outcome="error")
+    runner.release.set()
+    scheduler = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(REVIEWER))
+    try:
+        assert scheduler.scan() == [("alpha", task)]
+        assert _wait(lambda: not scheduler.running())
+        (root / "role.yaml").write_text("schema: role.blast/v1\nname: reviewer\nisolation: none\n")
+        try:
+            started = scheduler.scan()
+        except ValueError:
+            started = []  # an explicit refusal is acceptable; a silent unisolated start is not
+        assert _wait(lambda: not scheduler.running())
+        assert started == []  # no new run under a silently changed isolation
+        assert [call[4].isolation for call in runner.calls] == ["srt"]
     finally:
         scheduler.stop()
 
@@ -278,7 +306,7 @@ def test_comment_turn_on_an_isolated_item_preserves_srt_after_project_model_chan
         assert scheduler.scan() == [("alpha", task)]
         assert _wait(lambda: not scheduler.running())
         assert [(call[4].item, call[4].model, call[4].isolation) for call in runner.calls] == [
-            ("review", isolated, "srt"), ("q", "codex:gpt-6.2-sol", "srt")]
+            ("review", "codex:gpt-6.2-sol", "srt"), ("q", "codex:gpt-6.2-sol", "srt")]
     finally:
         scheduler.stop()
 
