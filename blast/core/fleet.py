@@ -920,15 +920,14 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
 
 def _with_lists_in_profile(role: RoleDef) -> RoleDef:
     """``tools``/``allowed`` (deprecated) stand for a profile field: whether the lists leave a shell
-    (``resolve`` lowers the rest for Claude), decided once, at load. A rule outside the grammar, or a
+    (``resolve`` lowers the rest for Claude), narrowed once, at load. A rule outside the grammar, or a
     grant the scoped tools cannot hold to, is refused here."""
     spec = role.profile_spec or legacy_profile(role.capabilities, role.writes)
     granted = resolve(replace(role, profile_spec=spec), role_profile_name(replace(role, profile_spec=spec)),
                       "normal", "none")
-    # Only narrowing and a bare ``Bash`` reach the profile: a rule with arguments (``Bash(git log *)``) is
-    # something only Claude can hold a shell to, so it never gives a runtime without such rules a shell.
-    bare = any(r in ("Bash", "Bash(*)") for r in granted.claude_allowed)
-    return replace(role, profile_spec=replace(spec, shell=granted.general_shell and (spec.shell or bare)))
+    # The lists only narrow the profile: a shell the profile did not give is never added by them
+    # (Claude's own shell, from its lists, is decided in ``resolve``).
+    return replace(role, profile_spec=replace(spec, shell=granted.general_shell and spec.shell))
 
 
 def _sandbox_pairs(raw: Any) -> Tuple[Tuple[str, Any], ...]:
