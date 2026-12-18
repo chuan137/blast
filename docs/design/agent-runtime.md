@@ -269,6 +269,26 @@ successful Codex responses omit `Content-Type`. In that case the gateway waits
 for a complete SSE event with a valid JSON event type, bounded by the event size
 limit, before sending a success status. An explicit non-SSE media type fails.
 
+### Candidate runtime probes on macOS
+
+Run `python -m pytest -q -rx tests/test_runtime_smoke.py` with
+`BLAST_TEST_SRT` and the executable paths in `BLAST_TEST_CLAUDE`,
+`BLAST_TEST_COPILOT` and `BLAST_TEST_CODEX`. An unset path skips that
+candidate. The synthetic Reviewer uses the production launch probe,
+a local model stub and a run gateway. Only the fixture calls the board
+through MCP. Each candidate gets a clean environment and runs `--version`.
+
+| Candidate | Observed result | Remaining gate |
+| --- | --- | --- |
+| Codex 0.178.0 | Starts | Real model-stub and reporting tests live in `tests/test_isolation.py` |
+| Claude 2.1.352 | Starts | Verify local model routing, session files, scoped tools and an authorized report from Claude |
+| Copilot 1.0.117 npm loader | Denied reading OpenSSL configuration | Recheck packaging before model integration |
+| Copilot 1.0.117 native | Denied extracting the browser plugin's MCP configuration in scratch | Verify a supported startup mode without relaxing file protections |
+
+The two Copilot failures are reported as expected failures only for the
+known diagnostics. Candidate startup alone cannot enable isolated routing.
+Both Claude and Copilot remain rejected by `effective` for isolated runs.
+
 ## Delivery gates
 
 1. Measure native coverage and freeze fixtures. Separate runtime capabilities
