@@ -2191,3 +2191,27 @@ def test_the_runners_finish_records_the_last_call_context(tmp_path, engine, proj
                            _spec(script))
     assert out["outcome"] == "ok"
     assert _state(engine, tid)["entries"][-1]["data"]["last_ctx_tokens"] == 4321
+
+
+# -- E3: Claude has no SRT path; Codex does (unit, not gated) --------------------------------------
+
+def test_a_role_that_declares_srt_on_a_claude_model_is_refused_before_command(tmp_path, engine, project_root):
+    from dataclasses import replace
+    from blast.core.fleet import builtin_coding_fleet
+    from blast.agents.roles import _claude_policy
+
+    declared = replace(builtin_coding_fleet().roles[REVIEWER], isolation="srt")
+    with pytest.raises(ValueError, match=r"(?i)srt.*unavailable.*claude"):
+        _claude_policy(declared, "normal", False)
+
+
+def test_resolve_accepts_srt_for_codex_and_the_claude_adapter_refuses_it():
+    from blast.core.fleet import builtin_coding_fleet
+    from blast.core.sandbox import effective
+    from blast.policy import resolve, role_profile_name
+
+    role = builtin_coding_fleet().roles[REVIEWER]
+    assert resolve(role, role_profile_name(role), "normal", "srt").isolation == "srt"
+    assert effective(role, runtime="codex", isolated=True).isolation == "srt"
+    with pytest.raises(ValueError, match=r"(?i)srt isolation is unavailable for claude"):
+        effective(role, runtime="claude", isolated=True)
