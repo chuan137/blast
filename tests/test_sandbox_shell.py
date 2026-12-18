@@ -169,16 +169,27 @@ def test_a_project_override_may_declare_codex_srt_for_the_explorer(tmp_path):
     assert role.capabilities == "read-only"
 
 
-@pytest.mark.unit
-def test_a_user_fleet_cannot_offer_codex_srt_to_the_explorer_even_when_it_lists_it(tmp_path):
-    """The model gate follows where the role came from: a user-level fleet derived from the
-    built-in one may not grant codex-srt, whatever its own role file lists."""
-    fdir = tmp_path / "fleets" / "mine"
+def _user_explorer(home, body):
+    fdir = home / "fleets" / "mine"
     (fdir / "roles" / "explorer").mkdir(parents=True)
     (fdir / "fleet.yaml").write_text("name: mine\nversion: 1\nextends: coding\n")
-    (fdir / "roles" / "explorer" / "role.yaml").write_text(
-        "schema: role.blast/v1\nname: explorer\nmodels: [haiku, codex-srt:gpt-6.2-sol]\n")
-    fleet = load_fleet("mine", tmp_path)
-    assert not any(m.partition(":")[0] == "codex-srt" for m in fleet.roles["explorer"].models)
+    (fdir / "roles" / "explorer" / "role.yaml").write_text(f"schema: role.blast/v1\nname: explorer\n{body}")
+    return load_fleet("mine", home)
+
+
+@pytest.mark.unit
+def test_a_user_fleet_that_gives_the_explorer_codex_srt_is_refused_not_filtered(tmp_path):
+    """The model gate follows where the role came from: only the reviewer may offer codex-srt. A user
+    fleet that lists it for the explorer fails with a message; it is not dropped in silence."""
+    with pytest.raises(ValueError, match=r"explorer.*codex-srt|codex-srt.*explorer"):
+        _user_explorer(tmp_path / "list", "models: [haiku, codex-srt:gpt-6.2-sol]\n")
+    fleet = _user_explorer(tmp_path / "ok", "models: [haiku]\n")
     with pytest.raises(ValueError):
         check_role_models({"explorer": "codex-srt:gpt-6.2-sol"}, fleet)
+
+
+@pytest.mark.unit
+def test_a_user_fleet_that_declares_isolation_srt_for_the_explorer_is_refused(tmp_path):
+    """An explorer cannot be isolated by a user fleet: the declaration fails loudly, never silently."""
+    with pytest.raises(ValueError, match=r"explorer.*isolation.*(srt|cannot|not)|isolation.*srt.*explorer"):
+        _user_explorer(tmp_path / "iso", "isolation: srt\n")

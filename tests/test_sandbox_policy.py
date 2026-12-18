@@ -11,7 +11,7 @@ from blast.agents.roles import _claude_tools, spec_from_role
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.cli import main
-from blast.core.fleet import builtin_coding_fleet
+from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
 from blast.core.home_policy import ISOLATED, TRUSTED, HomePolicy
 from blast.core.items import Item
 from blast.core.sandbox import BOARD_READ, TOOL_BOARD_OPS, SandboxPolicy, effective
@@ -359,3 +359,61 @@ def test_enforcement_does_not_report_board_ops_for_an_isolated_explorer_with_ask
 def test_reviewer_and_comment_policies_still_have_no_ask():
     assert ISOLATED_REVIEWER.board_ops == ("context", "refs", "ref", "diff", "report")
     assert "ask" not in SandboxPolicy.comment().board_ops and "ask" not in ISOLATED_REVIEWER.board_ops
+
+
+# -- declarative profiles: `profile:` and an inline `sandbox:` block (P1) ---------------------------
+
+def user_role(home, role, body):
+    """Load a user fleet that extends the coding fleet and overrides ``role`` with ``body`` (YAML text).
+    Keys the override omits are inherited from the built-in role, as the loader always does."""
+    fdir = home / "fleets" / "mine"
+    (fdir / "roles" / role).mkdir(parents=True, exist_ok=True)
+    (fdir / "fleet.yaml").write_text("name: mine\nversion: 1\nextends: coding\n")
+    (fdir / "roles" / role / "role.yaml").write_text(f"schema: role.blast/v1\nname: {role}\n{body}")
+    clear_cache()
+    return load_fleet("mine", home).roles[role]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("runtime", ["claude", "codex"])
+@pytest.mark.parametrize("role", ["explorer", "reviewer", "implementer", "tester", "planner"])
+def test_a_same_named_profile_gives_the_legacy_policy(tmp_path, role, runtime):
+    legacy = builtin_coding_fleet().roles[role]
+    profiled = user_role(tmp_path, role, f"profile: {role}\n")
+    assert effective(profiled, runtime=runtime).snapshot() == effective(legacy, runtime=runtime).snapshot()
+
+
+@pytest.mark.unit
+def test_the_profile_decides_the_policy_not_the_inherited_capabilities(tmp_path):
+    """The reviewer override inherits ``capabilities: reviewer``; a profile must still win over it."""
+    legacy = builtin_coding_fleet().roles["reviewer"]
+    explorer_profile = user_role(tmp_path, "reviewer", "profile: explorer\n")
+    assert effective(explorer_profile).snapshot() != effective(legacy).snapshot()
+    assert effective(explorer_profile).general_shell is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("body, field", [
+    ("profile: read-only\nsandbox:\n  workspace_write: true\n", "workspace_write"),
+    ("profile: reviewer\nsandbox:\n  general_shell: true\n", "general_shell"),
+])
+def test_an_inline_sandbox_cannot_widen_a_profile(tmp_path, body, field):
+    role = "reviewer" if "reviewer" in body else "explorer"
+    with pytest.raises(ValueError, match=field):
+        user_role(tmp_path, role, body)
+
+
+@pytest.mark.unit
+def test_declared_policy_sources_must_agree(tmp_path):
+    assert user_role(tmp_path / "ok", "explorer", "profile: explorer\ncapabilities: read-only\nwrites: false\n")
+    with pytest.raises(ValueError, match=r"profile.*capabilities|capabilities.*profile"):
+        user_role(tmp_path / "bad", "explorer", "profile: explorer\ncapabilities: workspace-write\nwrites: true\n")
+
+
+@pytest.mark.unit
+def test_an_inline_sandbox_may_narrow_the_profile(tmp_path):
+    base = effective(user_role(tmp_path / "base", "explorer", "profile: explorer\n"))
+    narrow = effective(user_role(tmp_path / "narrow", "explorer",
+                                 "profile: explorer\nsandbox:\n  memory_ops: []\n"))
+    assert base.memory_ops == ("query",) and narrow.memory_ops == ()
+    assert narrow.snapshot() != base.snapshot() and not narrow.workspace_write

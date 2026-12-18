@@ -21,7 +21,7 @@ from blast.agents.runtimes import (CLAUDE, CODEX, CODEX_RATES, ClaudeRuntime, Co
                                    codex_rates, codex_rules, is_codex, is_codex_srt, runtime_for)
 from blast.agents.traits import default_role_traits
 from blast.core import config
-from blast.core.fleet import builtin_coding_fleet
+from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
 from blast.core.items import Item, ItemRejected, model_allowed, over_budget, run_cost, validate_add
 from blast.core.projects import add_root
 from blast.core.settings import check_role_models, model_roles
@@ -512,3 +512,37 @@ def test_a_codex_role_with_a_shell_keeps_its_board_writes(tmp_path):
     ctx.policy = None
     with pytest.raises(ValueError, match="needs its sandbox policy"):
         CodexRuntime().build_command(ctx, prompt="P", system="S")
+
+
+# -- the isolation field replaces the codex-srt marker (P3): same runtime, pricing and snapshot ---
+
+def _user_reviewer(home, body):
+    """A user fleet that extends the coding fleet and overrides the reviewer with ``body`` (YAML)."""
+    fdir = home / "fleets" / "mine"
+    (fdir / "roles" / "reviewer").mkdir(parents=True, exist_ok=True)
+    (fdir / "fleet.yaml").write_text("name: mine\nversion: 1\nextends: coding\n")
+    (fdir / "roles" / "reviewer" / "role.yaml").write_text(f"schema: role.blast/v1\nname: reviewer\n{body}")
+    clear_cache()
+    return load_fleet("mine", home).roles["reviewer"]
+
+
+def test_codex_model_with_isolation_srt_matches_the_old_codex_srt_marker(tmp_path):
+    old, new = "codex-srt:gpt-6.2-sol", "codex:gpt-6.2-sol"
+    assert runtime_for(old) is runtime_for(new) is CODEX
+    assert codex_rates(old) == codex_rates(new)
+    assert _rates(tmp_path, old, {}) == _rates(tmp_path, new, {})
+    role = _user_reviewer(tmp_path / "new", "models: [codex:gpt-6.2-sol]\nisolation: srt\n")
+    isolated = effective(builtin_coding_fleet().roles[REVIEWER], runtime="codex", isolated=True)
+    assert effective(role, runtime="codex").snapshot() == isolated.snapshot()
+
+
+def test_codex_srt_marker_with_isolation_none_is_refused(tmp_path):
+    with pytest.raises(ValueError, match=r"codex-srt.*isolation|isolation.*codex-srt"):
+        _user_reviewer(tmp_path, "models: [codex-srt:gpt-6.2-sol]\nisolation: none\n")
+
+
+def test_bare_codex_srt_stays_fail_closed_under_the_new_field(tmp_path):
+    role = _user_reviewer(tmp_path, "isolation: srt\n")
+    assert role.isolation == "srt"
+    with pytest.raises(ValueError, match="codex-srt"):
+        check_role_models({"reviewer": "codex-srt"}, load_fleet("mine", tmp_path))

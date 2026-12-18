@@ -233,7 +233,27 @@ def test_reviewer_retry_preserves_srt_after_project_model_change(home, manual):
             eng.retry_item(task, "review")
         assert scheduler.scan() == [("alpha", task)]
         assert _wait(lambda: not scheduler.running())
-        assert [call[4].model for call in runner.calls] == [isolated, isolated]
+        # The project now runs plain codex: the retry takes that model and keeps the isolation.
+        assert [call[4].model for call in runner.calls] == [isolated, "codex:gpt-6.2-sol"]
+        assert [call[4].isolation for call in runner.calls] == ["srt", "srt"]
+    finally:
+        scheduler.stop()
+
+
+def test_isolation_on_the_item_holds_without_any_srt_history(home):
+    """No earlier run exists: the item's own isolation, not a ``codex-srt`` model name, starts it isolated."""
+    from blast.core.projects import update_project_settings
+
+    eng = _eng(home, "alpha")
+    task = _item_task(eng, None, _item("review", REVIEWER, isolation="srt"))
+    update_project_settings(home, "alpha", models={REVIEWER: "codex:gpt-6.2-sol"})
+    runner = FakeRunner()
+    runner.release.set()
+    scheduler = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(REVIEWER))
+    try:
+        assert scheduler.scan() == [("alpha", task)]
+        assert _wait(lambda: not scheduler.running())
+        assert [(call[4].model, call[4].isolation) for call in runner.calls] == [("codex:gpt-6.2-sol", "srt")]
     finally:
         scheduler.stop()
 
@@ -257,7 +277,8 @@ def test_comment_turn_on_an_isolated_item_preserves_srt_after_project_model_chan
         eng.reply_task(task, "9443.", item="q")
         assert scheduler.scan() == [("alpha", task)]
         assert _wait(lambda: not scheduler.running())
-        assert [(call[4].item, call[4].model) for call in runner.calls] == [("review", isolated), ("q", isolated)]
+        assert [(call[4].item, call[4].model, call[4].isolation) for call in runner.calls] == [
+            ("review", isolated, "srt"), ("q", "codex:gpt-6.2-sol", "srt")]
     finally:
         scheduler.stop()
 

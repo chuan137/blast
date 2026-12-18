@@ -1613,6 +1613,54 @@ def test_codex_srt_refuses_unsupported_run_before_command(tmp_path, engine, proj
     assert started["pid"] is None and started["sandbox_policy"]["blast_home"]["mode"] == "isolated"
 
 
+# -- isolation is a role/item field (P3): refused before the command, never silently dropped -------
+
+def _isolated_run(tmp_path, engine, project_root, *, role, model, item, work, isolation):
+    tid = "t44"
+    engine.declare_task(tid, title="Review", auto=True)
+    engine.add_items(tid, [Item("work", "Review", role)], roles=engine.fleet().role_traits(), author="human")
+    spec = RoleSpec(name=role, author="x", model=model, timeout=30.0,
+                    command=lambda ctx: pytest.fail("unexpected launch"))
+    return agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(
+        task=tid, cwd=str(project_root.resolve()), work=work, item=item, model=model, isolation=isolation), spec)
+
+
+@pytest.mark.parametrize(("role", "item", "work"), [
+    (IMPLEMENTER, "work", {"kind": "item"}),
+    (REVIEWER, None, {"kind": "assigned"}),
+    (REVIEWER, "work", {"kind": "comment", "entry": {"id": "t44.1"}}),
+])
+def test_isolation_srt_on_plain_codex_refuses_unsupported_run_before_command(tmp_path, engine, project_root,
+                                                                              role, item, work):
+    out = _isolated_run(tmp_path, engine, project_root, role=role, model="codex:m", item=item, work=work,
+                        isolation="srt")
+    assert out["subtype"] == "spawn_failed" and "cannot enforce isolated" in out["result"], out
+
+
+def test_isolation_srt_with_a_claude_model_is_refused_before_command(tmp_path, engine, project_root):
+    out = _isolated_run(tmp_path, engine, project_root, role=REVIEWER, model="sonnet", item=None,
+                        work={"kind": "assigned"}, isolation="srt")
+    assert out["subtype"] == "spawn_failed" and "srt" in out["result"].lower() and "sonnet" in out["result"], out
+
+
+def test_a_project_override_cannot_drop_an_isolated_reviewer_on_resume(tmp_path, engine, project_root):
+    from blast.core.fleet import builtin_coding_fleet
+    from blast.core.sandbox import effective
+
+    tid = "t44"
+    engine.declare_task(tid, title="Review", auto=True)
+    engine.add_items(tid, [Item("work", "Review", REVIEWER)], roles=engine.fleet().role_traits(), author="human")
+    isolated = effective(builtin_coding_fleet().roles[REVIEWER], runtime="codex", isolated=True).snapshot()
+    sid = engine.start_run(tid, REVIEWER, _launch(sandbox_policy=isolated), timeout=60, item="work")["id"]
+    engine.finish_run(tid, sid, "error")
+    spec = RoleSpec(name=REVIEWER, author="x", model="codex:m", timeout=30.0,
+                    command=lambda ctx: pytest.fail("unexpected launch"))
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(
+        task=tid, cwd=str(project_root.resolve()), work={"kind": "item", "item": "work"}, item="work",
+        model="codex:m", isolation="none"), spec)
+    assert out["subtype"] == "spawn_failed" and "isolat" in out["result"], out
+
+
 def test_run_gateway(tmp_path, engine, monkeypatch, capsys):
     from blast.agents.gateway import run_gateway, SOCKET, TOKEN
     from blast.cli import main

@@ -855,3 +855,16 @@ def test_snapshot_writes_warm_start_only_and_loads_old_resume_snapshots():
     both["digest"] = make_fleet_snapshot_data_digest(both["fleet"])
     with pytest.raises(FleetError, match="both warm_start and resume"):
         fleet_from_snapshot(both)
+
+
+# -- declarative profiles (P1): a `profile:` name must be a known profile ----------------------
+
+def test_an_unknown_profile_name_fails_the_load_and_names_it(tmp_path):
+    clear_cache()
+    fdir = tmp_path / "fleets" / "mine"
+    (fdir / "roles" / "explorer").mkdir(parents=True)
+    (fdir / "fleet.yaml").write_text("name: mine\nversion: 1\nextends: coding\n")
+    (fdir / "roles" / "explorer" / "role.yaml").write_text(
+        "schema: role.blast/v1\nname: explorer\nprofile: nope\n")
+    with pytest.raises(FleetError, match="nope"):
+        load_fleet("mine", tmp_path)
