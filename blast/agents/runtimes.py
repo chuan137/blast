@@ -503,9 +503,9 @@ class CodexRuntime:
 
     @staticmethod
     def task_prompt(ctx: "RunContext", prompt: str) -> str:
-        """The prompt, led by where the repository is; the shell start dir is named only for a run with a shell."""
+        """Give shell users the checkout path when starting in scratch."""
         if ctx.policy is not None and not ctx.policy.general_shell:
-            return f"The repository is at {ctx.cwd} (an absolute path): read it with the tools you have.\n\n{prompt}"
+            return prompt
         return (f"The repository is at {ctx.cwd} (an absolute path): read it there. Your shell starts in "
                 f"a scratch directory, so use absolute paths for repository files.\n\n{prompt}")
 
@@ -559,7 +559,7 @@ class CodexRuntime:
             cmd += ["-m", m]
         if ctx.resume:
             cmd.append(ctx.session_id)
-        cmd.append(prompt if scoped else self.task_prompt(ctx, prompt))
+        cmd.append(self.task_prompt(ctx, prompt))
         return cmd
 
     @staticmethod

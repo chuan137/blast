@@ -6,13 +6,13 @@ import pytest
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import ClaudeRuntime, CodexRuntime, CopilotRuntime, scoped_note
 from blast.core.fleet import builtin_coding_fleet
-from blast.core.sandbox import effective
+from blast.core.sandbox import claude_tool_lists, effective
 
 FLEET = builtin_coding_fleet().roles
 
 
 def ctx(tmp_path, policy):
-    return RunContext(tmp_path, "prj", "t1", "reviewer", "agent", str(tmp_path), {}, "s", False, policy=policy)
+    return RunContext(tmp_path, "prj", "t1", "explorer" if policy.general_shell else "reviewer", "agent", str(tmp_path), {}, "s", False, policy=policy)
 
 
 @pytest.mark.unit
@@ -43,12 +43,35 @@ def test_codex_explorer_keeps_shell_with_mcp(tmp_path):
     cmd = CodexRuntime().build_command(ctx(tmp_path, policy), system="S", prompt="P")
     assert "features.shell_tool=false" not in cmd
     assert any(a.startswith("mcp_servers.blast=") for a in cmd)
-    assert "scratch directory" in CodexRuntime.task_prompt(ctx(tmp_path, policy), "P")
+    assert "scratch directory" in cmd[-1] and str(tmp_path) in cmd[-1]
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("runtime", [ClaudeRuntime, CopilotRuntime])
-def test_shell_less_reviewer_note_on_other_runtimes(runtime):
-    policy = effective(FLEET["reviewer"], runtime="claude", isolated=False)
-    if policy.tool_surface == "mcp":
-        assert "no shell" in scoped_note(policy)
+@pytest.mark.parametrize("runtime", ["claude", "copilot", "codex"])
+@pytest.mark.parametrize("role", ["explorer", "reviewer"])
+def test_native_tool_surface(tmp_path, runtime, role):
+    policy = effective(FLEET[role], runtime=runtime)
+    c = ctx(tmp_path, policy)
+    if runtime == "claude":
+        tools, allowed = claude_tool_lists(policy)
+        cmd = ClaudeRuntime().build_command(c, system="S", prompt="P", tools=",".join(tools),
+                                            allowed=allowed, hook={}, model=None)
+        shell = "Bash" in cmd[cmd.index("--tools") + 1].split(",")
+        mcp = "--mcp-config" in cmd
+    elif runtime == "copilot":
+        cmd = CopilotRuntime().build_command(c, system="S", prompt="P")
+        shell = "bash" in cmd[cmd.index("--available-tools") + 1:]
+        mcp = "--additional-mcp-config" in cmd
+    else:
+        cmd = CodexRuntime().build_command(c, system="S", prompt="P")
+        shell = "features.shell_tool=false" not in cmd
+        mcp = any(arg.startswith("mcp_servers.blast=") for arg in cmd)
+    assert shell == policy.general_shell == (role == "explorer")
+    assert mcp == (role == "reviewer")
+    assert ("You have no shell" in " ".join(cmd)) == (not shell)
+
+
+@pytest.mark.parametrize("runtime", ["claude", "copilot"])
+def test_unsupported_isolation_fails_closed(runtime):
+    with pytest.raises(ValueError, match="SRT isolation"):
+        effective(FLEET["explorer"], runtime=runtime, isolated=True)

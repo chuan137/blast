@@ -287,6 +287,8 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
     """The permissions of one run. ``mode`` is ``normal`` or ``comment``; ``runtime`` is the
     adapter's name, or ``external`` for a claimed session; ``isolated`` is the SRT launcher;
     ``plugin``: the run has role or project skills to load."""
+    if isolated and runtime != "codex":
+        raise ValueError(f"SRT isolation is unavailable for {runtime}")
     if mode not in ("normal", "comment"):
         raise ValueError(f"unknown run mode {mode!r}")
     # A role's lists are checked on every turn, also where they do not apply.
