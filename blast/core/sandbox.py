@@ -282,6 +282,29 @@ def _with_claude_overrides(policy: SandboxPolicy, role: RoleDef) -> SandboxPolic
         code_tool=code_tool)
 
 
+def resolve_isolation(model: Optional[str] = None, *, history: bool = False,
+                      **sources: Optional[str]) -> str:
+    """The one place an isolation is chosen: ``none`` or ``srt``. ``sources`` are the declarations
+    (``item``, ``role``, ``project``, ``assignment``), each unsaid (None), ``none`` or ``srt``;
+    the old ``codex-srt`` model marker and a recorded isolated ``history`` count as srt. Any srt
+    beside an explicit none is a contradiction and raises, naming both, before the model is
+    canonicalized and before any command is built. Pure: no board, no runtime."""
+    said = {name: value for name, value in sources.items() if value is not None}
+    for name, value in said.items():
+        if value not in ("none", "srt"):
+            raise ValueError(f"isolation of {name} must be none or srt, got {value!r}")
+    if (model or "").partition(":")[0] == "codex-srt":
+        said["model"] = "srt"
+    if history:
+        said["history"] = "srt"
+    nones = [n for n, v in said.items() if v == "none"]
+    srts = [n for n, v in said.items() if v == "srt"]
+    if nones and srts:
+        raise ValueError(f"isolation conflict: {nones[0]} says none, {srts[0]} says srt"
+                         + (f" (model {model!r})" if "model" in srts else ""))
+    return "srt" if srts else "none"
+
+
 def _narrowed(policy: SandboxPolicy, narrowing) -> SandboxPolicy:
     """Apply a role's inline ``sandbox`` block. It only narrows (the loader refuses a wider one);
     each field is intersected here too, so no declaration can grant what the profile did not."""

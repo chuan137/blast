@@ -76,7 +76,7 @@ class _ItemFields:
     output_form: Optional[Dict[str, Any]] = None
     staged: bool = False
     flow_id: Optional[str] = None
-    isolation: str = "none"  # none | srt: asked for by the item, whatever its model is
+    isolation: Optional[str] = None  # None: not said; none | srt: asked for by the item, whatever its model is
     refs: Tuple[Dict[str, str], ...] = field(default=(), compare=False)
     why: Optional[Dict[str, Any]] = field(default=None, compare=False)
 
@@ -124,7 +124,7 @@ class Item(_ItemFields):
             after=tuple(rec.get("after") or ()), max_attempts=DEFAULT_MAX_ATTEMPTS if mx is None else mx,
             final=bool(rec.get("final")), group=rec.get("group"), by=rec.get("by") or None,
             under=rec.get("under") or None, parent=rec.get("parent") or None, next=rec.get("next"),
-            isolation=rec.get("isolation") or "none", template=rec.get("template") or None, template_diff=rec.get("template_diff") or None,
+            isolation=rec.get("isolation"), template=rec.get("template") or None, template_diff=rec.get("template_diff") or None,
             form=rec.get("form") or None, staged=bool(rec.get("staged")), flow_id=rec.get("flow_id") or None, goal=rec.get("goal") or "",
             constraints=tuple(rec.get("constraints") or ()), refs=tuple(dict(r) for r in rec.get("refs") or ()),
             why=dict(rec["why"]) if rec.get("why") else None,
@@ -147,7 +147,7 @@ class Item(_ItemFields):
             out["staged"] = True
         if self.flow_id:
             out["flow_id"] = self.flow_id
-        if self.isolation != "none":
+        if self.isolation is not None:
             out["isolation"] = self.isolation
         return out
 

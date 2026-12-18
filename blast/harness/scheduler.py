@@ -58,6 +58,7 @@ from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks,
                           comment_due, comment_responder, comment_work, folded, held, HUMAN_ROLE, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, why_idle)
 from ..core.items import board as items_board
+from ..core.sandbox import resolve_isolation
 from ..core.fleet import FleetDef, builtin_coding_fleet, load_project_fleet
 from ..core.projects import list_projects, load_project, project_form_defaults
 from ..core.runs import pair_runs
@@ -165,15 +166,14 @@ def _canonical_model(model: Optional[str]) -> Optional[str]:
 
 
 def _item_isolation(state: Dict[str, Any], item: Item, model: Optional[str],
-                    role_isolation: Optional[str] = None, remembered: bool = False) -> str:
+                    role_isolation: Optional[str] = None, remembered: bool = False,
+                    project_isolation: Optional[str] = None) -> str:
     """The isolation an item runs under, kept apart from its model: its own, its role's, the old
     ``codex-srt`` spelling, or what its last start recorded (a retry or restart never drops it)."""
     _, previous = run_start(state["entries"], item.key)
-    declared = item.isolation == "srt" or role_isolation == "srt" or is_codex_srt(model)
     history = remembered or bool(previous and (is_codex_srt(previous.get("model")) or _recorded_isolated(previous)))
-    if role_isolation == "none" and (declared or history):  # an explicit downgrade is refused, never masked
-        raise ValueError(f"role isolation none would drop the isolation of item {item.key!r}")
-    return "srt" if declared or history else "none"
+    return resolve_isolation(model, history=history, item=item.isolation, role=role_isolation,
+                             project=project_isolation)
 
 
 
@@ -1166,15 +1166,13 @@ class Scheduler:
             now = load_project_fleet(self.home, project).roles.get(item.role)
         except Exception:
             now = None
-        if now is not None and now.isolation == "none":
-            role_iso = "none"
         """``_item_isolation`` that also remembers an isolated item for this server's lifetime: after
         a restart the recorded start policy says it. ``quiet``: a conflict is None, not an error."""
         mark = (project, task, item.key)
         try:
             with self._lock:
                 remembered = mark in self._isolated
-            out = _item_isolation(state, item, model, role_iso, remembered)
+            out = _item_isolation(state, item, model, role_iso, remembered, now.isolation if now else None)
         except ValueError:
             if quiet:
                 return None

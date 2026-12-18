@@ -1,0 +1,83 @@
+"""One isolation resolution (t193 gate): the scheduler and the runner both ask ``resolve_isolation``."""
+import pytest
+
+from blast.agents import REVIEWER
+from blast.core.items import Item
+from blast.core.sandbox import resolve_isolation
+from blast.harness.scheduler import Scheduler
+from test_runs import _isolated_run, engine, project_root  # noqa: F401  (fixtures)
+from test_scheduler import DEAD, FakeRunner, _eng, _item, _item_task, _spec, _wait, home  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model, sources, history, want", [
+    ("codex:m", {}, False, "none"),
+    ("codex:m", {"item": "srt"}, False, "srt"),
+    ("codex:m", {"role": "srt", "assignment": None}, False, "srt"),
+    ("codex-srt:m", {}, False, "srt"),
+    ("codex:m", {"role": "none"}, False, "none"),
+    ("codex:m", {}, True, "srt"),
+    ("codex-srt:m", {"item": "none"}, False, ValueError),
+    ("codex-srt:m", {"role": "none"}, False, ValueError),
+    ("codex:m", {"assignment": "none", "role": "srt"}, False, ValueError),
+    ("codex:m", {"project": "none"}, True, ValueError),
+])
+def test_resolution_table(model, sources, history, want):
+    if want is ValueError:
+        with pytest.raises(ValueError, match=r"none.*srt"):
+            resolve_isolation(model, history=history, **sources)
+    else:
+        assert resolve_isolation(model, history=history, **sources) == want
+
+
+@pytest.mark.unit
+def test_an_explicit_none_survives_the_item_record():
+    item = Item("a", "A", REVIEWER, isolation="none")
+    assert item.to_fields()["isolation"] == "none"
+    assert Item.from_record(item.to_fields()).isolation == "none"
+    assert Item.from_record(Item("b", "B", REVIEWER).to_fields()).isolation is None
+
+
+def test_item_none_beside_a_codex_srt_model_is_refused_and_never_reaches_the_runner(home):
+    from blast.core.projects import update_project_settings
+
+    eng = _eng(home, "alpha")
+    _item_task(eng, None, _item("review", REVIEWER, isolation="none"))
+    update_project_settings(home, "alpha", models={REVIEWER: "codex-srt:gpt-6.2-sol"})
+    runner = FakeRunner()
+    runner.release.set()
+    scheduler = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(REVIEWER))
+    try:
+        scheduler.scan()
+        assert _wait(lambda: not scheduler.running())
+        assert runner.calls == []
+    finally:
+        scheduler.stop()
+
+
+def test_runner_and_scheduler_refuse_a_role_none_beside_a_codex_srt_model(tmp_path, engine, project_root):
+    """The direct assignment says nothing about isolation; the role's explicit none still contradicts the marker."""
+    from blast.agents import runner as agent_runner
+    from blast.agents.runner import RoleSpec, RunAssignment
+    from blast.core.fleet import builtin_coding_fleet
+    from dataclasses import replace
+    from fakes import TEST_PROJECT
+
+    role = replace(builtin_coding_fleet().roles[REVIEWER], isolation="none")
+    tid = "t44"
+    engine.declare_task(tid, title="Review", auto=True)
+    engine.add_items(tid, [Item("work", "Review", REVIEWER)], roles=engine.fleet().role_traits(), author="human")
+    spec = RoleSpec(name=REVIEWER, author="x", model="codex-srt:m", timeout=30.0,
+                    command=lambda ctx: pytest.fail("unexpected launch"))
+    engine.pin_task_fleet(tid, replace(engine.fleet(), roles={**engine.fleet().roles, REVIEWER: role}))
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(
+        task=tid, cwd=str(project_root.resolve()), work={"kind": "assigned"}, item=None, model="codex-srt:m"), spec)
+    assert out["subtype"] == "spawn_failed" and "none" in out["result"] and "srt" in out["result"], out
+
+
+def test_an_isolated_comment_turn_is_refused_before_launch_with_its_reason(tmp_path, engine, project_root):
+    out = _isolated_run(tmp_path, engine, project_root, role=REVIEWER, model="codex:m", item="work",
+                        work={"kind": "comment", "entry": {"id": "t44.1"}}, isolation="srt")
+    assert out["subtype"] == "spawn_failed" and "comment turn" in out["result"], out

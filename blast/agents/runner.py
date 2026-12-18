@@ -33,8 +33,8 @@ from . import isolation
 from ..core import BlastEngine, config, report_commit, telemetry
 from ..core.delegation import run_start
 from ..core.home_policy import ISOLATED
-from ..core.items import COMMENT, ItemRejected, start_sources
-from ..core.sandbox import SandboxPolicy, effective
+from ..core.items import COMMENT, ItemRejected, items_of, start_sources
+from ..core.sandbox import SandboxPolicy, effective, resolve_isolation
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import collect, gitsnap, ledger, procio, progress, proxycost, review
@@ -43,7 +43,7 @@ from ..extract import interactive
 from ..extract.native import Identity
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session, lost_session
-from .runtimes import ClaudeRuntime, EventDecoder, is_codex_srt, runtime_for
+from .runtimes import ClaudeRuntime, EventDecoder, runtime_for
 from .skills import role_skills
 
 log = logging.getLogger("blast.agents")
@@ -543,14 +543,12 @@ def _run(
         model = assignment.model or spec.model
         if model:  # Keep the effective model even when isolation setup fails before spawn.
             fields["model"] = model
-        marker = is_codex_srt(model)  # codex-srt: the old spelling of srt
-        isolate = assignment.isolation == "srt" or marker or role_def.isolation == "srt"
         try:
-            if assignment.isolation == "none" and (marker or role_def.isolation == "srt"):
-                raise ValueError("isolation none contradicts "
-                                 + (f"model {model!r} (codex-srt means srt)" if marker else "the role's isolation srt"))
-            if not isolate and assignment.item and _was_isolated(t.get("entries") or [], assignment.item):
-                raise ValueError(f"item {assignment.item!r} ran isolated; it cannot continue without isolation")
+            on_board = items_of(t.get("entries") or []).get(assignment.item) if assignment.item else None
+            isolate = resolve_isolation(
+                model, history=bool(assignment.item and _was_isolated(t.get("entries") or [], assignment.item)),
+                item=on_board.isolation if on_board else None, role=role_def.isolation,
+                assignment=assignment.isolation) == "srt"
             if isolate and rt.name != "codex":
                 raise ValueError(f"isolation srt needs a Codex model, not {model!r}")
             policy = ctx.policy = effective(role_def, "comment" if is_comment(work) else "normal",
@@ -563,7 +561,9 @@ def _run(
         isolated = None
         if isolate:
             try:
-                if not ctx.item or is_comment(work) or turn:  # these expect a session; isolated runs have none
+                if is_comment(work):
+                    raise ValueError("a comment turn needs the item's session, and an isolated run keeps none")
+                if not ctx.item or turn:  # these expect a session; isolated runs have none
                     raise ValueError("no session to continue")
                 enforced = isolation.enforcement(policy, rt.name)
             except ValueError as exc:
