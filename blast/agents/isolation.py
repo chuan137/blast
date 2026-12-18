@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 from ..core.home_policy import ISOLATED
 from ..core.projects import project_env
 from ..core.runs import RUN_ID_ENV
-from ..core.sandbox import GATEWAY_NETWORK, GATEWAY_BOARD_OPS, SandboxPolicy
+from ..policy import GATEWAY_NETWORK, GATEWAY_BOARD_OPS, PermissionSnapshot
 from .auth_gateway import (BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, CredentialError,
                            codex_credentials, run_auth_gateway)
 from .gateway import SOCKET, TOKEN, run_gateway
@@ -41,7 +41,7 @@ SYSTEM_READS = ("/usr", "/bin", "/sbin", "/System", "/Library/Apple", "/Library/
 KEYCHAIN_SERVICES = ("com.apple.SecurityServer", "com.apple.securityd.xpc")
 
 
-def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
+def enforcement(policy: PermissionSnapshot, runtime: str) -> Dict[str, str]:
     """What enforces each field of ``policy`` as launched: ``os``, ``gateway``, ``tool`` (the
     runtime's own restriction), ``cli`` or ``none``. An isolated policy raises ``ValueError``
     unless the OS or a gateway can enforce every field; other runs are only described."""
@@ -61,7 +61,7 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
     return _srt_enforcement(policy)
 
 
-def _srt_enforcement(policy: SandboxPolicy) -> Dict[str, str]:
+def _srt_enforcement(policy: PermissionSnapshot) -> Dict[str, str]:
     """Reject grants the SRT backend cannot enforce, including trusted profiles."""
     if policy.isolation != "srt":
         raise ValueError("SRT requires an isolated policy")
@@ -115,7 +115,7 @@ class RunResources:
                 "auth_port": self.auth_port, "model": self.model}
 
 
-def srt_settings(policy: SandboxPolicy, res: RunResources) -> Dict[str, Any]:
+def srt_settings(policy: PermissionSnapshot, res: RunResources) -> Dict[str, Any]:
     """The SRT policy file of an enforceable ``policy`` (see ``enforcement``)."""
     _srt_enforcement(policy)
     repo = [res.cwd, *res.git_dirs]

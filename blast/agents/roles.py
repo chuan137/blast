@@ -33,13 +33,14 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from ..core.fleet import CAPABILITY_PRESETS, FleetDef, RoleDef, builtin_coding_fleet
+from ..policy import CAPABILITY_PRESETS, PermissionSnapshot
+from ..core.fleet import FleetDef, RoleDef, builtin_coding_fleet
 from ..core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS, Field, apply_form_defaults
 from ..core.projects import project_env, project_form_defaults
 from ..core.items import TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.runs import RUN_ID_ENV, turn_of
-from ..core.sandbox import SandboxPolicy, claude_tool_lists, effective
+from ..core.sandbox import claude_tool_lists, effective
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
@@ -48,18 +49,18 @@ from .skills import role_skills
 from .traits import AVAILABLE_ROLES_ENV
 
 
-def _claude_tools(policy: SandboxPolicy) -> Tuple[str, List[str]]:
+def _claude_tools(policy: PermissionSnapshot) -> Tuple[str, List[str]]:
     tools, allowed = claude_tool_lists(policy)
     return ",".join(tools), allowed
 
 
 # Compatibility names for callers that inspect the built-in Claude presets.
-CAPABILITY_TOOLS = {name: _claude_tools(SandboxPolicy.preset(name)) for name in CAPABILITY_PRESETS}
+CAPABILITY_TOOLS = {name: _claude_tools(PermissionSnapshot.preset(name)) for name in CAPABILITY_PRESETS}
 PLANNER_TOOLS, PLANNER_ALLOWED = CAPABILITY_TOOLS["director"]
 EXPLORER_TOOLS, EXPLORER_ALLOWED = CAPABILITY_TOOLS["read-only"]
 IMPLEMENTER_TOOLS, IMPLEMENTER_ALLOWED = CAPABILITY_TOOLS["workspace-write"]
 READ_ONLY_TOOLS, REVIEWER_ALLOWED = CAPABILITY_TOOLS["reviewer"]
-_, COMMENT_ALLOWED = _claude_tools(SandboxPolicy.comment())
+_, COMMENT_ALLOWED = _claude_tools(PermissionSnapshot.comment())
 COMMENT_BUDGET_USD = 1.00
 
 ROLE_NOTES = {
@@ -149,7 +150,7 @@ def comment_command(ctx: RunContext, *, role: str, model: Optional[str], claude_
     runner records it and it counts toward the task's ``max_cost_usd``). Claude's cap acts inside the turn
     and no pre-turn check exists to mirror, so a Codex comment turn is bounded by its tools, the sandbox
     and the role's timeout, and its estimated spend shows in the task's cost after it."""
-    tools, allowed = _claude_tools(ctx.policy or SandboxPolicy.comment())
+    tools, allowed = _claude_tools(ctx.policy or PermissionSnapshot.comment())
     return claude_command(ctx, role=role, prompt=comment_prompt(ctx), system=comment_system(ctx),
                           tools=tools, allowed=allowed, model=model, claude_bin=claude_bin,
                           max_budget_usd=budget)

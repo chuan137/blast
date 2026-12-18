@@ -160,7 +160,7 @@ def board(ops: list, args: list[str], stdin: str = "") -> str:
             or args[0] not in ops):
         raise ValueError("unsupported board operation")
     # Keep the CLI's normal run authorization. No model input is parsed as shell syntax.
-    from blast.core.sandbox import GATEWAY_BOARD_OPS
+    from blast.policy import GATEWAY_BOARD_OPS
     flags = FLAGS | (ASK_FLAGS if "ask" in ops else set())
     if not set(ops) <= set(GATEWAY_BOARD_OPS):
         flags |= WIDE_FLAGS

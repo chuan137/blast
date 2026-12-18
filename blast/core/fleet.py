@@ -41,6 +41,8 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from .forms import Field, Template, check_reserved, grouped_fields, merge_shared_fields
+from ..policy import (CAPABILITY_PRESETS, PROFILES_DIR_NAME, PolicyError, Profile, PermissionSnapshot, legacy_profile,
+                      load_profile, profile_capabilities, profile_names)
 from .items import HUMAN_ROLE, RoleTraits, model_allowed
 
 DEFAULT_FLEET = "coding"
@@ -56,102 +58,9 @@ ROLE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 FLEET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 RESERVED_ROLE_NAMES = frozenset({HUMAN_ROLE, "none"})
 ROLE_KINDS = ("worker", "director")
-CAPABILITY_PRESETS = ("read-only", "workspace-write", "director", "reviewer", "custom")
 EFFORT_LEVELS = ("low", "medium", "high")
 ISOLATIONS = ("none", "srt")
-PROFILES_DIR_NAME = "profiles"
-BUILTIN_PROFILES_DIR = Path(__file__).resolve().parent.parent / PROFILES_DIR_NAME
-PROFILE_FIELDS = ("workspace", "scratch", "shell", "network", "board_ops")
 _log = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class Profile:
-    """One permission profile, as its ``profiles/<name>.yaml`` declares it."""
-    name: str
-    workspace: str                       # ro | rw
-    scratch: bool
-    shell: bool
-    network: Optional[Tuple[str, ...]]   # None inherits the runtime's networking, () is offline
-    board_ops: Tuple[str, ...]
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {"name": self.name, "workspace": self.workspace, "scratch": self.scratch, "shell": self.shell,
-                "network": None if self.network is None else list(self.network), "board_ops": list(self.board_ops)}
-
-
-def _profile_from_mapping(name: str, raw: Any, where: str) -> Profile:
-    if not isinstance(raw, Mapping):
-        raise FleetError(f"{where}: a profile must be a mapping of {', '.join(PROFILE_FIELDS)}")
-    missing = [f for f in PROFILE_FIELDS if f not in raw]
-    unknown = sorted(str(k) for k in raw if k not in PROFILE_FIELDS and k != "name")
-    if missing or unknown:
-        raise FleetError(f"{where}: profile fields must be exactly {', '.join(PROFILE_FIELDS)}"
-                         + (f"; missing {', '.join(missing)}" if missing else "")
-                         + (f"; unknown {', '.join(unknown)}" if unknown else ""))
-    if raw["workspace"] not in ("ro", "rw"):
-        raise FleetError(f"{where}: workspace must be ro or rw, got {raw['workspace']!r}")
-    for key in ("scratch", "shell"):
-        if not isinstance(raw[key], bool):
-            raise FleetError(f"{where}: {key} must be true or false")
-    net = raw["network"]
-    if net is not None and not (isinstance(net, list) and all(isinstance(v, str) for v in net)):
-        raise FleetError(f"{where}: network must be null or a list of destination classes")
-    ops = raw["board_ops"]
-    if not (isinstance(ops, list) and all(isinstance(v, str) for v in ops)):
-        raise FleetError(f"{where}: board_ops must be a list of board verbs")
-    return Profile(name, raw["workspace"], raw["scratch"], raw["shell"],
-                   None if net is None else tuple(net), tuple(ops))
-
-
-def _read_profile(path: Path) -> Profile:
-    try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
-        raise FleetError(f"{path}: invalid profile YAML: {exc}") from exc
-    return _profile_from_mapping(path.stem, raw, str(path))
-
-
-def profile_names(dirs: Sequence[Path] = ()) -> List[str]:
-    names: List[str] = []
-    for d in (*dirs, BUILTIN_PROFILES_DIR):
-        if d.is_dir():
-            names += [p.stem for p in sorted(d.glob("*.yaml")) if p.stem not in names]
-    return names
-
-
-def load_profile(name: str, dirs: Sequence[Path] = ()) -> Profile:
-    """The profile ``name``: a project or fleet ``profiles/`` directory of ``dirs`` first, then the package's."""
-    if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
-        for d in (*dirs, BUILTIN_PROFILES_DIR):
-            path = d / f"{name}.yaml"
-            if path.is_file():
-                return _read_profile(path)
-    raise FleetError(f"unknown profile {name!r} (known: {', '.join(profile_names(dirs))})")
-
-
-def profile_capabilities(profile: Profile) -> str:
-    """The capabilities label a profile stands for (``RoleDef.capabilities``, ``SandboxPolicy.profile``)."""
-    if profile.name in CAPABILITY_PRESETS:  # an old preset's own name is its label
-        return profile.name
-    if "commit" in profile.board_ops:
-        return "director"
-    if profile.workspace == "rw":
-        return "workspace-write"
-    if not profile.shell and "ask" not in profile.board_ops:
-        return "reviewer"
-    return "read-only"
-
-
-def legacy_profile(capabilities: str, writes: bool) -> Profile:
-    """The profile that the old ``capabilities`` + ``writes`` pair stands for."""
-    base = load_profile(capabilities)
-    director = capabilities == "director"
-    ops = tuple(op for op in base.board_ops if op != "test run")
-    if writes and not director and capabilities == "workspace-write":
-        ops += ("test run",)
-    return replace(base, name=capabilities, workspace="rw" if writes and not director else "ro", board_ops=ops)
-
 
 # SandboxPolicy fields an inline ``sandbox:`` block may narrow.
 SANDBOX_NARROWING = ("workspace_read", "workspace_write", "general_shell", "scratch_write", "code_tool",
@@ -177,8 +86,7 @@ _SCHEMA_FILES = {
 }
 
 
-class FleetError(ValueError):
-    """Invalid fleet manifest, role definition, or fleet reference."""
+FleetError = PolicyError  # one error class for fleets and profiles: invalid fleet manifest, role definition or profile
 
 
 @dataclass(frozen=True)
@@ -863,6 +771,9 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         plannable = True
 
     description = str(meta["description"]).strip() if "description" in meta else (inherit.description if inherit else "")
+    for key in ("tools", "allowed"):  # once per role and key; the Claude lists it sets are unchanged
+        if key in meta:
+            _log.warning("role %r (%s): `%s` is deprecated (弃用); declare a `profile:` instead", name, source, key)
     tools = _parse_str_tuple(meta["tools"], f"{source}: tools") if "tools" in meta else (inherit.tools if inherit else None)
     allowed = _parse_str_tuple(meta["allowed"], f"{source}: allowed") if "allowed" in meta else (inherit.allowed if inherit else None)
 
@@ -1015,12 +926,10 @@ def _sandbox_pairs(raw: Any) -> Tuple[Tuple[str, Any], ...]:
 
 def _narrowing(raw: Any, profile: Profile, name: str, source: str):
     """An inline ``sandbox:`` block: SandboxPolicy field names, each one only narrowing the profile's grant."""
-    from .sandbox import SandboxPolicy  # sandbox imports this module
-
     where = f"{source}: role {name!r}: sandbox"
     if not isinstance(raw, Mapping):
         raise FleetError(f"{where} must be a mapping")
-    base = SandboxPolicy.from_profile(profile)
+    base = PermissionSnapshot.from_profile(profile)
     out = []
     for key, value in raw.items():
         if key not in SANDBOX_NARROWING:

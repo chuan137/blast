@@ -92,7 +92,7 @@ from typing import List, Optional
 
 from ..core import BlastEngine, TaskClosedError
 from ..core.runs import RUN_ID_ENV, pair_runs
-from ..core.sandbox import BOARD_READ, MEMORY_READ
+from ..policy import BOARD_READ, MEMORY_READ
 from ..core.items import ItemRejected, in_comment_turn
 from . import code, style  # noqa: F401  (style is imported from here by tests)
 from . import common, views

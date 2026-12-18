@@ -34,7 +34,8 @@ from ..core import BlastEngine, config, report_commit, telemetry
 from ..core.delegation import run_start
 from ..core.home_policy import ISOLATED
 from ..core.items import COMMENT, ItemRejected, items_of, start_sources
-from ..core.sandbox import SandboxPolicy, effective, resolve_isolation
+from ..core.sandbox import effective
+from ..policy import PermissionSnapshot, resolve_isolation
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import collect, gitsnap, ledger, procio, progress, proxycost, review
@@ -97,7 +98,7 @@ class RunContext:
     preview: bool = False  # generate launch artifacts in memory
     # Prompt assembly runs inside the board lock. Reuse its snapshot without reopening the board.
     board_state: Optional[Mapping[str, Any]] = field(default=None, repr=False, compare=False)
-    policy: Optional[SandboxPolicy] = None  # the run's permissions (``core.sandbox.effective``)
+    policy: Optional[PermissionSnapshot] = None  # the run's permissions (``core.sandbox.effective``)
 
 
 @dataclass(frozen=True)

@@ -58,7 +58,7 @@ from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks,
                           comment_due, comment_responder, comment_work, folded, held, HUMAN_ROLE, idle, is_comment_run, is_runnable_task,
                           item_state, items_of, ready, why_idle)
 from ..core.items import board as items_board
-from ..core.sandbox import resolve_isolation
+from ..policy import resolve_isolation
 from ..core.fleet import FleetDef, FleetError, builtin_coding_fleet, load_project_fleet
 from ..core.projects import list_projects, load_project, project_form_defaults
 from ..core.runs import pair_runs
