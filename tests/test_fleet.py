@@ -6,15 +6,20 @@ from __future__ import annotations
 import io
 import hashlib
 import json
+import logging
 import os
 import textwrap
 import time
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+import yaml
 
+import blast
 from blast.agents.prompting import item_work
+from blast.core.sandbox import effective
 from blast.agents.roles import plan_rules, spec_from_role, specs_for_fleet
 from blast.agents.runner import RunContext
 from blast.core import BlastEngine, config
@@ -868,3 +873,98 @@ def test_an_unknown_profile_name_fails_the_load_and_names_it(tmp_path):
         "schema: role.blast/v1\nname: explorer\nprofile: nope\n")
     with pytest.raises(FleetError, match="nope"):
         load_fleet("mine", tmp_path)
+
+
+# -- P2 red: profiles as YAML files (B1) and legacy capabilities/writes migration (B2) -----------
+
+PROFILE_DIR = Path(blast.__file__).resolve().parent / "profiles"
+PROFILE_FIELDS = {"workspace", "scratch", "shell", "network", "board_ops"}
+# Each built-in role's profile, as the YAML file names it, with the values the role has today.
+BUILTIN_PROFILE_VALUES = {
+    "explorer": {"workspace": "ro", "shell": True},
+    "reviewer": {"workspace": "ro", "shell": False},
+    "implementer": {"workspace": "rw", "shell": True},
+    "tester": {"workspace": "rw", "shell": True},
+    "director": {"workspace": "ro", "shell": False},
+}
+BUILTIN_ROLE_PROFILE = {"explorer": "explorer", "reviewer": "reviewer", "implementer": "implementer",
+                        "tester": "tester", "planner": "director"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", list(BUILTIN_PROFILE_VALUES))
+def test_a_builtin_profile_is_a_yaml_file_with_exactly_the_declared_fields(name):
+    path = PROFILE_DIR / f"{name}.yaml"
+    assert path.is_file(), f"missing built-in profile file {path}"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert set(data) == PROFILE_FIELDS, f"{path.name}: fields {sorted(data)} are not {sorted(PROFILE_FIELDS)}"
+    assert data["workspace"] in ("ro", "rw")
+    assert isinstance(data["scratch"], bool) and isinstance(data["shell"], bool)
+    assert data["network"] is None or isinstance(data["network"], list)
+    assert isinstance(data["board_ops"], list)
+    for key, value in BUILTIN_PROFILE_VALUES[name].items():
+        assert data[key] == value, (name, key)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("role", list(BUILTIN_ROLE_PROFILE))
+def test_a_builtin_role_resolves_to_the_contents_of_its_profile_file(role):
+    data = yaml.safe_load((PROFILE_DIR / f"{BUILTIN_ROLE_PROFILE[role]}.yaml").read_text(encoding="utf-8"))
+    policy = effective(builtin_coding_fleet().roles[role], "normal", runtime="claude")
+    assert policy.workspace_write == (data["workspace"] == "rw")
+    assert policy.general_shell == data["shell"]
+    assert policy.scratch_write == data["scratch"]
+    assert set(policy.board_ops) == set(data["board_ops"])
+    assert policy.network == (None if data["network"] is None else tuple(data["network"]))
+
+
+def _project_with_profile(tmp_path, name, profile_text, role="explorer"):
+    """A repository whose ``.blast`` declares profile ``name`` (YAML text) and a role that uses it."""
+    repo = tmp_path / "repo"
+    _write(repo / ".blast" / "profiles" / f"{name}.yaml", profile_text)
+    _write(repo / ".blast" / "roles" / role / "role.yaml",
+           f"schema: role.blast/v1\nname: {role}\nprofile: {name}\n")
+    init_project(tmp_path, "app", roots=[str(repo)])
+    return load_project_fleet(tmp_path, "app").roles[role]
+
+
+@pytest.mark.unit
+def test_a_project_profile_yaml_can_be_referenced_by_a_role(tmp_path):
+    board_ops = ["show", "context", "ref", "refs", "diff", "ls", "report"]
+    role = _project_with_profile(
+        tmp_path, "quiet-reader",
+        "workspace: ro\nscratch: true\nshell: true\nnetwork: null\nboard_ops: [" + ", ".join(board_ops) + "]\n")
+    policy = effective(role)
+    assert not policy.workspace_write and policy.general_shell and policy.scratch_write
+    assert set(policy.board_ops) == set(board_ops)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", [
+    "workspace: ro\nscratch: true\nshell: true\nboard_ops: [show]\n",  # no network
+    "workspace: ro\nscratch: true\nshell: true\nnetwork: null\nboard_ops: [show]\nmystery: 1\n",  # unknown key
+])
+def test_a_profile_yaml_with_a_missing_or_unknown_field_is_refused_by_file_name(tmp_path, text):
+    with pytest.raises(FleetError, match=r"thin-reader\.yaml"):
+        effective(_project_with_profile(tmp_path, "thin-reader", text))
+
+
+@pytest.mark.unit
+def test_capabilities_and_writes_still_load_with_one_deprecation_warning(tmp_path, caplog):
+    def load(home, body):
+        fdir = home / "fleets" / "mine"
+        (fdir / "roles" / "explorer").mkdir(parents=True, exist_ok=True)
+        (fdir / "fleet.yaml").write_text("name: mine\nversion: 1\nextends: coding\n")
+        (fdir / "roles" / "explorer" / "role.yaml").write_text(f"schema: role.blast/v1\nname: explorer\n{body}")
+        clear_cache()
+        return load_fleet("mine", home).roles["explorer"]
+
+    caplog.set_level(logging.DEBUG)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        legacy = load(tmp_path / "legacy", "capabilities: read-only\nwrites: false\n")
+    messages = [str(w.message) for w in caught] + [r.getMessage() for r in caplog.records]
+    hits = [m for m in messages if "explorer" in m and ("deprecat" in m.lower() or "弃用" in m)]
+    assert len(hits) == 1, f"want exactly one deprecation warning naming the role, got {messages!r}"
+    profiled = load(tmp_path / "profile", "profile: explorer\n")
+    assert effective(legacy).snapshot() == effective(profiled).snapshot()

@@ -1,3 +1,5 @@
+import dataclasses
+import inspect
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +16,7 @@ from blast.cli import main
 from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
 from blast.core.home_policy import ISOLATED, TRUSTED, HomePolicy
 from blast.core.items import Item
+from blast.core import sandbox as sandbox_module
 from blast.core.sandbox import BOARD_READ, TOOL_BOARD_OPS, SandboxPolicy, effective
 
 REVIEWER = builtin_coding_fleet().roles["reviewer"]
@@ -440,3 +443,87 @@ def test_srt_refuses_narrowings_it_cannot_keep(tmp_path, body, field):
     role = user_role(tmp_path, "reviewer", body)
     with pytest.raises(ValueError, match=field):
         effective(role, runtime="codex")
+
+
+# -- P2 red: resolve(role, profile, mode, isolation) -> frozen PermissionSnapshot (B3) ----------
+
+PROFILE_OF = {"explorer": "explorer", "reviewer": "reviewer", "implementer": "implementer",
+              "tester": "tester", "planner": "director"}
+_READS = {"read", "search", "glob"}
+# The runtime-free fields as the policies stand before P2, written out by hand (effective() under the
+# claude runtime). scratch_write and blast_home are left out: no-shell Codex runs change them, and
+# resolve() takes no runtime.
+_COMMON = dict(git_metadata_write=False, workspace_read=True, read_tools=_READS, process_exec={"any"},
+               network=None, credentials="host", keychain="host", isolation="none")
+_BOARD_READ = {"show", "context", "ref", "refs", "diff", "ls"}
+_WRITER_NORMAL = {"report", "ask", "yield", "show", "context", "ref", "refs", "diff", "ls", "test run"}
+BASELINE = {
+    ("explorer", "normal"): dict(_COMMON, workspace_write=False, general_shell=True,
+                                 board_ops={"report", "ask", "yield", "show", "context", "ref", "refs", "diff", "ls"},
+                                 memory_ops={"query"}, code_tool=False, tool_surface="runtime", external_refs=True),
+    ("explorer", "comment"): dict(_COMMON, workspace_write=False, general_shell=False, board_ops=_BOARD_READ,
+                                  memory_ops={"query"}, code_tool=False, tool_surface="mcp", external_refs=False),
+    ("reviewer", "normal"): dict(_COMMON, workspace_write=False, general_shell=False,
+                                 board_ops={"context", "refs", "ref", "diff", "report"}, memory_ops=set(),
+                                 code_tool=False, tool_surface="mcp", external_refs=True),
+    ("reviewer", "comment"): dict(_COMMON, workspace_write=False, general_shell=False,
+                                  board_ops={"context", "refs", "ref", "diff"}, memory_ops=set(),
+                                  code_tool=False, tool_surface="mcp", external_refs=False),
+    ("implementer", "normal"): dict(_COMMON, workspace_write=True, general_shell=True, board_ops=_WRITER_NORMAL,
+                                    memory_ops={"query"}, code_tool=False, tool_surface="runtime",
+                                    external_refs=True),
+    ("implementer", "comment"): dict(_COMMON, workspace_write=False, general_shell=False, board_ops=_BOARD_READ,
+                                     memory_ops={"query"}, code_tool=False, tool_surface="mcp", external_refs=False),
+    ("tester", "normal"): dict(_COMMON, workspace_write=True, general_shell=True, board_ops=_WRITER_NORMAL,
+                               memory_ops={"query"}, code_tool=False, tool_surface="runtime", external_refs=True),
+    ("tester", "comment"): dict(_COMMON, workspace_write=False, general_shell=False, board_ops=_BOARD_READ,
+                                memory_ops={"query"}, code_tool=False, tool_surface="mcp", external_refs=False),
+    ("planner", "normal"): dict(_COMMON, workspace_write=False, general_shell=False,
+                                board_ops={"report", "ask", "yield", "show", "context", "ref", "refs", "diff", "ls",
+                                           "commit", "merge"},
+                                memory_ops={"query"}, code_tool=True, tool_surface="mcp", external_refs=True),
+    ("planner", "comment"): dict(_COMMON, workspace_write=False, general_shell=False, board_ops=_BOARD_READ,
+                                 memory_ops={"query"}, code_tool=False, tool_surface="mcp", external_refs=False),
+}
+
+
+def _resolve():
+    resolve = getattr(sandbox_module, "resolve", None)
+    assert resolve is not None, "core.sandbox.resolve is missing (P2): resolve(role, profile, mode, isolation)"
+    return resolve
+
+
+def _norm(value):
+    return frozenset(value) if isinstance(value, (list, tuple, set, frozenset)) else value
+
+
+@pytest.mark.unit
+def test_resolve_takes_no_runtime_argument():
+    assert tuple(inspect.signature(_resolve()).parameters) == ("role", "profile", "mode", "isolation")
+
+
+@pytest.mark.unit
+def test_permission_snapshot_is_a_frozen_dataclass():
+    snapshot_type = getattr(sandbox_module, "PermissionSnapshot", None)
+    assert snapshot_type is not None, "core.sandbox.PermissionSnapshot is missing (P2)"
+    assert dataclasses.is_dataclass(snapshot_type) and snapshot_type.__dataclass_params__.frozen
+    snap = _resolve()(REVIEWER, PROFILE_OF["reviewer"], "normal", "none")
+    with pytest.raises((AttributeError, TypeError)):  # dataclasses.FrozenInstanceError is an AttributeError
+        snap.general_shell = True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("role, mode", list(BASELINE))
+def test_resolve_matches_the_recorded_runtime_free_policy(role, mode):
+    snap = _resolve()(builtin_coding_fleet().roles[role], PROFILE_OF[role], mode, "none")
+    for field, want in BASELINE[(role, mode)].items():
+        assert _norm(getattr(snap, field)) == _norm(want), f"{role}/{mode}: {field}"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("role, mode", list(BASELINE))
+def test_the_recorded_baseline_is_todays_effective_policy(role, mode):
+    # Guards the hand-written table above: it must describe what effective() gives today, claude runtime.
+    policy = effective(builtin_coding_fleet().roles[role], mode, runtime="claude")
+    for field, want in BASELINE[(role, mode)].items():
+        assert _norm(getattr(policy, field)) == _norm(want), f"{role}/{mode}: {field}"
