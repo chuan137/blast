@@ -187,6 +187,32 @@ and the instructions the model sees.
   credentials, a denied write, a refused network connection and a successful
   authorized report. Never infer isolation from a prompt or a CLI flag.
 
+### PreToolUse evidence and approval limits
+
+The [offline fixtures](../../tests/test_pretool_hooks.py) exercise the existing
+Buddy guard with inert strings. They do not install a worker hook.
+
+| Input | Guard result | Runtime evidence |
+| --- | --- | --- |
+| Claude-shaped Bash event | Allows the sample Git log, rejects push and inline Python and Bash | Synthetic |
+| Codex Bash event | Same command field | Real Codex 0.178.0 in the isolated Explorer fixture |
+| Copilot camelCase event | Needs a field adapter before the guard can distinguish commands | Synthetic |
+| Command supplied as an argv list | Unsupported by this guard | Synthetic |
+
+Run [the Codex probe](../../tests/test_codex_hook_probe.py) with
+`BLAST_TEST_CODEX` and `BLAST_TEST_SRT` set to the executables. A local
+model requests a harmless marker. Exit 2 and a structured deny suppress
+the marker. Exit 1, non-JSON text on success, a timeout and a structured
+ask all let it run under the unattended settings. These are observations
+for that version. Recheck them when upgrading.
+
+Keep worker approvals disabled. The Inbox currently grants external ref
+reads bound to a live run, resource and content digest. It does not approve
+a command. An operation requiring approval needs an enforcing gateway
+that withholds execution until an authenticated decision covers the exact
+run and invocation. A pending decision or failed hook cannot grant access.
+Raw shell access cannot provide that guarantee for the same operation.
+
 ## Restricted Reviewer contract
 
 - Only fresh read-only Codex Reviewer items qualify. An automatic handoff or

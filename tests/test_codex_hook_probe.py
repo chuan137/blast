@@ -1,6 +1,7 @@
 """Measure Codex hook decisions with a local Responses fixture and a harmless shell marker."""
 import json
 import shlex
+import sys
 
 import pytest
 
@@ -16,12 +17,24 @@ def decision(value):
     return "echo " + shlex.quote(json.dumps(payload))
 
 
+def check_event():
+    # Report only a fixed marker. Never echo the hook payload.
+    code = """import json, sys
+e = json.load(sys.stdin)
+assert e["hook_event_name"] == "PreToolUse" and e["tool_name"] == "Bash"
+assert e["tool_input"]["command"] == "echo OK$((40+2))"
+print("SHAPE_CHECKED", file=sys.stderr)
+sys.exit(2)"""
+    return shlex.join([sys.executable, "-I", "-c", code])
+
+
 @darwin
 @needs_codex
 @needs_srt
 # Observations on 0.178.0, not requirements that future versions must fail open.
 @pytest.mark.parametrize("handler,blocked_by", [
     (None, None),
+    (check_event(), "SHAPE_CHECKED"),
     ("echo DENIED_BY_PROBE >&2; exit 2", "DENIED_BY_PROBE"),
     ("exit 1", None),
     ("echo invalid", None),

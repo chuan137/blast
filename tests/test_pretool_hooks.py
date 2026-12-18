@@ -11,20 +11,18 @@ COVERAGE MATRIX (what the fixtures below pin down)
   codex    {hook_event_name, tool_name, tool_input}      raw string (Bash tool)      yes, same shape as Claude
   copilot  {toolName, toolArgs: "<json string>"}         raw string inside a string  NO natively: fails closed
   any      tool_input.command is a list (argv)           structured argv             NO: denied (never guessed)
-Synthetic shapes for Codex and Copilot are reconstructions from each CLI's documented hook contract, not
-captured from a real run: they are NOT verified against the installed binaries.
+The separate Codex probe verifies the fields used for dispatch. Copilot remains synthetic.
 """
 import json
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
 from blast.agents import buddy_guard
 from blast.agents.buddy_guard import tool_allowed
-from blast.core.permissions import DECISION, REQUEST, USED, decide, read_external_ref
+from blast.core.permissions import REQUEST, USED, decide, read_external_ref
 
 GUARD = Path(buddy_guard.__file__)
 
@@ -57,13 +55,11 @@ def _tool_and_command(event):
     return event["toolName"].capitalize(), json.loads(event["toolArgs"])
 
 
-def run_hook(event_text, cwd, env=None, timeout=10):
-    """Run the guard as a hook would; a timeout counts as deny (fail closed), as does anything but exit 0."""
-    try:
-        res = subprocess.run([sys.executable, str(GUARD)], input=event_text, capture_output=True, text=True,
-                             cwd=cwd, timeout=timeout, env=env)
-    except subprocess.TimeoutExpired:
-        return "deny", "timeout"
+def run_hook(event_text, cwd):
+    """Observe guard exit status only. Runtime handling is a separate test."""
+    res = subprocess.run([sys.executable, str(GUARD)], input=event_text, capture_output=True,
+                         text=True, cwd=cwd, timeout=10)
+    assert res.returncode in (0, 2), res.stderr
     return ("allow" if res.returncode == 0 else "deny"), res.stderr
 
 
@@ -120,23 +116,6 @@ def test_uncovered_tools_are_denied_by_default(repo):
     assert run_hook(json.dumps(event), repo)[0] == "deny"
 
 
-# ------------------------------------------------------------------ timeout, invalid responses, unattended
-
-def test_hook_timeout_is_a_deny(tmp_path):
-    slow = tmp_path / "slow.py"
-    slow.write_text("import time\ntime.sleep(30)\n")
-    start = time.time()
-    res = subprocess.run
-    try:
-        res([sys.executable, str(slow)], input="{}", capture_output=True, text=True, timeout=0.3)
-        verdict = "allow"
-    except subprocess.TimeoutExpired:
-        verdict = "deny"
-    assert verdict == "deny" and time.time() - start < 5
-    # and the guard-side wrapper maps it the same way
-    assert run_hook("{}", str(tmp_path), timeout=0.0001)[0] == "deny"
-
-
 @pytest.mark.parametrize("text", [
     "", "not json", "[]", "null", "{}", '{"tool_name": "Bash"}', '{"tool_name": "Bash", "tool_input": null}',
     '{"tool_name": "Bash", "tool_input": {}}', '{"tool_name": "Bash", "tool_input": {"command": 7}}',
@@ -166,7 +145,7 @@ def test_unattended_guard_never_prompts(repo):
 
 # ------------------------------------------------------------------ Inbox grants bind to run and request
 
-def _setup(engine, tmp_path):
+def _setup(engine):
     engine.declare_task("t1", title="One")
     engine.declare_task("t2", title="Two")
     refs = engine.refs_dir("t2")
@@ -191,15 +170,15 @@ def _ask(engine, run, ref="refs/t2/a.txt"):
     return str(err.value)
 
 
-def test_pending_request_stays_denied_without_a_human(engine, tmp_path):
-    run = _setup(engine, tmp_path)("w1")
+def test_pending_request_stays_denied_without_a_human(engine):
+    run = _setup(engine)("w1")
     assert "requested in Inbox" in _ask(engine, run)
     assert "pending in Inbox" in _ask(engine, run)  # unattended retry: still no content
     assert len(_requests(engine)) == 1
 
 
-def test_grant_is_bound_to_its_run(engine, tmp_path):
-    start = _setup(engine, tmp_path)
+def test_grant_is_bound_to_its_run(engine):
+    start = _setup(engine)
     run_a, run_b = start("w1"), start("w2")
     _ask(engine, run_a)
     decide(engine, "t1", _requests(engine)[0]["id"], "run")
@@ -209,8 +188,8 @@ def test_grant_is_bound_to_its_run(engine, tmp_path):
     assert [r["started"] for r in _requests(engine)] == [run_a, run_b]
 
 
-def test_once_grant_serves_one_call_only(engine, tmp_path):
-    run = _setup(engine, tmp_path)("w1")
+def test_once_grant_serves_one_call_only(engine):
+    run = _setup(engine)("w1")
     _ask(engine, run)
     decide(engine, "t1", _requests(engine)[0]["id"], "once")
     assert read_external_ref(engine, "t1", run, "refs/t2/a.txt", "r", 1000)["content"] == "alpha"
@@ -219,8 +198,8 @@ def test_once_grant_serves_one_call_only(engine, tmp_path):
     assert len(used) == 1 and len(_requests(engine)) == 2
 
 
-def test_grant_is_bound_to_the_resource_and_content(engine, tmp_path):
-    run = _setup(engine, tmp_path)("w1")
+def test_grant_is_bound_to_the_resource_and_content(engine):
+    run = _setup(engine)("w1")
     _ask(engine, run)
     decide(engine, "t1", _requests(engine)[0]["id"], "run")
     assert "requested in Inbox" in _ask(engine, run, "refs/t2/b.txt")  # another file: not covered
@@ -228,8 +207,8 @@ def test_grant_is_bound_to_the_resource_and_content(engine, tmp_path):
     assert "requested in Inbox" in _ask(engine, run)  # same path, new bytes: not covered
 
 
-def test_deny_is_final_and_a_decision_cannot_be_replayed(engine, tmp_path):
-    run = _setup(engine, tmp_path)("w1")
+def test_deny_is_final_and_a_decision_cannot_be_replayed(engine):
+    run = _setup(engine)("w1")
     _ask(engine, run)
     rid = _requests(engine)[0]["id"]
     decide(engine, "t1", rid, "deny")
@@ -242,8 +221,8 @@ def test_deny_is_final_and_a_decision_cannot_be_replayed(engine, tmp_path):
         decide(engine, "t1", rid, "allow")
 
 
-def test_grant_dies_with_the_run_and_cannot_be_decided_late(engine, tmp_path):
-    run = _setup(engine, tmp_path)("w1")
+def test_grant_dies_with_the_run_and_cannot_be_decided_late(engine):
+    run = _setup(engine)("w1")
     _ask(engine, run)
     rid = _requests(engine)[0]["id"]
     engine.finish_run("t1", run, "ok")
@@ -253,8 +232,8 @@ def test_grant_dies_with_the_run_and_cannot_be_decided_late(engine, tmp_path):
         read_external_ref(engine, "t1", run, "refs/t2/a.txt", "r", 1000)
 
 
-def test_malformed_or_own_task_refs_never_create_a_request(engine, tmp_path):
-    run = _setup(engine, tmp_path)("w1")
+def test_malformed_or_own_task_refs_never_create_a_request(engine):
+    run = _setup(engine)("w1")
     for ref in ["refs/t1/a.txt", "refs/t2/../t3/x", "../x", "refs/t2/", "refs/t2/a.txt\n", 7]:
         with pytest.raises(ValueError, match="expected a full refs"):
             read_external_ref(engine, "t1", run, ref, "r", 1000)
