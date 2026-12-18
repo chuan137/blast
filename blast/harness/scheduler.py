@@ -59,7 +59,7 @@ from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks,
                           item_state, items_of, ready, why_idle)
 from ..core.items import board as items_board
 from ..core.sandbox import resolve_isolation
-from ..core.fleet import FleetDef, builtin_coding_fleet, load_project_fleet
+from ..core.fleet import FleetDef, FleetError, builtin_coding_fleet, load_project_fleet
 from ..core.projects import list_projects, load_project, project_form_defaults
 from ..core.runs import pair_runs
 from .admit import (
@@ -1162,14 +1162,14 @@ class Scheduler:
                    role_iso: Optional[str], quiet: bool = False) -> Optional[str]:
         # The task pins its fleet; the project may since have declared the role's isolation none.
         # That is an explicit downgrade of a pinned or recorded srt: refused like any other.
-        try:
-            now = load_project_fleet(self.home, project).roles.get(item.role)
-        except Exception:
-            now = None
         """``_item_isolation`` that also remembers an isolated item for this server's lifetime: after
         a restart the recorded start policy says it. ``quiet``: a conflict is None, not an error."""
         mark = (project, task, item.key)
         try:
+            try:
+                now = load_project_fleet(self.home, project).roles.get(item.role)
+            except FleetError as exc:  # the project's own declaration is contradictory: say why, start nothing
+                raise ValueError(f"project fleet for {item.role!r} cannot load: {exc}") from exc
             with self._lock:
                 remembered = mark in self._isolated
             out = _item_isolation(state, item, model, role_iso, remembered, now.isolation if now else None)

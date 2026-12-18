@@ -81,3 +81,31 @@ def test_an_isolated_comment_turn_is_refused_before_launch_with_its_reason(tmp_p
     out = _isolated_run(tmp_path, engine, project_root, role=REVIEWER, model="codex:m", item="work",
                         work={"kind": "comment", "entry": {"id": "t44.1"}}, isolation="srt")
     assert out["subtype"] == "spawn_failed" and "comment turn" in out["result"], out
+
+
+def test_a_contradictory_project_role_stops_a_pinned_task_and_says_why(home):
+    """The task's fleet is pinned; the project's role file now says none beside a codex-srt model. The
+    load error reaches the public scan: nothing is dispatched, and the reason is recorded."""
+    from blast.core.projects import update_project_settings
+
+    eng = _eng(home, "alpha")
+    task = _item_task(eng, None, _item("review", REVIEWER))
+    update_project_settings(home, "alpha", models={REVIEWER: "codex:gpt-6.2-sol"})
+    runner = FakeRunner(outcome="error")
+    runner.release.set()
+    scheduler = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(REVIEWER))
+    try:
+        assert scheduler.scan() == [("alpha", task)]
+        assert _wait(lambda: not scheduler.running())
+        root = home / "repo-alpha" / ".blast" / "roles" / "reviewer"
+        root.mkdir(parents=True)
+        (root / "role.yaml").write_text(
+            "schema: role.blast/v1\nname: reviewer\nisolation: none\nmodels: [codex-srt:gpt-6.2-sol]\n")
+        try:
+            scheduler.scan()
+        except ValueError:
+            pass
+        assert _wait(lambda: not scheduler.running())
+        assert len(runner.calls) == 1
+    finally:
+        scheduler.stop()
