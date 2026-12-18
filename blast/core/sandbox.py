@@ -407,7 +407,9 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
         policy = _with_claude_overrides(policy, role)
     # Without a general shell, a run's repository and board access is the scoped tools. Decided
     # after the role's lists, which may add or remove the shell; adapters only translate it.
-    if not policy.general_shell:
+    if not isolated:  # the lists may have added or removed the shell
+        policy = replace(policy, tool_surface="runtime" if policy.general_shell else "mcp")
+    elif not policy.general_shell:
         policy = replace(policy, tool_surface="mcp")
     if runtime == "claude":  # other runtimes have no counterpart to these lists
         if policy.claude_tools is not None and not policy.general_shell:

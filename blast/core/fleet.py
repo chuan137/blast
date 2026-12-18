@@ -132,8 +132,8 @@ def load_profile(name: str, dirs: Sequence[Path] = ()) -> Profile:
 
 def profile_capabilities(profile: Profile) -> str:
     """The capabilities label a profile stands for (``RoleDef.capabilities``, ``SandboxPolicy.profile``)."""
-    if profile.name == "custom":
-        return "custom"
+    if profile.name in CAPABILITY_PRESETS:  # an old preset's own name is its label
+        return profile.name
     if "commit" in profile.board_ops:
         return "director"
     if profile.workspace == "rw":

@@ -5,8 +5,7 @@ can_direct: true
 plannable: false
 description: 'chairs a meeting: yields rounds of discussant items, reads their forms
   and reports the decision; never changes files.'
-capabilities: read-only
-writes: false
+profile: read-only
 models:
 - sonnet
 - opus

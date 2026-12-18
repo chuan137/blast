@@ -4,8 +4,7 @@ kind: director
 can_direct: true
 description: Directs a task by planning work items, retrying blocked ones, routing
   stopped branches, or closing the task.
-capabilities: director
-writes: false
+profile: planner
 models:
 - haiku
 - sonnet

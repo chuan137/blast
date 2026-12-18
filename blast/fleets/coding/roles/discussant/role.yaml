@@ -4,8 +4,7 @@ kind: worker
 plannable: false
 description: takes part in one round of a meeting and fills its stance form; never
   changes files.
-capabilities: read-only
-writes: false
+profile: read-only
 models:
 - haiku
 - sonnet
