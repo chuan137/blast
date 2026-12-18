@@ -3,8 +3,7 @@ name: explorer
 kind: worker
 description: investigates and runs experiments (reads code, runs commands, benchmarks);
   never changes tracked files. Fills `findings` with checkable evidence.
-capabilities: read-only
-writes: false
+profile: explorer
 models:
 - haiku
 - sonnet

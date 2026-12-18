@@ -3,8 +3,7 @@ name: reviewer
 kind: worker
 description: verifies earlier items' recorded diffs and claims against their acceptance
   criteria; never changes files. Put it `after` the items to review.
-capabilities: reviewer
-writes: false
+profile: reviewer
 models:
 - haiku
 - sonnet

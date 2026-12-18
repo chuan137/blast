@@ -5,8 +5,7 @@ description: >-
   Changes code and verifies it with tests and builds. The harness commits changes
   on the isolated task branch when it accepts the report. One writing item runs
   at a time on a task.
-capabilities: workspace-write
-writes: true
+profile: implementer
 models:
 - sonnet
 - opus

@@ -1,5 +1,5 @@
-"""A scheduled agent's BLAST_HOME grants, as paths relative to the home. The model picks one: a
-``codex-srt`` Reviewer is isolated, every other run is trusted. A trusted run whose board access goes
+"""A scheduled agent's BLAST_HOME grants, as paths relative to the home. The run's isolation (a role or
+item field; the old ``codex-srt`` model name implies it) picks one: isolated or trusted. A trusted run whose board access goes
 through scoped tools gets no direct write."""
 from __future__ import annotations
 

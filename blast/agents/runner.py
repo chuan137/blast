@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from . import isolation
 from ..core import BlastEngine, config, report_commit, telemetry
+from ..core.delegation import run_start
 from ..core.home_policy import ISOLATED
 from ..core.items import COMMENT, ItemRejected, start_sources
 from ..core.sandbox import SandboxPolicy, effective
@@ -111,9 +112,17 @@ class RunAssignment:
     fleet_digest: Optional[str] = None
     prompt_hash: Optional[str] = None
     form_version: Optional[int] = None
+    isolation: str = "none"  # none | srt: chosen apart from the model; ``codex-srt`` models still imply srt
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "work", _freeze(self.work))
+
+
+def _was_isolated(entries, item: str) -> bool:
+    """The item's last start was isolated: a retry or turn may not run it trusted."""
+    _, previous = run_start(entries, item)
+    policy = (previous or {}).get("sandbox_policy") or {}
+    return policy.get("isolation") == "srt" or (policy.get("blast_home") or {}).get("mode") == "isolated"
 
 
 def _freeze(value: Any) -> Any:
@@ -534,8 +543,12 @@ def _run(
         model = assignment.model or spec.model
         if model:  # Keep the effective model even when isolation setup fails before spawn.
             fields["model"] = model
-        isolate = is_codex_srt(model)
+        isolate = assignment.isolation == "srt" or is_codex_srt(model)  # codex-srt: the old spelling
         try:
+            if not isolate and assignment.item and _was_isolated(t.get("entries") or [], assignment.item):
+                raise ValueError(f"item {assignment.item!r} ran isolated; it cannot continue without isolation")
+            if isolate and rt.name != "codex":
+                raise ValueError(f"isolation srt needs a Codex model, not {model!r}")
             policy = ctx.policy = effective(role_def, "comment" if is_comment(work) else "normal",
                                             runtime=rt.name, isolated=isolate,
                                             plugin=bool(role_skills(home, project, spec.name, spec.skill_dirs)))

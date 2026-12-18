@@ -2,8 +2,7 @@ schema: role.blast/v1
 name: tester
 kind: worker
 description: Writes failing tests from acceptance criteria as a Flow step before implementation. Changes test files only.
-capabilities: workspace-write
-writes: true
+profile: tester
 models:
 - haiku
 - sonnet

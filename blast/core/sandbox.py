@@ -282,11 +282,28 @@ def _with_claude_overrides(policy: SandboxPolicy, role: RoleDef) -> SandboxPolic
         code_tool=code_tool)
 
 
+def _narrowed(policy: SandboxPolicy, narrowing) -> SandboxPolicy:
+    """Apply a role's inline ``sandbox`` block. It only narrows (the loader refuses a wider one);
+    each field is intersected here too, so no declaration can grant what the profile did not."""
+    changes = {}
+    for key, value in narrowing:
+        have = getattr(policy, key)
+        if isinstance(have, bool):
+            changes[key] = have and value
+        elif key == "network":
+            changes[key] = have if value is None else (tuple(value) if have is None else
+                                                       tuple(v for v in have if v in value))
+        else:
+            changes[key] = tuple(v for v in have if v in value)
+    return replace(policy, **changes) if changes else policy
+
+
 def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
               isolated: bool = False, plugin: bool = False) -> SandboxPolicy:
     """The permissions of one run. ``mode`` is ``normal`` or ``comment``; ``runtime`` is the
     adapter's name, or ``external`` for a claimed session; ``isolated`` is the SRT launcher;
     ``plugin``: the run has role or project skills to load."""
+    isolated = isolated or role.isolation == "srt"  # the role's own declaration, apart from its model
     if isolated and runtime != "codex":
         raise ValueError(f"SRT isolation is unavailable for {runtime}")
     if mode not in ("normal", "comment"):
@@ -296,6 +313,7 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
         split_claude_rules(entries or ())
     policy = (SandboxPolicy.comment() if mode == "comment" else
               SandboxPolicy._build(role.capabilities, director=role.is_director, writes=role.writes))
+    policy = _narrowed(policy, role.sandbox)
     if runtime == "external":  # a person's session: no worker questions or delegation, plus its chat and claim
         ops = tuple(op for op in policy.board_ops if op not in ("ask", "yield"))
         policy = replace(policy, board_ops=ops + ("chat", "claim"))

@@ -15,6 +15,9 @@
     "description": {"type": "string"},
     "capabilities": {"enum": ["read-only", "workspace-write", "director", "reviewer", "custom"]},
     "writes": {"type": "boolean"},
+    "profile": {"type": "string", "minLength": 1, "description": "A permission profile (read-only, workspace-write, director, reviewer, custom, or a built-in role's name). It decides capabilities and writes."},
+    "sandbox": {"type": "object", "description": "Narrows the profile: SandboxPolicy field names (workspace_read, workspace_write, general_shell, scratch_write, code_tool, network, board_ops, memory_ops); it can never widen."},
+    "isolation": {"enum": ["none", "srt"], "description": "Run isolated by SRT, independent of the model."},
     "tools": {
       "anyOf": [
         {"type": "string"},

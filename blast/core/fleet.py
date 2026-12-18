@@ -57,6 +57,17 @@ RESERVED_ROLE_NAMES = frozenset({HUMAN_ROLE, "none"})
 ROLE_KINDS = ("worker", "director")
 CAPABILITY_PRESETS = ("read-only", "workspace-write", "director", "reviewer", "custom")
 EFFORT_LEVELS = ("low", "medium", "high")
+ISOLATIONS = ("none", "srt")
+# A profile name -> (capabilities preset, writes). The role-named profiles are the built-in roles' own.
+PROFILES: Dict[str, Tuple[str, bool]] = {
+    "read-only": ("read-only", False), "workspace-write": ("workspace-write", True),
+    "director": ("director", False), "reviewer": ("reviewer", False), "custom": ("custom", False),
+    "explorer": ("read-only", False), "implementer": ("workspace-write", True),
+    "tester": ("workspace-write", True), "planner": ("director", False),
+}
+# SandboxPolicy fields an inline ``sandbox:`` block may narrow.
+SANDBOX_NARROWING = ("workspace_read", "workspace_write", "general_shell", "scratch_write", "code_tool",
+                     "network", "board_ops", "memory_ops")
 
 DEFAULT_READ_MODELS: Tuple[str, ...] = ("haiku", "sonnet", "opus", "codex")
 DEFAULT_WRITE_MODELS: Tuple[str, ...] = ("sonnet", "opus")
@@ -65,7 +76,7 @@ _KNOWN_ROLE_KEYS = frozenset({
     "name", "extends", "replace", "kind", "can_direct", "plannable", "description", "capabilities",
     "writes", "tools", "allowed", "models", "default_model", "effort", "timeout",
     "max_running", "max_per_cwd", "warm_start", "resume", "resume_within", "directs", "author",
-    "form", "yields_to", "freeze_diff", "label", "verdict_field", "extra_instructions",
+    "form", "yields_to", "profile", "sandbox", "isolation", "freeze_diff", "label", "verdict_field", "extra_instructions",
 })
 _KNOWN_FLEET_KEYS = frozenset({
     "schema", "name", "version", "description", "extends", "director", "roles",
@@ -92,6 +103,9 @@ class RoleDef:
     description: str = ""
     capabilities: str = "read-only"           # read-only | workspace-write | director | reviewer | custom
     writes: bool = False
+    profile: Optional[str] = None             # a PROFILES name; it decides capabilities and writes
+    sandbox: Tuple[Tuple[str, Any], ...] = () # inline narrowing of the profile, (field, value) pairs
+    isolation: str = "none"                   # none | srt: the item's isolation, apart from its model
     tools: Optional[Tuple[str, ...]] = None
     allowed: Optional[Tuple[str, ...]] = None
     models: Tuple[str, ...] = DEFAULT_READ_MODELS
@@ -129,6 +143,12 @@ class RoleDef:
             raise FleetError(
                 f"role {self.name!r}: capabilities must be one of {', '.join(CAPABILITY_PRESETS)}, "
                 f"got {self.capabilities!r}")
+        if self.isolation not in ISOLATIONS:
+            raise FleetError(f"role {self.name!r}: isolation must be one of {', '.join(ISOLATIONS)}, "
+                             f"got {self.isolation!r}")
+        if self.profile is not None and self.profile not in PROFILES:
+            raise FleetError(f"role {self.name!r}: unknown profile {self.profile!r} "
+                             f"(known: {', '.join(PROFILES)})")
         if not self.models or not all(isinstance(m, str) and m.strip() for m in self.models):
             raise FleetError(f"role {self.name!r}: models must be a non-empty list of model names")
         if self.default_model is not None and not model_allowed(self.default_model, self.models):
@@ -355,6 +375,10 @@ def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
         out["label"] = role.label
     if role.verdict_field:
         out["verdict_field"] = role.verdict_field
+    if role.sandbox:  # the profile itself is resolved into capabilities and writes; these two are extra
+        out["sandbox"] = {k: list(v) if isinstance(v, tuple) else v for k, v in role.sandbox}
+    if role.isolation != "none":
+        out["isolation"] = role.isolation
     return out
 
 
@@ -453,6 +477,8 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
                 prompt=prompt,
                 source=value.get("source"),
                 skill_dirs=skill_dirs,
+                sandbox=_sandbox_pairs(value.get("sandbox")),
+                isolation=value.get("isolation", "none"),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise FleetError(f"task fleet snapshot role {name!r} is invalid: {exc}") from exc
@@ -665,7 +691,18 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     if kind not in ROLE_KINDS:
         raise FleetError(f"{source}: role {name!r}: kind must be one of {', '.join(ROLE_KINDS)}, got {kind!r}")
 
-    if "capabilities" in meta:
+    profile = meta.get("profile") if "profile" in meta else (inherit.profile if inherit else None)
+    if "profile" in meta and (not isinstance(profile, str) or profile not in PROFILES):
+        raise FleetError(f"{source}: role {name!r}: unknown profile {profile!r} (known: {', '.join(PROFILES)})")
+    if "profile" in meta:  # the profile decides; a capabilities or writes beside it must say the same
+        capabilities, profile_writes = PROFILES[profile]
+        if "capabilities" in meta and meta["capabilities"] != capabilities:
+            raise FleetError(f"{source}: role {name!r}: profile {profile!r} is {capabilities!r} but "
+                             f"capabilities says {meta['capabilities']!r}")
+        if "writes" in meta and meta["writes"] != profile_writes:
+            raise FleetError(f"{source}: role {name!r}: profile {profile!r} sets writes {profile_writes} but "
+                             f"writes says {meta['writes']!r}")
+    elif "capabilities" in meta:
         capabilities = meta["capabilities"]
     elif inherit is not None and "writes" not in meta and "kind" not in meta:
         capabilities = inherit.capabilities
@@ -676,7 +713,9 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     else:
         capabilities = "read-only"
 
-    if "writes" in meta:
+    if "profile" in meta:
+        writes = profile_writes
+    elif "writes" in meta:
         if not isinstance(meta["writes"], bool):
             raise FleetError(f"{source}: role {name!r}: writes must be true or false")
         writes = meta["writes"]
@@ -713,9 +752,35 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         models = inherit.models
     else:
         models = DEFAULT_WRITE_MODELS if writes else DEFAULT_READ_MODELS
-    # codex-srt is the reviewer's, or a project's explicit declaration over a built-in role: never inherited
-    if name != "reviewer" and not (project_override and "models" in meta and base is not None):
+    # codex-srt (and isolation: srt) is the reviewer's, or a project's explicit declaration over a built-in role
+    may_isolate = name == "reviewer" or (project_override and base is not None)
+    srt_models = [m for m in models if m.partition(":")[0] == "codex-srt"]
+    may_models = name == "reviewer" or (project_override and "models" in meta and base is not None)
+    if srt_models and not may_models:
+        if "models" in meta:  # declared here: refuse; only an inherited list is dropped
+            raise FleetError(f"{source}: role {name!r} may not use {srt_models[0]!r}: codex-srt is the "
+                             "reviewer's, or a project override's")
         models = tuple(m for m in models if m.partition(":")[0] != "codex-srt")
+        srt_models = []
+    if "isolation" in meta:
+        isolation = meta["isolation"]
+        if isolation not in ISOLATIONS:
+            raise FleetError(f"{source}: role {name!r}: isolation must be one of {', '.join(ISOLATIONS)}, "
+                             f"got {isolation!r}")
+        if isolation == "none" and "models" in meta and srt_models:
+            raise FleetError(f"{source}: role {name!r}: model {srt_models[0]!r} (codex-srt) conflicts with "
+                             "isolation: none")
+        if isolation == "srt" and not may_isolate:
+            raise FleetError(f"{source}: role {name!r} cannot declare isolation: srt; only the reviewer, or a "
+                             "project override, may")
+    else:
+        isolation = inherit.isolation if inherit else "none"
+        if isolation == "srt" and not may_isolate:
+            isolation = "none"
+    if "sandbox" in meta:
+        sandbox = _narrowing(meta["sandbox"], capabilities, kind == "director", writes, name, source)
+    else:
+        sandbox = inherit.sandbox if inherit and "profile" not in meta else ()
 
     if "default_model" in meta:
         default_model = meta["default_model"]
@@ -790,6 +855,9 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         description=description,
         capabilities=capabilities,
         writes=writes,
+        profile=profile,
+        sandbox=sandbox,
+        isolation=isolation,
         tools=tools,
         allowed=allowed,
         models=models,
@@ -814,6 +882,40 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
             d for d in skill_dirs if not inherit or d not in inherit.skill_dirs)),
     )
     return role_def, extends_role, do_replace
+
+
+def _sandbox_pairs(raw: Any) -> Tuple[Tuple[str, Any], ...]:
+    if not raw:
+        return ()
+    if not isinstance(raw, Mapping):
+        raise FleetError("sandbox must be a mapping")
+    return tuple((k, tuple(v) if isinstance(v, list) else v) for k, v in raw.items())
+
+
+def _narrowing(raw: Any, capabilities: str, director: bool, writes: bool, name: str, source: str):
+    """An inline ``sandbox:`` block: SandboxPolicy field names, each one only narrowing the profile's grant."""
+    from .sandbox import SandboxPolicy  # sandbox imports this module
+
+    where = f"{source}: role {name!r}: sandbox"
+    if not isinstance(raw, Mapping):
+        raise FleetError(f"{where} must be a mapping")
+    base = SandboxPolicy._build(capabilities, director=director, writes=writes)
+    out = []
+    for key, value in raw.items():
+        if key not in SANDBOX_NARROWING:
+            raise FleetError(f"{where}: {key!r} is not a field it may narrow ({', '.join(SANDBOX_NARROWING)})")
+        have = getattr(base, key)
+        if isinstance(have, bool):
+            ok = isinstance(value, bool) and (not value or have)
+        elif key == "network":
+            ok = value is None or (isinstance(value, list) and all(isinstance(v, str) for v in value)
+                                   and (have is None or set(value) <= set(have)))
+        else:
+            ok = isinstance(value, list) and all(isinstance(v, str) for v in value) and set(value) <= set(have)
+        if not ok:
+            raise FleetError(f"{where}: {key} {value!r} would widen or misuse the profile's {have!r}")
+        out.append((key, tuple(value) if isinstance(value, list) else value))
+    return tuple(out)
 
 
 def _read_fleet_yaml(path: Path) -> Dict[str, Any]:

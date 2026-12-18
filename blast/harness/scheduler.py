@@ -147,14 +147,27 @@ def _item_model(state: Dict[str, Any], item: Item, default: Optional[str]) -> Op
     if is_codex_srt(model):
         return model
     _, previous = run_start(state["entries"], item.key)
-    if previous:
-        if is_codex_srt(previous.get("model")):
-            return previous["model"]
-        # Older failed preparations recorded the isolation policy without the model.
-        # Bare codex-srt fails closed until an explicit isolated model is selected.
-        if (previous.get("sandbox_policy") or {}).get("blast_home", {}).get("mode") == "isolated":
-            return CODEX_SRT_MODEL
+    # Older failed preparations recorded the isolation policy without the model.
+    # Bare codex-srt fails closed until an explicit isolated model is selected.
+    if previous and not previous.get("model") and _recorded_isolated(previous):
+        return CODEX_SRT_MODEL
     return model
+
+
+def _recorded_isolated(start: Dict[str, Any]) -> bool:
+    policy = start.get("sandbox_policy") or {}
+    return policy.get("isolation") == "srt" or (policy.get("blast_home") or {}).get("mode") == "isolated"
+
+
+def _item_isolation(state: Dict[str, Any], item: Item, model: Optional[str], role_isolation: str = "none") -> str:
+    """The isolation an item runs under, kept apart from its model: its own, its role's, the old
+    ``codex-srt`` spelling, or what its last start recorded (a retry or restart never drops it)."""
+    if item.isolation == "srt" or role_isolation == "srt" or is_codex_srt(model):
+        return "srt"
+    _, previous = run_start(state["entries"], item.key)
+    if previous and (is_codex_srt(previous.get("model")) or _recorded_isolated(previous)):
+        return "srt"
+    return "none"
 
 
 def _same_item(on_board: Optional[Item], item: Item) -> bool:
@@ -941,13 +954,16 @@ class Scheduler:
                     return self._defer(project, task, item.key, why)
             default_model = settings.models.get(item.role)
             model = _item_model(state, item, default_model)
+            role_iso = getattr(self._fleet_for(project, task).roles.get(item.role), "isolation", "none")
+            isolation = _item_isolation(state, item, model, role_iso)
             # The runner calls this under the board lock when it claims the run, before it
             # creates the child process: the item must still be ready, and pass the
             # deterministic gates, given what runs then (excluding its own reservation).
             def validate_run(t: Dict[str, Any]) -> bool:
                 if t.get("run") == "closed" or not _same_item(items_of(t["entries"]).get(item.key), item):
                     return False
-                if _item_model(t, item, default_model) != model:
+                if (_item_model(t, item, default_model) != model
+                        or _item_isolation(t, item, model, role_iso) != isolation):
                     return False
                 # The start is the observation cursor. Rebuild stale director prompts
                 # before they could consume results or guide requests they never saw.
@@ -974,7 +990,7 @@ class Scheduler:
             assignment = RunAssignment(task=task, cwd=cwd, work=work, item=item.key,
                                        model=model, effort=settings.efforts.get(spec.name),
                                        fleet_digest=digest, prompt_hash=role_def.prompt_hash,
-                                       form_version=role_def.form_version)
+                                       form_version=role_def.form_version, isolation=isolation)
             call = self._launch(project, spec, assignment, key, validate_run)
             submitted = True
             return call
@@ -1081,6 +1097,8 @@ class Scheduler:
         source = asker or root
         default_model = (state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)
         model = _item_model(state, source, default_model)
+        role_iso = getattr(self._fleet_for(project, task).roles.get(source.role), "isolation", "none")
+        isolation = _item_isolation(state, source, model, role_iso)
         if not self._reserve(key, spec, cwd, settings.max_running):
             return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or this item is already running)")
         with self._lock:
@@ -1091,7 +1109,8 @@ class Scheduler:
             def validate_run(t: Dict[str, Any]) -> bool:
                 if t.get("run") == "closed" or not _same_item(items_of(t["entries"]).get(root.key), root):
                     return False
-                if _item_model(t, source, default_model) != model:
+                if (_item_model(t, source, default_model) != model
+                        or _item_isolation(t, source, model, role_iso) != isolation):
                     return False
                 others = self._running(project, task, t["entries"], but=root.key)
                 return (run_item_gates(gates, root, t, frozenset(others)).allowed
@@ -1111,7 +1130,7 @@ class Scheduler:
                                        item=root.key,
                                        model=model, effort=settings.efforts.get(spec.name),
                                        fleet_digest=digest, prompt_hash=role_def.prompt_hash,
-                                       form_version=role_def.form_version)
+                                       form_version=role_def.form_version, isolation=isolation)
             call = self._launch(project, spec, assignment, key, validate_run)
             submitted = True
             return call
