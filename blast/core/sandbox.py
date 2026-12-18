@@ -339,6 +339,13 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
         tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
         policy = replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
     if isolated:
+        # SRT fixes these two; a declared narrowing it would overwrite is a conflict, not a silent override.
+        declared = dict(role.sandbox)
+        if declared.get("network") is not None and tuple(declared["network"]) != tuple(GATEWAY_NETWORK):
+            raise ValueError("isolation srt cannot keep sandbox network "
+                             f"{list(declared['network'])!r}: SRT reaches the model only through the gateway")
+        if declared.get("scratch_write") is False:
+            raise ValueError("isolation srt cannot keep sandbox scratch_write false: SRT needs its temporary directory")
         # Only narrows: no memory (the board gateway serves none) and the verbs the gateway serves.
         policy = replace(policy, isolation="srt", blast_home=ISOLATED, network=GATEWAY_NETWORK,
                          process_exec=policy.isolated_processes,

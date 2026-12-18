@@ -159,15 +159,23 @@ def _recorded_isolated(start: Dict[str, Any]) -> bool:
     return policy.get("isolation") == "srt" or (policy.get("blast_home") or {}).get("mode") == "isolated"
 
 
-def _item_isolation(state: Dict[str, Any], item: Item, model: Optional[str], role_isolation: str = "none") -> str:
+def _canonical_model(model: Optional[str]) -> Optional[str]:
+    """``codex-srt[:m]`` read as ``codex[:m]``: the isolation travels apart from the model."""
+    return "codex" + model[len(CODEX_SRT_MODEL):] if is_codex_srt(model) else model
+
+
+def _item_isolation(state: Dict[str, Any], item: Item, model: Optional[str],
+                    role_isolation: Optional[str] = None, remembered: bool = False) -> str:
     """The isolation an item runs under, kept apart from its model: its own, its role's, the old
     ``codex-srt`` spelling, or what its last start recorded (a retry or restart never drops it)."""
-    if item.isolation == "srt" or role_isolation == "srt" or is_codex_srt(model):
-        return "srt"
     _, previous = run_start(state["entries"], item.key)
-    if previous and (is_codex_srt(previous.get("model")) or _recorded_isolated(previous)):
-        return "srt"
-    return "none"
+    declared = item.isolation == "srt" or role_isolation == "srt" or is_codex_srt(model)
+    history = remembered or bool(previous and (is_codex_srt(previous.get("model")) or _recorded_isolated(previous)))
+    if role_isolation == "none" and (declared or history):  # an explicit downgrade is refused, never masked
+        raise ValueError(f"role isolation none would drop the isolation of item {item.key!r}")
+    return "srt" if declared or history else "none"
+
+
 
 
 def _same_item(on_board: Optional[Item], item: Item) -> bool:
@@ -314,6 +322,7 @@ class Scheduler:
         self._scheduler_lock = SchedulerLock(self.home)
         self._leases: Dict[RunKey, Lease] = {}
         self._comments: Set[RunKey] = set()  # the reserved runs that are comment turns (guarded by _lock)
+        self._isolated: Set[Tuple[str, str, str]] = set()  # items run isolated here (guarded by _lock)
         self._project_cursor: Optional[str] = None
         self._run_seen: Dict[Key, str] = {}  # last seen ``run`` per task: a paused -> running flip clears the throttle
         self._wake = threading.Event()
@@ -954,16 +963,21 @@ class Scheduler:
                     return self._defer(project, task, item.key, why)
             default_model = settings.models.get(item.role)
             model = _item_model(state, item, default_model)
-            role_iso = getattr(self._fleet_for(project, task).roles.get(item.role), "isolation", "none")
-            isolation = _item_isolation(state, item, model, role_iso)
+            role_iso = getattr(self._fleet_for(project, task).roles.get(item.role), "isolation", None)
+            try:
+                isolation = self._isolation(project, task, state, item, model, role_iso)
+            except ValueError as exc:
+                return Refusal("error", str(exc))
+            if isolation == "srt":
+                model = _canonical_model(model)
             # The runner calls this under the board lock when it claims the run, before it
             # creates the child process: the item must still be ready, and pass the
             # deterministic gates, given what runs then (excluding its own reservation).
             def validate_run(t: Dict[str, Any]) -> bool:
                 if t.get("run") == "closed" or not _same_item(items_of(t["entries"]).get(item.key), item):
                     return False
-                if (_item_model(t, item, default_model) != model
-                        or _item_isolation(t, item, model, role_iso) != isolation):
+                if (_canonical_model(_item_model(t, item, default_model)) != model
+                        or self._isolation(project, task, t, item, model, role_iso, quiet=True) != isolation):
                     return False
                 # The start is the observation cursor. Rebuild stale director prompts
                 # before they could consume results or guide requests they never saw.
@@ -1097,8 +1111,13 @@ class Scheduler:
         source = asker or root
         default_model = (state.get("models") or {}).get(spec.name) or settings.models.get(spec.name)
         model = _item_model(state, source, default_model)
-        role_iso = getattr(self._fleet_for(project, task).roles.get(source.role), "isolation", "none")
-        isolation = _item_isolation(state, source, model, role_iso)
+        role_iso = getattr(self._fleet_for(project, task).roles.get(source.role), "isolation", None)
+        try:
+            isolation = self._isolation(project, task, state, source, model, role_iso)
+        except ValueError as exc:
+            return Refusal("error", str(exc))
+        if isolation == "srt":
+            model = _canonical_model(model)
         if not self._reserve(key, spec, cwd, settings.max_running):
             return Refusal(DEFERRED, f"no capacity for {spec.name} (slots full, or this item is already running)")
         with self._lock:
@@ -1109,8 +1128,8 @@ class Scheduler:
             def validate_run(t: Dict[str, Any]) -> bool:
                 if t.get("run") == "closed" or not _same_item(items_of(t["entries"]).get(root.key), root):
                     return False
-                if (_item_model(t, source, default_model) != model
-                        or _item_isolation(t, source, model, role_iso) != isolation):
+                if (_canonical_model(_item_model(t, source, default_model)) != model
+                        or self._isolation(project, task, t, source, model, role_iso, quiet=True) != isolation):
                     return False
                 others = self._running(project, task, t["entries"], but=root.key)
                 return (run_item_gates(gates, root, t, frozenset(others)).allowed
@@ -1138,6 +1157,32 @@ class Scheduler:
             if not submitted:
                 running.discard(root.key)
                 self._release_reservation(key)
+
+    def _isolation(self, project: str, task: str, state: Dict[str, Any], item: Item, model: Optional[str],
+                   role_iso: Optional[str], quiet: bool = False) -> Optional[str]:
+        # The task pins its fleet; the project may since have declared the role's isolation none.
+        # That is an explicit downgrade of a pinned or recorded srt: refused like any other.
+        try:
+            now = load_project_fleet(self.home, project).roles.get(item.role)
+        except Exception:
+            now = None
+        if now is not None and now.isolation == "none":
+            role_iso = "none"
+        """``_item_isolation`` that also remembers an isolated item for this server's lifetime: after
+        a restart the recorded start policy says it. ``quiet``: a conflict is None, not an error."""
+        mark = (project, task, item.key)
+        try:
+            with self._lock:
+                remembered = mark in self._isolated
+            out = _item_isolation(state, item, model, role_iso, remembered)
+        except ValueError:
+            if quiet:
+                return None
+            raise
+        if out == "srt":
+            with self._lock:
+                self._isolated.add(mark)
+        return out
 
     def _block(self, project: str, task: str, item: Item, reason: str) -> None:
         """BLOCKED for a denied item, if a gate still denies it on the board under the lock."""

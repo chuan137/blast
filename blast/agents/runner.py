@@ -112,7 +112,7 @@ class RunAssignment:
     fleet_digest: Optional[str] = None
     prompt_hash: Optional[str] = None
     form_version: Optional[int] = None
-    isolation: str = "none"  # none | srt: chosen apart from the model; ``codex-srt`` models still imply srt
+    isolation: Optional[str] = None  # none | srt, chosen apart from the model; None: not said (role or marker decide)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "work", _freeze(self.work))
@@ -543,8 +543,12 @@ def _run(
         model = assignment.model or spec.model
         if model:  # Keep the effective model even when isolation setup fails before spawn.
             fields["model"] = model
-        isolate = assignment.isolation == "srt" or is_codex_srt(model)  # codex-srt: the old spelling
+        marker = is_codex_srt(model)  # codex-srt: the old spelling of srt
+        isolate = assignment.isolation == "srt" or marker or role_def.isolation == "srt"
         try:
+            if assignment.isolation == "none" and (marker or role_def.isolation == "srt"):
+                raise ValueError("isolation none contradicts "
+                                 + (f"model {model!r} (codex-srt means srt)" if marker else "the role's isolation srt"))
             if not isolate and assignment.item and _was_isolated(t.get("entries") or [], assignment.item):
                 raise ValueError(f"item {assignment.item!r} ran isolated; it cannot continue without isolation")
             if isolate and rt.name != "codex":

@@ -105,7 +105,7 @@ class RoleDef:
     writes: bool = False
     profile: Optional[str] = None             # a PROFILES name; it decides capabilities and writes
     sandbox: Tuple[Tuple[str, Any], ...] = () # inline narrowing of the profile, (field, value) pairs
-    isolation: str = "none"                   # none | srt: the item's isolation, apart from its model
+    isolation: Optional[str] = None           # None: undeclared; none | srt: declared, apart from the model
     tools: Optional[Tuple[str, ...]] = None
     allowed: Optional[Tuple[str, ...]] = None
     models: Tuple[str, ...] = DEFAULT_READ_MODELS
@@ -143,7 +143,7 @@ class RoleDef:
             raise FleetError(
                 f"role {self.name!r}: capabilities must be one of {', '.join(CAPABILITY_PRESETS)}, "
                 f"got {self.capabilities!r}")
-        if self.isolation not in ISOLATIONS:
+        if self.isolation is not None and self.isolation not in ISOLATIONS:
             raise FleetError(f"role {self.name!r}: isolation must be one of {', '.join(ISOLATIONS)}, "
                              f"got {self.isolation!r}")
         if self.profile is not None and self.profile not in PROFILES:
@@ -377,7 +377,7 @@ def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
         out["verdict_field"] = role.verdict_field
     if role.sandbox:  # the profile itself is resolved into capabilities and writes; these two are extra
         out["sandbox"] = {k: list(v) if isinstance(v, tuple) else v for k, v in role.sandbox}
-    if role.isolation != "none":
+    if role.isolation is not None:
         out["isolation"] = role.isolation
     return out
 
@@ -478,7 +478,7 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
                 source=value.get("source"),
                 skill_dirs=skill_dirs,
                 sandbox=_sandbox_pairs(value.get("sandbox")),
-                isolation=value.get("isolation", "none"),
+                isolation=value.get("isolation"),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise FleetError(f"task fleet snapshot role {name!r} is invalid: {exc}") from exc
@@ -774,9 +774,9 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
             raise FleetError(f"{source}: role {name!r} cannot declare isolation: srt; only the reviewer, or a "
                              "project override, may")
     else:
-        isolation = inherit.isolation if inherit else "none"
+        isolation = inherit.isolation if inherit else None
         if isolation == "srt" and not may_isolate:
-            isolation = "none"
+            isolation = None
     if "sandbox" in meta:
         sandbox = _narrowing(meta["sandbox"], capabilities, kind == "director", writes, name, source)
     else:
