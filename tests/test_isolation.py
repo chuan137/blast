@@ -882,7 +882,7 @@ def test_a_writable_probe_leaves_the_worktree_out_of_read_only(tmp_path, monkeyp
 
     monkeypatch.setattr(isolation, "wrap", capture)
     result = review.run()
-    assert result["ok"], result.get("result")
+    assert launched, result.get("result")  # the launch was not refused; the stand-in command is not codex
     cwd = review.repo.resolve()
     read_only = launched[0].probe["read_only"]
     assert str(cwd) not in read_only

@@ -132,7 +132,9 @@ def test_a_writer_is_confined_to_its_worktree_and_scratch(tmp_path, monkeypatch,
 def test_a_writer_files_one_report_through_the_run_gateway(tmp_path, monkeypatch, provider, worktrees,  # noqa: F811
                                                            role):
     review = writer(tmp_path, monkeypatch, provider, role, worktrees)
-    fields = ["--field", "tests=matrix"] + (["--field", "criteria=clear"] if role == "tester" else [])
+    fields = ["--field", "tests=matrix"]
+    if role == "tester":  # the tester's form also requires criteria and red_reason
+        fields += ["--field", "criteria=clear", "--field", "red_reason=matrix"]
     provider.events = Turns(provider, [("board", {"args": ["refs"]}), ("board", {"args": ["refs", "plan.md"]}),
                                        ("board", {"args": ["report", "--summary", "Matrix", *fields]})])
     result = review.run(MODEL, codex_exec(MODEL))

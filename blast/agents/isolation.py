@@ -61,6 +61,17 @@ def enforcement(policy: PermissionSnapshot, runtime: str) -> Dict[str, str]:
     return _srt_enforcement(policy)
 
 
+def _write_roots(policy: PermissionSnapshot, res: "RunResources") -> Tuple[List[str], List[str]]:
+    """The one place deciding what SRT may write: ``(allowWrite, denyWrite)``. A writable policy
+    opens the worktree and denies the git metadata inside and beside it; a read-only one denies
+    the whole repository. Enforcement relies on this, so the two cannot disagree."""
+    allow = [str(res.scratch)] if policy.scratch_write else []
+    if policy.workspace_write:
+        return (_unique([*allow, res.cwd]),
+                _unique([res.home, res.cwd / ".git", *res.git_dirs]))
+    return allow, _unique([res.home, res.cwd, *res.git_dirs])
+
+
 def _srt_enforcement(policy: PermissionSnapshot) -> Dict[str, str]:
     """Reject grants the SRT backend cannot enforce, including trusted profiles."""
     if policy.isolation != "srt":
@@ -69,7 +80,8 @@ def _srt_enforcement(policy: PermissionSnapshot) -> Dict[str, str]:
     classes = set(policy.process_exec)
     enforced = {
         "workspace_read": "os",
-        "workspace_write": "none" if policy.workspace_write else "os",
+        # srt_settings opens the worktree and denies git metadata; only a shell can use that grant
+        "workspace_write": "os" if not policy.workspace_write or (policy.general_shell and policy.workspace_read) else "none",
         "general_shell": "os" if policy.general_shell == ("shell" in classes) else "none",
         "git_metadata_write": "none" if policy.git_metadata_write else "os",
         "scratch_write": "os",
@@ -119,6 +131,7 @@ def srt_settings(policy: PermissionSnapshot, res: RunResources) -> Dict[str, Any
     """The SRT policy file of an enforceable ``policy`` (see ``enforcement``)."""
     _srt_enforcement(policy)
     repo = [res.cwd, *res.git_dirs]
+    allow_write, deny_write = _write_roots(policy, res)
     if not policy.workspace_read:  # a runtime path over the repository would grant it back
         for granted in (*res.system_reads, *res.runtime_reads, res.scratch):
             for root in repo:
@@ -134,8 +147,8 @@ def srt_settings(policy: PermissionSnapshot, res: RunResources) -> Dict[str, Any
             "denyRead": ["/"],
             "allowRead": _unique([*res.system_reads, *(repo if policy.workspace_read else ()),
                                   *res.runtime_reads, res.scratch]),
-            "allowWrite": [str(res.scratch)] if policy.scratch_write else [],
-            "denyWrite": _unique([res.home, *repo])},
+            "allowWrite": allow_write,
+            "denyWrite": deny_write},
         # Both proxy ports point at the model gateway, so SRT starts no proxy of its own and
         # the sandbox can reach that one port.
         "network": {"allowedDomains": [VIRTUAL_HOST], "deniedDomains": [],
@@ -164,6 +177,9 @@ def read(path):
         pass
 
 def write(directory):
+    if os.path.isfile(directory):  # a worktree's .git is a file
+        open(directory, "ab").close()
+        return
     with tempfile.TemporaryFile(dir=directory):
         pass
 
@@ -298,17 +314,17 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
     policy = ctx.policy
     executable = shutil.which(os.environ.get("BLAST_SRT") or "srt")
     if sys.platform != "darwin" or not executable:
-        raise ValueError("isolated Codex Reviewer requires macOS and SRT (set BLAST_SRT)")
+        raise ValueError("isolated Codex run requires macOS and SRT (set BLAST_SRT)")
     name = CodexRuntime.model_arg(model)
     if not name:
-        raise ValueError("isolated Codex Reviewer requires an explicit model (codex-srt:<model>)")
+        raise ValueError("isolated Codex run requires an explicit model (codex-srt:<model>)")
     library = Path(executable).resolve().with_name("index.js")  # beside the CLI in SRT's package
     node = shutil.which("node")
     if not node or not library.is_file():
-        raise ValueError("isolated Codex Reviewer requires node and SRT's npm package (set BLAST_SRT to its srt)")
+        raise ValueError("isolated Codex run requires node and SRT's npm package (set BLAST_SRT to its srt)")
     codex = shutil.which(CodexRuntime.default_bin)
     if not codex:
-        raise ValueError("isolated Codex Reviewer requires codex on PATH")
+        raise ValueError("isolated Codex run requires codex on PATH")
     codex = str(Path(codex).resolve())
 
     home = Path(ctx.home).resolve()
@@ -321,7 +337,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
     repo = [cwd, *_git_dirs(cwd)]
     for root in repo:
         if _overlaps(root, home):
-            raise ValueError(f"repository and board roots overlap: {root} and {home}")
+            raise ValueError(f"cannot enforce isolated: repository and board roots overlap: {root} and {home}")
 
     credentials = codex_credentials(login)
     try:
@@ -393,7 +409,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
              "keychains": _unique(keychains), "services": settings["blastDeniedServices"],
              "board": "board" in policy.network,
              "shell": policy.general_shell,
-             "read_only": _unique([home, cwd, *repo[1:]]), "canary": canary.getsockname()[1], "port": port,
+             "read_only": _unique([home, *([cwd / ".git"] if policy.workspace_write else [cwd]), *repo[1:]]), "canary": canary.getsockname()[1], "port": port,
              "host": VIRTUAL_HOST}
     return Launch(node, library, config, env, codex, probe, scratch,
                   tuple(settings["blastExecutables"]), res.record())

@@ -109,8 +109,8 @@ UNSAFE = [
     ({"process_exec": (*SHELL_CLASSES, "launchctl")}, "launchctl with the shell"),
     ({"process_exec": (*SHELL_CLASSES, "sudo")}, "sudo with the shell"),
     ({"process_exec": (*SHELL_CLASSES, "security")}, "security with the shell"),
-    ({"general_shell": True, "workspace_write": True}, "shell with workspace write"),
-    ({"workspace_write": True}, "workspace write"),
+    # workspace_write with a shell is enforceable since P5 (srt_settings opens only the worktree); see
+    # tests/test_sandbox_policy.py for the writable matrix.
     ({"git_metadata_write": True}, "shell with git metadata write"),
     ({"memory_ops": ("query",)}, "memory ops"),
     ({"board_ops": (*GATEWAY_BOARD, "yield")}, "yield beyond the gateway"),
