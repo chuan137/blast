@@ -130,15 +130,18 @@ read limited to paths such as `Read(./docs/**)`.
 | `mem` | `memory_ops` | `mem query` |
 
 `search` and `glob` do not walk `.git`, `.venv`, `.worktrees`, `node_modules` or
-`__pycache__`. Codex's tools carry a narrower board list:
+`__pycache__`. A Reviewer without a shell has the same narrow set on Claude and Codex,
+`TOOL_BOARD_OPS`, decided once in `effective()`:
 
-| Codex turn without a shell | Board commands | Memory, git |
+| Turn without a shell | Board commands | Memory, git |
 | --- | --- | --- |
-| Reviewer (comment turns too, without report) | context, refs, ref, diff, report | none |
+| Reviewer, Claude or Codex (comment turns too, without report) | context, refs, ref, diff, report | none |
 | Comment turn of another role | show, context, ref, refs, diff, ls | mem query |
 | Director | report, ask, yield and the six reads; no commit or merge | mem query, git |
 
-Roles other than the reviewer can use `mem query`. The CLI checks `bb` and `mem`
+The Reviewer has no `ask`, `yield`, `show`, `ls` or memory on either runtime, and a comment
+turn never widens it. A Claude role whose own `tools`/`allowed` lists grant more keeps that
+explicit grant; Codex ignores those lists. Other roles can use `mem query`. The CLI checks `bb` and `mem`
 operations, reads included, against the active run's snapshot when `BLAST_RUN_ID` is
 present. Existing command and item checks still apply. Interactive calls and older runs
 without snapshots retain their existing command rules. These checks cover CLI operations

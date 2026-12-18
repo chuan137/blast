@@ -7,7 +7,7 @@
 | 文档 | 范围 | 整体状态 | 核心关联代码 |
 | --- | --- | --- | --- |
 | [Agent calls and flows](agent-calls-and-flows.md) | 异步调用的结果、准入与流程组合 | [PARTIAL] | [blast/harness/calls.py](../../blast/harness/calls.py) · [blast/flows/driver.py](../../blast/flows/driver.py) |
-| [Agent Runtime refactoring](agent-runtime.md) | Runner 与运行时解耦、原生采集（可选开启）、受限 Reviewer 与认证代理；原生与代理采集的真实会话差异、真实订阅端点、真实 SRT 并发尚未验证 | [PARTIAL] | [blast/agents/collect.py](../../blast/agents/collect.py) · [blast/agents/isolation.py](../../blast/agents/isolation.py) · [blast/agents/auth_gateway.py](../../blast/agents/auth_gateway.py) |
+| [Agent Runtime refactoring](agent-runtime.md) | Runner 与运行时解耦、原生采集（可选开启）、受限 Reviewer 与认证代理；当前范围仅 Claude 与 Codex（Copilot 验证与适配、模型网关 /v1/messages 扩展、Hook/MCP 扩展均已移出，Claude 在 SRT 内仍被拒绝）；原生与代理采集的真实会话差异、真实订阅端点、真实 SRT 并发尚未验证 | [PARTIAL] | [blast/agents/collect.py](../../blast/agents/collect.py) · [blast/agents/isolation.py](../../blast/agents/isolation.py) · [blast/agents/auth_gateway.py](../../blast/agents/auth_gateway.py) |
 | [Blocked item report, blocked task state, and the UI (t59)](blocked-item-report.md) | 重试耗尽后的错误摘要、人工恢复与 API 投影 | [DONE] | [blast/harness/admit.py](../../blast/harness/admit.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/dashboard.py](../../blast/dashboard.py) |
 | [Board: messages and events in one log](board-messages-events.md) | 看板消息、事件、编号与任务设置的持久化边界 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/settings.py](../../blast/core/settings.py) |
 | [Single-Axis `run` Lifecycle & Unified Subthread Routing — Plan](branch-routing-and-waterfall-plan.md) | 分支生命周期、唤醒与线程展示的实施记录 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
