@@ -18,6 +18,7 @@ from blast.core.home_policy import ISOLATED, TRUSTED, HomePolicy
 from blast.core.items import Item
 from blast.core import sandbox as sandbox_module
 from blast.core.sandbox import BOARD_READ, TOOL_BOARD_OPS, SandboxPolicy, effective
+from blast.policy import resolve
 
 REVIEWER = builtin_coding_fleet().roles["reviewer"]
 ISOLATED_REVIEWER = effective(REVIEWER, runtime="codex", isolated=True)
@@ -229,8 +230,8 @@ def test_claude_overrides_reach_the_command_and_the_snapshot_alike(tmp_path, too
     assert lists(command) == (",".join(snapshot["claude_tools"]), snapshot["claude_allowed"])
     ctx.work, ctx.policy = {"kind": "comment", "entry": {"id": "t1.1", "text": "why"}}, effective(role, "comment")
     assert lists(spec.command(ctx)) == _claude_tools(effective(REVIEWER, "comment"))
-    # Codex has no counterpart to these lists.
-    assert effective(role, runtime="codex") == effective(REVIEWER, runtime="codex")
+    # The lists are profile fields (P2c): Codex gets the shell they grant, and nothing else of them.
+    assert effective(role, runtime="codex").general_shell == shell
 
 
 @pytest.mark.parametrize("grants", [{"read": (".",)}, {"write": ("refs",)}])
@@ -318,8 +319,8 @@ def test_an_unreadable_claude_rule_fails_the_start(tmp_path, monkeypatch):
     engine = bound_engine(tmp_path, embedder=FakeEmbedder())
     engine.declare_task("t1", title="Read", auto=True)
     engine.add_items("t1", [Item("a", "Read", "explorer")], roles=engine.fleet().role_traits(), author="human")
-    monkeypatch.setattr(agent_runner, "effective",
-                        lambda role, *a, **kw: effective(replace(role, allowed=("Bash(x, Skill",)), *a, **kw))
+    monkeypatch.setattr(agent_runner, "resolve",
+                        lambda role, *a, **kw: resolve(replace(role, allowed=("Bash(x, Skill",)), *a, **kw))
     spec = agent_runner.RoleSpec("explorer", "agent", lambda ctx: pytest.fail("unexpected launch"),
                                  model="sonnet", timeout=30)
     out = agent_runner.run(tmp_path, TEST_PROJECT, agent_runner.RunAssignment(

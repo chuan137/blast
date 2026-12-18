@@ -10,6 +10,7 @@ from typing import Optional, Tuple
 
 from ..core.home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
 from .config import CAPABILITY_PRESETS, Profile, legacy_profile, load_profile, profile_capabilities
+from .lists import lower_claude_lists, split_claude_rules
 
 BOARD_READ = ("show", "context", "ref", "refs", "diff", "ls")
 MEMORY_READ = ("query",)
@@ -59,7 +60,7 @@ class PermissionSnapshot:
 
     @classmethod
     def for_role(cls, role, *, comment: bool = False) -> PermissionSnapshot:
-        from ..core.sandbox import effective  # the runtime-bound step; imported late, sandbox imports this module
+        from ..core.sandbox import effective  # the compatibility path; imported late, sandbox imports this module
         return effective(role, "comment" if comment else "normal")
 
     @classmethod
@@ -161,15 +162,24 @@ def resolve(role, profile, mode, isolation) -> PermissionSnapshot:
         raise ValueError(f"unknown run mode {mode!r}")
     if isolation not in ("none", "srt"):
         raise ValueError(f"isolation must be none or srt, got {isolation!r}")
+    # A role's lists are checked on every turn, also where they do not apply.
+    for entries in (role.tools, role.allowed):
+        split_claude_rules(entries or ())
+    lists = mode == "normal" and (role.tools is not None or role.allowed is not None)
     spec = _role_profile(role, profile)
     policy = PermissionSnapshot.comment() if mode == "comment" else PermissionSnapshot.from_profile(spec)
     policy = _narrowed(policy, role.sandbox)
     if profile_capabilities(spec) == "reviewer":
-        # Scoped tools only, and in a comment turn no report.
-        policy = replace(policy, memory_ops=(),
-                         board_ops=tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops))
+        if lists:  # a reviewer that declares its own lists starts from the read-only grant
+            policy = _narrowed(replace(policy, memory_ops=MEMORY_READ, board_ops=load_profile("read-only").board_ops),
+                               role.sandbox)
+        else:  # scoped tools only, and in a comment turn no report
+            policy = replace(policy, memory_ops=(),
+                             board_ops=tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops))
     if not policy.general_shell:
         policy = replace(policy, tool_surface="mcp")
+    if lists:  # tools/allowed are decided here, as fields; the adapters map them
+        policy = lower_claude_lists(policy, role.tools, role.allowed)
     if isolation == "srt":
         # SRT fixes these two; a declared narrowing it would overwrite is a conflict, not a silent override.
         declared = dict(role.sandbox)

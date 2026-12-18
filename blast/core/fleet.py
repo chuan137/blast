@@ -42,7 +42,7 @@ from jsonschema import Draft202012Validator
 
 from .forms import Field, Template, check_reserved, grouped_fields, merge_shared_fields
 from ..policy import (CAPABILITY_PRESETS, PROFILES_DIR_NAME, PolicyError, Profile, PermissionSnapshot, legacy_profile,
-                      load_profile, profile_capabilities, profile_names)
+                      load_profile, profile_capabilities, profile_names, resolve, role_profile_name)
 from .items import HUMAN_ROLE, RoleTraits, model_allowed
 
 DEFAULT_FLEET = "coding"
@@ -913,7 +913,21 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         skill_dirs=((inherit.skill_dirs if inherit else ()) + tuple(
             d for d in skill_dirs if not inherit or d not in inherit.skill_dirs)),
     )
+    if tools is not None or allowed is not None:
+        role_def = _with_lists_in_profile(role_def)
     return role_def, extends_role, do_replace
+
+
+def _with_lists_in_profile(role: RoleDef) -> RoleDef:
+    """``tools``/``allowed`` (deprecated) stand for profile fields: what the lists grant (shell,
+    writes, board verbs) becomes the role's profile, once, at load. A rule outside the grammar, or a
+    grant the scoped tools cannot hold to, is refused here."""
+    spec = role.profile_spec or legacy_profile(role.capabilities, role.writes)
+    granted = resolve(replace(role, profile_spec=spec), role_profile_name(replace(role, profile_spec=spec)),
+                      "normal", "none")
+    return replace(role, profile_spec=replace(spec, shell=granted.general_shell,
+                                              workspace="rw" if granted.workspace_write else "ro",
+                                              board_ops=granted.board_ops))
 
 
 def _sandbox_pairs(raw: Any) -> Tuple[Tuple[str, Any], ...]:

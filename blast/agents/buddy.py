@@ -29,7 +29,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
-from ..core.sandbox import claude_skill_lists
 from .buddy_guard import BOARD_READS
 from ..core import BlastEngine
 from ..core.common import ITEM_UPDATED, apply_task_changes, iter_board_records, summary_points, summary_title, xml_section
@@ -44,7 +43,7 @@ from . import gitsnap
 from .roles import role_env
 from .runner import RunContext, kill_group
 from .runs import active_runs, running_keys
-from .runtimes import CLAUDE, is_codex, is_copilot
+from .runtimes import CLAUDE, claude_skill_lists, is_codex, is_copilot
 from .skills import role_skills
 
 log = logging.getLogger("blast.buddy")

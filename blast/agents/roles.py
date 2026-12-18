@@ -40,13 +40,20 @@ from ..core.projects import project_env, project_form_defaults
 from ..core.items import TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.runs import RUN_ID_ENV, turn_of
-from ..core.sandbox import claude_tool_lists, effective
+from ..policy import resolve, role_profile_name
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         read_prompt, worker_prompt, worker_system, xml_section)
 from .runner import RoleSpec, RunContext
-from .runtimes import CLAUDE, ClaudeRuntime, runtime_for
+from .runtimes import CLAUDE, ClaudeRuntime, claude_tool_lists, runtime_for
 from .skills import role_skills
 from .traits import AVAILABLE_ROLES_ENV
+
+
+def _claude_policy(role_def, mode: str, plugin: bool) -> PermissionSnapshot:
+    """A Claude run's permissions: ``resolve`` and the Claude adapter's view of it."""
+    if role_def.isolation == "srt":
+        raise ValueError("SRT isolation is unavailable for claude")
+    return CLAUDE.view(role_def, resolve(role_def, role_profile_name(role_def), mode, "none"), plugin)
 
 
 def _claude_tools(policy: PermissionSnapshot) -> Tuple[str, List[str]]:
@@ -278,11 +285,10 @@ def spec_from_role(
     def resolve(ctx: RunContext) -> None:
         # The run's recorded policy; a Claude command built outside the runner resolves the same way.
         if ctx.policy is None and runtime_for(ctx.model or eff_model) is CLAUDE:
-            ctx.policy = effective(role_def, "comment" if is_comment_turn(ctx) else "normal",
-                                   plugin=_has_skills(ctx))
+            ctx.policy = _claude_policy(role_def, "comment" if is_comment_turn(ctx) else "normal", _has_skills(ctx))
 
     def tool_lists(ctx: RunContext) -> Tuple[str, List[str]]:
-        return _claude_tools(ctx.policy or effective(role_def, plugin=_has_skills(ctx)))
+        return _claude_tools(ctx.policy or _claude_policy(role_def, "normal", _has_skills(ctx)))
 
     if role_def.kind == "director":
         base_roles = roles if roles is not None else (fleet or builtin_coding_fleet()).worker_roles()

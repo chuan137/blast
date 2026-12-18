@@ -12,6 +12,7 @@ from blast.agents.runner import RoleSpec, RunAssignment
 from blast.core.fleet import builtin_coding_fleet
 from blast.core.items import Item
 from blast.core.sandbox import effective
+from blast.policy import resolve
 
 REVIEWER = builtin_coding_fleet().roles["reviewer"]
 
@@ -47,20 +48,20 @@ def test_legal_rules_keep_their_result(entry, kept):
     assert [rule for rule in allowed if rule == entry or not rule.startswith("mcp__blast__")] == kept
 
 
-def test_codex_reads_no_claude_rule_list():
+def test_a_role_list_is_a_profile_field_for_codex_too():
     with pytest.raises(ValueError):  # checked like on any runtime
         effective(replace(REVIEWER, allowed=("Read --dangerously-skip",)), runtime="codex")
-    legal = replace(REVIEWER, allowed=("Bash(git log *)",))  # would give a Claude run a shell
-    assert effective(legal, runtime="codex") == effective(REVIEWER, runtime="codex")
+    legal = replace(REVIEWER, allowed=("Bash(git log *)",))  # P2c: the lists are resolved into fields, not a Claude detail
+    assert effective(legal, runtime="codex").general_shell
+    assert not effective(REVIEWER, runtime="codex").general_shell
 
 
 def test_a_rule_outside_the_grammar_fails_the_start(tmp_path, monkeypatch):
     engine = bound_engine(tmp_path, embedder=FakeEmbedder())
     engine.declare_task("t1", title="Read", auto=True)
     engine.add_items("t1", [Item("a", "Read", "explorer")], roles=engine.fleet().role_traits(), author="human")
-    monkeypatch.setattr(agent_runner, "effective",
-                        lambda role, *a, **kw: effective(replace(role, allowed=("Read --dangerously-skip",)),
-                                                         *a, **kw))
+    monkeypatch.setattr(agent_runner, "resolve",
+                        lambda role, *a, **kw: resolve(replace(role, allowed=("Read --dangerously-skip",)), *a, **kw))
     spec = RoleSpec("explorer", "agent", lambda ctx: pytest.fail("unexpected launch"),
                     model="sonnet", timeout=30)
     out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(

@@ -34,8 +34,7 @@ from ..core import BlastEngine, config, report_commit, telemetry
 from ..core.delegation import run_start
 from ..core.home_policy import ISOLATED
 from ..core.items import COMMENT, ItemRejected, items_of, start_sources
-from ..core.sandbox import effective
-from ..policy import PermissionSnapshot, resolve_isolation
+from ..policy import PermissionSnapshot, resolve, resolve_isolation, role_profile_name
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import collect, gitsnap, ledger, procio, progress, proxycost, review
@@ -98,7 +97,7 @@ class RunContext:
     preview: bool = False  # generate launch artifacts in memory
     # Prompt assembly runs inside the board lock. Reuse its snapshot without reopening the board.
     board_state: Optional[Mapping[str, Any]] = field(default=None, repr=False, compare=False)
-    policy: Optional[PermissionSnapshot] = None  # the run's permissions (``core.sandbox.effective``)
+    policy: Optional[PermissionSnapshot] = None  # the run's permissions (``policy.resolve``, as its runtime records it)
 
 
 @dataclass(frozen=True)
@@ -552,9 +551,10 @@ def _run(
                 assignment=assignment.isolation) == "srt"
             if isolate and rt.name != "codex":
                 raise ValueError(f"isolation srt needs a Codex model, not {model!r}")
-            policy = ctx.policy = effective(role_def, "comment" if is_comment(work) else "normal",
-                                            runtime=rt.name, isolated=isolate,
-                                            plugin=bool(role_skills(home, project, spec.name, spec.skill_dirs)))
+            decided = resolve(role_def, role_profile_name(role_def), "comment" if is_comment(work) else "normal",
+                              "srt" if isolate else "none")
+            policy = ctx.policy = rt.view(role_def, decided,
+                                          bool(role_skills(home, project, spec.name, spec.skill_dirs)))
         except ValueError as exc:  # no policy, so nothing to launch or record
             box.update(ctx=ctx, spawn_error=SpawnFailed(str(exc)))
             return fields
