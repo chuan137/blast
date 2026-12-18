@@ -302,14 +302,17 @@ def effective(role: RoleDef, mode: str = "normal", *, runtime: str = "claude",
     # A Codex run without a general shell has no way to reach the board but scoped tools, and
     # needs no writable place of its own.
     if runtime == "codex" and not policy.general_shell:
-        reviewer = role.capabilities == "reviewer"  # its tools carry no memory access
-        ops = (tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops) if reviewer else
-               tuple(op for op in policy.board_ops if op not in GIT_BOARD_OPS))
-        policy = replace(policy, board_ops=ops, blast_home=THROUGH_TOOLS,
-                         scratch_write=False, memory_ops=() if reviewer else policy.memory_ops)
+        policy = replace(policy, board_ops=tuple(op for op in policy.board_ops if op not in GIT_BOARD_OPS),
+                         blast_home=THROUGH_TOOLS, scratch_write=False)
     # A comment turn keeps its own read-only lists.
     if runtime == "claude" and mode == "normal" and (role.tools is not None or role.allowed is not None):
         policy = _with_claude_overrides(policy, role)
+    # A shell-less reviewer of either runtime gets the same scoped tools: no memory, no ask/yield.
+    # A role's own tools/allowed lists are an explicit grant and stay as written.
+    if (runtime in ("claude", "codex") and role.capabilities == "reviewer" and not policy.general_shell
+            and (runtime == "codex" or (role.tools is None and role.allowed is None))):
+        policy = replace(policy, memory_ops=(),
+                         board_ops=tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops))
     # Without a general shell, a run's repository and board access is the scoped tools. Decided
     # after the role's lists, which may add or remove the shell; adapters only translate it.
     if not policy.general_shell:

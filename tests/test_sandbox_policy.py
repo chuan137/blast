@@ -15,7 +15,7 @@ from blast.core.fleet import builtin_coding_fleet
 from blast.core.home_policy import TRUSTED, HomePolicy
 from blast.core.home_policy import ISOLATED, HomePolicy
 from blast.core.items import Item
-from blast.core.sandbox import BOARD_READ, SandboxPolicy, effective
+from blast.core.sandbox import BOARD_READ, TOOL_BOARD_OPS, SandboxPolicy, effective
 
 REVIEWER = builtin_coding_fleet().roles["reviewer"]
 ISOLATED_REVIEWER = effective(REVIEWER, runtime="codex", isolated=True)
@@ -29,12 +29,19 @@ def test_policy_matrix(role):
     assert p.workspace_write == writer
     assert p.scratch_write and not p.git_metadata_write and p.board_direct_write  # trusted legacy default
     assert p.general_shell == (role not in ("reviewer", "planner"))
-    assert p.memory_ops == ("query",)
-    assert set(p.board_ops) == set(BOARD_READ) | {"report", "ask", "yield"} | (
-        {"test run"} if writer else {"commit", "merge"} if role == "planner" else set())
+    if role == "reviewer":  # same narrow tool surface as Codex: no memory, no ask/yield/show/ls
+        assert p.memory_ops == () and p.board_ops == TOOL_BOARD_OPS
+        assert p.board_ops == effective(definition, runtime="codex").board_ops
+        assert p.memory_ops == effective(definition, runtime="codex").memory_ops
+        assert not p.general_shell and p.tool_surface == "mcp"
+    else:
+        assert p.memory_ops == ("query",)
+        assert set(p.board_ops) == set(BOARD_READ) | {"report", "ask", "yield"} | (
+            {"test run"} if writer else {"commit", "merge"} if role == "planner" else set())
     comment = SandboxPolicy.for_role(definition, comment=True)
     assert not comment.workspace_write and not comment.general_shell and not comment.code_tool
-    assert comment.board_ops == BOARD_READ
+    assert set(comment.board_ops) <= set(BOARD_READ)  # a comment never widens
+    assert comment.board_ops == (tuple(o for o in TOOL_BOARD_OPS if o in BOARD_READ) if role == "reviewer" else BOARD_READ)
     assert p.snapshot()["network_allowlist"] is None
     assert replace(p, network=()).snapshot()["network_allowlist"] == []
 

@@ -90,6 +90,12 @@ def test_srt_allows_the_shell_classes_as_resolved_paths_only(tmp_path):
     assert "/usr/bin/git" not in allowed and "any" not in allowed
 
 
+@pytest.mark.unit
+def test_srt_rejects_a_trusted_policy_before_compiling_settings(tmp_path):
+    with pytest.raises(ValueError, match="isolated policy"):
+        isolation.srt_settings(effective(EXPLORER, runtime="codex"), resources(tmp_path))
+
+
 # -- the refusals -----------------------------------------------------------------------
 
 UNSAFE = [

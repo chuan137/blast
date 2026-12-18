@@ -16,6 +16,9 @@ from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 ROLES = builtin_coding_fleet().roles
 REVIEWER, PLANNER, EXPLORER = ROLES["reviewer"], ROLES["planner"], ROLES["explorer"]
 
+# An explicit Blast rule grants beyond the default reviewer's narrow surface, up to the preset's verbs.
+BASE_OPS = {"report", "ask", "yield", "show", "context", "ref", "refs", "diff", "ls"}
+
 
 def mcp_names(policy):
     return {r.removeprefix("mcp__blast__") for r in policy.claude_allowed if r.startswith("mcp__blast__")}
@@ -32,7 +35,7 @@ def test_the_tool_names_and_verbs_follow_the_roles_blast_rules(allowed, names, o
     policy = effective(replace(REVIEWER, allowed=allowed))
     assert mcp_names(policy) == names and "Bash" not in policy.claude_tools
     assert not any(r.startswith("Bash") for r in policy.claude_allowed)
-    assert set(policy.board_ops) == set(effective(REVIEWER).board_ops if ops is None else ops)
+    assert set(policy.board_ops) == set(BASE_OPS if ops is None else ops)
 
 
 def test_another_bash_rule_keeps_the_shell_and_its_rules():

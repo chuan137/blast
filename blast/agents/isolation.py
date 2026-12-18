@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 from ..core.home_policy import ISOLATED
 from ..core.projects import project_env
 from ..core.runs import RUN_ID_ENV
-from ..core.sandbox import GATEWAY_NETWORK, SHELL_PROCESSES, GATEWAY_BOARD_OPS, SandboxPolicy
+from ..core.sandbox import GATEWAY_NETWORK, GATEWAY_BOARD_OPS, SandboxPolicy
 from .auth_gateway import (BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, CredentialError,
                            codex_credentials, run_auth_gateway)
 from .gateway import SOCKET, TOKEN, run_gateway
@@ -58,23 +58,25 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
                 "git_metadata_write": shell_off, "scratch_write": "none" if policy.scratch_write else codex,
                 "blast_home": "none" if policy.blast_home.write else codex,
                 "process_exec": "none", "network": "none", "credentials": "none", "keychain": "none"}
+    return _srt_enforcement(policy)
+
+
+def _srt_enforcement(policy: SandboxPolicy) -> Dict[str, str]:
+    """Reject grants the SRT backend cannot enforce, including trusted profiles."""
+    if policy.isolation != "srt":
+        raise ValueError("SRT requires an isolated policy")
     network = set(policy.network or ())
-    board = "board" in network
     classes = set(policy.process_exec)
-    # ``shell`` and a general shell go together: either alone is a grant the other half contradicts.
-    consistent = policy.general_shell == ("shell" in classes) and (
-        "shell" in classes or not classes & set(SHELL_PROCESSES))
-    shell_bounded = not policy.workspace_write and not policy.git_metadata_write and consistent
     enforced = {
         "workspace_read": "os",
         "workspace_write": "none" if policy.workspace_write else "os",
-        "general_shell": "os" if consistent and (shell_bounded or not policy.general_shell) else "none",
+        "general_shell": "os" if policy.general_shell == ("shell" in classes) else "none",
         "git_metadata_write": "none" if policy.git_metadata_write else "os",
         "scratch_write": "os",
         "blast_home": "os" if policy.blast_home == ISOLATED else "none",  # no read or write grant exists
         "process_exec": "os" if {"python", "runtime"} <= classes <= set(policy.isolated_processes) else "none",
-        "network": ("os" if policy.network is not None and "model" in network <= set(GATEWAY_NETWORK)
-                    and (board or not policy.board_ops) else "none"),
+        "network": ("os" if "model" in network <= set(GATEWAY_NETWORK)
+                    and ("board" in network or not policy.board_ops) else "none"),
         "credentials": "gateway" if policy.credentials == "gateway" else "none",
         "keychain": "os" if policy.keychain == "deny" else "none",
         "board_ops": "gateway" if set(policy.board_ops) <= set(GATEWAY_BOARD_OPS) else "none",
@@ -83,7 +85,7 @@ def enforcement(policy: SandboxPolicy, runtime: str) -> Dict[str, str]:
         "code_tool": "none" if policy.code_tool else "os",
     }
     unmet = sorted(k for k, v in enforced.items() if v not in ("os", "gateway"))
-    if not scoped:
+    if policy.tool_surface != "mcp":
         unmet.append("tool_surface")
     if unmet:
         raise ValueError("not enforceable by the OS or a gateway: " + ", ".join(unmet))
@@ -115,7 +117,7 @@ class RunResources:
 
 def srt_settings(policy: SandboxPolicy, res: RunResources) -> Dict[str, Any]:
     """The SRT policy file of an enforceable ``policy`` (see ``enforcement``)."""
-    enforcement(policy, "codex")
+    _srt_enforcement(policy)
     repo = [res.cwd, *res.git_dirs]
     if not policy.workspace_read:  # a runtime path over the repository would grant it back
         for granted in (*res.system_reads, *res.runtime_reads, res.scratch):
@@ -294,7 +296,6 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
     """Everything one isolated run needs, torn down with ``stack``. Raises ``ValueError`` or
     ``OSError`` rather than launching with less than the whole of ``ctx.policy``."""
     policy = ctx.policy
-    enforcement(policy, "codex")
     executable = shutil.which(os.environ.get("BLAST_SRT") or "srt")
     if sys.platform != "darwin" or not executable:
         raise ValueError("isolated Codex Reviewer requires macOS and SRT (set BLAST_SRT)")
