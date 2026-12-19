@@ -160,6 +160,7 @@ def test_explicit_key_on_a_single_step_review_only_names_the_gate():
 
 
 def test_joint_tail_review_wraps_the_sequence_in_a_roleless_container():
+    # When compiled without a creator the container falls back to role=None (backward compat).
     c = compile_(LEGAL["joint_tail_review"])
     items = by_key(c)
     assert set(items) == {"srt", "runtime", "select", "srt/review"}
@@ -173,6 +174,21 @@ def test_joint_tail_review_wraps_the_sequence_in_a_roleless_container():
     gate = c.review_gates["srt"]
     assert sorted(gate["targets"]) == ["runtime", "select"]
     assert gate["reviewer"] == "srt/review"
+
+
+def test_multi_step_group_container_gets_creator_role_when_creator_is_given():
+    """With a creator supplied, the container inherits the creator's director role (new model)."""
+    creator = Item("plan@1", input_prompt="plan", role="planner", next="done", flow_id=None)
+    c = compile_(LEGAL["joint_tail_review"], creator=creator)
+    items = by_key(c)
+    assert items["srt"].role == "planner", "container must carry the creator's director role"
+    assert items["srt"].flow_id is not None, "container must have flow_id set"
+    # Container must NOT be in root_keys (harness closes it; no agent runs it)
+    assert "srt" not in c.root_keys
+    assert c.root_keys == ("runtime",)
+    # Children still reference the container as parent
+    assert items["runtime"].parent == "srt"
+    assert items["select"].parent == "srt"
 
 
 def test_group_title_is_independent_of_the_key_and_reviewer_prompt():

@@ -1,7 +1,7 @@
 """Derive handoffs from durable messages. No second mutable item state."""
 from collections import defaultdict
 
-from .items import directors_of, flow_gates, folded, is_director_item, stored_state
+from .items import directors_of, flow_gates, folded, is_container, is_director_item, stored_state
 
 
 def _root_of(items, key, directors):
@@ -9,7 +9,13 @@ def _root_of(items, key, directors):
     while key in items and key not in seen:
         seen.add(key)
         parent = items[key].get("parent")
-        if parent not in items or is_director_item(items[parent], directors):
+        if parent not in items:
+            break
+        parent_item = items[parent]
+        if is_director_item(parent_item, directors):
+            break  # parent is a real director turn — stay at the current key
+        if is_container(parent_item, items, directors):
+            key = parent  # parent is a flow container — it IS the thread root
             break
         key = parent
     return key

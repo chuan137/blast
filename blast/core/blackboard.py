@@ -111,6 +111,7 @@ from .items import (
     item_state,
     items_of,
     is_director_item,
+    is_container,
     report_origin,
     is_directed_task,
     stored_state,
@@ -2303,6 +2304,14 @@ class BlackboardMixin:
                                           f"{REPORT_SUMMARY_MAX_CHARS} chars: {e}. Move long content to a form field "
                                           f"(a <NAME> section of --form -)")
             directs = bool(traits.directs)
+            # A flow-synthesized group container (director role + flow_id + children) is closed
+            # by the harness, not by an agent run; treat it as a non-director for report purposes
+            # so it does not go through _check_director_report's "must carry items or close" gate.
+            if directs and item.flow_id:
+                _fld = folded(t)
+                _d_roles = directors_of(t, *(r for r, tr in roles.items() if tr.directs))
+                if is_container(item, _fld, _d_roles):
+                    directs = False
             if flow is not None and not directs:
                 raise ItemRejected(f"item {key!r} has role {item.role!r}: only a director may send a flow")
             compiled = None

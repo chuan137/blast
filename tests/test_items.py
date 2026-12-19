@@ -499,6 +499,58 @@ def test_a_container_keeps_its_returns_as_is_even_for_a_child_keyed_like_a_recor
     assert folded(b.task)["c"]["form_values"] == rets  # read from the stored patch
 
 
+# -- is_container: new container-identity predicate (branch-routing-and-waterfall §3.3A) --------
+
+def test_is_container_returns_true_for_director_role_item_with_flow_id_and_children():
+    from blast.core.items import is_container
+    items = {
+        "grp": {"key": "grp", "role": "planner", "flow_id": "f1", "parent": None},
+        "c1":  {"key": "c1",  "role": "explorer", "flow_id": "f1", "parent": "grp"},
+    }
+    assert is_container(items["grp"], items) is True
+
+
+def test_is_container_returns_false_for_role_none_item():
+    from blast.core.items import is_container
+    items = {
+        "grp": {"key": "grp", "role": None, "flow_id": "f1", "parent": None},
+        "c1":  {"key": "c1",  "role": "explorer", "flow_id": "f1", "parent": "grp"},
+    }
+    assert is_container(items["grp"], items) is False
+
+
+def test_is_container_returns_false_for_director_item_without_flow_id():
+    """Real director turns have no flow_id."""
+    from blast.core.items import is_container
+    items = {
+        "plan@1": {"key": "plan@1", "role": "planner", "flow_id": None, "parent": None},
+    }
+    assert is_container(items["plan@1"], items) is False
+
+
+def test_is_container_returns_false_for_director_item_without_children():
+    from blast.core.items import is_container
+    items = {
+        "grp": {"key": "grp", "role": "planner", "flow_id": "f1", "parent": None},
+    }
+    assert is_container(items["grp"], items) is False
+
+
+def test_ready_containers_finds_director_role_container_with_done_child():
+    """ready_containers must find a director-role flow container whose child has next:done."""
+    from blast.core.items import board as mk_board
+    b = Board()
+    # Simulate a director-role container with flow_id and a done child
+    b.entries.append({"action": "ITEM", "id": "r1", "key": "grp", "title": "Group",
+                      "role": "planner", "flow_id": "f1", "parent": None, "after": [], "next": "done"})
+    b.entries.append({"action": "ITEM", "id": "r2", "key": "c1", "title": "C1",
+                      "role": "explorer", "flow_id": "f1", "parent": "grp", "after": [], "next": "done"})
+    b.add("REPORT", item="c1", summary="Done.", next=["done"])
+    brd = mk_board(b.task, (), director_roles=("planner",))
+    containers = brd.ready_containers()
+    assert len(containers) == 1 and containers[0].key == "grp"
+
+
 def test_a_new_item_cannot_carry_a_record_field_in_its_form():
     from blast.core.items import bind_form
     for name in ("input_prompt", "summary", "refs"):

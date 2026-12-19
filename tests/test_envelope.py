@@ -316,6 +316,25 @@ def test_done_in_next_needs_the_creators_prefill(engine):
     assert check(engine, it("c", next="done"))  # the planner (no creator) may
 
 
+def test_validate_add_allows_director_role_container_with_children_in_the_batch(engine):
+    """A flow-synthesized container (director role + flow_id + children in batch) passes validate_add."""
+    # This is the new container model: planner-role with flow_id, children in same batch
+    task_dict = {"entries": []}
+    grp = Item("grp", input_prompt="Group", role="planner", next="done", flow_id="f1")
+    child = Item("c1", input_prompt="C1", role="explorer", parent="grp", next="done", flow_id="f1")
+    result = validate_add(task_dict, [grp, child], roles=ROLES)
+    keys = [i.key for i in result]
+    assert "grp" in keys and "c1" in keys
+
+
+def test_validate_add_rejects_director_role_item_without_flow_id():
+    """A director-role item without flow_id (not a container) is rejected by non-handler validate_add."""
+    task_dict = {"entries": []}
+    plain_director = Item("plan-step", input_prompt="Plan", role="planner", next="done")
+    with pytest.raises(ItemRejected, match="only the task handler"):
+        validate_add(task_dict, [plain_director], roles=ROLES)
+
+
 # -- report: form, next, activation ------------------------------------------------------------
 
 def review_task(engine):

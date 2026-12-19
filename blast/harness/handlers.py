@@ -35,7 +35,7 @@ from ..core.transfer import thread_root
 from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
                           consecutive_auto_wakes, dead_ends, routes_done, folded, idle, board, is_directed_task, observed_cursor,
                           halts, is_halted, items_of, flow_gates, flow_members, over_budget, route_targets, stored_state, unrouted, waited_on,
-                          why_idle, unobserved_guides, is_director_item, DIRECTOR_ROLES, is_sub_item, report_origin)
+                          why_idle, unobserved_guides, is_container, is_director_item, DIRECTOR_ROLES, is_sub_item, report_origin)
 from .flowspec import FLOWS, Flow, next_items
 
 RESOLVED, ABANDONED, BUDGET_LIMITED = "RESOLVED", "ABANDONED", "BUDGET_LIMITED"
@@ -308,7 +308,11 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
                 or is_sub_item(items, k)):
             continue
         parent = items.get(it.get("parent")) if it.get("parent") else None
-        if it.get("parent") and (parent is None or parent.get("role") or stored_state(parent) != OPEN):
+        if it.get("parent") and (
+            parent is None
+            or stored_state(parent) != OPEN
+            or (parent.get("role") and not is_container(parent, items, director_roles))
+        ):
             continue  # a yield's child (its parent resumes) or a step of a closed thread
         st = stored_state(it)
         rid = it.get("block") if st == BLOCKED_STATE else report_origin(entries, it.get("result")) if st == DONE else None

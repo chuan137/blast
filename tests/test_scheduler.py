@@ -1371,6 +1371,40 @@ def test_a_container_whose_branch_is_complete_is_closed_by_the_harness_with_the_
     assert item_state(state, "spare") == "dropped"                          # the staged leftover goes with the container
 
 
+def test_a_director_role_container_is_closed_by_the_harness_with_the_returned_forms(home):
+    """Container with a director role (new model: role=planner, flow_id set) is closed by _close_containers."""
+    eng = _eng(home, "alpha")
+    eng.declare_task(None, title="Group", auto=True)
+    # Add container with director role and flow_id (new model)
+    eng.add_items("t1", [
+        Item("grp", "A group", "planner", next="done", flow_id="f1"),
+        Item("c1", "C1", EXPLORER, parent="grp", next="done", form=ANSWER, flow_id="f1"),
+        Item("c2", "C2", EXPLORER, parent="grp", next="done", form=ANSWER, flow_id="f1"),
+    ], roles=ROLES, author="human", from_handler=True)
+
+    def work(home, project, assignment, spec):
+        BlastEngine(str(home), project=project).report_item(
+            "t1", assignment.item, "ok.", roles=ROLES, author=spec.author, form={"answer": f"from {assignment.item}"})
+
+    runner = FakeRunner(before_run=work)
+    runner.release.set()
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
+    try:
+        assert _scan_wait(d, lambda: item_state(eng.get_blackboard_state("t1"), "grp") == "done")
+    finally:
+        d.stop()
+    state = eng.get_blackboard_state("t1")
+    assert sorted(c[4].item for c in runner.calls) == ["c1", "c2"]          # no agent ran the container
+    grp = _fold(eng, "t1", "grp")
+    ok = {"title": "ok.", "points": []}
+    assert grp["form_values"] == {"c1": {"summary": ok, "refs": [], "form": {"answer": "from c1"}},
+                                  "c2": {"summary": ok, "refs": [], "form": {"answer": "from c2"}}}
+    assert grp["next_chosen"] == ["done"]
+    [rep] = [e for e in _actions(eng, "t1", "REPORT") if e["item"] == "grp"]
+    assert rep["author"] == "blast" and rep["returns"] == grp["form_values"]
+    assert rep["summary"] == ok                                             # the terminal child's takeaway
+
+
 def test_a_parent_resumes_once_with_the_forms_of_parallel_children_and_it_costs_no_attempt(home):
     eng = _eng(home, "alpha")
     eng.declare_task(None, title="Yield", auto=True)

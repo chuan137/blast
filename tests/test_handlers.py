@@ -631,6 +631,23 @@ def test_t176_select_stop_in_an_empty_container_wakes_the_planner_with_the_threa
     assert project(b.task, items)["planner"]["scopes"] == ["srt"]
 
 
+def test_director_role_container_is_the_thread_scope_root_for_stops():
+    """thread_root() stops at (and includes) a director-role container, not just role=None containers."""
+    from blast.core.items import folded
+    from blast.core.transfer import thread_root
+    b = _ran(auto().item("planner", role="planner"))
+    # Director-role container: role="planner", flow_id="f1"
+    b.entries.append({"id": "r-grp", "kind": "msg", "action": "ITEM",
+                      "key": "grp", "title": "Group", "role": "planner", "flow_id": "f1",
+                      "parent": None, "after": [], "next": "done"})
+    b.entries.append({"id": "r-sel", "kind": "msg", "action": "ITEM",
+                      "key": "sel", "title": "sel", "role": "implementer", "flow_id": "f1",
+                      "parent": "grp", "after": [], "next": None})
+    items = folded(b.task)
+    # thread_root of a child inside a director-role container is the container itself
+    assert thread_root(b.task, "sel", items) == "grp"
+
+
 def test_each_stopped_thread_root_gets_its_own_scope():
     b = _ran(auto().item("planner", role="planner"))
     b.item("srt", role=None).item("select", role="implementer", parent="srt")
@@ -658,3 +675,21 @@ def test_a_human_review_inside_the_container_stays_out_of_the_wake_but_the_stop_
     assert isinstance(res, Wake) and res.why["kind"] == "route_stop"
     assert res.why["stops"] == [{"key": "select", "kind": "stopped"}]
     assert "gate" not in [x["key"] for x in res.why["blocked"]]
+
+
+def test_a_stop_inside_a_director_role_container_wakes_the_planner():
+    """Children of a director-role flow container (new model) are unrouted stops, same as role=None."""
+    b = _ran(auto().item("planner", role="planner"))
+    # Director-role container: role="planner", flow_id="f1"
+    b.entries.append({"id": "r-grp", "kind": "msg", "action": "ITEM",
+                      "key": "grp", "title": "Group", "role": "planner", "flow_id": "f1",
+                      "parent": None, "after": [], "next": "done"})
+    b.entries.append({"id": "r-sel", "kind": "msg", "action": "ITEM",
+                      "key": "sel", "title": "sel", "role": "implementer", "flow_id": "f1",
+                      "parent": "grp", "after": [], "next": None})
+    b.report("sel")  # stopped with no next_chosen
+    stop_id = b.entries[-1]["id"]
+    res = fire(b)
+    assert isinstance(res, Wake) and res.why["kind"] == "route_stop"
+    assert res.why["basis_id"] == stop_id
+    assert any(s["key"] == "sel" for s in res.why["stops"])
