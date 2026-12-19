@@ -200,9 +200,20 @@ def test_an_unanswered_challenge_stops_routes_done_from_parking():
 
 
 def test_an_open_director_is_not_woken():
+    # t195 realignment: under the new model a director turn that dispatched a child IS a
+    # container.  A blocked child is a route stop → the planner is woken to handle it.
+    # The old assertion ("planner is open" → Wait) assumed the old non-container turn model;
+    # a director turn with no dispatched children (no container) still stays in queue → Wait.
     b = auto().item("planner", role="planner").item("c", parent="planner").blocked("c", "no")
     res = fire(b)
-    assert isinstance(res, Wait) and "planner is open" in res.reason
+    # planner dispatched c, c is blocked → task is idle-stuck → Wake (not Wait)
+    assert isinstance(res, Wake) and "c" in str(res.why.get("blocked") or [])
+
+    # A standalone open director turn (no dispatched children) is still NOT wakeable
+    # because it is in director_queue (open, children settled, deps done).
+    b2 = auto().item("planner", role="planner")
+    res2 = fire(b2)
+    assert isinstance(res2, Wait) and "planner is open" in res2.reason
 
 
 def test_the_wake_cap_waits_and_a_persons_message_resets_it():
@@ -693,3 +704,46 @@ def test_a_stop_inside_a_director_role_container_wakes_the_planner():
     assert isinstance(res, Wake) and res.why["kind"] == "route_stop"
     assert res.why["basis_id"] == stop_id
     assert any(s["key"] == "sel" for s in res.why["stops"])
+
+
+# -- t195: director turn as container: stays DONE after dispatching, not harness-closed ------
+
+def test_director_turn_container_stays_done_after_children_done():
+    """When all children of a director turn container are done, the container stays DONE
+    (its own REPORT/Deliverable preserved), not harness-closed, and not in ready_containers.
+    The on_idle mechanism creates a NEW wake turn for the planner."""
+    from blast.core.items import board as mk_board, folded, stored_state
+    b = auto()
+    # planner@2 item
+    b.entries.append({"id": "r-plan2", "kind": "msg", "action": "ITEM",
+                      "key": "planner@2", "title": "dispatch", "role": "planner",
+                      "parent": None, "after": [], "next": None, "flow_id": None})
+    # Planner runs and reports (dispatching turn)
+    n = sum(1 for e in b.entries if e["kind"] == "event") + 1
+    sid = f"t1#{n}"
+    b.entries.append({"id": sid, "kind": "event", "action": "AGENT_STARTED",
+                      "item": "planner@2", "work": {}})
+    b.entries.append({"id": f"t1#{n+1}", "kind": "event", "action": AGENT_FINISHED,
+                      "started": sid, "outcome": "ok", "cost_usd": 0.0})
+    b.entries.append({"id": "r-plan2-report", "kind": "msg", "action": "REPORT",
+                      "item": "planner@2", "summary": {"title": "dispatching", "points": []}})
+    # Child added under planner@2 (planner@2 stays DONE - not reopened)
+    b.entries.append({"id": "r-impl", "kind": "msg", "action": "ITEM",
+                      "key": "impl", "title": "impl", "role": "explorer",
+                      "parent": "planner@2", "after": [], "next": "done", "flow_id": None})
+    # Child is done with next_chosen=["done"]
+    b.entries.append({"id": "r-impl-done", "kind": "msg", "action": "REPORT",
+                      "item": "impl", "summary": {"title": "impl done", "points": []},
+                      "next": ["done"]})
+    task = b.task
+    items = folded(task)
+    # planner@2 must stay DONE (has its own REPORT - Deliverable preserved)
+    assert stored_state(items["planner@2"]) == "done", \
+        f"planner@2 must stay DONE but got stored_state={stored_state(items['planner@2'])!r}"
+    brd = mk_board(task, (), director_roles=("planner", "chair"))
+    # _close_containers must NOT find planner@2 (it's a director item, excluded from ready_containers)
+    assert not any(it.key == "planner@2" for it in brd.ready_containers()), \
+        "planner@2 must not appear in ready_containers (no harness close for director turns)"
+    # on_idle can create a new wake turn (planner@2 is DONE, not in director_queue)
+    assert brd.can_wake("planner"), \
+        "can_wake must be True when planner@2 is DONE and all workers done"

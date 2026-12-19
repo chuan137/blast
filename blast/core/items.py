@@ -246,13 +246,15 @@ def is_director_item(item: Any, director_roles: Iterable[str]) -> bool:
 
 def is_container(item: Any, items: Mapping[str, Any],
                  director_roles: Iterable[str] = DIRECTOR_ROLES) -> bool:
-    """A flow-synthesized group container: a director-role item with a ``flow_id`` that
-    has at least one child (``parent == item.key``).  This is the new container identity
-    predicate that replaces the old ``role is None`` check throughout the engine."""
+    """A dispatching director-role item (a turn that dispatched children, or a flow-synthesized
+    group card) that has at least one child (``parent == item.key``).  The new container identity
+    predicate: director role + has children; the old ``flow_id``-on-self requirement is dropped
+    because ``planner@n`` dispatching turns have ``flow_id=None`` (not in STATE_FIELDS).
+    Legacy flow_id-bearing inner review-group cards (multi-direction) still qualify: they have a
+    director role and children, so they pass naturally."""
     key = _get(item, "key")
     return bool(
         key
-        and _get(item, "flow_id")
         and _get(item, "role") in tuple(director_roles)
         and any(_get(c, "parent") == key for c in items.values())
     )
@@ -781,6 +783,10 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
             return {}
         out: Dict[str, Dict[str, Any]] = {key: next_state(None, rec, director_roles=director_roles)}
         root = items.get(rec.get("parent")) if isinstance(rec.get("parent"), str) else None
+        # Reopen a DONE role-less container when a new (non-staged) child is added.
+        # Director-turn containers (is_director_item: role in directors, no parent, no flow_id)
+        # do NOT reopen: they stay DONE (have their own REPORT/Deliverable), and children can be
+        # added under them via the root/is_container exemption in validate_add.
         if root is not None and not root.get("role") and stored_state(root) == DONE and not rec.get("staged"):
             out[root["key"]] = {"result": None, "state": OPEN}
         return out
@@ -1317,9 +1323,18 @@ def dead_ends(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> List
 def routes_done(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> bool:
     """Explicit done parks a route. A compiled flow's implicit done returns to its director first."""
     every = folded(task)
+    d_roles = tuple(director_roles)
     items = {k: it for k, it in every.items()
-             if not is_director_item(it, director_roles) and not is_sub_item(every, k, director_roles)}
-    ends = [it for it in items.values() if not it.get("parent") and stored_state(it) == DONE
+             if not is_director_item(it, d_roles) and not is_sub_item(every, k, d_roles)}
+    # (t195) Under the new model, flow items dispatched by a planner turn have parent=planner@n.
+    # Treat them as "top-level" for routes_done: a child of a director item is at the main level.
+    def is_top_level(it: Mapping[str, Any]) -> bool:
+        p = it.get("parent")
+        if not p:
+            return True
+        parent = every.get(p) if p else None
+        return parent is not None and is_director_item(parent, d_roles)
+    ends = [it for it in items.values() if is_top_level(it) and stored_state(it) == DONE
             and DONE in _as_keys(it.get("next_chosen"))]
     if not ends:
         return False
@@ -1331,9 +1346,9 @@ def routes_done(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> bo
         for it in ends:
             if it.get("flow_id"):
                 role = task.get("director") or (every.get(it.get("by")) or {}).get("role")
-                if role in director_roles and positions.get(it.get("result"), -1) > observed_cursor(entries, role):
+                if role in d_roles and positions.get(it.get("result"), -1) > observed_cursor(entries, role):
                     return False
-    return not dead_ends(task, director_roles=director_roles) and all(
+    return not dead_ends(task, director_roles=d_roles) and all(
         stored_state(it) in (DONE, DROPPED, STAGED) for it in items.values()
     )
 
@@ -1502,6 +1517,10 @@ class _Board:
             Item.from_record(it) for k, it in self.items.items()
             if self.state(k) == "ready"
             and (is_container(it, self.items, self.director_roles) or not it.get("role"))
+            # (t195) Director items (is_director_item: role in directors, no parent, no flow_id)
+            # are the actual planner turns; _close_containers must NOT auto-close them.
+            # They are OPEN containers handled by the director run/wake mechanism, not by the harness.
+            and k not in self.directors
             and k not in self.gated
             and (k in self.released or any(stored_state(c) == DONE and DONE in _as_keys(c.get("next_chosen"))
                                            for c in self.items.values() if c.get("parent") == k))
@@ -1752,7 +1771,18 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
         new[it.key] = it
 
     ids, every = {r.get("id") for r in entries}, {**board_items, **new}
-    may_done = yielding or creator is None or DONE in next_targets(creator.next)
+    # (Y) The creator turn itself is the root parent for dispatched children; include it so that
+    # parent-exists checks resolve even when the task board is empty (compile-only tests).
+    if creator is not None and creator.key not in every:
+        every[creator.key] = creator
+    # When creator is the root parent (a container dispatching children), all items in the
+    # batch may say next=done: the container lifecycle allows it.  Detect by checking whether
+    # any item has parent==creator.key (i.e. creator IS the container).
+    creator_is_root = creator is not None and any(
+        getattr(it, "parent", it.get("parent") if isinstance(it, dict) else None) == creator.key
+        for it in list(new.values())
+    )
+    may_done = yielding or creator is None or DONE in next_targets(creator.next) or creator_is_root
 
     def check_sibling(it: Item, ref: str, verb: str, unknown_msg: str, kind: str) -> None:
         if ref in dropped:

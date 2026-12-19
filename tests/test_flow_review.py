@@ -654,7 +654,12 @@ def test_a_stop_choice_drops_the_whole_unchosen_subtree_and_stops_for_the_planne
     assert engine.wake_director(tid, "planner", wake.why) is None
     st = engine.get_blackboard_state(tid)
     assert on_route_stop(st) is None
-    assert sum(i.role == "planner" for i in items_of(st["entries"]).values()) == 2  # the first turn and one wake
+    # t195 realignment: multi-step review group "G" now has role=planner (creator role).
+    # Count only top-level director turns (is_director_item: no parent, no flow_id).
+    from blast.core.items import is_director_item
+    planner_turns = [i for i in items_of(st["entries"]).values()
+                     if is_director_item(i, ("planner",))]
+    assert len(planner_turns) == 2  # the first turn and one wake (G has flow_id, excluded)
 
 
 def test_a_proceed_choice_keeps_the_subtree(engine):

@@ -2319,10 +2319,14 @@ class BlackboardMixin:
             if flow is not None:
                 taken = items_of(t["entries"])
                 flow_id = f"f{1 + sum(r.get('action') == 'FLOW' for r in t['entries'])}"
+                # (Y) Always pass creator for director turns (directs=True) so that compiled
+                # children get parent=creator.key.  The old guard (item.next is not None)
+                # was for the "must prefill done" restriction, which is lifted under the new
+                # container model: a director turn dispatching children is always a container.
                 compiled = flow_ir.compile_flow(
                     flow, roles=roles, task=t, limits=limits, approve=t.get("approve") or "none",
                     templates=resolved_templates, form_defaults=defaults, flow_id=flow_id,
-                    creator=item if item.next is not None else None)
+                    creator=item if directs else None)
                 clash = [it.key for it in compiled.items if it.key in taken]
                 if clash:
                     raise ItemRejected(f"flow item(s) {', '.join(clash)} are already on the board")
@@ -3013,9 +3017,16 @@ class BlackboardMixin:
             raise ItemRejected(f"item {key!r} is final: its report must close the task")
         if closing and (batch or retry):
             raise ItemRejected("a report that closes the task may not add or retry items")
+        # Flow-synthesized group containers (inner review groups) carry the creator's director
+        # role (flow_id set + children in batch); they are compiled by flow_ir and allowed.
+        flow_container_keys_in_batch = {
+            it.key for it in batch
+            if it.flow_id and (roles.get(it.role) or RoleTraits()).directs
+            and any(c.parent == it.key for c in batch)
+        }
         for it in batch:
             traits = roles.get(it.role)
-            if traits is not None and traits.directs:
+            if traits is not None and traits.directs and it.key not in flow_container_keys_in_batch:
                 raise ItemRejected(f"item {it.key!r}: a director may not emit an item with director role "
                                    f"{it.role!r}; the task handler adds the next director when the task is idle")
         status = items_board(t, director_roles=directors_of(t, item.role))

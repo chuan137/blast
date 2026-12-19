@@ -77,7 +77,8 @@ def run_tester(e, repo, exit_code, form, write_test=True):
 def test_implementer_waits_for_its_tester_and_starts_after_it_passes(engine, repo):
     plan(engine)
     helper = items_of(t(engine)["entries"])["red"]
-    assert (helper.role, helper.parent) == ("tester", None)
+    # t195 realignment: items dispatched by a planner flow now have parent=planner_key
+    assert (helper.role, helper.parent) == ("tester", "plan")
     assert item_state(t(engine), "impl") == "staged" and fit(engine, "impl")["turns"] == 0
     assert ready_keys(engine) == ["red"]
     assert [a for a in item_work(helper, t(engine))["after"]] == []

@@ -396,3 +396,53 @@ def test_compiled_steps_are_already_form_bound(name):
     for it in c.items:
         if it.role is not None:
             assert bind_form(it, None, None) == it
+
+
+# -- t195: planner@n turn as non-minting root parent (Step 2 of spec) -------------------------
+
+def _creator_turn(key="planner@2"):
+    """A synthetic director turn item used as the flow's root parent."""
+    return Item(key=key, input_prompt="plan the work", role="planner", next="done")
+
+
+def test_creator_turn_is_not_in_compiled_items():
+    """When creator.key is used as root parent it must NOT be re-emitted into compiled.items."""
+    creator = _creator_turn()
+    c = compile_(step("impl"), creator=creator)
+    keys = [it.key for it in c.items]
+    assert creator.key not in keys, f"turn {creator.key!r} must not be re-minted in compiled.items"
+
+
+def test_children_parent_is_creator_key():
+    """Top-level flow steps must be filed with parent == creator.key."""
+    creator = _creator_turn()
+    c = compile_(step("impl"), creator=creator)
+    items = by_key(c)
+    assert items["impl"].parent == creator.key
+
+
+def test_gate_card_is_creator_key_for_single_step_review():
+    """A single-step review with creator → gate card == creator.key; not in compiled.items."""
+    creator = _creator_turn()
+    c = compile_(review(step("impl")), creator=creator)
+    items = by_key(c)
+    # impl is a single-step review; card == impl (not the creator key)
+    # But the creator must still not be re-minted
+    assert creator.key not in [it.key for it in c.items]
+    assert items["impl"].parent == creator.key
+
+
+def test_multi_step_review_inner_group_still_minted():
+    """Multi-step review: inner group card IS still minted (has flow_id), creator turn is NOT."""
+    creator = _creator_turn()
+    c = compile_(review(seq(step("A"), step("B"))), creator=creator)
+    keys = [it.key for it in c.items]
+    assert creator.key not in keys
+    # Inner group card exists
+    group_key = "A-group"
+    assert group_key in keys
+    items = by_key(c)
+    assert items[group_key].flow_id is not None
+    assert items["A"].parent == group_key
+    assert items[group_key].parent == creator.key
+

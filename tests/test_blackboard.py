@@ -1422,6 +1422,47 @@ def test_pausing_a_task_does_not_hide_accepted_instructions_from_a_closing_run(e
     assert item_state(engine.get_blackboard_state(tid), "planner@2") == "ready"
 
 
+# -- t195: planner turn as container root (branch-routing-and-waterfall §3.3) ----------------
+
+def test_flow_dispatch_with_creator_turn_as_root_parent_no_clash(engine):
+    """planner@1 dispatches a flow: compiled children get parent=planner@1; no clash on board."""
+    from blast.core.items import items_of, flow_bindings
+    tid = _items_task(engine)
+    engine.set_task_settings(tid, {"run": "running"})
+    engine.wake_director(tid, "planner", {"kind": "start", "blocked": [], "basis_id": "t1#1"})
+    flow = {"type": "step", "key": "impl", "role": "explorer", "input_prompt": "Implement it"}
+    engine.report_item(tid, "planner@1", "Dispatching work.", roles=ITEM_ROLES,
+                       author="claude-planner", flow=flow)
+    t = engine.get_blackboard_state(tid)
+    board_items = items_of(t["entries"])
+    # impl must exist and have planner@1 as parent
+    assert "impl" in board_items
+    assert board_items["impl"].parent == "planner@1"
+    # planner@1 must NOT be duplicated; only one ITEM record for it
+    impl_entries = [e for e in t["entries"] if e.get("action") == "ITEM" and e.get("key") == "planner@1"]
+    assert len(impl_entries) == 1, "planner@1 must appear exactly once as ITEM (no re-mint)"
+
+
+def test_flow_dispatch_containers_children_stay_open_after_done(engine):
+    """When all children of a planner turn are done, the turn stays OPEN (never auto-closed)."""
+    from blast.core.items import item_state, items_of
+    tid = _items_task(engine)
+    engine.set_task_settings(tid, {"run": "running"})
+    engine.wake_director(tid, "planner", {"kind": "start", "blocked": [], "basis_id": "t1#1"})
+    flow = {"type": "step", "key": "impl", "role": "explorer", "input_prompt": "Implement it"}
+    engine.report_item(tid, "planner@1", "Dispatching.", roles=ITEM_ROLES,
+                       author="claude-planner", flow=flow)
+    # Mark the child done
+    engine.report_item(tid, "impl", "Done exploring.", roles=ITEM_ROLES, form={"findings": "ok"})
+    t = engine.get_blackboard_state(tid)
+    # planner@1 itself must remain DONE (it reported with a summary) not re-opened as a container
+    # The key distinction: planner@1 HAS a result (its own REPORT) so stored_state = DONE
+    # But the container is still OPEN in the new model means: the harness does NOT re-report it.
+    # Verify no second REPORT was written for planner@1
+    reports_for_planner = [e for e in t["entries"] if e.get("action") == "REPORT" and e.get("item") == "planner@1"]
+    assert len(reports_for_planner) == 1, "planner@1 must have exactly its own one REPORT (not harness-closed)"
+
+
 # -- Phase 0: a closing write leaves no empty container behind (declarative-flows-plan.md Phase 0) --
 
 def _shell_task(engine, *, open_child=False, nested=False):

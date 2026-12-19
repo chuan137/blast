@@ -212,3 +212,39 @@ def test_stops_in_nested_containers_of_one_thread_share_one_root_scope():
     res = fire(b)
     assert isinstance(res, Wake) and res.why["kind"] == "route_stop"
     assert res.why["scope"] == "srt" and "scopes" not in res.why
+
+
+# -- t195: _root_of with director turn as container ----------------------------------------
+
+def test_root_of_steps_under_director_turn_container():
+    """Steps under a director turn (now a container since it has children) have that turn as root."""
+    from blast.core.items import folded
+    from blast.core.transfer import thread_root
+
+    # Build a task where planner@2 is the dispatching turn and impl/review are its children
+    from tests.test_handlers import Board  # noqa: PLC0415
+    b = Board(auto=True)
+    b.add("ITEM", key="planner@2", role="planner", parent=None, after=[], title="plan")
+    b.add("ITEM", key="impl", role="explorer", parent="planner@2", after=[], title="impl")
+    b.add("REPORT", item="planner@2", summary={"title": "dispatching", "points": []})
+    task = b.task
+
+    # impl's thread root must be planner@2 (the director turn container)
+    assert thread_root(task, "impl") == "planner@2"
+
+
+def test_root_of_step_under_director_turn_no_children_stops_at_child():
+    """A step whose parent is a director turn WITHOUT any children: root stays at the child."""
+    from blast.core.items import folded
+    from blast.core.transfer import thread_root
+
+    from tests.test_handlers import Board  # noqa: PLC0415
+    b = Board(auto=True)
+    b.add("ITEM", key="planner@1", role="planner", parent=None, after=[], title="plan")
+    # planner@1 has NO children; some step is added with no parent
+    b.add("ITEM", key="impl", role="explorer", parent=None, after=[], title="impl")
+    b.add("REPORT", item="planner@1", summary={"title": "done", "points": []})
+    task = b.task
+
+    # impl has no parent → root is impl itself
+    assert thread_root(task, "impl") == "impl"

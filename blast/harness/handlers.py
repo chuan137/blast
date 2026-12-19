@@ -310,7 +310,8 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
         parent = items.get(it.get("parent")) if it.get("parent") else None
         if it.get("parent") and (
             parent is None
-            or stored_state(parent) != OPEN
+            or (stored_state(parent) not in (OPEN, DONE) if is_director_item(parent, director_roles)
+                else stored_state(parent) != OPEN)
             or (parent.get("role") and not is_container(parent, items, director_roles))
         ):
             continue  # a yield's child (its parent resumes) or a step of a closed thread

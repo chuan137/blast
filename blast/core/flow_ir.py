@@ -103,14 +103,30 @@ class _Compiler:
     def run(self, spec, roles, task, limits, templates, form_defaults, creator=None) -> CompiledFlow:
         self.roles = roles
         self.creator_role = creator.role if creator is not None else None
-        frag = self.node(spec, None, False)
+        # (Y) When a creator is given, its key is the non-minting root parent:
+        # top-level items get parent=creator.key; the creator itself is NOT added to self.d.
+        entry = creator.key if creator is not None else None
+        frag = self.node(spec, entry, False)
         self.activate(frag.heads)
+        # Register wiring for the entry node (creator turn as container):
+        # inner heads enter through it, so the activate / bindings["enter"] bookkeeping
+        # mirrors what review() does for a multi-step inner group card.
+        if entry is not None:
+            self.inner[entry] = list(frag.heads)
+            for h in frag.heads:
+                self.bindings.setdefault(h, {}).setdefault("enter", entry)
         for gate_key, gate in self.gates.items():
             if gate_key in self.d and gate_key != gate["card"]:
                 raise _reject(f"review gate key {gate_key!r} collides with an item key")
         if creator is not None and DONE not in next_targets(creator.next):
             for gate_key, gate in self.gates.items():
-                parent = self.d[gate["card"]]["parent"]
+                card = gate["card"]
+                # Guard: the card may be the entry (creator turn), not in self.d.
+                # Treat entry itself as a container (equiv. to card_key in self.inner).
+                if card == entry or card not in self.d:
+                    parent = entry  # entry is the container; allowed to exit with done
+                else:
+                    parent = self.d[card]["parent"]
                 # A gate inside a multi-step group container (card_key in self.inner) is allowed
                 # to exit with done; otherwise the creator must have prefilled next with done.
                 if DONE in gate["exits"] and not (parent is not None and parent in self.inner):

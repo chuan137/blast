@@ -12,11 +12,14 @@ def _root_of(items, key, directors):
         if parent not in items:
             break
         parent_item = items[parent]
-        if is_director_item(parent_item, directors):
-            break  # parent is a real director turn — stay at the current key
+        # (t195) Check container FIRST: a director turn with children IS the thread root.
+        # is_container is now director-role + has-children (no flow_id requirement), so a
+        # planner@n that dispatched children qualifies and we jump up to it.
         if is_container(parent_item, items, directors):
-            key = parent  # parent is a flow container — it IS the thread root
+            key = parent  # parent is a container — it IS the thread root
             break
+        if is_director_item(parent_item, directors):
+            break  # parent is a director turn with no children — stay at current key
         key = parent
     return key
 
