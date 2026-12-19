@@ -5,7 +5,7 @@
   ``resolve`` takes no runtime.
 - C2: ``blast.core.sandbox.resolve`` is ``blast.policy.resolve``; ``fleet.py`` no longer defines
   ``Profile`` or ``load_profile``, and it imports from ``blast.policy``.
-- C3: ``effective()`` snapshots for the built-in roles still equal the p2a hand-written baseline, for
+- C3: ``run_policy()`` snapshots for the built-in roles still equal the p2a hand-written baseline, for
   the Claude and Codex runtimes. The baseline helper is reused from ``test_sandbox_policy``.
 - C4: a role.yaml that declares ``tools`` or ``allowed`` loads with one deprecation warning that names
   the role and the key. The Claude ``--tools``/``--allowed-tools`` lists stay as they are today.
@@ -26,7 +26,7 @@ import pytest
 
 import blast
 from blast.core.fleet import builtin_coding_fleet
-from blast.core.sandbox import effective
+from policy_helpers import run_policy
 
 # Reused p2a baseline and set normaliser: the hand-written table of runtime-free fields per role and mode.
 from test_sandbox_policy import BASELINE, _norm
@@ -92,10 +92,10 @@ def test_policy_resolve_takes_no_runtime_argument():
 
 # -- C2: one implementation ------------------------------------------------------------------------
 
-def test_sandbox_resolve_is_the_policy_resolve():
-    sandbox = importlib.import_module("blast.core.sandbox")
+def test_sandbox_module_is_gone_and_policy_resolve_is_the_one():
+    assert not (BLAST_DIR / "core" / "sandbox.py").exists(), "blast/core/sandbox.py must be removed (P6a)"
     policy = _policy_module()
-    assert sandbox.resolve is policy.resolve, "blast.core.sandbox.resolve must be blast.policy.resolve"
+    assert callable(policy.resolve)
 
 
 def test_fleet_no_longer_defines_profile_or_load_profile():
@@ -118,9 +118,9 @@ def test_fleet_takes_profiles_from_blast_policy():
     assert imported & {"Profile", "load_profile"}, "blast/core/fleet.py must import Profile or load_profile from blast.policy"
 
 
-# -- C3: effective() snapshots equal the p2a baseline, for Claude and Codex ------------------------
+# -- C3: run_policy() snapshots equal the p2a baseline, for Claude and Codex ------------------------
 
-# Codex without a general shell drops the planner's git board verbs in effective() today. The baseline
+# Codex without a general shell drops the planner's git board verbs in run_policy() today. The baseline
 # is runtime-free, so this one runtime difference is written out here, not hidden.
 CODEX_PLANNER_DROPS = {"board_ops": BASELINE[("planner", "normal")]["board_ops"] - {"commit", "merge"}}
 CASES = [(runtime, role, mode) for runtime in ("claude", "codex") for role, mode in BASELINE]
@@ -131,6 +131,6 @@ def test_effective_snapshot_matches_the_p2a_baseline(runtime, role, mode):
     want = dict(BASELINE[(role, mode)])
     if runtime == "codex" and (role, mode) == ("planner", "normal"):
         want.update(CODEX_PLANNER_DROPS)
-    policy = effective(builtin_coding_fleet().roles[role], mode, runtime=runtime)
+    policy = run_policy(builtin_coding_fleet().roles[role], mode, runtime=runtime)
     for field, value in want.items():
         assert _norm(getattr(policy, field)) == _norm(value), f"{runtime}/{role}/{mode}: {field}"

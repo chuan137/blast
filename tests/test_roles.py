@@ -13,9 +13,6 @@ import pytest
 from blast.agents import EXPLORER, IMPLEMENTER, PLANNER
 from blast.agents import runner as agent_runner
 from blast.agents.roles import (
-    EXPLORER_ALLOWED,
-    IMPLEMENTER_ALLOWED,
-    PLANNER_ALLOWED,
     plan_rules,
     planner_prompt,
 )
@@ -28,6 +25,11 @@ from blast.harness.hooks import hook_stop
 from blast.harness.scheduler import Scheduler
 from blast.agents.runtimes import ISOLATION
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec, role_spec
+from policy_helpers import preset_lists
+
+PLANNER_ALLOWED = preset_lists("director")[1]  # the Claude allow-list each built-in preset gives
+EXPLORER_ALLOWED = preset_lists("read-only")[1]
+IMPLEMENTER_ALLOWED = preset_lists("workspace-write")[1]
 
 planner_spec = partial(role_spec, PLANNER)
 explorer_spec = partial(role_spec, EXPLORER)

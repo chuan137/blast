@@ -9,11 +9,11 @@ from blast.agents import REVIEWER
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CLAUDE
 from blast.core.fleet import builtin_coding_fleet
-from blast.core.sandbox import effective
+from policy_helpers import run_policy
 
 
 def _build(cwd: Path):
-    policy = effective(builtin_coding_fleet().roles[REVIEWER], "normal", runtime="claude")
+    policy = run_policy(builtin_coding_fleet().roles[REVIEWER], "normal", runtime="claude")
     assert policy.tool_surface == "mcp"
     ctx = RunContext(home=cwd, project="p", task="t1", role=REVIEWER, author="a", cwd=str(cwd),
                      work={"kind": "item", "item": "r", "title": "R"}, session_id="s-1", resume=False,

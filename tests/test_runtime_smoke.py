@@ -51,7 +51,7 @@ version = subprocess.run({argv!r}, capture_output=True, text=True, timeout=20,
 assert version.returncode == 0 and version.stdout.strip(), version.stderr[:500]
 sys.path.insert(0, os.environ["BLAST_PYLIB"])
 from blast.agents.tools_mcp import dispatch
-from blast.core.sandbox import TOOL_BOARD_OPS
+from blast.policy import TOOL_BOARD_OPS
 grant = dict(board_ops=TOOL_BOARD_OPS, workspace_read=True)
 def call(args):
     return dispatch(Path({str(review.repo)!r}), grant, "tools/call",

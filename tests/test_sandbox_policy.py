@@ -18,32 +18,31 @@ from blast.core.fleet import FleetError, builtin_coding_fleet, clear_cache, load
 from blast.core.home_policy import ISOLATED, TRUSTED, HomePolicy
 from blast.core.items import Item
 from blast.core.projects import init_project
-from blast.core import sandbox as sandbox_module
-from blast.core.sandbox import BOARD_READ, TOOL_BOARD_OPS, SandboxPolicy, effective, resolve_isolation
-from blast.policy import resolve
+from blast.policy import BOARD_READ, GATEWAY_BOARD_OPS, TOOL_BOARD_OPS, PermissionSnapshot, resolve, resolve_isolation
+from policy_helpers import run_policy
 
 REVIEWER = builtin_coding_fleet().roles["reviewer"]
-ISOLATED_REVIEWER = effective(REVIEWER, runtime="codex", isolated=True)
+ISOLATED_REVIEWER = run_policy(REVIEWER, runtime="codex", isolated=True)
 
 
 @pytest.mark.parametrize("role", list(builtin_coding_fleet().roles))
 def test_policy_matrix(role):
     definition = builtin_coding_fleet().roles[role]
-    p = SandboxPolicy.for_role(definition)
+    p = run_policy(definition)
     writer = role in ("implementer", "tester")
     assert p.workspace_write == writer
     assert p.scratch_write and not p.git_metadata_write and p.board_direct_write  # trusted legacy default
     assert p.general_shell == (role not in ("reviewer", "planner"))
     if role == "reviewer":  # same narrow tool surface as Codex: no memory, no ask/yield/show/ls
         assert p.memory_ops == () and p.board_ops == TOOL_BOARD_OPS
-        assert p.board_ops == effective(definition, runtime="codex").board_ops
-        assert p.memory_ops == effective(definition, runtime="codex").memory_ops
+        assert p.board_ops == run_policy(definition, runtime="codex").board_ops
+        assert p.memory_ops == run_policy(definition, runtime="codex").memory_ops
         assert not p.general_shell and p.tool_surface == "mcp"
     else:
         assert p.memory_ops == ("query",)
         assert set(p.board_ops) == set(BOARD_READ) | {"report", "ask", "yield"} | (
             {"test run"} if writer else {"commit", "merge"} if role == "planner" else set())
-    comment = SandboxPolicy.for_role(definition, comment=True)
+    comment = run_policy(definition, mode="comment")
     assert not comment.workspace_write and not comment.general_shell and not comment.code_tool
     assert set(comment.board_ops) <= set(BOARD_READ)  # a comment never widens
     assert comment.board_ops == (tuple(o for o in TOOL_BOARD_OPS if o in BOARD_READ) if role == "reviewer" else BOARD_READ)
@@ -53,16 +52,16 @@ def test_policy_matrix(role):
 
 @pytest.mark.parametrize("runtime", ["claude", "codex"])
 def test_reviewer_comments_ignore_normal_turn_overrides(runtime):
-    policy = effective(REVIEWER, "comment", runtime=runtime)
+    policy = run_policy(REVIEWER, "comment", runtime=runtime)
     assert policy.board_ops == ("context", "refs", "ref", "diff")
     assert not policy.memory_ops and not policy.general_shell
 
 
 def test_reviewer_and_custom_claude_overrides():
     reviewer = builtin_coding_fleet().roles["reviewer"]
-    _, allowed = _claude_tools(effective(reviewer))
+    _, allowed = _claude_tools(run_policy(reviewer))
     assert "mcp__blast__board" in allowed and not any(r.startswith("Bash") for r in allowed)
-    assert "merge" not in effective(reviewer).board_ops
+    assert "merge" not in run_policy(reviewer).board_ops
 
 
 def resources(tmp_path):
@@ -100,7 +99,7 @@ def test_srt_settings_follow_the_policy(tmp_path):
     ({"process_exec": ("any",)}, "process_exec"), ({"credentials": "host"}, "credentials"),
     ({"keychain": "host"}, "keychain"), ({"memory_ops": ("query",)}, "memory_ops"),
     ({"code_tool": True}, "code_tool"), ({"tool_surface": "runtime"}, "tool_surface"),
-    ({"blast_home": SandboxPolicy.comment().blast_home}, "blast_home"),
+    ({"blast_home": PermissionSnapshot.comment().blast_home}, "blast_home"),
 ])
 def test_an_unenforceable_isolated_policy_is_refused(tmp_path, change, field):
     with pytest.raises(ValueError, match=rf"not enforceable.*\b{field}\b"):
@@ -113,18 +112,18 @@ def test_enforcement_separates_tool_limits_from_the_os():
     assert set(isolated.values()) <= {"os", "gateway"}
     fields = set(ISOLATED_REVIEWER.snapshot())
     assert set(isolated) <= fields
-    plain = isolation.enforcement(effective(REVIEWER, runtime="codex"), "codex")
+    plain = isolation.enforcement(run_policy(REVIEWER, runtime="codex"), "codex")
     assert set(plain) == set(isolated)
     assert plain["general_shell"] == "tool" and plain["network"] == "none" and plain["board_ops"] == "cli"
     explorer = builtin_coding_fleet().roles["explorer"]
-    assert isolation.enforcement(effective(explorer), "claude")["workspace_write"] == "none"  # Bash can write
-    assert isolation.enforcement(effective(explorer, runtime="codex"), "codex")["general_shell"] == "none"
-    assert isolation.enforcement(effective(REVIEWER, runtime="copilot"), "copilot")["general_shell"] == "tool"
-    assert isolation.enforcement(effective(explorer, runtime="copilot"), "copilot")["general_shell"] == "none"
+    assert isolation.enforcement(run_policy(explorer), "claude")["workspace_write"] == "none"  # Bash can write
+    assert isolation.enforcement(run_policy(explorer, runtime="codex"), "codex")["general_shell"] == "none"
+    assert isolation.enforcement(run_policy(REVIEWER, runtime="copilot"), "copilot")["general_shell"] == "tool"
+    assert isolation.enforcement(run_policy(explorer, runtime="copilot"), "copilot")["general_shell"] == "none"
 
 
 def test_tools_follow_the_policy(tmp_path):
-    policy = effective(REVIEWER, runtime="codex")
+    policy = run_policy(REVIEWER, runtime="codex")
 
     def command(p):
         ctx = RunContext(tmp_path, "prj", "t1", "reviewer", "agent", str(tmp_path), {}, "s", False, policy=p)
@@ -150,7 +149,7 @@ def test_cli_admission_follows_the_recorded_policy(tmp_path, monkeypatch, capsys
     engine = bound_engine(tmp_path, embedder=FakeEmbedder())
     engine.declare_task("t1", title="Read", auto=True)
     engine.add_items("t1", [Item("a", "Read", "explorer")], roles=engine.fleet().role_traits(), author="human")
-    base = SandboxPolicy.for_role(engine.fleet().roles["explorer"])
+    base = run_policy(engine.fleet().roles["explorer"])
     for name, value in (("BLAST_HOME", str(tmp_path)), ("BLAST_PROJECT", TEST_PROJECT), ("BLAST_TASK", "t1")):
         monkeypatch.setenv(name, value)
     for ops, memory, show, query in (((), (), 3, 3), (("show",), ("query",), 0, 0)):
@@ -166,7 +165,7 @@ def test_cli_admission_follows_the_recorded_policy(tmp_path, monkeypatch, capsys
 def test_codex_launch_follows_the_policy(tmp_path):
     def command(role, mode="normal", **change):
         definition = builtin_coding_fleet().roles[role]
-        policy = replace(effective(definition, mode, runtime="codex"), **change)
+        policy = replace(run_policy(definition, mode, runtime="codex"), **change)
         ctx = RunContext(tmp_path, "prj", "t1", role, "agent", str(tmp_path), {}, "s", False, policy=policy)
         return CodexRuntime().build_command(ctx, system="S", prompt="P")
 
@@ -182,7 +181,7 @@ def test_codex_launch_follows_the_policy(tmp_path):
 
 
 def test_codex_planner_tools_carry_its_board_verbs_but_no_git_writes(tmp_path, monkeypatch):
-    planner = effective(builtin_coding_fleet().roles["planner"], runtime="codex")
+    planner = run_policy(builtin_coding_fleet().roles["planner"], runtime="codex")
     assert {"report", "ask", "yield", "show", "ls"} <= set(planner.board_ops)
     assert not {"commit", "merge"} & set(planner.board_ops)
     granted = {"board_ops": planner.board_ops, "workspace_read": True,
@@ -193,7 +192,7 @@ def test_codex_planner_tools_carry_its_board_verbs_but_no_git_writes(tmp_path, m
     for args in (["report", "--items", "/etc/passwd"], ["report", "--flow"], ["report", "--item", "x"]):
         with pytest.raises(ValueError):
             tools_mcp.board(planner.board_ops, args)
-    reviewer = effective(REVIEWER, runtime="codex").board_ops
+    reviewer = run_policy(REVIEWER, runtime="codex").board_ops
     with pytest.raises(ValueError, match="unsupported board argument"):
         tools_mcp.board(reviewer, ["report", "--items", "-"])
     with pytest.raises(ValueError, match="not allowed"):
@@ -207,7 +206,7 @@ def test_codex_planner_tools_carry_its_board_verbs_but_no_git_writes(tmp_path, m
 ])
 def test_claude_shell_and_write_reach_the_command_and_the_snapshot_alike(tmp_path, name, shell, write):
     role = builtin_coding_fleet().roles[name]
-    policy = effective(role)
+    policy = run_policy(role)
     enforced = isolation.enforcement(policy, "claude")
     assert (policy.general_shell, policy.workspace_write) == (shell, write)
     assert enforced["general_shell"] == ("none" if shell else "tool")
@@ -224,8 +223,8 @@ def test_claude_shell_and_write_reach_the_command_and_the_snapshot_alike(tmp_pat
     command = spec.command(ctx)
     snapshot = policy.snapshot()
     assert lists(command) == (",".join(snapshot["claude_tools"]), snapshot["claude_allowed"])
-    ctx.work, ctx.policy = {"kind": "comment", "entry": {"id": "t1.1", "text": "why"}}, effective(role, "comment")
-    assert lists(spec.command(ctx)) == _claude_tools(effective(role, "comment"))
+    ctx.work, ctx.policy = {"kind": "comment", "entry": {"id": "t1.1", "text": "why"}}, run_policy(role, "comment")
+    assert lists(spec.command(ctx)) == _claude_tools(run_policy(role, "comment"))
 
 
 @pytest.mark.parametrize("grants", [{"read": (".",)}, {"write": ("refs",)}])
@@ -256,10 +255,10 @@ def test_the_recorded_claude_lists_are_the_ones_launched(tmp_path, plugin, mode)
         (tmp_path / "skills" / "note" / "SKILL.md").write_text("---\nname: note\ndescription: d\n---\nText.\n")
         skill_dirs = (str(tmp_path / "skills"),)
     role = replace(REVIEWER, skill_dirs=skill_dirs)
-    snapshot = effective(role, mode, plugin=plugin).snapshot()
+    snapshot = run_policy(role, mode, plugin=plugin).snapshot()
     work = {"kind": "item"} if mode == "normal" else {"kind": "comment", "entry": {"id": "t1.1", "text": "why"}}
     ctx = RunContext(tmp_path, TEST_PROJECT, "t1", "reviewer", "agent", str(tmp_path), work, "s", False,
-                     item="a", model="sonnet", skill_dirs=skill_dirs, policy=effective(role, mode, plugin=plugin))
+                     item="a", model="sonnet", skill_dirs=skill_dirs, policy=run_policy(role, mode, plugin=plugin))
     command = spec_from_role(role).command(ctx)
     listed = command[command.index("--tools") + 1]
     rules = command[command.index("--allowed-tools") + 1:command.index("--permission-mode")]
@@ -275,35 +274,31 @@ EXPLORER = builtin_coding_fleet().roles["explorer"]
 
 
 def _gateway_ops():
-    from blast.core import sandbox
-    gateway_ops = getattr(sandbox, "GATEWAY_BOARD_OPS", None)  # missing until the gateway serves ask
-    assert gateway_ops is not None, "sandbox.GATEWAY_BOARD_OPS is missing"
-    return gateway_ops
+    return GATEWAY_BOARD_OPS
 
 
 def test_gateway_board_ops_are_the_reviewer_verbs_plus_ask():
-    from blast.core import sandbox
-    assert set(_gateway_ops()) == set(sandbox.TOOL_BOARD_OPS) | {"ask"}
-    assert "ask" not in sandbox.TOOL_BOARD_OPS  # the reviewer's own verbs stay as they were
+    assert set(_gateway_ops()) == set(TOOL_BOARD_OPS) | {"ask"}
+    assert "ask" not in TOOL_BOARD_OPS  # the reviewer's own verbs stay as they were
     assert not {"yield", "show", "ls"} & set(_gateway_ops())
 
 
 def test_isolated_codex_explorer_gets_ask_and_no_yield_show_or_ls():
-    policy = effective(EXPLORER, runtime="codex", isolated=True)
+    policy = run_policy(EXPLORER, runtime="codex", isolated=True)
     assert "ask" in policy.board_ops, policy.board_ops
     assert not {"yield", "show", "ls"} & set(policy.board_ops)
     assert set(policy.board_ops) <= set(_gateway_ops())
 
 
 def test_enforcement_does_not_report_board_ops_for_an_isolated_explorer_with_ask():
-    policy = effective(EXPLORER, runtime="codex", isolated=True)
+    policy = run_policy(EXPLORER, runtime="codex", isolated=True)
     assert "ask" in policy.board_ops, policy.board_ops
     assert isolation.enforcement(policy, "codex")["board_ops"] == "gateway"
 
 
 def test_reviewer_and_comment_policies_still_have_no_ask():
     assert ISOLATED_REVIEWER.board_ops == ("context", "refs", "ref", "diff", "report")
-    assert "ask" not in SandboxPolicy.comment().board_ops and "ask" not in ISOLATED_REVIEWER.board_ops
+    assert "ask" not in PermissionSnapshot.comment().board_ops and "ask" not in ISOLATED_REVIEWER.board_ops
 
 
 # -- declarative profiles: `profile:` and an inline `sandbox:` block (P1) ---------------------------
@@ -324,8 +319,8 @@ def test_the_profile_decides_the_policy_not_the_inherited_profile(tmp_path):
     """A reviewer override that names another profile gets that profile, not the built-in reviewer's."""
     legacy = builtin_coding_fleet().roles["reviewer"]
     explorer_profile = user_role(tmp_path, "reviewer", "profile: explorer\n")
-    assert effective(explorer_profile).snapshot() != effective(legacy).snapshot()
-    assert effective(explorer_profile).general_shell is True
+    assert run_policy(explorer_profile).snapshot() != run_policy(legacy).snapshot()
+    assert run_policy(explorer_profile).general_shell is True
 
 
 @pytest.mark.unit
@@ -341,8 +336,8 @@ def test_an_inline_sandbox_cannot_widen_a_profile(tmp_path, body, field):
 
 @pytest.mark.unit
 def test_an_inline_sandbox_may_narrow_the_profile(tmp_path):
-    base = effective(user_role(tmp_path / "base", "explorer", "profile: explorer\n"))
-    narrow = effective(user_role(tmp_path / "narrow", "explorer",
+    base = run_policy(user_role(tmp_path / "base", "explorer", "profile: explorer\n"))
+    narrow = run_policy(user_role(tmp_path / "narrow", "explorer",
                                  "profile: explorer\nsandbox:\n  memory_ops: []\n"))
     assert base.memory_ops == ("query",) and narrow.memory_ops == ()
     assert narrow.snapshot() != base.snapshot() and not narrow.workspace_write
@@ -358,7 +353,7 @@ def test_an_inline_sandbox_may_narrow_the_profile(tmp_path):
 def test_srt_refuses_narrowings_it_cannot_keep(tmp_path, body, field):
     role = user_role(tmp_path, "reviewer", body)
     with pytest.raises(ValueError, match=field):
-        effective(role, runtime="codex")
+        run_policy(role, runtime="codex")
 
 
 # -- P2 red: resolve(role, profile, mode, isolation) -> frozen PermissionSnapshot (B3) ----------
@@ -366,7 +361,7 @@ def test_srt_refuses_narrowings_it_cannot_keep(tmp_path, body, field):
 PROFILE_OF = {"explorer": "explorer", "reviewer": "reviewer", "implementer": "implementer",
               "tester": "tester", "planner": "director"}
 _READS = {"read", "search", "glob"}
-# The runtime-free fields as the policies stand before P2, written out by hand (effective() under the
+# The runtime-free fields as the policies stand before P2, written out by hand (run_policy() under the
 # claude runtime). scratch_write and blast_home are left out: no-shell Codex runs change them, and
 # resolve() takes no runtime.
 _COMMON = dict(git_metadata_write=False, workspace_read=True, read_tools=_READS, process_exec={"any"},
@@ -404,8 +399,6 @@ BASELINE = {
 
 
 def _resolve():
-    resolve = getattr(sandbox_module, "resolve", None)
-    assert resolve is not None, "core.sandbox.resolve is missing (P2): resolve(role, profile, mode, isolation)"
     return resolve
 
 
@@ -420,8 +413,7 @@ def test_resolve_takes_no_runtime_argument():
 
 @pytest.mark.unit
 def test_permission_snapshot_is_a_frozen_dataclass():
-    snapshot_type = getattr(sandbox_module, "PermissionSnapshot", None)
-    assert snapshot_type is not None, "core.sandbox.PermissionSnapshot is missing (P2)"
+    snapshot_type = PermissionSnapshot
     assert dataclasses.is_dataclass(snapshot_type) and snapshot_type.__dataclass_params__.frozen
     snap = _resolve()(REVIEWER, PROFILE_OF["reviewer"], "normal", "none")
     with pytest.raises((AttributeError, TypeError)):  # dataclasses.FrozenInstanceError is an AttributeError
@@ -439,8 +431,8 @@ def test_resolve_matches_the_recorded_runtime_free_policy(role, mode):
 @pytest.mark.unit
 @pytest.mark.parametrize("role, mode", list(BASELINE))
 def test_the_recorded_baseline_is_todays_effective_policy(role, mode):
-    # Guards the hand-written table above: it must describe what effective() gives today, claude runtime.
-    policy = effective(builtin_coding_fleet().roles[role], mode, runtime="claude")
+    # Guards the hand-written table above: it must describe what run_policy() gives today, claude runtime.
+    policy = run_policy(builtin_coding_fleet().roles[role], mode, runtime="claude")
     for field, want in BASELINE[(role, mode)].items():
         assert _norm(getattr(policy, field)) == _norm(want), f"{role}/{mode}: {field}"
 
@@ -528,7 +520,7 @@ def test_a_writable_srt_policy_still_refuses_git_metadata_writes(role):
 def test_a_writable_profile_cannot_declare_git_metadata_writes_under_srt(tmp_path):
     with pytest.raises(ValueError, match="git_metadata_write"):
         role = user_role(tmp_path, "implementer", "sandbox:\n  git_metadata_write: true\n")
-        isolation._srt_enforcement(effective(role, runtime="codex", isolated=True))
+        isolation._srt_enforcement(run_policy(role, runtime="codex", isolated=True))
 
 
 # F3: who may declare srt, and the default
@@ -559,4 +551,4 @@ def test_a_project_override_may_isolate_a_writer_and_the_os_enforces_it(tmp_path
     clear_cache()
     definition = load_project_fleet(tmp_path, "app").roles[role]
     assert definition.isolation == "srt"
-    assert isolation._srt_enforcement(effective(definition, runtime="codex", isolated=True))["workspace_write"] == "os"
+    assert isolation._srt_enforcement(run_policy(definition, runtime="codex", isolated=True))["workspace_write"] == "os"

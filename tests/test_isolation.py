@@ -1,4 +1,4 @@
-"""The isolated Codex Reviewer launch (a ``codex-srt:<model>`` Reviewer): what it grants, and that it
+"""The isolated Codex Reviewer launch (a ``codex:<model>`` Reviewer with ``isolation: srt``): what it grants, and that it
 refuses to start with less.
 
 Every login here is synthetic and the only model provider is a local fake. The tests that need
@@ -31,11 +31,11 @@ from blast.agents.runtimes import CodexRuntime
 from blast.bus import LocalBus
 from blast.core.items import Item
 from blast.core.projects import add_root
-from blast.core.sandbox import effective
+from policy_helpers import run_policy
 
 darwin = pytest.mark.skipif(sys.platform != "darwin", reason="the isolated launcher is macOS only")
 needs_srt = pytest.mark.skipif(not os.environ.get("BLAST_TEST_SRT"), reason="set BLAST_TEST_SRT to srt")
-TID, MODEL = "t44", "codex-srt:synthetic-model"
+TID, MODEL = "t44", "codex:synthetic-model"
 
 
 class Review:
@@ -69,7 +69,7 @@ class Review:
         path.write_text(f"#!{sys.executable}\n{script}\n")
         path.chmod(0o700)
 
-    def run(self, model=MODEL, command=None):
+    def run(self, model=MODEL, command=None, isolation="srt"):
         def build(ctx):
             self.scratch.append(ctx.scratch)
             if callable(command):
@@ -77,7 +77,8 @@ class Review:
             return command or ["codex", "exec", "-s", "workspace-write"]
 
         spec = RoleSpec(self.role, "codex-reviewer", build, env=role_env, model=model, timeout=60)
-        assignment = RunAssignment(TID, str(self.repo), {"kind": "assigned"}, item="work", model=model)
+        assignment = RunAssignment(TID, str(self.repo), {"kind": "assigned"}, item="work", model=model,
+                                   isolation=isolation)
         return agent_runner.run(self.home, TEST_PROJECT, assignment, spec)
 
     @property
@@ -165,8 +166,8 @@ def codex_exec(model):
 
 @darwin
 @pytest.mark.parametrize("sandbox", [None, "trusted", "not json"])
-def test_a_codex_srt_model_alone_isolates_the_reviewer(tmp_path, monkeypatch, sandbox):
-    model = "codex-srt:gpt-6.2-sol"
+def test_an_srt_assignment_isolates_the_codex_reviewer(tmp_path, monkeypatch, sandbox):
+    model = "codex:gpt-6.2-sol"
     review = Review(tmp_path, monkeypatch)
     if sandbox:
         (review.home / "sandbox.json").write_text(
@@ -196,7 +197,7 @@ def test_a_codex_srt_model_alone_isolates_the_reviewer(tmp_path, monkeypatch, sa
 def test_other_models_stay_trusted_whatever_sandbox_json_says(tmp_path, monkeypatch, model):
     review = Review(tmp_path, monkeypatch, "isolated")
     monkeypatch.setattr(isolation, "prepare", lambda *a, **k: pytest.fail("isolated"))
-    review.run(model, [sys.executable, "-c", "print('{}')"])
+    review.run(model, [sys.executable, "-c", "print('{}')"], isolation=None)
     assert review.started["pid"] is not None
     written = [] if model.startswith("codex") else ["."]  # the Codex reviewer writes through its tools
     assert review.started["sandbox_policy"]["blast_home"] == {"mode": "trusted", "read": ["."], "write": written}
@@ -483,7 +484,7 @@ def test_regular_codex_without_a_shell_cannot_write(tmp_path, monkeypatch, provi
 
     def command(ctx):
         if mode == "comment":
-            ctx.policy = effective(review.engine.fleet().roles[REVIEWER], "comment", runtime="codex")
+            ctx.policy = run_policy(review.engine.fleet().roles[REVIEWER], "comment", runtime="codex")
         cmd = CodexRuntime().build_command(ctx, prompt="Review.", system="You review.", model=model,
                                            hook=hook_settings(REVIEWER))
         fake = {"name": "blast", "base_url": provider.url.rsplit("/", 1)[0], "wire_api": "responses",
@@ -533,7 +534,7 @@ def test_srt_codex_code_mode_is_confined(tmp_path, monkeypatch, provider):  # no
         ("exec", 'text(await tools.mcp__blast__board({args:["report","--summary","Reviewed","--field",'
                  '"verdict=pass","--field","output_lang=en"]}))'),
     ])
-    model = "codex-srt:" + CODE_MODEL
+    model = "codex:" + CODE_MODEL  # the isolation is the Review's default srt, not a model prefix
     result = review.run(model, lambda ctx: CodexRuntime().build_command(ctx, prompt="Review.", system="S",
                                                                         model=model))
     assert result["ok"] and result["result"] == "done", result
@@ -607,7 +608,7 @@ print('{{"type":"turn.completed","usage":{{}}}}')
 
 # -- the explorer on codex-srt: a general shell bounded by the OS ---------------------------
 
-EXPLORER_MODEL = "codex-srt:synthetic-model"
+EXPLORER_MODEL = "codex:synthetic-model"
 CLT_GIT = "/Library/Developer/CommandLineTools/usr/bin/git"
 
 
@@ -616,7 +617,7 @@ def pilot(review):
     path = review.repo / ".blast" / "roles" / "explorer"
     path.mkdir(parents=True)
     (path / "role.yaml").write_text("schema: role.blast/v1\nname: explorer\n"
-                                    "models: [haiku, sonnet, opus, codex, codex-srt:synthetic-model]\n")
+                                    "models: [haiku, sonnet, opus, codex, codex:synthetic-model]\nisolation: srt\n")
 
 
 @darwin
@@ -820,7 +821,7 @@ def test_a_writer_refuses_a_missing_prerequisite_before_the_command(tmp_path, mo
         monkeypatch.setattr(isolation.shutil, "which",
                             lambda name, *a, **k: None if name == missing else real_which(name, *a, **k))
     else:
-        model = "codex-srt"  # the bare alias names no model
+        model = "codex"  # the bare runtime names no model
     result = review.run(model)
     assert not result["ok"] and phrase in result["result"], result.get("result")
     assert "Reviewer" not in result["result"], result.get("result")  # the message names the role it launches
@@ -844,10 +845,11 @@ def test_an_isolated_writer_continuation_starts_fresh_or_is_refused(tmp_path, en
     monkeypatch.setattr(isolation, "prepare", lambda *a, **k: launch)
     monkeypatch.setattr(isolation, "wrap", lambda ctx, l, cmd: (cmd, {}))
     seen = []
-    spec = RoleSpec(name=role, author="codex-writer", timeout=30.0, model="codex-srt:m",
+    spec = RoleSpec(name=role, author="codex-writer", timeout=30.0, model="codex:m",
                     command=lambda ctx: seen.append(ctx) or [sys.executable, "-c", "print('{}')"])
     out = agent_runner.run(tmp_path, TEST_PROJECT,
-                           RunAssignment(task=tid, cwd=cwd, work={"kind": "item", **extra}, item="work"), spec)
+                           RunAssignment(task=tid, cwd=cwd, work={"kind": "item", **extra}, item="work",
+                                         isolation="srt"), spec)
     if starts:
         assert [(c.resume, c.session_id != "s-old", c.seen) for c in seen] == [(False, True, None)], out
     else:
@@ -856,7 +858,7 @@ def test_an_isolated_writer_continuation_starts_fresh_or_is_refused(tmp_path, en
 
 @pytest.mark.parametrize("role", WRITER_ROLES)
 def test_an_isolated_writer_comment_turn_is_refused_before_the_command(tmp_path, engine, project_root, role):
-    out = _isolated_run(tmp_path, engine, project_root, role=role, model="codex-srt:m", item="work",
+    out = _isolated_run(tmp_path, engine, project_root, role=role, model="codex:m", item="work",
                         work={"kind": "comment", "entry": {"id": "t44.1"}}, isolation="srt")
     assert out["subtype"] == "spawn_failed" and "cannot enforce isolated" in out["result"], out
 

@@ -17,7 +17,7 @@ import yaml
 
 import blast
 from blast.agents.prompting import item_work
-from blast.core.sandbox import effective
+from policy_helpers import run_policy
 from blast.agents.roles import specs_for_fleet
 from blast.agents.runner import RunContext
 from blast.core import BlastEngine, config
@@ -386,7 +386,8 @@ def test_fleet_inheritance_role_extends_and_extra_instructions(tmp_path):
     # security-auditor inherited reviewer's capabilities/models/timeout via `extends: reviewer`
     sec = f.roles["security-auditor"]
     assert sec.capabilities == "reviewer"
-    assert sec.models == ("haiku", "sonnet", "opus", "codex", "copilot")  # codex-srt is not inherited
+    assert sec.models == f.roles["reviewer"].models  # inherited whole
+    assert not any(m.partition(":")[0] == "codex-srt" for m in sec.models)
     assert sec.default_model == "sonnet"
     assert sec.timeout == 600.0
     assert sec.writes is False
@@ -395,14 +396,13 @@ def test_fleet_inheritance_role_extends_and_extra_instructions(tmp_path):
     assert f.roles["planner"].prompt.startswith(builtin_coding_fleet().roles["planner"].prompt + "\n\n")
     assert "auth or payment changes" in f.roles["planner"].prompt
 
-    # only the role named reviewer offers codex-srt: a derived role cannot pick or save it
-    names = ("codex-srt:gpt-6.2-sol", "codex-srt:gpt-6.2-astra")
+    # the reviewer's two codex models are plain codex choices; a derived role inherits them, and no srt name
+    names = ("codex:gpt-6.2-sol", "codex:gpt-6.2-astra")
     assert set(names) <= set(f.roles["reviewer"].models)
+    assert set(names) <= set(f.roles["security-auditor"].models)
     for name in names:
         assert check_role_models({"reviewer": name}, f) == {"reviewer": name}
-        assert name not in config.model_choices("security-auditor", tmp_path)
-        with pytest.raises(ValueError, match="role 'security-auditor' runs on"):
-            check_role_models({"security-auditor": name}, f)
+        assert check_role_models({"security-auditor": name}, f) == {"security-auditor": name}
 
 
 def test_role_instructions_accumulate_across_project_overlays_and_pin(tmp_path):
@@ -908,7 +908,7 @@ def test_a_builtin_profile_is_a_yaml_file_with_exactly_the_declared_fields(name)
 @pytest.mark.parametrize("role", list(BUILTIN_ROLE_PROFILE))
 def test_a_builtin_role_resolves_to_the_contents_of_its_profile_file(role):
     data = yaml.safe_load((PROFILE_DIR / f"{BUILTIN_ROLE_PROFILE[role]}.yaml").read_text(encoding="utf-8"))
-    policy = effective(builtin_coding_fleet().roles[role], "normal", runtime="claude")
+    policy = run_policy(builtin_coding_fleet().roles[role], "normal", runtime="claude")
     assert policy.workspace_write == (data["workspace"] == "rw")
     assert policy.general_shell == data["shell"]
     assert policy.scratch_write == data["scratch"]
@@ -932,7 +932,7 @@ def test_a_project_profile_yaml_can_be_referenced_by_a_role(tmp_path):
     role = _project_with_profile(
         tmp_path, "quiet-reader",
         "workspace: ro\nscratch: true\nshell: true\nnetwork: null\nboard_ops: [" + ", ".join(board_ops) + "]\n")
-    policy = effective(role)
+    policy = run_policy(role)
     assert not policy.workspace_write and policy.general_shell and policy.scratch_write
     assert set(policy.board_ops) == set(board_ops)
 
@@ -944,6 +944,6 @@ def test_a_project_profile_yaml_can_be_referenced_by_a_role(tmp_path):
 ])
 def test_a_profile_yaml_with_a_missing_or_unknown_field_is_refused_by_file_name(tmp_path, text):
     with pytest.raises(FleetError, match=r"thin-reader\.yaml"):
-        effective(_project_with_profile(tmp_path, "thin-reader", text))
+        run_policy(_project_with_profile(tmp_path, "thin-reader", text))
 
 

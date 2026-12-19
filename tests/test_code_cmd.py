@@ -3,11 +3,11 @@ import subprocess
 
 import pytest
 
-from blast.agents.roles import PLANNER_ALLOWED
 from blast.agents.runtimes import COPILOT
 from blast.cli import main
 from blast.cli.code import Refused, git_argv
-from blast.core.sandbox import SandboxPolicy
+from blast.policy import PermissionSnapshot
+from policy_helpers import preset_lists, preset_policy
 
 
 @pytest.fixture
@@ -142,5 +142,5 @@ esac
 
 
 def test_allow_lists_name_blast_code():
-    assert "mcp__blast__git" in PLANNER_ALLOWED
-    assert "shell(blast code:*)" in COPILOT.shell_rules(SandboxPolicy.preset("director"))
+    assert "mcp__blast__git" in preset_lists("director")[1]
+    assert "shell(blast code:*)" in COPILOT.shell_rules(preset_policy("director"))

@@ -9,7 +9,7 @@ import pytest
 from blast.core.fleet import builtin_coding_fleet
 from blast.core.items import HUMAN_ROLE, Item
 from blast.core.projects import add_root
-from blast.core.sandbox import effective
+from policy_helpers import run_policy
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 ROLES = builtin_coding_fleet().roles
@@ -93,4 +93,4 @@ def test_a_comment_turn_reads_the_board_and_cannot_report(tmp_path, monkeypatch,
 def test_the_board_tool_takes_the_short_commit_message_flag(monkeypatch):
     from blast.agents import tools_mcp
     monkeypatch.setattr(tools_mcp, "_cli", lambda argv, stdin: " ".join(argv))
-    assert tools_mcp.board(effective(PLANNER).board_ops, ["commit", "-m", "msg"]) == "bb commit -m msg"
+    assert tools_mcp.board(run_policy(PLANNER).board_ops, ["commit", "-m", "msg"]) == "bb commit -m msg"

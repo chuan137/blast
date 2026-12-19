@@ -25,13 +25,13 @@ from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
 from blast.core.items import Item, ItemRejected, model_allowed, over_budget, run_cost, validate_add
 from blast.core.projects import add_root
 from blast.core.settings import check_role_models, model_roles
-from blast.core.sandbox import effective
+from policy_helpers import run_policy
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec, role_spec
 
 
 def _ctx(home: Path, *, resume=False, model="codex", work=None, role=REVIEWER) -> RunContext:
     work = work or {"kind": "item", "item": "r", "title": "R"}
-    policy = effective(builtin_coding_fleet().roles[role], "comment" if work["kind"] == "comment" else "normal",
+    policy = run_policy(builtin_coding_fleet().roles[role], "comment" if work["kind"] == "comment" else "normal",
                        runtime="codex")
     return RunContext(home=home, project="p", task="t1", role=role, author="codex-reviewer", cwd="/repo",
                       work=work, session_id="th-1", resume=resume, model=model, item="r", policy=policy)
@@ -107,14 +107,16 @@ def test_codex_model_naming_is_strict():
     assert not model_allowed("codex:gpt-5", ("opus", "sonnet"))
 
 
-def test_only_the_reviewer_can_pick_the_two_codex_srt_models():
-    names = ("codex-srt:gpt-6.2-sol", "codex-srt:gpt-6.2-astra")
+def test_the_reviewer_offers_its_two_codex_models_as_plain_codex():
+    names = ("codex:gpt-6.2-sol", "codex:gpt-6.2-astra")
     for name in names:
         assert check_role_models({"reviewer": name}) == {"reviewer": name}
-    for bad in ("codex-srt", "codex-srt:", "codex-srt:gpt-5", "codex-srt:gpt-6.2-sol-x"):
-        with pytest.raises(ValueError, match="reviewer"):
-            check_role_models({"reviewer": bad})
+    with pytest.raises(ValueError, match="reviewer"):
+        check_role_models({"reviewer": "codex:"})
+    # a role without the codex base offers no codex model; the isolation is the role's declaration, not a name
     for role in set(model_roles()) - {"reviewer"}:
+        if any(m.partition(":")[0] == "codex" for m in model_roles()[role]):
+            continue
         for name in names:
             with pytest.raises(ValueError, match=f"role '{role}' runs on .*, not '{name}'"):
                 check_role_models({role: name})
@@ -534,8 +536,8 @@ def test_codex_model_with_isolation_srt_matches_the_old_codex_srt_marker(tmp_pat
     role = _user_reviewer(tmp_path / "new", "models: [codex:gpt-6.2-sol]\nisolation: srt\n")
     assert role.isolation == "srt"  # the field carries the isolation, not the model name
     builtin = builtin_coding_fleet().roles[REVIEWER]
-    old_policy = effective(builtin, runtime="codex", isolated=is_codex_srt(old))
-    assert effective(role, runtime="codex").snapshot() == old_policy.snapshot()
+    old_policy = run_policy(builtin, runtime="codex", isolated=is_codex_srt(old))
+    assert run_policy(role, runtime="codex").snapshot() == old_policy.snapshot()
 
 
 def test_codex_srt_marker_with_isolation_none_is_refused(tmp_path):

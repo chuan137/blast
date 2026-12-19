@@ -5,8 +5,7 @@ For explorer, reviewer and implementer: the Claude ``--tools``/``--allowed-tools
 Expected values are written out by hand from what the launchers build today. Two counterexamples
 edit one snapshot field and expect the launch to change with it.
 
-Red today: ``core.sandbox.resolve`` and ``PermissionSnapshot`` do not exist, so each case stops at
-``_snapshot()`` with a message that names the missing piece.
+P6a: the snapshots come from ``blast.policy.resolve`` directly; ``blast.core.sandbox`` is gone.
 
 Open point for the implementer: Codex's reviewer is read-only with no writable root today. ``resolve()``
 takes no runtime, so the no-shell Codex reduction (scratch off, no home root) must be applied somewhere
@@ -26,9 +25,9 @@ from blast.agents.gateway import call_gateway, run_gateway
 from blast.agents.roles import spec_from_role
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
-from blast.core import sandbox
 from blast.core.fleet import builtin_coding_fleet
 from blast.core.items import Item, RoleTraits
+from blast.policy import resolve
 
 FLEET = builtin_coding_fleet().roles
 PROFILE_OF = {"explorer": "explorer", "reviewer": "reviewer", "implementer": "implementer"}
@@ -36,8 +35,6 @@ GATEWAY_OPS = ("context", "refs", "ref", "diff", "report", "ask")
 
 
 def _snapshot(role, mode="normal"):
-    resolve = getattr(sandbox, "resolve", None)
-    assert resolve is not None, "core.sandbox.resolve is missing (P2): resolve(role, profile, mode, isolation)"
     return resolve(FLEET[role], PROFILE_OF[role], mode, "none")
 
 

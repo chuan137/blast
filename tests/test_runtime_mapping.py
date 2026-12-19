@@ -1,4 +1,4 @@
-"""P2c red: the runtime adapters only map a ``PermissionSnapshot`` to launch arguments; ``effective()``
+"""P2c red: the runtime adapters only map a ``PermissionSnapshot`` to launch arguments; ``run_policy()``
 no longer branches on the runtime and ``_with_claude_overrides`` is gone.
 
 Contract the implementer builds to (the names are fixed here; the locations are ``blast.agents.runtimes``):
@@ -173,7 +173,7 @@ def test_codex_launch_of_resolve_matches_the_baseline(role, mode):
     assert got == want, f"{role}/{mode}: scoped grant"
 
 
-# -- D4: effective() has no runtime branch; the runner does not call it ---------------------------
+# -- D4: run_policy() has no runtime branch; the runner does not call it ---------------------------
 
 def _tree(path: Path):
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -202,7 +202,7 @@ def test_effective_has_no_runtime_branch():
             offending.append(node.lineno)
         if isinstance(node, ast.If) and _mentions_runtime(node.test):
             offending.append(node.lineno)
-    assert not offending, f"effective() still branches on runtime at line(s) {offending} (P2c)"
+    assert not offending, f"run_policy() still branches on runtime at line(s) {offending} (P2c)"
 
 
 def test_runner_does_not_call_effective():

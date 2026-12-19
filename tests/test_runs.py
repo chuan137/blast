@@ -28,6 +28,7 @@ from blast.core.projects import add_root
 from blast.core.runs import pair_runs
 from blast.harness.scheduler import Scheduler
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, legacy_board
+from policy_helpers import run_policy
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
 
@@ -1605,10 +1606,10 @@ def test_codex_srt_refuses_unsupported_run_before_command(tmp_path, engine, proj
     tid = "t44"
     engine.declare_task(tid, title="Review", auto=True)
     engine.add_items(tid, [Item("work", "Review", role)], roles=engine.fleet().role_traits(), author="human")
-    spec = RoleSpec(name=role, author="x", model="codex-srt:m", timeout=30.0,
+    spec = RoleSpec(name=role, author="x", model="codex:m", timeout=30.0,
                     command=lambda ctx: pytest.fail("unexpected launch"))
     out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(
-        task=tid, cwd=str(project_root.resolve()), work=work, item=item), spec)
+        task=tid, cwd=str(project_root.resolve()), work=work, item=item, isolation="srt"), spec)
     assert out["subtype"] == "spawn_failed" and "cannot enforce isolated" in out["result"], out
     started = next(e for e in _state(engine, tid)["entries"] if e["action"] == "AGENT_STARTED")
     assert started["pid"] is None and started["sandbox_policy"]["blast_home"]["mode"] == "isolated"
@@ -1646,12 +1647,12 @@ def test_isolation_srt_with_a_claude_model_is_refused_before_command(tmp_path, e
 
 def test_a_project_override_cannot_drop_an_isolated_reviewer_on_resume(tmp_path, engine, project_root):
     from blast.core.fleet import builtin_coding_fleet
-    from blast.core.sandbox import effective
+    from policy_helpers import run_policy
 
     tid = "t44"
     engine.declare_task(tid, title="Review", auto=True)
     engine.add_items(tid, [Item("work", "Review", REVIEWER)], roles=engine.fleet().role_traits(), author="human")
-    isolated = effective(builtin_coding_fleet().roles[REVIEWER], runtime="codex", isolated=True).snapshot()
+    isolated = run_policy(builtin_coding_fleet().roles[REVIEWER], runtime="codex", isolated=True).snapshot()
     sid = engine.start_run(tid, REVIEWER, _launch(sandbox_policy=isolated), timeout=60, item="work")["id"]
     engine.finish_run(tid, sid, "error")
     spec = RoleSpec(name=REVIEWER, author="x", model="codex:m", timeout=30.0,
@@ -1672,10 +1673,10 @@ def test_an_explicit_none_beside_a_codex_srt_model_is_a_refused_contradiction(tm
 def test_run_gateway(tmp_path, engine, monkeypatch, capsys):
     from blast.agents.gateway import run_gateway, SOCKET, TOKEN
     from blast.cli import main
-    from blast.core.sandbox import SandboxPolicy
+    from blast.policy import PermissionSnapshot
 
     tid = _item_task(engine)
-    policy = SandboxPolicy.for_role(engine.fleet().roles[EXPLORER]).snapshot()
+    policy = run_policy(engine.fleet().roles[EXPLORER]).snapshot()
     sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=policy), timeout=60, item="work",
                            author="bound-author")["id"]
     root = engine.refs_dir(tid)
@@ -1726,7 +1727,7 @@ def test_gateway_srt_cli(tmp_path):
     import shlex
     from pathlib import Path
     from blast.agents.gateway import run_gateway, SOCKET
-    from blast.core.sandbox import SandboxPolicy
+    from blast.policy import PermissionSnapshot
     from blast.core.home_policy import ISOLATED
     from dataclasses import replace
 
@@ -1735,7 +1736,7 @@ def test_gateway_srt_cli(tmp_path):
     work.mkdir()
     engine = bound_engine(home, embedder=FakeEmbedder())
     tid = _item_task(engine)
-    policy = replace(SandboxPolicy.for_role(engine.fleet().roles[EXPLORER]), blast_home=ISOLATED)
+    policy = replace(run_policy(engine.fleet().roles[EXPLORER]), blast_home=ISOLATED)
     sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=policy.snapshot()), timeout=60,
                            item="work", author="fixture")["id"]
     root = engine.refs_dir(tid)
@@ -1781,10 +1782,10 @@ exit 0
 
 def test_gateway_raw_requests_respect_comment_policy(engine):
     from blast.agents.gateway import call_gateway, run_gateway
-    from blast.core.sandbox import SandboxPolicy
+    from blast.policy import PermissionSnapshot
 
     tid = _item_task(engine)
-    sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=SandboxPolicy.comment().snapshot()),
+    sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=PermissionSnapshot.comment().snapshot()),
                            timeout=60, item="work")["id"]
     request = dict(project=TEST_PROJECT, task=tid, item="work", run=sid, op="refs")
     with run_gateway(engine, tid, sid) as env:
@@ -1806,8 +1807,8 @@ QUESTION = {"id": "port", "text": "Which port should the probe use?", "backgroun
 
 
 def _ask_run(engine, tid, policy=None):
-    from blast.core.sandbox import SandboxPolicy
-    policy = policy or SandboxPolicy.for_role(engine.fleet().roles[EXPLORER]).snapshot()
+    from blast.policy import PermissionSnapshot
+    policy = policy or run_policy(engine.fleet().roles[EXPLORER]).snapshot()
     return engine.start_run(tid, EXPLORER, _launch(sandbox_policy=policy), timeout=60, item="work",
                             author="bound-author")["id"]
 
@@ -1914,12 +1915,13 @@ def test_gateway_ask_refuses_a_bad_question_and_writes_nothing(engine, extra):
 @pytest.mark.parametrize("policy", ["comment", "reviewer"])
 def test_gateway_ask_needs_the_ask_verb_in_the_run_policy(engine, policy):
     from blast.agents.gateway import call_gateway, run_gateway
-    from blast.core.sandbox import SandboxPolicy, effective
+    from blast.policy import PermissionSnapshot
+    from policy_helpers import run_policy
 
     if policy == "comment":
-        snapshot = SandboxPolicy.comment().snapshot()
+        snapshot = PermissionSnapshot.comment().snapshot()
     else:
-        snapshot = effective(engine.fleet().roles["reviewer"], runtime="codex", isolated=True).snapshot()
+        snapshot = run_policy(engine.fleet().roles["reviewer"], runtime="codex", isolated=True).snapshot()
     tid = _item_task(engine)
     sid = _ask_run(engine, tid, snapshot)
     request = dict(project=TEST_PROJECT, task=tid, item="work", run=sid, op="ask", question="Which port?")
@@ -1996,13 +1998,11 @@ def test_gateway_report_after_an_ask_keeps_the_engines_current_behaviour(engine,
 
 def test_the_gateway_op_table_serves_exactly_the_policy_board_ops():
     from blast.agents import gateway
-    from blast.core import sandbox
+    from blast.policy import GATEWAY_BOARD_OPS
 
     table = getattr(gateway, "OPS", None)  # op name -> handler; the drift guard for GATEWAY_BOARD_OPS
     assert table is not None, "gateway.OPS (the op table) is missing"
-    gateway_ops = getattr(sandbox, "GATEWAY_BOARD_OPS", None)
-    assert gateway_ops is not None, "sandbox.GATEWAY_BOARD_OPS is missing"
-    assert set(table) == set(gateway_ops) | {"hook_stop", "ping"}
+    assert set(table) == set(GATEWAY_BOARD_OPS) | {"hook_stop", "ping"}
 
 
 def test_permission_gateway_and_dashboard(tmp_path, engine, start_server, monkeypatch, capsys):
@@ -2010,7 +2010,7 @@ def test_permission_gateway_and_dashboard(tmp_path, engine, start_server, monkey
     from blast import embeddings
     from blast.agents.gateway import run_gateway
     from blast.cli import main
-    from blast.core.sandbox import SandboxPolicy
+    from blast.policy import PermissionSnapshot
     from test_server import _api
 
     tid = _item_task(engine)
@@ -2019,7 +2019,7 @@ def test_permission_gateway_and_dashboard(tmp_path, engine, start_server, monkey
     root.mkdir(exist_ok=True)
     file = root / "plan.md"
     file.write_text("first version")
-    policy = SandboxPolicy.for_role(engine.fleet().roles[EXPLORER]).snapshot()
+    policy = run_policy(engine.fleet().roles[EXPLORER]).snapshot()
     sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=policy), timeout=60, item="work")["id"]
     server = start_server(FakeEmbedder("served-model"))
     cmd = ["bb", "ref", "refs/t45/plan.md", "--reason", "Verify the plan"]
@@ -2093,10 +2093,11 @@ def test_an_isolated_reviewer_starts_an_automatic_continuation_fresh(tmp_path, e
     monkeypatch.setattr(isolation, "prepare", lambda *a, **k: launch)
     monkeypatch.setattr(isolation, "wrap", lambda ctx, l, cmd: (cmd, {}))
     seen = []
-    spec = RoleSpec(name=REVIEWER, author="codex-reviewer", timeout=30.0, model="codex-srt:m",
+    spec = RoleSpec(name=REVIEWER, author="codex-reviewer", timeout=30.0, model="codex:m",
                     command=lambda ctx: seen.append(ctx) or [sys.executable, "-c", "print('{}')"])
     out = agent_runner.run(tmp_path, TEST_PROJECT,
-                           RunAssignment(task=tid, cwd=cwd, work={"kind": "item", **extra}, item="work"), spec)
+                           RunAssignment(task=tid, cwd=cwd, work={"kind": "item", **extra}, item="work",
+                                         isolation="srt"), spec)
     if starts:
         assert [(c.resume, c.session_id != "s-old", c.seen) for c in seen] == [(False, True, None)]
     else:
@@ -2107,11 +2108,11 @@ def test_gateway_blocked_and_stop_hook(engine, monkeypatch):
     import io
     from blast.agents.gateway import run_gateway
     from blast.cli import main
-    from blast.core.sandbox import SandboxPolicy
+    from blast.policy import PermissionSnapshot
     from blast.harness.hooks import hook_stop
 
     tid = _item_task(engine)
-    policy = SandboxPolicy.for_role(engine.fleet().roles[EXPLORER]).snapshot()
+    policy = run_policy(engine.fleet().roles[EXPLORER]).snapshot()
     sid = engine.start_run(tid, EXPLORER, _launch(sandbox_policy=policy), timeout=60,
                            item="work", author="fixture")["id"]
     with run_gateway(engine, tid, sid) as env:
@@ -2198,20 +2199,20 @@ def test_the_runners_finish_records_the_last_call_context(tmp_path, engine, proj
 def test_a_role_that_declares_srt_on_a_claude_model_is_refused_before_command(tmp_path, engine, project_root):
     from dataclasses import replace
     from blast.core.fleet import builtin_coding_fleet
-    from blast.core.sandbox import effective
+    from policy_helpers import run_policy
 
     declared = replace(builtin_coding_fleet().roles[REVIEWER], isolation="srt")
     with pytest.raises(ValueError, match=r"(?i)srt.*unavailable.*claude"):
-        effective(declared, runtime="claude", isolated=True)
+        run_policy(declared, runtime="claude", isolated=True)
 
 
 def test_resolve_accepts_srt_for_codex_and_the_claude_adapter_refuses_it():
     from blast.core.fleet import builtin_coding_fleet
-    from blast.core.sandbox import effective
+    from policy_helpers import run_policy
     from blast.policy import resolve, role_profile_name
 
     role = builtin_coding_fleet().roles[REVIEWER]
     assert resolve(role, role_profile_name(role), "normal", "srt").isolation == "srt"
-    assert effective(role, runtime="codex", isolated=True).isolation == "srt"
+    assert run_policy(role, runtime="codex", isolated=True).isolation == "srt"
     with pytest.raises(ValueError, match=r"(?i)srt isolation is unavailable for claude"):
-        effective(role, runtime="claude", isolated=True)
+        run_policy(role, runtime="claude", isolated=True)

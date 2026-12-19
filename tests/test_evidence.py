@@ -7,8 +7,9 @@ import pytest
 from blast.agents.gateway import call_gateway, run_gateway
 from blast.cli import main
 from blast.core.items import Item, RoleTraits
-from blast.core.sandbox import SandboxPolicy
+from blast.policy import PermissionSnapshot
 from fakes import FakeEmbedder, bound_engine
+from policy_helpers import run_policy
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
 
@@ -104,7 +105,7 @@ def test_a_claim_in_the_summary_without_a_tests_ref_is_warned(eng, capsys):
 
 def test_the_gateway_applies_the_same_gate(eng):
     eng.add_items("t1", [Item("work", "work", IMPLEMENTER)], roles=ROLES)
-    policy = SandboxPolicy.for_role(eng.fleet().roles[IMPLEMENTER]).snapshot()
+    policy = run_policy(eng.fleet().roles[IMPLEMENTER]).snapshot()
     sid = eng.start_run("t1", IMPLEMENTER, lambda t, ts: {"pid": 999999, "session_id": "s", "sandbox_policy": policy},
                         timeout=60, item="work", author="a")["id"]
     with run_gateway(eng, "t1", sid) as env:

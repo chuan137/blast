@@ -6,7 +6,7 @@ from blast.agents.runner import RunContext
 from blast.agents.runtimes import CLAUDE, CODEX, COPILOT, COPILOT_TOOLS, CopilotRuntime, is_copilot, runtime_for
 from blast.core.fleet import builtin_coding_fleet
 from blast.core.items import model_allowed
-from blast.core.sandbox import effective
+from policy_helpers import run_policy
 from blast.core.settings import model_roles
 from fakes import reviewer_spec
 
@@ -15,7 +15,7 @@ def _ctx(resume=False, model="copilot:gpt-5"):
     return RunContext(home="/h", project="p", task="t1", role=REVIEWER, author="copilot-reviewer", cwd="/repo",
                       work={"kind": "item", "item": "r", "title": "R"}, session_id="s-1", resume=resume,
                       model=model, item="r",
-                      policy=effective(builtin_coding_fleet().roles[REVIEWER], runtime="copilot"))
+                      policy=run_policy(builtin_coding_fleet().roles[REVIEWER], runtime="copilot"))
 
 
 def test_runtime_for_picks_copilot_only_for_its_alias():
@@ -54,7 +54,7 @@ def test_command_restricts_tools_to_reading():
 
 def test_a_copilot_run_with_a_shell_keeps_its_shell_rules():
     ctx = _ctx()
-    ctx.policy = effective(builtin_coding_fleet().roles["explorer"], runtime="copilot")
+    ctx.policy = run_policy(builtin_coding_fleet().roles["explorer"], runtime="copilot")
     cmd = COPILOT.build_command(ctx, prompt="P", system="S")
     assert cmd[cmd.index("--available-tools") + 1:][:len(COPILOT_TOOLS)] == list(COPILOT_TOOLS)
     assert "--allow-tool=shell(blast bb report:*)" in cmd and "--additional-mcp-config" not in cmd

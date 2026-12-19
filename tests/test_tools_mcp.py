@@ -16,11 +16,11 @@ from blast.agents import tools_mcp
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.core.fleet import builtin_coding_fleet
-from blast.core.sandbox import effective
+from policy_helpers import run_policy
 
 ROLES = builtin_coding_fleet().roles
 REVIEWER = ROLES["reviewer"]
-BASE = effective(REVIEWER, runtime="codex")  # board: context refs ref diff report; reads; no mem, no git
+BASE = run_policy(REVIEWER, runtime="codex")  # board: context refs ref diff report; reads; no mem, no git
 RUN_ID = {"BLAST_RUN_ID": "t1#2"}
 
 
@@ -246,7 +246,7 @@ def test_board_report_form_stdin_reaches_the_gateway(repo, monkeypatch):
 
 # -- board: an isolated explorer's grant adds ask, and only its question flag ----------------------
 
-ISOLATED_EXPLORER = effective(ROLES["explorer"], runtime="codex", isolated=True)
+ISOLATED_EXPLORER = run_policy(ROLES["explorer"], runtime="codex", isolated=True)
 
 
 def test_an_isolated_explorer_lists_ask_in_the_board_tool_and_no_yield_show_or_ls():
@@ -336,8 +336,8 @@ def test_an_isolated_explorer_cannot_reach_yield_show_or_ls(repo, monkeypatch, a
     replace(BASE, code_tool=True),
     replace(BASE, memory_ops=("query",)),
     replace(BASE, workspace_read=False, board_ops=()),
-    effective(ROLES["planner"], runtime="codex"),
-    effective(REVIEWER, "comment", runtime="codex"),
+    run_policy(ROLES["planner"], runtime="codex"),
+    run_policy(REVIEWER, "comment", runtime="codex"),
 ])
 def test_the_granted_config_is_the_recorded_snapshot(repo, policy):
     args = server_args(policy, repo)

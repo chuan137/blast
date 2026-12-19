@@ -6,7 +6,8 @@ import pytest
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import ClaudeRuntime, CodexRuntime, CopilotRuntime, scoped_note
 from blast.core.fleet import builtin_coding_fleet
-from blast.core.sandbox import claude_tool_lists, effective
+from blast.agents.runtimes import claude_tool_lists
+from policy_helpers import run_policy
 
 FLEET = builtin_coding_fleet().roles
 
@@ -17,16 +18,16 @@ def ctx(tmp_path, policy):
 
 @pytest.mark.unit
 def test_note_names_shell_only_when_there_is_one():
-    shell = effective(FLEET["explorer"], runtime="codex", isolated=True)
+    shell = run_policy(FLEET["explorer"], runtime="codex", isolated=True)
     assert shell.general_shell and "Your shell is available" in scoped_note(shell)
     assert "no shell" not in scoped_note(shell)
-    bare = effective(FLEET["reviewer"], runtime="codex", isolated=True)
+    bare = run_policy(FLEET["reviewer"], runtime="codex", isolated=True)
     assert not bare.general_shell and "You have no shell" in scoped_note(bare)
 
 
 @pytest.mark.unit
 def test_shell_less_codex_reviewer_gets_no_shell_hint_and_no_shell_tool(tmp_path):
-    policy = effective(FLEET["reviewer"], runtime="codex", isolated=True)
+    policy = run_policy(FLEET["reviewer"], runtime="codex", isolated=True)
     c = ctx(tmp_path, policy)
     cmd = CodexRuntime().build_command(c, system="S", prompt="P")
     joined = " ".join(cmd)
@@ -38,7 +39,7 @@ def test_shell_less_codex_reviewer_gets_no_shell_hint_and_no_shell_tool(tmp_path
 
 @pytest.mark.unit
 def test_codex_explorer_keeps_shell_with_mcp(tmp_path):
-    policy = effective(FLEET["explorer"], runtime="codex", isolated=True)
+    policy = run_policy(FLEET["explorer"], runtime="codex", isolated=True)
     assert policy.tool_surface == "mcp" and policy.general_shell
     cmd = CodexRuntime().build_command(ctx(tmp_path, policy), system="S", prompt="P")
     assert "features.shell_tool=false" not in cmd
@@ -50,7 +51,7 @@ def test_codex_explorer_keeps_shell_with_mcp(tmp_path):
 @pytest.mark.parametrize("runtime", ["claude", "copilot", "codex"])
 @pytest.mark.parametrize("role", ["explorer", "reviewer"])
 def test_native_tool_surface(tmp_path, runtime, role):
-    policy = effective(FLEET[role], runtime=runtime)
+    policy = run_policy(FLEET[role], runtime=runtime)
     c = ctx(tmp_path, policy)
     if runtime == "claude":
         tools, allowed = claude_tool_lists(policy)
@@ -74,4 +75,4 @@ def test_native_tool_surface(tmp_path, runtime, role):
 @pytest.mark.parametrize("runtime", ["claude", "copilot"])
 def test_unsupported_isolation_fails_closed(runtime):
     with pytest.raises(ValueError, match="SRT isolation"):
-        effective(FLEET["explorer"], runtime=runtime, isolated=True)
+        run_policy(FLEET["explorer"], runtime=runtime, isolated=True)

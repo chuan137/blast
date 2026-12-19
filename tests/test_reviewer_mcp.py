@@ -9,7 +9,7 @@ from blast.agents import tools_mcp
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.core.fleet import builtin_coding_fleet
-from blast.core.sandbox import effective
+from policy_helpers import run_policy
 
 REVIEWER = builtin_coding_fleet().roles["reviewer"]
 
@@ -17,13 +17,13 @@ REVIEWER = builtin_coding_fleet().roles["reviewer"]
 @pytest.mark.parametrize("resume", [False, True])
 def test_review_tool_profile(tmp_path, resume):
     ctx = RunContext(tmp_path, "prj", "t1", "reviewer", "agent", str(tmp_path), {}, "session", resume,
-                     policy=effective(REVIEWER, runtime="codex"))
+                     policy=run_policy(REVIEWER, runtime="codex"))
     cmd = CodexRuntime().build_command(ctx, system="Review.", prompt="Check.")
     assert "features.shell_tool=false" in cmd and "features.unified_exec=false" in cmd
     config = next(arg for arg in cmd if arg.startswith("mcp_servers.blast="))
     assert "required = true" in config and "BLAST_GATEWAY_TOKEN" in config
     assert "BLAST_MODEL_TOKEN" not in config
-    ctx.policy = effective(builtin_coding_fleet().roles["explorer"], runtime="codex")  # a role with a shell
+    ctx.policy = run_policy(builtin_coding_fleet().roles["explorer"], runtime="codex")  # a role with a shell
     normal = CodexRuntime().build_command(ctx, system="Review.", prompt="Check.")
     assert "features.shell_tool=false" not in normal and config not in normal
 
@@ -71,10 +71,10 @@ def test_board_report_keeps_gateway_identity_and_literal_input(monkeypatch):
 
     monkeypatch.setattr(gateway, "call_gateway", send)
     form = "<summary>\n$(echo hello)\n</summary>"
-    ops = effective(REVIEWER, runtime="codex").board_ops
+    ops = run_policy(REVIEWER, runtime="codex").board_ops
     assert "t1.3" in tools_mcp.board(ops, ["report", "--form", "-"], form)
     assert sent[0]["document"] == form and sent[0]["run"] == "t1#2"
-    comment = effective(REVIEWER, "comment", runtime="codex").board_ops
+    comment = run_policy(REVIEWER, "comment", runtime="codex").board_ops
     with pytest.raises(ValueError, match="unsupported board operation"):
         tools_mcp.board(comment, ["report", "--form", "-"], form)
     assert len(sent) == 1

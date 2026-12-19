@@ -14,8 +14,9 @@ from blast.cli import main
 from blast.cli.misc import task_refs
 from blast.core import gittree
 from blast.core.items import Item, RoleTraits, items_of
-from blast.core.sandbox import SandboxPolicy
+from blast.policy import PermissionSnapshot
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+from policy_helpers import run_policy
 
 ROLES = {EXPLORER: RoleTraits(), "implementer": RoleTraits(), "reviewer": RoleTraits()}
 
@@ -89,7 +90,7 @@ def test_listed_commands_work_through_the_gateway(e, monkeypatch, capsys):
     _report(e, "impl", "Swapped to LRU.")
     out = _prompt(e, "check")
     command = re.search(r"`blast (bb ref refs/t1/impl\.report\.md)`", out).group(1)
-    policy = SandboxPolicy.for_role(e.fleet().roles[EXPLORER]).snapshot()
+    policy = run_policy(e.fleet().roles[EXPLORER]).snapshot()
     sid = e.start_run("t1", EXPLORER, lambda t, ts: {"pid": 999999, "session_id": "s", "sandbox_policy": policy},
                       timeout=60, item="audit", author="a")["id"]
     with run_gateway(e, "t1", sid) as env:
