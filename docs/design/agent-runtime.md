@@ -229,8 +229,8 @@ and the instructions the model sees.
 | --- | --- | --- | --- |
 | Explorer | read | yes | context, refs, ref, diff, report, ask |
 | Reviewer | read | no | context, refs, ref, diff, report |
-| Implementer | read, write worktree | yes (host tools only) | report, ask, yield, show, context, ref, refs, diff, ls |
-| Tester | read, write worktree | yes | as the Implementer's profile grants |
+| Implementer | read, write worktree | yes, bounded by the executable allowlist | context, refs, ref, diff, report, ask |
+| Tester | read, write worktree | yes, bounded by the executable allowlist | context, refs, ref, diff, report, ask |
 
 - `general_shell` controls command execution. `tool_surface` selects how the
   worker reaches Blast. An MCP tool list can coexist with a shell. With no

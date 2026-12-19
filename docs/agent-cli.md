@@ -136,10 +136,11 @@ blast set t15 --tag backlog --untag ui          # tags are board metadata, not s
 ```
 
 The project Reviewer can run isolated by SRT: declare `isolation: srt` on the role, the
-project or the item, with a Codex model such as `gpt-6.2-sol` or `gpt-6.2-astra`
-(`blast set --project --model reviewer=gpt-6.2-astra`, or the **Codex (SRT)** group on the
-Settings page). Isolation never follows from the model name; the old `codex-srt:<model>`
-spelling is rejected at load. See [isolated by SRT](design/board-messages-events.md#isolated-codex-reviewer).
+project or the item, with a Codex model such as `codex:gpt-6.2-sol` or `codex:gpt-6.2-astra`
+(`blast set --project --model reviewer=codex:gpt-6.2-astra`). Choosing the model does not
+isolate the run: declare `isolation: srt` separately. The Settings page's **Codex (SRT)**
+group is a leftover of the removed `codex-srt:<model>` spelling and no longer works; the
+loader rejects that spelling. See [isolated by SRT](design/board-messages-events.md#isolated-codex-reviewer).
 
 The Explorer runs the same way where a project's `.blast/roles/explorer/role.yaml` declares
 `isolation: srt`; the built-in Explorer and the global default do not. It gets a shell
