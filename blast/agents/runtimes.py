@@ -29,10 +29,11 @@ from __future__ import annotations
 import glob
 import json
 import os
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from dataclasses import replace
 
@@ -42,6 +43,7 @@ from ..policy import (GIT_BOARD_OPS, MEMORY_READ, PermissionSnapshot, load_profi
                       split_claude_rules)
 from ..policy.lists import _ANY_SKILL
 from .skills import role_plugin, skill_settings
+from .wire import CODEX_WIRE, codex_credentials
 
 if TYPE_CHECKING:  # runner imports this module
     from .runner import RunContext
@@ -506,6 +508,69 @@ class CodexRuntime:
         _, _, m = (model or "").partition(":")
         return m or None
 
+    # -- what an isolated run (agents/isolation.py) needs of a runtime ---------------------------
+    label = "Codex"
+    wire = CODEX_WIRE
+
+    @classmethod
+    def locate(cls) -> Optional[Path]:
+        """The real executable (symbolic links resolved), or None when it is not on PATH."""
+        found = shutil.which(cls.default_bin)
+        return Path(found).resolve() if found else None
+
+    @classmethod
+    def login_paths(cls, ctx: "RunContext") -> List[Path]:
+        """The host login files: never readable by the child, and checked against its grants."""
+        from ..core.projects import project_env
+        user = (project_env(Path(ctx.home).resolve(), ctx.project).get("CODEX_HOME")
+                or os.environ.get("CODEX_HOME") or Path.home().resolve() / ".codex")
+        return [(Path(user).expanduser() / "auth.json").resolve()]
+
+    @classmethod
+    def credential_loader(cls, ctx: "RunContext") -> Callable[[], Any]:
+        return codex_credentials(cls.login_paths(ctx)[0])
+
+    @staticmethod
+    def runtime_reads(binary: Path) -> List[Path]:
+        """The install directory of a release or npm package layout, else the binary's own directory."""
+        package = binary.parent.parent
+        if binary.parent.name == "bin" and (package.parent.name == "releases" or (package / "package.json").is_file()):
+            return [package]
+        return [binary.parent]
+
+    @staticmethod
+    def helpers(binary: Path) -> Tuple[Path, ...]:
+        """Executables the runtime starts itself; they may be run by the sandbox."""
+        found = (binary.with_name(n) for n in ("codex-code-mode-host", "codex-exec-server"))
+        return tuple(h for h in found if h.is_file() and not h.is_symlink())
+
+    @classmethod
+    def prepare_home(cls, ctx: "RunContext") -> Path:
+        """The runtime's home inside ``ctx.scratch``, holding what it may read and no login."""
+        return cls.write_home(ctx)
+
+    @classmethod
+    def isolated_env(cls, ctx: "RunContext") -> Dict[str, str]:
+        return {"CODEX_HOME": str(cls.codex_home(ctx))}
+
+    @staticmethod
+    def wrap_command(cmd: List[str], binary: str, base_url: str, token_env: str) -> List[str]:
+        """``cmd`` as the sandbox runs it: the model provider is the run's gateway and the inner
+        sandbox is off, because the outer Seatbelt profile is the one that holds."""
+        cmd = list(cmd)
+        if (not cmd or not Path(cmd[0]).name.startswith("codex") or cmd[1:2] != ["exec"]
+                or cmd[2:3] == ["resume"] or cmd.count("-s") != 1):
+            raise ValueError("unexpected Codex exec command")
+        index = cmd.index("-s") + 1
+        if cmd[index:index + 1] != ["workspace-write"]:
+            raise ValueError("unexpected Codex sandbox mode")
+        cmd[index] = "danger-full-access"
+        provider = {"name": "blast", "base_url": base_url, "wire_api": "responses", "env_key": token_env}
+        overrides = ['model_provider="blast"', "model_providers.blast.requires_openai_auth=false",
+                     *(f"model_providers.blast.{k}={json.dumps(v)}" for k, v in provider.items())]
+        cmd[0:2] = [binary, "exec", *(a for o in overrides for a in ("-c", o))]
+        return cmd
+
     @staticmethod
     def persistent_run_dir(home: Path, project: str, task: str, role: str) -> Path:
         return Path(home).resolve() / "runs" / project / task / role
@@ -928,6 +993,10 @@ def is_codex(model: Optional[str]) -> bool:
 
 def is_copilot(model: Optional[str]) -> bool:
     return isinstance(model, str) and (model == COPILOT_MODEL or model.startswith(COPILOT_MODEL + ":"))
+
+
+# The runtime a launch without one is wrapped for; ``isolation.prepare`` always records its own.
+ISOLATED_DEFAULT = CODEX
 
 
 def runtime_for(model: Optional[str]) -> Runtime:

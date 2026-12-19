@@ -580,7 +580,8 @@ def _run(
                 ctx.session_id = fields["session_id"] = str(uuid.uuid4())
             try:
                 isolated = isolation.prepare(resources, eng, ctx,
-                                             model=assignment.model or spec.model, timeout=spec.timeout)
+                                             model=assignment.model or spec.model, timeout=spec.timeout,
+                                             runtime=rt)
                 fields["sandbox_policy"] = {**isolated.record(fields["sandbox_policy"]), "enforcement": enforced}
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 box.update(ctx=ctx, spawn_error=SpawnFailed(str(exc)))

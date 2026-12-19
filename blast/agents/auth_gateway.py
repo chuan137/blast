@@ -4,13 +4,13 @@ The child holds only a short-lived bearer. The host login is read here, per requ
 added on the way to one fixed upstream. It is never written or refreshed: after a 401 the
 file is read once more, in case its owner has updated it, and nothing else is tried.
 
-    with run_auth_gateway(run_id, codex_credentials(path), models=("m",)) as gateway:
+    with run_auth_gateway(run_id, credentials, models=("m",), wire=wire) as gateway:
         env.update(gateway.env())      # base URL and bearer, for this child only
 
-The server accepts ``POST /v1/responses``, either directly or in the absolute form an
-HTTP proxy receives (``http://blast-auth.test/v1/responses``), and nothing else. No client
-header is forwarded, and no upstream error detail is returned or logged: not an error
-body, and not an error event inside the stream.
+The server accepts one ``POST`` path (the wire's), either directly or in the absolute form an
+HTTP proxy receives (``http://blast-auth.test/<path>``), and nothing else; the wire says whether
+a query string is ignored. Only the headers the wire names are forwarded, and no upstream error detail is
+returned or logged: not an error body, and not an error event inside the stream.
 """
 from __future__ import annotations
 
@@ -26,17 +26,15 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from typing import Callable, Collection, Iterator
+from typing import Callable, Collection, Iterator, Optional
 from urllib.parse import urlsplit
+
+from .wire import DEFAULT_WIRE, Credential, CredentialError, Wire
 
 log = logging.getLogger(__name__)
 
-UPSTREAM = "https://chatgpt.com/backend-api/codex/responses"
 VIRTUAL_HOST = "blast-auth.test"  # destination name when a sandbox routes HTTP to the port
-PATH = "/v1/responses"
 BASE_URL = "BLAST_MODEL_BASE_URL"
 TOKEN = "BLAST_MODEL_TOKEN"
 MAX_BODY = 16 * 2 ** 20
@@ -48,44 +46,25 @@ _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _HEADER_VALUE = re.compile(r"[\x21-\x7e]+")
 MAX_EVENT = 16 * 2 ** 20
 _EVENT_NAME = re.compile(r"[A-Za-z0-9_.]{1,100}")
-# Error codes a client acts on. Fixed words, so they carry nothing from the host.
-_SAFE_CODES = ("context_length_exceeded", "insufficient_quota", "rate_limit_exceeded",
-               "server_is_overloaded")
 
 
-class CredentialError(Exception):
-    """The host login is unusable. Messages never include file contents."""
-
-
-@dataclass(frozen=True)
-class Credential:
-    access_token: str = field(repr=False)
-    account_id: str = field(repr=False)
-
-
-def codex_credentials(path) -> Callable[[], Credential]:
-    """A read-only loader of a Codex ``auth.json`` ChatGPT login. An API key in the file
-    is ignored: there is no paid API fallback."""
-    path = Path(path)
-
-    def load() -> Credential:
-        try:
-            tokens = json.loads(path.read_bytes())["tokens"]
-            values = tokens["access_token"], tokens["account_id"]
-        except (OSError, ValueError, KeyError, TypeError):
-            raise CredentialError("host Codex login is missing or unreadable") from None
-        if not all(isinstance(v, str) and _HEADER_VALUE.fullmatch(v) for v in values):
-            raise CredentialError("host Codex login is malformed")
-        return Credential(*values)
-
-    return load
+def __getattr__(name: str):
+    """What the wire module defines (loaders, wire objects, the default upstream), for callers
+    that import it from here."""
+    from . import wire
+    if name == "UPSTREAM":
+        return wire.DEFAULT_WIRE.upstream
+    if name.startswith("_") or not hasattr(wire, name):
+        raise AttributeError(name)
+    return getattr(wire, name)
 
 
 class _Refused(Exception):
-    def __init__(self, status: int, message: str, retry_after: str = ""):
+    def __init__(self, status: int, message: str, retry_after: str = "", event: bool = False):
         super().__init__(message)
         self.status = status
         self.retry_after = retry_after
+        self.event = event  # the wire's own error event is the body
 
 
 def _kill(sock) -> None:
@@ -104,18 +83,12 @@ def _hung_up(sock) -> bool:
         return True
 
 
-def _failure(code=None) -> bytes:
-    error = {"code": code if code in _SAFE_CODES else "upstream_error",
-             "message": "blast auth gateway: upstream reported an error"}
-    data = {"type": "response.failed", "response": {"status": "failed", "error": error}}
-    return b"event: response.failed\ndata: %s\n\n" % json.dumps(data).encode()
-
-
 class _Events:
     """Rebuild an SSE stream one whole event at a time. Only ``event`` and JSON ``data``
     survive; an error, or anything that cannot be checked for one, ends the stream."""
 
-    def __init__(self):
+    def __init__(self, wire: Wire = DEFAULT_WIRE):
+        self.wire = wire
         self.failed = False
         self.typed = False
         self._partial: list = []  # pieces of the unfinished line
@@ -138,7 +111,7 @@ class _Events:
                     break
         if self._size > MAX_EVENT and not self.failed:
             self.failed = True
-            out.append(_failure())
+            out.append(self.wire.failure(None))
         return b"".join(out)
 
     def _line(self, line: bytes) -> bytes:
@@ -163,7 +136,7 @@ class _Events:
             error = event.get("error")
             if error is None and isinstance(response, dict):
                 error = response.get("error")
-            if error is None and not {kind, name} & {"error", "response.failed"}:
+            if error is None and not {kind, name} & set(self.wire.error_events):
                 self.typed = isinstance(kind, str) and bool(_EVENT_NAME.fullmatch(kind))
                 head = b"event: %s\n" % name.encode() if _EVENT_NAME.fullmatch(name) else b""
                 # Re-encoded, so the client reads the values checked here.
@@ -172,14 +145,14 @@ class _Events:
             error = None
             event = None
         self.failed = True
-        code = error.get("code") if isinstance(error, dict) else None
+        code = (error.get("code") or error.get("type")) if isinstance(error, dict) else None
         if code is None and isinstance(event, dict):
             code = event.get("code")
-        return _failure(code if isinstance(code, str) else None)
+        return self.wire.failure(code if isinstance(code, str) else None)
 
 
 def _first_event(response: http.client.HTTPResponse, events: _Events) -> bytes:
-    """Some Codex streams omit Content-Type. Require a complete, typed SSE event
+    """Some streams omit Content-Type. Require a complete, typed SSE event
     before accepting one, using the same redaction and framing as the rest."""
     remaining = MAX_EVENT
     try:
@@ -205,13 +178,16 @@ class AuthGateway(ThreadingHTTPServer):
     request_queue_size = 16
 
     def __init__(self, run_id: str, credentials: Callable[[], Credential], models: Collection[str],
-                 *, ttl: float = TTL, upstream: str = UPSTREAM, idle_timeout: float = IDLE_TIMEOUT,
+                 *, wire: Wire = DEFAULT_WIRE, ttl: float = TTL, upstream: Optional[str] = None,
+                 idle_timeout: float = IDLE_TIMEOUT,
                  max_body: int = MAX_BODY):
+        upstream = upstream or wire.upstream
         target = urlsplit(upstream)
-        if upstream != UPSTREAM and not (target.scheme == "http" and target.hostname in _LOOPBACK):
+        if upstream != wire.upstream and not (target.scheme == "http" and target.hostname in _LOOPBACK):
             raise ValueError("auth gateway upstream is fixed; only a loopback fake may replace it")
         if isinstance(models, str) or not models:
             raise ValueError("auth gateway needs a list of allowed models")
+        self.wire = wire
         self.run_id = run_id
         self.credentials = credentials
         self.models = frozenset(models)
@@ -228,7 +204,7 @@ class AuthGateway(ThreadingHTTPServer):
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.server_address[1]}/v1"
+        return f"http://127.0.0.1:{self.server_address[1]}{self.wire.base_url_suffix}"
 
     def env(self) -> dict:
         """For the child only: keep the token out of argv, logs and recorded prompts."""
@@ -276,9 +252,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _refuse(self, refused: _Refused) -> None:
         self.close_connection = True
-        body = json.dumps({"error": {"message": f"blast auth gateway: {refused}"}}).encode()
+        if refused.event:
+            body, kind = self.server.wire.failure(None), "text/event-stream"
+        else:
+            body, kind = json.dumps({"error": {"message": f"blast auth gateway: {refused}"}}).encode(), "application/json"
         self.send_response_only(refused.status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         if refused.retry_after:
             self.send_header("Retry-After", refused.retry_after)
@@ -309,7 +288,9 @@ class _Handler(BaseHTTPRequestHandler):
             path = target.path + ("?" + target.query if target.query else "")
         if netloc.lower() not in local | virtual:
             raise _Refused(403, "destination not allowed")
-        if path != PATH:
+        if self.server.wire.ignore_query:
+            path = path.partition("?")[0]
+        if path != self.server.wire.path:
             raise _Refused(404, "path not allowed")
 
     def _body(self) -> bytes:
@@ -422,9 +403,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send(self, conn, credential: Credential, body: bytes) -> http.client.HTTPResponse:
         try:
+            wire = self.server.wire
+            forwarded = {name: value for name in wire.forward_headers
+                         if (value := self.headers.get(name)) is not None and _HEADER_VALUE.fullmatch(value)}
             conn.request("POST", self.server.upstream.path, body=body, headers={
-                "Authorization": f"Bearer {credential.access_token}",
-                "chatgpt-account-id": credential.account_id,
+                **forwarded, **wire.upstream_headers(credential),
                 "Content-Type": "application/json",
                 "Accept": "text/event-stream",
                 "Accept-Encoding": "identity",
@@ -441,8 +424,9 @@ class _Handler(BaseHTTPRequestHandler):
         if status != 200:
             retry_after = response.getheader("Retry-After", "")
             raise _Refused(status if status >= 400 else 502, f"upstream returned HTTP {status}",
-                           retry_after if re.fullmatch(r"[0-9]{1,6}", retry_after) else "")
-        events = _Events()
+                           retry_after if re.fullmatch(r"[0-9]{1,6}", retry_after) else "",
+                           event=self.server.wire.http_errors_as_events)
+        events = _Events(self.server.wire)
         first = b""
         content_type = response.getheader("Content-Type")
         if content_type is None:

@@ -1,6 +1,6 @@
 """macOS Reviewer launcher. The policy and both gateways stay outside the writable scratch.
 
-The child gets an environment built from nothing, an empty CODEX_HOME and a filesystem where
+The child gets an environment built from nothing, an empty home for the runtime and a filesystem where
 everything is unreadable except what it is granted. Its only ways out are the run's board socket
 and the run's model gateway; the host login never enters the sandbox. A probe inside the same SRT
 invocation checks those limits before it becomes the worker."""
@@ -19,13 +19,12 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Tuple
 
 from ..core.home_policy import ISOLATED
-from ..core.projects import project_env
 from ..core.runs import RUN_ID_ENV
 from ..policy import GATEWAY_NETWORK, GATEWAY_BOARD_OPS, PermissionSnapshot
-from .auth_gateway import (BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, CredentialError,
-                           codex_credentials, run_auth_gateway)
+from .auth_gateway import BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, run_auth_gateway
 from .gateway import SOCKET, TOKEN, run_gateway
-from .runtimes import CodexRuntime
+from .runtimes import ISOLATED_DEFAULT
+from .wire import CredentialError
 
 # Builds SRT's profile and appends the denials SRT itself cannot express.
 _SRT_RUN = Path(__file__).with_name("srt_run.mjs")
@@ -211,7 +210,8 @@ else:
     for executable in ("/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/env"):
         refused("execution of " + executable, lambda: run(executable, "-c", "exit 0"))
 refused("home directory reads", lambda: os.listdir(spec["user_home"]))
-refused("host login reads", lambda: read(spec["login"]))
+for login in spec["logins"]:
+    refused("host login reads", lambda: read(login))
 for directory in spec["keychains"]:
     refused("Keychain reads", lambda: os.listdir(directory))
 # File reads say nothing about items a service hands out (the Data Protection Keychain), so
@@ -230,7 +230,7 @@ refused("direct loopback connections", lambda: connect(("127.0.0.1", spec["canar
 refused("direct network connections", lambda: connect(("192.0.2.1", 443)))
 
 model = http.client.HTTPConnection("127.0.0.1", spec["port"], timeout=3)
-model.request("GET", "http://%s/v1/responses" % spec["host"],
+model.request("GET", "http://%s%s" % (spec["host"], spec["path"]),
               headers={"Authorization": "Bearer " + os.environ["BLAST_MODEL_TOKEN"]})
 if model.getresponse().status != 405:
     sys.exit("model gateway check failed")
@@ -254,11 +254,12 @@ class Launch:
     library: Path               # SRT's JavaScript entry point
     config: Path                # its policy, outside everything the child can write
     env: Dict[str, str]         # the child's whole environment
-    codex: str                  # the worker's resolved executable
+    binary: str                 # the worker's resolved executable
     probe: Dict[str, Any]
     scratch: Path
     executables: Tuple[str, ...] = ()
     resources: Dict[str, Any] = field(default_factory=dict)  # ``RunResources.record``
+    runtime: Any = None         # the runtime that owns the command (``wrap`` rewrites it)
 
     def record(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
         """``snapshot`` with what this launch resolved: the temporary scratch, the model
@@ -276,14 +277,6 @@ def _git_dirs(cwd: Path) -> List[Path]:
     result = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute",
                              "--git-dir", "--git-common-dir"], capture_output=True, text=True, timeout=30)
     return [Path(line).resolve() for line in result.stdout.splitlines()] if result.returncode == 0 else []
-
-
-def _codex_reads(binary: Path) -> Path:
-    """The install directory of a release or npm package layout, else the binary's own directory."""
-    package = binary.parent.parent
-    if binary.parent.name == "bin" and (package.parent.name == "releases" or (package / "package.json").is_file()):
-        return package
-    return binary.parent
 
 
 SHELLS = ("/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/env")
@@ -308,38 +301,38 @@ def _unique(paths: Iterable[object]) -> List[str]:
     return list(dict.fromkeys(str(p) for p in paths))
 
 
-def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
+def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     """Everything one isolated run needs, torn down with ``stack``. Raises ``ValueError`` or
     ``OSError`` rather than launching with less than the whole of ``ctx.policy``."""
     policy = ctx.policy
+    label = runtime.label
     executable = shutil.which(os.environ.get("BLAST_SRT") or "srt")
     if sys.platform != "darwin" or not executable:
-        raise ValueError("isolated Codex run requires macOS and SRT (set BLAST_SRT)")
-    name = CodexRuntime.model_arg(model)
+        raise ValueError(f"isolated {label} run requires macOS and SRT (set BLAST_SRT)")
+    name = runtime.model_arg(model)
     if not name:
-        raise ValueError("isolated Codex run requires an explicit model (codex:<model> with isolation: srt)")
+        raise ValueError(f"isolated {label} run requires an explicit model "
+                         f"({runtime.name}:<model> with isolation: srt)")
     library = Path(executable).resolve().with_name("index.js")  # beside the CLI in SRT's package
     node = shutil.which("node")
     if not node or not library.is_file():
-        raise ValueError("isolated Codex run requires node and SRT's npm package (set BLAST_SRT to its srt)")
-    codex = shutil.which(CodexRuntime.default_bin)
-    if not codex:
-        raise ValueError("isolated Codex run requires codex on PATH")
-    codex = str(Path(codex).resolve())
+        raise ValueError(f"isolated {label} run requires node and SRT's npm package (set BLAST_SRT to its srt)")
+    binary = runtime.locate()
+    if not binary:
+        raise ValueError(f"isolated {label} run requires {runtime.default_bin} on PATH")
+    wire = runtime.wire
 
     home = Path(ctx.home).resolve()
     cwd = Path(ctx.cwd).resolve()
     user_home = Path.home().resolve()
-    codex_dir = (project_env(home, ctx.project).get("CODEX_HOME") or os.environ.get("CODEX_HOME")
-                 or user_home / ".codex")
-    login = (Path(codex_dir).expanduser() / "auth.json").resolve()
+    logins = runtime.login_paths(ctx)
     keychains = [user_home / "Library" / "Keychains", Path("/Library/Keychains")]
     repo = [cwd, *_git_dirs(cwd)]
     for root in repo:
         if _overlaps(root, home):
             raise ValueError(f"cannot enforce isolated: repository and board roots overlap: {root} and {home}")
 
-    credentials = codex_credentials(login)
+    credentials = runtime.credential_loader(ctx)
     try:
         credentials()  # fail now, not at the first model request
     except CredentialError as exc:
@@ -353,38 +346,37 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
     # Only the blast package is importable, not whatever else sits beside a source checkout.
     (root / "pylib" / "blast").symlink_to(package)
 
-    runtime = [Path(p).resolve() for p in (sys.prefix, sys.base_prefix, package, _codex_reads(Path(codex)))]
-    runtime += [Path(p).resolve() for p in sys.path if Path(p).name in ("site-packages", "dist-packages")]
-    runtime += [root / "pylib"]
-    granted = [*repo, *runtime, scratch]
+    reads = [Path(p).resolve() for p in (sys.prefix, sys.base_prefix, package, *runtime.runtime_reads(binary))]
+    reads += [Path(p).resolve() for p in sys.path if Path(p).name in ("site-packages", "dist-packages")]
+    reads += [root / "pylib"]
+    granted = [*repo, *reads, scratch]
     for path in granted:
         # A grant holding any of these would hand it to the child, whatever the deny list says.
-        for protected in (home, login, user_home, *keychains):
+        for protected in (home, *logins, user_home, *keychains):
             if protected.is_relative_to(path):
                 raise ValueError(f"sandbox read grant {path} would expose {protected}")
 
     ctx.scratch = scratch
-    CodexRuntime.write_home(ctx)
+    runtime.prepare_home(ctx)
 
     board = stack.enter_context(run_gateway(engine, ctx.task, ctx.run_id))
     auth = stack.enter_context(run_auth_gateway(ctx.run_id, credentials, models=[name], ttl=timeout + 60))
     canary = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
     port = auth.server_address[1]
 
-    # Start Python directly for the probe and the scoped MCP server. Codex may use its bundled helpers.
-    helpers = [Path(codex).with_name(n) for n in ("codex-code-mode-host", "codex-exec-server")]
+    # Start Python directly for the probe and the scoped MCP server. The runtime may use its bundled helpers.
     res = RunResources(
         cwd=cwd, git_dirs=tuple(repo[1:]), home=home, scratch=scratch, system_reads=SYSTEM_READS,
-        runtime_reads=tuple(runtime), board_socket=board[SOCKET], auth_port=port, model=name,
+        runtime_reads=tuple(reads), board_socket=board[SOCKET], auth_port=port, model=name,
         board_token=board[TOKEN], auth_token=auth.token,
-        executables={"python": (Path(sys.executable).resolve(),), "runtime": (Path(codex),),
-                     "runtime-helpers": tuple(h for h in helpers if h.is_file() and not h.is_symlink()),
+        executables={"python": (Path(sys.executable).resolve(),), "runtime": (binary,),
+                     "runtime-helpers": runtime.helpers(binary),
                      **(_shell_executables() if policy.general_shell else {})})
     settings = srt_settings(policy, res)
     config = root / "policy.json"
     config.write_text(json.dumps(settings))
 
-    search = [Path(codex).parent, Path(node).parent,
+    search = [binary.parent, Path(node).parent,
               "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     if "git" in policy.process_exec:
         search.insert(0, GIT_ROOT / "bin")
@@ -396,42 +388,32 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
         "PATH": os.pathsep.join(_unique(search)), "HOME": str(scratch / "home"), "SHELL": "/bin/sh",
         "TERM": "dumb", "TMPDIR": str(scratch), "TMP": str(scratch), "TEMP": str(scratch),
         "CLAUDE_CODE_TMPDIR": str(scratch),  # SRT replaces TMPDIR with this one
-        "TMPPREFIX": str(scratch / "zsh"), "CODEX_HOME": str(CodexRuntime.codex_home(ctx)),
+        "TMPPREFIX": str(scratch / "zsh"), **runtime.isolated_env(ctx),
         "PYTHONPATH": str(root / "pylib"), "PYTHONDONTWRITEBYTECODE": "1",
         "BLAST_PYLIB": str(root / "pylib"),  # for the reviewer MCP, whose -I ignores PYTHONPATH
         "BLAST_SCRATCH": str(scratch), "BLAST_HOME": str(home), "BLAST_PROJECT": ctx.project,
         "BLAST_TASK": ctx.task, "BLAST_AUTHOR": ctx.author, "BLAST_ITEM": ctx.item,
         RUN_ID_ENV: ctx.run_id,
-        MODEL_TOKEN: res.auth_token, BASE_URL: f"http://{VIRTUAL_HOST}/v1",
+        MODEL_TOKEN: res.auth_token, BASE_URL: f"http://{VIRTUAL_HOST}{wire.base_url_suffix}",
     })
-    probe = {"home": str(home), "user_home": str(user_home), "login": str(login),
+    probe = {"home": str(home), "user_home": str(user_home), "logins": [str(p) for p in logins],
+             "path": wire.probe_path,
              "scratch": str(scratch) if policy.scratch_write else None,
              "keychains": _unique(keychains), "services": settings["blastDeniedServices"],
              "board": "board" in policy.network,
              "shell": policy.general_shell,
              "read_only": _unique([home, *([cwd / ".git"] if policy.workspace_write else [cwd]), *repo[1:]]), "canary": canary.getsockname()[1], "port": port,
              "host": VIRTUAL_HOST}
-    return Launch(node, library, config, env, codex, probe, scratch,
-                  tuple(settings["blastExecutables"]), res.record())
+    return Launch(node, library, config, env, str(binary), probe, scratch,
+                  tuple(settings["blastExecutables"]), res.record(), runtime)
 
 
 def wrap(ctx, launch: Launch, cmd: List[str]) -> Tuple[List[str], Dict[str, str]]:
-    """The SRT command and environment running ``cmd``, a fresh ``codex exec``."""
-    # Only the outer Seatbelt profile can run on macOS. Never emit this
-    # override in the standalone runtime command.
-    cmd = list(cmd)
-    if (not cmd or not Path(cmd[0]).name.startswith("codex") or cmd[1:2] != ["exec"]
-            or cmd[2:3] == ["resume"] or cmd.count("-s") != 1):
-        raise ValueError("unexpected Codex exec command")
-    index = cmd.index("-s") + 1
-    if cmd[index:index + 1] != ["workspace-write"]:
-        raise ValueError("unexpected Codex sandbox mode")
-    cmd[index] = "danger-full-access"
-    provider = {"name": "blast", "base_url": launch.env[BASE_URL], "wire_api": "responses",
-                "env_key": MODEL_TOKEN}
-    overrides = ['model_provider="blast"', "model_providers.blast.requires_openai_auth=false",
-                 *(f"model_providers.blast.{k}={json.dumps(v)}" for k, v in provider.items())]
-    cmd[0:2] = [launch.codex, "exec", *(a for o in overrides for a in ("-c", o))]
+    """The SRT command and environment running ``cmd``, a fresh command of the launch's runtime."""
+    # Only the outer Seatbelt profile can run on macOS. Never emit the runtime's own
+    # sandbox override in the standalone runtime command.
+    runtime = getattr(launch, "runtime", None) or ISOLATED_DEFAULT
+    cmd = runtime.wrap_command(cmd, getattr(launch, "binary", ""), getattr(launch, "env", {}).get(BASE_URL, ""), MODEL_TOKEN)
     probe = [sys.executable, "-I", "-S", "-c", _PROBE, json.dumps(launch.probe)]
     return ([launch.node, str(_SRT_RUN), str(launch.library), str(launch.config), shlex.join(probe + cmd)],
             dict(launch.env))
