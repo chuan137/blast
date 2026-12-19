@@ -287,7 +287,9 @@ export function renderStoryBlock(task, b) {
   var tip = [stateTip, it.key, (it.after || []).length ? 'after ' + it.after.join(', ') : '',
     run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
   // the rail marker's glyph; its shape and colour come from the state (CSS)
-  var mark = st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '!', dropped: '–' }[st] || '';
+  // Director-turn containers (root && !rolelessRoot) have no terminal done state — suppress ✓ for them.
+  var isDirectorContainer = root && !rolelessRoot;
+  var mark = st === 'done' ? (isLogic || isDirectorContainer ? '' : '✓') : { blocked: '!', you: '!', dropped: '–' }[st] || '';
 
   // The main timeline shows what happened, not what to do: no buttons here. An item that waits for a person
   // or is blocked has one way in, its thread link ("Reply" before anyone wrote, then "N replies"); the
