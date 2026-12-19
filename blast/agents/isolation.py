@@ -317,7 +317,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float) -> Launch:
         raise ValueError("isolated Codex run requires macOS and SRT (set BLAST_SRT)")
     name = CodexRuntime.model_arg(model)
     if not name:
-        raise ValueError("isolated Codex run requires an explicit model (codex-srt:<model>)")
+        raise ValueError("isolated Codex run requires an explicit model (codex:<model> with isolation: srt)")
     library = Path(executable).resolve().with_name("index.js")  # beside the CLI in SRT's package
     node = shutil.which("node")
     if not node or not library.is_file():

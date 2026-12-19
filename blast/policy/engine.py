@@ -112,8 +112,7 @@ def resolve_isolation(model: Optional[str] = None, *, history: bool = False,
     nones = [n for n, v in said.items() if v == "none"]
     srts = [n for n, v in said.items() if v == "srt"]
     if nones and srts:
-        raise ValueError(f"isolation conflict: {nones[0]} says none, {srts[0]} says srt"
-                         + (f" (model {model!r})" if "model" in srts else ""))
+        raise ValueError(f"isolation conflict: {nones[0]} says none, {srts[0]} says srt")
     return "srt" if srts else "none"
 
 
@@ -145,11 +144,6 @@ def role_profile_name(role) -> str:
 
 
 def resolve(role, profile, mode, isolation) -> PermissionSnapshot:
-    return _resolve(role, profile, mode, isolation)
-
-
-def resolve_without_lists(role, profile, mode, isolation) -> PermissionSnapshot:
-    """Kept for older callers: the same as ``resolve`` (a role's permissions come from its profile alone)."""
     return _resolve(role, profile, mode, isolation)
 
 

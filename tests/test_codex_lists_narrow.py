@@ -6,11 +6,11 @@ from __future__ import annotations
 
 from blast.agents.runtimes import codex_launch
 from blast.core.fleet import builtin_coding_fleet
-from blast.policy import resolve_without_lists, role_profile_name
+from blast.policy import resolve, role_profile_name
 
 
 def _codex_shell(role, mode):
-    snap = resolve_without_lists(role, role_profile_name(role), mode, "none")
+    snap = resolve(role, role_profile_name(role), mode, "none")
     return codex_launch(snap)["shell_tool"]
 
 

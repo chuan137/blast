@@ -221,7 +221,7 @@ print('{"type":"turn.completed","usage":{}}')
 
 @darwin
 @pytest.mark.parametrize("case, message", [
-    ("alias", "explicit model (codex-srt:<model>)"),
+    ("alias", "explicit model (codex:<model> with isolation: srt)"),
     ("not macos", "requires macOS and SRT"),
     ("board in repo", "repository and board roots overlap"),
     ("repo in board", "repository and board roots overlap"),

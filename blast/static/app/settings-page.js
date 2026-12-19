@@ -6,8 +6,8 @@ import { expand } from './store.js';
 import { LEGACY_ROLES } from './lib/legacy-fields.js';
 const CODEX_MODELS = ['codex:gpt-6.2-sol', 'codex:gpt-6.2-astra'];
 const COPILOT_MODELS = ['copilot:auto', 'copilot:gpt-6.1-sol', 'copilot:gpt-5.6-sol', 'copilot:claude-opus-5.5', 'copilot:claude-sonnet-5.5'];
-const MODEL_GROUPS = [['Codex', 'codex'], ['Codex (SRT)', 'codex-srt'], ['Copilot', 'copilot']];
-const modelLabel = (model) => model.replace(/^(codex|codex-srt|copilot):/, '');
+const MODEL_GROUPS = [['Codex', 'codex'], ['Copilot', 'copilot']];
+const modelLabel = (model) => model.replace(/^(codex|copilot):/, '');
 // Bare `codex` / `copilot` stand for their runtime's whole family: the select lists the named models instead.
 const expandModels = (choices) => {
   if (choices.delete('codex')) CODEX_MODELS.forEach(model => choices.add(model));
