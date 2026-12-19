@@ -10,6 +10,8 @@ import { fmtClock, plural } from './lib/index.js';
 import { FileLinks } from './file-link.js';
 import { CardAttachments, MessageSource, InputForm, OutputForm } from './item-io.js';
 import { statusChips } from './field-value.js';
+import { useTick } from './hooks.js';
+import { fmtSpan } from './lib/thread.js';
 
 const raw = (markup) => ({ __html: markup });
 const cx = (...parts) => parts.filter(Boolean).join(' ');
@@ -35,6 +37,12 @@ function Actions({ actions: a, ctx }) {
   </div>`;
 }
 
+// Live elapsed time of a running item, shown in its reply bar (replaces the old "正在执行" line).
+function Elapsed({ since }) {
+  useTick(1000);
+  return html`<time class="msg-reply-elapsed">${fmtSpan(Math.max(1, Date.now() / 1000 - since))}</time>`;
+}
+
 // The Slack-style reply bar under an item's summary: participant mini-avatars, "N replies", last time, and live status.
 export function ReplyBar({ th, onOpen, expanded }) {
   if (!th || (!th.label && !th.note && !th.blocked)) return null;
@@ -48,7 +56,7 @@ export function ReplyBar({ th, onOpen, expanded }) {
     ${th.blocked ? html`<span class="msg-reply-state">${th.blocked} is <em>blocked</em></span>` : null}
     ${th.label ? html`<span class="msg-reply-count">${th.label}</span>` : null}
     ${th.lastTs && th.label ? html`<span class="msg-reply-time">${fmtClock(th.lastTs)}</span>` : null}
-    ${th.note ? html`<span class=${cx('msg-reply-note', th.label && th.busy && th.note === th.busy + ' 运行中' && 'is-live')}>${th.note}</span>` : null}
+    ${th.note ? html`<span class=${cx('msg-reply-note', th.label && th.busy && !th.since && th.note === th.busy + ' 运行中' && 'is-live')}>${th.note}${th.since ? html` <${Elapsed} since=${th.since} />` : null}</span>` : null}
     <span class="msg-reply-chev" aria-hidden="true">›</span>
   </button>`;
 }
@@ -88,16 +96,19 @@ export function StoryBlock({ model: m, ctx, inline = false }) {
   // on the main thread a running step with nothing said yet gets the same block as a thread with messages
   // A turn opens the same thread at a specific record. Its item-wide reply count is out of scope.
   const turnCard = !!m.thread?.replyTo;
-  const solo = !!(!m.progress && !m.steps?.length && ctx.selectItem && m.running && !m.runningText && !(m.thread && (m.thread.label || m.thread.note)));
-  const th = solo && !turnCard ? { key: m.key, label: '', lastTs: 0, busy: speaker.name, note: speaker.name + ' 运行中',
-    people: [{ name: speaker.name, hue: speaker.hue, person: false }] } : m.thread;
+  // a running item always keeps its reply bar, with the busy avatar and how long it has run; the old "正在执行" line is gone
+  const solo = !!(!m.steps?.length && ctx.selectItem && m.running && !(m.thread && (m.thread.label || m.thread.note)));
+  const since = m.progress?.started || 0;
+  const th = solo && !turnCard ? { key: m.key, label: '', lastTs: 0, busy: speaker.name, note: speaker.name + ' 运行中', since,
+    people: [{ name: speaker.name, hue: speaker.hue, person: false }] }
+    : m.thread && since && m.thread.busy && !turnCard ? { ...m.thread, since } : m.thread;
   // a running item says so once, in its `working` chip (models.js tag): no dots badge beside it; an open question already shows `asks you`
   const badge = m.mark && m.st !== 'done' && !m.running && !(m.ask && m.st === 'you') ? { label: m.mark, cls: 'is-' + m.st, title: m.stateTip } : null;
   const hasReplyBar = !turnCard && !!(th && (th.label || th.note || th.blocked));
   const inBar = !!(ctx.selectItem && hasReplyBar);
   const diff = m.diff ? html`<${DiffPill} diff=${m.diff} onOpen=${ctx.openDiff} />` : null;
   const attach = html`<${CardAttachments} compact inputForm=${m.io?.inputForm} bodyFields=${m.bodyFields} rows=${m.fields} refs=${[...(m.io?.refs || []), ...(m.outputRefs || [])]}
-    files=${m.files} diff=${diff} ctx=${ctx} />`;
+    files=${m.files} diff=${diff} single=${inBar} ctx=${ctx} />`;
   const hasQa = !!(m.answers && m.answers.length) || !!m.declined || !!m.dropped;
   const usePreview = !m.card && (m.bodyHtml || hasQa || m.processing || m.running || (m.bodyFields && m.bodyFields.length));
   const report = !m.progress?.summary && m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null;
@@ -106,7 +117,7 @@ export function StoryBlock({ model: m, ctx, inline = false }) {
         : m.declined ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-declined="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">已拒绝</b></span></div>`
         : hasQa ? html`<${OutputForm} mode=${inline ? 'full' : 'compact'} answers rows=${m.answers} ctx=${ctx} />` : null}
       ${m.foldPlan && report ? html`<details class="plan-details"><summary>查看计划</summary>${report}</details>` : report}
-      ${m.progress ? html`<${RunProgress} ...${m.progress} />` : null}
+      ${m.progress && !(inBar && th.busy) ? html`<${RunProgress} ...${m.progress} />` : null}
       <${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />
       ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}
       ${m.running && !m.progress && !m.steps?.length && !solo && !(inBar && th.busy) ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || '运行中…'}</span></div>` : null}

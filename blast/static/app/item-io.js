@@ -51,7 +51,7 @@ export function InputForm({ io, ctx, density = 'full', message = false, inlineRe
 }
 
 // One wrapping footer per card, after the prompt and any thread controls.
-export function CardAttachments({ refs = [], files = [], rows = [], inputForm, bodyFields = [], compact = false, diff, ctx }) {
+export function CardAttachments({ refs = [], files = [], rows = [], inputForm, bodyFields = [], compact = false, diff, single = false, ctx }) {
   const inputs = inputForm ? formRows(inputForm).filter(({ f }) => fieldKind(f) === 'ref') : [];
   const stored = (compact ? bodyFields || [] : rows).filter(({ f, value }) => isBodyField(f) && isFileValue(value));
   const links = compact ? [] : rows.filter(({ f }) => fieldKind(f) === 'ref' && !isBodyField(f));
@@ -66,6 +66,15 @@ export function CardAttachments({ refs = [], files = [], rows = [], inputForm, b
   });
   const paths = (files || []).filter(f => !seen.has('file:' + f.path));
   if (!inputs.length && !stored.length && !fields && !links.length && !unique.length && !paths.length && !diff) return null;
+  // beside a reply bar the footer is one row: keep the one pill that matters most (the diff; else the newest
+  // output ref; else the first file) and leave the rest to the item's thread
+  if (single) {
+    const top = diff ? diff
+      : unique.length ? html`<${RefChips} refs=${[unique[unique.length - 1]]} ctx=${ctx} />`
+      : paths.length ? html`<${FileLinks} files=${[paths[0]]} cls="msg-files" ctx=${ctx} />`
+      : stored.length ? html`<div data-field=${stored[0].f.name}><${RefChip} r=${stored[0].value} ctx=${ctx} /></div>` : null;
+    if (top) return html`<div class="msg-attach">${top}</div>`;
+  }
   return html`<div class="msg-attach">
     ${inputs.map(({ f, value }) => html`<div key=${'in:' + f.name} data-input=${f.name}>
       <${FieldValue} f=${f} value=${value} mode="full" ctx=${ctx} /></div>`)}

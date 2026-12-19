@@ -2,8 +2,8 @@ import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { RunProgress, Message, runTools } from './blocks.js';
 import { speakerModel, renderLead, fmtClock } from './lib/index.js';
-import { CardAttachments, OutputForm } from './item-io.js';
-import { StoryBlock, DiffPill } from './story.js';
+import { OutputForm } from './item-io.js';
+import { StoryBlock } from './story.js';
 import { BuddyTurn } from './buddy-workspace.js';
 import { bookmarkTools, turnIdOf, answerIdOf } from './bookmarks.js';
 import { expand } from './store.js';
@@ -42,9 +42,7 @@ function Activity({ model: m, ctx, tools }) {
       ${details ? html`<details class="plan-details"><summary>详情</summary>
         <div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: details }}></div></details>` : null}
       ${m.bodyFields?.length ? html`<${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />` : null}`,
-    attach: decision && html`<${CardAttachments} compact rows=${m.fields} bodyFields=${m.bodyFields}
-      refs=${m.outputRefs} files=${m.files} ctx=${ctx}
-      diff=${m.diff && html`<${DiffPill} diff=${m.diff} onOpen=${ctx.openDiff} />`} />`,
+    // a planner card has no footer: its refs, files and diff live in the item cards, not here
   };
   return html`<${Message} model=${record} ctx=${ctx} />`;
 }
