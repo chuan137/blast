@@ -383,10 +383,20 @@ export function isDirectorItem(it, task) {
   return !!it && isDirector(it.role, task) && !it.parent;
 }
 
-// A role-less thread root (docs/design/branch-routing-and-waterfall.md §2, stage C): structure no agent runs;
-// its steps (`parent: <key>`) are its thread.
-export function isThreadRoot(it) {
-  return !!it && !it.role && !isDirectorItem(it);
+// A director-role item (e.g. planner@2) that has dispatched children (parent == it.key): the new container
+// identity (engine is_container: director-role + has children). These are real dispatching turns that keep
+// their own REPORT/Deliverable — the UI must not render them as "finished/closed".
+export function isDirectorContainer(it, task) {
+  return !!it && isDirectorItem(it, task) && itemsOf(task).some(function(c) { return c.parent === it.key; });
+}
+
+// A thread root is either a role-less structure item (stage C, docs/design/branch-routing-and-waterfall.md §2)
+// whose steps are its thread, OR a director-role container (isDirectorContainer) that dispatched children and
+// keeps its own REPORT. Pass task to also recognise director containers; omit for the role-less check only.
+export function isThreadRoot(it, task) {
+  if (!it) return false;
+  if (!it.role && !isDirectorItem(it)) return true;   // old-style role-less root
+  return !!(task && isDirectorContainer(it, task));   // new-style director-turn container
 }
 
 // A group gate records the compiler's step order, including parallel branches.
@@ -428,7 +438,7 @@ export function containerStep(task, it) {
 // A thread root reads as its thread: running while a step under it runs; else its own state
 export function threadStoryState(task, it) {
   var st = storyState(it);
-  if (!isThreadRoot(it) || st === 'done' || st === 'dropped') return st;
+  if (!isThreadRoot(it, task) || st === 'done' || st === 'dropped') return st;
   return descendantsOf(task, it.key).some(function(d) { return d.state === 'running'; }) ? 'running' : st;
 }
 
@@ -508,8 +518,8 @@ export function storyItems(task) {
   });
   Object.keys(byKey).forEach(function(k) {
     var b = byKey[k], st = threadStoryState(task, b.it);
-    if (isThreadRoot(b.it) && !b.runs.length) {
-      // a thread root runs nothing itself: it sits (and shows its time) at its thread's first run, so an
+    if (isThreadRoot(b.it, task) && !b.runs.length) {
+      // a role-less thread root runs nothing itself: it sits (and shows its time) at its thread's first run, so an
       // active thread is in the story, not under Planned, even while its steps wait for another turn
       var under = {};
       descendantsOf(task, k).forEach(function(d) { under[d.key] = 1; });

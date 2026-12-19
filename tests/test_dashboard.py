@@ -1388,7 +1388,7 @@ def test_ui_start_of_empty_draft_runs_it_and_writes_no_start_wake(server, home):
     assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 200
     t = task(server)
     assert t["run"] == "running" and "auto" not in t
-    assert "WAKE" not in (home / "tasks" / "t1" / "board.jsonl").read_text()  # on_idle wakes the directed task
+    assert "WAKE" not in (home / "tasks" / "t1" / "board.jsonl").read_text()  # reconcile_idle wakes the directed task
 
 
 @pytest.mark.parametrize("wakes,stopped", [(1, False), (10, True)], ids=["a-wake-is-due", "woken-too-often"])

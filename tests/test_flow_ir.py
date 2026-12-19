@@ -160,6 +160,7 @@ def test_explicit_key_on_a_single_step_review_only_names_the_gate():
 
 
 def test_joint_tail_review_wraps_the_sequence_in_a_roleless_container():
+    # When compiled without a creator the container falls back to role=None (backward compat).
     c = compile_(LEGAL["joint_tail_review"])
     items = by_key(c)
     assert set(items) == {"srt", "runtime", "select", "srt/review"}
@@ -173,6 +174,21 @@ def test_joint_tail_review_wraps_the_sequence_in_a_roleless_container():
     gate = c.review_gates["srt"]
     assert sorted(gate["targets"]) == ["runtime", "select"]
     assert gate["reviewer"] == "srt/review"
+
+
+def test_multi_step_group_container_gets_creator_role_when_creator_is_given():
+    """With a creator supplied, the container inherits the creator's director role (new model)."""
+    creator = Item("plan@1", input_prompt="plan", role="planner", next="done", flow_id=None)
+    c = compile_(LEGAL["joint_tail_review"], creator=creator)
+    items = by_key(c)
+    assert items["srt"].role == "planner", "container must carry the creator's director role"
+    assert items["srt"].flow_id is not None, "container must have flow_id set"
+    # Container must NOT be in root_keys (harness closes it; no agent runs it)
+    assert "srt" not in c.root_keys
+    assert c.root_keys == ("runtime",)
+    # Children still reference the container as parent
+    assert items["runtime"].parent == "srt"
+    assert items["select"].parent == "srt"
 
 
 def test_group_title_is_independent_of_the_key_and_reviewer_prompt():
@@ -380,3 +396,53 @@ def test_compiled_steps_are_already_form_bound(name):
     for it in c.items:
         if it.role is not None:
             assert bind_form(it, None, None) == it
+
+
+# -- t195: planner@n turn as non-minting root parent (Step 2 of spec) -------------------------
+
+def _creator_turn(key="planner@2"):
+    """A synthetic director turn item used as the flow's root parent."""
+    return Item(key=key, input_prompt="plan the work", role="planner", next="done")
+
+
+def test_creator_turn_is_not_in_compiled_items():
+    """When creator.key is used as root parent it must NOT be re-emitted into compiled.items."""
+    creator = _creator_turn()
+    c = compile_(step("impl"), creator=creator)
+    keys = [it.key for it in c.items]
+    assert creator.key not in keys, f"turn {creator.key!r} must not be re-minted in compiled.items"
+
+
+def test_children_parent_is_creator_key():
+    """Top-level flow steps must be filed with parent == creator.key."""
+    creator = _creator_turn()
+    c = compile_(step("impl"), creator=creator)
+    items = by_key(c)
+    assert items["impl"].parent == creator.key
+
+
+def test_gate_card_is_creator_key_for_single_step_review():
+    """A single-step review with creator → gate card == creator.key; not in compiled.items."""
+    creator = _creator_turn()
+    c = compile_(review(step("impl")), creator=creator)
+    items = by_key(c)
+    # impl is a single-step review; card == impl (not the creator key)
+    # But the creator must still not be re-minted
+    assert creator.key not in [it.key for it in c.items]
+    assert items["impl"].parent == creator.key
+
+
+def test_multi_step_review_inner_group_still_minted():
+    """Multi-step review: inner group card IS still minted (has flow_id), creator turn is NOT."""
+    creator = _creator_turn()
+    c = compile_(review(seq(step("A"), step("B"))), creator=creator)
+    keys = [it.key for it in c.items]
+    assert creator.key not in keys
+    # Inner group card exists
+    group_key = "A-group"
+    assert group_key in keys
+    items = by_key(c)
+    assert items[group_key].flow_id is not None
+    assert items["A"].parent == group_key
+    assert items[group_key].parent == creator.key
+

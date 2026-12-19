@@ -10,7 +10,7 @@ from blast.core.items import (
     Item, ItemRejected, RoleTraits, fold, idle, item_state, items_of, ready,
 )
 from blast.harness.handlers import Wake
-from coding_roles import on_idle, on_route_stop
+from coding_roles import reconcile_idle, reconcile_stops
 from fakes import FakeEmbedder, bound_engine
 
 ROLES = {"implementer": RoleTraits(writes=True), "tester": RoleTraits(writes=True, freeze_diff=True), "reviewer": RoleTraits(),
@@ -77,7 +77,8 @@ def run_tester(e, repo, exit_code, form, write_test=True):
 def test_implementer_waits_for_its_tester_and_starts_after_it_passes(engine, repo):
     plan(engine)
     helper = items_of(t(engine)["entries"])["red"]
-    assert (helper.role, helper.parent) == ("tester", None)
+    # t195 realignment: items dispatched by a planner flow now have parent=planner_key
+    assert (helper.role, helper.parent) == ("tester", "plan")
     assert item_state(t(engine), "impl") == "staged" and fit(engine, "impl")["turns"] == 0
     assert ready_keys(engine) == ["red"]
     assert [a for a in item_work(helper, t(engine))["after"]] == []
@@ -122,7 +123,7 @@ def test_unclear_criteria_stop_the_branch_and_wake_the_planner_once(engine, repo
     run_tester(engine, repo, 1, {"criteria": "unclear"}, write_test=False)
     assert item_state(t(engine), "red") == "blocked" and fit(engine, "impl")["turns"] == 0
     assert "impl" not in ready_keys(engine)
-    stop = on_route_stop(t(engine))
+    stop = reconcile_stops(t(engine))
     assert stop is not None and stop.why["stops"] == [{"key": "red", "kind": "blocked"}]
     assert engine.wake_director("t1", "planner", stop.why) is not None
     assert engine.wake_director("t1", "planner", stop.why) is None

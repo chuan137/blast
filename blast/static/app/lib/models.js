@@ -109,7 +109,7 @@ function askRefs(b) {
 // Number repeated roles by planned step order, independent of message order and retries.
 export function branchRoles(task, root, steps) {
   const roles = new Map(), labels = new Map();
-  if (!B.isThreadRoot(root)) return labels;
+  if (!B.isThreadRoot(root, task)) return labels;
   for (const step of steps.length ? steps : B.descendantsOf(task, root.key)) {
     if (!step.role || step.role === 'human') continue;
     if (!roles.has(step.role)) roles.set(step.role, []);
@@ -189,10 +189,13 @@ export function renderStoryBlock(task, b) {
     } };
   }
   // a role-less thread root (docs/design/work-item-ui-unification.md §4.6) is headed as a container, not as an
-  // agent; it reads as its thread's state and shows the thread's latest takeaway, rolled-up diff and replies
-  var root = B.isThreadRoot(b.it);
-  var it = b.it, st = b.st || (root ? B.threadStoryState(task, it) : storyState(it)), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
-  var speaker = root ? '' : role;
+  // agent; it reads as its thread's state and shows the thread's latest takeaway, rolled-up diff and replies.
+  // A director-turn container (isDirectorContainer) has a real role and its own REPORT — it renders as a normal
+  // agent card that also happens to be a thread root; it keeps its speaker, role, and own body/takeaway.
+  var root = B.isThreadRoot(b.it, task);
+  var rolelessRoot = root && !b.it.role;   // old-style: no role, no own output; use thread takeaway for body
+  var it = b.it, st = b.st || (rolelessRoot ? B.threadStoryState(task, it) : storyState(it)), role = it.role || 'agent', runs = b.runs, run = runs[runs.length - 1];
+  var speaker = rolelessRoot ? '' : role;
   var rep = lastOf(b.entries, 'REPORT'), blk = currentBlock(b.entries), reply = lastOf(b.entries.filter(function(e) { return !e.agent; }), 'HUMAN_REPLY');
   // An item that ran and wrote BLOCKED is auto-dropped when a director closes the task;
   // keep it as 'blocked' so the story shows what it hit instead of striking it through.
@@ -227,7 +230,7 @@ export function renderStoryBlock(task, b) {
   var qThread = question ? itemThread(task, it.key) : null;
   var commentBusy = !!(question && cardOpen(it) && qThread && qThread.commentInFlight);
   var card = question && cardOpen(it) && !commentBusy;   // an open question with a form: drawn unless a comment turn is in flight
-  if (root && st !== 'done' && st !== 'dropped' && st !== 'blocked') {
+  if (rolelessRoot && st !== 'done' && st !== 'dropped' && st !== 'blocked') {
     var latest = B.threadTakeaway(task, it);   // an open thread: its latest step's takeaway
     body = latest ? titleOf(latest.summary) : '';
   } else if (st === 'running') {
@@ -242,7 +245,7 @@ export function renderStoryBlock(task, b) {
     body = isLogic ? escapeHtml(noTitle(summaryTitle(rep.summary))) : titleOf(rep.summary);
   } else if (st === 'blocked' && blk) {
     body = titleOf(blk.summary);
-  } else if (root && st !== 'dropped') {
+  } else if (rolelessRoot && st !== 'dropped') {
     var take = B.threadTakeaway(task, it);   // nothing closed it yet: the latest step's takeaway
     body = take ? titleOf(take.summary) : '';
   } else if (question && st === 'done') {
@@ -284,7 +287,9 @@ export function renderStoryBlock(task, b) {
   var tip = [stateTip, it.key, (it.after || []).length ? 'after ' + it.after.join(', ') : '',
     run && run.session_id ? 'session ' + run.session_id : ''].filter(Boolean).join(' · ');
   // the rail marker's glyph; its shape and colour come from the state (CSS)
-  var mark = st === 'done' ? (isLogic ? '' : '✓') : { blocked: '!', you: '!', dropped: '–' }[st] || '';
+  // Director-turn containers (root && !rolelessRoot) have no terminal done state — suppress ✓ for them.
+  var isDirectorContainer = root && !rolelessRoot;
+  var mark = st === 'done' ? (isLogic || isDirectorContainer ? '' : '✓') : { blocked: '!', you: '!', dropped: '–' }[st] || '';
 
   // The main timeline shows what happened, not what to do: no buttons here. An item that waits for a person
   // or is blocked has one way in, its thread link ("Reply" before anyone wrote, then "N replies"); the
@@ -302,21 +307,21 @@ export function renderStoryBlock(task, b) {
   if (link && !link.label && !link.note && !link.reply) link = null;
 
   // Worker fields use compact chips; human answers and thread rollups keep their existing outcome icon.
-  var outcome = st === 'done' && !isLogic ? (root ? threadOutcome(it) : storyOutcome(it)) : null;
+  var outcome = st === 'done' && !isLogic ? (rolelessRoot ? threadOutcome(it) : storyOutcome(it)) : null;
   if (st === 'done' && it.review?.stage === 'passed') {
     outcome = { k: 'verdict', v: 'pass', tone: 'pass', icon: OUTCOME_ICON.pass };
   }
-  var compact = !question && !root;
+  var compact = !question && !rolelessRoot;
   // what the card has to say: once there is a conclusion it is the main line, and the task's title steps back
   // to a muted line below the output (docs/design/work-item-ui-unification.md §3.1). A question keeps its own title.
   var said = null;
-  if (root) {
+  if (rolelessRoot) {
     var closed = st === 'done' && rep ? rep : st === 'blocked' && blk ? blk : st !== 'dropped' ? B.threadTakeaway(task, it) : null;
     said = closed && closed.summary;
   } else if (!question) {
     said = st === 'done' && rep ? rep.summary : st === 'blocked' && blk ? blk.summary : null;
   }
-  if (!said && !question && !root && (st === 'done' || st === 'blocked')) said = it.output;
+  if (!said && !question && !rolelessRoot && (st === 'done' || st === 'blocked')) said = it.output;
   const instruction = isDirectorTurn && !it.why && lastOf((b.priorEntries || []).concat(b.entries).filter(e => e.action === 'HUMAN_REPLY' && !e.agent));
   var name = (instruction && summaryTitle(instruction.summary)) || itemHeadline(it), label = null, titleHtml = '', mainLine = name;
   if (steps.length) mainLine = name = groupHeadline(it, steps);
@@ -345,7 +350,7 @@ export function renderStoryBlock(task, b) {
   var dropped = dropDrop ? { reason: String(summaryTitle(dropDrop.summary) || '').trim() } : null;
   var processing = commentBusy ? ((asker && asker.role) || 'agent') + ' replying…' : '';
   var promptRef = '';
-  if (!root && !question) {
+  if (!rolelessRoot && !question) {
     var evs = task.events || [];
     for (var pi = evs.length - 1; pi >= 0; pi--) {
       var pe = evs[pi];
@@ -353,11 +358,11 @@ export function renderStoryBlock(task, b) {
     }
   }
   return { kind: 'story', model: {
-    st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: root ? 'var(--text-sub)' : ROLE_HUE[speaker] || 'var(--text-faint)',
+    st: st, ready: isReady, staged: isStaged, result: false, res: null, logic: isLogic, hue: rolelessRoot ? 'var(--text-sub)' : ROLE_HUE[speaker] || 'var(--text-faint)',
     progress: st === 'running' && !steps.length ? runProgress(task, it.key, run) : null,
     steps: steps.map(step => ({ key: step.key, title: itemHeadline(step), state: B.displayItemState(step),
       progress: step.state === 'running' ? runProgress(task, step.key) : null })),
-    container: root ? containerSpeaker(task, it, st) : null,
+    container: rolelessRoot ? containerSpeaker(task, it, st) : null,
     key: it.key, eid: b.activityIds ? 'decision:' + (it.added_id || it.key) : 'item:' + it.key, tip: tip, anchors: [it.added_id, ...(b.priorEntries || []).concat(b.entries).map(e => e.id)].filter(id => id && !b.activityIds?.has(id)),
     source: isDirectorTurn && !b.activityIds ? messageSource(task, it) : null,
     activity: b.activityIds ? 'decision' : null,
@@ -375,7 +380,7 @@ export function renderStoryBlock(task, b) {
     meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: generated ? '' : body, answer: answer,
     io: { headline: name, inputForm, refs }, answers: answers, declined: declined, dropped: dropped, processing: processing,
     actions: actionsModel,
-    diff: root ? threadDiff(it) : it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
+    diff: rolelessRoot ? threadDiff(it) : it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,
     files: extra.files.map(fileModel), outputRefs: extra.refs, fields: compact ? fields : null, bodyFields: bodyFields, thread: link, outcome: outcome,
     embedded: (b.embedded || []).map(function(cb) { return renderStoryBlock(task, cb).model; }),
@@ -383,7 +388,7 @@ export function renderStoryBlock(task, b) {
     asks: askRefs(b),
     card: card ? { task: task, item: it, thread: qThread } : null,
     // the hover actions: quote as context, open prompt, and copy the session's resume command
-    mentionKey: isOpen(task) && !root ? it.key : '',
+    mentionKey: isOpen(task) && !rolelessRoot ? it.key : '',
     acts: isLogic || needsYou ? null : {
       reply: false,   // replying happens in the thread, through its link
       prompt: promptRef,
@@ -686,7 +691,7 @@ export function threadLink(task, it, steps = B.reviewSteps(task, it)) {
     : c.pending && it.role !== 'human' && (it.state === 'ready' || it.state === 'waiting') ? 'reply waiting for its turn'
     : c.childRunning ? c.childRunning + ' 运行中…' : '';
   // Branch roles are known before their first message. Keep the actual message count independent.
-  const planned = B.isThreadRoot(it)
+  const planned = B.isThreadRoot(it, task)
     ? (steps.length ? steps : B.descendantsOf(task, it.key)).filter(step => step.role && step.state !== 'dropped')
     : [];
   if (!c.count && !note && !planned.length) return null;

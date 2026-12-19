@@ -344,33 +344,36 @@ function takeawayOf(task, item, st) {
 
 function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, onShowCard = null }) {
   const human = item.role === 'human';
-  const root = isThreadRoot(item);   // role-less: headed as a container and reads as its thread
-  const st = item.state === 'done' ? 'done' : root ? threadStoryState(task, item) : storyState(item);
+  // A thread root is either a role-less container shell or a director-turn container (isDirectorContainer).
+  // Role-less roots have no agent and no own output; director containers ran a real turn and keep their Deliverable.
+  const root = isThreadRoot(item, task);
+  const rolelessRoot = root && !item.role;   // old-style: no agent, reads as thread; director containers have item.role
+  const st = item.state === 'done' ? 'done' : rolelessRoot ? threadStoryState(task, item) : storyState(item);
   const tone = STATE_TONE[st] || '';
   const inp = itemIO(item);
   const message = item.why?.kind === 'message';
   const card = thread.card || {};
   const asker = human ? askerOf(task, item) : null;
-  const by = root ? '' : item.role;
+  const by = rolelessRoot ? '' : item.role;
   const hue = human ? ((asker && asker.role && ROLE_HUE[asker.role]) || 'var(--accent-amber)') : (ROLE_HUE[by] || 'var(--text-faint)');
   const after = item.after || [];
   const decl = [];
   if (after.length) decl.push(html`<span key="after">after ${after.map((k, i) => html`<${Fragment} key=${k}>${i ? ', ' : ''}<a class="th-after" href=${'#' + encodeURIComponent(task.id) + '/' + encodeURIComponent(k)}>${k}</a><//>`)}</span>`);
   if (item.template) decl.push(html`<span key="template">模板 ${item.template}</span>`);
-  const speaker = root ? containerSpeaker(task, item, st) : { person: false, name: human ? (asker.role || item.added_by || 'agent') : by || 'agent', hue, title: by || 'agent' };
+  const speaker = rolelessRoot ? containerSpeaker(task, item, st) : { person: false, name: human ? (asker.role || item.added_by || 'agent') : by || 'agent', hue, title: by || 'agent' };
   const badge = st === 'done' || st === 'running' || (human && st === 'you') ? null : { label: ITEM_MARK[st] || '○', cls: 'is-' + st, title: st };
   const chips = [];
   if (human) chips.push({ label: item.state === 'done' ? 'asked' : 'asks you', cls: 'is-ask' });
   if (item.group) chips.push({ label: item.group, tip: 'Feature group' });
   if (!root && !human && includeOutput && st === 'done') chips.push(...statusChips(fieldRows(item)));
   const group = branch.steps.length > 0;
-  const take = root && !group ? takeawayOf(task, item, st) : null;
+  const take = rolelessRoot && !group ? takeawayOf(task, item, st) : null;
   const prompt = promptParts(inp, !group && !take);
   const refs = message ? inp.refs.filter(r => r?.type !== 'record') : inp.refs;
-  const diff = root && threadDiff(item);
+  const diff = rolelessRoot && threadDiff(item);
   if (group) chips.push({ label: branch.steps.filter(s => s.state === 'done').length + '/' + branch.steps.length + ' done' });
   const model = {
-    speaker, statKey: item.key, labelInHead: root, label: take ? { text: inp.headline, tip: inp.headline } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
+    speaker, statKey: item.key, labelInHead: rolelessRoot, label: take ? { text: inp.headline, tip: inp.headline } : null, cls: cx('is-root', 'st-' + st), attrs: { 'data-card-item': item.key }, time: item.added_at ? fmtClock(item.added_at) : '',
     timeTitle: item.added_at ? fmtFull(item.added_at) : '', badge, chips,
     tools: runTools({ replyKey: task.run !== 'closed' && composerModel(task, item, null).visible ? item.key : '' }, ctx),
     headExtra: decl.length ? html`<span class="msg-decl">${decl.map((d, i) => html`<${Fragment} key=${i}>${i ? ' · ' : ''}${d}<//>`)}</span>` : null,
@@ -381,7 +384,7 @@ function ItemFullCard({ task, item, thread, ctx, branch, includeOutput = true, o
       <${InputForm} io=${inp} message=${message} ctx=${ctx} />
       ${take?.bodyHtml ? html`<div class=${cx('msg-out', 'is-thread', st === 'done' && 'is-done')}>
         <div class="msg-text is-full" dangerouslySetInnerHTML=${raw(take.bodyHtml)}></div></div>` : null}
-      ${!root && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
+      ${!rolelessRoot && includeOutput ? html`<${ItemOutput} task=${task} item=${item} thread=${thread} ctx=${ctx} inStream=${false} />` : null}
       ${onShowCard ? html`<div class="msg-out is-discussing"><span class="msg-muted">Discussing in thread…</span> <button type="button" class="msg-sys-btn" data-act="show-card" onClick=${onShowCard}>Show question card</button></div>` : null}`,
   };
   return html`<${Message} model=${model} ctx=${ctx} />`;
@@ -556,7 +559,7 @@ export function ItemView({ task, item, thread, composerReason, selected, ctx }) 
     postBookmark(ctx, task.id, t, on);
   } } : null;
   leadTurns(topics, marks);
-  const root = isThreadRoot(item);   // a thread root never has an output of its own: its steps are its thread
+  const root = isThreadRoot(item, task);   // role-less or director-container: children nest under it; director containers keep their own output
   const openForm = item.role === 'human' && cardOpen(item);
   const discussKey = 'discuss:' + task.id + ':' + item.key;
   const discussed = thread.discussionBlocks.some((b) => b.kind !== 'child');

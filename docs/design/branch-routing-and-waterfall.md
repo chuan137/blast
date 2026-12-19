@@ -4,7 +4,7 @@
 
 代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py)。
 
-> **状态说明（t111）**：本文的 delta 已实现，下面的 “proposed” 字样仅为历史措辞。t101 之后，review 与返工不再靠 yield：见 §上文 `on_route_stop` 与 in-step pause 处的标注及 [form-role-fields.md](form-role-fields.md)。
+> **状态说明（t111）**：本文的 delta 已实现，下面的 “proposed” 字样仅为历史措辞。t101 之后，review 与返工不再靠 yield：见 §上文 `reconcile_stops` 与 in-step pause 处的标注及 [form-role-fields.md](form-role-fields.md)。
 Implementation plan: [branch-routing-and-waterfall-plan.md](branch-routing-and-waterfall-plan.md).
 
 > **Scope note — what `main` already has (unchanged here):**
@@ -18,9 +18,9 @@ Implementation plan: [branch-routing-and-waterfall-plan.md](branch-routing-and-w
 1. **Redundant `auto` boolean splits `run: "running"` into a headless dead-end:**
    `main` stores both `run` (`draft | running | paused | closed`) and `auto` (`false | true`). Starting a task without `auto: true` executes worker forms, but when an `explorer` stops at `next: null` or a `reviewer` reports `verdict: "fail"`, the Planner stays asleep—while CLI (`_started(t)`) and Dashboard (`planNext`) falsely report that the Planner will act next, `draft` shows dual `▶ Start` vs `▶ Auto` buttons, and `blackboard.py` carries a one-shot `start_wake` band-aid.
 2. **Global-idle barrier & monolithic cross-branch review stall independent threads:**
-   In `t8`, three independent directions shared one pre-planned `review` (`after: [fix-pipeline, fix-linter, deploy-rotator]`), blocking fast work on slow work and forcing all three to re-review when one failed. Worse, `scheduler.py` calls `on_idle` only when the *entire* task is idle, so a slow item or open approval card (`rotate-users-ask-approve`) blocks the Planner from routing a finished `explorer` or failed `reviewer` on an independent thread.
+   In `t8`, three independent directions shared one pre-planned `review` (`after: [fix-pipeline, fix-linter, deploy-rotator]`), blocking fast work on slow work and forcing all three to re-review when one failed. Worse, `scheduler.py` calls `reconcile_idle` only when the *entire* task is idle, so a slow item or open approval card (`rotate-users-ask-approve`) blocks the Planner from routing a finished `explorer` or failed `reviewer` on an independent thread.
 3. **Multi-step threads (`role: None` roots) close prematurely on reactive steps (`next: null`):**
-   [work-item-ui-unification.md](work-item-ui-unification.md) already unifies every item as **one Thread Starter + one Subthread (`#<task>/<key>`)**—there is no need for a separate "Waterfall" view or a separate "Subtask" entity. However, in the engine, `ready_containers` (`items.py:1034`) closes a `role: None` thread root as soon as its first child is `done`, *even when that child stopped at `next: null` or `verdict: "fail"`*, preventing the Planner from reactively appending the next steps into that same Subthread.
+   [work-item-ui-unification.md](work-item-ui-unification.md) already unifies every item as **one Thread Starter + one Subthread (`#<task>/<key>`)**—there is no need for a separate "Waterfall" view or a separate "Subtask" entity. However, originally `ready_containers` (`items.py:ready_containers`) would close a dispatching trigger item (the branch container root) as soon as its first child was `done`, *even when that child had stopped at `next: null` or `verdict: "fail"`*, which prevented the Planner from reactively appending follow-up steps into that same Subthread. This premature close is what motivated the persistent-holder model in §3.3.A.
 4. **Planner visibility lacks a signal-vs-plumbing boundary, and CLI `bb show` ignores `parent` threads:**
    Mechanical `WAKE` replans (`added fix → review`) belong folded under `.is-logic`, whereas `WAKE` turns that deliver a standalone human-facing conclusion/hold note without item plumbing are hidden alongside them. Meanwhile, `blast bb show` lists items in flat creation order instead of indenting Subthread items under their `parent`.
 
@@ -32,13 +32,13 @@ Implementation plan: [branch-routing-and-waterfall-plan.md](branch-routing-and-w
 
 1. **One Lifecycle Axis (`run`):** Delete the `auto` boolean. `draft` runs nothing; `running` executes ready worker forms and puts the task's `director` (`"planner"` by default, `"none"` for standalone `bb add --new`) on duty automatically.
 2. **One Thread Continuum (Brief, Deliverable, Messages — Gmail-Style Counting):**
-   An item's **Deliverable** (`ItemOutput`) is the output of its **latest turn** (`card.primaryTurn` = last run); earlier failed runs fold into `priorAttempts`, earlier settled turns stay in the thread as messages. Counting is Gmail-style: `otherMsg = discussionBlocks.filter(isMessageBlock).length` (people's replies, agent answers, yielded children, earlier settled turns). If `otherMsg === 0` the item is a single pass: `messageCount = 0` and the Deliverable sits right under the Brief with no divider. Otherwise the settled Deliverable is itself a message (`outputInThread`) and `messageCount = otherMsg + 1`. The label reads `1 message` / `N messages` in both the Main Timeline and the `ItemView` divider, so a single-pass item shows no link and a child step inside a Subtask carries no nested badge. Atomic items, replied items and multi-step Subtasks share one continuum:
+   An item's **Deliverable** (`ItemOutput`) is the output of its **latest turn** (`card.primaryTurn` = last run); earlier failed runs fold into `priorAttempts`, earlier settled turns stay in the thread as messages. Counting is Gmail-style: `otherMsg = discussionBlocks.filter(isMessageBlock).length` (people's replies, agent answers, yielded children, earlier settled turns). If `otherMsg === 0` the item is a single pass: `messageCount = 0` and the Deliverable sits right under the Brief with no divider. Otherwise the settled Deliverable is itself a message (`outputInThread`) and `messageCount = otherMsg + 1`. The label reads `1 message` / `N messages` in both the Main Timeline and the `ItemView` divider, so a single-pass item shows no link and a child step inside a Subtask carries no nested badge. A multi-step branch is not a separate entity: the planner's dispatching trigger item itself serves as the branch container. Atomic items, replied items and multi-step branches share one continuum:
 
    | Stage | Shape on Board | Main Timeline (`StoryBlock`) | Inside `#<task>/<key>` (`ItemView`) |
    |---|---|---|---|
    | **A. Atomic Step (`N = 0` messages)** | `role != null`, 1 run $\to$ `REPORT`, `0` children, `0` replies | Single card (`Title` + `↳ Summary` + `Diff`), **no reply link**. | `ItemFullCard` (Brief) + `.th-deliverable` right below it (prior attempts + `ItemOutput` as a `.msg.is-output` row); no `── N messages ──` divider. |
    | **B. Atomic Step Grown by Reply / `yield`** | Person replies on Stage A (or worker `yield`s a child) | Card grows a `.msg-replies` bar (`[You] 2 messages ›`) counting the other messages plus the settled output; preview updates to the latest outcome. | Once any other message exists, the card stays compact (Brief only) and `.th-convo` (`── N messages ──`) orders earlier settled turns, children, replies and the latest-turn `ItemOutput` chronologically by `seq` (queued replies after the output). Turn 1 + Reply + Turn 2 = `3 messages`; yield child + Output + Reply = `3 messages`. While the latest turn runs, its live output is not counted and earlier turns stay unfolded; once it settles they fold. |
-   | **C. Genuine Multi-Step Subtask** | `role: null` root (`parent: null`, `next: "done"`) + child steps (`parent: "<root>"`) | 1 Subtask root card (`Title` + latest child takeaway + rolled-up `Diff` + `[E][I][R] 3 messages ›`). | Root `ItemFullCard` (Brief + `ThreadOutcome`, no Deliverable row, no synthetic `.msg.is-output`; count = child steps + comments) + flat chronological stream of self-contained Stage A child step cards + any Subtask-level discussion. |
+   | **C. Genuine Multi-Step Branch** | The director trigger item that dispatched the branch is itself the container root (`role: None` semantics; it ran a turn, reported a flow and spawned children with `parent == itself`) + child steps (`parent: "<trigger item>"`). | 1 container card (the trigger item: `Title` + latest child takeaway + rolled-up `Diff` + `[E][I][R] 3 messages ›`). | Trigger item `ItemFullCard` (Brief + `ThreadOutcome`) keeping its **own Deliverable** (the conclusion line of its turn); count = own turn + child steps + comments. Below: flat chronological stream of self-contained Stage A child step cards + any branch-level discussion. |
 
 ---
 
@@ -54,7 +54,7 @@ Implementation plan: [branch-routing-and-waterfall-plan.md](branch-routing-and-w
 |---|---|---|
 | `blast bb declare "Title" [--goal ...]` | `{"run": "draft"}` | Nothing runs while in `draft` (zero `draft` vs `auto` contradiction). |
 | `blast bb declare ... --running` *(alias `--auto`)* | `{"run": "running"}` | Starts immediately with `director` defaulting to `"planner"`. |
-| `blast set <task> --run running` / `▶ Start` | `{"run": "running"}` | Starts task; if 0 items and `director != "none"`, `on_idle(start)` wakes Planner and keeps routing subsequent steps. |
+| `blast set <task> --run running` / `▶ Start` | `{"run": "running"}` | Starts task; if 0 items and `director != "none"`, `reconcile_idle(start)` wakes Planner and keeps routing subsequent steps. |
 | `blast bb msg <task> "..."` / Task Composer | `{"run": "running"}` on a `draft` | Transitions `draft → running`; on a draft or running task it also promotes `director: "none"` to `"planner"` in the same write. Appends a top-level director ITEM with `why.kind = "message"` and the next numbered key. |
 | `blast bb add --new "Title" --role R [--running]` | `{"run": "draft" \| "running", "director": "none"}` | Standalone 1-form task (`--auto` accepted as CLI alias for `--running`): item defaults to `next: "done"`, `director` is `"none"`. Runs 1 worker with `0` Planner items and `$0.00` Planner spend (`N = 0` clean). |
 | `blast set <task> --director none` | `{"director": "none"}` | Person-directed override: ready worker forms and deterministic `next` chains run under `running`, then park at `Wait` without waking a director. |
@@ -87,30 +87,34 @@ The coding planner submits [declarative flows](declarative-flows.md) through `bl
 
 **[DONE]**
 
-#### A. Thread Root Completion & Reopening (`items.py:ready_containers`, `validate_add`)
+#### A. Director-Turn Container (Persistent Holder, No Close/Reopen)
 
 **[DONE]**
 
-1. **Stays `open` across reactive stops:** A `role: None` thread root `C` closes (`ready_containers`) **only when** every non-staged child (`parent == C.key`) is `done`/`dropped`, at least one `done` child has `"done"` in `next_chosen` (`branch_returns`), **and** no child of `C` is `blocked` or an unrouted stop (`challenged`, `dead_end`, or `done` with empty `next_chosen` and no sibling `after` consumer).
-2. **Reopens on follow-up:** Children with `parent == C.key` may declare `next: "done"` (`validate_add`). If `C` is already `done` and new active steps are added with `parent: C.key` (e.g. after human follow-up discussion), `C` automatically **reopens to `open`** until the new chain reaches `next: "done"` again.
+A **director-turn container** `C` is a director item (`isDirectorContainer`) that has dispatched children (`parent == C.key`). It has **no terminal close/reopen state** — it is a persistent holder that remains open as long as it is active. The harness uses level-triggered reconcile and only tracks "has pending work or not":
+
+1. **Stays open across reactive stops:** `C` is not closed when children finish. It remains a persistent container root regardless of child state. A `next: null` reactive step or failed review simply means the planner appends follow-up steps into the same container (`parent: C.key`) on the next gate.
+2. **`ready` event (level-triggered branch-level wake):** When all of `C`'s children are settled (done/dropped) **and** `C`'s own next gate is unexecuted, a `wake_reasons` entry with `kind="ready"` is emitted. The harness's `reconcile_stops` picks this up and wakes the planner branch-level — without waiting for global idle — to execute the next gate. The planner may also append children to `C` at any time, independently of a `ready` event.
 3. **Latest-turn Deliverable, Gmail-style count (`itemThread` 1:1 count):** `otherMsg = discussionBlocks.filter(isMessageBlock).length`; `settledOut` (a turn reply, a plain answer or a report record, or a settled `done`/`blocked` state that is not a still-running latest turn; requires `item.role`) says whether the Deliverable has settled. If `otherMsg === 0`: `outputInThread = false`, `messageCount = 0`; else `outputInThread = settledOut` and `messageCount = otherMsg + (outputInThread ? 1 : 0)`. Thus:
    - A single-pass worker item has `messageCount = 0`; its output is the Deliverable under its Brief, and nested inside a Subtask it renders as a clean self-contained step card. The first follow-up (reply, answer, yielded child, rework turn) turns the output into one more message: the count goes `0 → 2` (other message + output), and the `threadLink` avatars then include the output author.
    - `card.primaryTurn` is always the latest run, so a rework Turn 2 gets the highlighted Deliverable and its own form values, while settled Turn 1 stays in the thread above the follow-up reply and never mixes its headline into Turn 2's card.
-   - A `role: None` Subtask root has no Deliverable and no output row (`ItemView` gates it on `!isThreadRoot(item)`; `outputInThread` is false): its child steps and comments *are* its thread entries and its whole count. `_close_containers` records the terminal child's takeaway `summary` on `C`'s `REPORT` purely for Main Timeline / CLI summary projection, alongside rolled-up child `git` diff stats and terminal `verdict`.
+   - A containerized trigger item keeps the Deliverable of its own turn (its conclusion line); it is not an empty shell. Its `result` / Deliverable is the **context for the next gate**, not a signal that the container has finished. Its count = own turn + child steps + comments (`ItemView` renders its output row as for any other item). The container's REPORT records the terminal child's takeaway `summary`, alongside rolled-up child `git` diff stats and terminal `verdict`.
 
-#### B. Branch-Level Wake (`unrouted_stops` & `on_route_stop`)
+#### B. Branch-Level Wake (`wake_reasons` & `reconcile_stops`)
 
 **[DONE]**
 
-Let `last_dir_start` be the board index of the director's latest non-comment `AGENT_STARTED` (`-1` if never run), and `waited_on` be the union of `after` across non-dropped items.
+Let `last_dir_start` be the board index of the director’s latest non-comment `AGENT_STARTED` (`-1` if never run), and `waited_on` be the union of `after` across non-dropped items.
 
-A worker item `k` whose `parent` is **`None` or an `open` `role: None` thread root** is an **unseen route stop** when its latest terminal `REPORT` / `BLOCKED` is at index `i > last_dir_start` and:
+A worker item `k` whose `parent` is **`None` or an `open` dispatching trigger container (the director turn root)** is an **unseen route stop** when its latest terminal `REPORT` / `BLOCKED` is at index `i > last_dir_start` and:
 1. `state(k) == "blocked"`, OR
 2. `k` is in `challenges(entries)` (`verdict == "fail"`) or `dead_ends(task)` (prefilled `next` resolved to empty), OR
 2b. `k` is **halted** (`items.py:is_halted`, mirrors `board.js:isHaltedItem`) and still holds an undropped `after` dependant that its chosen `next` does not name, OR
 3. `state(k) == "done"`, `not next_chosen(k)`, and `k not in waited_on`.
 
-When `not idle(state, running)` and `is_directed_task(state)` and the director is not active, `on_route_stop(state)` wakes the director (`why.basis_id` = latest unseen stop record id) if `unrouted_stops` is non-empty, `not over_budget`, and `consecutive_auto_wakes < max_directors`. **Halted** includes a block, an empty choice on a prefilled route, or a form value matching a fleet field’s `halt_on` list. The coding reviewer includes both `fail` and `redesign`. A chosen `next` of only `done` is not halted. Halting is **branch-scoped**: `after` dependants of a halted item stay unready unless its chosen `next` names them (a failed review routed to `fix` opens `fix`; `merge` waits), while independent parallel branches keep running.
+Additionally, a `wake_reasons` entry with `kind="ready"` is emitted when a container `C`’s children are all settled and its own next gate is unexecuted (see §3.3.A).
+
+When `not idle(state, running)` and `is_directed_task(state)` and the director is not active, `reconcile_stops(state)` wakes the director (`why.basis_id` = latest unseen stop record id) if `wake_reasons` is non-empty, `not over_budget`, and `consecutive_auto_wakes < max_directors`. **Halted** includes a block, an empty choice on a prefilled route, or a form value matching a fleet field’s `halt_on` list. The coding reviewer includes both `fail` and `redesign`. A chosen `next` of only `done` is not halted. Halting is **branch-scoped**: `after` dependants of a halted item stay unready unless its chosen `next` names them (a failed review routed to `fix` opens `fix`; `merge` waits), while independent parallel branches keep running.
 
 **Staged auto-drop (`items.py:unreachable_staged`, applied in `blackboard._write_items`):** a `staged` item is dropped automatically ("never activated") when an `after` dependency was dropped, or when every item whose prefilled `next` names it has settled (`done`/`dropped`) without choosing it (failed review, rework/stop, unselected branch). A staged item that no prefilled `next` names stays staged, since a later override may still pick it. Dropping an item also drops staged tails reachable only through it (`dependants()`).
 
@@ -127,7 +131,7 @@ While sibling threads remain active, `_check_director_report` permits a summary-
 **[DONE]**
 
 1. **Planner reports on the main timeline**
-   Each top-level director turn owns one visible item card, including a turn that dispatched, retried or dropped work. A closing turn owns the result. See [the unified view](work-item-ui-unification.md).
+   Each top-level director turn owns one visible item card, including a turn that dispatched, retried or dropped work. A closing turn owns the result. A dispatching director turn is the branch container root: children's `parent` points to it, and the closing turn/conclusion stays on that card. See [the unified view](work-item-ui-unification.md).
 2. **Right Timeline & CLI `blast bb show` (`parent` parity):**
    - Right Timeline (`nestRows`) already indents `parent` threads with collapsible `▾`/`▸` toggles; extend `rowVerdict` to include `recommendation` (`proceed` / `rework` / `stop`) alongside `verdict` (`pass` / `fail`).
    - CLI `blast bb show` (`_items_block`) orders items topologically and indents `parent` children (`  ↳ `) directly under their parent item, and checks `is_directed_task(t)` (matching `models.js:planNext`) before saying the Planner runs next.

@@ -8,7 +8,7 @@ from blast.core.items import Item, why_idle
 from blast.flows import item, par, retry, seq, switch, when
 from blast.harness.flowspec import FLOWS, next_items, reports_of
 from blast.harness.handlers import Close, Wait
-from coding_roles import on_idle
+from coding_roles import reconcile_idle
 from fakes import patches_for
 from test_handlers import Board
 from test_planned import _actions, _eng, _no_handler_errors, _scheduler, _status, _wait, home  # noqa: F401
@@ -45,9 +45,9 @@ class FlowBoard(Board):
 
 
 def idle(flows, board):
-    """What ``on_idle`` makes of the board, with ``flows`` as the flow registry (None: the module's)."""
+    """What ``reconcile_idle`` makes of the board, with ``flows`` as the flow registry (None: the module's)."""
     task = board.task
-    return on_idle(task, why_idle(task), flows=flows)
+    return reconcile_idle(task, why_idle(task), flows=flows)
 
 
 def items_on(board):

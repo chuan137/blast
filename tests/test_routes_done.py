@@ -1,6 +1,6 @@
 """One routes_done: ``core.items`` owns ``dead_ends`` / ``routes_done`` (answered dead ends count as
 processed, the caller's ``director_roles`` decide who answers), and ``drained_waiting`` and
-``harness.handlers.on_idle`` agree on whether a directed task has parked at Wait."""
+``harness.handlers.reconcile_idle`` agree on whether a directed task has parked at Wait."""
 import pytest
 
 from blast.core import items as core_items
@@ -9,7 +9,7 @@ from blast.core.items import why_idle
 from coding_roles import drained_waiting
 from blast.harness import handlers
 from blast.harness.handlers import Wait, Wake
-from coding_roles import on_idle
+from coding_roles import reconcile_idle
 from fakes import patches_for
 
 
@@ -70,14 +70,14 @@ def test_handlers_still_export_routes_done_and_dead_ends():
     assert "routes_done" in handlers.__all__ and "dead_ends" in handlers.__all__
 
 
-# -- answered dead end: drained_waiting and on_idle agree (both treat it as processed) ----------
+# -- answered dead end: drained_waiting and reconcile_idle agree (both treat it as processed) ----------
 
 @pytest.mark.parametrize("how", ["director", "human"])
 def test_answered_dead_end_parks_drained_waiting_and_on_idle_alike(how):
     b = _answer(_dead_end("planner"), how, "planner")
     task = b.task
     assert drained_waiting(task) is True
-    res = on_idle(task, why_idle(task))
+    res = reconcile_idle(task, why_idle(task))
     assert isinstance(res, Wait) and "All routes finished" in res.reason
 
 
@@ -93,7 +93,7 @@ def test_custom_director_name_answers_a_dead_end():
 def test_custom_director_name_on_idle_parks_instead_of_waking_stuck():
     b = _answer(_dead_end("lead", director_role_key="lead"), "director", "lead")
     task = b.task
-    res = on_idle(task, why_idle(task), role="lead", director_roles=("lead",))
+    res = reconcile_idle(task, why_idle(task), role="lead", director_roles=("lead",))
     assert isinstance(res, Wait) and "All routes finished" in res.reason
 
 
@@ -109,7 +109,7 @@ def test_unanswered_dead_end_is_not_routes_done_nor_drained_waiting():
 
 def test_unanswered_dead_end_wakes_the_director_stuck():
     task = _dead_end("planner").task
-    res = on_idle(task, why_idle(task))
+    res = reconcile_idle(task, why_idle(task))
     assert isinstance(res, Wake) and res.why["dead_ends"] == ["review"]
 
 

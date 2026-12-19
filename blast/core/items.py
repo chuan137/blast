@@ -238,7 +238,26 @@ def directors_of(task: Mapping[str, Any], *extra: str) -> Tuple[str, ...]:
     return tuple(dict.fromkeys((*(task.get("director_roles") or DIRECTOR_ROLES), *extra)))
 
 def is_director_item(item: Any, director_roles: Iterable[str]) -> bool:
-    return _get(item, "role") in director_roles and not _get(item, "parent")
+    """A top-level director turn created by the harness. Flow-synthesized group containers
+    have a director role too but carry a ``flow_id`` — they are excluded here."""
+    return (_get(item, "role") in director_roles
+            and not _get(item, "parent")
+            and not _get(item, "flow_id"))
+
+def is_container(item: Any, items: Mapping[str, Any],
+                 director_roles: Iterable[str] = DIRECTOR_ROLES) -> bool:
+    """A dispatching director-role item (a turn that dispatched children, or a flow-synthesized
+    group card) that has at least one child (``parent == item.key``).  The new container identity
+    predicate: director role + has children; the old ``flow_id``-on-self requirement is dropped
+    because ``planner@n`` dispatching turns have ``flow_id=None`` (not in STATE_FIELDS).
+    Legacy flow_id-bearing inner review-group cards (multi-direction) still qualify: they have a
+    director role and children, so they pass naturally."""
+    key = _get(item, "key")
+    return bool(
+        key
+        and _get(item, "role") in tuple(director_roles)
+        and any(_get(c, "parent") == key for c in items.values())
+    )
 
 def director_keys(entries: Entries, role: str) -> Set[str]:
     """Top-level turns across all generations of the board format."""
@@ -764,6 +783,10 @@ def item_changes(items: Mapping[str, Mapping[str, Any]], rec: Mapping[str, Any],
             return {}
         out: Dict[str, Dict[str, Any]] = {key: next_state(None, rec, director_roles=director_roles)}
         root = items.get(rec.get("parent")) if isinstance(rec.get("parent"), str) else None
+        # Reopen a DONE role-less container when a new (non-staged) child is added.
+        # Director-turn containers (is_director_item: role in directors, no parent, no flow_id)
+        # do NOT reopen: they stay DONE (have their own REPORT/Deliverable), and children can be
+        # added under them via the root/is_container exemption in validate_add.
         if root is not None and not root.get("role") and stored_state(root) == DONE and not rec.get("staged"):
             out[root["key"]] = {"result": None, "state": OPEN}
         return out
@@ -1300,9 +1323,18 @@ def dead_ends(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> List
 def routes_done(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> bool:
     """Explicit done parks a route. A compiled flow's implicit done returns to its director first."""
     every = folded(task)
+    d_roles = tuple(director_roles)
     items = {k: it for k, it in every.items()
-             if not is_director_item(it, director_roles) and not is_sub_item(every, k, director_roles)}
-    ends = [it for it in items.values() if not it.get("parent") and stored_state(it) == DONE
+             if not is_director_item(it, d_roles) and not is_sub_item(every, k, d_roles)}
+    # (t195) Under the new model, flow items dispatched by a planner turn have parent=planner@n.
+    # Treat them as "top-level" for routes_done: a child of a director item is at the main level.
+    def is_top_level(it: Mapping[str, Any]) -> bool:
+        p = it.get("parent")
+        if not p:
+            return True
+        parent = every.get(p) if p else None
+        return parent is not None and is_director_item(parent, d_roles)
+    ends = [it for it in items.values() if is_top_level(it) and stored_state(it) == DONE
             and DONE in _as_keys(it.get("next_chosen"))]
     if not ends:
         return False
@@ -1314,9 +1346,9 @@ def routes_done(task: Mapping[str, Any], *, director_roles: Iterable[str]) -> bo
         for it in ends:
             if it.get("flow_id"):
                 role = task.get("director") or (every.get(it.get("by")) or {}).get("role")
-                if role in director_roles and positions.get(it.get("result"), -1) > observed_cursor(entries, role):
+                if role in d_roles and positions.get(it.get("result"), -1) > observed_cursor(entries, role):
                     return False
-    return not dead_ends(task, director_roles=director_roles) and all(
+    return not dead_ends(task, director_roles=d_roles) and all(
         stored_state(it) in (DONE, DROPPED, STAGED) for it in items.values()
     )
 
@@ -1452,13 +1484,22 @@ class _Board:
 
     def _passed(self, a: str, it: ItemFields) -> bool:
         dep, parent = self.items.get(a) or {}, it.get("parent")
+        parent_item = self.items.get(parent) or {} if parent else {}
+        # Allow delegation pass-through under a container (new: director-role; old: role=None).
+        parent_is_container = (is_container(parent_item, self.items, self.director_roles)
+                               or not parent_item.get("role"))
         return bool(dep.get("delegating") and parent and dep.get("parent") == parent
                     and not any(isinstance(v, Mapping) and v.get("individual")
                                 for v in (dep.get("form_values") or {}).values())
-                    and not (self.items.get(parent) or {}).get("role"))
+                    and parent_is_container)
 
     def _children_settled(self, it: ItemFields) -> bool:
-        settled = (DONE, DROPPED, BLOCKED_STATE) if it.get("role") else (DONE, DROPPED)
+        # Containers (new: director-role with flow_id; old: role=None) keep their settled set
+        # as (DONE, DROPPED): blocked children must keep the container open.
+        if is_container(it, self.items, self.director_roles) or not it.get("role"):
+            settled = (DONE, DROPPED)
+        else:
+            settled = (DONE, DROPPED, BLOCKED_STATE)
         return all(stored_state(c) in settled for c in self.items.values()
                    if c.get("parent") == it.get("key") and stored_state(c) != STAGED)
 
@@ -1474,7 +1515,13 @@ class _Board:
     def ready_containers(self) -> List[Item]:
         return [
             Item.from_record(it) for k, it in self.items.items()
-            if self.state(k) == "ready" and not it.get("role") and k not in self.gated
+            if self.state(k) == "ready"
+            and (is_container(it, self.items, self.director_roles) or not it.get("role"))
+            # (t195) Director items (is_director_item: role in directors, no parent, no flow_id)
+            # are the actual planner turns; _close_containers must NOT auto-close them.
+            # They are OPEN containers handled by the director run/wake mechanism, not by the harness.
+            and k not in self.directors
+            and k not in self.gated
             and (k in self.released or any(stored_state(c) == DONE and DONE in _as_keys(c.get("next_chosen"))
                                            for c in self.items.values() if c.get("parent") == k))
             and not thread_stops(self.task, k, self.items)
@@ -1699,10 +1746,18 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
     states = {k: stored_state(v) for k, v in folded(task).items()}
     ct = roles.get(creator.role) if creator is not None and creator.role else None
     new: Dict[str, Item] = {}
+    items = list(items)  # allow multiple traversals
+    # A flow-synthesized group container has a director role but is allowed in a batch that
+    # also contains its children (parent == container.key).  Identified by flow_id presence.
+    flow_container_keys: Set[str] = {
+        it.key for it in items
+        if it.flow_id and (roles.get(it.role) or RoleTraits()).directs
+        and any(c.parent == it.key for c in items)
+    }
     for it in items:
         guide = bool(yielding and it.role and (roles.get(it.role) or RoleTraits()).directs
                      and ct is not None and not ct.directs and creator and creator.role != HUMAN_ROLE)
-        _check_item(it, roles, from_handler, guide=guide)
+        _check_item(it, roles, from_handler, guide=guide, flow_container=it.key in flow_container_keys)
         old = board_items.get(it.key)
         if old is not None and (old == it or old == bind_form(it, templates)
                                 or old == bind_form(it, templates, _spec(old).prefilled())):
@@ -1716,7 +1771,18 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
         new[it.key] = it
 
     ids, every = {r.get("id") for r in entries}, {**board_items, **new}
-    may_done = yielding or creator is None or DONE in next_targets(creator.next)
+    # (Y) The creator turn itself is the root parent for dispatched children; include it so that
+    # parent-exists checks resolve even when the task board is empty (compile-only tests).
+    if creator is not None and creator.key not in every:
+        every[creator.key] = creator
+    # When creator is the root parent (a container dispatching children), all items in the
+    # batch may say next=done: the container lifecycle allows it.  Detect by checking whether
+    # any item has parent==creator.key (i.e. creator IS the container).
+    creator_is_root = creator is not None and any(
+        getattr(it, "parent", it.get("parent") if isinstance(it, dict) else None) == creator.key
+        for it in list(new.values())
+    )
+    may_done = yielding or creator is None or DONE in next_targets(creator.next) or creator_is_root
 
     def check_sibling(it: Item, ref: str, verb: str, unknown_msg: str, kind: str) -> None:
         if ref in dropped:
@@ -1734,7 +1800,8 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
             raise ItemRejected(f"item {it.key!r} is under {it.under!r}, which is no message of the task")
         if it.parent is not None and it.parent not in every:
             raise ItemRejected(f"item {it.key!r} has parent {it.parent!r}, which is no item of the task")
-        root = it.parent is not None and every[it.parent].role is None
+        root = (it.parent is not None
+                and (is_container(every[it.parent], every) or every[it.parent].role is None))
         if it.parent is not None and states.get(it.parent) in (DONE, DROPPED) and not (root and states.get(it.parent) == DONE):
             raise ItemRejected(f"item {it.key!r}: its parent {it.parent!r} is {states[it.parent]}")
         for a in it.after:
@@ -1759,7 +1826,8 @@ def validate_add(task: Mapping[str, Any], items: Iterable[Item], *, roles: Mappi
         raise ItemRejected(f"a task holds at most {limits.items} items")
     return list(new.values())
 
-def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool, guide: bool = False) -> None:
+def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool,
+                guide: bool = False, flow_container: bool = False) -> None:
     if not isinstance(it.key, str) or not it.key:
         raise ItemRejected("item key must be a non-empty string")
     if ":" in it.key:
@@ -1777,7 +1845,7 @@ def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool, g
         if refusal:
             raise ItemRejected(f"item {it.key!r}: {refusal}")
         raise ItemRejected("configure role models in project settings")
-    if traits.directs and not from_handler and not guide:
+    if traits.directs and not from_handler and not guide and not flow_container:
         raise ItemRejected(f"item {it.key!r}: only the task handler may add {it.role!r} (a director role)")
     if isinstance(it.max_attempts, bool) or not isinstance(it.max_attempts, int) or it.max_attempts < 1:
         raise ItemRejected(f"item {it.key!r}: max_attempts must be a positive integer")

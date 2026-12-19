@@ -47,11 +47,19 @@ def test_duplicate_explicit_gate_key_is_rejected():
 
 
 def test_creator_without_done_cannot_open_a_top_level_gate_to_done():
+    # t195 realignment: when creator IS the root parent (container), its children are always
+    # allowed to say next=done and gates are allowed to exit with done.  The old restriction
+    # (creator.next must contain "done") only applied when the creator was NOT a container.
+    # Now that the creator turn is always a container when it dispatches children, both compile
+    # calls succeed without error.
     creator = Item("c", role="planner", input_prompt="plan", next=None)
-    with pytest.raises(ItemRejected, match="done"):
-        comp(review(step("A"), key="G"), creator=creator)
-    with pytest.raises(ItemRejected, match="done"):
-        comp(step("A"), creator=creator)
+    # review gate with exits=[done]: allowed inside a creator-rooted container
+    c1 = comp(review(step("A"), key="G"), creator=creator)
+    assert "G" in c1.review_gates
+    # plain step with next=done: allowed inside a creator-rooted container
+    c2 = comp(step("A"), creator=creator)
+    items2 = by_key(c2)
+    assert items2["A"].parent == creator.key
 
 
 def test_step_accepts_goal_and_constraints():

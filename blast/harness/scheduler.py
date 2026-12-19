@@ -10,7 +10,7 @@ auto task:
     running = running item keys on the board | item keys this scheduler reserved
     stop runs whose item is dropped
     close the ready containers (role-less items: report them with what their branch returned)
-    if idle(task, running): apply(task, on_idle(task, why_idle(task)))
+    if idle(task, running): apply(task, reconcile_idle(task, why_idle(task)))
     for item in ready(task, running): start_item(task, item, running)   # a parent that yielded resumes
     for question in comments_due(task, running): start_comment(task, question, running)
 
@@ -76,7 +76,7 @@ from .admit import (
 )
 from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
 from ..agents import PLANNER
-from .handlers import Close, Result, Wait, Wake, on_idle as default_on_idle, on_route_stop
+from .handlers import Close, Result, Wait, Wake, reconcile_idle as default_reconcile_idle, reconcile_stops
 from .worktree import WorktreeError, task_cwd
 from .scheduling import (
     BILLING_BACKOFF_INITIAL,
@@ -264,11 +264,11 @@ class Scheduler:
                  throttle: Optional[Throttle] = None,
                  agent_roles: Optional[Iterable[str]] = None,
                  budget_usd: Optional[float] = None,
-                 on_idle: Optional[Callable[[Mapping[str, Any], Why], Result]] = None,
+                 reconcile_idle: Optional[Callable[[Mapping[str, Any], Why], Result]] = None,
                  spec_resolver: Optional[Callable[[str, FleetDef], Dict[str, RoleSpec]]] = None) -> None:
         """``agent_roles``: the roles that count as having an agent for the roles gate (default:
-        the subscribed ones). ``on_idle``: what an idle task needs, ``(task, why) -> Result`` (default:
-        ``blast.harness.handlers.on_idle``). ``spec_resolver``: optional
+        the subscribed ones). ``reconcile_idle``: what an idle task needs, ``(task, why) -> Result`` (default:
+        ``blast.harness.handlers.reconcile_idle``). ``spec_resolver``: optional
         ``(project_id, fleet) -> {role: RoleSpec}`` for per-task fleet resolution."""
         if not callable(alive):
             raise TypeError("alive must be callable and accept a process ID")
@@ -285,8 +285,8 @@ class Scheduler:
         # own setting wins over it.
         self.max_attempts: Optional[int] = None
         self.handlers: Dict[str, Optional[Handler]] = {}
-        self._on_idle_custom = on_idle is not None
-        self._on_idle_fn = on_idle or default_on_idle
+        self._reconcile_idle_custom = reconcile_idle is not None
+        self._reconcile_idle_fn = reconcile_idle or default_reconcile_idle
         # (project, task, step) -> id of the task's last record when that step failed: the scan skips the
         # task until a newer record lands. In memory only; nothing is written to the board for it.
         self._failed: Dict[Tuple[str, str, str], Optional[str]] = {}
@@ -569,10 +569,10 @@ class Scheduler:
 
                 def current(t: Dict[str, Any]) -> bool:
                     # Re-evaluate the exact trigger after racing board writes.
-                    if self._on_idle_custom:
+                    if self._reconcile_idle_custom:
                         return True
                     opts = dict(director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules())
-                    handler = default_on_idle if idle(t, **opts) else on_route_stop
+                    handler = default_reconcile_idle if idle(t, **opts) else reconcile_stops
                     proposal = handler(t, role=result.role, **opts)
                     return (isinstance(proposal, Wake) and proposal.role == result.role
                             and proposal.why == result.why and proposal.final == result.final)
@@ -635,16 +635,16 @@ class Scheduler:
         entries = state.get("entries") or []
         return self._failed[key] == (entries[-1].get("id") if entries else None)
 
-    def _on_idle(self, project: str, task: str, state: Dict[str, Any]) -> None:
+    def _reconcile_idle(self, project: str, task: str, state: Dict[str, Any]) -> None:
         """Call the task's handler and apply its result; a missing or raising handler is a
         handler error."""
         try:
-            if self._on_idle_custom:
-                result = self._on_idle_fn(state, why_idle(state))
+            if self._reconcile_idle_custom:
+                result = self._reconcile_idle_fn(state, why_idle(state))
             else:
                 fleet = self._fleet_for(project, task)
                 default_dir = fleet.director if fleet.director != "none" else (self._director_role(project, task) or fleet.director_roles()[0])
-                result = default_on_idle(state, why_idle(state), role=default_dir,
+                result = default_reconcile_idle(state, why_idle(state), role=default_dir,
                                          director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules())
         except Exception as exc:  # noqa: BLE001
             self._handler_error(BlastEngine(str(self.home), project=project), project, task,
@@ -748,7 +748,7 @@ class Scheduler:
                             elif not run_is_active(run):
                                 board.expire_claim(task, started["id"])
                         continue
-                    tended = self._tend(project.id, board, task, state)
+                    tended = self._reconcile_task(project.id, board, task, state)
                 except Exception as exc:  # noqa: BLE001 - a broken task must not stop other projects
                     _tlog(logging.WARNING, project.id, task, "cannot reconcile: %s", exc)
                     continue
@@ -782,11 +782,11 @@ class Scheduler:
         """Whether a run of ``task`` is still held by this server's runner (it will finish it)."""
         return lambda started: self.live.owns((project, task, started.get("id")))
 
-    def _tend(self, project: str, board: BlastEngine, task: str,
+    def _reconcile_task(self, project: str, board: BlastEngine, task: str,
               state: Dict[str, Any]) -> Optional[Tuple[Dict[str, Any], Set[str]]]:
         """One task's reconcile step; returns its fresh state and running set, or None when it is
-        not an open runnable task. An idle task gets ``on_idle``; a busy one whose branch stopped
-        gets ``on_route_stop`` (docs/design/branch-routing-and-waterfall.md §3.3B), when a director
+        not an open runnable task. An idle task gets ``reconcile_idle``; a busy one whose branch stopped
+        gets ``reconcile_stops`` (docs/design/branch-routing-and-waterfall.md §3.3B), when a director
         role is subscribed."""
         def reload() -> Optional[Dict[str, Any]]:
             return board.get_blackboard_state()["tasks"].get(task)
@@ -809,7 +809,7 @@ class Scheduler:
         d_roles = fleet.director_roles()
         h_rules = fleet.halt_rules()
         if idle(state, running, director_roles=d_roles, halt_rules=h_rules) and not self._handler_failed(project, task, state) and not self._is_waiting(project, task, state):
-            self._on_idle(project, task, state)
+            self._reconcile_idle(project, task, state)
             state = reload()
             if state is None or state["run"] == "closed":
                 return None
@@ -818,7 +818,7 @@ class Scheduler:
                 and not self._handler_failed(project, task, state):
             # a branch stopped while others run: wake the director now, not when the task drains
             default_dir = fleet.director if fleet.director != "none" else (self._director_role(project, task) or fleet.director_roles()[0])
-            wake = on_route_stop(state, sorted(running), role=default_dir,
+            wake = reconcile_stops(state, sorted(running), role=default_dir,
                                  director_roles=d_roles, halt_rules=h_rules)
             if wake is not None and self.apply(project, task, wake):
                 state = reload()

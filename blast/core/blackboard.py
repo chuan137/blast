@@ -111,6 +111,7 @@ from .items import (
     item_state,
     items_of,
     is_director_item,
+    is_container,
     report_origin,
     is_directed_task,
     stored_state,
@@ -1884,7 +1885,7 @@ class BlackboardMixin:
         starts). Returns the event's id (None: nothing changed, or no event asked for).
 
         Starting a draft (docs/design/interactive-planner.md §3.1): ``run: running`` puts the task's
-        director on duty (``on_idle`` wakes it); a ``director: none`` task is run by a person. A draft
+        director on duty (``reconcile_idle`` wakes it); a ``director: none`` task is run by a person. A draft
         started without a spend cap gets ``new_task_max_cost``."""
         d_roles = self._director_roles()
         changes = check_changes(changes, director_roles=d_roles, fleet=self.fleet())
@@ -2303,6 +2304,14 @@ class BlackboardMixin:
                                           f"{REPORT_SUMMARY_MAX_CHARS} chars: {e}. Move long content to a form field "
                                           f"(a <NAME> section of --form -)")
             directs = bool(traits.directs)
+            # A flow-synthesized group container (director role + flow_id + children) is closed
+            # by the harness, not by an agent run; treat it as a non-director for report purposes
+            # so it does not go through _check_director_report's "must carry items or close" gate.
+            if directs and item.flow_id:
+                _fld = folded(t)
+                _d_roles = directors_of(t, *(r for r, tr in roles.items() if tr.directs))
+                if is_container(item, _fld, _d_roles):
+                    directs = False
             if flow is not None and not directs:
                 raise ItemRejected(f"item {key!r} has role {item.role!r}: only a director may send a flow")
             compiled = None
@@ -2310,10 +2319,14 @@ class BlackboardMixin:
             if flow is not None:
                 taken = items_of(t["entries"])
                 flow_id = f"f{1 + sum(r.get('action') == 'FLOW' for r in t['entries'])}"
+                # (Y) Always pass creator for director turns (directs=True) so that compiled
+                # children get parent=creator.key.  The old guard (item.next is not None)
+                # was for the "must prefill done" restriction, which is lifted under the new
+                # container model: a director turn dispatching children is always a container.
                 compiled = flow_ir.compile_flow(
                     flow, roles=roles, task=t, limits=limits, approve=t.get("approve") or "none",
                     templates=resolved_templates, form_defaults=defaults, flow_id=flow_id,
-                    creator=item if item.next is not None else None)
+                    creator=item if directs else None)
                 clash = [it.key for it in compiled.items if it.key in taken]
                 if clash:
                     raise ItemRejected(f"flow item(s) {', '.join(clash)} are already on the board")
@@ -3004,9 +3017,16 @@ class BlackboardMixin:
             raise ItemRejected(f"item {key!r} is final: its report must close the task")
         if closing and (batch or retry):
             raise ItemRejected("a report that closes the task may not add or retry items")
+        # Flow-synthesized group containers (inner review groups) carry the creator's director
+        # role (flow_id set + children in batch); they are compiled by flow_ir and allowed.
+        flow_container_keys_in_batch = {
+            it.key for it in batch
+            if it.flow_id and (roles.get(it.role) or RoleTraits()).directs
+            and any(c.parent == it.key for c in batch)
+        }
         for it in batch:
             traits = roles.get(it.role)
-            if traits is not None and traits.directs:
+            if traits is not None and traits.directs and it.key not in flow_container_keys_in_batch:
                 raise ItemRejected(f"item {it.key!r}: a director may not emit an item with director role "
                                    f"{it.role!r}; the task handler adds the next director when the task is idle")
         status = items_board(t, director_roles=directors_of(t, item.role))

@@ -316,6 +316,25 @@ def test_done_in_next_needs_the_creators_prefill(engine):
     assert check(engine, it("c", next="done"))  # the planner (no creator) may
 
 
+def test_validate_add_allows_director_role_container_with_children_in_the_batch(engine):
+    """A flow-synthesized container (director role + flow_id + children in batch) passes validate_add."""
+    # This is the new container model: planner-role with flow_id, children in same batch
+    task_dict = {"entries": []}
+    grp = Item("grp", input_prompt="Group", role="planner", next="done", flow_id="f1")
+    child = Item("c1", input_prompt="C1", role="explorer", parent="grp", next="done", flow_id="f1")
+    result = validate_add(task_dict, [grp, child], roles=ROLES)
+    keys = [i.key for i in result]
+    assert "grp" in keys and "c1" in keys
+
+
+def test_validate_add_rejects_director_role_item_without_flow_id():
+    """A director-role item without flow_id (not a container) is rejected by non-handler validate_add."""
+    task_dict = {"entries": []}
+    plain_director = Item("plan-step", input_prompt="Plan", role="planner", next="done")
+    with pytest.raises(ItemRejected, match="only the task handler"):
+        validate_add(task_dict, [plain_director], roles=ROLES)
+
+
 # -- report: form, next, activation ------------------------------------------------------------
 
 def review_task(engine):
@@ -576,7 +595,7 @@ def test_an_implementer_report_without_tests_is_refused_and_with_tests_is_stored
 def test_a_stale_next_never_refuses_the_report(engine):
     # t112: the planner dropped part-b and re-planned part-b2 (after part-a) while part-a ran; part-a
     # is done and its result kept; its branch stops so the planner re-routes it
-    from coding_roles import unrouted_stops
+    from coding_roles import wake_reasons
     task(engine, it("a", next="b"), it("b", staged=True, next="done"), it("b2", after=("a",), next="done"))
     engine.drop_items("t1", ["b"], {"title": "re-planned", "points": []})
     engine.report_item("t1", "a", "ok", roles=ROLES)
@@ -585,7 +604,7 @@ def test_a_stale_next_never_refuses_the_report(engine):
     assert stored_state(a) == "done" and not a.get("next_chosen")
     rep = next(r for r in s["entries"] if r.get("action") == "REPORT" and r.get("item") == "a")
     assert "dropped" in rep["route_error"]
-    stops = unrouted_stops(s, "planner")
+    stops = wake_reasons(s, "planner")
     assert [x["key"] for x in stops] == ["a"] and "dropped" in stops[0]["route_error"]
     assert "b2" in keys_ready(engine)  # the creator re-planned: the stop does not hold b2 back
 

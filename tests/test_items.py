@@ -499,6 +499,58 @@ def test_a_container_keeps_its_returns_as_is_even_for_a_child_keyed_like_a_recor
     assert folded(b.task)["c"]["form_values"] == rets  # read from the stored patch
 
 
+# -- is_container: new container-identity predicate (branch-routing-and-waterfall §3.3A) --------
+
+def test_is_container_returns_true_for_director_role_item_with_flow_id_and_children():
+    from blast.core.items import is_container
+    items = {
+        "grp": {"key": "grp", "role": "planner", "flow_id": "f1", "parent": None},
+        "c1":  {"key": "c1",  "role": "explorer", "flow_id": "f1", "parent": "grp"},
+    }
+    assert is_container(items["grp"], items) is True
+
+
+def test_is_container_returns_false_for_role_none_item():
+    from blast.core.items import is_container
+    items = {
+        "grp": {"key": "grp", "role": None, "flow_id": "f1", "parent": None},
+        "c1":  {"key": "c1",  "role": "explorer", "flow_id": "f1", "parent": "grp"},
+    }
+    assert is_container(items["grp"], items) is False
+
+
+def test_is_container_returns_false_for_director_item_without_flow_id():
+    """Real director turns have no flow_id."""
+    from blast.core.items import is_container
+    items = {
+        "plan@1": {"key": "plan@1", "role": "planner", "flow_id": None, "parent": None},
+    }
+    assert is_container(items["plan@1"], items) is False
+
+
+def test_is_container_returns_false_for_director_item_without_children():
+    from blast.core.items import is_container
+    items = {
+        "grp": {"key": "grp", "role": "planner", "flow_id": "f1", "parent": None},
+    }
+    assert is_container(items["grp"], items) is False
+
+
+def test_ready_containers_finds_director_role_container_with_done_child():
+    """ready_containers must find a director-role flow container whose child has next:done."""
+    from blast.core.items import board as mk_board
+    b = Board()
+    # Simulate a director-role container with flow_id and a done child
+    b.entries.append({"action": "ITEM", "id": "r1", "key": "grp", "title": "Group",
+                      "role": "planner", "flow_id": "f1", "parent": None, "after": [], "next": "done"})
+    b.entries.append({"action": "ITEM", "id": "r2", "key": "c1", "title": "C1",
+                      "role": "explorer", "flow_id": "f1", "parent": "grp", "after": [], "next": "done"})
+    b.add("REPORT", item="c1", summary="Done.", next=["done"])
+    brd = mk_board(b.task, (), director_roles=("planner",))
+    containers = brd.ready_containers()
+    assert len(containers) == 1 and containers[0].key == "grp"
+
+
 def test_a_new_item_cannot_carry_a_record_field_in_its_form():
     from blast.core.items import bind_form
     for name in ("input_prompt", "summary", "refs"):
@@ -671,6 +723,88 @@ def test_an_item_without_a_flow_serializes_as_before():
     item = Item("impl", input_prompt="impl brief", role="implementer")
     assert "flow_id" not in item.to_fields()
     assert Item.from_record(item.to_fields()) == item
+
+
+# -- t195: is_container as pure director-role+children predicate (no flow_id requirement) ----
+
+def test_is_container_true_for_director_turn_with_children_and_no_flow_id():
+    """planner@2 dispatched children → it IS a container even though it has no flow_id."""
+    from blast.core.items import is_container
+    items = {
+        "planner@2": {"key": "planner@2", "role": "planner", "flow_id": None, "parent": None},
+        "impl":      {"key": "impl",      "role": "explorer", "flow_id": "f1",  "parent": "planner@2"},
+    }
+    assert is_container(items["planner@2"], items) is True
+
+
+def test_is_container_false_for_director_turn_without_children():
+    """A director turn with no children is never a container."""
+    from blast.core.items import is_container
+    items = {
+        "planner@1": {"key": "planner@1", "role": "planner", "flow_id": None, "parent": None},
+    }
+    assert is_container(items["planner@1"], items) is False
+
+
+def test_is_container_still_true_for_legacy_flow_id_group_card():
+    """Multi-direction review group cards (have flow_id + director role + children) remain containers."""
+    from blast.core.items import is_container
+    items = {
+        "grp": {"key": "grp", "role": "planner", "flow_id": "f1", "parent": None},
+        "c1":  {"key": "c1",  "role": "explorer", "flow_id": "f1", "parent": "grp"},
+    }
+    assert is_container(items["grp"], items) is True
+
+
+def test_is_container_false_for_role_none_even_with_children():
+    """Old role=None shells no longer qualify as containers."""
+    from blast.core.items import is_container
+    items = {
+        "shell": {"key": "shell", "role": None, "flow_id": None, "parent": None},
+        "c1":    {"key": "c1",   "role": "explorer", "flow_id": None, "parent": "shell"},
+    }
+    assert is_container(items["shell"], items) is False
+
+
+def test_director_turn_container_not_reopened_when_child_added():
+    """A DONE director turn does NOT reopen when a child is added.
+    It stays DONE (preserving its own REPORT/Deliverable). Children can still be added
+    under it via the is_container/root exemption in validate_add."""
+    from blast.core.items import item_changes, stored_state
+    # Build folded items: planner@2 is DONE (has result), child impl being added
+    items = {
+        "planner@2": {"key": "planner@2", "role": "planner", "state": "done", "result": "r1",
+                      "parent": None, "flow_id": None, "attempts": 1, "turns": 1,
+                      "cost_usd": 0.0},
+    }
+    # ITEM record for a new child with parent=planner@2
+    new_child_rec = {"action": "ITEM", "id": "r2", "key": "impl", "role": "explorer",
+                     "title": "Implement it", "parent": "planner@2", "after": []}
+    changes = item_changes(items, new_child_rec, director_roles=("planner",))
+    # planner@2 must NOT be reopened (stays DONE, has its own Deliverable)
+    assert "planner@2" not in changes, \
+        "director turn must NOT reopen when a child is added; it stays DONE"
+    # impl itself is added normally
+    assert "impl" in changes
+
+
+def test_director_turn_container_not_in_ready_containers():
+    """A director turn (no flow_id) is NEVER returned by ready_containers even when children are done.
+    _close_containers must not auto-close it."""
+    from blast.core.items import board as mk_board
+    b = Board()
+    # planner@2 is an open director turn that dispatched a child
+    b.entries.append({"action": "ITEM", "id": "r1", "key": "planner@2", "title": "plan",
+                      "role": "planner", "flow_id": None, "parent": None, "after": [], "next": None})
+    b.entries.append({"action": "ITEM", "id": "r2", "key": "impl", "title": "impl",
+                      "role": "explorer", "flow_id": None, "parent": "planner@2", "after": [], "next": "done"})
+    # Child done with next_chosen=["done"]
+    b.add("REPORT", item="impl", summary="Done.", next=["done"])
+    brd = mk_board(b.task, (), director_roles=("planner",))
+    # ready_containers must NOT include planner@2 (it's a director item, not a harness-closable container)
+    keys = [it.key for it in brd.ready_containers()]
+    assert "planner@2" not in keys, \
+        f"planner@2 must not be in ready_containers (no harness close for director turns), got {keys}"
 
 
 def test_approval_items_count_toward_the_task_item_limit():

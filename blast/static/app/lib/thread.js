@@ -5,7 +5,7 @@
 
 import { itemHeadline, itemIO } from './item-io.js';
 import { entriesOf, eventsOf, itemsOf, itemByKey, entryFiles, storyState, displayItemState, runModelName, itemActions, planCost,
-  isDirectorItem, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder, personDrop,
+  isDirectorItem, isDirectorContainer, itemNextTargets, isHaltedItem, detourParents, logicalItemOrder, personDrop,
   branchRoot, questionDirector, decisionBranch, descendantsOf, reviewSteps } from './board.js';
 import { escapeHtml, splitSummary, cleanLead, renderRich, summaryText, summaryTitle, refsOfType } from './text.js';
 import { fmtClock, plural } from './format.js';
@@ -379,7 +379,11 @@ export function branchThread(task, root, threads) {
   const threadOf = function(k) { return cache[k] || (cache[k] = itemThread(task, k)); };
   const rootItem = itemByKey(task, root);
   const director = !!rootItem && isDirectorItem(rootItem, task);
-  const under = director ? itemsOf(task).filter(it => questionDirector(task, it) === rootItem && inThreadItem(task, it))
+  // A director-turn container has dispatched children (parent == root) so its thread includes those children.
+  // A plain director item (no dispatched children) collects only its own questions.
+  const container = director && isDirectorContainer(rootItem, task);
+  const under = (director && !container)
+    ? itemsOf(task).filter(it => questionDirector(task, it) === rootItem && inThreadItem(task, it))
     : descendantsOf(task, root).filter(function(d) {
     // a director below the root keeps its own children
     for (let p = itemByKey(task, d.parent), n = 0; p && p.key !== root && n < 50; p = itemByKey(task, p.parent), n++) {

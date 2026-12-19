@@ -12,7 +12,7 @@ from blast.core import gittree
 from blast.core.blackboard import ItemRejected
 from blast.core.items import Item, RoleTraits, fold, item_state, items_of, why_idle
 from blast.harness.handlers import Wake
-from coding_roles import on_idle
+from coding_roles import reconcile_idle
 from blast.harness.hooks import item_owed
 from fakes import FakeEmbedder, TEST_PROJECT, bound_engine
 

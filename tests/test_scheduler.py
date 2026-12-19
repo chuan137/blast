@@ -25,7 +25,7 @@ from blast.agents.runner import RoleSpec
 from blast.agents.runs import pid_alive
 from blast.core.items import Item, RoleTraits, item_state
 from blast.harness.handlers import Close, Wait
-from coding_roles import on_idle as default_on_idle
+from coding_roles import reconcile_idle as default_reconcile_idle
 from blast.harness.scheduling import Throttle
 from blast.dashboard import replay_blackboard
 from blast.core import BlastEngine
@@ -151,7 +151,7 @@ class Stub:
     def __init__(self, *results):
         self.results, self.calls = list(results), []
 
-    def on_idle(self, task, why):
+    def reconcile_idle(self, task, why):
         self.calls.append(why)
         result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
         if isinstance(result, Exception):
@@ -314,7 +314,7 @@ def test_spawn_failures_are_recorded_and_retry_budget_stops_hot_loop(home):
     _item_task(eng, None)
     spec = RoleSpec(name=EXPLORER, author="claude-explorer",
                     command=lambda ctx: ["/nonexistent/claude"])
-    scheduler = Scheduler(home, interval=0.02, alive=DEAD, on_idle=NO_IDLE).subscribe(spec)
+    scheduler = Scheduler(home, interval=0.02, alive=DEAD, reconcile_idle=NO_IDLE).subscribe(spec)
     scheduler.max_attempts = 2  # the server's default (the item's own is 3)
     scheduler.start()
     try:
@@ -485,7 +485,7 @@ def test_stale_deny_writes_nothing(home, monkeypatch):
         return real_block(self, task, key, reason, **kw)
 
     monkeypatch.setattr(BlastEngine, "block_item", report_first)
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=Stub(Close("RESOLVED", "Done.")).on_idle)
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, reconcile_idle=Stub(Close("RESOLVED", "Done.")).reconcile_idle)
     d.subscribe(_spec())
     try:
         assert d.scan() == []
@@ -587,7 +587,7 @@ def test_finished_run_frees_a_slot_and_triggers_rescan(home):
     _item_task(_eng(home, "alpha"), "t14", title="A1")
     _item_task(_eng(home, "alpha"), "t15", "b", title="A2")
     runner = FakeRunner()
-    d = Scheduler(home, runner=runner, alive=DEAD, interval=0.05, on_idle=NO_IDLE).subscribe(_spec())
+    d = Scheduler(home, runner=runner, alive=DEAD, interval=0.05, reconcile_idle=NO_IDLE).subscribe(_spec())
     d.start()
     assert _wait(lambda: len(runner.calls) == 1)
     runner.release.set()
@@ -639,7 +639,7 @@ def test_hand_driven_tasks_are_not_scanned(home):
     eng.declare_task("t31", "Manual")
     eng.add_items("t31", [_item("a")], roles=ROLES, author="human")
     handler = Stub(Close("RESOLVED", "Done."))
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, reconcile_idle=handler.reconcile_idle).subscribe(_spec())
     try:
         assert d.scan() == [] and handler.calls == []
     finally:
@@ -656,7 +656,7 @@ def test_exhausted_retries_write_blocked_once_with_last_output(home):
                                 timeout=60, author="claude-explorer", item="a")
         eng.finish_run("t1", started["id"], "error", data={"result": f"failure output {attempt}"})
 
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=NO_IDLE).subscribe(_spec())
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, reconcile_idle=NO_IDLE).subscribe(_spec())
     d.max_attempts = 2  # the server's default (the item's own is 3)
     assert d.scan() == []
     assert d.scan() == []
@@ -683,7 +683,7 @@ def test_failed_run_is_retried_then_blocked_with_its_last_output(home):
         eng.finish_run(assignment.task, started["id"], "error", data={"result": f"failure {len(runs)}"})
         return {"ran": True, "outcome": "error", "role": spec.name, "started": started["id"]}
 
-    d = Scheduler(home, runner=failing, alive=DEAD, interval=0.02, on_idle=NO_IDLE).subscribe(_spec())
+    d = Scheduler(home, runner=failing, alive=DEAD, interval=0.02, reconcile_idle=NO_IDLE).subscribe(_spec())
     d.max_attempts = 2  # the server's default (the item's own is 3)
     d.start()
     try:
@@ -704,7 +704,7 @@ def test_a_handler_item_starts_in_the_same_scan_that_found_the_task_idle(home):
     eng.declare_task(None, title="Auto", auto=True)
     handler = Stub([_item("a")])
     runner = FakeRunner()
-    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
+    d = Scheduler(home, runner=runner, alive=DEAD, reconcile_idle=handler.reconcile_idle).subscribe(_spec())
     try:
         assert d.scan() == [("alpha", "t1")]
         assert [why.kind for why in handler.calls] == ["start"]
@@ -721,7 +721,7 @@ def test_the_handler_fires_once_per_idle_period_and_never_while_running_or_held(
     eng.declare_task(None, title="Auto", auto=True)
     handler = Stub([_item("a")], Close("RESOLVED", "All done."))
     runner = FakeRunner(report=True)
-    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
+    d = Scheduler(home, runner=runner, alive=DEAD, reconcile_idle=handler.reconcile_idle).subscribe(_spec())
     try:
         assert d.scan() == [("alpha", "t1")]
         assert d.scan() == [] and d.scan() == []                 # a is running
@@ -748,7 +748,7 @@ def test_a_raising_handler_is_logged_and_the_task_waits_for_a_new_record(home, c
     eng.declare_task(None, title="Auto", auto=True)
     handler = Stub(RuntimeError("handler bug"), [_item("a")])
     runner = FakeRunner()
-    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
+    d = Scheduler(home, runner=runner, alive=DEAD, reconcile_idle=handler.reconcile_idle).subscribe(_spec())
     try:
         assert d.scan() == [] and d.scan() == []
         assert _actions(eng, "t1", "HARNESS_STEP") == [] and len(handler.calls) == 1
@@ -773,7 +773,7 @@ def test_a_handler_result_that_breaks_the_rules_is_one_error(home, result, why, 
     eng = _eng(home, "alpha")
     eng.declare_task(None, title="Auto", auto=True)
     handler = Stub(result)
-    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=handler.on_idle).subscribe(_spec())
+    d = Scheduler(home, runner=FakeRunner(), alive=DEAD, reconcile_idle=handler.reconcile_idle).subscribe(_spec())
     try:
         assert d.scan() == [] and d.scan() == []
         assert _actions(eng, "t1", "HARNESS_STEP") == [] and len(handler.calls) == 1
@@ -789,7 +789,7 @@ def test_hand_added_items_run_to_completion_under_the_scanner(home):
     handler = Stub(Close("RESOLVED", "Every item reported."))
     runner = FakeRunner(report=True)
     runner.release.set()
-    d = Scheduler(home, runner=runner, alive=DEAD, interval=0.02, on_idle=handler.on_idle)
+    d = Scheduler(home, runner=runner, alive=DEAD, interval=0.02, reconcile_idle=handler.reconcile_idle)
     d.subscribe(_spec(max_running=2, max_per_cwd=2)).subscribe(_spec(IMPLEMENTER))
     d.start()
     try:
@@ -814,7 +814,7 @@ def test_check_batch_rules():
 def test_crash_recovery_starts_what_a_previous_scheduler_added(home):
     eng = _eng(home, "alpha")
     eng.declare_task(None, title="Auto", auto=True)
-    first = Scheduler(home, runner=FakeRunner(), alive=DEAD, on_idle=Stub([_item("a")]).on_idle)
+    first = Scheduler(home, runner=FakeRunner(), alive=DEAD, reconcile_idle=Stub([_item("a")]).reconcile_idle)
     first.subscribe(_spec())
     first.throttle.observe(billing_error=True, outcome="error")  # added, but nothing may start
     assert first.scan() == []
@@ -822,7 +822,7 @@ def test_crash_recovery_starts_what_a_previous_scheduler_added(home):
     first.stop()
 
     runner = FakeRunner()
-    second = Scheduler(home, runner=runner, alive=DEAD, on_idle=NO_IDLE).subscribe(_spec())
+    second = Scheduler(home, runner=runner, alive=DEAD, reconcile_idle=NO_IDLE).subscribe(_spec())
     try:
         assert second.scan() == [("alpha", "t1")]
         assert _wait(lambda: [c[4].item for c in runner.calls] == ["a"])
@@ -841,7 +841,7 @@ def test_a_dropped_running_item_is_stopped_and_its_run_finished(home):
     _item_task(eng, None, "a", "b")
     spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=60, max_running=2, max_per_cwd=2,
                     command=lambda ctx: [sys.executable, "-c", HANG])
-    d = Scheduler(home, on_idle=Stub(Close("ABANDONED", "Dropped.")).on_idle).subscribe(spec)
+    d = Scheduler(home, reconcile_idle=Stub(Close("ABANDONED", "Dropped.")).reconcile_idle).subscribe(spec)
     try:
         assert len(d.scan()) == 2
         assert _wait(lambda: len(d.live) == 2)
@@ -866,7 +866,7 @@ def test_a_dropped_run_started_elsewhere_is_killed_and_finished(home):
         eng.start_run("t1", EXPLORER, lambda t, ts: {"pid": proc.pid, "session_id": "s"}, timeout=60,
                       author="claude-explorer", item="a")
         eng.drop_items("t1", ["a"], "not needed")
-        d = Scheduler(home, on_idle=Stub(Close("ABANDONED", "Dropped.")).on_idle).subscribe(_spec())
+        d = Scheduler(home, reconcile_idle=Stub(Close("ABANDONED", "Dropped.")).reconcile_idle).subscribe(_spec())
         try:
             d.scan()
             assert proc.wait(5) is not None
@@ -1371,6 +1371,40 @@ def test_a_container_whose_branch_is_complete_is_closed_by_the_harness_with_the_
     assert item_state(state, "spare") == "dropped"                          # the staged leftover goes with the container
 
 
+def test_a_director_role_container_is_closed_by_the_harness_with_the_returned_forms(home):
+    """Container with a director role (new model: role=planner, flow_id set) is closed by _close_containers."""
+    eng = _eng(home, "alpha")
+    eng.declare_task(None, title="Group", auto=True)
+    # Add container with director role and flow_id (new model)
+    eng.add_items("t1", [
+        Item("grp", "A group", "planner", next="done", flow_id="f1"),
+        Item("c1", "C1", EXPLORER, parent="grp", next="done", form=ANSWER, flow_id="f1"),
+        Item("c2", "C2", EXPLORER, parent="grp", next="done", form=ANSWER, flow_id="f1"),
+    ], roles=ROLES, author="human", from_handler=True)
+
+    def work(home, project, assignment, spec):
+        BlastEngine(str(home), project=project).report_item(
+            "t1", assignment.item, "ok.", roles=ROLES, author=spec.author, form={"answer": f"from {assignment.item}"})
+
+    runner = FakeRunner(before_run=work)
+    runner.release.set()
+    d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
+    try:
+        assert _scan_wait(d, lambda: item_state(eng.get_blackboard_state("t1"), "grp") == "done")
+    finally:
+        d.stop()
+    state = eng.get_blackboard_state("t1")
+    assert sorted(c[4].item for c in runner.calls) == ["c1", "c2"]          # no agent ran the container
+    grp = _fold(eng, "t1", "grp")
+    ok = {"title": "ok.", "points": []}
+    assert grp["form_values"] == {"c1": {"summary": ok, "refs": [], "form": {"answer": "from c1"}},
+                                  "c2": {"summary": ok, "refs": [], "form": {"answer": "from c2"}}}
+    assert grp["next_chosen"] == ["done"]
+    [rep] = [e for e in _actions(eng, "t1", "REPORT") if e["item"] == "grp"]
+    assert rep["author"] == "blast" and rep["returns"] == grp["form_values"]
+    assert rep["summary"] == ok                                             # the terminal child's takeaway
+
+
 def test_a_parent_resumes_once_with_the_forms_of_parallel_children_and_it_costs_no_attempt(home):
     eng = _eng(home, "alpha")
     eng.declare_task(None, title="Yield", auto=True)
@@ -1445,7 +1479,7 @@ def test_respec_swaps_the_spec_for_the_next_run_and_a_run_in_flight_keeps_its_ow
     seen = []
     runner = FakeRunner(before_run=lambda h, p, assignment, spec: seen.append((assignment.item, spec.timeout)),
                         report=True)
-    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=NO_IDLE).subscribe(_spec(timeout=100.0))
+    d = Scheduler(home, runner=runner, alive=DEAD, reconcile_idle=NO_IDLE).subscribe(_spec(timeout=100.0))
     d.scan()
     assert _wait(lambda: seen == [("a", 100.0)])
     d.respec([_spec(timeout=250.0), _spec(PLANNER, timeout=1.0)])   # an unknown role (planner) is not added
@@ -1464,7 +1498,7 @@ def test_respec_max_running_follows_and_sets_the_default_attempts(home):
     eng = _eng(home, "alpha")
     _item_task(eng, None, "a", "b", title="two")
     runner = FakeRunner()
-    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=NO_IDLE).subscribe(_spec(max_running=1, max_per_cwd=2))
+    d = Scheduler(home, runner=runner, alive=DEAD, reconcile_idle=NO_IDLE).subscribe(_spec(max_running=1, max_per_cwd=2))
     assert d.scan() == [("alpha", "t1")]
     assert _wait(lambda: len(runner.calls) == 1)
     d.scan()
@@ -1491,11 +1525,11 @@ def test_a_declared_task_runs_its_explorer_then_waits_without_closing_or_waking_
     seen = []
 
     def handler(task, why):
-        res = default_on_idle(task, why)
+        res = default_reconcile_idle(task, why)
         seen.append(res)
         return res
 
-    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=handler).subscribe(_spec()).subscribe(
+    d = Scheduler(home, runner=runner, alive=DEAD, reconcile_idle=handler).subscribe(_spec()).subscribe(
         _spec(PLANNER, directs="planned"))
     try:
         assert _wait(lambda: (d.scan() or True) and item_state(eng.get_blackboard_state("t1"), "explore") == "done")
@@ -1525,11 +1559,11 @@ def test_a_started_draft_wakes_its_planner_once_then_waits(home):
     seen = []
 
     def handler(task, why):
-        res = default_on_idle(task, why)
+        res = default_reconcile_idle(task, why)
         seen.append(res)
         return res
 
-    d = Scheduler(home, runner=runner, alive=DEAD, on_idle=handler).subscribe(_spec()).subscribe(
+    d = Scheduler(home, runner=runner, alive=DEAD, reconcile_idle=handler).subscribe(_spec()).subscribe(
         _spec(PLANNER, directs="planned"))
     try:
         d.scan()

@@ -96,20 +96,40 @@ class _Compiler:
         self.gates: Dict[str, Dict[str, Any]] = {}
         self.inner: Dict[str, List[str]] = {}
         self.roles: Mapping[str, Any] = {}
+        self.creator_role: Optional[str] = None  # the dispatching director's role; set in run()
 
     # -- entry ----------------------------------------------------------------------------------------
 
     def run(self, spec, roles, task, limits, templates, form_defaults, creator=None) -> CompiledFlow:
         self.roles = roles
-        frag = self.node(spec, None, False)
+        self.creator_role = creator.role if creator is not None else None
+        # (Y) When a creator is given, its key is the non-minting root parent:
+        # top-level items get parent=creator.key; the creator itself is NOT added to self.d.
+        entry = creator.key if creator is not None else None
+        frag = self.node(spec, entry, False)
         self.activate(frag.heads)
+        # Register wiring for the entry node (creator turn as container):
+        # inner heads enter through it, so the activate / bindings["enter"] bookkeeping
+        # mirrors what review() does for a multi-step inner group card.
+        if entry is not None:
+            self.inner[entry] = list(frag.heads)
+            for h in frag.heads:
+                self.bindings.setdefault(h, {}).setdefault("enter", entry)
         for gate_key, gate in self.gates.items():
             if gate_key in self.d and gate_key != gate["card"]:
                 raise _reject(f"review gate key {gate_key!r} collides with an item key")
         if creator is not None and DONE not in next_targets(creator.next):
             for gate_key, gate in self.gates.items():
-                parent = self.d[gate["card"]]["parent"]
-                if DONE in gate["exits"] and not (parent is not None and self.d[parent]["role"] is None):
+                card = gate["card"]
+                # Guard: the card may be the entry (creator turn), not in self.d.
+                # Treat entry itself as a container (equiv. to card_key in self.inner).
+                if card == entry or card not in self.d:
+                    parent = entry  # entry is the container; allowed to exit with done
+                else:
+                    parent = self.d[card]["parent"]
+                # A gate inside a multi-step group container (card_key in self.inner) is allowed
+                # to exit with done; otherwise the creator must have prefilled next with done.
+                if DONE in gate["exits"] and not (parent is not None and parent in self.inner):
                     raise _reject(f"review gate {gate_key!r}: only a next its creator prefilled with done may say done")
         items = [self.build(d, templates) for d in self.d.values()]
         board = task if task is not None else {"entries": []}
@@ -127,7 +147,10 @@ class _Compiler:
                 target = roles.get(self.d[key]["role"])
                 if getattr(target, "writes", False) and not getattr(target, "freeze_diff", False):
                     self.bindings.setdefault(key, {}).setdefault("frozen_by", []).append(source.key)
-        roots = tuple(i.key for i in final if not i.staged and i.role is not None)
+        # Containers (multi-step group roots) are not worker roots: they are closed by the
+        # harness once all their children finish; exclude them from the activatable entry set.
+        roots = tuple(i.key for i in final if not i.staged and i.role is not None
+                      and i.key not in self.inner)
         return CompiledFlow(self.flow_id, roots, final, self.bindings, gates)
 
     def build(self, d: Mapping[str, Any], templates: Any = None) -> Item:
@@ -388,7 +411,10 @@ class _Compiler:
                     title = validate_title(node["title"], "review group title")
                 except ValueError as exc:
                     raise _reject(str(exc)) from exc
-            self.add(card_key, None, title, parent)
+            # Give the container the dispatching director's role (the new container-identity
+            # model: role in director_roles + has children, identified by flow_id).
+            # Falls back to None when no creator is known (e.g. stand-alone compile_flow tests).
+            self.add(card_key, self.creator_role, title, parent)
         # Nested reviews are forbidden, so only items and bindings need to move.
         for key, rec in scratch.d.items():
             if key in self.d:

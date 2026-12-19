@@ -218,7 +218,7 @@ def _wakes(engine, tid):
 
 
 def test_starting_a_draft_writes_no_one_shot_wake(engine):
-    """There is no start_wake: a running task's on_idle wakes the planner (is_directed_task)."""
+    """There is no start_wake: a running task's reconcile_idle wakes the planner (is_directed_task)."""
     tid = _task(engine)
     engine.set_task_settings(tid, {"run": "running"})
     assert _wakes(engine, tid) == [] and engine.get_blackboard_state(tid)["run"] == "running"

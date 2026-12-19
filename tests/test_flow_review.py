@@ -21,7 +21,7 @@ from fakes import FakeEmbedder, bound_engine, TEST_PROJECT
 
 from blast.core.common import ACTIONS_BY_KIND
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state, items_of, ready
-from coding_roles import on_idle, on_route_stop, unrouted_stops
+from coding_roles import reconcile_idle, reconcile_stops, wake_reasons
 from blast.dashboard import replay_blackboard
 from blast.core.projects import load_project
 
@@ -100,10 +100,10 @@ def test_director_observes_completed_flow_once(engine, flow):
     _work(engine, tid, "map", diff=False)
     state = engine.get_blackboard_state(tid)
     assert folded(state)["map"]["next_chosen"] == ["done"]
-    wake = on_idle(state)
+    wake = reconcile_idle(state)
     assert isinstance(wake, Wake) and wake.why["kind"] == "drained"
     assert not drained_waiting(state)
-    assert isinstance(on_idle(dict(state, director="none")), Wait)
+    assert isinstance(reconcile_idle(dict(state, director="none")), Wait)
 
     engine.add_items(tid, [Item(PLANNER2, "Re-plan", "planner", why=wake.why)], roles=ROLES, from_handler=True)
     started = engine.start_run(tid, "planner", lambda t, ts: {"pid": os.getpid(), "session_id": "p"},
@@ -111,7 +111,7 @@ def test_director_observes_completed_flow_once(engine, flow):
     engine.report_item(tid, PLANNER2, "Awaiting decision.", roles=ROLES, author="claude-planner")
     engine.finish_run(tid, started["id"], "ok")
     state = engine.get_blackboard_state(tid)
-    assert isinstance(on_idle(state), Wait)
+    assert isinstance(reconcile_idle(state), Wait)
     assert drained_waiting(state)
 
 
@@ -647,14 +647,19 @@ def test_a_stop_choice_drops_the_whole_unchosen_subtree_and_stops_for_the_planne
     assert {k: item_state(st, k) for k in subtree} == dict.fromkeys(subtree, "dropped")
     assert [r for r in _loops(st) if r.get("stage") in ("reviewing", "stopped")] == []
 
-    stops = unrouted_stops(st)
+    stops = wake_reasons(st)
     assert [s["key"] for s in stops] == ["A"]
-    wake = on_idle(st)
+    wake = reconcile_idle(st)
     assert engine.wake_director(tid, "planner", wake.why) is not None
     assert engine.wake_director(tid, "planner", wake.why) is None
     st = engine.get_blackboard_state(tid)
-    assert on_route_stop(st) is None
-    assert sum(i.role == "planner" for i in items_of(st["entries"]).values()) == 2  # the first turn and one wake
+    assert reconcile_stops(st) is None
+    # t195 realignment: multi-step review group "G" now has role=planner (creator role).
+    # Count only top-level director turns (is_director_item: no parent, no flow_id).
+    from blast.core.items import is_director_item
+    planner_turns = [i for i in items_of(st["entries"]).values()
+                     if is_director_item(i, ("planner",))]
+    assert len(planner_turns) == 2  # the first turn and one wake (G has flow_id, excluded)
 
 
 def test_a_proceed_choice_keeps_the_subtree(engine):
@@ -780,7 +785,7 @@ def test_unclear_test_step_in_a_group_can_be_retried_without_releasing_work(engi
     st = engine.get_blackboard_state(tid)
     assert item_state(st, "red") == "blocked"
     assert item_state(st, "impl") == item_state(st, "g/review") == "staged"
-    assert [stop["key"] for stop in unrouted_stops(st)] == ["red"]
+    assert [stop["key"] for stop in wake_reasons(st)] == ["red"]
     _add_planner(engine, tid, PLANNER2)
     engine.report_item(tid, PLANNER2, "Include the boundary", roles=roles, retry=["red"])
     assert item_state(engine.get_blackboard_state(tid), "red") == "ready"
@@ -1075,10 +1080,10 @@ def test_two_automatic_fails_reach_the_planner_then_the_person_while_a_sibling_b
 
     # the person's stop: the other branch still runs, and the planner is not woken for it
     assert item_state(st, "D") == "ready"
-    wake = on_idle(st)
+    wake = reconcile_idle(st)
     assert wake is None or "person" in wake.reason       # the idle wake speaks for the person, not the planner
-    assert on_route_stop(st) is None
-    assert [s["key"] for s in unrouted_stops(st)] == []
+    assert reconcile_stops(st) is None
+    assert [s["key"] for s in wake_reasons(st)] == []
     started = engine.start_run(tid, "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": "d"},
                                timeout=60, item="D")
     assert started is not None
