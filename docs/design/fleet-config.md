@@ -83,7 +83,7 @@ Each included ID resolves to `roles/<id>/role.yaml` (the older flat `roles/<id>.
 schema: role.blast/v1
 name: reviewer
 kind: worker
-capabilities: reviewer
+profile: reviewer
 models: [haiku, sonnet, opus]
 prompt:
   path: prompt.md
@@ -98,7 +98,16 @@ form:
         halt_on: [fail]
 ```
 
-Outside the Reviewer, a `codex-srt:<model>` is kept only when a project role file (for example `.blast/roles/explorer/role.yaml`, or a flat `.md` or `.yaml`) sets `models` explicitly on a role that already exists. User-level or derived fleet layers drop it (`parse_role_markdown` with `project_override` in `blast/core/fleet.py`). Under `codex-srt` the board permission is narrowed to `context`, `diff`, `refs`, `ref`, `report` and `ask`; `yield`, `show`, `ls` and `ask --todos/--output-fields` are not served, and an ask resumes the item in a new session.
+Isolation is its own field: `isolation: srt` on a role, project or item (`none` is the default). It is never chosen by model name, and a project cannot lower a role's `srt` to `none`. Outside the Reviewer, only a project role file (for example `.blast/roles/explorer/role.yaml`) may declare `isolation: srt` on an existing role; user-level or derived fleet layers cannot (`parse_role_markdown` with `project_override` in `blast/core/fleet.py`). Under SRT the Explorer's board permission is narrowed to `context`, `diff`, `refs`, `ref`, `report` and `ask`; `yield`, `show`, `ls` and `ask --todos/--output-fields` are not served, and an ask resumes the item in a new session.
+
+Removed keys fail at load with a `FleetError` that names the equivalent:
+
+| Removed | Write instead |
+| --- | --- |
+| `capabilities`, `writes` | `profile: <name>` (`workspace: ro` or `rw`) |
+| `tools`, `allowed` | the profile's `board_ops` for `blast bb ...`; `shell: true` for a general shell |
+| a narrow rule (`Bash(git log *)`, `Read(src/**)`) | no equivalent field; refused, never turned into `shell: true` |
+| model `codex-srt:<model>` | the plain model plus `isolation: srt` |
 
 A role can append a multiline `extra_instructions` string to its resolved prompt. Omit `prompt.path` on an overlay to extend the inherited prompt. An explicit prompt body replaces the inherited text before the local instructions are appended. Task snapshots pin the resulting prompt.
 

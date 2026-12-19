@@ -135,19 +135,22 @@ blast set --project --model implementer=opus    # project role model (ROLE= inhe
 blast set t15 --tag backlog --untag ui          # tags are board metadata, not settings
 ```
 
-The project Reviewer can also run on `codex-srt:gpt-6.2-sol` or
-`codex-srt:gpt-6.2-astra` (`blast set --project --model
-reviewer=codex-srt:gpt-6.2-astra`, or the **Codex (SRT)** group on the Settings
-page). The model name alone runs it [isolated by SRT](design/board-messages-events.md#isolated-codex-reviewer);
-there is nothing else to configure. Bare `codex-srt` and other models are rejected.
+The project Reviewer can run isolated by SRT: declare `isolation: srt` on the role, the
+project or the item, with a Codex model such as `gpt-6.2-sol` or `gpt-6.2-astra`
+(`blast set --project --model reviewer=gpt-6.2-astra`, or the **Codex (SRT)** group on the
+Settings page). Isolation never follows from the model name; the old `codex-srt:<model>`
+spelling is rejected at load. See [isolated by SRT](design/board-messages-events.md#isolated-codex-reviewer).
 
-The Explorer can run the same way only where a project's
-`.blast/roles/explorer/role.yaml` lists `codex-srt:<model>` in `models`; the built-in
-Explorer and the global default do not. It gets a shell limited to an executable
-allowlist, no write to the repository, the board only through the gateway verbs
-(`context`, `diff`, `refs`, `ref`, `report`) and no memory. Comment turns and warm
-start are unavailable under isolation. Other roles stay rejected. The
+The Explorer runs the same way where a project's `.blast/roles/explorer/role.yaml` declares
+`isolation: srt`; the built-in Explorer and the global default do not. It gets a shell
+limited to an executable allowlist, no write to the repository, the board only through the
+gateway verbs (`context`, `diff`, `refs`, `ref`, `report`, `ask`) and no memory.
+Implementer and Tester can also run under SRT: they write the worktree and scratch, `.git`
+stays read-only, and there is no `test run` inside, so the host runs tests. Claude has no
+SRT yet. Comment turns and warm start are unavailable under isolation. The
 [remaining limits](design/board-messages-events.md#permission-mapping) are listed there.
+A run that needs more permission asks with `blast bb ask`; a person approves and the host
+runs the step or the item reruns under another profile. Nothing is elevated mid-run.
 
 A plain `codex` model is not isolated. Its Reviewer, directors and comment turns
 get no shell and no writable directory, and use scoped tools for the board. The

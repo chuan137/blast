@@ -158,7 +158,7 @@ roles:
 schema: role.blast/v1
 name: reviewer
 kind: worker
-capabilities: reviewer
+profile: reviewer
 models: [haiku, sonnet, opus]
 prompt:
   path: prompts/reviewer.md
@@ -231,7 +231,7 @@ extends: reviewer              # 继承审查角色
 description: 检查 OWASP 漏洞和密钥泄露；从不编辑文件
 
 kind: worker
-capabilities: code-review
+profile: read-only
 models: [sonnet, opus]         # 仅用大模型
 default_model: sonnet
 
