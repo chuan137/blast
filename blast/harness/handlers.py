@@ -336,6 +336,43 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
         if rec.get("route_error"):  # the creator's next was stale; the report was kept (blackboard._check_envelope)
             stop["route_error"] = rec["route_error"]
         out.append(stop)
+    # kind="ready": a director-turn container whose children are all settled (done/dropped,
+    # none running/blocked/staged/unrouted) and whose OWN next gate has not yet been executed.
+    # This is the branch-level wake that replaces waiting for global idle (乙 model, t195 §step1).
+    for k, it in items.items():
+        if not is_director_item(it, director_roles) or not is_container(it, items, director_roles):
+            continue
+        # next gate must exist and not yet be chosen
+        if not it.get("next") or it.get("next_chosen"):
+            continue
+        # all non-staged children must be settled (done/dropped) and none unrouted
+        children = [c for c in items.values() if c.get("parent") == k and stored_state(c) != STAGED]
+        if not children:
+            continue
+        if not all(stored_state(c) in (DONE, "dropped") for c in children):
+            continue
+        if any(unrouted(c, waits) for c in children):
+            continue
+        # find the latest done-child record to use as the dedup id
+        latest_pos, latest_rid = -1, None
+        for c in children:
+            if stored_state(c) == DONE:
+                rid = report_origin(entries, c.get("result"))
+                if rid:
+                    pos = max(at.get(rid, -1), settled.get(rid, -1))
+                    if pos > latest_pos:
+                        latest_pos, latest_rid = pos, rid
+        if latest_rid is None:
+            # fall back to the container's own record (dropped-only children, or no REPORT found)
+            latest_rid = report_origin(entries, it.get("result")) or next(
+                (r.get("id") for r in reversed(entries) if r.get("action") == "ITEM" and r.get("key") == k), None)
+            if latest_rid is None:
+                continue
+            latest_pos = at.get(latest_rid, -1)
+        # dedup: skip if the director already observed this ready state
+        if latest_pos <= since:
+            continue
+        out.append({"key": k, "id": latest_rid, "kind": "ready"})
     return sorted(out, key=lambda s: at.get(s["id"], -1))
 
 

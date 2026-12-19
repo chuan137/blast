@@ -747,3 +747,95 @@ def test_director_turn_container_stays_done_after_children_done():
     # on_idle can create a new wake turn (planner@2 is DONE, not in director_queue)
     assert brd.can_wake("planner"), \
         "can_wake must be True when planner@2 is DONE and all workers done"
+
+
+# -- t195 §step1: container ready wakes planner branch-level (not waiting for global idle) --------
+
+def _container_ready_board():
+    """A director-turn container ``planner@2`` whose child ``impl`` is done (next_chosen=['done']),
+    but the container's OWN ``next='approve'`` gate has not been executed (next_chosen empty).
+    A parallel ``slow`` item is still ready, so the task is NOT globally idle."""
+    b = _ran(auto().item("planner", role="planner"))
+    # planner@2: second director turn acting as container; next gate not yet executed
+    n_ev = sum(1 for e in b.entries if e["kind"] == "event") + 1
+    sid = f"t1#{n_ev}"
+    b.entries.append({"id": "r-p2", "kind": "msg", "action": "ITEM",
+                      "key": "planner@2", "title": "dispatch", "role": "planner",
+                      "parent": None, "after": [], "next": "approve", "flow_id": None})
+    b.entries.append({"id": sid, "kind": "event", "action": "AGENT_STARTED",
+                      "item": "planner@2", "work": {}})
+    b.entries.append({"id": f"t1#{n_ev + 1}", "kind": "event", "action": AGENT_FINISHED,
+                      "started": sid, "outcome": "ok", "cost_usd": 0.0})
+    b.entries.append({"id": "r-p2-rpt", "kind": "msg", "action": "REPORT",
+                      "item": "planner@2", "summary": {"title": "dispatching", "points": []}})
+    # child 'impl' under planner@2, done and already routed its own next
+    b.entries.append({"id": "r-impl", "kind": "msg", "action": "ITEM",
+                      "key": "impl", "title": "impl", "role": "explorer",
+                      "parent": "planner@2", "after": [], "next": None, "flow_id": None})
+    b.entries.append({"id": "r-impl-done", "kind": "msg", "action": "REPORT",
+                      "item": "impl", "summary": {"title": "done", "points": []},
+                      "next": ["done"]})
+    # 'slow': a parallel item still open (makes task non-idle)
+    b.entries.append({"id": "r-slow", "kind": "msg", "action": "ITEM",
+                      "key": "slow", "title": "slow", "role": "explorer",
+                      "parent": None, "after": [], "next": None, "flow_id": None})
+    return b
+
+
+def test_container_ready_wakes_planner_when_task_non_idle():
+    """Container children all settled, container next gate not yet executed, task non-idle
+    → unrouted_stops yields kind='ready' and on_route_stop returns Wake (not waiting for idle)."""
+    from blast.core.items import idle as _idle
+    b = _container_ready_board()
+    task = b.task
+    assert not _idle(task), "slow must keep the task non-idle"
+    stops = unrouted_stops(task)
+    assert any(s["key"] == "planner@2" and s["kind"] == "ready" for s in stops), \
+        f"expected a kind='ready' stop for planner@2, got: {stops}"
+    w = on_route_stop(task)
+    assert isinstance(w, Wake), f"expected Wake, got {w!r}"
+    assert w.role == "planner"
+    ready_stops = [s for s in w.why.get("stops", []) if s["key"] == "planner@2"]
+    assert any(s["kind"] == "ready" for s in ready_stops), \
+        f"expected planner@2 kind=ready in why.stops, got: {w.why}"
+
+
+def test_container_with_running_child_does_not_emit_ready():
+    """When the container still has a running/open child, no ready is emitted."""
+    b = _ran(auto().item("planner", role="planner"))
+    n_ev = sum(1 for e in b.entries if e["kind"] == "event") + 1
+    sid = f"t1#{n_ev}"
+    b.entries.append({"id": "r-p2", "kind": "msg", "action": "ITEM",
+                      "key": "planner@2", "title": "dispatch", "role": "planner",
+                      "parent": None, "after": [], "next": "approve", "flow_id": None})
+    b.entries.append({"id": sid, "kind": "event", "action": "AGENT_STARTED",
+                      "item": "planner@2", "work": {}})
+    b.entries.append({"id": f"t1#{n_ev + 1}", "kind": "event", "action": AGENT_FINISHED,
+                      "started": sid, "outcome": "ok", "cost_usd": 0.0})
+    b.entries.append({"id": "r-p2-rpt", "kind": "msg", "action": "REPORT",
+                      "item": "planner@2", "summary": {"title": "dispatching", "points": []}})
+    # one child done
+    b.entries.append({"id": "r-impl", "kind": "msg", "action": "ITEM",
+                      "key": "impl", "title": "impl", "role": "explorer",
+                      "parent": "planner@2", "after": [], "next": None, "flow_id": None})
+    b.entries.append({"id": "r-impl-done", "kind": "msg", "action": "REPORT",
+                      "item": "impl", "summary": {"title": "done", "points": []},
+                      "next": ["done"]})
+    # one child still open (running)
+    b.entries.append({"id": "r-impl2", "kind": "msg", "action": "ITEM",
+                      "key": "impl2", "title": "impl2", "role": "explorer",
+                      "parent": "planner@2", "after": [], "next": None, "flow_id": None})
+    stops = unrouted_stops(task=b.task)
+    assert not any(s["key"] == "planner@2" and s["kind"] == "ready" for s in stops), \
+        f"must NOT emit ready when a child is still open: {stops}"
+
+
+def test_container_ready_not_re_emitted_after_director_saw_it():
+    """Director ran after all children settled → observed_cursor is after the child's done
+    record → unrouted_stops must NOT re-emit kind='ready'."""
+    b = _container_ready_board()
+    # Director runs again after the child is done (simulates planner seeing the ready)
+    _ran(b, key="planner")  # run planner's NEXT turn AFTER the board was built
+    stops = unrouted_stops(task=b.task)
+    assert not any(s["key"] == "planner@2" and s["kind"] == "ready" for s in stops), \
+        f"must NOT re-emit ready after director saw it: {stops}"
