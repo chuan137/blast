@@ -101,7 +101,10 @@ def claude_tool_lists(policy: "PermissionSnapshot") -> Tuple[List[str], List[str
     the scoped MCP tools stand for them and for Blast's commands. A role's own lists are already in
     ``claude_tools``/``claude_allowed`` (``resolve`` lowered them)."""
     if policy.claude_tools is not None and policy.claude_allowed is not None:
-        return list(policy.claude_tools), list(policy.claude_allowed)
+        allowed = list(policy.claude_allowed)
+        if policy.tool_surface == "mcp":  # the scoped server's tools are the only way to the board and repository
+            allowed += [rule for rule in claude_mcp_rules(policy) if rule not in allowed]
+        return list(policy.claude_tools), allowed
     tools, allowed = claude_command_lists(policy)
     if policy.general_shell:
         return tools, allowed

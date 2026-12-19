@@ -360,7 +360,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     runtime.prepare_home(ctx)
 
     board = stack.enter_context(run_gateway(engine, ctx.task, ctx.run_id))
-    auth = stack.enter_context(run_auth_gateway(ctx.run_id, credentials, models=[name], ttl=timeout + 60))
+    auth = stack.enter_context(run_auth_gateway(ctx.run_id, credentials, models=[name], wire=wire, ttl=timeout + 60))
     canary = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
     port = auth.server_address[1]
 
@@ -398,7 +398,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
         RUN_ID_ENV: ctx.run_id,
         MODEL_TOKEN: res.auth_token, BASE_URL: f"http://{VIRTUAL_HOST}{wire.base_url_suffix}",
     })
-    probe = {"home": str(home), "user_home": str(user_home), "logins": [str(p) for p in logins],
+    probe = {"home": str(home), "user_home": str(user_home), "logins": [str(p) for p in logins if p.exists()],
              "path": wire.probe_path,
              "scratch": str(scratch) if policy.scratch_write else None,
              "keychains": _unique(keychains), "services": settings["blastDeniedServices"],
