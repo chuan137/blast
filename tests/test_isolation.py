@@ -1025,6 +1025,59 @@ def test_claude_srt_refuses_a_subagent_tool(tool):
         ClaudeRuntime.view(role, offered, False)
 
 
+def launched_command(review, monkeypatch, command, model, author):
+    """The command the runner would launch (shell words of its last argument), stopped before the spawn."""
+    seen = {}
+
+    def popen(argv, **kw):
+        seen["argv"] = argv
+        raise OSError("stop before launch")
+
+    monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
+    result = review.run(model, command, author=author)
+    assert result["subtype"] == "spawn_failed", result
+    return shlex.split(seen["argv"][-1])
+
+
+@darwin
+@pytest.mark.parametrize("capture, published", [("proxy", 0), ("off", 0), ("native", 1)])
+def test_isolated_codex_publishes_usage_only_when_native(tmp_path, monkeypatch, capture, published):
+    """Codex under SRT has no capture proxy, so its only usage record is the native collector's. ``native``
+    publishes it; ``off`` and the default ``proxy`` publish nothing (collect.py: off collects nothing).
+    The fake SRT refuses its probe here, so the process runs as the fake Codex directly: the runner's
+    collection choice does not depend on how the process is spawned."""
+    review = Review(tmp_path, monkeypatch)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    review.codex("import json\nfor e in ({'type': 'thread.started', 'thread_id': 'th-1'},"
+                 " {'type': 'turn.completed', 'usage': {'input_tokens': 5, 'cached_input_tokens': 0, 'output_tokens': 3}}):\n"
+                 "    print(json.dumps(e))\n")
+    monkeypatch.setenv("BLAST_CAPTURE", capture)
+
+    def popen(argv, **kw):
+        return subprocess.Popen([str(review.bin / "codex")], **kw)
+
+    monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
+    review.run(MODEL, codex_exec(MODEL), author="codex-reviewer")
+    used = LocalBus(review.home).read("extract", types=["usage.observed"])
+    assert len(used[0]) == published, used
+
+
+@darwin
+@pytest.mark.parametrize("capture, streams", [("proxy", True), ("off", False), ("native", True)])
+def test_isolated_claude_streams_unless_off(tmp_path, monkeypatch, capture, streams):
+    """Claude under SRT loses its usage without native streaming, so a proxy or native capture streams
+    it; ``off`` still asks for nothing."""
+    review = Review(tmp_path, monkeypatch, role=EXPLORER)
+    claude_explorer(review)
+    fake_claude(review)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", OAUTH)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    monkeypatch.setenv("BLAST_CAPTURE", capture)
+    tokens = launched_command(review, monkeypatch, lambda ctx: role_spec(EXPLORER).command(ctx), CLAUDE_MODEL,
+                              "claude-explorer")
+    assert ("stream-json" in tokens) == streams, tokens
+
+
 def test_claude_srt_policy_still_needs_scoped_tools():
     """Red through the Claude gate (run_policy refuses srt today). Once Claude may run under SRT, a
     non-MCP tool surface must still be refused as not enforceable."""
