@@ -44,7 +44,7 @@ def _make_lead_fleet(home: Path):
         schema: role.blast/v1
         name: lead
         kind: director
-        capabilities: director
+        profile: director
         description: Leads the task; reads the reports and decides the next steps.
         prompt:
           path: prompt.md
@@ -54,7 +54,7 @@ def _make_lead_fleet(home: Path):
         schema: role.blast/v1
         name: scout
         kind: worker
-        capabilities: read-only
+        profile: read-only
         description: Reads the code and reports what it finds.
         models: [haiku, sonnet]
         prompt:
@@ -65,7 +65,7 @@ def _make_lead_fleet(home: Path):
         schema: role.blast/v1
         name: builder
         kind: worker
-        capabilities: workspace-write
+        profile: workspace-write
         description: Changes the working tree and reports what it changed.
         models: [sonnet, opus]
         prompt:

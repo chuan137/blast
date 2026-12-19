@@ -1,0 +1,1409 @@
+{
+  "blast:explorer": {
+    "comment": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": false,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "comment",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": false,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    },
+    "normal": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "report",
+          "ask",
+          "yield",
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": true,
+        "general_shell": true,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "read-only",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "runtime",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": null,
+        "sandbox": "workspace-write",
+        "shell_tool": true,
+        "writable_roots": [
+          "."
+        ]
+      }
+    }
+  },
+  "blast:planner": {
+    "comment": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": false,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "comment",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": false,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    },
+    "normal": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "report",
+          "ask",
+          "yield",
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls",
+          "commit",
+          "merge"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": true,
+        "credentials": "host",
+        "external_refs": true,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "director",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "report",
+            "ask",
+            "yield",
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": true,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    }
+  },
+  "blast:tester": {
+    "comment": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": false,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "comment",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": false,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    },
+    "normal": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "report",
+          "ask",
+          "yield",
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls",
+          "test run"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": true,
+        "general_shell": true,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "workspace-write",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "runtime",
+        "workspace_read": true,
+        "workspace_write": true
+      },
+      "codex": {
+        "mcp_grant": null,
+        "sandbox": "workspace-write",
+        "shell_tool": true,
+        "writable_roots": [
+          "."
+        ]
+      }
+    }
+  },
+  "builtin:chair": {
+    "comment": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": false,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "comment",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": false,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    },
+    "normal": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "report",
+          "ask",
+          "yield",
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": true,
+        "general_shell": true,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "read-only",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "runtime",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": null,
+        "sandbox": "workspace-write",
+        "shell_tool": true,
+        "writable_roots": [
+          "."
+        ]
+      }
+    }
+  },
+  "builtin:discussant": {
+    "comment": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": false,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "comment",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": false,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    },
+    "normal": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "report",
+          "ask",
+          "yield",
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": true,
+        "general_shell": true,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "read-only",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "runtime",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": null,
+        "sandbox": "workspace-write",
+        "shell_tool": true,
+        "writable_roots": [
+          "."
+        ]
+      }
+    }
+  },
+  "builtin:explorer": {
+    "comment": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": false,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "comment",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": false,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    },
+    "normal": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "report",
+          "ask",
+          "yield",
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": true,
+        "general_shell": true,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "read-only",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "runtime",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": null,
+        "sandbox": "workspace-write",
+        "shell_tool": true,
+        "writable_roots": [
+          "."
+        ]
+      }
+    }
+  },
+  "builtin:implementer": {
+    "comment": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": false,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "comment",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": false,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    },
+    "normal": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "report",
+          "ask",
+          "yield",
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls",
+          "test run"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": true,
+        "general_shell": true,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "workspace-write",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "runtime",
+        "workspace_read": true,
+        "workspace_write": true
+      },
+      "codex": {
+        "mcp_grant": null,
+        "sandbox": "workspace-write",
+        "shell_tool": true,
+        "writable_roots": [
+          "."
+        ]
+      }
+    }
+  },
+  "builtin:planner": {
+    "comment": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": false,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "comment",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": false,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    },
+    "normal": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "report",
+          "ask",
+          "yield",
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls",
+          "commit",
+          "merge"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": true,
+        "credentials": "host",
+        "external_refs": true,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "director",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "report",
+            "ask",
+            "yield",
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": true,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    }
+  },
+  "builtin:reviewer": {
+    "comment": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "context",
+          "refs",
+          "ref",
+          "diff"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": false,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "comment",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "context",
+            "refs",
+            "ref",
+            "diff"
+          ],
+          "code_tool": false,
+          "memory_ops": [],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    },
+    "normal": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "context",
+          "refs",
+          "ref",
+          "diff",
+          "report"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": true,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "reviewer",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "context",
+            "refs",
+            "ref",
+            "diff",
+            "report"
+          ],
+          "code_tool": false,
+          "memory_ops": [],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    }
+  },
+  "builtin:tester": {
+    "comment": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": false,
+        "general_shell": false,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "comment",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "mcp",
+        "workspace_read": true,
+        "workspace_write": false
+      },
+      "codex": {
+        "mcp_grant": {
+          "board_ops": [
+            "show",
+            "context",
+            "ref",
+            "refs",
+            "diff",
+            "ls"
+          ],
+          "code_tool": false,
+          "memory_ops": [
+            "query"
+          ],
+          "read_tools": [
+            "read",
+            "search",
+            "glob"
+          ],
+          "workspace_read": true
+        },
+        "sandbox": "read-only",
+        "shell_tool": false,
+        "writable_roots": []
+      }
+    },
+    "normal": {
+      "claude": {
+        "blast_home": {
+          "mode": "trusted",
+          "read": [
+            "."
+          ],
+          "write": [
+            "."
+          ]
+        },
+        "board_direct_write": true,
+        "board_ops": [
+          "report",
+          "ask",
+          "yield",
+          "show",
+          "context",
+          "ref",
+          "refs",
+          "diff",
+          "ls",
+          "test run"
+        ],
+        "claude_allowed": null,
+        "claude_tools": null,
+        "code_tool": false,
+        "credentials": "host",
+        "external_refs": true,
+        "general_shell": true,
+        "git_metadata_write": false,
+        "isolation": "none",
+        "keychain": "host",
+        "memory_ops": [
+          "query"
+        ],
+        "network": null,
+        "network_allowlist": null,
+        "process_exec": [
+          "any"
+        ],
+        "profile": "workspace-write",
+        "read_tools": [
+          "read",
+          "search",
+          "glob"
+        ],
+        "scratch_write": true,
+        "tool_surface": "runtime",
+        "workspace_read": true,
+        "workspace_write": true
+      },
+      "codex": {
+        "mcp_grant": null,
+        "sandbox": "workspace-write",
+        "shell_tool": true,
+        "writable_roots": [
+          "."
+        ]
+      }
+    }
+  }
+}

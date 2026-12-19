@@ -20,15 +20,12 @@ from __future__ import annotations
 import ast
 import importlib
 import inspect
-import logging
-import textwrap
-import warnings
 from pathlib import Path
 
 import pytest
 
 import blast
-from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
+from blast.core.fleet import builtin_coding_fleet
 from blast.core.sandbox import effective
 
 # Reused p2a baseline and set normaliser: the hand-written table of runtime-free fields per role and mode.
@@ -137,49 +134,3 @@ def test_effective_snapshot_matches_the_p2a_baseline(runtime, role, mode):
     policy = effective(builtin_coding_fleet().roles[role], mode, runtime=runtime)
     for field, value in want.items():
         assert _norm(getattr(policy, field)) == _norm(value), f"{runtime}/{role}/{mode}: {field}"
-
-
-# -- C4: tools/allowed are deprecated, with one warning, and keep their Claude lists -----------------
-
-def _load_explorer(tmp_path, body, caplog):
-    fdir = tmp_path / "fleets" / "mine"
-    (fdir / "roles" / "explorer").mkdir(parents=True, exist_ok=True)
-    (fdir / "fleet.yaml").write_text("name: mine\nversion: 1\nextends: coding\n")
-    (fdir / "roles" / "explorer" / "role.yaml").write_text(
-        textwrap.dedent(f"schema: role.blast/v1\nname: explorer\n{body}"))
-    clear_cache()
-    caplog.set_level(logging.DEBUG)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        role = load_fleet("mine", tmp_path).roles["explorer"]
-    messages = [str(w.message) for w in caught] + [r.getMessage() for r in caplog.records]
-    return role, messages
-
-
-@pytest.mark.parametrize("key, body", [
-    ("tools", "tools: [Bash, Read, Grep]\n"),
-    ("allowed", "allowed: [Bash, Read, Grep]\n"),
-])
-def test_declaring_tools_or_allowed_warns_once_naming_the_role_and_key(tmp_path, caplog, key, body):
-    _, messages = _load_explorer(tmp_path, body, caplog)
-    hits = [m for m in messages if "explorer" in m and key in m and ("deprecat" in m.lower() or "弃用" in m)]
-    assert len(hits) == 1, f"want exactly one deprecation warning naming explorer and {key!r}, got {messages!r}"
-
-
-def test_a_role_without_tools_or_allowed_loads_without_a_deprecation_warning(tmp_path, caplog):
-    _, messages = _load_explorer(tmp_path, "", caplog)
-    hits = [m for m in messages if "explorer" in m and ("deprecat" in m.lower() or "弃用" in m)]
-    assert not hits, f"no tools/allowed declared, yet got {hits!r}"
-
-
-@pytest.mark.parametrize("body, want_tools, want_allowed", [
-    # tools declared: its list is the Claude --tools; allowed is inherited from the built-in explorer.
-    ("tools: [Bash, Read, Grep]\n", ("Bash", "Read", "Grep"), ("Bash", "Read", "Grep", "Glob")),
-    # allowed declared: its list is the Claude --allowed-tools; tools is inherited from the built-in explorer.
-    ("allowed: [Bash, Read, Grep]\n", ("Bash", "Read", "Grep", "Glob"), ("Bash", "Read", "Grep")),
-])
-def test_tools_and_allowed_snapshot_lists_are_unchanged(tmp_path, caplog, body, want_tools, want_allowed):
-    role, _ = _load_explorer(tmp_path, body, caplog)
-    policy = effective(role, "normal", runtime="claude")
-    assert policy.claude_tools == want_tools
-    assert policy.claude_allowed == want_allowed

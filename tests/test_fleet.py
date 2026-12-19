@@ -6,11 +6,9 @@ from __future__ import annotations
 import io
 import hashlib
 import json
-import logging
 import os
 import textwrap
 import time
-import warnings
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -20,7 +18,7 @@ import yaml
 import blast
 from blast.agents.prompting import item_work
 from blast.core.sandbox import effective
-from blast.agents.roles import plan_rules, spec_from_role, specs_for_fleet
+from blast.agents.roles import specs_for_fleet
 from blast.agents.runner import RunContext
 from blast.core import BlastEngine, config
 from blast.core.fleet import (
@@ -108,7 +106,7 @@ def _make_saas_fleet(home: Path) -> Path:
         name: compliance
         kind: worker
         description: Checks GDPR and licensing compliance; read-only.
-        capabilities: read-only
+        profile: read-only
         models: [haiku, sonnet, opus]
         default_model: haiku
         form:
@@ -147,7 +145,7 @@ def _make_yaml_fleet(home: Path) -> Path:
         schema: role.blast/v1
         name: base
         kind: director
-        capabilities: director
+        profile: director
         prompt:
           path: prompts/base.md
         """,
@@ -270,7 +268,7 @@ def test_versioned_yaml_rejects_invalid_schema_references_and_ambiguous_roles(tm
     fdir = _make_yaml_fleet(tmp_path)
     role_file = fdir / "roles" / "base.yaml"
     role_file.write_text(role_file.read_text(encoding="utf-8").replace(
-        "capabilities: director", "capabilities: director\nunknown_option: true"), encoding="utf-8")
+        "profile: director", "profile: director\nunknown_option: true"), encoding="utf-8")
     with pytest.raises(FleetError, match="unknown_option"):
         load_fleet("yaml", tmp_path)
 
@@ -332,7 +330,7 @@ def test_parse_role_markdown_defaults_and_errors():
         """---
 name: writer
 description: Writes documentation.
-capabilities: workspace-write
+profile: workspace-write
 form:
   - name: doc_path
     type: ref
@@ -825,7 +823,7 @@ def test_shared_fields_inherit_override_by_role_and_survive_a_snapshot(tmp_path)
 
 # -- warm_start (old name: resume) -----------------------------------------------------------
 
-_WARM_ROLE = "---\nname: w\nkind: worker\nwrites: true\n{extra}---\nbody\n"
+_WARM_ROLE = "---\nname: w\nkind: worker\nprofile: workspace-write\n{extra}---\nbody\n"
 
 
 def test_role_yaml_accepts_old_resume_name_as_warm_start_alias():
@@ -949,22 +947,3 @@ def test_a_profile_yaml_with_a_missing_or_unknown_field_is_refused_by_file_name(
         effective(_project_with_profile(tmp_path, "thin-reader", text))
 
 
-@pytest.mark.unit
-def test_capabilities_and_writes_still_load_with_one_deprecation_warning(tmp_path, caplog):
-    def load(home, body):
-        fdir = home / "fleets" / "mine"
-        (fdir / "roles" / "explorer").mkdir(parents=True, exist_ok=True)
-        (fdir / "fleet.yaml").write_text("name: mine\nversion: 1\nextends: coding\n")
-        (fdir / "roles" / "explorer" / "role.yaml").write_text(f"schema: role.blast/v1\nname: explorer\n{body}")
-        clear_cache()
-        return load_fleet("mine", home).roles["explorer"]
-
-    caplog.set_level(logging.DEBUG)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        legacy = load(tmp_path / "legacy", "capabilities: read-only\nwrites: false\n")
-    messages = [str(w.message) for w in caught] + [r.getMessage() for r in caplog.records]
-    hits = [m for m in messages if "explorer" in m and ("deprecat" in m.lower() or "弃用" in m)]
-    assert len(hits) == 1, f"want exactly one deprecation warning naming the role, got {messages!r}"
-    profiled = load(tmp_path / "profile", "profile: explorer\n")
-    assert effective(legacy).snapshot() == effective(profiled).snapshot()

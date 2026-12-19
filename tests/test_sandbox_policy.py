@@ -53,8 +53,7 @@ def test_policy_matrix(role):
 
 @pytest.mark.parametrize("runtime", ["claude", "codex"])
 def test_reviewer_comments_ignore_normal_turn_overrides(runtime):
-    role = replace(REVIEWER, allowed=("Bash(blast bb:*)", "Bash(blast mem query:*)"))
-    policy = effective(role, "comment", runtime=runtime)
+    policy = effective(REVIEWER, "comment", runtime=runtime)
     assert policy.board_ops == ("context", "refs", "ref", "diff")
     assert not policy.memory_ops and not policy.general_shell
 
@@ -64,9 +63,6 @@ def test_reviewer_and_custom_claude_overrides():
     _, allowed = _claude_tools(effective(reviewer))
     assert "mcp__blast__board" in allowed and not any(r.startswith("Bash") for r in allowed)
     assert "merge" not in effective(reviewer).board_ops
-    custom = replace(reviewer, capabilities="director", tools=("Read",), allowed=())
-    assert _claude_tools(effective(custom)) == ("", ["mcp__blast__read"])
-    assert "merge" not in SandboxPolicy.for_role(custom).board_ops
 
 
 def resources(tmp_path):
@@ -204,15 +200,13 @@ def test_codex_planner_tools_carry_its_board_verbs_but_no_git_writes(tmp_path, m
         tools_mcp.git(tmp_path, ["log", "--output=x"])
 
 
-@pytest.mark.parametrize("tools, allowed, shell, write", [
-    (("Bash", "Read"), ("Bash", "Read"), True, False),
-    (None, ("Bash(python:*)",), True, False),
-    (None, ("Bash(blast:*)",), True, False),
-    (None, ("Edit",), False, False),                     # allowed, but the tool is not offered
-    (("Read",), None, False, False),
+@pytest.mark.parametrize("name, shell, write", [
+    ("reviewer", False, False),
+    ("explorer", True, False),
+    ("implementer", True, True),
 ])
-def test_claude_overrides_reach_the_command_and_the_snapshot_alike(tmp_path, tools, allowed, shell, write):
-    role = replace(REVIEWER, tools=tools, allowed=allowed)
+def test_claude_shell_and_write_reach_the_command_and_the_snapshot_alike(tmp_path, name, shell, write):
+    role = builtin_coding_fleet().roles[name]
     policy = effective(role)
     enforced = isolation.enforcement(policy, "claude")
     assert (policy.general_shell, policy.workspace_write) == (shell, write)
@@ -231,9 +225,7 @@ def test_claude_overrides_reach_the_command_and_the_snapshot_alike(tmp_path, too
     snapshot = policy.snapshot()
     assert lists(command) == (",".join(snapshot["claude_tools"]), snapshot["claude_allowed"])
     ctx.work, ctx.policy = {"kind": "comment", "entry": {"id": "t1.1", "text": "why"}}, effective(role, "comment")
-    assert lists(spec.command(ctx)) == _claude_tools(effective(REVIEWER, "comment"))
-    # Codex has no counterpart to these lists.
-    assert effective(role, runtime="codex") == effective(REVIEWER, runtime="codex")
+    assert lists(spec.command(ctx)) == _claude_tools(effective(role, "comment"))
 
 
 @pytest.mark.parametrize("grants", [{"read": (".",)}, {"write": ("refs",)}])
@@ -255,21 +247,15 @@ def test_runtime_paths_cannot_restore_a_withheld_workspace(tmp_path, runtime):
     assert isolation.srt_settings(ISOLATED_REVIEWER, res)
 
 
-@pytest.mark.parametrize("tools, allowed, plugin", [
-    (("Read", "Skill"), ("Skill",), False),
-    (("Read", "Skill"), ("Skill",), True),
-    (("Read",), ("Read",), True),
-    (None, None, True),
-    (None, None, False),
-])
+@pytest.mark.parametrize("plugin", [False, True])
 @pytest.mark.parametrize("mode", ["normal", "comment"])
-def test_the_recorded_claude_lists_are_the_ones_launched(tmp_path, tools, allowed, plugin, mode):
+def test_the_recorded_claude_lists_are_the_ones_launched(tmp_path, plugin, mode):
     skill_dirs = ()
     if plugin:
         (tmp_path / "skills" / "note").mkdir(parents=True)
         (tmp_path / "skills" / "note" / "SKILL.md").write_text("---\nname: note\ndescription: d\n---\nText.\n")
         skill_dirs = (str(tmp_path / "skills"),)
-    role = replace(REVIEWER, tools=tools, allowed=allowed, skill_dirs=skill_dirs)
+    role = replace(REVIEWER, skill_dirs=skill_dirs)
     snapshot = effective(role, mode, plugin=plugin).snapshot()
     work = {"kind": "item"} if mode == "normal" else {"kind": "comment", "entry": {"id": "t1.1", "text": "why"}}
     ctx = RunContext(tmp_path, TEST_PROJECT, "t1", "reviewer", "agent", str(tmp_path), work, "s", False,
@@ -281,53 +267,6 @@ def test_the_recorded_claude_lists_are_the_ones_launched(tmp_path, tools, allowe
     assert "Skill" not in rules and ("--plugin-dir" in command) == plugin
     if plugin:
         assert "Skill" in listed.split(",")
-
-
-@pytest.mark.parametrize("entry, kept", [
-    ("Read,Skill", ["Read"]),
-    ("Skill Read", ["Read"]),
-    ("Read, Skill(*),Skill()", ["Read"]),
-    ("Bash(blast bb show:*),Skill", []),
-    ("Skill(note),Bash(git log *)", ["Skill(note)", "Bash(git log *)"]),
-    ("Bash(echo a, Skill)", ["Bash(echo a, Skill)"]),
-])
-def test_combined_claude_rules_never_carry_a_bare_skill(entry, kept):
-    policy = effective(replace(REVIEWER, tools=("Read,Skill,Bash",), allowed=(entry,)))
-    assert [r for r in policy.claude_allowed if not r.startswith("mcp__blast__")] == kept
-    assert list(policy.claude_tools) == (["Read", "Skill", "Bash"] if policy.general_shell else ["Skill"])
-
-
-def test_a_quoted_claude_rule_is_refused():
-    with pytest.raises(ValueError, match="is not a Claude tool rule"):
-        effective(replace(REVIEWER, allowed=('Bash(python -c "print(1)")',)))
-
-
-@pytest.mark.parametrize("entry", ["Bash(echo (a), Skill)", "Bash(a) b), Skill", "Bash(echo, Skill"])
-def test_claude_rules_that_read_two_ways_are_refused(entry):
-    with pytest.raises(ValueError, match="cannot tell which Claude tool rules"):
-        effective(replace(REVIEWER, allowed=(entry,)))
-    with pytest.raises(ValueError, match="cannot tell which Claude tool rules"):  # on every runtime
-        effective(replace(REVIEWER, allowed=(entry,)), runtime="codex")
-
-
-@pytest.mark.parametrize("entry", ["Read,Bash", "Bash(blast bb show:*),Bash(python:*)"])
-def test_a_combined_rule_counts_every_shell_rule_it_holds(entry):
-    assert effective(replace(REVIEWER, allowed=(entry,))).general_shell
-
-
-def test_an_unreadable_claude_rule_fails_the_start(tmp_path, monkeypatch):
-    from blast.agents import runner as agent_runner
-
-    engine = bound_engine(tmp_path, embedder=FakeEmbedder())
-    engine.declare_task("t1", title="Read", auto=True)
-    engine.add_items("t1", [Item("a", "Read", "explorer")], roles=engine.fleet().role_traits(), author="human")
-    monkeypatch.setattr(agent_runner, "resolve",
-                        lambda role, *a, **kw: resolve(replace(role, allowed=("Bash(x, Skill",)), *a, **kw))
-    spec = agent_runner.RoleSpec("explorer", "agent", lambda ctx: pytest.fail("unexpected launch"),
-                                 model="sonnet", timeout=30)
-    out = agent_runner.run(tmp_path, TEST_PROJECT, agent_runner.RunAssignment(
-        "t1", str(tmp_path), {"kind": "item"}, item="a"), spec)
-    assert out["subtype"] == "spawn_failed" and "cannot tell which" in out["result"], out
 
 
 # -- the gateway verbs: an isolated Codex explorer may ask a person, nothing else new ----------------
@@ -380,28 +319,9 @@ def user_role(home, role, body):
     return load_fleet("mine", home).roles[role]
 
 
-# The original built-in declarations, written out here so the legacy side never depends on the
-# built-in roles, which already use profiles.
-ORIGINAL_DECLARATIONS = {
-    "explorer": ("read-only", False), "reviewer": ("reviewer", False),
-    "implementer": ("workspace-write", True), "tester": ("workspace-write", True),
-    "planner": ("director", False),
-}
-
-
 @pytest.mark.unit
-@pytest.mark.parametrize("runtime", ["claude", "codex"])
-@pytest.mark.parametrize("role", list(ORIGINAL_DECLARATIONS))
-def test_a_same_named_profile_gives_the_legacy_policy(tmp_path, role, runtime):
-    capabilities, writes = ORIGINAL_DECLARATIONS[role]
-    legacy = user_role(tmp_path / "legacy", role, f"capabilities: {capabilities}\nwrites: {str(writes).lower()}\n")
-    profiled = user_role(tmp_path / "profile", role, f"profile: {role}\n")
-    assert effective(profiled, runtime=runtime).snapshot() == effective(legacy, runtime=runtime).snapshot()
-
-
-@pytest.mark.unit
-def test_the_profile_decides_the_policy_not_the_inherited_capabilities(tmp_path):
-    """The reviewer override inherits ``capabilities: reviewer``; a profile must still win over it."""
+def test_the_profile_decides_the_policy_not_the_inherited_profile(tmp_path):
+    """A reviewer override that names another profile gets that profile, not the built-in reviewer's."""
     legacy = builtin_coding_fleet().roles["reviewer"]
     explorer_profile = user_role(tmp_path, "reviewer", "profile: explorer\n")
     assert effective(explorer_profile).snapshot() != effective(legacy).snapshot()
@@ -417,13 +337,6 @@ def test_an_inline_sandbox_cannot_widen_a_profile(tmp_path, body, field):
     role = "reviewer" if "reviewer" in body else "explorer"
     with pytest.raises(ValueError, match=field):
         user_role(tmp_path, role, body)
-
-
-@pytest.mark.unit
-def test_declared_policy_sources_must_agree(tmp_path):
-    assert user_role(tmp_path / "ok", "explorer", "profile: explorer\ncapabilities: read-only\nwrites: false\n")
-    with pytest.raises(ValueError, match=r"profile.*capabilities|capabilities.*profile"):
-        user_role(tmp_path / "bad", "explorer", "profile: explorer\ncapabilities: workspace-write\nwrites: true\n")
 
 
 @pytest.mark.unit
