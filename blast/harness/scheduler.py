@@ -171,7 +171,9 @@ def _item_isolation(state: Dict[str, Any], item: Item, model: Optional[str],
     """The isolation an item runs under, kept apart from its model: its own, its role's, the old
     ``codex-srt`` spelling, or what its last start recorded (a retry or restart never drops it)."""
     _, previous = run_start(state["entries"], item.key)
-    history = remembered or bool(previous and (is_codex_srt(previous.get("model")) or _recorded_isolated(previous)))
+    # An old stored setting or run still spelled codex-srt: it stays isolated (fail closed, never trusted).
+    history = remembered or is_codex_srt(model) or bool(
+        previous and (is_codex_srt(previous.get("model")) or _recorded_isolated(previous)))
     return resolve_isolation(model, history=history, item=item.isolation, role=role_isolation,
                              project=project_isolation)
 

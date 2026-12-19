@@ -13,10 +13,8 @@ CAPABILITY_PRESETS = ("read-only", "workspace-write", "director", "reviewer", "c
 
 
 class PolicyError(ValueError):
-    """An invalid or unknown permission profile (``blast.core.fleet.FleetError`` is this class)."""
+    """An invalid or unknown permission profile (``blast.core.fleet.FleetError`` is this class; the loader re-exports it)."""
 
-
-FleetError = PolicyError
 
 PROFILES_DIR_NAME = "profiles"
 BUILTIN_PROFILES_DIR = Path(__file__).resolve().parent.parent / PROFILES_DIR_NAME
@@ -40,24 +38,24 @@ class Profile:
 
 def _profile_from_mapping(name: str, raw: Any, where: str) -> Profile:
     if not isinstance(raw, Mapping):
-        raise FleetError(f"{where}: a profile must be a mapping of {', '.join(PROFILE_FIELDS)}")
+        raise PolicyError(f"{where}: a profile must be a mapping of {', '.join(PROFILE_FIELDS)}")
     missing = [f for f in PROFILE_FIELDS if f not in raw]
     unknown = sorted(str(k) for k in raw if k not in PROFILE_FIELDS and k != "name")
     if missing or unknown:
-        raise FleetError(f"{where}: profile fields must be exactly {', '.join(PROFILE_FIELDS)}"
+        raise PolicyError(f"{where}: profile fields must be exactly {', '.join(PROFILE_FIELDS)}"
                          + (f"; missing {', '.join(missing)}" if missing else "")
                          + (f"; unknown {', '.join(unknown)}" if unknown else ""))
     if raw["workspace"] not in ("ro", "rw"):
-        raise FleetError(f"{where}: workspace must be ro or rw, got {raw['workspace']!r}")
+        raise PolicyError(f"{where}: workspace must be ro or rw, got {raw['workspace']!r}")
     for key in ("scratch", "shell"):
         if not isinstance(raw[key], bool):
-            raise FleetError(f"{where}: {key} must be true or false")
+            raise PolicyError(f"{where}: {key} must be true or false")
     net = raw["network"]
     if net is not None and not (isinstance(net, list) and all(isinstance(v, str) for v in net)):
-        raise FleetError(f"{where}: network must be null or a list of destination classes")
+        raise PolicyError(f"{where}: network must be null or a list of destination classes")
     ops = raw["board_ops"]
     if not (isinstance(ops, list) and all(isinstance(v, str) for v in ops)):
-        raise FleetError(f"{where}: board_ops must be a list of board verbs")
+        raise PolicyError(f"{where}: board_ops must be a list of board verbs")
     return Profile(name, raw["workspace"], raw["scratch"], raw["shell"],
                    None if net is None else tuple(net), tuple(ops))
 
@@ -66,7 +64,7 @@ def _read_profile(path: Path) -> Profile:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
-        raise FleetError(f"{path}: invalid profile YAML: {exc}") from exc
+        raise PolicyError(f"{path}: invalid profile YAML: {exc}") from exc
     return _profile_from_mapping(path.stem, raw, str(path))
 
 
@@ -85,7 +83,7 @@ def load_profile(name: str, dirs: Sequence[Path] = ()) -> Profile:
             path = d / f"{name}.yaml"
             if path.is_file():
                 return _read_profile(path)
-    raise FleetError(f"unknown profile {name!r} (known: {', '.join(profile_names(dirs))})")
+    raise PolicyError(f"unknown profile {name!r} (known: {', '.join(profile_names(dirs))})")
 
 
 def profile_capabilities(profile: Profile) -> str:

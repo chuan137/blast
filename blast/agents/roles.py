@@ -33,7 +33,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from ..policy import CAPABILITY_PRESETS, PermissionSnapshot
+from ..policy import PermissionSnapshot
 from ..core.fleet import FleetDef, RoleDef, builtin_coding_fleet
 from ..core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS, Field, apply_form_defaults
 from ..core.projects import project_env, project_form_defaults
@@ -61,12 +61,6 @@ def _claude_tools(policy: PermissionSnapshot) -> Tuple[str, List[str]]:
     return ",".join(tools), allowed
 
 
-# Compatibility names for callers that inspect the built-in Claude presets.
-CAPABILITY_TOOLS = {name: _claude_tools(PermissionSnapshot.preset(name)) for name in CAPABILITY_PRESETS}
-PLANNER_TOOLS, PLANNER_ALLOWED = CAPABILITY_TOOLS["director"]
-EXPLORER_TOOLS, EXPLORER_ALLOWED = CAPABILITY_TOOLS["read-only"]
-IMPLEMENTER_TOOLS, IMPLEMENTER_ALLOWED = CAPABILITY_TOOLS["workspace-write"]
-READ_ONLY_TOOLS, REVIEWER_ALLOWED = CAPABILITY_TOOLS["reviewer"]
 _, COMMENT_ALLOWED = _claude_tools(PermissionSnapshot.comment())
 COMMENT_BUDGET_USD = 1.00
 
@@ -393,6 +387,6 @@ def specs_for_fleet(
     return specs
 
 
-__all__ = ["CAPABILITY_TOOLS", "COMMENT_ALLOWED", "COMMENT_BUDGET_USD", "comment_command", "director_system",
-           "REVIEWER_ALLOWED", "plan_rules", "planner_prompt", "planner_system", "role_env", "spec_from_role",
+__all__ = ["COMMENT_ALLOWED", "COMMENT_BUDGET_USD", "comment_command", "director_system",
+           "plan_rules", "planner_prompt", "planner_system", "role_env", "spec_from_role",
            "specs_for_fleet"]

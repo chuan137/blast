@@ -39,7 +39,7 @@ from .core.forms import core_values
 from .core.transfer import project as project_transfers
 from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
 from .agents.prompting import task_total
-from .agents.runtimes import CodexRuntime, is_codex, is_codex_srt
+from .agents.runtimes import CodexRuntime, is_codex
 from .agents.runs import run_summary, running_keys, runs_summary
 from .core.items import (
     review_cards,
@@ -274,7 +274,7 @@ def fold_blackboard(project: Project, only: str | None = None) -> Tuple[List[Dic
         if t is None:
             continue
         r = {**r, "seq": seq}
-        if action == AGENT_STARTED and is_codex(r.get("model")) and not is_codex_srt(r["model"]) and r.get("role"):
+        if action == AGENT_STARTED and is_codex(r.get("model")) and (r.get("sandbox_policy") or {}).get("isolation") != "srt" and r.get("role"):
             # Ordinary Codex stores its sessions outside the checkout. SRT scratch is temporary.
             run_dir = CodexRuntime.persistent_run_dir(project.dir.parent.parent, project.id, tid, r["role"])
             r["codex_home"] = str(run_dir / "codex_home")

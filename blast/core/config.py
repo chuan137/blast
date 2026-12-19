@@ -166,6 +166,9 @@ def _normalise(k: Key, v: Any, *, strict: bool, home: Optional[Path] = None) -> 
         if not isinstance(v, str) or not v:
             raise ValueError(f"{k.key} must be a model name")
         from .items import model_allowed  # late: the board's role table (codex also admits codex:<model>)
+        from ..policy import codex_srt_refusal
+        if strict and codex_srt_refusal(v):
+            raise ValueError(f"{k.key}: {codex_srt_refusal(v)}")
         choices = model_choices(k.role or "", home)
         if strict and not model_allowed(v, choices):
             raise ValueError(f"{k.key} must be one of {', '.join(choices)}")

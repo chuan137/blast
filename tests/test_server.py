@@ -272,7 +272,7 @@ def test_the_project_reviewer_takes_a_codex_srt_model_by_cli_and_http(server, tm
     assert _settings(server.url, {"models": {"reviewer": None}}, path=path)[1]["models"] == {}
     assert reviewer_model() == before
 
-    # a role derived from the reviewer gets neither the option nor the write
+    # a role derived from the reviewer inherits its codex models; isolation is a field, not a name
     role = tmp_path / "derived" / ".blast" / "roles" / "auditor" / "role.yaml"
     role.parent.mkdir(parents=True)
     role.write_text("schema: role.blast/v1\nname: auditor\nextends: reviewer\n")
@@ -281,9 +281,10 @@ def test_the_project_reviewer_takes_a_codex_srt_model_by_cli_and_http(server, tm
     fleet = _settings(server.url, path="/api/projects/fleet?project=derived")[1]["fleet"]
     assert "auditor" in fleet["roles"]
     assert all(not m.startswith("codex-srt") for m in fleet["roles"]["auditor"]["models"])
+    assert name in fleet["roles"]["auditor"]["models"]
     status, body = _settings(server.url, {"models": {"auditor": name}}, path=path)
-    assert status == 400 and "role 'auditor' runs on" in body["error"], body
-    assert _settings(server.url, path=path)[1]["models"] == {}
+    assert status == 200, body
+    assert _settings(server.url, path=path)[1]["models"] == {"auditor": name}
 
 
 def _row(view, key):

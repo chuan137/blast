@@ -41,7 +41,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from .forms import Field, Template, check_reserved, grouped_fields, merge_shared_fields
-from ..policy import (CAPABILITY_PRESETS, PROFILES_DIR_NAME, PolicyError, Profile, PermissionSnapshot, legacy_profile,
+from ..policy import (CAPABILITY_PRESETS, codex_srt_refusal, PROFILES_DIR_NAME, PolicyError, Profile, PermissionSnapshot, legacy_profile,
                       load_profile, profile_capabilities, profile_names, resolve, role_profile_name)
 from .items import HUMAN_ROLE, RoleTraits, model_allowed
 
@@ -701,7 +701,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
                         project_override: bool = False,
                         profile_dirs: Sequence[Path] = ()) -> Tuple[RoleDef, Optional[str], bool]:
     """Parse one role Markdown file. ``project_override``: a project's ``.blast`` overlay, the only
-    source that may declare ``codex-srt`` for a role other than the reviewer.
+    source that may declare ``isolation: srt`` for a role other than the reviewer.
 
     Returns ``(role_def, extends_role_name, replace_flag)``. When ``base`` is supplied and
     ``replace`` is not True, omitted frontmatter keys inherit from ``base`` and an empty body
@@ -773,24 +773,17 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         models = inherit.models
     else:
         models = DEFAULT_WRITE_MODELS if writes else DEFAULT_READ_MODELS
-    # codex-srt (and isolation: srt) is the reviewer's, or a project's explicit declaration over a built-in role
+    for m in models:  # the removed spelling: isolation is its own declaration
+        refusal = codex_srt_refusal(m)
+        if refusal and "models" in meta:
+            raise FleetError(f"{source}: role {name!r}: {refusal}")
+    # isolation: srt is the reviewer's, or a project's explicit declaration over a built-in role
     may_isolate = name == "reviewer" or (project_override and base is not None)
-    srt_models = [m for m in models if m.partition(":")[0] == "codex-srt"]
-    may_models = name == "reviewer" or (project_override and "models" in meta and base is not None)
-    if srt_models and not may_models:
-        if "models" in meta:  # declared here: refuse; only an inherited list is dropped
-            raise FleetError(f"{source}: role {name!r} may not use {srt_models[0]!r}: codex-srt is the "
-                             "reviewer's, or a project override's")
-        models = tuple(m for m in models if m.partition(":")[0] != "codex-srt")
-        srt_models = []
     if "isolation" in meta:
         isolation = meta["isolation"]
         if isolation not in ISOLATIONS:
             raise FleetError(f"{source}: role {name!r}: isolation must be one of {', '.join(ISOLATIONS)}, "
                              f"got {isolation!r}")
-        if isolation == "none" and "models" in meta and srt_models:
-            raise FleetError(f"{source}: role {name!r}: model {srt_models[0]!r} (codex-srt) conflicts with "
-                             "isolation: none")
         if isolation == "srt" and not may_isolate:
             raise FleetError(f"{source}: role {name!r} cannot declare isolation: srt; only the reviewer, or a "
                              "project override, may")

@@ -43,7 +43,7 @@ from ..extract import interactive
 from ..extract.native import Identity
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session, lost_session
-from .runtimes import ClaudeRuntime, EventDecoder, runtime_for
+from .runtimes import ClaudeRuntime, EventDecoder, is_codex_srt, runtime_for
 from .skills import role_skills
 
 log = logging.getLogger("blast.agents")
@@ -545,8 +545,10 @@ def _run(
             fields["model"] = model
         try:
             on_board = items_of(t.get("entries") or []).get(assignment.item) if assignment.item else None
+            # A stored old ``codex-srt`` model still counts as a recorded srt (fail closed); no new one is accepted.
             isolate = resolve_isolation(
-                model, history=bool(assignment.item and _was_isolated(t.get("entries") or [], assignment.item)),
+                model, history=is_codex_srt(model) or bool(
+                    assignment.item and _was_isolated(t.get("entries") or [], assignment.item)),
                 item=on_board.isolation if on_board else None, role=role_def.isolation,
                 assignment=assignment.isolation) == "srt"
             if isolate and rt.name != "codex":

@@ -2,14 +2,14 @@
 function of role, profile, mode and isolation: no runtime), and ``resolve_isolation`` the one place
 that chooses ``none`` or ``srt``. A snapshot is not proof of OS isolation: the runner records beside
 it what enforces each field (``agents.isolation.enforcement``). Imports nothing from agents,
-harness or cli; the runtime-bound mappings live in ``core.sandbox``."""
+harness or cli; the runtime-bound mappings live in ``agents.runtimes``."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
 from typing import Optional, Tuple
 
 from ..core.home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
-from .config import CAPABILITY_PRESETS, Profile, legacy_profile, load_profile, profile_capabilities
+from .config import Profile, load_profile, profile_capabilities
 
 BOARD_READ = ("show", "context", "ref", "refs", "diff", "ls")
 MEMORY_READ = ("query",)
@@ -58,19 +58,8 @@ class PermissionSnapshot:
         return LAUNCHER_PROCESSES + SHELL_PROCESSES if self.general_shell else LAUNCHER_PROCESSES
 
     @classmethod
-    def for_role(cls, role, *, comment: bool = False) -> PermissionSnapshot:
-        from ..core.sandbox import effective  # the compatibility path; imported late, sandbox imports this module
-        return effective(role, "comment" if comment else "normal")
-
-    @classmethod
     def comment(cls) -> PermissionSnapshot:
         return cls("comment", False, False, BOARD_READ, external_refs=False)
-
-    @classmethod
-    def preset(cls, name: str) -> PermissionSnapshot:
-        if name not in CAPABILITY_PRESETS:
-            raise ValueError(f"unknown sandbox profile {name!r}")
-        return cls.from_profile(legacy_profile(name, name == "workspace-write"))
 
     @classmethod
     def from_profile(cls, profile: Profile) -> PermissionSnapshot:
@@ -96,22 +85,28 @@ class PermissionSnapshot:
         return data
 
 
-SandboxPolicy = PermissionSnapshot  # the name older callers use
+def codex_srt_refusal(model: object) -> Optional[str]:
+    """The refusal for the removed ``codex-srt[:m]`` model spelling, naming what to write instead; None for any
+    other model. Isolation is its own declaration (``isolation: srt``), never a model name."""
+    if not isinstance(model, str) or model.partition(":")[0] != "codex-srt":
+        return None
+    rest = model.partition(":")[2]
+    instead = f"codex:{rest}" if rest else "codex"
+    return (f"model {model!r} is no longer accepted: write {instead!r} and declare isolation: srt "
+            "(on the role, the project or the item)")
 
 
 def resolve_isolation(model: Optional[str] = None, *, history: bool = False,
                       **sources: Optional[str]) -> str:
     """The one place an isolation is chosen: ``none`` or ``srt``. ``sources`` are the declarations
     (``item``, ``role``, ``project``, ``assignment``), each unsaid (None), ``none`` or ``srt``;
-    the old ``codex-srt`` model marker and a recorded isolated ``history`` count as srt. Any srt
+    a recorded isolated ``history`` count as srt. Any srt
     beside an explicit none is a contradiction and raises, naming both, before the model is
     canonicalized and before any command is built. Pure: no board, no runtime."""
     said = {name: value for name, value in sources.items() if value is not None}
     for name, value in said.items():
         if value not in ("none", "srt"):
             raise ValueError(f"isolation of {name} must be none or srt, got {value!r}")
-    if (model or "").partition(":")[0] == "codex-srt":
-        said["model"] = "srt"
     if history:
         said["history"] = "srt"
     nones = [n for n, v in said.items() if v == "none"]

@@ -160,7 +160,7 @@ def _op_report(c):
     return {"id": eid, "task": task, **({"warnings": warnings} if warnings else {})}
 
 
-# op name -> handler. Its keys are ``core.sandbox.GATEWAY_BOARD_OPS`` plus the internal ops, so what a
+# op name -> handler. Its keys are ``policy.GATEWAY_BOARD_OPS`` plus the internal ops, so what a
 # run policy may name and what the gateway serves cannot drift apart (tests/test_runs.py checks it).
 OPS = {"context": _op_context, "refs": _op_refs, "ref": _op_ref, "diff": _op_diff, "report": _op_report,
        "ask": _op_ask, "hook_stop": _op_hook_stop, "ping": _op_ping}
