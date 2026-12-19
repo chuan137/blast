@@ -273,6 +273,7 @@ class ClaudeRuntime:
     transcript_progress = True
     recovers_usage = True     # by the capture proxy
     estimates_cost = False    # its result carries a dollar figure
+    isolated_native = True    # no capture proxy under SRT: its stdout events are its only usage record
     supports_srt = True       # a read-only explorer only: the policy engine refuses the rest under SRT
     reads_claude_lists = True  # ``tools``/``allowed`` of a role are its Claude lists
     view = staticmethod(lambda role, policy, plugin: claude_view(role, policy, plugin))

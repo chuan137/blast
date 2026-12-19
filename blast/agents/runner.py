@@ -359,9 +359,11 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         host = spec.env(ctx)
         chosen = collect.mode(host)
         built = spec.command(ctx) if cmd is None else cmd
-        # An isolated run bypasses the capture proxy, so it is always collected natively: the events
-        # of its stdout are its only usage record.
-        streaming = rt.streaming(built) if chosen == collect.NATIVE or isolated else None
+        # An isolated run bypasses the capture proxy. A runtime that recovers usage only through that
+        # proxy (``isolated_native``) is collected natively instead, unless the capture is off.
+        native = chosen == collect.NATIVE or (
+            bool(isolated) and chosen != collect.OFF and getattr(rt, "isolated_native", False))
+        streaming = rt.streaming(built) if native else None
         if isolated:
             command, env = isolation.wrap(ctx, isolated, built if streaming is None else streaming)
         else:
