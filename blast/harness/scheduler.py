@@ -76,7 +76,7 @@ from .admit import (
 )
 from .calls import DEFERRED, DENIED, SKIPPED, AgentCall, Effect, run_entries
 from ..agents import PLANNER
-from .handlers import Close, Result, Wait, Wake, reconcile_idle as default_on_idle, reconcile_stops
+from .handlers import Close, Result, Wait, Wake, reconcile_idle as default_reconcile_idle, reconcile_stops
 from .worktree import WorktreeError, task_cwd
 from .scheduling import (
     BILLING_BACKOFF_INITIAL,
@@ -285,8 +285,8 @@ class Scheduler:
         # own setting wins over it.
         self.max_attempts: Optional[int] = None
         self.handlers: Dict[str, Optional[Handler]] = {}
-        self._on_idle_custom = reconcile_idle is not None
-        self._on_idle_fn = reconcile_idle or default_on_idle
+        self._reconcile_idle_custom = reconcile_idle is not None
+        self._reconcile_idle_fn = reconcile_idle or default_reconcile_idle
         # (project, task, step) -> id of the task's last record when that step failed: the scan skips the
         # task until a newer record lands. In memory only; nothing is written to the board for it.
         self._failed: Dict[Tuple[str, str, str], Optional[str]] = {}
@@ -569,10 +569,10 @@ class Scheduler:
 
                 def current(t: Dict[str, Any]) -> bool:
                     # Re-evaluate the exact trigger after racing board writes.
-                    if self._on_idle_custom:
+                    if self._reconcile_idle_custom:
                         return True
                     opts = dict(director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules())
-                    handler = default_on_idle if idle(t, **opts) else reconcile_stops
+                    handler = default_reconcile_idle if idle(t, **opts) else reconcile_stops
                     proposal = handler(t, role=result.role, **opts)
                     return (isinstance(proposal, Wake) and proposal.role == result.role
                             and proposal.why == result.why and proposal.final == result.final)
@@ -635,16 +635,16 @@ class Scheduler:
         entries = state.get("entries") or []
         return self._failed[key] == (entries[-1].get("id") if entries else None)
 
-    def _on_idle(self, project: str, task: str, state: Dict[str, Any]) -> None:
+    def _reconcile_idle(self, project: str, task: str, state: Dict[str, Any]) -> None:
         """Call the task's handler and apply its result; a missing or raising handler is a
         handler error."""
         try:
-            if self._on_idle_custom:
-                result = self._on_idle_fn(state, why_idle(state))
+            if self._reconcile_idle_custom:
+                result = self._reconcile_idle_fn(state, why_idle(state))
             else:
                 fleet = self._fleet_for(project, task)
                 default_dir = fleet.director if fleet.director != "none" else (self._director_role(project, task) or fleet.director_roles()[0])
-                result = default_on_idle(state, why_idle(state), role=default_dir,
+                result = default_reconcile_idle(state, why_idle(state), role=default_dir,
                                          director_roles=fleet.director_roles(), halt_rules=fleet.halt_rules())
         except Exception as exc:  # noqa: BLE001
             self._handler_error(BlastEngine(str(self.home), project=project), project, task,
@@ -809,7 +809,7 @@ class Scheduler:
         d_roles = fleet.director_roles()
         h_rules = fleet.halt_rules()
         if idle(state, running, director_roles=d_roles, halt_rules=h_rules) and not self._handler_failed(project, task, state) and not self._is_waiting(project, task, state):
-            self._on_idle(project, task, state)
+            self._reconcile_idle(project, task, state)
             state = reload()
             if state is None or state["run"] == "closed":
                 return None

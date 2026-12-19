@@ -25,7 +25,7 @@ from blast.agents.runner import RoleSpec
 from blast.agents.runs import pid_alive
 from blast.core.items import Item, RoleTraits, item_state
 from blast.harness.handlers import Close, Wait
-from coding_roles import reconcile_idle as default_on_idle
+from coding_roles import reconcile_idle as default_reconcile_idle
 from blast.harness.scheduling import Throttle
 from blast.dashboard import replay_blackboard
 from blast.core import BlastEngine
@@ -1525,7 +1525,7 @@ def test_a_declared_task_runs_its_explorer_then_waits_without_closing_or_waking_
     seen = []
 
     def handler(task, why):
-        res = default_on_idle(task, why)
+        res = default_reconcile_idle(task, why)
         seen.append(res)
         return res
 
@@ -1559,7 +1559,7 @@ def test_a_started_draft_wakes_its_planner_once_then_waits(home):
     seen = []
 
     def handler(task, why):
-        res = default_on_idle(task, why)
+        res = default_reconcile_idle(task, why)
         seen.append(res)
         return res
 
