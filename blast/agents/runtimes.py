@@ -156,6 +156,11 @@ def claude_view(role: Any, policy: "PermissionSnapshot", plugin: bool) -> "Permi
                                       or policy.tool_surface != "mcp"):
         raise ValueError("SRT isolation is unavailable for claude except for a read-only explorer "
                          "(writing roles and sub-agents are not qualified)")
+    if policy.isolation == "srt":
+        offered = {*(policy.claude_tools or ()), *(policy.claude_allowed or ())}
+        spawns = sorted(n for n in offered if n.split("(")[0] in ("Agent", "Task"))
+        if spawns:
+            raise ValueError(f"SRT isolation for claude runs no sub-agent (not qualified): {', '.join(spawns)}")
     tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
     return replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
 
