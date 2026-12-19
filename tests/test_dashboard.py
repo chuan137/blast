@@ -436,7 +436,8 @@ def test_only_persistent_codex_runs_expose_a_session_home(home, tmp_path):
     entries = [
         event(2, "AGENT_STARTED", role="explorer", session_id="initial", model="codex:gpt-6.2-sol"),
         event(3, "AGENT_FINISHED", started="t1#2", outcome="ok", session_id="thread"),
-        event(4, "AGENT_STARTED", role="explorer", session_id="temp", model="codex-srt:gpt-6.2-sol"),
+        event(4, "AGENT_STARTED", role="explorer", session_id="temp", model="codex:gpt-6.2-sol",
+              sandbox_policy={"isolation": "srt"}),
         event(5, "AGENT_FINISHED", started="t1#4", outcome="ok", session_id="isolated"),
     ]
     with open(home / "tasks" / "t1" / "board.jsonl", "a") as f:

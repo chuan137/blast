@@ -90,7 +90,7 @@ def _dirfleet(home: Path) -> Path:
         schema: role.blast/v1
         name: lead
         kind: director
-        capabilities: director
+        profile: director
         prompt:
           path: prompt.md
         """)
@@ -226,7 +226,7 @@ def test_flat_legacy_layout_still_loads_next_to_directories(tmp_path):
         ---
         name: legacy
         kind: director
-        capabilities: director
+        profile: director
         ---
         legacy prompt
         """)

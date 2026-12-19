@@ -80,9 +80,9 @@ Required: `id`, `task`, `kind`, `action`, `timestamp`; per-action fields validat
 other way round). Runtime events are rendered from their fields. A task declaration can also carry an optional `summary`
 (`blast.core.event_text`).
 
-`effective()` ([sandbox.py](../../blast/core/sandbox.py)) is the one place that decides
-a run's permissions, from the pinned Fleet role, the turn, the runtime and whether it is
-isolated. The runtime adapters translate that policy. The runner records it as
+`resolve` (`blast.policy`) is the one place that decides a run's permissions. It reads the
+role's profile (`blast/profiles/*.yaml`), the turn and the isolation, and returns a
+`PermissionSnapshot`. The runtime adapters map that snapshot to flags and tool lists. The runner records it as
 `AGENT_STARTED.sandbox_policy`, with `enforcement` naming what holds each field.
 A comment turn always gets the comment policy, even when resuming a writer's session.
 
@@ -97,8 +97,7 @@ explorer, chair and discussant keep a shell, so nothing below confines their she
 | Workspace writer | show, context, ref, refs, diff, ls | report, ask, yield, test run |
 | Director | show, context, ref, refs, diff, ls | report, ask, yield, commit, merge |
 
-`effective()` sets `tool_surface=mcp` on every run without a general shell, decided after
-the role's own lists. The Claude, Codex and Copilot adapters then start the scoped tools of
+`resolve` sets `tool_surface=mcp` on every run without a general shell. The Claude, Codex and Copilot adapters then start the scoped tools of
 [tools_mcp.py](../../blast/agents/tools_mcp.py), one process per run, and tell the model that
 `blast ...` commands are tool calls:
 
@@ -108,19 +107,19 @@ the role's own lists. The Claude, Codex and Copilot adapters then start the scop
 | Codex | `-c mcp_servers.blast=` | shell features off | the server's tool list |
 | Copilot | `--additional-mcp-config` | `bash` is not in `--available-tools` | `blast(<tool>)` |
 
-A Claude role's own `tools`/`allowed` that leave no shell lose their `Bash` rules to these
-tools, and `board_ops`, `memory_ops` and `code_tool` keep only what a `blast` rule of the lists
-allowed with any arguments: an exact rule such as `Bash(blast bb report)`, or a narrower one
-such as `Bash(blast bb report --form:*)`, grants nothing. A list that grants any other `Bash` command keeps the shell and its rules.
+The profile alone decides the shell. Role files can no longer carry `tools` or `allowed`:
+the loader rejects both with a `FleetError` that names the equivalent (`board_ops` for
+Blast's own commands, `shell: true` for a general shell). A narrow rule such as
+`Bash(git log *)` or `Read(src/**)` has no equivalent field and is refused, never widened
+into `shell: true`.
 
 A run that has no shell and writes nothing also loses the runtime's own read tools (Claude's
 `Read`, `Grep`, `Glob`; Copilot's `view`, `grep`, `glob`), so repository reads pass the path
 checks of the scoped tools. A Claude role's lists map one to one: `Read` to `read`, `Grep` to
 `search`, `Glob` to `glob`. Without `glob`, `read` lists no directory.
 
-A Claude start is refused when the lists leave no shell but grant what the scoped tools cannot
-hold to: writing, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `NotebookRead` or `LSP`, or a
-read limited to paths such as `Read(./docs/**)`.
+A restricted Claude start has no write tools (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`,
+`NotebookRead`, `LSP`), because the profile grants no shell and no write.
 
 | Scoped tool | Policy field | Limit |
 | --- | --- | --- |
@@ -131,7 +130,7 @@ read limited to paths such as `Read(./docs/**)`.
 
 `search` and `glob` do not walk `.git`, `.venv`, `.worktrees`, `node_modules` or
 `__pycache__`. A Reviewer without a shell has the same narrow set on Claude and Codex,
-`TOOL_BOARD_OPS`, decided once in `effective()`:
+`TOOL_BOARD_OPS`, decided once in `resolve`:
 
 | Turn without a shell | Board commands | Memory, git |
 | --- | --- | --- |
@@ -140,15 +139,14 @@ read limited to paths such as `Read(./docs/**)`.
 | Director | report, ask, yield and the six reads; no commit or merge | mem query, git |
 
 The Reviewer has no `ask`, `yield`, `show`, `ls` or memory on either runtime, and a comment
-turn never widens it. A Claude role whose own `tools`/`allowed` lists grant more keeps that
-explicit grant; Codex ignores those lists. Other roles can use `mem query`. The CLI checks `bb` and `mem`
+turn never widens it. Other roles can use `mem query`. The CLI checks `bb` and `mem`
 operations, reads included, against the active run's snapshot when `BLAST_RUN_ID` is
 present. Existing command and item checks still apply. Interactive calls and older runs
 without snapshots retain their existing command rules. These checks cover CLI operations
 only: a run with a shell can change its environment or edit board files directly.
 
-Claude tool defaults derive from the same policy. Explicit Fleet tool overrides still
-replace them on ordinary turns, and `claude_tools` / `claude_allowed` record the result.
+Claude tool lists derive from the same snapshot. `claude_tools` and `claude_allowed` record
+the result.
 
 #### Permission mapping
 
@@ -156,7 +154,7 @@ The value in each cell is what enforces the field, as recorded in `enforcement`:
 `os` (the SRT profile), `gateway` (the board or model gateway), `tool` (the runtime's own
 restriction), `cli` (the blast CLI's check) or `none`.
 
-| Field | `codex-srt` | Codex, no shell | Codex with a shell | Claude | Copilot |
+| Field | Codex, `isolation: srt` | Codex, no shell | Codex with a shell | Claude | Copilot |
 | --- | --- | --- | --- | --- | --- |
 | `workspace_read` | os: repository, git directories, runtime paths | none | none | none | none |
 | `workspace_write` (false) | os | tool: `read-only` sandbox | tool: repository outside the writable roots | tool without a shell, else none | tool without a shell, else none |
@@ -176,23 +174,24 @@ restriction), `cli` (the blast CLI's check) or `none`.
 Codex's `read-only` and `workspace-write` sandboxes restrict the model's tools, not the
 Codex process, the MCP server or hooks. That is why they count as `tool`.
 
-Only the `codex-srt` column is operating-system enforcement. Under SRT the fields become
+Only the `isolation: srt` column is operating-system enforcement. Under SRT the fields become
 these settings (`srt_settings` in [isolation.py](../../blast/agents/isolation.py)):
 
 | Field | SRT setting |
 | --- | --- |
 | `workspace_read` | the repository and git directories join `filesystem.allowRead`; `/` is denied |
-| `workspace_write`, `git_metadata_write`, `blast_home` | BLAST_HOME, repository and git directories in `filesystem.denyWrite` |
-| `scratch_write` | `filesystem.allowWrite` holds the scratch only |
+| `workspace_write`, `git_metadata_write`, `blast_home` | BLAST_HOME, repository and git directories in `filesystem.denyWrite`; a writable profile adds the worktree to `allowWrite` while `.git` stays in `denyWrite` |
+| `scratch_write` | `filesystem.allowWrite` holds the scratch (read-only profiles) or the scratch and the worktree (writable profiles) |
 | `process_exec`, `general_shell` | Seatbelt `process-exec` allowlist |
 | `network` | the model gateway's port and the board socket |
 | `keychain` | Seatbelt `mach-lookup` denial of the security services |
 
 Limits that remain outside SRT:
 
-- An Explorer reaches `codex-srt` only through a project override
-  (`.blast/roles/explorer/role.yaml` with `models` naming `codex-srt:<model>`). The built-in
-  Explorer and the global defaults are unchanged. Under SRT it has a shell bounded by the
+- A role reaches SRT through the `isolation: srt` field (item, role or project), never
+  through its model. A project cannot lower a selected `srt` to `none`; an `srt` the
+  enforcement check rejects fails before launch. The built-in Explorer and the global
+  defaults are unchanged. A read-only Explorer under SRT has a shell bounded by the
   executable allowlist, no write to the repository or git directories, and the board only
   through the gateway verbs (`context`, `diff`, `refs`, `ref`, `report`, `ask`); `yield`,
   `show`, `ls` and memory are not available (`board_ops` narrowed, `memory_ops` none).
@@ -200,7 +199,7 @@ Limits that remain outside SRT:
   the child; the request takes only `question` and `questions`). `--todos`, `--output-fields`,
   `--author`, a different `--task`/`--item` and `@file` text are refused by the client. After an
   ask the run ends and the answer resumes the item in a new session, because an isolated run is
-  never resumed. `sandbox.GATEWAY_BOARD_OPS` is the single list; `gateway.OPS` is tested to match it.
+  never resumed. `blast.policy.GATEWAY_BOARD_OPS` is the single list; `gateway.OPS` is tested to match it.
   Sub-agents are off under SRT.
 - Remaining limits of that Explorer:
   - Repository files, ignored ones included, can be read and sent out through the model
@@ -211,7 +210,9 @@ Limits that remain outside SRT:
     sub-agent inheritance of the sandbox, and `workspace_write` with a shell are not verified.
     `git config --global` in scratch is not determined.
   - Forks and resources (CPU, memory, processes) have no quota.
-  - The model name must be explicit (`codex-srt:<model>`); bare `codex-srt` is rejected.
+  - A writable role (Implementer, Tester) under SRT writes the worktree and scratch; `.git`
+    is denied. There is no `test run` inside SRT, so the host runs tests (t193.167).
+  - Claude has no SRT: the Messages gateway is missing (P4 result).
   - Comment turns and warm start are not available under isolation.
   - The real `gpt-6.2-sol` catalog is not covered by the automated tests.
 
@@ -227,44 +228,32 @@ Limits that remain outside SRT:
 [agent-runtime.md](agent-runtime.md#restricted-run-verification) lists what has been run
 against the real CLIs.
 
-For every Claude run `effective()` also decides the final lists: with role or project skills
-to load it offers `Skill`, and it never allows a bare `Skill` rule. The adapter passes the
-lists through.
-
-Before any of this, `effective()` splits each list entry as Claude does, at commas and
-spaces outside parentheses. `Skill`, `Skill()`, `Skill(*)` and `Skill(:*)` are then
-removed from the allowed rules; a qualified rule such as `Skill(name)` stays. A run whose
-entry is unbalanced, or reads two ways, does not start. Neither does a run with a rule that
-is not `Tool`, `Tool(argument)` or `mcp__server__tool`, or that holds a quote or a control
-character.
-
-A role's own `tools`/`allowed` lists apply to Claude's normal turns only. `effective()`
-resolves them, and the command and the snapshot (`claude_tools`, `claude_allowed`) read
-the same result. `general_shell`, `workspace_write`, `workspace_read` and `code_tool` then
-describe what the lists grant: any Bash rule other than `blast bb`, `blast mem` or
-`blast code` counts as a general shell. `board_ops` and `memory_ops` change only when no
-shell is left, as above.
-Comment turns, Codex and Copilot ignore these lists, but a malformed rule in them refuses
-every start.
+For every Claude run the Claude adapter builds the final lists from the snapshot: with role
+or project skills to load it offers `Skill`, and it never allows a bare `Skill` rule. A
+qualified rule such as `Skill(name)` stays. The snapshot records `claude_tools` and
+`claude_allowed`.
 
 An isolated start is also refused when `blast_home` carries any read or write grant, or
 when `workspace_read` is off and a runtime path overlaps the repository.
 
 #### Isolated Codex Reviewer
 
-The runner picks each scheduled run's isolation from its effective model. There
-is no configuration file. A `$BLAST_HOME/sandbox.json` left from an earlier
-version is ignored.
+The runner picks each scheduled run's isolation from `resolve_isolation`, which reads
+the declarations (`item`, `role`, `project`, `assignment`) and never the model name. There
+is no configuration file. A `$BLAST_HOME/sandbox.json` left from an earlier version is
+ignored.
 
-| Model | Run |
+| Declaration | Run |
 | --- | --- |
-| `codex-srt:<model>` | isolated by SRT (Reviewer items; the Explorer only where a project's `.blast/roles/explorer/role.yaml` declares it) |
-| anything else | trusted: not isolated; see the mapping above |
+| `isolation: srt` | isolated by SRT (Codex only; Explorer, Reviewer, Implementer, Tester) |
+| `isolation: none` or unset | trusted: not isolated; see the mapping above |
+
+`srt` beside an explicit `none` raises before any command is built. The old model spelling
+`codex-srt:<model>` was removed. Loading it fails with a message that says to write the
+plain model (for example `codex`) and declare `isolation: srt`.
 
 Trusted refers to the recorded `blast_home` mode. A trusted Codex run without a
-shell still gets no direct write to the home. Project
-settings offer the Reviewer `codex-srt:gpt-6.2-sol` and
-`codex-srt:gpt-6.2-astra`. An isolated run has no direct home access. Only the
+shell still gets no direct write to the home. An isolated run has no direct home access. Only the
 gateway handles its board requests. Manual CLI calls and the separate Buddy
 process are not affected.
 
@@ -302,19 +291,18 @@ server is pre-approved, because `approval_policy=never` otherwise refuses a writ
 tool. It runs outside Codex's sandbox, so `report` needs no writable home. Reviewer
 comment turns cannot report. With SRT the same board calls go through the socket.
 On macOS with SRT, the runner starts an isolated run only for a fresh Codex
-Reviewer item with a read-only workspace. It rejects comments, continuations
+item (read-only roles, or writable roles with the worktree as the write root). It rejects comments, continuations
 and unsupported roles without falling back to trusted execution. The failed
 start has no child process, and its finish event explains the error.
 
-The [launcher](../../blast/agents/isolation.py) requires an explicit model
-(`codex-srt:<model>`) and a ChatGPT login in the host's Codex `auth.json`. It refuses
+The [launcher](../../blast/agents/isolation.py) requires `isolation: srt`, an explicit Codex model and a ChatGPT login in the host's Codex `auth.json`. It refuses
 to start when the repository, its git directories or a runtime directory overlaps
 BLAST_HOME, holds the login or holds the user's home.
 
 - **Files:** everything is unreadable except system paths, the Python and Codex
   installs, the blast package, the repository with its git directories and a
   temporary scratch under `/tmp/blast-review-*`. Only the
-  scratch is writable. It holds HOME and an empty CODEX_HOME with no login link.
+  scratch is writable for a read-only role; a writable role also writes its worktree, never `.git`. It holds HOME and an empty CODEX_HOME with no login link.
 - **Environment:** built from nothing. Host variables and the project's `env` are
   not inherited.
 - **Network:** the board socket and the run's [auth gateway](agent-runtime.md#auth-gateway).

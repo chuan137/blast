@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..core import run_context
+from ..policy import profile_capabilities
 from ..core.items import (
     items_of,
 )
@@ -130,7 +131,7 @@ def _check_may_run_tests(eng, tid: str, key: Optional[str]) -> None:
     item = items_of(t["entries"]).get(key)
     role = item.role if item else None
     try:
-        caps = eng.fleet().roles[role].capabilities if role else None
+        caps = profile_capabilities(eng.fleet().roles[role].profile_spec) if role else None
     except (KeyError, AttributeError):
         caps = None
     if caps != "workspace-write":

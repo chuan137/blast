@@ -240,14 +240,14 @@ def test_the_project_reviewer_takes_a_codex_srt_model_by_cli_and_http(server, tm
     init_project(tmp_path, "demo", roots=[])
     cli = ["--home", str(tmp_path), "--project", "demo", "set"]
     path = "/api/projects/config?project=demo"
-    name = "codex-srt:gpt-6.2-astra"
+    name = "codex:gpt-6.2-astra"
 
     def reviewer_model():
         return _row(_settings(server.url)[1], "roles.reviewer.model")
 
     before = reviewer_model()
     assert before["value"] == "opus"
-    assert [c for c in before["choices"] if c != name and c != "codex-srt:gpt-6.2-sol"] == [
+    assert [c for c in before["choices"] if c not in (name, "codex:gpt-6.2-sol")] == [
         "haiku", "sonnet", "opus", "codex", "copilot"]
     assert all(not c.startswith("codex-srt") for k in _settings(server.url)[1]["keys"]
                if k["key"] != "roles.reviewer.model" for c in k.get("choices") or ())
@@ -263,7 +263,7 @@ def test_the_project_reviewer_takes_a_codex_srt_model_by_cli_and_http(server, tm
 
     assert _settings(server.url, {"models": {"reviewer": name}}, path=path)[1]["models"] == {"reviewer": name}
     assert _settings(server.url, path=path)[1]["models"] == {"reviewer": name}
-    for role in ("explorer", "implementer"):
+    for role in ("implementer", "tester"):  # no codex base: neither takes a codex:<model>
         status, body = _settings(server.url, {"models": {role: name}}, path=path)
         assert status == 400 and f"role '{role}' runs on" in body["error"] and name in body["error"], role
         capsys.readouterr()
@@ -272,7 +272,7 @@ def test_the_project_reviewer_takes_a_codex_srt_model_by_cli_and_http(server, tm
     assert _settings(server.url, {"models": {"reviewer": None}}, path=path)[1]["models"] == {}
     assert reviewer_model() == before
 
-    # a role derived from the reviewer gets neither the option nor the write
+    # a role derived from the reviewer inherits its codex models; isolation is a field, not a name
     role = tmp_path / "derived" / ".blast" / "roles" / "auditor" / "role.yaml"
     role.parent.mkdir(parents=True)
     role.write_text("schema: role.blast/v1\nname: auditor\nextends: reviewer\n")
@@ -281,9 +281,10 @@ def test_the_project_reviewer_takes_a_codex_srt_model_by_cli_and_http(server, tm
     fleet = _settings(server.url, path="/api/projects/fleet?project=derived")[1]["fleet"]
     assert "auditor" in fleet["roles"]
     assert all(not m.startswith("codex-srt") for m in fleet["roles"]["auditor"]["models"])
+    assert name in fleet["roles"]["auditor"]["models"]
     status, body = _settings(server.url, {"models": {"auditor": name}}, path=path)
-    assert status == 400 and "role 'auditor' runs on" in body["error"], body
-    assert _settings(server.url, path=path)[1]["models"] == {}
+    assert status == 200, body
+    assert _settings(server.url, path=path)[1]["models"] == {"auditor": name}
 
 
 def _row(view, key):
@@ -517,14 +518,14 @@ def test_post_tasks_commit_draft_without_a_director_uses_the_template(start_serv
 
 def test_post_tasks_commit_and_merge_worktree_end_to_end(start_server, tmp_path):
     import subprocess
-    from blast.agents.roles import PLANNER_ALLOWED
     from blast.core import BlastEngine
     from blast.core.projects import init_project
-    from blast.core.sandbox import SandboxPolicy
+    from blast.policy import PermissionSnapshot
     from blast.harness.worktree import ensure_worktree
+    from policy_helpers import preset_lists, preset_policy
 
-    assert "mcp__blast__board" in PLANNER_ALLOWED
-    assert {"commit", "merge"} <= set(SandboxPolicy.preset("director").board_ops)
+    assert "mcp__blast__board" in preset_lists("director")[1]
+    assert {"commit", "merge"} <= set(preset_policy("director").board_ops)
 
     repo = tmp_path / "repo"
     repo.mkdir()

@@ -41,7 +41,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from .forms import Field, Template, check_reserved, grouped_fields, merge_shared_fields
-from ..policy import (CAPABILITY_PRESETS, PROFILES_DIR_NAME, PolicyError, Profile, PermissionSnapshot, legacy_profile,
+from ..policy import (CAPABILITY_PRESETS, codex_srt_refusal, PROFILES_DIR_NAME, PolicyError, Profile, PermissionSnapshot, legacy_profile,
                       load_profile, profile_capabilities, profile_names, resolve, role_profile_name)
 from .items import HUMAN_ROLE, RoleTraits, model_allowed
 
@@ -70,11 +70,14 @@ DEFAULT_READ_MODELS: Tuple[str, ...] = ("haiku", "sonnet", "opus", "codex")
 DEFAULT_WRITE_MODELS: Tuple[str, ...] = ("sonnet", "opus")
 
 _KNOWN_ROLE_KEYS = frozenset({
-    "name", "extends", "replace", "kind", "can_direct", "plannable", "description", "capabilities",
-    "writes", "tools", "allowed", "models", "default_model", "effort", "timeout",
+    "name", "extends", "replace", "kind", "can_direct", "plannable", "description", "models", "default_model", "effort", "timeout",
     "max_running", "max_per_cwd", "warm_start", "resume", "resume_within", "directs", "author",
     "form", "yields_to", "profile", "sandbox", "isolation", "freeze_diff", "label", "verdict_field", "extra_instructions",
 })
+# Removed role keys (P6b): a role's permissions come from its ``profile:`` alone.
+_LEGACY_POLICY_KEYS = ("tools", "allowed", "capabilities", "writes")
+_BLAST_RULE_PREFIXES = ("Bash(blast bb ", "Bash(blast bb:", "Bash(blast mem ", "Bash(blast mem:",
+                        "Bash(blast code:", "Bash(blast code ")
 _KNOWN_FLEET_KEYS = frozenset({
     "schema", "name", "version", "description", "extends", "director", "roles",
     "schema_version", "shared_fields", "close_mode",
@@ -89,6 +92,33 @@ _SCHEMA_FILES = {
 FleetError = PolicyError  # one error class for fleets and profiles: invalid fleet manifest, role definition or profile
 
 
+def _refuse_legacy_keys(meta: Mapping[str, Any], source: Any) -> None:
+    """Raise ``FleetError`` for a removed role key (``tools``, ``allowed``, ``capabilities``, ``writes``),
+    naming the profile form that stands for it. A narrow rule (a Bash command other than Blast's own, or a
+    path-limited tool) has no profile field: it is refused, never widened into ``shell: true``."""
+    for key in _LEGACY_POLICY_KEYS:
+        if key not in meta:
+            continue
+        value = meta[key]
+        if key in ("tools", "allowed"):
+            rules = [value] if isinstance(value, str) else [str(v) for v in value] if isinstance(value, (list, tuple)) else []
+            narrow = [r for r in rules if "(" in r and not r.startswith(_BLAST_RULE_PREFIXES)]
+            if narrow:
+                raise FleetError(
+                    f"{source}: role key `{key}` was removed, and its rule {narrow[0]!r} has no equivalent profile "
+                    f"field (无等价字段): a profile grants a shell or not, never one command or path. Drop the rule; "
+                    "it is not turned into `shell: true`")
+            hint = ("`profile: <name>` and, for a Bash grant, a profile file with `shell: true`; Blast's own "
+                    "commands are the profile's `board_ops`" if key == "tools" else
+                    "a profile's `board_ops` for Blast's own commands (`blast bb ...`), or `shell: true` for a general shell")
+        elif key == "capabilities":
+            hint = "`profile: <name>` (read-only, workspace-write, director, reviewer or a profile file)"
+        else:
+            hint = "a profile with `workspace: rw` (`profile: workspace-write`) or `workspace: ro`; `rw` is write access"
+        raise FleetError(f"{source}: role key `{key}` was removed: a role's permissions come from its `profile:`. "
+                         f"Write {hint} instead")
+
+
 @dataclass(frozen=True)
 class RoleDef:
     """Resolved definition of one agent role."""
@@ -97,14 +127,11 @@ class RoleDef:
     can_direct: bool = False                  # True for directors and dual roles like chair
     plannable: bool = True                    # False for sub-roles (e.g. discussant) omitted from planner's BLAST_PLAN_ROLES
     description: str = ""
-    capabilities: str = "read-only"           # read-only | workspace-write | director | reviewer | custom
-    writes: bool = False
-    profile: Optional[str] = None             # a profile file's name; it decides capabilities and writes
-    profile_spec: Optional[Profile] = None    # that profile's content; None: built from capabilities and writes
+    writes: bool = False                      # the profile's workspace is rw
+    profile: Optional[str] = None             # a profile file's name; it decides the role's permissions
+    profile_spec: Optional[Profile] = None    # that profile's content; None: ``read-only`` (set in __post_init__)
     sandbox: Tuple[Tuple[str, Any], ...] = () # inline narrowing of the profile, (field, value) pairs
     isolation: Optional[str] = None           # None: undeclared; none | srt: declared, apart from the model
-    tools: Optional[Tuple[str, ...]] = None
-    allowed: Optional[Tuple[str, ...]] = None
     models: Tuple[str, ...] = DEFAULT_READ_MODELS
     default_model: Optional[str] = "sonnet"
     effort: Optional[str] = None
@@ -136,15 +163,11 @@ class RoleDef:
                 f"(reserved: {', '.join(sorted(RESERVED_ROLE_NAMES))})")
         if self.kind not in ROLE_KINDS:
             raise FleetError(f"role {self.name!r}: kind must be one of {', '.join(ROLE_KINDS)}, got {self.kind!r}")
-        if self.capabilities not in CAPABILITY_PRESETS:
-            raise FleetError(
-                f"role {self.name!r}: capabilities must be one of {', '.join(CAPABILITY_PRESETS)}, "
-                f"got {self.capabilities!r}")
         if self.isolation is not None and self.isolation not in ISOLATIONS:
             raise FleetError(f"role {self.name!r}: isolation must be one of {', '.join(ISOLATIONS)}, "
                              f"got {self.isolation!r}")
-        if self.profile is not None and self.profile_spec is None:
-            load_profile(self.profile)  # raises FleetError for an unknown name
+        if self.profile_spec is None:  # raises FleetError for an unknown name
+            object.__setattr__(self, "profile_spec", load_profile(self.profile or "read-only"))
         if not self.models or not all(isinstance(m, str) and m.strip() for m in self.models):
             raise FleetError(f"role {self.name!r}: models must be a non-empty list of model names")
         if self.default_model is not None and not model_allowed(self.default_model, self.models):
@@ -193,6 +216,11 @@ class RoleDef:
         """SHA-256 of the fully resolved prompt text."""
         return hashlib.sha256(self.prompt.encode("utf-8")).hexdigest()
 
+    @property
+    def capabilities(self) -> str:
+        """The label of the role's profile (read-only, workspace-write, director, reviewer): derived, not declared."""
+        return profile_capabilities(self.profile_spec)
+
     def to_template(self) -> Template:
         return Template(self.name, self.form_version, self.form_fields)
 
@@ -211,7 +239,6 @@ class RoleDef:
             "kind": self.kind,
             "can_direct": self.can_direct,
             "description": self.description,
-            "capabilities": self.capabilities,
             "writes": self.writes,
             "models": list(self.models),
             "default_model": self.default_model,
@@ -343,10 +370,8 @@ def _snapshot_role(role: RoleDef) -> Dict[str, Any]:
         "can_direct": role.can_direct,
         "plannable": role.plannable,
         "description": role.description,
-        "capabilities": role.capabilities,
+        "capabilities": role.capabilities,  # derived from the profile; kept so the snapshot reads as before
         "writes": role.writes,
-        "tools": list(role.tools) if role.tools is not None else None,
-        "allowed": list(role.allowed) if role.allowed is not None else None,
         "models": list(role.models),
         "default_model": role.default_model,
         "effort": role.effort,
@@ -454,6 +479,10 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
                     loaded = builtin_coding_fleet()
             same = loaded.roles.get(name) or builtin_coding_fleet().roles.get(name)
             skill_dirs = same.skill_dirs if same is not None else ()
+        for key in ("tools", "allowed"):  # a pinned list is refused, never turned into a grant
+            if value.get(key) is not None:
+                raise FleetError(f"task fleet snapshot role {name!r} holds the removed `{key}` list: re-pin the "
+                                 "task's fleet with a `profile:` instead (a narrow rule has no equivalent field)")
         try:
             roles[name] = RoleDef(
                 name=name,
@@ -461,12 +490,9 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
                 can_direct=value["can_direct"],
                 plannable=value["plannable"],
                 description=value["description"],
-                capabilities=value["capabilities"],
                 writes=value["writes"],
-                profile_spec=_snapshot_profile(value),
+                profile_spec=_snapshot_profile(value) or legacy_profile(value["capabilities"], value["writes"]),
                 profile=value["profile_spec"]["name"] if value.get("profile_spec") else None,
-                tools=tuple(value["tools"]) if value.get("tools") is not None else None,
-                allowed=tuple(value["allowed"]) if value.get("allowed") is not None else None,
                 models=tuple(value["models"]),
                 default_model=value.get("default_model"),
                 effort=value.get("effort"),
@@ -675,7 +701,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
                         project_override: bool = False,
                         profile_dirs: Sequence[Path] = ()) -> Tuple[RoleDef, Optional[str], bool]:
     """Parse one role Markdown file. ``project_override``: a project's ``.blast`` overlay, the only
-    source that may declare ``codex-srt`` for a role other than the reviewer.
+    source that may declare ``isolation: srt`` for a role other than the reviewer.
 
     Returns ``(role_def, extends_role_name, replace_flag)``. When ``base`` is supplied and
     ``replace`` is not True, omitted frontmatter keys inherit from ``base`` and an empty body
@@ -683,6 +709,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
     inherited ones.
     """
     meta, body = split_frontmatter(text, source=source)
+    _refuse_legacy_keys(meta, source)
     unknown = sorted(set(meta) - _KNOWN_ROLE_KEYS)
     if unknown:
         raise FleetError(f"{source}: unknown role metadata keys: {', '.join(unknown)}")
@@ -711,46 +738,14 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
             profile_spec = load_profile(profile, profile_dirs)
         except FleetError as exc:
             raise FleetError(f"{source}: role {name!r}: {exc}") from exc
-    elif "capabilities" in meta or "writes" in meta:
-        _log.warning("role %r (%s): capabilities/writes are deprecated (弃用); declare `profile:` instead",
-                     name, source)
-    if profile_spec is not None:  # the profile decides; a capabilities or writes beside it must say the same
-        capabilities = profile_capabilities(profile_spec)
-        profile_writes = profile_spec.workspace == "rw"
-        if "capabilities" in meta and meta["capabilities"] != capabilities:
-            raise FleetError(f"{source}: role {name!r}: profile {profile!r} is {capabilities!r} but "
-                             f"capabilities says {meta['capabilities']!r}")
-        if "writes" in meta and meta["writes"] != profile_writes:
-            raise FleetError(f"{source}: role {name!r}: profile {profile!r} sets writes {profile_writes} but "
-                             f"writes says {meta['writes']!r}")
-    elif "capabilities" in meta:
-        capabilities = meta["capabilities"]
-    elif inherit is not None and "writes" not in meta and "kind" not in meta:
-        capabilities = inherit.capabilities
-    elif kind == "director":
-        capabilities = "director"
-    elif meta.get("writes"):
-        capabilities = "workspace-write"
+    if profile_spec is not None:
+        writes = profile_spec.workspace == "rw"
     else:
-        capabilities = "read-only"
-
-    if "profile" in meta:
-        writes = profile_writes
-    elif "writes" in meta:
-        if not isinstance(meta["writes"], bool):
-            raise FleetError(f"{source}: role {name!r}: writes must be true or false")
-        writes = meta["writes"]
-    elif inherit is not None and "capabilities" not in meta:
-        writes = inherit.writes
-    else:
-        writes = capabilities == "workspace-write"
-
-    if profile_spec is None:
-        if (inherit is not None and inherit.profile_spec is not None and "capabilities" not in meta
-                and "writes" not in meta and capabilities == inherit.capabilities and writes == inherit.writes):
-            profile, profile_spec = inherit.profile, inherit.profile_spec
+        if inherit is not None and "kind" not in meta:
+            profile, profile_spec, writes = inherit.profile, inherit.profile_spec, inherit.writes
         else:
-            profile_spec = legacy_profile(capabilities, writes)
+            profile_spec = load_profile("director" if kind == "director" else "read-only")
+            writes = False
 
     if "can_direct" in meta:
         if not isinstance(meta["can_direct"], bool):
@@ -771,11 +766,6 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         plannable = True
 
     description = str(meta["description"]).strip() if "description" in meta else (inherit.description if inherit else "")
-    for key in ("tools", "allowed"):  # once per role and key; the Claude lists it sets are unchanged
-        if key in meta:
-            _log.warning("role %r (%s): `%s` is deprecated (弃用); declare a `profile:` instead", name, source, key)
-    tools = _parse_str_tuple(meta["tools"], f"{source}: tools") if "tools" in meta else (inherit.tools if inherit else None)
-    allowed = _parse_str_tuple(meta["allowed"], f"{source}: allowed") if "allowed" in meta else (inherit.allowed if inherit else None)
 
     if "models" in meta:
         models = _parse_str_tuple(meta["models"], f"{source}: models") or ()
@@ -783,24 +773,17 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         models = inherit.models
     else:
         models = DEFAULT_WRITE_MODELS if writes else DEFAULT_READ_MODELS
-    # codex-srt (and isolation: srt) is the reviewer's, or a project's explicit declaration over a built-in role
+    for m in models:  # the removed spelling: isolation is its own declaration
+        refusal = codex_srt_refusal(m)
+        if refusal and "models" in meta:
+            raise FleetError(f"{source}: role {name!r}: {refusal}")
+    # isolation: srt is the reviewer's, or a project's explicit declaration over a built-in role
     may_isolate = name == "reviewer" or (project_override and base is not None)
-    srt_models = [m for m in models if m.partition(":")[0] == "codex-srt"]
-    may_models = name == "reviewer" or (project_override and "models" in meta and base is not None)
-    if srt_models and not may_models:
-        if "models" in meta:  # declared here: refuse; only an inherited list is dropped
-            raise FleetError(f"{source}: role {name!r} may not use {srt_models[0]!r}: codex-srt is the "
-                             "reviewer's, or a project override's")
-        models = tuple(m for m in models if m.partition(":")[0] != "codex-srt")
-        srt_models = []
     if "isolation" in meta:
         isolation = meta["isolation"]
         if isolation not in ISOLATIONS:
             raise FleetError(f"{source}: role {name!r}: isolation must be one of {', '.join(ISOLATIONS)}, "
                              f"got {isolation!r}")
-        if isolation == "none" and "models" in meta and srt_models:
-            raise FleetError(f"{source}: role {name!r}: model {srt_models[0]!r} (codex-srt) conflicts with "
-                             "isolation: none")
         if isolation == "srt" and not may_isolate:
             raise FleetError(f"{source}: role {name!r} cannot declare isolation: srt; only the reviewer, or a "
                              "project override, may")
@@ -884,14 +867,11 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         can_direct=can_direct,
         plannable=plannable,
         description=description,
-        capabilities=capabilities,
         writes=writes,
         profile=profile,
         profile_spec=profile_spec,
         sandbox=sandbox,
         isolation=isolation,
-        tools=tools,
-        allowed=allowed,
         models=models,
         default_model=default_model,
         effort=effort,
@@ -913,21 +893,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         skill_dirs=((inherit.skill_dirs if inherit else ()) + tuple(
             d for d in skill_dirs if not inherit or d not in inherit.skill_dirs)),
     )
-    if tools is not None or allowed is not None:
-        role_def = _with_lists_in_profile(role_def)
     return role_def, extends_role, do_replace
-
-
-def _with_lists_in_profile(role: RoleDef) -> RoleDef:
-    """``tools``/``allowed`` (deprecated) stand for a profile field: whether the lists leave a shell
-    (``resolve`` lowers the rest for Claude), narrowed once, at load. A rule outside the grammar, or a
-    grant the scoped tools cannot hold to, is refused here."""
-    spec = role.profile_spec or legacy_profile(role.capabilities, role.writes)
-    granted = resolve(replace(role, profile_spec=spec), role_profile_name(replace(role, profile_spec=spec)),
-                      "normal", "none")
-    # The lists only narrow the profile: a shell the profile did not give is never added by them
-    # (Claude's own shell, from its lists, is decided in ``resolve``).
-    return replace(role, profile_spec=replace(spec, shell=granted.general_shell and spec.shell))
 
 
 def _sandbox_pairs(raw: Any) -> Tuple[Tuple[str, Any], ...]:
@@ -1001,6 +967,7 @@ def _read_role_yaml(path: Path, text: str) -> Dict[str, Any]:
     schema_id = raw.get("schema")
     if not isinstance(schema_id, str):
         raise FleetError(f"{path}: schema must be a string")
+    _refuse_legacy_keys(raw, path)
     _validate_document_schema(raw, schema_id, path)
     name = raw["name"]
     stem = _role_stem(path)

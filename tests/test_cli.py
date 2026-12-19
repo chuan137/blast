@@ -16,6 +16,7 @@ from blast.core.items import items_of
 from blast.core.run_context import fingerprint
 from conftest import AGENT_RUN_ENV
 from fakes import FakeEmbedder, bound_engine
+from policy_helpers import run_policy
 
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
@@ -2701,13 +2702,13 @@ def test_refs_unavailable_journal_does_not_break_reads_or_finish(run, engine, mo
 
 @pytest.mark.parametrize("comment", [False, True])
 def test_scheduled_sandbox_policy(run, engine, monkeypatch, comment):
-    from blast.core.sandbox import SandboxPolicy
+    from blast.policy import PermissionSnapshot
 
     _items_task(engine, Item("a", "Read", "explorer"))
     engine.declare_task(None, title="Another task", goal="unrelated")
     monkeypatch.setenv("BLAST_PROJECT", engine.project_id)
     role = engine.fleet().roles["explorer"]
-    policy = SandboxPolicy.for_role(role, comment=comment).snapshot()
+    policy = run_policy(role, mode="comment" if comment else "normal").snapshot()
     sid = engine.start_run("t1", "explorer", lambda *_: {"pid": 0, "sandbox_policy": policy},
                            timeout=60, item="a")["id"]
     monkeypatch.setenv("BLAST_TASK", "t1")

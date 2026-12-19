@@ -1772,6 +1772,10 @@ def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool, g
     if traits is None:
         raise ItemRejected(f"item {it.key!r} has unknown role {it.role!r}")
     if it.model is not None:
+        from ..policy import codex_srt_refusal
+        refusal = codex_srt_refusal(it.model)
+        if refusal:
+            raise ItemRejected(f"item {it.key!r}: {refusal}")
         raise ItemRejected("configure role models in project settings")
     if traits.directs and not from_handler and not guide:
         raise ItemRejected(f"item {it.key!r}: only the task handler may add {it.role!r} (a director role)")

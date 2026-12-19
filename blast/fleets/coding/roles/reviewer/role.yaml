@@ -9,8 +9,8 @@ models:
 - sonnet
 - opus
 - codex
-- codex-srt:gpt-6.2-sol
-- codex-srt:gpt-6.2-astra
+- codex:gpt-6.2-sol
+- codex:gpt-6.2-astra
 - copilot
 default_model: opus
 timeout: 600

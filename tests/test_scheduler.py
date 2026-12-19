@@ -218,9 +218,8 @@ def test_reviewer_retry_preserves_srt_after_project_model_change(home, manual):
     from blast.core.projects import update_project_settings
 
     eng = _eng(home, "alpha")
-    task = _item_task(eng, None, _item("review", REVIEWER))
-    isolated = "codex-srt:gpt-6.2-sol"
-    update_project_settings(home, "alpha", models={REVIEWER: isolated})
+    task = _item_task(eng, None, _item("review", REVIEWER, isolation="srt"))
+    update_project_settings(home, "alpha", models={REVIEWER: "codex:gpt-6.2-sol"})
     runner = FakeRunner(outcome="error")
     runner.release.set()
     scheduler = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(REVIEWER))
@@ -291,9 +290,8 @@ def test_comment_turn_on_an_isolated_item_preserves_srt_after_project_model_chan
     from blast.core.projects import update_project_settings
 
     eng = _eng(home, "alpha")
-    task = _item_task(eng, None, _item("review", REVIEWER))
-    isolated = "codex-srt:gpt-6.2-sol"
-    update_project_settings(home, "alpha", models={REVIEWER: isolated})
+    task = _item_task(eng, None, _item("review", REVIEWER, isolation="srt"))
+    update_project_settings(home, "alpha", models={REVIEWER: "codex:gpt-6.2-sol"})
     runner = FakeRunner(report=True)
     runner.release.set()
     scheduler = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(REVIEWER))

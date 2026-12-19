@@ -1,4 +1,4 @@
-"""P2c red: the runtime adapters only map a ``PermissionSnapshot`` to launch arguments; ``effective()``
+"""P2c red: the runtime adapters only map a ``PermissionSnapshot`` to launch arguments; ``run_policy()``
 no longer branches on the runtime and ``_with_claude_overrides`` is gone.
 
 Contract the implementer builds to (the names are fixed here; the locations are ``blast.agents.runtimes``):
@@ -21,14 +21,13 @@ from __future__ import annotations
 
 import ast
 import inspect
-import textwrap
 from pathlib import Path
 
 import pytest
 
 import blast
-from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
-from blast.policy import resolve, role_profile_name
+from blast.core.fleet import builtin_coding_fleet
+from blast.policy import resolve
 
 pytestmark = pytest.mark.unit
 
@@ -174,77 +173,7 @@ def test_codex_launch_of_resolve_matches_the_baseline(role, mode):
     assert got == want, f"{role}/{mode}: scoped grant"
 
 
-# -- D3: tools/allowed are translated at load, and the result is the old path's snapshot ----------
-
-def _custom_explorer(tmp_path, body):
-    fdir = tmp_path / "fleets" / "mine"
-    (fdir / "roles" / "explorer").mkdir(parents=True, exist_ok=True)
-    (fdir / "fleet.yaml").write_text("name: mine\nversion: 1\nextends: coding\n")
-    (fdir / "roles" / "explorer" / "role.yaml").write_text(
-        textwrap.dedent(f"schema: role.blast/v1\nname: explorer\n{body}"))
-    clear_cache()
-    return load_fleet("mine", tmp_path).roles["explorer"]
-
-
-# The explicit expected snapshot fields, equal to what effective(role, runtime="claude") gives today.
-D3_CASES = [
-    pytest.param("tools: [Bash, Read, Grep]\n", {
-        "shell": True, "workspace": False, "read_tools": ("read", "search"), "code_tool": False,
-        "board_ops": ("report", "ask", "yield", "show", "context", "ref", "refs", "diff", "ls"),
-        "memory_ops": ("query",), "tool_surface": "runtime",
-        "claude_tools": ("Bash", "Read", "Grep"), "claude_allowed": ("Bash", "Read", "Grep", "Glob")},
-        id="tools-with-bash"),
-    pytest.param("allowed: [Bash, Read, Grep]\n", {
-        "shell": True, "workspace": False, "read_tools": ("read", "search", "glob"), "code_tool": False,
-        "board_ops": ("report", "ask", "yield", "show", "context", "ref", "refs", "diff", "ls"),
-        "memory_ops": ("query",), "tool_surface": "runtime",
-        "claude_tools": ("Bash", "Read", "Grep", "Glob"), "claude_allowed": ("Bash", "Read", "Grep")},
-        id="allowed-with-bash"),
-    pytest.param("tools: [Read, Grep, Glob]\nallowed: [mcp__blast__read]\n", {
-        "shell": False, "workspace": False, "read_tools": ("read", "search", "glob"), "code_tool": False,
-        "board_ops": (), "memory_ops": (), "tool_surface": "mcp",
-        "claude_tools": (), "claude_allowed": ("mcp__blast__read", "mcp__blast__search", "mcp__blast__glob")},
-        id="no-shell"),
-]
-
-
-@pytest.mark.parametrize("body, want", D3_CASES)
-def test_custom_tools_and_allowed_are_translated_at_load(tmp_path, body, want):
-    role = _custom_explorer(tmp_path, body)
-    assert role.profile_spec is not None, "the loaded role has no profile (P2c: tools/allowed decide it at load)"
-    assert role.profile_spec.shell is want["shell"], "profile shell is not decided at load"
-    assert (role.profile_spec.workspace == "rw") is want["workspace"], "profile workspace is not decided at load"
-
-
-@pytest.mark.parametrize("body, want", D3_CASES)
-def test_custom_role_resolves_to_the_old_path_snapshot(tmp_path, body, want):
-    role = _custom_explorer(tmp_path, body)
-    snap = resolve(role, role_profile_name(role), "normal", "none")
-    assert snap.general_shell is want["shell"]
-    assert snap.workspace_write is want["workspace"]
-    assert tuple(snap.read_tools) == want["read_tools"]
-    assert snap.code_tool is want["code_tool"]
-    assert tuple(snap.board_ops) == want["board_ops"]
-    assert tuple(snap.memory_ops) == want["memory_ops"]
-    assert snap.tool_surface == want["tool_surface"]
-    assert snap.claude_tools is not None, "resolve() carries no Claude --tools list (P2c: translated at load)"
-    assert snap.claude_allowed is not None, "resolve() carries no Claude --allowed-tools list (P2c)"
-    assert tuple(snap.claude_tools) == want["claude_tools"]
-    assert tuple(snap.claude_allowed) == want["claude_allowed"]
-
-
-@pytest.mark.parametrize("body", [
-    "allowed: ['Read --dangerously-skip']\n",   # a space, then a long option
-    "tools: ['Read,--output=x']\n",             # a comma, then a long option
-    "allowed: ['Bash(echo a)--x']\n",           # text after the closing parenthesis
-])
-def test_an_out_of_grammar_rule_is_still_refused_when_translated(tmp_path, body):
-    with pytest.raises(ValueError):
-        role = _custom_explorer(tmp_path, body)
-        resolve(role, role_profile_name(role), "normal", "none")
-
-
-# -- D4: effective() has no runtime branch; the runner does not call it ---------------------------
+# -- D4: run_policy() has no runtime branch; the runner does not call it ---------------------------
 
 def _tree(path: Path):
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -273,7 +202,7 @@ def test_effective_has_no_runtime_branch():
             offending.append(node.lineno)
         if isinstance(node, ast.If) and _mentions_runtime(node.test):
             offending.append(node.lineno)
-    assert not offending, f"effective() still branches on runtime at line(s) {offending} (P2c)"
+    assert not offending, f"run_policy() still branches on runtime at line(s) {offending} (P2c)"
 
 
 def test_runner_does_not_call_effective():

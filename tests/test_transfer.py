@@ -5,6 +5,7 @@ from blast.cli.comm import item_preview
 from blast.core.items import Item, ItemRejected, item_work, items_of
 from blast.core.transfer import project
 from blast.harness.hooks import item_owed
+from policy_helpers import run_policy
 from test_role_fields import (FAIL, PASS, ROLES, Run, add, change, engine, impl, on_idle,
                               repo, review, t)
 
@@ -114,7 +115,7 @@ def test_review_gateway_verified_and_single_submission(engine, repo, monkeypatch
     from blast.agents.gateway import call_gateway, run_gateway
     from blast.cli import main
     from blast.core import gittree
-    from blast.core.sandbox import SandboxPolicy
+    from blast.policy import PermissionSnapshot
 
     add(engine, impl("impl", next="done"))
     prior = []
@@ -123,7 +124,7 @@ def test_review_gateway_verified_and_single_submission(engine, repo, monkeypatch
         prior.append(review(engine, "impl/review", repo, FAIL))
     change(engine, "impl", repo, "3")
     key = "impl/review"
-    policy = SandboxPolicy.for_role(engine.fleet().roles["reviewer"]).snapshot()
+    policy = run_policy(engine.fleet().roles["reviewer"]).snapshot()
     start = engine.start_run("t1", "reviewer", lambda *_: {
         "sandbox_policy": policy, "base_tree": gittree.tree(str(repo)), "session_id": "review",
     }, timeout=60, item=key, cwd=str(repo))

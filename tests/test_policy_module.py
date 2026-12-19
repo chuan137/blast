@@ -5,7 +5,7 @@
   ``resolve`` takes no runtime.
 - C2: ``blast.core.sandbox.resolve`` is ``blast.policy.resolve``; ``fleet.py`` no longer defines
   ``Profile`` or ``load_profile``, and it imports from ``blast.policy``.
-- C3: ``effective()`` snapshots for the built-in roles still equal the p2a hand-written baseline, for
+- C3: ``run_policy()`` snapshots for the built-in roles still equal the p2a hand-written baseline, for
   the Claude and Codex runtimes. The baseline helper is reused from ``test_sandbox_policy``.
 - C4: a role.yaml that declares ``tools`` or ``allowed`` loads with one deprecation warning that names
   the role and the key. The Claude ``--tools``/``--allowed-tools`` lists stay as they are today.
@@ -20,16 +20,13 @@ from __future__ import annotations
 import ast
 import importlib
 import inspect
-import logging
-import textwrap
-import warnings
 from pathlib import Path
 
 import pytest
 
 import blast
-from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
-from blast.core.sandbox import effective
+from blast.core.fleet import builtin_coding_fleet
+from policy_helpers import run_policy
 
 # Reused p2a baseline and set normaliser: the hand-written table of runtime-free fields per role and mode.
 from test_sandbox_policy import BASELINE, _norm
@@ -95,10 +92,10 @@ def test_policy_resolve_takes_no_runtime_argument():
 
 # -- C2: one implementation ------------------------------------------------------------------------
 
-def test_sandbox_resolve_is_the_policy_resolve():
-    sandbox = importlib.import_module("blast.core.sandbox")
+def test_sandbox_module_is_gone_and_policy_resolve_is_the_one():
+    assert not (BLAST_DIR / "core" / "sandbox.py").exists(), "blast/core/sandbox.py must be removed (P6a)"
     policy = _policy_module()
-    assert sandbox.resolve is policy.resolve, "blast.core.sandbox.resolve must be blast.policy.resolve"
+    assert callable(policy.resolve)
 
 
 def test_fleet_no_longer_defines_profile_or_load_profile():
@@ -121,9 +118,9 @@ def test_fleet_takes_profiles_from_blast_policy():
     assert imported & {"Profile", "load_profile"}, "blast/core/fleet.py must import Profile or load_profile from blast.policy"
 
 
-# -- C3: effective() snapshots equal the p2a baseline, for Claude and Codex ------------------------
+# -- C3: run_policy() snapshots equal the p2a baseline, for Claude and Codex ------------------------
 
-# Codex without a general shell drops the planner's git board verbs in effective() today. The baseline
+# Codex without a general shell drops the planner's git board verbs in run_policy() today. The baseline
 # is runtime-free, so this one runtime difference is written out here, not hidden.
 CODEX_PLANNER_DROPS = {"board_ops": BASELINE[("planner", "normal")]["board_ops"] - {"commit", "merge"}}
 CASES = [(runtime, role, mode) for runtime in ("claude", "codex") for role, mode in BASELINE]
@@ -134,52 +131,6 @@ def test_effective_snapshot_matches_the_p2a_baseline(runtime, role, mode):
     want = dict(BASELINE[(role, mode)])
     if runtime == "codex" and (role, mode) == ("planner", "normal"):
         want.update(CODEX_PLANNER_DROPS)
-    policy = effective(builtin_coding_fleet().roles[role], mode, runtime=runtime)
+    policy = run_policy(builtin_coding_fleet().roles[role], mode, runtime=runtime)
     for field, value in want.items():
         assert _norm(getattr(policy, field)) == _norm(value), f"{runtime}/{role}/{mode}: {field}"
-
-
-# -- C4: tools/allowed are deprecated, with one warning, and keep their Claude lists -----------------
-
-def _load_explorer(tmp_path, body, caplog):
-    fdir = tmp_path / "fleets" / "mine"
-    (fdir / "roles" / "explorer").mkdir(parents=True, exist_ok=True)
-    (fdir / "fleet.yaml").write_text("name: mine\nversion: 1\nextends: coding\n")
-    (fdir / "roles" / "explorer" / "role.yaml").write_text(
-        textwrap.dedent(f"schema: role.blast/v1\nname: explorer\n{body}"))
-    clear_cache()
-    caplog.set_level(logging.DEBUG)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        role = load_fleet("mine", tmp_path).roles["explorer"]
-    messages = [str(w.message) for w in caught] + [r.getMessage() for r in caplog.records]
-    return role, messages
-
-
-@pytest.mark.parametrize("key, body", [
-    ("tools", "tools: [Bash, Read, Grep]\n"),
-    ("allowed", "allowed: [Bash, Read, Grep]\n"),
-])
-def test_declaring_tools_or_allowed_warns_once_naming_the_role_and_key(tmp_path, caplog, key, body):
-    _, messages = _load_explorer(tmp_path, body, caplog)
-    hits = [m for m in messages if "explorer" in m and key in m and ("deprecat" in m.lower() or "弃用" in m)]
-    assert len(hits) == 1, f"want exactly one deprecation warning naming explorer and {key!r}, got {messages!r}"
-
-
-def test_a_role_without_tools_or_allowed_loads_without_a_deprecation_warning(tmp_path, caplog):
-    _, messages = _load_explorer(tmp_path, "", caplog)
-    hits = [m for m in messages if "explorer" in m and ("deprecat" in m.lower() or "弃用" in m)]
-    assert not hits, f"no tools/allowed declared, yet got {hits!r}"
-
-
-@pytest.mark.parametrize("body, want_tools, want_allowed", [
-    # tools declared: its list is the Claude --tools; allowed is inherited from the built-in explorer.
-    ("tools: [Bash, Read, Grep]\n", ("Bash", "Read", "Grep"), ("Bash", "Read", "Grep", "Glob")),
-    # allowed declared: its list is the Claude --allowed-tools; tools is inherited from the built-in explorer.
-    ("allowed: [Bash, Read, Grep]\n", ("Bash", "Read", "Grep", "Glob"), ("Bash", "Read", "Grep")),
-])
-def test_tools_and_allowed_snapshot_lists_are_unchanged(tmp_path, caplog, body, want_tools, want_allowed):
-    role, _ = _load_explorer(tmp_path, body, caplog)
-    policy = effective(role, "normal", runtime="claude")
-    assert policy.claude_tools == want_tools
-    assert policy.claude_allowed == want_allowed

@@ -18,6 +18,7 @@ from ..core.common import summary_points, summary_title, xml_section
 from ..core.forms import ROLE, type_label
 from ..core import items as _items
 from ..core.runs import COMMENT, turn_of
+from ..policy import profile_capabilities
 from ..core.items import (_inline_text, _is_file, _plural, _yield_info, Item, diff_line, retry_note,
                           step_gits, summary_lines, task_total, tests_line, thaw)
 from .manifest import failed, manifest_lines
@@ -751,7 +752,7 @@ def preview_context(home: Path, project: str, task: str, work: Mapping[str, Any]
                      work=work, session_id="", resume=False, item=item, preview=True, board_state=state)
     if state:
         ctx.rebuild = runs.lost_session(state.get("entries") or (), role, item)
-    if getattr(role_def, "capabilities", None) == "reviewer" and state:
+    if role_def is not None and profile_capabilities(role_def.profile_spec) == "reviewer" and state:
         entries = state.get("entries") or ()
         if review.last_reviewed_tree(entries, item):
             cwd = gittree.run_directory(load_project(ctx.home, project).roots, task, bool(state.get("worktree")), cwd)

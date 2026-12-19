@@ -37,15 +37,13 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Uni
 from dataclasses import replace
 
 from ..core.home_policy import THROUGH_TOOLS
-from ..core import sandbox as _sandbox
-from ..core.sandbox import widened_reviewer
-from ..policy import (GIT_BOARD_OPS, SCOPED_READS, claude_command_lists, claude_mcp_rules, scoped_grant, scoped_tools,
+from ..policy.engine import _narrowed, _role_profile
+from ..policy import (GIT_BOARD_OPS, MEMORY_READ, PermissionSnapshot, load_profile, profile_capabilities, role_profile_name, SCOPED_READS, claude_command_lists, claude_mcp_rules, scoped_grant, scoped_tools,
                       split_claude_rules)
 from ..policy.lists import _ANY_SKILL
 from .skills import role_plugin, skill_settings
 
 if TYPE_CHECKING:  # runner imports this module
-    from ..core.sandbox import SandboxPolicy
     from .runner import RunContext
 
 # The child loads none of the caller's Claude Code setup: no MCP servers of theirs, no user settings,
@@ -60,7 +58,7 @@ SCOPED_ENV = ("BLAST_HOME", "BLAST_PROJECT", "BLAST_TASK", "BLAST_AUTHOR", "BLAS
               "BLAST_RUN_ID", "BLAST_TURN", "BLAST_GATEWAY_SOCKET", "BLAST_GATEWAY_TOKEN")
 
 
-def scoped_server(ctx: "RunContext", policy: "SandboxPolicy", grant: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+def scoped_server(ctx: "RunContext", policy: "PermissionSnapshot", grant: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """The ``command`` and ``args`` of the run's scoped tools (tools_mcp.py), the same on every runtime.
     ``grant`` is what the adapter maps from the snapshot (``scoped_grant`` of it when not given)."""
     grant = dict(grant if grant is not None else scoped_grant(policy))
@@ -94,7 +92,7 @@ def refuse_project_read_denials(cwd: Path) -> None:
 # -- the adapters: each maps a ``PermissionSnapshot`` to launch values, and nothing else ----------------
 # ``blast.policy.resolve`` decided the permissions; a mapping here reads the snapshot's fields only.
 
-def claude_tool_lists(policy: "SandboxPolicy") -> Tuple[List[str], List[str]]:
+def claude_tool_lists(policy: "PermissionSnapshot") -> Tuple[List[str], List[str]]:
     """Claude's ``--tools`` and ``--allowed-tools`` of ``policy``: without a general shell there
     is no ``Bash`` and no read tool of Claude's own (no path check confines those to the repository);
     the scoped MCP tools stand for them and for Blast's commands. A role's own lists are already in
@@ -118,7 +116,7 @@ def claude_skill_lists(tools: Any, allowed: Any, plugin: bool) -> Tuple[List[str
     return tools, [rule for rule in split_claude_rules(allowed) if not _ANY_SKILL.fullmatch(rule)]
 
 
-def claude_launch(policy: "SandboxPolicy") -> Tuple[List[str], List[str], Optional[Dict[str, Any]], str]:
+def claude_launch(policy: "PermissionSnapshot") -> Tuple[List[str], List[str], Optional[Dict[str, Any]], str]:
     """What a Claude command takes of ``policy``: ``--tools``, ``--allowed-tools``, the scoped tools'
     grant (None: Claude's own tools) and the note appended to the system prompt (``""`` for those)."""
     tools, allowed = claude_tool_lists(policy)
@@ -126,7 +124,7 @@ def claude_launch(policy: "SandboxPolicy") -> Tuple[List[str], List[str], Option
     return tools, allowed, scoped_grant(policy) if scoped else None, scoped_note(policy) if scoped else ""
 
 
-def codex_launch(policy: "SandboxPolicy") -> Dict[str, Any]:
+def codex_launch(policy: "PermissionSnapshot") -> Dict[str, Any]:
     """What a Codex command takes of ``policy``: the sandbox mode, whether the shell tool is on, the
     writable roots (names under the home) and the scoped tools' grant. A run without a shell has no
     git of its own, so its scoped tools carry no commit or merge, and it needs no scratch or
@@ -145,14 +143,14 @@ def codex_launch(policy: "SandboxPolicy") -> Dict[str, Any]:
             "writable_roots": [] if reduced else list(policy.blast_home.write), "mcp_grant": grant}
 
 
-def claude_view(role: Any, policy: "SandboxPolicy", plugin: bool) -> "SandboxPolicy":
+def claude_view(role: Any, policy: "PermissionSnapshot", plugin: bool) -> "PermissionSnapshot":
     """The snapshot a Claude run records: ``policy`` with the final Claude lists (and ``Skill`` for a run
     with skills of its own)."""
     tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
     return replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
 
 
-def codex_view(role: Any, policy: "SandboxPolicy", plugin: bool) -> "SandboxPolicy":
+def codex_view(role: Any, policy: "PermissionSnapshot", plugin: bool) -> "PermissionSnapshot":
     """The snapshot a Codex run records: what ``codex_launch`` takes, stated as fields."""
     if policy.general_shell or policy.isolation == "srt":
         return policy
@@ -160,18 +158,27 @@ def codex_view(role: Any, policy: "SandboxPolicy", plugin: bool) -> "SandboxPoli
                    blast_home=THROUGH_TOOLS, scratch_write=False)
 
 
-def copilot_view(role: Any, policy: "SandboxPolicy", plugin: bool) -> "SandboxPolicy":
+def copilot_view(role: Any, policy: "PermissionSnapshot", plugin: bool) -> "PermissionSnapshot":
     return widened_reviewer(role, policy)
 
 
-def external_view(role: Any, policy: "SandboxPolicy", plugin: bool) -> "SandboxPolicy":
+def external_view(role: Any, policy: "PermissionSnapshot", plugin: bool) -> "PermissionSnapshot":
     """A person's claimed session: no worker questions or delegation, plus its chat and claim."""
     policy = widened_reviewer(role, policy)
     ops = tuple(op for op in policy.board_ops if op not in ("ask", "yield"))
     return replace(policy, board_ops=ops + ("chat", "claim"))
 
 
-def scoped_note(policy: "SandboxPolicy") -> str:
+def widened_reviewer(role: Any, policy: "PermissionSnapshot") -> "PermissionSnapshot":
+    """A reviewer's snapshot for a session that is not a scoped-tools run (a person's claimed session,
+    a runtime without them): the read-only grant instead of the reviewer's scoped verbs."""
+    if policy.profile == "comment" or profile_capabilities(_role_profile(role, role_profile_name(role))) != "reviewer":
+        return policy
+    return _narrowed(replace(policy, memory_ops=MEMORY_READ, board_ops=load_profile("read-only").board_ops),
+                     role.sandbox)
+
+
+def scoped_note(policy: "PermissionSnapshot") -> str:
     """Explain MCP access independently of shell access."""
     if policy.general_shell:
         note = "\nYour shell is available. "
@@ -802,7 +809,7 @@ class CopilotRuntime:
         return None
 
     @staticmethod
-    def shell_rules(policy: Optional["SandboxPolicy"]) -> List[str]:
+    def shell_rules(policy: Optional["PermissionSnapshot"]) -> List[str]:
         """The shell commands of a run with a general shell. ``code`` stays for such a role."""
         if policy is None:
             raise ValueError("a Copilot run needs its sandbox policy")
@@ -938,16 +945,15 @@ class ExternalSession:
     view = staticmethod(lambda role, policy, plugin: external_view(role, policy, plugin))
 
 
-_sandbox.ADAPTERS.update({a.name: a for a in (CLAUDE, CODEX, COPILOT, ExternalSession())})
-_sandbox.ADAPTER_FUNCTIONS.update(claude_tool_lists=claude_tool_lists, claude_skill_lists=claude_skill_lists)
+ADAPTERS: Dict[str, Any] = {a.name: a for a in (CLAUDE, CODEX, COPILOT, ExternalSession())}
 
 
 def view_for(name: str) -> Any:
     """The adapter called ``name`` (``claude``, ``codex``, ``copilot`` or ``external``): it maps a snapshot
     to the one its run records (``.view``) and says whether it can run under SRT (``.supports_srt``)."""
-    if name not in _sandbox.ADAPTERS:
+    if name not in ADAPTERS:
         raise ValueError(f"unknown runtime {name!r}")
-    return _sandbox.ADAPTERS[name]
+    return ADAPTERS[name]
 
 
 __all__ = ["CLAUDE", "CLAUDE_MODELS", "CODEX", "CODEX_MODEL", "CODEX_RATES", "CODEX_SRT_MODEL", "COPILOT", "COPILOT_MODEL",

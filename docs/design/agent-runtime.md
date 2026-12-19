@@ -20,24 +20,63 @@ needs raw capture, an interception CA or a learning database.
 
 ### Policy and enforcement
 
-[SandboxPolicy](../../blast/core/sandbox.py) resolves the role and turn once.
+Permissions have three layers:
+
+1. **Profile files** (`blast/profiles/*.yaml`) declare what a role may do:
+   `workspace`, `scratch`, `shell`, `network` and `board_ops`.
+2. **The policy module** (`blast.policy`) calls `resolve` once for the role and
+   turn. It returns a `PermissionSnapshot`. `resolve_isolation` picks `none` or
+   `srt` from declarations, never from a model name.
+3. **Adapters** (`blast/agents/runtimes.py`) map the snapshot to each CLI's
+   flags, tool lists and instructions.
+
 The default Claude and Codex Reviewer receives only `context`, `refs`, `ref`,
 `diff` and `report`, with no memory access. Comment turns also lose `report`.
-Explicit Claude tool overrides remain available on normal turns. The runtime
-translates the result into tool flags. The board gateway checks the run snapshot.
+Role files no longer carry `tools`, `allowed`, `capabilities` or `writes`: the
+loader rejects them with a `FleetError` that names the equivalent (see
+[fleet-config.md](fleet-config.md)). The board gateway checks the run snapshot.
 
 [The SRT backend](../../blast/agents/isolation.py) accepts only an isolated
-policy. It denies reads by default, grants the repository and runtime paths,
-limits writes to scratch and restricts communication to the model gateway
-and the permitted board socket. Keep Keychain and process restrictions.
+policy. It denies reads by default, grants the repository and runtime paths
+and restricts communication to the model gateway and the permitted board
+socket. Writes depend on the profile (`_write_roots`): a read-only profile
+(Explorer, Reviewer) writes scratch only. A writable profile (Implementer,
+Tester) writes scratch and the assigned worktree, and `.git` stays in
+`denyWrite`. Keep Keychain and process restrictions.
 The launcher probes these boundaries before handing control to the worker.
 They apply equally to an interactive utility and an inline script without
 inspecting command text. Tool visibility alone provides no OS isolation.
 
-The Codex pilot exercises these boundaries. Claude's Messages endpoint is
-unsupported by the Responses gateway. Keep isolated Claude unavailable until
-a real sandboxed client can read a fresh ref and report through the gateway.
+Isolation is its own field (`isolation: none | srt` on the item, role or
+project). It is never inferred from a model name. The Codex adapter supports
+SRT, now for read-only and writable roles. Claude's Messages endpoint is
+unsupported by the Responses gateway (P4 result). Keep isolated Claude
+unavailable until a real sandboxed client can read a fresh ref and report
+through the gateway.
 An ordinary Claude session provides no such isolation guarantee.
+
+### Retained safety patches
+
+P6 removed the compatibility layer and kept these nine guards (p6-probe §8):
+
+| Guard | Location | Why it stays |
+| --- | --- | --- |
+| `_srt_enforcement` refuses fields the OS or gateway cannot enforce | `isolation.py` | Never claim isolation that is not enforced |
+| Write roots and explicit `.git` `denyWrite` | `_write_roots`, `srt_settings` | P5 measured that without it a worktree's `.git` file can be overwritten or renamed |
+| Keychain service denial | `blastDeniedServices`, `srt_run.mjs` | Data Protection Keychain has no file to deny, only mach services |
+| `process_exec` allowlist | `LAUNCHER_PROCESSES`, `SHELL_PROCESSES` | Copied binaries cannot run; the launch probe verifies it |
+| Gateway-held credentials (`credentials=gateway`) | `isolation.py`, `auth_gateway.py` | The child only sees a short-lived bearer; host `auth.json` stays outside |
+| Gateway serves only the snapshot's `board_ops` | `gateway.py` | Out-of-scope operations are rejected |
+| No resume, comment or continuation under isolation | `runner.py` | Scratch lives as long as the session; never retry as trusted |
+| Refuse start on project read-deny rules | `refuse_project_read_denials` | Scoped read tools cannot apply them |
+| `resolve_isolation` conflict raises | `blast.policy` | `none` beside `srt` is an error, never a silent downgrade |
+
+### Temporary elevation
+
+No elevation exists while a run is in progress. A sandboxed run that needs a
+wider permission asks through `blast bb ask`. A person approves on the board.
+Then the host runs the command, or the item reruns under a wider profile
+(t193.219). The approval never changes the running sandbox.
 
 ## Evidence and limits
 
@@ -182,28 +221,30 @@ stream reader keeps turns of real `claude -p` requests are not measured.
 
 An isolated Explorer can use the shell while sending board requests through
 MCP. Inferring shell access from the MCP connection gives this worker the
-wrong instructions. Compute the run policy once in
-[effective](../../blast/core/sandbox.py) and record it before launch.
-Adapters consume the same decision for tool flags, working directory guidance
+wrong instructions. Compute the run policy once with `resolve` (`blast.policy`) and record
+the `PermissionSnapshot` before launch. Adapters build a `view` from it and consume the same decision for tool flags, working directory guidance
 and the instructions the model sees.
 
 | Role in the coding fleet | Repository | General shell | Board through the isolated gateway |
 | --- | --- | --- | --- |
 | Explorer | read | yes | context, refs, ref, diff, report, ask |
 | Reviewer | read | no | context, refs, ref, diff, report |
+| Implementer | read, write worktree | yes, bounded by the executable allowlist | context, refs, ref, diff, report, ask |
+| Tester | read, write worktree | yes, bounded by the executable allowlist | context, refs, ref, diff, report, ask |
 
 - `general_shell` controls command execution. `tool_surface` selects how the
   worker reaches Blast. An MCP tool list can coexist with a shell. With no
   shell, the worker needs scoped repository tools and a way to report.
 - A shell starting in scratch needs the absolute checkout path for commands
   such as `git -C <checkout> log`. A Reviewer uses scoped paths and receives
-  no shell instructions. Neither role gets `bb test run`.
+  no shell instructions. Under SRT no role gets `bb test run`: the host runs
+  tests (t193.167, a known limit).
 - The gateway binds requests to the run and enforces the board verbs.
   Hooks can explain or stop individual tool requests. A missed hook must
   leave filesystem, credential and network isolation intact.
 - Check command construction for Claude, Codex and Copilot separately from
-  OS enforcement. Only the Codex SRT pilot currently qualifies for the
-  isolated launch below. Reject unsupported isolated runs before spawn.
+  OS enforcement. Only the Codex adapter (`supports_srt`) currently qualifies
+  for the isolated launch below, read-only and writable. Reject unsupported isolated runs before spawn.
   Evidence for a new adapter must include a real sandbox run with synthetic
   credentials, a denied write, a refused network connection and a successful
   authorized report. Never infer isolation from a prompt or a CLI flag.
@@ -236,13 +277,14 @@ Raw shell access cannot provide that guarantee for the same operation.
 
 ## Restricted Reviewer contract
 
-- Only fresh read-only Codex Reviewer items qualify. An automatic handoff or
+- Only fresh Codex items qualify (Explorer, Reviewer, and the writable
+  Implementer and Tester). An automatic handoff or
   yield return runs fresh; no session is ever resumed. Reject unsupported
   commands, reply and comment turns, overlapping repo and board roots, or
   missing enforcement. Record actual temporary scratch policy. Never retry as
   trusted.
 - The gateway serves `context`, `diff`, `refs`, `ref` and `report`; an Explorer under
-  `codex-srt` also gets `ask` (one `human` child of its own item, `--questions -` read from
+  `isolation: srt` also gets `ask` (one `human` child of its own item, `--questions -` read from
   stdin). Not served: `yield`, `show`, `ls`, `--todos`, `--output-fields`. After an ask the item
   resumes in a new session.
 - Build a minimal child environment and empty per-run CODEX_HOME without
@@ -277,8 +319,9 @@ Credential access differs by party:
 [auth_gateway.py](../../blast/agents/auth_gateway.py) implements the model side as
 `with run_auth_gateway(run_id, codex_credentials(path), models=[...]) as gateway`.
 The [isolated Reviewer launcher](board-messages-events.md#run-gateway-pilot)
-starts one per run. It serves a `codex-srt:<model>` Reviewer and an Explorer whose project override declares that model (see `.blast/roles/explorer/role.yaml`). The model name alone
-[selects isolation](board-messages-events.md#isolated-codex-reviewer). `gateway.env()` gives the child's base URL and bearer
+starts one per run. It serves any Codex run whose `isolation` is `srt`. The
+[isolation field](board-messages-events.md#isolated-codex-reviewer), not the
+model name, selects isolation. `gateway.env()` gives the child's base URL and bearer
 (`BLAST_MODEL_BASE_URL`, `BLAST_MODEL_TOKEN`). The bearer expires after `ttl`,
 one hour by default, or when the context exits.
 
@@ -308,7 +351,8 @@ through MCP. Each candidate gets a clean environment and runs `--version`.
 
 The two Copilot failures are reported as expected failures only for the
 known diagnostics. Candidate startup alone cannot enable isolated routing.
-Both Claude and Copilot remain rejected by `effective` for isolated runs.
+Claude and Copilot remain rejected for isolated runs: their adapters set
+`supports_srt = False`.
 
 ## Delivery gates
 

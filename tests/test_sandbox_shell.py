@@ -19,18 +19,18 @@ from blast.agents.runtimes import CodexRuntime
 from blast.core.fleet import builtin_coding_fleet, load_fleet
 from blast.core.home_policy import ISOLATED, TRUSTED
 from blast.core.projects import add_root
-from blast.core.sandbox import effective
+from policy_helpers import run_policy
 from blast.core.settings import check_role_models
 
 EXPLORER = builtin_coding_fleet().roles["explorer"]
 SHELL_CLASSES = ("shell", "coreutils", "git")
 GATEWAY_BOARD = {"context", "diff", "refs", "ref", "report", "ask"}
 OVERRIDE = ("schema: role.blast/v1\nname: explorer\n"
-            "models: [haiku, sonnet, opus, codex, codex-srt:gpt-6.2-sol]\n")
+            "models: [haiku, sonnet, opus, codex, codex:gpt-6.2-sol]\nisolation: srt\n")
 
 
 def shell_policy():
-    return effective(EXPLORER, runtime="codex", isolated=True)
+    return run_policy(EXPLORER, runtime="codex", isolated=True)
 
 
 def resources(tmp_path):
@@ -93,7 +93,7 @@ def test_srt_allows_the_shell_classes_as_resolved_paths_only(tmp_path):
 @pytest.mark.unit
 def test_srt_rejects_a_trusted_policy_before_compiling_settings(tmp_path):
     with pytest.raises(ValueError, match="isolated policy"):
-        isolation.srt_settings(effective(EXPLORER, runtime="codex"), resources(tmp_path))
+        isolation.srt_settings(run_policy(EXPLORER, runtime="codex"), resources(tmp_path))
 
 
 # -- the refusals -----------------------------------------------------------------------
@@ -109,8 +109,8 @@ UNSAFE = [
     ({"process_exec": (*SHELL_CLASSES, "launchctl")}, "launchctl with the shell"),
     ({"process_exec": (*SHELL_CLASSES, "sudo")}, "sudo with the shell"),
     ({"process_exec": (*SHELL_CLASSES, "security")}, "security with the shell"),
-    ({"general_shell": True, "workspace_write": True}, "shell with workspace write"),
-    ({"workspace_write": True}, "workspace write"),
+    # workspace_write with a shell is enforceable since P5 (srt_settings opens only the worktree); see
+    # tests/test_sandbox_policy.py for the writable matrix.
     ({"git_metadata_write": True}, "shell with git metadata write"),
     ({"memory_ops": ("query",)}, "memory ops"),
     ({"board_ops": (*GATEWAY_BOARD, "yield")}, "yield beyond the gateway"),
@@ -164,7 +164,7 @@ def test_the_builtin_explorer_still_offers_no_codex_srt():
 @pytest.mark.unit
 def test_a_project_override_may_declare_codex_srt_for_the_explorer(tmp_path):
     role = project_explorer(tmp_path)
-    assert "codex-srt:gpt-6.2-sol" in role.models
+    assert "codex:gpt-6.2-sol" in role.models and role.isolation == "srt"
     assert {"haiku", "sonnet", "opus", "codex"} <= set(role.models)
     assert role.capabilities == "read-only"
 

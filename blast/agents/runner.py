@@ -34,7 +34,7 @@ from ..core import BlastEngine, config, report_commit, telemetry
 from ..core.delegation import run_start
 from ..core.home_policy import ISOLATED
 from ..core.items import COMMENT, ItemRejected, items_of, start_sources
-from ..policy import PermissionSnapshot, resolve, resolve_isolation, resolve_without_lists, role_profile_name
+from ..policy import PermissionSnapshot, resolve, profile_capabilities, resolve_isolation, role_profile_name
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
 from . import collect, gitsnap, ledger, procio, progress, proxycost, review
@@ -43,7 +43,7 @@ from ..extract import interactive
 from ..extract.native import Identity
 from .limits import DEFAULT_MAX_ATTEMPTS
 from .runs import DEFAULT_TIMEOUT, external_writer, last_session, lost_session
-from .runtimes import ClaudeRuntime, EventDecoder, runtime_for
+from .runtimes import ClaudeRuntime, EventDecoder, is_codex_srt, runtime_for
 from .skills import role_skills
 
 log = logging.getLogger("blast.agents")
@@ -519,7 +519,7 @@ def _run(
                                  f"reply with fresh to start a new session")
             resume = sess is not None
         else:  # a reviewer only picks up its own item's session: another review's context is not its material
-            own = assignment.item if role_def.capabilities == "reviewer" else None
+            own = assignment.item if profile_capabilities(role_def.profile_spec) == "reviewer" else None
             sess = (last_session(t["entries"], spec.name, cwd, item=own, max_age=spec.resume_within, runtime=rt.name,
                                  model=(assignment.model or spec.model) if spec.resume_within is not None else None)
                     if spec.warm_start else None)
@@ -530,7 +530,7 @@ def _run(
             box["turn_no"] = 1 + sum(1 for r in pair_runs(t["entries"], item=assignment.item)
                                      if r["finished"] is not None and not turn_of(r["started"].get("work")))
         increment = None
-        if role_def.capabilities == "reviewer" and assignment.item and base and not comment:
+        if profile_capabilities(role_def.profile_spec) == "reviewer" and assignment.item and base and not comment:
             increment = review.increment(eng, t, cwd, task, assignment.item, base,
                                          [a.get("item") for a in work.get("after") or ()])
         ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=author,
@@ -545,14 +545,15 @@ def _run(
             fields["model"] = model
         try:
             on_board = items_of(t.get("entries") or []).get(assignment.item) if assignment.item else None
+            # A stored old ``codex-srt`` model still counts as a recorded srt (fail closed); no new one is accepted.
             isolate = resolve_isolation(
-                model, history=bool(assignment.item and _was_isolated(t.get("entries") or [], assignment.item)),
+                model, history=is_codex_srt(model) or bool(
+                    assignment.item and _was_isolated(t.get("entries") or [], assignment.item)),
                 item=on_board.isolation if on_board else None, role=role_def.isolation,
                 assignment=assignment.isolation) == "srt"
             if isolate and rt.name != "codex":
                 raise ValueError(f"isolation srt needs a Codex model, not {model!r}")
-            decide = resolve if rt.reads_claude_lists else resolve_without_lists
-            decided = decide(role_def, role_profile_name(role_def), "comment" if is_comment(work) else "normal",
+            decided = resolve(role_def, role_profile_name(role_def), "comment" if is_comment(work) else "normal",
                               "srt" if isolate else "none")
             policy = ctx.policy = rt.view(role_def, decided,
                                           bool(role_skills(home, project, spec.name, spec.skill_dirs)))

@@ -23,7 +23,7 @@ SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".worktrees"}
 # No file-backed flags and no overrides of the run identity.
 FLAGS = {"--form", "--summary", "--point", "--field", "--blocked", "--verified",
          "--scope", "--reason", "--cards", "--json"}
-# For a run granted more than the gateway's verbs (``core.sandbox.GATEWAY_BOARD_OPS``); the CLI still
+# For a run granted more than the gateway's verbs (``policy.GATEWAY_BOARD_OPS``); the CLI still
 # checks which role may use each.
 WIDE_FLAGS = {"--questions", "--todos", "--output-fields", "--items", "--flow", "--drop", "--retry",
               "--next", "--close", "--learning", "--pin", "--defer", "--answer", "--retest",
@@ -42,7 +42,7 @@ def _tool(name: str, description: str, properties: dict, required: str) -> dict:
 def tools(policy: dict) -> list:
     """The tools a run's policy (``board_ops``, ``memory_ops``, ``code_tool``, ``workspace_read``,
     ``read_tools``) offers."""
-    from blast.core.sandbox import scoped_tools
+    from blast.policy import scoped_tools
     ops = policy["board_ops"]
     defs = {}
     strings = {"type": "array", "items": {"type": "string"}}

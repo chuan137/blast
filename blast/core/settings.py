@@ -106,12 +106,16 @@ def check_role_models(models: Mapping[str, Any], fleet: Any = None) -> Dict[str,
     if not isinstance(models, dict):
         raise ValueError("models must be an object of role -> model")
     from .items import model_allowed  # late, as model_roles: this module stands alone otherwise
+    from ..policy import codex_srt_refusal
     roles, clean = {**model_roles(fleet), "buddy": ("haiku", "sonnet", "opus")}, {}  # buddy: no board role, claude only
     for role, model in models.items():
         if role not in roles:
             raise ValueError(f"unknown role {role!r} (roles: {', '.join(sorted(roles))})")
         if model in (None, ""):
             continue
+        refusal = codex_srt_refusal(model)
+        if refusal:
+            raise ValueError(f"role {role!r}: {refusal}")
         if not model_allowed(model, roles[role]):
             raise ValueError(f"role {role!r} runs on {', '.join(roles[role])}, not {model!r}")
         clean[role] = model
