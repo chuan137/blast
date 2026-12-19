@@ -3,6 +3,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -471,3 +472,154 @@ def test_codex_cli_through_the_gateway(provider, auth, tmp_path, fails):
         assert result.returncode != 0 and "upstream reported an error" in output
     else:
         assert result.returncode == 0 and "SMOKE-REPLY" in result.stdout
+
+
+# -- the Claude wire: Messages API through the same gateway, synthetic login only ----------------
+# The Claude symbols (``claude_credentials``, ``ANTHROPIC_WIRE``, the ``wire=`` option) are looked up
+# by name, so a missing one fails the case with its name instead of breaking collection of this file.
+# Assumed signatures: ``claude_credentials(path=None, *, env=None) -> () -> Credential`` (``.access_token``),
+# ``run_auth_gateway(run_id, credentials, models, *, wire=ANTHROPIC_WIRE, upstream=...)``.
+
+CLAUDE_MODEL = "claude-opus-5-5"
+OAUTH = "synthetic-oauth-1"
+CLAUDE_BODY = {"model": CLAUDE_MODEL, "stream": True, "max_tokens": 16,
+               "messages": [{"role": "user", "content": "hello"}]}
+CLAUDE_FIRST = event("message_start", message={"id": "msg_1", "role": "assistant"})
+CLAUDE_LAST = event("message_stop")
+
+
+def need(name):
+    import blast.agents.auth_gateway as gateway_module
+
+    found = getattr(gateway_module, name, None)
+    if found is None:
+        pytest.fail(f"not implemented: blast.agents.auth_gateway.{name} (Claude wire)")
+    return found
+
+
+def claude_login(path, token=OAUTH, mode=0o600):
+    path.write_text(token + "\n")
+    path.chmod(mode)
+    return path
+
+
+def claude_url(provider):
+    return f"http://127.0.0.1:{provider.server_address[1]}/v1/messages"
+
+
+@pytest.fixture
+def claude_token(tmp_path):
+    return claude_login(tmp_path / "oauth-token")
+
+
+@contextmanager
+def claude_gateway(provider, token_file, **options):
+    credentials = need("claude_credentials")(token_file)
+    with run_auth_gateway("run-1", credentials, [CLAUDE_MODEL], upstream=claude_url(provider),
+                          wire=need("ANTHROPIC_WIRE"), **options) as gateway:
+        yield gateway
+
+
+def lower_keys(headers):
+    return {key.lower(): value for key, value in headers.items()}
+
+
+def claude_error(text):
+    match = re.search(r"event: error\r?\ndata: (.*?)\r?\n", text)
+    assert match, text
+    body = json.loads(match.group(1))
+    assert body["type"] == "error" and isinstance(body["error"]["type"], str), body
+    return body
+
+
+def test_claude_messages_stream_with_the_host_token_only(provider, claude_token, caplog):
+    caplog.set_level(logging.DEBUG)
+    provider.accept = {OAUTH}
+    provider.events = [CLAUDE_FIRST, CLAUDE_LAST]
+    with claude_gateway(provider, claude_token) as gateway:
+        conn, response = open_request(gateway, body=CLAUDE_BODY, path="http://blast-auth.test/v1/messages?beta=true",
+                                      headers={"anthropic-version": "2023-06-01",
+                                               "anthropic-beta": "prompt-caching-2024-07-31",
+                                               "x-api-key": "client-key", "Cookie": "client=1",
+                                               "X-Extra": "client"})
+        status, text = response.status, response.read().decode()
+        conn.close()
+    assert status == 200 and CLAUDE_FIRST.decode() in text and CLAUDE_LAST.decode() in text
+    (path, headers, body), = provider.seen
+    headers = lower_keys(headers)
+    assert path == "/v1/messages" and json.loads(body) == CLAUDE_BODY
+    assert headers["authorization"] == f"Bearer {OAUTH}"
+    assert headers["anthropic-version"] == "2023-06-01"
+    assert headers["anthropic-beta"] == "prompt-caching-2024-07-31"
+    assert not {"cookie", "x-extra", "x-api-key"} & headers.keys()
+    assert gateway.token not in str(provider.seen)
+    assert OAUTH not in caplog.text and gateway.token not in caplog.text
+
+
+@pytest.mark.parametrize("path", [
+    "/v1/responses",
+    "http://blast-auth.test/v1/responses",
+    "/v1/messages/count_tokens?beta=true",
+    "http://blast-auth.test/v1/messages/count_tokens",
+])
+def test_claude_gateway_refuses_every_other_endpoint(provider, claude_token, path):
+    provider.accept = {OAUTH}
+    with claude_gateway(provider, claude_token) as gateway:
+        status, _, _ = call(gateway, body=CLAUDE_BODY, path=path)
+    assert 400 <= status < 500
+    assert provider.seen == []
+
+
+def test_claude_gateway_still_checks_the_model_list(provider, claude_token):
+    provider.accept = {OAUTH}
+    with claude_gateway(provider, claude_token) as gateway:
+        status, _, _ = call(gateway, body={**CLAUDE_BODY, "model": "claude-haiku-5-5"},
+                            path="/v1/messages?beta=true")
+    assert status == 403 and provider.seen == []
+
+
+@pytest.mark.parametrize("fault", ["http 500", "error event"])
+def test_claude_upstream_failures_reach_the_client_as_an_error_event(provider, claude_token, fault):
+    provider.accept = {OAUTH}
+    if fault == "http 500":
+        provider.reply = (500, {}, f"{OAUTH} {SECRET}".encode())
+    else:
+        provider.events = [CLAUDE_FIRST, event("error", error={"type": "overloaded_error", "message": SECRET}),
+                           CLAUDE_LAST]
+    with claude_gateway(provider, claude_token) as gateway:
+        _, text, _ = call(gateway, body=CLAUDE_BODY, path="/v1/messages?beta=true")
+    error = claude_error(text)
+    assert isinstance(error["error"]["message"], str)
+    assert OAUTH not in text and SECRET not in text and CLAUDE_LAST.decode() not in text
+
+
+@pytest.mark.parametrize("case", ["missing", "empty env", "empty file", "wider than 0600", "group readable"])
+def test_claude_login_refuses_unusable_sources_without_echoing_them(tmp_path, case):
+    loader = need("claude_credentials")
+    path, env = tmp_path / "oauth-token", {}
+    if case == "empty env":
+        env = {"CLAUDE_CODE_OAUTH_TOKEN": ""}
+    elif case == "empty file":
+        claude_login(path, token="")
+    elif case == "wider than 0600":
+        claude_login(path, mode=0o644)
+    elif case == "group readable":
+        claude_login(path, mode=0o640)
+    with pytest.raises(ValueError) as info:
+        loader(path, env=env)()
+    assert OAUTH not in str(info.value) and "synthetic-oauth" not in str(info.value)
+
+
+def test_claude_login_reads_the_project_env_or_a_0600_file(tmp_path):
+    loader = need("claude_credentials")
+    assert loader(None, env={"CLAUDE_CODE_OAUTH_TOKEN": OAUTH})().access_token == OAUTH
+    assert loader(claude_login(tmp_path / "token"))().access_token == OAUTH
+
+
+def test_claude_login_is_read_per_request_and_never_written(provider, claude_token):
+    provider.accept = {OAUTH}
+    provider.events = [CLAUDE_FIRST, CLAUDE_LAST]
+    before = claude_token.read_bytes()
+    with claude_gateway(provider, claude_token) as gateway:
+        assert call(gateway, body=CLAUDE_BODY, path="/v1/messages?beta=true")[0] == 200
+    assert claude_token.read_bytes() == before

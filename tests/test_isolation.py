@@ -9,6 +9,7 @@ import functools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,11 +18,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, role_spec
 from test_auth_gateway import event, login, provider  # noqa: F401  (fixture)
 from test_runs import _isolated_run, _past_session, engine, project_root  # noqa: F401  (fixtures)
 
-from blast.agents import REVIEWER, isolation
+from blast.agents import EXPLORER, REVIEWER, isolation
 from blast.agents import runner as agent_runner
 from blast.agents.auth_gateway import run_auth_gateway
 from blast.agents.roles import hook_settings, role_env
@@ -69,14 +70,14 @@ class Review:
         path.write_text(f"#!{sys.executable}\n{script}\n")
         path.chmod(0o700)
 
-    def run(self, model=MODEL, command=None, isolation="srt"):
+    def run(self, model=MODEL, command=None, isolation="srt", author="codex-reviewer"):
         def build(ctx):
             self.scratch.append(ctx.scratch)
             if callable(command):
                 return command(ctx)
             return command or ["codex", "exec", "-s", "workspace-write"]
 
-        spec = RoleSpec(self.role, "codex-reviewer", build, env=role_env, model=model, timeout=60)
+        spec = RoleSpec(self.role, author, build, env=role_env, model=model, timeout=60)
         assignment = RunAssignment(TID, str(self.repo), {"kind": "assigned"}, item="work", model=model,
                                    isolation=isolation)
         return agent_runner.run(self.home, TEST_PROJECT, assignment, spec)
@@ -889,3 +890,115 @@ def test_a_writable_probe_leaves_the_worktree_out_of_read_only(tmp_path, monkeyp
     read_only = launched[0].probe["read_only"]
     assert str(cwd) not in read_only
     assert {str(cwd / ".git"), *map(str, isolation._git_dirs(cwd))} <= set(read_only)
+
+
+# -- Claude under SRT: the read-only explorer launch, offline (synthetic login, fake srt) ------
+
+CLAUDE_MODEL = "claude-opus-5-5"
+OAUTH = "synthetic-oauth-1"
+
+
+def claude_explorer(review):
+    """The project override that lets this one project run the explorer on Claude under SRT."""
+    path = review.repo / ".blast" / "roles" / "explorer"
+    path.mkdir(parents=True)
+    (path / "role.yaml").write_text("schema: role.blast/v1\nname: explorer\n"
+                                    f"models: [haiku, sonnet, opus, {CLAUDE_MODEL}]\nisolation: srt\n")
+
+
+def fake_claude(review):
+    path = review.bin / "claude"
+    path.write_text(f"#!{sys.executable}\nprint('{{}}')\n")
+    path.chmod(0o700)
+    return path
+
+
+def claude_run(review, command=None):
+    return review.run(CLAUDE_MODEL, command or (lambda ctx: role_spec(EXPLORER).command(ctx)),
+                      author="claude-explorer")
+
+
+@darwin
+def test_claude_explorer_launch_is_read_only_under_srt(tmp_path, monkeypatch):
+    review = Review(tmp_path, monkeypatch, role=EXPLORER)
+    claude_explorer(review)
+    claude = fake_claude(review).resolve()
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", OAUTH)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    seen = {}
+
+    def popen(command, **kw):
+        seen.update(kw, command=command, config=json.loads(Path(command[3]).read_text()))
+        raise OSError("stop before launch")
+
+    monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
+    result = claude_run(review)
+    assert seen, f"the launch never reached popen: {result}"
+    env, config, command = seen["env"], seen["config"], seen["command"]
+    scratch = review.scratch[0]
+    pylib = str(scratch.parent / "pylib")
+
+    files = config["filesystem"]
+    assert set(files["allowRead"]) == {*SYSTEM_READS, str(claude), str(scratch), pylib}
+    assert str(review.repo) not in files["allowRead"] and str(Path.home()) not in files["allowRead"]
+    assert files["allowWrite"] == [str(scratch)] and str(review.repo) in files["denyWrite"]
+    assert config["network"]["allowedDomains"] == ["blast-auth.test"]
+
+    assert env["ANTHROPIC_BASE_URL"] == "http://blast-auth.test"
+    assert env["ANTHROPIC_AUTH_TOKEN"] and env["ANTHROPIC_AUTH_TOKEN"] != OAUTH
+    assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+    assert "CODEX_HOME" not in env and OAUTH not in env.values()
+    assert env["ANTHROPIC_AUTH_TOKEN"] not in " ".join(command)
+    assert env["HOME"] == str(scratch / "home") and seen["cwd"] == str(scratch)
+
+    assert "/v1/messages" in command[-1] and "/v1/responses" not in command[-1]
+    tokens = shlex.split(command[-1])
+    start = next(i for i, token in enumerate(tokens) if Path(token).name == "claude")
+    cmd = tokens[start:]
+    assert Path(cmd[0]).resolve() == claude
+    assert cmd[cmd.index("--model") + 1] == CLAUDE_MODEL
+    assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+    assert "--dangerously-skip-permissions" not in cmd and "--plugin-dir" not in cmd
+    assert "Stop" not in " ".join(cmd)
+    assert "exec" not in cmd and "-s" not in cmd
+
+    policy = review.started["sandbox_policy"]
+    assert policy["tool_surface"] == "mcp" and policy["blast_home"]["mode"] == "isolated"
+
+
+@darwin
+@pytest.mark.parametrize("case, message", [
+    ("alias", r"(?i)claude.*explicit"),
+    ("not macos", r"(?i)claude.*macos"),
+    ("no srt", r"(?i)claude.*srt"),
+])
+def test_claude_srt_refuses_to_launch_with_less(tmp_path, monkeypatch, case, message):
+    review = Review(tmp_path, monkeypatch, role=EXPLORER)
+    claude_explorer(review)
+    fake_claude(review)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", OAUTH)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    model = CLAUDE_MODEL
+    if case == "alias":
+        model = "opus"
+    elif case == "not macos":
+        monkeypatch.setattr(isolation, "sys", SimpleNamespace(platform="linux"))
+    elif case == "no srt":
+        monkeypatch.setenv("BLAST_SRT", str(review.tmp / "missing"))
+    result = review.run(model, lambda ctx: role_spec(EXPLORER).command(ctx), author="claude-explorer")
+    assert result["subtype"] == "spawn_failed" and re.search(message, result["result"]), result["result"]
+    assert review.started["pid"] is None
+
+
+def test_claude_srt_policy_still_needs_scoped_tools():
+    """Red through the Claude gate (run_policy refuses srt today). Once Claude may run under SRT, a
+    non-MCP tool surface must still be refused as not enforceable."""
+    from dataclasses import replace
+
+    from blast.core.fleet import builtin_coding_fleet
+    from policy_helpers import run_policy
+
+    role = builtin_coding_fleet().roles[EXPLORER]
+    policy = run_policy(role, runtime="claude", isolated=True)
+    with pytest.raises(ValueError, match="not enforceable"):
+        isolation.enforcement(replace(policy, tool_surface="runtime"), "claude")

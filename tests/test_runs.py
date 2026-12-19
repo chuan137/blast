@@ -2206,13 +2206,17 @@ def test_a_role_that_declares_srt_on_a_claude_model_is_refused_before_command(tm
         run_policy(declared, runtime="claude", isolated=True)
 
 
-def test_resolve_accepts_srt_for_codex_and_the_claude_adapter_refuses_it():
+def test_resolve_accepts_srt_for_codex_and_for_a_read_only_claude_explorer():
     from blast.core.fleet import builtin_coding_fleet
     from policy_helpers import run_policy
     from blast.policy import resolve, role_profile_name
 
-    role = builtin_coding_fleet().roles[REVIEWER]
+    fleet = builtin_coding_fleet()
+    role = fleet.roles[REVIEWER]
     assert resolve(role, role_profile_name(role), "normal", "srt").isolation == "srt"
     assert run_policy(role, runtime="codex", isolated=True).isolation == "srt"
-    with pytest.raises(ValueError, match=r"(?i)srt isolation is unavailable for claude"):
-        run_policy(role, runtime="claude", isolated=True)
+    explorer = run_policy(fleet.roles[EXPLORER], runtime="claude", isolated=True)
+    assert explorer.isolation == "srt" and not explorer.workspace_write
+    # A combination that cannot run stays refused: the Claude implementer is out of this round.
+    with pytest.raises(ValueError):
+        run_policy(fleet.roles[IMPLEMENTER], runtime="claude", isolated=True)
