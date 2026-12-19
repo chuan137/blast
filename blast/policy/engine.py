@@ -10,7 +10,6 @@ from typing import Optional, Tuple
 
 from ..core.home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
 from .config import CAPABILITY_PRESETS, Profile, legacy_profile, load_profile, profile_capabilities
-from .lists import lower_claude_lists, split_claude_rules
 
 BOARD_READ = ("show", "context", "ref", "refs", "diff", "ls")
 MEMORY_READ = ("query",)
@@ -140,13 +139,9 @@ def _narrowed(policy: PermissionSnapshot, narrowing) -> PermissionSnapshot:
 
 
 def _role_profile(role, profile: str) -> Profile:
-    """The profile ``profile`` names for ``role``: the role's own (project) file, what its old
-    ``capabilities``/``writes`` stand for, or a built-in."""
+    """The profile ``profile`` names for ``role``: the role's own, or a built-in."""
     if role.profile_spec is not None and role.profile_spec.name == profile:
         return role.profile_spec
-    legacy = legacy_profile(role.capabilities, role.writes)
-    if legacy.name == profile:
-        return legacy
     return load_profile(profile)
 
 
@@ -155,43 +150,31 @@ def role_profile_name(role) -> str:
 
 
 def resolve(role, profile, mode, isolation) -> PermissionSnapshot:
-    return _resolve(role, profile, mode, isolation, True)
+    return _resolve(role, profile, mode, isolation)
 
 
 def resolve_without_lists(role, profile, mode, isolation) -> PermissionSnapshot:
-    """``resolve`` for a runtime that has no Claude lists: the role's ``tools``/``allowed`` are checked but
-    grant nothing."""
-    return _resolve(role, profile, mode, isolation, False)
+    """Kept for older callers: the same as ``resolve`` (a role's permissions come from its profile alone)."""
+    return _resolve(role, profile, mode, isolation)
 
 
-def _resolve(role, profile, mode, isolation, claude_lists: bool) -> PermissionSnapshot:
+def _resolve(role, profile, mode, isolation) -> PermissionSnapshot:
     """The runtime-free permissions of one run: ``profile`` (a name), narrowed by the role's
     ``sandbox`` block, for ``mode`` (``normal`` or ``comment``) and ``isolation`` (``none`` or ``srt``,
-    chosen by the caller through ``resolve_isolation``). Reads no runtime and no board. ``claude_lists``: the
-    role's deprecated ``tools``/``allowed`` count (a caller whose adapter has no such lists says False;
-    they are still checked)."""
+    chosen by the caller through ``resolve_isolation``). Reads no runtime and no board."""
     if mode not in ("normal", "comment"):
         raise ValueError(f"unknown run mode {mode!r}")
     if isolation not in ("none", "srt"):
         raise ValueError(f"isolation must be none or srt, got {isolation!r}")
-    # A role's lists are checked on every turn, also where they do not apply.
-    for entries in (role.tools, role.allowed):
-        split_claude_rules(entries or ())
-    lists = claude_lists and mode == "normal" and (role.tools is not None or role.allowed is not None)
     spec = _role_profile(role, profile)
     policy = PermissionSnapshot.comment() if mode == "comment" else PermissionSnapshot.from_profile(spec)
     policy = _narrowed(policy, role.sandbox)
     if profile_capabilities(spec) == "reviewer":
-        if lists:  # a reviewer that declares its own lists starts from the read-only grant
-            policy = _narrowed(replace(policy, memory_ops=MEMORY_READ, board_ops=load_profile("read-only").board_ops),
-                               role.sandbox)
-        else:  # scoped tools only, and in a comment turn no report
-            policy = replace(policy, memory_ops=(),
-                             board_ops=tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops))
+        # scoped tools only, and in a comment turn no report
+        policy = replace(policy, memory_ops=(),
+                         board_ops=tuple(op for op in TOOL_BOARD_OPS if op in policy.board_ops))
     if not policy.general_shell:
         policy = replace(policy, tool_surface="mcp")
-    if lists:  # tools/allowed are decided here, as fields; the adapters map them
-        policy = lower_claude_lists(policy, role.tools, role.allowed)
     if isolation == "srt":
         # SRT fixes these two; a declared narrowing it would overwrite is a conflict, not a silent override.
         declared = dict(role.sandbox)
