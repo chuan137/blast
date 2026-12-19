@@ -399,15 +399,15 @@ def _roll_up_threads(items: List[Dict[str, Any]], entries: List[Dict[str, Any]],
 
 def _wakes_stopped(task: Mapping[str, Any], fleet: Optional[FleetDef], idle_now: bool) -> bool:
     """Whether the harness will not wake the director for what it has not seen: woken the most times
-    in a row, or the task is idle and ``on_idle`` waits or closes instead."""
-    from .harness.handlers import Wake, director_role, on_idle
+    in a row, or the task is idle and ``reconcile_idle`` waits or closes instead."""
+    from .harness.handlers import Wake, director_role, reconcile_idle
     roles = fleet.director_roles() if fleet is not None else DIRECTOR_ROLES
     default = getattr(fleet, "director", "none")
     default = default if default != "none" else tuple(roles)[0]
     role = director_role(task, default, director_roles=roles)
     if task.get("flow") or consecutive_auto_wakes(task["entries"], role) >= DEFAULT_LIMITS.directors:
         return True
-    return idle_now and not isinstance(on_idle(task, role=role, director_roles=roles,
+    return idle_now and not isinstance(reconcile_idle(task, role=role, director_roles=roles,
                                                halt_rules=fleet.halt_rules() if fleet is not None else None), Wake)
 
 

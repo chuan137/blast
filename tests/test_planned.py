@@ -12,7 +12,7 @@ from blast.core import BlastEngine
 from blast.core.items import Item, folded, item_state
 from blast.core.projects import init_project
 from blast.harness.handlers import Wake
-from coding_roles import on_idle
+from coding_roles import reconcile_idle
 from blast.harness.scheduler import HANDLER_STEP, Scheduler
 from fakes import FakeEmbedder, bound_engine
 
@@ -122,7 +122,7 @@ class Run:
 
 def _scheduler(home, act, *, roles=(EXPLORER,), handler=None, **kw):
     """A started scheduler with the planner and ``roles`` subscribed and the runner ``Agents(act)``."""
-    d = Scheduler(home, interval=0.02, alive=ALIVE, on_idle=handler, **kw)
+    d = Scheduler(home, interval=0.02, alive=ALIVE, reconcile_idle=handler, **kw)
     agents = Agents(act, d.roles())
     d._runner = agents
     d.subscribe(_spec(PLANNER))
@@ -382,7 +382,7 @@ def test_the_wake_cap_parks_the_task_and_a_persons_message_lifts_it(home):
             return run.report("One more.", items=_items((f"w{len(turns) + 1}",)))
         return run.report()
 
-    d, agents = _scheduler(home, act, handler=lambda task, why: on_idle(task, why, max_directors=3))
+    d, agents = _scheduler(home, act, handler=lambda task, why: reconcile_idle(task, why, max_directors=3))
     try:
         assert _scan_until(d, lambda: _reported(eng, "w3"))
         _settle(d)
@@ -409,9 +409,9 @@ def test_a_replay_after_a_crash_finds_the_planner_ready_and_does_not_fire_again(
 
     def counting(task, why):
         calls.append(why)
-        return on_idle(task, why)
+        return reconcile_idle(task, why)
 
-    first = Scheduler(home, alive=DEAD, on_idle=counting).subscribe(_spec(PLANNER))
+    first = Scheduler(home, alive=DEAD, reconcile_idle=counting).subscribe(_spec(PLANNER))
     first.throttle.observe(billing_error=True, outcome="error")  # added, but nothing may start
     assert first.scan() == []
     first.stop()
@@ -419,7 +419,7 @@ def test_a_replay_after_a_crash_finds_the_planner_ready_and_does_not_fire_again(
     assert [w.kind for w in calls] == ["start"] and len(_wakes(eng)) == 1
 
     state = eng.get_blackboard_state()["tasks"]["t1"]
-    replay = on_idle(state, calls[0])                  # the same firing, replayed: the planner is open
+    replay = reconcile_idle(state, calls[0])                  # the same firing, replayed: the planner is open
     assert not isinstance(replay, Wake)
     assert eng.wake_director("t1", PLANNER, _wakes(eng)[0]["why"]) is None   # the same basis wakes nothing
 
@@ -646,7 +646,7 @@ def test_a_persons_drop_of_a_running_item_stops_the_run(home, monkeypatch):
     eng.add_items("t1", _items(("a",)), roles=roles, author="human")
     spec = RoleSpec(name=EXPLORER, author="claude-explorer", timeout=60,
                     command=lambda ctx: [sys.executable, "-c", "import time; time.sleep(60)"])
-    d = Scheduler(home, on_idle=lambda t, w: Close("ABANDONED", "x"))
+    d = Scheduler(home, reconcile_idle=lambda t, w: Close("ABANDONED", "x"))
     d.subscribe(spec)
     try:
         assert len(d.scan()) == 1

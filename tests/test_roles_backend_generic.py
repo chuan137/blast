@@ -145,8 +145,8 @@ def test_custom_fleet_role_traits_have_no_builtin_planner_entry(lead):
     (core_items.dead_ends, "director_roles"),
     (core_items.routes_done, "director_roles"),
     (core_items.drained_waiting, "director_roles"),
-    (handlers.on_idle, "director_roles"),
-    (handlers.on_idle, "role"),
+    (handlers.reconcile_idle, "director_roles"),
+    (handlers.reconcile_idle, "role"),
     (handlers.director_role, "director_roles"),
 ])
 def test_backend_takes_director_names_from_the_caller_not_a_builtin_default(fn, param):

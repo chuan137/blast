@@ -6,7 +6,7 @@ from blast.core.items import (
     yield_return,
 )
 from blast.harness.handlers import Wake, challenges
-from coding_roles import on_idle, on_route_stop, unrouted_stops
+from coding_roles import reconcile_idle, reconcile_stops, wake_reasons
 from fakes import FakeEmbedder, bound_engine
 
 ROLES = {
@@ -61,7 +61,7 @@ def test_a_follow_up_turn_keeps_its_next_and_wakes_nobody(engine):
     engine.reply_task("t1", "and again?", author="human", item="impl")
     report(engine, "impl", IMPL)
     assert [r for r in t(engine)["entries"] if r.get("action") == "REPORT"][-1]["followup"] == first
-    assert not isinstance(on_idle(t(engine)), Wake)
+    assert not isinstance(reconcile_idle(t(engine)), Wake)
 
 
 def test_a_report_with_a_message_queued_behind_it_activates_nothing(engine):
@@ -86,7 +86,7 @@ def test_a_side_branch_neither_clears_nor_raises_a_challenge(engine):
     assert [c["item"] for c in challenges(t(engine))] == ["rv"]  # the sub ITEM clears nothing
     report(engine, "sub", {"verdict": "fail", "findings": "y"})
     assert [c["item"] for c in challenges(t(engine))] == ["rv"]
-    assert [s["key"] for s in unrouted_stops(t(engine))] == ["rv"]
+    assert [s["key"] for s in wake_reasons(t(engine))] == ["rv"]
 
 
 def test_a_new_item_answers_only_challenges_of_its_own_container(engine):
@@ -104,10 +104,10 @@ def test_a_blocked_child_returns_to_its_parent_and_wakes_nobody(engine):
     engine.block_item("t1", "sub", "no network")
     assert [i.key for i in ready(t(engine))] == ["p"]
     assert yield_return(t(engine), "p") == {"sub": {"blocked": True, "reason": "no network"}}
-    assert why_idle(t(engine)).blocked == () and on_route_stop(t(engine)) is None
+    assert why_idle(t(engine)).blocked == () and reconcile_stops(t(engine)) is None
     report(engine, "p", IMPL)
     assert why_idle(t(engine)).kind == "drained"
-    assert not isinstance(on_idle(t(engine)), Wake)  # every route reached done
+    assert not isinstance(reconcile_idle(t(engine)), Wake)  # every route reached done
 
 
 # -- workers do not route ---------------------------------------------------------------------
@@ -131,8 +131,8 @@ def test_a_follow_up_on_a_stop_the_director_answered_is_not_new_again(engine):
         engine.finish_run("t1", run["id"], "ok")
 
     report(engine, "ex")
-    assert [s["key"] for s in unrouted_stops(t(engine))] == ["ex"]
+    assert [s["key"] for s in wake_reasons(t(engine))] == ["ex"]
     planner_turn()
     engine.reply_task("t1", "one question", author="human", item="ex")
     report(engine, "ex")
-    assert unrouted_stops(t(engine)) == [] and on_route_stop(t(engine)) is None
+    assert wake_reasons(t(engine)) == [] and reconcile_stops(t(engine)) is None

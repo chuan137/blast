@@ -6,7 +6,7 @@ from blast.core.items import Item, ItemRejected, item_work, items_of
 from blast.core.transfer import project
 from blast.harness.hooks import item_owed
 from policy_helpers import run_policy
-from test_role_fields import (FAIL, PASS, ROLES, Run, add, change, engine, impl, on_idle,
+from test_role_fields import (FAIL, PASS, ROLES, Run, add, change, engine, impl, reconcile_idle,
                               repo, review, t)
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
@@ -27,7 +27,7 @@ def test_one_card_retry_and_review(engine, repo, legacy_coding_fleet):
         reports.append(review(engine, "impl/review", repo, FAIL))
         card = work(engine, "impl")["transfer"]
         assert [r["id"] for r in card["open"]] == reports[::-1]
-    assert engine.wake_director("t1", "planner", on_idle(t(engine)).why)
+    assert engine.wake_director("t1", "planner", reconcile_idle(t(engine)).why)
     planner = next(k for k in project(t(engine)) if k.startswith("planner@"))
     assert project(t(engine))["impl"]["recipient"] == planner
     assert work(engine, planner)["transfer"]["open"][0]["id"] == reports[-1]

@@ -1885,7 +1885,7 @@ class BlackboardMixin:
         starts). Returns the event's id (None: nothing changed, or no event asked for).
 
         Starting a draft (docs/design/interactive-planner.md §3.1): ``run: running`` puts the task's
-        director on duty (``on_idle`` wakes it); a ``director: none`` task is run by a person. A draft
+        director on duty (``reconcile_idle`` wakes it); a ``director: none`` task is run by a person. A draft
         started without a spend cap gets ``new_task_max_cost``."""
         d_roles = self._director_roles()
         changes = check_changes(changes, director_roles=d_roles, fleet=self.fleet())

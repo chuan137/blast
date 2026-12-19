@@ -1,4 +1,4 @@
-"""The task-level idle step: one function, ``on_idle(task)``, decides how a task starts, continues and ends.
+"""The task-level idle step: one function, ``reconcile_idle(task)``, decides how a task starts, continues and ends.
 
 The scheduler calls it only when the task is idle (``blast.core.items.idle``): nothing running, ready or
 waiting for a person. It returns ``Wake`` (wake the task's next director turn), ``Close`` to resolve the
@@ -20,8 +20,8 @@ back. The rows, first match wins (``why_idle`` says which):
     drained             next flow step, or Close     Wait               Wake drained
     no items            first flow items             Wait               Wake start
 
-A task that is not idle has one more step, ``on_route_stop``: when a branch stops (a blocked step, a
-failed review, a dead end or a reactive ``next: null``; ``unrouted_stops``) while other items still run,
+A task that is not idle has one more step, ``reconcile_stops``: when a branch stops (a blocked step, a
+failed review, a dead end or a reactive ``next: null``; ``wake_reasons``) while other items still run,
 a directed task wakes its director at once (``why.kind == "route_stop"``) instead of waiting for the whole
 task to drain (docs/design/branch-routing-and-waterfall.md §3.3B).
 """
@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
 from ..core.common import TITLE_MAX_CHARS, summary_title
 from ..core.transfer import thread_root
-from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DONE, HUMAN_ROLE, OPEN, STAGED, Item, Why,
+from ..core.items import (BLOCKED_STATE, DEFAULT_LIMITS, DONE, DROPPED, HUMAN_ROLE, OPEN, STAGED, Item, Why,
                           consecutive_auto_wakes, dead_ends, routes_done, folded, idle, board, is_directed_task, observed_cursor,
                           halts, is_halted, items_of, flow_gates, flow_members, over_budget, route_targets, stored_state, unrouted, waited_on,
                           why_idle, unobserved_guides, is_container, is_director_item, DIRECTOR_ROLES, is_sub_item, report_origin)
@@ -139,7 +139,7 @@ def _review_scope(items: Mapping[str, Any], keys: Sequence[str], *, any_state: b
     return {"scope": roots[0]} if len(roots) == 1 else {"scopes": roots}
 
 
-def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
+def reconcile_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
             director_roles: Sequence[str],
             max_directors: int = DEFAULT_LIMITS.directors,
             flows: Optional[Mapping[str, Flow]] = None,
@@ -188,7 +188,7 @@ def on_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: str,
     guides = unobserved_guides(task, role, director_roles=director_roles)
     stops = []
     if not blocked and kind != "over_budget" and (why.blocked or kind == "stuck"):
-        stops = unrouted_stops(task, role, director_roles=director_roles, halt_rules=halt_rules)
+        stops = wake_reasons(task, role, director_roles=director_roles, halt_rules=halt_rules)
         if not why.blocked:  # an empty stuck board: only a plain stopped step routes; dead ends and failed reviews keep their wake
             stops = stops if not ends and not challenged and all(x["kind"] == "stopped" for x in stops) else []
         elif not stops and not guides:
@@ -277,7 +277,7 @@ def _holds(items: Mapping[str, Mapping[str, Any]], key: str) -> bool:
                for k, c in items.items())
 
 
-def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
+def wake_reasons(task: Mapping[str, Any], role: Optional[str] = None, *,
                    director_roles: Sequence[str],
                    halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> List[Dict[str, Any]]:
     """The route stops the director has not seen (docs/design/branch-routing-and-waterfall.md §3.3B):
@@ -349,7 +349,7 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
         children = [c for c in items.values() if c.get("parent") == k and stored_state(c) != STAGED]
         if not children:
             continue
-        if not all(stored_state(c) in (DONE, "dropped") for c in children):
+        if not all(stored_state(c) in (DONE, DROPPED) for c in children):
             continue
         if any(unrouted(c, waits) for c in children):
             continue
@@ -376,12 +376,12 @@ def unrouted_stops(task: Mapping[str, Any], role: Optional[str] = None, *,
     return sorted(out, key=lambda s: at.get(s["id"], -1))
 
 
-def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role: str,
+def reconcile_stops(task: Mapping[str, Any], running: Sequence[str] = (), *, role: str,
                   director_roles: Sequence[str],
                   max_directors: int = DEFAULT_LIMITS.directors,
                   halt_rules: Optional[Mapping[str, Sequence[str]]] = None) -> Optional[Wake]:
     """Wake the director for a branch that stopped while other work still runs (spec §3.3B), or None.
-    Only for a task that is not idle (``on_idle`` has the idle task), directed, not over budget, whose
+    Only for a task that is not idle (``reconcile_idle`` has the idle task), directed, not over budget, whose
     director is not running or open and was not woken ``max_directors`` times in a row. ``why.basis_id``
     is the latest unseen stop's record id, so a stop the director already saw never wakes it again."""
     if task.get("flow") or not is_directed_task(task) or idle(task, running, director_roles=director_roles, halt_rules=halt_rules) or over_budget(task):
@@ -391,7 +391,7 @@ def on_route_stop(task: Mapping[str, Any], running: Sequence[str] = (), *, role:
         return None
     if consecutive_auto_wakes(task.get("entries") or (), role) >= max_directors:
         return None
-    stops = unrouted_stops(task, role, director_roles=director_roles, halt_rules=halt_rules)
+    stops = wake_reasons(task, role, director_roles=director_roles, halt_rules=halt_rules)
     guides = unobserved_guides(task, role, director_roles=director_roles)
     if not stops and not guides:
         return None
@@ -465,5 +465,5 @@ def _flow_idle(task: Mapping[str, Any], why: Why, name: str, registry: Mapping[s
     return Close(RESOLVED, f"Flow {name} is done.")
 
 
-__all__ = ["Close", "Result", "Wait", "Wake", "challenges", "dead_ends", "director_role", "on_idle", "on_route_stop",
-           "routes_done", "unrouted_stops"]
+__all__ = ["Close", "Result", "Wait", "Wake", "challenges", "dead_ends", "director_role", "reconcile_idle", "reconcile_stops",
+           "routes_done", "wake_reasons"]

@@ -7,7 +7,7 @@ from blast.core.items import (
     Item, ItemRejected, RoleTraits, folded, is_guide_item, item_state, items_of, ready, why_idle, yield_return,
 )
 from blast.harness.handlers import Wait, Wake
-from coding_roles import on_idle, on_route_stop
+from coding_roles import reconcile_idle, reconcile_stops
 from blast.harness.hooks import item_owed
 from blast.harness.admit import DEFER, writer_gate
 from fakes import FakeEmbedder, bound_engine
@@ -37,7 +37,7 @@ def impl(key="impl", **kw):
 def planner_turn(engine, run=True):
     """Start a planner turn and return its run."""
     task = t(engine)
-    res = on_idle(task, why_idle(task))
+    res = reconcile_idle(task, why_idle(task))
     assert isinstance(res, Wake), res
     assert engine.wake_director("t1", res.role, res.why, summary=res.summary)
     return engine.start_run("t1", "planner", lambda *_: {"session_id": "p"}, timeout=60, item=turn_key(engine)) if run else None
@@ -82,7 +82,7 @@ def test_a_yield_to_the_planner_runs_nothing_and_wakes_the_planner_once(engine):
     before = len(wakes(engine))
     planner_turn(engine, run=False)
     assert len(wakes(engine)) == before + 1
-    res = on_idle(t(engine), why_idle(t(engine)))
+    res = reconcile_idle(t(engine), why_idle(t(engine)))
     assert isinstance(res, Wait)  # woken already: not woken again while it is open
     assert len(wakes(engine)) == before + 1
     wk = wakes(engine)[-1]
@@ -104,7 +104,7 @@ def test_the_planners_answer_ends_its_turn_and_resumes_the_implementer_in_its_se
     assert yield_return(task, "impl")["impl/design"]
     engine.finish_run("t1", run["id"], "ok")
     for _ in range(3):  # impl is ready: the task is not idle; nothing wakes the planner again
-        assert on_route_stop(t(engine)) is None
+        assert reconcile_stops(t(engine)) is None
     assert len(wakes(engine)) == 2
 
 
@@ -115,12 +115,12 @@ def test_a_planner_that_is_busy_is_not_woken_twice_and_wakes_once_after_its_run(
     n = len(wakes(engine))
     asking(engine)  # during the planner's run
     for _ in range(3):
-        assert isinstance(on_idle(t(engine), why_idle(t(engine))), Wait)
-        assert on_route_stop(t(engine)) is None
+        assert isinstance(reconcile_idle(t(engine), why_idle(t(engine))), Wait)
+        assert reconcile_stops(t(engine)) is None
     assert len(wakes(engine)) == n
     engine.report_item("t1", turn_key(engine), "waiting", roles=ROLES, agent_run={"run_id": run["id"], "item": turn_key(engine)})
     engine.finish_run("t1", run["id"], "ok")
-    res = on_idle(t(engine), why_idle(t(engine)))
+    res = reconcile_idle(t(engine), why_idle(t(engine)))
     assert isinstance(res, Wake) and res.why["kind"] == "guidance"
     run2 = planner_turn(engine)
     assert len(wakes(engine)) == n + 1
@@ -136,7 +136,7 @@ def test_a_request_made_before_the_planners_last_ok_run_started_is_not_woken_aga
     engine.report_item("t1", turn_key(engine), "hold", roles=ROLES)  # ends the turn without answering
     run = [r for r in t(engine)["entries"] if r.get("action") == "AGENT_STARTED" and r.get("item") == turn_key(engine)][-1]
     engine.finish_run("t1", run["id"], "ok")
-    assert isinstance(on_idle(t(engine), why_idle(t(engine))), Wait)
+    assert isinstance(reconcile_idle(t(engine), why_idle(t(engine))), Wait)
 
 
 def test_other_agents_cannot_answer_a_request_and_the_planner_only_its_own_tasks_requests(engine):
@@ -186,7 +186,7 @@ def test_the_answer_reaches_the_implementers_prompt(engine):
 
 
 def test_stop_and_report_goes_back_to_the_main_line_through_the_implementer(engine):
-    from coding_roles import unrouted_stops
+    from coding_roles import wake_reasons
     seeded(engine)
     engine.add_items("t1", [Item(key="slow", title="slow", role="explorer")], roles=ROLES)
     asking(engine)
@@ -199,7 +199,7 @@ def test_stop_and_report_goes_back_to_the_main_line_through_the_implementer(engi
     engine.block_item("t1", "impl", {"title": "design does not fit", "points": []}, author="claude-implementer",
                       agent_run={"run_id": irun["id"], "item": "impl"})
     engine.finish_run("t1", irun["id"], "ok", session_id="s-impl")
-    res = on_route_stop(t(engine), ["slow"])
+    res = reconcile_stops(t(engine), ["slow"])
     assert isinstance(res, Wake) and res.why["kind"] == "route_stop" and "impl" in [s["key"] for s in res.why["stops"]]
     engine.wake_director("t1", res.role, res.why, summary=res.summary)
     prun = engine.start_run("t1", "planner", lambda *_: {"session_id": "p"}, timeout=60, item=turn_key(engine))
@@ -208,7 +208,7 @@ def test_stop_and_report_goes_back_to_the_main_line_through_the_implementer(engi
     engine.finish_run("t1", prun["id"], "ok")
     task = t(engine)
     assert "impl-2" in [i.key for i in ready(task)]
-    assert item_state(task, "impl") == "dropped" and not unrouted_stops(task, "planner")  # no stale next, nothing left unrouted
+    assert item_state(task, "impl") == "dropped" and not wake_reasons(task, "planner")  # no stale next, nothing left unrouted
 
 
 def test_the_waiting_writer_keeps_the_tree(engine):
@@ -253,7 +253,7 @@ def test_replanning_drops_the_implementer_with_its_request_and_frees_the_tree(en
     assert item_state(task, "feat") != "done"  # the container is not closed over a dropped step
     assert item_state(task, "feat/impl-2") in ("ready", "waiting")
     engine.finish_run("t1", run["id"], "ok")
-    assert not isinstance(on_idle(t(engine), why_idle(t(engine))), Wake)
+    assert not isinstance(reconcile_idle(t(engine), why_idle(t(engine))), Wake)
 
 
 # -- ordinary planner steps are unchanged -----------------------------------------------------
@@ -276,7 +276,7 @@ def test_a_request_and_a_stopped_step_wake_the_planner_together(engine):
     engine.add_items("t1", [Item(key="ex", title="ex", role="explorer"), Item(key="slow", title="slow", role="explorer")], roles=ROLES)
     engine.report_item("t1", "ex", "done", roles=ROLES, form={"findings": "x"})  # a dead end while slow runs
     asking(engine)
-    res = on_route_stop(t(engine), ["slow"])
+    res = reconcile_stops(t(engine), ["slow"])
     assert isinstance(res, Wake) and res.why["kind"] == "route_stop"
     assert [g["key"] for g in res.why["guides"]] == ["impl/design"]
     engine.wake_director("t1", res.role, res.why, summary=res.summary)
@@ -299,7 +299,7 @@ def test_a_queued_instruction_shows_a_guide_that_arrived_before_start(engine):
     task = t(engine)
     [turn] = ready(task)
     assert turn.key == "planner@2"
-    assert on_route_stop(task) is None
+    assert reconcile_stops(task) is None
     work = item_work(turn, task)
     for resume in (False, True):
         prompt = director_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="planner",

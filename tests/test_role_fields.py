@@ -14,7 +14,7 @@ from blast.core.items import (
     why_idle,
 )
 from blast.harness.handlers import Wake
-from coding_roles import on_idle, on_route_stop
+from coding_roles import reconcile_idle, reconcile_stops
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
@@ -59,8 +59,8 @@ def fit(e, key):
 def wakes(e):
     """Whether the harness would wake the planner now, as the scheduler asks."""
     if idle(t(e)):
-        return isinstance(on_idle(t(e)), Wake)
-    return on_route_stop(t(e)) is not None
+        return isinstance(reconcile_idle(t(e)), Wake)
+    return reconcile_stops(t(e)) is not None
 
 
 def add(e, *items):
@@ -141,7 +141,7 @@ def test_max_rounds_blocks_the_item_and_wakes_the_planner(engine, repo):
         review(engine, "impl/review", repo, FAIL)
     assert item_state(t(engine), "impl") == "blocked"
     assert [b.key for b in why_idle(t(engine)).blocked] == ["impl"]
-    woke = on_idle(t(engine))
+    woke = reconcile_idle(t(engine))
     assert isinstance(woke, Wake) and woke.why["kind"] == "stuck"
 
 
@@ -182,7 +182,7 @@ def test_single_finish_even_after_early_redesign(legacy_engine, repo, redesign_f
         change(engine, "impl", repo, "2\n")
         review(engine, "impl/review", repo, FAIL)
     assert fit(engine, "impl")["review_state"] == "planner"
-    wake = on_idle(t(engine))
+    wake = reconcile_idle(t(engine))
     assert isinstance(wake, Wake) and wake.why["scope"] == "impl"
     assert engine.wake_director("t1", "planner", wake.why)
     assert not engine.wake_director("t1", "planner", wake.why)
@@ -318,7 +318,7 @@ def test_scoped_reviews_keep_parallel_siblings_independent(legacy_engine, repo):
     helper = items_of(t(engine)["entries"])["second/review"]
     assert [a["item"] for a in item_work(helper, t(engine))["after"]] == ["second"]
     review(engine, "first/review", repo, {"verdict": "redesign", "findings": "wrong layer"})
-    assert on_route_stop(t(engine)).why["scope"] == "feature"
+    assert reconcile_stops(t(engine)).why["scope"] == "feature"
     review(engine, "second/review", repo, FAIL)
     assert item_state(t(engine), "second") == "ready"
     assert fit(engine, "first")["review_state"] == "planner"
@@ -516,7 +516,7 @@ def test_on_halt_stop_blocks_the_item_unrun_and_wakes_the_planner_once(engine, r
     review(engine, "impl/pre", repo, CALLS)
     assert item_state(t(engine), "impl") == "blocked" and fit(engine, "impl")["turns"] == 0
     assert not fit(engine, "impl").get("handoff") and "impl" not in [i.key for i in ready_keys(engine)]
-    stop = on_route_stop(t(engine))
+    stop = reconcile_stops(t(engine))
     assert stop is not None and stop.why["kind"] == "route_stop"
     assert stop.why["stops"] == [{"key": "impl", "kind": "blocked"}]
     assert engine.wake_director("t1", "planner", stop.why) is not None
