@@ -26,10 +26,11 @@ from blast.agents import EXPLORER, REVIEWER, isolation
 from blast.agents import runner as agent_runner
 from blast.agents.auth_gateway import run_auth_gateway
 from blast.agents.isolation import SYSTEM_READS
+from blast.agents.prompting import ITEM_KIND
 from blast.agents.roles import hook_settings, role_env
 from blast.agents.runner import RoleSpec, RunAssignment
 from blast.agents.runs import last_session
-from blast.agents.runtimes import CodexRuntime
+from blast.agents.runtimes import ClaudeRuntime, CodexRuntime
 from blast.bus import LocalBus
 from blast.core.items import Item
 from blast.core.projects import add_root
@@ -79,7 +80,7 @@ class Review:
             return command or ["codex", "exec", "-s", "workspace-write"]
 
         spec = RoleSpec(self.role, author, build, env=role_env, model=model, timeout=60)
-        assignment = RunAssignment(TID, str(self.repo), {"kind": "assigned"}, item="work", model=model,
+        assignment = RunAssignment(TID, str(self.repo), {"kind": ITEM_KIND}, item="work", model=model,
                                    isolation=isolation)
         return agent_runner.run(self.home, TEST_PROJECT, assignment, spec)
 
@@ -427,7 +428,7 @@ def test_srt_codex_chooses_tools_and_reports(tmp_path, monkeypatch, provider, ca
         return CodexRuntime().build_command(ctx, prompt="Review.", system="You review.", model=MODEL)
 
     spec = RoleSpec(REVIEWER, "codex-reviewer", command, env=role_env, model=MODEL, timeout=90)
-    assignment = RunAssignment(TID, str(review.repo), {"kind": "assigned"}, item="work", model=MODEL)
+    assignment = RunAssignment(TID, str(review.repo), {"kind": ITEM_KIND}, item="work", model=MODEL)
     result = agent_runner.run(review.home, TEST_PROJECT, assignment, spec)
     assert result["ok"] and result["result"] == "done", result
     bodies = [body.decode() for _, _, body in provider.seen]
@@ -500,7 +501,7 @@ def test_regular_codex_without_a_shell_cannot_write(tmp_path, monkeypatch, provi
         return {**role_env(ctx), **turn, "FAKE_TOKEN": "host-token-1"}
 
     spec = RoleSpec(REVIEWER, "codex-reviewer", command, env=env, model=model, timeout=90)
-    assignment = RunAssignment(TID, str(review.repo), {"kind": "assigned"}, item="work", model=model)
+    assignment = RunAssignment(TID, str(review.repo), {"kind": ITEM_KIND}, item="work", model=model)
     result = agent_runner.run(review.home, TEST_PROJECT, assignment, spec)
     assert result["ok"] and result["result"] == "done", result
     offered, out = code_mode(provider)
@@ -1005,6 +1006,23 @@ def test_claude_srt_refuses_to_launch_with_less(tmp_path, monkeypatch, case, mes
     result = review.run(model, lambda ctx: role_spec(EXPLORER).command(ctx), author="claude-explorer")
     assert result["subtype"] == "spawn_failed" and re.search(message, result["result"]), result["result"]
     assert review.started["pid"] is None
+
+
+@pytest.mark.parametrize("tool", ["Agent", "Task"])
+def test_claude_srt_refuses_a_subagent_tool(tool):
+    """SRT under Claude runs no sub-agent (t194 scope: read-only Explorer only). A Claude run whose lists
+    offer the parent's spawn tool (``Agent`` or ``Task``) under SRT is refused before any spawn."""
+    from dataclasses import replace
+
+    from blast.core.fleet import builtin_coding_fleet
+    from policy_helpers import run_policy
+
+    role = builtin_coding_fleet().roles[EXPLORER]
+    policy = run_policy(role, runtime="claude", isolated=True)
+    offered = replace(policy, claude_tools=(*(policy.claude_tools or ()), tool),
+                      claude_allowed=(*(policy.claude_allowed or ()), tool))
+    with pytest.raises(ValueError, match=r"(?i)sub-?agent"):
+        ClaudeRuntime.view(role, offered, False)
 
 
 def test_claude_srt_policy_still_needs_scoped_tools():
