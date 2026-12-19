@@ -37,7 +37,7 @@ The ITEM carries the author, Markdown `input_prompt`, typed refs and `why.kind =
 
 A new turn may resume the latest compatible successful session of the same top-level role in this task. A fresh instruction starts a new session and prevents later turns from falling back across that boundary. Each start records actual session reuse and input sources. A user message resets the consecutive autonomous wake count (default limit 10).
 
-A message turn may answer with a summary, dispatch work, ask a person or request closure. The planner can yield to a human card. An autonomous RESOLVED report requires confirmation belonging to that turn. A pending close request shows as closing until it settles, is dropped or the task closes. The result belongs to the report that closed the task.
+When a turn dispatches a flow with children, that ITEM *is* the branch's container root (`role: None` semantics): children's `parent` points to it, and on reopen the continuation steps attach back to the same ITEM. A message turn may answer with a summary, dispatch work, ask a person or request closure. The planner can yield to a human card. An autonomous RESOLVED report requires confirmation belonging to that turn. A pending close request shows as closing until it settles, is dropped or the task closes. The result belongs to the report that closed the task.
 
 ### 3.3 Scheduler and Planner Coordination
 
@@ -62,15 +62,15 @@ Ordinary director closure is refused under the write lock while accepted instruc
 
 `on_idle` runs only when the whole task is idle, so a slow item or an open approval card on one thread must not stall routing on another. While the task is **not** idle, the scheduler also calls `on_route_stop(state)`:
 
-- An **unseen route stop** is a worker item whose `parent` is `None` or an `open` `role: None` thread root, whose latest terminal `REPORT` / `BLOCKED` lands after the start of the director's latest successful non-comment run, and which is `blocked`, a failed review (`challenges`), a dead end (prefilled `next` resolved empty), or `done` with empty `next_chosen` and no item waiting on it (`after`).
+- An **unseen route stop** is a worker item whose `parent` is `None` or an `open` dispatching trigger container (a director turn root), whose latest terminal `REPORT` / `BLOCKED` lands after the start of the director's latest successful non-comment run, and which is `blocked`, a failed review (`challenges`), a dead end (prefilled `next` resolved empty), or `done` with empty `next_chosen` and no item waiting on it (`after`).
 - When the task `is_directed_task`, the director is not active, `not over_budget`, and `consecutive_auto_wakes < max_directors`, it returns `Wake(role, why.kind="route_stop", basis_id=<latest stop record>)`. Stops the director has already seen never re-wake it.
 
 #### Thread roots (`role: None`): close and reopen (`items.ready_containers`, `validate_add`)
 
 **[DONE]**
 
-- A thread root closes **only when** every non-staged child is `done` / `dropped`, at least one `done` child chose `"done"` in `next_chosen`, and no child is `blocked` or an unrouted stop. A reactive `next: null` step or a failed review keeps it `open`, so the planner appends the next steps into the same Subthread.
-- Children of a thread root may always declare `next: "done"` (they end their thread). Adding a non-staged child under a `done` thread root **reopens** it to `open` until the new chain reaches `done` again.
+- A dispatching trigger item (the branch container root) closes **only when** every non-staged child is `done` / `dropped`, at least one `done` child chose `"done"` in `next_chosen`, and no child is `blocked` or an unrouted stop. A reactive `next: null` step or a failed review keeps it `open`, so the planner appends the next steps into the same Subthread.
+- Children of a trigger container may always declare `next: "done"` (they end their thread). Adding a non-staged child under a `done` trigger container **reopens** it to `open` until the new chain reaches `done` again.
 - On close, the root's `REPORT` rolls up the terminal child's takeaway `summary`, the summed child diff stats, and the terminal `verdict`.
 
 ### 3.4 Incremental Planning Policy (`prompts/planner/ROLE.md`, `/blast` `SKILL.md`)
@@ -81,7 +81,7 @@ Both the headless Planner and interactive agents using `/blast` follow one rule:
 
 - **File only the step(s) whose inputs are already known.** For a feature or investigation, file the first unblocked step (typically one `explorer` or spike) and omit `next`. Do not pre-file speculative downstream chains (`explorer → human → implementer → reviewer`) whose goals depend on the first step's result.
 - **One phase at a time.** When a goal spans several phases (a multi-phase plan doc, or "Phase 1 → 4"), the Planner files and drives only the current phase (its implement → review steps), reports back, and plans the next phase only after the current one has passed; it never pre-files every phase up front. This is the planner's default policy in `prompts/planner/ROLE.md`: a task prompt does not need to ask for it.
-- **Flat for one goal, threads for several.** A single-goal task stays flat (`parent: null` steps, zero thread roots). For ≥ 2 independent multi-step directions, the Planner adds one `role: null, next: "done"` thread root per direction, files its steps with `parent: "<thread_key>"`, and gives each thread its own scoped `reviewer` (`next: {"pass": "done", "fail": null}`); a cross-thread `reviewer` (`after` both roots) is added only when threads share interfaces/files.
+- **Flat for one goal, threads for several.** A single-goal task stays flat (`parent: null` steps, zero thread roots). For ≥ 2 independent multi-step directions, the Planner's dispatching trigger item serves as the container root of each direction, and each direction's steps are filed with `parent: "<trigger item key>"`; each thread gets its own scoped `reviewer` (`next: {"pass": "done", "fail": null}`); a cross-thread `reviewer` (`after` both direction containers) is added only when threads share interfaces/files.
 - **Reactive `next: null`, not `yield`.** For unknown paths or rework the Planner files only the known step (always omitting `next` on `explorer` steps) and ends its turn; it never `yield`s thread steps. When the step stops, `on_route_stop` wakes it and it appends follow-ups with the same `parent`. Workers `yield` only for in-step needs of their own role; `explorer` / `reviewer` never `yield` `implementer` items (`prompts/WORKER.md`).
 
   > 补充：yield 目标受角色的 `yields_to` 白名单限制（chair → discussant、implementer → explorer、`bb ask` → human；未写时默认 `(自己, human)`），review 由 implementer 的 `review` role 字段自动驱动，见 [form-role-fields.md](form-role-fields.md)。
