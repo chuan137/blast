@@ -49,10 +49,11 @@ inspecting command text. Tool visibility alone provides no OS isolation.
 
 Isolation is its own field (`isolation: none | srt` on the item, role or
 project). It is never inferred from a model name. The Codex adapter supports
-SRT, now for read-only and writable roles. Claude's Messages endpoint is
-unsupported by the Responses gateway (P4 result). Keep isolated Claude
-unavailable until a real sandboxed client can read a fresh ref and report
-through the gateway.
+SRT, for read-only and writable roles. The Claude adapter supports SRT for
+read-only Explorers only: the gateway speaks the Anthropic Messages wire
+(`/v1/messages`) and injects the long-lived `claude setup-token` OAuth token
+(`CLAUDE_CODE_OAUTH_TOKEN`). Writable roles and subagents under Claude SRT
+are not qualified and are rejected before spawn.
 An ordinary Claude session provides no such isolation guarantee.
 
 ### Retained safety patches
@@ -243,8 +244,9 @@ and the instructions the model sees.
   Hooks can explain or stop individual tool requests. A missed hook must
   leave filesystem, credential and network isolation intact.
 - Check command construction for Claude, Codex and Copilot separately from
-  OS enforcement. Only the Codex adapter (`supports_srt`) currently qualifies
-  for the isolated launch below, read-only and writable. Reject unsupported isolated runs before spawn.
+  OS enforcement. Codex (read-only and writable) and Claude (read-only
+  Explorer, explicit full model ID, macOS) qualify via `supports_srt`
+  for the isolated launch below. Reject unsupported isolated runs before spawn.
   Evidence for a new adapter must include a real sandbox run with synthetic
   credentials, a denied write, a refused network connection and a successful
   authorized report. Never infer isolation from a prompt or a CLI flag.
@@ -351,8 +353,9 @@ through MCP. Each candidate gets a clean environment and runs `--version`.
 
 The two Copilot failures are reported as expected failures only for the
 known diagnostics. Candidate startup alone cannot enable isolated routing.
-Claude and Copilot remain rejected for isolated runs: their adapters set
-`supports_srt = False`.
+Claude is qualified for isolated read-only Explorer runs (`supports_srt = True`);
+writable roles and subagents under Claude SRT stay unqualified. Copilot remains
+rejected for isolated runs: its adapter sets `supports_srt = False`.
 
 ## Delivery gates
 

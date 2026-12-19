@@ -72,7 +72,8 @@ def test_native_tool_surface(tmp_path, runtime, role):
     assert ("You have no shell" in " ".join(cmd)) == (not shell)
 
 
-@pytest.mark.parametrize("runtime", ["claude", "copilot"])
+# Claude qualifies for read-only Explorer SRT (t194 P2); Copilot does not.
+@pytest.mark.parametrize("runtime", ["copilot"])
 def test_unsupported_isolation_fails_closed(runtime):
     with pytest.raises(ValueError, match="SRT isolation"):
         run_policy(FLEET["explorer"], runtime=runtime, isolated=True)
