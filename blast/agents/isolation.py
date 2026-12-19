@@ -312,7 +312,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     name = runtime.model_arg(model)
     if not name:
         raise ValueError(f"isolated {label} run requires an explicit model "
-                         f"({runtime.name}:<model> with isolation: srt)")
+                         f"({getattr(runtime, 'model_hint', None) or runtime.name + ':<model> with isolation: srt'})")
     library = Path(executable).resolve().with_name("index.js")  # beside the CLI in SRT's package
     node = shutil.which("node")
     if not node or not library.is_file():
@@ -389,6 +389,8 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
         "TERM": "dumb", "TMPDIR": str(scratch), "TMP": str(scratch), "TEMP": str(scratch),
         "CLAUDE_CODE_TMPDIR": str(scratch),  # SRT replaces TMPDIR with this one
         "TMPPREFIX": str(scratch / "zsh"), **runtime.isolated_env(ctx),
+        **(runtime.client_env(f"http://{VIRTUAL_HOST}{wire.base_url_suffix}", res.auth_token)
+           if hasattr(runtime, "client_env") else {}),
         "PYTHONPATH": str(root / "pylib"), "PYTHONDONTWRITEBYTECODE": "1",
         "BLAST_PYLIB": str(root / "pylib"),  # for the reviewer MCP, whose -I ignores PYTHONPATH
         "BLAST_SCRATCH": str(scratch), "BLAST_HOME": str(home), "BLAST_PROJECT": ctx.project,

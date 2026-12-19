@@ -29,6 +29,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import datetime
@@ -43,7 +44,7 @@ from ..policy import (GIT_BOARD_OPS, MEMORY_READ, PermissionSnapshot, load_profi
                       split_claude_rules)
 from ..policy.lists import _ANY_SKILL
 from .skills import role_plugin, skill_settings
-from .wire import CODEX_WIRE, codex_credentials
+from .wire import ANTHROPIC_WIRE, CODEX_WIRE, claude_credentials, codex_credentials
 
 if TYPE_CHECKING:  # runner imports this module
     from .runner import RunContext
@@ -148,6 +149,10 @@ def codex_launch(policy: "PermissionSnapshot") -> Dict[str, Any]:
 def claude_view(role: Any, policy: "PermissionSnapshot", plugin: bool) -> "PermissionSnapshot":
     """The snapshot a Claude run records: ``policy`` with the final Claude lists (and ``Skill`` for a run
     with skills of its own)."""
+    if policy.isolation == "srt" and ("explorer" not in (role_profile_name(role), getattr(role, "name", None)) or policy.workspace_write
+                                      or policy.tool_surface != "mcp"):
+        raise ValueError("SRT isolation is unavailable for claude except for a read-only explorer "
+                         "(writing roles and sub-agents are not qualified)")
     tools, allowed = claude_skill_lists(*claude_tool_lists(policy), plugin)
     return replace(policy, claude_tools=tuple(tools), claude_allowed=tuple(allowed))
 
@@ -260,9 +265,73 @@ class ClaudeRuntime:
     transcript_progress = True
     recovers_usage = True     # by the capture proxy
     estimates_cost = False    # its result carries a dollar figure
-    supports_srt = False
+    supports_srt = True       # a read-only explorer only: the policy engine refuses the rest under SRT
     reads_claude_lists = True  # ``tools``/``allowed`` of a role are its Claude lists
     view = staticmethod(lambda role, policy, plugin: claude_view(role, policy, plugin))
+
+    # -- what an isolated run (agents/isolation.py) needs of a runtime ---------------------------
+    label = "Claude"
+    wire = ANTHROPIC_WIRE
+    model_hint = "a full model id such as claude-opus-5-5, with isolation: srt"
+    # The login is a ``claude setup-token`` token: CLAUDE_CODE_OAUTH_TOKEN in the project env or the
+    # host env, else this 0600 file in the blast home. Never the Keychain, never an API key.
+    TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+    TOKEN_FILE = "claude-oauth-token"
+
+    @staticmethod
+    def model_arg(model: Optional[str]) -> Optional[str]:
+        """The explicit full model id (``claude-opus-5-5``), or None for an alias such as ``opus``: the
+        gateway allows the id the client sends, and an alias is resolved by the client."""
+        return model if model and re.fullmatch(r"claude-[a-z0-9][a-z0-9._-]*", model) else None
+
+    @classmethod
+    def locate(cls) -> Optional[Path]:
+        """The real executable: ``claude`` is a symbolic link to a versioned file, resolved now."""
+        found = shutil.which(cls.default_bin)
+        return Path(found).resolve() if found else None
+
+    @classmethod
+    def login_paths(cls, ctx: "RunContext") -> List[Path]:
+        return [Path(ctx.home).resolve() / cls.TOKEN_FILE]
+
+    @classmethod
+    def credential_loader(cls, ctx: "RunContext") -> Callable[[], Any]:
+        from ..core.projects import project_env
+        env = {k: v for k, v in {**os.environ, **project_env(Path(ctx.home).resolve(), ctx.project)}.items()
+               if k == cls.TOKEN_ENV and v}
+        return claude_credentials(cls.login_paths(ctx)[0], env=env)
+
+    @staticmethod
+    def runtime_reads(binary: Path) -> List[Path]:
+        return [binary]  # the one native file, not its directory
+
+    @staticmethod
+    def helpers(binary: Path) -> Tuple[Path, ...]:
+        return ()
+
+    @classmethod
+    def prepare_home(cls, ctx: "RunContext") -> Path:
+        home = Path(ctx.scratch) / "home"
+        home.mkdir(parents=True, exist_ok=True)
+        return home
+
+    @classmethod
+    def isolated_env(cls, ctx: "RunContext") -> Dict[str, str]:
+        return {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1",
+                "DISABLE_AUTOUPDATER": "1"}
+
+    @staticmethod
+    def client_env(base_url: str, token: str) -> Dict[str, str]:
+        """The client's gateway settings: the run bearer only, never the OAuth token."""
+        return {"ANTHROPIC_BASE_URL": base_url, "ANTHROPIC_AUTH_TOKEN": token}
+
+    @staticmethod
+    def wrap_command(cmd: List[str], binary: str, base_url: str, token_env: str) -> List[str]:
+        """``cmd`` with the resolved executable. Permissions stay as built (``dontAsk``): Claude has no
+        inner sandbox to turn off."""
+        if not cmd or not Path(cmd[0]).name.startswith("claude"):
+            raise ValueError("unexpected Claude command")
+        return [binary, *cmd[1:]]
 
     @staticmethod
     def author(author: str) -> str:
@@ -270,6 +339,9 @@ class ClaudeRuntime:
 
     @staticmethod
     def spawn_cwd(ctx: "RunContext") -> str:
+        """The checkout; under SRT the scratch (the checkout is unreadable there, read via MCP)."""
+        if ctx.policy is not None and ctx.policy.isolation == "srt" and getattr(ctx, "scratch", None):
+            return str(ctx.scratch)
         return ctx.cwd
 
     @staticmethod
@@ -296,7 +368,10 @@ class ClaudeRuntime:
     def build_command(self, ctx: "RunContext", *, prompt: str, system: str, tools: str, allowed: List[str],
                       hook: Dict[str, Any], model: Optional[str], bin: Optional[str] = None,
                       max_budget_usd: Optional[float] = None) -> List[str]:
-        plugin = role_plugin(ctx.home, ctx.project, ctx.task, ctx.role, ctx.skill_dirs)
+        srt = ctx.policy is not None and ctx.policy.isolation == "srt"
+        # Under SRT: no plugin dir (unreadable) and no Stop hook or skill settings (a hook runs through
+        # a shell the sandbox does not allow, so it would silently never fire; measured, probe-1 §2).
+        plugin = None if srt else role_plugin(ctx.home, ctx.project, ctx.task, ctx.role, ctx.skill_dirs)
         scoped: List[str] = []
         if ctx.policy is not None:
             _, _, grant, note = claude_launch(ctx.policy)
@@ -311,7 +386,7 @@ class ClaudeRuntime:
             "--output-format", "json",
             *ISOLATION,
             *(["--plugin-dir", str(plugin)] if plugin is not None else []),
-            *self.hook_args({**hook, **skill_settings(ctx.cwd)}),
+            *([] if srt else self.hook_args({**hook, **skill_settings(ctx.cwd)})),
             *scoped,
             "--tools", tools,
             *(["--allowed-tools", *allowed] if allowed else []),  # a bare flag would take the next one

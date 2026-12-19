@@ -359,7 +359,9 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         host = spec.env(ctx)
         chosen = collect.mode(host)
         built = spec.command(ctx) if cmd is None else cmd
-        streaming = rt.streaming(built) if chosen == collect.NATIVE else None
+        # An isolated run bypasses the capture proxy, so it is always collected natively: the events
+        # of its stdout are its only usage record.
+        streaming = rt.streaming(built) if chosen == collect.NATIVE or isolated else None
         if isolated:
             command, env = isolation.wrap(ctx, isolated, built if streaming is None else streaming)
         else:
@@ -543,6 +545,7 @@ def _run(
         model = assignment.model or spec.model
         if model:  # Keep the effective model even when isolation setup fails before spawn.
             fields["model"] = model
+        isolate = False
         try:
             on_board = items_of(t.get("entries") or []).get(assignment.item) if assignment.item else None
             # A stored old ``codex-srt`` model still counts as a recorded srt (fail closed); no new one is accepted.
@@ -551,14 +554,14 @@ def _run(
                     assignment.item and _was_isolated(t.get("entries") or [], assignment.item)),
                 item=on_board.isolation if on_board else None, role=role_def.isolation,
                 assignment=assignment.isolation) == "srt"
-            if isolate and rt.name != "codex":
-                raise ValueError(f"isolation srt needs a Codex model, not {model!r}")
+            if isolate and not getattr(rt, "supports_srt", False):
+                raise ValueError(f"isolation srt is unavailable for {rt.name} ({model!r})")
             decided = resolve(role_def, role_profile_name(role_def), "comment" if is_comment(work) else "normal",
                               "srt" if isolate else "none")
             policy = ctx.policy = rt.view(role_def, decided,
                                           bool(role_skills(home, project, spec.name, spec.skill_dirs)))
         except ValueError as exc:  # no policy, so nothing to launch or record
-            box.update(ctx=ctx, spawn_error=SpawnFailed(str(exc)))
+            box.update(ctx=ctx, spawn_error=SpawnFailed(f"{exc} (model {model!r})" if model and isolate else str(exc)))
             return fields
         fields["sandbox_policy"] = policy.snapshot()
         isolated = None

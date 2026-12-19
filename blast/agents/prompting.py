@@ -121,7 +121,7 @@ def worker_system(ctx: RunContext, role: str, role_instructions: Optional[str] =
 
 def is_item_run(ctx: RunContext) -> bool:
     """A run of a work item, as opposed to a turn of the turn loop on a task driven by hand."""
-    return (ctx.work or {}).get("kind") == ITEM_KIND
+    return (ctx.work or {}).get("kind") == ITEM_KIND or bool(ctx.item and turn_of(ctx.work) is None)
 
 
 def is_comment_turn(ctx: RunContext) -> bool:

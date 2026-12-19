@@ -25,6 +25,7 @@ from test_runs import _isolated_run, _past_session, engine, project_root  # noqa
 from blast.agents import EXPLORER, REVIEWER, isolation
 from blast.agents import runner as agent_runner
 from blast.agents.auth_gateway import run_auth_gateway
+from blast.agents.isolation import SYSTEM_READS
 from blast.agents.roles import hook_settings, role_env
 from blast.agents.runner import RoleSpec, RunAssignment
 from blast.agents.runs import last_session
@@ -939,9 +940,24 @@ def test_claude_explorer_launch_is_read_only_under_srt(tmp_path, monkeypatch):
     pylib = str(scratch.parent / "pylib")
 
     files = config["filesystem"]
-    assert set(files["allowRead"]) == {*SYSTEM_READS, str(claude), str(scratch), pylib}
-    assert str(review.repo) not in files["allowRead"] and str(Path.home()) not in files["allowRead"]
+    allowed = set(files["allowRead"])
+    # The explorer reads the repository through its scoped MCP server, so the repository and the
+    # Python runtime (probe and MCP) stay readable; the claude binary is granted as one file.
+    required = {*SYSTEM_READS, str(claude), str(scratch), pylib, str(review.repo)}
+    assert required <= allowed, sorted(required - allowed)
+    python = {str(Path(p).resolve()) for p in (sys.prefix, sys.base_prefix)}
+    python.add(str(Path(isolation.__file__).resolve().parents[1]))
+    python |= {str(Path(p).resolve()) for p in sys.path if Path(p).name in ("site-packages", "dist-packages")}
+    extra = allowed - required - set(SYSTEM_READS) - python
+    assert not extra, f"reads beyond the Python runtime: {sorted(extra)}"
+    protected = [review.home, Path.home(), Path.home() / ".claude", Path.home() / "Library" / "Keychains",
+                 Path("/Library/Keychains"), claude.parent]
+    for grant in allowed:
+        for guarded in protected:
+            assert not guarded.is_relative_to(Path(grant)), f"{grant} covers {guarded}"
+    assert str(claude.parent) not in allowed
     assert files["allowWrite"] == [str(scratch)] and str(review.repo) in files["denyWrite"]
+    assert str(review.home) in files["denyWrite"]
     assert config["network"]["allowedDomains"] == ["blast-auth.test"]
 
     assert env["ANTHROPIC_BASE_URL"] == "http://blast-auth.test"
@@ -959,7 +975,8 @@ def test_claude_explorer_launch_is_read_only_under_srt(tmp_path, monkeypatch):
     assert cmd[cmd.index("--model") + 1] == CLAUDE_MODEL
     assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
     assert "--dangerously-skip-permissions" not in cmd and "--plugin-dir" not in cmd
-    assert "Stop" not in " ".join(cmd)
+    if "--settings" in cmd:  # no Stop hook: the settings carry no hooks at all
+        assert "Stop" not in json.loads(cmd[cmd.index("--settings") + 1]).get("hooks", {})
     assert "exec" not in cmd and "-s" not in cmd
 
     policy = review.started["sandbox_policy"]

@@ -51,9 +51,10 @@ from .traits import AVAILABLE_ROLES_ENV
 
 def _claude_policy(role_def, mode: str, plugin: bool) -> PermissionSnapshot:
     """A Claude run's permissions: ``resolve`` and the Claude adapter's view of it."""
-    if role_def.isolation == "srt":
+    if role_def.isolation == "srt" and not CLAUDE.supports_srt:
         raise ValueError("SRT isolation is unavailable for claude")
-    return CLAUDE.view(role_def, resolve(role_def, role_profile_name(role_def), mode, "none"), plugin)
+    isolation = "srt" if role_def.isolation == "srt" else "none"
+    return CLAUDE.view(role_def, resolve(role_def, role_profile_name(role_def), mode, isolation), plugin)
 
 
 def _claude_tools(policy: PermissionSnapshot) -> Tuple[str, List[str]]:
