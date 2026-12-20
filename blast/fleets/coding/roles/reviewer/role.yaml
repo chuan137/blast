@@ -18,9 +18,6 @@ max_running: 1
 max_per_cwd: 1
 warm_start: true
 author: claude-reviewer
-yields_to:
-- planner
-- human
 form:
   schema_version: 2
   version: 1

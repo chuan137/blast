@@ -17,7 +17,7 @@ max_per_cwd: 4
 warm_start: true
 author: claude-chair
 yields_to:
-- planner
+- discussant
 - human
 form:
   schema_version: 2

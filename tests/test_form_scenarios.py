@@ -111,38 +111,21 @@ def test_scenario_1_a_review_yields_a_recheck_and_passes_on_resume_which_activat
         if k == "implement":
             bb(home, "report", "--summary", "Built it.", "--field", "tests=pytest: 1 passed", item=k)
         elif k == "review" and a.work.get("yielded") is None:
-            # reviewer yields to human (a valid target per yields_to rule; not another worker)
-            bb(home, "yield", "--items", json.dumps([{"key": "recheck", "title": "Check the race",
-                                                     "role": "human"}]), item=k)
+            bb(home, "yield", "--items", json.dumps([{"key": "recheck", "title": "Check the race", "role": REVIEWER,
+                                                     "template": "reviewer"}]), item=k)
         elif k == "review":
             seen.append(dict(a.work["yielded"]))
             bb(home, "report", "--summary", "Fixed and rechecked.", "--field", "verdict=pass", item=k)
+        elif k == "recheck":
+            bb(home, "report", "--summary", "Cache is locked.", "--field", "verdict=pass", item=k)
         elif k == "merge":
             bb(home, "report", "--summary", "Merged.", "--field", "findings=merged cleanly", item=k)
 
-    runner = FakeRunner(before_run=lambda h, p, a, s: script(a, s))
-    runner.release.set()
-    d = Scheduler(home, runner=runner, alive=lambda pid: True)
-    for s in _specs(IMPLEMENTER, REVIEWER, EXPLORER):
-        d.subscribe(s)
-    try:
-        # run until "recheck" (a human question) appears and "review" is waiting
-        assert _wait(lambda: (d.scan() or True) and
-                     folded(eng.get_blackboard_state("t1")).get("recheck", {}).get("role") == "human" and
-                     item_state(eng.get_blackboard_state("t1"), "review") == "waiting")
-        # a person answers the human question card
-        bb(home, "report", "--item", "recheck", "--summary", "Cache is locked.")
-        # wait for the scenario to complete
-        assert _wait(lambda: (d.scan() or True) and
-                     item_state(eng.get_blackboard_state("t1"), "merge") == "done", timeout=8.0)
-        for _ in range(3):
-            d.scan()
-    finally:
-        d.stop()
-
+    run(home, eng, script, _specs(IMPLEMENTER, REVIEWER, EXPLORER),
+        lambda: item_state(eng.get_blackboard_state("t1"), "merge") == "done")
     assert list(seen[0]) == ["recheck"]
     got = seen[0]["recheck"]
-    assert (dict(got["summary"])["title"], list(got["refs"]), dict(got["form"])) == ("Cache is locked.", [], {})
+    assert (dict(got["summary"])["title"], list(got["refs"]), dict(got["form"])) == ("Cache is locked.", [], {"lang": "en", "output_lang": "en", "verdict": "pass"})
     t = eng.get_blackboard_state("t1")
     assert [folded(t)["review"][f] for f in ("attempts", "yields")] == [1, 1]  # the resume cost no attempt
     assert folded(t)["review"]["form_values"]["verdict"] == "pass"
@@ -213,9 +196,7 @@ def test_scenario_3_a_stuck_item_asks_a_person_and_resumes_in_its_session_with_t
     assert w["attempts"] == 1 and w["yields"] == 1 and not _actions(eng, "t1", "BLOCKED")
 
 
-def test_scenario_4_a_chair_asks_humans_and_reports_the_decision(home, eng):
-    # Formerly: chair yields discussant children. Now chair.yields_to = (planner, human) per the
-    # worker-must-not-yield-worker rule; chair uses human question cards to gather input instead.
+def test_scenario_4_a_chair_runs_a_round_of_discussants_and_reports_the_decision(home, eng):
     eng.add_items("t1", [Item("meet", "Pick a storage layer", CHAIR, next="done", template="chair")],
                   roles=ROLES, author="human")
     seen = []
@@ -223,39 +204,20 @@ def test_scenario_4_a_chair_asks_humans_and_reports_the_decision(home, eng):
     def script(a, s):
         k = a.item
         if k == "meet" and a.work.get("yielded") is None:
-            # chair yields human question cards (the only valid worker target besides planner)
-            kids = [{"key": f"meet-{n}", "title": f"Vote for {n}?", "role": "human"}
+            kids = [{"key": f"meet-{n}", "title": f"Argue for {n}", "role": DISCUSSANT, "template": "discussant"}
                     for n in ("sqlite", "files")]
             bb(home, "yield", "--items", json.dumps(kids), "--summary", "round 1", item=k)
         elif k == "meet":
             seen.append(a.work["yielded"])
             bb(home, "report", "--summary", "Files win.", "--field", "decision=files", "--field",
                "rationale=simple", "--field", "dissent=sqlite for scale", item=k)
+        else:
+            bb(home, "report", "--summary", f"{k} argued.", "--field", f"stance={k}", "--field", "changed_mind=no", item=k)
 
-    runner = FakeRunner(before_run=lambda h, p, a, s: script(a, s))
-    runner.release.set()
-    d = Scheduler(home, runner=runner, alive=lambda pid: True)
-    for s in _specs(CHAIR):
-        d.subscribe(s)
-    try:
-        # run until both human question cards are created and "meet" is waiting
-        assert _wait(lambda: (d.scan() or True) and
-                     all(folded(eng.get_blackboard_state("t1")).get(f"meet-{n}", {}).get("role") == "human"
-                         for n in ("sqlite", "files")) and
-                     item_state(eng.get_blackboard_state("t1"), "meet") == "waiting", timeout=8.0)
-        # persons answer both question cards
-        bb(home, "report", "--item", "meet-sqlite", "--summary", "sqlite is simpler")
-        bb(home, "report", "--item", "meet-files", "--summary", "files are faster")
-        # wait for the scenario to complete
-        assert _wait(lambda: (d.scan() or True) and
-                     item_state(eng.get_blackboard_state("t1"), "meet") == "done", timeout=8.0)
-        for _ in range(3):
-            d.scan()
-    finally:
-        d.stop()
-
+    run(home, eng, script, _specs(CHAIR, DISCUSSANT), lambda: item_state(eng.get_blackboard_state("t1"), "meet") == "done",
+        timeout=10)
     assert sorted(seen[0]) == ["meet-files", "meet-sqlite"]
-    assert seen[0]["meet-files"]["summary"]["title"] == "files are faster"
-    assert seen[0]["meet-files"]["form"] == {}
+    assert seen[0]["meet-files"]["summary"]["title"] == "meet-files argued."
+    assert seen[0]["meet-files"]["form"] == {"lang": "en", "output_lang": "en", "stance": "meet-files", "changed_mind": "no"}
     f = folded(eng.get_blackboard_state("t1"))["meet"]
     assert f["form_values"]["decision"] == "files" and f["attempts"] == 1

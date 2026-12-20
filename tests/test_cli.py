@@ -1913,11 +1913,9 @@ def test_new_implementers_reject_the_legacy_tdd_field(run, engine, value):
 
 def test_yield_hands_children_to_the_harness_and_ask_is_a_human_child(run, engine):
     _form_task(engine, Item("w", "Work", "explorer", next="done"))
-    # explorer yields planner as a guide request (the only valid non-human target after the
-    # worker-must-not-yield-worker rule); guide items start in "waiting" state
-    code, out, err = run("bb", "yield", "--items", json.dumps([{"key": "c", "title": "Try B", "role": "planner"}]), item="w")
+    code, out, err = run("bb", "yield", "--items", json.dumps([{"key": "c", "title": "Try B", "role": "explorer"}]), item="w")
     assert code == 0, err
-    assert "yielded: c" in out and _state(engine, "c") == "waiting" and _state(engine, "w") == "waiting"
+    assert "yielded: c" in out and _state(engine, "c") == "ready" and _state(engine, "w") == "waiting"
     code, out, err = run("bb", "ask", "Which port?", item="w")
     assert code == 0, err
     [q] = [k for k, v in items_of(_entries(engine)).items() if v.role == "human"]

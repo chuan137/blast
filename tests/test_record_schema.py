@@ -200,10 +200,10 @@ def test_items_json_refuses_a_payload_and_takes_the_declaration(run, engine):
     assert run("bb", "declare", "T")[0] == 0
     assert run("bb", "add", "t1", "Parent", "--role", "explorer", "--key", "p")[0] == 0
     code, _, err = run("bb", "yield", "t1", "--item", "p", "--items",
-                       '[{"key": "p/a", "title": "A", "role": "planner", "payload": {"target": "x"}}]')
+                       '[{"key": "p/a", "title": "A", "role": "explorer", "payload": {"target": "x"}}]')
     assert code == 2 and "payload" in err
     code, _, err = run("bb", "yield", "t1", "--item", "p", "--items",
-                       '[{"key": "p/a", "title": "A", "role": "planner", "goal": "g", '
+                       '[{"key": "p/a", "title": "A", "role": "explorer", "goal": "g", '
                        '"constraints": ["c"], "refs": [{"type": "task", "value": "t2", "relation": "follow-up"}]}]')
     assert code == 0, err
     rec = _last(engine, "ITEM")

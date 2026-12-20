@@ -16,6 +16,7 @@ max_per_cwd: 1
 warm_start: false
 author: claude-implementer
 yields_to:
+- explorer
 - planner
 - human
 form:
