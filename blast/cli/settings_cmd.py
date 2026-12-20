@@ -63,7 +63,8 @@ def cmd_set(args, eng):
     project_write = (args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
                      or args.max_running is not None or args.unset_max_running
                      or getattr(args, "fleet", None) is not None or getattr(args, "unset_fleet", False)
-                     or getattr(args, "test_cmd", None) is not None or getattr(args, "unset_test_cmd", False))
+                     or getattr(args, "test_cmd", None) is not None or getattr(args, "unset_test_cmd", False)
+                     or getattr(args, "sandbox_read", None) or getattr(args, "unset_sandbox_read", None))
     project_only = project_scope or project_write
     task_only = task_scope or any(value is not None for value in task_flags)
     if task_only and project_only:
@@ -83,6 +84,13 @@ def cmd_set(args, eng):
             if not sep:
                 raise CliError("--env takes NAME=VALUE")
             env[name] = value
+        sandbox_reads: Dict[str, List[str]] = {}
+        for spec in getattr(args, "sandbox_read", None) or ():
+            cls, sep, path = spec.partition("=")
+            if not sep or not path:
+                raise CliError("--sandbox-read takes CLASS=PATH")
+            sandbox_reads.setdefault(cls, []).append(path)
+
         def role_values(specs, flag, metavar):
             values = {}
             for spec in specs or ():
@@ -101,6 +109,8 @@ def cmd_set(args, eng):
                                     unset_lang=args.unset_lang, env=env,
                                     test_cmd=getattr(args, "test_cmd", None),
                                     unset_test_cmd=bool(getattr(args, "unset_test_cmd", False)),
+                                    sandbox_reads=sandbox_reads,
+                                    unset_sandbox_reads=tuple(getattr(args, "unset_sandbox_read", None) or ()),
                                     unset_env_names=tuple(args.unset_env or ()))
     else:
         p = load_project(eng.root, pid)
@@ -112,6 +122,9 @@ def cmd_set(args, eng):
     if p.test_cmd:
         payload["test_cmd"] = p.test_cmd
         lines.append(f"  test-cmd  {p.test_cmd}")
+    for cls, paths in sorted(p.sandbox.get("reads", {}).items()):
+        payload.setdefault("sandbox_reads", {})[cls] = list(paths)
+        lines.append(f"  sandbox read {cls}  {', '.join(paths)}")
     if p.fleet:
         payload["fleet"] = p.fleet
         lines.append(f"  fleet     {p.fleet}")

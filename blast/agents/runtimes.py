@@ -432,6 +432,10 @@ class ClaudeRuntime:
                 server = {"type": "stdio", **scoped_server(ctx, ctx.policy, grant)}
                 scoped = ["--mcp-config", json.dumps({"mcpServers": {"blast": server}})]
                 system += note
+        extra = getattr(ctx, "extra_reads", ()) if srt else ()
+        if extra:
+            system += ("\n\nExtra read-only paths you may read (outside the checkout; writing there fails): "
+                       + ", ".join(str(p) for p in extra))
         cmd = [
             bin or self.default_bin, "-p", prompt,
             "--output-format", "json",

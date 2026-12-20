@@ -19,6 +19,7 @@ class PolicyError(ValueError):
 PROFILES_DIR_NAME = "profiles"
 BUILTIN_PROFILES_DIR = Path(__file__).resolve().parent.parent / PROFILES_DIR_NAME
 PROFILE_FIELDS = ("workspace", "scratch", "shell", "network", "board_ops")
+OPTIONAL_PROFILE_FIELDS = ("reads",)  # read-only path classes of an SRT run; the paths live in the project
 
 
 @dataclass(frozen=True)
@@ -30,17 +31,19 @@ class Profile:
     shell: bool
     network: Optional[Tuple[str, ...]]   # None inherits the runtime's networking, () is offline
     board_ops: Tuple[str, ...]
+    reads: Tuple[str, ...] = ()          # classes of extra read-only paths (``project.sandbox.reads`` holds them)
 
     def to_dict(self) -> Dict[str, Any]:
         return {"name": self.name, "workspace": self.workspace, "scratch": self.scratch, "shell": self.shell,
-                "network": None if self.network is None else list(self.network), "board_ops": list(self.board_ops)}
+                "network": None if self.network is None else list(self.network), "board_ops": list(self.board_ops),
+                **({"reads": list(self.reads)} if self.reads else {})}
 
 
 def _profile_from_mapping(name: str, raw: Any, where: str) -> Profile:
     if not isinstance(raw, Mapping):
         raise PolicyError(f"{where}: a profile must be a mapping of {', '.join(PROFILE_FIELDS)}")
     missing = [f for f in PROFILE_FIELDS if f not in raw]
-    unknown = sorted(str(k) for k in raw if k not in PROFILE_FIELDS and k != "name")
+    unknown = sorted(str(k) for k in raw if k not in PROFILE_FIELDS + OPTIONAL_PROFILE_FIELDS and k != "name")
     if missing or unknown:
         raise PolicyError(f"{where}: profile fields must be exactly {', '.join(PROFILE_FIELDS)}"
                          + (f"; missing {', '.join(missing)}" if missing else "")
@@ -56,8 +59,11 @@ def _profile_from_mapping(name: str, raw: Any, where: str) -> Profile:
     ops = raw["board_ops"]
     if not (isinstance(ops, list) and all(isinstance(v, str) for v in ops)):
         raise PolicyError(f"{where}: board_ops must be a list of board verbs")
+    reads = raw.get("reads", [])
+    if not (isinstance(reads, list) and all(isinstance(v, str) and re.fullmatch(r"[a-z][a-z0-9_-]*", v) for v in reads)):
+        raise PolicyError(f"{where}: reads must be a list of path class names (lowercase letters, digits, - and _)")
     return Profile(name, raw["workspace"], raw["scratch"], raw["shell"],
-                   None if net is None else tuple(net), tuple(ops))
+                   None if net is None else tuple(net), tuple(ops), tuple(dict.fromkeys(reads)))
 
 
 def _read_profile(path: Path) -> Profile:

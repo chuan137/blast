@@ -48,6 +48,7 @@ class PermissionSnapshot:
     keychain: str = "host"          # host | deny
     isolation: str = "none"         # none | srt
     tool_surface: str = "runtime"   # runtime: its own tools; mcp: scoped repository and board tools
+    reads: Tuple[str, ...] = ()     # classes of extra read-only paths; the project's sandbox.reads names the paths
     external_refs: bool = True      # may ask a person for a file of another task
     # A Claude run's final ``--tools``/``--allowed-tools``; None (other runtimes): derived from the fields above.
     claude_tools: Optional[Tuple[str, ...]] = None
@@ -66,7 +67,7 @@ class PermissionSnapshot:
         label = profile_capabilities(profile)
         return cls(label, profile.workspace == "rw", profile.shell, profile.board_ops,
                    memory_ops=() if label == "reviewer" else MEMORY_READ, code_tool="commit" in profile.board_ops,
-                   scratch_write=profile.scratch, network=profile.network)
+                   scratch_write=profile.scratch, network=profile.network, reads=profile.reads)
 
     @property
     def board_direct_write(self) -> bool:
@@ -76,6 +77,8 @@ class PermissionSnapshot:
         """Use the same JSON types for in-memory and replayed start events."""
         data = asdict(self)
         data["board_direct_write"] = self.board_direct_write
+        if not self.reads:  # a role without the field records exactly what it always did
+            del data["reads"]
         # Destination names exist only at launch; the launcher fills them in.
         data["network_allowlist"] = None if self.network is None else []
         for section in (data, data["blast_home"]):

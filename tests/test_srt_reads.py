@@ -214,6 +214,7 @@ def project(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     repo = tmp_path / "repo"
     repo.mkdir()
+    monkeypatch.chdir(repo)  # the project resolves from the working directory
     init_project(home, TEST_PROJECT, roots=[str(repo)])
     monkeypatch.delenv("BLAST_ITEM", raising=False)
     import blast.core
@@ -259,6 +260,7 @@ def test_set_refuses_a_sandbox_write_in_an_item_run(project, tmp_path):
 def test_real_srt_reads_the_grant_and_cannot_write_it(tmp_path, monkeypatch):
     review = Review(tmp_path, monkeypatch, role=EXPLORER)
     monkeypatch.setenv("BLAST_SRT", os.environ["BLAST_TEST_SRT"])
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", OAUTH)
     explorer_on_claude(review, "reads: [upstream]\n")
     extra = extra_repo(tmp_path)
     grant(review.home, [extra])
@@ -271,7 +273,11 @@ except OSError as exc:
     assert exc.errno == errno.EPERM, exc
 else:
     raise AssertionError('the granted path is writable')
+print(__import__('json').dumps(dict(type='result', subtype='success', is_error=False, result='ok', session_id='s')))
 """
-    result = claude_run(review, lambda ctx: [sys.executable, "-c", script])
-    assert result["ok"], result.get("result")
+    stand_in = review.bin / "claude"  # a launch only wraps a command named claude
+    stand_in.write_text(f"#!{sys.executable}\n{script}\n")
+    stand_in.chmod(0o700)
+    result = claude_run(review, lambda ctx: [str(stand_in)])
+    assert result["ok"], {k: result[k] for k in ("subtype", "result", "stderr") if k in result}
     assert not (extra / "new.txt").exists()

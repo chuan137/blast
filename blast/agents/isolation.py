@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Tuple
 
 from ..core.home_policy import ISOLATED
+from ..core.projects import ProjectError, load_project
 from ..core.runs import RUN_ID_ENV
 from ..policy import GATEWAY_NETWORK, GATEWAY_BOARD_OPS, PermissionSnapshot
 from .auth_gateway import BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, run_auth_gateway
@@ -118,13 +119,15 @@ class RunResources:
     board_socket: str
     auth_port: int
     model: str
+    extra_reads: Tuple[Path, ...] = ()           # granted read-only paths and their git directories
     board_token: str = field(default="", repr=False)
     auth_token: str = field(default="", repr=False)
 
     def record(self) -> Dict[str, Any]:
         return {"cwd": str(self.cwd), "git_dirs": _unique(self.git_dirs), "scratch": str(self.scratch),
                 "runtime_reads": _unique(self.runtime_reads), "board_socket": self.board_socket,
-                "auth_port": self.auth_port, "model": self.model}
+                "auth_port": self.auth_port, "model": self.model,
+                **({"extra_reads": _unique(self.extra_reads)} if self.extra_reads else {})}
 
 
 def srt_settings(policy: PermissionSnapshot, res: RunResources) -> Dict[str, Any]:
@@ -146,9 +149,9 @@ def srt_settings(policy: PermissionSnapshot, res: RunResources) -> Dict[str, Any
         "filesystem": {
             "denyRead": ["/"],
             "allowRead": _unique([*res.system_reads, *(repo if policy.workspace_read else ()),
-                                  *res.runtime_reads, res.scratch]),
+                                  *res.runtime_reads, res.scratch, *res.extra_reads]),
             "allowWrite": allow_write,
-            "denyWrite": deny_write},
+            "denyWrite": _unique([*deny_write, *res.extra_reads])},
         # Both proxy ports point at the model gateway, so SRT starts no proxy of its own and
         # the sandbox can reach that one port.
         "network": {"allowedDomains": [VIRTUAL_HOST], "deniedDomains": [],
@@ -225,6 +228,11 @@ for service in spec["services"]:
         sys.exit("SRT did not restrict security service access")
 for directory in spec["read_only"]:
     refused("writes to " + directory, lambda: write(directory))
+for granted in spec["readable"]:
+    try:
+        os.listdir(granted) if os.path.isdir(granted) else read(granted)
+    except OSError:
+        sys.exit("SRT did not grant the read-only path " + granted)
 if spec["scratch"]:
     write(spec["scratch"])
 refused("direct loopback connections", lambda: connect(("127.0.0.1", spec["canary"])))
@@ -267,6 +275,32 @@ class Launch:
         gateway's name, the executable paths and the other non-secret resources."""
         return {**snapshot, "scratch": str(self.scratch), "network_allowlist": [VIRTUAL_HOST],
                 "process_allowlist": list(self.executables), "resources": self.resources}
+
+
+def _sandbox_reads(ctx, policy: PermissionSnapshot) -> List[Path]:
+    """The extra read-only directories of this run: the profile's classes met with the project's paths.
+    A class on one side only raises ``ValueError`` naming the side that lacks it; nothing is ignored."""
+    try:
+        declared = load_project(ctx.home, ctx.project).sandbox.get("reads", {})
+    except (ProjectError, OSError, ValueError):
+        declared = {}
+    wanted = tuple(policy.reads)
+    for cls in wanted:
+        if cls not in declared:
+            raise ValueError(f"the profile declares reads: {cls}, but the project's sandbox.reads has no {cls!r} "
+                             f"(blast set --sandbox-read {cls}=PATH)")
+    for cls in declared:
+        if cls not in wanted:
+            raise ValueError(f"the project's sandbox.reads declares {cls!r}, but the profile does not list {cls!r} "
+                             f"in reads")
+    paths: List[Path] = []
+    for cls in wanted:
+        for raw in declared[cls]:
+            path = Path(raw).expanduser()
+            if not path.is_absolute() or not path.exists():
+                raise ValueError(f"sandbox read {cls!r}: {raw} is not an existing absolute path")
+            paths.append(path.resolve())
+    return list(dict.fromkeys(paths))
 
 
 def _overlaps(a: Path, b: Path) -> bool:
@@ -364,6 +398,24 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
         for protected in (home, *logins, user_home, *keychains):
             if protected.is_relative_to(path):
                 raise ValueError(f"sandbox read grant {path} would expose {protected}")
+    extra: List[Path] = []
+    for path in _sandbox_reads(ctx, policy):
+        # Both ways: a grant holding protected state, and a grant inside it (``~/.ssh``-like children
+        # of the board, a login file or the Keychain). The user home itself may only be a parent.
+        for protected in (home, *logins, *keychains):
+            if _overlaps(path, protected):
+                raise ValueError(f"sandbox read grant {path} overlaps {protected}")
+        if user_home.is_relative_to(path):
+            raise ValueError(f"sandbox read grant {path} would expose {user_home}")
+        for root in repo:
+            if _overlaps(path, root):
+                raise ValueError(f"sandbox read grant {path} overlaps the repository {root}")
+        for dependent in (path, *_git_dirs(path)):
+            for protected in (home, *logins, user_home, *keychains):
+                if protected.is_relative_to(dependent):
+                    raise ValueError(f"sandbox read grant {dependent} would expose {protected}")
+            extra.append(dependent)
+    ctx.extra_reads = tuple(dict.fromkeys(extra))
 
     ctx.scratch = scratch
     ctx.plugin = plugin
@@ -381,7 +433,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     # Start Python directly for the probe and the scoped MCP server. The runtime may use its bundled helpers.
     res = RunResources(
         cwd=cwd, git_dirs=tuple(repo[1:]), home=home, scratch=scratch, system_reads=SYSTEM_READS,
-        runtime_reads=tuple(reads), board_socket=board[SOCKET], auth_port=port, model=name,
+        runtime_reads=tuple(reads), extra_reads=ctx.extra_reads, board_socket=board[SOCKET], auth_port=port, model=name,
         board_token=board[TOKEN], auth_token=auth.token,
         executables={"python": (Path(sys.executable).resolve(),), "runtime": (binary,),
                      "runtime-helpers": runtime.helpers(binary),
@@ -418,7 +470,9 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
              "keychains": _unique(keychains), "services": settings["blastDeniedServices"],
              "board": "board" in policy.network,
              "shell": policy.general_shell,
-             "read_only": _unique([home, *([cwd / ".git"] if policy.workspace_write else [cwd]), *repo[1:]]), "canary": canary.getsockname()[1], "port": port,
+             "readable": _unique(ctx.extra_reads),
+             "read_only": _unique([home, *([cwd / ".git"] if policy.workspace_write else [cwd]), *repo[1:],
+                                   *ctx.extra_reads]), "canary": canary.getsockname()[1], "port": port,
              "host": VIRTUAL_HOST}
     return Launch(node, library, config, env, str(binary), probe, scratch,
                   tuple(settings["blastExecutables"]), res.record(), runtime)

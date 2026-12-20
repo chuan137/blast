@@ -43,6 +43,7 @@ from jsonschema import Draft202012Validator
 from .forms import Field, Template, check_reserved, grouped_fields, merge_shared_fields
 from ..policy import (CAPABILITY_PRESETS, codex_srt_refusal, PROFILES_DIR_NAME, PolicyError, Profile, PermissionSnapshot, legacy_profile,
                       load_profile, profile_capabilities, profile_names, resolve, role_profile_name)
+from ..policy.config import _profile_from_mapping
 from .items import HUMAN_ROLE, RoleTraits, model_allowed
 
 DEFAULT_FLEET = "coding"
