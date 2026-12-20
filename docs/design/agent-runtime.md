@@ -84,7 +84,9 @@ No grant changes while a run is in progress.
   token <sa> --duration=<timeout+60s>`). It writes a static kubeconfig into the
   run root: the context's server and CA from the host kubeconfig, plus the
   token. It never copies a user, exec or OIDC section. `KUBECONFIG` points at
-  that file, read-only. The auth gateway tunnels `CONNECT host:443` to the
+  that file, read-only. Each cluster entry carries `proxy-url:
+  http://run:<run token>@localhost:<port>`, so `kubectl` sends `Proxy-Authorization:
+  Basic` and the gateway checks the run token. The auth gateway tunnels `CONNECT host:443` to the
   allowed API hosts without decrypting; any other `CONNECT` is still refused,
   and those hosts join `allowedDomains`. The configured `kubectl` binary joins
   the `process_exec` allowlist. Read-only access comes from the cluster's

@@ -1,6 +1,6 @@
 # SRT grants — implementation plan
 
-Status: P0 (this documentation), P1 (skills under SRT) and P2 (extra read-only paths) are done. P3 is implemented (see the open risk below). The design lives in
+Status: P0 (this documentation), P1 (skills under SRT) and P2 (extra read-only paths) are done. P3 (kube) is done. The design lives in
 [agent-runtime.md](agent-runtime.md#srt-grants) and
 [fleet-config.md](fleet-config.md#sandbox-grants). cc-tasks integration (P4) is separate
 and outside this repository.
@@ -50,7 +50,7 @@ and outside this repository.
 5a. `sandbox.kube` follows the same rule as `sandbox.reads`: a profile with `network: kube` and no project `kube` fails the start and names what is missing; a project `kube` that no profile in the fleet lists is a config error; a role without `kube` is unchanged.
 6. Probe: a direct non-allowed connection is refused; an allowed `CONNECT` works.
 
-**Open risk.** SRT sets `HTTPS_PROXY` itself, without credentials, and the kubeconfig may carry no `proxy-url`. A real `kubectl` therefore sends its `CONNECT` without the run bearer, and the gateway refuses it with 401. Tests send the bearer by hand. Verifying a real `kubectl` needs a decision on how it authenticates to the gateway.
+**Gateway authentication.** SRT sets `HTTPS_PROXY` itself, without credentials, and its `NO_PROXY` includes `localhost`. The generated kubeconfig therefore writes `proxy-url: http://run:<run token>@localhost:<port>` for every cluster. A real `kubectl` ignores `NO_PROXY` for `proxy-url` and sends `Proxy-Authorization: Basic` on `CONNECT`. The gateway accepts it (password = run token, constant-time compare) and keeps the allow-list and port 443 limit. The token lives only in the run-root kubeconfig (mode 0600). An opt-in test (`BLAST_TEST_KUBECTL`) runs a real `kubectl` through the gateway to a local TLS fake apiserver.
 
 **Acceptance**
 - Unit: a fake `kubectl` script for issuance and failure; several kubeconfig fixtures; a search of run records and board events finds no token.
