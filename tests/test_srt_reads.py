@@ -30,7 +30,8 @@ from pathlib import Path
 import pytest
 
 from fakes import TEST_PROJECT, FakeEmbedder
-from test_isolation import CLAUDE_MODEL, OAUTH, Review, claude_run, darwin, fake_claude, needs_srt, unsandboxed_srt
+from test_isolation import (CLAUDE_MODEL, OAUTH, Review, claude_explorer, claude_run, darwin, fake_claude,
+                            needs_srt, unsandboxed_srt)
 
 from blast.agents import EXPLORER, isolation
 from blast.agents import runner as agent_runner
@@ -127,7 +128,8 @@ def launch(review, monkeypatch, tmp_path, command=None):
     seen = {}
 
     def popen(cmd, **kw):
-        seen.update(command=cmd, config=json.loads(Path(cmd[3]).read_text(encoding="utf-8")))
+        seen.update(command=cmd, env=kw.get("env", {}),
+                    config=json.loads(Path(cmd[3]).read_text(encoding="utf-8")))
         raise OSError("stop before launch")
 
     monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
@@ -161,17 +163,70 @@ def test_both_sides_grant_the_path_and_its_git_directories(tmp_path, monkeypatch
 @darwin
 @pytest.mark.parametrize("profile_extra, project, side, cls", [
     ("reads: [upstream]\n", None, "sandbox", "upstream"),   # 3. profile only: the project side is missing
-    ("", "grant", "profile", "upstream"),                   # 3. project only: the profile side is missing
-], ids=["profile only", "project only"])
-def test_a_class_declared_on_one_side_refuses_to_start(tmp_path, monkeypatch, profile_extra, project, side, cls):
+], ids=["profile only"])
+def test_a_profile_class_without_a_project_grant_refuses_to_start(tmp_path, monkeypatch, profile_extra, project, side, cls):
     review = Review(tmp_path, monkeypatch, role=EXPLORER)
     explorer_on_claude(review, profile_extra)
-    if project:
-        grant(review.home, [extra_repo(tmp_path)])
     result, seen = launch(review, monkeypatch, tmp_path)
     assert not seen, "the launch reached popen with one side declared"
     assert result["subtype"] == "spawn_failed", result
     assert cls in result["result"] and side in result["result"].lower(), result["result"]
+
+
+def fleet_with_reader(review):
+    """The explorer on Claude with no reads of its own, beside the tester whose profile declares upstream."""
+    claude_explorer(review)
+    write(review.repo / ".blast" / "profiles" / f"{PROFILE_NAME}.yaml", BASE_PROFILE + "reads: [upstream]\n")
+    write(review.repo / ".blast" / "roles" / "tester" / "role.yaml",  # a project override that inherits the prompt
+          f"schema: role.blast/v1\nname: tester\nprofile: {PROFILE_NAME}\n")
+    fake_claude(review)
+
+
+@darwin
+def test_a_project_grant_leaves_a_role_without_reads_unchanged(tmp_path, monkeypatch):
+    """Another role declares the class: this role (no reads) still starts, and its allowRead gains nothing."""
+    review = Review(tmp_path, monkeypatch, role=EXPLORER)
+    fleet_with_reader(review)
+    extra = extra_repo(tmp_path)
+    grant(review.home, [extra])
+    result, seen = launch(review, monkeypatch, tmp_path)
+    assert seen, f"a role without reads was refused: {result}"
+    files = seen["config"]["filesystem"]
+    for path in [extra, *_git_dirs(extra)]:
+        assert str(path) not in files["allowRead"] and str(path) not in files["denyWrite"], path
+
+
+@darwin
+def test_a_project_class_no_profile_lists_is_a_config_error(tmp_path, monkeypatch):
+    """The project grants upstream but no profile in the fleet declares it: refuse, and name the class."""
+    review = Review(tmp_path, monkeypatch, role=EXPLORER)
+    claude_explorer(review)
+    fake_claude(review)
+    grant(review.home, [extra_repo(tmp_path)])
+    result, seen = launch(review, monkeypatch, tmp_path)
+    assert not seen, "the launch reached popen with an unlisted class"
+    assert result["subtype"] == "spawn_failed", result
+    assert "upstream" in result["result"], result["result"]
+
+
+@darwin
+def test_a_grant_keeps_the_policy_and_pylib_in_the_run_root(tmp_path, monkeypatch):
+    """With a grant, the run root must still hold policy.json and pylib: nothing lands in the repo or its git dir."""
+    review = Review(tmp_path, monkeypatch, role=EXPLORER)
+    explorer_on_claude(review, "reads: [upstream]\n")
+    extra = extra_repo(tmp_path)
+    grant(review.home, [extra])
+    result, seen = launch(review, monkeypatch, tmp_path)
+    assert seen, f"the launch never reached popen: {result}"
+    config = Path(seen["command"][3]).resolve()
+    for place in (review.repo, extra):
+        assert not config.is_relative_to(place.resolve()), f"policy.json is written inside {place}"
+        assert not list(place.rglob("policy.json")), f"policy.json left in {place}"
+    pylib = [seen["env"][k] for k in ("PYTHONPATH", "BLAST_PYLIB") if k in seen["env"]]
+    assert pylib, sorted(seen["env"])
+    for entry in pylib:
+        assert Path(entry).is_dir(), f"{entry} does not exist"
+        assert Path(entry).resolve().parent == config.parent, f"{entry} is not in the run root of {config}"
 
 
 @darwin
