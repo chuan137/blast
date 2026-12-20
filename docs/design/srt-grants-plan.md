@@ -1,6 +1,6 @@
 # SRT grants — implementation plan
 
-Status: P0 (this documentation) is done. P1–P3 are planned. The design lives in
+Status: P0 (this documentation), P1 (skills under SRT) and P2 (extra read-only paths) are done. P3 is planned. The design lives in
 [agent-runtime.md](agent-runtime.md#srt-grants) and
 [fleet-config.md](fleet-config.md#sandbox-grants). cc-tasks integration (P4) is separate
 and outside this repository.
@@ -47,6 +47,7 @@ and outside this repository.
 3. Build a static kubeconfig in the run root from the context's server and CA only (file or inline data). Never copy the user section. Point `KUBECONFIG` at it, read-only.
 4. Add `CONNECT host:443` pass-through to the auth gateway for the allowed hosts. Other `CONNECT` stays refused. Add those hosts to `allowedDomains` and to the launch record (hosts, never tokens).
 5. Add the configured `kubectl` to the `process_exec` allowlist.
+5a. `sandbox.kube` follows the same rule as `sandbox.reads`: a profile with `network: kube` and no project `kube` fails the start and names what is missing; a project `kube` that no profile in the fleet lists is a config error; a role without `kube` is unchanged.
 6. Probe: a direct non-allowed connection is refused; an allowed `CONNECT` works.
 
 **Acceptance**
@@ -65,6 +66,6 @@ and outside this repository.
 | 6 | The host kubeconfig has `certificate-authority` files or `-data`; contexts may use exec users | Assumed | Fixtures for each; read the cluster section only |
 | 7 | The SRT network check rejects `kube` today (`engine.py`) | Measured blocker | Failing test first: `[model, board, kube]` accepted under SRT |
 | 8 | The snapshot records through `asdict` and must hold no secrets | Measured | Test that no token appears in records |
-| 9 | The overlap check only blocks a grant that contains a protected path, not one inside it (such as `~/.ssh/x`) | Measured logic | Check both directions; add a test for the current behavior first |
+| 9 | The overlap check could block only a grant that contains a protected path, not one inside it (such as `~/.ssh/x`) | Fixed in P2 | `_overlaps` checks both directions for the grant and its git directories; the user home is refused only as a grant's child |
 | 10 | Profiles are agent-editable, project resources are not; class names must map to fixed project keys | Design dependency | A profile class missing from the project fails the start and names it |
 | 11 | Only Claude SRT is qualified for the read-only Explorer | Assumed | Grants apply to the SRT runtimes already supported; confirm with the lead |
