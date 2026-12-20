@@ -111,6 +111,30 @@ Removed keys fail at load with a `FleetError` that names the equivalent:
 
 A role can append a multiline `extra_instructions` string to its resolved prompt. Omit `prompt.path` on an overlay to extend the inherited prompt. An explicit prompt body replaces the inherited text before the local instructions are appended. Task snapshots pin the resulting prompt.
 
+### Sandbox grants
+
+A profile may add two optional fields to the five it already has (`workspace`, `scratch`, `shell`, `network`, `board_ops`):
+
+- `reads: [<class>, ...]` names classes of extra read-only paths.
+- `network` accepts the class `kube` beside `model` and `board`.
+
+Profiles live in the project's `.blast/profiles/*.yaml`, which agents can edit, so they hold classes only. The concrete resources live in `$BLAST_HOME/projects/<id>/project.json`, which agents can neither read nor write. `blast set` writes the `sandbox` section:
+
+```json
+"sandbox": {
+  "reads": {"upstream": ["~/ccloud/repos/manila"]},
+  "kube": {
+    "contexts": {"qa-de-1": "sci-agent/sci-agent"},
+    "kubectl": "~/Library/Caches/SAPCC/u8s/kubectl-v1.35.8"
+  }
+}
+```
+
+- `reads` maps each class to a list of directories.
+- `kube.contexts` maps a kube context to `<namespace>/<service-account>`. `kube.kubectl` is the pinned `kubectl` binary the sandbox may run.
+
+A grant takes effect only when both sides declare it. If only one side does, the run fails to start and the error says what is missing (for example, `profile 'explorer' reads class 'upstream' but project has no sandbox.reads.upstream`). A grant is never loosened or ignored silently. A role's inline `sandbox` can only narrow what its profile grants. Roles and projects without these fields behave as before. Skills need no switch: the role's `skills/` directory loads under SRT too. See [SRT grants](agent-runtime.md#srt-grants) for enforcement and [srt-grants-plan.md](srt-grants-plan.md) for the delivery steps.
+
 There is one active source definition per fleet and role. Older source revisions remain in Git history; parallel version directories are not required. A task pins the fully resolved fleet and referenced prompt contents when it first starts. Later runs on that task use the pinned snapshot; new tasks use the current project configuration. A task without a snapshot (including a pre-existing task) is pinned on its first agent run.
 
 ## Mechanics
