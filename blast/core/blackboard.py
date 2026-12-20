@@ -135,6 +135,7 @@ from .items import (
 from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
 from .items import BLOCKED_STATE, DONE as DONE_KEY, DROPPED, OPEN, RUNNING, STAGED
+from .ref_header import SUMMARY_CHARS, ref_header
 from .forms import (LONG_TEXT_CHARS, ROLE, Field, FormRejected, FormSpec, checklist_complete, checklist_summary,
                     core_values, file_value, resolve_next_value, text_too_long, todo_fields, validate_form)
 
@@ -2406,7 +2407,7 @@ class BlackboardMixin:
                 self._check_frozen(t, key, roles, tree)
             if formd and form:  # before role_values / _settlement, which copy values off the form
                 self._spill_long_values(t, task, key, report_schema(item, resolved_templates, defaults) or (),
-                                        formd, list(form), spilled)
+                                        formd, list(form), spilled, author)
 
             # A halting test report must not release a plain seq edge or count as completed work.
             halted = bool(item.flow_id and require_red and formd and any(
@@ -2761,7 +2762,8 @@ class BlackboardMixin:
             self.resolve_ref_path(rel).unlink(missing_ok=True)
 
     def _spill_long_values(self, t: Dict[str, Any], task: str, key: str, schema: Sequence[Field],
-                           formd: Dict[str, Any], written: Sequence[str], created: List[str]) -> None:
+                           formd: Dict[str, Any], written: Sequence[str], created: List[str],
+                           author: str = "agent") -> None:
         """Replace each ``text_too_long`` value this report ``written`` into ``formd`` by the file value
         of a copy ``refs/<task>/<key>-<n>-<NAME>.md`` (n = the item's run number, as in
         ``-<n>-prompt.md``). A creator's prefill stays as it is."""
@@ -2771,6 +2773,17 @@ class BlackboardMixin:
         def keep(f: Field, v: Any, name: str) -> Any:
             if not isinstance(v, str) or not text_too_long(f, v):
                 return v
+            if author != "human":
+                try:
+                    ok = ref_header(v, strict=True) is not None
+                except ValueError as exc:
+                    raise ItemRejected(f"item {key!r}: field {f.name!r}: {exc}") from exc
+                if not ok:
+                    raise ItemRejected(
+                        f"item {key!r}: field {f.name!r} is over {LONG_TEXT_CHARS} characters and is saved as a "
+                        "refs file, so it must start with a header like a skill: "
+                        "`---\\ntitle: ...\\ndescription: ...\\n---` (title — description within "
+                        f"{SUMMARY_CHARS} chars), then the body")
             return file_value(self._save_text(stem + name, v, created), v)
 
         for f in schema:

@@ -11,6 +11,7 @@
 * **Submit completed form (`report`)**: Pipe one document to `blast bb report --form -` (`<summary>` plus one `<NAME>` section per field, tags alone on lines).
   * **NEVER** report a goal met when any constraint is unmet, or duplicate/stub form fields in summary points.
   * `--field <NAME>=<VALUE>` or `--form-json` overrides the document for short values.
+  * A long field (body over 300 chars) goes to refs and must start with a `---` header holding `title` and `description`, like a skill; the report is refused without it.
   * On follow-up replies, submit a new `blast bb report`: a new REPORT supersedes your earlier one.
 
 ```bash

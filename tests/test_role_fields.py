@@ -387,7 +387,7 @@ def test_both_sides_resume_their_own_session_through_the_runner(tmp_path, repo):
 def test_long_findings_travel_by_reference_through_the_delegation(engine, repo):
     add(engine, impl("impl", next="done"))
     change(engine, "impl", repo, "1\n")
-    long = "bug: " + "x" * 400
+    long = "---\ntitle: Bug\ndescription: Cache bug found\n---\n\nbug: " + "x" * 400
     first = review(engine, "impl/review", repo, {"verdict": "fail", "findings": long})
     back = handoff_return(t(engine), "impl")["impl/review"]["form"]["findings"]
     assert back["value"] == "refs/t1/impl_review-1-findings.md" and back["chars"] == len(long)
@@ -402,7 +402,7 @@ def test_long_findings_travel_by_reference_through_the_delegation(engine, repo):
 
 def test_a_refused_write_leaves_no_files(engine):
     add(engine, Item(key="a", title="do a", role="implementer", form=dict(IMPL), next="done"))
-    form = {"tests": "x" * 400}
+    form = {"tests": "---\ntitle: T\ndescription: D\n---\n\n" + "x" * 400}
 
     def boom(_):
         raise RuntimeError("attach failed")

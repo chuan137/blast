@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field, fields as dc_fields, replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-from .ref_header import SUMMARY_CHARS as PREVIEW_CHARS, ref_header
+from .ref_header import HEADER_CHARS, SUMMARY_CHARS as PREVIEW_CHARS, ref_header
 from .common import SUMMARY_MAX_CHARS, SUMMARY_POINT_MAX_CHARS, SUMMARY_TITLE_MAX_CHARS
 
 FIELD_TYPES = ("text", "choice", "number", "ref", "boolean", "role")
@@ -506,12 +506,22 @@ def _shape_of(v: Any) -> Optional[str]:
     return None
 
 
+def _body_len(v: str) -> int:
+    """Length of ``v`` without a leading ref header (title/description front matter): the header is
+    the file's label, not its content, so it does not count toward LONG_TEXT_CHARS."""
+    if ref_header(v) is None:
+        return len(v)
+    text = v.replace("\r\n", "\n")
+    end = re.search(r"(?m)^---[ \t]*$", text[4:HEADER_CHARS])
+    return len(text[4 + end.end():].strip()) if end else len(v)
+
+
 def text_too_long(f: Field, v: str) -> bool:
     """Whether ``v`` must go to a file: the field accepts one and ``v`` is over LONG_TEXT_CHARS or a
     union's text variant refuses it."""
     if not accepts_file(f):
         return False
-    if len(v) > LONG_TEXT_CHARS:
+    if _body_len(v) > LONG_TEXT_CHARS:
         return True
     errors: List[str] = []
     if f.is_union:
