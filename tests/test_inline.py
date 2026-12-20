@@ -168,7 +168,7 @@ def test_handoff_scope_and_direct_evidence_precede_changes_and_history(e, monkey
         assert out.index("Check restored") < out.index("Upstream done.") < out.index("Past result")
         assert "t1.4 deferred" in out and "not for this turn" not in out
         assert "missing" in out and len([row for row in ctx.disclosed if row.get("ref") == "refs/t1/old.txt"]) == 1
-        assert set(_full(ctx)) == {"refs/t1/decision.txt", "refs/t1/review.md", "refs/t1/pin.txt"}
+        assert not _full(ctx) and "full text below" not in out and FINDINGS.strip() not in out
 
 
 def test_branch_history_cannot_overwrite_the_current_report_or_fill_the_prompt(e, monkeypatch):

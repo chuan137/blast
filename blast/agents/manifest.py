@@ -234,9 +234,9 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         else:
             size = refs.size(ref)
             text = _row(source, change, summary, size, ref)
-            # only the change index (the diff since the last review) may carry its body, and only under an explicit
+            # only the change index row (the diff since the last review) may carry its body, and only under an explicit
             # budget; reports and findings, failed or not, stay rows
-            if whole and sent.get("sha") and rank <= _INCREMENT:
+            if whole and sent.get("sha") and rank == _INCREMENT:
                 head = f"- {source} | {change} | {summary} | {size}"
         rows.append(_Row(rank, required, text, sent, head, failing))
 
