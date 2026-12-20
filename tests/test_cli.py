@@ -2302,6 +2302,41 @@ def test_a_long_value_never_overwrites_a_different_copy(run, engine):
     assert earlier.read_text(encoding="utf-8") == "attempt one\n"
 
 
+@pytest.mark.parametrize("via", ["field", "document"])
+def test_report_refuses_a_long_agent_text_without_a_header(run, engine, via):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    if via == "field":
+        args, stdin = ("--field", f"findings={_LONG}"), None
+    else:
+        args, stdin = ("--form", "-"), _doc(findings=_LONG.rstrip("\n"))
+    code, _, err = run("bb", "report", "--summary", "One.", *args, item="a", stdin=stdin)
+    assert code != 0, err
+    assert "title" in err and "description" in err, err  # say to add the header, as a skill does
+    assert not engine.resolve_ref_path("refs/t1/a-1-findings.md").exists()
+    assert not [e for e in _entries(engine) if e.get("action") == "REPORT" and e.get("item") == "a"]
+
+
+def test_report_saves_a_long_agent_text_with_a_header_as_written(run, engine):
+    from blast.core.ref_header import document
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    doc = document("Cache trace", "LRU misses fall after warm-up", _LONG.rstrip("\n"))
+    code, _, err = run("bb", "report", "--summary", "One.", "--form", "-", item="a", stdin=_doc(findings=doc))
+    assert code == 0, err
+    value = _last_report(engine)["form"]["findings"]["value"]
+    assert value == "refs/t1/a-1-findings.md"
+    assert engine.resolve_ref_path(value).read_text(encoding="utf-8") == doc
+
+
+def test_a_header_does_not_count_toward_the_300_chars_of_findings(run, engine):
+    from blast.core.ref_header import document
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    doc = document("Cache trace", "LRU misses fall after warm-up", "x" * 300)
+    code, _, err = run("bb", "report", "--summary", "One.", "--form", "-", item="a",
+                       stdin=_doc(findings=doc))
+    assert code == 0, err
+    assert _last_report(engine)["form"]["findings"] == doc  # stays inline: only the body is measured
+
+
 # --- long content: auto-saved fields, stdin, the 300-char agent REPORT summary ------------------
 
 def _last_report(engine):

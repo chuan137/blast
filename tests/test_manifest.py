@@ -106,6 +106,18 @@ def test_listed_commands_work_through_the_gateway(e, monkeypatch, capsys):
     assert "Swapped to LRU." in capsys.readouterr().out
 
 
+def test_a_long_agent_text_with_a_header_is_listed_by_its_header_alone(e):
+    from blast.core.ref_header import document
+    doc = document("Cache trace", "LRU misses fall after warm-up", "BODY-" + "y" * 400)
+    e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES, form={"notes": doc, "tests": "ran"})
+    ref = "refs/t1/impl-1-notes.md"
+    out = _prompt(e, "check")
+    row = next(l for l in out.splitlines() if f"`blast bb ref {ref}`" in l)
+    assert "Cache trace — LRU misses fall after warm-up" in row
+    assert "BODY-" not in out  # the body is one `blast bb ref` away, not in the prompt
+    assert e.resolve_ref(ref)["content"] == doc  # the command returns the whole text
+
+
 def _git(repo, *args):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True,
                    capture_output=True)

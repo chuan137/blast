@@ -504,6 +504,14 @@ def test_inline_matches_and_equals_values_are_never_stored_as_files():
     assert text_too_long(Field("lang"), long)  # no name is special
 
 
+def test_a_header_is_not_counted_toward_the_long_text_limit():
+    from blast.core.ref_header import document
+    head = ("Cache trace", "LRU misses fall after warm-up")
+    assert not text_too_long(Field("f"), document(*head, "x" * 300))  # 300 body chars stay inline
+    assert text_too_long(Field("f"), document(*head, "x" * 301))  # the body is what is measured
+    assert text_too_long(Field("f"), "x" * 301)  # without a header nothing changes
+
+
 def test_view_attributes_round_trip_and_are_checked():
     f = Field("c", "choice", options=("yes", "no"), tones={"yes": "warn", "no": ""}, display="chip")
     assert Field.from_dict(f.to_dict()) == f
