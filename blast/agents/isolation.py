@@ -360,7 +360,11 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     runtime.prepare_home(ctx)
 
     board = stack.enter_context(run_gateway(engine, ctx.task, ctx.run_id))
-    auth = stack.enter_context(run_auth_gateway(ctx.run_id, credentials, models=[name], wire=wire, ttl=timeout + 60))
+    # A runtime may route this run through a project's own loopback proxy; None keeps the first-party
+    # upstream. The gateway's fixed-upstream guard still refuses anything but a loopback http replacement.
+    upstream = getattr(runtime, "upstream", lambda ctx: None)(ctx)
+    auth = stack.enter_context(run_auth_gateway(ctx.run_id, credentials, models=[name], wire=wire,
+                                                upstream=upstream, ttl=timeout + 60))
     canary = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
     port = auth.server_address[1]
 

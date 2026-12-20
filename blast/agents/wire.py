@@ -75,13 +75,17 @@ def codex_credentials(path) -> Callable[[], Credential]:
 
 
 def claude_credentials(path=None, *, env: Optional[Mapping[str, str]] = None) -> Callable[[], Credential]:
-    """A read-only loader of a Claude OAuth token: ``CLAUDE_CODE_OAUTH_TOKEN`` in ``env`` when
-    the variable is present, else the file at ``path`` (mode 0600, no wider)."""
+    """A read-only loader of a Claude bearer token. In order: ``CLAUDE_CODE_OAUTH_TOKEN`` in ``env``
+    (a ``claude setup-token`` subscription token), then ``ANTHROPIC_AUTH_TOKEN`` in ``env`` (a
+    project's own bearer for a loopback proxy — the caller gates that it is loopback), else the
+    OAuth file at ``path`` (mode 0600, no wider). The same validation covers every source."""
     path = Path(path) if path is not None else None
 
     def load() -> Credential:
         if env is not None and "CLAUDE_CODE_OAUTH_TOKEN" in env:
             token = env["CLAUDE_CODE_OAUTH_TOKEN"]
+        elif env is not None and "ANTHROPIC_AUTH_TOKEN" in env:
+            token = env["ANTHROPIC_AUTH_TOKEN"]
         elif path is None:
             raise CredentialError("host Claude login is missing")
         else:
