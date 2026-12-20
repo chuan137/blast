@@ -23,7 +23,8 @@ from pathlib import Path
 import pytest
 
 from fakes import role_spec
-from test_isolation import (CLAUDE_MODEL, OAUTH, Review, claude_explorer, claude_run, darwin, needs_srt)
+from test_isolation import (CLAUDE_MODEL, OAUTH, SKILL_TEXT, Review, claude_explorer, claude_run, darwin, needs_srt,
+                            project_skill)
 
 from blast.agents import EXPLORER, isolation
 from blast.agents.auth_gateway import run_auth_gateway
@@ -189,6 +190,27 @@ def test_real_claude_reads_through_mcp_calls_the_gateway_and_files_one_report(tm
     assert not review.scratch[0].exists()
     assert review.started["sandbox_policy"]["tool_surface"] == "mcp"
     assert OAUTH not in json.dumps(review.entries)
+
+
+@darwin
+@needs_srt
+@needs_claude
+def test_real_claude_lists_the_role_skill_as_blast_name(tmp_path, monkeypatch, upstream):
+    """Real run (claude binary) under SRT: the explorer's project skill comes from the plugin copy in the run
+    root, and the real ``Skill`` tool lists it as ``blast:demo``. The scripted model calls ``Skill`` with that
+    name, and the tool result carries the skill's body and is not an error."""
+    claude = Path(os.environ["BLAST_TEST_CLAUDE"]).resolve()
+    review = Review(tmp_path, monkeypatch, role=EXPLORER)
+    monkeypatch.setenv("PATH", str(claude.parent) + os.pathsep + os.environ["PATH"])
+    (review.bin / "codex").unlink()
+    project_skill(review)
+    server = upstream([("Skill", {"skill": "blast:demo"})])
+    tokens = []
+    real_claude(review, monkeypatch, server, tokens)
+    result = review.run(CLAUDE_MODEL, lambda ctx: role_spec(EXPLORER).command(ctx), author="claude-explorer")
+    assert result["ok"], json.dumps({k: str(v)[:1500] for k, v in result.items()})
+    text, is_error = tool_results(server)["toolu_0"]
+    assert not is_error and SKILL_TEXT.splitlines()[-1] in text, text
 
 
 STAND_IN = """

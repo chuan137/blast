@@ -984,6 +984,58 @@ def test_claude_explorer_launch_is_read_only_under_srt(tmp_path, monkeypatch):
     assert policy["tool_surface"] == "mcp" and policy["blast_home"]["mode"] == "isolated"
 
 
+SKILL_TEXT = "---\nname: demo\ndescription: demo skill\n---\nproject demo skill\n"
+
+
+def project_skill(review):
+    """A project skill for the explorer role, so the role has a plugin of its own."""
+    path = review.home / "projects" / TEST_PROJECT / "skills" / EXPLORER / "demo"
+    path.mkdir(parents=True)
+    (path / "SKILL.md").write_text(SKILL_TEXT, encoding="utf-8")
+
+
+@darwin
+@pytest.mark.parametrize("skill, plugin", [(True, True), (False, False)], ids=["with skill", "without skill"])
+def test_srt_claude_plugin_is_a_copy_in_the_run_root(tmp_path, monkeypatch, skill, plugin):
+    """Under SRT the role's skills reach Claude as ``--plugin-dir <root>/plugin``, a copy in the run root
+    (outside BLAST_HOME and scratch): readable, never writable. Without skills nothing is passed and the
+    read grant is absent. Under SRT no ``--settings`` (so no Stop hook) is passed in either row."""
+    review = Review(tmp_path, monkeypatch, role=EXPLORER)
+    claude_explorer(review)
+    fake_claude(review)
+    if skill:
+        project_skill(review)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", OAUTH)
+    unsandboxed_srt(tmp_path, monkeypatch)
+    seen = {}
+
+    def popen(command, **kw):
+        copy = review.scratch[0].parent / "plugin"
+        skill_file = copy / "skills" / "demo" / "SKILL.md"
+        seen.update(command=command, config=json.loads(Path(command[3]).read_text()), copy=copy,
+                    copied=skill_file.read_text(encoding="utf-8") if skill_file.is_file() else None)
+        raise OSError("stop before launch")
+
+    monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
+    result = claude_run(review)
+    assert seen, f"the launch never reached popen: {result}"
+    tokens = shlex.split(seen["command"][-1])
+    start = next(i for i, token in enumerate(tokens) if Path(token).name == "claude")
+    cmd = tokens[start:]
+    copy, files = seen["copy"], seen["config"]["filesystem"]
+    if plugin:
+        assert "--plugin-dir" in cmd, cmd
+        assert cmd[cmd.index("--plugin-dir") + 1] == str(copy)                                # 1. run root
+        assert str(copy) in files["allowRead"], sorted(files["allowRead"])                    # 2. readable
+        assert str(copy) not in files["allowWrite"], files["allowWrite"]                      # 2. not writable
+        assert seen["copied"] == SKILL_TEXT, seen["copied"]                                   # 5. a copy of the skill
+        assert not copy.is_relative_to(review.home)                                           # 5. not BLAST_HOME
+    else:
+        assert "--plugin-dir" not in cmd, cmd                                                 # 3. no skill, no flag
+        assert str(copy) not in files["allowRead"]                                            # 3. no read grant
+    assert "--settings" not in cmd, cmd                                                       # 4. no hook under SRT
+
+
 @darwin
 @pytest.mark.parametrize("case, message", [
     ("alias", r"(?i)claude.*explicit"),
