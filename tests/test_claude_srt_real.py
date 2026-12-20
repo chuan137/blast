@@ -198,7 +198,8 @@ def test_real_claude_reads_through_mcp_calls_the_gateway_and_files_one_report(tm
 def test_real_claude_lists_the_role_skill_as_blast_name(tmp_path, monkeypatch, upstream):
     """Real run (claude binary) under SRT: the explorer's project skill comes from the plugin copy in the run
     root, and the real ``Skill`` tool lists it as ``blast:demo``. The scripted model calls ``Skill`` with that
-    name, and the tool result carries the skill's body and is not an error."""
+    name. The tool result names the skill and is not an error; Claude sends the skill body as a later message,
+    so the body must reach the upstream in a request made after the ``Skill`` call."""
     claude = Path(os.environ["BLAST_TEST_CLAUDE"]).resolve()
     review = Review(tmp_path, monkeypatch, role=EXPLORER)
     monkeypatch.setenv("PATH", str(claude.parent) + os.pathsep + os.environ["PATH"])
@@ -210,7 +211,10 @@ def test_real_claude_lists_the_role_skill_as_blast_name(tmp_path, monkeypatch, u
     result = review.run(CLAUDE_MODEL, lambda ctx: role_spec(EXPLORER).command(ctx), author="claude-explorer")
     assert result["ok"], json.dumps({k: str(v)[:1500] for k, v in result.items()})
     text, is_error = tool_results(server)["toolu_0"]
-    assert not is_error and SKILL_TEXT.splitlines()[-1] in text, text
+    assert not is_error and "blast:demo" in text, text  # not "Unknown skill"
+    body = SKILL_TEXT.splitlines()[-1]
+    call = next(i for i, (_, _, sent) in enumerate(server.seen) if b"toolu_0" in sent)  # the Skill result's request
+    assert any(body.encode() in sent for _, _, sent in server.seen[call:]), body
 
 
 STAND_IN = """

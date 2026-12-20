@@ -87,6 +87,7 @@ class RunContext:
     run_id: Optional[str] = None  # this run's AGENT_STARTED id (``BLAST_RUN_ID``)
     skill_dirs: Tuple[str, ...] = ()  # the role's skill directories (``RoleDef.skill_dirs``)
     scratch: Optional[Path] = None
+    plugin: Optional[Path] = None  # under SRT: the run root's copy of the role plugin (``isolation.prepare``)
     collect: Optional[collect.Plan] = None  # set at spawn: the run is collected natively
     # Set at spawn when the run's capture hook is silenced: its environment and the transcript's ends.
     quieted: Optional[Tuple[Mapping[str, str], Dict[str, int]]] = None

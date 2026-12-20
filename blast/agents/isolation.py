@@ -24,6 +24,7 @@ from ..policy import GATEWAY_NETWORK, GATEWAY_BOARD_OPS, PermissionSnapshot
 from .auth_gateway import BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, run_auth_gateway
 from .gateway import SOCKET, TOKEN, run_gateway
 from .runtimes import ISOLATED_DEFAULT
+from .skills import role_plugin
 from .wire import CredentialError
 
 # Builds SRT's profile and appends the denials SRT itself cannot express.
@@ -349,6 +350,14 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     reads = [Path(p).resolve() for p in (sys.prefix, sys.base_prefix, package, *runtime.runtime_reads(binary))]
     reads += [Path(p).resolve() for p in sys.path if Path(p).name in ("site-packages", "dist-packages")]
     reads += [root / "pylib"]
+    plugin = None
+    if runtime.name == "claude":
+        # The role's skills, copied beside (not inside) the scratch: readable, never writable.
+        built = role_plugin(ctx.home, ctx.project, ctx.task, ctx.role, ctx.skill_dirs)
+        if built is not None:
+            plugin = root / "plugin"
+            shutil.copytree(built, plugin)
+            reads.append(plugin)
     granted = [*repo, *reads, scratch]
     for path in granted:
         # A grant holding any of these would hand it to the child, whatever the deny list says.
@@ -357,6 +366,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
                 raise ValueError(f"sandbox read grant {path} would expose {protected}")
 
     ctx.scratch = scratch
+    ctx.plugin = plugin
     runtime.prepare_home(ctx)
 
     board = stack.enter_context(run_gateway(engine, ctx.task, ctx.run_id))
