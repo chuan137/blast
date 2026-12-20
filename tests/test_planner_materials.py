@@ -102,7 +102,7 @@ def test_foreign_task_and_bad_refs_are_not_listed_and_a_missing_file_says_so(e):
     assert "(unreadable) | missing | `blast bb ref refs/t1/gone.md`" in sec
 
 
-def test_the_row_budget_cuts_attached_files_but_never_a_report(e, monkeypatch):
+def test_the_row_budget_never_cuts_an_attached_file_nor_a_report(e, monkeypatch):
     monkeypatch.setattr(manifest, "MANIFEST_ROWS", 3)
     _two(e)
     names = [f"refs/t1/f{i}.md" for i in range(4)]
@@ -111,8 +111,7 @@ def test_the_row_budget_cuts_attached_files_but_never_a_report(e, monkeypatch):
     out, _ = _prompt(e, {"kind": "drained"})
     sec = _listed(out)
     assert "Audit done." in sec and "Swapped." in sec
-    assert "refs/t1/f0.md" in sec and "refs/t1/f1.md" not in sec
-    assert "3 more not listed: see `blast bb refs`." in sec
+    assert all(f"refs/t1/f{i}.md" in sec for i in range(4))
 
 
 def test_resume_reply_turn_adds_only_items_changed_since_last_start(e):
