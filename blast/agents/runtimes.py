@@ -284,8 +284,31 @@ class ClaudeRuntime:
     model_hint = "a full model id such as claude-opus-5-5, with isolation: srt"
     # The login is a ``claude setup-token`` token: CLAUDE_CODE_OAUTH_TOKEN in the project env or the
     # host env, else this 0600 file in the blast home. Never the Keychain, never an API key.
+    # Alternatively a project may route an isolated run through its own loopback proxy by giving a
+    # loopback http ANTHROPIC_BASE_URL together with an ANTHROPIC_AUTH_TOKEN bearer; the gateway's
+    # fixed-upstream guard (only a loopback http fake may replace api.anthropic.com) still applies.
     TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
     TOKEN_FILE = "claude-oauth-token"
+    PROXY_URL_ENV = "ANTHROPIC_BASE_URL"
+    PROXY_TOKEN_ENV = "ANTHROPIC_AUTH_TOKEN"
+    _LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+    @classmethod
+    def _project_proxy(cls, ctx: "RunContext") -> Optional[Tuple[str, str]]:
+        """A project's own loopback proxy for this run: ``(base_url, token)`` when the project env
+        gives BOTH a loopback ``http`` ANTHROPIC_BASE_URL and a non-empty ANTHROPIC_AUTH_TOKEN, else
+        None (first-party subscription login). A non-loopback or non-http base_url yields None, so
+        the run safely falls back to the first-party path rather than routing a bearer off the host."""
+        from ..core.projects import project_env
+        from urllib.parse import urlsplit
+        env = project_env(Path(ctx.home).resolve(), ctx.project)
+        base_url, token = env.get(cls.PROXY_URL_ENV), env.get(cls.PROXY_TOKEN_ENV)
+        if not base_url or not token or not token.strip():
+            return None
+        target = urlsplit(base_url)
+        if target.scheme != "http" or target.hostname not in cls._LOOPBACK:
+            return None
+        return base_url, token
 
     @staticmethod
     def model_arg(model: Optional[str]) -> Optional[str]:
@@ -306,9 +329,27 @@ class ClaudeRuntime:
     @classmethod
     def credential_loader(cls, ctx: "RunContext") -> Callable[[], Any]:
         from ..core.projects import project_env
+        proxy = cls._project_proxy(ctx)
+        if proxy is not None:
+            # The loopback proxy authenticates with the project's own bearer; no OAuth file needed.
+            return claude_credentials(env={cls.PROXY_TOKEN_ENV: proxy[1]})
         env = {k: v for k, v in {**os.environ, **project_env(Path(ctx.home).resolve(), ctx.project)}.items()
                if k == cls.TOKEN_ENV and v}
         return claude_credentials(cls.login_paths(ctx)[0], env=env)
+
+    @classmethod
+    def upstream(cls, ctx: "RunContext") -> Optional[str]:
+        """The upstream URL an isolated run forwards to, or None for the first-party default. A
+        project's loopback proxy base_url is joined to the wire path (Anthropic clients POST
+        ``/v1/messages``), so requests reach e.g. ``http://localhost:6655/anthropic/v1/messages``."""
+        proxy = cls._project_proxy(ctx)
+        if proxy is None:
+            return None
+        from urllib.parse import urljoin
+        # ``urljoin`` needs the base to end in ``/`` and the path to be relative, so the project's
+        # mount prefix (``/anthropic/``) is kept rather than replaced by the wire's absolute path.
+        base = proxy[0] if proxy[0].endswith("/") else proxy[0] + "/"
+        return urljoin(base, cls.wire.path.lstrip("/"))
 
     @staticmethod
     def runtime_reads(binary: Path) -> List[Path]:
