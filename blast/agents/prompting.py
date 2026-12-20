@@ -448,10 +448,8 @@ def _changes_lines(ctx, work, transfer):
     delta = transfer.get("changes")
     if not delta:
         return [], []
-    from .context import brief_id
-    covered = {transfer.get("ruling_id"), (work.get("reply") or {}).get("reply")}
-    if work.get("worker_view"):
-        covered.discard(brief_id(work))
+    from .context import covered_ids
+    covered = covered_ids(ctx, work)
     messages = [m for m in delta["messages"] if m["id"] not in covered]
     if not messages:
         return [], []

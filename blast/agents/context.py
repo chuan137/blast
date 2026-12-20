@@ -127,13 +127,6 @@ def _worker_decisions(state, offset, covered):
     return lines
 
 
-def brief_id(work):
-    """The reply an item has not yet run on: it is the item's brief, and the decisions keep it as the
-    standing record, so nothing else counts it as covered."""
-    reply = work.get("reply") or {}
-    return reply.get("reply") if reply.get("pending") and not reply.get("ran") else None
-
-
 def covered_ids(ctx, work, indexed=()):
     """Board record ids that other parts of the prompt already carry: the one place that says what the
     context lines and the catch-up rows leave out (the ruling, replies, catch-up rows, reports listed)."""
@@ -143,8 +136,6 @@ def covered_ids(ctx, work, indexed=()):
     covered.update([transfer.get("ruling_id"), reply.get("reply"), (work.get("retry_note") or {}).get("retry")])
     covered.update(c.get("reply") for c in reply.get("earlier") or ())
     covered.update(r.get("report") for r in ctx.disclosed)
-    if work.get("worker_view"):  # a director's brief is its input prompt, shown once there
-        covered.discard(brief_id(work))
     return covered
 
 
