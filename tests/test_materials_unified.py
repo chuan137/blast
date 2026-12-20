@@ -72,8 +72,9 @@ def _rows(out):
 
 
 def _catch_up(n, summary="Catch-up {}"):
-    return {"from": "t1.1", "to": f"t1.{n + 1}", "scope": None,
-            "messages": [{"id": f"t1.{i + 2}", "item": "up", "action": "REPORT", "summary": summary.format(i),
+    # Ids start at t1.20: the fixture's real board records (t1.1 to about t1.12) must not collide with these.
+    return {"from": "t1.1", "to": f"t1.{n + 20}", "scope": None,
+            "messages": [{"id": f"t1.{i + 20}", "item": "up", "action": "REPORT", "summary": summary.format(i),
                           "refs": []} for i in range(n)]}
 
 
