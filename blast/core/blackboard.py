@@ -2903,7 +2903,10 @@ class BlackboardMixin:
         resolved_templates = self.task_templates(task, templates)
         defaults = self.form_defaults()
 
+        checkpoint: ContextManager[None] = nullcontext()
+
         def build(state: Dict[str, Any], t: Dict[str, Any]) -> List[Dict[str, Any]]:
+            nonlocal checkpoint
             if self._check_run(t, key, agent_run):
                 raise ItemRejected("an external claim ends with report or report --blocked")
             item = self._item_of(t, key)
@@ -2930,6 +2933,21 @@ class BlackboardMixin:
                                yielding=True, templates=resolved_templates, form_defaults=defaults)
             if not new:
                 raise ItemRejected(f"the children of {key!r} are all on the board already")
+            # Commit any uncommitted worktree changes as a WIP checkpoint, atomically with the
+            # board append. This ensures the tree is clean before the next writer starts.
+            # writer_run raises ItemRejected when ownership cannot be established (e.g. the run
+            # has no recorded baseline); treat that as "no writer to commit for" and skip.
+            try:
+                writer = (report_commit.writer_run(t, key, item.role, self._bound().roots, agent_run)
+                          if traits is not None and traits.writes and item.role else None)
+            except ItemRejected:
+                writer = None
+            if writer:
+                tree = gittree.tree(writer["cwd"])
+                if not tree:
+                    raise ItemRejected("report commit: cannot snapshot the worktree")
+                wip_msg = (f"WIP (yield): {key}\n\nBlast-Task: {task}\nBlast-Item: {key}\n")
+                checkpoint = report_commit.publish_wip(writer, task, key, tree, message=wip_msg)
             writes = [self._put(state, task, YIELD, author=author, item=key,
                                 children=[it.key for it in new],
                                 summary=_require_summary(summary or f"{key} yields {', '.join(it.key for it in new)}"))]
@@ -2937,7 +2955,8 @@ class BlackboardMixin:
                 writes.append(self._put_item(state, task, it, author))
             return writes
 
-        return [e["key"] for e in self._write_items(task, build) if e.get("action") == ITEM]
+        return [e["key"] for e in self._write_items(task, build, checkpoint=lambda: checkpoint)
+                if e.get("action") == ITEM]
 
     @staticmethod
     def _asked_since_wake(t: Dict[str, Any], key: str) -> bool:

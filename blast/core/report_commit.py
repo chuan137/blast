@@ -24,6 +24,28 @@ def _git(cwd: str, *args: str, data: Optional[str] = None) -> str:
     return p.stdout.strip()
 
 
+def _cas_prepare(run: Mapping[str, Any], task: str, tree: str) -> Optional[tuple]:
+    """Validate and stage a compare-and-swap commit.  Returns ``(cwd, branch, head, sha)``
+    when there are changes to commit, or ``None`` when ``tree`` already matches HEAD (nothing
+    to do).  Raises ``ItemRejected`` for every precondition failure.
+
+    Shared by :func:`publish` and :func:`publish_wip`.
+    """
+    cwd = run["cwd"]
+    branch = "refs/heads/" + gittree.branch_name(task)
+    if _git(cwd, "symbolic-ref", "HEAD") != branch:
+        raise ItemRejected(f"report commit: expected {branch}")
+    head = _git(cwd, "rev-parse", "HEAD")
+    base = _git(cwd, "rev-parse", "HEAD^{tree}")
+    if run.get("base_head", head) != head:
+        raise ItemRejected("report commit: HEAD changed during the run")
+    if tree == base:
+        return None
+    if base not in (run["base_tree"], run.get("prior_base")):
+        raise ItemRejected("report commit: the run started with uncommitted changes; reconcile the worktree first")
+    return cwd, branch, head, base
+
+
 def writer_run(task: Mapping[str, Any], key: str, role: str, roots: Sequence[str],
                agent_run: Optional[Mapping[str, Any]],
                approved: Optional[Mapping[str, str]] = None) -> Optional[dict]:
@@ -100,19 +122,12 @@ def publish(run: Mapping[str, Any], report: dict, tree: str) -> Iterator[None]:
     Compare-and-swap the branch and the audit pin together. Never check out files.
     Undo both refs and restore the old index tree if the board append fails.
     """
-    cwd, task = run["cwd"], report["task"]
-    branch = "refs/heads/" + gittree.branch_name(task)
-    if _git(cwd, "symbolic-ref", "HEAD") != branch:
-        raise ItemRejected(f"report commit: expected {branch}")
-    head = _git(cwd, "rev-parse", "HEAD")
-    base = _git(cwd, "rev-parse", "HEAD^{tree}")
-    if run.get("base_head", head) != head:
-        raise ItemRejected("report commit: HEAD changed during the run")
-    if tree == base:
+    task = report["task"]
+    prepared = _cas_prepare(run, task, tree)
+    if prepared is None:
         yield
         return
-    if base not in (run["base_tree"], run.get("prior_base")):
-        raise ItemRejected("report commit: the run started with uncommitted changes; reconcile the worktree first")
+    cwd, branch, head, base = prepared
     index = _git(cwd, "write-tree")
     if index not in (base, tree):
         raise ItemRejected("report commit: the index contains separate staged changes")
@@ -134,4 +149,46 @@ def publish(run: Mapping[str, Any], report: dict, tree: str) -> Iterator[None]:
         _git(cwd, "update-ref", "--stdin", data=f"update {branch} {head} {sha}\ndelete {pin} {sha}\n")
         if index != tree and _git(cwd, "write-tree") == tree:
             _git(cwd, "read-tree", "-i", "-m", tree, index)
+        raise
+
+
+@contextmanager
+def publish_wip(run: Mapping[str, Any], task: str, item: str, tree: str, *,
+                message: str) -> Iterator[None]:
+    """Under the board lock, commit uncommitted worktree changes as a WIP checkpoint.
+
+    Mirrors :func:`publish`'s compare-and-swap logic but:
+    - commits with a caller-supplied WIP/yield message instead of a Blast-Report message;
+    - does NOT create a ``refs/blast/<task>/reports/<id>`` audit pin;
+    - does NOT mutate any report dict or its refs.
+
+    Skips the commit (and yields without doing anything) when:
+    - ``tree`` already equals HEAD (nothing uncommitted), OR
+    - ``tree == run["base_tree"]`` (the writer made no new changes since the run started).
+
+    Rolls back the branch update and restores the index if the board append (the ``yield``
+    body) raises.
+    """
+    if tree == run.get("base_tree"):
+        # The writer made no changes since the run started; nothing to commit.
+        yield
+        return
+    prepared = _cas_prepare(run, task, tree)
+    if prepared is None:
+        yield
+        return
+    cwd, branch, head, base = prepared
+    sha = _git(cwd, "commit-tree", tree, "-p", head, data=message)
+    if _git(cwd, "symbolic-ref", "HEAD") != branch:
+        raise ItemRejected("report commit: branch changed during validation")
+    _git(cwd, "update-ref", "--stdin", data=f"update {branch} {sha} {head}\n")
+    # Sync the index to the new HEAD so the working tree reads as clean.
+    _git(cwd, "read-tree", "-i", "-m", base, tree)
+    try:
+        yield
+    except BaseException:
+        _git(cwd, "update-ref", "--stdin", data=f"update {branch} {head} {sha}\n")
+        # Restore the index to the old base so it matches the original HEAD.
+        if _git(cwd, "write-tree") == tree:
+            _git(cwd, "read-tree", "-i", "-m", tree, base)
         raise
