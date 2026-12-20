@@ -234,8 +234,9 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         else:
             size = refs.size(ref)
             text = _row(source, change, summary, size, ref)
-            # new or changed material, and what a failed review left; a test result's row already says it all
-            if whole and sent.get("sha") and (failing or rank <= _CHANGED):
+            # only the change index (the diff since the last review) may carry its body, and only under an explicit
+            # budget; reports and findings, failed or not, stay rows
+            if whole and sent.get("sha") and rank <= _INCREMENT:
                 head = f"- {source} | {change} | {summary} | {size}"
         rows.append(_Row(rank, required, text, sent, head, failing))
 

@@ -49,29 +49,21 @@ def _full(ctx):
     return {r["ref"]: r for r in ctx.disclosed if r.get("level") == "full"}
 
 
-def test_new_material_is_inlined_and_counts_as_read_in_full(e):
+def test_new_upstream_reports_are_never_inlined_whatever_the_budget(e):
     ctx = _ctx(e, _work(e))
     out = worker_prompt(ctx)
     row = next(l for l in out.splitlines() if l.startswith("- `up` REPORT"))
-    assert row.endswith("| full text below (`refs/t1/up.report.md`)") and "    findings: the upstream finding" in out
-    sent = _full(ctx)["refs/t1/up.report.md"]
-    done = [{"id": "t1#1", "action": "AGENT_STARTED", "session_id": "s", "disclosed": ctx.disclosed},
-            {"id": "t1#1f", "action": "AGENT_FINISHED", "started": "t1#1", "outcome": "ok", "session_id": "s"}]
-    assert (sent["ref"], sent["sha"]) in ledger.seen(done, "s")
-    again = worker_prompt(_ctx(e, _work(e), resume=True, seen=ledger.seen(done, "s")))
-    assert "read in full earlier in this session" in again and "the upstream finding" not in again
+    assert row.endswith("| `blast bb ref refs/t1/up.report.md`") and "full text below" not in row
+    assert "the upstream finding" not in out and not _full(ctx)
 
 
-def test_failed_findings_are_inlined_first_and_the_rest_stays_a_row(e, monkeypatch):
+def test_failed_findings_are_never_inlined_only_listed(e, monkeypatch):
     monkeypatch.setattr(manifest, "INLINE_CHARS", len(FINDINGS) + 10)
     for resume in (False, True):
         ctx = _ctx(e, _work(e, handoff=_failed_handoff()), resume=resume)
         out = worker_prompt(ctx)
-        assert set(_full(ctx)) == {"refs/t1/review.md"} and FINDINGS.strip() in out, resume
-        assert "`blast bb ref refs/t1/up.report.md`" in out, resume
-    # a resumed rework with nothing it waits for still gets them
-    ctx = _ctx(e, _work(e, handoff=_failed_handoff(), after=[]), resume=True)
-    assert FINDINGS.strip() in worker_prompt(ctx)
+        assert not _full(ctx) and FINDINGS.strip() not in out, resume
+        assert "`blast bb ref refs/t1/review.md`" in out and "`blast bb ref refs/t1/up.report.md`" in out, resume
 
 
 def test_a_body_over_the_budget_is_not_cut(e, monkeypatch):
@@ -81,26 +73,26 @@ def test_a_body_over_the_budget_is_not_cut(e, monkeypatch):
     assert not _full(ctx) and "full text below" not in out and "Bodies are not included here" in out
 
 
-def test_an_over_budget_planner_gets_titles_and_rows_only(e):
+def test_a_planner_gets_titles_and_rows_only_over_budget_or_not(e):
     t = e.get_blackboard_state("t1")
-    for kind, inlined in (("drained", True), ("over_budget", False)):
+    for kind in ("drained", "over_budget"):
         work = item_work(Item("planner", "Plan", PLANNER, why={"kind": kind}), t)
         ctx = _ctx(e, work, role=PLANNER, item="planner")
         out = director_prompt(ctx)
         assert "Upstream done." in out and "up.report.md" in out, kind
-        assert bool(_full(ctx)) is inlined and ("full text below" in out) is inlined, kind
+        assert not _full(ctx) and "full text below" not in out, kind
 
 
-def test_an_over_budget_wake_with_a_pending_reply_inlines_nothing(e):
+def test_a_wake_with_a_pending_reply_inlines_nothing(e):
     t = e.get_blackboard_state("t1")
-    for kind, inlined in (("drained", True), ("over_budget", False)):
+    for kind in ("drained", "over_budget"):
         work = item_work(Item("planner", "Plan", PLANNER, why={"kind": kind}), t)
         work["reply"] = {"reply": "t1.9", "text": "How far is it?", "pending": True}
         for resume in (False, True):
             ctx = _ctx(e, work, role=PLANNER, item="planner", resume=resume)
             out = director_prompt(ctx)
             assert "How far is it?" in out and "up.report.md" in out, (kind, resume)
-            assert ("full text below" in out) is inlined and bool(_full(ctx)) is inlined, (kind, resume)
+            assert "full text below" not in out and not _full(ctx), (kind, resume)
 
 
 def _finished(reads, disclosed):
