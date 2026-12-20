@@ -114,8 +114,36 @@ def test_a_report_that_is_catch_up_and_upstream_is_listed_once(e):
 # Case 3: each reader's partition.
 
 def test_a_worker_decision_sits_inside_the_materials_block(e):
+    e.reply_task("t1", "Other item decision", item="more")
     out = _worker(e)
-    assert "Keep isolation" in _materials(out)
+    assert out.count("Other item decision") == 1, out
+    assert "Other item decision" in _materials(out), out
+
+
+# U3 red: a worker's own pending reply (its brief) is shown once, in <person_reply>, not in <materials>.
+
+def _person_reply(out):
+    """The text of the ``<person_reply>`` block, '' when there is none."""
+    if "<person_reply" not in out:
+        return ""
+    return out[out.index("<person_reply"):out.index("</person_reply>") + len("</person_reply>")]
+
+
+def test_a_worker_own_pending_reply_appears_once_in_person_reply(e):
+    out = _worker(e)
+    assert out.count("Keep isolation") == 1, out
+    assert "Keep isolation" in _person_reply(out), out
+    assert "Keep isolation" not in _materials(out), out
+
+
+def test_a_worker_own_pending_reply_is_not_repeated_in_changes_on_catch_up(e):
+    reply = next(m for m in e.get_blackboard_state("t1")["entries"] if m.get("action") == "HUMAN_REPLY")
+    changes = {"from": "t1.1", "to": reply["id"], "scope": None,
+               "messages": [{"id": reply["id"], "item": "work", "action": "HUMAN_REPLY",
+                             "summary": "Keep isolation", "refs": []}]}
+    out = _worker(e, {"transfer": {"owner": "implementer", "changes": changes}})
+    assert out.count("Keep isolation") == 1, out
+    assert "Keep isolation" in _person_reply(out), out
 
 
 def test_a_worker_never_sees_the_task_index_or_history(e):
