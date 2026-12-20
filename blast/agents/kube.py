@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
@@ -35,6 +35,8 @@ class KubeAccess:
     config: Path
     kubectl: Path
     hosts: Tuple[str, ...]
+    parts: Tuple[Any, ...] = field(default=(), repr=False)   # (context, cluster, token): secret, never recorded
+    contexts: Mapping[str, Tuple[str, str]] = field(default_factory=dict, repr=False)
 
     def record(self) -> Dict[str, Any]:
         """Non-secret facts only: the tokens exist in the kubeconfig file and nowhere else."""
@@ -145,21 +147,28 @@ def issue_token(grant: KubeGrant, context: str, timeout: float) -> str:
     return token
 
 
-def prepare(grant: KubeGrant, root: Path, timeout: float) -> KubeAccess:
-    """Issue the run's tokens and write its kubeconfig (``root/kubeconfig``, mode 0600, tokens only)."""
-    clusters, users, contexts, hosts = [], [], [], []
+def issue(grant: KubeGrant, root: Path, timeout: float) -> KubeAccess:
+    """Issue each context's token and keep the parts of the run's kubeconfig; ``write`` completes it once the
+    gateway's address is known. Nothing is written yet."""
+    parts, hosts = [], []
     for i, context in enumerate(sorted(grant.contexts)):
         cluster = _cluster_of(context)
         hosts.append(api_host(cluster["server"]))
-        token = issue_token(grant, context, timeout)
-        clusters.append({"name": f"cluster{i}", "cluster": cluster})
+        parts.append((context, cluster, issue_token(grant, context, timeout)))
+    return KubeAccess(root / "kubeconfig", grant.kubectl, tuple(dict.fromkeys(hosts)), tuple(parts), grant.contexts)
+
+
+def write(access: KubeAccess, proxy_url: str) -> None:
+    """Write the run's kubeconfig (mode 0600): server, CA and token per context, and the gateway as the cluster's
+    ``proxy-url``. client-go's CONNECT carries only the proxy URL's credentials, and it ignores NO_PROXY here."""
+    clusters, users, contexts = [], [], []
+    for i, (context, cluster, token) in enumerate(access.parts):
+        clusters.append({"name": f"cluster{i}", "cluster": {**cluster, "proxy-url": proxy_url}})
         users.append({"name": f"run{i}", "user": {"token": token}})
         contexts.append({"name": context, "context": {"cluster": f"cluster{i}", "user": f"run{i}",
-                                                      "namespace": grant.contexts[context][0]}})
+                                                      "namespace": access.contexts[context][0]}})
     config = {"apiVersion": "v1", "kind": "Config", "current-context": contexts[0]["name"],
               "clusters": clusters, "users": users, "contexts": contexts}
-    path = root / "kubeconfig"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = os.open(access.config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         yaml.safe_dump(config, handle)
-    return KubeAccess(path, grant.kubectl, tuple(dict.fromkeys(hosts)))

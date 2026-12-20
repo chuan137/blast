@@ -281,7 +281,7 @@ def test_the_run_kubeconfig_holds_only_server_ca_and_the_token(tmp_path, monkeyp
     for banned in ("exec", "auth-provider", HOST_USER, "kubelogin", "client-certificate", "client-key"):
         assert banned not in text, f"{banned!r} leaked into the run kubeconfig"
     data = yaml.safe_load(text)
-    assert set(data["clusters"][0]["cluster"]) <= {"server", "certificate-authority", "certificate-authority-data"}
+    assert set(data["clusters"][0]["cluster"]) <= {"server", "certificate-authority", "certificate-authority-data", "proxy-url"}
     assert data["clusters"][0]["cluster"]["server"] == f"https://{APISERVER}"
     ca = data["clusters"][0]["cluster"]
     if "certificate-authority-data" in ca:

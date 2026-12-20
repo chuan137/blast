@@ -343,7 +343,7 @@ def _kube_access(ctx, policy: PermissionSnapshot, root: Path, timeout: float):
         fleet = load_project_fleet(ctx.home, ctx.project)
         fleet_lists = any("kube" in (getattr(r.profile_spec, "network", None) or ()) for r in fleet.roles.values())
     grant = kube_access.check_grant(declared, wanted=wanted, fleet_lists=fleet_lists)
-    return kube_access.prepare(grant, root, timeout) if grant else None
+    return kube_access.issue(grant, root, timeout) if grant else None
 
 
 def _overlaps(a: Path, b: Path) -> bool:
@@ -479,6 +479,8 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
                                                 kube_hosts=access.hosts if access else ()))
     canary = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
     port = auth.server_address[1]
+    if access:
+        kube_access.write(access, f"http://run:{auth.token}@localhost:{port}")
 
     # Start Python directly for the probe and the scoped MCP server. The runtime may use its bundled helpers.
     res = RunResources(

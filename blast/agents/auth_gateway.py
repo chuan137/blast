@@ -13,6 +13,7 @@ a query string is ignored. Only the headers the wire names are forwarded, and no
 returned or logged: not an error body, and not an error event inside the stream.
 """
 from __future__ import annotations
+import base64
 
 import http.client
 import json
@@ -269,8 +270,16 @@ class _Handler(BaseHTTPRequestHandler):
         log.info("auth gateway refused a request of %s: %d %s", self.server.run_id,
                  refused.status, refused)
 
-    def _authenticate(self) -> None:
+    def _authenticate(self, proxy: bool = False) -> None:
         supplied = self.headers.get_all("Authorization") or []
+        if proxy and not supplied:  # a client's proxy-URL credentials (Basic, the run token as password)
+            sent = self.headers.get_all("Proxy-Authorization") or []
+            scheme, _, blob = sent[0].partition(" ") if len(sent) == 1 else ("", "", "")
+            try:
+                password = base64.b64decode(blob.strip(), validate=True).decode().partition(":")[2]
+            except (ValueError, UnicodeDecodeError):
+                password = ""
+            supplied = [f"Bearer {password}"] if scheme.lower() == "basic" else []
         expected = f"Bearer {self.server.token}".encode()
         if (len(supplied) != 1
                 or not secrets.compare_digest(expected, supplied[0].encode("utf-8", "replace"))
@@ -345,7 +354,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         gateway = self.server
         try:
-            self._authenticate()
+            self._authenticate(proxy=True)
             host, sep, port = self.path.rpartition(":")
             if not sep or port != "443" or host.lower() not in gateway.kube_hosts:
                 raise _Refused(403, "destination not allowed")
