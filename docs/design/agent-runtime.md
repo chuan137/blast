@@ -98,7 +98,11 @@ classes only.
 
 If a profile declares a class the project lacks, or the project declares a
 resource the profile does not request, the start fails and names the missing
-side. It never loosens silently and never ignores the declaration.
+side. It never loosens silently and never ignores the declaration. For `kube`:
+a role whose profile lists it and a project with no `sandbox.kube` (contexts and
+`kubectl`) fails to start and names what is missing. A project `sandbox.kube` that
+no profile in the fleet lists is a config error. A role that does not list `kube`
+starts as before, with no `KUBECONFIG`, even beside a granted project.
 
 ### Retained safety patches
 

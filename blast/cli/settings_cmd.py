@@ -64,7 +64,10 @@ def cmd_set(args, eng):
                      or args.max_running is not None or args.unset_max_running
                      or getattr(args, "fleet", None) is not None or getattr(args, "unset_fleet", False)
                      or getattr(args, "test_cmd", None) is not None or getattr(args, "unset_test_cmd", False)
-                     or getattr(args, "sandbox_read", None) or getattr(args, "unset_sandbox_read", None))
+                     or getattr(args, "sandbox_read", None) or getattr(args, "unset_sandbox_read", None)
+                     or getattr(args, "sandbox_kube", None) or getattr(args, "unset_sandbox_kube", None)
+                     or getattr(args, "sandbox_kubectl", None) is not None
+                     or getattr(args, "unset_sandbox_kubectl", False))
     project_only = project_scope or project_write
     task_only = task_scope or any(value is not None for value in task_flags)
     if task_only and project_only:
@@ -91,6 +94,13 @@ def cmd_set(args, eng):
                 raise CliError("--sandbox-read takes CLASS=PATH")
             sandbox_reads.setdefault(cls, []).append(path)
 
+        sandbox_kube: Dict[str, str] = {}
+        for spec in getattr(args, "sandbox_kube", None) or ():
+            ctx, sep, target = spec.partition("=")
+            if not sep or not target:
+                raise CliError("--sandbox-kube takes CONTEXT=NAMESPACE/SERVICEACCOUNT")
+            sandbox_kube[ctx] = target
+
         def role_values(specs, flag, metavar):
             values = {}
             for spec in specs or ():
@@ -111,6 +121,10 @@ def cmd_set(args, eng):
                                     unset_test_cmd=bool(getattr(args, "unset_test_cmd", False)),
                                     sandbox_reads=sandbox_reads,
                                     unset_sandbox_reads=tuple(getattr(args, "unset_sandbox_read", None) or ()),
+                                    sandbox_kube=sandbox_kube,
+                                    unset_sandbox_kube=tuple(getattr(args, "unset_sandbox_kube", None) or ()),
+                                    sandbox_kubectl=getattr(args, "sandbox_kubectl", None),
+                                    unset_sandbox_kubectl=bool(getattr(args, "unset_sandbox_kubectl", False)),
                                     unset_env_names=tuple(args.unset_env or ()))
     else:
         p = load_project(eng.root, pid)
@@ -125,6 +139,13 @@ def cmd_set(args, eng):
     for cls, paths in sorted(p.sandbox.get("reads", {}).items()):
         payload.setdefault("sandbox_reads", {})[cls] = list(paths)
         lines.append(f"  sandbox read {cls}  {', '.join(paths)}")
+    kube = p.sandbox.get("kube", {})
+    for ctx, target in sorted(kube.get("contexts", {}).items()):
+        payload.setdefault("sandbox_kube", {})[ctx] = target
+        lines.append(f"  sandbox kube {ctx}  {target}")
+    if kube.get("kubectl"):
+        payload["sandbox_kubectl"] = kube["kubectl"]
+        lines.append(f"  sandbox kubectl  {kube['kubectl']}")
     if p.fleet:
         payload["fleet"] = p.fleet
         lines.append(f"  fleet     {p.fleet}")
