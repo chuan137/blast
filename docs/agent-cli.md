@@ -341,14 +341,17 @@ comparison and writes no memory.
 
 ## Hand off a task
 
-Workers receive explicit item references in `<input_refs>`, upstream evidence in
-`<materials>` and relevant decisions and human replies in dedicated sections.
+Workers receive explicit item references in `<input_refs>` and everything else to read in one
+`<materials>` block. It has one row budget (24 rows; catch-up rows count, agent-written files and
+reports are never cut, branch history is cut first) and one way to read a row: `blast bb ref`
+(`blast bb diff` for catch-up). Its parts: decisions and human input (a worker sees only these),
+changes since the last look, upstream reports and files, and branch history on demand.
 Use `blast bb refs` to discover other documents and `blast bb context` for task history.
 Both listings omit saved launch prompts. You can still read a saved prompt by name.
 
-Planner and comment turns include a `<task_index>` for cards and document summaries
-that other sections have not covered. A resumed session catches up from the start
-of its last successful turn, including changes made while it ran.
+Planner and comment turns get the task index (cards and document summaries that other parts have not
+covered) as the first part of `<materials>`, in place of the decisions. A resumed session catches up
+from the start of its last successful turn, including changes made while it ran.
 
 ```bash
 blast bb context t12                  # goal, constraints, cards and file summaries

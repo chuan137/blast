@@ -440,25 +440,27 @@ def _continuation_blocks(ctx: RunContext, work: Mapping[str, Any], *, handoff: O
                       ("person_reply", reply_lines(reply, True, ctx) if reply and reply.get("pending") and reply.get("ran") else []))
 
 
-def _changes_block(ctx, work, transfer):
-    """Bound the catch-up index independently of full evidence in the materials ledger."""
+def _changes_lines(ctx, work, transfer):
+    """The catch-up rows (lines, ids shown): newest complete entries first within a size bound."""
     from ..core.projects import load_project
     from .ref_index import format_diff, summarize_diff
 
     delta = transfer.get("changes")
     if not delta:
-        return []
+        return [], []
+    from .context import brief_id
     covered = {transfer.get("ruling_id"), (work.get("reply") or {}).get("reply")}
+    if work.get("worker_view"):
+        covered.discard(brief_id(work))
     messages = [m for m in delta["messages"] if m["id"] not in covered]
     if not messages:
-        return []
+        return [], []
     try:
         root = load_project(Path(ctx.home), ctx.project).refs_dir(ctx.task)
     except (OSError, ValueError):
         root = None
     # Fit newest complete entries first, then display them in board order.
-    remaining, blocks, omitted = 3000, [], False
-    indexed = set()
+    remaining, blocks, omitted, indexed = 3000, [], False, []
     for message in reversed(messages[-12:]):
         row = {**message, "refs": message["refs"][:8]}
         line = format_diff(summarize_diff(root, {"to": delta["to"], "messages": [row]}))
@@ -469,27 +471,35 @@ def _changes_block(ctx, work, transfer):
             break
         omitted |= len(message["refs"]) > 8
         blocks.append(line)
-        indexed.add(message["id"])
+        indexed.append(message["id"])
         remaining -= len(line) + 1
-    transfer["indexed"] = list(indexed)
     text = "\n".join(reversed(blocks))
     if omitted or len(messages) > 12:
         text += f"\n… Full task index: `blast bb diff {delta['from']}..{delta['to']}`"
-    return [xml_section("changes", text, untrusted=True, **{"from": delta["from"], "to": delta["to"]})]
+    return [f"Changes since you last looked (board {delta['from']}..{delta['to']}):", *text.splitlines()], indexed
 
 
 def _context_blocks(ctx: RunContext, work: Mapping[str, Any]) -> List[str]:
+    """A turn with no materials block: the context lines alone, in a block of their own."""
+    lines = _context_lines(ctx, work)
+    return _untrusted(("materials", lines)) if lines else []
+
+
+def _context_lines(ctx: RunContext, work: Mapping[str, Any], indexed: Iterable[str] = ()) -> List[str]:
     """Workers receive decisions only. Other readers receive the task index."""
     if ctx.board_state is None or (work.get("why") or {}).get("kind") == "over_budget":
         return []
     from .context import context_lines
-    tag = "decisions" if work.get("worker_view") else "task_index"
-    return _untrusted((tag, context_lines(ctx, work)))
+    lines = context_lines(ctx, work, indexed)
+    if not lines:
+        return []
+    return ["Decisions and human input:" if work.get("worker_view") else "Task index:", *lines]
 
 
 def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
-    """The ``<materials>`` block of ``work``: ``note``, then the list of what there is to read. Woken over
-    budget, a director only closes the task: titles and the list, no bodies."""
+    """The ``<materials>`` block of ``work``: ``note``, decisions or task index, catch-up changes and the
+    list of what there is to read, under one row budget. Woken over budget, a director only closes the
+    task: titles and the list, no bodies."""
     over = (thaw(work.get("why")) or {}).get("kind") == "over_budget"
     transfer = thaw(work.get("transfer")) or {}
     focus = []
@@ -506,24 +516,26 @@ def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str
         if transfer.get("dispositions"):
             focus.append("Prior findings: " + ", ".join(
                 f"{rid} {state}" for rid, state in transfer["dispositions"].items()))
-    changes = [] if over else _changes_block(ctx, work, transfer)
+    changes, indexed = ([], []) if over else _changes_lines(ctx, work, transfer)
     ruling = transfer.get("ruling") or {}
     guidance = retry_lines(work.get("retry_note"))
-    listed = manifest_lines(ctx.home, ctx.project, ctx.task, {**work, "transfer": transfer},
+    # The context rows share the budget: count them before the list (they only shrink once it is known).
+    full = {**work, "transfer": transfer}
+    reserved = sum(l.startswith(("- ", "### ")) for l in [*changes, *_context_lines(ctx, full, indexed)])
+    listed = manifest_lines(ctx.home, ctx.project, ctx.task, full,
                             lambda entry: step_output_lines(entry, ""),
                             own=not ctx.resume, increment=ctx.increment, seen=ctx.seen if ctx.resume else None,
                             disclosed=ctx.disclosed, budget=not ctx.rebuild, inline=0 if over else None,
-                            preview=ctx.preview, ruling_lines=guidance)
+                            preview=ctx.preview, ruling_lines=guidance, reserved=reserved, indexed=indexed)
     blocks = []
     if guidance and not over:
         source = ruling or work.get("retry_note") or {}
         blocks.append(xml_section("ruling", guidance, untrusted=True, source=source.get("id") or source.get("retry"),
                                   author=source.get("author") or source.get("item")))
-    blocks += changes
-    lines = [*focus, *note, *listed]
+    lines = [*focus, *note, *_context_lines(ctx, full, indexed), *changes, *listed]
     if lines:
         blocks.append(xml_section("materials", lines, untrusted=True, scope=transfer.get("scope")))
-    return blocks + _context_blocks(ctx, {**work, "transfer": transfer})
+    return blocks
 
 
 def worker_prompt(ctx: RunContext) -> str:
@@ -601,7 +613,9 @@ def _changed_items_lines(work: Mapping[str, Any], me: Optional[str]) -> List[str
     delta = [by_key[k] for k in thaw(work.get("changed") or []) if k in by_key]
     if not delta:
         return []
-    lines = ["Items that changed since your last turn:"] + [item_line(it) for it in delta]
+    # a REPORT's text is a row of ``<materials>``: list it once
+    lines = ["Items that changed since your last turn:"] + [
+        item_line(it if it.get("state") == "blocked" else {**it, "result": None}) for it in delta]
     tot = total_line(work.get("total"))
     return lines + ([tot] if tot else [])
 

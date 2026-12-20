@@ -156,7 +156,7 @@ def test_worker_keeps_human_input_and_explicit_refs_once(engine, history):
     }
     out = worker_prompt(history)
     assert "Sandbox" in out and out.count("Offline") == 1
-    assert "Later implementation" not in out and "<materials" not in out
+    assert "Later implementation" not in out and "What to read for this run" not in out
     assert "During run" not in out and "Plan the task" not in out
     assert "Latest finding" not in out and "t1.4" not in out
     assert "Keep isolation" in out and "Never downgrade" in out

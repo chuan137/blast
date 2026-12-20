@@ -17,7 +17,7 @@ import re
 import shlex
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from ..core import ref_header, run_context
 from ..core.common import summary_text, summary_title
@@ -206,14 +206,18 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
                    increment: Optional[Mapping[str, Any]] = None, seen: Optional[Set[Tuple[str, str]]] = None,
                    disclosed: Optional[List[Dict[str, Any]]] = None, budget: bool = True,
                    inline: Optional[int] = None, preview: bool = False,
-                   ruling_lines: Optional[List[str]] = None) -> List[str]:
+                   ruling_lines: Optional[List[str]] = None, reserved: int = 0,
+                   indexed: Iterable[str] = ()) -> List[str]:
     """The ``<materials>`` lines of ``work`` (``core.items.item_work``); [] when there is nothing to read.
 
     ``render`` gives a REPORT's full text (``prompting.step_output_lines``). ``own``: include what
     this item itself left (a fresh session). ``increment``: the diff since this review's last one.
     ``seen``: what the resumed session read in full (``ledger.seen``); None shortens nothing.
     ``disclosed`` receives one record per row sent. ``budget`` False: no row is cut. ``inline``: the
-    characters of bodies to put in the list (None: ``INLINE_CHARS``); 0 lists titles and commands only."""
+    characters of bodies to put in the list (None: ``INLINE_CHARS``); 0 lists titles and commands only.
+    ``indexed``: ids of the catch-up rows shown, which the shelf does not repeat.
+    ``reserved``: rows of the same ``<materials>`` block that others fill (catch-up, decisions); they share
+    the ``MANIFEST_ROWS`` budget, so the shelf is cut first and required rows never."""
     work = thaw(work)
     refs = _Refs(home, project, task, preview=preview)
     if refs.virtual is not None and increment and increment.get("text"):
@@ -272,8 +276,8 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     def attach(entry: Mapping[str, Any], rank: int, change: str, source: str) -> None:
         bad = failed(entry)
         for ref in _attached(entry):
-            if refs.path(ref):
-                add(rank, bad, source, change, refs.head(ref), ref, failing=bad)
+            if refs.path(ref):  # an agent-written file is always listed
+                add(rank, True, source, change, refs.head(ref), ref, failing=bad)
 
     transfer = work.get("transfer") or {}
     focus = [(_RULING, transfer.get("ruling"))] + [(_OPEN, e) for e in transfer.get("open") or ()]
@@ -350,11 +354,11 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     # Older reports are immutable board messages. Refer to them directly instead of
     # overwriting the latest per-item .report.md or inlining historical failures.
     reported = focused | {row.sent.get("report") for row in rows if row.sent}
-    reported.update(transfer.get("indexed") or ())
+    reported.update(indexed)
     seen_tests = set()
     skipped = 0
     for entry in transfer.get("shelf") or ():
-        if len(rows) >= MANIFEST_ROWS:
+        if len(rows) + reserved >= MANIFEST_ROWS:
             # History sorts last, even on a rebuild. Avoid hashing files that
             # cannot be shown, particularly old diffs from large branches.
             skipped += 1
@@ -381,7 +385,7 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     if not rows:
         return []
     rows.sort(key=lambda r: r.rank)  # stable: an entry's rows stay together
-    room = MANIFEST_ROWS - sum(r.required for r in rows)
+    room = MANIFEST_ROWS - reserved - sum(r.required for r in rows)
     kept, omitted = [], 0
     for r in rows:
         if not r.required:
@@ -412,9 +416,9 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         if r.sent and disclosed is not None:
             disclosed.append(r.sent)
     if omitted:
-        out.append(f"{omitted} more not listed: see `blast bb refs`.")
+        out.append(f"{omitted} more not listed: see `blast bb refs` (full text: `blast bb ref <path>`).")
     if skipped:
-        out.append(f"{skipped} more not listed: see branch history.")
+        out.append(f"{skipped} more not listed: see `blast bb refs` (full text: `blast bb ref <path>`).")
     bodies = ("A row marked `full text below` carries the whole file: do not read it again. Read the others "
               "as you need them." if inlined else "Bodies are not included here: read the ones you need.")
     return [f"What to read for this run, most relevant first (source | change | summary | size | command). {bodies}"] + out
