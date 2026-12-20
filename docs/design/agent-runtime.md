@@ -77,7 +77,7 @@ No grant changes while a run is in progress.
   The prompt lists the paths. A path is refused if it does not exist or
   overlaps `BLAST_HOME`, the user home itself, a login file or the Keychain.
   The overlap check runs both ways: the grant may not contain a protected
-  path, and may not lie inside one.
+  path, and may not lie inside one. A project class that no profile lists is a config error.
 - **Kubernetes, read-only.** `network: [model, board, kube]` in the profile and
   `sandbox.kube` in the project enable it. Per run, the host issues a
   short-lived service-account token (`kubectl --context <ctx> -n <ns> create

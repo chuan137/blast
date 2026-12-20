@@ -129,7 +129,8 @@ def launch(review, monkeypatch, tmp_path, command=None):
 
     def popen(cmd, **kw):
         seen.update(command=cmd, env=kw.get("env", {}),
-                    config=json.loads(Path(cmd[3]).read_text(encoding="utf-8")))
+                    config=json.loads(Path(cmd[3]).read_text(encoding="utf-8")),
+                    pylib_dirs={k: Path(v).is_dir() for k, v in kw.get("env", {}).items() if k in ("PYTHONPATH", "BLAST_PYLIB")})
         raise OSError("stop before launch")
 
     monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
@@ -224,8 +225,8 @@ def test_a_grant_keeps_the_policy_and_pylib_in_the_run_root(tmp_path, monkeypatc
         assert not list(place.rglob("policy.json")), f"policy.json left in {place}"
     pylib = [seen["env"][k] for k in ("PYTHONPATH", "BLAST_PYLIB") if k in seen["env"]]
     assert pylib, sorted(seen["env"])
+    assert seen["pylib_dirs"] and all(seen["pylib_dirs"].values()), f"pylib missing at launch: {seen['pylib_dirs']}"
     for entry in pylib:
-        assert Path(entry).is_dir(), f"{entry} does not exist"
         assert Path(entry).resolve().parent == config.parent, f"{entry} is not in the run root of {config}"
 
 

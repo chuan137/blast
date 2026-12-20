@@ -30,7 +30,7 @@ and outside this repository.
 **Steps**
 1. Add `reads` to the profile fields and the permission snapshot (classes only). `reads` can only narrow.
 2. Add `sandbox` to `project.json`, with `blast set` to write and clear it.
-3. Merge profile and project in `blast.policy.resolve`/launch. Fail with the missing side named when only one declares.
+3. Merge profile and project in `blast.policy.resolve`/launch. Fail naming the missing side when a profile lists a class the project lacks, or the project declares a class no profile lists; a role without `reads` is unchanged.
 4. `srt_settings` adds each path and its git directories (`_git_dirs`) to `allowRead` and `denyWrite`.
 5. Extend the launch probe: each path is readable and not writable. List the paths in the prompt.
 6. Reject non-existent paths and paths that overlap `BLAST_HOME`, the user home, login files or the Keychain, checked both ways.

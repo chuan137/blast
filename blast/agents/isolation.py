@@ -289,10 +289,16 @@ def _sandbox_reads(ctx, policy: PermissionSnapshot) -> List[Path]:
         if cls not in declared:
             raise ValueError(f"the profile declares reads: {cls}, but the project's sandbox.reads has no {cls!r} "
                              f"(blast set --sandbox-read {cls}=PATH)")
-    for cls in declared:
-        if cls not in wanted:
-            raise ValueError(f"the project's sandbox.reads declares {cls!r}, but the profile does not list {cls!r} "
-                             f"in reads")
+    unlisted = [cls for cls in declared if cls not in wanted]
+    if unlisted:
+        # A role without that class simply gets nothing; only a class no profile lists is a config error.
+        from ..core.fleet import load_project_fleet
+        fleet = load_project_fleet(ctx.home, ctx.project)
+        listed = {c for r in fleet.roles.values() for c in getattr(r.profile_spec, "reads", ())}
+        for cls in unlisted:
+            if cls not in listed:
+                raise ValueError(f"the project's sandbox.reads declares {cls!r}, but no profile in the fleet "
+                                 f"lists {cls!r} in reads")
     paths: List[Path] = []
     for cls in wanted:
         for raw in declared[cls]:
@@ -407,13 +413,15 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
                 raise ValueError(f"sandbox read grant {path} overlaps {protected}")
         if user_home.is_relative_to(path):
             raise ValueError(f"sandbox read grant {path} would expose {user_home}")
-        for root in repo:
-            if _overlaps(path, root):
-                raise ValueError(f"sandbox read grant {path} overlaps the repository {root}")
+        for repo_root in repo:
+            if _overlaps(path, repo_root):
+                raise ValueError(f"sandbox read grant {path} overlaps the repository {repo_root}")
         for dependent in (path, *_git_dirs(path)):
-            for protected in (home, *logins, user_home, *keychains):
-                if protected.is_relative_to(dependent):
-                    raise ValueError(f"sandbox read grant {dependent} would expose {protected}")
+            for protected in (home, *logins, *keychains):
+                if _overlaps(dependent, protected):
+                    raise ValueError(f"sandbox read grant {dependent} overlaps {protected}")
+            if user_home.is_relative_to(dependent):
+                raise ValueError(f"sandbox read grant {dependent} would expose {user_home}")
             extra.append(dependent)
     ctx.extra_reads = tuple(dict.fromkeys(extra))
 
