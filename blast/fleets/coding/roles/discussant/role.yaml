@@ -16,6 +16,8 @@ max_running: 2
 max_per_cwd: 4
 warm_start: true
 author: claude-discussant
+yields_to:
+- human
 form:
   schema_version: 2
   version: 1

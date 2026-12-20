@@ -125,16 +125,40 @@ def test_item_base_tree_is_the_first_turns_over_later_ones():
 # -- yields_to ----------------------------------------------------------------------------
 
 
+def test_no_worker_role_yields_to_another_worker():
+    """Rule: a worker role may yield only to planner and/or human — never to another worker.
+    This test loads the actual coding-fleet role configs and asserts the invariant.
+    It must FAIL before the role.yaml fixes and PASS after."""
+    fleet = builtin_coding_fleet()
+    workers = {name for name, r in fleet.roles.items() if r.kind == "worker"}
+    traits = fleet.role_traits()
+    violations = {}
+    for name, t in traits.items():
+        if name not in workers:
+            continue  # only check worker roles
+        if t.yields_to is None:
+            continue
+        bad = [y for y in t.yields_to if y in workers]
+        if bad:
+            violations[name] = bad
+    assert violations == {}, (
+        f"Worker role(s) have worker entries in yields_to (fix their role.yaml): {violations}"
+    )
+
+
 def test_fleet_yields_to_defaults_and_overrides(tmp_path):
     fleet = builtin_coding_fleet()
     traits = fleet.role_traits()
-    assert traits["chair"].yields_to == ("discussant", "human")
-    assert traits["implementer"].yields_to == ("explorer", "planner", "human")
-    assert traits["explorer"].yields_to == ("explorer", "human")
+    assert traits["chair"].yields_to == ("planner", "human")
+    assert traits["implementer"].yields_to == ("planner", "human")
+    assert traits["explorer"].yields_to == ("planner", "human")
+    assert traits["reviewer"].yields_to == ("planner", "human")
+    assert traits["discussant"].yields_to == ("human",)
+    assert traits["tester"].yields_to == ("human",)
     assert traits["planner"].yields_to == ("planner", "human")
     bound = bound_engine(str(tmp_path))
-    assert Scheduler(tmp_path).roles(TEST_PROJECT)["chair"].yields_to == ("discussant", "human")
-    assert bound.fleet().role_traits()["chair"].yields_to == ("discussant", "human")
+    assert Scheduler(tmp_path).roles(TEST_PROJECT)["chair"].yields_to == ("planner", "human")
+    assert bound.fleet().role_traits()["chair"].yields_to == ("planner", "human")
 
 
 def test_yield_is_limited_to_yields_to(engine):
@@ -142,9 +166,11 @@ def test_yield_is_limited_to_yields_to(engine):
 
     def kid(role):
         return [{"key": f"k-{role}", "title": "k", "role": role}]
+    # explorer is a worker; an explorer-role item may not yield to another explorer
     with pytest.raises(ItemRejected, match="yields_to"):
-        engine.yield_items("t1", "a", kid("implementer"), roles=roles)
-    assert engine.yield_items("t1", "a", kid("explorer"), roles=roles) == ["k-explorer"]
+        engine.yield_items("t1", "a", kid("explorer"), roles=roles)
+    # planner and human are allowed targets for a worker
+    assert engine.yield_items("t1", "a", kid("planner"), roles=roles) == ["k-planner"]
     assert engine.yield_items("t1", "b", kid("human"), roles=roles) == ["k-human"]
 
 
@@ -152,7 +178,7 @@ def test_a_snapshot_without_yields_to_still_loads_and_limits_nothing():
     fleet = builtin_coding_fleet()
     snapshot = make_fleet_snapshot(fleet)
     restored, _ = fleet_from_snapshot(snapshot)
-    assert restored.roles["chair"].yields_to == ("discussant", "human")
+    assert restored.roles["chair"].yields_to == ("planner", "human")
     for role in snapshot["fleet"]["roles"].values():
         del role["yields_to"]
     snapshot["digest"] = make_fleet_snapshot_data_digest(snapshot["fleet"])
