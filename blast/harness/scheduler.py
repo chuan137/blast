@@ -68,6 +68,7 @@ from .admit import (
     SKIP,
     ItemGate,
     comment_gates,
+    dirty_tree_verdict,
     item_budget_gate,
     item_gates,
     item_throttle_gate,
@@ -963,6 +964,11 @@ class Scheduler:
                 why = self._tree_held(project, task, cwd)
                 if why is not None:
                     return self._defer(project, task, item.key, why)
+                writes = lambda role: bool(getattr(self.roles(project, task).get(role), "writes", False))
+                dirty = dirty_tree_verdict(cwd, item.key, state, writes)
+                if not dirty.allowed:
+                    self._block_dirty(project, task, item, dirty.reason or "dirty worktree", cwd, writes)
+                    return Refusal(DENIED, dirty.reason or "dirty worktree")
             # the runner runs ``assignment.model or spec.model``: resolve isolation on that same model
             default_model = settings.models.get(item.role) or spec.model
             model = _item_model(state, item, default_model)
@@ -1200,6 +1206,29 @@ class Scheduler:
                                     validate=validate_block)
         if blocked_id is not None:
             _tlog(logging.INFO, project, task, "wrote BLOCKED %s for item %s", blocked_id, item.key)
+            self._wake.set()
+
+    def _block_dirty(self, project: str, task: str, item: Item, reason: str, cwd: str,
+                     writes: Callable[[Optional[str]], bool]) -> None:
+        """BLOCKED for a writer whose worktree is dirty with uncommitted changes from another run.
+
+        Like ``_block`` but validates the dirty-tree condition at board-lock time (``dirty_tree_verdict``),
+        since the condition cannot be expressed as a pure item gate (it reads the filesystem).
+        Only writes the BLOCKED entry when the dirty condition still holds under the lock — if the
+        worktree was cleaned between the check and the board write, the block is skipped."""
+        def validate_block(t: Dict[str, Any]) -> bool:
+            fresh = items_of(t["entries"]).get(item.key)
+            if fresh is None:
+                return False
+            # Re-evaluate the dirty condition at board-lock time.
+            return not dirty_tree_verdict(cwd, item.key, t, writes).allowed
+
+        eng = BlastEngine(str(self.home), project=project)
+        blocked_id = eng.block_item(task, item.key, reason, author=DEFAULT_HARNESS_AUTHOR,
+                                    validate=validate_block)
+        if blocked_id is not None:
+            _tlog(logging.INFO, project, task, "wrote BLOCKED %s for item %s (dirty worktree)",
+                  blocked_id, item.key)
             self._wake.set()
 
     def _reserve(self, key: RunKey, spec: RoleSpec, cwd: str, project_limit: Optional[int] = None) -> bool:

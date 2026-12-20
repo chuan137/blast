@@ -26,6 +26,7 @@ from ..core.items import (HUMAN_ROLE, Item, RoleTraits, comment_due, comment_res
 from ..core.common import error_title
 from ..core.worktree_lock import held_by, write_holds
 from ..core.runs import pair_runs
+from ..core import gittree as _gittree
 from .scheduling import Throttle
 
 ALLOW, DEFER, DENY, SKIP = "allow", "defer", "deny", "skip"
@@ -291,6 +292,63 @@ def item_budget_gate(cap_usd: Callable[[], Optional[float]], spent_usd: Callable
         return ALLOWED
 
     return gate
+
+
+def dirty_tree_verdict(cwd: str, item_key: str, task_state: Task, writes: Callable[[Optional[str]], bool]) -> Verdict:
+    """Check whether ``cwd`` is dirty with uncommitted changes that do NOT belong to ``item_key``.
+
+    Returns ``ALLOWED`` when:
+    - the working tree hash equals the HEAD tree hash (clean), OR
+    - the git state cannot be read (fail open: let the later report_commit check catch it), OR
+    - an active (unfinished) run on this worktree has ``base_tree == head_tree``, meaning a live
+      writer owns the uncommitted changes (``writer_gate`` handles serialisation; this guard
+      does not duplicate that path).
+
+    Returns ``deny(reason)`` when the tree is dirty **and** no active run holds it — i.e., the
+    uncommitted changes are orphaned (the owning run crashed/was killed without committing or
+    yielding), and a new writer would inherit dirt it cannot attribute.
+
+    This mirrors the ``_cas_prepare`` check in ``report_commit`` (line "the run started with
+    uncommitted changes") but fires at admission time so the item is BLOCKED early instead of
+    failing after burning a full agent run.
+
+    Only writer roles are checked (``writes(item.role)`` must be True at the call site).
+    """
+    working_tree = _gittree.tree(cwd)
+    if working_tree is None:
+        return ALLOWED  # cannot read tree; let report_commit handle it
+    head_sha = _gittree.head(cwd)
+    if head_sha is None:
+        return ALLOWED  # no HEAD; not a worktree task
+    head_tree = _gittree._git(cwd, "rev-parse", f"{head_sha}^{{tree}}")
+    if head_tree is None:
+        return ALLOWED  # git unavailable
+    head_tree = head_tree.strip()
+    if working_tree == head_tree:
+        return ALLOWED  # clean
+
+    # Dirty. Check if any ACTIVE (unfinished) run on this cwd owns the uncommitted changes.
+    # An active run owns the dirt when its base_tree == head_tree (it started from current HEAD
+    # and left its in-progress changes uncommitted — this is handled by writer_gate serialisation).
+    entries = task_state.get("entries") or []
+    for run in pair_runs(entries):
+        s = run["started"]
+        if run["finished"] is not None:
+            continue  # finished run cannot own current uncommitted changes
+        if s.get("cwd") != cwd:
+            continue
+        if not writes(s.get("role")):
+            continue
+        if s.get("base_tree") == head_tree:
+            # A live writer run started from current HEAD owns this dirt.
+            # writer_gate serialises writers; this guard does not block.
+            return ALLOWED
+
+    # No live writer run owns the dirt — it is orphaned uncommitted changes.
+    return deny(
+        "worktree has uncommitted changes not owned by any active writer run; "
+        "reconcile the worktree before starting a new writer"
+    )
 
 
 def run_item_gates(gates: Sequence[ItemGate], item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
