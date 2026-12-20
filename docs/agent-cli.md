@@ -400,7 +400,11 @@ take precedence. A summary marked `current file` describes today's file contents
 do not have a message position and remain discoverable with `blast bb refs`.
 
 The CLI returns Markdown or JSON. The harness wraps the assignment in `<assignment>`, the effective
-decision in `<ruling>`, the bounded catch-up index in `<changes>`, and supporting evidence in
-`<materials>`. The index starts at the last message visible when the recipient's previous successful
-run began. With no baseline or no changes, the harness omits the range. Reviewers also receive the
-cumulative Git diff when a trustworthy Git baseline exists.
+decision in `<ruling>`, and everything the recipient can read in one `<materials>` list. The list has
+sections: Decisions, Changes (the bounded catch-up index), Materials, and History. A worker sees
+only Decisions; other readers see the task index sections. One list means one row budget
+(`MANIFEST_ROWS`, 24), and a piece of material appears once in the whole prompt. Each row shows the
+author's header (title and summary), never the body; `blast bb ref <path>` pulls the full text and
+`blast bb diff` the diff of a catch-up row. The catch-up range starts at the last message visible when
+the recipient's previous successful run began. With no baseline or no changes, the harness omits the
+range. Reviewers also receive the cumulative Git diff when a trustworthy Git baseline exists.

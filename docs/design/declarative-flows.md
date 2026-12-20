@@ -108,7 +108,7 @@ Planner ──(blast bb report --flow JSON|FILE|-)──▶ board.jsonl: FLOW �
 
 即便针对人工手写 `--items` 的遗留或自定义场景，引擎也强制维持两项不变量：
 
-1. **空 `stuck` 转交精确路由停止（[blast/harness/handlers.py](../../blast/harness/handlers.py)）**：`on_idle()` 在判定 `kind == "stuck"` 且 `blocked` 为空时，主动调用 `unrouted_stops()`；若存在未路由停点（例如容器内末尾步遗漏 `next: "done"` 变为 `stopped`），改由 `_route_wake()` 生成 `kind: "route_stop"` 唤醒（精确附带 `stops` 列表与 `scope`），不再返回空洞的 `"Unblock the task"`，普通 stopped 不满足 `_review_scope()` 的 planner 条件，需按停点所属线程根去重生成 scope/scopes，并确保 `transfer.py` 把该容器分支纳入 `<changes>` 索引。
+1. **空 `stuck` 转交精确路由停止（[blast/harness/handlers.py](../../blast/harness/handlers.py)）**：`on_idle()` 在判定 `kind == "stuck"` 且 `blocked` 为空时，主动调用 `unrouted_stops()`；若存在未路由停点（例如容器内末尾步遗漏 `next: "done"` 变为 `stopped`），改由 `_route_wake()` 生成 `kind: "route_stop"` 唤醒（精确附带 `stops` 列表与 `scope`），不再返回空洞的 `"Unblock the task"`，普通 stopped 不满足 `_review_scope()` 的 planner 条件，需按停点所属线程根去重生成 scope/scopes，并确保 `transfer.py` 把该容器分支纳入 `<materials>` 的 Changes 分区（t187 起 `<changes>` 并入 `<materials>`）。
 2. **任务结项收口开放空壳容器（[blast/core/blackboard.py](../../blast/core/blackboard.py)）**：`resolve_task` 和 `report_item(--close)` 共享清理函数，在写入 `RESOLVE_TASK`（`RESOLVED` / `ABANDONED` / `BUDGET_LIMITED`）时，自动将所有子项均已 done/dropped、无待决评审且仍处于 `open`/`ready` 状态的 `role: null` 容器同步结项或标记 `dropped`（与现有结项自动清理 `staged` 项同锁完成），杜绝已结项任务在列表页显示 `ready 1/N`。
 
 ### 3.4 隔离 `reviewer` 必需上下文契约（适配 `codex-srt`）
