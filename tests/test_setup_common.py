@@ -52,17 +52,25 @@ def test_setup_claude_skill_installs_skill_and_permissions(tmp_path):
     from blast.cli.setup_claude import setup_claude, status_claude, uninstall_claude
     from blast.cli.setup_common import SKILL_SRC
     lines = setup_claude(str(tmp_path), skill=True)
-    skill = tmp_path / ".claude" / "skills" / "blast" / "SKILL.md"
+    skills_dir = tmp_path / ".claude" / "skills"
+    skill = skills_dir / "blast" / "SKILL.md"
     assert skill.read_text() == SKILL_SRC.read_text()
+    # The lead skill is installed from its tracked source alongside /blast.
+    lead = skills_dir / "lead" / "SKILL.md"
+    lead_src = SKILL_SRC.parent.parent / "lead" / "SKILL.md"
+    assert lead.read_text() == lead_src.read_text()
     settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
     assert "Bash(blast bb:*)" in settings["permissions"]["allow"]
+    assert "Bash(uv run pytest:*)" in settings["permissions"]["allow"]  # lead's perms
     assert "hooks" not in settings
     assert any(line.startswith("skill") for line in lines)
+    assert any("/lead" in line for line in lines)
 
     st_on = "\n".join(status_claude(str(tmp_path), project="demo"))
     assert "/blast   enabled" in st_on and "perms    enabled" in st_on
 
     uninstall_claude(str(tmp_path))
     assert not skill.exists()
+    assert not lead.exists()
     st_off = "\n".join(status_claude(str(tmp_path), project="demo"))
     assert "/blast   disabled" in st_off and "perms    disabled" in st_off

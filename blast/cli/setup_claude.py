@@ -1,9 +1,9 @@
-"""`blast setup claude`: configure `/blast` skill, permissions, and BLAST environment for Claude Code.
+"""`blast setup claude`: configure the Blast skills, permissions, and BLAST environment for Claude Code.
 
-    blast setup claude                      # install /blast skill, permissions, and env
+    blast setup claude                      # install the /blast and /lead skills, permissions, and env
     blast setup claude --user               # install globally in ~/.claude
-    blast setup status                      # check whether /blast, permissions, and env are enabled
-    blast setup claude --off                # remove /blast skill, permissions, and env
+    blast setup status                      # check whether the skills, permissions, and env are enabled
+    blast setup claude --off                # remove the Blast skills, permissions, and env
 """
 from __future__ import annotations
 
@@ -15,6 +15,10 @@ from typing import Any, Dict, List, Optional
 from .setup_common import LEGACY_SKILL_NAME, SKILL_NAME, SKILL_SRC, load_settings, save_settings
 from .setup_common import project_root as find_project_root
 
+# Skills installed into `.claude/skills/` by `blast setup claude`. Each must have a
+# tracked source at `blast/skills/<name>/SKILL.md`.
+SKILLS = (SKILL_NAME, "blast-create-fleet", "lead")
+
 ALLOW = [
     "Bash(blast bb:*)",
     "Bash(blast mem query:*)",
@@ -24,6 +28,12 @@ ALLOW = [
     "Bash(uv run blast mem query:*)",
     "Bash(uv run blast project ls:*)",
     "Bash(uv run blast project show:*)",
+    # `lead` drives tasks through the board CLI and self-verifies with git + pytest.
+    # Keep each entry scoped to a command group; no bare `blast:*` catch-all.
+    "Bash(blast set:*)",
+    "Bash(uv run blast set:*)",
+    "Bash(git:*)",
+    "Bash(uv run pytest:*)",
 ]
 
 
@@ -103,7 +113,7 @@ def setup_claude(project_dir: Optional[str] = None, user: bool = False,
         legacy_dir = base / "skills" / LEGACY_SKILL_NAME
         if legacy_dir.exists():
             shutil.rmtree(legacy_dir, ignore_errors=True)
-        for name in (SKILL_NAME, "blast-create-fleet"):
+        for name in SKILLS:
             src = SKILL_SRC.parent.parent / name / "SKILL.md"
             dest = base / "skills" / name / "SKILL.md"
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -120,7 +130,7 @@ def uninstall_claude(project_dir: Optional[str] = None, user: bool = False) -> L
     """Remove `/blast` skill, permissions, legacy hooks, and BLAST_* env from `.claude` (or `~/.claude`)."""
     base = _base_dir(project_dir, user)
     lines: List[str] = []
-    for name in (SKILL_NAME, "blast-create-fleet", LEGACY_SKILL_NAME):
+    for name in (*SKILLS, LEGACY_SKILL_NAME):
         skill_dir = base / "skills" / name
         if skill_dir.exists():
             shutil.rmtree(skill_dir, ignore_errors=True)

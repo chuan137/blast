@@ -531,18 +531,18 @@ def build_parser() -> argparse.ArgumentParser:
         fn=hook_copilot_session_start, is_hook=True)
 
     setup = sub.add_parser("setup", help="configure agent environment").add_subparsers(dest="cmd", required=True)
-    sp = setup.add_parser("claude", help="configure /blast skill, permissions, and BLAST environment for Claude Code")
+    sp = setup.add_parser("claude", help="configure the Blast skills, permissions, and BLAST environment for Claude Code")
     sp.add_argument("--dir", help="project directory (default: $CLAUDE_PROJECT_DIR, else the git root, else cwd)")
     sp.add_argument("--user", action="store_true", help="configure ~/.claude instead")
     sp.add_argument("--blast-home", help="set env.BLAST_HOME in settings.local.json")
     sp.add_argument("--project", dest="pin_project", metavar="ID",
                     help="pin BLAST_PROJECT (settings.local.json); otherwise pinned if dir belongs to a project")
     sp.add_argument("--skill", action=argparse.BooleanOptionalAction, default=True,
-                    help="install the /blast skill and permissions (default on; --no-skill for env only)")
+                    help="install the Blast skills and permissions (default on; --no-skill for env only)")
     sp.add_argument("--off", action="store_true",
-                    help="remove the /blast skill, permissions, legacy hooks, and BLAST_* env from .claude (or ~/.claude)")
+                    help="remove the Blast skills, permissions, legacy hooks, and BLAST_* env from .claude (or ~/.claude)")
     sp.add_argument("--status", action="store_true",
-                    help="show whether /blast, env, and LTM capture are enabled")
+                    help="show whether the skills, env, and LTM capture are enabled")
     sp.set_defaults(fn=cmd_setup_claude, no_engine=True)
 
     sp_status = setup.add_parser("status", help="show whether /blast, env, and LTM capture are enabled")
