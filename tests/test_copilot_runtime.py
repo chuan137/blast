@@ -130,6 +130,17 @@ def test_a_mcp_run_with_blast_connected_or_a_non_policy_warning_still_succeeds()
     assert _decode((OK_START, other_warning, OK_MSG, OK_RESULT), requires_mcp=True)["subtype"] == "success"
 
 
+def test_blast_loaded_is_recognised_in_serverName_and_string_forms_only_blast_counts():
+    def loaded(*servers):
+        return {"type": "session.mcp_servers_loaded", "data": {"servers": list(servers)}}
+    for servers in (({"serverName": "blast"},), ("blast",), ({"name": "other"}, "blast")):
+        res = _decode((OK_START, loaded(*servers), OK_MSG, OK_RESULT), requires_mcp=True)
+        assert res["subtype"] == "success", servers
+    for servers in (({"name": "other"},), ("other", {"serverName": "x"})):
+        res = _decode((OK_START, loaded(*servers), OK_MSG, OK_RESULT), requires_mcp=True)
+        assert res["subtype"] == "mcp_policy_blocked", servers
+
+
 def test_a_run_that_needs_no_mcp_is_unchanged_by_the_policy_events():
     for events in ((POLICY_WARNING,), (BLAST_NOT_CONFIGURED,), (NO_SERVERS,), (BLAST_CONNECTED, BLAST_LOADED)):
         res = CopilotDecoder().decode(_events(OK_START, *events, OK_MSG, OK_RESULT), "", 0)

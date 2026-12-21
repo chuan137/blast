@@ -1099,7 +1099,9 @@ class CopilotDecoder(EventDecoder):
                 self.mcp_blocked = True
         elif self.requires_mcp and kind == "session.mcp_servers_loaded":
             servers = data.get("servers")
-            if isinstance(servers, list) and not any(isinstance(x, dict) and x.get("name") == "blast" for x in servers):
+            if isinstance(servers, list) and not any(
+                    x == "blast" or (isinstance(x, dict) and "blast" in (x.get("name"), x.get("serverName")))
+                    for x in servers):
                 self.mcp_blocked = True
         elif kind == "result":
             self.seen_result = True

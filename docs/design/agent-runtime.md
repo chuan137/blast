@@ -190,6 +190,7 @@ Limits that remain:
 - A Copilot run with `tool_surface == "mcp"` needs the scoped `blast` MCP server. When the
   organisation's Copilot policy disables third-party MCP, the CLI emits a `policy`
   `session.warning`, a `blast` `not_configured` status, or a servers list without `blast`
+  (`blast` counts as loaded as `name`/`serverName` of a dict or as a plain string)
   (only these structured fields are read). The run ends `mcp_policy_blocked` with a hint to
   switch the role to Claude or Codex (`blast set --project --model reviewer=opus`). The retry
   gate denies the item at once, so the scheduler blocks it; a RETRY runs it again.
