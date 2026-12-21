@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import os
+import textwrap
 from typing import Any, Dict, List
 
+from ..agents.sandbox_matrix import project_sandbox_matrix
 from ..core import (
     BlastEngine,
 )
@@ -44,6 +46,28 @@ def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
             f"  tags      {', '.join(v['tags']) or '(none)'}"]
 
 
+_SANDBOX_WORDS = {"on": "隔离", "off": "未隔离", "unsupported": "不支持"}
+
+
+def _sandbox_lines(view: Dict[str, Any]) -> List[str]:
+    """One block per role; the models with the same runtime and verdict share a line."""
+    lines = [f"sandbox matrix of fleet {view['fleet']} (role x model):"]
+    for row in view["roles"]:
+        groups: Dict[tuple, List[str]] = {}
+        for cell in row["cells"]:
+            key = (cell["runtime"], cell["sandbox"], cell["learning"], cell["reason"])
+            groups.setdefault(key, []).append(cell["model"] + ("" if cell["allowed"] else "*"))
+        lines.append(row["role"])
+        for (runtime, sandbox, learning, reason), models in groups.items():
+            lines.append(f"  {runtime:<8}{_SANDBOX_WORDS[sandbox]}  learning: {'产出' if learning else '不产出'}")
+            lines.extend(textwrap.wrap(", ".join(models), 96, initial_indent="    ", subsequent_indent="    ",
+                                       break_long_words=False, break_on_hyphens=False))
+            if reason:
+                lines.extend(textwrap.wrap(f"原因: {reason}", 96, initial_indent="    ", subsequent_indent="      "))
+    return lines + ["", "* 该角色未启用此模型。不支持指 SRT 无法运行该组合，与是否声明 isolation 无关。",
+                    "隔离启动还需要 macOS 和 SRT，别名模型（如 opus、codex）须写成完整模型 ID。"]
+
+
 def _refuse_write_in_item_run() -> None:
     item = os.environ.get("BLAST_ITEM")
     if item:
@@ -59,7 +83,7 @@ def cmd_set(args, eng):
     task_scope = bool(task) or args.task_scope is not None
     task_flags = (args.run, args.director, args.max_cost, args.max_attempts,
                   args.tag, args.untag, args.reason, args.author, args.add_goal, args.add_constraint)
-    project_scope = args.project_sub == "" or args.show_env
+    project_scope = args.project_sub == "" or args.show_env or args.show_sandbox
     project_write = (args.model or args.effort or args.lang is not None or args.unset_lang or args.env or args.unset_env
                      or args.max_running is not None or args.unset_max_running
                      or getattr(args, "fleet", None) is not None or getattr(args, "unset_fleet", False)
@@ -79,6 +103,12 @@ def cmd_set(args, eng):
     pid = eng.project_id
     if not pid:
         raise CliError("resolve a project before viewing or updating settings")
+    if args.show_sandbox:
+        if project_write or args.show_env:
+            raise CliError("--show-sandbox only reads: pass it without settings to change or --show-env")
+        view = project_sandbox_matrix(eng.root, load_project(eng.root, pid))
+        _emit(args, view, _sandbox_lines(view))
+        return
     if project_write:
         _refuse_write_in_item_run()
         env = {}

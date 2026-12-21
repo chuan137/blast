@@ -27,6 +27,7 @@ Embeddings (used by RemoteEmbedder):
 Dashboard (one server serves every project of the home):
     GET  /                          inspector UI
     GET  /api/projects              [{"id", "name", "repo", "repos", "roots", "open_tasks"}, ...]
+    GET  /api/projects/sandbox?project=ID  read-only role x model sandbox matrix of the active fleet
     GET  /api/projects/config?project=ID   project role models, efforts and default agent language
     POST /api/projects/config?project=ID  update lang, models or efforts (null restores inheritance)
     GET  /api/state?project=ID      that project's tasks, folded from its tasks/*/board.jsonl; each
@@ -292,6 +293,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/rooms/file": self._room_file,
             "/api/projects/config": self._project_config,
             "/api/projects/fleet": self._project_fleet,
+            "/api/projects/sandbox": self._project_sandbox,
             "/api/fleets": self._fleets,
             "/api/state": self._state,
             "/api/live": self._live,
@@ -500,6 +502,11 @@ class _Handler(BaseHTTPRequestHandler):
             "fleet": fleet.to_dict(),
             "available_fleets": [f.name for f in list_fleets(self.server.home)],
         })
+
+    def _project_sandbox(self) -> None:
+        from .agents.sandbox_matrix import project_sandbox_matrix
+        p = self.server.project(self._query("project"))
+        self._json(200, project_sandbox_matrix(self.server.home, p))
 
     def _project_config(self) -> None:
         p = self.server.project(self._query("project"))

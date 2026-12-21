@@ -43,6 +43,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast buddy check [TASK] [--mode digest|inspect|maintain_docs] [--focus TEXT]   one Buddy turn now
     blast project init ID [--root DIR] [--repo R ...]
     blast set --project [--lang LANG | --unset-lang] [--env NAME=VALUE | --unset-env NAME | --show-env]
+    blast set --project --show-sandbox [--json]   read-only role x model sandbox matrix
     blast project ls | show | add-root ID [DIR] | add-repo ID REPO [...]
     blast hook session-start | stop              Claude Code hooks (read hook JSON on stdin)
     blast hook capture                           opt-in transcript capture (Stop, SessionEnd hooks)

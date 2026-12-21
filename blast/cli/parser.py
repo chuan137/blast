@@ -403,6 +403,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--unset-env", action="append", metavar="NAME",
                     help="remove a project environment variable (repeatable)")
     sp.add_argument("--show-env", action="store_true", help="show project environment variable values")
+    sp.add_argument("--show-sandbox", action="store_true",
+                    help="show the read-only role x model sandbox matrix of the project's fleet")
     sp.add_argument("--run", choices=sorted(_RUN_WORDS), metavar="{running,paused,draft}",
                     help="running: the scheduler runs it (a draft with no items wakes its director once); "
                          "paused: nothing new starts, running items finish; draft: not started")

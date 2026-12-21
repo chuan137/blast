@@ -27,6 +27,7 @@ Direct and configure (operator / planner):
 - `blast bb add` / `blast bb declare` — file a work item / declare a task.
 - `blast bb msg <TASK> "..."` — start a director turn (relay direction to the planner).
 - `blast set [--project|<TASK>] ...` — project and task settings (effort, model, max-cost, director, tags).
+- `blast set --show-sandbox` — read-only role x model sandbox matrix of the project's fleet.
 
 Deliver:
 
