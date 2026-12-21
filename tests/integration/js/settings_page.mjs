@@ -28,7 +28,16 @@ for (const role of ['planner', 'explorer', 'implementer', 'reviewer', 'chair', '
 const projects = {
   demo: { lang: null, models: {}, efforts: {} },
   other: { lang: 'German', models: {}, efforts: {} },
+  fleets: { lang: null, models: {}, efforts: {} },
+  broken: { lang: null, models: {}, efforts: {} },
 };
+const cell = (model, sandbox, o = {}) => ({model, runtime: 'claude', allowed: true, sandbox, learning: false, reason: null, ...o});
+const matrix = {fleet: 'coding', models: ['sonnet', 'codex'], roles: [
+  {role: 'explorer', cells: [cell('sonnet', 'on'), cell('codex', 'off', {learning: true, allowed: false})]},
+  {role: 'planner', cells: [cell('sonnet', 'unsupported', {reason: 'planner cannot run under SRT'}), cell('codex', 'off')]},
+]};
+let sandboxReads = 0;
+let sandboxFail = false;
 const writes = [];
 let fail = false;
 let release;
@@ -39,6 +48,15 @@ async function fetcher(url, opts) {
     return {ok: true, json: async () => payload};
   }
   const project = new URL(url, 'http://localhost').searchParams.get('project');
+  if (url.startsWith('/api/projects/sandbox?')) {
+    assert.ok(!opts);
+    sandboxReads++;
+    if (sandboxFail) return {ok: false, json: async () => ({error: 'No matrix'})};
+    return {ok: true, json: async () => structuredClone(matrix)};
+  }
+  if (url.startsWith('/api/projects/fleet?') && project === 'fleets') {
+    return {ok: true, json: async () => ({fleet: {roles: {}}, available_fleets: ['coding', 'other-fleet']})};
+  }
   if (url.startsWith('/api/projects/fleet?') && project === 'other') {
     const explorer = {models: ['sonnet', 'codex']};
     return {ok: true, json: async () => ({fleet: {roles: {explorer}}})};
@@ -50,6 +68,7 @@ async function fetcher(url, opts) {
     if (fail) return {ok: false, json: async () => ({error: 'Failed to save'})};
     if (delay) await new Promise(resolve => { release = resolve; });
     if ('max_running' in patch) current.max_running = patch.max_running;
+    if ('fleet' in patch) current.fleet = patch.fleet;
     if ('lang' in patch) current.lang = patch.lang;
     for (const field of ['models', 'efforts']) {
       for (const [role, value] of Object.entries(patch[field] || {})) {
@@ -76,8 +95,8 @@ render('demo');
 await tick();
 assert.match(c.textContent, /demo\/project.json.*overrides defaults from.*settings.json/);
 assert.doesNotMatch(c.textContent, /Global defaults|Codex rates|Server \(read-only\)/);
-assert.deepEqual([...c.querySelectorAll('thead th')].map(th => th.textContent), ['Role', 'Model', 'Effort']);
-assert.equal(c.querySelectorAll('tbody tr').length, 7);
+assert.deepEqual([...c.querySelectorAll('[aria-labelledby=st-roles] thead th')].map(th => th.textContent), ['Role', 'Model', 'Effort']);
+assert.equal(c.querySelectorAll('[aria-labelledby=st-roles] tbody tr').length, 7);
 assert.deepEqual([...select(language).options].map(o => o.text), ['Global default (English)', '中文', 'English']);
 assert.deepEqual([...select(effort).options].map(o => o.text), ['Global default (medium)', 'low', 'medium', 'high']);
 const groups = node => [...node.querySelectorAll('optgroup')].map(g => [g.label, [...g.querySelectorAll('option')].map(o => o.value)]);
@@ -155,4 +174,47 @@ assert.deepEqual(groups(select(model)).map(([label]) => label), ['Codex']);
 render('other');
 await tick();
 assert.equal(select(model).value, 'codex:gpt-6.2-sol');
+// The sandbox matrix: after the Roles table, worded verdicts, greyed cells, no controls
+const sandbox = () => c.querySelector('section[aria-labelledby=st-sandbox]');
+const cellAt = (role, model) => [...sandbox().querySelectorAll('tbody tr')]
+  .find(tr => tr.querySelector('th').textContent === role).querySelector('[data-model="' + model + '"]');
+assert.equal(sandbox().previousElementSibling.getAttribute('aria-labelledby'), 'st-roles');
+assert.ok(sandbox().querySelector('.st-table-wrap'));
+assert.deepEqual([...sandbox().querySelectorAll('thead th')].map(th => th.textContent), ['Role', 'sonnet', 'codex']);
+assert.match(cellAt('explorer', 'sonnet').textContent, /Sandbox: On.*No learning/);
+assert.match(cellAt('explorer', 'codex').textContent, /Sandbox: Off.*Learning.*Not allowed for role/);
+assert.ok(cellAt('explorer', 'codex').classList.contains('is-disallowed'));
+assert.doesNotMatch(cellAt('planner', 'codex').textContent, /Not allowed/);
+assert.match(cellAt('planner', 'sonnet').textContent, /Sandbox: Unsupported/);
+assert.ok(cellAt('planner', 'sonnet').classList.contains('is-unsupported'));
+assert.equal(cellAt('planner', 'sonnet').title, 'planner cannot run under SRT');
+assert.equal(cellAt('explorer', 'sonnet').title, '');
+assert.equal(sandbox().querySelectorAll('input, select, textarea, button, a, [contenteditable]').length, 0);
+// Saving another fleet reads the matrix again; saving anything else does not
+render('fleets');
+await tick();
+let reads = sandboxReads;
+edit(language, 'zh');
+await tick();
+assert.equal(await save(), true);
+await tick();
+assert.equal(sandboxReads, reads);
+const fleetSelect = c.querySelector('select[aria-label="Project fleet"]');
+fleetSelect.value = 'other-fleet';
+fleetSelect.dispatchEvent(new Event('change', {bubbles: true}));
+await tick();
+assert.equal(await save(), true);
+await tick();
+assert.equal(sandboxReads, reads + 1);
+// A failing matrix shows its error in its own section; the rest of the page still works
+sandboxFail = true;
+render('broken');
+await tick();
+assert.equal(sandbox().querySelector('[role=alert]').textContent, 'No matrix');
+assert.equal(c.querySelectorAll('[role=alert]').length, 1);
+assert.ok(!sandbox().querySelector('table'));
+edit(language, 'zh');
+await tick();
+assert.equal(await save(), true);
+assert.deepEqual(writes.at(-1), ['broken', {lang: 'zh'}]);
 console.log('SETTINGS OK');

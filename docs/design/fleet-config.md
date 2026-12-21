@@ -2,7 +2,7 @@
 
 **[DONE]**
 
-代码依据：[blast/core/fleet.py](../../blast/core/fleet.py) · [blast/fleets/coding/fleet.yaml](../../blast/fleets/coding/fleet.yaml)。
+代码依据：[blast/core/fleet.py](../../blast/core/fleet.py) · [blast/policy/runtimes.yaml](../../blast/policy/runtimes.yaml) · [blast/agents/sandbox_matrix.py](../../blast/agents/sandbox_matrix.py) · [blast/fleets/coding/fleet.yaml](../../blast/fleets/coding/fleet.yaml)。
 
 ## Problem
 
@@ -100,7 +100,19 @@ form:
 
 Isolation is its own field: `isolation: srt` on a role, project or item (`none` is the default). It is never chosen by model name, and a project cannot lower a role's `srt` to `none`. Outside the Reviewer, only a project role file (for example `.blast/roles/explorer/role.yaml`) may declare `isolation: srt` on an existing role; user-level or derived fleet layers cannot (`parse_role_markdown` with `project_override` in `blast/core/fleet.py`). Under SRT the Explorer's board permission is narrowed to `context`, `diff`, `refs`, `ref`, `report` and `ask`; `yield`, `show`, `ls` and `ask --todos/--output-fields` are not served, and an ask resumes the item in a new session.
 
-A role that declares `isolation: srt` must list at least one model whose runtime can run it (see [agent-runtime.md](agent-runtime.md)), or the fleet fails to load with a `FleetError`. A list that also holds unsupported models loads, but selecting one of those in the project's model settings is refused. A task's stored fleet snapshot is restored without this check.
+Capability and switch are separate layers:
+
+- **Capability**: what SRT can run. [runtimes.yaml](../../blast/policy/runtimes.yaml) declares it per runtime. It is package data that projects and fleets cannot override (see [agent-runtime.md](agent-runtime.md#role-permissions-across-runtimes)).
+- **Switch**: whether a run is isolated. `isolation: srt` sets it. Declaring it adds no capability.
+
+The configuration layer checks the two against each other in two places:
+
+1. **Fleet load**: a role that declares `isolation: srt` must list at least one model whose runtime can run it, or the load fails with a `FleetError`. A list that also holds unsupported models loads. A task's stored fleet snapshot is restored without this check.
+2. **Project model settings**: for such a role, saving a model that cannot run it is refused.
+
+A default model that nobody selected explicitly can still be unsupported. The launch check covers it: the run is refused before spawn and never falls back to an unsandboxed run.
+
+The role x model result is visible, read-only, through `blast set --project --show-sandbox` (`--json` for data) and the **Sandbox** section of the Settings page. Both read the same source as `GET /api/projects/sandbox?project=ID`. "Unsupported" means SRT cannot run the combination, whether or not the role declares isolation. It is a capability view: launch requirements such as macOS or a full Claude model ID are not judged there. Change isolation in the CLI settings or YAML.
 
 Removed keys fail at load with a `FleetError` that names the equivalent:
 

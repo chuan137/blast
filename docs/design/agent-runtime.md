@@ -2,6 +2,9 @@
 
 Status: partly implemented. Runner wiring, opt-in native capture and the
 restricted Reviewer launcher are in place; `proxy` remains the default capture.
+SRT capability is declared per runtime in
+[runtimes.yaml](../../blast/policy/runtimes.yaml), with a read-only role x model
+matrix in the CLI and the Settings page.
 Open verification is noted beside [Runner wiring](#runner-wiring) and the
 [delivery gates](#delivery-gates). Baseline `b52a179` contains the experimental macOS Reviewer
 pilot, whose Codex home linked host auth.json, whose environment inherited host
@@ -317,9 +320,14 @@ and the instructions the model sees.
   Hooks can explain or stop individual tool requests. A missed hook must
   leave filesystem, credential and network isolation intact.
 - Check command construction for Claude, Codex and Copilot separately from
-  OS enforcement. Codex (read-only and writable) and Claude (read-only
-  Explorer, explicit full model ID, macOS) qualify via `supports_srt`
-  for the isolated launch below. Reject unsupported isolated runs before spawn.
+  OS enforcement. [runtimes.yaml](../../blast/policy/runtimes.yaml) declares
+  what each runtime is qualified for: Codex `read-write`, Claude `read-only`
+  for the `explorer` profile only, Copilot and external sessions `none`. It is
+  package data, so a project or user fleet cannot override it. An adapter's
+  `supports_srt` is true when its declared `srt` is not `none`; `srt_refusal`
+  ([runtime_sandbox.py](../../blast/policy/runtime_sandbox.py)) judges each
+  role. The launch checks still apply (Claude needs an explicit full model ID
+  and macOS). Reject unsupported isolated runs before spawn.
   Evidence for a new adapter must include a real sandbox run with synthetic
   credentials, a denied write, a refused network connection and a successful
   authorized report. Never infer isolation from a prompt or a CLI flag.
@@ -431,9 +439,11 @@ through MCP. Each candidate gets a clean environment and runs `--version`.
 
 The two Copilot failures are reported as expected failures only for the
 known diagnostics. Candidate startup alone cannot enable isolated routing.
-Claude is qualified for isolated read-only Explorer runs (`supports_srt = True`);
+Claude is qualified for isolated read-only Explorer runs (`srt: read-only`,
+`profiles: [explorer]` in [runtimes.yaml](../../blast/policy/runtimes.yaml));
 writable roles and subagents under Claude SRT stay unqualified. Copilot remains
-rejected for isolated runs: its adapter sets `supports_srt = False`.
+rejected for isolated runs: it is declared `srt: none`. Each adapter's
+`supports_srt` reads that declaration.
 
 ## Delivery gates
 

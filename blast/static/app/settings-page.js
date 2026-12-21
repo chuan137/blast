@@ -43,6 +43,42 @@ export function SettingsPage(props) {
   return html`<${SettingsTabs} key=${props.project} ...${props} />`;
 }
 
+const SANDBOX_WORDS = { on: 'On', off: 'Off', unsupported: 'Unsupported' };
+
+// Read-only: every verdict comes from the server, this only words it. `version` bumps re-read it.
+function SandboxMatrix({ project, fetcher, version }) {
+  const [view, setView] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    readSettings(fetcher, '/api/projects/sandbox?project=' + encodeURIComponent(project))
+      .then(matrix => {
+        if (!Array.isArray(matrix.models) || !Array.isArray(matrix.roles)) throw new Error('Could not load the sandbox matrix');
+        if (active) { setView(matrix); setError(''); }
+      })
+      .catch(e => { if (active) { setView(null); setError(e.message); } });
+    return () => { active = false; };
+  }, [fetcher, project, version]);
+  const cell = c => html`<td key=${c.model} data-model=${c.model} title=${c.reason || undefined}
+      class=${[c.sandbox === 'unsupported' ? 'is-unsupported' : '', c.allowed ? '' : 'is-disallowed'].join(' ').trim()}>
+      <div>Sandbox: ${SANDBOX_WORDS[c.sandbox] ?? c.sandbox}</div>
+      <div>${c.learning ? 'Learning' : 'No learning'}</div>
+      ${c.allowed ? null : html`<div>Not allowed for role</div>`}
+    </td>`;
+  return html`<section class="st-section" aria-labelledby="st-sandbox">
+    <h4 id="st-sandbox" class="st-title">Sandbox</h4>
+    ${error ? html`<p class="ts-err" role="alert">${error}</p>`
+      : !view ? html`<p class="ts-hint">Loading…</p>`
+      : html`<p class="ts-hint">Read-only. Hover an unsupported cell to see why.</p>
+        <div class="st-table-wrap" role="region" aria-labelledby="st-sandbox" tabindex="0">
+          <table class="st-roles st-matrix" aria-labelledby="st-sandbox">
+            <thead><tr><th scope="col">Role</th>${view.models.map(model => html`<th scope="col" key=${model}>${model}</th>`)}</tr></thead>
+            <tbody>${view.roles.map(row => html`<tr key=${row.role}><th scope="row">${row.role}</th>${row.cells.map(cell)}</tr>`)}</tbody>
+          </table>
+        </div>`}
+  </section>`;
+}
+
 const TABS = [['project', 'Project settings'], ['memory', 'Long-term memory']];
 
 // Project settings stay mounted while hidden so unsaved edits survive a tab switch.
@@ -60,6 +96,7 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
   const [defaults, setDefaults] = useState(null);
   const [saved, setSaved] = useState(null);
   const [fleetInfo, setFleetInfo] = useState(null);
+  const [fleetSaves, setFleetSaves] = useState(0);
   const [patch, setPatch] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -92,6 +129,7 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
       setSaved(current);
       setPatch({});
       if (Object.hasOwn(patch, 'fleet')) {
+        setFleetSaves(count => count + 1);
         const fl = await readSettings(fetcher, fleetUrl).catch(() => null);
         if (fl) setFleetInfo(fl);
       }
@@ -184,6 +222,7 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
         </table>
       </div>
     </section>
+    <${SandboxMatrix} project=${project} fetcher=${fetcher} version=${fleetSaves} />
     <section class="st-group" aria-label="Project concurrency">
       <label class="ts-row"><span class="ts-info ts-label">Maximum concurrent runs</span>
         <input class="ts-input ts-num" aria-label="Maximum concurrent runs" type="number" min="1" step="1"

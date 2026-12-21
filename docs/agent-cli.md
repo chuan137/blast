@@ -121,6 +121,7 @@ line ("planner started the task").
 ```bash
 blast set                                       # project settings and task settings if a task is clear
 blast set --project                             # project settings only
+blast set --show-sandbox                        # read-only role x model sandbox matrix (--json for data)
 blast set --project --max-running 4             # total simultaneous agent runs in this project
 blast set --project --lang en                   # default language for agent output
 blast set --project --env NAME=VALUE            # inherited by project agents
@@ -146,8 +147,8 @@ The Explorer runs the same way where a project's `.blast/roles/explorer/role.yam
 limited to an executable allowlist, no write to the repository, the board only through the
 gateway verbs (`context`, `diff`, `refs`, `ref`, `report`, `ask`) and no memory.
 Implementer and Tester can also run under SRT: they write the worktree and scratch, `.git`
-stays read-only, and there is no `test run` inside, so the host runs tests. Claude has no
-SRT yet. Comment turns and warm start are unavailable under isolation. The
+stays read-only, and there is no `test run` inside, so the host runs tests. Claude runs
+only the read-only Explorer under SRT. Comment turns and warm start are unavailable under isolation. The
 [remaining limits](design/board-messages-events.md#permission-mapping) are listed there.
 A run that needs more permission asks with `blast bb ask`; a person approves and the host
 runs the step or the item reruns under another profile. Nothing is elevated mid-run.
