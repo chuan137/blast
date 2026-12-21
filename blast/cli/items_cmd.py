@@ -126,7 +126,7 @@ def cmd_msg(args, eng):
     prompt = _message_prompt(_text(args.text), args.point)
     try:
         eid = eng.message_planner(tid, prompt, author=author, fresh=args.fresh, refs=_refs(eng, args.ref),
-                                  via=_via(args, author), may_start=not os.environ.get("BLAST_ITEM"))
+                                  decision=args.decision, via=_via(args, author), may_start=not os.environ.get("BLAST_ITEM"))
     except (ItemRejected, TaskClosedError, ValueError) as e:
         raise CliError(str(e))
     _wrote(args, eng, tid, eid)

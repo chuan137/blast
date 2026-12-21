@@ -1011,6 +1011,18 @@ def test_message_planner_creates_the_planner_lazily_and_makes_it_ready(engine):
     assert item_state(t, "planner@2") == "waiting"
 
 
+def test_message_planner_marks_an_explicit_decision_and_omits_the_key_otherwise(engine):
+    tid = _items_task(engine)
+    engine.message_planner(tid, "Pick A or B.", decision=True)
+    engine.message_planner(tid, "Also false.", decision=False)
+    engine.message_planner(tid, "Plain question.")
+    turns = [e for e in engine.get_blackboard_state(tid)["entries"] if e["action"] == "ITEM"]
+    decided, false_flag, plain = (t["why"] for t in turns)
+    assert decided == {"kind": "message", "fresh": False, "decision": True}
+    assert false_flag == {"kind": "message", "fresh": False}
+    assert plain == {"kind": "message", "fresh": False}
+
+
 def test_message_planner_follows_the_director_setting_and_refuses_a_paused_task(engine):
     tid = _items_task(engine)
     engine.set_task_settings(tid, {"director": "chair"})

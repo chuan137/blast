@@ -737,7 +737,8 @@ def _items_block(t: Dict[str, Any], stream: Optional[List[Dict[str, Any]]] = Non
         role = f"{it['role'] or '-':<{rw}}"
         first = f"  {style.paint(role, 'magenta')}  {style.state(it['state'], sw)}  {style.paint('[' + it['key'] + ']', 'dim')} "
         arrow = "  " * (depth[it["key"]] - 1) + "↳ " if depth[it["key"]] else ""
-        lines = style.wrap(arrow + it["headline"], indent + " " * (len(it["key"]) + 3), first)
+        mark = "[决策] " if (it.get("why") or {}).get("decision") else ""
+        lines = style.wrap(arrow + mark + it["headline"], indent + " " * (len(it["key"]) + 3), first)
         if notes:
             lines[-1] += style.paint(f"  ({'; '.join(notes)})", "yellow")
         out.extend(lines)

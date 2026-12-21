@@ -72,3 +72,10 @@
 .topic-history > summary span { color: var(--text-faint); font-size: 12px; margin-left: 6px; }
 .topic-history > summary:hover, .topic-history[open] > summary { background: var(--bg-elevated); color: var(--text-main); }
 .topic-history[open] { border-bottom: 1px solid var(--border-subtle); padding-bottom: 8px; }
+
+/* Lead decision: a quiet amber beacon that stays in place in the main thread */
+.msg.is-decision, article.is-decision {
+  border-left: 3px solid #d99a1e; background: color-mix(in srgb, #f5a623 9%, transparent); border-radius: 4px;
+}
+.msg-badge.is-decision { background: color-mix(in srgb, #f5a623 22%, transparent); color: #8a5a00; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .msg-badge.is-decision { color: #f5c46b; } }

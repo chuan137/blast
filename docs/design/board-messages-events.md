@@ -41,7 +41,8 @@ work-item messages ITEM, DROP, RETRY, WAKE, DELEGATE and PROGRESS (the set is `M
 
 Each director instruction and autonomous wake writes one top-level `ITEM` with a role-scoped key such as
 `planner@3`. The user instruction itself is the Markdown `input_prompt`, with attribution in `author`
-and `why = {kind: "message", fresh, via?, reply_to?, side?}`. A structured close uses `side: "close"`.
+and `why = {kind: "message", fresh, via?, reply_to?, side?, decision?}`. A structured close uses `side: "close"`.
+`decision: true` is written only for an explicit decision (`bb msg --decision` or HTTP `decision:true`; a non-boolean value is a 400). Without it `why` is unchanged. The dashboard pins such a message in the main thread; see [Buddy UI](buddy-ui.md).
 The ITEM id is the message id returned by the API and recorded in the run's `work.from`. Worker replies,
 comments and discussions still use `HUMAN_REPLY`. Historical singleton director `HUMAN_REPLY` and
 `WAKE` records replay in place.

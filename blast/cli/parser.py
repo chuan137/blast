@@ -270,6 +270,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("text", help="the message (text, -, or @file)")
     sp.add_argument("--point", action="append", help="a detail under the message (repeatable)")
     sp.add_argument("--fresh", action="store_true", help="start the planner on a fresh session (drop its context)")
+    sp.add_argument("--decision", action="store_true", help="mark the message as an explicit decision")
     sp.add_argument("--ref", action="append", help="a ref the message cites (repeatable)")
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
     sp.add_argument("--via", help="who typed it for the author (default: 'claude' inside a Claude Code session)")
