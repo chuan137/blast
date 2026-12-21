@@ -127,17 +127,25 @@ def _worker_decisions(state, offset, covered):
     return lines
 
 
-def context_lines(ctx, work):
-    """Additional context after the manifest and targeted handoff blocks have been assembled."""
+def covered_ids(ctx, work, indexed=()):
+    """Board record ids that other parts of the prompt already carry: the one place that says what the
+    context lines and the catch-up rows leave out (the ruling, replies, catch-up rows, reports listed)."""
+    transfer = work.get("transfer") or {}
+    reply = work.get("reply") or {}
+    covered = set(indexed)
+    covered.update([transfer.get("ruling_id"), reply.get("reply"), (work.get("retry_note") or {}).get("retry")])
+    covered.update(c.get("reply") for c in reply.get("earlier") or ())
+    covered.update(r.get("report") for r in ctx.disclosed)
+    return covered
+
+
+def context_lines(ctx, work, indexed=()):
+    """Decisions (worker) or the task index (other readers), after the manifest rows are known.
+    ``indexed``: ids of the catch-up rows already shown."""
     state = ctx.board_state
     if state is None:
         return []
-    transfer = work.get("transfer") or {}
-    covered = set(transfer.get("indexed") or ())
-    covered.update([transfer.get("ruling_id"), (work.get("reply") or {}).get("reply"),
-                    (work.get("retry_note") or {}).get("retry")])
-    covered.update(c.get("reply") for c in (work.get("reply") or {}).get("earlier") or ())
-    covered.update(r.get("report") for r in ctx.disclosed if r.get("level") in ("summary", "full"))
+    covered = covered_ids(ctx, work, indexed)
     since = _baseline(state["entries"], ctx.session_id) if ctx.resume and not ctx.rebuild else None
     if work.get("worker_view"):
         return _worker_decisions(state, since or 0, covered)

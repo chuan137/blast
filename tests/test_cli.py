@@ -704,7 +704,7 @@ def test_director_report_validation_errors_write_nothing(run, engine):
 
 def test_director_report_long_notes_are_removed_when_refused(run, engine):
     _items_task(engine)
-    code, _, err = run("bb", "report", "--summary", "Plan.", "--field", "notes=" + "n" * 301,
+    code, _, err = run("bb", "report", "--summary", "Plan.", "--field", "notes=" + _HEAD + "n" * 301,
                        "--items", '[{"key": "a", "title": "A", "role": "explorer", "after": ["x"]}]', item=PLANNER_KEY)
     assert code == 3 and "unknown item 'x'" in err
     assert not engine.refs_dir("t1").exists() or not list(engine.refs_dir("t1").glob("*"))
@@ -2296,10 +2296,11 @@ def test_add_refuses_a_file_value_with_a_form_json_example(run, engine):
 @pytest.mark.parametrize("flag", ["--form-json", "--field"])
 def test_report_saves_text_over_300_chars_from_any_flag(run, engine, flag):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
-    arg = json.dumps({"findings": "x" * 301}) if flag == "--form-json" else "findings=" + "x" * 301
+    long = _HEAD + "x" * 301
+    arg = json.dumps({"findings": long}) if flag == "--form-json" else "findings=" + long
     code, _, err = run("bb", "report", "--summary", "One.", flag, arg, item="a")
     assert code == 0, err
-    assert _last_report(engine)["form"]["findings"]["chars"] == 301
+    assert _last_report(engine)["form"]["findings"]["chars"] == len(long)
 
 
 def test_report_keeps_300_chars_of_findings_inline(run, engine):
@@ -2314,10 +2315,45 @@ def test_a_long_value_never_overwrites_a_different_copy(run, engine):
     earlier = engine.resolve_ref_path("refs/t1/a-1-findings.md")
     earlier.parent.mkdir(parents=True, exist_ok=True)
     earlier.write_text("attempt one\n", encoding="utf-8")
-    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=" + _LONG, item="a")
+    code, _, err = run("bb", "report", "--summary", "One.", "--field", "findings=" + _HEAD + _LONG, item="a")
     assert code == 0, err
     assert _last_report(engine)["form"]["findings"]["value"] == "refs/t1/a-1-findings-2.md"
     assert earlier.read_text(encoding="utf-8") == "attempt one\n"
+
+
+@pytest.mark.parametrize("via", ["field", "document"])
+def test_report_refuses_a_long_agent_text_without_a_header(run, engine, via):
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    if via == "field":
+        args, stdin = ("--field", f"findings={_LONG}"), None
+    else:
+        args, stdin = ("--form", "-"), _doc(findings=_LONG.rstrip("\n"))
+    code, _, err = run("bb", "report", "--summary", "One.", *args, item="a", stdin=stdin)
+    assert code != 0, err
+    assert "title" in err and "description" in err, err  # say to add the header, as a skill does
+    assert not engine.resolve_ref_path("refs/t1/a-1-findings.md").exists()
+    assert not [e for e in _entries(engine) if e.get("action") == "REPORT" and e.get("item") == "a"]
+
+
+def test_report_saves_a_long_agent_text_with_a_header_as_written(run, engine):
+    from blast.core.ref_header import document
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    doc = document("Cache trace", "LRU misses fall after warm-up", _LONG.rstrip("\n"))
+    code, _, err = run("bb", "report", "--summary", "One.", "--form", "-", item="a", stdin=_doc(findings=doc))
+    assert code == 0, err
+    value = _last_report(engine)["form"]["findings"]["value"]
+    assert value == "refs/t1/a-1-findings.md"
+    assert engine.resolve_ref_path(value).read_text(encoding="utf-8") == doc
+
+
+def test_a_header_does_not_count_toward_the_300_chars_of_findings(run, engine):
+    from blast.core.ref_header import document
+    _items_task(engine, Item("a", "Measure the cache", "explorer"))
+    doc = document("Cache trace", "LRU misses fall after warm-up", "x" * 300)
+    code, _, err = run("bb", "report", "--summary", "One.", "--form", "-", item="a",
+                       stdin=_doc(findings=doc))
+    assert code == 0, err
+    assert _last_report(engine)["form"]["findings"] == doc  # stays inline: only the body is measured
 
 
 # --- long content: auto-saved fields, stdin, the 300-char agent REPORT summary ------------------
@@ -2326,26 +2362,27 @@ def _last_report(engine):
     return [e for e in _entries(engine) if e.get("action") == "REPORT"][-1]
 
 
+_HEAD = "---\ntitle: Cache trace\ndescription: LRU misses fall after warm-up\n---\n\n"  # a long agent text starts with a header
 _LONG = "## Findings\n- `x.py:1` costs $5\n" + "y" * 300 + "\n"
 
 
 @pytest.mark.parametrize("via", ["inline", "document"])
 def test_report_saves_long_findings_as_a_ref(run, engine, monkeypatch, via):
     _items_task(engine, Item("a", "Measure the cache", "explorer"))
-    monkeypatch.setattr("sys.stdin", io.StringIO(_LONG))
-    args = ("--field", f"findings={_LONG}")
+    monkeypatch.setattr("sys.stdin", io.StringIO(_HEAD + _LONG))
+    args = ("--field", f"findings={_HEAD + _LONG}")
     if via == "document":
-        monkeypatch.setattr("sys.stdin", io.StringIO(_doc(findings=_LONG.rstrip("\n"))))
+        monkeypatch.setattr("sys.stdin", io.StringIO(_doc(findings=(_HEAD + _LONG).rstrip("\n"))))
         args = ("--form", "-")
     code, _, err = run("bb", "report", "--summary", "One.", *args, item="a")
     assert code == 0, err
-    long = _LONG if via == "inline" else _LONG.rstrip("\n")
+    long = _HEAD + (_LONG if via == "inline" else _LONG.rstrip("\n"))
     value = _last_report(engine)["form"]["findings"]
     assert (value["value"], value["chars"]) == ("refs/t1/a-1-findings.md", len(long))
     assert engine.resolve_ref_path(value["value"]).read_text(encoding="utf-8") == long
     code, out, err = run("bb", "show", "t1", "--item", "a")
     assert code == 0 and "refs/t1/a-1-findings.md" in out, err
-    assert f"({len(long)} chars)" in out and "## Findings" in out  # the preview, beside the path
+    assert f"({len(long)} chars)" in out and "Cache trace — LRU misses fall after warm-up" in out  # the header as preview
 
 
 def _doc(**sections):
@@ -2392,7 +2429,7 @@ def test_document_sections_take_the_field_type(run, engine):
 def test_a_planner_writes_long_text_as_the_notes_field(run, engine):
     engine.declare_task(None, title="Pick a cache", goal="land one", run="running")
     engine.message_planner("t1", {"title": "Plan it", "points": []})
-    code, _, err = run("bb", "report", "--summary", "Planned.", "--field", "notes=" + _LONG, item="planner@1")
+    code, _, err = run("bb", "report", "--summary", "Planned.", "--field", "notes=" + _HEAD + _LONG, item="planner@1")
     assert code == 0, err
     assert _last_report(engine)["form"]["notes"]["value"] == "refs/t1/planner@1-1-notes.md"
 
@@ -2478,7 +2515,7 @@ def test_agent_report_summary_is_at_most_300_chars(run, engine):
     _items_task(engine, Item("a", "Review the cache", "reviewer"))
     points = ["--point", "p" * 150, "--point", "q" * 147]  # with "One." 301 chars
     code, _, err = run("bb", "report", "--summary", "One.", *points, "--field", "verdict=pass",
-                       "--field", "findings=" + _LONG, item="a")
+                       "--field", "findings=" + _HEAD + _LONG, item="a")
     assert code == 3 and "301 chars (max 300)" in err and "--form -" in err
     code, _, both = run("bb", "report", "--summary", "One.", *points, "--field", "verdict=maybe", item="a")
     assert code == 3 and "301 chars (max 300)" in both and "verdict:" in both
@@ -2758,7 +2795,7 @@ def test_bb_diff_boundaries_scoped_reports_and_recorded_file_previews(run, engin
     root.mkdir(exist_ok=True)
     (root / "log.md").write_text("current log")
     report = engine.report_item("t1", "build", "Review results", roles=ROLES,
-                                form={"findings": "previous evidence " * 50},
+                                form={"findings": "---\ntitle: previous evidence\ndescription: earlier run\n---\n\n" + "previous evidence " * 50},
                                 refs=[{"type": "file", "value": "refs/t1/log.md"}])
     end = engine.reply_task("t1", "Recheck the cache", item="build")
     engine.reply_task("t1", "Later reply", item="build")

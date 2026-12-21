@@ -50,9 +50,10 @@ def test_one_card_retry_and_review(engine, repo, legacy_coding_fleet):
     preview = item_preview(engine, "t1", "impl")
     text = preview["preview"]
     assert preview["item"] == "impl" and text.count("Only fix refresh") == 1
-    assert text.index("<assignment ") < text.index("<ruling ") < text.index("<changes ") < text.index("<materials ")
+    assert text.index("<assignment ") < text.index("<ruling ") < text.index("<materials ")
     assert f'<ruling source="{decision}"' in text and '<materials scope="impl">' in text
-    assert reports[-1] in text.split("<changes ", 1)[1].split("</changes>", 1)[0]
+    materials = text[text.index("<materials "):text.index("</materials>")]
+    assert reports[-1] in materials and "<ruling " not in materials
     assert "reproduction" in preview["preview"]
     change(engine, "impl", repo, "fixed")
     again = work(engine, "impl/review")["transfer"]

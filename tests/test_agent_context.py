@@ -93,6 +93,10 @@ def test_card_role_state_and_task_goal(engine):
     assert "Review design" in text and "Offline" in text and "Body" not in text
 
 
+def _materials(out):
+    return out[out.index("<materials"):out.index("</materials>")] if "<materials" in out else ""
+
+
 @pytest.mark.parametrize("role", ["explorer", "implementer", "tester", "reviewer", "planner", "comment"])
 def test_only_planner_and_comment_receive_the_task_index(engine, history, role):
     from blast.agents.prompting import comment_prompt, director_prompt, worker_prompt
@@ -110,7 +114,6 @@ def test_only_planner_and_comment_receive_the_task_index(engine, history, role):
         render = worker_prompt
     out = render(history)
     indexed = role in ("planner", "comment")
-    assert ("<task_index>" in out) == indexed
     assert out.count("Earlier decision") == int(indexed)
     assert out.count("Current material") == int(indexed)
     assert "<input_refs>" not in out
@@ -153,7 +156,7 @@ def test_worker_keeps_human_input_and_explicit_refs_once(engine, history):
     }
     out = worker_prompt(history)
     assert "Sandbox" in out and out.count("Offline") == 1
-    assert "Later implementation" not in out and "<materials" not in out
+    assert "Later implementation" not in out and "What to read for this run" not in out
     assert "During run" not in out and "Plan the task" not in out
     assert "Latest finding" not in out and "t1.4" not in out
     assert "Keep isolation" in out and "Never downgrade" in out
@@ -174,8 +177,8 @@ def test_worker_resume_only_adds_uncovered_human_input(history):
     ])
     history.work = {"item": "map", "reply": {"pending": True, "ran": True, "reply": "t1.5", "text": "Current reply"}}
     out = worker_prompt(history)
-    assert "<task_index>" not in out and "Old reply" not in out
-    assert "<decisions>" in out and out.count("New decision") == 1
+    assert "Old reply" not in out
+    assert "New decision" in _materials(out) and out.count("New decision") == 1
     assert "<person_reply>" in out and out.count("Current reply") == 1
 
 
@@ -187,7 +190,7 @@ def test_worker_inputs_are_independent_of_directory_contents(history, monkeypatc
     history.work = {"input_prompt": "Inspect", "refs": [commit, commit]}
     out = worker_prompt(history)
     assert "<input_refs>\n- 250cc16 (commit, context)\n</input_refs>" in out
-    assert out.count("250cc16") == 1 and "<task_index>" not in out
+    assert out.count("250cc16") == 1 and "Earlier decision" not in out
 
 
 def test_refs_listing_omits_launch_prompts_but_explicit_reads_still_work(engine, history):
@@ -224,7 +227,7 @@ def test_worker_hides_scheduling_and_report_copies_but_keeps_decision(engine, hi
     (root / "a.report.md").write_text(document("REPORT t1.2", "During run", "Body"))
     (root / "custom.report.md").write_text("Independent report")
     out = worker_prompt(history)
-    assert "t1.5 决策：Keep isolation" in out and "<decisions>" in out
+    assert "t1.5 决策：Keep isolation" in _materials(out)
     assert "Independent report" not in out and "During run" not in out and "unify/review" not in out
     for noise in ("planner@2", "Schedule work", "First step", "Review group unify", "a.report.md"):
         assert noise not in out

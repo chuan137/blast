@@ -106,6 +106,47 @@ def test_listed_commands_work_through_the_gateway(e, monkeypatch, capsys):
     assert "Swapped to LRU." in capsys.readouterr().out
 
 
+def test_a_long_agent_text_with_a_header_is_listed_by_its_header_alone(e):
+    from blast.core.ref_header import document
+    doc = document("Cache trace", "LRU misses fall after warm-up", "BODY-" + "y" * 400)
+    e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES, form={"notes": doc, "tests": "ran"})
+    ref = "refs/t1/impl-1-notes.md"
+    out = _prompt(e, "check")
+    row = next(l for l in out.splitlines() if f"`blast bb ref {ref}`" in l)
+    assert "Cache trace — LRU misses fall after warm-up" in row
+    assert "BODY-" not in out  # the body is one `blast bb ref` away, not in the prompt
+    assert e.resolve_ref(ref)["content"] == doc  # the command returns the whole text
+
+
+def test_an_inline_budget_never_puts_a_body_in_the_prompt_even_for_failed_findings(e, monkeypatch):
+    """Failed-review findings and new upstream reports stay rows, however large INLINE_CHARS is."""
+    from blast.core.ref_header import document
+    monkeypatch.setattr(manifest, "INLINE_CHARS", 8000)
+    _report(e, "audit", "Audit is clean.")
+    doc = document("Review findings", "Two checks fail", "BODY-" + "y" * 400)
+    (e.refs_dir("t1") / "review.md").write_text(doc)
+    handoff = {"impl": {"summary": {"title": "Fail."}, "refs": [], "form": {
+        "verdict": "fail", "findings": {"type": "file", "value": "refs/t1/review.md"}}}}
+    out = _prompt(e, "check", handoff=handoff)
+    row = next((l for l in out.splitlines() if l.startswith("- `impl` findings")), "")
+    assert "Review findings — Two checks fail" in row and "`blast bb ref refs/t1/review.md`" in row, row
+    assert "`blast bb ref refs/t1/audit.report.md`" in out
+    assert "BODY-" not in out and "audit notes" not in out and "full text below" not in out
+
+
+def test_a_legacy_attached_file_without_a_header_is_listed_by_its_head(e):
+    from blast.core.ref_header import document
+    (e.refs_dir("t1") / "legacy.md").write_text("legacy body text\n")
+    (e.refs_dir("t1") / "header.md").write_text(document("Cache trace", "LRU misses fall", "BODY-" + "y" * 400))
+    e.report_item("t1", "impl", "Swapped to LRU.", roles=ROLES, form={"tests": "ran"},
+                  refs=[{"type": "file", "value": "refs/t1/header.md"}, {"type": "file", "value": "refs/t1/legacy.md"}])
+    out = _prompt(e, "check")
+    rows = {ref: next(l for l in out.splitlines() if f"`blast bb ref {ref}`" in l)
+            for ref in ("refs/t1/header.md", "refs/t1/legacy.md")}  # every attached ref is listed
+    assert "Cache trace — LRU misses fall" in rows["refs/t1/header.md"] and "BODY-" not in out
+    assert "| legacy body text |" in rows["refs/t1/legacy.md"]
+
+
 def _git(repo, *args):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True,
                    capture_output=True)

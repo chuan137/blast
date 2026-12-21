@@ -387,7 +387,7 @@ def test_both_sides_resume_their_own_session_through_the_runner(tmp_path, repo):
 def test_long_findings_travel_by_reference_through_the_delegation(engine, repo):
     add(engine, impl("impl", next="done"))
     change(engine, "impl", repo, "1\n")
-    long = "bug: " + "x" * 400
+    long = "---\ntitle: Bug\ndescription: Cache bug found\n---\n\nbug: " + "x" * 400
     first = review(engine, "impl/review", repo, {"verdict": "fail", "findings": long})
     back = handoff_return(t(engine), "impl")["impl/review"]["form"]["findings"]
     assert back["value"] == "refs/t1/impl_review-1-findings.md" and back["chars"] == len(long)
@@ -402,7 +402,7 @@ def test_long_findings_travel_by_reference_through_the_delegation(engine, repo):
 
 def test_a_refused_write_leaves_no_files(engine):
     add(engine, Item(key="a", title="do a", role="implementer", form=dict(IMPL), next="done"))
-    form = {"tests": "x" * 400}
+    form = {"tests": "---\ntitle: T\ndescription: D\n---\n\n" + "x" * 400}
 
     def boom(_):
         raise RuntimeError("attach failed")
@@ -423,7 +423,19 @@ def test_a_refused_write_leaves_no_files(engine):
 def test_a_persons_long_answer_is_saved_too(engine):
     add(engine, Item(key="q", title="Which port?", role="human", form={"fields": [{"name": "why", "fill": "input"}]}))
     engine.report_item("t1", "q", "answered", roles=ROLES, form={"why": "w" * 301}, author="human")
-    assert fit(engine, "q")["form_values"]["why"]["value"] == "refs/t1/q-1-why.md"
+    ref = fit(engine, "q")["form_values"]["why"]["value"]
+    assert ref == "refs/t1/q-1-why.md" and engine.resolve_ref(ref)["content"] == "w" * 301
+    # a person's answer carries no header, and the materials list still gives it a readable row
+    add(engine, Item(key="use", title="Use the port", role="implementer", after=("q",)))
+    from blast.agents.runner import RunContext
+    from pathlib import Path
+    work = RunAssignment(task="t1", cwd="/c", work=item_work(items_of(t(engine)["entries"])["use"], t(engine)),
+                         item="use").work
+    out = worker_prompt(RunContext(home=Path(engine.root), project=TEST_PROJECT, task="t1", role="implementer",
+                                   author="a", cwd="/c", work=work, session_id="s", resume=False, item="use",
+                                   increment=None))
+    row = next(l for l in out.splitlines() if f"`blast bb ref {ref}`" in l)
+    assert row.startswith("- ") and "| " in row
 
 
 def test_a_redesign_verdict_resumes_the_implementer_with_findings_and_does_not_wake_the_planner(engine, repo):

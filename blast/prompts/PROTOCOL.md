@@ -73,7 +73,7 @@ blast bb ask "<QUESTION>"
 
 * **Short summary, long content in the form**: A `REPORT` summary (title plus all points) is at most `300 chars`; long content goes in a form field (such as `notes`), never through `/tmp`.
   * An over-long summary is refused, never cut. `checkpoint`, `resolve`, `reply`, `drop` and `--blocked` allow `1500 chars`.
-  * Workers write the report as one form document on stdin (`blast bb report --form -`); the board saves a field over `300 chars` under `refs/` by itself, and `blast bb ref <path>` reads it in full.
+  * Workers write the report as one form document on stdin (`blast bb report --form -`); the board saves a field over `300 chars` under `refs/` by itself, and `blast bb ref <path>` reads it in full. A field body over `300 chars` must start with a `---` header with `title` and `description` (like a skill); without it the report is refused. The header does not count toward the 300.
 
 * **Summary (`<summary>`)**: Required; line 1 is the title (`max 160 chars`, direct takeaway), each further line one point (why, evidence, remaining work; each `max 300 chars`). A director's `report` and commands without a form document take `--summary` / `--point` (and `--field NAME=VALUE`).
   * **NEVER** repeat item title, role, state, record id, or author in the title.

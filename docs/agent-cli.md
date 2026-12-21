@@ -341,14 +341,17 @@ comparison and writes no memory.
 
 ## Hand off a task
 
-Workers receive explicit item references in `<input_refs>`, upstream evidence in
-`<materials>` and relevant decisions and human replies in dedicated sections.
+Workers receive explicit item references in `<input_refs>` and everything else to read in one
+`<materials>` block. It has one row budget (24 rows; catch-up rows count, agent-written files and
+reports are never cut, branch history is cut first) and one way to read a row: `blast bb ref`
+(`blast bb diff` for catch-up). Its parts: decisions and human input (a worker sees only these),
+changes since the last look, upstream reports and files, and branch history on demand.
 Use `blast bb refs` to discover other documents and `blast bb context` for task history.
 Both listings omit saved launch prompts. You can still read a saved prompt by name.
 
-Planner and comment turns include a `<task_index>` for cards and document summaries
-that other sections have not covered. A resumed session catches up from the start
-of its last successful turn, including changes made while it ran.
+Planner and comment turns get the task index (cards and document summaries that other parts have not
+covered) as the first part of `<materials>`, in place of the decisions. A resumed session catches up
+from the start of its last successful turn, including changes made while it ran.
 
 ```bash
 blast bb context t12                  # goal, constraints, cards and file summaries
@@ -375,7 +378,9 @@ The measurements and reproduction steps go here.
 
 The first 2,048 characters must contain the complete header. After folding whitespace,
 `title` and `description` together can use 197 characters. The board validates declared
-headers when saving long fields. Older files and plain text use a short preview.
+headers when saving long fields. An agent's long field (body over 300 characters, header not
+counted) without a valid header is refused; a person's long reply is saved as written. Older files
+and plain text use a short preview.
 Test results and Git diffs get automatic summaries. A partial diff summary counts only
 the scanned prefix. Use the full file to verify evidence.
 
@@ -395,7 +400,11 @@ take precedence. A summary marked `current file` describes today's file contents
 do not have a message position and remain discoverable with `blast bb refs`.
 
 The CLI returns Markdown or JSON. The harness wraps the assignment in `<assignment>`, the effective
-decision in `<ruling>`, the bounded catch-up index in `<changes>`, and supporting evidence in
-`<materials>`. The index starts at the last message visible when the recipient's previous successful
-run began. With no baseline or no changes, the harness omits the range. Reviewers also receive the
-cumulative Git diff when a trustworthy Git baseline exists.
+decision in `<ruling>`, and everything the recipient can read in one `<materials>` list. The list has
+sections: Decisions, Changes (the bounded catch-up index), Materials, and History. A worker sees
+only Decisions; other readers see the task index sections. One list means one row budget
+(`MANIFEST_ROWS`, 24), and a piece of material appears once in the whole prompt. Each row shows the
+author's header (title and summary), never the body; `blast bb ref <path>` pulls the full text and
+`blast bb diff` the diff of a catch-up row. The catch-up range starts at the last message visible when
+the recipient's previous successful run began. With no baseline or no changes, the harness omits the
+range. Reviewers also receive the cumulative Git diff when a trustworthy Git baseline exists.
