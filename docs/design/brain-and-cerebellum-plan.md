@@ -1,12 +1,12 @@
-# Brain & Cerebellum — Implementation Plan
+# 大脑、小脑与梦境 — Implementation Plan
 
 **[PARTIAL]**
 
-契约见 [brain-and-cerebellum.md](brain-and-cerebellum.md)。Phase A 与 Phase B 分开交付，Phase A 先行。
+契约见 [brain-and-cerebellum.md](brain-and-cerebellum.md)。Phase A 与 Phase B0/B0.1 已完成；剩余工作收敛为两个独立可测的减法与对齐阶段：Phase B1（Dream 纯只读化与会话隔离）与 Phase B2（Web `Task Chat` 参谋提示词升级与文档收口）。
 
 ---
 
-## Phase A：巡检克制（纯后端，零前端改动）
+## Phase A：Dream 巡检克制（纯后端，零前端改动）
 
 **[DONE]**
 
@@ -47,8 +47,7 @@
 - `blocked` 并入冷却中的批次后立即执行。
 - `post_merge` 与 `inspect` 分成两个回合。
 - 入队后、执行前进程退出：重启后从 `deferred` 续跑，不丢不重。
-- 用户 `chat` 已覆盖 `to_seq`：批次丢弃，不花钱。
-- 写锁占用仍按指数退避。
+- 写锁或任务忙时仍按指数退避。
 
 ### A3 沉默与 finding 合并
 
@@ -61,143 +60,104 @@
 | 同上 | `patrol` | `retry:{item}` 回合的 finding 键由代码固定 |
 | `blast/agents/buddy_pipeline.py` | `scan` | 项 `done` / `dropped` 时追加 `kind: "resolve"` |
 | `blast/agents/buddy_pipeline.py` | `process` | 发 `turn.silent` |
-| `blast/server.py` | `_buddy_check` | 无改动预期（人工 `check` 无沉默选项），补测试确认 |
+| `blast/server.py` | `_buddy_check` | 人工 `check` 无沉默选项，补测试确认 |
 
-边界用例：
-
-- 沉默回合：`buddy_turns` 不增，`board_cursor` 前进，下一回合 `--resume` 同一会话，成本不重复计。
-- 首个回合即沉默。
-- `<buddy_silent/>` 与 finding 或 `doc_edits` 同时出现：照常落盘。
-- 同 `issue_key` 三次复述只剩一条；`resolved` 清空；`supersedes` 指向不存在的键是空操作。
-- 无 `issue_key` 的旧记录行为不变。
-- `dismiss` 后同级复述不重开，`warn` → `problem` 重开。
-- 返工项通过而任务里仍有未完成项：下一次扫描消解 `retry:{item}`，不跑模型回合。
-- review 未结束时不消解；`BLOCKED` 不消解；模型给了别的键仍按 `retry:{item}` 落盘。
-
-### A4 测试与文档
-
-现有测试依赖旧行为，须改写：
-
-- `tests/test_buddy_pipeline.py`：`test_a_dropped_signal_moves_only_gate_seq_and_the_next_turn_has_it_all`、`test_a_gate_without_an_answer_falls_back_to_the_rules`、`test_anomalies_are_found_once_and_not_replayed_after_clear`、`test_a_busy_tree_defers_without_holding_up_other_tasks`、`test_cli_status_scan_and_check`。
-- `tests/test_buddy_runtime.py`：`test_watcher_digests_each_milestone_once_and_never_writes_the_board`，以及其他依赖 `_watch` + 里程碑触发的用例。
-
-验收：
+### A4 验收
 
 ```bash
-pytest tests/test_buddy_pipeline.py tests/test_buddy_runtime.py tests/test_module_boundaries.py -q
-pytest tests/test_buddy_doc_guard.py tests/test_server.py -q
-pytest -q
+uv run pytest tests/test_buddy_pipeline.py tests/test_buddy_runtime.py tests/test_module_boundaries.py -q
+uv run pytest tests/test_buddy_doc_guard.py tests/test_server.py -q
 ```
-
-完成后更新 [buddy-pipeline.md](buddy-pipeline.md) §3.1、§3.3、§4 为实际行为，并更新本文与设计文档状态、[INDEX.md](INDEX.md)。
 
 ---
 
-## Phase B：单入口、出口规则与学习
-
-**[PARTIAL]**
-
-前置：Phase A、[统一 Item 输入输出](item-io-unification-plan.md)和[每轮一个 director Item](per-turn-director-items-plan.md)已合入。B0 与 B0.1 已实现，B1 与 B2 未实现。
-
-### B0 下一步提示：后端投影
+## Phase B0：下一步提示条（`BuddyHint`）
 
 **[DONE]**
 
-契约见[设计 §3.2](brain-and-cerebellum.md#下一步提示后端)。改动：`buddy.py`（`next_hint`、`dismiss_finding`、巡检提示词 `NEXT_STEP_NOTE`）、`server.py`（`/api/state` 的 `buddy_hint`）。
+### B0 后端投影（`[DONE]`）
+
+契约见[设计 §3.2](brain-and-cerebellum.md#32-phase-b0下一步提示投影与界面buddyhint)。改动：`blast/agents/buddy.py`（`next_hint`、`_patrol_hint`、`_fallback_hint`、`dismiss_finding`、巡检提示词 `NEXT_STEP_NOTE`）、`blast/server.py`（`/api/state` 的 `buddy_hint`）。
+
+### B0.1 界面渲染（`[DONE]`）
+
+改动：`blast/static/app/buddy-workspace.js`（`BuddyHint` 渲染、提案按钮联动消解、本地收起 `fallback`）、`blast/static/dashboard.html`（传入 `task`、`ctx.focusComposer`、样式）。
 
 验收：
 
 ```bash
 uv run pytest tests/test_buddy_runtime.py tests/test_server.py tests/test_module_boundaries.py -q
-```
-
-### B0.1 下一步提示：界面
-
-**[DONE]**
-
-契约见[设计 §3.2](brain-and-cerebellum.md#下一步提示界面)。改动：`app/buddy-workspace.js`（`BuddyHint`）、`dashboard.html`（传入 `task`、`ctx.focusComposer`、样式）。
-
-验收：
-
-```bash
 uv run pytest -m integration tests/integration/test_dashboard_dom.py -q
 ```
 
-### B1 放行规则与学习（后端）
+---
+
+## Phase B1：Dream 纯只读边界与 Chat / Patrol 会话隔离
 
 **[TODO]**
 
-范围为 t158 后端。遵循[设计 §3.2–3.4](brain-and-cerebellum.md#3-mechanics)。以下按依赖顺序实施，每步包含对应测试。B1 可独立验证 API，B2 接入撤销入口前，正常用户流程保留人工确认。
+前置：Phase A 与 B0 已合入。遵循[设计 §3.3](brain-and-cerebellum.md#33-phase-b1dream-纯只读边界与-chat--patrol-会话隔离)。注意：`blast/core/worktree_lock.py` 的 `cwd_tree_lock` 与 `is_cwd_exclusively_locked` 仍由 `blast/agents/runner.py`、`blast/harness/scheduler.py`、`blast/harness/gitstate.py` 与 `blast/cli/claim.py` 使用，**不得删除**，仅更新其模块注释中关于 Buddy 的说明。
 
-#### B1.1 判断与动作契约
+### B1.1 移除 Buddy 文档直写与写工具钩子分支
 
-- `blast/agents/buddy.py` 的 `_SYSTEM_BOARD`、`_proposal` 接受 `answer`、证据和放行字段；保留 `visible_proposals` 的关闭过滤。模型只提案。Server 从已保存回合按原序号取动作，不能信任客户端重传的类别、成本或目标。
-- 新建 `blast/agents/buddy_policy.py` 和 `tests/test_buddy_policy.py`。纯函数 `decide` 按 §3.3 判断，返回放行或需确认及原因。按任务汇总未结束的预估占用，排队、运行和等待续跑都算，避免重复扣同一次放行。已失效的动作直接丢弃。
-- `PolicyStore` 按 §3.4 保存项目级滑动窗口。以任务和放行记录 id 去重。核心层只接收数据与校验函数，保持 `tests/test_module_boundaries.py` 的依赖方向。
+| 文件 | 符号 / 位置 | 改动 |
+| --- | --- | --- |
+| `blast/agents/buddy_guard.py` | `DOC_TOOLS`、`_PROMPT_FILES`、`_doc_name`、`doc_path_allowed`、`tool_allowed`、`main` | 删除写路径判定；`tool_allowed` 仅在 `tool_name == "Bash"` 且 `bash_allowed(command)` 为真时返回 `True`，其余工具一律 `exit 2` 拒绝；同步精简拒绝提示文案 |
+| `blast/agents/buddy.py` | `WRITE_TOOLS`、`WRITE_ALLOWED`、`WRITE_SYSTEM`、`TreeBusy`、`_doc_edits`、`doc_writes`、`_may_maintain`、`may_maintain`、`_tree_free` | 全部删除；移除对 `cwd_tree_lock`、`CwdLocked`、`write_holds` 的导入 |
+| 同上 | `MODE_KINDS`、`PATROL_REQUESTS`、`command`、`_turn`、`chat`、`patrol` | `MODE_KINDS` 收敛为 `{"digest": "digest", "inspect": "inspect"}`（`TURN_KINDS` 与 `HINT_KINDS` 仍保留 `"doc_sync"` 以只读兼容历史 `buddy.jsonl` 记录）；`command` 与 `_turn` 固定只读，不再注入 `BLAST_BUDDY_CWD` / `BLAST_BUDDY_DOC_ROOT` 或采集 `doc_edits` |
+| `blast/agents/buddy_pipeline.py` | `GATE_SYSTEM`、`_lane`、`RulesBuddyGate`、`BuddyPipeline.process` / `retry_deferred` | 门控模式去掉 `maintain_docs`；`pre_merge` `doc_drift` 统一走 `inspect` lane（`post_merge` 仍独立 `post_merge` lane 以读取主工作树），巡检提示要求对未关闭任务给出 `dispatch` 或 `task` 提案、对已合并/关闭任务给出 `task` 提案 |
+| `blast/cli/parser.py`、`blast/cli/__init__.py`、`blast/cli/buddy_cmd.py` | `blast buddy check --mode`、`cmd_buddy_chat` | `--mode` 选项收敛为 `("digest", "inspect")`；`cmd_buddy_chat` 保留对历史 `doc_edits` 字段的兼容输出或无字段时不打印 |
+| `blast/core/worktree_lock.py` | 模块 docstring | 移除“Buddy 写文档持排他锁”的过时注释，注明排他锁用于 `blast bb claim` 可写角色运行 |
 
-#### B1.2 在现有看板写入路径放行
+### B1.2 分离主线 `Task Chat` 与后台 `Dream Patrol` 会话轨道
 
-- `blast/core/blackboard.py` 的 `message_planner` / `_message_turn` 传递来源到 `why`，由 `_director_turn` 分配 key。复用现有顶层队列、重试、恢复与准入。自动路径禁用草稿自启，不能隐式把 `director=none` 改回在岗，遇到该设置转人工确认。
-- `report_item` 复用 `_check_envelope` 和实际结算路径预演问题卡的输出、路由和依赖。只在原卡写一条带来源的 `REPORT`，保持原提问项按回答事件续跑。人亲自交表仍署名 human。
-- `apply` 在 `_write_items` 锁内按最新状态复核去重、任务、额度、目标和副作用，失败不写半套记录。扩展 `tests/test_record_schema.py` 覆盖 `ITEM.why`、`REPORT` 及旧记录读取。
-- `blast/core/items.py` 的 `consecutive_auto_wakes` 区分自动与人工消息。核对 `start_sources`、`blast/agents/runner.py` 的 `work.from`，在 `blast/agents/prompting.py` 的 `director_prompt` 及续跑上下文传递授权范围。`blast/cli/items_cmd.py` 的 `cmd_merge` 拒绝自动授权下的合并。
-
-#### B1.3 撤销与并发
-
-- `blast/core/items.py` 计算 §3.3 的归属闭包。结合运行来源、`ITEM.by`、`under` 对应的报告和子项关系；`work.from` 只记录触发来源，不能单独证明全部产出归属。混合来源、缺少证据均要求确认。
-- `blackboard.py` 新增持锁撤销路径。复用 `_drop_set` 计算完整级联，确认时在锁内重算并比对，变化时返回新列表。排队中的派工项本身也要取消。已完成项保留，运行中项沿用 `blast/harness/scheduler.py` 的 `_stop_dropped`。
-- 撤销标记按 §3.3 与 DROP 一次追加。禁止通过普通 `reply_task` 给 director 发更正指令。检查 `items.py` 的状态转换、`open_comment`、`start_sources`、队列及唤醒计数都忽略只读标记；代交更正由 `item_work` 和提示词显式读取。
-- 在 `_write_items` 中覆盖报告建项、yield、委派和 guide 请求。撤销先写时，迟到的归属项同批丢弃或拒绝已失效的提交，不能短暂进入可运行队列。建项先写时，撤销重读后涵盖它。
-
-#### B1.4 Server 与学习
-
-- `blast/server.py` 的 `_task_buddy` 增加 `confirm`、`undo`。确认按回合和提案定位，撤销按 `release_id` 定位，返回执行结果或待确认范围。仅 Server 装配自动放行，CLI `buddy check` 不写放行。
-- 看板提交成功后再写 `buddy.jsonl` 和 `buddy_policy.json`。用放行记录与撤销标记补齐中断的投影，恢复时不重派、不重复计数。清空聊天不清除授权历史。跨任务更新项目窗口使用同一伴生锁。
-- `blast/agents/buddy_pipeline.py` 的 `_anomalies` 按放行记录去重增量超 $3 的 `budget_high`。同步 [buddy-pipeline.md](buddy-pipeline.md) 中放行边界与状态。
+| 文件 | 符号 / 位置 | 改动 |
+| --- | --- | --- |
+| `blast/agents/buddy.py` | `board_cursor`（重命名/拆分为 `patrol_board_cursor` 与 `chat_board_cursor`，保留 `board_cursor` 作为后台扫描兼容别名） | `BuddySignalScanner` 与 `cmd_buddy_status` 读取的后台巡检水位仅统计非 `"chat"` 记录（`inspect`、`digest` 及 `channel == "patrol"` 或无 `channel` 的基线 `cursor`） |
+| 同上 | `_run_turn`、`patrol` | `chat` 回合仅按同一 `conversation_id` 的历史 `"chat"` 记录（及 `buddy_clear` 基线 `"cursor"`）续接 `session_id`、`board_seq`、`cwd`、`refs_since` 与 `session_cost_usd`；后台 `patrol` 回合仅按后台巡检记录（含沉默写入的 `kind: "cursor", channel: "patrol"`）续接自身 `session_id` 与 `board_seq` |
+| `blast/agents/buddy_pipeline.py` | `BuddyPipeline.process` | 判定 `attention` 信号是否已被覆盖时，按后台巡检水位与任务最新状态核对，避免一次后台沉默回合吞掉用户尚未聊到的 `<board_delta>`，也避免用户一次闲聊无意跳过后台异常告警 |
 
 边界用例：
 
-- §3.3 条件 1–7 逐一取反，代交另测条件 8；`est_cost_usd` 缺失、非数值、负数都转确认。
-- 同一 `issue_key` 第二次转确认。
-- 审批卡、`human-todos` 永不代交；无 `evidence` 的 `fact` 不代交。
-- 预算：上限 $5、剩余 $1、预计 $3 转确认；剩余不足 20% 转确认；两个未结束放行的预估之和超过可用额度时第二个转确认。
-- 代交：表单不合 schema 不写入；原卡已回答或已 drop 时丢弃动作、不记放行；原卡 key 不变，另一条指令先排队时，原提问项按回答事件顺序续跑。
-- 撤销：派工排队、运行中、混合来源、项已完成、重复撤销。只读标记不新增 director、评论运行或队列位置。
-- 撤销范围：后续人工指令建的依赖项使整批转确认；确认时集合变化则重列。
-- 撤销与建项并发的两种顺序，以及 yield 子项、独立自主唤醒和旧 WAKE 历史。
-- 代交会激活已有项时转确认：卡的 `next` 指向 staged 兄弟项；`next` 为 `{choice: next}` 映射且所选值命中 staged 项；提问项以外有项 `after` 该卡。三者都不写 `REPORT`、目标项保持原状态。预演后锁内新出现这类依赖时同样不写。
-- 代交只让提问项继续时：撤销后续跑读到更正，提问项续跑所建的项按范围规则 drop，提问项保留。
-- 连续自动放行不抬高唤醒上限。覆盖 planner、chair、guide、历史单例、重试、重启和人工指令重置。
-- 并发确认同一提案只执行一次；看板写完、学习窗口更新前中断，重启后补齐一次。
-- 近 5 次撤 2 次降级；确认执行滑出后恢复。
-- `closed` 任务只剩 `task` 提案（`visible_proposals`）。
+- `Write`、`Edit`、`MultiEdit`、`NotebookEdit` 传入 `buddy_guard.py`（无论环境变量是否设置 `BLAST_BUDDY_DOC_ROOT`）一律返回退出码 `2`。
+- 任务处于 `drained_waiting` 且 `spec:docs/design/x.md` 含 `[TODO]`：触发只读 `inspect` 回合，全程不获取 `cwd_tree_lock`；即使工作树正被 `cwd_tree_lock(..., exclusive=False)` 持有（如并发 `merge` 或测试运行），巡检照常只读完成且不进 `TreeBusy` 退避。
+- 历史 `buddy.jsonl` 含 `kind: "doc_sync"` 与 `doc_edits`：`buddy_turns`、`next_hint`、`/api/tasks/buddy` 与前端 `BuddyTurn` 照常读取渲染，不报错。
+- 会话隔离：先跑一轮 `chat`（`board_seq = 5, session_id = S_chat`），随后看板新增记录 6–8 触发后台 `inspect`（或 `<buddy_silent/>`）推进后台水位到 8（`session_id = S_patrol`）；用户再发第二轮 `chat` 时，仍 `--resume S_chat` 并收到 `from_seq="5"` 的 `<board_delta>`（完整覆盖记录 6–8）。
+- `buddy_clear` 执行后，清空前两轨的旧 `session_id` 均不再续接，统一以 `clear` 记录的 `board_seq` 为新起点。
 
 验收：
 
 ```bash
-uv run pytest tests/test_blackboard.py tests/test_item_transitions.py tests/test_handlers.py tests/test_start_from.py -q
-uv run pytest tests/test_buddy_policy.py tests/test_buddy_runtime.py tests/test_server.py tests/test_record_schema.py tests/test_module_boundaries.py -q
+uv run pytest tests/test_buddy_doc_guard.py tests/test_buddy_runtime.py tests/test_buddy_pipeline.py -q
+uv run pytest tests/test_server.py tests/test_claim.py tests/test_module_boundaries.py -q
 ```
 
-### B2 单入口界面
+---
+
+## Phase B2：Web `Task Chat` 参谋提级与设计文档收口
 
 **[TODO]**
 
-依赖 B1 的确认、撤销及来源投影。沿用[主线上的指令与回复](conversation-containers.md)，不恢复对话分组。
+前置：Phase B1。遵循[设计 §2 核心不变量](brain-and-cerebellum.md#核心不变量)与[§3.4](brain-and-cerebellum.md#34-phase-b2web-task-chat-参谋提级与双驾驶舱交接)。
 
-| 文件 | 改动与验收 |
-| --- | --- |
-| `blast/static/dashboard.html` 的 `renderBuddyDock`、`STREAM_CTX` 和 `blast/server.py` | 传递服务端可用性和确认、撤销动作。Buddy 可用时底栏只有一个发送入口；禁用、无 agents 或请求失败时保留草稿，提供直发与新会话，不自动重发。 |
-| `blast/static/app/buddy-workspace.js` | `BuddyDock`、`PROPOSALS`、`BuddyTurn` 和 `BuddyHint` 共用同一放行结果。显示确认、已放行、撤销、级联确认与已撤销。聊天清空后仍可从原 Item 查看和撤销。 |
-| `blast/dashboard.py`、`blast/static/app/lib/board.js`、`lib/models.js`、`story.js`、`stream.js` | 核对来源投影。`storyItems` 每个顶层指令只出一张卡；`messageSource` 保留署名、转述与跳转。`buddyConversation` 只呈现聊天，动作链接到对应 Item。保留旧单例、guide 归属及完成提示去重。 |
-| `blast/static/app/question-card.js` 的 `HumanCard` | 问题立即可答；推荐值不覆盖人的编辑。代交结果显示在原卡，审批和清单只给建议。 |
-| `docs/design/conversation-containers.md`、`buddy-ui.md`、`brain-and-cerebellum.md` 与索引 | 核对实际行为后同步状态。确认撤销入口可用后接通 Server 自动放行。 |
+### B2.1 升级 Web `Task Chat` 系统提示词并对齐双驾驶舱契约
+
+| 文件 | 符号 / 位置 | 改动 |
+| --- | --- | --- |
+| `blast/agents/buddy.py` | `SYSTEM`、`_SYSTEM_BOARD` | 将 `chat` 回合系统提示词升级为任务参谋与把关人设（对齐 `.claude/skills/lead/SKILL.md` 的核心准则）：① 协助拟定粗粒度阶段目标、可测试验收条件与约束，不越俎代庖替 `Planner` 排细粒度 item key；② 审阅交付或排查阻塞时主动读取 `<task_index>` 与 `blast bb refs` / `git diff` 核对真实代码与守卫测试，识别三类默认破闸边界（持久化 schema 不兼容、治理/提示词/权限白名单变更、对外 CLI/HTTP 破坏性变更或合并冲突）；③ 需要落板时生成结构化 `<buddy_actions>`（`dispatch` / `todos` / `task`）供人一键点击确认 |
+| `.claude/skills/lead/SKILL.md` | `Monitoring` / `Permissions and Decisions` | 增补三类默认破闸底线与过程回来确认触发器（路线二选一、不可逆/超总预算、同项返工 `≥ 3`），并在监控 tick 中支持按需运行 `uv run blast buddy status` 查看后台 Dream 未结 `findings` |
+| `docs/design/buddy-pipeline.md`、`docs/design/buddy-ui.md`、`docs/design/INDEX.md` | 关联章节与状态索引 | 将 `buddy-pipeline.md` §3.2 文档直写章节同步更新为历史背景/已由 Phase B1 收回只读提案，并同步 `INDEX.md` 权威定义与待办状态 |
+
+边界用例：
+
+- Web 底栏 `BuddyDock` 始终保留 `Ask Buddy` 与直发 `Planner` 切换；`--no-buddy` 时直发 `Planner`、问题卡与待办勾选零受阻。
+- CLI `/lead` 写入 `blast bb msg` / `checkpoint` 后，下一次 Web `Task Chat` 回合的 `<board_delta>` 包含该决策文本与作者。
+- 已关闭任务在 `Task Chat` 或 `BuddyHint` 中仍仅保留 `type: "task"` 提案（`visible_proposals`）。
 
 验收：
 
 ```bash
+uv run pytest tests/test_buddy_runtime.py tests/test_server.py tests/test_module_boundaries.py -q
 uv run pytest -m integration tests/integration/test_conversations_js.py tests/integration/test_buddy_surfaces.py tests/integration/test_dashboard_dom.py -q
 uv run pytest -q
 ```
-
-另在浏览器核对主时间线、Subthread、`Inbox`、`Changes` 四处，共用有放行记录和空任务两份快照，对照 `blast bb show`。有记录时核对排队、代交、撤销后的 key、署名、父子关系和数量，Changes 保留已完成改动。空任务不产生占位卡或撤销按钮。

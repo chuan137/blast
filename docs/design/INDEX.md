@@ -12,8 +12,8 @@
 | [Board: messages and events in one log](board-messages-events.md) | 看板消息、事件、编号与任务设置的持久化边界 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/settings.py](../../blast/core/settings.py) |
 | [Single-Axis `run` Lifecycle & Unified Subthread Routing — Plan](branch-routing-and-waterfall-plan.md) | 分支生命周期、唤醒与线程展示的实施记录 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
 | [Single-Axis `run` Lifecycle & Unified Subthread Routing](branch-routing-and-waterfall.md) | 线程根的完成与重开、分支停点和唤醒条件 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
-| [大脑与小脑：Buddy 与 Planner + Workers 的分工](brain-and-cerebellum.md) | 巡检克制、Buddy 单入口、按可撤销性放行动作与撤销率学习 | [PARTIAL] | [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/server.py](../../blast/server.py) · [blast/static/app/lib/board.js](../../blast/static/app/lib/board.js) |
-| [Brain & Cerebellum — Implementation Plan](brain-and-cerebellum-plan.md) | Phase A（纯后端）与 Phase B（单入口与放行）的文件、边界用例和验收命令 | [PARTIAL] | [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) |
+| [大脑、小脑与梦境：双驾驶舱、Planner 执行面与 Buddy 后台巡检的分工](brain-and-cerebellum.md) | 人为大脑（CLI `/lead` 与 Web UI 平级双驾驶舱，结论落唯一真源 `board.jsonl`）、Planner+Workers 为小脑、后台 Buddy Patrol 为纯只读梦境巡检 | [PARTIAL] | [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/server.py](../../blast/server.py) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) |
+| [大脑、小脑与梦境 — Implementation Plan](brain-and-cerebellum-plan.md) | Phase A（巡检克制）、Phase B0（下一步提示条）、Phase B1（Dream 纯只读与会话隔离）与 Phase B2（Web Task Chat 参谋提级）的文件、边界用例和验收命令 | [PARTIAL] | [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) |
 | [Buddy Pipeline — Implementation Plan](buddy-pipeline-plan.md) | 跨进程 `cwd` 锁、Fail-Closed 文档沙箱、三阶段后台巡检流水线与跨表面联动的三阶段实施计划 | [DONE] | [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) |
 | [Buddy Pipeline：后台主动巡检循环、受控文档维护与原子化执行边界](buddy-pipeline.md) | 类比 Learning Pipeline 的主动巡检双水位门控循环、跨进程写锁下的 `docs/` 维护及与 Planner/Worker 的原子化交接契约 | [DONE] | [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/bus.py](../../blast/bus.py) · [blast/core/worktree_lock.py](../../blast/core/worktree_lock.py) |
 | [Buddy UI — Implementation Plan](buddy-ui-plan.md) | 原生可勾选待办、Buddy 运行时与主工作台的三阶段实施记录（`t147`） | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) |
@@ -74,7 +74,7 @@
 | 声明式 Flow 原语、评审闭环与局部返工 | [Declarative Flows](declarative-flows.md#2-核心模型) |
 | 记忆来源、过期判断与修订 | [Freshness mechanics](ltm-freshness.md#mechanics) |
 | Buddy 三阶段后台巡检、文档写边界与原子化行动提案 | [Buddy Pipeline](buddy-pipeline.md#3-mechanics) · [Buddy UI](buddy-ui.md#3-mechanics) |
-| 大脑与小脑分工、巡检触发与冷却、动作放行与撤销（Phase A [DONE]，Phase B [PARTIAL]） | [Brain & Cerebellum](brain-and-cerebellum.md#3-mechanics) |
+| 大脑、小脑与梦境三元分工、双驾驶舱看板交接、巡检克制与纯只读边界（Phase A/B0 [DONE]，Phase B1/B2 [TODO]） | [Brain, Cerebellum & Dream](brain-and-cerebellum.md#2-core-model) |
 
 ## 待办与未决事项
 
@@ -87,8 +87,8 @@
 | 先定协议 | [PARTIAL] | 集中调度已有工作树隔离；跨任务 after、公开 ready 队列、独立 worker 领取租约、通用触发器、运行中发布、派生索引、人工提醒及 deliberation task kind 仍是扩展。 | [嵌套项](nested-work-items.md) · [Swarm](work-items.md#swarm) |
 | 先定协议 | [TODO] | 档案记录与归属、读取视图、阶段驱动、CLI、dashboard 及首份档案。自动建任务的预算归属、混合提交去重、人工合并识别和文档状态读取方式待定。 | [档案计划](dossiers-plan.md) |
 | 先定协议 | [TODO] | Planner 声明式工作流（`step` / `seq` / `par` / `review` / `branch`）、N 对 1 `fix_targets` 评审闭环、`codex-srt` 评审上下文及容器防空 `stuck` 修复。 | [Declarative Flows](declarative-flows.md) · [实施计划](declarative-flows-plan.md) |
-| 建立基础能力 | [DONE] | Phase A：收窄巡检触发、合批冷却、沉默、finding 合并。 | [大脑与小脑](brain-and-cerebellum.md) · [实施计划](brain-and-cerebellum-plan.md) |
-| 建立基础能力 | [PARTIAL] | Phase B（依赖 Phase A）：下一步提示条（B0、B0.1）已实现；Buddy 单入口、按可撤销性放行、撤销与撤销率降级未实现。 | [大脑与小脑](brain-and-cerebellum.md) · [实施计划](brain-and-cerebellum-plan.md) |
+| 建立基础能力 | [DONE] | Phase A：收窄巡检触发、合批冷却、沉默、finding 合并。 | [大脑、小脑与梦境](brain-and-cerebellum.md) · [实施计划](brain-and-cerebellum-plan.md) |
+| 建立基础能力 | [PARTIAL] | Phase B（依赖 Phase A）：下一步提示条（B0、B0.1）已实现；Dream 纯只读化与 Chat/Patrol 会话隔离（B1）、Web Task Chat 参谋提示词升级（B2）待实现（已移除原单入口自动放行与级联撤销草案）。 | [大脑、小脑与梦境](brain-and-cerebellum.md) · [实施计划](brain-and-cerebellum-plan.md) |
 | 建立基础能力 | [DONE] | Buddy 后台主动巡检流水线（0-token 信号扫描 + 轻量 `BuddyGate` + 深查）、工作树写锁避让下的 `<cwd>/docs/**/*.md` 文档维护、`<buddy_finding>` 全局 Inbox 投影与 `task` 原子提案落地。 | [Buddy Pipeline](buddy-pipeline.md) · [实施计划](buddy-pipeline-plan.md) |
 | 建立基础能力 | [PARTIAL] | worker 地图、checkpoint 后决策轨迹、按作用域自动检索记忆；补齐 CLI、worker 和 planner 的一致性及空场景验收。 | [上下文模型](context-loader.md) · [实施计划](context-loader-plan.md) |
 | 建立基础能力 | [PARTIAL] | 可写 Codex implementer、结构化结果桥、pipeline engine，领域配置与 StateSnap、Iceberg 演进和挖掘、销售与 Gmail 工作流。 | [领域插件与 Iceberg](domain-plugins-and-iceberg.md) |

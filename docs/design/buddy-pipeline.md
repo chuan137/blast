@@ -6,7 +6,7 @@
 
 相关：[buddy-ui.md](buddy-ui.md)（Task Buddy Workspace 界面与原生可勾选待办）、[extract-pipeline.md](extract-pipeline.md)（总线游标与两阶段 Gate/Writer 流水线）、[work-item-forms.md](work-item-forms.md)（Planner 与 Worker 的原子表单契约）、[form-role-fields.md](form-role-fields.md)（工作树写锁）、[dossiers-plan.md](dossiers-plan.md)（跨任务演进与 as-built 文档对齐）。
 
-本文描述当前代码。巡检触发、合批与冷却、沉默、finding 合并已按 [brain-and-cerebellum.md](brain-and-cerebellum.md) Phase A 落地（[实施计划](brain-and-cerebellum-plan.md)）；Phase B `[PARTIAL]` 已实现下一步提示（B0、B0.1），动作放行和单入口仍待实现。
+本文描述当前代码。巡检触发、合批与冷却、沉默、finding 合并已按 [brain-and-cerebellum.md](brain-and-cerebellum.md) Phase A 落地（[实施计划](brain-and-cerebellum-plan.md)），下一步提示条（Phase B0/B0.1）亦已落地；后续目标架构（[brain-and-cerebellum.md §3.3–3.4](brain-and-cerebellum.md#33-phase-b1dream-纯只读边界与-chat--patrol-会话隔离)）将后台巡检进一步收口为纯只读 Dream（移除活跃 worktree 文档直写锁竞争、隔离 Chat 与 Patrol 会话）并将 Web `Task Chat` 提级为任务参谋。
 
 ---
 
@@ -49,7 +49,7 @@
 | --- | --- | --- | --- |
 | **Planner + Workers（原子执行面）** | **原子化（Atomic）**：每次运行消费单个工作项锁定的 `FormSpec` 输入与 `goal`/`constraints`，产出唯一终态记录（`REPORT` + 校验输出字段 + `gitsnap` diff、`ASK`、`YIELD` 或 `BLOCKED`）。 | Worker 在隔离 worktree 内改业务代码与测试；`Planner` `writes: false`，仅写看板编排记录。 | `tasks/<T>/board.jsonl`、`refs/<T>/*` |
 | **Buddy Pipeline（连续巡检与文档面）** | **流式双水位游标（Continuous）**：`gate_seq` 跟踪已扫描/门控位置，`board_seq` 跟踪会话实际已消费的 `<board_delta>` 位置；持续巡检进度、暴露问题（`<buddy_finding>`）并维护文档。 | **仅限启用了独立 worktree 的未关闭且未合并任务在 `.worktrees/<T>/docs/**/*.md` 内写入**（全程持有跨进程读写锁 `LOCK_EX`，与 `runner.run` 的 `LOCK_SH` 及 `commit_task`/`merge_task` 的 `LOCK_SH` 严格内核级互斥）+ 自身 `buddy.jsonl` / `buddy_state.json`。**严禁**写主工作树 `project.roots[0]`（含 `--no-worktree` 任务）、严禁改业务代码/测试/提示词、严禁执行写型 Git 或写 `board.jsonl`。 | `bus/buddy.signals.jsonl`、`bus/cursors/buddy.json`、`projects/<P>/buddy_state.json`、`tasks/<T>/buddy.jsonl` |
-| **跨平面交接（Atomic Handoff）** | Buddy 将连续上下文收敛为三类**原子提案**：`dispatch`（发给当前未关闭任务 Planner 的指令 + `refs`）、`todos`（`role: human` 可勾选表单项）、`task`（新建独立任务的 `title`/`goal`/`constraints`/`refs`；已关闭任务仅允许输出 `task` 提案）。 | 仅在用户点击提案按钮（或显式调用 API）时经 `BlastEngine` 写入 `board.jsonl`（目标行为见 [出口规则](brain-and-cerebellum.md#33-phase-b出口规则)）。 | `POST /api/tasks/message`、`/api/tasks/todos`、`/api/tasks/declare` |
+| **跨平面交接（Atomic Handoff）** | Buddy 将连续上下文收敛为三类**原子提案**：`dispatch`（发给当前未关闭任务 Planner 的指令 + `refs`）、`todos`（`role: human` 可勾选表单项）、`task`（新建独立任务的 `title`/`goal`/`constraints`/`refs`；已关闭任务仅允许输出 `task` 提案）。 | 仅在用户点击提案按钮（或显式调用 API）时经 `BlastEngine` 写入 `board.jsonl`（人握最终拍板权，不做服务端隐式自动放行，见 [核心不变量](brain-and-cerebellum.md#核心不变量)）。 | `POST /api/tasks/message`、`/api/tasks/todos`、`/api/tasks/declare` |
 
 ---
 
@@ -61,7 +61,7 @@
 
 **[DONE]**
 
-> 触发收窄、合批与冷却的设计依据见 [brain-and-cerebellum.md §3.1](brain-and-cerebellum.md#31-phase-a巡检克制)。
+> 触发收窄、合批与冷却的设计依据见 [brain-and-cerebellum.md §3.1](brain-and-cerebellum.md#31-phase-adream-巡检克制触发冷却沉默与-finding-合并)。
 
 复用 `blast/bus.py`（`LocalBus` / `Cursor`）与 `blast/pipeline/engines.py`（`LLMEngine`），与 [extract-pipeline.md](extract-pipeline.md) 同构，核心模块新建于 `blast/agents/buddy_pipeline.py`（遵守 `tests/test_module_boundaries.py`：除 `blast.agents` 内部模块外只依赖 `blast.core`、`blast.bus`、`blast.pipeline.engines`，绝不导入 `blast.harness` 或 `blast.flows`）：
 
@@ -180,7 +180,7 @@
 
 **[DONE]**
 
-> 提案按可撤销性自动放行（Server 写 `board.jsonl`，取代 §2 表中“仅在用户点击时写入”）属 [Phase B](brain-and-cerebellum.md#33-phase-b出口规则)，尚未实现。
+> 目标架构保持“仅在用户显式点击确认时写入 `board.jsonl`”，并将后台巡检收口为纯只读 Dream、与交互 `Task Chat` 会话轨道解耦（见 [brain-and-cerebellum.md §3.3–3.4](brain-and-cerebellum.md#33-phase-b1dream-纯只读边界与-chat--patrol-会话隔离)，待实施）。
 
 1. **`buddy.jsonl` 记录分类、加锁单调编号与过滤隔离**：
    - 展示型回合记录：`TURN_KINDS = ("chat", "digest", "inspect", "doc_sync")`；控制型记录：`"cursor"`（会话基线水位与沉默回合）、`"dismiss"`（人消解巡检告警：`{"id", "ts", "kind": "dismiss", "turn_id": "<id>"}`）与 `"resolve"`（扫描器消解返工告警：`issue_keys`）。
