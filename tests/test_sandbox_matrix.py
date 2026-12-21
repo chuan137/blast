@@ -12,6 +12,7 @@ under ``native``; codex learns only natively; copilot streams nothing). ``srt_re
 from __future__ import annotations
 
 import json
+import re
 import urllib.error
 import urllib.request
 
@@ -19,6 +20,7 @@ import pytest
 
 from blast import embeddings
 from blast.core.fleet import builtin_coding_fleet, clear_cache, load_project_fleet
+from blast.core.items import model_allowed
 from blast.core.projects import PROJECT_FILE, init_project
 from blast.policy.runtime_sandbox import runtime_name_for, srt_refusal
 from fakes import FakeEmbedder
@@ -81,7 +83,8 @@ def test_matrix_shape_is_json_and_its_columns_are_the_union_in_stable_order():
         for cell in row["cells"]:
             assert set(cell) == CELL_KEYS, cell
             assert cell["runtime"] == runtime_name_for(cell["model"]), cell
-            assert cell["allowed"] == (cell["model"] in role.models), (row["role"], cell["model"])
+            # a role that lists codex admits codex:<m> too (model_allowed, as settings and the picker do)
+            assert cell["allowed"] == model_allowed(cell["model"], role.models), (row["role"], cell["model"])
 
 
 @pytest.mark.unit
@@ -101,6 +104,11 @@ def test_shipped_matrix_has_no_on_and_unsupported_is_exactly_the_srt_refusal():
     assert cells[("explorer", "codex")]["sandbox"] == "off"
     assert cells[("implementer", "sonnet")]["sandbox"] == "unsupported"  # writes, claude is read-only
     assert cells[("planner", "codex")]["sandbox"] == "unsupported"  # commit/merge: code_tool
+    # allowed follows the role's models, with codex:<m> admitted through codex
+    assert cells[("explorer", "codex:gpt-6.2-sol")]["allowed"] is True
+    assert cells[("explorer", "codex")]["allowed"] is True
+    assert cells[("planner", "codex:gpt-6.2-astra")]["allowed"] is True
+    assert cells[("implementer", "codex:gpt-6.2-sol")]["allowed"] is False  # implementer lists no codex
     assert all(cell["sandbox"] == "unsupported" for (_, model), cell in cells.items()
                if runtime_name_for(model) == "copilot")
 
@@ -184,6 +192,7 @@ def test_show_sandbox_prints_each_role_model_verdict_and_exits_zero(project_home
     for model in _matrix(fleet, {})["models"]:
         assert model in out, model
     assert "不支持" in out  # copilot, and the refused writers
+    assert re.search(r"^ +\S+ +关 ", out, re.M), out  # a cell line says 关, not a word inside a footer
     assert "不产出" in out  # the proxy-less codex and the copilot runs learn nothing
 
 
@@ -206,6 +215,14 @@ def test_show_sandbox_reads_in_an_item_run(project_home, monkeypatch, capsys):
     code, out, err = _cli(capsys, project_home, "--show-sandbox", "--json")
     assert code == 0 and not err, err
     assert json.loads(out)["models"]
+
+
+@pytest.mark.feature
+def test_show_sandbox_marks_an_isolated_cell_open(srt_explorer, clean_capture, capsys):
+    code, out, err = _cli(capsys, srt_explorer, "--show-sandbox")
+    assert code == 0 and not err, err
+    assert re.search(r"^ +\S+ +开 ", out, re.M), out  # a cell line says 开
+    assert "不支持" in out
 
 
 @pytest.mark.feature
