@@ -109,3 +109,4 @@ def cmd_claim(args, eng):
             print(f"export {name}={shlex.quote(value)}")
         print(f"cd {shlex.quote(started['cwd'])}")
         print("blast bb context")
+        print("blast guide        # command reference")

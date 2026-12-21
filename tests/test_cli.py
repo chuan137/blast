@@ -355,6 +355,13 @@ def test_setup_claude_no_skill_only_configures_environment(tmp_path, monkeypatch
     assert not (tmp_path / ".claude" / "skills").exists()
 
 
+def test_guide_prints_the_cli_guide(capsys):
+    assert main(["guide"]) == 0
+    out = capsys.readouterr().out
+    assert "Blast CLI guide" in out and "Common commands" in out
+    assert "blast bb ref" in out and "blast bb report" in out
+
+
 @pytest.mark.parametrize("source", ["default", "env", "home", "blast-home"])
 def test_setup_claude_pins_effective_home(tmp_path, monkeypatch, capsys, source):
     monkeypatch.setenv("HOME", str(tmp_path))

@@ -12,7 +12,7 @@ from .completion import cmd_autocompletion
 from .common import CLOSED
 from .hooks import hook_capture, hook_copilot_session_start, hook_session_start
 from .items_cmd import ITEM_ARGS_RULE, cmd_add, cmd_checkpoint, cmd_commit, cmd_drop, cmd_link, cmd_merge, cmd_merged, cmd_msg, cmd_reply, cmd_retry
-from .misc import cmd_context, cmd_diff, cmd_mem_query, cmd_mem_replace, cmd_mem_retire, cmd_mem_stale, cmd_ref, cmd_refs, cmd_setup_claude, cmd_test_run
+from .misc import cmd_context, cmd_diff, cmd_guide, cmd_mem_query, cmd_mem_replace, cmd_mem_retire, cmd_mem_stale, cmd_ref, cmd_refs, cmd_setup_claude, cmd_test_run
 from .project import cmd_project_add_repo, cmd_project_add_root, cmd_project_init, cmd_project_ls, cmd_project_show
 from .report import cmd_ask, cmd_check, cmd_todo, cmd_declare, cmd_report, cmd_resolve, cmd_yield
 from .settings_cmd import _RUN_WORDS, cmd_set
@@ -529,6 +529,9 @@ def build_parser() -> argparse.ArgumentParser:
     hook.add_parser("capture", parents=[common]).set_defaults(fn=hook_capture, is_hook=True)
     hook.add_parser("copilot-session-start", parents=[common]).set_defaults(
         fn=hook_copilot_session_start, is_hook=True)
+
+    guide = sub.add_parser("guide", help="print the Blast CLI guide (a quick command reference for agents)")
+    guide.set_defaults(fn=cmd_guide, no_engine=True)
 
     setup = sub.add_parser("setup", help="configure agent environment").add_subparsers(dest="cmd", required=True)
     sp = setup.add_parser("claude", help="configure the Blast skills, permissions, and BLAST environment for Claude Code")

@@ -670,6 +670,13 @@ def test_worker_system_prompt_demands_structured_questions():
     assert "--questions" in text and "`background`" in text and "`recommended`" in text and "Other" in text
 
 
+def test_worker_system_prompt_includes_the_cli_guide():
+    from blast.agents.roles import worker_system
+    text = worker_system(ctx(), "implementer")
+    # The shared CLI guide is injected into every worker's system prompt.
+    assert "<cli_guide>" in text and "Blast CLI guide" in text
+
+
 def test_project_env_is_merged_between_os_environ_and_blast_vars(monkeypatch, tmp_path):
     import pytest
     from blast.agents.roles import role_env

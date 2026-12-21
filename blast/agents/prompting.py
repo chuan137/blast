@@ -116,6 +116,7 @@ def worker_system(ctx: RunContext, role: str, role_instructions: Optional[str] =
         xml_section("role_instructions", spec, role=role),
         xml_section("worker_protocol", read_prompt("WORKER.md")),
         xml_section("board_protocol", read_prompt("PROTOCOL.md")),
+        xml_section("cli_guide", read_prompt("CLI-GUIDE.md")),
     ])
 
 

@@ -24,6 +24,12 @@ from .common import CliError, _author, _resolve_task, _text
 from .views import _ltm_scope
 
 
+def cmd_guide(args, eng=None) -> None:
+    """Print the Blast CLI guide (the single source read by agents and the lead skill)."""
+    from ..agents.prompting import read_prompt
+    print(read_prompt("CLI-GUIDE.md"))
+
+
 def cmd_context(args, eng):
     from ..agents.context import format_context, task_context
 
