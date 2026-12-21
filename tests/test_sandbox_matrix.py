@@ -104,13 +104,22 @@ def test_shipped_matrix_has_no_on_and_unsupported_is_exactly_the_srt_refusal():
     assert cells[("explorer", "codex")]["sandbox"] == "off"
     assert cells[("implementer", "sonnet")]["sandbox"] == "unsupported"  # writes, claude is read-only
     assert cells[("planner", "codex")]["sandbox"] == "unsupported"  # commit/merge: code_tool
-    # allowed follows the role's models, with codex:<m> admitted through codex
-    assert cells[("explorer", "codex:gpt-6.2-sol")]["allowed"] is True
     assert cells[("explorer", "codex")]["allowed"] is True
     assert cells[("planner", "codex:gpt-6.2-astra")]["allowed"] is True
-    assert cells[("implementer", "codex:gpt-6.2-sol")]["allowed"] is False  # implementer lists no codex
     assert all(cell["sandbox"] == "unsupported" for (_, model), cell in cells.items()
                if runtime_name_for(model) == "copilot")
+
+
+@pytest.mark.unit
+def test_explorer_admits_codex_models_through_codex_on_the_shipped_fleet():
+    cells = _cells(_matrix(builtin_coding_fleet(), {}))
+    assert cells[("explorer", "codex:gpt-6.2-sol")]["allowed"] is True  # literal: explorer lists only codex
+
+
+@pytest.mark.unit
+def test_implementer_does_not_admit_codex_models_on_the_shipped_fleet():
+    cells = _cells(_matrix(builtin_coding_fleet(), {}))
+    assert cells[("implementer", "codex:gpt-6.2-sol")]["allowed"] is False  # literal: implementer lists no codex
 
 
 LEARNING_ROWS = [
@@ -193,6 +202,7 @@ def test_show_sandbox_prints_each_role_model_verdict_and_exits_zero(project_home
         assert model in out, model
     assert "不支持" in out  # copilot, and the refused writers
     assert re.search(r"^ +\S+ +关 ", out, re.M), out  # a cell line says 关, not a word inside a footer
+    assert not re.search(r"^ +\S+ +(未)?隔离 ", out, re.M), out  # cells never say 隔离 / 未隔离
     assert "不产出" in out  # the proxy-less codex and the copilot runs learn nothing
 
 
@@ -222,6 +232,7 @@ def test_show_sandbox_marks_an_isolated_cell_open(srt_explorer, clean_capture, c
     code, out, err = _cli(capsys, srt_explorer, "--show-sandbox")
     assert code == 0 and not err, err
     assert re.search(r"^ +\S+ +开 ", out, re.M), out  # a cell line says 开
+    assert not re.search(r"^ +\S+ +(未)?隔离 ", out, re.M), out  # cells never say 隔离 / 未隔离
     assert "不支持" in out
 
 
