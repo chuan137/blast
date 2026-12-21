@@ -1810,6 +1810,7 @@ class BlackboardMixin:
             self._item_of(t, key)  # ItemRejected for an unknown key; the table refuses a non-blocked one
             items = folded(t)
             self._check_review_retry(items, key, human=human, note=note)
+            self._check_frozen_retry(t, key)
             extra: Dict[str, Any] = {"prompt": note} if note else {}
             if human and items[key].get("review_state"):
                 extra["reset_review"] = True
@@ -2136,6 +2137,29 @@ class BlackboardMixin:
         changes = delegation.frozen_changes(folded(t), t["entries"], key, roles, tree or self._tree_of(t, key), cwd)
         if changes:
             raise ItemRejected(delegation.frozen_message(key, changes))
+
+    def _check_frozen_retry(self, t: Mapping[str, Any], key: str) -> None:
+        """A plain retry (no --unfreeze) of a writer that is still blocked by frozen-path changes is
+        doomed: refuse it immediately so the same wall is not hit again.  Uses the fleet's roles so
+        no caller needs to supply them.  A retry accompanied by --unfreeze goes through
+        report_item/_check_unfreeze instead and never reaches retry_item, so this guard cannot
+        block a legitimate unfreeze-retry.  A non-frozen BLOCKED retry is unaffected (frozen_for
+        returns [] when no freeze_diff item is done or the item has no changes)."""
+        try:
+            roles = self.fleet().role_traits()
+        except Exception:  # noqa: BLE001
+            return  # unbound engine: no fleet, no freeze concept
+        if not delegation.frozen_for(folded(t), t["entries"], key, roles):
+            return
+        _, started = delegation.run_start(t["entries"], key)
+        cwd = (started or {}).get("cwd")
+        changes = delegation.frozen_changes(folded(t), t["entries"], key, roles, self._tree_of(t, key), cwd)
+        if changes:
+            lines = "; ".join(f"{fk}: {', '.join(paths[:8])}" for fk, paths in changes)
+            raise ItemRejected(
+                f"item {key!r}: retry refused — it still has frozen paths changed ({lines}). "
+                f"A director must approve the changes with --unfreeze (on a REPORT with --retry {key!r}), "
+                f"or the writer must restore the frozen files before retrying.")
 
     def _check_test_evidence(self, key: str, form: Mapping[str, Any], tree: Optional[str],
                              *, require_red: bool) -> None:

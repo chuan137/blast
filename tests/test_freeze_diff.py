@@ -387,3 +387,64 @@ def test_a_tester_rerun_after_the_approval_voids_it(engine, repo):
     (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")  # the approved version, again
     with pytest.raises(ItemRejected, match=r"froze.*test_cap\.py"):
         engine.report_item("t1", "impl", "done", roles=ROLES, form=OK, agent_run={"run_id": run2["id"], "item": "impl"})
+
+
+# -- frozen retry guard (t199): plain retry of a frozen-blocked writer must be refused ----------
+
+def _block_impl_frozen(engine, repo):
+    """Set up: implementer started, frozen file changed, run ended, item blocked.
+    Returns the run."""
+    run = setup(engine, repo)
+    (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")
+    engine.finish_run("t1", run["id"], "ok", session_id="s-impl")
+    engine.block_item("t1", "impl", "changed a frozen file", author="agent")
+    return run
+
+
+def test_plain_retry_of_a_frozen_blocked_writer_is_refused(engine, repo):
+    """A plain retry_item (no unfreeze) on a writer blocked due to frozen paths raises ItemRejected
+    mentioning --unfreeze, and does NOT clear the block or enable a new run."""
+    _block_impl_frozen(engine, repo)
+    assert item_state(t(engine), "impl") == "blocked"
+    n_entries = len(t(engine)["entries"])
+    with pytest.raises(ItemRejected, match=r"unfreeze"):
+        engine.retry_item("t1", "impl", author="human", human=True, prompt="please fix")
+    # block must still be set and no new RETRY record was written
+    assert item_state(t(engine), "impl") == "blocked"
+    assert len(t(engine)["entries"]) == n_entries
+
+
+def test_plain_retry_of_a_frozen_blocked_writer_is_refused_no_prompt(engine, repo):
+    """Same refusal without prompt (the agent-issued plain retry path)."""
+    _block_impl_frozen(engine, repo)
+    with pytest.raises(ItemRejected, match=r"unfreeze"):
+        engine.retry_item("t1", "impl")
+    assert item_state(t(engine), "impl") == "blocked"
+
+
+def test_unfreeze_retry_via_report_item_still_proceeds(engine, repo):
+    """A director's REPORT with --retry and --unfreeze is the legitimate unfreeze path.
+    It goes through report_item/_check_unfreeze, NOT through retry_item, so it is unaffected."""
+    run = setup(engine, repo)
+    (repo / "test_cap.py").write_text("def test_cap():\n    assert 1 == 2\n")
+    # guide request so the planner has an answer to give (--unfreeze requires --answer or --retry)
+    guide_on(engine, "impl", run)
+    # planner approves via report_item with --answer + --unfreeze (this is NOT retry_item)
+    planner_approves(engine, ["test_cap.py"])
+    # impl is now ready (the unfreeze-answer resumed it), not blocked
+    assert item_state(t(engine), "impl") == "ready"
+
+
+def test_non_frozen_blocked_retry_is_unaffected(engine, repo):
+    """A plain retry of a writer blocked for a non-freeze reason must proceed normally."""
+    from tests.test_tester import plan
+    plan(engine)
+    run_tester_tdd(engine, repo, {"test_cap.py": "def test_cap():\n    assert False\n"})
+    run = impl_run(engine, repo)
+    # block impl for an unrelated reason (no frozen file changed)
+    engine.finish_run("t1", run["id"], "ok", session_id="s-impl")
+    engine.block_item("t1", "impl", "unrelated problem", author="agent")
+    assert item_state(t(engine), "impl") == "blocked"
+    # plain retry must NOT be refused — the item is not frozen-blocked
+    engine.retry_item("t1", "impl", author="human", human=True, prompt="fixed")
+    assert item_state(t(engine), "impl") != "blocked"
