@@ -267,8 +267,11 @@ def test_refuses_to_launch(tmp_path, monkeypatch, case, message):
 
 def real(review, monkeypatch, provider):  # noqa: F811
     monkeypatch.setenv("BLAST_SRT", os.environ["BLAST_TEST_SRT"])
-    monkeypatch.setattr(isolation, "run_auth_gateway",
-                        functools.partial(run_auth_gateway, upstream=provider.url))
+    def gateway_to_fake_upstream(*args, upstream=None, **kwargs):
+        # isolation.prepare passes its own upstream; always force the fake provider.
+        return run_auth_gateway(*args, upstream=provider.url, **kwargs)
+
+    monkeypatch.setattr(isolation, "run_auth_gateway", gateway_to_fake_upstream)
 
 
 @needs_srt
