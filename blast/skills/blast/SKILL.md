@@ -84,7 +84,7 @@ blast set --project --max-running 4         # project-wide simultaneous runs; --
 blast set --project --effort <ROLE>=high    # low, medium or high; ROLE= restores inheritance
 blast set --project --model <ROLE>=<MODEL>  # ROLE= inherits the global model
 blast set <TASK> [--run draft|running|paused] [--director none|planner] [--max-cost <USD>] [--max-attempts <N>] [--tag <TAG>] [--untag <TAG>]
-blast bb msg <TASK> "<TEXT>" [--fresh] [--ref <REF>]...
+blast bb msg <TASK> "<TEXT>" [--fresh] [--decision] [--ref <REF>]...   # --decision marks an explicit decision: only then is why.decision=true stored and the main timeline shows a persistent decision card; plain messages carry no flag
 
 # Execute, answer, reply, and manage items
 blast bb report [<TASK>] [--item <KEY>] --form - [--ref <REF>]...   # one <NAME> ... </NAME> section per field, <summary> included
