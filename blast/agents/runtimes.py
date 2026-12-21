@@ -467,7 +467,7 @@ class ClaudeRuntime:
         return None
 
     @staticmethod
-    def decoder(streaming: bool = False) -> Optional["EventDecoder"]:
+    def decoder(streaming: bool = False, requires_mcp: bool = False) -> Optional["EventDecoder"]:
         return ClaudeDecoder() if streaming else None  # ``--output-format json``: one object at the end
 
     @staticmethod
@@ -869,7 +869,7 @@ class CodexRuntime:
         return list(cmd) if "--json" in cmd else None  # always a stream
 
     @staticmethod
-    def decoder(streaming: bool = False) -> "EventDecoder":
+    def decoder(streaming: bool = False, requires_mcp: bool = False) -> "EventDecoder":
         return CodexDecoder()
 
     @staticmethod
@@ -1054,21 +1054,33 @@ class CopilotRuntime:
         return None  # no native adapter
 
     @staticmethod
-    def decoder(streaming: bool = False) -> "EventDecoder":
-        return CopilotDecoder()
+    def decoder(streaming: bool = False, requires_mcp: bool = False) -> "EventDecoder":
+        return CopilotDecoder(requires_mcp=requires_mcp)
 
     @staticmethod
-    def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
-        return CopilotDecoder().decode(stdout, stderr, returncode)
+    def parse_result(stdout: Optional[str], stderr: Optional[str], returncode: Optional[int],
+                     requires_mcp: bool = False) -> Dict[str, Any]:
+        return CopilotDecoder(requires_mcp=requires_mcp).decode(stdout, stderr, returncode)
+
+
+MCP_POLICY_BLOCKED_TEXT = (
+    "组织策略禁用了第三方 MCP，Copilot 角色无法访问看板。请把该角色换成 Claude 或 Codex，"
+    "例如 `blast set --project --model reviewer=opus`（可用真实角色名）。")
 
 
 class CopilotDecoder(EventDecoder):
     """``copilot -p --output-format json``: the last non-empty ``assistant.message`` is ``result``,
     the final ``result`` event's ``sessionId`` is ``session_id`` and its ``exitCode`` (or the
-    process's) decides ``is_error``."""
+    process's) decides ``is_error``.
 
-    def __init__(self) -> None:
+    ``requires_mcp`` (a run with ``tool_surface == "mcp"``): an organisation policy that disables
+    third-party MCP shows as a structured event (a ``policy`` warning, ``blast`` ``not_configured``, or a
+    loaded-servers list without ``blast``); the run then ends ``mcp_policy_blocked``."""
+
+    def __init__(self, requires_mcp: bool = False) -> None:
         super().__init__()
+        self.requires_mcp = requires_mcp
+        self.mcp_blocked = False
         self.sid: Optional[str] = None
         self.message: Optional[str] = None
         self.code: Optional[int] = None
@@ -1080,6 +1092,15 @@ class CopilotDecoder(EventDecoder):
             self.sid = str(data["sessionId"])
         elif kind == "assistant.message" and isinstance(data.get("content"), str) and data["content"]:
             self.message = data["content"]
+        elif self.requires_mcp and kind == "session.warning" and data.get("warningType") == "policy":
+            self.mcp_blocked = True
+        elif self.requires_mcp and kind == "session.mcp_server_status_changed":
+            if data.get("serverName") == "blast" and data.get("status") == "not_configured":
+                self.mcp_blocked = True
+        elif self.requires_mcp and kind == "session.mcp_servers_loaded":
+            servers = data.get("servers")
+            if isinstance(servers, list) and not any(isinstance(x, dict) and x.get("name") == "blast" for x in servers):
+                self.mcp_blocked = True
         elif kind == "result":
             self.seen_result = True
             self.sid = str(ev.get("sessionId") or self.sid or "") or None
@@ -1092,6 +1113,8 @@ class CopilotDecoder(EventDecoder):
     def result(self, stdout: Optional[str], stderr: Optional[str], returncode: Optional[int]) -> Dict[str, Any]:
         err_text = (stderr or "").strip()
         res = self.observed()
+        if self.mcp_blocked:
+            return {**res, "is_error": True, "subtype": "mcp_policy_blocked", "result": MCP_POLICY_BLOCKED_TEXT}
         if not self.seen_result and returncode not in (0, None) and (
                 self.resume_named or "resume" in err_text.lower()):
             return {**res, "is_error": True, "subtype": "resume_failed", "result": err_text[-2000:]}

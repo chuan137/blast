@@ -138,6 +138,17 @@ def failed_item_reason(entries: Sequence[Mapping[str, Any]], key: str, attempts:
     return "Retries exhausted; no AGENT_FINISHED output was recorded."
 
 
+MCP_POLICY_HINT = "Copilot 被组织策略禁用 MCP，重试无效：换用 Claude 或 Codex，例如 `blast set --project --model reviewer=opus`。"
+
+
+def mcp_policy_blocked(entries: Sequence[Mapping[str, Any]], key: str) -> bool:
+    """Whether the item's latest finished run since its last RETRY ended ``mcp_policy_blocked``."""
+    last_retry = max((i for i, e in enumerate(entries) if e.get("action") == "RETRY" and e.get("item") == key),
+                     default=-1)
+    runs = [r for r in pair_runs(entries, item=key) if r["finish_idx"] is not None and r["finish_idx"] > last_retry]
+    return bool(runs) and ((runs[-1]["finished"] or {}).get("data") or {}).get("subtype") == "mcp_policy_blocked"
+
+
 def deps_gate_for(director_roles: Any = None, halt_rules: Any = None) -> ItemGate:
     """``deps_gate`` with fleet-specific director roles and halt rules."""
     def gate(item: Item, t: Task, running: FrozenSet[str]) -> Verdict:
@@ -261,6 +272,8 @@ def item_retry_gate(default_attempts: Optional[Callable[[], Optional[int]]] = No
         # run of the item has started since (``pending_reply``: the stored ``reply`` with no run after it)
         # a resume after a yield is no attempt either (``yield_return``)
         attempts = int(fit.get("attempts") or 0)
+        if mcp_policy_blocked(entries, item.key):  # no retry can fix an organisation policy
+            return deny(failed_item_reason(entries, item.key, attempts) + "\n" + MCP_POLICY_HINT)
         if (attempts >= limit and open_reply(t, item.key, pending_only=True) is None and yield_return(t, item.key) is None
                 and handoff_return(t, item.key) is None):
             return deny(failed_item_reason(entries, item.key, attempts))

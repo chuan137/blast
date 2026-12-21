@@ -187,6 +187,13 @@ Limits that remain:
   Their processes, networks and logins are not confined.
 - Copilot with a shell takes only its board, memory and code allow list from the
   policy. Its other limits are recorded as `none`.
+- A Copilot run with `tool_surface == "mcp"` needs the scoped `blast` MCP server. When the
+  organisation's Copilot policy disables third-party MCP, the CLI emits a `policy`
+  `session.warning`, a `blast` `not_configured` status, or a servers list without `blast`
+  (only these structured fields are read). The run ends `mcp_policy_blocked` with a hint to
+  switch the role to Claude or Codex (`blast set --project --model reviewer=opus`). The retry
+  gate denies the item at once, so the scheduler blocks it; a RETRY runs it again.
+  Runs without MCP are unaffected.
 - A Codex director's tools carry no `commit`, `merge` or `test run`.
 - Real subscription models, other CLI versions and comment turns of the real Claude
   and Copilot CLIs are untested.

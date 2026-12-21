@@ -734,7 +734,8 @@ def _execute(
         res: Dict[str, Any] = {}
         try:
             res, timed_out = _wait(proc, spec.timeout, rt.parse_result,
-                                   decoder=rt.decoder(streaming=ctx.collect is not None),
+                                   decoder=rt.decoder(streaming=ctx.collect is not None,
+                                                      requires_mcp=ctx.policy.tool_surface == "mcp"),
                                    collect=collector.feed if collector else None,
                                    lost=collector.lost if collector else None)
         except BaseException as e:
