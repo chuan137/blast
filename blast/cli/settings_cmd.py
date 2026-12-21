@@ -46,7 +46,7 @@ def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
             f"  tags      {', '.join(v['tags']) or '(none)'}"]
 
 
-_SANDBOX_WORDS = {"on": "隔离", "off": "未隔离", "unsupported": "不支持"}
+_SANDBOX_WORDS = {"on": "开", "off": "关", "unsupported": "不支持"}
 
 
 def _sandbox_lines(view: Dict[str, Any]) -> List[str]:

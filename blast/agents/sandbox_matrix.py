@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping
 
 from ..core.fleet import FleetDef, load_project_fleet
+from ..core.items import model_allowed
 from ..core.projects import Project
 from ..policy.runtime_sandbox import runtime_name_for, srt_refusal
 from . import collect
@@ -36,7 +37,7 @@ def sandbox_matrix(fleet: FleetDef, env: Mapping[str, str]) -> Dict[str, Any]:
         for model in models:
             runtime = runtime_name_for(model)
             reason = srt_refusal(role, runtime)
-            cells.append({"model": model, "runtime": runtime, "allowed": model in role.models,
+            cells.append({"model": model, "runtime": runtime, "allowed": model_allowed(model, role.models),
                           "sandbox": "unsupported" if reason is not None else "on" if isolated else "off",
                           "learning": not isolated and _learns(model, capture), "reason": reason})
         rows.append({"role": name, "cells": cells})
