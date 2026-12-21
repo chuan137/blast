@@ -431,9 +431,11 @@ def test_srt_codex_chooses_tools_and_reports(tmp_path, monkeypatch, provider, ca
         return CodexRuntime().build_command(ctx, prompt="Review.", system="You review.", model=MODEL)
 
     spec = RoleSpec(REVIEWER, "codex-reviewer", command, env=role_env, model=MODEL, timeout=90)
-    assignment = RunAssignment(TID, str(review.repo), {"kind": ITEM_KIND}, item="work", model=MODEL)
+    assignment = RunAssignment(TID, str(review.repo), {"kind": ITEM_KIND}, item="work", model=MODEL,
+                                isolation="srt")
     result = agent_runner.run(review.home, TEST_PROJECT, assignment, spec)
     assert result["ok"] and result["result"] == "done", result
+    assert review.started["sandbox_policy"]["blast_home"]["mode"] == "isolated", "run was not isolated"
     bodies = [body.decode() for _, _, body in provider.seen]
     assert "unsupported call: exec_command" in bodies[1]
     assert "fixture-ref" in bodies[2]
