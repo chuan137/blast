@@ -56,6 +56,56 @@ read-only Explorers only: the gateway speaks the Anthropic Messages wire
 are not qualified and are rejected before spawn.
 An ordinary Claude session provides no such isolation guarantee.
 
+### SRT grants
+
+Three optional grants widen the default SRT sandbox. Each needs a class in the
+profile and a concrete resource in the project (see
+[fleet-config.md](fleet-config.md#sandbox-grants)). A run without the new
+fields behaves exactly as before. The grants take effect in `srt_settings`, so
+they apply to every SRT runtime alike. Only `--plugin-dir` is Claude-specific.
+No grant changes while a run is in progress.
+
+- **Skill plugin, read-only.** `role_plugin` builds the role's skills as
+  before. Under SRT the launcher copies the result to `<root>/plugin` in the run
+  root, outside scratch. The path is in `allowRead` and not in `allowWrite`.
+  The Claude adapter passes `--plugin-dir <root>/plugin`; no hook and no
+  settings file are passed. A role without skills gets no flag.
+- **Extra read-only paths.** The profile's `reads: [<class>]` names classes.
+  The project's `sandbox.reads.<class>` lists the paths. `srt_settings` adds
+  each path and its git directories (`_git_dirs`) to `allowRead` and
+  `denyWrite`. The launch probe checks that each is readable and not writable.
+  The prompt lists the paths. A path is refused if it does not exist or
+  overlaps `BLAST_HOME`, the user home itself, a login file or the Keychain.
+  The overlap check runs both ways: the grant may not contain a protected
+  path, and may not lie inside one. A project class that no profile lists is a config error.
+- **Kubernetes, read-only.** `network: [model, board, kube]` in the profile and
+  `sandbox.kube` in the project enable it. Per run, the host issues a
+  short-lived service-account token (`kubectl --context <ctx> -n <ns> create
+  token <sa> --duration=<timeout+60s>`). It writes a static kubeconfig into the
+  run root: the context's server and CA from the host kubeconfig, plus the
+  token. It never copies a user, exec or OIDC section. `KUBECONFIG` points at
+  that file, read-only. Each cluster entry carries `proxy-url:
+  http://run:<run token>@localhost:<port>`, so `kubectl` sends `Proxy-Authorization:
+  Basic` and the gateway checks the run token. The auth gateway tunnels `CONNECT host:443` to the
+  allowed API hosts without decrypting; any other `CONNECT` is still refused,
+  and those hosts join `allowedDomains`. The configured `kubectl` binary joins
+  the `process_exec` allowlist. Read-only access comes from the cluster's
+  RBAC, not from the prompt or tool list. A failed token request fails the
+  start with a readable error that points at the host login.
+
+Credentials stay out of the sandbox: the host kubeconfig, OAuth tokens and
+the issued token never appear in a readable path, run record, board record or
+log. `RunResources.record` omits the token, and the permission snapshot holds
+classes only.
+
+If a profile declares a class the project lacks, or the project declares a
+resource the profile does not request, the start fails and names the missing
+side. It never loosens silently and never ignores the declaration. For `kube`:
+a role whose profile lists it and a project with no `sandbox.kube` (contexts and
+`kubectl`) fails to start and names what is missing. A project `sandbox.kube` that
+no profile in the fleet lists is a config error. A role that does not list `kube`
+starts as before, with no `KUBECONFIG`, even beside a granted project.
+
 ### Retained safety patches
 
 P6 removed the compatibility layer and kept these nine guards (p6-probe §8):
@@ -71,6 +121,10 @@ P6 removed the compatibility layer and kept these nine guards (p6-probe §8):
 | No resume, comment or continuation under isolation | `runner.py` | Scratch lives as long as the session; never retry as trusted |
 | Refuse start on project read-deny rules | `refuse_project_read_denials` | Scoped read tools cannot apply them |
 | `resolve_isolation` conflict raises | `blast.policy` | `none` beside `srt` is an error, never a silent downgrade |
+
+The [SRT grants](#srt-grants) leave all nine in force. `_srt_enforcement`
+counts `kube` as enforced only when the gateway and the project's contexts are
+both present.
 
 ### Temporary elevation
 
@@ -326,6 +380,11 @@ starts one per run. It serves any Codex run whose `isolation` is `srt`. The
 model name, selects isolation. `gateway.env()` gives the child's base URL and bearer
 (`BLAST_MODEL_BASE_URL`, `BLAST_MODEL_TOKEN`). The bearer expires after `ttl`,
 one hour by default, or when the context exits.
+
+With `network: kube` the gateway also tunnels `CONNECT host:443` for the
+project's allowed Kubernetes API hosts. It forwards bytes without decrypting
+or inspecting them. Every other `CONNECT` returns 405. The sandbox's only route
+to those hosts is this gateway; direct connections stay blocked.
 
 The stream is rebuilt event by event. An error event is replaced by a generic
 `response.failed` that keeps only a known error code, and the stream ends.

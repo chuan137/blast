@@ -385,6 +385,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--unset-lang", action="store_true", help="clear the project's default language")
     sp.add_argument("--test-cmd", help="set the project's test command (run by blast bb test run)")
     sp.add_argument("--unset-test-cmd", action="store_true", help="clear the project's test command")
+    sp.add_argument("--sandbox-read", action="append", metavar="CLASS=PATH",
+                    help="grant an SRT run a read-only path under CLASS (a profile must also list CLASS in reads; repeatable)")
+    sp.add_argument("--unset-sandbox-read", action="append", metavar="CLASS",
+                    help="remove every read-only path of CLASS (repeatable)")
+    sp.add_argument("--sandbox-kube", action="append", metavar="CONTEXT=NAMESPACE/SERVICEACCOUNT",
+                    help="let an SRT run whose profile lists kube use this read-only kube context (repeatable)")
+    sp.add_argument("--unset-sandbox-kube", action="append", metavar="CONTEXT",
+                    help="remove a kube context grant (repeatable)")
+    sp.add_argument("--sandbox-kubectl", metavar="PATH", help="the kubectl binary an SRT kube run may execute")
+    sp.add_argument("--unset-sandbox-kubectl", action="store_true", help="clear the sandbox kubectl path")
     sp.add_argument("--fleet", help="set the project's active fleet plugin")
     sp.add_argument("--unset-fleet", action="store_true", help="reset the project's fleet to default (coding)")
     sp.add_argument("--env", action="append", metavar="NAME=VALUE",

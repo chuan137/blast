@@ -419,9 +419,10 @@ class ClaudeRuntime:
                       hook: Dict[str, Any], model: Optional[str], bin: Optional[str] = None,
                       max_budget_usd: Optional[float] = None) -> List[str]:
         srt = ctx.policy is not None and ctx.policy.isolation == "srt"
-        # Under SRT: no plugin dir (unreadable) and no Stop hook or skill settings (a hook runs through
-        # a shell the sandbox does not allow, so it would silently never fire; measured, probe-1 §2).
-        plugin = None if srt else role_plugin(ctx.home, ctx.project, ctx.task, ctx.role, ctx.skill_dirs)
+        # Under SRT: the plugin is the run root's copy (``isolation.prepare``), and no Stop hook or skill
+        # settings (a hook runs through a shell the sandbox does not allow, so it would silently never
+        # fire; measured, probe-1 §2).
+        plugin = getattr(ctx, "plugin", None) if srt else role_plugin(ctx.home, ctx.project, ctx.task, ctx.role, ctx.skill_dirs)
         scoped: List[str] = []
         if ctx.policy is not None:
             _, _, grant, note = claude_launch(ctx.policy)
@@ -431,6 +432,10 @@ class ClaudeRuntime:
                 server = {"type": "stdio", **scoped_server(ctx, ctx.policy, grant)}
                 scoped = ["--mcp-config", json.dumps({"mcpServers": {"blast": server}})]
                 system += note
+        extra = getattr(ctx, "extra_reads", ()) if srt else ()
+        if extra:
+            system += ("\n\nExtra read-only paths you may read (outside the checkout; writing there fails): "
+                       + ", ".join(str(p) for p in extra))
         cmd = [
             bin or self.default_bin, "-p", prompt,
             "--output-format", "json",

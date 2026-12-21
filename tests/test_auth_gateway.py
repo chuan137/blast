@@ -1,5 +1,6 @@
 """The restricted auth proxy against a local fake provider, with synthetic logins only."""
 import http.client
+import importlib
 import json
 import logging
 import os
@@ -174,6 +175,88 @@ def test_streams_with_host_headers_only(provider, auth, caplog):
     assert "host-token-1" not in caplog.text and gateway.token not in caplog.text
 
 
+# -- P3: CONNECT tunnels to the run's allowed Kubernetes API host only --------------------------------
+# Assumed interface (lookups fail with a "not implemented" message until it exists): ``run_auth_gateway(...,
+# kube_hosts=[host])`` allows ``CONNECT host:443``; the tunnel dials ``auth_gateway.KUBE_PORT`` (443 in
+# production; these tests point it at a local echo target, so nothing leaves the machine).
+
+KUBE_HOST = "localhost"  # the allowed host; it resolves locally, so no external name is looked up
+
+
+def need_kube_option():
+    import inspect
+
+    import blast.agents.auth_gateway as gateway_module
+
+    if "kube_hosts" not in inspect.signature(gateway_module.AuthGateway.__init__).parameters:
+        pytest.fail("not implemented: AuthGateway(kube_hosts=...) (P3 CONNECT tunnel)")
+    return gateway_module
+
+
+@pytest.fixture
+def echo_target(monkeypatch):
+    """A local TCP target standing in for the apiserver's :443: it answers ``pong:`` plus the first four bytes."""
+    gateway_module = importlib.import_module("blast.agents.auth_gateway")
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(8)
+    server.settimeout(10)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            with conn:
+                conn.sendall(b"pong:" + conn.recv(4))
+
+    threading.Thread(target=serve, daemon=True).start()
+    monkeypatch.setattr(gateway_module, "KUBE_PORT", server.getsockname()[1], raising=False)
+    yield server.getsockname()[1]
+    server.close()
+
+
+def open_connect(gateway, target, token=None):
+    """A raw CONNECT through the gateway; returns the socket, a reader and the status code."""
+    sock = socket.create_connection(gateway.server_address, timeout=10)
+    auth = f"Authorization: Bearer {gateway.token if token is None else token}\r\n" if token != "" else ""
+    sock.sendall(f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{auth}\r\n".encode())
+    reader = sock.makefile("rb")
+    status = int(reader.readline().split()[1])
+    while reader.readline() not in (b"\r\n", b""):
+        pass
+    return sock, reader, status
+
+
+def test_an_allowed_connect_tunnels_bytes_both_ways(provider, auth, echo_target):
+    need_kube_option()
+    with gateway_for(provider, auth, kube_hosts=[KUBE_HOST]) as gateway:
+        sock, reader, status = open_connect(gateway, f"{KUBE_HOST}:443")
+        assert status == 200, status
+        sock.sendall(b"ping")
+        assert reader.read(len(b"pong:ping")) == b"pong:ping"
+        sock.close()
+    assert provider.seen == []  # the tunnel never touches the model upstream
+
+
+@pytest.mark.parametrize("target", ["example.test:443", f"{KUBE_HOST}:80", f"{KUBE_HOST}:8443"])
+def test_a_connect_outside_the_allowlist_is_refused(provider, auth, echo_target, target):
+    need_kube_option()
+    with gateway_for(provider, auth, kube_hosts=[KUBE_HOST]) as gateway:
+        sock, _, status = open_connect(gateway, target)
+        sock.close()
+    assert 400 <= status < 500, (target, status)
+
+
+def test_a_connect_without_the_bearer_is_401(provider, auth, echo_target):
+    need_kube_option()
+    with gateway_for(provider, auth, kube_hosts=[KUBE_HOST]) as gateway:
+        sock, _, status = open_connect(gateway, f"{KUBE_HOST}:443", token="")
+        sock.close()
+    assert status == 401, status
+
+
 def test_accepts_the_proxy_form_of_the_virtual_host(provider, auth):
     with gateway_for(provider, auth) as gateway:
         status, text, _ = call(gateway, path=f"http://{VIRTUAL_HOST}/v1/responses")
@@ -183,7 +266,6 @@ def test_accepts_the_proxy_form_of_the_virtual_host(provider, auth):
 @pytest.mark.parametrize("kwargs, expected", [
     (dict(token="wrong"), 401),
     (dict(method="GET"), 405),
-    (dict(method="CONNECT", path="chatgpt.com:443"), 405),
     (dict(method="TRACE"), 501),
     (dict(path="/v1/models"), 404),
     (dict(path="/v1/responses?next=1"), 404),

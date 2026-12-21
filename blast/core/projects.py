@@ -24,7 +24,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PROJECT_FILE = "project.json"
@@ -107,6 +107,10 @@ class Project:
     efforts: Dict[str, str] = field(default_factory=dict)
     fleet: Optional[str] = None  # active fleet plugin name (default: "coding")
     test_cmd: Optional[str] = None  # shell command ``blast bb test run`` executes (optional)
+    # What an SRT run may be granted, by class; a profile names the classes (``reads``, ``network: [.., kube]``).
+    # Written by ``blast set`` only: ``{"reads": {"<class>": ["<absolute path>", ...]},
+    # "kube": {"contexts": {"<ctx>": "<namespace>/<serviceaccount>"}, "kubectl": "<absolute path>"}}``.
+    sandbox: Dict[str, Any] = field(default_factory=dict)
 
     max_running: Optional[int] = None
 
@@ -136,10 +140,51 @@ class Project:
                 "env": dict(self.env), **({"efforts": self.efforts.copy()} if self.efforts else {}),
                 **({"models": self.models.copy()} if self.models else {}), **({"lang": self.lang} if self.lang else {}),
                 **({"fleet": self.fleet} if self.fleet else {}),
-                **({"test_cmd": self.test_cmd} if self.test_cmd else {})}
+                **({"test_cmd": self.test_cmd} if self.test_cmd else {}),
+                **({"sandbox": _copy_sandbox(self.sandbox)} if self.sandbox else {})}
 
     def ensure_files(self) -> None:
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
+
+
+SANDBOX_CLASS_RE = re.compile(r"[a-z][a-z0-9_-]*")
+KUBE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]*(?:/[A-Za-z0-9._:@-]+)*")
+
+
+def _copy_sandbox(sandbox: Mapping[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    if sandbox.get("reads"):
+        out["reads"] = {c: list(paths) for c, paths in sandbox["reads"].items()}
+    kube = sandbox.get("kube")
+    if kube:
+        out["kube"] = {**({"contexts": dict(kube["contexts"])} if kube.get("contexts") else {}),
+                       **({"kubectl": kube["kubectl"]} if kube.get("kubectl") else {})}
+    return out
+
+
+def _read_sandbox(raw: Any) -> Dict[str, Any]:
+    """The ``sandbox`` section of project.json; an unreadable shape is dropped here and refused at launch
+    (a class with no usable value is missing on the project side)."""
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    reads = raw.get("reads")
+    if isinstance(reads, dict):
+        paths_by_class = {str(c): [str(p) for p in paths if isinstance(p, str)]
+                          for c, paths in reads.items() if isinstance(paths, list)}
+        paths_by_class = {c: paths for c, paths in paths_by_class.items() if paths}
+        if paths_by_class:
+            out["reads"] = paths_by_class
+    kube = raw.get("kube")
+    if isinstance(kube, dict):
+        contexts = kube.get("contexts")
+        contexts = ({str(c): v for c, v in contexts.items() if isinstance(v, str)}
+                    if isinstance(contexts, dict) else {})
+        entry = {**({"contexts": contexts} if contexts else {}),
+                 **({"kubectl": kube["kubectl"]} if isinstance(kube.get("kubectl"), str) and kube["kubectl"] else {})}
+        if entry:
+            out["kube"] = entry
+    return out
 
 
 def validate_id(pid: str) -> str:
@@ -181,6 +226,7 @@ def _read_project(pdir: Path) -> Project:
         lang=data.get("lang") if isinstance(data.get("lang"), str) and data.get("lang").strip() else None,
         fleet=data.get("fleet") if isinstance(data.get("fleet"), str) and data.get("fleet").strip() else None,
         test_cmd=data.get("test_cmd") if isinstance(data.get("test_cmd"), str) and data.get("test_cmd").strip() else None,
+        sandbox=_read_sandbox(data.get("sandbox")),
     )
 
 
@@ -339,6 +385,9 @@ def update_project_settings(
     fleet: Optional[str] = None, unset_fleet: bool = False,
     env: Optional[Mapping[str, str]] = None, unset_env_names: Tuple[str, ...] = (),
     test_cmd: Optional[str] = None, unset_test_cmd: bool = False,
+    sandbox_reads: Optional[Mapping[str, Sequence[str]]] = None, unset_sandbox_reads: Tuple[str, ...] = (),
+    sandbox_kube: Optional[Mapping[str, str]] = None, unset_sandbox_kube: Tuple[str, ...] = (),
+    sandbox_kubectl: Optional[str] = None, unset_sandbox_kubectl: bool = False,
 ) -> Project:
     """Validate and persist project settings together under the registry lock."""
     if unset_lang and lang is not None:
@@ -350,6 +399,35 @@ def update_project_settings(
     if test_cmd is not None and not test_cmd.strip():
         raise ProjectError("--test-cmd must not be empty (use --unset-test-cmd)")
     value = check_lang(lang) if lang is not None else None
+    grants = {}
+    for cls, paths in (sandbox_reads or {}).items():
+        if not SANDBOX_CLASS_RE.fullmatch(cls):
+            raise ProjectError(f"invalid sandbox read class {cls!r}: use lowercase letters, digits, - and _")
+        for raw in paths:
+            path = Path(raw).expanduser()
+            if not path.is_absolute() or not path.exists():
+                raise ProjectError(f"sandbox read path {raw!r} for {cls!r} must be an existing absolute path")
+            grants.setdefault(cls, []).append(str(path.resolve()))
+    if grants.keys() & set(unset_sandbox_reads):
+        raise ProjectError("cannot set and unset the same sandbox read class")
+    if unset_sandbox_kubectl and sandbox_kubectl is not None:
+        raise ProjectError("pass --sandbox-kubectl or --unset-sandbox-kubectl, not both")
+    kube_contexts = {}
+    for ctx, target in (sandbox_kube or {}).items():
+        if not KUBE_NAME_RE.fullmatch(ctx):
+            raise ProjectError(f"invalid kube context {ctx!r}: use letters, digits, . _ - : @ and /")
+        ns, sep, account = target.partition("/")
+        if not sep or not KUBE_NAME_RE.fullmatch(ns) or not KUBE_NAME_RE.fullmatch(account) or "/" in account:
+            raise ProjectError(f"--sandbox-kube takes CONTEXT=NAMESPACE/SERVICEACCOUNT, got {ctx}={target!r}")
+        kube_contexts[ctx] = f"{ns}/{account}"
+    if kube_contexts.keys() & set(unset_sandbox_kube):
+        raise ProjectError("cannot set and unset the same kube context")
+    kubectl_path = None
+    if sandbox_kubectl is not None:
+        kubectl = Path(sandbox_kubectl).expanduser()
+        if not kubectl.is_absolute() or not kubectl.is_file():
+            raise ProjectError(f"sandbox kubectl {sandbox_kubectl!r} must be an existing absolute file path")
+        kubectl_path = str(kubectl.resolve())
     env_updates = {_check_env_name(name): str(val) for name, val in (env or {}).items()}
     if env_updates.keys() & set(unset_env_names):
         raise ProjectError("cannot set and unset the same environment variable")
@@ -393,6 +471,36 @@ def update_project_settings(
                 else:
                     raise ProjectError(f"{role} effort must be one of {', '.join(EFFORTS)}")
         p.env.update(env_updates)
+        if grants or unset_sandbox_reads:
+            reads = {c: list(v) for c, v in p.sandbox.get("reads", {}).items()}
+            for cls in dict.fromkeys(unset_sandbox_reads):
+                if cls not in reads:
+                    raise ProjectError(f"sandbox read class {cls!r} is not set in project {pid!r}")
+                del reads[cls]
+            for cls, paths in grants.items():
+                reads[cls] = list(dict.fromkeys([*reads.get(cls, []), *paths]))
+            if reads:
+                p.sandbox["reads"] = reads
+            else:
+                p.sandbox.pop("reads", None)
+        if kube_contexts or unset_sandbox_kube or kubectl_path or unset_sandbox_kubectl:
+            kube = {"contexts": dict(p.sandbox.get("kube", {}).get("contexts", {}))}
+            current = p.sandbox.get("kube", {}).get("kubectl")
+            for ctx in dict.fromkeys(unset_sandbox_kube):
+                if ctx not in kube["contexts"]:
+                    raise ProjectError(f"kube context {ctx!r} is not set in project {pid!r}")
+                del kube["contexts"][ctx]
+            kube["contexts"].update(kube_contexts)
+            if kubectl_path:
+                current = kubectl_path
+            elif unset_sandbox_kubectl:
+                current = None
+            entry = {**({"contexts": kube["contexts"]} if kube["contexts"] else {}),
+                     **({"kubectl": current} if current else {})}
+            if entry:
+                p.sandbox["kube"] = entry
+            else:
+                p.sandbox.pop("kube", None)
         if unset_lang or lang is not None:
             p.lang = value
         if unset_test_cmd:

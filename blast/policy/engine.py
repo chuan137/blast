@@ -25,6 +25,8 @@ LAUNCHER_PROCESSES = ("python", "runtime", "runtime-helpers")
 # Classes a general shell on an isolated run adds, each a fixed list of real paths (no network tool,
 # no ``open``/``osascript``/``launchctl``/``sudo``/``security``).
 SHELL_PROCESSES = ("shell", "coreutils", "git")
+# What a profile listing ``kube`` in network adds: the project's kubectl (resolved at launch).
+KUBE_PROCESSES = ("kubectl",)
 # Destinations of an isolated run: the model gateway and the board gateway.
 GATEWAY_NETWORK = ("model", "board")
 
@@ -48,6 +50,7 @@ class PermissionSnapshot:
     keychain: str = "host"          # host | deny
     isolation: str = "none"         # none | srt
     tool_surface: str = "runtime"   # runtime: its own tools; mcp: scoped repository and board tools
+    reads: Tuple[str, ...] = ()     # classes of extra read-only paths; the project's sandbox.reads names the paths
     external_refs: bool = True      # may ask a person for a file of another task
     # A Claude run's final ``--tools``/``--allowed-tools``; None (other runtimes): derived from the fields above.
     claude_tools: Optional[Tuple[str, ...]] = None
@@ -55,7 +58,8 @@ class PermissionSnapshot:
 
     @property
     def isolated_processes(self) -> Tuple[str, ...]:
-        return LAUNCHER_PROCESSES + SHELL_PROCESSES if self.general_shell else LAUNCHER_PROCESSES
+        base = LAUNCHER_PROCESSES + SHELL_PROCESSES if self.general_shell else LAUNCHER_PROCESSES
+        return base + KUBE_PROCESSES if "kube" in (self.network or ()) else base
 
     @classmethod
     def comment(cls) -> PermissionSnapshot:
@@ -66,7 +70,7 @@ class PermissionSnapshot:
         label = profile_capabilities(profile)
         return cls(label, profile.workspace == "rw", profile.shell, profile.board_ops,
                    memory_ops=() if label == "reviewer" else MEMORY_READ, code_tool="commit" in profile.board_ops,
-                   scratch_write=profile.scratch, network=profile.network)
+                   scratch_write=profile.scratch, network=profile.network, reads=profile.reads)
 
     @property
     def board_direct_write(self) -> bool:
@@ -76,6 +80,8 @@ class PermissionSnapshot:
         """Use the same JSON types for in-memory and replayed start events."""
         data = asdict(self)
         data["board_direct_write"] = self.board_direct_write
+        if not self.reads:  # a role without the field records exactly what it always did
+            del data["reads"]
         # Destination names exist only at launch; the launcher fills them in.
         data["network_allowlist"] = None if self.network is None else []
         for section in (data, data["blast_home"]):
@@ -167,13 +173,16 @@ def _resolve(role, profile, mode, isolation) -> PermissionSnapshot:
     if isolation == "srt":
         # SRT fixes these two; a declared narrowing it would overwrite is a conflict, not a silent override.
         declared = dict(role.sandbox)
-        if declared.get("network") is not None and tuple(declared["network"]) != tuple(GATEWAY_NETWORK):
+        # ``kube`` survives only when the profile lists it; the project's grant decides at launch.
+        network = GATEWAY_NETWORK + (("kube",) if "kube" in (policy.network or ()) else ())
+        if declared.get("network") is not None and tuple(declared["network"]) not in (
+                tuple(GATEWAY_NETWORK), network):
             raise ValueError("isolation srt cannot keep sandbox network "
                              f"{list(declared['network'])!r}: SRT reaches the model only through the gateway")
         if declared.get("scratch_write") is False:
             raise ValueError("isolation srt cannot keep sandbox scratch_write false: SRT needs its temporary directory")
         # Only narrows: no memory (the board gateway serves none) and the verbs the gateway serves.
-        policy = replace(policy, isolation="srt", blast_home=ISOLATED, network=GATEWAY_NETWORK,
+        policy = replace(policy, isolation="srt", blast_home=ISOLATED, network=network,
                          process_exec=policy.isolated_processes,
                          credentials="gateway", keychain="deny", memory_ops=(), tool_surface="mcp",
                          board_ops=tuple(op for op in GATEWAY_BOARD_OPS if op in policy.board_ops),

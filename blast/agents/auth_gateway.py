@@ -13,6 +13,7 @@ a query string is ignored. Only the headers the wire names are forwarded, and no
 returned or logged: not an error body, and not an error event inside the stream.
 """
 from __future__ import annotations
+import base64
 
 import http.client
 import json
@@ -42,6 +43,7 @@ TTL = 3600.0
 CONNECT_TIMEOUT = 10.0
 IDLE_TIMEOUT = 300.0  # longest silence from the upstream
 CLIENT_TIMEOUT = 30.0
+KUBE_PORT = 443  # the one port a CONNECT tunnel may ask for and dial
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _HEADER_VALUE = re.compile(r"[\x21-\x7e]+")
 MAX_EVENT = 16 * 2 ** 20
@@ -180,7 +182,7 @@ class AuthGateway(ThreadingHTTPServer):
     def __init__(self, run_id: str, credentials: Callable[[], Credential], models: Collection[str],
                  *, wire: Wire = DEFAULT_WIRE, ttl: float = TTL, upstream: Optional[str] = None,
                  idle_timeout: float = IDLE_TIMEOUT,
-                 max_body: int = MAX_BODY):
+                 max_body: int = MAX_BODY, kube_hosts: Collection[str] = ()):
         upstream = upstream or wire.upstream
         target = urlsplit(upstream)
         if upstream != wire.upstream and not (target.scheme == "http" and target.hostname in _LOOPBACK):
@@ -194,6 +196,7 @@ class AuthGateway(ThreadingHTTPServer):
         self.upstream = target
         self.idle_timeout = idle_timeout
         self.max_body = max_body
+        self.kube_hosts = frozenset(h.lower() for h in kube_hosts)
         self.token = secrets.token_hex(32)
         self._expires = time.monotonic() + ttl
         self._revoked = threading.Event()
@@ -267,8 +270,16 @@ class _Handler(BaseHTTPRequestHandler):
         log.info("auth gateway refused a request of %s: %d %s", self.server.run_id,
                  refused.status, refused)
 
-    def _authenticate(self) -> None:
+    def _authenticate(self, proxy: bool = False) -> None:
         supplied = self.headers.get_all("Authorization") or []
+        if proxy and not supplied:  # a client's proxy-URL credentials (Basic, the run token as password)
+            sent = self.headers.get_all("Proxy-Authorization") or []
+            scheme, _, blob = sent[0].partition(" ") if len(sent) == 1 else ("", "", "")
+            try:
+                password = base64.b64decode(blob.strip(), validate=True).decode().partition(":")[2]
+            except (ValueError, UnicodeDecodeError):
+                password = ""
+            supplied = [f"Bearer {password}"] if scheme.lower() == "basic" else []
         expected = f"Bearer {self.server.token}".encode()
         if (len(supplied) != 1
                 or not secrets.compare_digest(expected, supplied[0].encode("utf-8", "replace"))
@@ -336,7 +347,55 @@ class _Handler(BaseHTTPRequestHandler):
         except _Refused as refused:
             self._refuse(refused)
 
-    do_GET = do_HEAD = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_CONNECT = _other_method
+    do_GET = do_HEAD = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _other_method
+
+    def do_CONNECT(self) -> None:
+        """Tunnel bytes, undecrypted, to an allowed host on the Kubernetes port; nothing else."""
+        self.close_connection = True
+        gateway = self.server
+        try:
+            self._authenticate(proxy=True)
+            host, sep, port = self.path.rpartition(":")
+            if not sep or port != "443" or host.lower() not in gateway.kube_hosts:
+                raise _Refused(403, "destination not allowed")
+            try:
+                upstream = socket.create_connection((host, KUBE_PORT), timeout=CONNECT_TIMEOUT)
+            except OSError:
+                raise _Refused(502, "upstream connection failed") from None
+        except _Refused as refused:
+            self._refuse(refused)
+            return
+        with gateway._lock:  # revoke() cuts every tracked socket, including this one
+            gateway._clients.add(upstream)
+            if gateway.dead:
+                _kill(upstream)
+        try:
+            self.send_response_only(200)
+            self.end_headers()
+            self.wfile.flush()
+            self._pipe(upstream)
+        except OSError:
+            pass
+        finally:
+            with gateway._lock:
+                gateway._clients.discard(upstream)
+            upstream.close()
+
+    def _pipe(self, upstream: socket.socket) -> None:
+        client = self.connection
+        socks = [client, upstream]
+        last = time.monotonic()
+        while not self.server.dead:
+            ready, _, _ = select.select(socks, [], [], 0.05)
+            for sock in ready:
+                other = upstream if sock is client else client
+                data = self.rfile.read1(65536) if sock is client else sock.recv(65536)
+                if not data:
+                    return
+                other.sendall(data)
+                last = time.monotonic()
+            if time.monotonic() - last > self.server.idle_timeout:
+                return
 
     def _forward(self, body: bytes) -> None:
         """Send the request with the host login, once more if a 401 finds it updated."""

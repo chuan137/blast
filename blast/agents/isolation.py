@@ -16,14 +16,17 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..core.home_policy import ISOLATED
+from ..core.projects import ProjectError, load_project
 from ..core.runs import RUN_ID_ENV
 from ..policy import GATEWAY_NETWORK, GATEWAY_BOARD_OPS, PermissionSnapshot
 from .auth_gateway import BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, run_auth_gateway
+from . import kube as kube_access
 from .gateway import SOCKET, TOKEN, run_gateway
 from .runtimes import ISOLATED_DEFAULT
+from .skills import role_plugin
 from .wire import CredentialError
 
 # Builds SRT's profile and appends the denials SRT itself cannot express.
@@ -71,8 +74,9 @@ def _write_roots(policy: PermissionSnapshot, res: "RunResources") -> Tuple[List[
     return allow, _unique([res.home, res.cwd, *res.git_dirs])
 
 
-def _srt_enforcement(policy: PermissionSnapshot) -> Dict[str, str]:
-    """Reject grants the SRT backend cannot enforce, including trusted profiles."""
+def _srt_enforcement(policy: PermissionSnapshot, kube_ready: Optional[bool] = None) -> Dict[str, str]:
+    """Reject grants the SRT backend cannot enforce, including trusted profiles. ``kube`` counts only with its
+    gateway tunnel and contexts: ``kube_ready`` False refuses it; None (before launch) leaves that to ``prepare``."""
     if policy.isolation != "srt":
         raise ValueError("SRT requires an isolated policy")
     network = set(policy.network or ())
@@ -86,7 +90,8 @@ def _srt_enforcement(policy: PermissionSnapshot) -> Dict[str, str]:
         "scratch_write": "os",
         "blast_home": "os" if policy.blast_home == ISOLATED else "none",  # no read or write grant exists
         "process_exec": "os" if {"python", "runtime"} <= classes <= set(policy.isolated_processes) else "none",
-        "network": ("os" if "model" in network <= set(GATEWAY_NETWORK)
+        "network": ("os" if "model" in network <= set(GATEWAY_NETWORK) | {"kube"}
+                    and ("kube" not in network or ("kubectl" in classes and kube_ready is not False))
                     and ("board" in network or not policy.board_ops) else "none"),
         "credentials": "gateway" if policy.credentials == "gateway" else "none",
         "keychain": "os" if policy.keychain == "deny" else "none",
@@ -117,18 +122,23 @@ class RunResources:
     board_socket: str
     auth_port: int
     model: str
+    extra_reads: Tuple[Path, ...] = ()           # granted read-only paths and their git directories
+    kubeconfig: Optional[Path] = None            # the run's own kubeconfig (read-only); None without a kube grant
+    kube_hosts: Tuple[str, ...] = ()             # apiserver hosts the gateway may tunnel to
     board_token: str = field(default="", repr=False)
     auth_token: str = field(default="", repr=False)
 
     def record(self) -> Dict[str, Any]:
         return {"cwd": str(self.cwd), "git_dirs": _unique(self.git_dirs), "scratch": str(self.scratch),
                 "runtime_reads": _unique(self.runtime_reads), "board_socket": self.board_socket,
-                "auth_port": self.auth_port, "model": self.model}
+                "auth_port": self.auth_port, "model": self.model,
+                **({"extra_reads": _unique(self.extra_reads)} if self.extra_reads else {}),
+                **({"kube_hosts": list(self.kube_hosts)} if self.kube_hosts else {})}
 
 
 def srt_settings(policy: PermissionSnapshot, res: RunResources) -> Dict[str, Any]:
     """The SRT policy file of an enforceable ``policy`` (see ``enforcement``)."""
-    _srt_enforcement(policy)
+    _srt_enforcement(policy, kube_ready=bool(res.kubeconfig and res.kube_hosts) if "kube" in (policy.network or ()) else None)
     repo = [res.cwd, *res.git_dirs]
     allow_write, deny_write = _write_roots(policy, res)
     if not policy.workspace_read:  # a runtime path over the repository would grant it back
@@ -145,12 +155,15 @@ def srt_settings(policy: PermissionSnapshot, res: RunResources) -> Dict[str, Any
         "filesystem": {
             "denyRead": ["/"],
             "allowRead": _unique([*res.system_reads, *(repo if policy.workspace_read else ()),
-                                  *res.runtime_reads, res.scratch]),
+                                  *res.runtime_reads, res.scratch, *res.extra_reads,
+                                  *([res.kubeconfig] if res.kubeconfig and "kube" in network else [])]),
             "allowWrite": allow_write,
-            "denyWrite": deny_write},
+            "denyWrite": _unique([*deny_write, *res.extra_reads,
+                                  *([res.kubeconfig] if res.kubeconfig and "kube" in network else [])])},
         # Both proxy ports point at the model gateway, so SRT starts no proxy of its own and
         # the sandbox can reach that one port.
-        "network": {"allowedDomains": [VIRTUAL_HOST], "deniedDomains": [],
+        "network": {"allowedDomains": [VIRTUAL_HOST, *(res.kube_hosts if "kube" in network else ())],
+                    "deniedDomains": [],
                     "allowUnixSockets": [res.board_socket] if "board" in network else [],
                     "httpProxyPort": res.auth_port, "socksProxyPort": res.auth_port},
     }
@@ -224,6 +237,11 @@ for service in spec["services"]:
         sys.exit("SRT did not restrict security service access")
 for directory in spec["read_only"]:
     refused("writes to " + directory, lambda: write(directory))
+for granted in spec["readable"]:
+    try:
+        os.listdir(granted) if os.path.isdir(granted) else read(granted)
+    except OSError:
+        sys.exit("SRT did not grant the read-only path " + granted)
 if spec["scratch"]:
     write(spec["scratch"])
 refused("direct loopback connections", lambda: connect(("127.0.0.1", spec["canary"])))
@@ -235,6 +253,19 @@ model.request("GET", "http://%s%s" % (spec["host"], spec["path"]),
 if model.getresponse().status != 405:
     sys.exit("model gateway check failed")
 model.close()
+
+def tunnel(destination):
+    # The gateway tunnels to the allowed host and nowhere else; it answers before any byte of the target is read.
+    with socket.create_connection(("127.0.0.1", spec["port"]), timeout=5) as client:
+        client.sendall(("CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\nAuthorization: Bearer %s\r\n\r\n"
+                        % (destination, destination, os.environ["BLAST_MODEL_TOKEN"])).encode())
+        return client.recv(64).split(b" ")[1]
+
+if spec["kube"]:
+    if tunnel(spec["kube"]) != b"200":
+        sys.exit("kube gateway check failed: the allowed apiserver is not reachable through the gateway")
+    if tunnel("192.0.2.1") != b"403":
+        sys.exit("kube gateway check failed: the gateway tunnelled to a host outside the allowlist")
 
 if spec["board"]:
     with socket.socket(socket.AF_UNIX) as client:
@@ -260,12 +291,59 @@ class Launch:
     executables: Tuple[str, ...] = ()
     resources: Dict[str, Any] = field(default_factory=dict)  # ``RunResources.record``
     runtime: Any = None         # the runtime that owns the command (``wrap`` rewrites it)
+    kube_hosts: Tuple[str, ...] = ()  # apiserver hosts the run may reach through the gateway
 
     def record(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
         """``snapshot`` with what this launch resolved: the temporary scratch, the model
         gateway's name, the executable paths and the other non-secret resources."""
-        return {**snapshot, "scratch": str(self.scratch), "network_allowlist": [VIRTUAL_HOST],
+        return {**snapshot, "scratch": str(self.scratch), "network_allowlist": [VIRTUAL_HOST, *self.kube_hosts],
                 "process_allowlist": list(self.executables), "resources": self.resources}
+
+
+def _sandbox_reads(ctx, policy: PermissionSnapshot) -> List[Path]:
+    """The extra read-only directories of this run: the profile's classes met with the project's paths.
+    A class on one side only raises ``ValueError`` naming the side that lacks it; nothing is ignored."""
+    try:
+        declared = load_project(ctx.home, ctx.project).sandbox.get("reads", {})
+    except (ProjectError, OSError, ValueError):
+        declared = {}
+    wanted = tuple(policy.reads)
+    for cls in wanted:
+        if cls not in declared:
+            raise ValueError(f"the profile declares reads: {cls}, but the project's sandbox.reads has no {cls!r} "
+                             f"(blast set --sandbox-read {cls}=PATH)")
+    unlisted = [cls for cls in declared if cls not in wanted]
+    if unlisted:
+        # A role without that class simply gets nothing; only a class no profile lists is a config error.
+        from ..core.fleet import load_project_fleet
+        fleet = load_project_fleet(ctx.home, ctx.project)
+        listed = {c for r in fleet.roles.values() for c in getattr(r.profile_spec, "reads", ())}
+        for cls in unlisted:
+            if cls not in listed:
+                raise ValueError(f"the project's sandbox.reads declares {cls!r}, but no profile in the fleet "
+                                 f"lists {cls!r} in reads")
+    paths: List[Path] = []
+    for cls in wanted:
+        for raw in declared[cls]:
+            path = Path(raw).expanduser()
+            if not path.is_absolute() or not path.exists():
+                raise ValueError(f"sandbox read {cls!r}: {raw} is not an existing absolute path")
+            paths.append(path.resolve())
+    return list(dict.fromkeys(paths))
+
+
+def _kube_access(ctx, policy: PermissionSnapshot, root: Path, timeout: float):
+    """The run's Kubernetes access (token issued, kubeconfig written under ``root``), or None when the role does
+    not list ``kube``. A class on one side only raises ``ValueError`` before any token is issued."""
+    wanted = "kube" in (policy.network or ())
+    declared = kube_access.project_grant(ctx.home, ctx.project)
+    fleet_lists = wanted
+    if declared and not wanted:
+        from ..core.fleet import load_project_fleet
+        fleet = load_project_fleet(ctx.home, ctx.project)
+        fleet_lists = any("kube" in (getattr(r.profile_spec, "network", None) or ()) for r in fleet.roles.values())
+    grant = kube_access.check_grant(declared, wanted=wanted, fleet_lists=fleet_lists)
+    return kube_access.issue(grant, root, timeout) if grant else None
 
 
 def _overlaps(a: Path, b: Path) -> bool:
@@ -349,14 +427,47 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     reads = [Path(p).resolve() for p in (sys.prefix, sys.base_prefix, package, *runtime.runtime_reads(binary))]
     reads += [Path(p).resolve() for p in sys.path if Path(p).name in ("site-packages", "dist-packages")]
     reads += [root / "pylib"]
+    plugin = None
+    if runtime.name == "claude":
+        # The role's skills, copied beside (not inside) the scratch: readable, never writable.
+        built = role_plugin(ctx.home, ctx.project, ctx.task, ctx.role, ctx.skill_dirs)
+        if built is not None:
+            plugin = root / "plugin"
+            shutil.copytree(built, plugin)
+            reads.append(plugin)
     granted = [*repo, *reads, scratch]
     for path in granted:
         # A grant holding any of these would hand it to the child, whatever the deny list says.
         for protected in (home, *logins, user_home, *keychains):
             if protected.is_relative_to(path):
                 raise ValueError(f"sandbox read grant {path} would expose {protected}")
+    extra: List[Path] = []
+    for path in _sandbox_reads(ctx, policy):
+        # Both ways: a grant holding protected state, and a grant inside it (``~/.ssh``-like children
+        # of the board, a login file or the Keychain). The user home itself may only be a parent.
+        for protected in (home, *logins, *keychains):
+            if _overlaps(path, protected):
+                raise ValueError(f"sandbox read grant {path} overlaps {protected}")
+        if user_home.is_relative_to(path):
+            raise ValueError(f"sandbox read grant {path} would expose {user_home}")
+        for repo_root in repo:
+            if _overlaps(path, repo_root):
+                raise ValueError(f"sandbox read grant {path} overlaps the repository {repo_root}")
+        for dependent in (path, *_git_dirs(path)):
+            for protected in (home, *logins, *keychains):
+                if _overlaps(dependent, protected):
+                    raise ValueError(f"sandbox read grant {dependent} overlaps {protected}")
+            if user_home.is_relative_to(dependent):
+                raise ValueError(f"sandbox read grant {dependent} would expose {user_home}")
+            extra.append(dependent)
+    ctx.extra_reads = tuple(dict.fromkeys(extra))
+    access = _kube_access(ctx, policy, root, timeout)
+    if access:
+        # The run's kubectl is a binary outside the system paths: readable to execute, never writable.
+        reads.append(access.kubectl)
 
     ctx.scratch = scratch
+    ctx.plugin = plugin
     runtime.prepare_home(ctx)
 
     board = stack.enter_context(run_gateway(engine, ctx.task, ctx.run_id))
@@ -364,17 +475,22 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     # upstream. The gateway's fixed-upstream guard still refuses anything but a loopback http replacement.
     upstream = getattr(runtime, "upstream", lambda ctx: None)(ctx)
     auth = stack.enter_context(run_auth_gateway(ctx.run_id, credentials, models=[name], wire=wire,
-                                                upstream=upstream, ttl=timeout + 60))
+                                                upstream=upstream, ttl=timeout + 60,
+                                                kube_hosts=access.hosts if access else ()))
     canary = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
     port = auth.server_address[1]
+    if access:
+        kube_access.write(access, f"http://run:{auth.token}@localhost:{port}")
 
     # Start Python directly for the probe and the scoped MCP server. The runtime may use its bundled helpers.
     res = RunResources(
         cwd=cwd, git_dirs=tuple(repo[1:]), home=home, scratch=scratch, system_reads=SYSTEM_READS,
-        runtime_reads=tuple(reads), board_socket=board[SOCKET], auth_port=port, model=name,
+        runtime_reads=tuple(reads), extra_reads=ctx.extra_reads,
+        kubeconfig=access.config if access else None, kube_hosts=access.hosts if access else (), board_socket=board[SOCKET], auth_port=port, model=name,
         board_token=board[TOKEN], auth_token=auth.token,
         executables={"python": (Path(sys.executable).resolve(),), "runtime": (binary,),
                      "runtime-helpers": runtime.helpers(binary),
+                     **({"kubectl": (access.kubectl,)} if access else {}),
                      **(_shell_executables() if policy.general_shell else {})})
     settings = srt_settings(policy, res)
     config = root / "policy.json"
@@ -386,6 +502,8 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
         search.insert(0, GIT_ROOT / "bin")
     env = {k: os.environ[k] for k in ("LANG", "LC_ALL", "LC_CTYPE") if k in os.environ}
     env.setdefault("LANG", "en_US.UTF-8")
+    if access:
+        env["KUBECONFIG"] = str(access.config)
     if "board" in policy.network:
         env.update({SOCKET: res.board_socket, TOKEN: res.board_token})
     env.update({
@@ -408,10 +526,13 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
              "keychains": _unique(keychains), "services": settings["blastDeniedServices"],
              "board": "board" in policy.network,
              "shell": policy.general_shell,
-             "read_only": _unique([home, *([cwd / ".git"] if policy.workspace_write else [cwd]), *repo[1:]]), "canary": canary.getsockname()[1], "port": port,
-             "host": VIRTUAL_HOST}
+             "readable": _unique(ctx.extra_reads),
+             "read_only": _unique([home, *([cwd / ".git"] if policy.workspace_write else [cwd]), *repo[1:],
+                                   *ctx.extra_reads]), "canary": canary.getsockname()[1], "port": port,
+             "host": VIRTUAL_HOST, "kube": access.hosts[0] if access else None}
     return Launch(node, library, config, env, str(binary), probe, scratch,
-                  tuple(settings["blastExecutables"]), res.record(), runtime)
+                  tuple(settings["blastExecutables"]), res.record(), runtime,
+                  kube_hosts=access.hosts if access else ())
 
 
 def wrap(ctx, launch: Launch, cmd: List[str]) -> Tuple[List[str], Dict[str, str]]:
