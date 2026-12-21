@@ -56,6 +56,17 @@ read-only Explorers only: the gateway speaks the Anthropic Messages wire
 are not qualified and are rejected before spawn.
 An ordinary Claude session provides no such isolation guarantee.
 
+What each runtime is qualified for is declared in
+[runtimes.yaml](../../blast/policy/runtimes.yaml) (`srt: none | read-only |
+read-write`, optionally limited to some `profiles`). It is package data: no
+project or user fleet overrides it. `srt_refusal(role, runtime)` in
+[runtime_sandbox.py](../../blast/policy/runtime_sandbox.py) combines it with the
+role's profile; a profile with `commit`/`merge` is refused on every runtime.
+Model settings refuse a model whose runtime cannot run an `isolation: srt` role,
+and a fleet with such a role and no usable model does not load. These are
+configuration checks; the policy engine, the launcher and the runner still check
+each run.
+
 ### SRT grants
 
 Three optional grants widen the default SRT sandbox. Each needs a class in the

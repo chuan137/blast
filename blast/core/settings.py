@@ -107,6 +107,10 @@ def check_role_models(models: Mapping[str, Any], fleet: Any = None) -> Dict[str,
         raise ValueError("models must be an object of role -> model")
     from .items import model_allowed  # late, as model_roles: this module stands alone otherwise
     from ..policy import codex_srt_refusal
+    from ..policy.runtime_sandbox import runtime_name_for, srt_refusal
+    if fleet is None:
+        from .fleet import builtin_coding_fleet
+        fleet = builtin_coding_fleet()
     roles, clean = {**model_roles(fleet), "buddy": ("haiku", "sonnet", "opus")}, {}  # buddy: no board role, claude only
     for role, model in models.items():
         if role not in roles:
@@ -118,6 +122,11 @@ def check_role_models(models: Mapping[str, Any], fleet: Any = None) -> Dict[str,
             raise ValueError(f"role {role!r}: {refusal}")
         if not model_allowed(model, roles[role]):
             raise ValueError(f"role {role!r} runs on {', '.join(roles[role])}, not {model!r}")
+        declared = fleet.roles.get(role)  # buddy has no role definition
+        if declared is not None and declared.isolation == "srt":
+            refusal = srt_refusal(declared, runtime_name_for(model))
+            if refusal:
+                raise ValueError(f"role {role!r}: model {model!r} cannot run under isolation: srt: {refusal}")
         clean[role] = model
     return clean
 

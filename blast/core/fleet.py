@@ -44,6 +44,7 @@ from .forms import Field, Template, check_reserved, grouped_fields, merge_shared
 from ..policy import (CAPABILITY_PRESETS, codex_srt_refusal, PROFILES_DIR_NAME, PolicyError, Profile, PermissionSnapshot, legacy_profile,
                       load_profile, profile_capabilities, profile_names, resolve, role_profile_name)
 from ..policy.config import _profile_from_mapping
+from ..policy.runtime_sandbox import runtime_name_for, srt_refusal
 from .items import HUMAN_ROLE, RoleTraits, model_allowed
 
 DEFAULT_FLEET = "coding"
@@ -1248,6 +1249,18 @@ def _resolve_fleet_chain(name: str, dirs: Mapping[str, Path], stack: Tuple[str, 
     return fleet, visited_dirs
 
 
+def _check_srt_models(fleet: FleetDef) -> None:
+    """Refuse an ``isolation: srt`` role none of whose models can run it. Run on a resolved fleet, after
+    every layer, and never on a task's snapshot: a pinned task must stay readable."""
+    for role in fleet.roles.values():
+        if role.isolation != "srt":
+            continue
+        refusals = {model: srt_refusal(role, runtime_name_for(model)) for model in role.models}
+        if all(refusals.values()):
+            raise FleetError(f"{role.source}: role {role.name!r} declares isolation: srt, but none of its models "
+                             "can run it: " + "; ".join(f"{m}: {why}" for m, why in refusals.items()))
+
+
 def load_fleet(name: str = DEFAULT_FLEET, home: Optional[Path] = None, *,
                overlay_dirs: Sequence[Path] = ()) -> FleetDef:
     """Load and resolve fleet ``name`` from built-in + ``$BLAST_HOME/fleets`` + optional local overlays."""
@@ -1268,6 +1281,7 @@ def load_fleet(name: str = DEFAULT_FLEET, home: Optional[Path] = None, *,
     for ov in overlays:
         if (ov / FLEET_MANIFEST).is_file() or (ov / ROLES_DIR_NAME).is_dir():
             fleet = _apply_manifest_and_dir(fleet, ov, default_name=fleet.name, is_overlay=True)
+    _check_srt_models(fleet)
 
     with _CACHE_LOCK:
         _FLEET_CACHE[cache_key] = (fp, fleet)

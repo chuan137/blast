@@ -100,6 +100,8 @@ form:
 
 Isolation is its own field: `isolation: srt` on a role, project or item (`none` is the default). It is never chosen by model name, and a project cannot lower a role's `srt` to `none`. Outside the Reviewer, only a project role file (for example `.blast/roles/explorer/role.yaml`) may declare `isolation: srt` on an existing role; user-level or derived fleet layers cannot (`parse_role_markdown` with `project_override` in `blast/core/fleet.py`). Under SRT the Explorer's board permission is narrowed to `context`, `diff`, `refs`, `ref`, `report` and `ask`; `yield`, `show`, `ls` and `ask --todos/--output-fields` are not served, and an ask resumes the item in a new session.
 
+A role that declares `isolation: srt` must list at least one model whose runtime can run it (see [agent-runtime.md](agent-runtime.md)), or the fleet fails to load with a `FleetError`. A list that also holds unsupported models loads, but selecting one of those in the project's model settings is refused. A task's stored fleet snapshot is restored without this check.
+
 Removed keys fail at load with a `FleetError` that names the equivalent:
 
 | Removed | Write instead |

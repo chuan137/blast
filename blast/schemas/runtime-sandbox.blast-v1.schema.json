@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "runtime-sandbox.blast/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "runtimes"],
+  "properties": {
+    "schema": {"const": "runtime-sandbox.blast/v1"},
+    "runtimes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claude", "codex", "copilot", "external"],
+      "properties": {
+        "claude": {"$ref": "#/$defs/capability"},
+        "codex": {"$ref": "#/$defs/capability"},
+        "copilot": {"$ref": "#/$defs/capability"},
+        "external": {"$ref": "#/$defs/capability"}
+      }
+    }
+  },
+  "$defs": {
+    "capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["srt"],
+      "properties": {
+        "srt": {"enum": ["none", "read-only", "read-write"]},
+        "profiles": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true}
+      }
+    }
+  }
+}

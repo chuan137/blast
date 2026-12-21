@@ -351,9 +351,12 @@ def test_an_inline_sandbox_may_narrow_the_profile(tmp_path):
     ("isolation: srt\nsandbox:\n  scratch_write: false\n", "scratch_write"),
 ])
 def test_srt_refuses_narrowings_it_cannot_keep(tmp_path, body, field):
-    role = user_role(tmp_path, "reviewer", body)
-    with pytest.raises(ValueError, match=field):
-        run_policy(role, runtime="codex")
+    with pytest.raises(FleetError, match=field):  # no model of the role could run it
+        user_role(tmp_path, "reviewer", body)
+    narrowed = replace(builtin_coding_fleet().roles["reviewer"], isolation="srt",
+                       sandbox=(((field, () if field == "network" else False)),))
+    with pytest.raises(ValueError, match=field):  # the launch still refuses such a role
+        run_policy(narrowed, runtime="codex")
 
 
 # -- P2 red: resolve(role, profile, mode, isolation) -> frozen PermissionSnapshot (B3) ----------
@@ -546,7 +549,7 @@ def test_a_project_override_may_isolate_a_writer_and_the_os_enforces_it(tmp_path
     repo = tmp_path / "repo"
     (repo / ".blast" / "roles" / role).mkdir(parents=True)
     (repo / ".blast" / "roles" / role / "role.yaml").write_text(
-        f"schema: role.blast/v1\nname: {role}\nisolation: srt\n")
+        f"schema: role.blast/v1\nname: {role}\nmodels: [haiku, sonnet, codex]\nisolation: srt\n")
     init_project(tmp_path, "app", roots=[str(repo)])
     clear_cache()
     definition = load_project_fleet(tmp_path, "app").roles[role]

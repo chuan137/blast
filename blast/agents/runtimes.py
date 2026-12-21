@@ -43,6 +43,7 @@ from ..policy.engine import _narrowed, _role_profile
 from ..policy import (GIT_BOARD_OPS, MEMORY_READ, PermissionSnapshot, load_profile, profile_capabilities, role_profile_name, SCOPED_READS, claude_command_lists, claude_mcp_rules, scoped_grant, scoped_tools,
                       split_claude_rules)
 from ..policy.lists import _ANY_SKILL
+from ..policy.runtime_sandbox import load_runtime_sandbox, runtime_name_for
 from .skills import role_plugin, skill_settings
 from .wire import ANTHROPIC_WIRE, CODEX_WIRE, claude_credentials, codex_credentials
 
@@ -54,6 +55,11 @@ if TYPE_CHECKING:  # runner imports this module
 # harness's role skills (``blast.agents.skills``): ``build_command`` switches every other one off.
 ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]
 CLAUDE_MODELS = ("haiku", "sonnet", "opus")
+
+
+def _declared_srt(name: str) -> bool:
+    """Whether ``blast/policy/runtimes.yaml`` gives the runtime ``name`` any SRT capability."""
+    return load_runtime_sandbox()[name].srt != "none"
 
 
 # What the scoped tools' server needs from the run's environment.
@@ -274,7 +280,7 @@ class ClaudeRuntime:
     recovers_usage = True     # by the capture proxy
     estimates_cost = False    # its result carries a dollar figure
     isolated_native = True    # no capture proxy under SRT: its stdout events are its only usage record
-    supports_srt = True       # a read-only explorer only: the policy engine refuses the rest under SRT
+    supports_srt = _declared_srt("claude")  # which roles: ``runtime_sandbox.srt_refusal``
     reads_claude_lists = True  # ``tools``/``allowed`` of a role are its Claude lists
     view = staticmethod(lambda role, policy, plugin: claude_view(role, policy, plugin))
 
@@ -615,7 +621,7 @@ class CodexRuntime:
     cumulative_usage = True  # turn.completed usage is the thread's total so far (measured, t68.2)
     wraps_capture = transcript_progress = recovers_usage = False
     estimates_cost = True    # tokens only: the runner prices them at ``codex_rates`` (an estimate)
-    supports_srt = True
+    supports_srt = _declared_srt("codex")
     reads_claude_lists = False
     view = staticmethod(lambda role, policy, plugin: codex_view(role, policy, plugin))
 
@@ -973,7 +979,7 @@ class CopilotRuntime:
     cumulative_usage = False
     wraps_capture = transcript_progress = recovers_usage = False
     estimates_cost = False
-    supports_srt = False
+    supports_srt = _declared_srt("copilot")
     reads_claude_lists = False
     view = staticmethod(lambda role, policy, plugin: copilot_view(role, policy, plugin))
 
@@ -1142,12 +1148,11 @@ Runtime = Union[ClaudeRuntime, CodexRuntime, CopilotRuntime]
 
 
 def is_codex(model: Optional[str]) -> bool:
-    model = codex_name(model)
-    return isinstance(model, str) and (model == CODEX_MODEL or model.startswith(CODEX_MODEL + ":"))
+    return runtime_name_for(model) == CODEX_MODEL
 
 
 def is_copilot(model: Optional[str]) -> bool:
-    return isinstance(model, str) and (model == COPILOT_MODEL or model.startswith(COPILOT_MODEL + ":"))
+    return runtime_name_for(model) == COPILOT_MODEL
 
 
 # The runtime a launch without one is wrapped for; ``isolation.prepare`` always records its own.
@@ -1158,13 +1163,13 @@ def runtime_for(model: Optional[str]) -> Runtime:
     """The runtime that runs ``model``: Codex for ``codex`` and ``codex-srt`` (each ``:<model>`` too), Copilot for ``copilot``
     and ``copilot:<model>``; Claude for its aliases, for any other model id, and when no model is named
     (Claude Code's own default)."""
-    return CODEX if is_codex(model) else COPILOT if is_copilot(model) else CLAUDE
+    return ADAPTERS[runtime_name_for(model)]
 
 
 class ExternalSession:
     """A person's claimed session: it has no command to build, only the snapshot it records."""
     name = "external"
-    supports_srt = False
+    supports_srt = _declared_srt("external")
     reads_claude_lists = False
     view = staticmethod(lambda role, policy, plugin: external_view(role, policy, plugin))
 

@@ -1,0 +1,15 @@
+# What SRT isolation each runtime is qualified for. Package data only: a project's ``.blast`` or a
+# user fleet cannot override it (``blast.policy.runtime_sandbox`` reads this file and no other).
+# srt: read-only (a role that cannot write the worktree), read-write, or none.
+# profiles: when given, only a role with one of these profile or role names.
+schema: runtime-sandbox.blast/v1
+runtimes:
+  claude:
+    srt: read-only
+    profiles: [explorer]  # writing roles and sub-agents are not qualified
+  codex:
+    srt: read-write
+  copilot:
+    srt: none
+  external:  # a person's claimed session
+    srt: none
