@@ -175,14 +175,23 @@ export function runProgress(task, key, run = (task.runs || []).find(r => r.activ
   return { started, summary: note?.summary };
 }
 
+// An explicit decision (why.decision) or a message whose first line starts with a decision prefix.
+export function isDecisionPrompt(why, text) {
+  if (why?.decision === true) return true;
+  const first = String(text || '').split('\n', 1)[0].trimStart();
+  return /^(决策（来自用户）[:：\s]|【决策】|\[决策\])/.test(first);
+}
+
 export function renderStoryBlock(task, b) {
   if (b.activity) {
     const { it, activity: a } = b;
+    const prompt = a.kind === 'request' ? (a.e ? summaryText(a.e.summary) : itemIO(it).inputPrompt) : null;
     return { kind: 'story', model: {
+      isDecision: a.kind === 'request' && !a.e && isDecisionPrompt(it.why, prompt),
       key: it.key, role: a.kind === 'answer' ? 'human' : it.role, meta: b.ts ? fmtClock(b.ts) : '', activity: a.kind,
       eid: 'activity:' + b.activityKey, anchors: a.q ? [] : [b.activityKey],
       source: a.kind === 'request' ? (a.e || messageSource(task, it)) : null,
-      prompt: a.kind === 'request' ? (a.e ? summaryText(a.e.summary) : itemIO(it).inputPrompt) : null,
+      prompt,
       eventLabel: a.kind === 'ask' ? '提问' : a.e && ({ NOTE: '记录', CHECKPOINT: '检查点', REPORT: '决策', BLOCKED: '受阻' })[a.e.action],
       note: a.title || a.e && summaryTitle(a.e.summary), details: a.e && pointsHtml(summaryPoints(a.e.summary)),
       question: a.q && renderStoryBlock(task, a.kind === 'answer' ? { ...a.q, it: { ...a.q.it, added_id: null } } : a.q).model,
@@ -817,6 +826,7 @@ export function speakerModel(entry) {
     return { person: true, name: you ? 'You' : author, initials: you ? '' : avatarModel(author).initials,
       via: via, title: author + (via ? ' via ' + via : '') };
   }
+  if (/(^|[-_@])lead$/i.test(author)) return { person: false, name: 'lead', hue: ROLE_HUE.planner, via: '', title: author };
   var role = Object.keys(ROLE_HUE).filter(function(r) { return r !== 'human' && author.toLowerCase().indexOf(r) !== -1; })[0];
   return { person: false, name: role || author, hue: role ? ROLE_HUE[role] : avatarModel(author).hue, via: '', title: author };
 }
@@ -946,5 +956,5 @@ export function messageSource(task, it) {
   const { via, reply_to } = it.why;
   const target = reply_to && B.entriesOf(task).find(e => e.id === reply_to);
   const key = target && (target.item || target.key);
-  return { author: it.added_by === 'human' ? 'You' : it.added_by, via, replyTo: reply_to, key };
+  return { author: it.added_by === 'human' ? 'You' : it.added_by, via, replyTo: reply_to, key, decision: it.why.decision === true };
 }

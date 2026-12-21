@@ -14,8 +14,24 @@ function Request({ model: m, ctx, tools }) {
   const prompt = (m.turn?.question || m.prompt || '').trim();
   const first = prompt.split('\n', 1)[0].trim();
   const preview = first.length > 64 ? first.slice(0, 63) + '…' : first;
+  const decision = !!m.isDecision;
+  const lines = prompt.split('\n').length;
+  const long = lines > 10 || prompt.length > 600;
+  const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   if (!prompt) return null;
+  if (decision) {
+    const model = {
+      tools, speaker: speakerModel({ author, via: source.via }), cls: 'is-activity is-decision',
+      time: m.meta, eid: m.eid, anchors: m.anchors, badge: { label: '[决策]', cls: 'is-decision' },
+      attrs: { 'data-decision': '1' },
+      title: collapsed ? { text: preview } : null,
+      bodyHtml: collapsed ? null : renderLead(prompt),
+      children: long ? html`<button class="request-text" type="button" data-act="request-text"
+        aria-expanded=${!collapsed} onClick=${() => setCollapsed(!collapsed)}>${collapsed ? '展开' : '收起'}</button>` : null,
+    };
+    return html`<${Message} model=${model} ctx=${ctx} />`;
+  }
   const model = {
     tools, speaker: speakerModel({ author, via: source.via }), cls: 'is-activity',
     time: m.turn ? fmtClock(m.turn.ts) : m.meta,
@@ -98,7 +114,9 @@ export function withHistory(rows, topicOf, advances, draw, marked) {
     const t = topicOf(row);
     // One fold between cards. Pending topics stay visible without splitting the fold.
     if (advances(row)) flush();
-    if (i < cutoff && t?.settled && !recent.has(t.block.model.key)) {
+    // A decision stays where the board put it: earlier plain history folds before it, later history folds apart.
+    if (t?.pinned) { flush(); result.push(draw(row)); }
+    else if (i < cutoff && t?.settled && !recent.has(t.block.model.key)) {
       if (!group.length) position = result.length;
       group.push(row);
     } else result.push(draw(row));

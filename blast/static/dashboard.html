@@ -4251,7 +4251,8 @@
       return fetch('/api/tasks/message', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ project: currentProjectId, task: taskId, text: text, refs: refs, fresh: act === 'fresh', reply_to: replyTo,
-          conversation_id: topic && topic.conversation_id, anchor_item: topic && topic.anchor_item, author: 'human' }),
+          conversation_id: topic && topic.conversation_id, anchor_item: topic && topic.anchor_item, author: 'human',
+          ...(topic && topic.decision ? { decision: true } : null) }),
       }).then(function(res) {
         return res.json().catch(function() { return {}; }).then(function(b) {
           if (res.ok) showToast('✓ message sent'); else showToast(b.error || 'Failed');

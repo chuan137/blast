@@ -48,6 +48,7 @@ export function topicBlocks(blocks, task) {
     topic.target ||= diff ? { kind: 'diff', path: diff.value } : turn?.target;
     if (turn) topic.hasBuddy = true;
     const settled = turn ? !turn.pending : ['done', 'dropped'].includes(planner.it.state) && m.activity !== 'question';
-    return { kind: 'topic', key: block.key, model: { block, topic, settled } };
+    const pinned = block.kind === 'story' && m.activity === 'request' && !!m.isDecision;
+    return { kind: 'topic', key: block.key, model: { block, topic, settled, pinned } };
   });
 }
