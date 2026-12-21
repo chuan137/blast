@@ -198,3 +198,32 @@ def test_error_line_prefers_a_line_that_starts_with_an_error_marker():
     assert _error_line("ValueError: bad input\nthe error is above") == "ValueError: bad input"
     assert _error_line("hmm, an error happened\ndone") == "hmm, an error happened"
     assert _error_line("nothing\nlast line") == "last line"
+
+
+MCP_POLICY_TEXT = ("组织策略禁用了第三方 MCP，Copilot 角色无法访问看板。请改用 Claude 或 Codex，"
+                   "例如 `blast set --project --model reviewer=opus`。")
+
+
+def _retry(key, i):
+    return {"action": "RETRY", "kind": "msg", "item": key, "id": f"t1.{i}"}
+
+
+def test_a_run_blocked_by_the_mcp_policy_is_denied_at_once_with_the_switch_hint():
+    # one finished run of a 3-attempt item: the retry gate denies it because of the subtype, not the count
+    entries = [_rec("w", "explorer", max_attempts=3), _start("w", 1, "explorer"),
+               _finish(1, subtype="mcp_policy_blocked", result=MCP_POLICY_TEXT)]
+    v = _verdict(entries, "w")
+    assert v.kind == DENY
+    assert "blast set --project --model" in v.reason
+
+
+def test_an_ordinary_failed_run_is_still_retried_under_its_limit():
+    entries = [_rec("w", "explorer", max_attempts=3), _start("w", 1, "explorer"),
+               _finish(1, subtype="exit_1", result="boom")]
+    assert _verdict(entries, "w").kind == ALLOW
+
+
+def test_a_retry_after_the_mcp_policy_block_lets_the_item_run_again():
+    entries = [_rec("w", "explorer", max_attempts=3), _start("w", 1, "explorer"),
+               _finish(1, subtype="mcp_policy_blocked", result=MCP_POLICY_TEXT), _retry("w", 5)]
+    assert _verdict(entries, "w").kind == ALLOW

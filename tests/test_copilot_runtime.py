@@ -3,7 +3,7 @@ import json
 
 from blast.agents import REVIEWER, REVIEWER_AUTHOR
 from blast.agents.runner import RunContext
-from blast.agents.runtimes import CLAUDE, CODEX, COPILOT, COPILOT_TOOLS, CopilotRuntime, is_copilot, runtime_for
+from blast.agents.runtimes import CLAUDE, CODEX, COPILOT, COPILOT_TOOLS, CopilotDecoder, CopilotRuntime, is_copilot, runtime_for
 from blast.core.fleet import builtin_coding_fleet
 from blast.core.items import model_allowed
 from policy_helpers import run_policy
@@ -83,3 +83,55 @@ def test_parse_result():
     assert bad["is_error"] and bad["subtype"] == "exit_1"
     assert COPILOT.parse_result("", "boom", 0)["subtype"] == "no_result"
     assert COPILOT.parse_result("", "cannot resume session", 1)["subtype"] == "resume_failed"
+
+
+# --- MCP blocked by the organisation's Copilot policy (structured events only, no English text) ---
+
+POLICY_TEXT = ("Third-party MCP servers are disabled by your organization's Copilot policy, and so is the "
+               "built-in GitHub MCP server.")
+OK_START = {"type": "session.start", "data": {"sessionId": "s"}}
+OK_MSG = {"type": "assistant.message", "data": {"content": "done"}}
+OK_RESULT = {"type": "result", "sessionId": "s", "exitCode": 0}
+POLICY_WARNING = {"type": "session.warning", "data": {"warningType": "policy", "message": POLICY_TEXT}}
+BLAST_NOT_CONFIGURED = {"type": "session.mcp_server_status_changed",
+                        "data": {"serverName": "blast", "status": "not_configured"}}
+NO_SERVERS = {"type": "session.mcp_servers_loaded", "data": {"servers": []}}
+BLAST_CONNECTED = {"type": "session.mcp_server_status_changed",
+                   "data": {"serverName": "blast", "status": "connected"}}
+BLAST_LOADED = {"type": "session.mcp_servers_loaded", "data": {"servers": [{"name": "blast", "status": "connected"}]}}
+
+
+def _decode(events, *, requires_mcp):
+    # ``requires_mcp`` is the interface the implementation adds to CopilotDecoder (True: tool_surface == "mcp")
+    return CopilotDecoder(requires_mcp=requires_mcp).decode(_events(*events), "", 0)
+
+
+def test_a_mcp_run_blocked_by_policy_fails_with_the_switch_model_hint_and_no_retry_subtype():
+    # the default decoder (a run that needs no MCP) is unchanged: the same events still read as success
+    assert CopilotDecoder().decode(_events(OK_START, POLICY_WARNING, BLAST_NOT_CONFIGURED, NO_SERVERS, OK_MSG,
+                                           OK_RESULT), "", 0)["subtype"] == "success"
+    for blocked in (POLICY_WARNING, BLAST_NOT_CONFIGURED, NO_SERVERS):
+        res = _decode((OK_START, blocked, OK_MSG, OK_RESULT), requires_mcp=True)
+        assert res["is_error"] is True and res["subtype"] == "mcp_policy_blocked", blocked
+        assert "blast set --project --model" in res["result"], blocked
+
+
+def test_the_policy_warning_matches_by_structure_not_by_its_english_text():
+    other = {"type": "session.warning", "data": {"warningType": "policy", "message": "组织策略已禁用 MCP。"}}
+    res = _decode((OK_START, other, OK_MSG, OK_RESULT), requires_mcp=True)
+    assert res["is_error"] is True and res["subtype"] == "mcp_policy_blocked"
+    assert "blast set --project --model" in res["result"]
+
+
+def test_a_mcp_run_with_blast_connected_or_a_non_policy_warning_still_succeeds():
+    healthy = _decode((OK_START, BLAST_CONNECTED, BLAST_LOADED, OK_MSG, OK_RESULT), requires_mcp=True)
+    assert healthy["subtype"] == "success" and healthy["is_error"] is False
+    other_warning = {"type": "session.warning", "data": {"warningType": "rate_limit", "message": "slow down"}}
+    assert _decode((OK_START, other_warning, OK_MSG, OK_RESULT), requires_mcp=True)["subtype"] == "success"
+
+
+def test_a_run_that_needs_no_mcp_is_unchanged_by_the_policy_events():
+    for events in ((POLICY_WARNING,), (BLAST_NOT_CONFIGURED,), (NO_SERVERS,), (BLAST_CONNECTED, BLAST_LOADED)):
+        res = CopilotDecoder().decode(_events(OK_START, *events, OK_MSG, OK_RESULT), "", 0)
+        assert res["subtype"] == "success" and res["is_error"] is False, events
+        assert res["result"] == "done", events
