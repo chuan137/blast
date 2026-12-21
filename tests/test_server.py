@@ -422,6 +422,25 @@ def test_post_tasks_message_makes_the_planner_and_queues_the_message(start_serve
     assert turn["why"]["fresh"] is True and turn["why"]["reply_to"] == res["id"]
 
 
+def test_post_tasks_message_stores_an_explicit_decision_flag(start_server, tmp_path):
+    srv, eng = _task_server(start_server, tmp_path)
+    code, res = _api(srv, "/api/tasks/message", {"task": "t1", "text": "Pick A or B.", "decision": True})
+    assert code == 200 and res["status"] == "ok", res
+    turn = next(e for e in eng.get_blackboard_state("t1")["entries"] if e["id"] == res["id"])
+    assert turn["why"]["decision"] is True
+    code, res = _api(srv, "/api/tasks/message", {"task": "t1", "text": "Plain."})
+    assert code == 200, res
+    turn = next(e for e in eng.get_blackboard_state("t1")["entries"] if e["id"] == res["id"])
+    assert "decision" not in turn["why"]
+
+
+def test_post_tasks_message_refuses_a_non_boolean_decision(start_server, tmp_path):
+    srv, eng = _task_server(start_server, tmp_path)
+    code, res = _api(srv, "/api/tasks/message", {"task": "t1", "text": "x", "decision": "yes"})
+    assert code == 400, res
+    assert not any(e.get("why", {}).get("decision") for e in eng.get_blackboard_state("t1")["entries"])
+
+
 def test_direct_reply_targets_new_director_turn_and_explicit_comment_stays_local(start_server, tmp_path):
     srv, eng = _task_server(start_server, tmp_path)
     code, first = _api(srv, "/api/items/reply", {"task": "t1", "item": "planner", "summary": "First"})

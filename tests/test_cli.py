@@ -2191,6 +2191,24 @@ def test_bb_msg_makes_the_planner_and_messages_it(run, engine):
     assert turns[1]["queued"] and not turns[1]["after"]
 
 
+def test_bb_msg_decision_flag_is_stored_and_shown_in_bb_show(run, engine):
+    run("bb", "declare", "Plain", "--json")
+    code, out, err = run("bb", "msg", "t1", "Pick the cache.", "--decision", "--json")
+    assert code == 0, err
+    assert json.loads(out)["record"]["why"] == {"kind": "message", "fresh": False, "decision": True}
+    code, out, err = run("bb", "msg", "t1", "Plain note.", "--json")
+    assert code == 0, err
+    assert "decision" not in json.loads(out)["record"]["why"]
+    code, out, err = run("bb", "show", "t1")
+    assert code == 0, err
+    assert out.count("[决策]") == 1, out
+    run("bb", "declare", "Plain only", "--json")
+    assert run("bb", "msg", "t2", "Plain note.")[0] == 0
+    code, out, err = run("bb", "show", "t2")
+    assert code == 0, err
+    assert "[决策]" not in out, out
+
+
 def test_bb_director_reply_alias_and_numbered_turn_preserve_markdown(run, engine):
     run("bb", "declare", "Plain")
     prompt = "# Topic\n\n- Detail\n" + "x" * 1700
