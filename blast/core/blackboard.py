@@ -1203,18 +1203,18 @@ class BlackboardMixin:
                         refs: Optional[List[Mapping[str, str]]] = None, role: Optional[str] = None,
                         via: Optional[str] = None, side: Optional[str] = None, may_start: bool = True,
                         reply_to: Optional[str] = None, conversation_id: Optional[str] = None,
-                        anchor_item: Optional[str] = None) -> str:
+                        anchor_item: Optional[str] = None, decision: bool = False) -> str:
         """Append one message turn and return its ITEM id, starting a draft atomically."""
         def build(state, t):
             return self._message_turn(state, task, t, summary, author, fresh, refs, role, via,
-                                      side, may_start, reply_to, conversation_id, anchor_item)
+                                      side, may_start, reply_to, conversation_id, anchor_item, decision)
         return next(w["id"] for w in self._write_items(task, build) if w["action"] == ITEM)
 
     def _message_turn(self, state: Dict[str, Any], task: str, t: Dict[str, Any], summary: Summary,
                       author: str, fresh: bool, refs: Optional[List[Mapping[str, str]]], role: Optional[str],
                       via: Optional[str], side: Optional[str], may_start: bool,
                       reply_to: Optional[str], conversation_id: Optional[str],
-                      anchor_item: Optional[str]) -> List[Dict[str, Any]]:
+                      anchor_item: Optional[str], decision: bool = False) -> List[Dict[str, Any]]:
         if side not in (None, "close"):
             raise ItemRejected(f"side must be 'close', got {side!r}")
         prompt = summary if isinstance(summary, str) else summary_text(_require_summary(summary))
@@ -1247,6 +1247,8 @@ class BlackboardMixin:
         if anchor_item:
             why["anchor_item"] = anchor_item
         why.update({k: v for k, v in (("via", via), ("side", side), ("reply_to", reply_to)) if v})
+        if decision:
+            why["decision"] = True
         writes.append(self._director_turn(state, task, t, who, author, prompt, why,
                                           refs=merge_refs(validate_refs(refs), found)))
         return writes

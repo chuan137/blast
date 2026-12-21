@@ -888,6 +888,8 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "text must be a string or {title, points}")
         if b.get("fresh") is not None and not isinstance(b["fresh"], bool):
             raise HTTPError(400, "fresh must be true or false")
+        if b.get("decision") is not None and not isinstance(b["decision"], bool):
+            raise HTTPError(400, "decision must be true or false")
         refs = b.get("refs")
         if refs is not None and not isinstance(refs, list):
             raise HTTPError(400, "refs must be a list")
@@ -898,7 +900,7 @@ class _Handler(BaseHTTPRequestHandler):
         eng = BlastEngine(str(self.server.home), project=p.id)
         try:
             eid = eng.message_planner(b["task"], text, author=author, fresh=bool(b.get("fresh")), side=b.get("side"),
-                                      reply_to=reply_to, **self._topic(b),
+                                      decision=bool(b.get("decision")), reply_to=reply_to, **self._topic(b),
                                       refs=[parse_ref(r) if isinstance(r, str) else r for r in refs or []])
         except (TaskClosedError, ItemRejected) as e:
             self._json(409, {"status": "refused", "error": str(e)})
