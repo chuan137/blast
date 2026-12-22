@@ -21,7 +21,7 @@ units without a gap and never back. A turn handled twice writes nothing new (ids
 A failed unit backs off and is retried. A bad answer counts towards ``max_attempts``; an engine
 (or related-memory lookup) error counts only if the engine served another unit before the next
 attempt; a failed write never counts. Three units failing in a row on one engine open its
-circuit: no new units, one probe at a time, rotating. Events on the pipeline channel go out
+circuit: one probe at a time, rotating over the units already tried, then new ones. Events on the pipeline channel go out
 before the state they report is saved, so a crash may repeat one but does not lose it.
 """
 from __future__ import annotations
@@ -339,7 +339,7 @@ class Pipeline:
         broken = set(self.ledger.open_engines()) & {self.gate.engine.name, self.writer.engine.name, "related"}
         if not broken:
             return next((u for u in open_units if u.next_at <= now), None)
-        # A circuit is open: finish what needs no broken engine, probe, and take no new unit.
+        # A circuit is open: finish what needs no broken engine, and probe.
         for u in open_units:
             if u.last_try and u.next_at <= now and self._engine_of(u.next_stage) not in broken:
                 return u
@@ -347,13 +347,15 @@ class Pipeline:
             if now < self.ledger.probe_at(engine):
                 continue
             waiting = [u for u in open_units if self._engine_of(u.next_stage) == engine]
+            new = next((u for u in open_units if not u.last_try and u.next_at <= now
+                        and self._engine_of(u.next_stage) not in broken - {engine}), None)
+            # Once every tried unit has probed and the circuit is still open, the fault may be theirs:
+            # a new unit probes. Also when nothing waits for the engine (its units settled another way).
+            opened = self.ledger.opened_at(engine)
+            if new is not None and all(u.last_try > opened for u in waiting if u.last_try):
+                return new
             if waiting:  # the least recently tried: a unit that breaks the engine must not hold it open
                 return min(waiting, key=lambda u: (not u.last_try, u.last_try, u.ref))
-            # Nothing waits for it (its units settled another way): a new unit has to do the probing.
-            new = next((u for u in open_units if not u.last_try and u.next_at <= now
-                        and self._engine_of(u.next_stage) not in broken), None)
-            if new is not None:
-                return new
         return None
 
     def _finish(self, unit: Unit, state: str, reason: Optional[str] = None,

@@ -125,8 +125,9 @@ finished units. A unit ends as `done`, `dropped`, `skipped` (with a reason) or `
 - A bad model answer counts as an attempt. An engine or related-memory error counts only if that
   engine served another unit before the next attempt. A failed memory write never counts.
   After 3 counted attempts the unit is `dead`.
-- Three units failing in a row on one engine open its circuit: no new units, one probe at a time.
-  If no unit is waiting for that engine when a probe is due, a new unit is taken to probe it.
+- Three units failing in a row on one engine open its circuit: one probe at a time. The units
+  already tried probe first; once each has failed again, or none is waiting for that engine, a new
+  unit probes. So turns the engine always rejects cannot hold the circuit open.
   Only the gate and writer in use (and the related-memory lookup) count, so changing `--gate` or
   `--writer` leaves the old engine's circuit behind.
 - `blast learn run --once` does not wait for backoff; it prints how many units are waiting.

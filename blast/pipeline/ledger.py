@@ -83,7 +83,7 @@ class Ledger:
         self.base: Optional[int] = None
         self.last_ref = 0
         self.stage_engine: Dict[str, str] = {}
-        self._streak: Dict[str, List[Tuple[str, float]]] = {}  # engine -> (unit, ts) errors since it answered
+        self._streak: Dict[str, List[Tuple[str, float, int]]] = {}  # engine -> (unit, ts, record) errors since it answered
         self._answered: Dict[str, Dict[str, int]] = {}         # engine -> unit -> record number of a success
         self._n = 0
         self._pos = 0
@@ -172,7 +172,7 @@ class Ledger:
             kind = rec.get("kind")
             if kind == "engine":
                 u.unjudged = (engine, self._n)
-                self._streak.setdefault(engine, []).append((uid, rec["ts"]))
+                self._streak.setdefault(engine, []).append((uid, rec["ts"], self._n))
             elif kind == "output":
                 u.attempts += 1
                 self._streak.pop(engine, None)  # it answered
@@ -190,9 +190,18 @@ class Ledger:
     def probe_at(self, engine: Optional[str]) -> Optional[float]:
         """None while the engine's circuit is closed, else when it may be probed next."""
         streak = self._streak.get(engine or "")
-        if not streak or len({u for u, _ in streak}) < CIRCUIT_UNITS:
+        if not streak or len({u for u, _, _ in streak}) < CIRCUIT_UNITS:
             return None
         return streak[-1][1] + self.delay(len(streak) - CIRCUIT_UNITS + 1)
+
+    def opened_at(self, engine: str) -> Optional[int]:
+        """The number of the record that opened the engine's circuit; None while it is closed."""
+        units: Set[str] = set()
+        for uid, _, n in self._streak.get(engine, []):
+            units.add(uid)
+            if len(units) >= CIRCUIT_UNITS:
+                return n
+        return None
 
     def open_engines(self) -> List[str]:
         return [e for e in self._streak if self.probe_at(e) is not None]
