@@ -245,6 +245,33 @@ def test_crash_after_memory_written_replays_the_missing_supersede(home):
     assert old not in active, "the replay must retire the old memory"
 
 
+def test_crash_after_memory_written_without_an_end_keeps_the_old_memory_active(home):
+    """A turn with no end time supersedes nothing, even when the crash lands after its memory was written
+    and the replay runs the writer's answer again."""
+    eng = bound_engine(home, FakeEmbedder())
+    old = eng.push_event("redis runs on port 6379 in this repo", repo=eng.project.repo, project_id=PROJECT)
+    bus = LocalBus(home)
+    publish(bus, "x_1")  # no end time
+    clock = Clock()
+
+    def supersedes_old(tid, prompt):
+        return json.dumps({"memories": [{"summary": "redis runs on port 6380 in this repo (moved from 6379)",
+                                         "category": "observation", "supersedes": [old] if old in prompt else []}]})
+
+    gate, writer = model("gate", gate_answer), model("writer", supersedes_old)
+    crashing = make(home, bus, gate=gate, writer=writer, clock=clock,
+                    sink=CrashAfterWrite(home, embedder=FakeEmbedder()))
+    with pytest.raises(Crash):
+        crashing.run(since=0, timeout=0.3)
+
+    make(home, bus, gate=gate, writer=writer, clock=clock).run(timeout=0.3)
+
+    assert memory_ids(home).count(expected_ids(["x_1"])[0]) == 1, "exactly one memory for the turn"
+    active = {h["id"] for h in eng.query_events("redis runs on port 6379 in this repo", top_k=5)}
+    assert old in active, "a turn without an end time must not retire the old memory"
+    assert len(calls(writer, "x_1")) == 1
+
+
 # -- outages -----------------------------------------------------------------------------------
 
 def test_gate_outage_for_several_rounds_then_everything_completes(home):
