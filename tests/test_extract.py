@@ -671,3 +671,16 @@ def test_proxy_502_names_the_upstream_that_refused(tmp_path):
     msg = json.loads(data)["error"]["message"]
     assert status == 502 and msg.startswith("blast learn proxy: upstream http://127.0.0.1:9 unreachable: ")
     assert "<urlopen error" not in msg and proxy.url.rsplit(":", 1)[1] not in msg.rsplit("unreachable", 1)[0]
+
+
+def test_replayed_log_without_times_publishes_turns_without_an_ended_time(tmp_path):
+    """An old log has no reply times: its turns must not take the replay's clock as their end."""
+    path = tmp_path / "capture.jsonl"
+    record = {"event": "exchange", "session_id": "r", "data": {"request": body([user("fix the port")]),
+                                                              "path": "/v1/messages", "status": 200, "raw_sse": REPLY}}
+    path.write_text(json.dumps(record) + "\n")
+    bus = LocalBus(tmp_path / "home")
+    Extractor(bus, session_id="s-1", agent="claude").replay(path)
+    turns = [e.data for e in bus.read("extract", types=["turn.extracted"])[0]]
+    assert {t["extractor"] for t in turns} == {"turns", "textstream"}
+    assert all(t["ended"] is None for t in turns)

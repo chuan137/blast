@@ -15,10 +15,12 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+import yaml
 
 from blast import BlastEngine
 from blast.bus import Cursor, LocalBus
 from blast.cli import main
+from blast.pipeline.skill import BUILTIN_DIR
 from blast.pipeline import (EngineError, FunctionEngine, Gate, Memory, MemorySink, Pipeline, Writer,
                             build_pipeline)
 from fakes import FakeEmbedder, bound_engine
@@ -761,3 +763,335 @@ def test_learn_retry_requeues_a_dead_unit(home, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["states"]["dead"] == 0
     assert out["states"]["pending"] + out["states"]["waiting"] == 1
+
+
+# -- inputs: pipeline.yaml's switches, the first enable, and what a turn's end time may supersede ----
+# The switches are read from the ltm skill in the home (set_inputs writes it); a missing ``inputs`` is all off.
+
+ON, OFF = True, False
+ALLOWED = [PROJECT]
+
+
+def set_inputs(home, **inputs):
+    """The ltm skill in ``home`` (a copy of the built-in one) with these inputs: name=(enabled, projects)."""
+    d = home / "pipelines" / "ltm"
+    if not d.exists():
+        shutil.copytree(BUILTIN_DIR / "ltm", d)
+    cfg = yaml.safe_load((d / "pipeline.yaml").read_text(encoding="utf-8"))
+    cfg["inputs"] = {name: {"enabled": on, "projects": list(projects)} for name, (on, projects) in inputs.items()}
+    (d / "pipeline.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+def emit(bus, data):
+    return bus.publish("extract", "turn.extracted", data)
+
+
+def agent_turn(tid, **kw):  # a turn of a scheduled run: it has a task
+    return turn(tid, task="t9", **kw)
+
+
+def hook_turn(tid, **kw):  # a lead conversation: a native record from the hook, no task
+    return turn(tid, extractor="native", **kw)
+
+
+def gate_turns(gate):
+    return sorted(tid_of(c["prompt"]) for c in gate.calls)
+
+
+def run_pipe(home, bus, *, clock=None, gate=None, writer=None, since=0):
+    gate = gate or model("gate", gate_answer)
+    writer = writer or model("writer", writer_answer)
+    pipe = make(home, bus, gate=gate, writer=writer, clock=clock or Clock(start=1000.0))
+    pipe.run(since=since, timeout=0.3)
+    return pipe, gate, writer
+
+
+def supersedes(target, summary):
+    """A writer that retires ``target`` when the prompt shows it as related to the turn."""
+    def answer(tid, prompt):
+        return json.dumps({"memories": [{"summary": summary, "category": "observation",
+                                         "supersedes": [target] if target in prompt else []}]})
+    return answer
+
+
+def says(summary):
+    return lambda tid, prompt: json.dumps({"memories": [{"summary": summary, "category": "observation"}]})
+
+
+def active(eng, text):
+    return {h["id"] for h in eng.query_events(text, top_k=5)}
+
+
+def test_without_inputs_in_pipeline_yaml_agent_and_lead_turns_are_off(home):
+    bus = LocalBus(home)
+    emit(bus, agent_turn("x_a", ended=2000.0))
+    emit(bus, hook_turn("x_l", ended=2000.0))
+
+    pipe, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == [], "an off input asks no model"
+    assert pipe.summary()["skipped"] == {"input_off": 2}
+
+
+@pytest.mark.parametrize("on, read", [("agent", ["x_a"]), ("lead", ["x_l"])])
+def test_each_switch_opens_only_its_own_turns(home, on, read):
+    set_inputs(home, agent=(on == "agent", ALLOWED), lead=(on == "lead", ALLOWED))
+    bus = LocalBus(home)
+    emit(bus, agent_turn("x_a", ended=2000.0))
+    emit(bus, hook_turn("x_l", ended=2000.0))
+
+    pipe, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == read
+    assert pipe.summary()["skipped"] == {"input_off": 1}
+
+
+def test_both_switches_on_read_both_kinds_of_turn(home):
+    set_inputs(home, agent=(ON, ALLOWED), lead=(ON, ALLOWED))
+    bus = LocalBus(home)
+    emit(bus, agent_turn("x_a", ended=2000.0))
+    emit(bus, hook_turn("x_l", ended=2000.0))
+
+    pipe, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == ["x_a", "x_l"]
+    assert "input_off" not in pipe.summary()["skipped"]
+
+
+@pytest.mark.parametrize("with_task", [True, False])
+def test_runner_collected_native_is_agent_input_with_or_without_a_task(home, with_task):
+    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    bus = LocalBus(home)
+    extra = {"task": "t9"} if with_task else {}
+    emit(bus, turn("x_r", extractor="native", collector="runner", ended=2000.0, **extra))
+
+    _, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == ["x_r"]
+
+
+def test_runner_collected_native_is_not_lead_input(home):
+    set_inputs(home, agent=(OFF, ALLOWED), lead=(ON, ALLOWED))
+    bus = LocalBus(home)
+    emit(bus, turn("x_r", extractor="native", collector="runner", task="t9", ended=2000.0))
+
+    pipe, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == [] and pipe.summary()["skipped"] == {"input_off": 1}
+
+
+@pytest.mark.parametrize("shape", [
+    {"extractor": "turns", "agent": "claude"},
+    {"extractor": "turns", "agent": "codex"},
+])
+def test_claude_and_codex_turns_with_a_task_are_agent_input(home, shape):
+    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    bus = LocalBus(home)
+    emit(bus, turn("x_t", task="t9", ended=2000.0, **shape))
+
+    _, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == ["x_t"]
+
+
+def test_a_project_outside_the_list_is_project_not_allowed(home):
+    set_inputs(home, agent=(ON, ALLOWED), lead=(ON, ALLOWED))
+    bus = LocalBus(home)
+    emit(bus, agent_turn("x_a", project="other", ended=2000.0))
+    emit(bus, hook_turn("x_l", project="other", ended=2000.0))
+
+    pipe, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == []
+    assert pipe.summary()["skipped"] == {"project_not_allowed": 2}
+
+
+def test_textstream_and_codex_turns_without_a_task_are_read_as_before(home):
+    bus = LocalBus(home)
+    emit(bus, turn("x_t"))
+    emit(bus, turn("x_c", extractor="turns", agent="codex"))
+
+    _, gate, _ = run_pipe(home, bus)  # default inputs: all off
+
+    assert gate_turns(gate) == ["x_c", "x_t"]
+
+
+def test_a_turn_that_ended_before_the_first_enabled_run_is_before_enabled(home):
+    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    bus = LocalBus(home)
+    emit(bus, agent_turn("x_old", ended=500.0))
+    emit(bus, agent_turn("x_new", ended=2000.0))
+
+    pipe, gate, _ = run_pipe(home, bus, since=0)  # since=0 is no way around the floor
+
+    assert gate_turns(gate) == ["x_new"]
+    assert pipe.summary()["skipped"] == {"before_enabled": 1}
+
+
+def test_a_turn_without_an_end_is_judged_by_its_place_in_the_channel(home):
+    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    bus = LocalBus(home)
+    clock = Clock(start=1000.0)
+    emit(bus, agent_turn("x_before"))  # published before the first enabled run
+
+    pipe, gate, _ = run_pipe(home, bus, clock=clock, since=0)
+    assert gate_turns(gate) == [] and pipe.summary()["skipped"] == {"before_enabled": 1}
+
+    emit(bus, agent_turn("x_after"))
+    _, gate, _ = run_pipe(home, bus, clock=clock, since=None)
+    assert gate_turns(gate) == ["x_after"]
+
+
+def test_a_reopened_input_counts_from_the_reopening(home):
+    bus = LocalBus(home)
+    clock = Clock(start=1000.0)
+    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    run_pipe(home, bus, clock=clock)  # first open at 1000
+    set_inputs(home, agent=(OFF, ALLOWED), lead=(OFF, ALLOWED))
+    clock.t = 1500.0
+    run_pipe(home, bus, clock=clock)  # switched off at 1500
+    emit(bus, agent_turn("x_mid", ended=1200.0))  # ended after the first open, before the reopening
+    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    clock.t = 2000.0
+    emit(bus, agent_turn("x_late", ended=2100.0))
+
+    pipe, gate, _ = run_pipe(home, bus, clock=clock)
+
+    assert gate_turns(gate) == ["x_late"]
+    assert pipe.summary()["skipped"]["before_enabled"] == 1
+
+
+@pytest.mark.parametrize("order, read", [
+    ([("textstream", 2000.0), ("native", 2000.0)], 1),  # the second copy is covered by the first
+    ([("native", 2000.0), ("textstream", 2000.0)], 1),
+    ([("textstream", 2000.0), ("native", 3000.0)], 2),  # a later turn of the other source is still read
+    ([("native", 3000.0), ("textstream", 2000.0)], 1),
+])
+def test_one_session_seen_by_both_sources_is_read_once_unless_a_turn_is_later(home, order, read):
+    set_inputs(home, agent=(OFF, ALLOWED), lead=(ON, ALLOWED))
+    bus = LocalBus(home)
+    for n, (source, ended) in enumerate(order, 1):
+        emit(bus, turn(f"x_{n}", ended=ended) if source == "textstream" else hook_turn(f"x_{n}", ended=ended))
+
+    pipe, gate, _ = run_pipe(home, bus)
+
+    assert len(gate.calls) == read
+    assert pipe.summary()["skipped"].get("covered_by_other_source", 0) == 2 - read
+
+
+def test_build_pipeline_include_reads_both_inputs_for_a_dry_run_and_still_checks_projects(home):
+    from blast.pipeline import build_pipeline
+
+    set_inputs(home, agent=(OFF, ALLOWED), lead=(OFF, ALLOWED))
+    bus = LocalBus(home)
+    emit(bus, agent_turn("x_a", ended=1.0))  # before any enable: include ignores the floor
+    emit(bus, hook_turn("x_l", project="other", ended=1.0))
+    gate, writer, out = model("gate", gate_answer), model("writer", writer_answer), home / "dry.jsonl"
+
+    pipe = build_pipeline(home, bus=bus, gate=gate, writer=writer, embedder=FakeEmbedder(), dry_run=out,
+                          include=("agent", "lead"))
+    pipe.run(since=0, timeout=0.3)
+
+    assert gate_turns(gate) == ["x_a"]
+    assert pipe.summary()["skipped"] == {"project_not_allowed": 1}
+    assert [json.loads(line)["turn_id"] for line in out.read_text().splitlines()] == ["x_a"]
+
+
+def _exit_code(argv):
+    try:
+        return main(argv) or 0
+    except SystemExit as e:
+        return e.code
+
+
+def test_learn_run_include_is_for_dry_runs_only_and_creates_no_state(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    base = ["--home", str(home), "learn", "run", "--include", "agent", "--once", "--idle", "0.1"]
+
+    assert _exit_code(base) == 2
+    assert not (home / "pipelines-state").exists()
+    assert _exit_code([*base, "--dry-run", str(home / "dry.jsonl")]) == 0
+
+
+# -- supersedes: only a memory whose source ended earlier, judged by the turn's end time ----------
+
+@pytest.mark.parametrize("memory_ended, turn_ended, superseded", [(2000.0, 3000.0, True), (3000.0, 2000.0, False)])
+def test_a_memory_is_superseded_only_by_a_turn_that_ended_after_its_source(home, memory_ended, turn_ended, superseded):
+    eng = bound_engine(home, FakeEmbedder())
+    bus, clock = LocalBus(home), Clock(start=1000.0)
+    emit(bus, turn("x_1", ended=memory_ended))
+    run_pipe(home, bus, clock=clock, writer=model("writer", says("Redis runs on port 6379 in this repo (x_1)")))
+    old = expected_ids(["x_1"])[0]
+    emit(bus, turn("x_2", ended=turn_ended))
+
+    _, _, writer = run_pipe(home, bus, clock=clock, since=None,
+                            writer=model("writer", supersedes(old, "Redis runs on port 6380 in this repo (x_2)")))
+
+    assert old in calls(writer, "x_2")[0]["prompt"], "the old memory must be related to the new turn"
+    assert (old in active(eng, "redis runs on port 6379 in this repo")) == (not superseded)
+
+
+@pytest.mark.parametrize("offset, superseded", [(3600.0, True), (-3600.0, False)])
+def test_a_memory_without_a_source_end_is_compared_by_when_it_was_written(home, offset, superseded):
+    eng = bound_engine(home, FakeEmbedder())
+    old = eng.push_event("redis runs on port 6379 in this repo", repo=eng.project.repo, project_id=PROJECT)
+    bus = LocalBus(home)
+    emit(bus, turn("x_2", ended=time.time() + offset))
+
+    _, _, writer = run_pipe(home, bus, clock=Clock(), writer=model("writer", supersedes(old, "Redis runs on port 6380 in this repo (x_2)")))
+
+    assert old in calls(writer, "x_2")[0]["prompt"]
+    assert (old in active(eng, "redis runs on port 6379 in this repo")) == (not superseded)
+
+
+def test_a_turn_without_an_end_writes_but_supersedes_nothing(home):
+    eng = bound_engine(home, FakeEmbedder())
+    old = eng.push_event("redis runs on port 6379 in this repo", repo=eng.project.repo, project_id=PROJECT)
+    bus = LocalBus(home)
+    emit(bus, turn("x_2"))  # no end time
+
+    _, _, writer = run_pipe(home, bus, clock=Clock(), writer=model("writer", supersedes(old, "Redis runs on port 6380 in this repo (x_2)")))
+
+    assert old in calls(writer, "x_2")[0]["prompt"]
+    assert expected_ids(["x_2"])[0] in memory_ids(home)
+    assert old in active(eng, "redis runs on port 6379 in this repo")
+
+
+def test_a_newer_turn_keeps_its_memory_when_an_older_turn_is_read_after_it(home):
+    eng = bound_engine(home, FakeEmbedder())
+    bus = LocalBus(home)
+    new_id = expected_ids(["x_new"])[0]
+    emit(bus, turn("x_new", ended=3000.0))
+    emit(bus, turn("x_old", ended=2000.0))
+
+    def answer(tid, prompt):
+        if tid == "x_old":
+            return json.dumps({"memories": [{"summary": "Redis runs on port 6379 in this repo (x_old)",
+                                             "category": "observation",
+                                             "supersedes": [new_id] if new_id in prompt else []}]})
+        return json.dumps({"memories": [{"summary": "Redis runs on port 6380 in this repo (x_new)",
+                                         "category": "observation"}]})
+
+    _, _, writer = run_pipe(home, bus, clock=Clock(), writer=model("writer", answer))
+
+    assert new_id in calls(writer, "x_old")[0]["prompt"], "the newer memory must be related to the older turn"
+    assert new_id in active(eng, "redis runs on port 6380 in this repo")
+
+
+@pytest.mark.parametrize("offset, superseded", [(-3600.0, False), (3600.0, True)])
+def test_dry_run_applies_the_same_supersede_limit(home, offset, superseded):
+    from blast.pipeline import build_pipeline
+
+    eng = bound_engine(home, FakeEmbedder())
+    old = eng.push_event("redis runs on port 6379 in this repo", repo=eng.project.repo, project_id=PROJECT)
+    bus = LocalBus(home)
+    emit(bus, turn("x_2", ended=time.time() + offset))
+    gate, out = model("gate", gate_answer), home / "dry.jsonl"
+    writer = model("writer", supersedes(old, "Redis runs on port 6380 in this repo (x_2)"))
+
+    build_pipeline(home, bus=bus, gate=gate, writer=writer, embedder=FakeEmbedder(), dry_run=out).run(since=0, timeout=0.3)
+
+    (rec,) = [json.loads(line) for line in out.read_text().splitlines()]
+    assert old in calls(writer, "x_2")[0]["prompt"]
+    assert (old in rec["supersedes"]) == superseded

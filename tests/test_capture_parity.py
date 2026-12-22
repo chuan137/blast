@@ -130,10 +130,10 @@ def records(ops, prompt="fix it", transcript=False):
     return out
 
 
-def native(home, ops, transcript=False):
+def native(home, ops, transcript=False, prompt="fix it"):
     identity = Identity(run_id="s-1")
-    adapter = ClaudeTranscript(identity) if transcript else ClaudeStream(identity, prompt="fix it")
-    for event in records(ops, transcript=transcript):
+    adapter = ClaudeTranscript(identity) if transcript else ClaudeStream(identity, prompt=prompt)
+    for event in records(ops, prompt=prompt, transcript=transcript):
         key = "sessionId" if transcript else "session_id"
         if transcript:
             sub = event.pop("parent_tool_use_id", None)
@@ -178,3 +178,19 @@ def test_paired_session(tmp_path, name):
             y["tools"], y["tool_errors"], y["incomplete"], y["parent_task"])
     used = tokens(tmp_path / "native")
     assert used == tokens(tmp_path / "proxy") and used[MAIN_MODEL]["out"]
+
+
+ASSIGNMENT = ('<system-reminder>env</system-reminder>\n<assignment task="t9" item="impl">\nSynthetic brief.\n</assignment>\n'
+              '<input_prompt>Fix the redis port to 6380.</input_prompt>')
+
+
+def test_assignment_prompt_is_the_user_text_in_proxy_textstream_and_native(tmp_path):
+    """A scheduled agent's task is the input prompt of its assignment, in every source that reads the run."""
+    legacy(tmp_path / "proxy", BASH, prompt=ASSIGNMENT)
+    bus = LocalBus(tmp_path / "proxy").read("extract", types=["turn.extracted"])[0]
+    by_extractor = {x: [e.data["user"] for e in bus if e.data["extractor"] == x] for x in ("turns", "textstream")}
+    stream = [t["user"] for t in native(tmp_path / "native", BASH, prompt=ASSIGNMENT)]
+    transcript = [t["user"] for t in native(tmp_path / "transcript", BASH, transcript=True, prompt=ASSIGNMENT)]
+    expected = ["Fix the redis port to 6380."]
+    assert by_extractor == {"turns": expected, "textstream": expected}
+    assert stream == expected and transcript == expected

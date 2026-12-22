@@ -84,7 +84,7 @@ def test_native_run_publishes_its_turn_and_usage_once(tmp_path, engine, project_
     assert (turn["extractor"], turn["collector"], turn["user"]) == ("native", "runner", "fix it")
     assert "SYNTHETIC-123456" not in json.dumps(turn)
     pipe = Pipeline(None, None, None, None)
-    assert pipe.wants(turn)
+    assert not pipe.wants(turn)  # the run's turn has a task: agent input, off until pipeline.yaml turns it on
     assert not pipe.wants({k: v for k, v in turn.items() if k != "collector"})  # a hook's copy stays unread
 
 
@@ -169,9 +169,9 @@ def test_configured_hook_publishes_only_under_the_proxy(tmp_path, engine, projec
 
 
 @pytest.mark.parametrize("first,unpublished,hooked,read", [
-    ("native", False, ["prompt 2"], ["fix it"]),
-    # nothing reached the bus: the hook's copy is the only one, and the pipeline must read it
-    ("native", True, ["prompt 1", "prompt 2"], ["prompt 1"]),
+    ("native", False, ["prompt 2"], []),
+    # nothing reached the bus: the hook's copy is the only one; with the default inputs (off) nothing is read
+    ("native", True, ["prompt 1", "prompt 2"], []),
     ("off", False, ["prompt 2"], [])])
 def test_resume_after_rollback_sends_through_the_hook_what_was_not_published(
         tmp_path, engine, project_root, monkeypatch, first, unpublished, hooked, read):

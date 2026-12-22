@@ -8,6 +8,7 @@ engines (FunctionEngine), as test_pipeline_ledger.py does.
 import copy
 import hashlib
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -552,3 +553,25 @@ def test_build_pipeline_explicit_engine_wins_over_pipeline_yaml(home):
 
     assert pipe.gate.engine is gate
     assert pipe.writer.engine.name == "claude:tiny-main"
+
+
+# -- inputs key and a broken home skill -----------------------------------------------------------
+
+def test_inputs_in_pipeline_yaml_are_a_known_key(tmp_path):
+    from blast.pipeline.skill import load_skill
+
+    cfg = base_config()
+    cfg["inputs"] = {"agent": {"enabled": False, "projects": ["blast"]}, "lead": {"enabled": False, "projects": ["blast"]}}
+    write_skill(tmp_path, config=cfg)
+
+    assert load_skill("ltm", home=tmp_path).config["inputs"]["agent"] == {"enabled": False, "projects": ["blast"]}
+
+
+def test_a_broken_symlink_as_the_home_skill_is_an_error_not_the_builtin(tmp_path):
+    from blast.pipeline.skill import SkillError, load_skill
+
+    (tmp_path / "pipelines").mkdir()
+    os.symlink(tmp_path / "nowhere", tmp_path / "pipelines" / "ltm")
+
+    with pytest.raises(SkillError):
+        load_skill("ltm", home=tmp_path)

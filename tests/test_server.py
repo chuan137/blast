@@ -839,3 +839,25 @@ def test_bookmark_refuses_unknown_task_and_bad_turn_ids(start_server, tmp_path):
     assert _api(srv, "/api/tasks/bookmarks", {"project": pid, "task": "t1", "on": True})[0] == 400
     assert _api(srv, "/api/tasks/bookmarks", {**good, "turn_id": turn["id"]})[0] == 400
     assert _api(srv, "/api/tasks/bookmarks", {**good, "turn_id": "x:" + turn["id"]})[0] == 400
+
+
+def test_learn_with_a_broken_skill_exits_before_the_scheduler_and_leaves_no_server_json(tmp_path, monkeypatch):
+    import shutil
+
+    from blast import server as blast_server
+    from blast.harness.scheduler import Scheduler
+    from blast.pipeline.skill import BUILTIN_DIR
+
+    skill = tmp_path / "pipelines" / "ltm"
+    shutil.copytree(BUILTIN_DIR / "ltm", skill)
+    (skill / "pipeline.yaml").write_text("name: [unclosed\n", encoding="utf-8")
+    started = []
+    monkeypatch.setattr(Scheduler, "start", lambda self, *a, **k: started.append(self))
+
+    with pytest.raises(SystemExit) as refused:
+        blast_server.main(["--home", str(tmp_path), "--learn", "--host", "127.0.0.1", "--port", "0",
+                           "--no-embed", "--no-buddy", "--no-next-guess"])
+
+    assert refused.value.code == 2
+    assert started == [], "the scheduler must not start for a pipeline that cannot"
+    assert not (tmp_path / "server.json").exists()
