@@ -142,7 +142,7 @@ flowchart LR
 
 **[DONE]** (off by default)
 
-The `inputs` key of `pipeline.yaml` opens two sources read from Claude Code's session transcripts
+The `inputs` key of `pipeline.yaml` opens two sources read from the agents' session transcripts
 ([blast/extract/scan.py](../../blast/extract/scan.py)); rules in [pipeline-skills.md](pipeline-skills.md) §6.1.
 
 ```yaml
@@ -161,6 +161,20 @@ inputs:
 - While one is on, the pipeline scans every 30 s (first thing under `--once`) and reads only transcript
   turns. A scan error is logged; registered units go on. Only the `pipeline` consumer scans; a dry run
   or another consumer does not.
+- **What `agent` reads**: Claude Code transcripts of runs that are not isolated; Codex rollouts
+  under `runs/<project>/<task>/<role>/codex_home/sessions/`; and the copies of isolated runs (below).
+  `lead` reads Claude Code only; interactive sessions under `~/.codex` are never read. Only the
+  projects of an open input are looked at.
+- **Codex rollouts** (`CodexRollout`): a turn runs from `task_started` to `task_complete`; its id
+  comes from the thread id and Codex's turn id. Request, reply and tool calls come from the
+  `item_completed` events, so injected context and `AGENTS.md` messages are not requests.
+- **Codex attribution**: project, task and role from the path; the run (and item) is the one in
+  progress when the turn began, else the one that ended within the 60 s before. The board's session
+  id is often not the thread id, so it is not used. Runs of different items in progress at once, or
+  no run at all: the turn is skipped and counted (`codex_unattributed`).
+- **Not readable**, counted per run: `transcript_copy_failed`, `srt_isolated` (an SRT run from
+  before copies), `codex_transcript_missing`, `transcript_missing` (also a copy removed after 30
+  days before it was read), `no_turn`.
 - **Start**: only turns that ended after the input was opened for the project, also under `--from-start`
   and `--since`. A project added later counts from when it was added.
 - **Skip reasons**: `input_off`, `project_not_allowed` (also an unregistered project), `before_enabled`,
@@ -175,7 +189,7 @@ inputs:
 
 ### Copies of isolated runs' transcripts
 
-**[DONE]** (the copy; the scanner does not read it yet)
+**[DONE]**
 
 An SRT run keeps its session transcript in a temporary scratch that is removed with the run. The
 runner copies it out, outside the sandbox, after the process has ended and before `AGENT_FINISHED`

@@ -266,8 +266,8 @@ A failed turn is retried with backoff; after 3 counted attempts it is `dead` (ou
 do not count). `blast learn status` shows states, skip reasons, dead turns with their last
 error, and engines that are being held back.
 
-The pipeline can also read Claude Code's session transcripts, of board runs (`agent`) and of your own
-conversations (`lead`), each project's into its own memory. Both are **off** by default.
+The pipeline can also read session transcripts: of board runs (`agent`; Claude Code and Codex) and of
+your own Claude Code conversations (`lead`), each project's into its own memory. Both are **off** by default.
 
 1. Check a dry run first, and have a person approve the result:
    `blast learn run --include agent,lead --once --from-start --dry-run /tmp/memories.jsonl`

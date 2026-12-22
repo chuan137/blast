@@ -181,7 +181,8 @@ def test_a_non_isolated_codex_turn_is_published_to_its_run_with_its_counts(home,
     t = one(home)
     assert (t["project"], t["task"], t["item"], t["collector"]) == ("p1", "t1", "a", "transcript")
     assert t["user"] == "fix the parser"
-    assert t["transcript"] == "Parser fixed."
+    assert t["transcript"].startswith("[CALL FAILED] shell: synthetic-command"), "the failure context is kept"
+    assert t["transcript"].endswith("\n\nParser fixed.") and t["transcript"].count("Parser fixed.") == 1
     assert sum(t["tools"].values()) == 3, "one count per command"
     assert t["tool_errors"] == 1, "the one failed command"
 

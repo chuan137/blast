@@ -247,7 +247,7 @@ gate 的引擎报错同样重试，不再当作 drop。不能只按异常类型�
 
 现有 prompt 在 `pipelines/ltm/`，writer 对应 SKILL.md，gate 对应 gate.md，相关记忆查询是内置的输入来源，form 见 [§3.1](#31-输入与输出-form)。沿用现有 cursor。
 
-**来源**：任一输入打开时，只读会话 transcript（[blast/extract/scan.py](../../blast/extract/scan.py) 扫描后发布，`collector=transcript`），停读 `textstream`、`turns` 和 runner 的 `native`。全部关闭时读取的来源与接入前相同。不需要 hook，也不需要代理。
+**来源**：任一输入打开时，只读会话 transcript（Claude Code 会话和 Codex rollout；[blast/extract/scan.py](../../blast/extract/scan.py) 扫描后发布，`collector=transcript`），停读 `textstream`、`turns` 和 runner 的 `native`。全部关闭时读取的来源与接入前相同。不需要 hook，也不需要代理。
 
 | 输入 | 会话 | 归属项目 |
 | --- | --- | --- |
@@ -256,7 +256,25 @@ gate 的引擎报错同样重试，不再当作 drop。不能只按异常类型�
 
 **按项目收集**：`inputs.<agent|lead>.projects` 列出项目，`null` 表示全部已注册项目。记忆只写进该项目。未注册目录、跨项目会话、多 task 会话跳过并计数。新来源不写无项目的记忆。
 
-**读不到的两类**：Codex 运行和 SRT 隔离运行。扫描器只按项目计数（`codex_unsupported`、`srt_isolated`）。
+**`agent` 能读的运行和归属**：
+
+| 运行 | 读取位置 | 归属 |
+| --- | --- | --- |
+| Claude，非隔离 | Claude Code 的 transcript 目录 | 按 board 的会话 id 定项目和任务；item 取回合开始前最后一次运行 |
+| Codex，非隔离 | `<home>/runs/<project>/<task>/<role>/codex_home/sessions/` | 目录定项目、任务、角色；回合开始时间落在哪次运行里定 item（board 的会话 id 常常不是线程 id） |
+| SRT 隔离（Claude、Codex） | 运行结束时的副本 `<home>/transcripts/<project>/<task>/<run id>/` | 目录里的 run id 对上 board 运行 |
+
+Codex 回合开始时没有运行在进行时，归给刚结束的运行（结束后 60 秒内）。同时有多个 item 不同的运行，或对不上任何运行时，不猜，跳过并按回合计数（`codex_unattributed`）。`lead` 只读 Claude Code；`~/.codex` 下的交互会话不读。
+
+**仍读不到的运行**，按项目、按原因计数：
+
+| 原因 | 含义 |
+| --- | --- |
+| `transcript_copy_failed` | 隔离运行的副本复制失败 |
+| `srt_isolated` | 没有副本的旧 SRT 运行 |
+| `codex_transcript_missing` | Codex 运行找不到 rollout 文件 |
+| `transcript_missing` | Claude 运行找不到会话文件（含超过 30 天被清理的副本） |
+| `no_turn` | 文件在，但没有属于该运行的回合 |
 
 **回合结束条件**：下一条提示出现即结束。会话最后一个回合要等文件静默：运行已结束的 agent 30 秒；lead 会话回复完成后 30 分钟；看不出是否结束的 2 小时。每 30 秒扫描一次，`--once` 先扫一次。
 

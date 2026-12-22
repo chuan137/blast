@@ -1,10 +1,16 @@
-"""Collect finished turns from Claude Code's session transcripts, without hooks or the proxy
+"""Collect finished turns from the agents' session transcripts, without hooks or the proxy
 (docs/design/pipeline-skills.md §6.1). ``scan_once`` is one incremental pass; only the inputs and
 projects its caller names are collected.
 
     agent   a session a board run of the project started: its task from the session, its item from
             the last run that began no later than the turn
     lead    a person's session (entrypoint ``cli``) whose working directories all belong to the project
+
+Claude Code's transcripts give both. Two further sources give ``agent`` turns:
+
+    <home>/runs/<project>/<task>/<role>/codex_home/sessions/   Codex rollouts of runs not isolated:
+            project, task and role from the path, the run (and item) from when the turn began
+    <home>/transcripts/<project>/<task>/<run id>/              the copy of an isolated run's sessions
 
 A turn is published when the next prompt follows it; the last one once it has been quiet long enough.
 State lives in ``<home>/transcript-scan`` (offsets, turn ids and counts, never text), apart from the
@@ -14,6 +20,7 @@ the publish tells a restarted scan whether it arrived; the LTM ledger drops any 
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -27,7 +34,7 @@ from ..core.projects import Project, list_projects, project_for_path
 from ..core.runs import pair_runs
 from .extractor import CHANNEL
 from .interactive import _head, _lines, _load, _resume_at, _save, session_files, transcript_root
-from .native import EXTRACTOR, ClaudeTranscript, Identity, _id
+from .native import EXTRACTOR, ClaudeTranscript, CodexRollout, Identity, _id
 from .textstream import _redact
 
 log = logging.getLogger("blast.extract.scan")
@@ -38,6 +45,11 @@ STATE_DIR = "transcript-scan"  # in the blast home
 RUN_QUIET = 30            # an ended run's last turn: its file must be this old
 LEAD_QUIET = 30 * 60      # a person's last turn, after its reply ended
 IDLE = 2 * 60 * 60        # any last turn with no sign that it ended
+RUN_GRACE = 60            # a Codex turn may begin this long after its run is recorded as ended
+COPIES_DIR = "transcripts"  # in the blast home (blast.agents.isolation.TRANSCRIPTS_DIR)
+
+# The run a turn belongs to, from when it began: the run, or why it is not collected ("": not counted).
+RunOf = Callable[[float], Any]
 
 Counts = Dict[str, Dict[str, Any]]
 
@@ -74,6 +86,43 @@ def _isolated(run: Mapping[str, Any]) -> bool:
     return policy.get("isolation") == "srt" or (policy.get("blast_home") or {}).get("mode") == "isolated"
 
 
+def _codex(run: Mapping[str, Any]) -> bool:
+    return str(run.get("model") or "").startswith("codex")
+
+
+def _run_key(run: Mapping[str, Any]) -> str:
+    return f"r:{run['project']}:{run['task']}:{run['id']}"
+
+
+def _copy_record(run: Mapping[str, Any]) -> Dict[str, Any]:
+    finished = run.get("finished") or {}
+    return finished.get("transcript_copy") or (finished.get("data") or {}).get("transcript_copy") or {}
+
+
+def _within(paths: Any, base: Path) -> List[Path]:
+    """The files among ``paths`` that are really under ``base``: a link out of it is not read."""
+    return [p for p in sorted(paths) if p.is_file() and p.resolve().is_relative_to(base)]
+
+
+def _codex_run(runs: Sequence[Dict[str, Any]], began: float) -> Any:
+    """The run of one task and role (they share a CODEX_HOME) a turn begun at ``began`` belongs to;
+    a reason when that cannot be told. The board's session id is often not the thread id."""
+    started = [r for r in runs if (r.get("timestamp") or 0) <= began]
+    for slack in (0, RUN_GRACE):
+        found = [r for r in started
+                 if not r["finished"] or began <= (r["finished"].get("timestamp") or 0) + slack]
+        if found:
+            break
+    else:
+        return "codex_unattributed"
+    if slack:  # none was running: the one that ended last
+        found = sorted(found, key=lambda r: r["finished"].get("timestamp") or 0)[-1:]
+    if len({(r.get("item"), r.get("capture")) for r in found}) > 1:
+        return "codex_unattributed"
+    run = found[-1]
+    return "" if run.get("capture") == "off" else run
+
+
 class _Scan:
     def __init__(self, home: Path, bus: Bus, agent: set, lead: set, floors: Mapping[Tuple[str, str], float],
                  root: Path, now: float):
@@ -85,6 +134,7 @@ class _Scan:
         self.skips: Dict[str, List[str]] = counts.get("skipped") or {}  # session, run or turn -> [project, reason]
         opened = [floors.get((kind, p), float("inf")) for kind, ps in ((AGENT, agent), (LEAD, lead)) for p in ps]
         self.first_floor = min(opened, default=float("inf"))  # nothing written before this is read
+        self.read: set = set(_load(self.dir / "read.json").get("runs") or ())  # runs a turn was found for
         self.projects: List[Project] = list_projects(home)
         self._paths: Dict[str, str] = {}
 
@@ -93,13 +143,21 @@ class _Scan:
         for path in self.root.glob("*/*.jsonl"):
             if _id(path.stem) and ":" not in path.stem:
                 mains.setdefault(path.stem, []).append(path)
-        runs = self._board_runs()  # after the listing: a listed file's run is already on its board
+        rollouts = self._rollouts()
+        all_runs = self._board_runs()  # after the listings: a listed file's run is already on its board
+        runs: Dict[str, List[Dict[str, Any]]] = {}
+        for run in all_runs:
+            sid = (run["finished"] or {}).get("session_id") or run.get("session_id")
+            if sid:
+                runs.setdefault(sid, []).append(run)
         for sid, paths in sorted(mains.items()):
             try:
                 self._session(sid, paths, runs.get(sid))
             except Exception as e:  # noqa: BLE001 - one bad session must not stop the others; no text in the log
                 log.warning("transcript scan: session %s skipped (%s)", sid, type(e).__name__)
-        self._unreadable(runs, mains)
+        self._codex_sessions(rollouts, all_runs)
+        copies = self._copies(all_runs)
+        self._unreadable(all_runs, mains, rollouts, copies)
         self._save_counts()
 
     def _save_counts(self) -> None:
@@ -107,9 +165,9 @@ class _Scan:
 
     # -- the boards ----------------------------------------------------------------------------
 
-    def _board_runs(self) -> Dict[str, List[Dict[str, Any]]]:
-        """session id -> the runs of the agent projects that started it, oldest first."""
-        out: Dict[str, List[Dict[str, Any]]] = {}
+    def _board_runs(self) -> List[Dict[str, Any]]:
+        """The runs of the agent projects, oldest first."""
+        out: List[Dict[str, Any]] = []
         for project in self.projects:
             if project.id not in self.agent or not project.tasks_dir.is_dir():
                 continue
@@ -124,13 +182,10 @@ class _Scan:
                     continue
                 for pair in pair_runs(entries):
                     started, finished = pair["started"], pair["finished"]
-                    sid = (finished or {}).get("session_id") or started.get("session_id")
-                    if started.get("external") or not sid:  # a claim is made by a person's own session
+                    if started.get("external"):  # a claim is made by a person's own session
                         continue
-                    out.setdefault(sid, []).append({**started, "project": project.id, "task": task_dir.name,
-                                                    "finished": finished})
-        for runs in out.values():
-            runs.sort(key=lambda r: r.get("timestamp") or 0)
+                    out.append({**started, "project": project.id, "task": task_dir.name, "finished": finished})
+        out.sort(key=lambda r: r.get("timestamp") or 0)
         return out
 
     @staticmethod
@@ -204,9 +259,92 @@ class _Scan:
             if self._moved(key, project, cwds):
                 return self._set_aside(marks, stats, state, state_path)
         self.skips.pop(key, None)
+
+        def run_of(began: float) -> Any:
+            run = next((r for r in reversed(runs) if (r.get("timestamp") or 0) <= began), runs[0])
+            return "" if run.get("capture") == "off" or _isolated(run) else run  # never collected from here
+
         for f, adapter, end in read:
-            self._publish(f, stats[str(f)], adapter, end, kind, project, runs, state, state_path)
+            self._publish(f, stats[str(f)], adapter, end, kind, project, run_of if runs else None, state,
+                          state_path)
         _save(state_path, state)
+
+    # -- Codex rollouts and the copies of isolated runs -----------------------------------------
+
+    def _rollouts(self) -> Dict[Tuple[str, str, str], List[Path]]:
+        """(project, task, role) -> the rollouts in that CODEX_HOME, for the agent projects."""
+        out: Dict[Tuple[str, str, str], List[Path]] = {}
+        home = self.home.resolve()
+        for project in sorted(self.agent):
+            for sessions in (home / "runs" / project).glob("*/*/codex_home/sessions"):
+                role_dir = sessions.parent.parent
+                if files := _within(sessions.rglob("rollout-*.jsonl"), role_dir / "codex_home" / "sessions"):
+                    out[(project, role_dir.parent.name, role_dir.name)] = files
+        return out
+
+    def _codex_sessions(self, rollouts: Mapping[Tuple[str, str, str], List[Path]],
+                        runs: Sequence[Dict[str, Any]]) -> None:
+        for (project, task, role), files in sorted(rollouts.items()):
+            own = [r for r in runs if (r["project"], r["task"], r.get("role")) == (project, task, role)
+                   and _codex(r) and not _isolated(r)]
+            for path in files:
+                self._file(path, project, task, own, lambda began, own=own: _codex_run(own, began), codex=True)
+
+    def _copies(self, runs: Sequence[Dict[str, Any]]) -> Dict[str, List[Path]]:
+        """Read the copy of each isolated run; run key -> the files of its copy."""
+        out: Dict[str, List[Path]] = {}
+        home = self.home.resolve()
+        for run in runs:
+            if not _isolated(run) or run.get("capture") == "off":
+                continue
+            base = home / COPIES_DIR / run["project"] / run["task"] / str(run["id"])
+            if not base.is_dir():
+                continue
+            if _codex(run):
+                files = _within((base / "sessions").rglob("rollout-*.jsonl"), base)
+            else:
+                files = [f for main in _within((base / "projects").glob("*/*.jsonl"), base)
+                         for f in session_files(str(main), main.stem, base / "projects")]
+            out[_run_key(run)] = files
+            for path in files:
+                self._file(path, run["project"], run["task"], [run], lambda began, run=run: run,
+                           codex=_codex(run))
+        return out
+
+    def _file(self, path: Path, project: str, task: str, runs: Sequence[Dict[str, Any]], run_of: RunOf, *,
+              codex: bool) -> None:
+        """Publish the finished turns of one file of these two sources; it has its own state."""
+        try:
+            stat = path.stat()
+            if stat.st_mtime < self.first_floor:
+                return
+            state_path = self.dir / f"file-{hashlib.sha1(str(path).encode()).hexdigest()[:16]}.json"
+            state = _load(state_path)
+            mark = state.setdefault("files", {}).get(str(path)) or {}
+            if mark and not mark.get("waiting") and (mark.get("size"), mark.get("mtime_ns")) == (
+                    stat.st_size, stat.st_mtime_ns):
+                return
+            offset = _resume_at(path, mark) if mark else 0
+            cwd = str(runs[-1].get("cwd") or "") if runs else ""
+            if codex:
+                meta = next(_lines(path, 0), None)  # the thread id: the first record, needed at any offset
+                record = json.loads(meta[2]) if meta else {}
+                thread = _id((record.get("payload") or {}).get("id")) if record.get("type") == "session_meta" else ""
+                if not thread:
+                    return
+                adapter: Any = CodexRollout(Identity(run_id=thread, agent="codex", project=project, cwd=cwd,
+                                                     task=task))
+                if offset:
+                    adapter._accept(record, 0)
+            else:
+                sid = path.parent.parent.name if path.parent.name == "subagents" else path.stem
+                adapter = ClaudeTranscript(Identity(run_id=sid, project=project, cwd=cwd, task=task))
+            end = offset
+            for start, end, line in _lines(path, offset):
+                adapter.feed_at(line.decode("utf-8", "replace"), start)
+            self._publish(path, stat, adapter, end, AGENT, project, run_of, state, state_path)
+        except Exception as e:  # noqa: BLE001 - one bad file must not stop the others; no text in the log
+            log.warning("transcript scan: a file of %s/%s skipped (%s)", project, task, type(e).__name__)
 
     def _moved(self, key: str, project: str, cwds: Any) -> bool:
         """Whether a lead session also ran outside ``project``: if so none of it is collected; counted."""
@@ -260,24 +398,27 @@ class _Scan:
             return self._skip(key, project, "unknown_entrypoint")
         return project, cwd
 
-    def _publish(self, path: Path, stat: os.stat_result, adapter: ClaudeTranscript, end: int, kind: str,
-                 project: str, runs: Optional[List[Dict[str, Any]]], state: Dict[str, Any],
+    def _publish(self, path: Path, stat: os.stat_result, adapter: Any, end: int, kind: str,
+                 project: str, run_of: Optional[RunOf], state: Dict[str, Any],
                  state_path: Path) -> None:
         mark = state["files"].setdefault(str(path), {})
         done = set(state.get("published") or ())
         pending: Dict[str, int] = state.get("pending") or {}  # turn id -> where the bus ended before its publish
         opened: Dict[str, List[int]] = state.setdefault("open", {})  # published as the last turn: its size then
-        with_turns = set(state.get("runs") or ())
+        found: set = set()
         starts, times = adapter.starts(), adapter.times()
         floor = self.floors.get((kind, project), float("inf"))
         idle = self.now - stat.st_mtime
         keep, waiting = [], False
         for turn in adapter.turns():
             tid, run = turn["turn_id"], None
-            if runs:
-                began = times[tid] or turn["ended"] or 0
-                run = next((r for r in reversed(runs) if (r.get("timestamp") or 0) <= began), runs[0])
-                with_turns.add(run["id"])
+            if run_of:
+                run = run_of(times[tid] or turn["ended"] or 0)
+                if isinstance(run, str):
+                    if run and tid not in done and turn["ended"] is not None and turn["ended"] > floor:
+                        self._skip(f"t:{tid}", project, run)
+                    continue
+                found.add(_run_key(run))
             closed = adapter.closed(tid)
             size = [len(turn["transcript"]), sum(turn["tools"].values()), turn["tool_errors"]]
             if tid in pending and tid not in done and self._arrived(tid, pending[tid]):
@@ -294,8 +435,6 @@ class _Scan:
                         del opened[tid]
                     else:
                         keep.append(starts[tid])
-                continue
-            if run is not None and (run.get("capture") == "off" or _isolated(run)):  # never collected
                 continue
             if not closed:
                 if run is None:
@@ -335,7 +474,10 @@ class _Scan:
         offset = min([end, *keep])
         mark.update(offset=offset, inode=stat.st_ino, head=_head(path, offset), size=stat.st_size,
                     mtime_ns=stat.st_mtime_ns, waiting=waiting)
-        state.update(published=sorted(done), pending=pending, runs=sorted(with_turns))
+        state.update(published=sorted(done), pending=pending)
+        if found - self.read:
+            self.read |= found
+            _save(self.dir / "read.json", {"runs": sorted(self.read)})  # before the state: the file is not reread
         _save(state_path, state)
         self._save_counts()
 
@@ -349,29 +491,38 @@ class _Scan:
 
     # -- runs whose turns cannot be had -----------------------------------------------------------
 
-    def _unreadable(self, runs: Dict[str, List[Dict[str, Any]]], mains: Mapping[str, List[Path]]) -> None:
+    def _unreadable(self, runs: Sequence[Dict[str, Any]], mains: Mapping[str, List[Path]],
+                    rollouts: Mapping[Tuple[str, str, str], List[Path]], copies: Mapping[str, List[Path]]) -> None:
         """Count, once each, the agent runs that ended since the input opened and yielded nothing."""
-        for sid, of_session in runs.items():
-            read: Optional[set] = None
-            for run in of_session:
-                project, finished = run["project"], run["finished"]
-                key = f"r:{project}:{run['task']}:{run['id']}"
-                if (not finished or run.get("capture") == "off" or run.get("pid") is None
-                        or (finished.get("timestamp") or 0) <= self.floors.get((AGENT, project), float("inf"))):
+        for run in runs:
+            project, finished, key = run["project"], run["finished"], _run_key(run)
+            if (not finished or run.get("capture") == "off" or run.get("pid") is None
+                    or (finished.get("timestamp") or 0) <= self.floors.get((AGENT, project), float("inf"))):
+                continue
+            if key in self.read:
+                self.skips.pop(key, None)
+                continue
+            missing = "codex_transcript_missing" if _codex(run) else "transcript_missing"
+            if _isolated(run):
+                record = _copy_record(run)
+                if record.get("error"):
+                    self._skip(key, project, "transcript_copy_failed")
                     continue
-                if _isolated(run):
+                if key not in copies and not record:
                     self._skip(key, project, "srt_isolated")
-                elif str(run.get("model") or "").startswith("codex"):
-                    self._skip(key, project, "codex_unsupported")
-                elif sid not in mains:
-                    self._skip(key, project, "transcript_missing")
-                else:
-                    if read is None:
-                        read = set(_load(self.dir / f"session-{sid}.json").get("runs") or ())
-                    if run["id"] in read:
-                        self.skips.pop(key, None)
-                    elif all(self.now - p.stat().st_mtime >= RUN_QUIET for p in mains[sid]):
-                        self._skip(key, project, "no_turn")
+                    continue
+                files = copies.get(key) or []
+            elif _codex(run):
+                files = rollouts.get((project, run["task"], str(run.get("role")))) or []
+            else:
+                sid = finished.get("session_id") or run.get("session_id")
+                if not sid:
+                    continue
+                files = mains.get(sid) or []
+            if not files:
+                self._skip(key, project, missing)
+            elif all(self.now - p.stat().st_mtime >= RUN_QUIET for p in files):
+                self._skip(key, project, "no_turn")
 
 
 __all__ = ["AGENT", "COLLECTOR", "LEAD", "STATE_DIR", "load_counts", "scan_once"]
