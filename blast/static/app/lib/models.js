@@ -21,7 +21,7 @@ export function setModelHost(host) { if (host.fileModel) fileModel = host.fileMo
 // A block holds the item's runs, its REPORT / BLOCKED / reply and the notes its runs wrote.
 // Blocks sit where their first run started; items nothing has started yet follow at the end
 // as "planned". Harness bookkeeping (ITEM, RETRY) folds into blocks; DROP is one quiet line.
-export var ROLE_HUE = { planner: '#4f7cf5', explorer: '#8b5cf6', implementer: '#2fa36b', tester: 'var(--accent-cyan)', reviewer: '#d9528b', human: '#f59e0b' };
+export var ROLE_HUE = { planner: '#c43fd0', explorer: '#8b5cf6', implementer: '#2fa36b', tester: '#3b6ef0', reviewer: '#d9528b', human: '#f59e0b' };
 
 export var ITEM_MARK = { planned: '○', waiting: '○', ready: '◐', you: '!', running: '◐', done: '●', blocked: '✕', dropped: '–' };
 

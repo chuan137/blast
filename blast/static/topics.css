@@ -11,8 +11,7 @@
 .activity-entry > .msg + .msg.is-activity { margin-top: 6px; }
 :is(.activity-entry, .th-convo) > .is-activity > .msg-gutter > .msg-avatar {
   font-size: 10px;
-  color: var(--text-sub);
-  background: color-mix(in srgb, var(--hue) 8%, transparent);
+  background: color-mix(in srgb, var(--hue) var(--avatar-fill), var(--bg-surface));
 }
 :is(.stream, .th-view) :is(.activity-entry, .th-convo) > .msg.is-activity > .msg-main > .msg-head {
   min-height: 0;
@@ -143,8 +142,6 @@ body:not(.show-logic) .stream .meeting-card:has(.meeting-status.closed) p { disp
 .stream .request-text, .stream .meeting-actions span, #task-brief-goal-toggle { font-weight: 400 !important; }
 /* Merge offered before the plan is done: a quiet row, not a card asking to be clicked */
 .stream .dlv-card.is-early { background: none; border-color: transparent; box-shadow: none; opacity: .75; }
-/* Icons sit back: lighter marks than the text beside them */
-.stream .msg-avatar, .stream .msg-reply-av { color: color-mix(in srgb, var(--text-sub) 68%, transparent) !important; }
 .stream .meeting-card:has(.meeting-status.closed)::after { background: color-mix(in srgb, var(--text-sub) 60%, transparent); }
 .stream .dlv-card.is-early .dlv-glyph { color: color-mix(in srgb, var(--text-sub) 68%, transparent); background: color-mix(in srgb, var(--text-sub) 8%, transparent); border-color: transparent; }
 /* while a long goal is folded, its one unfold link stands for the constraints too */
