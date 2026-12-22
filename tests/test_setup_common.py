@@ -74,3 +74,33 @@ def test_setup_claude_skill_installs_skill_and_permissions(tmp_path):
     assert not lead.exists()
     st_off = "\n".join(status_claude(str(tmp_path), project="demo"))
     assert "/blast   disabled" in st_off and "perms    disabled" in st_off
+
+
+def test_installed_perms_cover_every_blast_group_the_skills_declare():
+    """`blast setup claude`'s allowlist must grant every `blast <group>` the installed
+    skills advertise in their `allowed-tools`, or an agent hits a prompt for a command
+    its own skill offers. Parses the skills as the source of truth (no drift)."""
+    import re
+    from blast.cli.setup_claude import ALLOW, SKILLS
+    from blast.cli.setup_common import SKILL_SRC
+
+    installed = set(ALLOW)
+    declared: set[str] = set()
+    for name in SKILLS:
+        text = (SKILL_SRC.parent.parent / name / "SKILL.md").read_text(encoding="utf-8")
+        m = re.search(r"^allowed-tools:\s*(.+)$", text, re.MULTILINE)
+        if not m:
+            continue
+        for tool in (t.strip() for t in m.group(1).split(",")):
+            # Normalise `uv run blast <g>` and `blast <g>` to the bare-group grant.
+            g = re.fullmatch(r"Bash\((?:uv run )?blast ([\w ]+):\*\)", tool)
+            if g:
+                declared.add(f"Bash(blast {g.group(1)}:*)")
+    assert declared, "no blast grants parsed from skills — frontmatter format changed?"
+    missing = {d for d in declared if d not in installed}
+    assert not missing, f"skills declare these blast grants but setup does not install them: {sorted(missing)}"
+    # Every granted blast group must also ship its `uv run blast …` in-repo twin.
+    for rule in installed:
+        if rule.startswith("Bash(blast "):
+            twin = rule.replace("Bash(blast ", "Bash(uv run blast ")
+            assert twin in installed, f"{rule} is missing its `uv run` twin {twin}"
