@@ -773,7 +773,7 @@ export function renderQuietRow(task, e) {
   }
   var reason = summaryText(e.summary);
   return eventRow({
-    cls: 'is-quiet', eid: e.id, title: (e.id || '') + (e.timestamp ? ' · ' + fmtFull(e.timestamp) : ''),
+    cls: 'is-quiet is-logic', eid: e.id, title: (e.id || '') + (e.timestamp ? ' · ' + fmtFull(e.timestamp) : ''),
     icon: ICON_PLUS, label: escapeHtml(e.author || 'blast') + ' ' + what + (reason ? ' ·' : ''),
     headHtml: escapeHtml(splitSummary(reason).head), expandable: false,
   });
@@ -872,6 +872,11 @@ export function renderMessage(entry, cont, turnNum, opts) {
   } };
 }
 
+// Board bookkeeping (settings changes, drops) follows the L toggle, like planning steps. A merge stays.
+function isBookkeeping(entry) {
+  return entry.action === 'TASK_UPDATED' && !(entry.changes || {}).merge;
+}
+
 export function eventRow(o) {
   var s = splitSummary(o.text || '');
   var expandable = o.expandable !== undefined ? o.expandable : s.hasMore;
@@ -899,6 +904,7 @@ export function renderEventRow(entry) {
     label = who + ' ' + escapeHtml(String(entry.action || '').toLowerCase().replace(/_/g, ' '));
   }
   return eventRow({
+    cls: isBookkeeping(entry) ? 'is-logic' : '',
     eid: entry.id, title: (entry.id || '') + (entry.timestamp ? ' · ' + fmtFull(entry.timestamp) : ''),
     icon: icon, label: label + (text ? ' ·' : ''), text: text,
   });
@@ -919,6 +925,7 @@ export function renderEventGroup(entries) {
   });
   var last = entries[entries.length - 1];
   return eventRow({
+    cls: entries.every(isBookkeeping) ? 'is-logic' : '',
     eid: last.id, title: entries.map(function(e) { return (e.id || '') + (e.timestamp ? ' · ' + fmtFull(e.timestamp) : ''); }).join('\n'),
     icon: ICON_PLUS, label: parts.join(' · '), text: '', expandable: false,
   });

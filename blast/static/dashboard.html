@@ -698,7 +698,7 @@
     .msg.is-staged .msg-avatar { background: transparent; color: var(--text-faint); border: 1px dashed var(--border-main); }
     .msg.is-staged .msg-name, .msg.is-staged .msg-title { color: var(--text-faint); font-weight: 400; }
     .msg.is-staged .msg-badge.is-planned { background: transparent; border: 1px dashed var(--border-main); }
-    body:not(.show-logic) .stream:has(.msg:not(.is-logic)) .msg.is-logic:not(.is-inspected), body.hide-logic .msg.is-logic:not(.is-inspected), body.hide-logic .stream .evt { display: none; }
+    body:not(.show-logic) .stream:has(.msg:not(.is-logic)) :is(.msg, .evt).is-logic:not(.is-inspected), body.hide-logic .msg.is-logic:not(.is-inspected), body.hide-logic .stream .evt { display: none; }
     .msg.is-logic .msg-title, .msg.is-logic .msg-text { font-size: var(--fs-meta); color: var(--text-faint); font-weight: 400; }
     /* The Changes tab's Timeline: the same row, compact. Avatar 20px; name, time, badge and the title share one line; what follows is one quiet line each. */
     .msg.is-compact .msg-main { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
@@ -736,10 +736,10 @@
     .evt-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
       background: var(--bg-canvas); box-shadow: 0 0 0 2px var(--bg-canvas); border-radius: 4px; }
     .evt-dot { width: 5px; height: 5px; border-radius: 999px; background: var(--evt, var(--text-faint)); opacity: .7; box-shadow: 0 0 0 5px var(--bg-canvas); }
-    .evt-line { grid-column: 2; display: flex; align-items: baseline; gap: 8px; min-width: 0; height: 20px; line-height: 20px; }
-    .evt-label { flex-shrink: 0; white-space: nowrap; color: var(--text-sub); }
+    .evt-line { grid-column: 2; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0; min-height: 20px; line-height: 20px; }
+    .evt-label { min-width: 0; max-width: 100%; overflow-wrap: anywhere; color: var(--text-sub); }
     .evt-label b { font-weight: 500; color: var(--text-main); }
-    .evt-head { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .evt-head { flex: 1 1 12em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .evt-head code { font-size: 11px; }
     .evt-chev { width: 12px; height: 12px; flex-shrink: 0; align-self: center; fill: none; stroke: currentColor; stroke-width: 2;
       opacity: 0; transition: opacity .15s, transform .15s; }
