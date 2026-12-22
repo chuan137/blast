@@ -464,6 +464,18 @@ def test_existing_cursor_without_a_ledger_resumes_after_it(home):
     assert sorted(memory_ids(home)) == expected_ids(["x_2", "x_3"])
 
 
+def test_no_cursor_and_no_since_starts_at_the_end_and_saves_the_cursor(home):
+    bus = LocalBus(home)
+    ev = publish(bus, "x_1", "x_2")
+    gate = model("gate", gate_answer)
+    pipe = make(home, bus, gate=gate, writer=model("writer", writer_answer))
+
+    pipe.run(timeout=0.3)
+
+    assert not gate.calls, "without a cursor or since, the first run starts at the channel end"
+    assert Cursor(home, "pipeline", "extract").load() == ev["x_2"].id, "the cursor is saved at once"
+
+
 def test_since_zero_on_a_turn_with_memory_records_already_written_and_asks_no_model(home):
     bus = LocalBus(home)
     publish(bus, "x_1")
