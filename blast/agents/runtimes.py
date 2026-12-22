@@ -372,6 +372,11 @@ class ClaudeRuntime:
         return home
 
     @classmethod
+    def transcript_source(cls, ctx: "RunContext") -> Tuple[Path, str]:
+        """Where an isolated run keeps its session transcripts, and the file names that are one."""
+        return Path(ctx.scratch) / "home" / ".claude" / "projects", "*.jsonl"
+
+    @classmethod
     def isolated_env(cls, ctx: "RunContext") -> Dict[str, str]:
         return {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1",
                 "DISABLE_AUTOUPDATER": "1"}
@@ -684,6 +689,11 @@ class CodexRuntime:
     def prepare_home(cls, ctx: "RunContext") -> Path:
         """The runtime's home inside ``ctx.scratch``, holding what it may read and no login."""
         return cls.write_home(ctx)
+
+    @classmethod
+    def transcript_source(cls, ctx: "RunContext") -> Tuple[Path, str]:
+        """Where an isolated run keeps its session transcripts, and the file names that are one."""
+        return cls.codex_home(ctx) / "sessions", "rollout-*.jsonl"
 
     @classmethod
     def isolated_env(cls, ctx: "RunContext") -> Dict[str, str]:

@@ -173,6 +173,28 @@ inputs:
 - A call's cost, when the engine reports one, is kept in the unit's `result.json` (`costs`) and on the
   `pipeline` event (`cost_usd`), failed calls included.
 
+### Copies of isolated runs' transcripts
+
+**[DONE]** (the copy; the scanner does not read it yet)
+
+An SRT run keeps its session transcript in a temporary scratch that is removed with the run. The
+runner copies it out, outside the sandbox, after the process has ended and before `AGENT_FINISHED`
+is written ([blast/agents/isolation.py](../../blast/agents/isolation.py), `copy_transcripts`). The
+sandbox gets no new read or write grant.
+
+- **Where**: `$BLAST_HOME/transcripts/<project>/<task>/<run id>/`, paths kept: `sessions/…/rollout-*.jsonl`
+  (Codex), `projects/…/*.jsonl` (Claude). Nothing else is copied (no login, config or rules).
+  A name starting with `.` is a copy still being written; readers skip it.
+- **Permissions**: directories 0700, files 0600.
+- **Untrusted input**: only regular files with one hard link; no symbolic link is followed at any
+  level. At most 64 MB, 10000 entries and 16 levels per run; past a limit nothing is kept.
+- **Record**: `AGENT_FINISHED` `transcript_copy` is `{"files": n}` or `{"error": reason}`. A failed
+  copy does not change the run's outcome, return code or report.
+- **Off**: nothing is copied under `BLAST_CAPTURE=off`.
+- **Retention**: 30 days (`TRANSCRIPT_RETENTION_SECONDS`). Expired copies are removed when a run is
+  copied and when the server starts.
+- **Limit**: a runner killed with SIGKILL (or a machine that loses power) copies nothing.
+
 ## Failures, retries and state
 
 **[DONE]**

@@ -748,7 +748,8 @@ def _execute(
             eng.finish_run(task, started["id"], "error", session_id=ctx.session_id,
                            data={"subtype": "wait_failed", "result": str(e),
                                  "returncode": proc.returncode,
-                                 "seconds": round(time.monotonic() - t0, 1)})
+                                 "seconds": round(time.monotonic() - t0, 1),
+                                 **_copy_transcripts(ctx, rt, started["id"])})
             raise
     finally:
         _stop_sidecar(sidecar)
@@ -819,6 +820,7 @@ def _execute(
         estimate = {"cost_estimated": True, "cost_rates": dict(zip(("input", "cached_input", "output"), rates))}
     git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base, _shared(tok),
                                                            prev_git=prev_git, turn_no=turn_no)  # a comment turn writes nothing
+    copied = _copy_transcripts(ctx, rt, started["id"])  # before the finish: a scan then finds the copy
     finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode,
@@ -838,7 +840,8 @@ def _execute(
                                     **(estimate or {}),
                                     **(proxycost.recovered_fields(recovered) if recovered else {}),
                                     **({"usage_from": seen.get("source", "proxy"), "api_calls": seen["calls"]} if proxy_usage else {}),
-                                    **({"git": git} if git else {})})
+                                    **({"git": git} if git else {}),
+                                    **copied})
     if outcome == "ok" and is_comment(ctx.work) and ctx.item:
         _write_comment_reply(eng, task, ctx.item, started["id"], result_text, spec.name)
     return {"project": project, "task": task, "role": spec.name,
@@ -848,6 +851,14 @@ def _execute(
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
             "usage": usage, "models": models, "result": res.get("result"),
             "billing_error": billing}
+
+
+def _copy_transcripts(ctx: RunContext, rt: Any, run_id: str) -> Dict[str, Any]:
+    """The ``transcript_copy`` of AGENT_FINISHED: an isolated run's sessions, copied out before its
+    scratch goes (``isolation.copy_transcripts``). {} for any other run and when the capture is off."""
+    if not getattr(ctx, "scratch", None) or ctx.capture_off:
+        return {}
+    return {"transcript_copy": isolation.copy_transcripts(ctx, rt, run_id)}
 
 
 def _identity(ctx: RunContext, agent: str = "claude") -> Identity:

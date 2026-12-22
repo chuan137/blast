@@ -107,6 +107,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from . import dashboard
 from .agents import bookmarks, buddy, buddy_pipeline, proxycost
+from .agents.isolation import prune_transcripts
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .core import config, liveness, rooms
@@ -1503,6 +1504,7 @@ def main(argv=None) -> None:
                     f" at http://{ip}:{server.server_address[1]}/" if ip else "")
 
     home = server.home
+    prune_transcripts(home)  # expired copies go even when no isolated run comes along
     pinned = pinned_flags(args)
     server.pinned = pinned
     specs = agent_specs(args, cfg, home=home)
