@@ -1,0 +1,296 @@
+"""The ledger of one pipeline consumer: which units exist, how far each got, and why.
+
+    $BLAST_HOME/pipelines-state/ltm/<consumer>/
+        units.jsonl               append-only, fsynced; the state is the fold of these records
+        units/<unit>.input.json   {v, source}: the sealed input, never changed afterwards
+        units/<unit>.result.json  {v, skill_digest, gate, context, outputs, warnings}, filled step by step
+        lock                      flock held while one unit runs
+
+A unit is one ``turn.extracted`` event (``ev<event id>``). Records: INIT, SEAL, TRY, OK, FAIL, RESET,
+STATE. A state other than None is terminal: ``done``, ``dropped``, ``skipped``, ``dead``.
+With no directory the ledger lives in memory (a pipeline without a home).
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import logging
+import os
+import threading
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
+
+from ..core.common import write_locked
+
+log = logging.getLogger("blast.pipeline")
+
+VERSION = 1
+TERMINAL_STATES = ("done", "dropped", "skipped", "dead")
+STATES = ("pending", "waiting") + TERMINAL_STATES
+CIRCUIT_UNITS = 3  # distinct units failing in a row on one engine before its circuit opens
+
+
+@dataclass
+class Unit:
+    id: str
+    ref: int
+    turn_id: Optional[str] = None
+    state: Optional[str] = None          # None: not finished
+    reason: Optional[str] = None
+    memory_ids: List[str] = field(default_factory=list)
+    sealed_at: Optional[float] = None    # first seal: the unit may only supersede memories older than this
+    attempts: int = 0                    # counted failures
+    fails: int = 0                       # failures since the last reset, counted or not (backoff)
+    next_at: float = 0.0
+    error: Optional[str] = None          # of the last failure since the last reset
+    unjudged: Optional[Tuple[str, int]] = None  # (engine, record number) of an engine error not yet counted
+    last_try: int = 0                    # record number of the latest attempt; 0: never tried
+    digest: Optional[str] = None
+    stages: Set[str] = field(default_factory=set)
+    keep: bool = True
+
+    def reset(self) -> None:
+        self.state, self.reason, self.memory_ids = None, None, []
+        self.attempts, self.fails, self.next_at, self.unjudged = 0, 0, 0.0, None
+        self.error = None
+        self.stages, self.keep = set(), True
+
+    @property
+    def next_stage(self) -> Optional[str]:
+        """The stage that asks an engine next; None when only the write is left."""
+        if "gate" not in self.stages:
+            return "gate"
+        if not self.keep:
+            return None
+        return next((s for s in ("related", "writer") if s not in self.stages), None)
+
+
+class Ledger:
+    def __init__(self, root: Optional[Path] = None, *, clock: Callable[[], float] = time.time,
+                 backoff: Tuple[float, float] = (30.0, 1800.0)):
+        self.root = Path(root) if root is not None else None
+        self.clock = clock
+        self.backoff = backoff
+        self._files: Dict[str, str] = {}  # in-memory inputs and results
+        self._clear()
+
+    def _clear(self) -> None:
+        self.units: Dict[str, Unit] = {}
+        self.base: Optional[int] = None
+        self.last_ref = 0
+        self.stage_engine: Dict[str, str] = {}
+        self._streak: Dict[str, List[Tuple[str, float, int]]] = {}  # engine -> (unit, ts, record) errors since it answered
+        self._answered: Dict[str, Dict[str, int]] = {}         # engine -> unit -> record number of a success
+        self._n = 0
+        self._pos = 0
+
+    # -- records ------------------------------------------------------------------------------
+
+    @property
+    def path(self) -> Optional[Path]:
+        return self.root / "units.jsonl" if self.root is not None else None
+
+    def refresh(self) -> None:
+        """Fold the records other processes appended. A line still being written is left."""
+        if self.path is None:
+            return
+        try:
+            f = open(self.path, "rb")
+        except FileNotFoundError:
+            self._clear()
+            return
+        with f:
+            if os.fstat(f.fileno()).st_size < self._pos:
+                self._clear()
+            f.seek(self._pos)
+            for raw in f:
+                if not raw.endswith(b"\n"):
+                    break
+                self._pos += len(raw)
+                try:
+                    self._apply(json.loads(raw))
+                except (ValueError, KeyError, TypeError):
+                    log.warning("pipeline ledger: skipping unreadable record in %s", self.path)
+
+    def append(self, op: str, **fields: Any) -> None:
+        rec = {"v": VERSION, "op": op, "ts": self.clock(), **fields}
+        if self.path is None:
+            self._apply(rec)
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "a+", encoding="utf-8") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                write_locked(f, rec)
+                os.fsync(f.fileno())
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+        self.refresh()
+
+    def _apply(self, rec: Dict[str, Any]) -> None:
+        op = rec["op"]
+        self._n += 1
+        if op == "INIT":
+            self.base = rec["base"]
+            return
+        uid = rec["unit"]
+        u = self.units.get(uid)
+        if u is None:
+            u = self.units[uid] = Unit(uid, rec["ref"], rec.get("turn_id"))
+            self.last_ref = max(self.last_ref, u.ref)
+        stage, engine = rec.get("stage"), rec.get("engine")
+        if stage and engine:
+            self.stage_engine[stage] = engine
+        if op == "SEAL":
+            u.reset()
+            u.sealed_at = u.sealed_at if u.sealed_at is not None else rec["ts"]
+        elif op == "RESET":
+            u.reset()
+        elif op == "TRY":
+            if u.unjudged:  # an engine error counts only if the engine served another unit in between
+                failed_on, at = u.unjudged
+                if any(other != uid and n > at for other, n in self._answered.get(failed_on, {}).items()):
+                    u.attempts += 1
+                u.unjudged = None
+            u.last_try = self._n
+            u.digest = rec.get("digest")
+        elif op == "OK":
+            u.stages.add(stage)
+            if stage == "gate":
+                u.keep = bool(rec.get("keep", True))
+            if rec.get("healthy"):
+                self._answered.setdefault(engine, {})[uid] = self._n
+                self._streak.pop(engine, None)
+        elif op == "FAIL":
+            u.fails += 1
+            u.next_at = rec.get("next_at", 0.0)
+            u.error = rec.get("error")
+            kind = rec.get("kind")
+            if kind == "engine":
+                u.unjudged = (engine, self._n)
+                self._streak.setdefault(engine, []).append((uid, rec["ts"], self._n))
+            elif kind == "output":
+                u.attempts += 1
+                self._streak.pop(engine, None)  # it answered
+        elif op == "STATE":
+            u.state, u.reason = rec["state"], rec.get("reason")
+            u.memory_ids = list(rec.get("memory_ids") or [])
+
+    def delay(self, n: int) -> float:
+        """Backoff after the n-th failure in a row (n >= 1)."""
+        first, cap = self.backoff
+        return min(first * 2 ** min(n - 1, 30), cap)
+
+    # -- circuit ------------------------------------------------------------------------------
+
+    def probe_at(self, engine: Optional[str]) -> Optional[float]:
+        """None while the engine's circuit is closed, else when it may be probed next."""
+        streak = self._streak.get(engine or "")
+        if not streak or len({u for u, _, _ in streak}) < CIRCUIT_UNITS:
+            return None
+        return streak[-1][1] + self.delay(len(streak) - CIRCUIT_UNITS + 1)
+
+    def opened_at(self, engine: str) -> Optional[int]:
+        """The number of the record that opened the engine's circuit; None while it is closed."""
+        units: Set[str] = set()
+        for uid, _, n in self._streak.get(engine, []):
+            units.add(uid)
+            if len(units) >= CIRCUIT_UNITS:
+                return n
+        return None
+
+    def open_engines(self) -> List[str]:
+        return [e for e in self._streak if self.probe_at(e) is not None]
+
+    # -- files --------------------------------------------------------------------------------
+
+    def _file(self, unit: str, kind: str) -> Path:
+        return self.root / "units" / f"{unit}.{kind}.json"
+
+    def save(self, unit: str, kind: str, data: Dict[str, Any]) -> None:
+        text = json.dumps({"v": VERSION, **data}, ensure_ascii=False, default=str)
+        if self.root is None:
+            self._files[f"{unit}.{kind}"] = text
+            return
+        path = self._file(unit, kind)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+
+    def load(self, unit: str, kind: str) -> Optional[Dict[str, Any]]:
+        if self.root is None:
+            text = self._files.get(f"{unit}.{kind}")
+            return json.loads(text) if text is not None else None
+        try:
+            return json.loads(self._file(unit, kind).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+
+    def discard_result(self, unit: str) -> None:
+        if self.root is None:
+            self._files.pop(f"{unit}.result", None)
+        else:
+            self._file(unit, "result").unlink(missing_ok=True)
+
+    def requeue(self, unit: str) -> None:
+        """Run a unit again from the gate with its attempts reset (the caller holds the lock)."""
+        u = self.units[unit]
+        self.discard_result(unit)
+        self.append("RESET", unit=unit, ref=u.ref)
+
+    @contextlib.contextmanager
+    def lock(self, stop: Optional[threading.Event] = None) -> Iterator[bool]:
+        """The consumer's exclusive lock; yields False if ``stop`` was set while waiting for it."""
+        if self.root is None:
+            yield True
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
+        with open(self.root / "lock", "a") as f:
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if stop is not None and stop.wait(0.05):
+                        yield False
+                        return
+                    if stop is None:
+                        time.sleep(0.05)
+            try:
+                self.refresh()
+                yield True
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    # -- what it says -------------------------------------------------------------------------
+
+    def watermark(self, current: Optional[int]) -> Optional[int]:
+        """How far the cursor may move: over finished units without a gap. Never back."""
+        floor = -1 if current is None else current
+        blocked = min((u.ref for u in self.units.values() if u.state is None and u.ref > floor), default=None)
+        refs = [u.ref for u in self.units.values() if u.ref > floor and (blocked is None or u.ref < blocked)]
+        return max(refs, default=current)
+
+    def summary(self) -> Dict[str, Any]:
+        self.refresh()
+        states = dict.fromkeys(STATES, 0)
+        skipped: Counter = Counter()
+        for u in self.units.values():
+            states[u.state or ("waiting" if u.fails else "pending")] += 1
+            if u.state == "skipped":
+                skipped[u.reason] += 1
+        circuit = {s: self.probe_at(self.stage_engine.get(s)) is not None for s in ("gate", "related", "writer")}
+        return {"states": states, "skipped": dict(skipped), "circuit": circuit,
+                "dead": sorted((u.id for u in self.units.values() if u.state == "dead"),
+                               key=lambda i: self.units[i].ref)}
+
+
+__all__ = ["CIRCUIT_UNITS", "Ledger", "STATES", "TERMINAL_STATES", "Unit"]

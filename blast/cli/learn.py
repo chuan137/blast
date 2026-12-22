@@ -5,7 +5,8 @@
     blast learn audit [--from-start | --since ID | --since-time T] [--json]
     blast learn run [--gate claude:haiku] [--writer claude:sonnet] [--from-start] [--once] [--limit N] [--until ID]
                     [--dry-run FILE]
-    blast learn status [--consumer NAME] [--json]      cursor position: turns done / pending
+    blast learn status [--consumer NAME] [--json]      cursor position and ledger: states, dead units, circuits
+    blast learn retry UNIT... | --all-dead [--consumer NAME]   queue dead units again
     blast bus ls
     blast bus tail CHANNEL [-f] [--from-start | --since ID] [--types a,b] [--json]
     blast bus publish CHANNEL TYPE [JSON] [--source NAME]
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..core.projects import default_home, project_for_path
+from .common import CliError
 
 
 def _home(args) -> Path:
@@ -148,13 +150,32 @@ def cmd_pipeline_run(args) -> None:
         b = pipe.backlog()
         print(f"[blast] cursor {b['cursor']}: {b['done']}/{b['total']} turns done, {b['pending']} pending",
               file=sys.stderr)
+        waiting = pipe.summary()["states"]["waiting"]
+        if waiting:
+            print(f"[blast] {waiting} unit(s) waiting to be retried; a later `blast learn run` picks them up",
+                  file=sys.stderr)
+
+
+def _ledger_pipeline(args, bus=None, extractors=None):
+    """A pipeline with no engines, to read or requeue its ledger. Creates nothing."""
+    from ..pipeline import DEFAULT_EXTRACTORS, Pipeline
+    return Pipeline(bus, None, None, None, home=_home(args), consumer=args.consumer,
+                    extractors=extractors or DEFAULT_EXTRACTORS)
 
 
 def cmd_pipeline_status(args) -> None:
-    from ..pipeline import Pipeline
-    pipe = Pipeline(_bus(args), None, None, None, home=_home(args), consumer=args.consumer,
-                    extractors=(args.gate_extractor,))
+    """Read only: nothing is migrated, created or locked."""
+    pipe = _ledger_pipeline(args, _bus(args), (args.gate_extractor,))
     b = pipe.backlog()
+    summary = pipe.summary()
+    units = pipe.ledger.units
+    b["ledger"] = pipe.ledger.path.exists()
+    b["states"] = summary["states"]
+    b["skipped"] = summary["skipped"]
+    b["waiting"] = summary["states"]["waiting"]
+    b["dead"] = [{"unit": i, "turn_id": units[i].turn_id, "error": units[i].error} for i in summary["dead"]]
+    # per stage, the engine used last: a replaced one is not listed
+    b["open_circuits"] = sorted({pipe.ledger.stage_engine[s] for s, is_open in summary["circuit"].items() if is_open})
     if args.json:
         print(json.dumps(b, indent=2))
         return
@@ -162,9 +183,53 @@ def cmd_pipeline_status(args) -> None:
           f" (channel head {b['head']})")
     print(f"  {b['done']}/{b['total']} turns done, {b['pending']} pending"
           + (f"; next event {b['next']}" if b["next"] is not None else ""))
-    if b["cursor"] is None and b["total"]:
+    if b["cursor"] is None and b["total"] and not b["ledger"]:  # with a ledger they are registered
         print("  no cursor yet: `blast learn run` without --from-start starts at the channel head and "
               "skips these; use --from-start (or --since ID) for the first batch")
+    if not b["ledger"]:
+        print("  no ledger yet: `blast learn run` creates it")
+        return
+    states = b["states"]
+    print("  finished: " + ", ".join(f"{s} {states[s]}" for s in ("done", "dropped", "skipped", "dead")))
+    if b["skipped"]:
+        print("  skipped because: " + ", ".join(f"{r} {n}" for r, n in sorted(b["skipped"].items())))
+    print(f"  not finished: pending {states['pending']}, waiting to be retried {b['waiting']}")
+    if b["open_circuits"]:
+        print("  circuit open: " + ", ".join(b["open_circuits"]))
+    for d in b["dead"]:
+        print(f"  dead {d['unit']} (turn {d['turn_id']}): {' '.join((d['error'] or 'no error recorded').split())[:200]}")
+    if b["dead"]:
+        print("  queue them again with `blast learn retry UNIT...` or `--all-dead`"
+              + (f" (--consumer {args.consumer})" if args.consumer != "pipeline" else ""))
+
+
+def cmd_pipeline_retry(args) -> None:
+    if bool(args.units) == args.all_dead:
+        raise CliError("name the units to retry, or pass --all-dead (not both)", 2)
+    pipe = _ledger_pipeline(args)
+    ledger = pipe.ledger
+    if not ledger.path.exists():  # taking the lock would create the state directory
+        if args.all_dead:
+            print(f"consumer {args.consumer} has no ledger yet: no dead units")
+            return
+        raise CliError(f"consumer {args.consumer} has no ledger yet: no unit {', '.join(args.units)}")
+    with ledger.lock():
+        ids = ledger.summary()["dead"] if args.all_dead else list(dict.fromkeys(args.units))
+        problems = []
+        for i in ids:
+            u = ledger.units.get(i)
+            if u is None:
+                problems.append(f"no unit {i}")
+            elif u.state != "dead":
+                problems.append(f"{i} is {u.state or ('waiting to be retried' if u.fails else 'pending')}, not dead")
+        if problems:
+            raise CliError(f"consumer {args.consumer}: {'; '.join(problems)}. Nothing was requeued")
+        for i in ids:
+            ledger.requeue(i)
+    if not ids:
+        print("no dead units")
+        return
+    print(f"queued again: {' '.join(ids)}. A running pipeline picks them up; else run `blast learn run --once`")
 
 
 # -- bus -------------------------------------------------------------------------------------
@@ -274,17 +339,21 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
                     help="debug log: each turn, the gate's verdict, the writer's memories")
     sp.add_argument("--gate", default="claude:haiku", help="light engine for the yes/no gate (default claude:haiku)")
     sp.add_argument("--writer", default="claude:sonnet", help="engine that writes memories (default claude:sonnet)")
-    sp.add_argument("--gate-on-error", choices=["drop", "keep"], default="drop",
-                    help="what a failed gate call means (default drop)")
-    sp.add_argument("--dry-run", metavar="FILE", help="append memories to FILE instead of long-term memory")
+    sp.add_argument("--gate-on-error", choices=["retry", "drop", "keep"], default="retry",
+                    help="what a failed gate call means: retry the turn later (default), drop it, or keep it")
+    sp.add_argument("--dry-run", metavar="FILE",
+                    help="append memories to FILE instead of long-term memory; keeps its own ledger and cursor "
+                         "(<consumer>.dry-run), so real progress is not affected")
     sp.add_argument("--gate-extractor", choices=["turns", "textstream"], default=DEFAULT_EXTRACTORS[0],
                     help="which extractor's turns the gate reads for Claude Code (default textstream: reply text with "
                          "[CALL FAILED] context; turns is the old step-log transcript, still published for scoring). "
                          "Other agents always use turns")
     sp.add_argument("--consumer", default="pipeline", help="cursor name (default pipeline)")
     g = sp.add_mutually_exclusive_group()
-    g.add_argument("--from-start", action="store_true", help="process the channel from its first event")
-    g.add_argument("--since", type=int, help="process events after this id")
+    rerun = ("; turns already seen run again, except those that have memories; the rest ask the model "
+             "again, which costs money")
+    g.add_argument("--from-start", action="store_true", help="process the channel from its first event" + rerun)
+    g.add_argument("--since", type=int, help="process events after this id" + rerun)
     sp.add_argument("--once", action="store_true", help="exit once caught up (after --idle quiet seconds)")
     sp.add_argument("--limit", type=int, metavar="N",
                     help="stop after N turns (resumes from the saved cursor next run); implies --once")
@@ -292,12 +361,18 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp.add_argument("--idle", type=float, default=3.0, help="quiet seconds that end --once (default 3)")
     sp.set_defaults(fn=cmd_pipeline_run, no_engine=True)
 
-    sp = learn.add_parser("status", parents=[common], help="the pipeline cursor: turns done and pending")
+    sp = learn.add_parser("status", parents=[common], help="the pipeline cursor and ledger: turns done, pending, dead")
     bus_opt(sp)
     sp.add_argument("--consumer", default="pipeline", help="cursor name (default pipeline)")
     sp.add_argument("--gate-extractor", choices=["turns", "textstream"], default=DEFAULT_EXTRACTORS[0],
                     help="count the turns this extractor feeds the gate (as in `learn run`)")
     sp.set_defaults(fn=cmd_pipeline_status, no_engine=True)
+
+    sp = learn.add_parser("retry", parents=[common], help="queue dead units again, with their attempts reset")
+    sp.add_argument("units", nargs="*", metavar="UNIT", help="unit ids, as `learn status` lists them")
+    sp.add_argument("--all-dead", action="store_true", help="every dead unit")
+    sp.add_argument("--consumer", default="pipeline", help="cursor name (default pipeline)")
+    sp.set_defaults(fn=cmd_pipeline_retry, no_engine=True)
 
     bus = sub.add_parser("bus", help="the event bus between extractor and pipeline").add_subparsers(
         dest="cmd", required=True)

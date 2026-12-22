@@ -1,0 +1,734 @@
+"""Pipeline ledger and retries: crash safety, outages, bad units, circuit breaking, dry runs, CLI.
+
+Everything runs on a local bus with scripted engines (FunctionEngine). The clock is injected, so
+backoff is advanced by hand. A crash is a BaseException raised from ``Pipeline._checkpoint``.
+Ids of the memories are the ones the sink derives from ``pipeline:<turn_id>``.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from blast import BlastEngine
+from blast.bus import Cursor, LocalBus
+from blast.cli import main
+from blast.pipeline import (EngineError, FunctionEngine, Gate, Memory, MemorySink, Pipeline, Writer,
+                            build_pipeline)
+from blast.pipeline import stages
+from fakes import FakeEmbedder, bound_engine
+
+ROOT = Path(__file__).resolve().parents[1]
+PROJECT = "test"
+
+CHECKPOINTS = ("input_saved", "sealed", "gate_returned", "gate_saved", "context_saved", "writer_returned",
+               "outputs_saved", "sink_written", "state_saved")
+AFTER_GATE_SAVED = {"gate_saved", "context_saved", "writer_returned", "outputs_saved", "sink_written", "state_saved"}
+AFTER_OUTPUTS_SAVED = {"outputs_saved", "sink_written", "state_saved"}
+
+
+class Crash(BaseException):
+    """The process dies here. BaseException, so nothing in the pipeline catches it."""
+
+
+class Clock:
+    """Injected as ``clock=``. Starts after any memory the test writes first."""
+
+    def __init__(self, start=None):
+        self.t = (time.time() + 60) if start is None else start
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, secs):
+        self.t += secs
+
+
+class Crashing(Pipeline):
+    crash_at = None
+
+    def _checkpoint(self, name):
+        if name == self.crash_at:
+            raise Crash(name)
+
+
+class FlakySink(MemorySink):
+    """A sink whose related-memory lookup and writes can fail on demand."""
+
+    def __init__(self, home, *, related_down=lambda: False, write_fails=0):
+        super().__init__(home, embedder=FakeEmbedder())
+        self.related_down = related_down
+        self.write_fails = write_fails
+
+    def related(self, turn, k=5):
+        if self.related_down():
+            raise EngineError("embedder is down")
+        return super().related(turn, k)
+
+    def write(self, turn, memories, verdict=None, ref=None):
+        if self.write_fails > 0:
+            self.write_fails -= 1
+            raise RuntimeError("sink is not ready")
+        return super().write(turn, memories, verdict, ref=ref)
+
+
+class CrashAfterWrite(MemorySink):
+    """Writes the memories without their supersedes, then dies: the crash lands between the two."""
+
+    def write(self, turn, memories, verdict=None, ref=None):
+        plain = [Memory(m.summary, m.category, m.tags, []) for m in memories]
+        super().write(turn, plain, verdict, ref=ref)
+        raise Crash("between memory and supersede")
+
+
+# -- turns and scripted engines ----------------------------------------------------------------
+
+def turn(tid, **kw):
+    user = f"Remember: fact {tid} is worth keeping. Redis runs on port 6380 in this repo."
+    return {"turn_id": tid, "session_id": "s1", "project": PROJECT, "agent": "claude", "cwd": "/w",
+            "extractor": "textstream", "user": user, "transcript": f"USER: {user}\nASSISTANT: Noted.",
+            "tools": {}, "tool_errors": 0, "incomplete": False, **kw}
+
+
+def tid_of(prompt):
+    m = re.search(r"fact (\S+) is worth", prompt or "")
+    return m.group(1) if m else None
+
+
+def gate_answer(tid, prompt):
+    return '{"keep": true, "reason": "user rule"}' if "Remember" in prompt else '{"keep": false, "reason": "routine"}'
+
+
+def writer_answer(tid, prompt):
+    return json.dumps({"memories": [{"summary": f"Fact {tid} is worth keeping, recorded in full."}]})
+
+
+def no_memories(tid, prompt):
+    return '{"memories": []}'
+
+
+def model(name, answer, down=lambda tid: False):
+    """A FunctionEngine: answers from ``answer(tid, prompt)``; raises EngineError while ``down(tid)``."""
+    def fn(system, prompt):
+        tid = tid_of(prompt)
+        if down(tid):
+            raise EngineError(f"{name} is down")
+        return answer(tid, prompt)
+    return FunctionEngine(fn, name=name)
+
+
+def calls(engine, tid=None):
+    """Model calls made, attempts included, optionally for one turn."""
+    return [c for c in engine.calls if tid is None or tid_of(c["prompt"]) == tid]
+
+
+def publish(bus, *tids, **kw):
+    return {t: bus.publish("extract", "turn.extracted", turn(t, **kw)) for t in tids}
+
+
+def unit(ev):
+    return f"ev{ev.id}"
+
+
+def rows(home):
+    path = home / "events.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def memory_ids(home):
+    return [r["id"] for r in rows(home) if r.get("type") == "MEMORY"]
+
+
+def expected_ids(tids):
+    return sorted(BlastEngine.deterministic_learning_id(f"pipeline:{t}", 0) for t in tids)
+
+
+def make(home, bus, *, gate, writer, sink=None, clock=None, cls=Pipeline, **kw):
+    """A pipeline on a local bus. ``clock`` is passed only when a test drives backoff by hand."""
+    if clock is not None:
+        kw["clock"] = clock
+    return cls(bus, Gate(gate), Writer(writer), sink or MemorySink(home, embedder=FakeEmbedder()), home=home, **kw)
+
+
+def states(pipe):
+    return pipe.summary()["states"]
+
+
+def rounds(pipe, clock, n, step=2000.0):
+    """Run n times, moving the clock past any backoff in between."""
+    for _ in range(n):
+        pipe.run(timeout=0.3)
+        clock.advance(step)
+
+
+@pytest.fixture
+def home(tmp_path):
+    bound_engine(tmp_path, FakeEmbedder())  # registers project "test"
+    return tmp_path
+
+
+# -- crash at every checkpoint -----------------------------------------------------------------
+
+@pytest.mark.parametrize("cp", CHECKPOINTS)
+def test_crash_at_each_checkpoint_resumes_with_one_terminal_state_per_unit(home, cp):
+    bus = LocalBus(home)
+    ev = publish(bus, "x_1", "x_2")
+    gate, writer = model("gate", gate_answer), model("writer", writer_answer)
+    clock = Clock()
+    crashing = make(home, bus, gate=gate, writer=writer, clock=clock, cls=Crashing)
+    crashing.crash_at = cp
+    with pytest.raises(Crash):
+        crashing.run(since=0, timeout=0.3)
+
+    make(home, bus, gate=gate, writer=writer, clock=clock).run(timeout=0.3)
+
+    pipe = make(home, bus, gate=gate, writer=writer, clock=clock)
+    s = states(pipe)
+    assert s["done"] == 2 and s["dead"] == 0 and s["waiting"] == 0 and s["pending"] == 0
+    assert sorted(memory_ids(home)) == expected_ids(["x_1", "x_2"])
+    if cp in AFTER_GATE_SAVED:
+        assert len(calls(gate, "x_1")) == 1, "the gate verdict was saved: it is not asked again"
+    if cp in AFTER_OUTPUTS_SAVED:
+        assert len(calls(writer, "x_1")) == 1, "the outputs were saved: the model is not called again"
+    assert ev["x_1"].id < ev["x_2"].id
+
+
+@pytest.mark.parametrize("cp", ("outputs_saved", "sink_written", "state_saved"))
+def test_saved_empty_outputs_are_not_asked_again(home, cp):
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2")
+    gate, writer = model("gate", gate_answer), model("writer", no_memories)
+    clock = Clock()
+    crashing = make(home, bus, gate=gate, writer=writer, clock=clock, cls=Crashing)
+    crashing.crash_at = cp
+    with pytest.raises(Crash):
+        crashing.run(since=0, timeout=0.3)
+
+    pipe = make(home, bus, gate=gate, writer=writer, clock=clock)
+    pipe.run(timeout=0.3)
+
+    assert len(calls(writer, "x_1")) == 1, "an empty answer is a valid answer: no second model call"
+    assert states(pipe)["done"] == 2 and states(pipe)["dead"] == 0
+
+
+def test_crash_after_memory_written_replays_the_missing_supersede(home):
+    eng = bound_engine(home, FakeEmbedder())
+    old = eng.push_event("redis runs on port 6379 in this repo", repo=eng.project.repo, project_id=PROJECT)
+    bus = LocalBus(home)
+    publish(bus, "x_1")
+    clock = Clock()
+
+    def supersedes_old(tid, prompt):
+        return json.dumps({"memories": [{"summary": "redis runs on port 6380 in this repo (moved from 6379)",
+                                         "category": "observation", "supersedes": [old] if old in prompt else []}]})
+
+    gate, writer = model("gate", gate_answer), model("writer", supersedes_old)
+    crashing = make(home, bus, gate=gate, writer=writer, clock=clock,
+                    sink=CrashAfterWrite(home, embedder=FakeEmbedder()))
+    with pytest.raises(Crash):
+        crashing.run(since=0, timeout=0.3)
+
+    make(home, bus, gate=gate, writer=writer, clock=clock).run(timeout=0.3)
+
+    assert expected_ids(["x_1"])[0] in memory_ids(home)
+    active = {h["id"] for h in eng.query_events("redis runs on port 6379 in this repo", top_k=5)}
+    assert old not in active, "the replay must retire the old memory"
+
+
+# -- outages -----------------------------------------------------------------------------------
+
+def test_gate_outage_for_several_rounds_then_everything_completes(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3")
+    Cursor(home, "pipeline", "extract").save(0)  # without a cursor the first run starts at the end
+    clock = Clock()
+    down = {"on": True}
+    gate = model("gate", gate_answer, down=lambda tid: down["on"])
+    writer = model("writer", writer_answer)
+    pipe = make(home, bus, gate=gate, writer=writer, clock=clock)
+
+    rounds(pipe, clock, 4)
+    assert states(pipe)["dead"] == 0
+    down["on"] = False
+    rounds(pipe, clock, 2)
+
+    s = states(pipe)
+    assert s["done"] == 3 and s["dead"] == 0 and s["waiting"] == 0
+    assert sorted(memory_ids(home)) == expected_ids(["x_1", "x_2", "x_3"])
+
+
+def test_writer_outage_for_several_rounds_then_everything_completes(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3")
+    Cursor(home, "pipeline", "extract").save(0)  # without a cursor the first run starts at the end
+    clock = Clock()
+    down = {"on": True}
+    gate = model("gate", gate_answer)
+    writer = model("writer", writer_answer, down=lambda tid: down["on"])
+    pipe = make(home, bus, gate=gate, writer=writer, clock=clock)
+
+    rounds(pipe, clock, 4)
+    assert states(pipe)["dead"] == 0
+    down["on"] = False
+    rounds(pipe, clock, 2)
+
+    s = states(pipe)
+    assert s["done"] == 3 and s["dead"] == 0 and s["waiting"] == 0
+    assert len(calls(gate, "x_1")) == 1, "the gate verdict is kept while the writer is down"
+    assert sorted(memory_ids(home)) == expected_ids(["x_1", "x_2", "x_3"])
+
+
+def test_related_memory_lookup_outage_for_several_rounds_then_everything_completes(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3")
+    Cursor(home, "pipeline", "extract").save(0)  # without a cursor the first run starts at the end
+    clock = Clock()
+    down = {"on": True}
+    sink = FlakySink(home, related_down=lambda: down["on"])
+    pipe = make(home, bus, gate=model("gate", gate_answer), writer=model("writer", writer_answer), sink=sink,
+                clock=clock)
+
+    rounds(pipe, clock, 4)
+    assert states(pipe)["dead"] == 0
+    down["on"] = False
+    rounds(pipe, clock, 2)
+
+    s = states(pipe)
+    assert s["done"] == 3 and s["dead"] == 0 and s["waiting"] == 0
+    assert sorted(memory_ids(home)) == expected_ids(["x_1", "x_2", "x_3"])
+
+
+def test_sink_failure_does_not_ask_the_model_again_or_count_attempts(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1")
+    Cursor(home, "pipeline", "extract").save(0)  # without a cursor the first run starts at the end
+    clock = Clock()
+    gate, writer = model("gate", gate_answer), model("writer", writer_answer)
+    sink = FlakySink(home, write_fails=5)
+    pipe = make(home, bus, gate=gate, writer=writer, sink=sink, clock=clock)
+
+    rounds(pipe, clock, 5)
+    assert states(pipe)["dead"] == 0, "a sink failure never ends in dead"
+    assert len(calls(gate)) == 1 and len(calls(writer)) == 1
+
+    rounds(pipe, clock, 2)
+    s = states(pipe)
+    assert s["done"] == 1 and s["dead"] == 0
+    assert len(calls(writer)) == 1
+    assert sorted(memory_ids(home)) == expected_ids(["x_1"])
+
+
+# -- bad units and the watermark ---------------------------------------------------------------
+
+def test_unparseable_unit_goes_dead_after_three_attempts_and_the_watermark_passes_it(home):
+    bus = LocalBus(home)
+    ev = publish(bus, "x_1", "x_2")
+    clock = Clock()
+
+    def writer_answer_bad_first(tid, prompt):
+        return "I cannot help with that." if tid == "x_1" else writer_answer(tid, prompt)
+
+    writer = model("writer", writer_answer_bad_first)
+    pipe = make(home, bus, gate=model("gate", gate_answer), writer=writer, clock=clock)
+
+    pipe.run(since=0, timeout=0.3)
+    clock.advance(2000)
+    s = states(pipe)
+    assert s["waiting"] == 1 and s["done"] == 1, "the later unit finishes while the bad one waits"
+    assert (Cursor(home, "pipeline", "extract").load() or 0) < ev["x_1"].id, "the watermark stays at the bad unit"
+
+    rounds(pipe, clock, 4)
+    s = states(pipe)
+    assert s["dead"] == 1 and s["done"] == 1 and s["waiting"] == 0
+    assert len(calls(writer, "x_1")) == 3
+    assert Cursor(home, "pipeline", "extract").load() == ev["x_2"].id, "the watermark passes the dead unit"
+
+
+# -- circuit breaker ---------------------------------------------------------------------------
+
+def test_circuit_opens_after_three_units_fail_probes_rotate_and_it_closes(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3", "x_4", "x_5")
+    clock = Clock()
+    down = {"on": True}
+    gate = model("gate", gate_answer, down=lambda tid: down["on"])
+    writer = model("writer", writer_answer)
+    pipe = make(home, bus, gate=gate, writer=writer, clock=clock)
+
+    pipe.run(since=0, timeout=0.3)
+    assert pipe.summary()["circuit"]["gate"] is True
+    assert not calls(gate, "x_4") and not calls(gate, "x_5"), "no new unit is taken while the circuit is open"
+
+    probes = []
+    for _ in range(3):
+        clock.advance(2000)
+        before = len(gate.calls)
+        pipe.run(timeout=0.3)
+        new = gate.calls[before:]
+        assert len(new) == 1, "one probe per round while the circuit is open"
+        probes.append(tid_of(new[0]["prompt"]))
+    assert len(set(probes)) == 3, f"probes must rotate over units: {probes}"
+
+    down["on"] = False
+    rounds(pipe, clock, 4)
+    s = pipe.summary()
+    assert s["circuit"]["gate"] is False
+    assert s["states"]["done"] == 5 and s["states"]["dead"] == 0
+
+
+def test_open_circuit_on_a_retired_gate_does_not_stop_the_new_gate(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3")
+    clock = Clock()
+    old_gate = model("gate", gate_answer, down=lambda tid: True)
+    writer = model("writer", writer_answer)
+    pipe = make(home, bus, gate=old_gate, writer=writer, clock=clock)
+    pipe.run(since=0, timeout=0.3)
+    assert pipe.summary()["circuit"]["gate"] is True
+
+    publish(bus, "x_4")
+    new_gate = model("gate-b", gate_answer)
+    pipe2 = make(home, bus, gate=new_gate, writer=writer, clock=clock)
+    rounds(pipe2, clock, 4)
+
+    s = pipe2.summary()
+    assert s["states"]["done"] == 4 and s["states"]["dead"] == 0
+    assert not s["circuit"].get("gate"), "the retired engine's circuit must not block the new one"
+
+
+def test_open_writer_circuit_with_no_unit_waiting_does_not_stop_a_new_turn(home, prompt_files):
+    gate_md, _ = prompt_files
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3")
+    clock = Clock()
+    writer_down = {"on": True}
+    writer = model("writer", writer_answer, down=lambda tid: writer_down["on"])
+    pipe = make(home, bus, gate=model("gate", gate_answer), writer=writer, clock=clock)
+    pipe.run(since=0, timeout=0.3)
+    assert pipe.summary()["circuit"]["writer"] is True
+
+    # New gate prompt: the three waiting units are dropped; only x_4 is kept.
+    gate_md.write_text("gate prompt v2", encoding="utf-8")
+    writer_down["on"] = False
+    publish(bus, "x_4")
+    new_gate = model("gate", lambda tid, p: '{"keep": true, "reason": "kept"}' if tid == "x_4"
+                     else '{"keep": false, "reason": "routine"}')
+    pipe2 = make(home, bus, gate=new_gate, writer=writer, clock=clock)
+    rounds(pipe2, clock, 3)
+
+    s = pipe2.summary()
+    assert s["states"]["done"] == 1 and s["states"]["dropped"] == 3
+    assert s["states"]["dead"] == 0 and s["states"]["pending"] == 0
+    assert not s["circuit"].get("writer"), "a new turn must still get the writer, and the circuit closes"
+
+
+@pytest.mark.parametrize("bad_stage", ["writer", "gate"])
+def test_three_bad_units_on_a_healthy_engine_do_not_stop_later_turns(home, bad_stage):
+    """Three turns the engine rejects, every time, while the engine works for everything else."""
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3")
+    clock = Clock()
+    bad = lambda tid: tid in {"x_1", "x_2", "x_3"}  # noqa: E731
+    healthy = lambda tid: False  # noqa: E731
+    gate = model("gate", gate_answer, down=bad if bad_stage == "gate" else healthy)
+    writer = model("writer", writer_answer, down=bad if bad_stage == "writer" else healthy)
+    pipe = make(home, bus, gate=gate, writer=writer, clock=clock)
+
+    pipe.run(since=0, timeout=0.3)
+    assert pipe.summary()["circuit"][bad_stage] is True, "the three failures open the circuit"
+
+    last = None
+    for i in range(4, 9):
+        last = publish(bus, f"x_{i}")[f"x_{i}"]
+        rounds(pipe, clock, 1)
+    rounds(pipe, clock, 10)
+
+    s = pipe.summary()
+    assert s["states"]["done"] == 5, "every later turn reaches done"
+    assert s["states"]["dead"] == 3, "the three bad turns end in dead"
+    assert s["states"]["waiting"] == 0 and s["states"]["pending"] == 0
+    assert not s["circuit"].get(bad_stage), "the circuit closes once a probe succeeds"
+    assert Cursor(home, "pipeline", "extract").load() == last.id, "the watermark reaches the end"
+
+
+# -- prompt changes ----------------------------------------------------------------------------
+
+@pytest.fixture
+def prompt_files(tmp_path, monkeypatch):
+    gate_md, writer_md = tmp_path / "gate.md", tmp_path / "writer.md"
+    gate_md.write_text("gate prompt v1", encoding="utf-8")
+    writer_md.write_text("writer prompt v1", encoding="utf-8")
+    monkeypatch.setattr(stages, "GATE_PROMPT", gate_md)
+    monkeypatch.setattr(stages, "WRITER_PROMPT", writer_md)
+    return gate_md, writer_md
+
+
+def test_changed_prompt_without_valid_outputs_restarts_at_the_gate_with_attempts_reset(home, prompt_files):
+    _, writer_md = prompt_files
+    bus = LocalBus(home)
+    publish(bus, "x_1")
+    clock = Clock()
+    gate = model("gate", gate_answer)
+    broken = model("writer", lambda tid, prompt: "not json")
+
+    pipe = make(home, bus, gate=gate, writer=broken, clock=clock)
+    pipe.run(since=0, timeout=0.3)
+    clock.advance(2000)
+    pipe.run(timeout=0.3)
+    clock.advance(2000)
+    assert states(pipe)["dead"] == 0  # two attempts so far
+
+    writer_md.write_text("writer prompt v2", encoding="utf-8")
+    gate_calls_before = len(calls(gate))
+    pipe2 = make(home, bus, gate=gate, writer=broken, clock=clock)
+    pipe2.run(timeout=0.3)
+    assert len(calls(gate)) == gate_calls_before + 1, "a changed prompt sends the unit back to the gate"
+    clock.advance(2000)
+
+    pipe2.run(timeout=0.3)  # second attempt since the change
+    clock.advance(2000)
+    assert states(pipe2)["dead"] == 0, "the attempt count restarted at the change"
+
+    pipe2.run(timeout=0.3)  # third attempt since the change
+    assert states(pipe2)["dead"] == 1
+
+
+def test_changed_prompt_with_valid_outputs_only_replays_the_write(home, prompt_files):
+    _, writer_md = prompt_files
+    bus = LocalBus(home)
+    publish(bus, "x_1")
+    clock = Clock()
+    gate, writer = model("gate", gate_answer), model("writer", writer_answer)
+
+    pipe = make(home, bus, gate=gate, writer=writer, sink=FlakySink(home, write_fails=1), clock=clock)
+    pipe.run(since=0, timeout=0.3)
+    clock.advance(2000)
+    assert len(calls(writer, "x_1")) == 1
+
+    writer_md.write_text("writer prompt v2", encoding="utf-8")
+    pipe2 = make(home, bus, gate=gate, writer=writer, clock=clock)
+    pipe2.run(timeout=0.3)
+
+    assert len(calls(gate, "x_1")) == 1 and len(calls(writer, "x_1")) == 1, "outputs were valid: nothing is asked"
+    assert sorted(memory_ids(home)) == expected_ids(["x_1"])
+    s = states(pipe2)
+    assert s["done"] == 1 and s["dead"] == 0
+
+
+# -- cursor, since=0, and skip reasons ---------------------------------------------------------
+
+def test_existing_cursor_without_a_ledger_resumes_after_it(home):
+    bus = LocalBus(home)
+    ev = publish(bus, "x_1", "x_2", "x_3")
+    Cursor(home, "pipeline", "extract").save(ev["x_1"].id)
+    gate = model("gate", gate_answer)
+    pipe = make(home, bus, gate=gate, writer=model("writer", writer_answer))
+
+    pipe.run(timeout=0.3)
+
+    assert [tid_of(c["prompt"]) for c in gate.calls] == ["x_2", "x_3"]
+    assert states(pipe)["done"] == 2
+    assert sorted(memory_ids(home)) == expected_ids(["x_2", "x_3"])
+
+
+def test_no_cursor_and_no_since_starts_at_the_end_and_saves_the_cursor(home):
+    bus = LocalBus(home)
+    ev = publish(bus, "x_1", "x_2")
+    gate = model("gate", gate_answer)
+    pipe = make(home, bus, gate=gate, writer=model("writer", writer_answer))
+
+    pipe.run(timeout=0.3)
+
+    assert not gate.calls, "without a cursor or since, the first run starts at the channel end"
+    assert Cursor(home, "pipeline", "extract").load() == ev["x_2"].id, "the cursor is saved at once"
+
+
+def test_since_zero_on_a_turn_with_memory_records_already_written_and_asks_no_model(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1")
+    gate, writer = model("gate", gate_answer), model("writer", writer_answer)
+    make(home, bus, gate=gate, writer=writer).run(since=0, timeout=0.3)
+    assert len(calls(writer, "x_1")) == 1
+    shutil.rmtree(home / "pipelines-state", ignore_errors=True)  # no ledger: the memory alone is known
+
+    pipe2 = make(home, bus, gate=gate, writer=writer)
+    pipe2.run(since=0, timeout=0.3)
+
+    assert len(calls(gate)) == 1 and len(calls(writer)) == 1
+    assert pipe2.summary()["skipped"].get("already_written") == 1
+    assert sorted(memory_ids(home)) == expected_ids(["x_1"])
+
+
+def test_since_zero_reruns_turns_that_were_dropped_before(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1")
+    no = model("gate", lambda tid, p: '{"keep": false, "reason": "routine"}')
+    pipe1 = make(home, bus, gate=no, writer=model("writer", writer_answer))
+    pipe1.run(since=0, timeout=0.3)
+    assert states(pipe1)["dropped"] == 1
+
+    yes = model("gate", gate_answer)
+    pipe2 = make(home, bus, gate=yes, writer=model("writer", writer_answer))
+    pipe2.run(since=0, timeout=0.3)
+
+    assert len(calls(yes, "x_1")) == 1
+    assert sorted(memory_ids(home)) == expected_ids(["x_1"])
+    assert states(pipe2)["done"] == 1
+
+
+def test_since_zero_never_moves_the_watermark_back(home):
+    bus = LocalBus(home)
+    ev = publish(bus, "x_1", "x_2")
+    make(home, bus, gate=model("gate", gate_answer), writer=model("writer", writer_answer)).run(since=0, timeout=0.3)
+    assert Cursor(home, "pipeline", "extract").load() == ev["x_2"].id
+
+    make(home, bus, gate=model("gate", gate_answer), writer=model("writer", writer_answer)).run(
+        since=0, timeout=0.3, limit=1)
+
+    assert Cursor(home, "pipeline", "extract").load() == ev["x_2"].id
+
+
+def test_duplicate_turn_id_is_recorded_and_not_gated_again(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1")
+    publish(bus, "x_1")  # the same turn again, as a replay puts it on the bus
+    gate = model("gate", gate_answer)
+    pipe = make(home, bus, gate=gate, writer=model("writer", writer_answer))
+
+    pipe.run(since=0, timeout=0.3)
+
+    assert len(calls(gate)) == 1
+    assert pipe.summary()["skipped"].get("duplicate_turn") == 1
+
+
+def test_filtered_and_empty_turns_are_recorded_as_skips_without_model_calls(home):
+    bus = LocalBus(home)
+    bus.publish("extract", "turn.extracted", turn("x_m", extractor="turns", agent="claude"))
+    bus.publish("extract", "turn.extracted", {**turn("x_e"), "user": "", "transcript": ""})
+    gate = model("gate", gate_answer)
+    pipe = make(home, bus, gate=gate, writer=model("writer", writer_answer))
+
+    pipe.run(since=0, timeout=0.3)
+
+    assert not calls(gate)
+    skipped = pipe.summary()["skipped"]
+    assert skipped.get("extractor_mismatch") == 1 and skipped.get("empty_turn") == 1
+
+
+# -- dry runs and concurrent processes ---------------------------------------------------------
+
+def test_dry_run_leaves_the_official_cursor_and_ledger_alone(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2")
+    dry = build_pipeline(home, bus=bus, gate=model("gate", gate_answer), writer=model("writer", writer_answer),
+                         embedder=FakeEmbedder(), dry_run=home / "dry.jsonl")
+    dry.run(since=0, timeout=0.3)
+
+    assert Cursor(home, "pipeline", "extract").load() is None
+    assert not (home / "pipelines-state" / "ltm" / "pipeline" / "units.jsonl").exists()
+    assert memory_ids(home) == []
+
+    gate = model("gate", gate_answer)
+    formal = build_pipeline(home, bus=bus, gate=gate, writer=model("writer", writer_answer), embedder=FakeEmbedder())
+    formal.run(since=0, timeout=0.3)
+
+    assert sorted(tid_of(c["prompt"]) for c in gate.calls) == ["x_1", "x_2"]
+    assert sorted(memory_ids(home)) == expected_ids(["x_1", "x_2"])
+
+
+CHILD = r"""
+import json, os, re, sys
+from pathlib import Path
+from blast.bus import LocalBus
+from blast.pipeline import FunctionEngine, Gate, JsonlSink, Pipeline, Writer
+
+home, calls = Path(sys.argv[1]), Path(sys.argv[2])
+
+def tid(prompt):
+    return re.search(r"fact (\S+) is worth", prompt).group(1)
+
+def note(role, prompt):
+    with open(calls, "a") as f:
+        f.write(f"{role} {tid(prompt)}\n")
+
+def gate(system, prompt):
+    note("gate", prompt)
+    return '{"keep": true, "reason": "user rule"}'
+
+def writer(system, prompt):
+    note("writer", prompt)
+    return json.dumps({"memories": [{"summary": f"Fact {tid(prompt)} is worth keeping."}]})
+
+pipe = Pipeline(LocalBus(home), Gate(FunctionEngine(gate, "gate")), Writer(FunctionEngine(writer, "writer")),
+                JsonlSink(home / f"out-{os.getpid()}.jsonl"), home=home)
+pipe.run(since=0, timeout=1.0)
+"""
+
+
+def test_two_processes_on_one_consumer_call_each_engine_once_per_unit(home, tmp_path):
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3", "x_4")
+    calls_file = tmp_path / "calls.txt"
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    procs = [subprocess.Popen([sys.executable, "-c", CHILD, str(home), str(calls_file)], env=env)
+             for _ in range(2)]
+    codes = [p.wait(timeout=120) for p in procs]
+    assert codes == [0, 0]
+
+    got = Counter(tuple(line.split()) for line in calls_file.read_text().splitlines())
+    assert set(got) == {(role, f"x_{i}") for role in ("gate", "writer") for i in range(1, 5)}
+    assert all(n == 1 for n in got.values()), got
+
+
+# -- CLI: status and retry ---------------------------------------------------------------------
+
+def test_learn_status_json_has_states_and_skips_and_creates_no_state_dir(tmp_path, capsys):
+    home = tmp_path / "fresh"
+    home.mkdir()
+
+    assert main(["--home", str(home), "learn", "status", "--json"]) == 0
+
+    out = json.loads(capsys.readouterr().out)
+    assert "states" in out and "skipped" in out
+    assert not (home / "pipelines-state").exists()
+
+
+def test_learn_status_reports_terminal_states_and_skip_reasons(home, capsys):
+    bus = LocalBus(home)
+    publish(bus, "x_1")
+    publish(bus, "x_2", user="rename the variable", transcript="USER: rename the variable\nASSISTANT: Done.")
+    bus.publish("extract", "turn.extracted", turn("x_m", extractor="turns", agent="claude"))
+    make(home, bus, gate=model("gate", gate_answer), writer=model("writer", writer_answer)).run(since=0, timeout=0.3)
+
+    assert main(["--home", str(home), "learn", "status", "--json"]) == 0
+
+    out = json.loads(capsys.readouterr().out)
+    assert out["states"]["done"] == 1 and out["states"]["dropped"] == 1
+    assert out["skipped"].get("extractor_mismatch") == 1
+
+
+def test_learn_retry_requeues_a_dead_unit(home, capsys):
+    bus = LocalBus(home)
+    ev = publish(bus, "x_1")
+    clock = Clock()
+    bad = make(home, bus, gate=model("gate", gate_answer), writer=model("writer", lambda t, p: "not json"),
+               clock=clock)
+    bad.run(since=0, timeout=0.3)
+    rounds(bad, clock, 3)
+    assert states(bad)["dead"] == 1
+
+    assert main(["--home", str(home), "learn", "retry", unit(ev["x_1"])]) == 0
+    capsys.readouterr()
+
+    assert main(["--home", str(home), "learn", "status", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["states"]["dead"] == 0
+    assert out["states"]["pending"] + out["states"]["waiting"] == 1

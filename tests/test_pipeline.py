@@ -72,7 +72,9 @@ def test_gate_error_policy_and_empty_turns():
     def boom(system, prompt):
         raise EngineError("down")
 
-    v = Gate(FunctionEngine(boom))(turn())
+    with pytest.raises(EngineError):  # default: a failed gate call is retried, not dropped
+        Gate(FunctionEngine(boom))(turn())
+    v = Gate(FunctionEngine(boom), on_error="drop")(turn())
     assert not v.keep and v.error == "down"
     assert Gate(FunctionEngine(boom), on_error="keep")(turn()).keep
 

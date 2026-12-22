@@ -360,16 +360,14 @@ def test_replayed_capture_log_reaches_memory_once(tmp_path, home, models):
     assert_in_ltm(home, mem, turns[0], SESSION)
 
     # Replaying the same log again puts duplicate turns on the bus. The pipeline resumes from
-    # its cursor and handles only those. The writer words the memory differently this time and
-    # tries to supersede the very memory it would write; the id derived from the turn still
-    # makes it a no-op, so the original memory stands alone.
+    # its cursor and handles only those. Their memory is already in the store, so the writer
+    # is not asked again and no second memory is written.
     assert Extractor(bus, project=PROJECT).replay(log) == 2
     assert make_pipeline(home, models).run(timeout=0.5) == 2
+    assert len(models.llm("writer")) == 1
     assert len(memory_lines(home)) == 1
     written = events(bus, "pipeline", "memory.written")
-    assert [w.data["memories"][0]["id"] for w in written] == [mem["id"], mem["id"]]
-    assert [w.data["memories"][0]["created"] for w in written] == [True, False]
-    assert written[1].data["memories"][0]["summary"] == MEMORY_REWORDED
+    assert [w.data["memories"][0]["id"] for w in written] == [mem["id"]]
     assert [m["summary"] for m in memory_lines(home)] == [MEMORY]
     assert not events(bus, "pipeline", "stage.failed")
 

@@ -255,4 +255,15 @@ blast learn replay ~/.agent_transcripts/session_*.jsonl             # logs from 
 
 Memories are written with `author="curator"`, the turn's project scope and session, and
 an id derived from the turn, so a turn handled twice writes nothing twice. The
-pipeline's position is saved in `bus/cursors/pipeline.json`.
+pipeline's position is saved in `bus/cursors/pipeline.json`, and each turn's progress in
+`pipelines-state/ltm/<consumer>/`.
+
+A failed turn is retried with backoff; after 3 counted attempts it is `dead` (outages alone
+do not count). `blast learn status` shows states, skip reasons, dead turns with their last
+error, and engines that are being held back.
+
+```bash
+blast learn status                  # add --json for scripts
+blast learn retry ev1234            # a dead unit, as status lists it
+blast learn retry --all-dead        # --consumer NAME for another consumer
+```
