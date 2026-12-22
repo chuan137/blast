@@ -1,5 +1,8 @@
 """The pipeline: follow ``turn.extracted`` on the bus, gate each turn, write the kept ones.
 
+With an input of the ltm skill switched on, it first scans the session transcripts (extract/scan.py)
+and reads only those turns. A turn that carries a credential never reaches a model.
+
     extract channel                     pipeline channel
     ───────────────                     ────────────────
     turn.extracted ──► Gate (light) ──► gate.decided    {turn_id, ref, keep, reason, engine, seconds}
@@ -39,10 +42,13 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from ..bus import Bus, Cursor, Event
 from ..core.memory import Memory
+from ..core.projects import default_home, list_projects
+from ..extract.scan import AGENT, COLLECTOR, LEAD, load_counts, scan_once
+from ..extract.textstream import has_credential
 from .engines import EngineError
 from .form import PipelineForm
 from .ledger import Ledger, Unit
-from .skill import Skill, load_skill
+from .skill import INPUTS, Skill, SkillError, load_skill
 from .stages import Gate, Verdict, Writer
 
 log = logging.getLogger("blast.pipeline")
@@ -56,14 +62,24 @@ SOURCE_CHANNEL = "extract"
 OUT_CHANNEL = "pipeline"
 TURN_TYPE = "turn.extracted"
 DEFAULT_EXTRACTORS = ("textstream",)
+SCAN_SECS = 30.0  # between transcript scans, and re-reads of the switches
+
+
+def _carries_credential(value: Any) -> bool:
+    if isinstance(value, str):
+        return has_credential(value)
+    if isinstance(value, dict):
+        return any(map(_carries_credential, [*value, *value.values()]))
+    return isinstance(value, list) and any(map(_carries_credential, value))
 
 
 class StageError(Exception):
     """A stage of a unit failed. ``kind``: "engine" (no answer), "output" (a bad one) or "sink"."""
 
-    def __init__(self, stage: str, engine: Optional[str], kind: str, error: BaseException):
+    def __init__(self, stage: str, engine: Optional[str], kind: str, error: BaseException,
+                 cost: Optional[float] = None):
         super().__init__(str(error))
-        self.stage, self.engine, self.kind, self.error = stage, engine, kind, error
+        self.stage, self.engine, self.kind, self.error, self.cost = stage, engine, kind, error, cost
 
 
 class _Blocked(Exception):
@@ -73,11 +89,9 @@ class _Blocked(Exception):
 class _Attempt:
     """One pass over a turn's stages, kept in memory only (``process``)."""
 
-    before: Optional[float] = None  # only memories older than this may be superseded
-
     def __init__(self, gate_system: str, writer_system: str, form: PipelineForm):
         self.gate_system, self.writer_system, self.form = gate_system, writer_system, form
-        self.result: Dict[str, Any] = {"gate": None, "context": {}, "outputs": None, "warnings": []}
+        self.result: Dict[str, Any] = {"gate": None, "context": {}, "outputs": None, "warnings": [], "costs": []}
 
     def guard(self, engine: str) -> None:
         pass
@@ -95,7 +109,7 @@ class _Tracked(_Attempt):
     def __init__(self, ledger: Ledger, unit: Unit, digest: str, gate_system: str, writer_system: str,
                  form: PipelineForm):
         super().__init__(gate_system, writer_system, form)
-        self.ledger, self.unit, self.before = ledger, unit, unit.sealed_at
+        self.ledger, self.unit = ledger, unit
         self.result.update(skill_digest=digest)
         self.result.update(ledger.load(unit.id, "result") or {})
         # A crash between saving a step and recording it: record it now, so it is scheduled right.
@@ -126,7 +140,9 @@ class Pipeline:
                  out: str = OUT_CHANNEL, consumer: str = "pipeline", related_k: int = 5,
                  extractors: Tuple[str, ...] = DEFAULT_EXTRACTORS, dry_run: bool = False,
                  clock: Callable[[], float] = time.time, max_attempts: Optional[int] = None,
-                 backoff: Optional[Tuple[float, float]] = None):
+                 backoff: Optional[Tuple[float, float]] = None, include: Tuple[str, ...] = ()):
+        if include and not dry_run:
+            raise ValueError("include is for dry runs only")
         self.bus = bus
         self.gate = gate
         self.writer = writer
@@ -138,6 +154,10 @@ class Pipeline:
         # Events without an `extractor` field come from the old extractor ("turns").
         self.extractors = tuple(extractors)
         self.dry_run = dry_run
+        # Inputs a dry run reads whatever the switches say: every registered project, no start time, no scan.
+        self.include = tuple(include)
+        self.consumer = consumer
+        self._switches: Optional[Dict[str, Set[str]]] = None  # input -> the projects open to it, when on
         self.clock = clock
         self.max_attempts = max_attempts  # None, like backoff: the skill's, read at the first run
         self.backoff = backoff
@@ -172,16 +192,27 @@ class Pipeline:
         except Exception as e:  # noqa: BLE001
             log.warning("pipeline: cannot publish %s: %s", type_, e)
 
-    def _failed(self, base: Dict[str, Any], stage: str, err: BaseException) -> Dict[str, Any]:
+    def _failed(self, base: Dict[str, Any], stage: str, err: BaseException,
+                cost: Optional[float] = None) -> Dict[str, Any]:
         self.stats["failed"] += 1
         log.warning("pipeline %s: %s failed: %s", base.get("turn_id"), stage, err)
-        self._emit("stage.failed", {**base, "stage": stage, "error": str(err)[:1000]})
+        self._emit("stage.failed", {**base, "stage": stage, "error": str(err)[:1000],
+                                    **({} if cost is None else {"cost_usd": cost})})
         return {**base, "outcome": "failed", "stage": stage, "error": str(err)}
 
     @staticmethod
     def _base(turn: Dict[str, Any], ref: int) -> Dict[str, Any]:
         return {"turn_id": turn.get("turn_id"), "ref": ref, "session_id": turn.get("session_id"),
                 "project": turn.get("project")}
+
+    def _refusal(self, turn: Dict[str, Any]) -> Optional[str]:
+        """Why no model may be asked about this turn now; None if one may."""
+        if _carries_credential(turn):
+            return "credential"
+        if turn.get("collector") == COLLECTOR and self.home is not None:  # never written unscoped
+            if turn.get("project") not in {p.id for p in list_projects(default_home(str(self.home)))}:
+                return "project_not_allowed"
+        return None
 
     def process(self, event: Event) -> Dict[str, Any]:
         """Run both stages once on one ``turn.extracted`` event; what happened, as a dict.
@@ -190,12 +221,41 @@ class Pipeline:
         base = self._base(turn, event.id)
         if not turn.get("turn_id"):
             return {**base, "outcome": "skipped", "reason": "event has no turn_id"}
+        reason = self._refusal(turn)
+        if reason:
+            return {**base, "outcome": "skipped", "reason": reason}
         self.stats["turns"] += 1
         skill = self._skill()
         try:
             return self._stages(turn, base, _Attempt(*self._systems(skill), skill.form))
         except StageError as e:
-            return self._failed(base, e.stage, e.error)
+            return self._failed(base, e.stage, e.error, e.cost)
+
+    def _ask(self, attempt: _Attempt, stage: str, engine: Any, call: Callable[[], Any]) -> Any:
+        """``call`` one stage's model. What the call cost, if the engine says, is saved, failed or not."""
+        priced = hasattr(engine, "last_cost")
+        if priced:
+            engine.last_cost = None  # not the previous call's
+        error: Optional[Tuple[str, Exception]] = None
+        try:
+            out = call()
+        except EngineError as e:
+            error = ("engine", e)
+        except Exception as e:  # noqa: BLE001 - an unreadable answer, or anything unexpected
+            error = ("output", e)
+        cost = engine.last_cost if priced else None
+        if cost is not None:
+            attempt.result.setdefault("costs", []).append({"stage": stage, "engine": engine.name, "cost_usd": cost})
+            attempt.save()
+        if error:
+            raise StageError(stage, engine.name, error[0], error[1], cost) from error[1]
+        return out
+
+    @staticmethod
+    def _cost(result: Dict[str, Any], stage: str) -> Dict[str, float]:
+        """``cost_usd`` of the stage's latest priced call, as event data."""
+        found = [c["cost_usd"] for c in result.get("costs") or () if c["stage"] == stage]
+        return {"cost_usd": found[-1]} if found else {}
 
     def _checkpoint(self, name: str) -> None:
         """A point a crash may happen at; tests override it."""
@@ -210,17 +270,13 @@ class Pipeline:
             log.debug("pipeline %s: user: %s", tid, _snip(turn.get("user")))
             engine = self.gate.engine.name
             attempt.guard(engine)
-            try:
-                verdict = self.gate(turn, system=attempt.gate_system)
-            except EngineError as e:
-                raise StageError("gate", engine, "engine", e) from e
-            except Exception as e:  # noqa: BLE001 - an unreadable answer, or anything unexpected
-                raise StageError("gate", engine, "output", e) from e
+            verdict = self._ask(attempt, "gate", self.gate.engine,
+                                lambda: self.gate(turn, system=attempt.gate_system))
             self._checkpoint("gate_returned")
             log.debug("pipeline %s: gate %s %s (%s, %.1fs)%s", tid, verdict.engine,
                       "keep" if verdict.keep else "drop", _snip(verdict.reason), verdict.seconds,
                       f" error={verdict.error}" if verdict.error else "")
-            self._emit("gate.decided", {**base, **verdict.to_dict()})
+            self._emit("gate.decided", {**base, **verdict.to_dict(), **self._cost(result, "gate")})
             result["gate"] = asdict(verdict)
             attempt.save()
             self._checkpoint("gate_saved")
@@ -243,17 +299,16 @@ class Pipeline:
                 self._checkpoint("context_saved")
                 attempt.ok("related", "related")
             related = result["context"]["related"]
+            visible = getattr(self.sink, "visible", None)
+            if visible is not None:  # a lookup saved before the project boundary may name others' memories
+                allowed = set(visible(turn, [m["id"] for m in related]))
+                related = [m for m in related if m["id"] in allowed]
             log.debug("pipeline %s: %d related memories", tid, len(related))
             engine = self.writer.engine.name
             attempt.guard(engine)
             warnings: List[str] = []
-            try:
-                memories, secs = self.writer(turn, related, verdict, system=attempt.writer_system,
-                                             form=attempt.form, warnings=warnings)
-            except EngineError as e:
-                raise StageError("writer", engine, "engine", e) from e
-            except Exception as e:  # noqa: BLE001
-                raise StageError("writer", engine, "output", e) from e
+            memories, secs = self._ask(attempt, "writer", self.writer.engine, lambda: self.writer(
+                turn, related, verdict, system=attempt.writer_system, form=attempt.form, warnings=warnings))
             self._checkpoint("writer_returned")
             log.debug("pipeline %s: writer %s proposed %d memories in %.1fs%s", tid, engine, len(memories), secs,
                       "".join(f"\n    [{m.category}] {_snip(m.summary, 200)}" for m in memories))
@@ -269,17 +324,18 @@ class Pipeline:
         memories = [Memory(m["summary"], m["category"], list(m.get("tags") or []), list(m.get("supersedes") or []))
                     for m in out["memories"]]
         if not memories:
-            self._emit("write.empty", {**base, "engine": out["engine"], "seconds": out["seconds"]})
+            self._emit("write.empty", {**base, "engine": out["engine"], "seconds": out["seconds"],
+                                       **self._cost(result, "writer")})
             self._checkpoint("sink_written")
             return {**base, "outcome": "empty"}
         try:
-            older = getattr(self.sink, "written_before", None)
-            if older is not None and attempt.before is not None:
+            check = getattr(self.sink, "supersedable", None)
+            if check is not None:
                 for m in memories:
                     if m.supersedes:
-                        kept = older(turn, m.supersedes, attempt.before)
+                        kept = check(turn, m.supersedes)
                         for gone in sorted(set(m.supersedes) - set(kept)):
-                            note = f"not superseding {gone}: not older than this unit"
+                            note = f"not superseding {gone}: not an older memory of this project"
                             if note not in result["warnings"]:
                                 log.warning("pipeline %s: %s", tid, note)
                                 result["warnings"].append(note)
@@ -291,29 +347,106 @@ class Pipeline:
         self.stats["written"] += sum(1 for w in written if w.get("created"))
         log.debug("pipeline %s: wrote %s to %s", tid, written, self.sink.name)
         self._emit("memory.written", {**base, "memories": written, "sink": self.sink.name,
-                                      "engine": out["engine"], "seconds": out["seconds"]})
+                                      "engine": out["engine"], "seconds": out["seconds"],
+                                      **self._cost(result, "writer")})
         self._checkpoint("sink_written")
         return {**base, "outcome": "written", "memories": written}
 
     def wants(self, data: Dict[str, Any]) -> bool:
-        """Whether the gate reads this turn. Claude Code is the only agent with text-stream turns, so with
-        ``textstream`` selected another agent's turns (Codex) still come from the old extractor. A turn the
-        runner collected natively is always read: its run had no proxy, so no other copy exists."""
+        """Whether the gate reads this turn while every input is off. Claude Code is the only agent with
+        text-stream turns, so with ``textstream`` selected another agent's turns (Codex) still come from the
+        old extractor. A turn the runner collected natively is always read: its run had no proxy, so no
+        other copy exists."""
         ext = data.get("extractor", "turns")
         if ext == "native" and data.get("collector") == "runner":  # the run's only copy: no proxy captured it
             return True
         return ext in self.extractors or (ext == "turns" and "textstream" in self.extractors
                                           and data.get("agent") not in (None, "claude"))
 
+    # -- inputs --------------------------------------------------------------------------------
+
+    def _reads(self, data: Dict[str, Any]) -> bool:
+        """Whether this turn's source is read: with an input on, only the transcript scanner's turns."""
+        return data.get("collector") == COLLECTOR if self._open_inputs() else self.wants(data)
+
+    def _read_switches(self) -> Dict[str, Set[str]]:
+        """input -> the registered projects open to it, for the inputs that are on (or included)."""
+        if self.home is None:
+            return {}
+        configured = self._skill().config.get("inputs") or {}
+        registered = {p.id for p in list_projects(default_home(str(self.home)))}
+        out: Dict[str, Set[str]] = {}
+        for kind in INPUTS:
+            switch = configured.get(kind) or {}
+            if not (kind in self.include or (not self.include and switch.get("enabled"))):
+                continue
+            listed = switch.get("projects")
+            out[kind] = set(registered) if listed is None else registered & set(listed)
+        return out
+
+    def _open_inputs(self) -> Dict[str, Set[str]]:
+        if self._switches is None:
+            try:
+                self._switches = self._read_switches()
+            except SkillError:  # status and retry still work with a broken skill
+                return {}
+        return self._switches
+
+    def _refresh_inputs(self, stop: threading.Event) -> None:
+        """Read the switches, record in the ledger what opened or closed, then scan the transcripts."""
+        switches = self._read_switches()
+        self._switches = switches
+        if self.include:  # no start times, and no scan
+            return
+        now_open = {(kind, project) for kind, projects in switches.items() for project in projects}
+        with self.ledger.lock(stop) as locked:
+            if not locked:
+                return
+            for key in sorted(now_open ^ set(self.ledger.opened)):
+                self.ledger.append("INPUT", input=key[0], project=key[1], on=key in now_open, ref=self._head())
+        # A dry run, or another consumer, must not move the scanner on past turns the real one needs.
+        if not switches or self.dry_run or self.consumer != "pipeline":
+            return
+        try:
+            scan_once(default_home(str(self.home)), self.bus, switches,
+                      {key: at for key, (at, _) in self.ledger.opened.items()}, clock=self.clock)
+        except Exception as e:  # noqa: BLE001 - registered units go on; no text in the log
+            log.warning("pipeline: transcript scan failed (%s)", type(e).__name__)
+
+    def _input_skip(self, turn: Dict[str, Any], ref: int) -> Optional[str]:
+        """Why a transcript turn is not read while an input is on; None if it is."""
+        kind = AGENT if turn.get("task") else LEAD
+        projects = self._open_inputs().get(kind)
+        if projects is None:
+            return "input_off"
+        if turn.get("project") not in projects:  # also any unregistered one: never written unscoped
+            return "project_not_allowed"
+        if self.include:
+            return None
+        opened = self.ledger.opened.get((kind, turn["project"]))
+        ended = turn.get("ended")
+        if opened is None or (ended <= opened[0] if ended is not None else ref <= opened[1]):
+            return "before_enabled"
+        return None
+
     # -- registering ---------------------------------------------------------------------------
 
-    def _skip_reason(self, unit_id: str, turn: Dict[str, Any]) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+    def _skip_reason(self, unit_id: str, turn: Dict[str, Any],
+                     ref: int) -> Tuple[Optional[str], List[Dict[str, Any]]]:
         """Why this event is not run (None: it is), with the memories found for ``already_written``."""
         tid = turn.get("turn_id")
         if not tid:
             return "no_turn_id", []
-        if not self.wants(turn):
+        if turn.get("collector") == COLLECTOR and not self._open_inputs():
+            return "input_off", []
+        if not self._reads(turn):
             return "extractor_mismatch", []
+        if _carries_credential(turn):
+            return "credential", []
+        if self._open_inputs():
+            reason = self._input_skip(turn, ref)
+            if reason:
+                return reason, []
         if any(u.turn_id == tid and u.id != unit_id and u.state != "skipped" for u in self.ledger.units.values()):
             return "duplicate_turn", []
         existing = getattr(self.sink, "existing", None)
@@ -330,14 +463,15 @@ class Pipeline:
         turn = ev.data or {}
         uid = f"ev{ev.id}"
         unit = self.ledger.units.get(uid)
-        counted = uid if self.wants(turn) else None
+        counted = uid if self._reads(turn) else None
         if unit is not None:
             if not rerun:
                 return None
             if unit.state is None or (unit.memory_ids and not self.dry_run):
                 return counted
-        reason, found = self._skip_reason(uid, turn)
-        key = {"unit": uid, "ref": ev.id, "turn_id": turn.get("turn_id")}
+        reason, found = self._skip_reason(uid, turn, ev.id)
+        key = {"unit": uid, "ref": ev.id, "turn_id": turn.get("turn_id"),
+               "project": str(turn.get("project") or "")}
         if reason is None:
             self.ledger.discard_result(uid)
             self.ledger.save(uid, "input", {"source": turn})
@@ -345,6 +479,8 @@ class Pipeline:
             self.ledger.append("SEAL", **key)
             self._checkpoint("sealed")
         elif unit is None or unit.state != "skipped" or unit.reason != reason:
+            if reason == "credential":
+                self.ledger.discard(uid)
             if found:
                 self._emit("memory.written", {**self._base(turn, ev.id), "memories": found,
                                               "sink": self.sink.name, "engine": self.writer.engine.name,
@@ -391,12 +527,19 @@ class Pipeline:
     def _finish(self, unit: Unit, state: str, reason: Optional[str] = None,
                 memory_ids: Optional[List[str]] = None) -> None:
         self.ledger.append("STATE", unit=unit.id, ref=unit.ref, turn_id=unit.turn_id, state=state,
-                           reason=reason, memory_ids=memory_ids or [])
+                           reason=reason, memory_ids=memory_ids or [], project=unit.project)
         self._checkpoint("state_saved")
 
     def _execute(self, unit: Unit) -> bool:
         """One attempt at a unit (the caller holds the lock). False if a circuit stopped it."""
         ledger, key = self.ledger, {"unit": unit.id, "ref": unit.ref}
+        saved = ledger.load(unit.id, "input")
+        reason = self._refusal(saved["source"]) if saved is not None else None
+        if reason is not None:  # sealed before the check existed, or its project is gone
+            ledger.discard(unit.id)
+            unit.project = str(saved["source"].get("project") or "")
+            self._finish(unit, "skipped", reason)
+            return True
         skill = self._skill()  # before TRY: a broken skill counts against no unit
         gate_system, writer_system = self._systems(skill)
         explicit = (self.gate.system, self.writer.system)
@@ -432,7 +575,7 @@ class Pipeline:
         return True
 
     def _retry_later(self, unit: Unit, base: Dict[str, Any], err: StageError) -> None:
-        self._failed(base, err.stage, err.error)
+        self._failed(base, err.stage, err.error, err.cost)
         self.ledger.append("FAIL", unit=unit.id, ref=unit.ref, stage=err.stage, engine=err.engine, kind=err.kind,
                            error=str(err)[:1000], next_at=self.clock() + self.ledger.delay(unit.fails + 1))
         if unit.attempts >= self.max_attempts:
@@ -487,6 +630,7 @@ class Pipeline:
         handled: Set[str] = set()
         registered, closed = 0, False
         quiet_since = time.monotonic()
+        refreshed: Optional[float] = None
 
         def allowed(u: Unit) -> bool:
             return (until is None or u.ref <= until) and (limit is None or u.id in handled or len(handled) < limit)
@@ -498,6 +642,9 @@ class Pipeline:
                         break
                     pos = self._open(since)
                 rerun_to = self._head() if since is not None else 0
+            if refreshed is None or time.monotonic() - refreshed >= SCAN_SECS:
+                refreshed = time.monotonic()
+                self._refresh_inputs(stop)  # before reading: a bounded run takes in what its own scan published
             if not closed:
                 try:
                     events, nxt = self.bus.read(self.source, pos, [TURN_TYPE])
@@ -552,8 +699,28 @@ class Pipeline:
         return len(handled)
 
     def summary(self) -> Dict[str, Any]:
-        """Units by state, skips by reason, open circuits and dead units, from the ledger."""
-        return self.ledger.summary()
+        """Units by state, skips by reason, open circuits and dead units, from the ledger; per project,
+        the turns collected and skipped, with what the scanner could not collect (``unreadable``)."""
+        out = self.ledger.summary()
+        projects: Dict[str, Dict[str, Any]] = {}
+
+        def row(project: str) -> Dict[str, Any]:
+            return projects.setdefault(project, {"collected": 0, "skipped": {}, "unreadable": {}})
+
+        for u in self.ledger.units.values():
+            if u.project is None:
+                continue
+            if u.state == "skipped":
+                skipped = row(u.project)["skipped"]
+                skipped[u.reason] = skipped.get(u.reason, 0) + 1
+            else:
+                row(u.project)["collected"] += 1
+        if self.home is not None:
+            for project, counts in load_counts(default_home(str(self.home))).items():
+                if counts["skipped"]:
+                    row(project)["unreadable"] = counts["skipped"]
+        out["projects"] = projects
+        return out
 
     def requeue(self, unit_id: str) -> None:
         """Run a unit (e.g. a dead one) again. KeyError for an unknown id."""
@@ -567,7 +734,7 @@ class Pipeline:
         """Where the cursor stands on the source channel: gated turns done and still pending."""
         cur = self.cursor.load() if self.cursor else None
         events, head = self.bus.read(self.source, 0, [TURN_TYPE])
-        wanted = [ev for ev in events if self.wants(ev.data or {})]
+        wanted = [ev for ev in events if self._reads(ev.data or {})]
         done = sum(1 for ev in wanted if cur is not None and ev.id <= cur)
         pending = [ev for ev in wanted if cur is None or ev.id > cur]
         return {"cursor": cur, "head": head, "total": len(wanted), "done": done, "pending": len(pending),

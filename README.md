@@ -266,6 +266,20 @@ A failed turn is retried with backoff; after 3 counted attempts it is `dead` (ou
 do not count). `blast learn status` shows states, skip reasons, dead turns with their last
 error, and engines that are being held back.
 
+The pipeline can also read Claude Code's session transcripts, of board runs (`agent`) and of your own
+conversations (`lead`), each project's into its own memory. Both are **off** by default.
+
+1. Check a dry run first, and have a person approve the result:
+   `blast learn run --include agent,lead --once --from-start --dry-run /tmp/memories.jsonl`
+   (reads the transcript turns already on the bus; `--include` works only with `--dry-run`).
+2. In your copy of the skill, set `inputs.agent.enabled` or `inputs.lead.enabled` in `pipeline.yaml`;
+   `projects: null` means every registered project.
+
+Only turns that end after an input is switched on are read. `blast learn status` shows, per project, what
+was collected and why turns were skipped (`input_off`, `project_not_allowed`, `before_enabled`,
+`credential`). A turn that carries a credential is never sent to a model, but the check knows only common
+formats and cannot find every secret. Details: `docs/design/extract-pipeline.md`.
+
 ```bash
 blast learn status                  # add --json for scripts
 blast learn retry ev1234            # a dead unit, as status lists it

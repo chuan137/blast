@@ -28,3 +28,9 @@ form:
       - {name: tags, type: [text]}
       - {name: supersedes, type: [ref], one_of: related.id, on_invalid: drop}
 sink: {kind: memory}
+# Session transcripts of board runs (agent) and of your own conversations (lead). All off: nothing changes.
+# projects: the project ids to collect; null means every registered project. Check a
+# `blast learn run --include agent,lead --dry-run FILE` result before turning one on.
+inputs:
+  agent: {enabled: false, projects: null}
+  lead: {enabled: false, projects: null}

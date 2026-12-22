@@ -194,6 +194,11 @@ def _redact(t: str) -> str:
     return SECRET.sub("[REDACTED]", URL_CREDS.sub("[REDACTED]@", PEM.sub("[REDACTED]", t)))
 
 
+def has_credential(t: str) -> bool:
+    """Whether ``t`` matches a redaction rule, or was already redacted. Known formats only."""
+    return "[REDACTED]" in t or _redact(t) != t
+
+
 def _report(t: str) -> str:
     """A subagent's report as transcript text: redacted, then clipped."""
     t = _redact(t.strip())

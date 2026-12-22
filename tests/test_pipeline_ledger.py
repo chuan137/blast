@@ -225,7 +225,7 @@ def test_crash_after_memory_written_replays_the_missing_supersede(home):
     eng = bound_engine(home, FakeEmbedder())
     old = eng.push_event("redis runs on port 6379 in this repo", repo=eng.project.repo, project_id=PROJECT)
     bus = LocalBus(home)
-    publish(bus, "x_1")
+    publish(bus, "x_1", ended=time.time() + 60)  # a turn without an end supersedes nothing
     clock = Clock()
 
     def supersedes_old(tid, prompt):

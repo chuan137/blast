@@ -15,7 +15,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import IO, Any, Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Callable, Dict, IO, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 
@@ -893,9 +893,10 @@ class MemoryMixin:
         gate_cos_threshold: float = DEFAULT_GATE_COS_THRESHOLD,
         gate_idf_cov_threshold: float = DEFAULT_GATE_IDF_COV_THRESHOLD,
         hybrid_idf_weight: float = DEFAULT_HYBRID_IDF_WEIGHT,
+        where: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Multi-clause, code-aware IDF hybrid retrieval:
+        Multi-clause, code-aware IDF hybrid retrieval (``where`` drops records before the top k are taken):
         1. Metadata and lifecycle status filtering.
         2. Clause decomposition on [.;\n]+ with batch embedding and cosine max-pooling.
         3. Code-aware dual tokenization (intact symbols + sub-tokens) and BM25 IDF coverage.
@@ -933,6 +934,8 @@ class MemoryMixin:
             if filter_task_id and record.get("task_id") != filter_task_id:
                 continue
             if filter_category and record.get("category") != filter_category:
+                continue
+            if where is not None and not where(record):
                 continue
 
             rid = record["id"]

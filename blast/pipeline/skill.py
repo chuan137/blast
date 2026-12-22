@@ -19,7 +19,8 @@ from .form import PipelineForm
 
 BUILTIN_DIR = Path(__file__).resolve().parent.parent / "pipelines"
 FILES = ("pipeline.yaml", "gate.md", "SKILL.md")
-_KEYS = ("name", "source", "ordered", "engine", "retry", "hooks", "form", "sink")
+_KEYS = ("name", "source", "ordered", "engine", "retry", "hooks", "form", "sink", "inputs")
+INPUTS = ("agent", "lead")
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smh])$")
 
 
@@ -107,6 +108,13 @@ def _parse(config: Any, name: str) -> Tuple[PipelineForm, int, Tuple[float, floa
     backoff = retry.get("backoff", ["30s", "30m"])
     if not isinstance(backoff, list) or len(backoff) != 2:
         raise SkillError("retry.backoff is [first wait, longest wait]")
+    for kind, switch in _mapping(cfg.get("inputs", {}), "inputs", INPUTS).items():
+        switch = _mapping(switch, f"inputs.{kind}", ("enabled", "projects"))
+        if type(switch.get("enabled", False)) is not bool:
+            raise SkillError(f"inputs.{kind}.enabled must be true or false")
+        projects = switch.get("projects")
+        if projects is not None and not (isinstance(projects, list) and all(isinstance(p, str) for p in projects)):
+            raise SkillError(f"inputs.{kind}.projects must be a list of project ids, or null for all")
     form = PipelineForm.from_dict(cfg["form"])
     _check_ltm_form(form)
     return form, attempts, (_seconds(backoff[0]), _seconds(backoff[1]))

@@ -130,10 +130,15 @@ def cmd_pipeline_run(args) -> None:
     from ..pipeline import SkillError, build_pipeline
     _logging(logging.DEBUG if args.verbose else logging.INFO)
     home = _home(args)
+    include = tuple(x.strip() for x in (args.include or "").split(",") if x.strip())
+    if set(include) - {"agent", "lead"}:
+        raise CliError("--include takes agent, lead or both (comma separated)", 2)
+    if args.include is not None and not (include and args.dry_run):
+        raise CliError("--include is for dry runs: name the inputs and pass --dry-run FILE", 2)
     try:
         pipe = build_pipeline(home, bus=_bus(args), gate=args.gate, writer=args.writer, dry_run=args.dry_run,
                               gate_on_error=args.gate_on_error, consumer=args.consumer,
-                              extractors=(args.gate_extractor,))
+                              extractors=(args.gate_extractor,), include=include)
     except SkillError as e:
         raise CliError(str(e)) from e
     since = 0 if args.from_start else args.since
@@ -178,6 +183,7 @@ def cmd_pipeline_status(args) -> None:
     b["states"] = summary["states"]
     b["skipped"] = summary["skipped"]
     b["waiting"] = summary["states"]["waiting"]
+    b["projects"] = summary["projects"]
     b["dead"] = [{"unit": i, "turn_id": units[i].turn_id, "error": units[i].error} for i in summary["dead"]]
     # per stage, the engine used last: a replaced one is not listed
     b["open_circuits"] = sorted({pipe.ledger.stage_engine[s] for s, is_open in summary["circuit"].items() if is_open})
@@ -191,6 +197,11 @@ def cmd_pipeline_status(args) -> None:
     if b["cursor"] is None and b["total"] and not b["ledger"]:  # with a ledger they are registered
         print("  no cursor yet: `blast learn run` without --from-start starts at the channel head and "
               "skips these; use --from-start (or --since ID) for the first batch")
+    reasons = lambda counts: ", ".join(f"{r} {n}" for r, n in sorted(counts.items()))  # noqa: E731
+    for project, row in sorted(b["projects"].items()):
+        print(f"  project {project or '(none)'}: collected {row['collected']}"
+              + (f"; skipped: {reasons(row['skipped'])}" if row["skipped"] else "")
+              + (f"; not readable: {reasons(row['unreadable'])}" if row["unreadable"] else ""))
     if not b["ledger"]:
         print("  no ledger yet: `blast learn run` creates it")
         return
@@ -351,6 +362,9 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp.add_argument("--dry-run", metavar="FILE",
                     help="append memories to FILE instead of long-term memory; keeps its own ledger and cursor "
                          "(<consumer>.dry-run), so real progress is not affected")
+    sp.add_argument("--include", metavar="agent,lead",
+                    help="with --dry-run only: read these transcript inputs even if pipeline.yaml has them off; "
+                         "no scan and no start time, projects and credentials still checked")
     sp.add_argument("--gate-extractor", choices=["turns", "textstream"], default=DEFAULT_EXTRACTORS[0],
                     help="which extractor's turns the gate reads for Claude Code (default textstream: reply text with "
                          "[CALL FAILED] context; turns is the old step-log transcript, still published for scoring). "

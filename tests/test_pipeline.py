@@ -232,7 +232,7 @@ def test_writer_sees_related_memories_and_supersedes_them(home):
 
     sink = MemorySink(home, embedder=FakeEmbedder())
     pipe = Pipeline(LocalBus(home), Gate(answer('{"keep": true}')), Writer(FunctionEngine(write)), sink, home=home)
-    res = pipe.process(LocalBus(home).publish("extract", "turn.extracted", turn("x_9")))
+    res = pipe.process(LocalBus(home).publish("extract", "turn.extracted", turn("x_9", ended=time.time() + 60)))
     assert res["outcome"] == "written" and res["memories"][0]["supersedes"] == [old]
     active = {m["id"] for m in bound_engine(home, FakeEmbedder()).query_events("redis port", top_k=10, gate=False)}
     assert old not in active and res["memories"][0]["id"] in active
@@ -358,3 +358,27 @@ def test_pipeline_thread_stops(home):
                                 JsonlSink(home / "d.jsonl"), home=home)).start()
     t.stop()
     assert not t.thread.is_alive()
+
+
+def test_a_calls_cost_is_saved_and_reported_also_when_the_call_fails(home):
+    class Priced(FunctionEngine):
+        last_cost = 0.0
+
+        def __init__(self, reply, cost):
+            super().__init__(reply, name="priced")
+            self.cost = cost
+
+        def complete(self, system, prompt, **kw):
+            self.last_cost = self.cost
+            return super().complete(system, prompt, **kw)
+
+    bus = LocalBus(home)
+    pipe = Pipeline(bus, Gate(Priced(answer('{"keep": true}').fn, 0.01)),
+                    Writer(Priced(answer("not json").fn, 0.02)), MemorySink(home, embedder=FakeEmbedder()), home=home)
+    ev = bus.publish("extract", "turn.extracted", turn("x_7"))
+    pipe.run(since=0, timeout=0.3)
+
+    costs = pipe.ledger.load(f"ev{ev.id}", "result")["costs"]
+    assert [(c["stage"], c["cost_usd"]) for c in costs] == [("gate", 0.01), ("writer", 0.02)]
+    sent = {e.type: e.data.get("cost_usd") for e in bus.read("pipeline", 0)[0]}
+    assert sent == {"gate.decided": 0.01, "stage.failed": 0.02}

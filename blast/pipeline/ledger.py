@@ -7,7 +7,7 @@
         lock                      flock held while one unit runs
 
 A unit is one ``turn.extracted`` event (``ev<event id>``). Records: INIT, SEAL, TRY, OK, FAIL, RESET,
-STATE. A state other than None is terminal: ``done``, ``dropped``, ``skipped``, ``dead``.
+STATE, and INPUT (an input opened or closed for a project; ``ref`` is where the channel ended then). A state other than None is terminal: ``done``, ``dropped``, ``skipped``, ``dead``.
 With no directory the ledger lives in memory (a pipeline without a home).
 """
 from __future__ import annotations
@@ -52,6 +52,7 @@ class Unit:
     digest: Optional[str] = None
     stages: Set[str] = field(default_factory=set)
     keep: bool = True
+    project: Optional[str] = None        # "": the turn names none; None: registered before it was recorded
 
     def reset(self) -> None:
         self.state, self.reason, self.memory_ids = None, None, []
@@ -83,6 +84,8 @@ class Ledger:
         self.base: Optional[int] = None
         self.last_ref = 0
         self.stage_engine: Dict[str, str] = {}
+        # (input, project) -> (when it opened, where the source channel ended then); only the open ones
+        self.opened: Dict[Tuple[str, str], Tuple[float, int]] = {}
         self._streak: Dict[str, List[Tuple[str, float, int]]] = {}  # engine -> (unit, ts, record) errors since it answered
         self._answered: Dict[str, Dict[str, int]] = {}         # engine -> unit -> record number of a success
         self._n = 0
@@ -137,11 +140,20 @@ class Ledger:
         if op == "INIT":
             self.base = rec["base"]
             return
+        if op == "INPUT":
+            key = (rec["input"], rec["project"])
+            if rec["on"]:
+                self.opened[key] = (rec["ts"], rec["ref"])
+            else:
+                self.opened.pop(key, None)
+            return
         uid = rec["unit"]
         u = self.units.get(uid)
         if u is None:
             u = self.units[uid] = Unit(uid, rec["ref"], rec.get("turn_id"))
             self.last_ref = max(self.last_ref, u.ref)
+        if rec.get("project") is not None:
+            u.project = rec["project"]
         stage, engine = rec.get("stage"), rec.get("engine")
         if stage and engine:
             self.stage_engine[stage] = engine
@@ -235,10 +247,18 @@ class Ledger:
             return None
 
     def discard_result(self, unit: str) -> None:
+        self._discard(unit, "result")
+
+    def discard(self, unit: str) -> None:
+        """Remove everything saved of a unit's turn: its input and its result."""
+        self._discard(unit, "input")
+        self._discard(unit, "result")
+
+    def _discard(self, unit: str, kind: str) -> None:
         if self.root is None:
-            self._files.pop(f"{unit}.result", None)
+            self._files.pop(f"{unit}.{kind}", None)
         else:
-            self._file(unit, "result").unlink(missing_ok=True)
+            self._file(unit, kind).unlink(missing_ok=True)
 
     def requeue(self, unit: str) -> None:
         """Run a unit again from the gate with its attempts reset (the caller holds the lock)."""

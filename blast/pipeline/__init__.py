@@ -28,11 +28,13 @@ from .stages import Gate, JsonlSink, Memory, MemorySink, Verdict, Writer, parse_
 def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Union[str, LLMEngine]] = None,
                    writer: Optional[Union[str, LLMEngine]] = None, embedder: Any = None,
                    dry_run: Optional[Union[str, Path]] = None, gate_on_error: str = "retry",
-                   consumer: str = "pipeline", extractors: tuple = DEFAULT_EXTRACTORS) -> Pipeline:
+                   consumer: str = "pipeline", extractors: tuple = DEFAULT_EXTRACTORS,
+                   include: tuple = ()) -> Pipeline:
     """A pipeline on a home's bus (or ``bus``) writing to its long-term memory, or to the
     ``dry_run`` file instead. Engines are given as specs or objects; the ones not given, and the retry
     settings, are the ltm skill's (SkillError if it cannot be loaded). A dry run keeps its own ledger
-    and cursor (``<consumer>.dry-run``), starting from the real cursor, which it never moves."""
+    and cursor (``<consumer>.dry-run``), starting from the real cursor, which it never moves.
+    ``include`` (dry runs only) names inputs to read whatever their switches say."""
     from ..bus import LocalBus
     home = Path(home).expanduser()
     skill = load_skill("ltm", home=home)
@@ -43,7 +45,7 @@ def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Un
     sink = JsonlSink(dry_run, home=home, embedder=embedder) if dry_run else MemorySink(home, embedder=embedder)
     return Pipeline(bus or LocalBus(home), Gate(g, on_error=gate_on_error), Writer(w), sink, home=home,
                     consumer=consumer, extractors=extractors, dry_run=bool(dry_run),
-                    max_attempts=skill.max_attempts, backoff=skill.backoff)
+                    max_attempts=skill.max_attempts, backoff=skill.backoff, include=include)
 
 
 __all__ = ["AnthropicEngine", "ClaudeCLIEngine", "DEFAULT_EXTRACTORS", "EngineError",

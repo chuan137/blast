@@ -60,6 +60,14 @@ def no_agent_run_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_transcripts(tmp_path_factory, monkeypatch):
+    """A pipeline with an input switched on scans Claude Code's transcripts: never the developer's own."""
+    from blast.extract import scan
+    empty = tmp_path_factory.mktemp("no-transcripts")
+    monkeypatch.setattr(scan, "transcript_root", lambda env: empty)
+
+
+@pytest.fixture(autouse=True)
 def fill_output_lang(request, monkeypatch):
     """The coding fleet makes every agent report repeat its ``lang`` input as ``output_lang``. Tests
     about other things do not spell it out: fill it as a compliant agent would. A test of that gate

@@ -138,6 +138,40 @@ flowchart LR
   loopback `ANTHROPIC_BASE_URL` dropped so the pipeline never captures itself), `anthropic:<model>`,
   `openai:<model>[@base_url]` (Ollama by default, for a local gate).
 
+## Transcript inputs
+
+**[DONE]** (off by default)
+
+The `inputs` key of `pipeline.yaml` opens two sources read from Claude Code's session transcripts
+([blast/extract/scan.py](../../blast/extract/scan.py)); rules in [pipeline-skills.md](pipeline-skills.md) §6.1.
+
+```yaml
+inputs:
+  agent: {enabled: false, projects: null}   # board runs; null: every registered project
+  lead: {enabled: false, projects: [blast]} # your own conversations
+```
+
+- **Before turning one on**, a person checks a dry-run result: kept rate, memory quality, cost and
+  that no credential got through. `blast learn run --include agent,lead --once --from-start
+  --dry-run out.jsonl` reads the transcript turns already on the bus, whatever the switches say
+  (`--include` needs `--dry-run`, else exit 2). It does not scan and has no start time; project and
+  credential checks apply.
+- To turn one on, copy `blast/pipelines/ltm/` to `$BLAST_HOME/pipelines/ltm/` and set `enabled: true`.
+  Switches are re-read every 30 s. Editing `pipeline.yaml` restarts units that have no writer output.
+- While one is on, the pipeline scans every 30 s (first thing under `--once`) and reads only transcript
+  turns. A scan error is logged; registered units go on. Only the `pipeline` consumer scans; a dry run
+  or another consumer does not.
+- **Start**: only turns that ended after the input was opened for the project, also under `--from-start`
+  and `--since`. A project added later counts from when it was added.
+- **Skip reasons**: `input_off`, `project_not_allowed` (also an unregistered project), `before_enabled`,
+  `credential`. `learn status` shows them per project, with `not readable` (what the scanner could not
+  collect) counted apart.
+- **Credential check**: the text-stream redaction rules, plus an existing `[REDACTED]`; it applies to
+  every source. It knows only those formats, so it cannot find every secret, and it may skip ordinary
+  text that looks like one.
+- A call's cost, when the engine reports one, is kept in the unit's `result.json` (`costs`) and on the
+  `pipeline` event (`cost_usd`), failed calls included.
+
 ## Failures, retries and state
 
 **[DONE]**
@@ -150,7 +184,7 @@ Each `turn.extracted` event is a unit (`ev<event id>`) in the consumer's ledger,
 unit at its first unsaved step, so a saved answer is not asked again. The cursor moves only over
 finished units and never back. A unit ends as `done`, `dropped`, `skipped` (with a reason) or
 `dead`. Skip reasons: `no_turn_id`, `extractor_mismatch`, `duplicate_turn`, `already_written`,
-`empty_turn`.
+`empty_turn`, `input_off`, `project_not_allowed`, `before_enabled`, `credential`.
 
 - Waiting events are all registered before any is run. A consumer with no ledger starts from its
   cursor; with no cursor either, from `--since`, else from the current end of the channel.
@@ -158,9 +192,10 @@ finished units and never back. A unit ends as `done`, `dropped`, `skipped` (with
   again from the gate with attempts reset. With output saved, only the write is repeated, without
   checking it against a changed form. (The first upgrade to skills changes the digest once, so waiting
   units without output start again.)
-- A memory may supersede only memories recorded before its unit was first registered, so a
-  retried old turn does not retire newer ones. A replayed write adds a supersede link that a
-  crash left out.
+- A memory may supersede only memories whose source ended before its turn did (`payload.ended`,
+  else when the memory was written); a turn without an end supersedes nothing. So a retried or
+  backfilled old turn does not retire newer ones. A replayed write checks this again, and adds a
+  supersede link that a crash left out.
 
 - A failed unit waits (30 s, doubling to 30 min) and is tried again.
 - A bad model answer counts as an attempt. An engine or related-memory error counts only if that
