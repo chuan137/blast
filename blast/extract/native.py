@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .textstream import (ERROR_CLIP, HANDBACK, INTERRUPT, SPAWN, _blocks, _failed_call, _handback_text,
                          _redact, _report,
-                         _strip_reminders, assignment_text)
+                         _strip_reminders, assignment_text, has_credential)
 from .turns import ASSISTANT_CHARS, TRANSCRIPT_CHARS, USER_CHARS, clip
 
 log = logging.getLogger("blast.extract.native")
@@ -54,6 +54,19 @@ def _count(value: Any) -> Optional[int]:
 def _text(value: Any, limit: int) -> str:
     """Untrusted text as it may be stored: redacted first, then clipped (a cut secret would not match)."""
     return clip(_redact(str(value or "").strip()), limit)
+
+
+def _secret(*values: Any) -> bool:
+    """Whether any of the raw values holds a credential. Asked before clipping, which can cut it out."""
+    return any(has_credential(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)) for v in values if v)
+
+
+def _raw(content: Any) -> str:
+    """The whole text of a tool result or message content, unclipped."""
+    if isinstance(content, str):
+        return content
+    return " ".join(x if isinstance(x, str) else str(x.get("text") or "") if isinstance(x, dict) else ""
+                    for x in content or [])
 
 
 @dataclass(frozen=True)
@@ -85,6 +98,8 @@ class _Turn:
     message_id: str = ""
     message_ids: set = field(default_factory=set)  # every reply in it: the same on the stream and in the transcript
     entrypoint: str = ""  # how the CLI was started (transcript records say; streams do not)
+    prompted: bool = False  # a prompt the CLI marked as one (promptSource) is in it
+    credential: bool = False  # something that went into it held a credential
 
 
 class _Adapter:
@@ -196,6 +211,7 @@ class _Adapter:
                  "incomplete": lossy or t.stop != "end_turn", "parent_task": t.parent_task,
                  "source": "subagent" if t.key != MAIN else "main", "context_chars": t.context_chars,
                  **({"entrypoint": t.entrypoint} if t.entrypoint else {}),
+                 **({"credential": True} if t.credential else {}),
                  "extractor": EXTRACTOR} for t in self._turns]
 
     # -- usage ----------------------------------------------------------------------------
@@ -249,20 +265,29 @@ class _ClaudeMessages(_Adapter):
             self._current[key].stop = "interrupted"
         opened: Optional[_Turn] = None
         context = 0
+        # a tool result's block carries a prompt of its own only when the CLI queued one beside it
+        prompted = prompted and not (
+            isinstance(content, list) and any(b.get("type") == "tool_result" for b in content))
+        failed = {b.get("tool_use_id"): _raw(b.get("content")) for b in content
+                  if b.get("type") == "tool_result" and b.get("is_error")} if isinstance(content, list) else {}
         for kind, text, call_id, dropped in _blocks({"content": content}):
             context += dropped
             if kind == "user":
+                secret = _secret(text)
                 text = _text(text, USER_CHARS)
                 current = self._current.get(key)
                 if opened is not None:
                     opened.user = clip(f"{opened.user}\n\n{text}", USER_CHARS)
-                elif current is not None and current.user == text and not current.parts and not current.tools:
+                elif (current is not None and current.user == text and not current.parts and not current.tools
+                      and not (prompted and current.prompted)):  # a second marked prompt is a new one
                     opened = current  # the host's prompt echoed back, or a queued prompt recorded twice
                 else:  # a subagent's first message is the task its parent wrote
                     opened = self._open(key, text, anchor=uid, start=start,
                                         parent_task=key != MAIN and current is None)
                     opened.started = at
                 opened.ended = at
+                opened.prompted = opened.prompted or prompted
+                opened.credential = opened.credential or secret
                 continue
             if kind not in ("error", "ok"):
                 continue
@@ -274,16 +299,19 @@ class _ClaudeMessages(_Adapter):
                     if child is not None and kind == "ok":
                         child.stop = "end_turn"
                     if kind == "ok" and text:
+                        call["turn"].credential |= _secret(text)
                         call["turn"].parts.append(_report(text))
             if kind == "error":
                 turn = self._current.get(key) or self._open(key, "", anchor=uid, start=start)
+                turn.credential |= _secret(failed.get(call_id))
                 self._fail(turn, call, text)
                 turn.ended = at
-        if prompted and opened is None and not (
-                isinstance(content, list) and any(b.get("type") == "tool_result" for b in content)):
+        if prompted and opened is None:
             # a prompt that is nothing but tags reads as harness text, and still begins a turn
-            opened = self._open(key, _text(_strip_reminders("\n\n".join(texts)), USER_CHARS), anchor=uid, start=start)
+            asked = _strip_reminders("\n\n".join(texts))
+            opened = self._open(key, _text(asked, USER_CHARS), anchor=uid, start=start)
             opened.started = opened.ended = at
+            opened.prompted, opened.credential = True, _secret(asked)
         turn = self._current.get(key)
         if turn is not None:
             turn.context_chars += context
@@ -310,12 +338,14 @@ class _ClaudeMessages(_Adapter):
         turn.started = at if turn.started is None else turn.started
         for block in message.get("content") or []:
             if block.get("type") == "text" and str(block.get("text") or "").strip():
+                turn.credential |= _secret(str(block["text"]))
                 turn.parts.append(_text(block["text"], ASSISTANT_CHARS))
             elif block.get("type") == "tool_use":
                 call_id = _id(block.get("id"))
                 if call_id and call_id in self._byid:
                     continue
                 args = block.get("input")
+                turn.credential |= _secret(*(args.values() if isinstance(args, dict) else ()))
                 call = self._call(turn, call_id, block.get("name"), args)
                 if call["name"] in SPAWN and isinstance(args, dict):
                     call["task"] = _text(args.get("prompt"), USER_CHARS)
@@ -327,7 +357,9 @@ class _ClaudeMessages(_Adapter):
         call = self._byid.get(key) if key != MAIN else None
         if call is None or "task" not in call:
             return None
-        return self._open(key, call["task"], parent_task=True, start=start)
+        turn = self._open(key, call["task"], parent_task=True, start=start)
+        turn.credential = call["turn"].credential
+        return turn
 
 
 class ClaudeStream(_ClaudeMessages):
@@ -338,6 +370,7 @@ class ClaudeStream(_ClaudeMessages):
     def __init__(self, identity: Identity, *, prompt: str = "", **kw: Any) -> None:
         super().__init__(identity, **kw)
         self.prompt = _prompt(prompt)
+        self._secret_prompt = _secret(prompt)
         self._replying: Dict[str, str] = {}  # parent tool id -> the reply its partial events belong to
 
     def _partial(self, event: Dict[str, Any]) -> None:
@@ -365,7 +398,7 @@ class ClaudeStream(_ClaudeMessages):
             return  # other events add nothing to a turn
         self.session_id = _id(event.get("session_id")) or self.session_id
         if MAIN not in self._current:
-            self._open(MAIN, self.prompt)
+            self._open(MAIN, self.prompt).credential = self._secret_prompt
         if kind in ("user", "assistant"):
             parent = event.get("parent_tool_use_id")
             self._message(event, (_id(parent) or "subagent") if parent else MAIN, start, None)  # stream records carry no time
