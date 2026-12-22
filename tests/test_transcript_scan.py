@@ -2,8 +2,7 @@
 
 Synthetic transcripts in a temporary transcript root. Agent sessions are real board runs (start_run /
 finish_run, or the runner for the capture switch); lead sessions are matched by their working directory.
-Time comes from the injected clock. ``blast/extract/scan.py`` does not exist yet, so each case fails in
-``scan_once`` with that reason, not at import.
+Time comes from the injected clock.
 """
 import json
 import os
@@ -279,6 +278,33 @@ def test_a_turn_that_ended_before_the_floor_is_not_published(home, transcripts, 
 
     (t,) = published(home)
     assert t["ended"] > T + 100
+
+
+def test_lead_input_publishes_only_cli_sessions_and_counts_the_unlabelled_one(home, transcripts, tmp_path):
+    """Only ``entrypoint=cli`` conversations are lead input. A script (sdk-cli) is not published, and a
+    session with no entrypoint is counted once under its project. The cli session in the same scan proves
+    the scan ran rather than passing over everything."""
+    w1 = str(tmp_path / "w1")
+
+    def conversation(sid, entrypoint):
+        recs = [prompt(sid, w1, T, f"{sid}-u1", "fix it", entrypoint=entrypoint),
+                answer(sid, w1, T + 10, f"{sid}-a1", "Done.", stop="end_turn")]
+        for rec in recs:
+            if entrypoint is not None:
+                rec["entrypoint"] = entrypoint
+        return recs
+
+    write(transcripts, "s-cli", conversation("s-cli", "cli"), mtime=T + 10)
+    write(transcripts, "s-none", conversation("s-none", None), mtime=T + 10)
+    counts = scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert {t["session_id"] for t in published(home)} == {"s-cli"}
+    assert sum(skips(counts, "p1").values()) == 1
+
+    write(transcripts, "s-sdk", conversation("s-sdk", "sdk-cli"), mtime=T + 10)
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert {t["session_id"] for t in published(home)} == {"s-cli"}, "a script's session is never lead input"
 
 
 # -- sessions the scanner cannot read: counted per project -----------------------------------------
