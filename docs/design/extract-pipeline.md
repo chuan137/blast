@@ -98,12 +98,23 @@ flowchart LR
   bounds each batch. For a later batch of a rerun, pass `--since` with the next starting id:
   repeating `--from-start --limit N` stops in the same batch. Existing events are not converted
   automatically.
-- `Gate` (prompt `blast/prompts/pipeline/gate.md`): the four-point rubric, "most turns are a no", JSON `{"keep", "reason"}`;
+- The prompts, the output form, the default engines and the retry settings are the `ltm` skill,
+  `blast/pipelines/ltm/` (`pipeline.yaml`, `gate.md`, `SKILL.md`; [pipeline-skills.md](pipeline-skills.md) §3).
+  To customise, copy the whole directory to `$BLAST_HOME/pipelines/ltm/`: it replaces the built-in one, so all
+  three files must be there. Nothing is loaded from a repository or the current directory. `engine` and `retry`
+  are read at startup (restart to apply a change); the prompts and the form before every attempt. Options
+  given on the command line win. External scripts, `source: board`, `trigger` and unknown keys are refused. A
+  skill that cannot be loaded stops the run before an attempt is counted (the server's thread retries every
+  5s); `learn status` and `retry` still work. The prompts state the output format themselves: nothing is
+  generated from the form.
+- `Gate` (prompt `gate.md`): the four-point rubric, "most turns are a no", JSON `{"keep", "reason"}`;
   a bare yes/no is accepted too. Empty turns are dropped without a call. A failed call is retried
   by default (`--gate-on-error drop` or `keep` settles the turn instead).
-- `Writer` (prompt `blast/prompts/pipeline/writer.md`): the rubric, categories `constraint | decision | postmortem |
+- `Writer` (prompt `SKILL.md`): the rubric, categories `constraint | decision | postmortem |
   observation`, the gate's reason, and the 5 closest existing memories with ids. Returns at most 3
-  memories; `supersedes` is kept only for ids it was shown (no blind supersession).
+  memories; `supersedes` is kept only for ids it was shown (no blind supersession). The answer is tidied
+  (bare list or strings, case, whitespace, duplicates, tag and summary limits), then checked against the
+  form. A list with memories of which none is valid is a bad answer and is retried.
 - `MemorySink`: `push_event(author="curator", payload.origin="curator", event_id=deterministic_learning_id("pipeline:<turn_id>", i), exist_ok=True)`,
   scoped by the turn's project. `JsonlSink` for dry runs.
 - Freshness: the writer keeps durable facts only and records `payload.source` (actual repo, commit at turn time, task); `blast mem stale`
@@ -128,8 +139,10 @@ finished units and never back. A unit ends as `done`, `dropped`, `skipped` (with
 
 - Waiting events are all registered before any is run. A consumer with no ledger starts from its
   cursor; with no cursor either, from `--since`, else from the current end of the channel.
-- If the gate or writer prompt changes before a unit has writer output, the unit starts again
-  from the gate with attempts reset. With output saved, only the write is repeated.
+- If `gate.md`, `SKILL.md` or `pipeline.yaml` changes before a unit has writer output, the unit starts
+  again from the gate with attempts reset. With output saved, only the write is repeated, without
+  checking it against a changed form. (The first upgrade to skills changes the digest once, so waiting
+  units without output start again.)
 - A memory may supersede only memories recorded before its unit was first registered, so a
   retried old turn does not retire newer ones. A replayed write adds a supersede link that a
   crash left out.

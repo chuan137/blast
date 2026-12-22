@@ -5,10 +5,11 @@
 
 It reads ``turn.extracted`` from the bus (published by blast.extract) and reports on the
 ``pipeline`` channel. Engines are pluggable (``claude:``, ``anthropic:``, ``openai:``);
-see engines.py. Design: docs/design/extract-pipeline.md.
+see engines.py. Prompts, output form and defaults are the ltm skill (blast/pipelines/ltm/, or
+$BLAST_HOME/pipelines/ltm/; skill.py). Design: docs/design/extract-pipeline.md.
 
     from blast.pipeline import build_pipeline
-    build_pipeline("~/.blast", gate="claude:haiku", writer="claude:sonnet").run()
+    build_pipeline("~/.blast").run()
 """
 from __future__ import annotations
 
@@ -17,31 +18,35 @@ from typing import Any, Optional, Union
 
 from .engines import (AnthropicEngine, ClaudeCLIEngine, EngineError, FunctionEngine, LLMEngine, OpenAIEngine,
                       engine_from_spec, parse_json)
+from .form import FormError, PipelineForm
 from .ledger import Ledger
 from .runner import DEFAULT_EXTRACTORS, OUT_CHANNEL, SOURCE_CHANNEL, TURN_TYPE, Pipeline, PipelineThread
+from .skill import Skill, SkillError, load_skill
 from .stages import Gate, JsonlSink, Memory, MemorySink, Verdict, Writer, parse_memories, parse_verdict
 
-DEFAULT_GATE = "claude:haiku"
-DEFAULT_WRITER = "claude:sonnet"
 
-
-def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Union[str, LLMEngine] = DEFAULT_GATE,
-                   writer: Union[str, LLMEngine] = DEFAULT_WRITER, embedder: Any = None,
+def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Union[str, LLMEngine]] = None,
+                   writer: Optional[Union[str, LLMEngine]] = None, embedder: Any = None,
                    dry_run: Optional[Union[str, Path]] = None, gate_on_error: str = "retry",
                    consumer: str = "pipeline", extractors: tuple = DEFAULT_EXTRACTORS) -> Pipeline:
     """A pipeline on a home's bus (or ``bus``) writing to its long-term memory, or to the
-    ``dry_run`` file instead. Engines are given as specs or objects. A dry run keeps its own ledger
+    ``dry_run`` file instead. Engines are given as specs or objects; the ones not given, and the retry
+    settings, are the ltm skill's (SkillError if it cannot be loaded). A dry run keeps its own ledger
     and cursor (``<consumer>.dry-run``), starting from the real cursor, which it never moves."""
     from ..bus import LocalBus
     home = Path(home).expanduser()
+    skill = load_skill("ltm", home=home)
+    gate = gate or skill.config["engine"]["gate"]
+    writer = writer or skill.config["engine"]["main"]
     g = engine_from_spec(gate) if isinstance(gate, str) else gate
     w = engine_from_spec(writer) if isinstance(writer, str) else writer
     sink = JsonlSink(dry_run, home=home, embedder=embedder) if dry_run else MemorySink(home, embedder=embedder)
     return Pipeline(bus or LocalBus(home), Gate(g, on_error=gate_on_error), Writer(w), sink, home=home,
-                    consumer=consumer, extractors=extractors, dry_run=bool(dry_run))
+                    consumer=consumer, extractors=extractors, dry_run=bool(dry_run),
+                    max_attempts=skill.max_attempts, backoff=skill.backoff)
 
 
-__all__ = ["AnthropicEngine", "ClaudeCLIEngine", "DEFAULT_EXTRACTORS", "DEFAULT_GATE", "DEFAULT_WRITER", "EngineError",
-           "FunctionEngine", "Gate", "JsonlSink", "LLMEngine", "Ledger", "Memory", "MemorySink", "OUT_CHANNEL",
-           "OpenAIEngine", "Pipeline", "PipelineThread", "SOURCE_CHANNEL", "TURN_TYPE", "Verdict", "Writer",
-           "build_pipeline", "engine_from_spec", "parse_json", "parse_memories", "parse_verdict"]
+__all__ = ["AnthropicEngine", "ClaudeCLIEngine", "DEFAULT_EXTRACTORS", "EngineError",
+           "FormError", "FunctionEngine", "Gate", "JsonlSink", "LLMEngine", "Ledger", "Memory", "MemorySink", "OUT_CHANNEL",
+           "OpenAIEngine", "Pipeline", "PipelineForm", "PipelineThread", "SOURCE_CHANNEL", "Skill", "SkillError", "TURN_TYPE", "Verdict", "Writer",
+           "build_pipeline", "engine_from_spec", "load_skill", "parse_json", "parse_memories", "parse_verdict"]

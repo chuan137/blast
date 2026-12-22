@@ -18,6 +18,9 @@ time, saving each step, so a restart resumes where it stopped and a saved model 
 asked again. The cursor (``bus/cursors/<consumer>.json``) is the watermark: it moves over finished
 units without a gap and never back. A turn handled twice writes nothing new (ids derive from the turn).
 
+The prompts and the form are read from the ltm skill (skill.py) once per attempt; the retry settings
+once, at the first run. A skill that cannot be loaded raises SkillError before an attempt is recorded.
+
 A failed unit backs off and is retried. A bad answer counts towards ``max_attempts``; an engine
 (or related-memory lookup) error counts only if the engine served another unit before the next
 attempt; a failed write never counts. Three units failing in a row on one engine open its
@@ -37,7 +40,9 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 from ..bus import Bus, Cursor, Event
 from ..core.memory import Memory
 from .engines import EngineError
+from .form import PipelineForm
 from .ledger import Ledger, Unit
+from .skill import Skill, load_skill
 from .stages import Gate, Verdict, Writer
 
 log = logging.getLogger("blast.pipeline")
@@ -70,8 +75,8 @@ class _Attempt:
 
     before: Optional[float] = None  # only memories older than this may be superseded
 
-    def __init__(self, gate_system: Optional[str] = None, writer_system: Optional[str] = None):
-        self.gate_system, self.writer_system = gate_system, writer_system
+    def __init__(self, gate_system: str, writer_system: str, form: PipelineForm):
+        self.gate_system, self.writer_system, self.form = gate_system, writer_system, form
         self.result: Dict[str, Any] = {"gate": None, "context": {}, "outputs": None, "warnings": []}
 
     def guard(self, engine: str) -> None:
@@ -87,8 +92,9 @@ class _Attempt:
 class _Tracked(_Attempt):
     """An attempt on a ledger unit: every step is saved and reported."""
 
-    def __init__(self, ledger: Ledger, unit: Unit, digest: str, gate_system: str, writer_system: str):
-        super().__init__(gate_system, writer_system)
+    def __init__(self, ledger: Ledger, unit: Unit, digest: str, gate_system: str, writer_system: str,
+                 form: PipelineForm):
+        super().__init__(gate_system, writer_system, form)
         self.ledger, self.unit, self.before = ledger, unit, unit.sealed_at
         self.result.update(skill_digest=digest)
         self.result.update(ledger.load(unit.id, "result") or {})
@@ -119,8 +125,8 @@ class Pipeline:
                  home: Optional[Union[str, Path]] = None, source: str = SOURCE_CHANNEL,
                  out: str = OUT_CHANNEL, consumer: str = "pipeline", related_k: int = 5,
                  extractors: Tuple[str, ...] = DEFAULT_EXTRACTORS, dry_run: bool = False,
-                 clock: Callable[[], float] = time.time, max_attempts: int = 3,
-                 backoff: Tuple[float, float] = (30.0, 1800.0)):
+                 clock: Callable[[], float] = time.time, max_attempts: Optional[int] = None,
+                 backoff: Optional[Tuple[float, float]] = None):
         self.bus = bus
         self.gate = gate
         self.writer = writer
@@ -133,14 +139,32 @@ class Pipeline:
         self.extractors = tuple(extractors)
         self.dry_run = dry_run
         self.clock = clock
-        self.max_attempts = max_attempts
+        self.max_attempts = max_attempts  # None, like backoff: the skill's, read at the first run
+        self.backoff = backoff
+        self.home = home
         name = f"{consumer}.dry-run" if dry_run else consumer
         self.cursor = Cursor(home, name, source) if home is not None else None
         # A dry run starts where the real consumer stands.
         self._start_cursor = Cursor(home, consumer, source) if home is not None and dry_run else self.cursor
         state = Path(home) / "pipelines-state" / "ltm" / name if home is not None else None
-        self.ledger = Ledger(state, clock=clock, backoff=backoff)  # creates nothing until it writes
+        self.ledger = Ledger(state, clock=clock)  # creates nothing until it writes
         self.stats = {"turns": 0, "kept": 0, "written": 0, "failed": 0}
+
+    def _skill(self) -> Skill:
+        """The ltm skill as it is now; a pipeline without a home uses the built-in one."""
+        return load_skill("ltm", home=self.home, builtin=self.home is None)
+
+    def _systems(self, skill: Skill) -> Tuple[str, str]:
+        return self.gate.system or skill.gate_prompt, self.writer.system or skill.main_prompt
+
+    def _configure(self) -> None:
+        """Fail on a broken skill before anything is registered; fix the retry settings once."""
+        skill = self._skill()
+        if self.max_attempts is None:
+            self.max_attempts = skill.max_attempts
+        if self.backoff is None:
+            self.backoff = skill.backoff
+        self.ledger.backoff = self.backoff
 
     def _emit(self, type_: str, data: Dict[str, Any]) -> None:
         try:
@@ -167,8 +191,9 @@ class Pipeline:
         if not turn.get("turn_id"):
             return {**base, "outcome": "skipped", "reason": "event has no turn_id"}
         self.stats["turns"] += 1
+        skill = self._skill()
         try:
-            return self._stages(turn, base, _Attempt())
+            return self._stages(turn, base, _Attempt(*self._systems(skill), skill.form))
         except StageError as e:
             return self._failed(base, e.stage, e.error)
 
@@ -221,8 +246,10 @@ class Pipeline:
             log.debug("pipeline %s: %d related memories", tid, len(related))
             engine = self.writer.engine.name
             attempt.guard(engine)
+            warnings: List[str] = []
             try:
-                memories, secs = self.writer(turn, related, verdict, system=attempt.writer_system)
+                memories, secs = self.writer(turn, related, verdict, system=attempt.writer_system,
+                                             form=attempt.form, warnings=warnings)
             except EngineError as e:
                 raise StageError("writer", engine, "engine", e) from e
             except Exception as e:  # noqa: BLE001
@@ -230,6 +257,9 @@ class Pipeline:
             self._checkpoint("writer_returned")
             log.debug("pipeline %s: writer %s proposed %d memories in %.1fs%s", tid, engine, len(memories), secs,
                       "".join(f"\n    [{m.category}] {_snip(m.summary, 200)}" for m in memories))
+            for note in warnings:
+                log.warning("pipeline %s: %s", tid, note)
+            result["warnings"].extend(warnings)
             result["outputs"] = {"memories": [m.to_dict() for m in memories], "engine": engine, "seconds": secs}
             attempt.save()
             self._checkpoint("outputs_saved")
@@ -367,10 +397,14 @@ class Pipeline:
     def _execute(self, unit: Unit) -> bool:
         """One attempt at a unit (the caller holds the lock). False if a circuit stopped it."""
         ledger, key = self.ledger, {"unit": unit.id, "ref": unit.ref}
-        gate_system, writer_system = self.gate.load_system(), self.writer.load_system()
-        digest = hashlib.sha256(f"{gate_system}\0{writer_system}".encode()).hexdigest()[:16]
+        skill = self._skill()  # before TRY: a broken skill counts against no unit
+        gate_system, writer_system = self._systems(skill)
+        explicit = (self.gate.system, self.writer.system)
+        digest = skill.digest if explicit == (None, None) else hashlib.sha256(
+            f"{skill.digest}\0{explicit[0]}\0{explicit[1]}".encode()).hexdigest()
+        digest = digest[:16]
         if unit.digest not in (None, digest) and (ledger.load(unit.id, "result") or {}).get("outputs") is None:
-            ledger.requeue(unit.id)  # a changed prompt: from the gate again, attempts reset
+            ledger.requeue(unit.id)  # a changed skill: from the gate again, attempts reset
         ledger.append("TRY", **key, digest=digest)
         if unit.attempts >= self.max_attempts:
             self._finish(unit, "dead", "attempts")
@@ -379,7 +413,7 @@ class Pipeline:
         try:
             turn = ledger.load(unit.id, "input")["source"]
             base = self._base(turn, unit.ref)
-            res = self._stages(turn, base, _Tracked(ledger, unit, digest, gate_system, writer_system))
+            res = self._stages(turn, base, _Tracked(ledger, unit, digest, gate_system, writer_system, skill.form))
         except _Blocked:
             return False
         except StageError as e:
@@ -446,6 +480,7 @@ class Pipeline:
         what is registered too. Units waiting out a backoff do not keep it running."""
         if limit is not None and limit <= 0:
             return 0
+        self._configure()
         stop = stop if stop is not None else threading.Event()
         pos: Optional[int] = None
         rerun_to = 0

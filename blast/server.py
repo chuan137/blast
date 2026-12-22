@@ -1333,11 +1333,11 @@ class _SharedEmbedder:
 def start_pipeline(server: BlastServer, gate: Optional[str] = None, writer: Optional[str] = None,
                    dry_run: Optional[str] = None) -> Any:
     """Run blast.pipeline on the server's bus in a thread; stopped by the caller on shutdown."""
-    from .pipeline import DEFAULT_GATE, DEFAULT_WRITER, Pipeline, PipelineThread, build_pipeline
+    from .pipeline import Pipeline, PipelineThread, build_pipeline
 
     embedder = _SharedEmbedder(server) if server.embedder is not None else None
-    pipe: Pipeline = build_pipeline(server.home, bus=server.bus, gate=gate or DEFAULT_GATE,
-                                    writer=writer or DEFAULT_WRITER, embedder=embedder, dry_run=dry_run)
+    pipe: Pipeline = build_pipeline(server.home, bus=server.bus, gate=gate, writer=writer, embedder=embedder,
+                                    dry_run=dry_run)
     server.pipeline = PipelineThread(pipe).start()
     log.info("pipeline: following bus channel %r (gate %s, writer %s) -> %s", pipe.source,
              pipe.gate.engine.name, pipe.writer.engine.name, dry_run or "long-term memory")
@@ -1454,8 +1454,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="engine that gates the Buddy pipeline's signals, or 'rules' (no model; "
                              "default claude:haiku)")
     parser.add_argument("--no-next-guess", action="store_true", help="never guess: free text leaves next empty")
-    parser.add_argument("--learn-gate", default=None, help="gate engine (default claude:haiku)")
-    parser.add_argument("--learn-writer", default=None, help="writer engine (default claude:sonnet)")
+    parser.add_argument("--learn-gate", default=None, help="gate engine (default: the ltm skill's, claude:haiku)")
+    parser.add_argument("--learn-writer", default=None, help="writer engine (default: the ltm skill's, claude:sonnet)")
     parser.add_argument("--learn-dry-run", metavar="FILE",
                         help="append the pipeline's memories to FILE instead of long-term memory")
     return parser
@@ -1551,7 +1551,11 @@ def main(argv=None) -> None:
         server.next_engine = engine_from_spec(args.next_guess)
 
     if args.learn:
-        start_pipeline(server, gate=args.learn_gate, writer=args.learn_writer, dry_run=args.learn_dry_run)
+        from .pipeline import SkillError
+        try:
+            start_pipeline(server, gate=args.learn_gate, writer=args.learn_writer, dry_run=args.learn_dry_run)
+        except SkillError as error:
+            parser.error(f"--learn: {error}")
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:

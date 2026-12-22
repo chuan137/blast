@@ -1,0 +1,136 @@
+"""A pipeline skill directory: ``pipeline.yaml``, ``gate.md`` and ``SKILL.md``.
+
+Built in under ``blast/pipelines/<name>/``; ``$BLAST_HOME/pipelines/<name>/`` replaces the whole
+directory. Nothing is read from a repository or the current directory: their content is not trusted.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Mapping, Optional, Tuple, Union
+
+import yaml
+
+from ..core.memory import CATEGORIES
+from ..core.projects import default_home
+from .form import PipelineForm
+
+BUILTIN_DIR = Path(__file__).resolve().parent.parent / "pipelines"
+FILES = ("pipeline.yaml", "gate.md", "SKILL.md")
+_KEYS = ("name", "source", "ordered", "engine", "retry", "hooks", "form", "sink")
+_DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smh])$")
+
+
+class SkillError(ValueError):
+    """A skill directory that cannot be used as written."""
+
+
+@dataclass(frozen=True)
+class Skill:
+    path: Path
+    config: Dict[str, Any]
+    form: PipelineForm
+    gate_prompt: str
+    main_prompt: str
+    digest: str  # of the bytes of all three files
+    max_attempts: int
+    backoff: Tuple[float, float]  # seconds: first wait, longest wait
+
+
+def _mapping(value: Any, what: str, keys: Tuple[str, ...]) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise SkillError(f"{what} must be a mapping")
+    unknown = sorted(str(k) for k in set(value) - set(keys))
+    if unknown:
+        raise SkillError(f"{what}: unsupported keys: {', '.join(unknown)}")
+    return value
+
+
+def _only(value: Any, what: str, supported: Any) -> None:
+    if value != supported:
+        raise SkillError(f"{what}: {value!r} is not supported, only {supported!r}")
+
+
+def _seconds(value: Any) -> float:
+    m = _DURATION.match(value) if isinstance(value, str) else None
+    if not m:
+        raise SkillError(f"retry.backoff: {value!r} is not a duration like 30s, 5m or 1h")
+    return float(m.group(1)) * {"s": 1, "m": 60, "h": 3600}[m.group(2)]
+
+
+def _check_ltm_form(form: PipelineForm) -> None:
+    """The runner fills these inputs and writes these outputs; a form asking for anything else would
+    be silently ignored, so it is refused."""
+    sources = {f.name: f.source for f in form.inputs}
+    for name, source in sources.items():
+        if source not in ("source", "builtin:related_memories"):
+            raise SkillError(f"input {name!r}: from {source!r} is not supported")
+    _only(sources, "form inputs", {"turn": "source", "related": "builtin:related_memories"})
+    memories = form.outputs[0]
+    if len(form.outputs) != 1 or memories.name != "memories" or not memories.multi or memories.leaf is not None:
+        raise SkillError("the output must be one list of records named memories")
+    subs = {f.name: f for f in memories.fields}
+    shapes = {"summary": ("text", False), "category": ("choice", False), "tags": ("text", True),
+              "supersedes": ("ref", True)}
+    for name, f in subs.items():
+        if name not in shapes or f.leaf is None or (f.leaf.type, f.multi) != shapes[name]:
+            raise SkillError(f"memories field {name!r} is not supported as declared")
+    if "summary" not in subs or not subs["summary"].required:
+        raise SkillError("memories needs a required summary field")
+    if "category" in subs and set(subs["category"].leaf.options) - set(CATEGORIES):
+        raise SkillError(f"category options must be among {', '.join(CATEGORIES)}")
+    if "supersedes" in subs and subs["supersedes"].one_of != "related.id":
+        raise SkillError("supersedes needs one_of: related.id, so no memory is retired blindly")
+
+
+def _parse(config: Any, name: str) -> Tuple[PipelineForm, int, Tuple[float, float]]:
+    cfg = _mapping(config, "pipeline.yaml", _KEYS)
+    missing = sorted({"name", "source", "engine", "hooks", "form", "sink"} - set(cfg))
+    if missing:
+        raise SkillError(f"pipeline.yaml: missing keys: {', '.join(missing)}")
+    _only(cfg["name"], "name", name)
+    source = _mapping(cfg["source"], "source", ("kind", "channel"))
+    _only(source.get("kind"), "source.kind", "bus")
+    _only(source.get("channel"), "source.channel", "extract")
+    _only(cfg.get("ordered", False), "ordered", False)
+    engine = _mapping(cfg["engine"], "engine", ("gate", "main"))
+    if not all(isinstance(engine.get(k), str) and engine.get(k) for k in ("gate", "main")):
+        raise SkillError("engine needs gate and main, e.g. claude:haiku")
+    _only(_mapping(cfg["hooks"], "hooks", ("prefilter",)).get("prefilter"), "hooks.prefilter", "builtin:turn_filter")
+    _only(_mapping(cfg["sink"], "sink", ("kind",)).get("kind"), "sink.kind", "memory")
+    retry = _mapping(cfg.get("retry", {}), "retry", ("max_attempts", "backoff"))
+    attempts = retry.get("max_attempts", 3)
+    if type(attempts) is not int or attempts < 1:
+        raise SkillError("retry.max_attempts must be a positive integer")
+    backoff = retry.get("backoff", ["30s", "30m"])
+    if not isinstance(backoff, list) or len(backoff) != 2:
+        raise SkillError("retry.backoff is [first wait, longest wait]")
+    form = PipelineForm.from_dict(cfg["form"])
+    _check_ltm_form(form)
+    return form, attempts, (_seconds(backoff[0]), _seconds(backoff[1]))
+
+
+def load_skill(name: str, home: Optional[Union[str, Path]] = None, *, builtin: bool = False) -> Skill:
+    """The skill ``name`` as its files are now: from ``home`` (default $BLAST_HOME) if it has one,
+    else the built-in. ``builtin`` skips the home. SkillError if it cannot be used."""
+    path = BUILTIN_DIR / name
+    if not builtin:
+        custom = default_home(str(home) if home is not None else None) / "pipelines" / name
+        if custom.exists():
+            path = custom
+    try:
+        raw = [(path / f).read_bytes() for f in FILES]
+        text, gate, main = (b.decode("utf-8").replace("\r\n", "\n") for b in raw)
+        config = yaml.safe_load(text)
+        form, attempts, backoff = _parse(config, name)
+    except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+        raise SkillError(f"pipeline skill {path}: {e}") from e
+    digest = hashlib.sha256()
+    for filename, data in zip(FILES, raw):
+        digest.update(f"{filename}\0{len(data)}\0".encode() + data)
+    return Skill(path, config, form, gate, main, digest.hexdigest(), attempts, backoff)
+
+
+__all__ = ["Skill", "SkillError", "load_skill"]

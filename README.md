@@ -226,6 +226,10 @@ Memory can also be written from what agents do, without the agent remembering to
 keeping here? yes/no", and only for a yes has a real model write memories into LTM.
 Design: `docs/design/extract-pipeline.md`.
 
+The two prompts, the output form, the default engines and the retry settings live in `blast/pipelines/ltm/`.
+To customise them, copy that whole directory to `$BLAST_HOME/pipelines/ltm/` (all of `pipeline.yaml`,
+`gate.md`, `SKILL.md`) and edit the copy. Restart to apply a change to engines or retries.
+
 ```bash
 blast wrap -- claude                         # claude with traffic captured
 blast learn run                              # gate claude:haiku, writer claude:sonnet -> LTM

@@ -6,7 +6,9 @@
     MemorySink  commits memories to blast long-term memory (BlastEngine.push_event)
     JsonlSink   appends them to a file instead (dry runs, evaluation)
 
-Prompts live in blast/prompts/pipeline/ (gate.md, writer.md) and can be replaced per instance.
+The prompts and the output form come from the ltm skill (skill.py) unless given per call or instance.
+A model's answer is first tidied here (bare forms, case, whitespace, duplicates, lengths), then
+checked against the form (form.py).
 """
 from __future__ import annotations
 
@@ -28,13 +30,10 @@ from ..core.memory import (
 from ..core.freshness import memory_source
 from ..extract.turns import clip
 from .engines import EngineError, LLMEngine, parse_json, timed
+from .form import PipelineForm
+from .skill import load_skill
 
 log = logging.getLogger("blast.pipeline")
-
-PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts" / "pipeline"
-GATE_PROMPT = PROMPTS_DIR / "gate.md"
-WRITER_PROMPT = PROMPTS_DIR / "writer.md"
-
 
 PARENT_LINE = "the request below was written by the parent agent, not typed by the user"  # only a subagent's first message is the parent's task (parent_task), not its later ones nor a mislabelled typed prompt
 
@@ -83,8 +82,13 @@ class Verdict:
 _YES_NO = re.compile(r"^\W*(yes|no|true|false)\b[\s:,.\-]*(.*)", re.I | re.S)
 
 
-def parse_verdict(text: str) -> Tuple[bool, str]:
-    """(keep, reason) from the gate's answer: the JSON it was asked for, or a bare yes/no."""
+_GATE_FORM = PipelineForm.from_dict({"schema_version": 2, "fields": {"output": [
+    {"name": "verdict", "type": "choice", "options": ["keep", "drop"], "required": True},
+    {"name": "reason", "type": "text"}]}})
+
+
+def _verdict(text: str) -> Tuple[Optional[bool], str]:
+    """(keep, reason) as the gate worded it: the JSON it was asked for, or a bare yes/no."""
     try:
         d = parse_json(text)
     except ValueError:
@@ -98,30 +102,42 @@ def parse_verdict(text: str) -> Tuple[bool, str]:
     m = _YES_NO.match(text or "")
     if m:
         return m.group(1).lower() in ("yes", "true"), " ".join(m.group(2).split())[:200]
-    raise ValueError(f"gate answer is neither JSON nor yes/no: {(text or '')[:200]!r}")
+    return None, ""
+
+
+def parse_verdict(text: str) -> Tuple[bool, str]:
+    """(keep, reason) from the gate's answer; ValueError if it gives no verdict."""
+    keep, reason = _verdict(text)
+    if keep is None:
+        raise ValueError(f"gate answer is neither JSON nor yes/no: {(text or '')[:200]!r}")
+    values, _ = _GATE_FORM.check_output({"verdict": "keep" if keep else "drop", "reason": reason}, {})
+    return values["verdict"] == "keep", values.get("reason", "")
 
 
 class _Prompted:
-    """A stage whose system prompt comes from a file, re-read for every attempt, unless one was given."""
+    """A stage whose system prompt is the skill's, unless one was given."""
 
-    def _init_prompt(self, system: Optional[str], path: Path) -> None:
-        self._prompt_path = None if system else path
-        self.system = system or path.read_text(encoding="utf-8")
+    _skill_prompt = ""  # the Skill attribute holding this stage's prompt
+
+    def __init__(self, system: Optional[str]):
+        self.system = system or None
 
     def load_system(self) -> str:
-        return self._prompt_path.read_text(encoding="utf-8") if self._prompt_path else self.system
+        return self.system or getattr(load_skill("ltm", builtin=True), self._skill_prompt)
 
 
 class Gate(_Prompted):
     """Stage 1. ``on_error`` decides what a failed gate call means: "retry" (default: the error is
     raised and the pipeline retries the unit), "drop" or "keep"."""
 
+    _skill_prompt = "gate_prompt"
+
     def __init__(self, engine: LLMEngine, *, system: Optional[str] = None, max_chars: int = 12000,
                  max_tokens: int = 200, on_error: str = "retry"):
         if on_error not in ("retry", "drop", "keep"):
             raise ValueError("on_error must be 'retry', 'drop' or 'keep'")
         self.engine = engine
-        self._init_prompt(system, GATE_PROMPT)
+        super().__init__(system)
         self.max_chars = max_chars
         self.max_tokens = max_tokens
         self.on_error = on_error
@@ -131,7 +147,7 @@ class Gate(_Prompted):
             return Verdict(False, "empty turn", "rules")
         t0 = time.perf_counter()
         try:
-            text, secs = timed(self.engine, system or self.system, render_turn(turn, self.max_chars),
+            text, secs = timed(self.engine, system or self.load_system(), render_turn(turn, self.max_chars),
                                self.max_tokens)
             keep, reason = parse_verdict(text)
         except (EngineError, ValueError) as e:
@@ -145,55 +161,84 @@ class Gate(_Prompted):
 # -- writer --------------------------------------------------------------------------------
 
 
-def parse_memories(text: str, allowed_supersedes: Sequence[str], limit: int) -> List[Memory]:
+def _tidy(item: Any) -> Any:
+    """One memory as the writer worded it, in the form's terms. What cannot be read is left out, or
+    left as it is, for the form to refuse."""
+    if isinstance(item, str):
+        item = {"summary": item}
+    if not isinstance(item, dict):
+        return item
+    strings = lambda key: item[key] if isinstance(item.get(key), list) else []  # noqa: E731
+    out: Dict[str, Any] = {}
+    summary = " ".join(str(item.get("summary") or "").split())
+    if summary:
+        out["summary"] = summary
+    category = str(item.get("category") or "").strip().lower()
+    if category:
+        out["category"] = category
+    out["tags"] = [str(t).strip().lower() for t in strings("tags") if str(t).strip()][:8]
+    out["supersedes"] = list(dict.fromkeys(s for s in strings("supersedes") if isinstance(s, str) and s.strip()))
+    return out
+
+
+def parse_memories(text: str, allowed_supersedes: Sequence[str], limit: Optional[int] = None,
+                   form: Optional[PipelineForm] = None, warnings: Optional[List[str]] = None) -> List[Memory]:
+    """The memories in a writer's answer, checked against ``form`` (the built-in ltm form if None).
+    ``limit`` replaces the form's max_items. What the form dropped is appended to ``warnings``.
+    ValueError for an unreadable answer, or one with memories of which none is valid."""
     data = parse_json(text)
     items = data.get("memories") if isinstance(data, dict) else data
     if not isinstance(items, list):
         raise ValueError("writer answer has no memories list")
-    allowed = set(allowed_supersedes)
-    out: List[Memory] = []
-    seen = set()
-    for it in items:
-        if isinstance(it, str):
-            it = {"summary": it}
-        if not isinstance(it, dict):
-            continue
-        summary = " ".join(str(it.get("summary") or "").split())
-        if not summary or summary.lower() in seen:
-            continue
-        seen.add(summary.lower())
-        cat = str(it.get("category") or "observation").strip().lower()
-        tags = [str(t).strip().lower() for t in (it.get("tags") or []) if str(t).strip()][:8]
-        # Only memories the writer was shown can be superseded: never retire one blindly.
-        sup = [s for s in (it.get("supersedes") or []) if isinstance(s, str) and s in allowed]
-        out.append(Memory(summary[:MAX_SUMMARY_CHARS], cat if cat in CATEGORIES else "observation", tags,
-                          list(dict.fromkeys(sup))))
-        if len(out) >= limit:
-            break
-    return out
+    form = form or load_skill("ltm", builtin=True).form
+    if limit is not None:
+        form = form.with_max_items("memories", limit)
+    declared = {f.name for f in form.outputs[0].fields}
+    tidy, seen = [], set()
+    for item in map(_tidy, items):
+        if isinstance(item, dict):
+            item = {k: v for k, v in item.items() if k in declared}
+            key = item.get("summary", "").lower()
+            if key:
+                if key in seen:
+                    continue
+                seen.add(key)
+                item["summary"] = item["summary"][:MAX_SUMMARY_CHARS]
+        tidy.append(item)
+    # Only memories the writer was shown can be superseded: never retire one blindly.
+    values, found = form.check_output({"memories": tidy}, {"related": [{"id": i} for i in allowed_supersedes]})
+    if warnings is not None:
+        warnings.extend(found)
+    return [Memory(m["summary"], m.get("category") or "observation", m.get("tags") or [],
+                   m.get("supersedes") or []) for m in values.get("memories", [])]
 
 
 class Writer(_Prompted):
     """Stage 2. Raises EngineError / ValueError when the model fails or answers garbage."""
 
+    _skill_prompt = "main_prompt"
+
     def __init__(self, engine: LLMEngine, *, system: Optional[str] = None, max_chars: int = 30000,
-                 max_tokens: int = 1500, max_memories: int = 3):
+                 max_tokens: int = 1500, max_memories: Optional[int] = None):
         self.engine = engine
-        self._init_prompt(system, WRITER_PROMPT)
+        super().__init__(system)
         self.max_chars = max_chars
         self.max_tokens = max_tokens
-        self.max_memories = max_memories
+        self.max_memories = max_memories  # None: the form's max_items
 
     def __call__(self, turn: Dict[str, Any], related: Sequence[Dict[str, Any]],
-                 verdict: Optional[Verdict] = None, system: Optional[str] = None) -> Tuple[List[Memory], float]:
+                 verdict: Optional[Verdict] = None, system: Optional[str] = None,
+                 form: Optional[PipelineForm] = None,
+                 warnings: Optional[List[str]] = None) -> Tuple[List[Memory], float]:
         reason = verdict.reason if verdict else "(no gate)"
         prompt = "\n\n".join([
             xml_section("gate_verdict", reason, untrusted=True),
             xml_section("existing_memories", _related_block(related), untrusted=True),
             render_turn(turn, self.max_chars),
         ])
-        text, secs = timed(self.engine, system or self.system, prompt, self.max_tokens)
-        return parse_memories(text, [m["id"] for m in related], self.max_memories), secs
+        text, secs = timed(self.engine, system or self.load_system(), prompt, self.max_tokens)
+        memories = parse_memories(text, [m["id"] for m in related], self.max_memories, form, warnings)
+        return memories, secs
 
 
 # -- sinks ---------------------------------------------------------------------------------
