@@ -92,6 +92,7 @@ class RunContext:
     collect: Optional[collect.Plan] = None  # set at spawn: the run is collected natively
     # Set at spawn when the run's capture hook is silenced: its environment and the transcript's ends.
     quieted: Optional[Tuple[Mapping[str, str], Dict[str, int]]] = None
+    capture_off: bool = False  # set at spawn: nothing of the run is to be collected (recorded on its start)
     increment: Optional[Mapping[str, Any]] = None  # a review's diff since its last one (``review.increment``)
     seen: Optional[Set[Tuple[str, str]]] = None  # what the resumed session read in full (``ledger.seen``)
     rebuild: bool = False  # a fresh run in place of a session that could not be resumed: send everything
@@ -360,6 +361,7 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         ctx.collect = ctx.quieted = None
         host = spec.env(ctx)
         chosen = collect.mode(host)
+        ctx.capture_off = chosen == collect.OFF
         built = spec.command(ctx) if cmd is None else cmd
         # An isolated run bypasses the capture proxy. A runtime that recovers usage only through that
         # proxy (``isolated_native``) is collected natively instead, unless the capture is off.
@@ -648,6 +650,8 @@ def _run(
         except Exception:  # telemetry never stops a run
             log.exception("task %s item %s: prompt sections not measured", task, assignment.item)
         box.update(proc=proc, ctx=ctx)
+        if ctx.capture_off:  # the transcript scanner reads this (blast.extract.scan)
+            fields["capture"] = collect.OFF
         fields["pid"] = proc.pid
         return fields
 

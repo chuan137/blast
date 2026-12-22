@@ -37,11 +37,13 @@ def iso(at):
     return datetime.fromtimestamp(at, timezone.utc).isoformat()
 
 
-def prompt(sid, cwd, at, uid, text, source=None):
+def prompt(sid, cwd, at, uid, text, source=None, entrypoint=None):
     rec = {"type": "user", "uuid": uid, "sessionId": sid, "cwd": cwd, "timestamp": iso(at),
            "message": {"role": "user", "content": text}}
     if source:
         rec["promptSource"] = source
+    if entrypoint:
+        rec["entrypoint"] = entrypoint
     return rec
 
 
@@ -65,7 +67,7 @@ def write(root, sid, records, *, mtime, folder="-synthetic"):
 def lead_conversation(sid, cwd, start, *, second=None):
     """A lead conversation: one prompt answered and ended; with ``second`` (a tag-only continuation
     prompt, its promptSource and time) a later prompt answered and ended too."""
-    records = [prompt(sid, cwd, start, f"{sid}-u1", "fix the port"),
+    records = [prompt(sid, cwd, start, f"{sid}-u1", "fix the port", entrypoint="cli"),
                answer(sid, cwd, start + 10, f"{sid}-a1", "Looking.")]
     last = start + 10
     if second is not None:
@@ -196,7 +198,7 @@ def test_lead_sessions_go_to_their_directory_project_and_the_rest_are_counted(ho
     write(transcripts, "s-ok", ok, mtime=T + 10)
     unregistered, _ = lead_conversation("s-unreg", str(tmp_path / "elsewhere"), T)
     write(transcripts, "s-unreg", unregistered, mtime=T + 10)
-    cross = [prompt("s-cross", w1, T, "x-u1", "fix it"), answer("s-cross", w1, T + 5, "x-a1", "ok"),
+    cross = [prompt("s-cross", w1, T, "x-u1", "fix it", entrypoint="cli"), answer("s-cross", w1, T + 5, "x-a1", "ok"),
              prompt("s-cross", w2, T + 20, "x-u2", "<person_reply>go</person_reply>", "sdk"),
              answer("s-cross", w2, T + 25, "x-a2", "ok", stop="end_turn")]
     write(transcripts, "s-cross", cross, mtime=T + 25)
@@ -268,7 +270,7 @@ def test_an_unchanged_file_is_not_read_again(home, transcripts, tmp_path):
 
 def test_a_turn_that_ended_before_the_floor_is_not_published(home, transcripts, tmp_path):
     w1 = str(tmp_path / "w1")
-    records = [prompt("s-lead", w1, T, "u-1", "old question"), answer("s-lead", w1, T + 10, "a-1", "ok"),
+    records = [prompt("s-lead", w1, T, "u-1", "old question", entrypoint="cli"), answer("s-lead", w1, T + 10, "a-1", "ok"),
                prompt("s-lead", w1, T + 500, "u-2", "<person_reply>new</person_reply>", "sdk"),
                answer("s-lead", w1, T + 510, "a-2", "ok", stop="end_turn")]
     write(transcripts, "s-lead", records, mtime=T + 510)
@@ -284,11 +286,12 @@ def test_a_turn_that_ended_before_the_floor_is_not_published(home, transcripts, 
 def test_codex_and_isolated_runs_are_counted_per_project_and_publish_nothing(home, transcripts):
     w1 = str(home.parent / "w1")
     board_run(home, "p1", "th-1", task="t1", model="codex:gpt-6.2-sol")
-    board_run(home, "p1", "s-srt", task="t2", policy={"isolation": "srt"})
+    board_run(home, "p1", "s-srt", task="t2", sandbox_policy={"isolation": "srt"})
     write(transcripts, "s-srt", [prompt("s-srt", w1, T, "u-1", "fix it"),
                                  answer("s-srt", w1, T + 5, "a-1", "ok", stop="end_turn")], mtime=T + 5)
 
-    counts = scan(home, transcripts, now=T + 3600, agent=["p1"])
+    # the runs above end at the real time, so the input was opened before it
+    counts = scan(home, transcripts, now=T + 3600, agent=["p1"], floors={("agent", "p1"): 0})
 
     assert published(home) == []
     assert sum(skips(counts, "p1").values()) == 2 and len(skips(counts, "p1")) == 2
@@ -312,6 +315,6 @@ def test_a_run_with_capture_off_is_not_published(home, transcripts, tmp_path, mo
                            env=lambda ctx: {**os.environ, "BLAST_CAPTURE": "off"}, timeout=60)
     runner.run(home, eng.project.id, runner.RunAssignment(task="t1", cwd=w1, work={"kind": "task"}), spec)
 
-    scan(home, transcripts, now=time.time() + 3600, agent=["p1"])
+    scan(home, transcripts, now=time.time() + 3600, agent=["p1"], floors={("agent", "p1"): 0})
 
     assert published(home) == []

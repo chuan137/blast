@@ -81,6 +81,7 @@ class _Turn:
     model: Optional[str] = None
     context_chars: int = 0
     ended: Optional[float] = None
+    started: Optional[float] = None
     message_id: str = ""
     message_ids: set = field(default_factory=set)  # every reply in it: the same on the stream and in the transcript
     entrypoint: str = ""  # how the CLI was started (transcript records say; streams do not)
@@ -176,6 +177,10 @@ class _Adapter:
     def starts(self) -> Dict[str, int]:
         return {t.turn_id: t.start for t in self._turns}
 
+    def times(self) -> Dict[str, Optional[float]]:
+        """When each turn began; None where the source carries no time."""
+        return {t.turn_id: t.started for t in self._turns}
+
     def message_ids(self) -> Dict[str, set]:
         return {t.turn_id: set(t.message_ids) for t in self._turns}
 
@@ -226,14 +231,17 @@ class _ClaudeMessages(_Adapter):
             self._seen.add(uid)
         message = event["message"]
         if event["type"] == "user":
-            self._user(message, key, uid, start, at)
+            # a prompt the CLI itself marks as one (promptSource), whatever its text looks like
+            prompted = key == MAIN and "promptSource" in event and not event.get("isMeta")
+            self._user(message, key, uid, start, at, prompted=prompted)
         else:
             self._assistant(message, key, start, at)
         turn = self._current.get(key)
         if turn is not None:
             turn.entrypoint = _id(event.get("entrypoint")) or turn.entrypoint
 
-    def _user(self, message: Dict[str, Any], key: str, uid: str, start: int, at: Optional[float]) -> None:
+    def _user(self, message: Dict[str, Any], key: str, uid: str, start: int, at: Optional[float], *,
+              prompted: bool = False) -> None:
         content = message["content"]
         texts = [content] if isinstance(content, str) else [
             str(b.get("text") or "") for b in content if b.get("type") == "text"]
@@ -253,6 +261,7 @@ class _ClaudeMessages(_Adapter):
                 else:  # a subagent's first message is the task its parent wrote
                     opened = self._open(key, text, anchor=uid, start=start,
                                         parent_task=key != MAIN and current is None)
+                    opened.started = at
                 opened.ended = at
                 continue
             if kind not in ("error", "ok"):
@@ -270,6 +279,11 @@ class _ClaudeMessages(_Adapter):
                 turn = self._current.get(key) or self._open(key, "", anchor=uid, start=start)
                 self._fail(turn, call, text)
                 turn.ended = at
+        if prompted and opened is None and not (
+                isinstance(content, list) and any(b.get("type") == "tool_result" for b in content)):
+            # a prompt that is nothing but tags reads as harness text, and still begins a turn
+            opened = self._open(key, _text(_strip_reminders("\n\n".join(texts)), USER_CHARS), anchor=uid, start=start)
+            opened.started = opened.ended = at
         turn = self._current.get(key)
         if turn is not None:
             turn.context_chars += context
@@ -293,6 +307,7 @@ class _ClaudeMessages(_Adapter):
         turn.stop = stop or turn.stop
         turn.model = model or turn.model
         turn.ended = at
+        turn.started = at if turn.started is None else turn.started
         for block in message.get("content") or []:
             if block.get("type") == "text" and str(block.get("text") or "").strip():
                 turn.parts.append(_text(block["text"], ASSISTANT_CHARS))
