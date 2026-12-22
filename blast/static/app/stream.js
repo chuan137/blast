@@ -69,7 +69,7 @@ export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly, bookma
   if (!blocks.length) return html`<${Block} key="empty" html=${emptyHtml} />`;
   // The main line keeps what needs you, decisions and results; the rest is drawn and shown with L.
   const main = !buddyOnly && !bookmarkedOnly;
-  const quiet = main ? quietRows(blocks.filter(b => b.kind === 'topic')) : new Set();
+  const quiet = main ? quietRows(blocks.filter(b => b.kind === 'topic'), task) : new Set();
   // your own setting changes are no news to you; a merge stays
   const own = b => main && b.kind === 'evt' && /^<b>human<\/b> set (?!.*(merge|<b>))/.test(b.model.labelHtml);
   const draw = b => {
@@ -78,5 +78,7 @@ export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly, bookma
     return quiet.has(b) || own(b) ? h('div', { key: b.key, class: 'stream-quiet' }, row) : row;
   };
   return h('div', { class: 'stream', key: taskId }, buddyOnly || bookmarkedOnly ? blocks.map(draw)
-    : withHistory(blocks, b => b.kind === 'topic' && b.model, advances, draw, count));
+    // Old Planner conversations are not folded on the main line but hidden, like the rest of its activity.
+    : withHistory(blocks, b => b.kind === 'topic' && b.model, advances, draw, count,
+      main ? b => b.model.block.kind === 'story' && !isMarked(b.model) : null));
 }

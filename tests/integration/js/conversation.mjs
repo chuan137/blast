@@ -175,8 +175,10 @@ drawHistory([old, L.renderQuietRow(flow, { action: 'DROP', keys: [] }), planner[
   progress, chat('after audit'), next]);
 const mixed = c.querySelectorAll('.stream > .topic-history');
 assert.equal(mixed.length, 2);
-assert.match(mixed[0].querySelector('summary').textContent, /Buddy · Planner/);
-assert.equal(mixed[0].querySelectorAll('.activity-entry').length, 1 + planner.length);
+// Old Planner conversations are not folded: they are drawn quiet, outside the fold.
+assert.doesNotMatch(mixed[0].querySelector('summary').textContent, /Planner/);
+assert.equal(mixed[0].querySelectorAll('.activity-entry').length, 1);
+assert.ok(c.querySelector('.stream > .stream-quiet .activity-entry'));
 assert.match(mixed[1].textContent, /after audit/);
 const advanced = [chat('before audit'), progress, old, pending, chat('also old'), next, latest, planned];
 drawHistory(advanced);
@@ -318,8 +320,8 @@ await bmCheck('3b title bar has a bookmark filter button with a count', () => {
 await bmCheck('4 folded group summary shows its bookmark count, none when zero', () => {
   const none = box(); bmDraw(none, { bookmarks: [] });
   const folds = none.querySelectorAll('.stream > .topic-history');
-  assert.equal(folds.length, 1, 'precondition: planner@1 and buddy b1 fold before the audit card');
-  assert.deepEqual(turnsIn(folds[0]), ['planner:planner@1', 'buddy:b1']);
+  assert.equal(folds.length, 1, 'precondition: buddy b1 folds before the audit card');
+  assert.deepEqual(turnsIn(folds[0]), ['buddy:b1']);   // an unbookmarked Planner turn is hidden, not folded
   assert.equal(folds[0].querySelector('[data-bookmark-count]'), null);
   const two = box(); bmDraw(two, { bookmarks: ['buddy:b1', 'planner:planner@1'] });
   const count = two.querySelector('.stream > .topic-history [data-bookmark-count]');

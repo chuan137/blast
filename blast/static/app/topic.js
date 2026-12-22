@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { RunProgress, Message, runTools } from './blocks.js';
-import { speakerModel, renderLead, fmtClock } from './lib/index.js';
+import { speakerModel, renderLead, fmtClock, directorOf } from './lib/index.js';
 import { OutputForm } from './item-io.js';
 import { StoryBlock } from './story.js';
 import { BuddyTurn } from './buddy-workspace.js';
@@ -70,7 +70,7 @@ function Activity({ model: m, ctx, tools }) {
 
 // What the main line leaves out: an answered question (its answer row stays), and a finished Planner step
 // that states no decision. A reply to your own message stays.
-export function quietRows(blocks) {
+export function quietRows(blocks, task) {
   const asked = new Set(blocks.filter(({ model }) => {
     const m = model.block.model;
     return m.activity === 'request' && !m.isDecision && m.source?.author === 'You';
@@ -79,7 +79,7 @@ export function quietRows(blocks) {
     const m = block.model;
     if (block.kind !== 'story') return false;
     if (m.activity === 'ask') return true;
-    return m.role === 'planner' && !m.question && !m.progress && !m.running && !m.decisions && !m.bodyFields?.length &&
+    return m.role === directorOf(task) && !m.question && !m.progress && !m.running && !m.decisions && !m.bodyFields?.length &&
       !asked.has(m.key) && (m.activity === 'note' ? m.eventLabel !== '受阻' : m.activity === 'decision' && m.st === 'done');
   }));
 }
@@ -106,7 +106,8 @@ export function Topic({ model: { block, topic }, ctx, about, marks, context }) {
 
 // Evaluate progress within the visible timeline. A conversation id can span many
 // requests, so a newer turn in the same conversation must stay independent.
-export function withHistory(rows, topicOf, advances, draw, marked) {
+// hide(row): an old conversation this returns true for is left out of the fold, drawn quiet (shown with L).
+export function withHistory(rows, topicOf, advances, draw, marked, hide) {
   const cutoff = rows.findLastIndex(advances);
   if (cutoff < 1) return rows.map(draw);
   // Keep the initiating request visible when its Planner decision comes after the card.
@@ -138,8 +139,11 @@ export function withHistory(rows, topicOf, advances, draw, marked) {
     // A decision stays where the board put it: earlier plain history folds before it, later history folds apart.
     if (t?.pinned) { flush(); result.push(draw(row)); }
     else if (i < cutoff && t?.settled && !recent.has(t.block.model.key)) {
-      if (!group.length) position = result.length;
-      group.push(row);
+      if (hide?.(row)) result.push(html`<div class="stream-quiet" key=${'quiet:' + t.block.key}>${draw(row)}</div>`);
+      else {
+        if (!group.length) position = result.length;
+        group.push(row);
+      }
     } else result.push(draw(row));
   });
   flush();
