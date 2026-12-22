@@ -335,7 +335,8 @@ class Pipeline:
         now = self.clock()
         open_units = sorted((u for u in self.ledger.units.values() if u.state is None and allowed(u)),
                             key=lambda u: u.ref)
-        broken = set(self.ledger.open_engines())
+        # Only the engines in use count: the streak of a replaced gate or writer is never answered.
+        broken = set(self.ledger.open_engines()) & {self.gate.engine.name, self.writer.engine.name, "related"}
         if not broken:
             return next((u for u in open_units if u.next_at <= now), None)
         # A circuit is open: finish what needs no broken engine, probe, and take no new unit.
@@ -348,6 +349,11 @@ class Pipeline:
             waiting = [u for u in open_units if self._engine_of(u.next_stage) == engine]
             if waiting:  # the least recently tried: a unit that breaks the engine must not hold it open
                 return min(waiting, key=lambda u: (not u.last_try, u.last_try, u.ref))
+            # Nothing waits for it (its units settled another way): a new unit has to do the probing.
+            new = next((u for u in open_units if not u.last_try and u.next_at <= now
+                        and self._engine_of(u.next_stage) not in broken), None)
+            if new is not None:
+                return new
         return None
 
     def _finish(self, unit: Unit, state: str, reason: Optional[str] = None,

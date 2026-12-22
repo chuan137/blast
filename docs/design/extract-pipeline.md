@@ -126,9 +126,12 @@ finished units. A unit ends as `done`, `dropped`, `skipped` (with a reason) or `
   engine served another unit before the next attempt. A failed memory write never counts.
   After 3 counted attempts the unit is `dead`.
 - Three units failing in a row on one engine open its circuit: no new units, one probe at a time.
+  If no unit is waiting for that engine when a probe is due, a new unit is taken to probe it.
+  Only the gate and writer in use (and the related-memory lookup) count, so changing `--gate` or
+  `--writer` leaves the old engine's circuit behind.
 - `blast learn run --once` does not wait for backoff; it prints how many units are waiting.
 - `blast learn status [--json]` shows units by state, skips by reason, dead units with their last
-  error, and open circuits. It only reads.
+  error, and open circuits (of the engine each stage used last). It only reads.
 - `blast learn retry <unit>...` or `--all-dead` (with `--consumer` if needed) queues dead units
   again from the gate with attempts reset. A unit that is unknown or not dead is an error, and
   nothing is requeued.

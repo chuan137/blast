@@ -174,7 +174,8 @@ def cmd_pipeline_status(args) -> None:
     b["skipped"] = summary["skipped"]
     b["waiting"] = summary["states"]["waiting"]
     b["dead"] = [{"unit": i, "turn_id": units[i].turn_id, "error": units[i].error} for i in summary["dead"]]
-    b["open_circuits"] = sorted(pipe.ledger.open_engines())
+    # per stage, the engine used last: a replaced one is not listed
+    b["open_circuits"] = sorted({pipe.ledger.stage_engine[s] for s, is_open in summary["circuit"].items() if is_open})
     if args.json:
         print(json.dumps(b, indent=2))
         return
@@ -182,7 +183,7 @@ def cmd_pipeline_status(args) -> None:
           f" (channel head {b['head']})")
     print(f"  {b['done']}/{b['total']} turns done, {b['pending']} pending"
           + (f"; next event {b['next']}" if b["next"] is not None else ""))
-    if b["cursor"] is None and b["total"]:
+    if b["cursor"] is None and b["total"] and not b["ledger"]:  # with a ledger they are registered
         print("  no cursor yet: `blast learn run` without --from-start starts at the channel head and "
               "skips these; use --from-start (or --since ID) for the first batch")
     if not b["ledger"]:
