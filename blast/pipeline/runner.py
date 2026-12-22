@@ -11,19 +11,34 @@
                        Sink (LTM)
 
 ``ref`` is the id of the ``turn.extracted`` event, so a consumer of the pipeline channel
-can fetch the turn itself. Progress is kept in a cursor (``bus/cursors/<consumer>.json``)
-saved after each turn; a turn handled twice writes nothing new (ids derive from the turn).
+can fetch the turn itself.
+
+``run`` first registers every waiting event in the ledger (ledger.py), then runs one unit at a
+time, saving each step, so a restart resumes where it stopped and a saved model answer is never
+asked again. The cursor (``bus/cursors/<consumer>.json``) is the watermark: it moves over finished
+units without a gap and never back. A turn handled twice writes nothing new (ids derive from the turn).
+
+A failed unit backs off and is retried. A bad answer counts towards ``max_attempts``; an engine
+(or related-memory lookup) error counts only if the engine served another unit before the next
+attempt; a failed write never counts. Three units failing in a row on one engine open its
+circuit: no new units, one probe at a time, rotating. Events on the pipeline channel go out
+before the state they report is saved, so a crash may repeat one but does not lose it.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
+import time
+from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from ..bus import Bus, Cursor, Event
+from ..core.memory import Memory
 from .engines import EngineError
-from .stages import Gate, Writer
+from .ledger import Ledger, Unit
+from .stages import Gate, Verdict, Writer
 
 log = logging.getLogger("blast.pipeline")
 
@@ -38,11 +53,74 @@ TURN_TYPE = "turn.extracted"
 DEFAULT_EXTRACTORS = ("textstream",)
 
 
+class StageError(Exception):
+    """A stage of a unit failed. ``kind``: "engine" (no answer), "output" (a bad one) or "sink"."""
+
+    def __init__(self, stage: str, engine: Optional[str], kind: str, error: BaseException):
+        super().__init__(str(error))
+        self.stage, self.engine, self.kind, self.error = stage, engine, kind, error
+
+
+class _Blocked(Exception):
+    """The next engine's circuit is open and no probe is due."""
+
+
+class _Attempt:
+    """One pass over a turn's stages, kept in memory only (``process``)."""
+
+    before: Optional[float] = None  # only memories older than this may be superseded
+
+    def __init__(self, gate_system: Optional[str] = None, writer_system: Optional[str] = None):
+        self.gate_system, self.writer_system = gate_system, writer_system
+        self.result: Dict[str, Any] = {"gate": None, "context": {}, "outputs": None, "warnings": []}
+
+    def guard(self, engine: str) -> None:
+        pass
+
+    def save(self) -> None:
+        pass
+
+    def ok(self, stage: str, engine: str, healthy: bool = True, **extra: Any) -> None:
+        pass
+
+
+class _Tracked(_Attempt):
+    """An attempt on a ledger unit: every step is saved and reported."""
+
+    def __init__(self, ledger: Ledger, unit: Unit, digest: str, gate_system: str, writer_system: str):
+        super().__init__(gate_system, writer_system)
+        self.ledger, self.unit, self.before = ledger, unit, unit.sealed_at
+        self.result.update(skill_digest=digest)
+        self.result.update(ledger.load(unit.id, "result") or {})
+        # A crash between saving a step and recording it: record it now, so it is scheduled right.
+        r = self.result
+        if r["gate"] and "gate" not in unit.stages:
+            self.ok("gate", r["gate"]["engine"], healthy=False, keep=r["gate"]["keep"])
+        if "related" in r["context"] and "related" not in unit.stages:
+            self.ok("related", "related", healthy=False)
+        if r["outputs"] is not None and "writer" not in unit.stages:
+            self.ok("writer", r["outputs"]["engine"], healthy=False)
+
+    def guard(self, engine: str) -> None:
+        due = self.ledger.probe_at(engine)
+        if due is not None and self.ledger.clock() < due:
+            raise _Blocked(engine)
+
+    def save(self) -> None:
+        self.ledger.save(self.unit.id, "result", self.result)
+
+    def ok(self, stage: str, engine: str, healthy: bool = True, **extra: Any) -> None:
+        self.ledger.append("OK", unit=self.unit.id, ref=self.unit.ref, stage=stage, engine=engine,
+                           healthy=healthy, **extra)
+
+
 class Pipeline:
     def __init__(self, bus: Bus, gate: Gate, writer: Writer, sink: Any, *,
                  home: Optional[Union[str, Path]] = None, source: str = SOURCE_CHANNEL,
                  out: str = OUT_CHANNEL, consumer: str = "pipeline", related_k: int = 5,
-                 extractors: Tuple[str, ...] = DEFAULT_EXTRACTORS):
+                 extractors: Tuple[str, ...] = DEFAULT_EXTRACTORS, dry_run: bool = False,
+                 clock: Callable[[], float] = time.time, max_attempts: int = 3,
+                 backoff: Tuple[float, float] = (30.0, 1800.0)):
         self.bus = bus
         self.gate = gate
         self.writer = writer
@@ -53,7 +131,15 @@ class Pipeline:
         # Which extractor's turn.extracted events are gated; the others are published for offline scoring only.
         # Events without an `extractor` field come from the old extractor ("turns").
         self.extractors = tuple(extractors)
-        self.cursor = Cursor(home, consumer, source) if home is not None else None
+        self.dry_run = dry_run
+        self.clock = clock
+        self.max_attempts = max_attempts
+        name = f"{consumer}.dry-run" if dry_run else consumer
+        self.cursor = Cursor(home, name, source) if home is not None else None
+        # A dry run starts where the real consumer stands.
+        self._start_cursor = Cursor(home, consumer, source) if home is not None and dry_run else self.cursor
+        state = Path(home) / "pipelines-state" / "ltm" / name if home is not None else None
+        self.ledger = Ledger(state, clock=clock, backoff=backoff)  # creates nothing until it writes
         self.stats = {"turns": 0, "kept": 0, "written": 0, "failed": 0}
 
     def _emit(self, type_: str, data: Dict[str, Any]) -> None:
@@ -68,52 +154,115 @@ class Pipeline:
         self._emit("stage.failed", {**base, "stage": stage, "error": str(err)[:1000]})
         return {**base, "outcome": "failed", "stage": stage, "error": str(err)}
 
-    def process(self, event: Event) -> Dict[str, Any]:
-        """Run both stages on one ``turn.extracted`` event; what happened, as a dict."""
-        turn = event.data or {}
-        base = {"turn_id": turn.get("turn_id"), "ref": event.id, "session_id": turn.get("session_id"),
+    @staticmethod
+    def _base(turn: Dict[str, Any], ref: int) -> Dict[str, Any]:
+        return {"turn_id": turn.get("turn_id"), "ref": ref, "session_id": turn.get("session_id"),
                 "project": turn.get("project")}
+
+    def process(self, event: Event) -> Dict[str, Any]:
+        """Run both stages once on one ``turn.extracted`` event; what happened, as a dict.
+        No ledger: nothing is saved or retried."""
+        turn = event.data or {}
+        base = self._base(turn, event.id)
         if not turn.get("turn_id"):
             return {**base, "outcome": "skipped", "reason": "event has no turn_id"}
         self.stats["turns"] += 1
-        log.debug("pipeline %s: turn %s session=%s project=%s agent=%s model=%s steps=%s tools=%s incomplete=%s",
-                  base["turn_id"], event.id, base["session_id"], base["project"], turn.get("agent"),
-                  turn.get("model"), turn.get("steps"), turn.get("tools"), turn.get("incomplete"))
-        log.debug("pipeline %s: user: %s", base["turn_id"], _snip(turn.get("user")))
+        try:
+            return self._stages(turn, base, _Attempt())
+        except StageError as e:
+            return self._failed(base, e.stage, e.error)
 
-        verdict = self.gate(turn)
-        log.debug("pipeline %s: gate %s %s (%s, %.1fs)%s", base["turn_id"], verdict.engine,
-                  "keep" if verdict.keep else "drop", _snip(verdict.reason), verdict.seconds,
-                  f" error={verdict.error}" if verdict.error else "")
-        self._emit("gate.decided", {**base, **verdict.to_dict()})
+    def _checkpoint(self, name: str) -> None:
+        """A point a crash may happen at; tests override it."""
+
+    def _stages(self, turn: Dict[str, Any], base: Dict[str, Any], attempt: _Attempt) -> Dict[str, Any]:
+        """Gate, related memories, writer, sink: each step the attempt already holds is not repeated."""
+        tid, ref, result = base["turn_id"], base["ref"], attempt.result
+        if result["gate"] is None:
+            log.debug("pipeline %s: turn %s session=%s project=%s agent=%s model=%s steps=%s tools=%s incomplete=%s",
+                      tid, ref, base["session_id"], base["project"], turn.get("agent"), turn.get("model"),
+                      turn.get("steps"), turn.get("tools"), turn.get("incomplete"))
+            log.debug("pipeline %s: user: %s", tid, _snip(turn.get("user")))
+            engine = self.gate.engine.name
+            attempt.guard(engine)
+            try:
+                verdict = self.gate(turn, system=attempt.gate_system)
+            except EngineError as e:
+                raise StageError("gate", engine, "engine", e) from e
+            except Exception as e:  # noqa: BLE001 - an unreadable answer, or anything unexpected
+                raise StageError("gate", engine, "output", e) from e
+            self._checkpoint("gate_returned")
+            log.debug("pipeline %s: gate %s %s (%s, %.1fs)%s", tid, verdict.engine,
+                      "keep" if verdict.keep else "drop", _snip(verdict.reason), verdict.seconds,
+                      f" error={verdict.error}" if verdict.error else "")
+            self._emit("gate.decided", {**base, **verdict.to_dict()})
+            result["gate"] = asdict(verdict)
+            attempt.save()
+            self._checkpoint("gate_saved")
+            attempt.ok("gate", engine, healthy=not verdict.error and verdict.engine == engine, keep=verdict.keep)
+            if verdict.keep:
+                self.stats["kept"] += 1
+        verdict = Verdict(**result["gate"])
         if not verdict.keep:
             return {**base, "outcome": "dropped", "reason": verdict.reason}
-        self.stats["kept"] += 1
 
-        try:
-            related = self.sink.related(turn, self.related_k)
-        except Exception as e:  # noqa: BLE001 - lookup is advisory; write without it
-            log.warning("pipeline %s: related-memory lookup failed: %s", base["turn_id"], e)
-            related = []
-        log.debug("pipeline %s: %d related memories", base["turn_id"], len(related))
-        try:
-            memories, secs = self.writer(turn, related, verdict)
-        except (EngineError, ValueError) as e:
-            return self._failed(base, "writer", e)
-        log.debug("pipeline %s: writer %s proposed %d memories in %.1fs%s", base["turn_id"],
-                  self.writer.engine.name, len(memories), secs,
-                  "".join(f"\n    [{m.category}] {_snip(m.summary, 200)}" for m in memories))
+        if result["outputs"] is None:
+            if "related" not in result["context"]:
+                attempt.guard("related")
+                try:
+                    related = self.sink.related(turn, self.related_k)
+                except Exception as e:  # noqa: BLE001 - writing without it would repeat what is known
+                    raise StageError("related", "related", "engine", e) from e
+                result["context"]["related"] = related
+                attempt.save()
+                self._checkpoint("context_saved")
+                attempt.ok("related", "related")
+            related = result["context"]["related"]
+            log.debug("pipeline %s: %d related memories", tid, len(related))
+            engine = self.writer.engine.name
+            attempt.guard(engine)
+            try:
+                memories, secs = self.writer(turn, related, verdict, system=attempt.writer_system)
+            except EngineError as e:
+                raise StageError("writer", engine, "engine", e) from e
+            except Exception as e:  # noqa: BLE001
+                raise StageError("writer", engine, "output", e) from e
+            self._checkpoint("writer_returned")
+            log.debug("pipeline %s: writer %s proposed %d memories in %.1fs%s", tid, engine, len(memories), secs,
+                      "".join(f"\n    [{m.category}] {_snip(m.summary, 200)}" for m in memories))
+            result["outputs"] = {"memories": [m.to_dict() for m in memories], "engine": engine, "seconds": secs}
+            attempt.save()
+            self._checkpoint("outputs_saved")
+            attempt.ok("writer", engine)
+
+        out = result["outputs"]
+        memories = [Memory(m["summary"], m["category"], list(m.get("tags") or []), list(m.get("supersedes") or []))
+                    for m in out["memories"]]
         if not memories:
-            self._emit("write.empty", {**base, "engine": self.writer.engine.name, "seconds": secs})
+            self._emit("write.empty", {**base, "engine": out["engine"], "seconds": out["seconds"]})
+            self._checkpoint("sink_written")
             return {**base, "outcome": "empty"}
         try:
-            written = self.sink.write(turn, memories, verdict, ref=event.id)
+            older = getattr(self.sink, "written_before", None)
+            if older is not None and attempt.before is not None:
+                for m in memories:
+                    if m.supersedes:
+                        kept = older(turn, m.supersedes, attempt.before)
+                        for gone in sorted(set(m.supersedes) - set(kept)):
+                            note = f"not superseding {gone}: not older than this unit"
+                            if note not in result["warnings"]:
+                                log.warning("pipeline %s: %s", tid, note)
+                                result["warnings"].append(note)
+                                attempt.save()
+                        m.supersedes = kept
+            written = self.sink.write(turn, memories, verdict, ref=ref)
         except Exception as e:  # noqa: BLE001
-            return self._failed(base, "sink", e)
+            raise StageError("sink", None, "sink", e) from e
         self.stats["written"] += sum(1 for w in written if w.get("created"))
-        log.debug("pipeline %s: wrote %s to %s", base["turn_id"], written, self.sink.name)
+        log.debug("pipeline %s: wrote %s to %s", tid, written, self.sink.name)
         self._emit("memory.written", {**base, "memories": written, "sink": self.sink.name,
-                                      "engine": self.writer.engine.name, "seconds": secs})
+                                      "engine": out["engine"], "seconds": out["seconds"]})
+        self._checkpoint("sink_written")
         return {**base, "outcome": "written", "memories": written}
 
     def wants(self, data: Dict[str, Any]) -> bool:
@@ -126,36 +275,250 @@ class Pipeline:
         return ext in self.extractors or (ext == "turns" and "textstream" in self.extractors
                                           and data.get("agent") not in (None, "claude"))
 
+    # -- registering ---------------------------------------------------------------------------
+
+    def _skip_reason(self, unit_id: str, turn: Dict[str, Any]) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+        """Why this event is not run (None: it is), with the memories found for ``already_written``."""
+        tid = turn.get("turn_id")
+        if not tid:
+            return "no_turn_id", []
+        if not self.wants(turn):
+            return "extractor_mismatch", []
+        if any(u.turn_id == tid and u.id != unit_id and u.state != "skipped" for u in self.ledger.units.values()):
+            return "duplicate_turn", []
+        existing = getattr(self.sink, "existing", None)
+        found = existing(turn) if existing is not None else []
+        if found:
+            return "already_written", found
+        if not (turn.get("user") or "").strip() and not (turn.get("transcript") or "").strip():
+            return "empty_turn", []
+        return None, []
+
+    def _register(self, ev: Event, rerun: bool) -> Optional[str]:
+        """Put an event in the ledger; an explicit ``since`` (``rerun``) queues a finished unit again
+        unless it has memories. The unit id if this settles or queues a turn the gate reads."""
+        turn = ev.data or {}
+        uid = f"ev{ev.id}"
+        unit = self.ledger.units.get(uid)
+        counted = uid if self.wants(turn) else None
+        if unit is not None:
+            if not rerun:
+                return None
+            if unit.state is None or (unit.memory_ids and not self.dry_run):
+                return counted
+        reason, found = self._skip_reason(uid, turn)
+        key = {"unit": uid, "ref": ev.id, "turn_id": turn.get("turn_id")}
+        if reason is None:
+            self.ledger.discard_result(uid)
+            self.ledger.save(uid, "input", {"source": turn})
+            self._checkpoint("input_saved")
+            self.ledger.append("SEAL", **key)
+            self._checkpoint("sealed")
+        elif unit is None or unit.state != "skipped" or unit.reason != reason:
+            if found:
+                self._emit("memory.written", {**self._base(turn, ev.id), "memories": found,
+                                              "sink": self.sink.name, "engine": self.writer.engine.name,
+                                              "seconds": 0.0})
+            self.ledger.append("STATE", **key, state="skipped", reason=reason)
+        return counted
+
+    # -- running -------------------------------------------------------------------------------
+
+    def _engine_of(self, stage: Optional[str]) -> Optional[str]:
+        if stage == "gate":
+            return self.gate.engine.name
+        if stage == "writer":
+            return self.writer.engine.name
+        return stage
+
+    def _pick(self, allowed: Callable[[Unit], bool]) -> Optional[Unit]:
+        now = self.clock()
+        open_units = sorted((u for u in self.ledger.units.values() if u.state is None and allowed(u)),
+                            key=lambda u: u.ref)
+        broken = set(self.ledger.open_engines())
+        if not broken:
+            return next((u for u in open_units if u.next_at <= now), None)
+        # A circuit is open: finish what needs no broken engine, probe, and take no new unit.
+        for u in open_units:
+            if u.last_try and u.next_at <= now and self._engine_of(u.next_stage) not in broken:
+                return u
+        for engine in sorted(broken):
+            if now < self.ledger.probe_at(engine):
+                continue
+            waiting = [u for u in open_units if self._engine_of(u.next_stage) == engine]
+            if waiting:  # the least recently tried: a unit that breaks the engine must not hold it open
+                return min(waiting, key=lambda u: (not u.last_try, u.last_try, u.ref))
+        return None
+
+    def _finish(self, unit: Unit, state: str, reason: Optional[str] = None,
+                memory_ids: Optional[List[str]] = None) -> None:
+        self.ledger.append("STATE", unit=unit.id, ref=unit.ref, turn_id=unit.turn_id, state=state,
+                           reason=reason, memory_ids=memory_ids or [])
+        self._checkpoint("state_saved")
+
+    def _execute(self, unit: Unit) -> bool:
+        """One attempt at a unit (the caller holds the lock). False if a circuit stopped it."""
+        ledger, key = self.ledger, {"unit": unit.id, "ref": unit.ref}
+        gate_system, writer_system = self.gate.load_system(), self.writer.load_system()
+        digest = hashlib.sha256(f"{gate_system}\0{writer_system}".encode()).hexdigest()[:16]
+        if unit.digest not in (None, digest) and (ledger.load(unit.id, "result") or {}).get("outputs") is None:
+            ledger.requeue(unit.id)  # a changed prompt: from the gate again, attempts reset
+        ledger.append("TRY", **key, digest=digest)
+        if unit.attempts >= self.max_attempts:
+            self._finish(unit, "dead", "attempts")
+            return True
+        base: Dict[str, Any] = {"turn_id": unit.turn_id, "ref": unit.ref}
+        try:
+            turn = ledger.load(unit.id, "input")["source"]
+            base = self._base(turn, unit.ref)
+            res = self._stages(turn, base, _Tracked(ledger, unit, digest, gate_system, writer_system))
+        except _Blocked:
+            return False
+        except StageError as e:
+            self._retry_later(unit, base, e)
+            return True
+        except Exception as e:  # noqa: BLE001 - one bad turn must not stop the pipeline
+            log.exception("pipeline: turn at %s failed", unit.ref)
+            self._retry_later(unit, base, StageError("pipeline", None, "output", e))
+            return True
+        log.info("pipeline %s: %s%s", res.get("turn_id"), res["outcome"],
+                 f" ({res.get('reason')})" if res.get("reason") else "")
+        if res["outcome"] == "dropped":
+            self._finish(unit, "dropped", res.get("reason"))
+        else:
+            self._finish(unit, "done", res["outcome"], [m["id"] for m in res.get("memories", [])])
+        return True
+
+    def _retry_later(self, unit: Unit, base: Dict[str, Any], err: StageError) -> None:
+        self._failed(base, err.stage, err.error)
+        self.ledger.append("FAIL", unit=unit.id, ref=unit.ref, stage=err.stage, engine=err.engine, kind=err.kind,
+                           error=str(err)[:1000], next_at=self.clock() + self.ledger.delay(unit.fails + 1))
+        if unit.attempts >= self.max_attempts:
+            self._finish(unit, "dead", "attempts")
+
+    def _advance(self) -> None:
+        if self.cursor is None:
+            return
+        current = self.cursor.load()
+        mark = self.ledger.watermark(current)
+        if mark is not None and (current is None or mark > current):
+            self.cursor.save(mark)
+
+    def _head(self) -> int:
+        head = getattr(self.bus, "head", None)
+        return head(self.source) if head is not None else self.bus.read(self.source, 0)[1]
+
+    def _open(self, since: Optional[int]) -> int:
+        """Where to read the source from (the caller holds the lock). The first time, a consumer
+        with no cursor starts at ``since``, else at the current end, which it saves at once."""
+        cursor = self.cursor.load() if self.cursor else None
+        if since is not None:
+            self.bus.read(self.source, since, limit=1)  # a bad id raises before it reaches the ledger
+        if self.ledger.base is None:
+            base = cursor
+            if base is None and self._start_cursor is not None:
+                base = self._start_cursor.load()
+            if base is None:
+                base = since if since is not None else self._head()
+            if self.cursor is not None and cursor is None and since is None:
+                self.cursor.save(base)
+            self.ledger.append("INIT", base=base)
+        if since is not None:
+            return since
+        # A cursor past the last registered event: older code ran in between, those are consumed.
+        return max(self.ledger.last_ref or self.ledger.base, cursor or 0)
+
     def run(self, stop: Optional[threading.Event] = None, since: Optional[int] = None,
             timeout: Optional[float] = None, limit: Optional[int] = None,
             until: Optional[int] = None) -> int:
-        """Follow the source channel, from ``since``, else the saved cursor, else from now.
+        """Follow the source channel, from ``since``, else where this consumer stands, else from now.
+        An explicit ``since`` also runs again the finished turns after it that have no memory.
         Returns the number of turns handled, when ``stop`` is set, after ``timeout`` quiet
-        seconds, after ``limit`` gated turns, or at the first event past id ``until``."""
-        start = since if since is not None else (self.cursor.load() if self.cursor else None)
-        n = 0
+        seconds, after ``limit`` gated turns, or past id ``until``. ``limit`` and ``until`` bound
+        what is registered too. Units waiting out a backoff do not keep it running."""
         if limit is not None and limit <= 0:
-            return n
-        for ev in self.bus.subscribe(self.source, since=start, types=[TURN_TYPE], stop=stop, timeout=timeout):
-            if until is not None and ev.id > until:
+            return 0
+        stop = stop if stop is not None else threading.Event()
+        pos: Optional[int] = None
+        rerun_to = 0
+        handled: Set[str] = set()
+        registered, closed = 0, False
+        quiet_since = time.monotonic()
+
+        def allowed(u: Unit) -> bool:
+            return (until is None or u.ref <= until) and (limit is None or u.id in handled or len(handled) < limit)
+
+        while not stop.is_set():
+            if pos is None:
+                with self.ledger.lock(stop) as locked:
+                    if not locked:
+                        break
+                    pos = self._open(since)
+                rerun_to = self._head() if since is not None else 0
+            if not closed:
+                try:
+                    events, nxt = self.bus.read(self.source, pos, [TURN_TYPE])
+                except OSError as e:  # a blast-server that is away for a while
+                    log.warning("pipeline: cannot read %s: %s", self.source, e)
+                    events, nxt = [], pos
+                if nxt != pos:
+                    quiet_since = time.monotonic()
+                if not events:
+                    pos = nxt
+                else:
+                    with self.ledger.lock(stop) as locked:
+                        if not locked:
+                            break
+                        for ev in events:
+                            if until is not None and ev.id > until:
+                                closed = True
+                                break
+                            uid = self._register(ev, rerun=ev.id <= rerun_to)
+                            pos = ev.id
+                            if uid is not None:
+                                registered += 1
+                                unit = self.ledger.units.get(uid)
+                                if unit is None or unit.state is not None:
+                                    handled.add(uid)
+                                    self.stats["turns"] += 1
+                            if stop.is_set() or (limit is not None and registered >= limit):
+                                closed = True
+                                break
+                        else:
+                            pos = nxt
+                        self._advance()
+            progressed = False
+            with self.ledger.lock(stop) as locked:
+                if not locked or stop.is_set():
+                    break
+                unit = self._pick(allowed)
+                if unit is not None:
+                    progressed = self._execute(unit)
+                    if progressed and unit.id not in handled:
+                        handled.add(unit.id)
+                        self.stats["turns"] += 1
+                self._advance()
+            if limit is not None and len(handled) >= limit and closed and not progressed:
                 break
-            if not self.wants(ev.data or {}):
-                if self.cursor is not None:
-                    self.cursor.save(ev.id)
+            if progressed:
+                quiet_since = time.monotonic()
                 continue
-            try:
-                res = self.process(ev)
-                log.info("pipeline %s: %s%s", res.get("turn_id"), res.get("outcome"),
-                         f" ({res.get('reason')})" if res.get("reason") else "")
-            except Exception as e:  # noqa: BLE001 - one bad turn must not stop the pipeline
-                log.exception("pipeline: turn at %s failed", ev.id)
-                self._failed({"turn_id": (ev.data or {}).get("turn_id"), "ref": ev.id}, "pipeline", e)
-            if self.cursor is not None:
-                self.cursor.save(ev.id)
-            n += 1
-            if limit is not None and n >= limit:
+            if closed or (timeout is not None and time.monotonic() - quiet_since >= timeout):
                 break
-        return n
+            stop.wait(0.5 if timeout is None else max(0.01, min(0.5, timeout)))
+        return len(handled)
+
+    def summary(self) -> Dict[str, Any]:
+        """Units by state, skips by reason, open circuits and dead units, from the ledger."""
+        return self.ledger.summary()
+
+    def requeue(self, unit_id: str) -> None:
+        """Run a unit (e.g. a dead one) again. KeyError for an unknown id."""
+        self.ledger.refresh()
+        if unit_id not in self.ledger.units:
+            raise KeyError(unit_id)
+        with self.ledger.lock():
+            self.ledger.requeue(unit_id)
 
     def backlog(self) -> Dict[str, Any]:
         """Where the cursor stands on the source channel: gated turns done and still pending."""
@@ -193,4 +556,5 @@ class PipelineThread:
         self.thread.join(timeout)
 
 
-__all__ = ["DEFAULT_EXTRACTORS", "OUT_CHANNEL", "Pipeline", "PipelineThread", "SOURCE_CHANNEL", "TURN_TYPE"]
+__all__ = ["DEFAULT_EXTRACTORS", "OUT_CHANNEL", "Pipeline", "PipelineThread", "SOURCE_CHANNEL", "StageError",
+           "TURN_TYPE"]

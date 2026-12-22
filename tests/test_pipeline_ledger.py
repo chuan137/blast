@@ -248,6 +248,7 @@ def test_crash_after_memory_written_replays_the_missing_supersede(home):
 def test_gate_outage_for_several_rounds_then_everything_completes(home):
     bus = LocalBus(home)
     publish(bus, "x_1", "x_2", "x_3")
+    Cursor(home, "pipeline", "extract").save(0)  # without a cursor the first run starts at the end
     clock = Clock()
     down = {"on": True}
     gate = model("gate", gate_answer, down=lambda tid: down["on"])
@@ -267,6 +268,7 @@ def test_gate_outage_for_several_rounds_then_everything_completes(home):
 def test_writer_outage_for_several_rounds_then_everything_completes(home):
     bus = LocalBus(home)
     publish(bus, "x_1", "x_2", "x_3")
+    Cursor(home, "pipeline", "extract").save(0)  # without a cursor the first run starts at the end
     clock = Clock()
     down = {"on": True}
     gate = model("gate", gate_answer)
@@ -287,6 +289,7 @@ def test_writer_outage_for_several_rounds_then_everything_completes(home):
 def test_related_memory_lookup_outage_for_several_rounds_then_everything_completes(home):
     bus = LocalBus(home)
     publish(bus, "x_1", "x_2", "x_3")
+    Cursor(home, "pipeline", "extract").save(0)  # without a cursor the first run starts at the end
     clock = Clock()
     down = {"on": True}
     sink = FlakySink(home, related_down=lambda: down["on"])
@@ -306,6 +309,7 @@ def test_related_memory_lookup_outage_for_several_rounds_then_everything_complet
 def test_sink_failure_does_not_ask_the_model_again_or_count_attempts(home):
     bus = LocalBus(home)
     publish(bus, "x_1")
+    Cursor(home, "pipeline", "extract").save(0)  # without a cursor the first run starts at the end
     clock = Clock()
     gate, writer = model("gate", gate_answer), model("writer", writer_answer)
     sink = FlakySink(home, write_fails=5)

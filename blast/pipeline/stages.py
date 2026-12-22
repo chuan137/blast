@@ -101,27 +101,42 @@ def parse_verdict(text: str) -> Tuple[bool, str]:
     raise ValueError(f"gate answer is neither JSON nor yes/no: {(text or '')[:200]!r}")
 
 
-class Gate:
-    """Stage 1. ``on_error`` decides what a failed gate call means: "drop" (default) or "keep"."""
+class _Prompted:
+    """A stage whose system prompt comes from a file, re-read for every attempt, unless one was given."""
+
+    def _init_prompt(self, system: Optional[str], path: Path) -> None:
+        self._prompt_path = None if system else path
+        self.system = system or path.read_text(encoding="utf-8")
+
+    def load_system(self) -> str:
+        return self._prompt_path.read_text(encoding="utf-8") if self._prompt_path else self.system
+
+
+class Gate(_Prompted):
+    """Stage 1. ``on_error`` decides what a failed gate call means: "retry" (default: the error is
+    raised and the pipeline retries the unit), "drop" or "keep"."""
 
     def __init__(self, engine: LLMEngine, *, system: Optional[str] = None, max_chars: int = 12000,
-                 max_tokens: int = 200, on_error: str = "drop"):
-        if on_error not in ("drop", "keep"):
-            raise ValueError("on_error must be 'drop' or 'keep'")
+                 max_tokens: int = 200, on_error: str = "retry"):
+        if on_error not in ("retry", "drop", "keep"):
+            raise ValueError("on_error must be 'retry', 'drop' or 'keep'")
         self.engine = engine
-        self.system = system or GATE_PROMPT.read_text(encoding="utf-8")
+        self._init_prompt(system, GATE_PROMPT)
         self.max_chars = max_chars
         self.max_tokens = max_tokens
         self.on_error = on_error
 
-    def __call__(self, turn: Dict[str, Any]) -> Verdict:
+    def __call__(self, turn: Dict[str, Any], system: Optional[str] = None) -> Verdict:
         if not (turn.get("user") or "").strip() and not (turn.get("transcript") or "").strip():
             return Verdict(False, "empty turn", "rules")
         t0 = time.perf_counter()
         try:
-            text, secs = timed(self.engine, self.system, render_turn(turn, self.max_chars), self.max_tokens)
+            text, secs = timed(self.engine, system or self.system, render_turn(turn, self.max_chars),
+                               self.max_tokens)
             keep, reason = parse_verdict(text)
         except (EngineError, ValueError) as e:
+            if self.on_error == "retry":
+                raise
             return Verdict(self.on_error == "keep", f"gate failed ({self.on_error})", self.engine.name,
                            round(time.perf_counter() - t0, 3), error=str(e))
         return Verdict(keep, reason, self.engine.name, secs)
@@ -158,26 +173,26 @@ def parse_memories(text: str, allowed_supersedes: Sequence[str], limit: int) -> 
     return out
 
 
-class Writer:
+class Writer(_Prompted):
     """Stage 2. Raises EngineError / ValueError when the model fails or answers garbage."""
 
     def __init__(self, engine: LLMEngine, *, system: Optional[str] = None, max_chars: int = 30000,
                  max_tokens: int = 1500, max_memories: int = 3):
         self.engine = engine
-        self.system = system or WRITER_PROMPT.read_text(encoding="utf-8")
+        self._init_prompt(system, WRITER_PROMPT)
         self.max_chars = max_chars
         self.max_tokens = max_tokens
         self.max_memories = max_memories
 
     def __call__(self, turn: Dict[str, Any], related: Sequence[Dict[str, Any]],
-                 verdict: Optional[Verdict] = None) -> Tuple[List[Memory], float]:
+                 verdict: Optional[Verdict] = None, system: Optional[str] = None) -> Tuple[List[Memory], float]:
         reason = verdict.reason if verdict else "(no gate)"
         prompt = "\n\n".join([
             xml_section("gate_verdict", reason, untrusted=True),
             xml_section("existing_memories", _related_block(related), untrusted=True),
             render_turn(turn, self.max_chars),
         ])
-        text, secs = timed(self.engine, self.system, prompt, self.max_tokens)
+        text, secs = timed(self.engine, system or self.system, prompt, self.max_tokens)
         return parse_memories(text, [m["id"] for m in related], self.max_memories), secs
 
 
@@ -206,6 +221,27 @@ class MemorySink:
                 eng = self._engines.get("") or BlastEngine(str(self.home), embedder=self.embedder, project="")
             self._engines[key] = eng
         return self._engines[key]
+
+    def _records(self, turn: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        """Every memory in the store by id, retired ones included."""
+        return self.engine(turn.get("project"))._get_fold_cache()["memories"]
+
+    def existing(self, turn: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The memories already written for this turn."""
+        from ..core import BlastEngine
+        records, out = self._records(turn), []
+        while True:
+            eid = BlastEngine.deterministic_learning_id(f"pipeline:{turn['turn_id']}", len(out))
+            rec = records.get(eid)
+            if rec is None:
+                return out
+            out.append({"id": eid, "created": False, "summary": rec.get("summary"),
+                        "category": rec.get("category"), "tags": rec.get("tags") or [], "supersedes": []})
+
+    def written_before(self, turn: Dict[str, Any], ids: Sequence[str], ts: float) -> List[str]:
+        """Those of ``ids`` recorded before ``ts``. (Query results carry no timestamp: the records do.)"""
+        records = self._records(turn)
+        return [i for i in ids if i in records and records[i].get("timestamp", ts) < ts]
 
     def related(self, turn: Dict[str, Any], k: int = 5) -> List[Dict[str, Any]]:
         eng = self.engine(turn.get("project"))
@@ -236,8 +272,26 @@ class MemorySink:
             except SupersedeError as e:  # the target was retired meanwhile: keep the memory, drop the link
                 log.warning("pipeline: %s: cannot supersede %s (%s); writing without", eid, m.supersedes, e)
                 got = eng.push_memory(m.summary, **kwargs)
-            out.append({"id": got, "created": bool(getattr(eng, "_last_event_created", True)), **m.to_dict()})
+            created = bool(getattr(eng, "_last_event_created", True))
+            if not created and m.supersedes:
+                self._finish_supersedes(turn, got, m)
+            out.append({"id": got, "created": created, **m.to_dict()})
         return out
+
+    def _finish_supersedes(self, turn: Dict[str, Any], eid: str, m: Memory) -> None:
+        """A crash between a memory and its SUPERSEDE records leaves the old ones active: retire them.
+        Only for the same text: a different answer under this id retires nothing."""
+        from ..core import SupersedeError
+        eng, records = self.engine(turn.get("project")), self._records(turn)
+        new = records.get(eid)
+        if new is None or new.get("summary") != m.summary or new.get("status") != "ACTIVE":
+            return
+        for old in m.supersedes:
+            if old != eid and records.get(old, {}).get("status") == "ACTIVE":
+                try:
+                    eng.supersede_memory(old, new_id=eid, reason=f"Superseded by {eid}", author=self.author)
+                except SupersedeError as e:
+                    log.warning("pipeline: %s: cannot supersede %s (%s)", eid, old, e)
 
 
 class JsonlSink:
@@ -272,20 +326,46 @@ class JsonlSink:
         repos = eng.project.repos if eng.project else None
         return eng.query_memories(query, top_k=k, filter_repo=repos or None)
 
+    def _lines(self) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        if self.path.exists():
+            for line in self.path.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    rec = json.loads(line)
+                    out[rec["id"]] = rec
+                except (ValueError, KeyError, TypeError):
+                    continue
+        return out
+
+    def existing(self, turn: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The memories the file already holds for this turn."""
+        from ..core import BlastEngine
+        lines, out = self._lines(), []
+        while True:
+            eid = BlastEngine.deterministic_learning_id(f"pipeline:{turn['turn_id']}", len(out))
+            if eid not in lines:
+                return out
+            out.append({**lines[eid], "created": False})
+
     def write(self, turn: Dict[str, Any], memories: Sequence[Memory], verdict: Optional[Verdict] = None,
               ref: Optional[int] = None) -> List[Dict[str, Any]]:
         from ..core import BlastEngine
         source = memory_source(turn.get("cwd"), observed_at=turn.get("ended"),
                                task=turn.get("task"), item=turn.get("item"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        out = []
+        out, have = [], self._lines()
+        torn = self.path.exists() and self.path.stat().st_size and not self.path.read_bytes().endswith(b"\n")
         with open(self.path, "a", encoding="utf-8") as f:
+            if torn:
+                f.write("\n")
             for i, m in enumerate(memories):
                 rec = {"id": BlastEngine.deterministic_learning_id(f"pipeline:{turn['turn_id']}", i),
                        "turn_id": turn["turn_id"], "project": turn.get("project"),
                        **({"source": source} if source else {}), **m.to_dict()}
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                out.append({**rec, "created": True})
+                new = rec["id"] not in have
+                if new:
+                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                out.append({**rec, "created": new})
         return out
 
 
