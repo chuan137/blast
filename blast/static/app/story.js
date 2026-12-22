@@ -111,14 +111,16 @@ export function StoryBlock({ model: m, ctx, inline = false }) {
     files=${m.files} diff=${diff} single=${inBar} ctx=${ctx} />`;
   const hasQa = !!(m.answers && m.answers.length) || !!m.declined || !!m.dropped;
   const usePreview = !m.card && (m.bodyHtml || hasQa || m.processing || m.running || (m.bodyFields && m.bodyFields.length));
+  // a finished survey is its conclusion and its file on the main line; the findings are in its thread
+  const brief = !inline && m.role === 'explorer' && m.st === 'done';
   const report = !m.progress?.summary && m.bodyHtml ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.bodyHtml)}></div>` : null;
   const body = usePreview ? html`<div class="msg-thread-preview">
       ${m.dropped ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-dropped="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">已放弃</b>${m.dropped.reason ? html`<span class="msg-qa-k">: ${m.dropped.reason}</span>` : null}</span></div>`
         : m.declined ? html`<div class="msg-text is-full msg-qa-list"><span class="msg-qa-chip is-declined" data-declined="1"><i class="msg-qa-no" aria-hidden="true">✕</i><b class="msg-qa-v">已拒绝</b></span></div>`
         : hasQa ? html`<${OutputForm} mode=${inline ? 'full' : 'compact'} answers rows=${m.answers} ctx=${ctx} />` : null}
-      ${m.foldPlan && report ? html`<details class="plan-details"><summary>查看计划</summary>${report}</details>` : report}
+      ${brief ? html`<div class="stream-quiet">${report}<${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} /></div>` : m.foldPlan && report ? html`<details class="plan-details"><summary>查看计划</summary>${report}</details>` : report}
       ${m.progress && !(inBar && th.busy) ? html`<${RunProgress} ...${m.progress} />` : null}
-      <${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />
+      ${brief ? null : html`<${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />`}
       ${m.processing ? html`<div class="msg-wait is-processing" data-processing="1"><${Icon} name="dots" /> <span>${m.processing}</span></div>` : null}
       ${m.running && !m.progress && !m.steps?.length && !solo && !(inBar && th.busy) ? html`<div class="msg-wait"><${Icon} name="dots" /> <span class="msg-muted">${m.runningText || '运行中…'}</span></div>` : null}
     </div>`
@@ -190,7 +192,7 @@ export function AgentCard({ model: m, ctx }) {
 }
 
 export function DiffPill({ diff, onOpen, title = 'Open this diff in the Changes tab' }) {
-  const files = typeof diff.files === 'number' ? plural(diff.files, 'file') : diff.files;
+  const files = typeof diff.files === 'number' ? diff.files + ' 个文件' : diff.files;
   return html`<button type="button" class="msg-diff" data-diff=${diff.item} title=${title}
     onClick=${() => onOpen(diff.item)}>± ${diff.turn ? 'turn ' + diff.turn + ' · ' + files
       : html`${files} · <span class="dv-a">+${diff.added}</span> <span class="dv-d">−${diff.deleted}</span>`}</button>`;

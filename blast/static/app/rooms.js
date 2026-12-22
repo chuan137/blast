@@ -27,18 +27,18 @@ export function MeetingCard({ model }) {
   const closed = room.state === 'closed';
   const minutes = closed && room.minutes;
   const preview = minutes || room.decision || room.purpose;
-  const label = minutes ? 'Minutes' : room.decision ? 'Decision' : '';
+  const label = minutes ? '纪要' : room.decision ? '决定' : '';
   return html`<a class="meeting-card" data-room=${room.id} href=${href}>
     <div class="meeting-meta">
-      <span class=${'meeting-status ' + room.state}>Meeting · ${room.state}</span>
+      <span class=${'meeting-status ' + room.state}>会议 · ${closed ? '已结束' : '进行中'}</span>
       <span>${room.id}</span>
-      <time>${new Date(room.timestamp * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
+      <time>${new Date(room.timestamp * 1000).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>
     </div>
     <strong>${room.title}</strong>
     ${preview && html`<p>${label && html`<b>${label}</b>`}${preview}</p>`}
     <div class="meeting-actions">
-      <span>${room.participants ? room.participants + (room.participants === 1 ? ' participant' : ' participants') : ''}</span>
-      <span>${closed ? 'View record' : 'Open room'} ↗</span>
+      <span>${room.participants ? room.participants + ' 人参与' : ''}</span>
+      <span>${closed ? '查看记录' : '进入会议'} ↗</span>
     </div>
   </a>`;
 }

@@ -2,11 +2,11 @@
 
 **[TODO]**
 
-代码依据：[blast/pipeline/runner.py](../../blast/pipeline/runner.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py) · [blast/pipeline/engines.py](../../blast/pipeline/engines.py) · [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/bus.py](../../blast/bus.py) · [blast/extract/textstream.py](../../blast/extract/textstream.py) · [blast/extract/interactive.py](../../blast/extract/interactive.py)。
+代码依据：[blast/pipeline/runner.py](../../blast/pipeline/runner.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py) · [blast/pipeline/engines.py](../../blast/pipeline/engines.py) · [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/core/forms.py](../../blast/core/forms.py) · [blast/bus.py](../../blast/bus.py) · [blast/extract/textstream.py](../../blast/extract/textstream.py) · [blast/extract/interactive.py](../../blast/extract/interactive.py)。
 
 相关：[extract-pipeline.md](extract-pipeline.md)（采集、总线与现有 LTM pipeline）、[buddy-pipeline.md](buddy-pipeline.md)（现有 Buddy 巡检）、[brain-and-cerebellum.md](brain-and-cerebellum.md)（Buddy 的原目标架构）、[ltm-freshness.md](ltm-freshness.md)（记忆来源与过时判定）。
 
-状态：设计稿，2026-12-22，对照 `1b5fb3d`。来源是 room r6 的讨论，决定见 r6.39 与 r6.49。未实现任何部分。
+状态：设计稿，2026-12-22，对照 `1b5fb3d`。来源是 room r6 与 r7 的讨论，决定见 r6.39、r6.49，以及 r7 的纪要 r7.12（输入输出改用 form）。未实现任何部分。
 
 ---
 
@@ -25,9 +25,9 @@
 
 | 归 skill | 归 module |
 | --- | --- |
-| 判断标准、写法、输出格式 | 选取和固定输入 |
+| 判断标准、写法 | 选取和固定输入 |
 | 可选的初筛、补充输入、额外检查 | 触发、合批、冷却、插队 |
-| 声明读什么、写到哪、是否按顺序 | 调用模型、校验、落盘、写入 |
+| 用 form 声明输入和输出；声明写到哪、是否按顺序 | 调用模型、按 form 校验、落盘、写入 |
 | | 重试、去重、水位、状态汇总 |
 
 第一批共四条 pipeline：
@@ -43,6 +43,7 @@
 - 模型没有工具权限，不能自己调用脚本。需要边探索边判断的 pipeline 以后另行设计。
 - 不改动现有 Buddy 的代码，它随 `audit` 上线逐步退役。
 - 不攒批处理多个 turn。
+- 不把每次执行建成 work item：数量太多会淹没 board，水位和重试规则也不同。只借用 form 的写法。
 - feature map 不纳入第一批。
 
 ## 3. Skill 目录
@@ -51,14 +52,13 @@
 
 ```
 blast/pipelines/<name>/
-  pipeline.yaml     # 输入、触发、执行、输出
-  SKILL.md          # 判断标准、写法、输出要求
+  pipeline.yaml     # 触发、执行、输入输出 form、写到哪
+  SKILL.md          # 判断标准、写法
   gate.md           # 可选：先用便宜模型筛
-  schema.json       # 结果的 JSON Schema
   scripts/          # 可选
     prefilter       # 不用模型的初筛，返回保留或跳过，以及是否紧急
-    context         # 补充输入，例如相关记忆、diff、源码
-    validate        # schema 之外的检查
+    <provider>      # 补充输入，由 form 的 from 引用，例如 diff、源码
+    validate        # form 表达不了的检查，例如路径、结构
 ```
 
 `$BLAST_HOME/pipelines/<name>/` 中的同名目录整体替换内置目录。被处理仓库里的 pipeline 和脚本一律不加载，因为仓库内容不可信。
@@ -66,17 +66,20 @@ blast/pipelines/<name>/
 配置独立放在 `pipeline.yaml`，不写进 SKILL.md 的 frontmatter。
 
 ```yaml
-name: audit
-source: {kind: board, scope: task}      # bus | board
-trigger: {debounce: 5s, cooldown: 3m, sweep: 10m}
-ordered: true                           # 同一个流必须按顺序处理
+name: ltm
+source: {kind: bus, channel: extract}   # bus | board
+ordered: false                          # true：同一个流必须按顺序处理
 engine: {gate: claude:haiku, main: claude:sonnet}
 retry: {max_attempts: 3, backoff: [30s, 30m]}
 hooks:
-  prefilter: scripts/prefilter
-  context: builtin:board_delta          # 内置实现，不起进程
-sink: {kind: findings, notify: false}
+  prefilter: builtin:turn_filter        # 内置实现，不起进程
+form:                                   # 见 3.1
+  schema_version: 2
+  fields: {input: [...], output: [...]}
+sink: {kind: memory}
 ```
+
+board 类 pipeline 另外声明 `trigger: {debounce: 5s, cooldown: 3m, sweep: 10m}`，见 [§4.2](#42-触发)。
 
 以上数值只是示例，实现时按回放结果确定。
 
@@ -85,6 +88,51 @@ sink: {kind: findings, notify: false}
 - 每个 hook 可以是外部脚本，也可以是 `builtin:<name>`。对每个事件都运行的 prefilter 应优先用内置实现，避免反复启动进程。
 - 需要的只读数据由 module 传入。脚本不打开 LTM 或 board，不写库，不碰水位。
 - 环境变量从空白构建，不传入凭据。
+
+### 3.1 输入与输出 form
+
+**[TODO]**
+
+写法沿用 work item form v2：输入由 module 填写，输出由模型填写，module 按 form 校验。给模型的输出格式说明由 form 生成，不在 SKILL.md 里重复。
+
+```yaml
+input:
+- {name: turn, type: record, from: source, required: true}
+- {name: related, type: [record], from: builtin:related_memories}
+output:
+- name: memories
+  type: [record]
+  max_items: 3
+  on_invalid: drop
+  fields:
+  - {name: summary, type: text, required: true}
+  - name: category
+    type: choice
+    options: [constraint, decision, postmortem, observation]
+    default: observation
+    on_invalid: drop
+  - {name: tags, type: [text]}
+  - {name: supersedes, type: [ref], one_of: related.id, on_invalid: drop}
+```
+
+**实现**：在 `blast/pipeline/` 下另写 `PipelineForm`，不改 `core/forms.py`。叶子字段复用 `Field` 的标量类型（text、choice、number、ref、boolean），出现 `role`、`halt_on`、`display` 等只属于 work item 的属性就报错。新增以下写法：
+
+| 写法 | 含义 |
+| --- | --- |
+| `record` | 一个对象；列表写成 `[record]`。输出中的 record 用 `fields` 声明字段，只嵌套一层 |
+| `from` | 输入的来源：`source`、`builtin:<name>` 或 `scripts/<name>`。一个来源只填一个字段，需要多份数据时返回一个 record |
+| `max_items` | 列表的最大条数，超出时按 `on_invalid` 截断或重试 |
+| `one_of` | 值必须出现在指定的输入字段中，例如 `related.id`，用来防止模型编造 id |
+| `on_invalid` | `retry`（默认）整份重试；`drop` 只丢掉不合格的部分并记录警告 |
+
+**`on_invalid` 的规则**
+- 可以写在列表上，也可以写在 record 内的字段上。上例中，无效的 `supersedes` id 只去掉该 id，记忆保留，与现有行为一致。
+- record 内的必填字段不合格时，由整条 record 的 `on_invalid` 决定。
+- 有默认值的可选字段标 `drop` 时，回退到默认值。
+- 模型返回了非空列表，但全部条目都被丢掉时，必须重试，不能当作“没有产出”。
+- `audit` 和 `docs` 使用默认的 `retry`，不静默丢掉重要决定。
+
+gate 的输出也是 form：`verdict` 选 `keep` 或 `drop`，另附 `reason`。
 
 ## 4. 执行模型
 
@@ -115,12 +163,12 @@ sink: {kind: findings, notify: false}
 
 **[TODO]**
 
-1. **封窗**：保存输入、范围和 skill 目录的 digest。此后输入不可变。
+1. **封窗**：保存范围和 `from: source` 的输入。此后不可变。
 2. **prefilter**：跳过时必须给出原因代码，例如 `extractor_mismatch`、`empty_turn`。
 3. **gate**：没有 `gate.md` 就省略。
-4. **context**：输出也保存到该单元，保证可以重放。
+4. **补充输入**：gate 通过后，按声明顺序取其余输入字段，后面的可以读前面的，结果保存到该单元。取数失败就重试，不当作空值继续：例如缺少相关记忆时，writer 会写出重复记忆。
 5. **模型**：执行 SKILL.md，输入中的 board、对话和文档都用标签标为不可信内容。
-6. **校验**：先查 schema，再运行 validate。
+6. **校验**：先按 form 检查，再运行 validate。
 7. **结果落盘**。
 8. **检查现状**：问题已经恢复时照常记录，但标为已解决，不提醒人。
 9. **写入 sink**：使用由单元 id 导出的幂等 id。
@@ -147,9 +195,20 @@ sink: {kind: findings, notify: false}
 
 水位只推进到连续达到终态的位置。`ordered: false` 时后面的单元可以先执行；`ordered: true` 时同一个流一次只执行一个单元。
 
-状态存放在 `$BLAST_HOME/pipelines-state/<name>/`：账本 `units.jsonl` 追加写，单元的输入和结果各存一个文件，写入时持文件锁。`status` 按终态和跳过原因汇总，某个原因占比突增时能直接看出来。
+状态存放在 `$BLAST_HOME/pipelines-state/<name>/`：账本 `units.jsonl` 追加写，写入时持文件锁。每个单元有两个文件，`v` 是 module 自己的格式版本：
 
-skill 修改后只影响新单元。重跑历史必须显式指定范围。
+| 文件 | 内容 |
+| --- | --- |
+| `input.json` | `{v, source}`，封窗后不可变 |
+| `result.json` | `{v, gate, context, outputs, warnings}`，按步骤追加，并记录所用的 `skill_digest` |
+
+`status` 按终态和跳过原因汇总，某个原因占比突增时能直接看出来。
+
+**skill 修改后**
+- 每次尝试开始时读一次 skill 并计算 digest，这次尝试内不再重读。不保存 skill 副本。
+- 还没有有效 `outputs` 的单元：digest 变化时清掉已存的 `gate` 和 `context`，从 gate 重新开始，重试次数归零。这样修好写错的 prompt 后，等待重试的单元能自行恢复。
+- 已有有效 `outputs` 的单元：只重放写入，不再问模型，也不用新 form 重新校验。
+- 重跑历史必须显式指定范围。
 
 ### 5.2 失败与重试
 
@@ -158,12 +217,15 @@ skill 修改后只影响新单元。重跑历史必须显式指定范围。
 | 情况 | 处理 |
 | --- | --- |
 | 输出不合格、脚本失败 | 退避重试，计入次数 |
-| 引擎报错，之后有其他单元成功 | 说明是该单元自身的问题，计入次数 |
-| 引擎报错，之后没有其他单元成功 | 只退避，不计次数，不进 `dead` |
-| 多个不同单元连续遇到引擎报错 | 熔断：暂停取新单元，定时试探一次 |
+| 引擎报错，到该单元下次尝试之前，同一引擎处理其他单元成功 | 说明是该单元自身的问题，计入次数 |
+| 引擎报错，期间同一引擎没有其他单元成功 | 只退避，不计次数，不进 `dead` |
+| 多个不同单元在同一引擎连续报错 | 熔断：暂停取新单元，定时试探一次，每次换一个单元 |
+| 写入 sink 失败 | 结果已落盘，只重试写入，不计次数，不进 `dead` |
 | 次数用尽 | 进 `dead`，水位可以前进 |
 
 gate 的引擎报错同样重试，不再当作 drop。不能只按异常类型区分，因为接口故障和单条输入过长都会抛 `EngineError`。
+
+计次只看两次尝试之间的成功。否则接口恢复后，故障期间的失败会全部补算，单元成批进入 `dead`。
 
 `ordered: true` 的流在重试期间等待；单元进入 `dead` 后继续执行后面的，并在产出中注明缺少哪一段。
 
@@ -183,7 +245,7 @@ gate 的引擎报错同样重试，不再当作 drop。不能只按异常类型�
 
 **[TODO]**
 
-现有 prompt 搬进 `pipelines/ltm/`，writer 对应 SKILL.md，gate 对应 gate.md，相关记忆查询成为内置 context。沿用现有 cursor。
+现有 prompt 搬进 `pipelines/ltm/`，writer 对应 SKILL.md，gate 对应 gate.md，相关记忆查询成为内置的输入来源，form 见 [§3.1](#31-输入与输出-form)。沿用现有 cursor。
 
 **补齐输入**
 
@@ -195,7 +257,7 @@ gate 的引擎报错同样重试，不再当作 drop。不能只按异常类型�
 
 同一个 turn 可能有多个版本，因此每个会话只选一种来源。`wrap` 会话同时配置了 hook 时，必须保证只读一份。
 
-**取代旧记忆的顺序**：重试或乱序执行时，旧 turn 可能看到更新的记忆。规则是只允许取代早于该 turn 结束时间的记忆；缺少时间的 turn 只能新增。不能用 `bus_ref` 比较，因为 `textstream` 在会话关闭时才统一发布，总线顺序不等于发生顺序。
+**取代旧记忆的顺序**：重试或乱序执行时，旧 turn 可能看到更新的记忆。规则是只允许取代早于该 turn 结束时间的记忆；缺少时间的 turn 只能新增。这项检查在 sink 写入时做，因为校验之后状态仍可能变化。不能用 `bus_ref` 比较，因为 `textstream` 在会话关闭时才统一发布，总线顺序不等于发生顺序。
 
 前提是给 `textstream` 的 turn 补上 `ended`，现有 174 条都没有。这也会修正 `memory_source`：它目前因为缺少时间而记录写入时的 HEAD，而不是 turn 当时的 commit。
 
@@ -216,7 +278,7 @@ agent 任务的 turn 数量远多于交互会话，默认打开前先用一小�
 **[TODO]**
 
 按 task 顺序执行，产出两类内容：
-- **需要人注意的决定**：每条必须引用消息 id，validate 检查该 id 存在于输入中。
+- **需要人注意的决定**：每条必须引用消息 id，由 `one_of` 检查该 id 存在于输入中。
 - **可能的问题**：按 `issue_key` 合并，已报告且未变化的不重复提醒。
 
 **Buddy 退役步骤**
@@ -250,7 +312,7 @@ documents:
 - `home:` 目标直接更新。
 - `repo:` 目标写到单独的文档分支，使用专用 worktree，不碰 task 的 worktree，也不直接改 main。由人查看后合并。
 - 写分支前先并入 main。同一份文档在 main 上被改过并产生冲突时停止写入并提醒人，不静默覆盖。
-- 更新 design 文档需要对照代码，由 context 脚本提供 diff 和相关源码。
+- 更新 design 文档需要对照代码，由输入字段的 `from` 脚本提供 diff 和相关源码。
 
 第一批做 task 总结和 devops 的 log，稳定后再做 blast 的 design 文档。
 
@@ -265,7 +327,7 @@ documents:
 | 3 | `audit` 静默运行、对比、接管提醒 | 不漏掉 Buddy 报过的重要问题；切换后没有重复提醒 |
 | 4 | `docs` | 只写声明过的路径；与 main 冲突时停止；人的改动不被覆盖 |
 
-第 1 步可以再拆：先做账本与重试，再搬 skill 目录，最后打开新输入。
+第 1 步拆成三段：先做账本与重试，并定好 [§5.1](#51-账本与水位) 的文件格式；再实现 `PipelineForm`，把 `ltm` 搬进 skill 目录；最后打开新输入。
 
 ## 8. 待定
 

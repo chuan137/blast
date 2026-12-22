@@ -83,27 +83,27 @@
   <script src="/static/vendor/highlight.min.js" async></script>
   <style>
     :root {
-      --bg-canvas: #f3f2ef;
+      --bg-canvas: #f7f9fc;
       --bg-surface: #ffffff;
-      --bg-elevated: #f7f6f3;
-      --border-subtle: rgba(28, 25, 23, 0.07);
-      --border-medium: rgba(28, 25, 23, 0.13);
-      --text-main: #1c1917;
-      --text-body: #44403c;
-      --text-sub: #554f49;
-      --text-faint: #605a55;
-      --accent-green: #136834;
-      --accent-blue: #2157af;
-      --accent-amber: #904807;
-      --accent-purple: #7c5cd6;
-      --accent-pink: #db2777;
+      --bg-elevated: #f8fafd;
+      --border-subtle: rgba(30, 50, 90, .08);
+      --border-medium: rgba(30, 50, 90, .14);
+      --text-main: #172033;
+      --text-body: #364156;
+      --text-sub: #4d586c;
+      --text-faint: #667085;
+      --accent-green: #0f8a4b;
+      --accent-blue: #2570eb;
+      --accent-amber: #b45b00;
+      --accent-purple: #7c5cf0;
+      --accent-pink: #e62e87;
       --accent-cyan: #0891b2;
       --fs-body: 14px;  /* one type scale for the message row, the Timeline and the diff panel */
       --fs-meta: 12px;
       --fs-small: 11px;
-      --person: #904807;  /* you: not one of the agents' blue, purple, green or pink */
+      --person: #b45b00;  /* you: not one of the agents' blue, purple, green or pink */
       --code-fg: #57534e;
-      --code-bg: #f2f0ec;
+      --code-bg: #f1f5fa;
       --code-border: transparent;
       /* the diff view (app/changes.js): row tints, the stronger gutter beside them, hunk and header bands */
       --diff-add-fg: #1a7f37;
@@ -120,34 +120,38 @@
       --diff-ln-fg: #9ea4ad;
       --diff-badge-mod: #9a6700;
       /* visual v2: sidebar ground, card elevation, the person's card tint */
-      --bg-sidebar: #eceae6;
+      --bg-sidebar: #eff3f8;
       --shadow-card: 0 1px 2px rgba(28, 25, 23, .04), 0 0 0 1px rgba(28, 25, 23, .06);
       --shadow-card-hover: 0 2px 8px rgba(28, 25, 23, .06), 0 0 0 1px rgba(28, 25, 23, .09);
       --shadow-float: 0 4px 16px rgba(28, 25, 23, .07), 0 0 0 1px rgba(28, 25, 23, .07);
       --you-tint: #fffaf2;
       --marker: #cfcac3;
+      /* avatars: the role hue as fill and ink, the same rule for every size */
+      --avatar-fill: 13%;
+      --avatar-ink: #000;
+      --avatar-ink-mix: 80%;
     }
 
     html.dark {
-      --bg-canvas: #1a1b1f;
-      --bg-surface: #212329;
-      --bg-elevated: #292b32;
-      --border-subtle: rgba(255, 255, 255, 0.06);
-      --border-medium: rgba(255, 255, 255, 0.10);
-      --text-main: #dcdde1;
-      --text-body: #c6c8ce;
-      --text-sub: #bdc2cd;
-      --text-faint: #adb4c1;
-      --accent-green: #6cc4a1;
-      --accent-blue: #82aee6;
-      --accent-amber: #dfbb6a;
-      --accent-purple: #ab9ddf;
-      --accent-pink: #dc92b5;
-      --accent-cyan: #6fc0ce;
-      --person: #dfbb6a;
-      --code-fg: #c6c8ce;
-      --code-bg: rgba(255, 255, 255, 0.05);
-      --code-border: rgba(255, 255, 255, 0.07);
+      --bg-canvas: #1b1f2a;
+      --bg-surface: #252a37;
+      --bg-elevated: #2f3545;
+      --border-subtle: rgba(190, 210, 255, .10);
+      --border-medium: rgba(190, 210, 255, .17);
+      --text-main: #eef1f8;
+      --text-body: #d3d9e6;
+      --text-sub: #b4bccd;
+      --text-faint: #929bb0;
+      --accent-green: #6ee7b7;
+      --accent-blue: #8ec1ff;
+      --accent-amber: #ffd36e;
+      --accent-purple: #c0b0ff;
+      --accent-pink: #ff9fcb;
+      --accent-cyan: #6fe3f5;
+      --person: #ffd36e;
+      --code-fg: #d3d9e6;
+      --code-bg: rgba(190, 210, 255, .07);
+      --code-border: rgba(190, 210, 255, .09);
       --diff-add-fg: #7cc99a;
       --diff-del-fg: #e08e8e;
       --diff-add-bg: #1f2e28;
@@ -161,12 +165,15 @@
       --diff-head-bg: #26282f;
       --diff-ln-fg: #636976;
       --diff-badge-mod: #d29922;
-      --bg-sidebar: #1d1e23;
+      --bg-sidebar: #20242f;
       --shadow-card: 0 0 0 1px rgba(255, 255, 255, .05);
       --shadow-card-hover: 0 0 0 1px rgba(255, 255, 255, .11);
       --shadow-float: 0 6px 20px rgba(0, 0, 0, .35), 0 0 0 1px rgba(255, 255, 255, .08);
       --you-tint: color-mix(in srgb, var(--accent-amber) 6%, var(--bg-surface));
       --marker: #4b5160;
+      --avatar-fill: 34%;
+      --avatar-ink: #fff;
+      --avatar-ink-mix: 40%;
     }
 
     body {
@@ -403,7 +410,6 @@
     .msg-avatar svg { width: 58%; height: 58%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .msg.is-compact { --gutter: 20px; --gap: 8px; padding-top: 4px; padding-bottom: 4px; }
     .msg.is-compact .msg-avatar { border-radius: 5px; font-size: var(--fs-small); }
-    .msg.st-planned .msg-avatar { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--hue) 45%, transparent); }
     .msg.st-dropped .msg-avatar { color: var(--text-sub); }
     .msg:is(.st-running, .is-running):not(.is-person, .is-root) > .msg-gutter > .msg-avatar { position: relative; }
     .msg:is(.st-running, .is-running):not(.is-person, .is-root) > .msg-gutter > .msg-avatar::after {
@@ -1944,8 +1950,9 @@
     button.msg-replies { padding: 0; border: 0; background: none; font: inherit; font-size: var(--fs-meta); text-align: left; cursor: pointer; }
     button.msg-replies:hover .msg-reply-count { text-decoration: underline; text-underline-offset: 2px; }
 
-    .msg-avatar, .msg-reply-av { color: var(--text-main); }
-    .msg-avatar { border-radius: 999px; box-shadow: none; background: color-mix(in srgb, var(--hue) 13%, var(--bg-surface)); font-size: 12px; }
+    .msg-avatar, .msg-reply-av { color: color-mix(in srgb, var(--hue) var(--avatar-ink-mix), var(--avatar-ink)); }
+    html.dark :is(.icon-btn, .nav-item, .menu-item) svg { color: var(--text-body); }
+    .msg-avatar { border-radius: 999px; box-shadow: none; background: color-mix(in srgb, var(--hue) var(--avatar-fill), var(--bg-surface)); font-size: 12px; }
     .msg:hover .msg-avatar { box-shadow: none; }
     .msg:not(.is-compact):not(.is-cont) .msg-gutter::after { display: none; }
 
@@ -1996,7 +2003,7 @@
     .stream button.msg-replies .msg-reply-avatars { gap: 0; min-width: 0; padding: 7px; margin: -7px; overflow-x: auto; scrollbar-width: none; }
     .stream button.msg-replies .msg-reply-av { flex: none; width: 22px; height: 22px; border-radius: 50%; font-size: 10px; margin-left: -4px; }
     .stream button.msg-replies .msg-reply-av:first-child { margin-left: 0; }
-    .stream button.msg-replies .msg-reply-av { background: color-mix(in srgb, var(--hue) 16%, var(--bg-canvas)); }
+    .stream button.msg-replies .msg-reply-av { background: color-mix(in srgb, var(--hue) var(--avatar-fill), var(--bg-surface)); }
     .stream button.msg-replies :is(.msg-reply-count, .msg-reply-note, .msg-reply-state) { font-size: 12px; font-weight: 400; color: var(--text-faint);
       background: none; padding: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
     .stream button.msg-replies .msg-reply-state em { font-style: normal; color: var(--accent-amber); }
@@ -2719,13 +2726,13 @@
       window.blastUI.renderHtml(goalEl, goal ? renderRich(goal) : '');
       const longGoal = !!goal && (goal.length > 420 || goal.split('\n').length > 6);
       document.getElementById('task-brief-goal-toggle').classList.toggle('hidden', !longGoal);
+      document.getElementById('task-brief-count').innerText = constraints.length ? constraints.length + ' 条约束' : '';   // the goal's unfold label names it
       showBriefGoal(!longGoal || window.blastUI.store.expand.peek('goal:' + task.id) === true);
       const saidEl = document.getElementById('task-brief-said');
       saidEl.classList.toggle('hidden', !said);
       window.blastUI.renderHtml(saidEl, said ? renderRich(said) : '');
       window.blastUI.renderRefs(document.getElementById('task-brief-refs'), { refs: refs, ctx: ITEM_CTX });
       document.getElementById('task-brief-cons').classList.toggle('hidden', !constraints.length);
-      document.getElementById('task-brief-count').innerText = constraints.length + ' constraint' + (constraints.length === 1 ? '' : 's');
       // on another task, show its constraints as the reader left them (folded by default): the poll re-renders the header every second
       if (brief.dataset.task !== task.id) showBriefConstraints(window.blastUI.store.expand.peek('constraints:' + task.id) === true);
       brief.dataset.task = task.id;
@@ -2763,8 +2770,7 @@
       var runs = isPlanTask(task) ? activePlanRuns(task).map(function(x) { return x.run.role; }) : [];
       if (!runs.length && task.active_run) runs = [task.active_run.role];
       if (runs.length) return { text: runs.join(', ') + ' 运行中', running: true };
-      var its = workItemsOf(task);
-      if (task.outcome !== 'RESOLVED' && its.length) return { text: countItems(its, 'done') + '/' + its.length + ' 已完成', running: false };
+      // no step count here: it describes one branch of the plan, not the task, and the plan can still grow
       return { text: '', running: false };
     }
 
@@ -2789,15 +2795,18 @@
       var btn = document.getElementById('task-brief-goal-toggle');
       el.classList.toggle('is-folded', !on);
       btn.setAttribute('aria-expanded', String(on));
-      btn.textContent = on ? '▾ show less' : '▸ show more';
+      var count = document.getElementById('task-brief-count').innerText;
+      btn.textContent = on ? '收起' : '▸ 展开全文' + (count ? ' · ' + count : '');
       btn.title = on ? 'Fold the goal' : 'Show the full goal';
     }
     function toggleBriefGoal(force) {
       var btn = document.getElementById('task-brief-goal-toggle');
       var on = typeof force === 'boolean' ? force : btn.getAttribute('aria-expanded') !== 'true';
       showBriefGoal(on);
+      showBriefConstraints(on);   // one click for the whole goal card: its constraints open and close with it
       var task = document.getElementById('task-brief').dataset.task;
       if (task) window.blastUI.store.expand.set('goal:' + task, on);
+      if (task) window.blastUI.store.expand.set('constraints:' + task, on);
     }
 
     // The brief's constraints fold under the goal; the reader's choice is kept per task across reloads
@@ -2891,8 +2900,8 @@
     }
 
     function toggleShowLogic() {
-      const on = document.body.classList.contains('hide-logic');  // from the default view the first press hides
-      syncShowLogic(on, !on);
+      const on = !document.body.classList.contains('show-logic');  // the first press shows, the second returns to the default
+      syncShowLogic(on, false);
       try { localStorage.setItem('blast-show-logic', on ? '1' : '0'); } catch (e) {}
     }
 
@@ -3029,6 +3038,8 @@
       const showConclusion = !itemOpen && current?.timeline_status && ['THREAD', 'TIMELINE'].includes(currentViewMode);
       window.blastUI.renderConclusion(document.getElementById('task-conclusion'), showConclusion ? {
         task: current, draftKey: buddyDraftKey(current.id), ctx: STREAM_CTX,
+        onResume: (function(d) { return d ? function() { driveTask(d.change); } : null; })(
+          isServerMode && (taskDockModel(current).drive || []).find(function(d) { return d.act === 'resume'; })),
         onConsult() {
           if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
           document.querySelector('#item-dock [data-recipient="buddy"]')?.click();
@@ -3400,13 +3411,6 @@
       });
       flush();
       turns.upTo(Infinity);
-      if (hasChanges(task) && showChangesCard(task, total)) {
-        blocks.add('delivery', { kind: 'delivery', model: Object.assign(changesCardModel(task, total), {
-          onDraft: function() { return draftCommitMessage(task.id); },
-          onCommit: function(msg) { return taskGitAction(task.id, 'commit', msg); },
-          onMerge: function(msg) { return taskGitAction(task.id, 'merge', msg); },
-        }) });
-      }
       if (result) blocks.add('p:' + result.key, mark(result.out, result.key));
       // a question whose message is not drawn here stays a block of its own
       Object.keys(story.nested).forEach(function(k) { if (!placed[k]) story.future = story.future.concat(story.nested[k]); });
@@ -3420,6 +3424,14 @@
           if (planned.length && i === waiting.length) blocks.add('planned-sep', { kind: 'sep', model: { label: 'Planned', cls: 'is-plan' } });
           blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b), 'item:' + b.it.key));
         });
+      }
+      // the task's changes are about the whole task, not a moment in it: they close the line, under the plan
+      if (hasChanges(task) && showChangesCard(task, total)) {
+        blocks.add('delivery', { kind: 'delivery', model: Object.assign(changesCardModel(task, total), {
+          onDraft: function() { return draftCommitMessage(task.id); },
+          onCommit: function(msg) { return taskGitAction(task.id, 'commit', msg); },
+          onMerge: function(msg) { return taskGitAction(task.id, 'merge', msg); },
+        }) });
       }
       blocks.add('tail', renderPlanTail(task, { hasDock: isServerMode }));
 
@@ -5654,7 +5666,7 @@
       }
       setModelHost({ fileModel: fileModel });  // app/lib/models.js builds file links through the page's resolver
       syncThemeIcon();
-      try { { const v = localStorage.getItem('blast-show-logic'); syncShowLogic(v === '1', v === '0'); } } catch (e) {}
+      try { { const v = localStorage.getItem('blast-show-logic'); syncShowLogic(v === '1', false); } } catch (e) {}
       restoreTaskFilter();
       renderTasksList();
       renderFilesList();

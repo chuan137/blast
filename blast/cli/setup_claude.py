@@ -19,21 +19,28 @@ from .setup_common import project_root as find_project_root
 # tracked source at `blast/skills/<name>/SKILL.md`.
 SKILLS = (SKILL_NAME, "blast-create-fleet", "lead")
 
-ALLOW = [
-    "Bash(blast bb:*)",
-    "Bash(blast mem query:*)",
-    "Bash(blast project ls:*)",
-    "Bash(blast project show:*)",
-    "Bash(uv run blast bb:*)",
-    "Bash(uv run blast mem query:*)",
-    "Bash(uv run blast project ls:*)",
-    "Bash(uv run blast project show:*)",
-    # `lead` drives tasks through the board CLI and self-verifies with git + pytest.
-    # Keep each entry scoped to a command group; no bare `blast:*` catch-all.
-    "Bash(blast set:*)",
-    "Bash(uv run blast set:*)",
+# The blast command groups the installed skills declare in their `allowed-tools`
+# frontmatter (`blast/skills/{blast,lead,blast-create-fleet}/SKILL.md`): keep this in
+# sync so an agent never hits a permission prompt for a command a skill advertises.
+# Both forms — the `blast` entry point and `uv run blast` in-repo — are granted.
+# Keep each entry scoped to a command group; no bare `blast:*` catch-all.
+_BLAST_GROUPS = (
+    "bb",          # board reads and writes (the `/blast` and `lead` core)
+    "set",         # project/task settings
+    "mem query",   # long-term memory reads
+    "project",     # project ls/show/init (the `/blast` skill declares the whole group)
+    "room",        # project meetings (`blast room`)
+    "setup",       # `/blast` discovers `blast setup claude` / `autocompletion`
+    "guide",       # `lead` prints the CLI guide
+)
+# Non-blast grants the skills declare: `lead` drives the merge through git.
+_EXTRA = (
     "Bash(git:*)",
-    "Bash(uv run pytest:*)",
+    "Bash(uv run pytest:*)",  # historical self-verify grant; kept (additive setup)
+)
+ALLOW = [
+    *(f"Bash({pre}blast {g}:*)" for g in _BLAST_GROUPS for pre in ("", "uv run ")),
+    *_EXTRA,
 ]
 
 

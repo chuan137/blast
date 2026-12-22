@@ -461,7 +461,7 @@ assert.equal(sb.querySelector('.msg-diff'), null);
   assert.equal(done.querySelector('.msg-reply-count').textContent, '0 条消息');
   assert.ok(!done.classList.contains('is-waiting'));
   const testerHue = done.querySelector('.msg-reply-av[title="tester"]').style.getPropertyValue('--hue');
-  assert.equal(testerHue, 'var(--accent-cyan)');
+  assert.equal(testerHue, '#3b6ef0');
   assert.equal(testerHue, L.speakerModel({ author: 'claude-tester' }).hue);
   const plan = ct.turns[0].entries[0];
   plan.flow_id = 'f1';

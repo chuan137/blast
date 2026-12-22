@@ -1,6 +1,7 @@
 // Thread blocks that are plain components: day separators, messages and one-line events.
 // The page script builds each block's model (plain data); these only draw it and keep the
 // reader's open/closed choices in the store.
+import { renderInline } from './lib/text.js';
 import { useState, useLayoutEffect, useRef, useEffect } from 'preact/hooks';
 import { html } from './html.js';
 import { useTick } from './hooks.js';
@@ -50,7 +51,7 @@ export function RunProgress({ started, finished, summary, title }) {
   const line = note?.slice('Agent 说明：'.length) || (sentence !== detail && !/^Bash /.test(sentence) && sentence) || title || '正在执行';
   const elapsed = started ? fmtSpan(Math.max(1, (finished || Date.now() / 1000) - started)) : '';
   return html`<div class="run-progress">
-    <div><span>${line.split('\n')[0]}</span><time>${elapsed}</time></div>
+    <div><span dangerouslySetInnerHTML=${{ __html: renderInline(line.split('\n')[0]) }}></span><time>${elapsed}</time></div>
     ${detail ? html`<details><summary>查看命令</summary><pre>${detail}</pre></details>` : null}
   </div>`;
 }
