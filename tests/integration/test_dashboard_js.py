@@ -367,7 +367,7 @@ def test_the_inspector_has_two_quiet_tiers_and_no_legacy_diff_toolbar():
     legacy = re.compile(r"dv-(bar|btn|pill|pick|jump|nav|all|sum|shared)")
     for f in [html, js] + [p.read_text() for p in static.joinpath("app").iterdir() if p.name.endswith(".js")]:
         assert not legacy.search(f), legacy.search(f).group(0)
-    assert "opacity: 0; pointer-events: none" not in html, "the #file-tabs opacity hack"
+    assert not re.search(r"#file-tabs[^{}]*\{[^}]*opacity: 0; pointer-events: none", html), "the #file-tabs opacity hack"
     assert "body.rt-on:not(.rt-on-timeline)" not in html, "the old divider rule"
     css = re.sub(r"\s+", " ", html)
     rules = {

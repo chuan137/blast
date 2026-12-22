@@ -144,7 +144,7 @@ assert.equal($('#item-dock textarea').value, 'save for later');
 
 // dispatch goes to the planner; the quick-add line to the to-dos
 await type($('#item-dock textarea'), 'ship it');
-await click($('#item-dock [data-recipient="planner"]'));
+await click($('#item-dock [data-recipient="dispatch"]'));
 await click($('#item-dock [data-act="send"]'));
 assert.deepEqual([posts.at(-1)[0], posts.pop()[1].text], ['/api/tasks/message', 'ship it']);
 await click($('#item-dock [data-act="add-todo"]'));

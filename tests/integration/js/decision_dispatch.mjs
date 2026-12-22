@@ -11,7 +11,7 @@ const state = { files: {}, tasks: [{ id: 't1', number: 1, label: 't1', title: 'C
     summary: { title: 'Ready', points: [] } }] }] }] };
 const { $, click, type } = await openPage(state, posts);
 
-await click($('#item-dock [data-recipient="planner"]'));
+await click($('#item-dock [data-recipient="dispatch"]'));
 const decision = () => $('#item-dock [data-act="decision"]');
 assert.ok(decision(), 'the planner dispatch has a decision switch');
 assert.equal(decision().getAttribute('aria-pressed'), 'false', 'the switch starts off');

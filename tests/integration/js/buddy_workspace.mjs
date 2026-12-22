@@ -80,14 +80,14 @@ assert.deepEqual(W.targetOf(ui.store.contexts.peek('buddy:t1')), { kind: 'diff',
 assert.deepEqual(W.targetOf([{ key: 'impl' }]), { kind: 'item', item: 'impl' });
 await dock({ input: true, status: '', drive: [] });
 await type('do it');
-d.querySelector('[data-recipient="planner"]').click(); await tick();
+d.querySelector('[data-recipient="dispatch"]').click(); await tick();
 d.querySelector('[data-act="send"]').click(); await tick();
 assert.deepEqual(dispatched, [['send', 'diff:x.py do it']]);
 
 assert.ok(topics[0].conversation_id && topics[1].conversation_id);
 assert.equal(topics[0].conversation_id, topics[1].conversation_id);
 
-assert.equal(d.querySelector('[data-recipient="planner"]').getAttribute('aria-pressed'), 'true');
+assert.equal(d.querySelector('[data-recipient="dispatch"]').getAttribute('aria-pressed'), 'true');
 // An item consultation only writes to Buddy.
 const { render, h } = await import('preact');
 const inline = document.createElement('div');
@@ -101,7 +101,7 @@ const submit = async () => {
   box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await tick();
 };
-assert.equal(inline.querySelector('[data-recipient="planner"]'), null);
+assert.equal(inline.querySelector('[data-recipient="dispatch"]'), null);
 await submit();
 assert.deepEqual(posts.pop()[1], { project: 'p', task: 't1', conversation_id: 'wire-topic', anchor_item: 'wire',
   question: 'continue', target: { kind: 'item', item: 'wire' }, fresh: false });

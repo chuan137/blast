@@ -234,9 +234,9 @@ export function newConversationId() {
 }
 
 function Recipients({ options, active, busy, canDispatch, select, more, onMore, children }) {
-  const names = { buddy: '咨询 Buddy', planner: '派工 Planner', worker: '回复工作项' };
+  const names = { buddy: '咨询 Buddy', dispatch: '派工 Planner', worker: '回复工作项' };
   return html`<div class="bd-recipients" role="group" aria-label="收件人">
-    ${options.map(id => html`<button key=${id} type="button" data-recipient=${id} disabled=${busy || (id === 'planner' && !canDispatch)}
+    ${options.map(id => html`<button key=${id} type="button" data-recipient=${id} disabled=${busy || (id === 'dispatch' && !canDispatch)}
       aria-pressed=${String(id === active)} onClick=${() => select(id)}>${names[id]}</button>`)}
     ${onMore ? html`<button class="bd-more" type="button" aria-label="更多" aria-expanded=${String(more)}
       onClick=${() => onMore(!more)}>⋯</button>` : null}
@@ -248,9 +248,9 @@ function ConversationInput({ recipient, select, canDispatch, onSend, inline, lea
   const [more, setMore] = useState(false);
   const [fresh, setFresh] = useState(false);
   const [decision, setDecision] = useState(false);
-  const planner = canDispatch && recipient === 'planner';
-  const header = inline ? null : busy => html`<${Recipients} busy=${busy} active=${planner ? 'planner' : 'buddy'}
-    options=${['buddy', 'planner']} canDispatch=${canDispatch} select=${select} more=${more} onMore=${setMore}>
+  const planner = canDispatch && recipient === 'dispatch';
+  const header = inline ? null : busy => html`<${Recipients} busy=${busy} active=${planner ? 'dispatch' : 'buddy'}
+    options=${['buddy', 'dispatch']} canDispatch=${canDispatch} select=${select} more=${more} onMore=${setMore}>
     ${more || fresh ? html`<button type="button" disabled=${busy} data-act="fresh" aria-pressed=${String(fresh)} title="仅重置模型会话，保留话题"
       onClick=${() => { setFresh(!fresh); setMore(false); }}>${fresh ? '✓ ' : ''}新会话</button>` : null}
     ${planner ? html`<button type="button" disabled=${busy} data-act="decision" aria-pressed=${String(decision)} title="把下一条消息标为决策"

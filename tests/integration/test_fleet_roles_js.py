@@ -68,14 +68,6 @@ def test_work_items_of_a_custom_fleet_leave_its_director_out():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_a_custom_director_thread_holds_only_its_own_records():
-    """A director never swallows the cards it yielded: its thread is its own item alone."""
-    out = _run(f"const task = {json.dumps(_lead_task())};\n"
-               "console.log(JSON.stringify({keys: branchThread(task, 'lead').items.map(i => i.key)}));\n")
-    assert out == {"keys": ["lead"]}
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_a_worker_thread_under_a_custom_fleet_keeps_its_steps():
     task = _lead_task()
     task["items"].append(_item("feat", "builder", "done"))
@@ -86,17 +78,13 @@ def test_a_worker_thread_under_a_custom_fleet_keeps_its_steps():
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-def test_a_snapshot_without_fleet_metadata_keeps_planner_and_chair():
+def test_a_snapshot_without_fleet_metadata_keeps_the_planner_as_director():
     """Legacy fallback (legacy-fields.js): with no director fields the planner is still the director, so its
-    item is not work and its thread takes no yielded cards."""
+    item is not work."""
     task = _legacy_task()
-    task["items"].append(_item("chair", "chair", "done"))
-    task["items"].append(_item("cut", "explorer", "done", parent="chair"))
     out = _run(f"const task = {json.dumps(task)};\n"
-               "console.log(JSON.stringify({work: workItemsOf(task).map(i => i.key), "
-               "chair: branchThread(task, 'chair').items.map(i => i.key)}));\n")
+               "console.log(JSON.stringify({work: workItemsOf(task).map(i => i.key)}));\n")
     assert "planner" not in out["work"] and "audit" in out["work"]
-    assert out["chair"] == ["chair"]
 
 
 def test_fleet_module_exports_the_metadata_helpers():

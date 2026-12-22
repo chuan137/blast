@@ -387,7 +387,7 @@ assert.ok(cmp.querySelector('textarea').disabled && cmp.querySelector('[data-act
   assert.ok(file.querySelector('textarea'));
   assert.equal(cc.querySelectorAll('textarea').length, 1);
   assert.ok(file.querySelector('[data-act="ask"]'));
-  assert.equal(file.querySelector('[data-recipient="planner"]'), null);
+  assert.equal(file.querySelector('[data-recipient="dispatch"]'), null);
   assert.equal(file.querySelector('header').getAttribute('aria-expanded'), 'true');
   assert.deepEqual(picks, []);
   ui.renderChanges(cc, props()); await tick();
