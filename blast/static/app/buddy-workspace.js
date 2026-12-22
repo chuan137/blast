@@ -155,7 +155,7 @@ const NEXT_QUESTION = '下一步该怎么做？';
 
 // The task's one `buddy_hint` (/api/state), or nothing. [×] dismisses a patrol hint on the server and only
 // folds a fallback one away here; both go at once. Props: { task, draftKey, ctx }
-const states = { running: '运行中', decision: '需决定', done: '已完成', closed: '已关闭', draft: '草稿', paused: '已暂停' };
+const states = { running: '运行中', queued: '排队中', idle: '未在运行', decision: '需决定', done: '已完成', closed: '已关闭', draft: '草稿', paused: '已暂停' };
 
 export function Conclusion({ task, draftKey, ctx, onConsult, onPolicy, onResume }) {
   const c = task.timeline_status;

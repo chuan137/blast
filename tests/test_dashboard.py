@@ -516,7 +516,9 @@ def test_state_moves_running_task_to_merge_inbox_after_report(server, home):
         elif "merge" in t["inbox_completion"]:
             assert status["action"] == "changes" and not status.get("blocks_merge")
         elif any(i["state"] == "ready" for i in t["items"]):
-            assert status["state"] == "running"
+            assert status["state"] == ("running" if t["active_run"] else "queued")
+        elif not t["active_run"] and status["state"] != "done":
+            assert status["state"] == "idle" and status["reason"]
         return t["overview_section"], t["inbox_completion"]
 
     report = msg(2, "REPORT", item="a", summary={"title": "Implemented"})
@@ -1461,10 +1463,10 @@ def test_thread_verdict_comes_from_the_core_field(template, form, expected, meta
 def test_second_merge_replaces_the_recorded_merge(git_project):
     from blast.dashboard import merge_task_action
     from blast.harness import gitstate
+    from blast.harness.worktree import ensure_worktree
     srv, root = git_project
     project = (Project(id="demo", dir=srv.home / "projects" / "demo", roots=[str(root)]))
-    wt = root / ".worktrees" / "t1"
-    _sh(root, "worktree", "add", "-b", "blast/t1", str(wt), "HEAD")
+    wt = ensure_worktree(str(root), "t1")  # also keeps .worktrees/ out of the main checkout's status
     (wt / "b.txt").write_text("b\n")
     rec1 = merge_task_action(project, "t1", message="round 1", keep_worktree=True)
     (wt / "c2.txt").write_text("round2\n")

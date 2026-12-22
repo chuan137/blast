@@ -135,7 +135,7 @@ body:not(.show-logic) .stream .meeting-card:has(.meeting-status.closed) p { disp
 .stream .msg.is-item .msg-title { font-size: 14.5px !important; font-weight: 600 !important; color: var(--text-main) !important; }
 .stream .request-text[aria-expanded="false"]::before { content: '▸ '; }
 .stream .meeting-status.closed::before { display: none; }
-.conclusion[data-state=paused] .conclusion-row strong { color: var(--text-sub); }
+.conclusion:is([data-state=paused], [data-state=idle]) .conclusion-row strong { color: var(--text-sub); }
 
 /* One weight for card headlines and for every unfold link */
 .stream .msg.is-item .msg-title { font-weight: 500 !important; }

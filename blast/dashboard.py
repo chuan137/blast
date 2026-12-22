@@ -250,7 +250,14 @@ def _conclusion(task: Mapping[str, Any]) -> Dict[str, Any]:
         return {"state": "decision", "action": "changes", "reason": "步骤已完成，请检查分支改动并决定是否合并。"}
     if _steps_finished(task):
         return {"state": "done"}
-    return {"state": "running"}
+    if task["active_run"]:
+        return {"state": "running"}
+    if any(item["state"] == "ready" for item in task["items"]):
+        return {"state": "queued"}
+    # Nothing is running and nothing can start: say so instead of 运行中.
+    if task["worktree"] and not task.get("merge"):
+        return {"state": "idle", "action": "changes", "reason": "没有步骤在运行；分支改动尚未合并。"}
+    return {"state": "idle", "reason": "没有步骤在运行。"}
 
 
 def fold_blackboard(project: Project, only: str | None = None) -> Tuple[List[Dict[str, Any]], set[str]]:
