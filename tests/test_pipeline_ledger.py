@@ -384,6 +384,52 @@ def test_circuit_opens_after_three_units_fail_probes_rotate_and_it_closes(home):
     assert s["states"]["done"] == 5 and s["states"]["dead"] == 0
 
 
+def test_open_circuit_on_a_retired_gate_does_not_stop_the_new_gate(home):
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3")
+    clock = Clock()
+    old_gate = model("gate", gate_answer, down=lambda tid: True)
+    writer = model("writer", writer_answer)
+    pipe = make(home, bus, gate=old_gate, writer=writer, clock=clock)
+    pipe.run(since=0, timeout=0.3)
+    assert pipe.summary()["circuit"]["gate"] is True
+
+    publish(bus, "x_4")
+    new_gate = model("gate-b", gate_answer)
+    pipe2 = make(home, bus, gate=new_gate, writer=writer, clock=clock)
+    rounds(pipe2, clock, 4)
+
+    s = pipe2.summary()
+    assert s["states"]["done"] == 4 and s["states"]["dead"] == 0
+    assert not s["circuit"].get("gate"), "the retired engine's circuit must not block the new one"
+
+
+def test_open_writer_circuit_with_no_unit_waiting_does_not_stop_a_new_turn(home, prompt_files):
+    gate_md, _ = prompt_files
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3")
+    clock = Clock()
+    writer_down = {"on": True}
+    writer = model("writer", writer_answer, down=lambda tid: writer_down["on"])
+    pipe = make(home, bus, gate=model("gate", gate_answer), writer=writer, clock=clock)
+    pipe.run(since=0, timeout=0.3)
+    assert pipe.summary()["circuit"]["writer"] is True
+
+    # New gate prompt: the three waiting units are dropped; only x_4 is kept.
+    gate_md.write_text("gate prompt v2", encoding="utf-8")
+    writer_down["on"] = False
+    publish(bus, "x_4")
+    new_gate = model("gate", lambda tid, p: '{"keep": true, "reason": "kept"}' if tid == "x_4"
+                     else '{"keep": false, "reason": "routine"}')
+    pipe2 = make(home, bus, gate=new_gate, writer=writer, clock=clock)
+    rounds(pipe2, clock, 3)
+
+    s = pipe2.summary()
+    assert s["states"]["done"] == 1 and s["states"]["dropped"] == 3
+    assert s["states"]["dead"] == 0 and s["states"]["pending"] == 0
+    assert not s["circuit"].get("writer"), "a new turn must still get the writer, and the circuit closes"
+
+
 # -- prompt changes ----------------------------------------------------------------------------
 
 @pytest.fixture
