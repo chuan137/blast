@@ -194,6 +194,8 @@ export function renderStoryBlock(task, b) {
       prompt,
       eventLabel: a.kind === 'ask' ? '提问' : a.e && ({ NOTE: '记录', CHECKPOINT: '检查点', REPORT: '决策', BLOCKED: '受阻' })[a.e.action],
       note: a.title || a.e && summaryTitle(a.e.summary), details: a.e && pointsHtml(summaryPoints(a.e.summary)),
+      // the Planner's reasoning is left out of the stream; a block keeps it, a person has to act on it
+      decisions: a.e && a.e.action !== 'BLOCKED' ? decisionsHtml(summaryPoints(a.e.summary)) : null,
       question: a.q && renderStoryBlock(task, a.kind === 'answer' ? { ...a.q, it: { ...a.q.it, added_id: null } } : a.q).model,
     } };
   }
@@ -376,6 +378,7 @@ export function renderStoryBlock(task, b) {
     source: isDirectorTurn && !b.activityIds ? messageSource(task, it) : null,
     activity: b.activityIds ? 'decision' : null,
     hasDecision: !!concl?.title,
+    decisions: isDirectorTurn && st !== 'blocked' ? decisionsHtml(concl?.points || []) : null,
     foldPlan: !!(isDirectorTurn && st === 'done' && rep?.flow_id && !rep.close && !it.final &&
       B.itemsOf(task).some(child => child.review?.scope === 'group' && child.review.flow_id === rep.flow_id)),
     owner: it.transfer?.owner !== it.role ? it.transfer?.owner : null,
@@ -544,6 +547,10 @@ export function resultParts(task, total, own, status) {
 function pointsHtml(pts) {
   return pts.length ? renderRich(pts.map(function(p) { return p.charAt(0) === '>' ? p : '- ' + p; }).join('\n')) : '';
 }
+// Only the points that state a decision (same prefixes as agents/context.py).
+function decisionsHtml(pts) {
+  return pointsHtml(pts.filter(p => /^\s*(?:决策|裁决|决定|decision|ruling)\s*[:：]/i.test(p)));
+}
 // Whether the changes card shows: while nothing runs, a live worktree (dirty or unmerged commits, with files: a closed or merged task edited again, a paused task),
 // or without one the merge / commit the task ended in (kept for good, closed or not).
 export function showChangesCard(task, total) {
@@ -625,7 +632,11 @@ export function changesCardModel(task, total) {
     canMerge = false;
     rv = null;
   }
-  var primaryAct = canMerge ? 'merge' : canCommit ? 'commit' : '';
+  // plan steps still open: merging stays possible, but the card steps back to one quiet line
+  var left = isMerged || pending || task.run === 'closed' ? 0 : workItemsOf(task).filter(function(i) {
+    return i.role !== 'human' && i.state && i.state !== 'done' && i.state !== 'dropped'; }).length;
+  if (left && canMerge) { headline = '待合并的改动 · 上面的计划还剩 ' + left + ' 步'; tone = 'early'; }
+  var primaryAct = left ? '' : canMerge ? 'merge' : canCommit ? 'commit' : '';
   return {
     taskId: task.id, worktree: wt, tone: tone, headline: headline, subtitle: subtitle,
     filesCount: n ? plural(n, 'file') : '', files: d.files, added: d.added, deleted: d.deleted,

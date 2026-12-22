@@ -1,6 +1,6 @@
 // The thread: blocks under one `.stream`. Switching task starts a fresh stream.
 // blocks: [{ key, kind, model }] drawn by a component, or [{ key, html }] still drawn from markup.
-import { Topic, withHistory } from './topic.js';
+import { Topic, withHistory, quietRows } from './topic.js';
 import { topicBlocks } from './lib/topics.js';
 import { h } from 'preact';
 import { MeetingCard } from './rooms.js';
@@ -67,9 +67,15 @@ export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly, bookma
     return html`<div class="stream-empty" key=${'bookmarks:' + taskId} data-empty="bookmarks">还没有收藏。把鼠标移到对话上，点书签图标即可收藏。</div>`;
   }
   if (!blocks.length) return html`<${Block} key="empty" html=${emptyHtml} />`;
+  // The main line keeps what needs you, decisions and results; the rest is drawn and shown with L.
+  const main = !buddyOnly && !bookmarkedOnly;
+  const quiet = main ? quietRows(blocks.filter(b => b.kind === 'topic')) : new Set();
+  // your own setting changes are no news to you; a merge stays
+  const own = b => main && b.kind === 'evt' && /^<b>human<\/b> set (?!.*(merge|<b>))/.test(b.model.labelHtml);
   const draw = b => {
     const C = KINDS[b.kind];
-    return C ? h(C, { key: b.key, model: b.model, ctx, ...(b.kind === 'topic' ? { marks, context: !!bookmarkedOnly } : null) }) : h(Block, { key: b.key, html: b.html });
+    const row = C ? h(C, { key: b.key, model: b.model, ctx, ...(b.kind === 'topic' ? { marks, context: !!bookmarkedOnly } : null) }) : h(Block, { key: b.key, html: b.html });
+    return quiet.has(b) || own(b) ? h('div', { key: b.key, class: 'stream-quiet' }, row) : row;
   };
   return h('div', { class: 'stream', key: taskId }, buddyOnly || bookmarkedOnly ? blocks.map(draw)
     : withHistory(blocks, b => b.kind === 'topic' && b.model, advances, draw, count));

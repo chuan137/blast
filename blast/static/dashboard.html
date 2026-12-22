@@ -2719,13 +2719,13 @@
       window.blastUI.renderHtml(goalEl, goal ? renderRich(goal) : '');
       const longGoal = !!goal && (goal.length > 420 || goal.split('\n').length > 6);
       document.getElementById('task-brief-goal-toggle').classList.toggle('hidden', !longGoal);
+      document.getElementById('task-brief-count').innerText = constraints.length ? constraints.length + ' 条约束' : '';   // the goal's unfold label names it
       showBriefGoal(!longGoal || window.blastUI.store.expand.peek('goal:' + task.id) === true);
       const saidEl = document.getElementById('task-brief-said');
       saidEl.classList.toggle('hidden', !said);
       window.blastUI.renderHtml(saidEl, said ? renderRich(said) : '');
       window.blastUI.renderRefs(document.getElementById('task-brief-refs'), { refs: refs, ctx: ITEM_CTX });
       document.getElementById('task-brief-cons').classList.toggle('hidden', !constraints.length);
-      document.getElementById('task-brief-count').innerText = constraints.length + ' constraint' + (constraints.length === 1 ? '' : 's');
       // on another task, show its constraints as the reader left them (folded by default): the poll re-renders the header every second
       if (brief.dataset.task !== task.id) showBriefConstraints(window.blastUI.store.expand.peek('constraints:' + task.id) === true);
       brief.dataset.task = task.id;
@@ -2763,8 +2763,7 @@
       var runs = isPlanTask(task) ? activePlanRuns(task).map(function(x) { return x.run.role; }) : [];
       if (!runs.length && task.active_run) runs = [task.active_run.role];
       if (runs.length) return { text: runs.join(', ') + ' 运行中', running: true };
-      var its = workItemsOf(task);
-      if (task.outcome !== 'RESOLVED' && its.length) return { text: countItems(its, 'done') + '/' + its.length + ' 已完成', running: false };
+      // no step count here: it describes one branch of the plan, not the task, and the plan can still grow
       return { text: '', running: false };
     }
 
@@ -2789,15 +2788,18 @@
       var btn = document.getElementById('task-brief-goal-toggle');
       el.classList.toggle('is-folded', !on);
       btn.setAttribute('aria-expanded', String(on));
-      btn.textContent = on ? '▾ show less' : '▸ show more';
+      var count = document.getElementById('task-brief-count').innerText;
+      btn.textContent = on ? '收起' : '▸ 展开全文' + (count ? ' · ' + count : '');
       btn.title = on ? 'Fold the goal' : 'Show the full goal';
     }
     function toggleBriefGoal(force) {
       var btn = document.getElementById('task-brief-goal-toggle');
       var on = typeof force === 'boolean' ? force : btn.getAttribute('aria-expanded') !== 'true';
       showBriefGoal(on);
+      showBriefConstraints(on);   // one click for the whole goal card: its constraints open and close with it
       var task = document.getElementById('task-brief').dataset.task;
       if (task) window.blastUI.store.expand.set('goal:' + task, on);
+      if (task) window.blastUI.store.expand.set('constraints:' + task, on);
     }
 
     // The brief's constraints fold under the goal; the reader's choice is kept per task across reloads
@@ -2891,8 +2893,8 @@
     }
 
     function toggleShowLogic() {
-      const on = document.body.classList.contains('hide-logic');  // from the default view the first press hides
-      syncShowLogic(on, !on);
+      const on = !document.body.classList.contains('show-logic');  // the first press shows, the second returns to the default
+      syncShowLogic(on, false);
       try { localStorage.setItem('blast-show-logic', on ? '1' : '0'); } catch (e) {}
     }
 
@@ -3029,6 +3031,8 @@
       const showConclusion = !itemOpen && current?.timeline_status && ['THREAD', 'TIMELINE'].includes(currentViewMode);
       window.blastUI.renderConclusion(document.getElementById('task-conclusion'), showConclusion ? {
         task: current, draftKey: buddyDraftKey(current.id), ctx: STREAM_CTX,
+        onResume: (function(d) { return d ? function() { driveTask(d.change); } : null; })(
+          isServerMode && (taskDockModel(current).drive || []).find(function(d) { return d.act === 'resume'; })),
         onConsult() {
           if (currentViewMode !== 'THREAD') switchViewMode('THREAD');
           document.querySelector('#item-dock [data-recipient="buddy"]')?.click();
@@ -3400,13 +3404,6 @@
       });
       flush();
       turns.upTo(Infinity);
-      if (hasChanges(task) && showChangesCard(task, total)) {
-        blocks.add('delivery', { kind: 'delivery', model: Object.assign(changesCardModel(task, total), {
-          onDraft: function() { return draftCommitMessage(task.id); },
-          onCommit: function(msg) { return taskGitAction(task.id, 'commit', msg); },
-          onMerge: function(msg) { return taskGitAction(task.id, 'merge', msg); },
-        }) });
-      }
       if (result) blocks.add('p:' + result.key, mark(result.out, result.key));
       // a question whose message is not drawn here stays a block of its own
       Object.keys(story.nested).forEach(function(k) { if (!placed[k]) story.future = story.future.concat(story.nested[k]); });
@@ -3420,6 +3417,14 @@
           if (planned.length && i === waiting.length) blocks.add('planned-sep', { kind: 'sep', model: { label: 'Planned', cls: 'is-plan' } });
           blocks.add('f:' + b.it.key, mark(renderStoryBlock(task, b), 'item:' + b.it.key));
         });
+      }
+      // the task's changes are about the whole task, not a moment in it: they close the line, under the plan
+      if (hasChanges(task) && showChangesCard(task, total)) {
+        blocks.add('delivery', { kind: 'delivery', model: Object.assign(changesCardModel(task, total), {
+          onDraft: function() { return draftCommitMessage(task.id); },
+          onCommit: function(msg) { return taskGitAction(task.id, 'commit', msg); },
+          onMerge: function(msg) { return taskGitAction(task.id, 'merge', msg); },
+        }) });
       }
       blocks.add('tail', renderPlanTail(task, { hasDock: isServerMode }));
 
@@ -5654,7 +5659,7 @@
       }
       setModelHost({ fileModel: fileModel });  // app/lib/models.js builds file links through the page's resolver
       syncThemeIcon();
-      try { { const v = localStorage.getItem('blast-show-logic'); syncShowLogic(v === '1', v === '0'); } } catch (e) {}
+      try { { const v = localStorage.getItem('blast-show-logic'); syncShowLogic(v === '1', false); } } catch (e) {}
       restoreTaskFilter();
       renderTasksList();
       renderFilesList();

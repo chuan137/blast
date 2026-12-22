@@ -93,7 +93,7 @@ export function DeliveryCard({ model: m, ctx }) {
   return html`<section class=${cx('dlv-card', 'cmp-strip', 'is-delivery', 'is-' + tone)} data-changes-card=${m.taskId || ''}>
     <div class="dlv-head cmp-strip-head">
       <span class=${cx('dlv-glyph', 'is-' + tone)} aria-hidden="true">
-        ${busy ? html`<${Icon} name="dots" />` : tone === 'attention' ? '!' : '✓'}
+        ${busy ? html`<${Icon} name="dots" />` : tone === 'attention' ? '!' : tone === 'early' ? '…' : '✓'}
       </span>
       <div class="dlv-main">
         <div class="dlv-title-row">

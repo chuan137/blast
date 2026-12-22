@@ -267,10 +267,10 @@ console.log(JSON.stringify(statusFact({json.dumps(task)})));
 
 def test_the_title_bar_shows_one_short_fact_beside_the_status():
     items = [{"state": "done"}, {"state": "done"}, {"state": "blocked"}, {"state": "planned"}]
-    assert _run_status_fact({"run": "running", "items": items}) == {"text": "2/4 done", "running": False}
+    assert _run_status_fact({"run": "running", "items": items}) == {"text": "", "running": False}
     assert _run_status_fact({"run": "running", "items": items, "plan_runs": ["explorer", "reviewer"]}) == \
-        {"text": "explorer, reviewer working", "running": True}
-    assert _run_status_fact({"run": "running", "active_run": {"role": "planner"}}) == {"text": "planner working", "running": True}
+        {"text": "explorer, reviewer 运行中", "running": True}
+    assert _run_status_fact({"run": "running", "active_run": {"role": "planner"}}) == {"text": "planner 运行中", "running": True}
     # no entry counts, and a resolved task needs no progress
     assert _run_status_fact({"run": "closed", "outcome": "RESOLVED", "items": items}) == {"text": "", "running": False}
     assert _run_status_fact({"run": "running", "total_entries": 9}) == {"text": "", "running": False}

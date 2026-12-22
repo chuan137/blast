@@ -37,7 +37,7 @@ assert.ok(fold(B), 'the turn after the decision folds into a history');
 assert.notEqual(fold(A), fold(B), 'the two turns fold into different histories');
 assert.equal(fold(D), null, 'the decision is in no history');
 assert.equal($$('#view-thread [data-decision="1"]').length, 1, 'one decision on the board draws one card');
-assert.match(D.textContent, /\[决策\]/, 'the decision card carries the [决策] badge');
+assert.match(D.textContent, /决策/, 'the decision card carries the 决策 badge');
 for (const point of ['LRU: simple, ignores cost', 'ARC: 91% hit rate on the trace', 'Reply A or B.']) {
   assert.ok(D.textContent.includes(point), `the decision shows its point: ${point}`);
 }

@@ -26,7 +26,7 @@ export function InputPrompt({ body, done, foldKey }) {
   return html`<div class=${cx('th-card-in', folded && 'is-folded')}>
     <div class="th-card-in-body"><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(renderRich(body))}></div></div>
     ${long ? html`<button type="button" class="th-fold-btn" aria-expanded=${!folded}
-      onClick=${() => expand.set(foldKey, folded)}>${folded ? '▸ show more' : '▾ show less'}</button>` : null}
+      onClick=${() => expand.set(foldKey, folded)}>${folded ? '▸ 展开全文' : '▾ 收起'}</button>` : null}
   </div>`;
 }
 

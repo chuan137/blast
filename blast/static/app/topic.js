@@ -17,18 +17,19 @@ function Request({ model: m, ctx, tools }) {
   const decision = !!m.isDecision;
   const lines = prompt.split('\n').length;
   const long = lines > 10 || prompt.length > 600;
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const [expanded, setExpanded] = useState(false);
   if (!prompt) return null;
   if (decision) {
+    const folded = long && collapsed;   // a short one has no button, so it stays open
     const model = {
       tools, speaker: speakerModel({ author, via: source.via }), cls: 'is-activity is-decision',
-      time: m.meta, eid: m.eid, anchors: m.anchors, badge: { label: '[决策]', cls: 'is-decision' },
+      time: m.meta, eid: m.eid, anchors: m.anchors, badge: { label: '决策', cls: 'is-decision' },
       attrs: { 'data-decision': '1' },
-      title: collapsed ? { text: preview } : null,
-      bodyHtml: collapsed ? null : renderLead(prompt),
+      title: folded ? { text: preview } : null,
+      bodyHtml: folded ? null : renderLead(prompt),
       children: long ? html`<button class="request-text" type="button" data-act="request-text"
-        aria-expanded=${!collapsed} onClick=${() => setCollapsed(!collapsed)}>${collapsed ? '展开' : '收起'}</button>` : null,
+        aria-expanded=${!folded} onClick=${() => setCollapsed(!collapsed)}>${folded ? '展开' : '收起'}</button>` : null,
     };
     return html`<${Message} model=${model} ctx=${ctx} />`;
   }
@@ -47,7 +48,9 @@ function Request({ model: m, ctx, tools }) {
 function Activity({ model: m, ctx, tools }) {
   const decision = m.activity === 'decision';
   const title = decision ? (m.hasDecision ? m.title : m.running ? '运行中' : m.tag || m.stateTip) : m.note;
-  const details = m.details || m.bodyHtml;
+  const decisions = m.decisions;   // a string, maybe empty, for the Planner; null otherwise
+  const full = m.details || m.bodyHtml;
+  const details = decisions == null ? full : null;
   const record = {
     speaker: speakerModel({ author: m.role }), time: m.meta, eid: m.eid, anchors: m.anchors,
     cls: 'is-activity', kind: m.eventLabel ? { label: m.eventLabel } : null,
@@ -55,12 +58,30 @@ function Activity({ model: m, ctx, tools }) {
     stats: m.stats, isNew: m.isNew,
     tools: runTools({ promptRef: m.acts?.prompt, sessionCmd: m.acts?.session, extra: tools }, ctx),
     body: html`${m.progress ? html`<${RunProgress} ...${m.progress} />` : null}${m.question ? html`<div class="planner-question"><${StoryBlock} model=${m.question} ctx=${ctx} inline /></div>` : null}
+      ${decisions ? html`<div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: decisions }}></div>` : null}
+      ${decisions != null && full ? html`<div class="msg-text is-full stream-quiet" dangerouslySetInnerHTML=${{ __html: full }}></div>` : null}
       ${details ? html`<details class="plan-details"><summary>详情</summary>
         <div class="msg-text is-full" dangerouslySetInnerHTML=${{ __html: details }}></div></details>` : null}
       ${m.bodyFields?.length ? html`<${OutputForm} mode="compact" rows=${m.bodyFields} ctx=${ctx} />` : null}`,
     // a planner card has no footer: its refs, files and diff live in the item cards, not here
   };
   return html`<${Message} model=${record} ctx=${ctx} />`;
+}
+
+// What the main line leaves out: an answered question (its answer row stays), and a finished Planner step
+// that states no decision. A reply to your own message stays.
+export function quietRows(blocks) {
+  const asked = new Set(blocks.filter(({ model }) => {
+    const m = model.block.model;
+    return m.activity === 'request' && !m.isDecision && m.source?.author === 'You';
+  }).map(({ model }) => model.block.model.key));
+  return new Set(blocks.filter(({ model: { block } }) => {
+    const m = block.model;
+    if (block.kind !== 'story') return false;
+    if (m.activity === 'ask') return true;
+    return m.role === 'planner' && !m.question && !m.progress && !m.running && !m.decisions && !m.bodyFields?.length &&
+      !asked.has(m.key) && (m.activity === 'note' ? m.eventLabel !== '受阻' : m.activity === 'decision' && m.st === 'done');
+  }));
 }
 
 // marks: { has(turn), set(turn, on) }; context: show the way back to the thread (the bookmark view)

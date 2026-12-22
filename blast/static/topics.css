@@ -73,9 +73,93 @@
 .topic-history > summary:hover, .topic-history[open] > summary { background: var(--bg-elevated); color: var(--text-main); }
 .topic-history[open] { border-bottom: 1px solid var(--border-subtle); padding-bottom: 8px; }
 
-/* Lead decision: a quiet amber beacon that stays in place in the main thread */
-.msg.is-decision, article.is-decision {
-  border-left: 3px solid #d99a1e; background: color-mix(in srgb, #f5a623 9%, transparent); border-radius: 4px;
-}
+/* Lead decision: marked by its badge alone */
 .msg-badge.is-decision { background: color-mix(in srgb, #f5a623 22%, transparent); color: #8a5a00; font-weight: 600; }
-@media (prefers-color-scheme: dark) { .msg-badge.is-decision { color: #f5c46b; } }
+html.dark .msg-badge.is-decision { color: #f5c46b; }   /* the page's theme, not the system's */
+/* a card keeps the same distance from the row above it as rows do from each other */
+.stream > :is(.activity-entry, .stream-quiet) + :is(.msg, .meeting-card),
+.stream > .day-sep.is-plan + .msg { margin-top: 12px; }
+
+/* What the main line leaves out; L shows it in a faint face */
+body:not(.show-logic) .stream .stream-quiet, body:not(.show-logic) .stream .day-sep.is-plan { display: none; }
+body:not(.show-logic) .stream .topic-history:not(:has(> :not(summary, .stream-quiet))) { display: none; }
+.stream .stream-quiet { opacity: .65; }
+
+/* A closed meeting comes from outside the task, like the Lead: the same row, no highlight */
+.stream .meeting-card:has(.meeting-status.closed) {
+  display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr) auto; column-gap: 14px; row-gap: 2px; padding: 6px 16px;
+  border: 0; border-radius: 10px; box-shadow: none; background: transparent;
+}
+.stream .meeting-card:has(.meeting-status.closed)::before {
+  content: ''; grid-column: 1; grid-row: 1 / span 3; justify-self: center; width: 22px; height: 22px; border-radius: 50%; text-align: center;
+  font-size: 11px; line-height: 22px; color: var(--text-sub); background: color-mix(in srgb, var(--text-sub) 8%, transparent);
+}
+.stream .meeting-card:has(.meeting-status.closed) > * { grid-column: 2 / -1; margin: 0; padding: 0; border: 0; }
+.stream .meeting-card:has(.meeting-status.closed) strong { grid-area: 2 / 2; }
+.stream .meeting-card:has(.meeting-status.closed) .meeting-actions { grid-area: 2 / 3; align-self: center; }
+.stream .meeting-card:has(.meeting-status.closed) p { grid-row: 3; }
+.stream .meeting-card:has(.meeting-status.closed) strong { font-size: 13px; font-weight: 400; color: var(--text-sub); line-height: 1.62; }
+.stream .meeting-card:has(.meeting-status.closed) .meeting-actions span:first-child { display: none; }
+.stream .meeting-card:has(.meeting-status.closed) .meeting-actions span:last-child { margin-left: 0; font-weight: 400; color: var(--text-sub); }
+body:not(.show-logic) .stream .meeting-card:has(.meeting-status.closed) p { display: none; }
+
+/* A folded text's toggle sits at the end of its last line, not on a line of its own */
+.msg.is-activity > .msg-main:has(> .request-text[aria-expanded="false"]) { position: relative; }
+.msg.is-activity > .msg-main:has(> .request-text[aria-expanded="false"]) > .msg-title { padding-right: 64px; }
+.msg.is-activity > .msg-main > .request-text[aria-expanded="false"] { position: absolute; right: 0; bottom: 1px; }
+#task-brief-goal-toggle[aria-expanded="false"]:not(.hidden) {
+  display: flex; flex: 0 0 auto !important; width: max-content; position: relative; margin: -37px 0 15px auto; height: 22px; min-height: 0;
+  padding-left: 40px; background: linear-gradient(to right, transparent, var(--bg-surface) 32px);
+}
+
+/* One gutter for cards and frameless rows, so every text starts on the same line */
+:is(.activity-entry, .th-convo) > .msg.is-activity:not(.is-cont):not(.is-compact) { --gutter: 32px; padding-inline: 16px; column-gap: 14px; }
+:is(.activity-entry, .th-convo) > .is-activity > .msg-gutter > .msg-avatar { width: 22px; height: 22px; margin-inline: auto; }
+:is(.activity-entry, .th-convo) > .is-activity > .msg-gutter::before { left: 50%; }
+
+/* Work card steps: one left edge; a waiting step has its own mark; progress sits under its step */
+.flow-steps button:not(:has(> :is(.st-done, .st-running, .st-blocked, .st-failed)))::before { content: "○" / ""; color: var(--text-faint); font-size: 9px; }
+.flow-steps .run-progress { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; margin: 0 0 4px 23px; font-size: 12px; }
+.flow-steps .run-progress > div { flex: 1; min-width: 0; }
+.flow-steps .run-progress > div > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.flow-steps .run-progress > details[open] { flex-basis: 100%; }
+
+/* The meeting's mark: two speech bubbles, drawn in the text colour over the round face */
+.stream .meeting-card:has(.meeting-status.closed)::after {
+  content: ''; grid-column: 1; grid-row: 1; justify-self: center; align-self: start; width: 13px; height: 13px; margin-top: 4.5px;
+  background: var(--text-sub); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 9a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2z'/%3E%3Cpath d='M18 9h1a2 2 0 0 1 2 2v10l-4-4h-6a2 2 0 0 1-2-2v-1'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 9a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2z'/%3E%3Cpath d='M18 9h1a2 2 0 0 1 2 2v10l-4-4h-6a2 2 0 0 1-2-2v-1'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* Details: one right edge and one size for times, one weight for headlines, one look for unfold buttons */
+.stream :is(.activity-entry > .msg.is-activity, .meeting-card:has(.meeting-status.closed)) { padding-right: 20px !important; }
+.stream :is(.msg-time, .meeting-meta time) { font-size: 11.5px !important; }
+.stream .msg.is-item .msg-title { font-size: 14.5px !important; font-weight: 600 !important; color: var(--text-main) !important; }
+.stream .request-text[aria-expanded="false"]::before { content: '▸ '; }
+.stream .meeting-status.closed::before { display: none; }
+.conclusion[data-state=paused] .conclusion-row strong { color: var(--text-sub); }
+
+/* One weight for card headlines and for every unfold link */
+.stream .msg.is-item .msg-title { font-weight: 500 !important; }
+.stream .request-text, .stream .meeting-actions span, #task-brief-goal-toggle { font-weight: 400 !important; }
+/* Merge offered before the plan is done: a quiet row, not a card asking to be clicked */
+.stream .dlv-card.is-early { background: none; border-color: transparent; box-shadow: none; opacity: .75; }
+/* Icons sit back: lighter marks than the text beside them */
+.stream .msg-avatar, .stream .msg-reply-av { color: color-mix(in srgb, var(--text-sub) 68%, transparent) !important; }
+.stream .meeting-card:has(.meeting-status.closed)::after { background: color-mix(in srgb, var(--text-sub) 60%, transparent); }
+.stream .dlv-card.is-early .dlv-glyph { color: color-mix(in srgb, var(--text-sub) 68%, transparent); background: color-mix(in srgb, var(--text-sub) 8%, transparent); border-color: transparent; }
+/* while a long goal is folded, its one unfold link stands for the constraints too */
+#task-brief-text.is-folded ~ #task-brief-cons { display: none; }
+/* unfolded, the one 收起 closes the whole card, so it sits below the constraints and stands in for their own toggle */
+#task-brief-goal-toggle[aria-expanded="true"]:not(.hidden) { order: 1; align-self: flex-end; margin-top: 8px; }
+#task-brief-goal-toggle[aria-expanded="true"]:not(.hidden) ~ #task-brief-refs { order: 2; }
+#task-brief-goal-toggle[aria-expanded="true"]:not(.hidden) ~ #task-brief-cons .brief-toggle[aria-expanded="true"] { display: none; }
+/* with their own toggle gone, the constraints keep a small title so the list says what it is */
+#task-brief-goal-toggle[aria-expanded="true"]:not(.hidden) ~ #task-brief-cons .goal-constraints:not(.hidden)::before {
+  content: '约束'; display: block; margin: 12px 0 2px; font-size: 12px; font-weight: 500; color: var(--text-faint);
+}
+/* 收起 sits at the right end, with an up chevron */
+#task-brief-goal-toggle[aria-expanded="true"]:not(.hidden) { justify-content: flex-end; gap: 3px; }
+#task-brief-goal-toggle[aria-expanded="true"]:not(.hidden)::after {
+  content: ''; width: 12px; height: 12px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 15l6-6 6 6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 15l6-6 6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#task-constraints-list, #task-constraints-list li { font-weight: 400 !important; }

@@ -14,12 +14,12 @@ for (const s of ['先用 LRU', '选 ARC 作为缓存', '上线前先压测']) {
   const el = card(s);
   assert.ok(el, `the turn "${s}" draws`);
   assert.ok(isDecision(el), `"${s}" draws as a decision (its first line starts with a decision prefix)`);
-  assert.match(el.textContent, /\[决策\]/, `"${s}" carries the [决策] badge`);
+  assert.match(el.querySelector('.msg-badge.is-decision')?.textContent, /决策/, `"${s}" carries the 决策 badge`);
 }
 
 const plain = card('是否上 ARC');
 assert.ok(plain, 'the plain turn draws');
 assert.equal(isDecision(plain), false, 'a first line that only mentions a decision is not highlighted');
-assert.doesNotMatch(plain.textContent, /\[决策\]/);
+assert.equal(plain.querySelector('.msg-badge.is-decision'), null);
 console.log('PREFIX OK');
 process.exit(0);
