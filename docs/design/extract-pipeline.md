@@ -96,8 +96,8 @@ flowchart LR
   events. Without an existing legacy cursor, add `--from-start` on the first batch; `--limit N`
   bounds each batch. Existing events are not converted automatically.
 - `Gate` (prompt `blast/prompts/pipeline/gate.md`): the four-point rubric, "most turns are a no", JSON `{"keep", "reason"}`;
-  a bare yes/no is accepted too. Empty turns are dropped without a call. A failed call drops the
-  turn by default (`--gate-on-error keep` flips it).
+  a bare yes/no is accepted too. Empty turns are dropped without a call. A failed call is retried
+  by default (`--gate-on-error drop` or `keep` settles the turn instead).
 - `Writer` (prompt `blast/prompts/pipeline/writer.md`): the rubric, categories `constraint | decision | postmortem |
   observation`, the gate's reason, and the 5 closest existing memories with ids. Returns at most 3
   memories; `supersedes` is kept only for ids it was shown (no blind supersession).
@@ -108,6 +108,52 @@ flowchart LR
 - Engines: `claude:<model>` (`claude -p`, no tools/MCP/hooks/settings, empty cwd, `BLAST_RUNNER=server`,
   loopback `ANTHROPIC_BASE_URL` dropped so the pipeline never captures itself), `anthropic:<model>`,
   `openai:<model>[@base_url]` (Ollama by default, for a local gate).
+
+## Failures, retries and state
+
+**[DONE]**
+
+Code: [blast/pipeline/ledger.py](../../blast/pipeline/ledger.py) · [blast/pipeline/runner.py](../../blast/pipeline/runner.py).
+
+Each `turn.extracted` event is a unit (`ev<event id>`) in the consumer's ledger,
+`$BLAST_HOME/pipelines-state/ltm/<consumer>/`: `units.jsonl` (append-only records), `units/`
+(each unit's sealed input and the model answers saved so far) and `lock`. A restart resumes each
+unit at its first unsaved step, so a saved answer is not asked again. The cursor moves only over
+finished units. A unit ends as `done`, `dropped`, `skipped` (with a reason) or `dead`.
+
+- A failed unit waits (30 s, doubling to 30 min) and is tried again.
+- A bad model answer counts as an attempt. An engine or related-memory error counts only if that
+  engine served another unit before the next attempt. A failed memory write never counts.
+  After 3 counted attempts the unit is `dead`.
+- Three units failing in a row on one engine open its circuit: no new units, one probe at a time.
+- `blast learn run --once` does not wait for backoff; it prints how many units are waiting.
+- `blast learn status [--json]` shows units by state, skips by reason, dead units with their last
+  error, and open circuits. It only reads.
+- `blast learn retry <unit>...` or `--all-dead` (with `--consumer` if needed) queues dead units
+  again from the gate with attempts reset. A unit that is unknown or not dead is an error, and
+  nothing is requeued.
+- `--dry-run` uses its own ledger and cursor (`<consumer>.dry-run`).
+- `--since` / `--from-start` run finished turns again, except those with memories. The others ask
+  the models again, which costs money.
+
+## Rollout and rollback
+
+**[DONE]**
+
+Rollout (the server migrates as soon as it restarts on the new code, so do this before merging
+or installing):
+
+1. Stop `blast-server` and any `blast learn run`.
+2. Back up `$BLAST_HOME/bus/cursors/pipeline.json` and `$BLAST_HOME/events.jsonl`.
+3. Install the new code and start the service. The ledger starts from the existing cursor.
+
+Rollback:
+
+1. Stop the service.
+2. Back up the same two files again, then install the old code and start it.
+
+The old code reads only the cursor and ignores `pipelines-state/`. It may handle again the turns
+past the cursor that the new code already finished, and so write a few extra memories.
 
 ## Open questions
 

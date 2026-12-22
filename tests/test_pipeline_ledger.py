@@ -629,7 +629,7 @@ def test_learn_status_json_has_states_and_skips_and_creates_no_state_dir(tmp_pat
 def test_learn_status_reports_terminal_states_and_skip_reasons(home, capsys):
     bus = LocalBus(home)
     publish(bus, "x_1")
-    publish(bus, "x_2", user="rename the variable")
+    publish(bus, "x_2", user="rename the variable", transcript="USER: rename the variable\nASSISTANT: Done.")
     bus.publish("extract", "turn.extracted", turn("x_m", extractor="turns", agent="claude"))
     make(home, bus, gate=model("gate", gate_answer), writer=model("writer", writer_answer)).run(since=0, timeout=0.3)
 

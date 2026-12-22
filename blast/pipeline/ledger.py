@@ -46,6 +46,7 @@ class Unit:
     attempts: int = 0                    # counted failures
     fails: int = 0                       # failures since the last reset, counted or not (backoff)
     next_at: float = 0.0
+    error: Optional[str] = None          # of the last failure since the last reset
     unjudged: Optional[Tuple[str, int]] = None  # (engine, record number) of an engine error not yet counted
     last_try: int = 0                    # record number of the latest attempt; 0: never tried
     digest: Optional[str] = None
@@ -55,6 +56,7 @@ class Unit:
     def reset(self) -> None:
         self.state, self.reason, self.memory_ids = None, None, []
         self.attempts, self.fails, self.next_at, self.unjudged = 0, 0, 0.0, None
+        self.error = None
         self.stages, self.keep = set(), True
 
     @property
@@ -166,6 +168,7 @@ class Ledger:
         elif op == "FAIL":
             u.fails += 1
             u.next_at = rec.get("next_at", 0.0)
+            u.error = rec.get("error")
             kind = rec.get("kind")
             if kind == "engine":
                 u.unjudged = (engine, self._n)
