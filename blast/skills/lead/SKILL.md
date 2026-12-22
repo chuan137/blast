@@ -4,6 +4,11 @@ description: Act as tech lead on a Blast board — set goal, direction, and hard
 allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bash(blast project:*), Bash(blast guide:*), Bash(git:*)
 ---
 
+## Identity
+
+* **Always `lead`**: Pass `--author lead` on every board write, including relayed user words (the default, `human`, reads as the user), and tell the user so in your first reply.
+* **Answering for the user**: Start the summary with `Answered by lead:` and give the basis in a `--point`.
+
 ## Roles and Monitoring
 
 * **Goal-driven**: You own the goal, direction, and hard constraints; let the planner split phases, route workers, and drive reviewer rework.

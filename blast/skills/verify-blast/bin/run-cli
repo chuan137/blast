@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Run `blast` CLI bound to the verify-blast sandbox (never touches ~/.blast).
+set -euo pipefail
+
+BLAST_SRC="$(cd "$(dirname "$0")/../../../.." && pwd)"
+VERIFY_DIR="${BLAST_VERIFY_DIR:-/tmp/blast-verify}"
+
+export BLAST_HOME="${BLAST_HOME:-$VERIFY_DIR/home}"
+export BLAST_PROJECT="${BLAST_PROJECT:-${BLAST_VERIFY_PROJECT:-demo}}"
+# Prevent Claude Code session detection from injecting `--via claude` unless explicitly passed
+unset CLAUDECODE 2>/dev/null || true
+
+exec uv run --quiet --project "$BLAST_SRC" blast "$@"
