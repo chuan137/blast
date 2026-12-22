@@ -116,6 +116,8 @@ class Extractor:
 
     def _publish_turn(self, turn) -> None:
         data = turn.to_dict()
+        if not data["entrypoint"]:
+            del data["entrypoint"]
         data.update(extractor="turns", project=self.project, cwd=self.cwd, agent=self.agent, run_id=self.session_id)
         data.update({key: value for key, value in (("task", self.task), ("item", self.item)) if value})
         self._publish("turn.extracted", data)
@@ -193,19 +195,19 @@ class Extractor:
         log.debug("extract %s: %s %s -> %s model=%s messages=%d has_tools=%s stop=%s tool_uses=%s error=%s",
                   session_id, provider, path, status, reply.model or body.get("model"), len(messages),
                   has_tools, reply.stop_reason, [t.name for t in reply.tool_uses], reply.error)
-        ended = ended or time.time()
         exchange = {
             "session_id": session_id, "run_id": self.session_id, "provider": provider, "model": reply.model or body.get("model"),
             "message_id": reply.message_id,
             "path": path, "status": status, "stop_reason": reply.stop_reason, "has_tools": has_tools,
             "tools": [t.name for t in reply.tool_uses], "usage": reply.usage, "error": reply.error,
-            "seconds": round(ended - started, 3) if started else None,
+            "seconds": round(ended - started, 3) if started and ended else None,
         }
         with self._lock:
             if session_id not in self.agent_session_ids:
                 self.agent_session_ids.append(session_id)
             self.turns.add(session_id, provider, messages, has_tools, reply, status=status, at=ended,
-                           exchange=exchange, thread=body.get("thread"))
+                           exchange=exchange, thread=body.get("thread"),
+                           entrypoint=textstream.entrypoint(body))
             ready = self.turns.take_ready()
         self._publish_ready(ready)
 

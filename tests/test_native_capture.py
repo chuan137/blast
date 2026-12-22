@@ -1,5 +1,6 @@
 """Native collection (blast.extract.native / interactive) on synthetic events only."""
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -65,7 +66,7 @@ def test_claude_stream_contract_redaction_subagent_and_recovery():
     main, sub = adapter.turns()
     assert CONTRACT <= set(main)
     assert (main["session_id"], main["run_id"], main["task"], main["item"], main["ended"]) == (
-        "s-1", "run-1", "t1", "i1", 100.0)
+        "s-1", "run-1", "t1", "i1", None)  # stream records carry no time: no clock reading stands in for it
     assert main["tools"] == {"Bash": 2, "Agent": 1} and main["tool_errors"] == 1
     assert not main["incomplete"] and not main["parent_task"]
     assert "[CALL FAILED] Bash: make" in main["transcript"]
@@ -382,3 +383,30 @@ def test_claude_partial_events_give_the_final_output_count():
                       reply("u2", "m1", say("again"), output=1)])
     (used,) = adapter.usage()
     assert (used["input_tokens"], used["output_tokens"], used["estimated"]) == (10, 20, False)
+
+
+# -- times: a record without one has no end time; the hook leaves scripted sessions alone
+
+def test_transcript_record_without_a_timestamp_has_no_ended_even_with_a_clock():
+    adapter = ClaudeTranscript(Identity(run_id="s-1"), clock=lambda: 999.0)
+    adapter.feed(json.dumps({"type": "user", "uuid": "p1", "sessionId": "s-1", "message": {"content": "one"}}))
+    adapter.feed(json.dumps({"type": "assistant", "uuid": "a1", "sessionId": "s-1",
+                             "message": {"id": "m1", "stop_reason": "end_turn", "content": [say("x")]}}))
+    (turn,) = adapter.turns()
+    assert turn["ended"] is None
+
+
+def test_transcript_record_with_a_timestamp_ends_at_that_time():
+    adapter = ClaudeTranscript(Identity(run_id="s-1"), clock=lambda: 999.0)
+    adapter.feed(json.dumps(typed("p1", "one")))
+    adapter.feed(json.dumps(answer("a1", "x")))  # 2026-01-02T03:04:06Z
+    (turn,) = adapter.turns()
+    assert turn["ended"] == datetime(2026, 1, 2, 3, 4, 6, tzinfo=timezone.utc).timestamp()
+
+
+@pytest.mark.parametrize("entrypoint, published", [("sdk-cli", 0), ("sdk-ts", 0), ("cli", 1)])
+def test_hook_refuses_a_scripted_session_and_publishes_an_interactive_one(session, entrypoint, published):
+    path, write, run, published_turns = session
+    write(typed("p1", "from a script", entrypoint=entrypoint), answer("a1", "ok", entrypoint=entrypoint))
+    run(event="SessionEnd")
+    assert len(published_turns()) == published

@@ -28,6 +28,8 @@ from ..core.memory import (
     format_memory_bullets as _related_block,
 )
 from ..core.freshness import memory_source
+from ..core.projects import list_projects
+from ..extract.scan import COLLECTOR
 from ..extract.turns import clip
 from .engines import EngineError, LLMEngine, parse_json, timed
 from .form import PipelineForm
@@ -243,6 +245,62 @@ class Writer(_Prompted):
 
 # -- sinks ---------------------------------------------------------------------------------
 
+def _visible(eng: Any) -> Any:
+    """Whether a memory record may be shown to, or superseded by, a turn of ``eng``'s project: its own
+    memories, and global ones (no project_id, and not under a repository only another project has)."""
+    mine = set(eng.project.repos) if eng.project else set()
+    theirs = {r for p in list_projects(eng.root) if p.id != eng.project_id for r in p.repos}
+
+    def visible(record: Dict[str, Any]) -> bool:
+        owner = record.get("project_id")
+        if owner:
+            return owner == eng.project_id
+        return record.get("repo") not in theirs
+
+    return visible
+
+
+def _engine_for(engines: Dict[str, Any], turn: Dict[str, Any], home: Path, embedder: Any) -> Any:
+    """The engine of the turn's project, cached in ``engines``. An unknown project gets the unscoped one,
+    which is not cached under its name (it may be registered later); a transcript turn gets none."""
+    from ..core import BlastEngine
+    project = turn.get("project") or ""
+    eng = engines.get(project)
+    if eng is None:
+        try:
+            eng = engines[project] = BlastEngine(str(home), embedder=embedder, project=project)
+        except ValueError:  # unknown project
+            log.warning("pipeline: project %r is not registered in %s", project, home)
+    if turn.get("collector") == COLLECTOR and (eng is None or eng.project_id != project):
+        raise ValueError(f"project {project!r} is not registered: a transcript turn is never handled unscoped")
+    if eng is None:
+        if "" not in engines:
+            engines[""] = BlastEngine(str(home), embedder=embedder, project="")
+        eng = engines[""]
+    return eng
+
+
+def _related(eng: Any, turn: Dict[str, Any], k: int) -> List[Dict[str, Any]]:
+    query = "\n".join(x for x in ((turn.get("user") or "")[:1500], (turn.get("transcript") or "")[-1500:]) if x)
+    if not query.strip():
+        return []
+    return eng.query_memories(query, top_k=k, where=_visible(eng))
+
+
+def _older(records: Dict[str, Dict[str, Any]], ids: Sequence[str], ended: float) -> List[str]:
+    """Those of ``ids`` whose source ended before ``ended``; a memory without a source end counts from
+    when it was written."""
+    out = []
+    for i in ids:
+        record = records.get(i)
+        if record is None:
+            continue
+        at = (record.get("payload") or {}).get("ended") or record.get("timestamp")
+        if at is not None and at < ended:
+            out.append(i)
+    return out
+
+
 class MemorySink:
     """blast long-term memory. Ids are derived from the turn, so handling the same turn
     again (a crash before the cursor moved, a replay) rewrites nothing."""
@@ -255,21 +313,12 @@ class MemorySink:
         self.author = author
         self._engines: Dict[str, Any] = {}
 
-    def engine(self, project: Optional[str]):
-        from ..core import BlastEngine
-        key = project or ""
-        if key not in self._engines:
-            try:
-                eng = BlastEngine(str(self.home), embedder=self.embedder, project=key)
-            except ValueError:  # unknown project: still write, unscoped
-                log.warning("pipeline: project %r is not registered in %s; writing unscoped", project, self.home)
-                eng = self._engines.get("") or BlastEngine(str(self.home), embedder=self.embedder, project="")
-            self._engines[key] = eng
-        return self._engines[key]
+    def engine(self, turn: Dict[str, Any]):
+        return _engine_for(self._engines, turn, self.home, self.embedder)
 
     def _records(self, turn: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         """Every memory in the store by id, retired ones included."""
-        return self.engine(turn.get("project"))._get_fold_cache()["memories"]
+        return self.engine(turn)._get_fold_cache()["memories"]
 
     def existing(self, turn: Dict[str, Any]) -> List[Dict[str, Any]]:
         """The memories already written for this turn."""
@@ -283,23 +332,25 @@ class MemorySink:
             out.append({"id": eid, "created": False, "summary": rec.get("summary"),
                         "category": rec.get("category"), "tags": rec.get("tags") or [], "supersedes": []})
 
-    def written_before(self, turn: Dict[str, Any], ids: Sequence[str], ts: float) -> List[str]:
-        """Those of ``ids`` recorded before ``ts``. (Query results carry no timestamp: the records do.)"""
-        records = self._records(turn)
-        return [i for i in ids if i in records and records[i].get("timestamp", ts) < ts]
+    def visible(self, turn: Dict[str, Any], ids: Sequence[str]) -> List[str]:
+        """Those of ``ids`` this turn's project may be shown."""
+        records, shown = self._records(turn), _visible(self.engine(turn))
+        return [i for i in ids if i in records and shown(records[i])]
+
+    def supersedable(self, turn: Dict[str, Any], ids: Sequence[str]) -> List[str]:
+        """Those of ``ids`` this turn may supersede: visible to its project, from an earlier source."""
+        if turn.get("ended") is None:
+            return []
+        records, visible = self._records(turn), _visible(self.engine(turn))
+        return _older(records, [i for i in ids if i in records and visible(records[i])], turn["ended"])
 
     def related(self, turn: Dict[str, Any], k: int = 5) -> List[Dict[str, Any]]:
-        eng = self.engine(turn.get("project"))
-        query = "\n".join(x for x in ((turn.get("user") or "")[:1500], (turn.get("transcript") or "")[-1500:]) if x)
-        if not query.strip():
-            return []
-        repos = eng.project.repos if eng.project else None
-        return eng.query_memories(query, top_k=k, filter_repo=repos or None)
+        return _related(self.engine(turn), turn, k)
 
     def write(self, turn: Dict[str, Any], memories: Sequence[Memory], verdict: Optional[Verdict] = None,
               ref: Optional[int] = None) -> List[Dict[str, Any]]:
         from ..core import BlastEngine, SupersedeError
-        eng = self.engine(turn.get("project"))
+        eng = self.engine(turn)
         source = memory_source(turn.get("cwd"), observed_at=turn.get("ended"),
                                task=turn.get("task"), item=turn.get("item"))
         repo = Path(source["repo"]).name if source.get("repo") else (
@@ -311,6 +362,7 @@ class MemorySink:
                           session_id=turn.get("session_id"), event_id=eid, exist_ok=True, tags=m.tags,
                           payload={"origin": "curator", "via": "pipeline", "turn_id": turn["turn_id"],
                                    "gate": verdict.reason if verdict else None, "bus_ref": ref,
+                                   **({"ended": turn["ended"]} if turn.get("ended") is not None else {}),
                                    **({"source": source} if source else {})})
             try:
                 got = eng.push_memory(m.summary, supersedes=m.supersedes or None, **kwargs)
@@ -327,7 +379,7 @@ class MemorySink:
         """A crash between a memory and its SUPERSEDE records leaves the old ones active: retire them.
         Only for the same text: a different answer under this id retires nothing."""
         from ..core import SupersedeError
-        eng, records = self.engine(turn.get("project")), self._records(turn)
+        eng, records = self.engine(turn), self._records(turn)
         new = records.get(eid)
         if new is None or new.get("summary") != m.summary or new.get("status") != "ACTIVE":
             return
@@ -354,22 +406,31 @@ class JsonlSink:
     def related(self, turn: Dict[str, Any], k: int = 5) -> List[Dict[str, Any]]:
         if self.home is None:
             return []
-        from ..core import BlastEngine
-        project = turn.get("project") or ""
-        if project not in self._engines:
-            try:
-                eng = BlastEngine(str(self.home), embedder=self.embedder, project=project)
-            except ValueError:
-                log.warning("pipeline dry-run: project %r is not registered in %s; querying unscoped",
-                            project, self.home)
-                eng = BlastEngine(str(self.home), embedder=self.embedder, project="")
-            self._engines[project] = eng
-        eng = self._engines[project]
-        query = "\n".join(x for x in ((turn.get("user") or "")[:1500], (turn.get("transcript") or "")[-1500:]) if x)
-        if not query.strip():
+        return _related(self._engine(turn), turn, k)
+
+    def visible(self, turn: Dict[str, Any], ids: Sequence[str]) -> List[str]:
+        if self.home is None:
+            return list(ids)
+        eng = self._engine(turn)
+        records, shown = eng._get_fold_cache()["memories"], _visible(eng)
+        return [i for i in ids if i in records and shown(records[i])]
+
+    def supersedable(self, turn: Dict[str, Any], ids: Sequence[str]) -> List[str]:
+        """As MemorySink's, against the store and the memories already in the file."""
+        if turn.get("ended") is None:
             return []
-        repos = eng.project.repos if eng.project else None
-        return eng.query_memories(query, top_k=k, filter_repo=repos or None)
+        records: Dict[str, Dict[str, Any]] = {}
+        if self.home is not None:
+            eng = self._engine(turn)
+            visible = _visible(eng)
+            records = {i: r for i, r in eng._get_fold_cache()["memories"].items() if visible(r)}
+        for i, line in self._lines().items():
+            if line.get("project") == turn.get("project") and line.get("ended") is not None:
+                records[i] = {"payload": {"ended": line["ended"]}}
+        return _older(records, ids, turn["ended"])
+
+    def _engine(self, turn: Dict[str, Any]) -> Any:
+        return _engine_for(self._engines, turn, self.home, self.embedder)
 
     def _lines(self) -> Dict[str, Dict[str, Any]]:
         out: Dict[str, Dict[str, Any]] = {}
@@ -406,6 +467,7 @@ class JsonlSink:
             for i, m in enumerate(memories):
                 rec = {"id": BlastEngine.deterministic_learning_id(f"pipeline:{turn['turn_id']}", i),
                        "turn_id": turn["turn_id"], "project": turn.get("project"),
+                       **({"ended": turn["ended"]} if turn.get("ended") is not None else {}),
                        **({"source": source} if source else {}), **m.to_dict()}
                 new = rec["id"] not in have
                 if new:

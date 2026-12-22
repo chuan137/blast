@@ -107,6 +107,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from . import dashboard
 from .agents import bookmarks, buddy, buddy_pipeline, proxycost
+from .agents.isolation import prune_transcripts
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .core import config, liveness, rooms
@@ -1503,6 +1504,7 @@ def main(argv=None) -> None:
                     f" at http://{ip}:{server.server_address[1]}/" if ip else "")
 
     home = server.home
+    prune_transcripts(home)  # expired copies go even when no isolated run comes along
     pinned = pinned_flags(args)
     server.pinned = pinned
     specs = agent_specs(args, cfg, home=home)
@@ -1511,6 +1513,13 @@ def main(argv=None) -> None:
     except ValueError as error:
         parser.error(f"--buddy-gate: {error}")
     watcher = None
+    if args.learn:  # a broken skill stops the server here, before the scheduler starts anything
+        from .pipeline import SkillError
+        from .pipeline.skill import load_skill
+        try:
+            load_skill("ltm", home=home)
+        except SkillError as error:
+            parser.error(f"--learn: {error}")
     if specs:
         from .harness.flowspec import load_flow_modules
         from .harness.scheduler import Scheduler

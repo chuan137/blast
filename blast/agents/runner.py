@@ -92,6 +92,7 @@ class RunContext:
     collect: Optional[collect.Plan] = None  # set at spawn: the run is collected natively
     # Set at spawn when the run's capture hook is silenced: its environment and the transcript's ends.
     quieted: Optional[Tuple[Mapping[str, str], Dict[str, int]]] = None
+    capture_off: bool = False  # set at spawn: nothing of the run is to be collected (recorded on its start)
     increment: Optional[Mapping[str, Any]] = None  # a review's diff since its last one (``review.increment``)
     seen: Optional[Set[Tuple[str, str]]] = None  # what the resumed session read in full (``ledger.seen``)
     rebuild: bool = False  # a fresh run in place of a session that could not be resumed: send everything
@@ -360,6 +361,7 @@ def _spawn(ctx: RunContext, spec: RoleSpec, popen: Callable[..., subprocess.Pope
         ctx.collect = ctx.quieted = None
         host = spec.env(ctx)
         chosen = collect.mode(host)
+        ctx.capture_off = chosen == collect.OFF
         built = spec.command(ctx) if cmd is None else cmd
         # An isolated run bypasses the capture proxy. A runtime that recovers usage only through that
         # proxy (``isolated_native``) is collected natively instead, unless the capture is off.
@@ -648,6 +650,8 @@ def _run(
         except Exception:  # telemetry never stops a run
             log.exception("task %s item %s: prompt sections not measured", task, assignment.item)
         box.update(proc=proc, ctx=ctx)
+        if ctx.capture_off:  # the transcript scanner reads this (blast.extract.scan)
+            fields["capture"] = collect.OFF
         fields["pid"] = proc.pid
         return fields
 
@@ -744,7 +748,8 @@ def _execute(
             eng.finish_run(task, started["id"], "error", session_id=ctx.session_id,
                            data={"subtype": "wait_failed", "result": str(e),
                                  "returncode": proc.returncode,
-                                 "seconds": round(time.monotonic() - t0, 1)})
+                                 "seconds": round(time.monotonic() - t0, 1),
+                                 **_copy_transcripts(ctx, rt, started["id"])})
             raise
     finally:
         _stop_sidecar(sidecar)
@@ -815,6 +820,7 @@ def _execute(
         estimate = {"cost_estimated": True, "cost_rates": dict(zip(("input", "cached_input", "output"), rates))}
     git = None if is_comment(ctx.work) else _record_git(eng, ctx, started, base, _shared(tok),
                                                            prev_git=prev_git, turn_no=turn_no)  # a comment turn writes nothing
+    copied = _copy_transcripts(ctx, rt, started["id"])  # before the finish: a scan then finds the copy
     finished = eng.finish_run(task, started["id"], outcome, session_id=sid, cost_usd=cost,
                               data={"subtype": res.get("subtype"), "seconds": seconds,
                                     "returncode": proc.returncode,
@@ -834,7 +840,8 @@ def _execute(
                                     **(estimate or {}),
                                     **(proxycost.recovered_fields(recovered) if recovered else {}),
                                     **({"usage_from": seen.get("source", "proxy"), "api_calls": seen["calls"]} if proxy_usage else {}),
-                                    **({"git": git} if git else {})})
+                                    **({"git": git} if git else {}),
+                                    **copied})
     if outcome == "ok" and is_comment(ctx.work) and ctx.item:
         _write_comment_reply(eng, task, ctx.item, started["id"], result_text, spec.name)
     return {"project": project, "task": task, "role": spec.name,
@@ -844,6 +851,14 @@ def _execute(
             "subtype": res.get("subtype"), "cost_usd": cost or 0.0, "seconds": seconds,
             "usage": usage, "models": models, "result": res.get("result"),
             "billing_error": billing}
+
+
+def _copy_transcripts(ctx: RunContext, rt: Any, run_id: str) -> Dict[str, Any]:
+    """The ``transcript_copy`` of AGENT_FINISHED: an isolated run's sessions, copied out before its
+    scratch goes (``isolation.copy_transcripts``). {} for any other run and when the capture is off."""
+    if not getattr(ctx, "scratch", None) or ctx.capture_off:
+        return {}
+    return {"transcript_copy": isolation.copy_transcripts(ctx, rt, run_id)}
 
 
 def _identity(ctx: RunContext, agent: str = "claude") -> Identity:

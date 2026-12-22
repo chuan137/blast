@@ -1,12 +1,12 @@
 # Pipeline Skills：用 skill 定义后台 pipeline，由统一 module 执行
 
-**[TODO]**
+**[PARTIAL]**
 
 代码依据：[blast/pipeline/runner.py](../../blast/pipeline/runner.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py) · [blast/pipeline/engines.py](../../blast/pipeline/engines.py) · [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/core/forms.py](../../blast/core/forms.py) · [blast/bus.py](../../blast/bus.py) · [blast/extract/textstream.py](../../blast/extract/textstream.py) · [blast/extract/interactive.py](../../blast/extract/interactive.py)。
 
 相关：[extract-pipeline.md](extract-pipeline.md)（采集、总线与现有 LTM pipeline）、[buddy-pipeline.md](buddy-pipeline.md)（现有 Buddy 巡检）、[brain-and-cerebellum.md](brain-and-cerebellum.md)（Buddy 的原目标架构）、[ltm-freshness.md](ltm-freshness.md)（记忆来源与过时判定）。
 
-状态：设计稿，2026-12-22，对照 `1b5fb3d`。来源是 room r6 与 r7 的讨论，决定见 r6.39、r6.49，以及 r7 的纪要 r7.12（输入输出改用 form）。未实现任何部分。
+状态：部分实现（账本与重试、skill 目录、LTM 的 transcript 来源），2026-12-22。设计稿对照 `1b5fb3d`。来源是 room r6 与 r7 的讨论，决定见 r6.39、r6.49，以及 r7 的纪要 r7.12（输入输出改用 form）。
 
 ---
 
@@ -239,29 +239,54 @@ gate 的引擎报错同样重试，不再当作 drop。不能只按异常类型�
 
 ## 6. 四条 pipeline
 
-**[TODO]**
+**[PARTIAL]**
 
 ### 6.1 ltm
 
-**[TODO]**
+**[PARTIAL]**（transcript 来源已接入，默认关闭；dry-run 结果经人确认和打开开关尚未做。）
 
-现有 prompt 搬进 `pipelines/ltm/`，writer 对应 SKILL.md，gate 对应 gate.md，相关记忆查询成为内置的输入来源，form 见 [§3.1](#31-输入与输出-form)。沿用现有 cursor。
+现有 prompt 在 `pipelines/ltm/`，writer 对应 SKILL.md，gate 对应 gate.md，相关记忆查询是内置的输入来源，form 见 [§3.1](#31-输入与输出-form)。沿用现有 cursor。
 
-**补齐输入**
+**来源**：任一输入打开时，只读会话 transcript（Claude Code 会话和 Codex rollout；[blast/extract/scan.py](../../blast/extract/scan.py) 扫描后发布，`collector=transcript`），停读 `textstream`、`turns` 和 runner 的 `native`。全部关闭时读取的来源与接入前相同。不需要 hook，也不需要代理。
 
-| 来源 | 现在为什么进不去 | 改法 |
+| 输入 | 会话 | 归属项目 |
 | --- | --- | --- |
-| blast 派出的 agent | `textstream` 过滤 `cc_entrypoint=sdk`，而默认只读 `textstream` | 读取这类运行的 `turns` 或 `native` 版本 |
-| lead 对话 | 直接启动 `claude` 时没有采集；`blast hook capture` 发布的 `native` turn 也被 `wants()` 过滤 | 由 setup 配置采集 hook，并让 LTM 读取交互会话的 `native` turn |
-| `blast wrap` 会话 | 已能读取 | 不变 |
+| `agent` | 本项目 board 上记录过运行的会话；turn 带 task 和 item | 运行所在项目 |
+| `lead` | 人开的会话（`entrypoint` 为 `cli`），工作目录全部在同一个已注册项目内 | 目录所属项目 |
 
-同一个 turn 可能有多个版本，因此每个会话只选一种来源。`wrap` 会话同时配置了 hook 时，必须保证只读一份。
+**按项目收集**：`inputs.<agent|lead>.projects` 列出项目，`null` 表示全部已注册项目。记忆只写进该项目。未注册目录、跨项目会话、多 task 会话跳过并计数。新来源不写无项目的记忆。
 
-**取代旧记忆的顺序**：重试或乱序执行时，旧 turn 可能看到更新的记忆。规则是只允许取代早于该 turn 结束时间的记忆；缺少时间的 turn 只能新增。这项检查在 sink 写入时做，因为校验之后状态仍可能变化。不能用 `bus_ref` 比较，因为 `textstream` 在会话关闭时才统一发布，总线顺序不等于发生顺序。
+**`agent` 能读的运行和归属**：
 
-前提是给 `textstream` 的 turn 补上 `ended`，现有 174 条都没有。这也会修正 `memory_source`：它目前因为缺少时间而记录写入时的 HEAD，而不是 turn 当时的 commit。
+| 运行 | 读取位置 | 归属 |
+| --- | --- | --- |
+| Claude，非隔离 | Claude Code 的 transcript 目录 | 按 board 的会话 id 定项目和任务；item 取回合开始前最后一次运行 |
+| Codex，非隔离 | `<home>/runs/<project>/<task>/<role>/codex_home/sessions/` | 目录定项目、任务、角色；回合开始时间落在哪次运行里定 item（board 的会话 id 常常不是线程 id） |
+| SRT 隔离（Claude、Codex） | 运行结束时的副本 `<home>/transcripts/<project>/<task>/<run id>/` | 目录里的 run id 对上 board 运行 |
 
-agent 任务的 turn 数量远多于交互会话，默认打开前先用一小批历史做 dry-run，检查 gate 的保留率、记忆质量和费用。
+Codex 回合开始时没有运行在进行时，归给刚结束的运行（结束后 60 秒内）。同时有多个 item 不同的运行，或对不上任何运行时，不猜，跳过并按回合计数（`codex_unattributed`）。`lead` 只读 Claude Code；`~/.codex` 下的交互会话不读。
+
+**仍读不到的运行**，按项目、按原因计数：
+
+| 原因 | 含义 |
+| --- | --- |
+| `transcript_copy_failed` | 隔离运行的副本复制失败 |
+| `srt_isolated` | 没有副本的旧 SRT 运行 |
+| `codex_transcript_missing` | Codex 运行找不到 rollout 文件 |
+| `transcript_missing` | Claude 运行找不到会话文件（含超过 30 天被清理的副本） |
+| `no_turn` | 文件在，但没有属于该运行的回合 |
+
+**回合结束条件**：下一条提示出现即结束。会话最后一个回合要等文件静默：运行已结束的 agent 30 秒；lead 会话回复完成后 30 分钟；看不出是否结束的 2 小时。每 30 秒扫描一次，`--once` 先扫一次。
+
+**起点**：账本按“输入 + 项目”记录打开和关闭，只处理打开之后结束的回合（没有 `ended` 的按它在总线上的位置判断）。关闭后重开，从重开时算起。
+
+**凭据**：命中 `textstream` 打码规则或已含 `[REDACTED]` 的 turn 整条跳过（`credential`），不发给任何模型。所有来源都检查，登记时一次，调用模型前再一次。
+
+**项目边界**：相关记忆和取代目标只能是同一 `project_id` 的记忆，或全局记忆（没有 `project_id`，且不在别的项目的仓库下）。过滤在取前 k 条之前做。
+
+**取代规则**：只能取代来源更早的记忆。比较 turn 的 `ended` 与记忆保存的 `ended`；旧记忆没有时用写入时间。没有 `ended` 的 turn 只新增。写入和重放时都检查。不能用 `bus_ref` 比较，因为总线顺序不等于发生顺序。
+
+agent 任务的 turn 数量远多于交互会话，打开前先做 dry-run，检查 gate 的保留率、记忆质量和费用。
 
 ### 6.2 improver
 

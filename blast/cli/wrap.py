@@ -11,6 +11,7 @@ agent's process env; BLAST_HOME and BLAST_PROJECT are left as the caller set the
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import os
 import shutil
@@ -132,9 +133,10 @@ def cmd_wrap(args) -> None:
                   forward_dir=Path(tmp) / "certs" if forward else None)
     count = ex.published_textstream if ex.textstream else ex.published
     mode = "textstream" if ex.textstream else "turns"
-    print(f"[blast] session {ex.session_id}: {count} turn(s) published to bus channel {ex.channel} "
-          f"(extractor={mode})",
-          file=sys.stderr)
+    with contextlib.suppress(OSError):  # the terminal may be gone (SIGHUP)
+        print(f"[blast] session {ex.session_id}: {count} turn(s) published to bus channel {ex.channel} "
+              f"(extractor={mode})",
+              file=sys.stderr)
     sys.exit(rc)
 
 

@@ -32,7 +32,7 @@ class Log:
         self.path, self.n, self.prev = tmp_path / "capture.jsonl", 0, None
         self.path.write_text("")
 
-    def call(self, messages, *, reply=None, tool=None, stop="end_turn", threaded=False, system="x-billing", tools=TOOLS, prev=None, status=200, diag=None, agent=LEGACY):
+    def call(self, messages, *, reply=None, tool=None, stop="end_turn", threaded=False, system="x-billing", tools=TOOLS, prev=None, status=200, diag=None, agent=LEGACY, ended=None):
         self.n += 1
         mid = f"msg_{self.n}"
         req = {"messages": messages, "system": [{"text": system}], "tools": [] if threaded else tools,
@@ -45,6 +45,8 @@ class Log:
                                                                    "raw_sse": sse(mid, reply, tool, stop)}}
         if agent is not LEGACY:  # the proxy logs x-claude-code-agent-id: None for the main line, the id for a subagent
             ev["data"]["agent_id"] = agent
+        if ended is not None:  # the proxy's time for this reply (epoch seconds); older logs have none
+            ev["data"]["ended"] = ended
         with open(self.path, "a") as f:
             f.write(json.dumps(ev) + "\n")
         self.prev = mid
@@ -686,3 +688,52 @@ def test_proxy_logs_the_agent_id_header_in_the_exchange_event(tmp_path):
     ex.capture(method="POST", path="/v1/messages", status=200, request=body, response=b"")
     ids = [json.loads(line)["data"]["agent_id"] for line in log.read_text().splitlines()]
     assert ids == ["a9", None]
+
+
+# -- the assignment prompt (a scheduled agent's task text is XML, not noise) and the turn's end time
+
+ASSIGNMENT = ('<assignment task="t9" item="impl" role="implementer">\nSynthetic brief.\n</assignment>\n'
+              '<input_prompt>Fix the redis port to 6380.</input_prompt>')
+
+
+def test_assignment_prompt_keeps_only_the_input_prompt(tmp_path):
+    log = Log(tmp_path)
+    log.call([user(ASSIGNMENT)])
+    assert users(log) == ["Fix the redis port to 6380."]
+
+
+def test_system_reminders_are_still_dropped_from_an_assignment(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("<system-reminder>env</system-reminder>\n" + ASSIGNMENT)])
+    assert users(log) == ["Fix the redis port to 6380."]
+
+
+def test_assignment_without_an_input_prompt_keeps_the_whole_text(tmp_path):
+    text = '<assignment task="t9" item="impl">Fix the redis port to 6380.</assignment>'
+    log = Log(tmp_path)
+    log.call([user(text)])
+    assert users(log) == [text]
+
+
+def test_turn_ended_is_the_proxy_time_of_its_last_reply(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("go")], tool=("t1", "Bash", {"command": "ls"}), stop="tool_use", ended=100.0)
+    log.call([result("t1")], threaded=True, reply="after", ended=105.5)
+    (t,) = extract(log.path)
+    assert t["ended"] == 105.5
+
+
+def test_each_turn_ends_at_its_own_last_reply(tmp_path):
+    log = Log(tmp_path)
+    log.call([user("first")], reply="one", ended=10.0)
+    log.call([user("first"), asst("one"), user("second")], reply="two", ended=20.0)
+    assert [t["ended"] for t in extract(log.path)] == [10.0, 20.0]
+
+
+def test_old_format_log_without_times_gives_a_turn_without_ended(tmp_path):
+    p = tmp_path / "old.jsonl"
+    rec = [{"event": "agent_request", "session_id": "r", "data": {"messages": [user("go")], "tools": TOOLS, "metadata": {}}},
+           {"event": "agent_response", "session_id": "r", "data": {"path": "/v1/messages", "status": 200, "raw_sse": sse("m1", "x")}}]
+    p.write_text("\n".join(map(json.dumps, rec)))
+    (t,) = extract(p)
+    assert t.get("ended") is None

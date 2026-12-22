@@ -327,6 +327,9 @@ def make_certs(workdir: Path, host: str) -> "tuple[Path, Path, Path]":
     return ca, cert, key
 
 
+STOP_GRACE = 5.0  # seconds a signalled agent has to exit before wrap kills it
+
+
 def start_proxy(extractor: Extractor, upstream: str, host: str = "127.0.0.1", port: int = 0) -> CaptureProxy:
     """A running proxy (in a daemon thread); ``port=0`` picks a free port."""
     proxy = CaptureProxy((host, port), upstream, extractor)
@@ -363,6 +366,7 @@ def wrap(cmd: Sequence[str], extractor: Extractor, *, upstream: Optional[str] = 
 
     Starts the proxy, points the agent's base-URL variable at it, runs the agent in the
     foreground (it keeps the terminal), and on exit closes open turns and stops the proxy.
+    SIGHUP (the terminal closed) and SIGTERM are passed on to the agent and end the same way.
     With ``forward_dir`` the proxy is the agent's HTTPS_PROXY instead, and the agent trusts a
     per-run CA made there (NODE_EXTRA_CA_CERTS); the base URL stays the real API's.
 
@@ -395,12 +399,25 @@ def wrap(cmd: Sequence[str], extractor: Extractor, *, upstream: Optional[str] = 
     extractor.session_started(proxy=proxy.url, upstream=proxy.upstream, command=list(cmd[:1]))
     log.info("capturing %s via %s (session %s)", cmd[0], proxy.url, extractor.session_id)
     rc = 1
+    stop: List[int] = []  # the signal that asked us to end; the handler only records it, so repeats are harmless
+    previous: Dict[int, Any] = {}
+    if threading.current_thread() is threading.main_thread():
+        for signum in (signal.SIGHUP, signal.SIGTERM):
+            if signal.getsignal(signum) != signal.SIG_IGN:  # under nohup the hangup stays ignored
+                previous[signum] = signal.signal(signum, lambda num, _frame: stop.append(num))
     try:
         proc = subprocess.Popen(list(cmd), env=child_env)
+        kill_at: Optional[float] = None
         while True:
             try:
-                rc = proc.wait()
+                rc = proc.wait(timeout=0.1)
                 break
+            except subprocess.TimeoutExpired:
+                if stop and kill_at is None:
+                    proc.send_signal(stop[0])
+                    kill_at = time.monotonic() + STOP_GRACE
+                elif kill_at is not None and time.monotonic() > kill_at:
+                    proc.kill()
             except KeyboardInterrupt:  # the agent got the same SIGINT; let it decide
                 continue
     finally:
@@ -417,7 +434,9 @@ def wrap(cmd: Sequence[str], extractor: Extractor, *, upstream: Optional[str] = 
         finally:
             if on_main_thread:
                 signal.signal(signal.SIGINT, previous_sigint)
-    return rc
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
+    return 128 - rc if stop and rc < 0 else rc
 
 
 def serve(extractor: Extractor, upstream: str, host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> None:

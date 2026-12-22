@@ -7,13 +7,17 @@ invocation checks those limits before it becomes the worker."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import time
+from fnmatch import fnmatchcase
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -41,6 +45,15 @@ SYSTEM_READS = ("/usr", "/bin", "/sbin", "/System", "/Library/Apple", "/Library/
 
 # The services that hand out Keychain items (the Data Protection Keychain has no file to deny).
 KEYCHAIN_SERVICES = ("com.apple.SecurityServer", "com.apple.securityd.xpc")
+
+log = logging.getLogger(__name__)
+
+# The session transcripts copied out of a run's scratch before it is removed.
+TRANSCRIPTS_DIR = "transcripts"                 # under the blast home
+TRANSCRIPT_RETENTION_SECONDS = 30 * 24 * 60 * 60
+TRANSCRIPT_MAX_BYTES = 64 * 1024 * 1024         # of one run's copy
+_TRANSCRIPT_MAX_ENTRIES = 10_000                # names looked at in one run's sessions
+_TRANSCRIPT_MAX_DEPTH = 16
 
 
 def enforcement(policy: PermissionSnapshot, runtime: str) -> Dict[str, str]:
@@ -344,6 +357,156 @@ def _kube_access(ctx, policy: PermissionSnapshot, root: Path, timeout: float):
         fleet_lists = any("kube" in (getattr(r.profile_spec, "network", None) or ()) for r in fleet.roles.values())
     grant = kube_access.check_grant(declared, wanted=wanted, fleet_lists=fleet_lists)
     return kube_access.issue(grant, root, timeout) if grant else None
+
+
+class _CopyRefused(Exception):
+    """A limit of the transcript copy was passed; the message is fixed text, safe to record."""
+
+
+def copy_transcripts(ctx, runtime, run_id: str) -> Dict[str, Any]:
+    """Copy the sessions of an isolated run to ``<home>/transcripts/<project>/<task>/<run id>/``; call
+    it after the process has ended and before the scratch is removed. Returns ``{"files": n}`` or
+    ``{"error": reason}`` and never raises: the run is the same whether or not it was copied.
+
+    The scratch was written by the isolated process, so nothing in it is trusted: only regular files
+    with one name are read, no link is followed at any level, and the size is bounded. The copy appears
+    whole (built under a temporary name, then renamed)."""
+    home = Path(ctx.home)
+    prune_transcripts(home)
+    temporary = None
+    try:
+        source, pattern = runtime.transcript_source(ctx)
+        base = Path(ctx.scratch).parent  # not writable by the child
+        parent = home / TRANSCRIPTS_DIR
+        _private_dir(parent)
+        for part in (ctx.project, ctx.task):
+            parent = parent / part
+            _private_dir(parent)
+        temporary = Path(tempfile.mkdtemp(prefix=f".{run_id}.", dir=parent))
+        files = 0
+        fd = _open_below(base, source.relative_to(base).parts)
+        if fd is not None:
+            try:
+                target = temporary / source.name
+                _private_dir(target)
+                files = _copy_tree(fd, target, pattern, {"bytes": 0, "entries": 0}, 0)
+            finally:
+                os.close(fd)
+        os.replace(temporary, parent / run_id)
+        return {"files": files}
+    except Exception as exc:
+        # Neither the exception's text nor its path: both can hold what the isolated process chose.
+        if isinstance(exc, _CopyRefused):
+            reason = str(exc)
+        else:
+            detail = getattr(exc, "strerror", None)
+            reason = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+        log.warning("run %s: transcripts not copied (%s)", run_id, reason)
+        if temporary is not None:
+            shutil.rmtree(temporary, ignore_errors=True)
+        return {"error": reason}
+
+
+def _private_dir(path: Path) -> None:
+    path.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(path, 0o700)
+
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+def _open_below(base: Path, parts: Tuple[str, ...]) -> Optional[int]:
+    """A descriptor of the directory ``parts`` under ``base``, following no link; None when absent."""
+    fd = os.open(base, _DIR_FLAGS)
+    try:
+        for part in parts:
+            child = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except FileNotFoundError:
+        os.close(fd)
+        return None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _copy_tree(fd: int, target: Path, pattern: str, used: Dict[str, int], depth: int) -> int:
+    """Copy the matching regular files below the open directory ``fd`` into ``target``; the count."""
+    if depth > _TRANSCRIPT_MAX_DEPTH:
+        raise _CopyRefused("directories nested too deeply")
+    count = 0
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            used["entries"] += 1
+            if used["entries"] > _TRANSCRIPT_MAX_ENTRIES:
+                raise _CopyRefused(f"more than {_TRANSCRIPT_MAX_ENTRIES} entries")
+            mode = entry.stat(follow_symlinks=False).st_mode
+            if stat.S_ISDIR(mode):
+                child = os.open(entry.name, _DIR_FLAGS, dir_fd=fd)
+                try:
+                    _private_dir(target / entry.name)
+                    count += _copy_tree(child, target / entry.name, pattern, used, depth + 1)
+                finally:
+                    os.close(child)
+            elif stat.S_ISREG(mode) and fnmatchcase(entry.name, pattern):
+                count += _copy_file(fd, entry.name, target / entry.name, used)
+    return count
+
+
+def _copy_file(directory: int, name: str, target: Path, used: Dict[str, int]) -> int:
+    """Copy one file; 0 when what opens is not a regular file with a single name (a hard link could
+    stand for a file outside the scratch)."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as source:
+        found = os.fstat(source.fileno())
+        if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+            return 0
+        out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(out, "wb") as copy:
+            os.fchmod(copy.fileno(), 0o600)
+            while chunk := source.read(1 << 20):
+                used["bytes"] += len(chunk)
+                if used["bytes"] > TRANSCRIPT_MAX_BYTES:
+                    raise _CopyRefused(f"over the {TRANSCRIPT_MAX_BYTES // (1024 * 1024)} MB limit")
+                copy.write(chunk)
+    return 1
+
+
+def prune_transcripts(home: Path) -> None:
+    """Remove the run copies under ``<home>/transcripts`` older than the retention, and the task and
+    project directories left empty. Follows no link; a failure is only logged."""
+    cutoff = time.time() - TRANSCRIPT_RETENTION_SECONDS
+
+    def walk(directory: Path, level: int) -> None:  # level 0: projects, 1: tasks, 2: runs
+        with os.scandir(directory) as entries:
+            found = list(entries)
+        for entry in found:
+            try:
+                old = entry.stat(follow_symlinks=False).st_mtime < cutoff
+                if level < 2 and entry.is_dir(follow_symlinks=False):
+                    walk(Path(entry.path), level + 1)
+                    if old and not os.listdir(entry.path):
+                        os.rmdir(entry.path)
+                elif old:
+                    if entry.is_dir(follow_symlinks=False):
+                        shutil.rmtree(entry.path)
+                    else:
+                        os.unlink(entry.path)
+            except FileNotFoundError:
+                pass  # another run pruned it
+            except OSError:
+                log.warning("transcript copy not pruned: %s", entry.path, exc_info=True)
+
+    root = Path(home) / TRANSCRIPTS_DIR
+    try:
+        if stat.S_ISDIR(os.lstat(root).st_mode):
+            walk(root, 0)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        log.warning("transcript copies not pruned: %s", root, exc_info=True)
 
 
 def _overlaps(a: Path, b: Path) -> bool:
