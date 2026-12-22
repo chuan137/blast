@@ -29,6 +29,7 @@ from ..core.memory import (
 )
 from ..core.freshness import memory_source
 from ..core.projects import list_projects
+from ..extract.scan import COLLECTOR
 from ..extract.turns import clip
 from .engines import EngineError, LLMEngine, parse_json, timed
 from .form import PipelineForm
@@ -259,6 +260,26 @@ def _visible(eng: Any) -> Any:
     return visible
 
 
+def _engine_for(engines: Dict[str, Any], turn: Dict[str, Any], home: Path, embedder: Any) -> Any:
+    """The engine of the turn's project, cached in ``engines``. An unknown project gets the unscoped one,
+    which is not cached under its name (it may be registered later); a transcript turn gets none."""
+    from ..core import BlastEngine
+    project = turn.get("project") or ""
+    eng = engines.get(project)
+    if eng is None:
+        try:
+            eng = engines[project] = BlastEngine(str(home), embedder=embedder, project=project)
+        except ValueError:  # unknown project
+            log.warning("pipeline: project %r is not registered in %s", project, home)
+    if turn.get("collector") == COLLECTOR and (eng is None or eng.project_id != project):
+        raise ValueError(f"project {project!r} is not registered: a transcript turn is never handled unscoped")
+    if eng is None:
+        if "" not in engines:
+            engines[""] = BlastEngine(str(home), embedder=embedder, project="")
+        eng = engines[""]
+    return eng
+
+
 def _related(eng: Any, turn: Dict[str, Any], k: int) -> List[Dict[str, Any]]:
     query = "\n".join(x for x in ((turn.get("user") or "")[:1500], (turn.get("transcript") or "")[-1500:]) if x)
     if not query.strip():
@@ -292,21 +313,12 @@ class MemorySink:
         self.author = author
         self._engines: Dict[str, Any] = {}
 
-    def engine(self, project: Optional[str]):
-        from ..core import BlastEngine
-        key = project or ""
-        if key not in self._engines:
-            try:
-                eng = BlastEngine(str(self.home), embedder=self.embedder, project=key)
-            except ValueError:  # unknown project: still write, unscoped
-                log.warning("pipeline: project %r is not registered in %s; writing unscoped", project, self.home)
-                eng = self._engines.get("") or BlastEngine(str(self.home), embedder=self.embedder, project="")
-            self._engines[key] = eng
-        return self._engines[key]
+    def engine(self, turn: Dict[str, Any]):
+        return _engine_for(self._engines, turn, self.home, self.embedder)
 
     def _records(self, turn: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         """Every memory in the store by id, retired ones included."""
-        return self.engine(turn.get("project"))._get_fold_cache()["memories"]
+        return self.engine(turn)._get_fold_cache()["memories"]
 
     def existing(self, turn: Dict[str, Any]) -> List[Dict[str, Any]]:
         """The memories already written for this turn."""
@@ -322,23 +334,23 @@ class MemorySink:
 
     def visible(self, turn: Dict[str, Any], ids: Sequence[str]) -> List[str]:
         """Those of ``ids`` this turn's project may be shown."""
-        records, shown = self._records(turn), _visible(self.engine(turn.get("project")))
+        records, shown = self._records(turn), _visible(self.engine(turn))
         return [i for i in ids if i in records and shown(records[i])]
 
     def supersedable(self, turn: Dict[str, Any], ids: Sequence[str]) -> List[str]:
         """Those of ``ids`` this turn may supersede: visible to its project, from an earlier source."""
         if turn.get("ended") is None:
             return []
-        records, visible = self._records(turn), _visible(self.engine(turn.get("project")))
+        records, visible = self._records(turn), _visible(self.engine(turn))
         return _older(records, [i for i in ids if i in records and visible(records[i])], turn["ended"])
 
     def related(self, turn: Dict[str, Any], k: int = 5) -> List[Dict[str, Any]]:
-        return _related(self.engine(turn.get("project")), turn, k)
+        return _related(self.engine(turn), turn, k)
 
     def write(self, turn: Dict[str, Any], memories: Sequence[Memory], verdict: Optional[Verdict] = None,
               ref: Optional[int] = None) -> List[Dict[str, Any]]:
         from ..core import BlastEngine, SupersedeError
-        eng = self.engine(turn.get("project"))
+        eng = self.engine(turn)
         source = memory_source(turn.get("cwd"), observed_at=turn.get("ended"),
                                task=turn.get("task"), item=turn.get("item"))
         repo = Path(source["repo"]).name if source.get("repo") else (
@@ -367,7 +379,7 @@ class MemorySink:
         """A crash between a memory and its SUPERSEDE records leaves the old ones active: retire them.
         Only for the same text: a different answer under this id retires nothing."""
         from ..core import SupersedeError
-        eng, records = self.engine(turn.get("project")), self._records(turn)
+        eng, records = self.engine(turn), self._records(turn)
         new = records.get(eid)
         if new is None or new.get("summary") != m.summary or new.get("status") != "ACTIVE":
             return
@@ -418,17 +430,7 @@ class JsonlSink:
         return _older(records, ids, turn["ended"])
 
     def _engine(self, turn: Dict[str, Any]) -> Any:
-        from ..core import BlastEngine
-        project = turn.get("project") or ""
-        if project not in self._engines:
-            try:
-                eng = BlastEngine(str(self.home), embedder=self.embedder, project=project)
-            except ValueError:
-                log.warning("pipeline dry-run: project %r is not registered in %s; querying unscoped",
-                            project, self.home)
-                eng = BlastEngine(str(self.home), embedder=self.embedder, project="")
-            self._engines[project] = eng
-        return self._engines[project]
+        return _engine_for(self._engines, turn, self.home, self.embedder)
 
     def _lines(self) -> Dict[str, Dict[str, Any]]:
         out: Dict[str, Dict[str, Any]] = {}

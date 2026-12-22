@@ -73,6 +73,11 @@ def _carries_credential(value: Any) -> bool:
     return isinstance(value, list) and any(map(_carries_credential, value))
 
 
+def _secret_turn(turn: Dict[str, Any]) -> bool:
+    """``credential`` is the adapter's mark: it saw one that clipping may since have cut out."""
+    return bool(turn.get("credential")) or _carries_credential(turn)
+
+
 class StageError(Exception):
     """A stage of a unit failed. ``kind``: "engine" (no answer), "output" (a bad one) or "sink"."""
 
@@ -207,7 +212,7 @@ class Pipeline:
 
     def _refusal(self, turn: Dict[str, Any]) -> Optional[str]:
         """Why no model may be asked about this turn now; None if one may."""
-        if _carries_credential(turn):
+        if _secret_turn(turn):
             return "credential"
         if turn.get("collector") == COLLECTOR and self.home is not None:  # never written unscoped
             if turn.get("project") not in {p.id for p in list_projects(default_home(str(self.home)))}:
@@ -441,7 +446,7 @@ class Pipeline:
             return "input_off", []
         if not self._reads(turn):
             return "extractor_mismatch", []
-        if _carries_credential(turn):
+        if _secret_turn(turn):
             return "credential", []
         if self._open_inputs():
             reason = self._input_skip(turn, ref)

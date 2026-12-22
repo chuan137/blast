@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from blast.bus import LocalBus, RemoteBus
-from blast.pipeline import (ClaudeCLIEngine, EngineError, FunctionEngine, Gate, JsonlSink, MemorySink, OpenAIEngine,
+from blast.pipeline import (ClaudeCLIEngine, EngineError, FunctionEngine, Gate, JsonlSink, Memory, MemorySink, OpenAIEngine,
                             Pipeline, PipelineThread, Writer, engine_from_spec, parse_memories, parse_verdict)
 from fakes import FakeEmbedder, bound_engine
 
@@ -382,3 +382,52 @@ def test_a_calls_cost_is_saved_and_reported_also_when_the_call_fails(home):
     assert [(c["stage"], c["cost_usd"]) for c in costs] == [("gate", 0.01), ("writer", 0.02)]
     sent = {e.type: e.data.get("cost_usd") for e in bus.read("pipeline", 0)[0]}
     assert sent == {"gate.decided": 0.01, "stage.failed": 0.02}
+
+
+@pytest.mark.parametrize("path", ["run", "process", "sealed"])
+def test_a_turn_marked_as_holding_a_credential_asks_no_model(home, path):
+    """The adapter marks a turn whose credential was clipped out of its text."""
+    bus = LocalBus(home)
+    gate, writer = answer('{"keep": true}'), answer(memories_json())
+    pipe = Pipeline(bus, Gate(gate), Writer(writer), MemorySink(home, embedder=FakeEmbedder()), home=home)
+    marked = turn("x_8", credential=True)
+    ev = bus.publish("extract", "turn.extracted", marked)
+
+    if path == "process":
+        assert pipe.process(ev)["reason"] == "credential"
+    else:
+        if path == "sealed":  # by code that did not know the mark
+            pipe.ledger.save(f"ev{ev.id}", "input", {"source": marked})
+            pipe.ledger.append("SEAL", unit=f"ev{ev.id}", ref=ev.id, turn_id="x_8")
+        pipe.run(since=0, timeout=0.3)
+        assert pipe.summary()["skipped"] == {"credential": 1}
+        assert pipe.ledger.load(f"ev{ev.id}", "input") is None
+
+    assert gate.calls == [] and writer.calls == []
+
+
+@pytest.mark.parametrize("make_sink", [lambda home: MemorySink(home, embedder=FakeEmbedder()),
+                                       lambda home: JsonlSink(home / "dry.jsonl", home=home, embedder=FakeEmbedder())],
+                         ids=["memory", "jsonl"])
+def test_a_project_registered_after_its_first_turn_gets_its_own_scope(home, make_sink):
+    sink = make_sink(home)
+    sink.related(turn("x_old", project="p9"))  # not registered yet: an old source looks up unscoped
+    with pytest.raises(ValueError):
+        sink.related(turn("x_new", project="p9", collector="transcript"))
+
+    bound_engine(home, FakeEmbedder(), project="p9")
+    new = turn("x_new", project="p9", collector="transcript")
+    sink.related(new)
+    if isinstance(sink, MemorySink):
+        sink.write(new, [Memory("redis runs on port 6380 in this repo")])
+        (rec,) = sink._records(new).values()
+        assert rec["project_id"] == "p9"
+    else:
+        assert sink._engine(new).project_id == "p9"
+
+
+def test_a_transcript_turn_is_never_written_unscoped(home):
+    sink = MemorySink(home, embedder=FakeEmbedder())
+    with pytest.raises(ValueError):
+        sink.write(turn("x_new", project="p9", collector="transcript"), [Memory("redis runs on port 6380")])
+    assert not sink._records(turn(project="test"))

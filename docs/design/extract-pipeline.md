@@ -166,7 +166,8 @@ inputs:
 - **Skip reasons**: `input_off`, `project_not_allowed` (also an unregistered project), `before_enabled`,
   `credential`. `learn status` shows them per project, with `not readable` (what the scanner could not
   collect) counted apart.
-- **Credential check**: the text-stream redaction rules, plus an existing `[REDACTED]`; it applies to
+- **Credential check**: the text-stream redaction rules, plus an existing `[REDACTED]`, plus the
+  `credential` mark an adapter sets when clipping may have cut the secret out; it applies to
   every source. It knows only those formats, so it cannot find every secret, and it may skip ordinary
   text that looks like one.
 - A call's cost, when the engine reports one, is kept in the unit's `result.json` (`costs`) and on the
