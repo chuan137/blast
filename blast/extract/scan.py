@@ -288,7 +288,8 @@ class _Scan:
             own = [r for r in runs if (r["project"], r["task"], r.get("role")) == (project, task, role)
                    and _codex(r) and not _isolated(r)]
             for path in files:
-                self._file(path, project, task, own, lambda began, own=own: _codex_run(own, began), codex=True)
+                self._file(path, project, task, own, lambda began, own=own: _codex_run(own, began), codex=True,
+                           resumable=True)
 
     def _copies(self, runs: Sequence[Dict[str, Any]]) -> Dict[str, List[Path]]:
         """Read the copy of each isolated run; run key -> the files of its copy."""
@@ -312,8 +313,9 @@ class _Scan:
         return out
 
     def _file(self, path: Path, project: str, task: str, runs: Sequence[Dict[str, Any]], run_of: RunOf, *,
-              codex: bool) -> None:
-        """Publish the finished turns of one file of these two sources; it has its own state."""
+              codex: bool, resumable: bool = False) -> None:
+        """Publish the finished turns of one file of these two sources; it has its own state.
+        ``resumable``: a later run can add to the file, and which run a turn belongs to is decided here."""
         try:
             stat = path.stat()
             if stat.st_mtime < self.first_floor:
@@ -342,6 +344,10 @@ class _Scan:
             end = offset
             for start, end, line in _lines(path, offset):
                 adapter.feed_at(line.decode("utf-8", "replace"), start)
+            # Written since this scan began (with a margin for coarse file times): the run that wrote it may
+            # have started after the boards were read. Asked after reading; the next scan decides.
+            if resumable and path.stat().st_mtime > self.now - 1:
+                return
             self._publish(path, stat, adapter, end, AGENT, project, run_of, state, state_path)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the others; no text in the log
             log.warning("transcript scan: a file of %s/%s skipped (%s)", project, task, type(e).__name__)
