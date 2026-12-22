@@ -24,7 +24,8 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .textstream import (ERROR_CLIP, HANDBACK, INTERRUPT, SPAWN, _blocks, _failed_call, _handback_text,
-                         _redact, _report)
+                         _redact, _report,
+                         _strip_reminders, assignment_text)
 from .turns import ASSISTANT_CHARS, TRANSCRIPT_CHARS, USER_CHARS, clip
 
 log = logging.getLogger("blast.extract.native")
@@ -38,6 +39,12 @@ _ID = re.compile(r"[\w.:-]{1,128}")
 def _id(value: Any) -> str:
     """An identifier from the agent's output, '' when it does not look like one."""
     return value if isinstance(value, str) and _ID.fullmatch(value) else ""
+
+
+def _prompt(prompt: str) -> str:
+    """The prompt the host started a run with, read the way a user message is: an assignment's input prompt."""
+    asked = assignment_text(_strip_reminders(prompt or "").strip())
+    return _text(prompt if asked is None else asked, USER_CHARS)
 
 
 def _count(value: Any) -> Optional[int]:
@@ -76,6 +83,7 @@ class _Turn:
     ended: Optional[float] = None
     message_id: str = ""
     message_ids: set = field(default_factory=set)  # every reply in it: the same on the stream and in the transcript
+    entrypoint: str = ""  # how the CLI was started (transcript records say; streams do not)
 
 
 class _Adapter:
@@ -182,6 +190,7 @@ class _Adapter:
                  "tools": dict(t.tools), "tool_errors": t.tool_errors,
                  "incomplete": lossy or t.stop != "end_turn", "parent_task": t.parent_task,
                  "source": "subagent" if t.key != MAIN else "main", "context_chars": t.context_chars,
+                 **({"entrypoint": t.entrypoint} if t.entrypoint else {}),
                  "extractor": EXTRACTOR} for t in self._turns]
 
     # -- usage ----------------------------------------------------------------------------
@@ -209,7 +218,7 @@ class _ClaudeMessages(_Adapter):
         super().__init__(identity, **kw)
         self._seen: set = set()  # record uuids: a repeated record adds nothing
 
-    def _message(self, event: Dict[str, Any], key: str, start: int, at: float) -> None:
+    def _message(self, event: Dict[str, Any], key: str, start: int, at: Optional[float]) -> None:
         uid = _id(event.get("uuid"))
         if uid:
             if uid in self._seen:
@@ -220,8 +229,11 @@ class _ClaudeMessages(_Adapter):
             self._user(message, key, uid, start, at)
         else:
             self._assistant(message, key, start, at)
+        turn = self._current.get(key)
+        if turn is not None:
+            turn.entrypoint = _id(event.get("entrypoint")) or turn.entrypoint
 
-    def _user(self, message: Dict[str, Any], key: str, uid: str, start: int, at: float) -> None:
+    def _user(self, message: Dict[str, Any], key: str, uid: str, start: int, at: Optional[float]) -> None:
         content = message["content"]
         texts = [content] if isinstance(content, str) else [
             str(b.get("text") or "") for b in content if b.get("type") == "text"]
@@ -262,7 +274,7 @@ class _ClaudeMessages(_Adapter):
         if turn is not None:
             turn.context_chars += context
 
-    def _assistant(self, message: Dict[str, Any], key: str, start: int, at: float) -> None:
+    def _assistant(self, message: Dict[str, Any], key: str, start: int, at: Optional[float]) -> None:
         message_id, model = _id(message.get("id")), _text(message.get("model"), 80) or None
         stop = _id(message.get("stop_reason")) or None
         usage = message.get("usage")
@@ -310,7 +322,7 @@ class ClaudeStream(_ClaudeMessages):
 
     def __init__(self, identity: Identity, *, prompt: str = "", **kw: Any) -> None:
         super().__init__(identity, **kw)
-        self.prompt = _text(prompt, USER_CHARS)
+        self.prompt = _prompt(prompt)
         self._replying: Dict[str, str] = {}  # parent tool id -> the reply its partial events belong to
 
     def _partial(self, event: Dict[str, Any]) -> None:
@@ -337,15 +349,13 @@ class ClaudeStream(_ClaudeMessages):
         if kind not in ("system", "user", "assistant", "result"):
             return  # other events add nothing to a turn
         self.session_id = _id(event.get("session_id")) or self.session_id
-        at = self.clock()
         if MAIN not in self._current:
-            self._open(MAIN, self.prompt).ended = at
+            self._open(MAIN, self.prompt)
         if kind in ("user", "assistant"):
             parent = event.get("parent_tool_use_id")
-            self._message(event, (_id(parent) or "subagent") if parent else MAIN, start, at)
+            self._message(event, (_id(parent) or "subagent") if parent else MAIN, start, None)  # stream records carry no time
         elif kind == "result":
             turn = self._current[MAIN]
-            turn.ended = at
             turn.stop = "end_turn" if event.get("subtype") == "success" and not event.get("is_error") else "error"
 
 
@@ -369,7 +379,7 @@ class ClaudeTranscript(_ClaudeMessages):
             return
         self.session_id = _id(event.get("sessionId")) or self.session_id
         key = (_id(event.get("agentId")) or "sidechain") if event.get("isSidechain") else MAIN
-        self._message(event, key, start, _timestamp(event.get("timestamp")) or self.clock())
+        self._message(event, key, start, _timestamp(event.get("timestamp")))
 
 
 class CodexStream(_Adapter):
@@ -380,7 +390,7 @@ class CodexStream(_Adapter):
     def __init__(self, identity: Identity, *, prompt: str = "", resumed: bool = False,
                  baseline: Optional[Dict[str, int]] = None, **kw: Any) -> None:
         super().__init__(identity, **kw)
-        self.prompt = _text(prompt, USER_CHARS)
+        self.prompt = _prompt(prompt)
         self.total = dict(baseline) if baseline is not None else None  # the latest cumulative snapshot
         self._unknown_baseline = resumed and baseline is None
         self._items: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -390,7 +400,6 @@ class CodexStream(_Adapter):
         turn = self._current.get(MAIN)
         if turn is None or turn.stop is not None:
             turn = self._open(MAIN, self.prompt if turn is None else "")
-        turn.ended = self.clock()
         return turn
 
     def _record(self, event: Dict[str, Any], start: int) -> None:
@@ -403,7 +412,6 @@ class CodexStream(_Adapter):
             self._item(event["item"], done=kind == "item.completed")
         elif kind == "turn.completed":
             turn = self._current.get(MAIN) or self._turn()  # a repeated one opens nothing
-            turn.ended = self.clock()
             turn.stop = "end_turn"
             if isinstance(event.get("usage"), dict):
                 self._snapshot(turn, event["usage"])

@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from .apis import Message, Part, Response
+from .textstream import assignment_text
 
 # Size limits for the condensed transcript (characters).
 USER_CHARS = 4000
@@ -92,6 +93,8 @@ class Step:
     error: Optional[str]
     at: float
     context_chars: int = 0
+    ended: Optional[float] = None  # when the reply finished; None without a real time (``at`` is then the clock's)
+    entrypoint: str = ""
 
 
 @dataclass
@@ -143,7 +146,7 @@ class Turn:
     provider: str
     model: Optional[str]
     started: float
-    ended: float
+    ended: Optional[float]
     steps: int
     stop_reason: Optional[str]
     incomplete: bool
@@ -154,6 +157,7 @@ class Turn:
     usage: Dict[str, int]
     errors: List[str]
     context_chars: int = 0  # harness text (environment, hooks, reminders, skill bodies) left out of user
+    entrypoint: str = ""  # how the CLI was started, when its requests say
 
     def to_dict(self) -> Dict[str, Any]:
         return dict(self.__dict__)
@@ -198,6 +202,11 @@ def user_texts(m: Message) -> "tuple[List[str], int]":
         if t.lstrip().startswith(MID_TURN):
             out.append(t.lstrip()[len(MID_TURN):].lstrip(" :\n"))
             context += len(MID_TURN)
+            continue
+        assignment = assignment_text(clean(t))  # reminders may share its block
+        if assignment is not None:
+            out.append(assignment)
+            context += max(0, len(t) - len(assignment))
             continue
         if _tags_only(t.strip()):
             cmd = _command(t)
@@ -358,7 +367,7 @@ class TurnAssembler:
 
     def add(self, session_id: str, provider: str, messages: List[Message], has_tools: bool,
             reply: Response, status: int = 200, at: Optional[float] = None,
-            exchange: Optional[Dict[str, Any]] = None, thread: Optional[Dict[str, Any]] = None) -> Optional[Turn]:
+            exchange: Optional[Dict[str, Any]] = None, thread: Optional[Dict[str, Any]] = None, entrypoint: str = "") -> Optional[Turn]:
         """Record one model call; the ``Turn`` this call finished, if any (an interrupted turn it
         closed goes only to ``take_ready``). ``thread`` is the request's ``thread`` field, if any."""
         if isinstance(thread, dict) and thread.get("type") == "continue":
@@ -383,15 +392,15 @@ class TurnAssembler:
             self._threads[reply.message_id] = _Thread(messages, has_tools, reply_message(reply), key)
             while len(self._threads) > self.max_threads:
                 self._threads.popitem(last=False)
-        return self._add(key, session_id, provider, messages, has_tools, reply, status, at, exchange)
+        return self._add(key, session_id, provider, messages, has_tools, reply, status, at, exchange, entrypoint)
 
     def _add(self, key: str, session_id: str, provider: str, messages: List[Message], has_tools: bool,
              reply: Response, status: int, at: Optional[float],
-             exchange: Optional[Dict[str, Any]]) -> Optional[Turn]:
+             exchange: Optional[Dict[str, Any]], entrypoint: str = "") -> Optional[Turn]:
         if not messages or (self.require_tools and not has_tools):
             self._exchange(exchange, "no_tools")
             return None
-        at = time.time() if at is None else at
+        ended, at = at, time.time() if at is None else at
         conv = self._convs.get(key)
         hashes = [message_hash(m) for m in messages]
         done: Optional[Turn] = None
@@ -431,7 +440,7 @@ class TurnAssembler:
         if status >= 400 and not reply.error:
             reply_lines.append(f"API_ERROR: HTTP {status}")
         conv.steps.append(Step(lines + reply_lines, user_text, tools, tool_errors, reply.stop_reason,
-                               reply.model, dict(reply.usage), err, at, context))
+                               reply.model, dict(reply.usage), err, at, context, ended, entrypoint))
         if not (status < 400 and reply.ends_turn):
             self._exchange(exchange, "main")
             return done
@@ -477,7 +486,8 @@ class TurnAssembler:
     def _interrupt(self, conv: _Conversation, tail: List[Message]) -> None:
         lines, user_text, tool_errors, context = render_new(tail)
         if lines:  # the results of the last step's tool calls: the agent's work, keep it
-            conv.steps.append(Step(lines, user_text, [], tool_errors, None, None, {}, None, conv.last, context))
+            conv.steps.append(Step(lines, user_text, [], tool_errors, None, None, {}, None, conv.last, context,
+                                   conv.steps[-1].ended))
         self._emit(self._close(conv, incomplete=True))
 
     def flush_idle(self, idle_secs: float, now: Optional[float] = None) -> List[Turn]:
@@ -532,7 +542,7 @@ class TurnAssembler:
             provider=conv.provider,
             model=next((s.model for s in reversed(steps) if s.model), None),
             started=steps[0].at,
-            ended=steps[-1].at,
+            ended=steps[-1].ended,
             steps=len(steps),
             stop_reason=steps[-1].stop_reason,
             incomplete=incomplete,
@@ -543,6 +553,7 @@ class TurnAssembler:
             usage=dict(usage),
             errors=[s.error for s in steps if s.error][:5],
             context_chars=sum(s.context_chars for s in steps),
+            entrypoint=next((s.entrypoint for s in reversed(steps) if s.entrypoint), ""),
         )
 
 

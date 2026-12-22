@@ -197,6 +197,9 @@ def collect(hook: Mapping[str, Any], *, bus: Bus, state_dir: Path, project: str 
                 tid = turn["turn_id"]
                 if tid in done:
                     continue
+                # a script's turn, not a person's; an owed one is a scheduled run's only copy and still goes out
+                if tid not in owed and str(turn.get("entrypoint", "")).startswith("sdk"):
+                    continue
                 if not (final or adapter.closed(tid)):
                     waiting.append(starts[tid])
                     continue

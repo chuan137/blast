@@ -118,7 +118,7 @@ def load_skill(name: str, home: Optional[Union[str, Path]] = None, *, builtin: b
     path = BUILTIN_DIR / name
     if not builtin:
         custom = default_home(str(home) if home is not None else None) / "pipelines" / name
-        if custom.exists():
+        if custom.exists() or custom.is_symlink():  # a broken link is an error, not the built-in
             path = custom
     try:
         raw = [(path / f).read_bytes() for f in FILES]

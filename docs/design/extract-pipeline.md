@@ -72,6 +72,14 @@ flowchart LR
   a slash command counts as `/name args`; mid-turn messages are unwrapped.
   Tool results and inputs are clipped (head + tail); the transcript is capped at 30k chars.
   Requests without tools (title generation, quota checks) are skipped.
+- A user message that opens with `<assignment ` (a scheduled agent's task) is a request, not harness
+  text: `user` is its `<input_prompt>`, or the whole message without one. `turns`, `textstream` and
+  `native` (the host's prompt too) read it alike; other tag-only messages are still left out.
+- `ended` is when the turn's last reply finished, from the proxy's time for each exchange or the
+  transcript record's timestamp. Without a real time it is null: replayed old logs and the
+  `claude -p` / `codex exec` streams carry none, and the clock never stands in.
+- A turn carries `entrypoint` (`cli`, `sdk-cli`, ...) when its source says: Claude Code's billing
+  header for the proxy, the transcript records for the hook.
 - `proxy.py` forwards with urllib (env proxies and system CAs apply), asks upstream for
   `identity` encoding, streams the reply back chunk by chunk, then hands the call to the
   extractor. Capture never raises into the proxy.
@@ -85,6 +93,12 @@ flowchart LR
   alongside the legacy `extractor="turns"` events, which remain available for comparison.
   Without `--log`, captures use a temporary log removed after extraction; `--log` / `--log-file`
   retain the raw log. Other agents use the legacy extractor.
+- `blast wrap` ends the same way on a normal exit, SIGHUP (terminal closed) and SIGTERM: it passes the
+  signal to the agent (killed after 5 s), publishes the finished turns and `session.ended`. SIGKILL or
+  a reboot still loses the textstream turns.
+- The hook (`blast hook capture`) does not publish turns of a scripted session (`entrypoint` starting
+  `sdk`). A scheduled `native` run's turns that the runner could not publish are still sent on resume,
+  and the runner's own native collection is not affected.
 
 ## Pipeline (`blast/pipeline`)
 
@@ -101,7 +115,8 @@ flowchart LR
 - The prompts, the output form, the default engines and the retry settings are the `ltm` skill,
   `blast/pipelines/ltm/` (`pipeline.yaml`, `gate.md`, `SKILL.md`; [pipeline-skills.md](pipeline-skills.md) §3).
   To customise, copy the whole directory to `$BLAST_HOME/pipelines/ltm/`: it replaces the built-in one, so all
-  three files must be there. Nothing is loaded from a repository or the current directory. `engine` and `retry`
+  three files must be there (a broken symlink there is an error, not a fall back). `blast-server --learn`
+  loads the skill before the scheduler starts and exits if it cannot. Nothing is loaded from a repository or the current directory. `engine` and `retry`
   are read at startup (restart to apply a change); the prompts and the form before every attempt. Options
   given on the command line win. External scripts, `source: board`, `trigger` and unknown keys are refused. A
   skill that cannot be loaded stops the run before an attempt is counted (the server's thread retries every

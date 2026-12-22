@@ -1511,6 +1511,13 @@ def main(argv=None) -> None:
     except ValueError as error:
         parser.error(f"--buddy-gate: {error}")
     watcher = None
+    if args.learn:  # a broken skill stops the server here, before the scheduler starts anything
+        from .pipeline import SkillError
+        from .pipeline.skill import load_skill
+        try:
+            load_skill("ltm", home=home)
+        except SkillError as error:
+            parser.error(f"--learn: {error}")
     if specs:
         from .harness.flowspec import load_flow_modules
         from .harness.scheduler import Scheduler

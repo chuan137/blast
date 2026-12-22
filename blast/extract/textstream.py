@@ -21,6 +21,9 @@ CMD = re.compile(r"\s*(?:<command-message>.*?</command-message>\s*)?<command-nam
                  r"(?:<command-message>.*?</command-message>\s*)?(?:<command-args>(.*?)</command-args>\s*)?", re.S)
 QUEUED = re.compile(r"The user sent a new message while you were working:\n(.*?)\n\nThis is how Claude Code", re.S)
 INTERRUPT = re.compile(r"\[Request interrupted by user[^\]]*\]")
+ASSIGNMENT = "<assignment "  # opens a scheduled agent's task text: XML, but it is the request
+ENTRYPOINT = re.compile(r"cc_entrypoint=([\w-]+)")  # in Claude Code's billing header, the first system block
+INPUT_PROMPT = re.compile(r"<input_prompt>(.*?)</input_prompt>", re.S)
 SESSION_ID = re.compile(r'session_id\\?"\s*:\s*\\?"([0-9a-f-]{36})')
 # Secrets. Every pattern is bounded or single-pass so a hostile multi-MB tool output stays linear.
 _VALUE = r"(?=[\w./+=~-]{0,200}[\d./+=~-])[\w./+=~-]{8,}"  # unquoted value shape: 8+ chars holding a digit or symbol, so words stay
@@ -58,6 +61,22 @@ def _strip_reminders(t: str) -> str:
     return "".join(out) + t[pos:]
 
 
+def assignment_text(t: str) -> Optional[str]:
+    """What a scheduled agent was asked, when ``t`` is its assignment: the input prompt, else all of it."""
+    if not t.startswith(ASSIGNMENT):
+        return None
+    m = INPUT_PROMPT.search(t)
+    return (m.group(1).strip() if m else "") or t
+
+
+def entrypoint(req: Dict[str, Any]) -> str:
+    """How the CLI that sent ``req`` was started ('cli', 'sdk-cli', ...); '' when the request does not say."""
+    sysm = req.get("system")
+    head = sysm if isinstance(sysm, str) else (sysm or [{}])[0].get("text", "")
+    m = ENTRYPOINT.search(head)
+    return m.group(1) if m else ""
+
+
 def _h(s: str) -> str:
     return hashlib.sha1(s.encode()).hexdigest()[:10]
 
@@ -65,6 +84,8 @@ def _h(s: str) -> str:
 def _clean(text: str) -> Tuple[str, int]:
     """(what the user wrote in one text block, '' if harness noise; chars of harness text left out)."""
     t = _strip_reminders(text).strip()
+    if (a := assignment_text(t)) is not None:
+        return a, max(0, len(text) - len(a))
     if m := CMD.fullmatch(t):
         t = f"/{m.group(1).strip()} {(m.group(2) or '').strip()}".strip()
     elif m := QUEUED.match(t):  # a mid-turn prompt delivered beside a tool result
@@ -207,10 +228,10 @@ def _failed_call(calls: List[Dict[str, Any]], k: int, error: str) -> str:
             + (f"  recovered by: {rec}\n" if rec else "  recovered by: (none seen)\n") + "[ERROR] " + error)
 
 
-def exchanges(path: Any) -> Iterator[Tuple[str, Dict[str, Any], str, int, Optional[str]]]:
-    """(run session id, request, raw SSE, status, agent id) per model call in a capture log: `exchange` events,
+def exchanges(path: Any) -> Iterator[Tuple[str, Dict[str, Any], str, int, Optional[str], Optional[float]]]:
+    """(run session id, request, raw SSE, status, agent id, reply time) per model call in a capture log: `exchange` events,
     or `agent_request` / `agent_response` pairs (older logs), paired in order per session. The agent id is the
-    ``x-claude-code-agent-id`` header: '' for a main-line call, the id for a subagent's, None when the log did not record it."""
+    ``x-claude-code-agent-id`` header: '' for a main-line call, the id for a subagent's, None when the log did not record it. The reply time (epoch seconds) is None in logs without it."""
     pending: Dict[str, List[Dict[str, Any]]] = {}  # per session: requests still waiting for their reply
     for line in Path(path).read_text(encoding="utf-8").splitlines():
         try:
@@ -222,11 +243,12 @@ def exchanges(path: Any) -> Iterator[Tuple[str, Dict[str, Any], str, int, Option
         sid, x = ev.get("session_id") or "", ev.get("data") or {}
         if not isinstance(x, dict):
             continue
-        agent_id = None
+        agent_id = ended = None
         if ev.get("event") == "exchange":
             req, raw, p, status = x.get("request"), x.get("raw_sse") or "", x.get("path") or "/v1/messages", x.get("status")
             if "agent_id" in x:
                 agent_id = x["agent_id"] or ""
+            ended = x.get("ended")
         elif ev.get("event") == "agent_request":
             pending.setdefault(sid, []).append(x)
             continue
@@ -244,7 +266,7 @@ def exchanges(path: Any) -> Iterator[Tuple[str, Dict[str, Any], str, int, Option
         else:
             continue
         if isinstance(req, dict) and p.startswith("/v1/messages") and "count_tokens" not in p:
-            yield sid, req, raw, int(status or 200), agent_id
+            yield sid, req, raw, int(status or 200), agent_id, ended
 
 
 def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude",
@@ -256,7 +278,7 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
     run_id, waiting, skipped = "", {}, 0
     chain_of, last, tasks = {}, {}, {}  # (session, base key) -> conversation; session -> last one used; (session, task text) -> unclaimed tool_use_ids
     reported = set()  # (session, tool_use_id) of reports already appended: a retried request repeats them
-    def step(req: Dict[str, Any], raw: str, status: int, agent_id: Optional[str]) -> None:
+    def step(req: Dict[str, Any], raw: str, status: int, agent_id: Optional[str], ended: Optional[float]) -> None:
         meta = json.dumps(req.get("metadata", {}))
         sid = m.group(1) if (m := SESSION_ID.search(meta)) else run_id
         if _is_side(req):
@@ -312,7 +334,7 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
                 if kind in ("ok", "noise"):
                     continue
                 if kind == "user" or g is None:
-                    g = cur[key] = {"session_id": sid, "user": t if kind == "user" else "", "parts": [],
+                    g = cur[key] = {"session_id": sid, "user": t if kind == "user" else "", "parts": [], "ended": None, "entrypoint": entrypoint(req),
                                     "tools": Counter(), "tool_errors": 0, "stop": None, "model": None, "context_chars": 0,
                                     "parent_task": bool(claim) or bool(agent_id and kind == "user" and not any(x["slot"] == slot for x in groups)),
                                     "source": "subagent" if agent_id else None, "slot": slot, "turn_id": _h(f"{sid}:{slot}:{len(groups)}:{t}")}
@@ -343,14 +365,16 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
                     g["tools"][name] += 1
             if g is not None:
                 g["parts"] += r["text"]
+                if ended is not None:
+                    g["ended"] = max(ended, g["ended"] or ended)
                 for tid, name, args in r["calls"]:
                     if name == HANDBACK and (sid, tid) not in reported and (m := _handback_text(args)):
                         reported.add((sid, tid))
                         g["parts"].append(_report(m))
                 g["stop"], g["model"] = r["stop"], r["model"] or g["model"]
-    for run_id, req, raw, status, agent_id in exchanges(path):
+    for run_id, req, raw, status, agent_id, ended in exchanges(path):
         try:
-            step(req, raw, status, agent_id)
+            step(req, raw, status, agent_id, ended)
         except (KeyError, AttributeError, TypeError, ValueError, IndexError) as e:  # one bad record must not lose the session
             skipped += 1
             log.warning("text-stream: skipped a malformed exchange in %s (%s: %s); %d skipped so far", path, type(e).__name__, e, skipped)
@@ -360,7 +384,7 @@ def extract(path: Any, *, project: str = "", cwd: str = "", agent: str = "claude
         for k, c in enumerate(cl):
             if c["err"] and "g" in c:
                 c["g"]["parts"][c["ix"]] = _failed_call(cl, k, c["g"]["parts"][c["ix"]])
-    return [{"turn_id": g["turn_id"], "session_id": g["session_id"], "model": g["model"],
+    return [{"turn_id": g["turn_id"], "session_id": g["session_id"], "model": g["model"], "ended": g["ended"], **({"entrypoint": g["entrypoint"]} if g["entrypoint"] else {}),
              "user": g["user"], "transcript": "\n\n".join(g["parts"]), "tools": dict(g["tools"]),
              "incomplete": g["stop"] != "end_turn", "tool_errors": g["tool_errors"], "context_chars": g["context_chars"],
              "source": g["source"] or ("subagent" if g["parent_task"] else "main"), "parent_task": g["parent_task"],
