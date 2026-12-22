@@ -430,6 +430,35 @@ def test_open_writer_circuit_with_no_unit_waiting_does_not_stop_a_new_turn(home,
     assert not s["circuit"].get("writer"), "a new turn must still get the writer, and the circuit closes"
 
 
+@pytest.mark.parametrize("bad_stage", ["writer", "gate"])
+def test_three_bad_units_on_a_healthy_engine_do_not_stop_later_turns(home, bad_stage):
+    """Three turns the engine rejects, every time, while the engine works for everything else."""
+    bus = LocalBus(home)
+    publish(bus, "x_1", "x_2", "x_3")
+    clock = Clock()
+    bad = lambda tid: tid in {"x_1", "x_2", "x_3"}  # noqa: E731
+    healthy = lambda tid: False  # noqa: E731
+    gate = model("gate", gate_answer, down=bad if bad_stage == "gate" else healthy)
+    writer = model("writer", writer_answer, down=bad if bad_stage == "writer" else healthy)
+    pipe = make(home, bus, gate=gate, writer=writer, clock=clock)
+
+    pipe.run(since=0, timeout=0.3)
+    assert pipe.summary()["circuit"][bad_stage] is True, "the three failures open the circuit"
+
+    last = None
+    for i in range(4, 9):
+        last = publish(bus, f"x_{i}")[f"x_{i}"]
+        rounds(pipe, clock, 1)
+    rounds(pipe, clock, 10)
+
+    s = pipe.summary()
+    assert s["states"]["done"] == 5, "every later turn reaches done"
+    assert s["states"]["dead"] == 3, "the three bad turns end in dead"
+    assert s["states"]["waiting"] == 0 and s["states"]["pending"] == 0
+    assert not s["circuit"].get(bad_stage), "the circuit closes once a probe succeeds"
+    assert Cursor(home, "pipeline", "extract").load() == last.id, "the watermark reaches the end"
+
+
 # -- prompt changes ----------------------------------------------------------------------------
 
 @pytest.fixture
