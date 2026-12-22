@@ -1,0 +1,30 @@
+# The ltm pipeline: one extracted agent turn -> long-term memories (docs/design/pipeline-skills.md).
+# Copy the whole directory to $BLAST_HOME/pipelines/ltm/ to replace it. gate.md and SKILL.md are the
+# two prompts. engine and retry are read at startup; the prompts and the form before every attempt.
+name: ltm
+source: {kind: bus, channel: extract}
+ordered: false
+engine: {gate: claude:haiku, main: claude:sonnet}
+retry: {max_attempts: 3, backoff: [30s, 30m]}
+hooks: {prefilter: builtin:turn_filter}
+form:
+  schema_version: 2
+  fields:
+    input:
+    - {name: turn, type: record, from: source, required: true}
+    - {name: related, type: [record], from: builtin:related_memories}
+    output:
+    - name: memories
+      type: [record]
+      max_items: 3
+      on_invalid: drop
+      fields:
+      - {name: summary, type: text, required: true}
+      - name: category
+        type: choice
+        options: [constraint, decision, postmortem, observation]
+        default: observation
+        on_invalid: drop
+      - {name: tags, type: [text]}
+      - {name: supersedes, type: [ref], one_of: related.id, on_invalid: drop}
+sink: {kind: memory}

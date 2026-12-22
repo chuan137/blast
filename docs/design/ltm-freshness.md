@@ -38,7 +38,7 @@ write (durable facts only, + source) ──► ACTIVE ──► mem stale / dash
 
 **[DONE]**
 
-- **Writer rule** (`blast/prompts/pipeline/writer.md`). Drop a candidate that describes current code
+- **Writer rule** (`blast/pipelines/ltm/SKILL.md`). Drop a candidate that describes current code
   behaviour (signatures, return values, field names, labels, file layout): "the code is the source
   of truth". Also drop machine-specific facts (PATH, installed tools, local ports) unless the user
   stated them as a rule. Keep the reason behind a choice, never the choice's current spelling.

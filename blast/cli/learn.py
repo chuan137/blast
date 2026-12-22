@@ -127,12 +127,15 @@ def cmd_audit(args) -> None:
 # -- pipeline --------------------------------------------------------------------------------
 
 def cmd_pipeline_run(args) -> None:
-    from ..pipeline import build_pipeline
+    from ..pipeline import SkillError, build_pipeline
     _logging(logging.DEBUG if args.verbose else logging.INFO)
     home = _home(args)
-    pipe = build_pipeline(home, bus=_bus(args), gate=args.gate, writer=args.writer, dry_run=args.dry_run,
-                          gate_on_error=args.gate_on_error, consumer=args.consumer,
-                          extractors=(args.gate_extractor,))
+    try:
+        pipe = build_pipeline(home, bus=_bus(args), gate=args.gate, writer=args.writer, dry_run=args.dry_run,
+                              gate_on_error=args.gate_on_error, consumer=args.consumer,
+                              extractors=(args.gate_extractor,))
+    except SkillError as e:
+        raise CliError(str(e)) from e
     since = 0 if args.from_start else args.since
     stop = threading.Event()
     bounded = args.once or args.limit is not None or args.until is not None
@@ -143,6 +146,8 @@ def cmd_pipeline_run(args) -> None:
                  until=args.until)
     except KeyboardInterrupt:
         stop.set()
+    except SkillError as e:  # edited while running
+        raise CliError(str(e)) from e
     s = pipe.stats
     print(f"[blast] turns {s['turns']}, kept {s['kept']}, memories written {s['written']}, failed {s['failed']}",
           file=sys.stderr)
@@ -337,8 +342,10 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     bus_opt(sp)
     sp.add_argument("-v", "--verbose", action="store_true",
                     help="debug log: each turn, the gate's verdict, the writer's memories")
-    sp.add_argument("--gate", default="claude:haiku", help="light engine for the yes/no gate (default claude:haiku)")
-    sp.add_argument("--writer", default="claude:sonnet", help="engine that writes memories (default claude:sonnet)")
+    sp.add_argument("--gate", help="light engine for the yes/no gate (default: the ltm skill's pipeline.yaml, "
+                                   "built in claude:haiku)")
+    sp.add_argument("--writer", help="engine that writes memories (default: the ltm skill's pipeline.yaml, "
+                                     "built in claude:sonnet)")
     sp.add_argument("--gate-on-error", choices=["retry", "drop", "keep"], default="retry",
                     help="what a failed gate call means: retry the turn later (default), drop it, or keep it")
     sp.add_argument("--dry-run", metavar="FILE",
@@ -356,7 +363,9 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     g.add_argument("--since", type=int, help="process events after this id" + rerun)
     sp.add_argument("--once", action="store_true", help="exit once caught up (after --idle quiet seconds)")
     sp.add_argument("--limit", type=int, metavar="N",
-                    help="stop after N turns (resumes from the saved cursor next run); implies --once")
+                    help="stop after N turns (resumes from the saved cursor next run); implies --once. Repeating "
+                         "--from-start --limit N stops in the same batch: for the next batch of a rerun, pass "
+                         "--since with its starting id")
     sp.add_argument("--until", type=int, metavar="ID", help="stop before the first event after this id; implies --once")
     sp.add_argument("--idle", type=float, default=3.0, help="quiet seconds that end --once (default 3)")
     sp.set_defaults(fn=cmd_pipeline_run, no_engine=True)

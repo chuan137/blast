@@ -262,7 +262,7 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
                  "explorer/ROLE.md", "implementer/ROLE.md", "reviewer/ROLE.md",
                  "chair/ROLE.md", "discussant/ROLE.md",
                  "planner/plan_task.md", "planner/ROLE.md",
-                 "pipeline/gate.md", "pipeline/writer.md"):
+                 "../pipelines/ltm/gate.md", "../pipelines/ltm/SKILL.md"):
         text = read_prompt(*name.split("/"))
         for old in ("bb plan", "--step", "BLAST_STEP", "STEP_START", "bb block"):
             assert old not in text, (name, old)

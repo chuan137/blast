@@ -425,6 +425,6 @@ def test_package_data_ships_role_directories():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     patterns = data["tool"]["setuptools"]["package-data"]["blast"]
     for wanted in ("fleets/*/roles/*/role.yaml", "fleets/*/roles/*/prompt.md", "skills/*/SKILL.md",
-                   "fleets/*/roles/*/skills/*/SKILL.md"):
+                   "fleets/*/roles/*/skills/*/SKILL.md", "pipelines/*/*.yaml", "pipelines/*/*.md"):
         assert any(p == wanted for p in patterns), f"{wanted} missing from package-data"
     assert not any("roles/prompts" in p for p in patterns)

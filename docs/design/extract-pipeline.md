@@ -49,8 +49,9 @@ flowchart LR
   `RemoteBus` is the same interface over blast-server: `POST /api/bus/<ch>` publishes,
   `GET /api/bus/<ch>` streams SSE (`id:` = event id, `event:` = type, `data:` = event JSON),
   resumes from `Last-Event-ID`, reconnects with backoff.
-- Consumers keep a `Cursor` (`bus/cursors/<name>.json`) saved after each event: at-least-once,
-  so handlers are idempotent.
+- Consumers keep a `Cursor` (`bus/cursors/<name>.json`): at-least-once, so handlers are
+  idempotent. The pipeline saves it as a watermark over its ledger
+  ([Failures, retries and state](#failures-retries-and-state)).
 
 ## Extractor (`blast/extract`)
 
@@ -94,13 +95,26 @@ flowchart LR
   textstream events, use `blast learn run --consumer legacy-turns --gate-extractor turns` explicitly.
   Use an independent consumer for old history: the default pipeline advances past skipped legacy
   events. Without an existing legacy cursor, add `--from-start` on the first batch; `--limit N`
-  bounds each batch. Existing events are not converted automatically.
-- `Gate` (prompt `blast/prompts/pipeline/gate.md`): the four-point rubric, "most turns are a no", JSON `{"keep", "reason"}`;
+  bounds each batch. For a later batch of a rerun, pass `--since` with the next starting id:
+  repeating `--from-start --limit N` stops in the same batch. Existing events are not converted
+  automatically.
+- The prompts, the output form, the default engines and the retry settings are the `ltm` skill,
+  `blast/pipelines/ltm/` (`pipeline.yaml`, `gate.md`, `SKILL.md`; [pipeline-skills.md](pipeline-skills.md) §3).
+  To customise, copy the whole directory to `$BLAST_HOME/pipelines/ltm/`: it replaces the built-in one, so all
+  three files must be there. Nothing is loaded from a repository or the current directory. `engine` and `retry`
+  are read at startup (restart to apply a change); the prompts and the form before every attempt. Options
+  given on the command line win. External scripts, `source: board`, `trigger` and unknown keys are refused. A
+  skill that cannot be loaded stops the run before an attempt is counted (the server's thread retries every
+  5s); `learn status` and `retry` still work. The prompts state the output format themselves: nothing is
+  generated from the form.
+- `Gate` (prompt `gate.md`): the four-point rubric, "most turns are a no", JSON `{"keep", "reason"}`;
   a bare yes/no is accepted too. Empty turns are dropped without a call. A failed call is retried
   by default (`--gate-on-error drop` or `keep` settles the turn instead).
-- `Writer` (prompt `blast/prompts/pipeline/writer.md`): the rubric, categories `constraint | decision | postmortem |
+- `Writer` (prompt `SKILL.md`): the rubric, categories `constraint | decision | postmortem |
   observation`, the gate's reason, and the 5 closest existing memories with ids. Returns at most 3
-  memories; `supersedes` is kept only for ids it was shown (no blind supersession).
+  memories; `supersedes` is kept only for ids it was shown (no blind supersession). The answer is tidied
+  (bare list or strings, case, whitespace, duplicates, tag and summary limits), then checked against the
+  form. A list with memories of which none is valid is a bad answer and is retried.
 - `MemorySink`: `push_event(author="curator", payload.origin="curator", event_id=deterministic_learning_id("pipeline:<turn_id>", i), exist_ok=True)`,
   scoped by the turn's project. `JsonlSink` for dry runs.
 - Freshness: the writer keeps durable facts only and records `payload.source` (actual repo, commit at turn time, task); `blast mem stale`
@@ -119,7 +133,19 @@ Each `turn.extracted` event is a unit (`ev<event id>`) in the consumer's ledger,
 `$BLAST_HOME/pipelines-state/ltm/<consumer>/`: `units.jsonl` (append-only records), `units/`
 (each unit's sealed input and the model answers saved so far) and `lock`. A restart resumes each
 unit at its first unsaved step, so a saved answer is not asked again. The cursor moves only over
-finished units. A unit ends as `done`, `dropped`, `skipped` (with a reason) or `dead`.
+finished units and never back. A unit ends as `done`, `dropped`, `skipped` (with a reason) or
+`dead`. Skip reasons: `no_turn_id`, `extractor_mismatch`, `duplicate_turn`, `already_written`,
+`empty_turn`.
+
+- Waiting events are all registered before any is run. A consumer with no ledger starts from its
+  cursor; with no cursor either, from `--since`, else from the current end of the channel.
+- If `gate.md`, `SKILL.md` or `pipeline.yaml` changes before a unit has writer output, the unit starts
+  again from the gate with attempts reset. With output saved, only the write is repeated, without
+  checking it against a changed form. (The first upgrade to skills changes the digest once, so waiting
+  units without output start again.)
+- A memory may supersede only memories recorded before its unit was first registered, so a
+  retried old turn does not retire newer ones. A replayed write adds a supersede link that a
+  crash left out.
 
 - A failed unit waits (30 s, doubling to 30 min) and is tried again.
 - A bad model answer counts as an attempt. An engine or related-memory error counts only if that
@@ -127,7 +153,8 @@ finished units. A unit ends as `done`, `dropped`, `skipped` (with a reason) or `
   After 3 counted attempts the unit is `dead`.
 - Three units failing in a row on one engine open its circuit: one probe at a time. The units
   already tried probe first; once each has failed again, or none is waiting for that engine, a new
-  unit probes. So turns the engine always rejects cannot hold the circuit open.
+  unit probes. So turns the engine always rejects cannot hold the circuit open, though later
+  turns wait several backoff rounds first.
   Only the gate and writer in use (and the related-memory lookup) count, so changing `--gate` or
   `--writer` leaves the old engine's circuit behind.
 - `blast learn run --once` does not wait for backoff; it prints how many units are waiting.
@@ -135,7 +162,8 @@ finished units. A unit ends as `done`, `dropped`, `skipped` (with a reason) or `
   error, and open circuits (of the engine each stage used last). It only reads.
 - `blast learn retry <unit>...` or `--all-dead` (with `--consumer` if needed) queues dead units
   again from the gate with attempts reset. A unit that is unknown or not dead is an error, and
-  nothing is requeued.
+  nothing is requeued. Until the pipeline runs them, `status` can show the cursor as caught up
+  while the ledger shows them pending; go by the ledger.
 - `--dry-run` uses its own ledger and cursor (`<consumer>.dry-run`).
 - `--since` / `--from-start` run finished turns again, except those with memories. The others ask
   the models again, which costs money.

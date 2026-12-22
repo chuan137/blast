@@ -21,7 +21,6 @@ from blast.bus import Cursor, LocalBus
 from blast.cli import main
 from blast.pipeline import (EngineError, FunctionEngine, Gate, Memory, MemorySink, Pipeline, Writer,
                             build_pipeline)
-from blast.pipeline import stages
 from fakes import FakeEmbedder, bound_engine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -461,13 +460,43 @@ def test_three_bad_units_on_a_healthy_engine_do_not_stop_later_turns(home, bad_s
 
 # -- prompt changes ----------------------------------------------------------------------------
 
+LTM_PIPELINE_YAML = """\
+name: ltm
+source: {kind: bus, channel: extract}
+ordered: false
+engine: {gate: claude:haiku, main: claude:sonnet}
+retry: {max_attempts: 3, backoff: [30s, 30m]}
+hooks: {prefilter: builtin:turn_filter}
+form:
+  schema_version: 2
+  fields:
+    input:
+    - {name: turn, type: record, from: source, required: true}
+    - {name: related, type: [record], from: builtin:related_memories}
+    output:
+    - name: memories
+      type: [record]
+      max_items: 3
+      on_invalid: drop
+      fields:
+      - {name: summary, type: text, required: true}
+      - {name: category, type: choice, options: [constraint, decision, postmortem, observation],
+         default: observation, on_invalid: drop}
+      - {name: tags, type: [text]}
+      - {name: supersedes, type: [ref], one_of: related.id, on_invalid: drop}
+sink: {kind: memory}
+"""
+
+
 @pytest.fixture
-def prompt_files(tmp_path, monkeypatch):
-    gate_md, writer_md = tmp_path / "gate.md", tmp_path / "writer.md"
+def prompt_files(home):
+    """The ltm skill in the test home: gate.md is the gate prompt, SKILL.md the writer's."""
+    skill = home / "pipelines" / "ltm"
+    skill.mkdir(parents=True)
+    gate_md, writer_md = skill / "gate.md", skill / "SKILL.md"
     gate_md.write_text("gate prompt v1", encoding="utf-8")
     writer_md.write_text("writer prompt v1", encoding="utf-8")
-    monkeypatch.setattr(stages, "GATE_PROMPT", gate_md)
-    monkeypatch.setattr(stages, "WRITER_PROMPT", writer_md)
+    (skill / "pipeline.yaml").write_text(LTM_PIPELINE_YAML, encoding="utf-8")
     return gate_md, writer_md
 
 
