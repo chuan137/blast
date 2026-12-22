@@ -58,8 +58,10 @@ class Rollout:
         self.records.append({"ordinal": len(self.records) + 1, "payload": payload, "timestamp": iso(at),
                              "type": kind})
 
-    def turn(self, tid: str, user: str, reply, *, start: float, tools=(), injected=(), length=0.02):
-        """A whole turn: ``tools`` is a list of exit codes, one per command; ``reply`` is the final text."""
+    def turn(self, tid: str, user: str, reply, *, start: float, tools=(), injected=(), length=0.02,
+             tool_output="synthetic"):
+        """A whole turn: ``tools`` is a list of exit codes, one per command; ``reply`` is the final text;
+        ``tool_output`` is what each command printed."""
         t = self.thread
         self.add("event_msg", {"type": "task_started", "turn_id": tid, "root_turn_id": tid,
                                "started_at": start, "collaboration_mode_kind": "default",
@@ -83,10 +85,10 @@ class Rollout:
                                    "item": {"type": "CommandExecution", "id": f"x-{tid}-{i}",
                                             "command": "synthetic-command", "cwd": self.cwd, "exit_code": code,
                                             "status": "completed" if code == 0 else "failed",
-                                            "aggregated_output": "synthetic", "duration": {"secs": 0, "nanos": 1},
+                                            "aggregated_output": tool_output, "duration": {"secs": 0, "nanos": 1},
                                             "parsed_cmd": [], "process_id": "1", "source": "agent"}}, at)
             self.add("response_item", {"type": "custom_tool_call_output", "call_id": f"c-{tid}-{i}",
-                                       "id": f"co-{tid}-{i}", "output": [{"type": "text", "text": "synthetic"}]}, at)
+                                       "id": f"co-{tid}-{i}", "output": [{"type": "text", "text": tool_output}]}, at)
             self.add("event_msg", {"type": "token_count", "info": None, "rate_limits": None}, at)
             at += length
         self.add("response_item", {"type": "message", "role": "assistant", "id": f"a-{tid}", "phase": "final_answer",
@@ -392,3 +394,41 @@ def test_a_half_line_and_unknown_records_do_not_affect_the_rest(home, transcript
 
     t = one(home)
     assert (t["user"], t["transcript"]) == ("robust ask", "Robust reply.")
+
+
+# -- 9. a turn no run can own is skipped and counted under its project ---------------------------------
+
+def test_a_turn_before_the_only_run_is_not_published_and_is_counted(home, transcripts):
+    """The role's only run starts now; one turn began an hour before it, one after it started. Only the
+    later turn is published; the earlier one has no run to belong to, so it is skipped and counted."""
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-11", item="a")
+    now = time.time()
+    rollout = (Rollout("th-11", cwd, now - 3600)
+               .turn("tu-before", "before any run", "Old reply.", start=now - 3600)
+               .turn("tu-after", "after the run", "New reply.", start=now + 1))
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-11"), rollout.lines(), mtime=now + 2)
+
+    counts = scan_codex(home, transcripts, floors={("agent", "p1"): 0.0})
+
+    assert texts(home) == ["after the run"], "a turn with no run was published"
+    assert sum(skips(counts, "p1").values()) == 1, f"the unowned turn is not counted: {dict(skips(counts, 'p1'))}"
+
+
+# -- 10. a credential in the cut-off middle of a failed command's output: the turn is flagged -------------
+
+def test_a_credential_in_a_failed_commands_output_flags_the_turn(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-12", item="a")
+    base = time.time()
+    secret = "password=SYNTHETIC-PASS-123456"
+    output = "x" * 200_000 + " " + secret + " " + "y" * 200_000
+    rollout = Rollout("th-12", cwd, base).turn("tu-1", "run the login check", "Check failed.", start=base + 1,
+                                               tools=[1], tool_output=output)
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-12"), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    t = one(home)
+    assert t.get("credential") is True, "the failed command's output with a credential is not flagged"
+    assert "SYNTHETIC-PASS-123456" not in json.dumps(published(home)), "the credential text was published"
