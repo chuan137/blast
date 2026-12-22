@@ -20,7 +20,7 @@ blast-server = "blast.server:main"
 blast-embed-server = "blast.server:main"  # old name, kept for existing scripts
 
 [dependency-groups]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "pytest-xdist>=3.6"]
 
 [tool.setuptools]
 packages = ["blast", "blast.core", "blast.policy", "blast.cli", "blast.agents", "blast.harness", "blast.flows", "blast.extract", "blast.pipeline"]
@@ -31,7 +31,7 @@ blast = ["agents/srt_run.mjs", "static/*.html", "static/*.css", "static/app/*.js
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-m 'not integration and not extended'"
+addopts = "-m 'not integration and not extended' -n auto"
 markers = [
     "unit: exercises an individual rule or helper",
     "feature: exercises observable behavior through a component or user-facing entry point",
