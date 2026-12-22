@@ -243,7 +243,7 @@ function ItemOutput({ task, item, thread, ctx, inStream, of = null, attrs = null
   const sp = human && open
     ? { person: false, name: (asker && asker.role) || item.added_by || 'agent', hue: askerHue, title: (asker && asker.role) || item.added_by || 'agent' }
     : human
-    ? { person: true, name: out && out.author && !/^human$/i.test(out.author) ? out.author : 'You', title: (out && out.author) || 'human' }
+    ? { person: true, name: out && out.author && !/^human$/i.test(out.author) ? (/^lead$/i.test(out.author) ? 'Lead 代答' : out.author) : 'You', title: (out && out.author) || 'human' }
     : { person: false, name: item.role || 'agent', hue: ROLE_HUE[item.role] || 'var(--text-faint)', title: model || item.role || 'agent' };
   // `question`: a yielded question's own title, the main line of its card in the stream
   const health = pt ? html`<${RunBadges} health=${healthOf(task, pt.id)} />` : null;

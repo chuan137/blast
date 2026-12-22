@@ -390,7 +390,7 @@ export function renderStoryBlock(task, b) {
       verb: st === 'done' || dropped ? '已提问' : '待答复' } : null,
     tag: question ? '' : tag || '', bad: bad ? run.outcome : '',
     meta: meta.join(' · '), stats: stats.join(' · '), bodyHtml: generated ? '' : body, answer: answer,
-    io: { headline: name, inputForm, refs }, answers: answers, declined: declined, dropped: dropped, processing: processing,
+    io: { headline: name, inputForm, refs }, answeredBy: answers.length ? rep?.author || '' : '', answers: answers, declined: declined, dropped: dropped, processing: processing,
     actions: actionsModel,
     diff: rolelessRoot ? threadDiff(it) : it.git && it.git.diff_ref && ((it.git.files || []).length || it.git.added || it.git.deleted) ? {
       item: it.key, files: plural((it.git.files || []).length, 'file'), added: it.git.added || 0, deleted: it.git.deleted || 0 } : null,

@@ -43,6 +43,9 @@ function Elapsed({ since }) {
   return html`<time class="msg-reply-elapsed">${fmtSpan(Math.max(1, Date.now() / 1000 - since))}</time>`;
 }
 
+// Who filled a question card: a person's own answer, or someone answering for them.
+const answeredLabel = (by) => !by || /^human$/i.test(by) ? '已回答' : /^lead$/i.test(by) ? 'Lead 替你回答' : by + ' 代答';
+
 // The Slack-style reply bar under an item's summary: participant mini-avatars, "N replies", last time, and live status.
 export function ReplyBar({ th, onOpen, expanded }) {
   if (!th || (!th.label && !th.note && !th.blocked)) return null;
@@ -137,7 +140,7 @@ export function StoryBlock({ model: m, ctx, inline = false }) {
     return html`<section data-eid=${m.eid}>
       ${anchors(m.anchors)}
       ${answered ? html`<details class="plan-details planner-answers">
-        <summary>已回答 ${m.answers.length} 项 · ${m.answers.map(({ f, value }) => f.name + ' = ' + showVal(value)).join(' · ')}</summary>
+        <summary>${answeredLabel(m.answeredBy)} ${m.answers.length} 项 · ${m.answers.map(({ f, value }) => f.name + ' = ' + showVal(value)).join(' · ')}</summary>
         ${content}
       </details>` : content}
     </section>`;
