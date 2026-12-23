@@ -70,7 +70,7 @@ def test_append_only_logs_have_no_runtime_truncate_or_replace():
     """events.jsonl, events.vecs.f32 and a task's board.jsonl are only ever appended to."""
     root = Path(__file__).resolve().parent.parent / "blast"
     bad = []
-    for path in (root / "memory" / "memory.py", root / "core" / "blackboard.py"):
+    for path in (root / "memory" / "memory.py", root / "core" / "blackboard" / "mixin.py"):
         name = str(path.relative_to(root))
         for n, line in enumerate(path.read_text().splitlines(), 1):
             if re.search(r"\.truncate\(|os\.replace\(", line) and "memory_md" not in line and "tmp_file, self.memory" not in line:
