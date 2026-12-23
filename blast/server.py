@@ -71,7 +71,7 @@ Dashboard (one server serves every project of the home):
                                    -> a new director item, returning the record id and item key
     POST /api/tasks/config         {"project", "task", "state"? ("start"|"pause"|"resume"), "max_cost_usd"?,
                                     "max_attempts"? (number or null), "models"? ({role: model}),
-                                    "director"? ("planner"|"chair"|"none"),
+                                    "director"? ("planner"|"none"),
                                     "add_tags"?, "remove_tags"?, "author"?}  -> one board record per change
 project may be omitted while the home has exactly one project.
 

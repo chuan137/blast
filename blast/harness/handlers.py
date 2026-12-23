@@ -113,8 +113,8 @@ def _blocked_line(why: Why) -> str:
 def director_role(task: Mapping[str, Any], default: Optional[str] = None, *,
                   director_roles: Sequence[str]) -> str:
     """The role of the task's director: its ``director`` setting, else another director role the task
-    already holds an item of when it holds none of ``default`` (a task begun under ``chair`` stays
-    with it), else ``default`` (the first of ``director_roles`` when not given)."""
+    already holds an item of when it holds none of ``default`` (a task begun under another
+    director role stays with it), else ``default`` (the first of ``director_roles`` when not given)."""
     dirs = tuple(director_roles)
     if task.get("director") in dirs:
         return task["director"]

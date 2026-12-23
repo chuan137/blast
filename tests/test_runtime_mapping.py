@@ -33,7 +33,7 @@ pytestmark = pytest.mark.unit
 
 FLEET = builtin_coding_fleet().roles
 PROFILE_OF = {"explorer": "explorer", "reviewer": "reviewer", "implementer": "implementer",
-              "tester": "tester", "planner": "director"}
+              "tester": "tester", "planner": "planner"}
 ROLES = ("explorer", "reviewer", "implementer", "tester", "planner")
 MODES = ("normal", "comment")
 

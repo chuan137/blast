@@ -43,8 +43,6 @@ EXPECTED_SRT = {
     "implementer": {"claude": False, "codex": True,  "copilot": False},
     "tester":      {"claude": False, "codex": True,  "copilot": False},
     "reviewer":    {"claude": False, "codex": True,  "copilot": False},
-    "chair":       {"claude": False, "codex": True,  "copilot": False},
-    "discussant":  {"claude": False, "codex": True,  "copilot": False},
 }
 
 VALID_DECLARATION = """\

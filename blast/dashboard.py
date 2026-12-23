@@ -110,7 +110,7 @@ def _new_task(r: Dict[str, Any]) -> Dict[str, Any]:
         "worktree": bool(r.get("worktree")),  # its items run in <root>/.worktrees/<task>
         "max_cost_usd": None,  # the settings file's (apply_settings): the cap on what its runs may spend
         "max_attempts": None,  # the file's: runs per item, over each item's own limit (None: theirs)
-        "director": None,  # "planner" | "chair" | "none" (settings file): the role that directs the task (none: a person)
+        "director": None,  # "planner" | "none" (settings file): the role that directs the task (none: a person)
         "models": {},  # the file's: role -> the model its items run on unless they name one
         "title": r.get("title", r["task"]),
         "flow": r.get("flow"),  # a flow task: its director is never woken

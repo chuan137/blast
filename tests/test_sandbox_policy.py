@@ -362,7 +362,7 @@ def test_srt_refuses_narrowings_it_cannot_keep(tmp_path, body, field):
 # -- P2 red: resolve(role, profile, mode, isolation) -> frozen PermissionSnapshot (B3) ----------
 
 PROFILE_OF = {"explorer": "explorer", "reviewer": "reviewer", "implementer": "implementer",
-              "tester": "tester", "planner": "director"}
+              "tester": "tester", "planner": "planner"}
 _READS = {"read", "search", "glob"}
 # The runtime-free fields as the policies stand before P2, written out by hand (run_policy() under the
 # claude runtime). scratch_write and blast_home are left out: no-shell Codex runs change them, and

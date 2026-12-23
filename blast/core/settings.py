@@ -8,7 +8,7 @@
   outcome       how a closed task ended: RESOLVED, ABANDONED or BUDGET_LIMITED (kept only while closed)
   max_cost_usd  the cap on what its runs may spend
   max_attempts  runs per item, over each item's own limit
-  director      "planner" or "chair": the role that directs the task (absent: the planner); "none":
+  director      "planner": the role that directs the task (absent: the planner); "none":
                 a person directs it (a running task runs its ready items and then waits)
   models        {role: model} a role runs on unless its item names one
 
@@ -34,7 +34,7 @@ OUTCOMES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 PERSON_RUN_STATES = (RUN_DRAFT, RUN_RUNNING, RUN_PAUSED)  # what a person may set
 SETTINGS_DIR = "tasks"
 SETTINGS_FILE = "settings.json"
-DIRECTORS = ("planner", "chair", "none")
+DIRECTORS = ("planner", "none")
 SETTINGS_FIELDS = ("run", "outcome", "max_cost_usd", "max_attempts", "models", "director")
 _TASK_RE = re.compile(r"^t[1-9][0-9]*$")
 _DIRECTOR_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")

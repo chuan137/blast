@@ -121,7 +121,7 @@ def test_the_file_overrides_cost_cap_attempts_and_models_of_the_board(engine):
 
 def test_director_is_a_setting_where_none_means_a_person(engine):
     from blast.core.settings import check_changes
-    assert clean_settings({"director": "chair"}) == {"director": "chair"}
+    assert clean_settings({"director": "planner"}) == {"director": "planner"}
     assert clean_settings({"director": "none"}) == {"director": "none"}
     assert clean_settings({"director": "boss"}) == {}
     assert check_changes({"director": "none"}) == {"director": "none"}
@@ -129,8 +129,8 @@ def test_director_is_a_setting_where_none_means_a_person(engine):
     with pytest.raises(ValueError):
         check_changes({"director": "boss"})
     _task(engine)
-    engine.set_task_settings("t1", {"director": "chair"})
-    assert engine.get_blackboard_state()["tasks"]["t1"]["director"] == "chair"
+    engine.set_task_settings("t1", {"director": "planner"})
+    assert engine.get_blackboard_state()["tasks"]["t1"]["director"] == "planner"
     engine.set_task_settings("t1", {"director": "none"})
     assert engine.get_blackboard_state()["tasks"]["t1"]["director"] == "none"
     engine.set_task_settings("t1", {"director": None})

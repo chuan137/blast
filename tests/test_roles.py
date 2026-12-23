@@ -257,11 +257,10 @@ def test_item_runs_carry_blast_item_and_not_blast_step(monkeypatch):
 
 def test_no_agent_prompt_points_at_the_plan_protocol():
     import re
-    from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, REVIEWER
+    from blast.agents import EXPLORER, IMPLEMENTER, REVIEWER
     from blast.agents.prompting import read_prompt
     for name in ("step_task.md", "PROTOCOL.md", "WORKER.md", "comment_turn.md",
                  "explorer/ROLE.md", "implementer/ROLE.md", "reviewer/ROLE.md",
-                 "chair/ROLE.md", "discussant/ROLE.md",
                  "planner/plan_task.md", "planner/ROLE.md",
                  "../pipelines/ltm/gate.md", "../pipelines/ltm/SKILL.md"):
         text = read_prompt(*name.split("/"))
@@ -271,15 +270,13 @@ def test_no_agent_prompt_points_at_the_plan_protocol():
 
     # Every worker gets XML-wrapped role + WORKER.md + PROTOCOL.md and stays free of unsubscribed sibling role names;
     # planner gets XML-wrapped role + PROTOCOL.md + board_rules without WORKER.md.
-    all_workers = {EXPLORER, IMPLEMENTER, REVIEWER, CHAIR, DISCUSSANT}
+    all_workers = {EXPLORER, IMPLEMENTER, REVIEWER}
     allowed_mentions = {
         EXPLORER: {EXPLORER},
         IMPLEMENTER: {IMPLEMENTER},
         REVIEWER: {REVIEWER},
-        CHAIR: {CHAIR, DISCUSSANT},
-        DISCUSSANT: {DISCUSSANT},
     }
-    specs = {**{r: role_spec(r) for r in (EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)}, REVIEWER: reviewer_spec()}
+    specs = {**{r: role_spec(r) for r in (EXPLORER, IMPLEMENTER)}, REVIEWER: reviewer_spec()}
     for role, spec in specs.items():
         c = ctx(role, "t1", {"kind": "item", "item": "x", "title": "X"}, item="x")
         sys_prompt = flag(spec.command(c), "--append-system-prompt")
@@ -478,7 +475,7 @@ def test_server_runs_every_role_unless_told_not_to():
     assert _server_specs(cfg={"roles": {"planner": {"effort": "medium"}}})["planner"].effort == "medium"
     assert _server_specs("--no-agents") == {}
     specs = _server_specs("--explorer-max", "3", "--planner-model", "sonnet", "--no-implementer")
-    assert set(specs) == {"planner", "explorer", "reviewer", "chair", "discussant"}
+    assert set(specs) == {"planner", "explorer", "reviewer"}
     assert specs["planner"].model == "sonnet"
     assert specs["explorer"].max_running == 3 and specs["planner"].warm_start is True
     cmd = specs["planner"].command(ctx())
@@ -491,9 +488,9 @@ def test_server_runs_every_role_unless_told_not_to():
 def test_server_default_models_follow_the_flags():
     from blast.dashboard import model_defaults
     specs = _server_specs()
-    assert model_defaults(specs) == {"planner": "opus", "explorer": "sonnet", "implementer": "sonnet", "tester": "haiku", "reviewer": "opus", "chair": "opus", "discussant": "sonnet"}
+    assert model_defaults(specs) == {"planner": "opus", "explorer": "sonnet", "implementer": "sonnet", "tester": "haiku", "reviewer": "opus"}
     specs = _server_specs("--no-implementer", "--reviewer-model", "haiku", "--explorer-model", "opus")
-    assert model_defaults(specs) == {"planner": "opus", "explorer": "opus", "reviewer": "haiku", "chair": "opus", "discussant": "sonnet"}
+    assert model_defaults(specs) == {"planner": "opus", "explorer": "opus", "reviewer": "haiku"}
     assert model_defaults(None) == {}
 
 
@@ -502,7 +499,7 @@ def test_server_runs_the_implementer_by_default():
     assert "implementer" not in _server_specs("--no-implementer")
     assert set(_server_specs("--implementer")) == set(_server_specs())  # accepted no-op
     specs = _server_specs("--implementer-model", "opus")
-    assert set(specs) == {"planner", "explorer", "reviewer", "implementer", "tester", "chair", "discussant"}
+    assert set(specs) == {"planner", "explorer", "reviewer", "implementer", "tester"}
     assert specs["implementer"].model == "opus" and specs["implementer"].writes
     assert specs["planner"].env(ctx())["BLAST_PLAN_ROLES"] == "explorer,implementer,tester,reviewer"
     assert "`implementer`" in flag(specs["planner"].command(ctx()), "--append-system-prompt")
@@ -612,11 +609,11 @@ def test_stop_hook_lets_an_item_that_yielded_stop_while_its_children_run():
 def test_server_specs_take_flag_over_file_over_default():
     specs = _server_specs()
     assert specs["explorer"].model == "sonnet" and specs["explorer"].timeout == 900.0 and specs["explorer"].max_running == 2
-    cfg = {"roles": {"explorer": {"model": "opus", "timeout": 300, "max_running": 4}, "chair": {"model": "sonnet"},
+    cfg = {"roles": {"explorer": {"model": "opus", "timeout": 300, "max_running": 4}, "implementer": {"model": "sonnet"},
                      "planner": {"resume_within": 120}}}
     specs = _server_specs(cfg=cfg)
     assert (specs["explorer"].model, specs["explorer"].timeout, specs["explorer"].max_running) == ("opus", 300.0, 4)
-    assert specs["chair"].model == "sonnet" and specs["planner"].resume_within == 120.0
+    assert specs["implementer"].model == "sonnet" and specs["planner"].resume_within == 120.0
     specs = _server_specs("--explorer-model", "haiku", "--explorer-max", "1", cfg=cfg)
     assert (specs["explorer"].model, specs["explorer"].timeout, specs["explorer"].max_running) == ("haiku", 300.0, 1)
 
@@ -630,7 +627,7 @@ def test_model_defaults_follow_the_file():
 def test_comment_budget_reaches_every_role_spec():
     specs = _server_specs(cfg={"comment_budget_usd": 2.5})
     work = {"kind": "comment", "entry": None, "item": "x"}
-    for name in ("planner", "explorer", "implementer", "chair", "discussant"):
+    for name in ("planner", "explorer", "implementer"):
         cmd = specs[name].command(ctx(role=name, work=work))
         assert flag(cmd, "--max-budget-usd") == "2.5", name
     assert flag(_server_specs()["explorer"].command(ctx(role="explorer", work=work)), "--max-budget-usd") == "1"
@@ -697,7 +694,7 @@ def test_project_env_is_merged_between_os_environ_and_blast_vars(monkeypatch, tm
     c = ctx(EXPLORER, "t3", {"kind": "item", "entry": None, "item": "a"}, item="a")
     c.home = tmp_path
     for spec in (planner_spec(), *(role_spec(r) for r in
-                                   (EXPLORER, IMPLEMENTER, "reviewer", "chair", "discussant"))):
+                                   (EXPLORER, IMPLEMENTER, "reviewer"))):
         env = spec.env(c)
         assert env["FOO"] == "project" and env["FROM_OS"] == "project" and env["ONLY_OS"] == "os"
         assert env["BLAST_TASK"] == "t3"
@@ -707,7 +704,7 @@ def test_project_env_is_merged_between_os_environ_and_blast_vars(monkeypatch, tm
 
 def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
     import re
-    from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, REVIEWER
+    from blast.agents import EXPLORER, IMPLEMENTER, REVIEWER
     from blast.agents.prompting import PROMPTS, comment_prompt, comment_system, director_prompt
     from blast.core.fleet import builtin_coding_fleet
     from blast.pipeline.stages import render_turn
@@ -733,7 +730,7 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
     for name, rdef in builtin_coding_fleet().roles.items():  # role prompts are pure Markdown too
         assert_xml(f"{name}:role", rdef.prompt, max_depth=0, min_depth=0)
 
-    for role, spec in {**{r: role_spec(r) for r in (EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)},
+    for role, spec in {**{r: role_spec(r) for r in (EXPLORER, IMPLEMENTER)},
                        REVIEWER: reviewer_spec()}.items():
         c = ctx(role, "t1", {"kind": "item", "item": "x", "title": "X"}, item="x")
         cmd = spec.command(c)

@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, PLANNER, REVIEWER
+from blast.agents import EXPLORER, IMPLEMENTER, PLANNER, REVIEWER
 from blast.core import BlastEngine
 from blast.core.items import Item, RoleTraits, folded, item_state
 from blast.cli import main
@@ -16,8 +16,8 @@ from blast.core.projects import init_project
 from fakes import FakeEmbedder, bound_engine
 from test_scheduler import FakeRunner, _actions, _spec, _wait
 
-ROLES = {EXPLORER: RoleTraits(), IMPLEMENTER: RoleTraits(writes=True), REVIEWER: RoleTraits(), CHAIR: RoleTraits(),
-         DISCUSSANT: RoleTraits(), PLANNER: RoleTraits(directs="planned"), "human": RoleTraits()}
+ROLES = {EXPLORER: RoleTraits(), IMPLEMENTER: RoleTraits(writes=True), REVIEWER: RoleTraits(),
+         PLANNER: RoleTraits(directs="planned"), "human": RoleTraits()}
 CLI_LOCK = threading.Lock()
 
 
@@ -194,30 +194,3 @@ def test_scenario_3_a_stuck_item_asks_a_person_and_resumes_in_its_session_with_t
     assert (dict(ans["summary"])["title"], list(ans["refs"]), dict(ans["form"])) == ("9443", [], {})
     w = folded(eng.get_blackboard_state("t1"))["work"]
     assert w["attempts"] == 1 and w["yields"] == 1 and not _actions(eng, "t1", "BLOCKED")
-
-
-def test_scenario_4_a_chair_runs_a_round_of_discussants_and_reports_the_decision(home, eng):
-    eng.add_items("t1", [Item("meet", "Pick a storage layer", CHAIR, next="done", template="chair")],
-                  roles=ROLES, author="human")
-    seen = []
-
-    def script(a, s):
-        k = a.item
-        if k == "meet" and a.work.get("yielded") is None:
-            kids = [{"key": f"meet-{n}", "title": f"Argue for {n}", "role": DISCUSSANT, "template": "discussant"}
-                    for n in ("sqlite", "files")]
-            bb(home, "yield", "--items", json.dumps(kids), "--summary", "round 1", item=k)
-        elif k == "meet":
-            seen.append(a.work["yielded"])
-            bb(home, "report", "--summary", "Files win.", "--field", "decision=files", "--field",
-               "rationale=simple", "--field", "dissent=sqlite for scale", item=k)
-        else:
-            bb(home, "report", "--summary", f"{k} argued.", "--field", f"stance={k}", "--field", "changed_mind=no", item=k)
-
-    run(home, eng, script, _specs(CHAIR, DISCUSSANT), lambda: item_state(eng.get_blackboard_state("t1"), "meet") == "done",
-        timeout=10)
-    assert sorted(seen[0]) == ["meet-files", "meet-sqlite"]
-    assert seen[0]["meet-files"]["summary"]["title"] == "meet-files argued."
-    assert seen[0]["meet-files"]["form"] == {"lang": "en", "output_lang": "en", "stance": "meet-files", "changed_mind": "no"}
-    f = folded(eng.get_blackboard_state("t1"))["meet"]
-    assert f["form_values"]["decision"] == "files" and f["attempts"] == 1

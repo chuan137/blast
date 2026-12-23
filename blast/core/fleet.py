@@ -126,8 +126,8 @@ class RoleDef:
     """Resolved definition of one agent role."""
     name: str
     kind: str = "worker"                      # "worker" | "director"
-    can_direct: bool = False                  # True for directors and dual roles like chair
-    plannable: bool = True                    # False for sub-roles (e.g. discussant) omitted from planner's BLAST_PLAN_ROLES
+    can_direct: bool = False                  # True for directors and for worker roles that may also direct
+    plannable: bool = True                    # False for sub-roles omitted from planner's BLAST_PLAN_ROLES
     description: str = ""
     writes: bool = False                      # the profile's workspace is rw
     profile: Optional[str] = None             # a profile file's name; it decides the role's permissions
@@ -746,7 +746,7 @@ def parse_role_markdown(text: str, *, default_name: Optional[str] = None,
         if inherit is not None and "kind" not in meta:
             profile, profile_spec, writes = inherit.profile, inherit.profile_spec, inherit.writes
         else:
-            profile_spec = load_profile("director" if kind == "director" else "read-only")
+            profile_spec = load_profile("planner" if kind == "director" else "read-only")
             writes = False
 
     if "can_direct" in meta:

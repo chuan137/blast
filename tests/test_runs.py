@@ -420,7 +420,7 @@ def test_planner_session_after_an_overnight_rate_limit(tmp_path, engine, project
     assert (result["session_id"] == "previous") is (not fresh)
 
 
-@pytest.mark.parametrize("role", ["planner", "chair"])
+@pytest.mark.parametrize("role", ["planner", "lead"])
 def test_director_session_respects_fresh_boundary_and_late_continuations(role):
     entries = []
 

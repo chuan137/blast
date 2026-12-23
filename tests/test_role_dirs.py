@@ -27,7 +27,7 @@ from blast.core.fleet import (
 PKG = Path(blast.__file__).resolve().parent
 ROOT = PKG.parent
 CODING = PKG / "fleets" / "coding"
-ROLES = ("planner", "explorer", "implementer", "tester", "reviewer", "chair", "discussant")
+ROLES = ("planner", "explorer", "implementer", "tester", "reviewer")
 # Skills every coding role gets from roles/_shared/skills (on top of its own skills/).
 SHARED_SKILLS = ["bro", "unslop"]
 EXPECTED_SKILLS = {
@@ -36,8 +36,6 @@ EXPECTED_SKILLS = {
     "implementer": ["prove-it-works"],
     "tester": [],
     "reviewer": ["find-counterexamples", "write-findings"],
-    "chair": [],
-    "discussant": [],
 }
 
 
@@ -87,7 +85,7 @@ def _dirfleet(home: Path) -> Path:
         schema: role.blast/v1
         name: lead
         kind: director
-        profile: director
+        profile: planner
         prompt:
           path: prompt.md
         """)
@@ -205,7 +203,7 @@ def test_flat_legacy_layout_still_loads_next_to_directories(tmp_path):
         ---
         name: legacy
         kind: director
-        profile: director
+        profile: planner
         ---
         legacy prompt
         """)

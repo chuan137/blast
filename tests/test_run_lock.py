@@ -128,7 +128,7 @@ def test_item_base_tree_is_the_first_turns_over_later_ones():
 def test_no_writer_role_yields_to_another_writer(engine):
     """Narrowed rule: a role with writes=True may not name another writes=True role in its
     yields_to.  Writers share a git worktree; yielding to another writer leaves a dirty tree.
-    Non-writers (explorer, reviewer, chair, discussant) may yield each other freely.
+    Non-writers (explorer, reviewer) may yield each other freely.
 
     Part 1 — config invariant: load the actual coding fleet and assert no writer's yields_to
     lists another writer.  This passes on the reverted (original) config and fails if someone
@@ -167,13 +167,12 @@ def test_no_writer_role_yields_to_another_writer(engine):
 def test_fleet_yields_to_defaults_and_overrides(tmp_path):
     fleet = builtin_coding_fleet()
     traits = fleet.role_traits()
-    assert traits["chair"].yields_to == ("discussant", "human")
     assert traits["implementer"].yields_to == ("explorer", "planner", "human")
     assert traits["explorer"].yields_to == ("explorer", "human")
     assert traits["planner"].yields_to == ("planner", "human")
     bound = bound_engine(str(tmp_path))
-    assert Scheduler(tmp_path).roles(TEST_PROJECT)["chair"].yields_to == ("discussant", "human")
-    assert bound.fleet().role_traits()["chair"].yields_to == ("discussant", "human")
+    assert Scheduler(tmp_path).roles(TEST_PROJECT)["explorer"].yields_to == ("explorer", "human")
+    assert bound.fleet().role_traits()["explorer"].yields_to == ("explorer", "human")
 
 
 def test_yield_is_limited_to_yields_to(engine):
@@ -191,7 +190,7 @@ def test_a_snapshot_without_yields_to_still_loads_and_limits_nothing():
     fleet = builtin_coding_fleet()
     snapshot = make_fleet_snapshot(fleet)
     restored, _ = fleet_from_snapshot(snapshot)
-    assert restored.roles["chair"].yields_to == ("discussant", "human")
+    assert restored.roles["explorer"].yields_to == ("explorer", "human")
     for role in snapshot["fleet"]["roles"].values():
         del role["yields_to"]
     snapshot["digest"] = make_fleet_snapshot_data_digest(snapshot["fleet"])

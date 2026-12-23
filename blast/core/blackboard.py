@@ -417,7 +417,7 @@ class BlackboardMixin:
             "outcome": None,
             "max_cost_usd": None,  # the settings file's (apply_settings)
             "max_attempts": None,  # the file's: runs per item, over each item's own
-            "director": None,  # set by the settings file: "planner" | "chair" directs the task
+            "director": None,  # set by the settings file: "planner" directs the task
             "models": {},  # the file's: role -> model, under an item's own
             "merge": None,  # set by TASK_UPDATED: {"commit", "from", "base", "branch"} once the branch is merged
             "latest_checkpoint": None,

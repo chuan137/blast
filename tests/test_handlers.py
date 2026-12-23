@@ -246,12 +246,14 @@ def test_the_director_role_is_a_parameter():
 
 
 def test_a_task_with_a_director_setting_wakes_it():
-    assert fire(Board(director="chair", auto=True).item("a").report("a")).role == "chair"
+    board = Board(director="lead", auto=True).item("a").report("a")
+    assert fire(board, director_roles=("planner", "lead")).role == "lead"
     assert fire(Board(director="planner", auto=True).item("a").report("a")).role == "planner"
 
 
-def test_a_chair_item_without_a_planner_makes_the_chair_the_director():
-    assert fire(auto().item("c", role="chair").report("c")).role == "chair"
+def test_an_item_of_another_director_role_without_a_planner_item_keeps_it_the_director():
+    board = auto().item("c", role="lead").report("c")
+    assert fire(board, director_roles=("planner", "lead")).role == "lead"
 
 
 def test_a_new_auto_task_wakes_its_planner_on_the_board(tmp_path):
@@ -740,7 +742,7 @@ def test_director_turn_container_stays_done_after_children_done():
     # planner@2 must stay DONE (has its own REPORT - Deliverable preserved)
     assert stored_state(items["planner@2"]) == "done", \
         f"planner@2 must stay DONE but got stored_state={stored_state(items['planner@2'])!r}"
-    brd = mk_board(task, (), director_roles=("planner", "chair"))
+    brd = mk_board(task, (), director_roles=("planner",))
     # _close_containers must NOT find planner@2 (it's a director item, excluded from ready_containers)
     assert not any(it.key == "planner@2" for it in brd.ready_containers()), \
         "planner@2 must not appear in ready_containers (no harness close for director turns)"

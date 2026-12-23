@@ -1,7 +1,7 @@
 import os
-from dataclasses import replace
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -1023,11 +1023,19 @@ def test_message_planner_marks_an_explicit_decision_and_omits_the_key_otherwise(
     assert plain == {"kind": "message", "fresh": False}
 
 
-def test_message_planner_follows_the_director_setting_and_refuses_a_paused_task(engine):
+def _add_second_director(engine, monkeypatch):
+    fleet = engine.fleet()
+    lead = replace(fleet.roles["planner"], name="lead")
+    both = replace(fleet, roles={**fleet.roles, "lead": lead})
+    monkeypatch.setattr(engine, "fleet", lambda: both)
+
+
+def test_message_planner_follows_the_director_setting_and_refuses_a_paused_task(engine, monkeypatch):
+    _add_second_director(engine, monkeypatch)
     tid = _items_task(engine)
-    engine.set_task_settings(tid, {"director": "chair"})
-    engine.message_planner(tid, "Chair this.")
-    assert items_of(engine.get_blackboard_state(tid)["entries"])["chair@1"].role == "chair"
+    engine.set_task_settings(tid, {"director": "lead"})
+    engine.message_planner(tid, "Lead this.")
+    assert items_of(engine.get_blackboard_state(tid)["entries"])["lead@1"].role == "lead"
     engine.set_task_settings(tid, {"run": "paused"})
     with pytest.raises(ItemRejected, match="paused"):
         engine.message_planner(tid, "Hello?")
@@ -1406,18 +1414,19 @@ def test_message_racing_a_close_is_either_rejected_or_left_ready(engine):
             assert item_state(engine.get_blackboard_state(tid), "planner@2") == "ready"
 
 
-def test_a_stale_claim_cannot_launch_a_second_director(engine):
+def test_a_stale_claim_cannot_launch_a_second_director(engine, monkeypatch):
+    _add_second_director(engine, monkeypatch)
     tid = _items_task(engine)
     engine.message_planner(tid, "Plan")
-    engine.message_planner(tid, "Review", role="chair")
+    engine.message_planner(tid, "Review", role="lead")
     first = engine.claim_run(tid, "planner", lambda *_: {"session_id": "p"}, timeout=60,
                              item="planner@1", validate=lambda _: True)
     assert first
     _report(engine, tid, "planner@1")
-    assert engine.claim_run(tid, "chair", lambda *_: pytest.fail("launched concurrently"), timeout=60,
-                            item="chair@1", validate=lambda _: True) is None
+    assert engine.claim_run(tid, "lead", lambda *_: pytest.fail("launched concurrently"), timeout=60,
+                            item="lead@1", validate=lambda _: True) is None
     engine.finish_run(tid, first["id"], "ok")
-    assert item_state(engine.get_blackboard_state(tid), "chair@1") == "ready"
+    assert item_state(engine.get_blackboard_state(tid), "lead@1") == "ready"
 
 
 def test_pausing_a_task_does_not_hide_accepted_instructions_from_a_closing_run(engine):

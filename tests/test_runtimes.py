@@ -13,7 +13,7 @@ from typing import Dict, List, Optional
 
 import pytest
 
-from blast.agents import CHAIR, DISCUSSANT, EXPLORER, IMPLEMENTER, PLANNER, REVIEWER, REVIEWER_AUTHOR
+from blast.agents import EXPLORER, IMPLEMENTER, PLANNER, REVIEWER, REVIEWER_AUTHOR
 from blast.agents import roles, runner
 from blast.agents.runner import RunContext, _wait
 from blast.agents.runtimes import CLAUDE, CLAUDE_MODELS, ISOLATION, ClaudeRuntime, runtime_for
@@ -108,7 +108,7 @@ def _ctx(role: str, work: dict, *, resume: bool, model: Optional[str] = None) ->
                       skill_dirs=builtin_coding_fleet().roles[role].skill_dirs)
 
 
-SPECS = {**{r: partial(role_spec, r) for r in (PLANNER, EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT)},
+SPECS = {**{r: partial(role_spec, r) for r in (PLANNER, EXPLORER, IMPLEMENTER)},
          REVIEWER: reviewer_spec}
 
 
@@ -143,7 +143,7 @@ def test_spec_default_models_are_unchanged(monkeypatch):
 
 def test_hook_settings_and_isolation_are_unchanged():
     assert ISOLATION == LEGACY_ISOLATION
-    for role in (PLANNER, EXPLORER, IMPLEMENTER, CHAIR, DISCUSSANT, REVIEWER):
+    for role in (PLANNER, EXPLORER, IMPLEMENTER, REVIEWER):
         assert roles.hook_settings(role) == _legacy_hook_settings(role)
     assert ClaudeRuntime.hook_args({"a": 1}) == ["--settings", json.dumps({"a": 1})]
 

@@ -1,6 +1,6 @@
 """Backend role metadata comes from the task's fleet, not from role names written into the code.
 
-A custom fleet whose director is ``lead`` (no ``planner``, ``chair`` or ``reviewer``) must run the
+A custom fleet whose director is ``lead`` (no ``planner`` or ``reviewer``) must run the
 whole task path: create the task, dispatch steps, wake its director, and close. The built-in
 ``coding`` fleet must keep its step roles, director behaviour unchanged.
 """
@@ -35,7 +35,7 @@ def _make_lead_fleet(home: Path):
     _write(fdir / "fleet.yaml", """
         schema: fleet.blast/v1
         name: lead-fleet
-        description: Director-led fleet with no planner, chair or reviewer.
+        description: Director-led fleet with no planner or reviewer.
         director: lead
         roles:
           include: [lead, scout, builder]
@@ -44,7 +44,7 @@ def _make_lead_fleet(home: Path):
         schema: role.blast/v1
         name: lead
         kind: director
-        profile: director
+        profile: planner
         description: Leads the task; reads the reports and decides the next steps.
         prompt:
           path: prompt.md
@@ -92,18 +92,17 @@ def _ctx(tmp_path, role, item, work=None):
 
 def test_builtin_coding_step_roles_equal_the_legacy_default_step_roles():
     fleet = builtin_coding_fleet()
-    assert set(fleet.worker_roles()) == {"explorer", "implementer", "tester", "reviewer", "chair", "discussant"}
+    assert set(fleet.worker_roles()) == {"explorer", "implementer", "tester", "reviewer"}
 
 
-def test_builtin_coding_director_roles_keep_planner_and_chair():
-    assert builtin_coding_fleet().director_roles() == ("planner", "chair")
+def test_builtin_coding_director_roles_are_the_planner_only():
+    assert builtin_coding_fleet().director_roles() == ("planner",)
 
 
-def test_historical_planner_and_chair_items_are_still_directors_in_coding_fleet():
+def test_historical_planner_items_are_still_directors_in_coding_fleet():
     fleet = builtin_coding_fleet()
     dirs = fleet.director_roles()
     assert core_items.is_director_item({"key": "planner", "role": "planner"}, dirs)
-    assert core_items.is_director_item({"key": "chair", "role": "chair"}, dirs)
     assert not core_items.is_director_item({"key": "impl", "role": "implementer"}, dirs)
 
 
@@ -133,7 +132,7 @@ def test_custom_fleet_director_item_is_identified_by_its_fleets_director_roles(l
 
 def test_custom_fleet_role_traits_have_no_builtin_planner_entry(lead):
     traits = fleet_role_traits(lead)
-    assert PLANNER not in traits and "chair" not in traits
+    assert PLANNER not in traits
     assert traits["lead"].directs == "planned"
     assert set(traits) >= {"lead", "scout", "builder"}
 
@@ -170,7 +169,7 @@ def test_planner_system_identity_names_the_run_role_not_planner(tmp_path):
 
 # -- end to end: a custom fleet creates a task, dispatches steps, wakes its director, closes ------
 
-def test_custom_fleet_task_runs_end_to_end_without_planner_or_chair(tmp_path, lead):
+def test_custom_fleet_task_runs_end_to_end_without_planner(tmp_path, lead):
     repo = tmp_path / "repo"
     repo.mkdir()
     init_project(tmp_path, "lead-app", roots=[str(repo)], fleet="lead-fleet")
@@ -182,7 +181,7 @@ def test_custom_fleet_task_runs_end_to_end_without_planner_or_chair(tmp_path, le
                             Item("build", "Build the change", "builder", after=("scan",))], roles=roles)
     entries = engine.get_blackboard_state()["tasks"]["t1"]["entries"]
     assert any(e.get("action") == "ITEM" and e.get("key") == "lead@1" and e.get("role") == "lead" for e in entries)
-    assert not any(e.get("role") in ("planner", "chair", "reviewer") for e in entries if e.get("action") == "ITEM")
+    assert not any(e.get("role") in ("planner", "reviewer") for e in entries if e.get("action") == "ITEM")
 
     engine.report_item("t1", "lead@1", "Planned the scan and the build.", roles=roles)
     engine.report_item("t1", "scan", "Found the entry point.", roles=roles)

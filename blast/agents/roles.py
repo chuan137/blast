@@ -72,9 +72,6 @@ ROLE_NOTES = {
                    "on the isolated task branch. One writing item runs at a time on a task.",
     "tester": "turns the acceptance criteria of the item it serves into failing tests before the implementer starts; "
               "writes test files only, never the implementation.",
-    "chair": "chairs a meeting: yields rounds of discussant items, reads their forms and reports the decision; "
-             "never changes files.",
-    "discussant": "takes part in one round of a meeting and fills its stance form; never changes files.",
     "reviewer": "verifies earlier items' recorded diffs and claims against their acceptance criteria; never changes "
                 "files. Put it `after` the items to review.",
 }

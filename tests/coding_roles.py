@@ -2,7 +2,7 @@
 from blast.core import items as _items
 from blast.harness import handlers as _h
 
-CODING = {"role": "planner", "director_roles": ("planner", "chair")}
+CODING = {"role": "planner", "director_roles": ("planner",)}
 
 
 def reconcile_idle(task, why=None, **kw):

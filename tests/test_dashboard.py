@@ -1195,9 +1195,9 @@ def test_an_explicit_next_is_not_guessed(board):
 
 def test_auto_start_hands_a_running_manual_task_to_a_director(server, home):
     # a manual task whose items run (run=running, no director): Auto Start turns the director on
-    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start", "director": "chair"})[0] == 200
+    assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start", "director": "planner"})[0] == 200
     t = task(server)
-    assert (t["run"], t["director"]) == ("running", "chair")
+    assert (t["run"], t["director"]) == ("running", "planner")
     assert call(server, "POST", "/api/tasks/config", {"task": "t1", "state": "start"})[0] == 400  # already running
     assert call(server, "POST", "/api/tasks/config", {"task": "t1", "director": "boss"})[0] == 400
 

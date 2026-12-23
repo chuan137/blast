@@ -289,7 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "it is written as one (t14, 14 or #14) and a title or --input-prompt follows; "
                                    "without a TASK: $BLAST_TASK, else the only open task.")
     person_opts(sp, "[TASK] TITLE (title words may be unquoted)", nargs="*")
-    sp.add_argument("--role", required=True, help="explorer, implementer, tester, reviewer, chair, discussant, human, ...")
+    sp.add_argument("--role", required=True, help="explorer, implementer, tester, reviewer, human, ...")
     sp.add_argument("--key", help="item key (default: from the title, made unique on the task)")
     sp.add_argument("--input-prompt", metavar="TEXT|@FILE|-",
                     help="complete Markdown instruction. Its first nonempty line supplies the headline")
@@ -409,7 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="running: the scheduler runs it (a draft with no items wakes its director once); "
                          "paused: nothing new starts, running items finish; draft: not started")
     sp.add_argument("--director",
-                    help="the role that directs the task when it idles (e.g. planner, chair, custom director, or none)")
+                    help="the role that directs the task when it idles (e.g. planner, custom director, or none)")
     sp.add_argument("--max-cost", type=float, metavar="USD", help="cap on what its runs may spend")
     sp.add_argument("--max-attempts", metavar="N", help="runs per item, over each item's own limit ('each': back to theirs)")
     sp.add_argument("--add-goal", metavar="TEXT", help="append a paragraph to the task goal")

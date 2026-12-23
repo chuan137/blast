@@ -85,12 +85,12 @@ blast/skills/verify-blast/bin/run-cli bb show t1 --item audit --full
 ---
 
 ## 5. Gotchas & Known Quirks
-- `blast bb add` refuses director roles (`planner`); use `explorer`, `implementer`, `reviewer`, `chair`, `discussant`, or `human`.
+- `blast bb add` refuses director roles (`planner`); use `explorer`, `implementer`, `reviewer`, or `human`.
 - `blast bb add` binds the role's default form template (`blast/core/forms.py`) automatically; `bb report` exits `3` if required fields are missing:
   - `explorer@1`: requires `findings` (`text`); optional `recommendation` (`proceed|rework|stop`).
   - `reviewer@1`: requires `verdict` (`pass|fail`); optional `findings`.
   - `implementer@1`: optional `files` (creator) and `pr` (worker).
-  - `chair@1`: requires `decision`; `discussant@1`: requires `stance`; `human@1`: requires `summary`.
+  - `human@1`: requires `summary`.
 - `--next <key>` validates that `<key>` already exists on the task; either add staged downstream items before linking `--next` on `bb add`, or specify `--next <key>` on `bb report`.
 - Clicking `#task-title-text` while in `#<task>/<item>` calls `closeItem()` and scrolls back to `[data-eid="item:<key>"]` on the Main Story.
 - Staged items (`--staged`) stay visually marked as planned (`.is-planned` in `right-timeline.js`) until an upstream item's `--next` activates them.

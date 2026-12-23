@@ -49,7 +49,7 @@ def test_field_round_trips_through_a_dict_with_only_non_defaults():
 
 
 def test_builtin_templates_hold_role_fields_only():
-    assert set(BUILTIN_TEMPLATES) == {"planner", "explorer", "implementer", "tester", "reviewer", "chair", "discussant", "human"}
+    assert set(BUILTIN_TEMPLATES) == {"planner", "explorer", "implementer", "tester", "reviewer", "human"}
     for t in BUILTIN_TEMPLATES.values():
         assert t.version == (3 if t.name == "implementer" else 1)
         assert not set(RESERVED_FIELDS) & {f.name for f in t.fields}
@@ -535,7 +535,6 @@ def test_builtin_view_attributes():
     assert t["reviewer"].field("test_stats") is None
     assert t["implementer"].field("test_stats").summary_of == "tests"
     assert t["explorer"].field("findings").display == "body"
-    assert t["discussant"].field("changed_mind").tones == {"yes": "warn", "no": ""}
 
 
 def test_field_schema_versions_and_bound_values():

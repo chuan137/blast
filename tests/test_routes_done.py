@@ -102,8 +102,8 @@ def test_custom_director_name_on_idle_parks_instead_of_waking_stuck():
 def test_unanswered_dead_end_is_not_routes_done_nor_drained_waiting():
     b = _dead_end("planner")
     task = b.task
-    assert handlers.dead_ends(task, director_roles=("planner", "chair")) == ["review"]
-    assert handlers.routes_done(task, director_roles=("planner", "chair")) is False
+    assert handlers.dead_ends(task, director_roles=("planner",)) == ["review"]
+    assert handlers.routes_done(task, director_roles=("planner",)) is False
     assert drained_waiting(task) is False
 
 

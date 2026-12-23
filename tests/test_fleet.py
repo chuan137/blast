@@ -145,7 +145,7 @@ def _make_yaml_fleet(home: Path) -> Path:
         schema: role.blast/v1
         name: base
         kind: director
-        profile: director
+        profile: planner
         prompt:
           path: prompts/base.md
         """,
@@ -268,7 +268,7 @@ def test_versioned_yaml_rejects_invalid_schema_references_and_ambiguous_roles(tm
     fdir = _make_yaml_fleet(tmp_path)
     role_file = fdir / "roles" / "base.yaml"
     role_file.write_text(role_file.read_text(encoding="utf-8").replace(
-        "profile: director", "profile: director\nunknown_option: true"), encoding="utf-8")
+        "profile: planner", "profile: planner\nunknown_option: true"), encoding="utf-8")
     with pytest.raises(FleetError, match="unknown_option"):
         load_fleet("yaml", tmp_path)
 
@@ -292,11 +292,11 @@ def test_builtin_coding_fleet_matches_legacy_defaults():
     fleet = builtin_coding_fleet()
     assert fleet.name == "coding"
     assert fleet.director == "planner"
-    assert list(fleet.roles) == ["planner", "explorer", "implementer", "tester", "reviewer", "chair", "discussant"]
-    assert set(fleet.worker_roles()) == {"explorer", "implementer", "tester", "reviewer", "chair", "discussant"}
+    assert list(fleet.roles) == ["planner", "explorer", "implementer", "tester", "reviewer"]
+    assert set(fleet.worker_roles()) == {"explorer", "implementer", "tester", "reviewer"}
     assert fleet.worker_roles()["implementer"].writes and not fleet.worker_roles()["explorer"].writes
     assert set(fleet.templates()) == set(BUILTIN_TEMPLATES)
-    assert fleet.director_roles() == ("planner", "chair")
+    assert fleet.director_roles() == ("planner",)
     assert fleet.halt_rules() == {"criteria": ("unclear",), "verdict": ("fail", "redesign")}
     for name, rdef in fleet.roles.items():
         assert rdef.prompt.strip(), f"built-in role {name} must carry a non-empty prompt body"
@@ -381,7 +381,6 @@ def test_fleet_inheritance_role_extends_and_extra_instructions(tmp_path):
 
     f = load_fleet("my-saas", tmp_path)
     assert list(f.roles) == ["planner", "explorer", "implementer", "reviewer", "security-auditor", "compliance"]
-    assert "chair" not in f.roles and "discussant" not in f.roles
 
     # security-auditor inherited reviewer's capabilities/models/timeout via `extends: reviewer`
     sec = f.roles["security-auditor"]
@@ -523,9 +522,9 @@ def test_project_fleet_binding_and_dynamic_config(tmp_path):
     assert p.models["security-auditor"] == "opus"
     assert p.efforts["security-auditor"] == "high"
 
-    # Excluded role (chair) is rejected on this fleet
+    # Excluded role (tester) is rejected on this fleet
     with pytest.raises(ValueError, match="unknown role"):
-        update_project_settings(tmp_path, "saas", models={"chair": "opus"})
+        update_project_settings(tmp_path, "saas", models={"tester": "haiku"})
 
     # Global config recognizes custom fleet roles
     assert "security-auditor" in all_known_roles(tmp_path)
@@ -566,7 +565,6 @@ def test_spec_from_role_and_dynamic_plan_rules(tmp_path):
     assert "`security-auditor`" in p_sys
     assert "verdict(pass/fail)*" in p_sys
     assert "auth or payment changes" in p_sys
-    assert "`chair`" not in p_sys
 
     # Worker system prompt wraps custom role instructions + WORKER.md + PROTOCOL.md
     s_ctx = RunContext(
@@ -883,10 +881,10 @@ BUILTIN_PROFILE_VALUES = {
     "reviewer": {"workspace": "ro", "shell": False},
     "implementer": {"workspace": "rw", "shell": True},
     "tester": {"workspace": "rw", "shell": True},
-    "director": {"workspace": "ro", "shell": False},
+    "planner": {"workspace": "ro", "shell": False},
 }
 BUILTIN_ROLE_PROFILE = {"explorer": "explorer", "reviewer": "reviewer", "implementer": "implementer",
-                        "tester": "tester", "planner": "director"}
+                        "tester": "tester", "planner": "planner"}
 
 
 @pytest.mark.unit

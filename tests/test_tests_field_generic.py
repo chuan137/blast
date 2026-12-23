@@ -60,7 +60,7 @@ def _checks_fleet(home: Path, fill_from: str) -> None:
     fdir = home / "fleets" / "gen"
     _write(fdir / "fleet.yaml", "schema: fleet.blast/v1\nname: gen\ndirector: lead\nroles:\n  include: [lead, checker]\n")
     _write(fdir / "roles" / "lead.yaml", "schema: role.blast/v1\nname: lead\nkind: director\n"
-                                         "profile: director\nprompt:\n  path: prompts/lead.md\n")
+                                         "profile: planner\nprompt:\n  path: prompts/lead.md\n")
     _write(fdir / "roles" / "checker.yaml", "schema: role.blast/v1\nname: checker\nkind: worker\n"
                                             "profile: workspace-write\n"
                                             "models: [sonnet]\ndefault_model: sonnet\n"

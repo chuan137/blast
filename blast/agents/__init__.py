@@ -11,8 +11,6 @@ there without making the runtime depend on harness policy.
 """
 from .runner import LiveRuns, RoleSpec, RunContext, log_run
 
-CHAIR = "chair"
-DISCUSSANT = "discussant"
 EXPLORER = "explorer"
 IMPLEMENTER = "implementer"
 PLANNER = "planner"
@@ -21,8 +19,6 @@ REVIEWER_AUTHOR = "claude-reviewer"
 TESTER = "tester"
 
 __all__ = [
-    "CHAIR",
-    "DISCUSSANT",
     "EXPLORER",
     "IMPLEMENTER",
     "PLANNER",

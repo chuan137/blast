@@ -1,7 +1,7 @@
 """The dashboard reads the director and labels from the server's fleet metadata, not from role names.
 
 A custom fleet whose director is ``lead`` must group, identify and label its work as the coding fleet's
-``planner`` is grouped today. A snapshot with no fleet metadata keeps the planner + chair fallback, which
+``planner`` is grouped today. A snapshot with no fleet metadata keeps the planner fallback, which
 lives only in app/lib/legacy-fields.js. Needs Node.js; without it the Node cases skip."""
 import json
 import os

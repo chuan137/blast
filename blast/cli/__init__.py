@@ -25,7 +25,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast bb retry    [TASK] KEY [--note TEXT]             run a blocked item again
     blast bb check    TASK/KEY FIELD[=VALUE]..             tick a checklist; the last required field reports it
     blast bb todo     TASK TEXT [--cmd CMD]                add a to-do to the task's own checklist
-    blast set         [TASK] [--run running|paused|draft] [--director planner|chair|none] [--max-cost USD] [--max-attempts N]
+    blast set         [TASK] [--run running|paused|draft] [--director planner|none] [--max-cost USD] [--max-attempts N]
                       [--tag T] [--untag T] [--reason ...]   how a task runs (no option: show it)
     blast bb checkpoint [TASK] --summary TITLE [--point ...]
     blast bb merged   [TASK] [--commit SHA]              record the merge of the task's branch (after a hand merge)

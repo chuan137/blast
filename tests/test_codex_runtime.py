@@ -64,7 +64,7 @@ def test_author_is_codex_reviewer():
     assert ClaudeRuntime.author(REVIEWER_AUTHOR) == REVIEWER_AUTHOR
 
 
-READ_ONLY_ROLES = ("planner", "explorer", "reviewer", "chair", "discussant")
+READ_ONLY_ROLES = ("planner", "explorer", "reviewer")
 
 
 def _task(entries=(), cap=None):
@@ -82,7 +82,7 @@ def test_codex_is_accepted_on_every_read_only_role_and_in_settings():
         assert ("codex" in r.models) == (not r.writes), role
 
 
-@pytest.mark.parametrize("role", ["explorer", "reviewer", "chair", "discussant"])
+@pytest.mark.parametrize("role", ["explorer", "reviewer"])
 @pytest.mark.parametrize("name", ["codex", "codex:gpt-5"])
 def test_items_inherit_the_role_model(role, name):
     it = Item(key="a", title="A", role=role, model=name)
@@ -129,11 +129,10 @@ def test_claude_model_lists_are_unchanged():
     claude = {r: tuple(m for m in ms if m.partition(":")[0] not in ("codex", "codex-srt", "copilot"))
               for r, ms in model_roles().items()}
     assert claude == {"explorer": ("haiku", "sonnet", "opus"), "implementer": ("sonnet", "opus"),
-                      "reviewer": ("haiku", "sonnet", "opus"), "chair": ("sonnet", "opus"),
-                      "discussant": ("haiku", "sonnet", "opus"), "planner": ("haiku", "sonnet", "opus"),
+                      "reviewer": ("haiku", "sonnet", "opus"), "planner": ("haiku", "sonnet", "opus"),
                       "tester": ("haiku", "sonnet")}
     with pytest.raises(ItemRejected):
-        validate_add(_task(), [Item(key="a", title="A", role="chair", model="haiku")], roles=default_role_traits())
+        validate_add(_task(), [Item(key="a", title="A", role="implementer", model="haiku")], roles=default_role_traits())
 
 
 def test_a_codex_run_without_cost_counts_as_zero_toward_the_cap():
@@ -151,7 +150,6 @@ def _comment_work():
 
 
 @pytest.mark.parametrize("spec,role", [(partial(role_spec, "planner"), "planner"), (partial(role_spec, EXPLORER), EXPLORER),
-                                       (partial(role_spec, "chair"), "chair"), (partial(role_spec, "discussant"), "discussant"),
                                        (reviewer_spec, REVIEWER)])
 @pytest.mark.parametrize("resume", [True, False])
 def test_comment_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role, resume):
@@ -164,8 +162,7 @@ def test_comment_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role, res
     assert "features.shell_tool=false" in cmd and "agents.enabled=false" in cmd
 
 
-@pytest.mark.parametrize("spec,role", [(partial(role_spec, "chair"), "chair"), (partial(role_spec, "discussant"), "discussant"),
-                                       (partial(role_spec, EXPLORER), EXPLORER)])
+@pytest.mark.parametrize("spec,role", [(partial(role_spec, EXPLORER), EXPLORER)])
 def test_item_turns_of_read_only_roles_run_on_codex(tmp_path, spec, role):
     work = {"kind": "item", "item": "e", "title": "E", "role": role, "payload": {}, "items": [], "task": {},
             "after": [], "final": False, "retry_note": None, "reply": None, "entry": None}

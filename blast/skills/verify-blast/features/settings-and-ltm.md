@@ -8,7 +8,7 @@
 ## 1. What it is
 - Manages two configuration layers and shared Long-Term Memory:
   1. **Server-wide Settings (`$BLAST_HOME/settings.json`)**: Default agent models, timeouts, concurrency caps (`GET/POST /api/settings`, `settings-page.js`).
-  2. **Per-task Settings (`tasks/<task>/settings.json`)**: Run state (`idle` / `running` / `paused`), director (`planner` / `chair` / `none`), cost cap, max attempts, per-role models (`blast set`, `POST /api/tasks/config`, `task-settings.js`).
+  2. **Per-task Settings (`tasks/<task>/settings.json`)**: Run state (`idle` / `running` / `paused`), director (`planner` / `none`), cost cap, max attempts, per-role models (`blast set`, `POST /api/tasks/config`, `task-settings.js`).
   3. **Long-Term Memory (`events.jsonl` + `events.vecs.f32`)**: Distilling learnings on task resolution (`--learning`) and retrieving them via hybrid semantic search (`blast mem query`).
 
 ---

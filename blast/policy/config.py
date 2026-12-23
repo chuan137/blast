@@ -107,8 +107,9 @@ def profile_capabilities(profile: Profile) -> str:
 
 def legacy_profile(capabilities: str, writes: bool) -> Profile:
     """The profile that the old ``capabilities`` + ``writes`` pair stands for."""
-    base = load_profile(capabilities)
     director = capabilities == "director"
+    # the ``director`` label has no file of its own: the planner's profile is the director's
+    base = load_profile("planner" if director else capabilities)
     ops = tuple(op for op in base.board_ops if op != "test run")
     if writes and not director and capabilities == "workspace-write":
         ops += ("test run",)

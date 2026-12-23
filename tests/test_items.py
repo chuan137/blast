@@ -594,7 +594,7 @@ def test_error_title_of_a_long_line_keeps_status_and_cause_with_balanced_bracket
 def test_runnable_and_directed_split_run_from_director():
     from blast.core.items import is_directed_task, is_runnable_task
     assert is_runnable_task({"run": "running"}) and is_directed_task({"run": "running"})
-    assert is_directed_task({"run": "running", "director": "chair"})
+    assert is_directed_task({"run": "running", "director": "lead"})
     assert is_runnable_task({"run": "running", "director": "none"}) and not is_directed_task({"run": "running", "director": "none"})
     assert not is_directed_task({"run": "running", "flow": "f"})
     for run in ("draft", "paused", "closed"):
@@ -604,8 +604,8 @@ def test_runnable_and_directed_split_run_from_director():
 def test_consecutive_auto_wakes_count_since_a_persons_message():
     from blast.core.items import consecutive_auto_wakes
     w = lambda key="planner": {"action": "WAKE", "item": key}  # noqa: E731
-    entries = [w(), {"action": "REPORT", "item": "planner"}, w(), w("chair")]
-    assert consecutive_auto_wakes(entries, "planner") == 2 and consecutive_auto_wakes(entries, "chair") == 1
+    entries = [w(), {"action": "REPORT", "item": "planner"}, w(), w("lead")]
+    assert consecutive_auto_wakes(entries, "planner") == 2 and consecutive_auto_wakes(entries, "lead") == 1
     entries.append({"action": "HUMAN_REPLY", "item": "a"})           # unrelated replies do not reset it
     assert consecutive_auto_wakes(entries, "planner") == 2
     entries.append({"action": "HUMAN_REPLY", "item": "planner"})
