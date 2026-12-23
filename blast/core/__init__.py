@@ -56,7 +56,7 @@ from .errors import (
     TaskClosedError,
     TaskExistsError,
 )
-from .memory import (
+from ..memory import (
     CATEGORIES,
     DEFAULT_DEDUP_COS_THRESHOLD,
     DEFAULT_DEDUP_JACCARD_THRESHOLD,

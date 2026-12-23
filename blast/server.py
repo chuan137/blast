@@ -547,12 +547,12 @@ class _Handler(BaseHTTPRequestHandler):
     # -- long-term memory (docs/design/ltm-freshness.md) ----------------------
 
     def _memory_records(self, p: Project, eng: Any) -> Dict[str, Dict[str, Any]]:
-        from .core.freshness import records_for_project
+        from .memory.freshness import records_for_project
         return {r["id"]: r for r in records_for_project(eng.active_memory_records(), p)}
 
     def _memories(self) -> None:
         from .core import BlastEngine
-        from .core.freshness import find_stale_memories
+        from .memory.freshness import find_stale_memories
         p = self.server.project(self._query("project"))
         eng = BlastEngine(str(self.server.home), project=p.id)
         records = self._memory_records(p, eng)
@@ -600,7 +600,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _memories_replace(self) -> None:
         from .core import BlastEngine
-        from .core.freshness import existing_root, memory_source
+        from .memory.freshness import existing_root, memory_source
         p, body = self._memory_body()
         mid, summary = body.get("id"), body.get("summary")
         if not isinstance(mid, str) or not isinstance(summary, str) or not summary.strip():

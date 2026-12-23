@@ -32,7 +32,7 @@ from .common import (
     new_task_id,
     write_locked,
 )
-from .memory import MemoryMixin
+from ..memory import MemoryMixin
 
 log = logging.getLogger(__name__)
 

@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from ..bus import Bus, Cursor, Event
-from ..core.memory import Memory
+from ..memory import Memory
 from ..core.projects import default_home, list_projects
 from ..extract.scan import AGENT, COLLECTOR, LEAD, load_counts, scan_once
 from ..extract.textstream import has_credential
