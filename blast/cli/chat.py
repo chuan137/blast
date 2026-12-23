@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-from ..core import chat
+from ..collab import chat
 from .common import CliError, _resolve_task
 
 

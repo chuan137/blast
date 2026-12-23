@@ -110,7 +110,8 @@ from .agents import bookmarks, buddy, buddy_pipeline, proxycost
 from .agents.isolation import prune_transcripts
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
-from .core import config, liveness, rooms
+from .collab import rooms
+from .core import config, liveness
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 from .core.projects import PROJECT_FILE, Project, ProjectError, UnknownProjectError, list_projects, load_project, update_project_settings
 from .core.settings import DIRECTORS
@@ -425,7 +426,7 @@ class _Handler(BaseHTTPRequestHandler):
         return vals[0] if vals else None
 
     def _rooms(self) -> None:
-        from .core import room_files
+        from .collab import room_files
 
         body = self._body() if self.command == "POST" else {}
         if not isinstance(body, dict):
@@ -468,7 +469,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, result)
 
     def _room_file(self) -> None:
-        from .core import room_files
+        from .collab import room_files
 
         project = self.server.project(self._query("project"))
         name = self._query("name") or ""

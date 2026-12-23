@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Iterable
 
 from .chat import NAME, ONLINE_SECONDS, _identity
-from .common import iter_records, write_locked
-from .projects import Project
+from ..core.common import iter_records, write_locked
+from ..core.projects import Project
 
 ROOM = r"r[1-9][0-9]*"
 TRANSITIONS = {

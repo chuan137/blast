@@ -217,7 +217,7 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
             return {"type": "memory_event", "id": value, "record": mem} if mem else None
         if kind == "record":
             if value.startswith("r"):
-                from . import rooms
+                from ..collab import rooms
                 try:
                     event = rooms.ref(self._bound(), value)
                 except (ValueError, FileNotFoundError):

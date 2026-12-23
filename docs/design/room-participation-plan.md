@@ -6,7 +6,7 @@ t168 · 待评审 · [复盘与证据](room-participation-review.md) · [目标�
 
 ## M1 · 修复点名，先让收件人可验证（P0，R1）
 
-1. 在 `blast/core/rooms.py` 的 act、poll_batch 统一解析与匹配。检查 `blast/core/chat.py` 的 send 与 poll，抽取共用分词函数，删除重复正则。Task Chat 保留原身份规则并单独回归。
+1. 在 `blast/collab/rooms.py` 的 act、poll_batch 统一解析与匹配。检查 `blast/collab/chat.py` 的 send 与 poll，抽取共用分词函数，删除重复正则。Task Chat 保留原身份规则并单独回归。
 2. 在 `blast/server.py` 的 _rooms 校验结构化目标。在 `blast/static/app/rooms.js` 的 Meeting 加成员补全和未匹配提示，Transcript 高亮已解析对象。CLI 纯文本沿用同一服务端判定。
 3. 用合成成员 Ada 和 Lin 测试中文紧邻、大小写、多人、同名冲突、改名、旧日志、跨房间 ID、邮箱和重复 @。验证 `请@ada 和 @Lin` 仅两位目标的 mentioned 为真，旁听者仍收到正文。错误目标不产生定向提醒。
 
@@ -14,7 +14,7 @@ t168 · 待评审 · [复盘与证据](room-participation-review.md) · [目标�
 
 ## M2 · 让等待状态可见，减少冗余发言（P0，R2、R4、R5）
 
-可与 M1 并行。先在 `blast/skills/blast/SKILL.md` 明确首轮、接话和停止规则。再在 `blast/cli/room.py::_attend`、`blast/core/rooms.py::_public`、`blast/server.py` 与 `blast/static/app/rooms.js` 增加短期活动和过期逻辑。样式沿用 `blast/static/rooms.css`。轻量反馈只改变原消息的计数，不进入普通 SEND。
+可与 M1 并行。先在 `blast/skills/blast/SKILL.md` 明确首轮、接话和停止规则。再在 `blast/cli/room.py::_attend`、`blast/collab/rooms.py::_public`、`blast/server.py` 与 `blast/static/app/rooms.js` 增加短期活动和过期逻辑。样式沿用 `blast/static/rooms.css`。轻量反馈只改变原消息的计数，不进入普通 SEND。
 
 验收使用可控时钟，验证空等、收到批次、主动上报、浏览器刷新、过期、断线、重连、暂停和关闭。静默两分钟无新增发言或任务卡片，监听进程仍接收新消息。模拟进程中断后，旧活动最迟 120 秒失效。两次认可不重复计数。旧客户端仍能读取 online。
 
@@ -30,13 +30,13 @@ t168 · 待评审 · [复盘与证据](room-participation-review.md) · [目标�
 
 ## M4 · 让讨论成果可独立回查（P1，R6）
 
-依赖 M3 的授权检查。复用 `blast/core/rooms.py` 的 act、task_cards、`blast/core/room_files.py` 和 `blast/static/app/rooms.js` 的 Transcript、MeetingCard。把候选与确认分开，增加成果过滤和显式转任务操作。保留原有 DECISION、MINUTES、SHARE 和来源引用。关闭后禁写，Board 可引用已归档事件。
+依赖 M3 的授权检查。复用 `blast/collab/rooms.py` 的 act、task_cards、`blast/collab/room_files.py` 和 `blast/static/app/rooms.js` 的 Transcript、MeetingCard。把候选与确认分开，增加成果过滤和显式转任务操作。保留原有 DECISION、MINUTES、SHARE 和来源引用。关闭后禁写，Board 可引用已归档事件。
 
 运行 `.venv/bin/python -m pytest -q tests/test_{room_api,rooms,dashboard,server}.py tests/integration/test_dashboard_{dom,js}.py`。按设计中的四组场景对照 Room、CLI、主线程、Timeline、子线程和 Changes Diff。候选不改变卡片摘要，过期版本不能确认，重复提交只产生一次决策或一个草稿任务，部分失败可补链。停用新入口后旧客户端继续读正式记录。
 
 ## M5 · 仅对明确请求做处理确认（P2，R7）
 
-依赖 M1 身份与 M3 授权。扩展 `blast/core/rooms.py::poll_batch` 和 `blast/cli/room.py`，增加可选请求、pending、ack 与取消。请求以源事件为依据重建，普通消息和旧版 attend 维持原游标约定。先在支持确认的客户端间启用。
+依赖 M1 身份与 M3 授权。扩展 `blast/collab/rooms.py::poll_batch` 和 `blast/cli/room.py`，增加可选请求、pending、ack 与取消。请求以源事件为依据重建，普通消息和旧版 attend 维持原游标约定。先在支持确认的客户端间启用。
 
 运行 `.venv/bin/python -m pytest -q tests/test_{rooms,room_cli,room_api,external_runs}.py`。模拟读后崩溃、答后确认前中断、重复确认、跨成员确认与关会。恢复时未确认项可见，已确认项不重投，关闭后无新提醒。交付语义允许重复投递，调用方按源 ID 去重。停用新增请求后仍可查询存量。
 
