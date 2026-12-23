@@ -1728,7 +1728,7 @@ def test_gateway_srt_cli(tmp_path):
     from pathlib import Path
     from blast.agents.gateway import run_gateway, SOCKET
     from blast.policy import PermissionSnapshot
-    from blast.core.home_policy import ISOLATED
+    from blast.policy.home_policy import ISOLATED
     from dataclasses import replace
 
     home = (tmp_path / "board").resolve()

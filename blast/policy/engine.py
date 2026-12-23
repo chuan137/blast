@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from typing import Optional, Tuple
 
-from ..core.home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
+from .home_policy import ISOLATED, THROUGH_TOOLS, TRUSTED, HomePolicy
 from .config import Profile, load_profile, profile_capabilities
 
 BOARD_READ = ("show", "context", "ref", "refs", "diff", "ls")

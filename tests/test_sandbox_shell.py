@@ -17,7 +17,7 @@ from blast.agents import isolation
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.core.fleet import builtin_coding_fleet, load_fleet
-from blast.core.home_policy import ISOLATED, TRUSTED
+from blast.policy.home_policy import ISOLATED, TRUSTED
 from blast.core.projects import add_root
 from policy_helpers import run_policy
 from blast.core.settings import check_role_models

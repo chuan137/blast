@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 from . import isolation
 from ..core import BlastEngine, config, report_commit, telemetry
 from ..core.delegation import run_start
-from ..core.home_policy import ISOLATED
+from ..policy.home_policy import ISOLATED
 from ..core.items import COMMENT, ItemRejected, items_of, start_sources
 from ..policy import PermissionSnapshot, resolve, profile_capabilities, resolve_isolation, role_profile_name
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
