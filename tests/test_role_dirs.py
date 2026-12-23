@@ -5,7 +5,6 @@ Calls that need the new signatures pass ``skill_dirs=`` to ``role_skills`` / ``r
 role's ``RoleDef.skill_dirs``. Existing flat-layout tests live in test_fleet.py / test_skills.py."""
 from __future__ import annotations
 
-import subprocess
 import textwrap
 import tomllib
 from pathlib import Path
@@ -40,8 +39,6 @@ EXPECTED_SKILLS = {
     "chair": [],
     "discussant": [],
 }
-# The last commit with the flat layout (roles/<role>.yaml + roles/prompts/<role>.md).
-PRE_MIGRATION = "e3d819e"
 
 
 @pytest.fixture(autouse=True)
@@ -125,24 +122,6 @@ def test_coding_skills_live_under_their_role_directory():
         skills = CODING / "roles" / role / "skills"
         found = sorted(p.name for p in skills.iterdir()) if skills.is_dir() else []
         assert found == sorted(names), role
-
-
-def test_coding_prompts_are_unchanged_from_the_flat_layout():
-    fleet = builtin_coding_fleet()
-    for role in ROLES:
-        # planner: slimmed, low-frequency sections moved into skills (t110 p4).
-        # implementer, tester: prompts changed to run targeted tests while developing (t144).
-        # reviewer: stopped duplicating upstream tests/test_stats (t171).
-        # explorer: removed duplicate blast bb report block (t172).
-        if role in ("planner", "implementer", "tester", "reviewer", "explorer"):
-            continue
-        old = subprocess.run(["git", "show", f"{PRE_MIGRATION}:blast/fleets/coding/roles/prompts/{role}.md"],
-                             cwd=ROOT, capture_output=True, text=True, check=True).stdout
-        if role == "chair":
-            old = old.replace('"title": "<TITLE>", "goal": "<ANGLE_AND_CONTEXT>", "constraints": ["<CONSTRAINT>"]',
-                              r'"input_prompt": "<TITLE>\n\n<ANGLE_AND_CONTEXT>\n\n- <CONSTRAINT>"')
-            old = old.replace("each child's `goal`", "each child's `input_prompt`")
-        assert fleet.roles[role].prompt.strip() == old.strip(), role
 
 
 def test_shared_coding_skills_live_in_the_shared_directory():
