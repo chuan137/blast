@@ -27,6 +27,7 @@ FLAGS = {"--form", "--summary", "--point", "--field", "--blocked", "--verified",
 # checks which role may use each.
 WIDE_FLAGS = {"--questions", "--todos", "--output-fields", "--items", "--flow", "--drop", "--retry",
               "--next", "--close", "--learning", "--pin", "--defer", "--answer", "--retest",
+              "--unfreeze",
               "--verified", "-m", "--message", "--keep-worktree", "--ltm",
               "--form-json", "--decline", "--ref", "--full", "--all", "--preview", "--tag"}
 ASK_FLAGS = {"--questions"}  # the only extra flag of ``ask`` on the gateway; its value comes from stdin

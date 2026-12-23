@@ -94,3 +94,12 @@ def test_the_board_tool_takes_the_short_commit_message_flag(monkeypatch):
     from blast.agents import tools_mcp
     monkeypatch.setattr(tools_mcp, "_cli", lambda argv, stdin: " ".join(argv))
     assert tools_mcp.board(run_policy(PLANNER).board_ops, ["commit", "-m", "msg"]) == "bb commit -m msg"
+
+
+def test_the_board_tool_takes_unfreeze_only_for_a_wide_run(monkeypatch):
+    from blast.agents import tools_mcp
+    monkeypatch.setattr(tools_mcp, "_cli", lambda argv, stdin: " ".join(argv))
+    args = ["report", "--answer", "g", "--unfreeze", "tests/test_a.py"]
+    assert tools_mcp.board(run_policy(PLANNER).board_ops, args) == "bb " + " ".join(args)
+    with pytest.raises(ValueError, match="unsupported board argument"):
+        tools_mcp.board(run_policy(ROLES["reviewer"]).board_ops, args)
