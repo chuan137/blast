@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from blast.bus import LocalBus, RemoteBus
+from blast.bus import Cursor, LocalBus, RemoteBus
 from blast.pipeline import (ClaudeCLIEngine, EngineError, FunctionEngine, Gate, JsonlSink, Memory, MemorySink, OpenAIEngine,
                             Pipeline, PipelineThread, Writer, engine_from_spec, parse_memories, parse_verdict)
 from fakes import FakeEmbedder, bound_engine
@@ -336,15 +336,16 @@ def test_server_runs_the_pipeline_on_events_posted_over_http(start_server, opena
     srv = start_server(None)
     dry = tmp_path / "dry.jsonl"
     spec = f"openai:tiny@{openai_api.url}"
+    Cursor(srv.home, "pipeline", "extract").save(0)  # follow from the start: no race with the publish
     pipe_thread = start_pipeline(srv, gate=spec, writer=spec, dry_run=str(dry))
     try:
-        time.sleep(0.2)  # follower starts from "now"
         rb = RemoteBus(srv.url, keepalive=0.5)
         rb.publish("extract", "turn.extracted", turn("x_http"))
         deadline = time.time() + 5
-        while time.time() < deadline and not dry.exists():
+        events = []
+        while time.time() < deadline and len(events) < 2:  # the sink writes before memory.written is emitted
             time.sleep(0.05)
-        events, _ = rb.read("pipeline", since=0)
+            events, _ = rb.read("pipeline", since=0)
     finally:
         pipe_thread.stop()
     assert [e.type for e in events][:2] == ["gate.decided", "memory.written"]
