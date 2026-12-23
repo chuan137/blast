@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 
 from dataclasses import replace
 
-from ..core.home_policy import THROUGH_TOOLS
+from ..policy.home_policy import THROUGH_TOOLS
 from ..policy.engine import _narrowed, _role_profile
 from ..policy import (GIT_BOARD_OPS, MEMORY_READ, PermissionSnapshot, load_profile, profile_capabilities, role_profile_name, SCOPED_READS, claude_command_lists, claude_mcp_rules, scoped_grant, scoped_tools,
                       split_claude_rules)

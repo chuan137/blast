@@ -24,7 +24,7 @@
 
 在原项目运行 `blast room show r2 --json`，只按事件类型、作者、时间戳、文本长度和 mentions 汇总。历史成员游标来自会后本地快照。最小回归样本使用虚构名字和合成消息，无需复制原会话。
 
-- 点名匹配见 `blast/core/rooms.py` 的 `act`、`poll_batch` 和 `blast/core/chat.py` 的 `send`。名字此前按原文比较，中文与字母均匹配正则的词字符。
+- 点名匹配见 `blast/collab/rooms.py` 的 `act`、`poll_batch` 和 `blast/collab/chat.py` 的 `send`。名字此前按原文比较，中文与字母均匹配正则的词字符。
 - 状态见 `rooms._public` 与 `blast/static/app/rooms.js` 的 `Meeting`。关闭后成员统一显示离线。
 - 监听见 `blast/cli/room.py` 的 `_attend`。流式与单批模式共用游标，独立会话仍需 Runtime 主动运行。
 

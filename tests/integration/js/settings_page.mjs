@@ -48,6 +48,13 @@ async function fetcher(url, opts) {
     return {ok: true, json: async () => payload};
   }
   const project = new URL(url, 'http://localhost').searchParams.get('project');
+  if (url.startsWith('/api/projects/srt?')) {
+    const runtimes = {claude: null, codex: null, copilot: 'no SRT'};
+    return {ok: true, json: async () => ({roles: project === 'demo' ? {
+      explorer: {enabled: false, reason: null, default_model: 'sonnet', runtimes},
+      reviewer: {enabled: false, reason: null, default_model: 'codex:gpt-6.2-sol', runtimes},
+    } : {}})};
+  }
   if (url.startsWith('/api/projects/sandbox?')) {
     assert.ok(!opts);
     sandboxReads++;
@@ -95,7 +102,7 @@ render('demo');
 await tick();
 assert.match(c.textContent, /demo\/project.json.*overrides defaults from.*settings.json/);
 assert.doesNotMatch(c.textContent, /Global defaults|Codex rates|Server \(read-only\)/);
-assert.deepEqual([...c.querySelectorAll('[aria-labelledby=st-roles] thead th')].map(th => th.textContent), ['Role', 'Model', 'Effort']);
+assert.deepEqual([...c.querySelectorAll('[aria-labelledby=st-roles] thead th')].map(th => th.textContent), ['Role', 'Model', 'Effort', 'SRT']);
 assert.equal(c.querySelectorAll('[aria-labelledby=st-roles] tbody tr').length, 7);
 assert.deepEqual([...select(language).options].map(o => o.text), ['Global default (English)', '中文', 'English']);
 assert.deepEqual([...select(effort).options].map(o => o.text), ['Global default (medium)', 'low', 'medium', 'high']);
@@ -217,4 +224,19 @@ edit(language, 'zh');
 await tick();
 assert.equal(await save(), true);
 assert.deepEqual(writes.at(-1), ['broken', {lang: 'zh'}]);
+// SRT column: an alias model blocks the box, a full one allows it; checking greys what cannot run it
+render('demo');
+await tick();
+const box = role => c.querySelector('[aria-label="Project ' + role + ' SRT"]');
+const option = (role, value) => select('Project ' + role + ' model').querySelector('option[value="' + value + '"]');
+const toggle = async (role, on) => { box(role).checked = on; box(role).dispatchEvent(new Event('change', {bubbles: true})); await tick(); };
+assert.equal(box('planner'), null);
+assert.equal(box('reviewer').disabled, false);
+await toggle('reviewer', true);
+assert.equal(option('reviewer', 'opus').disabled, true);
+assert.equal(option('reviewer', 'copilot:auto').disabled, true);
+assert.equal(option('reviewer', 'claude-opus-5-5').disabled, false);
+assert.equal(option('reviewer', 'codex:gpt-6.2-astra').disabled, false);
+assert.equal(await save(), true);
+assert.deepEqual(writes.at(-1), ['demo', {srt: {reviewer: true}}]);
 console.log('SETTINGS OK');

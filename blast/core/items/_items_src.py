@@ -9,15 +9,15 @@ import json
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
-from .common import (
+from ..common import (
     AGENT_FINISHED, AGENT_STARTED, ITEM_UPDATED, summary_points, summary_text, summary_title,
     item_headline, legacy_item_prompt,
 )
-from .forms import (
+from ..forms import (
     ROLE, Field, FormRejected, FormSpec, apply_form_defaults, check_reserved,
     default_template_for, get_template, locked_inputs,
 )
-from .runs import COMMENT, TURN_ENV, in_comment_turn, item_gits, pair_runs, turn_of
+from ..runs import COMMENT, TURN_ENV, in_comment_turn, item_gits, pair_runs, turn_of
 
 ITEM, DROP, RETRY, REPORT, BLOCKED = "ITEM", "DROP", "RETRY", "REPORT", "BLOCKED"
 DELEGATE, YIELD, HUMAN_REPLY, WAKE = "DELEGATE", "YIELD", "HUMAN_REPLY", "WAKE"
@@ -189,9 +189,13 @@ class Why:
 
 
 def model_allowed(model: str, allowed: Iterable[str]) -> bool:
-    """Whether ``model`` is allowed, admitting ``codex:<m>`` / ``copilot:<m>`` when its base is."""
+    """Whether ``model`` is allowed, admitting ``codex:<m>`` / ``copilot:<m>`` when its base is,
+    and ``claude-<alias>-*`` when the alias is."""
     if model in allowed:
         return True
+    if isinstance(model, str) and any(model.startswith(f"claude-{alias}-") for alias in ("haiku", "sonnet", "opus")
+                                      if alias in allowed):
+        return True  # a full Claude id of an allowed family: SRT needs it spelled out
     return isinstance(model, str) and any(
         b in allowed and model.startswith(b + ":") and len(model) > len(b) + 1 for b in (CODEX_MODEL, COPILOT_MODEL)
     )
@@ -448,7 +452,7 @@ def is_comment_run(started: Mapping[str, Any]) -> bool:
     return turn_of(started.get("work")) == COMMENT
 
 def observed_cursor(entries: Sequence[Mapping[str, Any]], role: str) -> int:
-    from .runs import pair_runs
+    from ..runs import pair_runs
     keys = director_keys(entries, role) or {role}
     for run in reversed(pair_runs(list(entries))):
         if run["started"].get("item") not in keys:
@@ -863,7 +867,7 @@ class Replay:
 
 def halts(values: Mapping[str, Any], halt_rules: Optional[Mapping[str, Iterable[str]]] = None) -> bool:
     if halt_rules is None:
-        from .fleet import builtin_coding_fleet
+        from ..fleet import builtin_coding_fleet
         halt_rules = builtin_coding_fleet().halt_rules()
     return any(
         values.get(name) is not None and str(values[name]).lower() in {str(b).lower() for b in bad}
@@ -1337,7 +1341,7 @@ def project_output(report: Optional[Mapping[str, Any]], git: Any, declined: bool
 
 def project_forms(schema: Sequence[Field], values: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
     """Project creator configuration and executor results without echoing inputs from old reports."""
-    from .delegation import field_role
+    from ..delegation import field_role
     inputs: Dict[str, Any] = {"fields": [], "values": {}}
     outputs: Dict[str, Any] = {"fields": [], "values": dict(values or {})}
     for f in schema:

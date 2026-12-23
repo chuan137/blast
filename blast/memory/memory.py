@@ -20,14 +20,14 @@ from typing import Any, Callable, Dict, IO, List, Optional, Sequence, Set, Tuple
 import numpy as np
 
 from ..embeddings import Embedder, default_embedder
-from .common import (
+from ..core.common import (
     deterministic_learning_id,
     iter_board_records,
     iter_records,
     new_memory_id,
     write_locked,
 )
-from .errors import DuplicateMemoryError, SupersedeError
+from ..core.errors import DuplicateMemoryError, SupersedeError
 
 log = logging.getLogger(__name__)
 

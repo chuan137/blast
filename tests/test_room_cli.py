@@ -96,7 +96,7 @@ def test_claimed_participant_uses_bound_session(cli, monkeypatch):
     assert call("room", "poll", "r1", "--timeout", "0") == []
     call("room", "poll", "r1", "--session", "other", "--timeout", "0", expected=3)
     call("room", "attend", "r1", "--session", "other", "--once", expected=3)
-    from blast.core import rooms
+    from blast.collab import rooms
     rooms.act(eng.project, "r1", "decision", text="Continue")
     assert call("room", "attend", "r1", "--once")["events"][0]["text"] == "Continue"
     call("room", "close", "r1", expected=3)
@@ -126,7 +126,7 @@ def test_attend_once_reply_and_resume(cli):
 
 
 def test_attend_stream_repolls_after_idle_and_stops_on_close(cli, monkeypatch, capsys):
-    from blast.core import rooms
+    from blast.collab import rooms
 
     eng, call = cli
     call("room", "create", "Review")

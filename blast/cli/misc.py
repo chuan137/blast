@@ -211,7 +211,7 @@ def cmd_mem_query(args, eng):
 
 
 def cmd_mem_stale(args, eng):
-    from ..core.freshness import find_stale_memories, records_for_repo
+    from ..memory.freshness import find_stale_memories, records_for_repo
 
     scope = _ltm_scope(eng, args.scope, args.repo)
     records = records_for_repo(eng.active_memory_records(), scope)
@@ -241,7 +241,7 @@ def cmd_mem_retire(args, eng):
 
 
 def cmd_mem_replace(args, eng):
-    from ..core.freshness import memory_source
+    from ..memory.freshness import memory_source
 
     summary = _text(args.summary) or ""
     if not summary.strip():

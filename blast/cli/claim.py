@@ -78,7 +78,7 @@ def _start(eng, task, key, session, author, token):
 
 
 def cmd_claim(args, eng):
-    from ..core.chat import member_name
+    from ..collab.chat import member_name
 
     task, (key,) = _item_target(args, eng, [args.target], 1, 1)
     if args.renew:

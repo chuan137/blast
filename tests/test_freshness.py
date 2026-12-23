@@ -3,7 +3,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from blast.core.freshness import find_stale_memories, memory_source
+from blast.memory.freshness import find_stale_memories, memory_source
 
 
 def _git(repo, *args, env=None):

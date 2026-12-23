@@ -7,7 +7,7 @@ from urllib.request import Request
 import pytest
 
 from blast import embeddings
-from blast.core import room_files, rooms
+from blast.collab import room_files, rooms
 from blast.core.projects import init_project
 
 

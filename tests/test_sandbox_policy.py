@@ -15,7 +15,7 @@ from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
 from blast.cli import main
 from blast.core.fleet import FleetError, builtin_coding_fleet, clear_cache, load_fleet, load_project_fleet
-from blast.core.home_policy import ISOLATED, TRUSTED, HomePolicy
+from blast.policy.home_policy import ISOLATED, TRUSTED, HomePolicy
 from blast.core.items import Item
 from blast.core.projects import init_project
 from blast.policy import BOARD_READ, GATEWAY_BOARD_OPS, TOOL_BOARD_OPS, PermissionSnapshot, resolve, resolve_isolation

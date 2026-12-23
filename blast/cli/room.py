@@ -64,7 +64,7 @@ def _event(event):
 
 def _attend(args, eng):
     from . import _check_run_policy
-    from ..core import rooms
+    from ..collab import rooms
 
     session = session_id(args)
     if args.name is not None and rooms.show(eng.project, args.room, session=session)["me"] != args.name:
@@ -86,7 +86,7 @@ def _attend(args, eng):
 
 
 def cmd_room(args, eng):
-    from ..core import rooms
+    from ..collab import rooms
 
     project = eng.project
     action = args.cmd
@@ -118,7 +118,7 @@ def cmd_room(args, eng):
         elif action == "minutes" and args.text is None:
             result = text = rooms.show(project, args.room)["minutes"]
         elif action == "read":
-            from ..core.room_files import read
+            from ..collab.room_files import read
             data = read(project, args.room, args.file)
             if args.json:
                 print(json.dumps({"name": args.file, "base64": base64.b64encode(data).decode("ascii")}))
@@ -127,7 +127,7 @@ def cmd_room(args, eng):
             return
         else:
             if action == "share":
-                from ..core.room_files import share
+                from ..collab.room_files import share
                 detail = share(project, args.room, args.file.expanduser(), _author(args, "human"))
             elif action in ("join", "send", "leave"):
                 detail = rooms.act(project, args.room, action, session=session_id(args),

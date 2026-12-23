@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .common import iter_records, write_locked
+from ..core.common import iter_records, write_locked
 
 ONLINE_SECONDS = 120
 NAME = r"[\w][\w-]{0,63}"

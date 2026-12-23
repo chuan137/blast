@@ -291,7 +291,7 @@ def test_memory_method_aliases(tmp_path):
 
 def test_push_memory_with_memory_dataclass_and_bullet_format(engine):
     from blast import Memory
-    from blast.core.memory import format_memory_bullets
+    from blast.memory import format_memory_bullets
 
     mem = Memory(
         summary="Always use 64-byte alignment for DMA transfers",

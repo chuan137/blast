@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from blast.cli import main
-from blast.core import chat
+from blast.collab import chat
 from fakes import bound_engine
 
 
