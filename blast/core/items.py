@@ -189,9 +189,13 @@ class Why:
 
 
 def model_allowed(model: str, allowed: Iterable[str]) -> bool:
-    """Whether ``model`` is allowed, admitting ``codex:<m>`` / ``copilot:<m>`` when its base is."""
+    """Whether ``model`` is allowed, admitting ``codex:<m>`` / ``copilot:<m>`` when its base is,
+    and ``claude-<alias>-*`` when the alias is."""
     if model in allowed:
         return True
+    if isinstance(model, str) and any(model.startswith(f"claude-{alias}-") for alias in ("haiku", "sonnet", "opus")
+                                      if alias in allowed):
+        return True  # a full Claude id of an allowed family: SRT needs it spelled out
     return isinstance(model, str) and any(
         b in allowed and model.startswith(b + ":") and len(model) > len(b) + 1 for b in (CODEX_MODEL, COPILOT_MODEL)
     )
