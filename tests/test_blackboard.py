@@ -1276,7 +1276,8 @@ def test_messages_during_a_run_and_retry_rebuild_the_same_queue_after_restart(en
 
 
 def test_card_return_queues_at_answer_event_and_retains_its_sources(engine):
-    from blast.core.items import board, item_work, start_sources
+    from blast.core.items import board, start_sources
+    from blast.core.item_view import item_work
 
     tid = _items_task(engine)
     source = engine.message_planner(tid, "Pick a scope")

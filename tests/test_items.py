@@ -5,9 +5,10 @@ from fakes import patches_for
 
 from blast.core.common import AGENT_FINISHED, summary_of, AGENT_STARTED, MESSAGE_ACTIONS
 from blast.core.items import (
-    Item, ItemLimits, ItemRejected, RoleTraits, board, comment_due, comment_responder, comment_work, dependants,
-    held, idle, item_state, items_of, open_reply, over_budget, ready, validate_add, why_idle,
+    Item, ItemLimits, ItemRejected, RoleTraits, board, comment_due, comment_responder, comment_work, dependants, held,
+    idle, item_state, items_of, open_reply, over_budget, ready, why_idle,
 )
+from blast.core.item_validate import validate_add
 
 ROLES = {
     "explorer": RoleTraits(),

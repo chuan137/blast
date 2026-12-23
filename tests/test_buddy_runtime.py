@@ -823,7 +823,8 @@ def test_patrols_at_a_turning_point_are_asked_for_the_next_step(setup):
 def test_inline_consultation_handoff_and_session_reset(setup):
     from blast.agents.prompting import director_prompt
     from blast.agents.runner import RunContext
-    from blast.core.items import item_work, items_of
+    from blast.core.items import items_of
+    from blast.core.item_view import item_work
 
     eng, home, repo, project, fake, runner = setup
     topic = {"conversation_id": "review-cache", "anchor_item": "impl"}

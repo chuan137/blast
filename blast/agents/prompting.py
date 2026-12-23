@@ -16,11 +16,13 @@ import yaml
 
 from ..core.common import summary_points, summary_title, xml_section
 from ..core.forms import ROLE, type_label
-from ..core import items as _items
+from ..core import item_view as _item_view
 from ..core.runs import COMMENT, turn_of
 from ..policy import profile_capabilities
-from ..core.items import (_inline_text, _is_file, _plural, _yield_info, Item, diff_line, retry_note,
-                          step_gits, summary_lines, task_total, tests_line, thaw)
+from ..core.items import Item, step_gits
+from ..core.item_view import (
+    _inline_text, _is_file, _plural, _yield_info, diff_line, retry_note, summary_lines, task_total, tests_line, thaw,
+)
 from .manifest import failed, manifest_lines
 from .runner import RunContext
 
@@ -32,8 +34,8 @@ ITEM_KIND = "item"  # ``work["kind"]`` of an item run (``harness.scheduler.item_
 def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
               form_defaults: Optional[Mapping[str, Any]] = None,
               templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """``core.items.item_work``."""
-    return _items.item_work(item, task, running, form_defaults, templates)
+    """``core.item_view.item_work``."""
+    return _item_view.item_work(item, task, running, form_defaults, templates)
 
 
 def _money(value: Any) -> str:

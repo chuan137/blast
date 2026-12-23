@@ -6,7 +6,8 @@ import subprocess
 import pytest
 
 from blast.core import gittree
-from blast.core.items import Item, ItemRejected, item_state, item_work, items_of
+from blast.core.items import Item, ItemRejected, item_state, items_of
+from blast.core.item_view import item_work
 from blast.core.projects import init_project
 from blast.harness.worktree import ensure_worktree
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine

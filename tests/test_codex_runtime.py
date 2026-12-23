@@ -22,7 +22,8 @@ from blast.agents.runtimes import (CLAUDE, CODEX, CODEX_RATES, ClaudeRuntime, Co
 from blast.agents.traits import default_role_traits
 from blast.core import config
 from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
-from blast.core.items import Item, ItemRejected, model_allowed, over_budget, run_cost, validate_add
+from blast.core.items import Item, ItemRejected, model_allowed, over_budget, run_cost
+from blast.core.item_validate import validate_add
 from blast.core.projects import add_root
 from blast.core.settings import check_role_models, model_roles
 from policy_helpers import run_policy

@@ -24,7 +24,8 @@ import pytest
 
 from fakes import FakeEmbedder, bound_engine
 
-from blast.core.items import Item, ItemRejected, RoleTraits, folded, item_state, item_work, items_of
+from blast.core.items import Item, ItemRejected, RoleTraits, folded, item_state, items_of
+from blast.core.item_view import item_work
 from blast.core.transfer import project
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
@@ -576,12 +577,12 @@ def test_a_planner_retry_after_a_first_block_reopens_b_keeps_a_done_and_the_revi
 
 # -- 14. a serial default fix set with nothing changed: no sink fallback, the planner decides --------------
 
-from blast.core.items import _default_fix  # a rule over the gate's changed set; see the note below
+from blast.core.flow_run import _default_fix  # a rule over the gate's changed set; see the note below
 
 
 def test_a_serial_default_fix_never_falls_back_to_the_sink_when_no_target_changed():
     """Not reachable through the engine: every open finding comes from a round that had a change, and a
-    withdrawn change still counts as changed (items._changed_items keeps every changing turn). So the
+    withdrawn change still counts as changed (flow_run._changed_items keeps every changing turn). So the
     empty-set case is checked on the rule itself, with the serial line A -> B."""
     edges = {"A": {"B"}, "B": set()}
     assert _default_fix("route_or_last", ["A", "B"], edges, set()) == []         # no changed item: planner

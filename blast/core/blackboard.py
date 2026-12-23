@@ -70,68 +70,15 @@ from .errors import (
 from .config import new_task_max_cost
 from .settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings, read_settings, write_settings
 from .items import (
-    AUTO_TAG,
-    BLOCKED,
-    CLOSED,
-    DELEGATE,
-    bind_form,
-    halts,
-    is_guide_item,
-    is_planned_item,
-    open_reply,
-    DEFAULT_HARNESS_AUTHOR,
-    DROP,
-    HUMAN_REPLY,
-    HUMAN_ROLE,
-    ITEM,
-    REPORT,
-    RETRY,
-    YIELD,
-    Item,
-    ItemLimits,
-    ItemRejected,
-    RoleTraits,
-    comment_due,
-    is_comment_run,
-    waits_how,
-    dependants,
-    unreachable_staged,
-    fold,
-    folded,
-    DIRECTOR_ROLES,
-    directors_of,
-    director_trigger,
-    consecutive_auto_wakes,
-    WAKE,
-    item_schema,
-    report_schema,
-    next_targets,
-    depth_of,
-    item_changes,
-    item_state,
-    items_of,
-    is_director_item,
-    is_container,
-    report_origin,
-    is_directed_task,
-    stored_state,
-    unpatched,
-    validate_add,
-    GATE_ENDED,
-    flow_bindings,
-    flow_controlled,
-    flow_gates,
-    retry_set,
-    diff_patches,
-    diff_versions,
-    patch_path,
-    step_gits,
-    turns_after,
-    withdrawn_paths,
-    flow_next,
-    gate_drop,
-    gate_of,
+    AUTO_TAG, BLOCKED, CLOSED, DELEGATE, bind_form, halts, is_guide_item, is_planned_item, open_reply,
+    DEFAULT_HARNESS_AUTHOR, DROP, HUMAN_REPLY, HUMAN_ROLE, ITEM, REPORT, RETRY, YIELD, Item, ItemLimits, ItemRejected,
+    RoleTraits, comment_due, is_comment_run, waits_how, dependants, unreachable_staged, fold, folded, DIRECTOR_ROLES,
+    directors_of, director_trigger, consecutive_auto_wakes, WAKE, item_schema, report_schema, next_targets,
+    item_changes, item_state, items_of, is_director_item, is_container, report_origin, is_directed_task, stored_state,
+    unpatched, GATE_ENDED, flow_bindings, flow_controlled, flow_gates, diff_versions, step_gits,
 )
+from .item_validate import depth_of, validate_add
+from .flow_run import retry_set, diff_patches, patch_path, turns_after, withdrawn_paths, flow_next, gate_drop, gate_of
 from .items import board as items_board
 from .items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS
 from .items import BLOCKED_STATE, DONE as DONE_KEY, DROPPED, OPEN, RUNNING, STAGED
@@ -1364,7 +1311,7 @@ class BlackboardMixin:
 
     def _flow(self, state: Dict[str, Any], task: str) -> List[Dict[str, Any]]:
         """Advance the task's declarative flows to their fixed point after a write: the FLOW_LOOP and
-        DROP records ``items.flow_next`` asks for, each with its patches."""
+        DROP records ``flow_run.flow_next`` asks for, each with its patches."""
         t = state["tasks"][task]
         if t["run"] == RUN_CLOSED or not any(r.get("action") == "FLOW" for r in t["entries"]):
             return []

@@ -20,7 +20,8 @@ import copy
 
 import pytest
 
-from blast.core.items import DEFAULT_LIMITS, Item, ItemLimits, ItemRejected, RoleTraits, next_targets, validate_add
+from blast.core.items import DEFAULT_LIMITS, Item, ItemLimits, ItemRejected, RoleTraits, next_targets
+from blast.core.item_validate import validate_add
 
 ROLES = {
     "explorer": RoleTraits(),

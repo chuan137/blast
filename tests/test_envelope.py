@@ -6,8 +6,9 @@ import pytest
 from blast.core.forms import diff_template, get_template
 from blast.core.items import (
     Item, ItemLimits, ItemRejected, RoleTraits, STORED_STATES, board, fold, item_changes, item_state, next_state,
-    ready, stored_state, validate_add, why_idle,
+    ready, stored_state, why_idle,
 )
+from blast.core.item_validate import validate_add
 from fakes import FakeEmbedder, bound_engine
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")

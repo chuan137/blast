@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Opt
 
 from ..core import ref_header, run_context
 from ..core.common import summary_text, summary_title
-from ..core.items import diff_line, tests_line, thaw
+from ..core.item_view import diff_line, tests_line, thaw
 from ..core.projects import load_project, resolve_task_ref
 from . import ref_index, testrun
 
@@ -208,7 +208,7 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
                    inline: Optional[int] = None, preview: bool = False,
                    ruling_lines: Optional[List[str]] = None, reserved: int = 0,
                    indexed: Iterable[str] = ()) -> List[str]:
-    """The ``<materials>`` lines of ``work`` (``core.items.item_work``); [] when there is nothing to read.
+    """The ``<materials>`` lines of ``work`` (``core.item_view.item_work``); [] when there is nothing to read.
 
     ``render`` gives a REPORT's full text (``prompting.step_output_lines``). ``own``: include what
     this item itself left (a fresh session). ``increment``: the diff since this review's last one.
