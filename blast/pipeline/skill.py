@@ -13,7 +13,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple, Union
 
 import yaml
 
-from ..core.memory import CATEGORIES
+from ..memory import CATEGORIES
 from ..core.projects import default_home
 from .form import PipelineForm
 

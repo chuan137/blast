@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from ..core.home_policy import ISOLATED
+from ..policy.home_policy import ISOLATED
 from ..core.projects import ProjectError, load_project
 from ..core.runs import RUN_ID_ENV
 from ..policy import GATEWAY_NETWORK, GATEWAY_BOARD_OPS, PermissionSnapshot

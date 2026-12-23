@@ -21,13 +21,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from ..core.common import xml_section
-from ..core.memory import (
+from ..memory import (
     CATEGORIES,
     MAX_SUMMARY_CHARS,
     Memory,
     format_memory_bullets as _related_block,
 )
-from ..core.freshness import memory_source
+from ..memory.freshness import memory_source
 from ..core.projects import list_projects
 from ..extract.scan import COLLECTOR
 from ..extract.turns import clip

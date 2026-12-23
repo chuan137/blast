@@ -4,7 +4,7 @@ from threading import Event
 
 import pytest
 
-from blast.core import rooms
+from blast.collab import rooms
 from blast.core.projects import init_project
 from fakes import bound_engine
 

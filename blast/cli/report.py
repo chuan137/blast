@@ -101,7 +101,7 @@ def _learnings(args) -> List[Dict[str, Any]]:
 
 
 def _learning_source(learnings: List[Dict[str, Any]], task: str, item: Optional[str] = None) -> None:
-    from ..core.freshness import memory_source
+    from ..memory.freshness import memory_source
 
     source = memory_source(os.getcwd(), task=task, item=item)
     if not source:

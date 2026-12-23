@@ -166,6 +166,13 @@ limits are Codex's own, not the operating system's. See the
   project switches to a regular model. Selecting another SRT model changes
   the model while preserving isolation. New items use the current setting.
 
+The Settings page's **SRT** column writes `isolation: srt` to the role's file under the
+project's `.blast/roles/` (and removes the line when unticked), so the change shows up in
+git. The box is unavailable when the role or its model cannot run under SRT. While it is
+ticked the model list disables what cannot: SRT needs a model named in full
+(`claude-opus-5-5`, `codex:gpt-6.2-sol`), not an alias such as `opus` or `codex`. A full
+Claude id is accepted wherever the role allows its alias.
+
 The Settings page saves role models, effort and language in
 `$BLAST_HOME/projects/<id>/project.json`. To change global defaults, edit
 `$BLAST_HOME/settings.json` directly. For example,

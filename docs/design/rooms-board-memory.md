@@ -18,7 +18,7 @@ Room 与 Task 在 Project 下平级，两者是可选的多对多关系。Memory
 
 ## 会议记录如何保存
 
-`blast/core/rooms.py` 在 `$BLAST_HOME/projects/<project>/rooms/r<N>/` 下保存一次会议。创建时分配项目内唯一编号。网页通过 `/api/rooms`，命令行通过 `blast room` 访问同一份记录。
+`blast/collab/rooms.py` 在 `$BLAST_HOME/projects/<project>/rooms/r<N>/` 下保存一次会议。创建时分配项目内唯一编号。网页通过 `/api/rooms`，命令行通过 `blast room` 访问同一份记录。
 
 | 路径 | 用途 |
 | --- | --- |
