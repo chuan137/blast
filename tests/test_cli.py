@@ -1386,7 +1386,7 @@ def test_add_new_with_a_refused_item_declares_no_task(run, engine):
 
 
 def test_add_new_torn_after_its_first_record_leaves_no_task(run, engine, monkeypatch):
-    from blast.core.board import _bb_src as blackboard
+    from blast.core.blackboard import mixin as blackboard
     real = blackboard.write_locked_many
 
     def tear(f, entries):

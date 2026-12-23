@@ -197,7 +197,7 @@ def test_state_is_read_from_the_file_even_when_the_boards_copies_disagree(engine
 def test_a_settings_change_is_copied_onto_the_board_before_the_file_is_written(engine, monkeypatch):
     tid = _task(engine, auto=True)
     seen = []
-    import blast.core.board._bb_src as bb
+    import blast.core.blackboard.mixin as bb
     real = bb.write_settings
     monkeypatch.setattr(bb, "write_settings", lambda *a, **k: (seen.append(len(_records(engine, tid, "TASK_UPDATED"))), real(*a, **k)))
     engine.set_task_settings(tid, {"run": "paused"})
