@@ -28,6 +28,7 @@ Dashboard (one server serves every project of the home):
     GET  /                          inspector UI
     GET  /api/projects              [{"id", "name", "repo", "repos", "roots", "open_tasks"}, ...]
     GET  /api/projects/sandbox?project=ID  read-only role x model sandbox matrix of the active fleet
+    GET  /api/projects/srt?project=ID     which roles declare and may declare SRT (written by config POST)
     GET  /api/projects/config?project=ID   project role models, efforts and default agent language
     POST /api/projects/config?project=ID  update lang, models or efforts (null restores inheritance)
     GET  /api/state?project=ID      that project's tasks, folded from its tasks/*/board.jsonl; each
@@ -296,6 +297,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/projects/config": self._project_config,
             "/api/projects/fleet": self._project_fleet,
             "/api/projects/sandbox": self._project_sandbox,
+            "/api/projects/srt": self._project_srt,
             "/api/fleets": self._fleets,
             "/api/state": self._state,
             "/api/live": self._live,
@@ -510,6 +512,11 @@ class _Handler(BaseHTTPRequestHandler):
         p = self.server.project(self._query("project"))
         self._json(200, project_sandbox_matrix(self.server.home, p))
 
+    def _project_srt(self) -> None:
+        from .agents.srt_toggle import srt_view
+        p = self.server.project(self._query("project"))
+        self._json(200, srt_view(self.server.home, p))
+
     def _project_config(self) -> None:
         p = self.server.project(self._query("project"))
         self._project_config_response(p)
@@ -523,13 +530,19 @@ class _Handler(BaseHTTPRequestHandler):
     def _project_config_change(self) -> None:
         p = self.server.project(self._query("project"))
         body = self._body()
-        if not isinstance(body, dict) or not body or body.keys() - {"lang", "models", "efforts", "max_running", "fleet"}:
-            raise HTTPError(400, "expected lang, models, efforts, max_running or fleet")
+        if not isinstance(body, dict) or not body or body.keys() - {"lang", "models", "efforts", "max_running", "fleet", "srt"}:
+            raise HTTPError(400, "expected lang, models, efforts, max_running, fleet or srt")
         if "models" in body and not isinstance(body["models"], dict):
             raise HTTPError(400, "expected lang or a models object")
         if "efforts" in body and not isinstance(body["efforts"], dict):
             raise HTTPError(400, "expected an efforts object")
+        from .agents.srt_toggle import apply_srt, restore
+        if "srt" in body and "fleet" in body:
+            raise HTTPError(400, "save the fleet before changing srt")
+        undo = []
         try:
+            if "srt" in body:  # written first, so the models below are checked against it
+                undo = apply_srt(self.server.home, p, body["srt"], body.get("models") or {})
             p = update_project_settings(self.server.home, p.id, lang=body.get("lang"),
                                         unset_lang="lang" in body and body["lang"] is None, models=body.get("models"),
                                         efforts=body.get("efforts"), max_running=body.get("max_running"),
@@ -537,8 +550,10 @@ class _Handler(BaseHTTPRequestHandler):
                                         fleet=body.get("fleet"),
                                         unset_fleet="fleet" in body and body["fleet"] is None)
         except UnknownProjectError as e:
+            restore(undo)
             raise HTTPError(404, str(e))
         except ValueError as e:
+            restore(undo)
             raise HTTPError(400, str(e))
         if self.server.scheduler is not None:
             self.server.scheduler.poke()

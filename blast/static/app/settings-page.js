@@ -14,8 +14,9 @@ const expandModels = (choices) => {
   if (choices.delete('copilot')) COPILOT_MODELS.forEach(model => choices.add(model));
   return choices;
 };
-const modelOptions = (choices) => {
-  const option = (value) => html`<option key=${value} value=${value}>${modelLabel(value)}</option>`;
+const modelOptions = (choices, refuse = () => null) => {
+  const option = (value) => html`<option key=${value} value=${value} disabled=${Boolean(refuse(value))}
+      title=${refuse(value) || undefined}>${modelLabel(value)}</option>`;
   const all = Array.from(choices);
   const family = (prefix) => all.filter(m => m === prefix || m.startsWith(prefix + ':'));
   const grouped = new Set(MODEL_GROUPS.flatMap(([, prefix]) => family(prefix)));
@@ -27,6 +28,12 @@ const modelOptions = (choices) => {
 };
 
 const request = (...args) => fetch(...args);
+
+const CLAUDE_FULL = { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5' };
+const runtimeOf = (model) => ['codex', 'copilot'].includes(model.split(':')[0]) ? model.split(':')[0] : 'claude';
+// Why `model` cannot run this role under SRT (server verdict per runtime, plus: the model must be named outright).
+const srtRefusal = (info, model) => info.runtimes[runtimeOf(model)]
+  || (/^(claude-.+|codex:.+)$/.test(model) ? null : 'SRT needs a full model name, not the alias ' + model);
 
 async function readSettings(fetcher, url, payload) {
   const options = payload === undefined ? undefined : {
@@ -97,23 +104,26 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
   const [saved, setSaved] = useState(null);
   const [fleetInfo, setFleetInfo] = useState(null);
   const [fleetSaves, setFleetSaves] = useState(0);
+  const [srt, setSrt] = useState(null);
   const [patch, setPatch] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(null);
   const url = '/api/projects/config?project=' + encodeURIComponent(project);
   const fleetUrl = '/api/projects/fleet?project=' + encodeURIComponent(project);
+  const srtUrl = '/api/projects/srt?project=' + encodeURIComponent(project);
   useEffect(() => {
     let active = true;
     Promise.all([
       readSettings(fetcher, '/api/settings'),
       readSettings(fetcher, url),
       readSettings(fetcher, fleetUrl).catch(() => null),
-    ]).then(([global, current, fl]) => {
-      if (active) { setDefaults(global); setSaved(current); setFleetInfo(fl); }
+      readSettings(fetcher, srtUrl).catch(() => null),
+    ]).then(([global, current, fl, isolation]) => {
+      if (active) { setDefaults(global); setSaved(current); setFleetInfo(fl); setSrt(isolation); }
     }).catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
-  }, [fetcher, url, fleetUrl]);
+  }, [fetcher, url, fleetUrl, srtUrl]);
 
   const changed = Object.keys(patch).length > 0;
   const save = () => {
@@ -132,6 +142,10 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
         setFleetSaves(count => count + 1);
         const fl = await readSettings(fetcher, fleetUrl).catch(() => null);
         if (fl) setFleetInfo(fl);
+      }
+      if (Object.hasOwn(patch, 'fleet') || Object.hasOwn(patch, 'srt')) {
+        if (Object.hasOwn(patch, 'srt')) setFleetSaves(count => count + 1);
+        setSrt(await readSettings(fetcher, srtUrl).catch(() => null));
       }
       return true;
     }).catch(e => {
@@ -154,6 +168,28 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
     if (!Object.keys(updates).length) delete next[field];
     return next;
   });
+  const srtInfo = role => srt?.roles?.[role];
+  const srtChecked = role => patch.srt?.[role] ?? Boolean(srtInfo(role)?.enabled);
+  const picked = (role) => (patch.models && Object.hasOwn(patch.models, role)
+    ? patch.models[role] : saved.models?.[role]) || srtInfo(role)?.default_model || 'sonnet';
+  const stageSrt = (role, value) => setPatch(previous => {
+    const updates = { ...previous.srt, [role]: value };
+    if (value === Boolean(srtInfo(role)?.enabled)) delete updates[role];
+    const next = { ...previous, srt: updates };
+    if (!Object.keys(updates).length) delete next.srt;
+    return next;
+  });
+  const srtBox = role => {
+    const info = srtInfo(role);
+    if (!info) return null;
+    const checked = srtChecked(role);
+    const refusal = info.reason || srtRefusal(info, picked(role));
+    // A checked box stays clickable, so a model that stopped qualifying can always be undone.
+    return html`<input type="checkbox" aria-label=${'Project ' + role + ' SRT'} checked=${checked}
+        disabled=${busy || (!checked && Boolean(refusal))} title=${refusal || undefined}
+        onChange=${e => stageSrt(role, e.currentTarget.checked)} />
+      ${refusal ? html`<div class=${checked ? 'ts-err' : 'ts-hint'}>${refusal}</div>` : null}`;
+  };
   const roleSelect = (role, field, row) => {
     if (!row) return null;
     const value = patch[field] && Object.hasOwn(patch[field], role)
@@ -162,13 +198,17 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
     const choices = models
       ? expandModels(new Set(fleetInfo?.fleet?.roles?.[role]?.models ?? row.choices))
       : new Set(row.choices);
+    const info = models && srtInfo(role);
+    const isolated = Boolean(info) && srtChecked(role);
+    if (isolated) Object.entries(CLAUDE_FULL).forEach(([alias, full]) => { if (choices.has(alias)) choices.add(full); });
     if (value) choices.add(value);
+    const refuse = isolated ? option => srtRefusal(info, option) : () => null;
     const label = field === 'models' ? 'model' : 'effort';
     const inherited = row.value ? 'Global default (' + modelLabel(row.value) + ')' : 'Runtime default';
     return html`<select class="ts-input" aria-label=${'Project ' + role + ' ' + label}
       disabled=${busy} value=${value} onChange=${e => stageRole(field, role, e.currentTarget.value)}>
-      <option value="">${inherited}</option>
-      ${models ? modelOptions(choices) : Array.from(choices, option => html`<option key=${option} value=${option}>${option}</option>`)}
+      <option value="" disabled=${Boolean(isolated && srtRefusal(info, info.default_model || 'sonnet'))}>${inherited}</option>
+      ${models ? modelOptions(choices, refuse) : Array.from(choices, option => html`<option key=${option} value=${option}>${option}</option>`)}
     </select>`;
   };
   const languageNames = new Map([['zh', '中文'], ['en', 'English']]);
@@ -215,10 +255,11 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
       <h4 id="st-roles" class="st-title">Roles</h4>
       <div class="st-table-wrap" role="region" aria-labelledby="st-roles" tabindex="0">
         <table class="st-roles" aria-labelledby="st-roles">
-          <thead><tr><th scope="col">Role</th><th scope="col">Model</th><th scope="col">Effort</th></tr></thead>
+          <thead><tr><th scope="col">Role</th><th scope="col">Model</th><th scope="col">Effort</th><th scope="col">SRT</th></tr></thead>
           <tbody>${roles.map(role => html`<tr key=${role}><th scope="row">${role}</th>
             <td>${roleSelect(role, 'models', rows['roles.' + role + '.model'])}</td>
-            <td>${roleSelect(role, 'efforts', rows['roles.' + role + '.effort'])}</td></tr>`)}</tbody>
+            <td>${roleSelect(role, 'efforts', rows['roles.' + role + '.effort'])}</td>
+            <td>${srtBox(role)}</td></tr>`)}</tbody>
         </table>
       </div>
     </section>

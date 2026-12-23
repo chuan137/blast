@@ -3,6 +3,7 @@ Also the one mapping of a model name to its runtime. Imports nothing from agents
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -57,6 +58,13 @@ def runtime_name_for(model: Optional[str]) -> str:
     if head in ("codex", "codex-srt"):
         return "codex"
     return "copilot" if head == "copilot" else "claude"
+
+
+def model_refusal(model: Optional[str]) -> Optional[str]:
+    """Why ``model`` cannot be launched under SRT, or None: the gateway needs the model named outright."""
+    named = isinstance(model, str) and (re.fullmatch(r"claude-[a-z0-9][a-z0-9._-]*", model)
+                                        or (model.startswith("codex:") and len(model) > len("codex:")))
+    return None if named else "SRT needs a full model name (claude-<...> or codex:<model>), not an alias"
 
 
 def srt_refusal(role, runtime_name: str) -> Optional[str]:
