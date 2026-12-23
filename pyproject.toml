@@ -31,7 +31,7 @@ blast = ["agents/srt_run.mjs", "static/*.html", "static/*.css", "static/app/*.js
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-m 'not integration and not extended' -n auto"
+addopts = "-m 'not integration and not extended' -n auto --maxprocesses=4"
 markers = [
     "unit: exercises an individual rule or helper",
     "feature: exercises observable behavior through a component or user-facing entry point",
