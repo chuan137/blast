@@ -20,16 +20,21 @@ def _global_models(home: Path, roles) -> Dict[str, Optional[str]]:
     return {name: values.get(f"roles.{name}.model") or role.default_model for name, role in roles.items()}
 
 
-def _declarable(home: Path, fleet_name: str) -> set:
-    """Roles a project may isolate: the reviewer, and every role it overrides rather than defines."""
-    return {"reviewer", *load_fleet(fleet_name, home).roles}
+def _declarable(home: Path, fleet: Any) -> set:
+    """Roles a project may isolate: the reviewer, and every role it overrides rather than defines.
+
+    ``fleet`` is the project's resolved fleet; its ``extends`` names the base fleet that defines those roles.
+    Use that, not ``fleet.name`` — a project fleet is named after the project and isn't globally registered,
+    so loading it by name would raise ``unknown fleet``."""
+    base_name = fleet.extends or fleet.name
+    return {"reviewer", *load_fleet(base_name, home).roles}
 
 
 def srt_view(home: Path, project: Project) -> Dict[str, Any]:
     """role -> ``enabled``, ``reason`` (why it can never be declared), ``default_model`` (what runs without a
     project override) and ``runtimes`` (runtime -> why the role cannot run SRT on it, or None)."""
     fleet = load_project_fleet(home, project=project)
-    declarable = _declarable(home, fleet.name)
+    declarable = _declarable(home, fleet)
     defaults = _global_models(home, fleet.roles)
     out: Dict[str, Any] = {}
     for name, role in fleet.roles.items():

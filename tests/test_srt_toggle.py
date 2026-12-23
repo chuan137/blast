@@ -68,6 +68,21 @@ def test_view_and_full_claude_ids(setup):
 
 
 @pytest.mark.feature
+def test_view_works_when_the_project_fleet_is_renamed_and_extends_a_base(setup):
+    """A project fleet named after the project (``extends`` a base fleet) isn't globally registered, so
+    the declarable set must come from ``extends``, not ``fleet.name``. Otherwise srt_view raises
+    ``unknown fleet`` and the Settings page's SRT column goes blank (the endpoint 500s)."""
+    home, root, project = setup
+    manifest = root / ".blast" / "fleet.yaml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("schema: fleet.blast/v1\nname: demo\nextends: coding\n")
+    project = load_project(home, "demo")
+    assert load_project_fleet(home, project=project).name == "demo"  # renamed, not 'coding'
+    roles = srt_view(home, project)["roles"]  # must not raise unknown fleet 'demo'
+    assert roles["explorer"]["reason"] is None  # an override of a base-fleet role stays declarable
+
+
+@pytest.mark.feature
 def test_config_post_writes_srt_and_rolls_it_back_when_the_save_is_refused(tmp_path, start_server):
     server = start_server(FakeEmbedder("served-model"))
     root = tmp_path / "repo"
