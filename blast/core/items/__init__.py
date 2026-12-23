@@ -63,11 +63,15 @@ from .graph import (  # noqa: F401
     GATE_RELEASED, GATE_ENDED,
 )
 
-# -- board: _Board, results, form binding, step_gits --------------------------
+# -- board: _Board and task status readers ------------------------------------
 from .board import (  # noqa: F401
     _Board,
     board, item_state, ready, idle, why_idle,
     item_result, branch_returns, handoff_return, yield_return,
+)
+
+# -- forms: form binding, validate_add, step_gits -----------------------------
+from .forms import (  # noqa: F401
     _spec, _safe_schema, item_schema, report_schema, bind_form,
     with_form_defaults, approval_values,
     project_output, project_forms,
