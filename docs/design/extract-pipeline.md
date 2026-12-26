@@ -178,12 +178,23 @@ inputs:
 - **Start**: only turns that ended after the input was opened for the project, also under `--from-start`
   and `--since`. A project added later counts from when it was added.
 - **Skip reasons**: `input_off`, `project_not_allowed` (also an unregistered project), `before_enabled`,
-  `credential`. `learn status` shows them per project, with `not readable` (what the scanner could not
+  `credential`, `empty_turn`, `no_reply`. `learn status` shows them per project, with `not readable` (what the scanner could not
   collect) counted apart.
 - **Credential check**: the text-stream redaction rules, plus an existing `[REDACTED]`, plus the
-  `credential` mark an adapter sets when clipping may have cut the secret out; it applies to
-  every source. It knows only those formats, so it cannot find every secret, and it may skip ordinary
-  text that looks like one.
+  secret env values of every registered project (not only the turn's), plus the `credential` mark an
+  adapter sets when clipping may have cut the secret out. The pipeline applies it to every source:
+  runs, dry runs, `process()` and units sealed earlier. The scanner applies it before it clips and
+  publishes.
+  - A value is secret when its variable name holds `token`, `key`, `secret`, `passw`, `credential`
+    or `_pwd`, does not end in `_url`, `_uri`, `_endpoint`, `_path`, `_file`, `_dir` or `_model`,
+    and the value is at least 8 characters. The rule is in
+    [textstream.py](../../blast/extract/textstream.py) (`env_secrets`).
+  - The env is read at each scan pass and each check, so a change needs no restart.
+  - **Limits**: only the values in the env now are known; a rotated-out value is not recognised.
+    Otherwise only known formats are found, so it cannot find every secret, and it may skip
+    ordinary text that looks like one. Hook and runner capture redact known formats only when they
+    publish; the pipeline still checks their turns before any model call.
+- **Turn date**: the stages see the local day a turn ended in `turn_metadata`, or `unknown`.
 - A call's cost, when the engine reports one, is kept in the unit's `result.json` (`costs`) and on the
   `pipeline` event (`cost_usd`), failed calls included.
 
@@ -221,7 +232,8 @@ Each `turn.extracted` event is a unit (`ev<event id>`) in the consumer's ledger,
 unit at its first unsaved step, so a saved answer is not asked again. The cursor moves only over
 finished units and never back. A unit ends as `done`, `dropped`, `skipped` (with a reason) or
 `dead`. Skip reasons: `no_turn_id`, `extractor_mismatch`, `duplicate_turn`, `already_written`,
-`empty_turn`, `input_off`, `project_not_allowed`, `before_enabled`, `credential`.
+`empty_turn` (no request and no reply), `no_reply` (a request with an empty or blank transcript),
+`input_off`, `project_not_allowed`, `before_enabled`, `credential`.
 
 - Waiting events are all registered before any is run. A consumer with no ledger starts from its
   cursor; with no cursor either, from `--since`, else from the current end of the channel.

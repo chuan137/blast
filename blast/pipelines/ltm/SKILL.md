@@ -22,6 +22,7 @@
   * **NEVER** repeat a fact already captured by an existing memory.
   * List an existing memory's ID in `"supersedes"` only when the new memory directly invalidates or updates it; **NEVER** invent IDs absent from `<existing_memories>`.
 * **Write self-contained facts**: Limit each `summary` to 1–2 concrete sentences naming exact files, commands, versions, ports, or errors; state the rule or fact, **NEVER** the discovery narrative.
+* **Dates**: When a memory needs a date, use only the `turn ended` day in `<turn_metadata>`, **NEVER** today's date. If that day is `unknown`, write no date.
 
 ## Failure Handling
 

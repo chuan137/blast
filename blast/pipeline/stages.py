@@ -40,9 +40,17 @@ log = logging.getLogger("blast.pipeline")
 PARENT_LINE = "the request below was written by the parent agent, not typed by the user"  # only a subagent's first message is the parent's task (parent_task), not its later ones nor a mislabelled typed prompt
 
 
+def _day(ended: Any) -> str:
+    """The local calendar day of a turn's end time; "unknown" without a usable one, never today."""
+    try:
+        return "unknown" if ended is None else time.strftime("%Y-%m-%d", time.localtime(ended))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "unknown"
+
+
 def render_turn(turn: Dict[str, Any], max_chars: int) -> str:
     """A turn as the stages read it: metadata, the request, and the transcript in XML tags."""
-    facts = []
+    facts = [f"turn ended: {_day(turn.get('ended'))}"]
     if turn.get("agent"):
         facts.append(f"agent: {turn['agent']}")
     if turn.get("project"):
@@ -59,9 +67,7 @@ def render_turn(turn: Dict[str, Any], max_chars: int) -> str:
     if turn.get("parent_task"):
         facts.append(PARENT_LINE)
     user = (turn.get("user") or "").strip() or "(no new user message: the agent continued on its own)"
-    blocks = []
-    if facts:
-        blocks.append(xml_section("turn_metadata", facts, untrusted=True))
+    blocks = [xml_section("turn_metadata", facts, untrusted=True)]
     blocks.append(xml_section("user_request", clip(user, 4000), untrusted=True))
     blocks.append(xml_section("transcript", clip(turn.get("transcript") or "", max_chars), untrusted=True))
     return "\n\n".join(blocks)

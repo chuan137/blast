@@ -5,8 +5,12 @@ import json
 import logging
 import re
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+from ..setup.projects import list_projects
 
 log = logging.getLogger("blast.extract.textstream")
 
@@ -33,6 +37,11 @@ SECRET = re.compile(r"(?im)(sk-[\w-]{16,}|gh[pousr]_\w{20,}|AKIA\w{16}|xox[abp]-
                     r"|" + _KEY + r"[\"']?(?:=[\w./+=~-]{3,}|\s{0,3}[=:]\s{0,3}(?:\"[^\"\n]{1,200}\"|'[^'\n]{1,200}'|(?:(?:bearer|basic)\s+)?" + _VALUE + r")))")
 URL_CREDS = re.compile(r"(?<=://)[^\s/:@]{1,100}:[^\s/@]{1,100}@")
 PEM = re.compile(r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----.*?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|\Z)", re.S)
+# Secrets with no known format: the values of the registered projects' env, told apart by the variable's name.
+SECRET_NAME = re.compile(r"(?i)token|key|secret|passw|credential|_pwd")
+PLAIN_NAME = re.compile(r"(?i)_(url|uri|endpoint|path|file|dir|model)$")  # says where or which, not the secret
+MIN_SECRET_CHARS = 8  # a shorter value ("test", "true") is an ordinary word in a turn
+_KNOWN: ContextVar[Tuple[str, ...]] = ContextVar("blast_known_secrets", default=())
 ERROR_CLIP = 1000  # chars of a failed call's output kept in the transcript
 REPORT_CLIP = 6000  # chars of a subagent's final report kept (its SubagentHandback call, and the parent's Agent tool result)
 HANDBACK = "SubagentHandback"
@@ -190,12 +199,32 @@ def _reply(sse: str) -> Dict[str, Any]:
     return {**out, "text": [out["text"][i] for i in sorted(out["text"])], "calls": [tuple(out["calls"][i]) for i in sorted(out["calls"])]}
 
 
+@contextmanager
+def env_secrets(home: Optional[Path]) -> Iterator[None]:
+    """While open, redaction and ``has_credential`` also know the secret env values of every project of
+    ``home``, as they are now. The values are held in memory only."""
+    found = set()
+    for project in list_projects(home) if home is not None else ():
+        for name, value in project.env.items():
+            value = value.strip()
+            if len(value) >= MIN_SECRET_CHARS and SECRET_NAME.search(name) and not PLAIN_NAME.search(name):
+                found.update((value, json.dumps(value, ensure_ascii=False)[1:-1]))  # also as it reads inside JSON
+    token = _KNOWN.set(tuple(sorted(found, key=len, reverse=True)))  # longest first: one value may hold another
+    try:
+        yield
+    finally:
+        _KNOWN.reset(token)
+
+
 def _redact(t: str) -> str:
+    for value in _KNOWN.get():
+        t = t.replace(value, "[REDACTED]")
     return SECRET.sub("[REDACTED]", URL_CREDS.sub("[REDACTED]@", PEM.sub("[REDACTED]", t)))
 
 
 def has_credential(t: str) -> bool:
-    """Whether ``t`` matches a redaction rule, or was already redacted. Known formats only."""
+    """Whether ``t`` matches a redaction rule, or was already redacted. Known formats only, plus the
+    env values of an open ``env_secrets``."""
     return "[REDACTED]" in t or _redact(t) != t
 
 

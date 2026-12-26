@@ -44,7 +44,7 @@ from ..bus import Bus, Cursor, Event
 from ..memory import Memory
 from ..setup.projects import default_home, list_projects
 from ..extract.scan import AGENT, COLLECTOR, LEAD, load_counts, scan_once
-from ..extract.textstream import has_credential
+from ..extract.textstream import env_secrets, has_credential
 from .engines import EngineError
 from .form import PipelineForm
 from .ledger import Ledger, Unit
@@ -73,9 +73,18 @@ def _carries_credential(value: Any) -> bool:
     return isinstance(value, list) and any(map(_carries_credential, value))
 
 
-def _secret_turn(turn: Dict[str, Any]) -> bool:
-    """``credential`` is the adapter's mark: it saw one that clipping may since have cut out."""
-    return bool(turn.get("credential")) or _carries_credential(turn)
+def _secret_turn(turn: Dict[str, Any], home: Optional[Path]) -> bool:
+    """``credential`` is the adapter's mark: it saw one that clipping may since have cut out.
+    The env values are read from ``home`` at each call, so a changed env counts at once."""
+    with env_secrets(home):
+        return bool(turn.get("credential")) or _carries_credential(turn)
+
+
+def _silent(turn: Dict[str, Any]) -> Optional[str]:
+    """Why a turn holds nothing to learn from: it has no reply, or not even a request; None if it has one."""
+    if (turn.get("transcript") or "").strip():
+        return None
+    return "no_reply" if (turn.get("user") or "").strip() else "empty_turn"
 
 
 class StageError(Exception):
@@ -212,12 +221,15 @@ class Pipeline:
 
     def _refusal(self, turn: Dict[str, Any]) -> Optional[str]:
         """Why no model may be asked about this turn now; None if one may."""
-        if _secret_turn(turn):
+        if _secret_turn(turn, self._projects_home()):
             return "credential"
         if turn.get("collector") == COLLECTOR and self.home is not None:  # never written unscoped
             if turn.get("project") not in {p.id for p in list_projects(default_home(str(self.home)))}:
                 return "project_not_allowed"
-        return None
+        return _silent(turn)
+
+    def _projects_home(self) -> Optional[Path]:
+        return default_home(str(self.home)) if self.home is not None else None
 
     def process(self, event: Event) -> Dict[str, Any]:
         """Run both stages once on one ``turn.extracted`` event; what happened, as a dict.
@@ -446,7 +458,7 @@ class Pipeline:
             return "input_off", []
         if not self._reads(turn):
             return "extractor_mismatch", []
-        if _secret_turn(turn):
+        if _secret_turn(turn, self._projects_home()):
             return "credential", []
         if self._open_inputs():
             reason = self._input_skip(turn, ref)
@@ -458,9 +470,7 @@ class Pipeline:
         found = existing(turn) if existing is not None else []
         if found:
             return "already_written", found
-        if not (turn.get("user") or "").strip() and not (turn.get("transcript") or "").strip():
-            return "empty_turn", []
-        return None, []
+        return _silent(turn), []
 
     def _register(self, ev: Event, rerun: bool) -> Optional[str]:
         """Put an event in the ledger; an explicit ``since`` (``rerun``) queues a finished unit again

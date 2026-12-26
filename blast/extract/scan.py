@@ -35,7 +35,7 @@ from ..core.runs import pair_runs
 from .extractor import CHANNEL
 from .interactive import _head, _lines, _load, _resume_at, _save, session_files, transcript_root
 from .native import EXTRACTOR, ClaudeTranscript, CodexRollout, Identity, _id
-from .textstream import _redact
+from .textstream import _redact, env_secrets
 
 log = logging.getLogger("blast.extract.scan")
 
@@ -77,7 +77,9 @@ def scan_once(home: Path, bus: Bus, inputs: Mapping[str, Sequence[str]], floors:
     state_dir.mkdir(parents=True, exist_ok=True)
     with open(state_dir / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        _Scan(Path(home), bus, agent, lead, floors, Path(transcripts or transcript_root(os.environ)), clock()).run()
+        with env_secrets(Path(home)):  # the adapters mark and redact these before they clip
+            _Scan(Path(home), bus, agent, lead, floors, Path(transcripts or transcript_root(os.environ)),
+                  clock()).run()
         return load_counts(home)
 
 
