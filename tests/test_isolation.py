@@ -33,7 +33,7 @@ from blast.agents.runs import last_session
 from blast.agents.runtimes import ClaudeRuntime, CodexRuntime
 from blast.bus import LocalBus
 from blast.core.items import Item
-from blast.core.projects import add_root
+from blast.setup.projects import add_root
 from policy_helpers import run_policy
 
 darwin = pytest.mark.skipif(sys.platform != "darwin", reason="the isolated launcher is macOS only")
@@ -1072,7 +1072,7 @@ def test_claude_srt_refuses_a_subagent_tool(tool):
     offer the parent's spawn tool (``Agent`` or ``Task``) under SRT is refused before any spawn."""
     from dataclasses import replace
 
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     from policy_helpers import run_policy
 
     role = builtin_coding_fleet().roles[EXPLORER]
@@ -1141,7 +1141,7 @@ def test_claude_srt_policy_still_needs_scoped_tools():
     non-MCP tool surface must still be refused as not enforceable."""
     from dataclasses import replace
 
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     from policy_helpers import run_policy
 
     role = builtin_coding_fleet().roles[EXPLORER]

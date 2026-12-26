@@ -9,12 +9,12 @@ from ..agents.sandbox_matrix import project_sandbox_matrix
 from ..core import (
     BlastEngine,
 )
-from ..core.config import default_language
-from ..core.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING
+from ..setup.config import default_language
+from ..setup.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING
 from ..core.items import (
     run_cost,
 )
-from ..core.projects import (
+from ..setup.projects import (
     update_project_settings,
     load_project,
 )

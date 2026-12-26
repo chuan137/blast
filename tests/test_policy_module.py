@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 import blast
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from policy_helpers import run_policy
 
 # Reused p2a baseline and set normaliser: the hand-written table of runtime-free fields per role and mode.
@@ -35,7 +35,7 @@ pytestmark = pytest.mark.unit
 
 BLAST_DIR = Path(blast.__file__).resolve().parent
 POLICY_DIR = BLAST_DIR / "policy"
-FLEET_PY = BLAST_DIR / "core" / "fleet.py"
+FLEET_PY = BLAST_DIR / "setup" / "fleet.py"
 FORBIDDEN_FROM_POLICY = ("blast.agents", "blast.harness", "blast.cli")
 PUBLIC_NAMES = ("Profile", "load_profile", "PermissionSnapshot", "resolve", "resolve_isolation")
 

@@ -5,7 +5,7 @@ import pytest
 
 from blast import BlastEngine
 from blast.cli import main
-from blast.core.projects import (
+from blast.setup.projects import (
     NoProjectError,
     ProjectError,
     ProjectExistsError,

@@ -47,7 +47,7 @@ def _project_role(home, pid, body):
 
 
 def test_item_none_beside_a_project_srt_role_is_refused_and_never_reaches_the_runner(home):
-    from blast.core.projects import update_project_settings
+    from blast.setup.projects import update_project_settings
 
     eng = _eng(home, "alpha")
     _item_task(eng, None, _item("review", REVIEWER, isolation="none"))
@@ -68,7 +68,7 @@ def test_runner_and_scheduler_refuse_a_role_none_beside_an_srt_assignment(tmp_pa
     """The direct assignment asks for srt; the role's explicit none contradicts it."""
     from blast.agents import runner as agent_runner
     from blast.agents.runner import RoleSpec, RunAssignment
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     from dataclasses import replace
     from fakes import TEST_PROJECT
 
@@ -94,7 +94,7 @@ def test_an_isolated_comment_turn_is_refused_before_launch_with_its_reason(tmp_p
 def test_a_contradictory_project_role_stops_a_pinned_task_and_says_why(home):
     """The first run was isolated (the project's role said srt); the role file now says isolation none. The
     single-item start refuses with the reason, and nothing is dispatched."""
-    from blast.core.projects import update_project_settings
+    from blast.setup.projects import update_project_settings
     from blast.harness.scheduler import Refusal
 
     eng = _eng(home, "alpha")

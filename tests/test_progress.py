@@ -256,7 +256,7 @@ def test_offset_probe_failure_still_spawns_without_sidecar(tmp_path, engine, mon
     import sys
     from blast.agents import EXPLORER
     from blast.agents.runner import RoleSpec, RunAssignment
-    from blast.core.projects import add_root
+    from blast.setup.projects import add_root
     from fakes import TEST_PROJECT
     root = tmp_path / "repo"
     root.mkdir()
@@ -288,7 +288,7 @@ def test_sidecar_init_failure_does_not_stop_the_run(tmp_path, engine, monkeypatc
     import sys
     from blast.agents import EXPLORER
     from blast.agents.runner import RoleSpec, RunAssignment
-    from blast.core.projects import add_root
+    from blast.setup.projects import add_root
     from fakes import TEST_PROJECT
     root = tmp_path / "repo"
     root.mkdir()

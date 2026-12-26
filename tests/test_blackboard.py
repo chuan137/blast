@@ -16,7 +16,7 @@ from blast.core import (
 )
 from blast.core.common import batch_lines, iter_board_records, write_locked, write_locked_many
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state, items_of
-from blast.core.settings import read_settings
+from blast.setup.settings import read_settings
 from blast.dashboard import replay_blackboard
 from fakes import FakeEmbedder, bound_engine, reopen_task
 
@@ -980,7 +980,7 @@ def _tasks(eng):
 
 
 def test_declare_without_a_cap_uses_the_configured_default(tmp_path):
-    from blast.core.config import write_config
+    from blast.setup.config import write_config
     eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
     eng.declare_task("t1", title="Default", auto=True)
     assert _tasks(eng)["t1"]["max_cost_usd"] == 5.0

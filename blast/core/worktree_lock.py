@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterable, Iterator, List, Mapping, Optional, S
 from .delegation import Items, container_of, delegate_key, pending_fields
 from .items import (BLOCKED_STATE, DONE, DROPPED, HUMAN_ROLE, OPEN, RUNNING, STAGED, blocked_delegates, is_halted,
                     is_planned_item, route_targets, stored_state)
-from .projects import default_home
+from ..setup.projects import default_home
 
 
 class CwdLocked(ValueError):

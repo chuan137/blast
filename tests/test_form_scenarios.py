@@ -12,7 +12,7 @@ from blast.core import BlastEngine
 from blast.core.items import Item, RoleTraits, folded, item_state
 from blast.cli import main
 from blast.harness.scheduler import Scheduler
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from fakes import FakeEmbedder, bound_engine
 from test_scheduler import FakeRunner, _actions, _spec, _wait
 

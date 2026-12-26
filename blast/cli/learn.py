@@ -25,7 +25,7 @@ import threading
 from pathlib import Path
 from typing import Any, Optional
 
-from ..core.projects import default_home, project_for_path
+from ..setup.projects import default_home, project_for_path
 from .common import CliError
 
 

@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..core import BlastEngine, telemetry
 from ..core.items import director_keys, is_comment_run
-from ..core.projects import list_projects
+from ..setup.projects import list_projects
 from ..core.runs import Run, pair_runs
 from . import proxycost
 from .runtimes import runtime_for

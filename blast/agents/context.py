@@ -8,7 +8,7 @@ from shlex import quote
 from ..core.blackboard import entry_text
 from ..core.common import summary_points, summary_title
 from ..core.items import directors_of, fold, folded, is_director_item, stored_state
-from ..core.projects import load_project
+from ..setup.projects import load_project
 from ..core.runs import pair_runs
 from .ref_index import published_files, ref_rows
 

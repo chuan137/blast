@@ -6,9 +6,9 @@ from dataclasses import replace
 
 import pytest
 
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from blast.core.items import HUMAN_ROLE, Item
-from blast.core.projects import add_root
+from blast.setup.projects import add_root
 from policy_helpers import run_policy
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 

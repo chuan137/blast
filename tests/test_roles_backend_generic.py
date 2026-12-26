@@ -17,9 +17,9 @@ from blast.agents.roles import planner_system
 from blast.agents.traits import fleet_role_traits
 from blast.core import items as core_items
 from blast.core.engine import BlastEngine
-from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
+from blast.setup.fleet import builtin_coding_fleet, clear_cache, load_fleet
 from blast.core.items import Item
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from blast.harness import handlers
 
 

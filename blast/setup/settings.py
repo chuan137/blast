@@ -105,7 +105,7 @@ def model_roles(fleet: Any = None) -> Dict[str, tuple]:
 def check_role_models(models: Mapping[str, Any], fleet: Any = None) -> Dict[str, str]:
     if not isinstance(models, dict):
         raise ValueError("models must be an object of role -> model")
-    from .items import model_allowed  # late, as model_roles: this module stands alone otherwise
+    from ..core.items import model_allowed  # late, as model_roles: this module stands alone otherwise
     from ..policy import codex_srt_refusal
     from ..policy.runtime_sandbox import model_refusal, runtime_name_for, srt_refusal
     if fleet is None:

@@ -9,7 +9,7 @@ import pytest
 
 from blast.cli import main
 from blast.core.items import Item
-from blast.core.projects import load_project
+from blast.setup.projects import load_project
 from blast.dashboard import replay_blackboard
 from blast.harness.scheduler import Scheduler
 from fakes import TEST_PROJECT

@@ -11,7 +11,7 @@ import pytest
 from blast.agents import PLANNER
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CLAUDE
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from blast.agents.skills import SkillError, role_plugin, role_skills, skill_settings
 
 PLANNER_DIRS = builtin_coding_fleet().roles[PLANNER].skill_dirs

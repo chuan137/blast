@@ -7,7 +7,7 @@ from ..common import (
     apply_task_changes, batch_lines, compact_record, new_record,
     next_record_id, task_label, write_locked, write_locked_many,
 )
-from ..settings import RUN_DRAFT, RUN_CLOSED
+from ...setup.settings import RUN_DRAFT, RUN_CLOSED
 from ._text import entry_text
 
 

@@ -29,8 +29,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from blast.core import BlastEngine  # noqa: E402
-from blast.core.fleet import fleet_from_snapshot, load_fleet, make_fleet_snapshot_data_digest  # noqa: E402
-from blast.core.settings import RUN_CLOSED  # noqa: E402
+from blast.setup.fleet import fleet_from_snapshot, load_fleet, make_fleet_snapshot_data_digest  # noqa: E402
+from blast.setup.settings import RUN_CLOSED  # noqa: E402
 
 ROLES = ("explorer", "implementer", "reviewer", "planner")
 

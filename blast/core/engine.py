@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Union
 
 from ..embeddings import Embedder, default_embedder
-from .projects import (
+from ..setup.projects import (
     PROJECT_ID_RE,
     NoProjectError,
     Project,

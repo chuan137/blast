@@ -6,9 +6,9 @@ import urllib.request
 import pytest
 
 from blast.agents.srt_toggle import apply_srt, restore, srt_view
-from blast.core.fleet import load_project_fleet
+from blast.setup.fleet import load_project_fleet
 from blast.core.items import model_allowed
-from blast.core.projects import init_project, load_project
+from blast.setup.projects import init_project, load_project
 from blast import embeddings
 
 from fakes import FakeEmbedder

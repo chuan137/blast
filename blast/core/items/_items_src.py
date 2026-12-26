@@ -867,7 +867,7 @@ class Replay:
 
 def halts(values: Mapping[str, Any], halt_rules: Optional[Mapping[str, Iterable[str]]] = None) -> bool:
     if halt_rules is None:
-        from ..fleet import builtin_coding_fleet
+        from ...setup.fleet import builtin_coding_fleet
         halt_rules = builtin_coding_fleet().halt_rules()
     return any(
         values.get(name) is not None and str(values[name]).lower() in {str(b).lower() for b in bad}

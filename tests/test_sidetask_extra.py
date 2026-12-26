@@ -1,7 +1,7 @@
 """Side thread follow-ups: what a cold turn carries when the thread or the board is long."""
 from test_sidetask import _api, _home, recorder  # noqa: F401
 from blast.agents import buddy
-from blast.core.projects import load_project
+from blast.setup.projects import load_project
 from fakes import FakeEmbedder
 
 

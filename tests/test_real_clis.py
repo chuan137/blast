@@ -20,9 +20,9 @@ from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 from blast.agents import REVIEWER
 from blast.agents import runner as agent_runner
 from blast.agents.roles import role_env, spec_from_role
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from blast.core.items import Item
-from blast.core.projects import add_root
+from blast.setup.projects import add_root
 
 TID = "t44"
 REPORT = ["report", "--summary", "Reviewed", "--field", "verdict=pass", "--field", "output_lang=en"]

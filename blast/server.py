@@ -112,10 +112,11 @@ from .agents.isolation import prune_transcripts
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .collab import rooms
-from .core import config, liveness
+from .core import liveness
+from .setup import config
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
-from .core.projects import PROJECT_FILE, Project, ProjectError, UnknownProjectError, list_projects, load_project, update_project_settings
-from .core.settings import DIRECTORS
+from .setup.projects import PROJECT_FILE, Project, ProjectError, UnknownProjectError, list_projects, load_project, update_project_settings
+from .setup.settings import DIRECTORS
 from .core.common import parse_ref
 
 log = logging.getLogger("blast.server")
@@ -494,11 +495,11 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, {"projects": out})
 
     def _fleets(self) -> None:
-        from .core.fleet import list_fleets
+        from .setup.fleet import list_fleets
         self._json(200, {"fleets": [f.to_dict() for f in list_fleets(self.server.home)]})
 
     def _project_fleet(self) -> None:
-        from .core.fleet import list_fleets, load_project_fleet
+        from .setup.fleet import list_fleets, load_project_fleet
         p = self.server.project(self._query("project"))
         fleet = load_project_fleet(self.server.home, project=p)
         self._json(200, {
@@ -1382,7 +1383,7 @@ def agent_specs(args: argparse.Namespace, cfg: Optional[Dict[str, Any]] = None, 
     if args.no_agents:
         return []
     from .agents.roles import specs_for_fleet
-    from .core.fleet import builtin_coding_fleet
+    from .setup.fleet import builtin_coding_fleet
 
     target_fleet = fleet if fleet is not None else builtin_coding_fleet()
     return specs_for_fleet(

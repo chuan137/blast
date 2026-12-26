@@ -13,7 +13,7 @@ import pytest
 from blast.agents import EXPLORER
 from blast.agents.runner import RoleSpec
 from blast.dashboard import replay_blackboard
-from blast.core.projects import load_project
+from blast.setup.projects import load_project
 from blast.harness.scheduler import Scheduler
 from test_scheduler import HANG, _actions, _eng, _item_task, _wait, home  # noqa: F401  (fixture re-export)
 

@@ -107,7 +107,7 @@ def test_join_after_review_gate_waits_for_the_gate_not_the_work():
 
 @pytest.mark.parametrize("approve", ["none", "writes"])
 def test_test_files_follow_only_downstream_writers_in_a_review(approve):
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     fleet = builtin_coding_fleet()
     flow = review(seq(par(seq(step("red", "tester"), step("core", "implementer")),
                           step("other", "implementer")), step("verify", "implementer")))
@@ -118,7 +118,7 @@ def test_test_files_follow_only_downstream_writers_in_a_review(approve):
 
 @pytest.mark.parametrize('legacy', [False, True])
 def test_flow_preserves_tdd_fields_only_on_legacy_snapshots(legacy, legacy_coding_fleet):
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     from blast.core.items import report_schema
     fleet = legacy_coding_fleet if legacy else builtin_coding_fleet()
     templates = fleet.templates()

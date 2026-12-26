@@ -18,7 +18,7 @@ from typing import (IO, Any, Callable, ContextManager, Dict, Iterable, List, Map
                     TypedDict, Union)
 
 from .. import delegation, flow_ir, gittree, report_commit, run_context, telemetry, transfer
-from ..projects import Project, project_form_defaults
+from ...setup.projects import Project, project_form_defaults
 from ..runs import OUTCOMES, claim_digest, item_base_tree, pair_runs
 from ..common import (
     AGENT_FINISHED,
@@ -67,8 +67,8 @@ from ..errors import (
     TaskClosedError,
     TaskExistsError,
 )
-from ..config import new_task_max_cost
-from ..settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings, read_settings, write_settings
+from ...setup.config import new_task_max_cost
+from ...setup.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings, read_settings, write_settings
 from ..items import (
     AUTO_TAG, BLOCKED, CLOSED, DELEGATE, bind_form, halts, is_guide_item, is_planned_item, open_reply,
     DEFAULT_HARNESS_AUTHOR, DROP, HUMAN_REPLY, HUMAN_ROLE, ITEM, REPORT, RETRY, YIELD, Item, ItemLimits, ItemRejected,
@@ -156,7 +156,7 @@ class BlackboardMixin:
 
     def task_fleet_snapshot(self, task: str) -> Optional[Tuple[Any, str]]:
         """The immutable resolved fleet for ``task``, or None before its first agent run."""
-        from ..fleet import fleet_from_snapshot
+        from ...setup.fleet import fleet_from_snapshot
 
         path = self.task_dir(task) / "fleet.json"
         if not path.exists():
@@ -172,7 +172,7 @@ class BlackboardMixin:
 
     def pin_task_fleet(self, task: str, fleet: Any) -> Tuple[Any, str]:
         """Persist the task's resolved fleet once, returning the pinned fleet and digest."""
-        from ..fleet import fleet_from_snapshot, make_fleet_snapshot
+        from ...setup.fleet import fleet_from_snapshot, make_fleet_snapshot
 
         task_dir = self.task_dir(task)
         path = task_dir / "fleet.json"
@@ -840,7 +840,7 @@ class BlackboardMixin:
 
     def fleet(self) -> Any:
         """The active ``FleetDef`` for this engine's project (built-in ``coding`` when unbound)."""
-        from ..fleet import load_project_fleet
+        from ...setup.fleet import load_project_fleet
         # The roots are read afresh: a root added after this engine was bound brings its overlay.
         return load_project_fleet(getattr(self, "root", None), getattr(self, "project_id", None),
                                   project=getattr(self, "project", None))

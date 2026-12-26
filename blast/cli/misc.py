@@ -13,7 +13,7 @@ from ..policy import profile_capabilities
 from ..core.items import (
     items_of,
 )
-from ..core.projects import (
+from ..setup.projects import (
     default_home,
     load_project,
     project_for_path,

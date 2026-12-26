@@ -9,11 +9,11 @@ from blast.agents import EXPLORER, IMPLEMENTER, TESTER, gitsnap
 from blast.agents import runner as agent_runner
 from blast.agents.runner import RunAssignment
 from blast.cli import main
-from blast.core.fleet import (
+from blast.setup.fleet import (
     builtin_coding_fleet, fleet_from_snapshot, make_fleet_snapshot, make_fleet_snapshot_data_digest,
 )
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state
-from blast.core.projects import add_root
+from blast.setup.projects import add_root
 from blast.core.runs import item_base_tree
 from blast.harness.scheduler import Scheduler
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine

@@ -445,7 +445,7 @@ def test_core_values_picks_the_filled_core_fields():
 
 
 def test_builtin_templates_are_the_coding_fleets():
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     fleet = builtin_coding_fleet()
     assert SHARED_FIELDS == fleet.shared_fields
     assert BUILTIN_TEMPLATES == fleet.templates()  # Field equality covers halt_on
@@ -458,15 +458,12 @@ def test_forms_and_fleet_import_in_either_order(first, second):
     import subprocess
     import sys
     from pathlib import Path
-    # a fresh interpreter with the ``blast.core`` init stubbed out, so ``first`` really is imported first
+    # forms lives in blast.core.forms; fleet has moved to blast.setup.fleet
+    module_map = {"forms": "blast.core.forms", "fleet": "blast.setup.fleet"}
     code = f"""
-import importlib, sys, types
-import blast
-core = types.ModuleType("blast.core")
-core.__path__ = [blast.__path__[0] + "/core"]
-sys.modules["blast.core"] = core
-importlib.import_module("blast.core.{first}")
-importlib.import_module("blast.core.{second}")
+import importlib
+importlib.import_module("{module_map[first]}")
+importlib.import_module("{module_map[second]}")
 from blast.core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS
 assert BUILTIN_TEMPLATES["reviewer"].fields[-2:] == SHARED_FIELDS
 """

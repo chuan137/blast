@@ -17,12 +17,12 @@ from dataclasses import replace
 import pytest
 
 from blast.agents import REVIEWER
-from blast.core import config
-from blast.core.fleet import FleetError, builtin_coding_fleet, parse_role_markdown
+from blast.setup import config
+from blast.setup.fleet import FleetError, builtin_coding_fleet, parse_role_markdown
 from blast.core.items import Item, ItemRejected
 from blast.core.item_validate import validate_add
-from blast.core.projects import ProjectError, init_project, update_project_settings
-from blast.core.settings import check_role_models
+from blast.setup.projects import ProjectError, init_project, update_project_settings
+from blast.setup.settings import check_role_models
 from blast.dashboard import replay_blackboard
 from test_dashboard import DECLARE, P, event, write_board
 from test_scheduler import DEAD, FakeRunner, _eng, _item, _item_task, _spec, _wait, home  # noqa: F401  (fixture)

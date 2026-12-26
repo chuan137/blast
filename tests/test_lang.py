@@ -13,7 +13,7 @@ from blast.cli import main
 from blast.core.forms import (BUILTIN_TEMPLATES, SHARED_FIELDS, Field, FormRejected, diff_template, load_templates,
                               validate_form)
 from blast.core.items import Item, ItemRejected, RoleTraits, comment_work, item_schema, items_of, report_schema
-from blast.core.projects import ProjectError, init_project, load_project, project_lang, set_lang
+from blast.setup.projects import ProjectError, init_project, load_project, project_lang, set_lang
 from fakes import FakeEmbedder, bound_engine
 
 ROLES = {EXPLORER: RoleTraits(), "implementer": RoleTraits(), "human": RoleTraits(),

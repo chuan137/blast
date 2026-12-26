@@ -9,8 +9,8 @@ import pytest
 
 from blast import embeddings
 from blast.dashboard import replay_blackboard, ui_html
-from blast.core.projects import Project, init_project
-from blast.core.settings import write_settings
+from blast.setup.projects import Project, init_project
+from blast.setup.settings import write_settings
 from fakes import FakeEmbedder, patches_for
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
@@ -691,7 +691,7 @@ def test_preview_item_matches_cli_and_keeps_retry_pins(board):
     code, data = _act(srv, "preview", item="bad")
     assert code == 200 and data == item_preview(eng, "t1", "bad")
     assert "Check again" in data["preview"] and pin in data["preview"]
-    from blast.core.projects import add_root
+    from blast.setup.projects import add_root
     for name in ("checkout-a", "checkout-b"):
         path = eng.root / name
         path.mkdir()

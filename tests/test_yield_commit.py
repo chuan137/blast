@@ -13,7 +13,7 @@ import pytest
 
 from blast.core import gittree, report_commit
 from blast.core.items import Item, ItemRejected, item_state
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from blast.harness.worktree import ensure_worktree
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 

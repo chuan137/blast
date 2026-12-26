@@ -22,8 +22,8 @@ from jsonschema import Draft202012Validator
 
 from blast.agents.isolation import enforcement
 from blast.agents.runtimes import view_for
-from blast.core.fleet import FleetError, builtin_coding_fleet, clear_cache, load_fleet
-from blast.core.settings import check_role_models
+from blast.setup.fleet import FleetError, builtin_coding_fleet, clear_cache, load_fleet
+from blast.setup.settings import check_role_models
 from blast.policy import PolicyError
 from policy_helpers import run_policy
 

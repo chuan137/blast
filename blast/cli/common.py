@@ -19,7 +19,7 @@ from ..core.common import (
 )
 from ..core.runs import RUN_ID_ENV
 from ..core.items import why_idle
-from ..core.projects import (
+from ..setup.projects import (
     NoProjectError,
     default_home,
     list_projects,

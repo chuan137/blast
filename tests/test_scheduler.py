@@ -29,7 +29,7 @@ from coding_roles import reconcile_idle as default_reconcile_idle
 from blast.harness.scheduling import Throttle
 from blast.dashboard import replay_blackboard
 from blast.core import BlastEngine
-from blast.core.projects import init_project, load_project
+from blast.setup.projects import init_project, load_project
 from fakes import FakeEmbedder, bound_engine
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
@@ -175,7 +175,7 @@ def test_scan_starts_open_tasks_across_projects_within_limits(home):
     _item_task(_eng(home, "alpha"), "t15", "b", title="A2")
     _item_task(_eng(home, "beta"), "t19", title="B1")
     runner = FakeRunner()
-    from blast.core.projects import update_project_settings
+    from blast.setup.projects import update_project_settings
     update_project_settings(home, "alpha", max_running=1)
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
     started = d.scan()
@@ -190,7 +190,7 @@ def test_scan_starts_open_tasks_across_projects_within_limits(home):
 def test_project_models_apply_to_every_item(home):
     eng = _eng(home, "alpha")
     _item_task(eng, None, "plain", _item("named"))
-    from blast.core.projects import update_project_settings
+    from blast.setup.projects import update_project_settings
     update_project_settings(home, "alpha", models={EXPLORER: "opus"}, efforts={EXPLORER: "high"})
     runner = FakeRunner()
     d = Scheduler(home, runner=runner, alive=DEAD).subscribe(_spec(max_running=2, max_per_cwd=2))
@@ -215,7 +215,7 @@ def test_legacy_isolated_start_without_model_requires_an_isolated_retry():
 
 @pytest.mark.parametrize("manual", [False, True])
 def test_reviewer_retry_preserves_srt_after_project_model_change(home, manual):
-    from blast.core.projects import update_project_settings
+    from blast.setup.projects import update_project_settings
 
     eng = _eng(home, "alpha")
     task = _item_task(eng, None, _item("review", REVIEWER, isolation="srt"))
@@ -241,7 +241,7 @@ def test_reviewer_retry_preserves_srt_after_project_model_change(home, manual):
 
 def test_isolation_on_the_item_holds_without_any_srt_history(home):
     """No earlier run exists: the item's own isolation, not a ``codex-srt`` model name, starts it isolated."""
-    from blast.core.projects import update_project_settings
+    from blast.setup.projects import update_project_settings
 
     eng = _eng(home, "alpha")
     task = _item_task(eng, None, _item("review", REVIEWER, isolation="srt"))
@@ -259,7 +259,7 @@ def test_isolation_on_the_item_holds_without_any_srt_history(home):
 
 def test_an_explicit_project_downgrade_is_not_masked_by_srt_history(home):
     """History says srt; the project now declares its reviewer isolation none. Never start it unisolated."""
-    from blast.core.projects import update_project_settings
+    from blast.setup.projects import update_project_settings
 
     eng = _eng(home, "alpha")
     task = _item_task(eng, None, _item("review", REVIEWER))
@@ -287,7 +287,7 @@ def test_an_explicit_project_downgrade_is_not_masked_by_srt_history(home):
 
 def test_comment_turn_on_an_isolated_item_preserves_srt_after_project_model_change(home):
     """A comment turn runs on the question an item asked, in that item's role and isolation."""
-    from blast.core.projects import update_project_settings
+    from blast.setup.projects import update_project_settings
 
     eng = _eng(home, "alpha")
     task = _item_task(eng, None, _item("review", REVIEWER, isolation="srt"))

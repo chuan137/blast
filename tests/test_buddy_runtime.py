@@ -15,7 +15,7 @@ from blast.agents.buddy_pipeline import BuddyPipeline, BuddyPipelineWatcher, Rul
 from blast.agents.runner import RoleSpec, RunAssignment
 from blast.agents.runner import run as run_agent
 from blast.agents.traits import default_role_traits
-from blast.core.projects import init_project, load_project
+from blast.setup.projects import init_project, load_project
 from blast.core.worktree_lock import cwd_tree_lock, is_cwd_exclusively_locked
 from blast.harness.calls import Effect
 from blast.harness import gitstate

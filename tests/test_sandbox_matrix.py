@@ -19,9 +19,9 @@ import urllib.request
 import pytest
 
 from blast import embeddings
-from blast.core.fleet import builtin_coding_fleet, clear_cache, load_project_fleet
+from blast.setup.fleet import builtin_coding_fleet, clear_cache, load_project_fleet
 from blast.core.items import model_allowed
-from blast.core.projects import PROJECT_FILE, init_project
+from blast.setup.projects import PROJECT_FILE, init_project
 from blast.policy.runtime_sandbox import runtime_name_for, srt_refusal
 from fakes import FakeEmbedder
 

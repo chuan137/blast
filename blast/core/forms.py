@@ -590,7 +590,7 @@ def _load_builtins() -> Tuple[Dict[str, Template], Tuple[Field, ...]]:
     """``(BUILTIN_TEMPLATES, SHARED_FIELDS)``, read from the fleet once and kept as module globals."""
     g = globals()
     if any(name not in g for name in _FLEET_DERIVED):
-        from .fleet import builtin_coding_fleet
+        from ..setup.fleet import builtin_coding_fleet
         fleet = builtin_coding_fleet()
         g.setdefault("BUILTIN_TEMPLATES", fleet.templates())
         g.setdefault("SHARED_FIELDS", fleet.shared_fields)

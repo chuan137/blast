@@ -5,7 +5,7 @@ import pytest
 
 import shadow
 from blast import BlastEngine
-from blast.core import fleet
+from blast.setup import fleet
 from blast.core.items import items_of, report_schema
 from blast.server import make_server
 from fakes import FakeAPI, FakeEmbedder, bound_engine

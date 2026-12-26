@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from ..core.projects import ProjectError, load_project
+from ..setup.projects import ProjectError, load_project
 
 ISSUE_TIMEOUT = 60.0     # seconds the host waits for kubectl (an exec login may open a browser)
 EXTRA_LIFETIME = 60      # token lifetime beyond the run's timeout, in seconds

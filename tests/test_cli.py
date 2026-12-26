@@ -1419,7 +1419,7 @@ def _git_root(path):
 
 
 def test_worktree_flag_needs_a_git_root_and_shows_its_path(run, engine, tmp_path, capsys):
-    from blast.core.projects import init_project
+    from blast.setup.projects import init_project
     plain = tmp_path / "plain"
     plain.mkdir()
     init_project(engine.root, "wt", roots=[str(plain)])
@@ -1439,7 +1439,7 @@ def test_worktree_flag_needs_a_git_root_and_shows_its_path(run, engine, tmp_path
 
 
 def test_worktree_is_the_default_with_opt_out_and_non_git_fallback(run, engine, tmp_path, capsys):
-    from blast.core.projects import init_project
+    from blast.setup.projects import init_project
     plain = tmp_path / "plain2"
     plain.mkdir()
     init_project(engine.root, "wt2", roots=[str(plain)])
@@ -1469,7 +1469,7 @@ def test_worktree_is_the_default_with_opt_out_and_non_git_fallback(run, engine, 
 
 
 def test_a_worktree_fallback_warns_on_stderr(run, engine, tmp_path, capsys):
-    from blast.core.projects import init_project
+    from blast.setup.projects import init_project
     plain, repo = tmp_path / "plain3", _git_root(tmp_path / "repo3")
     plain.mkdir()
     cases = [  # project, roots, the reason the warning gives (None: a worktree is made)

@@ -21,7 +21,7 @@ from blast.agents.prompting import item_work, worker_prompt
 from blast.cli import main
 from blast.core.items import DROP, Item, RoleTraits, items_of
 from blast.core.item_view import retry_note
-from blast.core.projects import add_root
+from blast.setup.projects import add_root
 from blast.harness.hooks import hook_stop
 from blast.harness.scheduler import Scheduler
 from blast.agents.runtimes import ISOLATION
@@ -42,7 +42,7 @@ ITEM_ROLES = {EXPLORER: RoleTraits(), PLANNER: RoleTraits(directs="planned")}
 
 def _skill_dirs(role):
     """The built-in coding fleet's skill directories of ``role`` (what a run's RoleSpec carries)."""
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     found = builtin_coding_fleet().roles.get(role)
     return found.skill_dirs if found is not None else ()
 
@@ -354,7 +354,7 @@ def e(tmp_path):
 
 def test_items_run_on_their_model_and_the_planner_resumes_a_recent_session(tmp_path, e):
     e.declare_task(None, title="Auto", auto=True)
-    from blast.core.projects import update_project_settings
+    from blast.setup.projects import update_project_settings
     update_project_settings(tmp_path, TEST_PROJECT, models={EXPLORER: "haiku"})
     e.add_items("t1", [Item("planner@1", "Plan", PLANNER), Item("a", "A", EXPLORER)],
                 roles=ITEM_ROLES, author="blast", from_handler=True)
@@ -678,7 +678,7 @@ def test_worker_system_prompt_includes_the_cli_guide():
 def test_project_env_is_merged_between_os_environ_and_blast_vars(monkeypatch, tmp_path):
     import pytest
     from blast.agents.roles import role_env
-    from blast.core.projects import ProjectError, init_project, set_env, unset_env, load_project
+    from blast.setup.projects import ProjectError, init_project, set_env, unset_env, load_project
 
     init_project(tmp_path, "p", roots=[])
     set_env(tmp_path, "p", "FOO", "project")
@@ -706,7 +706,7 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
     import re
     from blast.agents import EXPLORER, IMPLEMENTER, REVIEWER
     from blast.agents.prompting import PROMPTS, comment_prompt, comment_system, director_prompt
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     from blast.pipeline.stages import render_turn
     def assert_xml(label, text, max_depth, min_depth=1):
         cleaned = re.sub(r"```.*?```", "", text, flags=re.S)
@@ -767,7 +767,7 @@ def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
 
 
 def test_planner_schedules_tdd_as_a_step():
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
 
     fleet = builtin_coding_fleet()
     assert "tdd" not in {f.name for f in fleet.templates()["implementer"].fields}

@@ -7,7 +7,7 @@ import pytest
 
 from blast.core import TaskClosedError
 from blast.core.items import ItemRejected
-from blast.core.settings import (clean_settings, merge_settings, read_settings, settings_path, write_settings)
+from blast.setup.settings import (clean_settings, merge_settings, read_settings, settings_path, write_settings)
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -85,7 +85,7 @@ def test_declare_drafts_and_running_or_auto_alias_starts(engine):
 
 
 def test_auto_is_gone_from_the_settings_checks_merge_and_describe(engine):
-    from blast.core.settings import SETTINGS_FIELDS, apply_settings, check_changes, describe
+    from blast.setup.settings import SETTINGS_FIELDS, apply_settings, check_changes, describe
     assert "auto" not in SETTINGS_FIELDS
     assert clean_settings({"run": "running", "auto": True}) == {"run": "running"}  # legacy file: ignored
     with pytest.raises(ValueError, match="unknown setting"):
@@ -120,7 +120,7 @@ def test_the_file_overrides_cost_cap_attempts_and_models_of_the_board(engine):
 
 
 def test_director_is_a_setting_where_none_means_a_person(engine):
-    from blast.core.settings import check_changes
+    from blast.setup.settings import check_changes
     assert clean_settings({"director": "planner"}) == {"director": "planner"}
     assert clean_settings({"director": "none"}) == {"director": "none"}
     assert clean_settings({"director": "boss"}) == {}

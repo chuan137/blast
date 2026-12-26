@@ -17,7 +17,7 @@ from typing import Iterable
 
 from .chat import NAME, ONLINE_SECONDS, _identity
 from ..core.common import iter_records, write_locked
-from ..core.projects import Project
+from ..setup.projects import Project
 
 ROOM = r"r[1-9][0-9]*"
 TRANSITIONS = {

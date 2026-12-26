@@ -25,7 +25,7 @@ from blast.agents.gateway import call_gateway, run_gateway
 from blast.agents.roles import spec_from_role
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from blast.core.items import Item, RoleTraits
 from blast.policy import resolve
 

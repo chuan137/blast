@@ -15,7 +15,7 @@ import pytest
 from blast.agents import tools_mcp
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CodexRuntime
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from policy_helpers import run_policy
 
 ROLES = builtin_coding_fleet().roles

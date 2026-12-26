@@ -4,10 +4,10 @@ import json
 from blast.agents import REVIEWER, REVIEWER_AUTHOR
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CLAUDE, CODEX, COPILOT, COPILOT_TOOLS, CopilotDecoder, CopilotRuntime, is_copilot, runtime_for
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from blast.core.items import model_allowed
 from policy_helpers import run_policy
-from blast.core.settings import model_roles
+from blast.setup.settings import model_roles
 from fakes import reviewer_spec
 
 

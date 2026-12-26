@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 
 import blast
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from blast.policy import resolve
 
 pytestmark = pytest.mark.unit
