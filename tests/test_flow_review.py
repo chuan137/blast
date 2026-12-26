@@ -767,7 +767,7 @@ def test_flow_tester_is_a_counted_step_and_hands_tests_to_each_writer(engine):
     assert not any(e["action"] == "DELEGATE" for e in st["entries"])
     engine.report_item(tid, "red", "Tests written.", roles=roles, author="agent",
                        form={"tests": "1 failed", "red_reason": "missing", "criteria": "clear"})
-    from blast.core.item_view import item_work
+    from blast.core.items.view import item_work
     for key in ["A", "B"]:
         st = engine.get_blackboard_state(tid)
         assert [i.key for i in ready(st, director_roles=("planner",))] == [key]
@@ -802,7 +802,7 @@ def test_unclear_test_step_in_a_group_can_be_retried_without_releasing_work(engi
 from blast.core import run_context
 from blast.core.runs import claim_digest
 from blast.core.transfer import project
-from blast.core.item_view import item_work
+from blast.core.items.view import item_work
 
 EXTERNAL = "phase2d-external-credential"
 

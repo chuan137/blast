@@ -25,7 +25,7 @@ import pytest
 from fakes import FakeEmbedder, bound_engine
 
 from blast.core.items import Item, ItemRejected, RoleTraits, folded, item_state, items_of
-from blast.core.item_view import item_work
+from blast.core.items.view import item_work
 from blast.core.transfer import project
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")

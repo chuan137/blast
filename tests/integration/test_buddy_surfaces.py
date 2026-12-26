@@ -14,7 +14,7 @@ from blast.agents import buddy, buddy_pipeline
 from blast.agents.traits import default_role_traits
 from blast.cli import main
 from blast.core.items import items_of
-from blast.core.item_view import item_work
+from blast.core.items.view import item_work
 from blast.core.projects import init_project
 
 from conftest import FakeEmbedder

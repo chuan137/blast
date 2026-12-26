@@ -64,7 +64,7 @@ from .graph import (  # noqa: F401
 )
 
 # -- board: _Board and task status readers ------------------------------------
-from .board import (  # noqa: F401
+from .status import (  # noqa: F401
     _Board,
     board, item_state, ready, idle, why_idle,
     item_result, branch_returns, handoff_return, yield_return,

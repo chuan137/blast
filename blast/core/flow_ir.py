@@ -18,7 +18,7 @@ from .forms import ROLE, FormSpec, default_template_for
 from .items import (
     DEFAULT_LIMITS, HUMAN_ROLE, Item, ItemLimits, ItemRejected, bind_form, item_schema, next_targets, _spec,
 )
-from .item_validate import validate_add
+from .items.validate import validate_add
 from .flow_run import _descendants, _flow_edges
 
 DONE = "done"

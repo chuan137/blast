@@ -6,11 +6,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
 
-from .common import validate_input_prompt, validate_refs
-from .items import (
-    DEFAULT_LIMITS, DONE, DROP, DROPPED, HUMAN_ROLE, Item, ItemLimits, ItemRejected, OPEN, RoleTraits, STAGED,
-    _spec, bind_form, folded, is_container, is_director_item, items_of, next_targets, stored_state,
-)
+from ..common import validate_input_prompt, validate_refs
+from .model import DEFAULT_LIMITS, DONE, DROP, DROPPED, HUMAN_ROLE, Item, ItemLimits, ItemRejected, OPEN, RoleTraits, STAGED
+from .forms import _spec, bind_form
+from .state import folded, stored_state
+from .predicates import is_container, is_director_item, next_targets
+from .threads import items_of
 
 def depth_of(parents: Mapping[str, Optional[str]], key: str) -> int:
     n, seen = 1, {key}
@@ -128,7 +129,7 @@ def _check_item(it: Item, roles: Mapping[str, RoleTraits], from_handler: bool,
     if traits is None:
         raise ItemRejected(f"item {it.key!r} has unknown role {it.role!r}")
     if it.model is not None:
-        from ..policy import codex_srt_refusal
+        from ...policy import codex_srt_refusal
         refusal = codex_srt_refusal(it.model)
         if refusal:
             raise ItemRejected(f"item {it.key!r}: {refusal}")

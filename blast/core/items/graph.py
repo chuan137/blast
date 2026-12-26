@@ -188,7 +188,7 @@ def is_directed_task_check(t: Mapping[str, Any]) -> bool:
 
 def drained_waiting(task: Mapping[str, Any], running: Iterable[str] = (), *, director_roles: Iterable[str]) -> bool:
     from .predicates import is_runnable_task
-    from .board import idle
+    from .status import idle
     if not is_runnable_task(task) or not idle(task, running, director_roles=director_roles):
         return False
     has_workers = any(not is_director_item(it, director_roles) for it in items_of(task.get("entries") or ()).values())
@@ -197,7 +197,7 @@ def drained_waiting(task: Mapping[str, Any], running: Iterable[str] = (), *, dir
     )
 
 def why_idle_check(task: Mapping[str, Any]) -> Any:
-    from .board import why_idle
+    from .status import why_idle
     return why_idle(task)
 
 def waited_on(items: Mapping[str, Mapping[str, Any]]) -> Set[str]:

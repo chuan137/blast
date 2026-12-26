@@ -3,7 +3,7 @@ import pytest
 
 from blast.cli.comm import item_preview
 from blast.core.items import Item, ItemRejected, items_of
-from blast.core.item_view import item_work
+from blast.core.items.view import item_work
 from blast.core.transfer import project
 from blast.harness.hooks import item_owed
 from policy_helpers import run_policy

@@ -16,11 +16,11 @@ import yaml
 
 from ..core.common import summary_points, summary_title, xml_section
 from ..core.forms import ROLE, type_label
-from ..core import item_view as _item_view
+from ..core.items import view as _item_view
 from ..core.runs import COMMENT, turn_of
 from ..policy import profile_capabilities
 from ..core.items import Item, step_gits
-from ..core.item_view import (
+from ..core.items.view import (
     _inline_text, _is_file, _plural, _yield_info, diff_line, retry_note, summary_lines, task_total, tests_line, thaw,
 )
 from .manifest import failed, manifest_lines

@@ -563,7 +563,7 @@ def test_reviewed_briefs_in_isolated_first_prompt(tmp_path, monkeypatch, provide
     """The actual isolated reviewer must receive the briefs without reading the board."""
     from blast.agents.prompting import worker_prompt
     from blast.core.items import items_of
-    from blast.core.item_view import item_work
+    from blast.core.items.view import item_work
     from tests.test_flow_review import _gate, _submit, _work, _ROUTE, step, seq, ROLES, PLANNER
 
     review = Review(tmp_path, monkeypatch)

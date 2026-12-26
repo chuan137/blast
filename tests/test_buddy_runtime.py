@@ -824,7 +824,7 @@ def test_inline_consultation_handoff_and_session_reset(setup):
     from blast.agents.prompting import director_prompt
     from blast.agents.runner import RunContext
     from blast.core.items import items_of
-    from blast.core.item_view import item_work
+    from blast.core.items.view import item_work
 
     eng, home, repo, project, fake, runner = setup
     topic = {"conversation_id": "review-cache", "anchor_item": "impl"}

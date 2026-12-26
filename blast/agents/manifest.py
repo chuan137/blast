@@ -21,7 +21,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Opt
 
 from ..core import ref_header, run_context
 from ..core.common import summary_text, summary_title
-from ..core.item_view import diff_line, tests_line, thaw
+from ..core.items.view import diff_line, tests_line, thaw
 from ..core.projects import load_project, resolve_task_ref
 from . import ref_index, testrun
 

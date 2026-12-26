@@ -77,7 +77,7 @@ from ..items import (
     item_changes, item_state, items_of, is_director_item, is_container, report_origin, is_directed_task, stored_state,
     unpatched, GATE_ENDED, flow_bindings, flow_controlled, flow_gates, diff_versions, step_gits,
 )
-from ..item_validate import depth_of, validate_add
+from ..items.validate import depth_of, validate_add
 from ..flow_run import retry_set, diff_patches, patch_path, turns_after, withdrawn_paths, flow_next, gate_drop, gate_of
 from ..items import board as items_board
 from ..items import DEFAULT_LIMITS as DEFAULT_ITEM_LIMITS

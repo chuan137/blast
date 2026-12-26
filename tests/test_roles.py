@@ -20,7 +20,7 @@ from blast.agents.runner import RunContext
 from blast.agents.prompting import item_work, worker_prompt
 from blast.cli import main
 from blast.core.items import DROP, Item, RoleTraits, items_of
-from blast.core.item_view import retry_note
+from blast.core.items.view import retry_note
 from blast.core.projects import add_root
 from blast.harness.hooks import hook_stop
 from blast.harness.scheduler import Scheduler

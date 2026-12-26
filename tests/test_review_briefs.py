@@ -5,7 +5,7 @@ import pytest
 from blast.agents.prompting import worker_prompt
 from blast.agents.runner import RunContext
 from blast.core.items import Item, items_of
-from blast.core.item_view import item_work
+from blast.core.items.view import item_work
 from tests.test_flow_review import ROLES, _flow_task, _submit, _work, _gate, _ROUTE, step, seq
 
 

@@ -6,13 +6,16 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
-from .common import summary_points, summary_title, item_headline
-from .forms import ARTIFACT_REF_RE
-from .items import (
-    BLOCKED, DELEGATE, DONE, DROP, ITEM, Item, REPORT, RETRY, YIELD, _Board, _rfind, _safe_schema, _spec,
-    diff_versions, directors_of, flow_gates, folded, handoff_return, is_planned_item, item_result, items_of,
-    observed_cursor, open_reply, project_forms, run_cost, step_gits, unobserved_guides, yield_return,
-)
+from ..common import summary_points, summary_title, item_headline
+from ..forms import ARTIFACT_REF_RE
+from .model import BLOCKED, DELEGATE, DONE, DROP, ITEM, Item, REPORT, RETRY, YIELD
+from .status import _Board
+from .threads import _rfind, items_of, open_reply, observed_cursor, unobserved_guides
+from .forms import _safe_schema, _spec, project_forms, step_gits
+from .graph import diff_versions, flow_gates
+from .state import folded
+from .status import handoff_return, item_result, yield_return
+from .predicates import directors_of, is_planned_item, run_cost
 
 def thaw(value: Any) -> Any:
     if isinstance(value, Mapping):
@@ -64,7 +67,7 @@ def _before_items(form_values: Mapping[str, Any]) -> List[str]:
             if isinstance(v, Mapping) and v.get("phase") == "before" and v.get("item")]
 
 def _served_items(task: Mapping[str, Any], served: str, reports: Mapping[str, Any], *, individual: bool = False) -> List[str]:
-    from .delegation import container_of
+    from ..delegation import container_of
     items = folded(task)
     scope = container_of(items, served)
     if scope and not individual:
@@ -97,7 +100,7 @@ def _yield_info(task: Mapping[str, Any], key: str, yielded: Mapping[str, Any]) -
     }
 
 def _reply(task: Mapping[str, Any], key: str, reports: Mapping[str, Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
-    from .blackboard import _reply_refs
+    from ..blackboard import _reply_refs
     got = open_reply(task, key)
     entries = task.get("entries") or ()
     if got is None:
@@ -142,7 +145,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
               form_defaults: Optional[Mapping[str, Any]] = None,
               templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Build the full context dict handed to an item's first prompt."""
-    from .blackboard import headline
+    from ..blackboard import headline
     entries = task.get("entries") or ()
     b = _Board(task, running)
     reports = {r.get("item"): r for r in entries if r.get("action") == REPORT}
@@ -222,7 +225,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         )
         materials = [report(k) for k in dict.fromkeys(keys)
                      if isinstance(k, str) and k != item.key and (k in reports or k in blocks)]
-    from .transfer import for_work
+    from ..transfer import for_work
     schema = _safe_schema(item, templates, form_defaults)
     prefilled = _spec(item).prefilled() if schema else {}
     transfer = for_work(task, item.key, b.items, gits, last_start)
