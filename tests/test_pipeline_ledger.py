@@ -1243,6 +1243,7 @@ def test_a_project_env_secret_in_a_turn_asks_no_model(home, mode, where):
     bus = LocalBus(home)
     emit(bus, bad)
     emit(bus, chat("x_ok", ORDINARY[0]))
+    before = outside_projects(home, ENV_TOKEN)  # the copies the turns themselves put on the bus
     gate, writer = model("gate", gate_answer), model("writer", writer_answer)
 
     pipe = run_either(home, bus, mode, gate, writer)
@@ -1250,7 +1251,8 @@ def test_a_project_env_secret_in_a_turn_asks_no_model(home, mode, where):
     assert calls(gate, "x_bad") == [] and calls(writer, "x_bad") == []
     assert gate_turns(gate) == ["x_ok"], "the turn without the secret is still read"
     assert pipe.summary()["skipped"] == {"credential": 1}
-    assert outside_projects(home, ENV_TOKEN) == 0, "the value is in no bus, ledger or dry-run record"
+    assert outside_projects(home, ENV_TOKEN) == before, "the run leaves no new copy of the value in any record"
+    assert not (home / "dry.jsonl").exists() or ENV_TOKEN not in (home / "dry.jsonl").read_text()
 
 
 def test_process_asks_no_model_about_a_turn_with_a_project_env_secret(home):
@@ -1287,6 +1289,7 @@ def test_a_unit_sealed_before_the_upgrade_with_a_project_env_secret_is_skipped_w
     set_env(home, PROJECT, "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
     bad = chat("x_bad", ENV_BODY)
     ev = emit(bus, bad)
+    before = outside_projects(home, ENV_TOKEN)  # the copy the turn put on the bus, before the sealed unit exists
     ledger = Ledger(home / "pipelines-state" / "ltm" / "pipeline")
     ledger.save(unit(ev), "input", {"source": bad})
     ledger.append("SEAL", unit=unit(ev), ref=ev.id, turn_id="x_bad")
@@ -1295,7 +1298,7 @@ def test_a_unit_sealed_before_the_upgrade_with_a_project_env_secret_is_skipped_w
 
     assert calls(gate, "x_bad") == [] and calls(writer, "x_bad") == []
     assert pipe.summary()["skipped"] == {"credential": 1}
-    assert outside_projects(home, ENV_TOKEN) == 0, "the run leaves no copy of the value in the ledger"
+    assert outside_projects(home, ENV_TOKEN) == before, "the run leaves no copy of the value in the ledger"
 
 
 ENV_NOT_SECRETS = [  # a value that is only a URL, a model name, a flag or a short word: its turn is read
