@@ -6,16 +6,20 @@ Time comes from the injected clock.
 """
 import json
 import os
+import shutil
 import sys
 import time
 from collections import Counter
 from datetime import datetime, timezone
 
 import pytest
+import yaml
 
 from blast.agents import runner
 from blast.bus import LocalBus
-from blast.setup.projects import init_project
+from blast.pipeline import FunctionEngine, Gate, MemorySink, Pipeline, Writer
+from blast.pipeline.skill import BUILTIN_DIR
+from blast.setup.projects import init_project, set_env
 from fakes import FakeEmbedder, bound_engine
 
 T = 1_800_000_000.0  # 2027-01-15 08:00:00 UTC
@@ -344,3 +348,72 @@ def test_a_run_with_capture_off_is_not_published(home, transcripts, tmp_path, mo
     scan(home, transcripts, now=time.time() + 3600, agent=["p1"], floors={("agent", "p1"): 0})
 
     assert published(home) == []
+
+
+# -- credentials from a project's env, and a reply that is empty: the scanner's side ----------------
+# The env value has no known prefix. The scanner must know it from the project's env, not from a pattern.
+
+ENV_TOKEN = "Qm4x7Lp2Vz9Rt5Wc8Nb3Hd6Jf1Ks0Gy"  # synthetic
+
+
+def transcript_pipeline(home, kind="lead", projects=("p1",)):
+    """A pipeline over the bus of ``home`` that reads the ``kind`` transcripts of ``projects`` (that input switched on)."""
+    d = home / "pipelines" / "ltm"
+    if not d.exists():
+        shutil.copytree(BUILTIN_DIR / "ltm", d)
+    cfg = yaml.safe_load((d / "pipeline.yaml").read_text(encoding="utf-8"))
+    cfg["inputs"] = {name: {"enabled": name == kind, "projects": list(projects) if name == kind else []}
+                     for name in ("agent", "lead")}
+    (d / "pipeline.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    gate = FunctionEngine(lambda system, prompt: '{"keep": true, "reason": "user rule"}', name="gate")
+    writer = FunctionEngine(lambda system, prompt: '{"memories": []}', name="writer")
+    # The clock is injected: the input counts as opened long before any turn here, which ends now.
+    return Pipeline(LocalBus(home), Gate(gate), Writer(writer), MemorySink(home, embedder=FakeEmbedder()),
+                    home=home, clock=lambda: 0.0), gate
+
+
+def test_a_project_env_secret_in_the_cut_middle_of_a_long_reply_flags_the_claude_turn(home, transcripts, tmp_path):
+    set_env(home, "p1", "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
+    w1 = str(tmp_path / "w1")
+    reply = "x" * 200_000 + "\nAPI Key\n" + ENV_TOKEN + "\n" + "y" * 200_000
+    records = [prompt("s-cut", w1, T, "u-1", "show the setup", entrypoint="cli"),
+               answer("s-cut", w1, T + 10, "a-1", reply, stop="end_turn")]
+    write(transcripts, "s-cut", records, mtime=T + 10)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    (t,) = published(home)
+    assert t.get("credential") is True, "the turn with the env secret in the cut-off middle is not flagged"
+    assert ENV_TOKEN not in json.dumps(published(home)), "the secret text was published"
+
+
+def test_a_project_env_secret_in_kept_text_is_not_on_the_bus(home, transcripts, tmp_path):
+    set_env(home, "p1", "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
+    w1 = str(tmp_path / "w1")
+    secret_turn = [prompt("s-kept", w1, T, "u-1", f"Here is the API Key\n{ENV_TOKEN}\nuse it for the deploy.",
+                          entrypoint="cli"), answer("s-kept", w1, T + 10, "a-1", "Done.", stop="end_turn")]
+    control = [prompt("s-ok", w1, T, "u-2", "fix the port", entrypoint="cli"),
+               answer("s-ok", w1, T + 10, "a-2", "Done.", stop="end_turn")]
+    write(transcripts, "s-kept", secret_turn, mtime=T + 10)
+    write(transcripts, "s-ok", control, mtime=T + 10)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert "s-ok" in {t["session_id"] for t in published(home)}, "the scan ran and published the control turn"
+    bus_events = [e.data for e in LocalBus(home).read("extract")[0]]
+    assert ENV_TOKEN not in json.dumps(bus_events), "the bus holds the env secret"
+
+
+def test_a_claude_turn_with_a_request_and_no_reply_asks_no_model(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    records = [prompt("s-quiet", w1, T, "u-1", "check the build", entrypoint="cli"),
+               answer("s-quiet", w1, T + 10, "a-1", "   ", stop="end_turn")]
+    write(transcripts, "s-quiet", records, mtime=T + 10)
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+    assert [t["session_id"] for t in published(home)] == ["s-quiet"], "the turn reaches the pipeline"
+
+    pipe, gate = transcript_pipeline(home)
+    pipe.run(since=0, timeout=0.3)
+
+    assert not [c for c in gate.calls if "check the build" in c["prompt"]], "no model is asked about it"
+    assert pipe.summary()["skipped"] == {"no_reply": 1}

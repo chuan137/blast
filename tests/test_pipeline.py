@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +9,7 @@ import pytest
 from blast.bus import Cursor, LocalBus, RemoteBus
 from blast.pipeline import (ClaudeCLIEngine, EngineError, FunctionEngine, Gate, JsonlSink, Memory, MemorySink, OpenAIEngine,
                             Pipeline, PipelineThread, Writer, engine_from_spec, parse_memories, parse_verdict)
+from blast.pipeline.stages import render_turn
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -432,3 +434,62 @@ def test_a_transcript_turn_is_never_written_unscoped(home):
     with pytest.raises(ValueError):
         sink.write(turn("x_new", project="p9", collector="transcript"), [Memory("redis runs on port 6380")])
     assert not sink._records(turn(project="test"))
+
+
+# -- the turn's end day: the stages read it in turn_metadata (unit) --------------------------------
+
+DAY = 24 * 60 * 60
+
+
+def day_of(at):
+    """The local calendar day of ``at`` as YYYY-MM-DD: the same reading the stages must use."""
+    return time.strftime("%Y-%m-%d", time.localtime(at))
+
+
+def metadata_block(text):
+    m = re.search(r"<turn_metadata>(.*?)</turn_metadata>", text, re.S)
+    assert m, f"no turn_metadata block in the rendered turn: {text[:300]!r}"
+    return m.group(1)
+
+
+def test_render_turn_states_the_day_a_turn_ended_days_ago_and_not_today():
+    ended = time.time() - 3 * DAY
+    text = render_turn(turn("x_old", ended=ended), 5000)
+
+    meta = metadata_block(text)
+    assert day_of(ended) in meta, "the end day of the old turn is in its metadata"
+    assert day_of(time.time()) not in text, "today's date is never filled in for an old turn"
+
+
+def test_render_turn_gives_the_local_day_not_the_utc_day(monkeypatch, request):
+    request.addfinalizer(time.tzset)
+    monkeypatch.setenv("TZ", "Asia/Shanghai")
+    time.tzset()
+    # 2026-12-21 02:00 in UTC+8 is 2026-12-20 18:00 UTC: the local day is the 21st.
+    ended = time.mktime((2026, 12, 21, 2, 0, 0, 0, 0, -1))
+    assert time.strftime("%Y-%m-%d", time.gmtime(ended)) == "2026-12-20"
+
+    meta = metadata_block(render_turn(turn("x_tz", ended=ended), 5000))
+
+    assert "2026-12-21" in meta and "2026-12-20" not in meta
+
+
+def test_render_turn_says_the_day_is_unknown_when_the_turn_has_no_end_time():
+    text = render_turn(turn("x_none", ended=None), 5000)
+
+    meta = metadata_block(text)
+    assert re.search(r"(?i)unknown|未知", meta), "a turn with no end time says its day is unknown"
+    assert day_of(time.time()) not in text, "today's date is never filled in for an unknown day"
+
+
+def test_gate_and_writer_prompts_both_carry_the_turn_end_day():
+    ended = time.time() - 4 * DAY
+    gate, writer = FunctionEngine(lambda s, p: '{"keep": true, "reason": "user rule"}', name="gate"), \
+        FunctionEngine(lambda s, p: memories_json({"summary": "Redis runs on port 6380 in this repo."}), name="writer")
+
+    Gate(gate)(turn("x_day", ended=ended))
+    Writer(writer)(turn("x_day", ended=ended), [])
+
+    assert day_of(ended) in gate.calls[0]["prompt"], "the gate sees the end day"
+    assert day_of(ended) in writer.calls[0]["prompt"], "the writer sees the end day"
+    assert day_of(time.time()) not in gate.calls[0]["prompt"] + writer.calls[0]["prompt"]

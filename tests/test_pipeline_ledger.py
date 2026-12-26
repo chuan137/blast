@@ -20,7 +20,7 @@ import yaml
 from blast import BlastEngine
 from blast.bus import Cursor, LocalBus
 from blast.cli import main
-from blast.setup.projects import init_project
+from blast.setup.projects import init_project, set_env
 from blast.pipeline.skill import BUILTIN_DIR
 from blast.pipeline import (EngineError, FunctionEngine, Gate, Ledger, Memory, MemorySink, Pipeline, Writer,
                             build_pipeline)
@@ -1209,6 +1209,158 @@ def test_a_unit_sealed_before_the_upgrade_is_skipped_when_it_runs(home):
     assert calls(gate, "x_bad") == [] and calls(writer, "x_bad") == []
     assert pipe.summary()["skipped"] == {"credential": 1}
     assert occurrences(home, needle) == before, "the run leaves no copy of the credential in the ledger"
+
+
+# -- credentials from a project's env: the value has no known prefix, so only the env can name it ---
+# The value is synthetic and has no known prefix. In a turn it stands alone on its line after "API Key".
+
+ENV_TOKEN = "Qm4x7Lp2Vz9Rt5Wc8Nb3Hd6Jf1Ks0Gy"
+ENV_BODY = f"Here is the API Key\n{ENV_TOKEN}\nuse it for the deploy."
+
+
+def outside_projects(home, needle):
+    """How many times ``needle`` is in a file under ``home`` other than a project's own file (its env is there)."""
+    return sum(p.read_bytes().count(needle.encode()) for p in Path(home).rglob("*")
+               if p.is_file() and "projects" not in p.relative_to(home).parts)
+
+
+def run_either(home, bus, mode, gate, writer):
+    """The formal run (``run``) or a dry run (``dry``) on one bus; returns the pipeline."""
+    if mode == "run":
+        pipe = make(home, bus, gate=gate, writer=writer, clock=Clock(start=1000.0))
+    else:
+        pipe = build_pipeline(home, bus=bus, gate=gate, writer=writer, embedder=FakeEmbedder(),
+                              dry_run=home / "dry.jsonl")
+    pipe.run(since=0, timeout=0.3)
+    return pipe
+
+
+@pytest.mark.parametrize("mode", ["run", "dry"])
+@pytest.mark.parametrize("where", ["user", "transcript"])
+def test_a_project_env_secret_in_a_turn_asks_no_model(home, mode, where):
+    set_env(home, PROJECT, "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
+    bad = chat("x_bad", ENV_BODY) if where == "user" else chat("x_bad", "Routine question.", ENV_BODY)
+    bus = LocalBus(home)
+    emit(bus, bad)
+    emit(bus, chat("x_ok", ORDINARY[0]))
+    gate, writer = model("gate", gate_answer), model("writer", writer_answer)
+
+    pipe = run_either(home, bus, mode, gate, writer)
+
+    assert calls(gate, "x_bad") == [] and calls(writer, "x_bad") == []
+    assert gate_turns(gate) == ["x_ok"], "the turn without the secret is still read"
+    assert pipe.summary()["skipped"] == {"credential": 1}
+    assert outside_projects(home, ENV_TOKEN) == 0, "the value is in no bus, ledger or dry-run record"
+
+
+def test_process_asks_no_model_about_a_turn_with_a_project_env_secret(home):
+    set_env(home, PROJECT, "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
+    bus = LocalBus(home)
+    ev = emit(bus, chat("x_bad", ENV_BODY))
+    gate, writer = model("gate", gate_answer), model("writer", writer_answer)
+
+    res = make(home, bus, gate=gate, writer=writer).process(ev)
+
+    assert res["outcome"] == "skipped" and res["reason"] == "credential"
+    assert calls(gate) == [] and calls(writer) == []
+    assert ENV_TOKEN not in json.dumps(res)
+
+
+def test_a_project_env_secret_of_another_registered_project_also_skips_the_turn(home):
+    init_project(home, "other")
+    set_env(home, "other", "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
+    bus = LocalBus(home)
+    emit(bus, chat("x_bad", ENV_BODY))
+    emit(bus, chat("x_ok", ORDINARY[0]))
+    gate, writer = model("gate", gate_answer), model("writer", writer_answer)
+
+    pipe = run_either(home, bus, "run", gate, writer)
+
+    assert calls(gate, "x_bad") == [] and calls(writer, "x_bad") == []
+    assert pipe.summary()["skipped"] == {"credential": 1}
+
+
+def test_a_unit_sealed_before_the_upgrade_with_a_project_env_secret_is_skipped_when_it_runs(home):
+    """A unit sealed by the old code: its input holds the env value, and no check ran at its seal."""
+    bus = LocalBus(home)
+    run_pipe(home, bus, since=None)  # the ledger starts here, before the turn exists
+    set_env(home, PROJECT, "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
+    bad = chat("x_bad", ENV_BODY)
+    ev = emit(bus, bad)
+    ledger = Ledger(home / "pipelines-state" / "ltm" / "pipeline")
+    ledger.save(unit(ev), "input", {"source": bad})
+    ledger.append("SEAL", unit=unit(ev), ref=ev.id, turn_id="x_bad")
+
+    pipe, gate, writer = run_pipe(home, bus, since=None)
+
+    assert calls(gate, "x_bad") == [] and calls(writer, "x_bad") == []
+    assert pipe.summary()["skipped"] == {"credential": 1}
+    assert outside_projects(home, ENV_TOKEN) == 0, "the run leaves no copy of the value in the ledger"
+
+
+ENV_NOT_SECRETS = [  # a value that is only a URL, a model name, a flag or a short word: its turn is read
+    ("ANTHROPIC_BASE_URL", "http://127.0.0.1:8080", "Point the client at http://127.0.0.1:8080 for the proxy."),
+    ("ANTHROPIC_MODEL", "claude-opus-5-5", "Use claude-opus-5-5 for the review."),
+    ("CI_FLAG", "true", "Set the flag to true before the build."),
+    ("API_KEY", "test", "Run the test suite before the build."),  # a secret-looking name, a short value
+]
+
+
+@pytest.mark.parametrize("name, value, text", ENV_NOT_SECRETS, ids=[n for n, _, _ in ENV_NOT_SECRETS])
+def test_a_project_env_value_that_is_not_a_secret_does_not_skip_the_turn(home, name, value, text):
+    set_env(home, PROJECT, name, value)
+    bus = LocalBus(home)
+    emit(bus, chat("x_ok", text))
+
+    pipe, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == ["x_ok"]
+    assert "credential" not in pipe.summary()["skipped"]
+
+
+# -- a turn with a request and no reply: no model, in every path ---------------------------------
+
+QUIET_USER = "Remember: fact x_quiet is worth keeping. Routine question about the build."
+
+
+@pytest.mark.parametrize("mode", ["run", "dry"])
+@pytest.mark.parametrize("reply", ["", " \n\t "], ids=["empty", "blank"])
+def test_a_turn_with_a_request_and_no_reply_asks_no_model_and_writes_nothing(home, mode, reply):
+    bus = LocalBus(home)
+    emit(bus, turn("x_quiet", user=QUIET_USER, transcript=reply))
+    emit(bus, chat("x_ok", ORDINARY[0]))
+    gate, writer = model("gate", gate_answer), model("writer", writer_answer)
+
+    pipe = run_either(home, bus, mode, gate, writer)
+
+    assert calls(gate, "x_quiet") == [] and calls(writer, "x_quiet") == []
+    assert gate_turns(gate) == ["x_ok"]
+    assert pipe.summary()["skipped"] == {"no_reply": 1}
+    assert expected_ids(["x_quiet"])[0] not in memory_ids(home)
+    assert not (home / "dry.jsonl").exists() or "x_quiet" not in (home / "dry.jsonl").read_text()
+
+
+def test_process_asks_no_model_about_a_turn_with_no_reply(home):
+    bus = LocalBus(home)
+    ev = emit(bus, turn("x_quiet", user=QUIET_USER, transcript="  \n"))
+    gate, writer = model("gate", gate_answer), model("writer", writer_answer)
+
+    res = make(home, bus, gate=gate, writer=writer).process(ev)
+
+    assert res["outcome"] == "skipped" and res["reason"] == "no_reply"
+    assert calls(gate) == [] and calls(writer) == []
+
+
+@pytest.mark.parametrize("user, transcript", [("", ""), ("  ", "\n")], ids=["none", "blank"])
+def test_no_request_and_no_reply_is_still_an_empty_turn(home, user, transcript):
+    bus = LocalBus(home)
+    emit(bus, turn("x_empty", user=user, transcript=transcript))
+    gate = model("gate", gate_answer)
+
+    pipe = run_pipe(home, bus)[0]
+
+    assert calls(gate) == []
+    assert pipe.summary()["skipped"] == {"empty_turn": 1}
 
 
 # -- project boundary: memories of another project are neither related nor superseded ------------

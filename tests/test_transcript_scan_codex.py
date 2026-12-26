@@ -22,8 +22,9 @@ from pathlib import Path
 import pytest
 
 from blast.bus import LocalBus
+from blast.setup.projects import set_env
 from fakes import FakeEmbedder, bound_engine
-from test_transcript_scan import home, published, skips, transcripts  # noqa: F401  (fixtures and helper)
+from test_transcript_scan import ENV_TOKEN, home, published, skips, transcript_pipeline, transcripts  # noqa: F401  (fixtures and helpers)
 
 CODEX_MODEL = "codex:gpt-6.2-sol"
 CLAUDE_MODEL = "claude-opus-5-5"
@@ -432,3 +433,38 @@ def test_a_credential_in_a_failed_commands_output_flags_the_turn(home, transcrip
     t = one(home)
     assert t.get("credential") is True, "the failed command's output with a credential is not flagged"
     assert "SYNTHETIC-PASS-123456" not in json.dumps(published(home)), "the credential text was published"
+
+
+# -- credentials from a project's env, and a reply that is empty: the scanner's side (Codex) -------------
+
+def test_a_project_env_secret_in_a_failed_commands_output_flags_the_codex_turn(home, transcripts):
+    set_env(home, "p1", "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-env", item="a")
+    base = time.time()
+    output = "x" * 200_000 + "\nAPI Key\n" + ENV_TOKEN + "\n" + "y" * 200_000
+    rollout = Rollout("th-env", cwd, base).turn("tu-1", "run the login check", "Check failed.", start=base + 1,
+                                                tools=[1], tool_output=output)
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-env"), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    t = one(home)
+    assert t.get("credential") is True, "the failed command's output with the env secret is not flagged"
+    assert ENV_TOKEN not in json.dumps(published(home)), "the secret text was published"
+
+
+def test_a_codex_turn_with_a_request_and_no_reply_asks_no_model(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-quiet", item="a")
+    base = time.time()
+    rollout = Rollout("th-quiet", cwd, base).turn("tu-1", "check the build", "   ", start=base + 1)
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-quiet"), rollout.lines(), mtime=base)
+    scan_codex(home, transcripts)
+    assert texts(home) == ["check the build"], "the turn reaches the pipeline"
+
+    pipe, gate = transcript_pipeline(home, kind="agent")
+    pipe.run(since=0, timeout=0.3)
+
+    assert not [c for c in gate.calls if "check the build" in c["prompt"]], "no model is asked about it"
+    assert pipe.summary()["skipped"] == {"no_reply": 1}
