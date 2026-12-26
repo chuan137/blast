@@ -7,7 +7,7 @@ import pytest
 
 from blast.agents import EXPLORER
 from blast.harness.scheduler import Scheduler
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from blast.core.items import DEFAULT_MAX_ATTEMPTS, Item
 from blast.flows import Ctx, any_of, agent, compile, flow, harness, item, par, register, retry, seq, switch, when
 from blast.harness.flowspec import FLOWS, check_flow

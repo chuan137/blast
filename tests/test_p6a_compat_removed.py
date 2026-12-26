@@ -96,7 +96,7 @@ def test_no_module_under_blast_imports_core_sandbox():
 # -- H2: the loader's error class is unchanged -----------------------------------------------------
 
 def test_a_bad_profile_is_still_a_fleet_error(tmp_path):
-    from blast.core.fleet import FleetError, parse_role_markdown
+    from blast.setup.fleet import FleetError, parse_role_markdown
     from blast.policy import load_profile
 
     with pytest.raises(FleetError, match="unknown profile"):

@@ -14,7 +14,7 @@ from jsonschema import Draft202012Validator
 
 import blast
 from blast.agents.runtimes import codex_launch
-from blast.core.fleet import (
+from blast.setup.fleet import (
     FleetError,
     builtin_coding_fleet,
     clear_cache,

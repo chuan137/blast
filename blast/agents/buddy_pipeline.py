@@ -31,9 +31,9 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 from ..bus import BusError, Cursor, LocalBus
 from ..core.items import (DIRECTOR_ROLES, DONE, DROPPED, board, drained_waiting, folded, items_of, run_cost,
                           stored_state)
-from ..core.projects import Project, list_projects, load_project
+from ..setup.projects import Project, list_projects, load_project
 from ..core.runs import item_gits
-from ..core.settings import RUN_CLOSED, RUN_RUNNING, read_settings
+from ..setup.settings import RUN_CLOSED, RUN_RUNNING, read_settings
 from ..pipeline.engines import EngineError, LLMEngine, engine_from_spec, parse_json
 from . import buddy
 from .runs import running_keys

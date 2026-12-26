@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..policy.home_policy import ISOLATED
-from ..core.projects import ProjectError, load_project
+from ..setup.projects import ProjectError, load_project
 from ..core.runs import RUN_ID_ENV
 from ..policy import GATEWAY_NETWORK, GATEWAY_BOARD_OPS, PermissionSnapshot
 from .auth_gateway import BASE_URL, TOKEN as MODEL_TOKEN, VIRTUAL_HOST, run_auth_gateway
@@ -328,7 +328,7 @@ def _sandbox_reads(ctx, policy: PermissionSnapshot) -> List[Path]:
     unlisted = [cls for cls in declared if cls not in wanted]
     if unlisted:
         # A role without that class simply gets nothing; only a class no profile lists is a config error.
-        from ..core.fleet import load_project_fleet
+        from ..setup.fleet import load_project_fleet
         fleet = load_project_fleet(ctx.home, ctx.project)
         listed = {c for r in fleet.roles.values() for c in getattr(r.profile_spec, "reads", ())}
         for cls in unlisted:
@@ -352,7 +352,7 @@ def _kube_access(ctx, policy: PermissionSnapshot, root: Path, timeout: float):
     declared = kube_access.project_grant(ctx.home, ctx.project)
     fleet_lists = wanted
     if declared and not wanted:
-        from ..core.fleet import load_project_fleet
+        from ..setup.fleet import load_project_fleet
         fleet = load_project_fleet(ctx.home, ctx.project)
         fleet_lists = any("kube" in (getattr(r.profile_spec, "network", None) or ()) for r in fleet.roles.values())
     grant = kube_access.check_grant(declared, wanted=wanted, fleet_lists=fleet_lists)

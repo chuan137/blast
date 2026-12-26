@@ -14,7 +14,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple, Union
 import yaml
 
 from ..memory import CATEGORIES
-from ..core.projects import default_home
+from ..setup.projects import default_home
 from .form import PipelineForm
 
 BUILTIN_DIR = Path(__file__).resolve().parent.parent / "pipelines"

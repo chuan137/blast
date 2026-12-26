@@ -200,7 +200,7 @@ def _settings(url, body=None, *, path="/api/settings"):
 
 def test_project_language_settings_share_the_cli_config(server, tmp_path, capsys):
     from blast.cli import main
-    from blast.core.projects import init_project
+    from blast.setup.projects import init_project
 
     init_project(tmp_path, "demo", roots=[])
     init_project(tmp_path, "other", roots=[])
@@ -235,7 +235,7 @@ def test_project_language_settings_share_the_cli_config(server, tmp_path, capsys
 
 def test_the_project_reviewer_takes_a_codex_srt_model_by_cli_and_http(server, tmp_path, capsys):
     from blast.cli import main
-    from blast.core.projects import init_project
+    from blast.setup.projects import init_project
 
     init_project(tmp_path, "demo", roots=[])
     cli = ["--home", str(tmp_path), "--project", "demo", "set"]
@@ -346,7 +346,7 @@ T5_ERROR = ("API Error: 502 blast learn proxy: upstream: <urlopen error [Errno 6
 def _blocked_planner_home(tmp_path):
     """A project whose task t1 has planner@init blocked by the harness after three failed runs."""
     from blast.core.items import Item, RoleTraits
-    from blast.core.projects import init_project
+    from blast.setup.projects import init_project
     from blast.harness.admit import failed_item_reason
     from fakes import bound_engine
 
@@ -538,7 +538,7 @@ def test_post_tasks_commit_draft_without_a_director_uses_the_template(start_serv
 def test_post_tasks_commit_and_merge_worktree_end_to_end(start_server, tmp_path):
     import subprocess
     from blast.core import BlastEngine
-    from blast.core.projects import init_project
+    from blast.setup.projects import init_project
     from blast.policy import PermissionSnapshot
     from blast.harness.worktree import ensure_worktree
     from policy_helpers import preset_lists, preset_policy
@@ -592,7 +592,7 @@ def test_post_tasks_commit_and_merge_worktree_end_to_end(start_server, tmp_path)
 
 def test_api_items_report_accepts_declined_on_multi_question_human_card(tmp_path, start_server):
     from blast.agents.traits import default_role_traits
-    from blast.core.projects import init_project
+    from blast.setup.projects import init_project
 
     init_project(tmp_path, "p", roots=[str(tmp_path)])
     eng = BlastEngine(tmp_path, project="p")
@@ -622,7 +622,7 @@ def _get(srv, path):
 
 def _memory_server(start_server, tmp_path, embedder=FakeEmbedder("served-model")):
     from fakes import TEST_PROJECT, bound_engine
-    from blast.core.projects import init_project
+    from blast.setup.projects import init_project
     eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
     mine = [eng.push_memory(f"Rule {n}: keep the cache warm {n}.", category="decision", project_id=TEST_PROJECT,
                             tags=["cache"]) for n in range(2)]
@@ -693,7 +693,7 @@ def _state_task(srv, tid):
 
 def _finding(srv, tid="t1", severity="problem"):
     from blast.agents import buddy
-    from blast.core.projects import load_project, list_projects
+    from blast.setup.projects import load_project, list_projects
     project = load_project(srv.home, list_projects(srv.home)[0].id)
     return buddy.append_buddy_turn(project, tid, {"kind": "inspect", "answer": "a", "proposals": [],
                                                   "finding": {"severity": severity, "title": "Spec drifts"}})
@@ -720,7 +720,7 @@ def test_state_buddy_hint_goes_with_its_dismiss(start_server, tmp_path):
     srv, eng = _task_server(start_server, tmp_path)
     assert _state_task(srv, "t1")["buddy_hint"] is None  # fills the fold cache
     from blast.agents import buddy
-    from blast.core.projects import load_project
+    from blast.setup.projects import load_project
     turn = buddy.append_buddy_turn(load_project(srv.home, eng.project.id), "t1",
                                    {"kind": "inspect", "answer": "Start Phase B.", "proposals": []})
     hint = _state_task(srv, "t1")["buddy_hint"]
@@ -789,7 +789,7 @@ def test_post_tasks_declare_makes_a_draft_task(start_server, tmp_path):
 
 def test_post_tasks_declare_gives_a_git_project_a_worktree(start_server, tmp_path):
     import subprocess
-    from blast.core.projects import init_project
+    from blast.setup.projects import init_project
     home, repo = tmp_path / "home", tmp_path / "repo"
     home.mkdir()
     repo.mkdir()
@@ -810,7 +810,7 @@ def test_post_tasks_declare_refuses_bad_input(start_server, tmp_path, body):
 
 def test_bookmark_post_and_get_round_trip(start_server, tmp_path):
     from blast.agents import buddy
-    from blast.core.projects import load_project
+    from blast.setup.projects import load_project
     srv, eng = _task_server(start_server, tmp_path)
     project = load_project(srv.home, eng.project.id)
     turn = buddy.append_buddy_turn(project, "t1", {"kind": "chat", "question": "q", "answer": "a"})
@@ -827,7 +827,7 @@ def test_bookmark_post_and_get_round_trip(start_server, tmp_path):
 
 def test_bookmark_refuses_unknown_task_and_bad_turn_ids(start_server, tmp_path):
     from blast.agents import buddy
-    from blast.core.projects import load_project
+    from blast.setup.projects import load_project
     srv, eng = _task_server(start_server, tmp_path)
     pid = eng.project.id
     turn = buddy.append_buddy_turn(load_project(srv.home, pid), "t1", {"kind": "chat", "question": "q", "answer": "a"})

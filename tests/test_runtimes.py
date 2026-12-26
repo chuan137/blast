@@ -19,7 +19,7 @@ from blast.agents.runner import RunContext, _wait
 from blast.agents.runtimes import CLAUDE, CLAUDE_MODELS, ISOLATION, ClaudeRuntime, runtime_for
 from blast.agents.runtimes import scoped_note, scoped_server
 from blast.agents.skills import role_plugin, skill_settings
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from fakes import reviewer_spec, role_spec
 
 LEGACY_ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]

@@ -48,8 +48,8 @@ def _with_patches(recs):
 def replay_records(recs):
     """The dashboard's replay of ``recs``, written as one board per task under a scratch project
     (tasks/t<n>/board.jsonl). A task name that is not t<n> is renumbered by first appearance."""
-    from blast.core.projects import Project
-    from blast.core.settings import write_settings
+    from blast.setup.projects import Project
+    from blast.setup.settings import write_settings
     names = {}
     for r in recs:
         names.setdefault(r["task"], f"t{len(names) + 1}" if r["task"] not in {f"t{i}" for i in range(1, 99)} else r["task"])

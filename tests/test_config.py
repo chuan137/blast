@@ -2,12 +2,12 @@ import json
 
 import pytest
 
-from blast.core import config
+from blast.setup import config
 
 
 def test_builtin_role_defaults_match_the_coding_fleet():
     from blast.agents import roles
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
 
     fleet = builtin_coding_fleet()
     d = config.defaults()

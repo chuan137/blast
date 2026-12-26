@@ -305,7 +305,7 @@ class ClaudeRuntime:
         gives BOTH a loopback ``http`` ANTHROPIC_BASE_URL and a non-empty ANTHROPIC_AUTH_TOKEN, else
         None (first-party subscription login). A non-loopback or non-http base_url yields None, so
         the run safely falls back to the first-party path rather than routing a bearer off the host."""
-        from ..core.projects import project_env
+        from ..setup.projects import project_env
         from urllib.parse import urlsplit
         env = project_env(Path(ctx.home).resolve(), ctx.project)
         base_url, token = env.get(cls.PROXY_URL_ENV), env.get(cls.PROXY_TOKEN_ENV)
@@ -334,7 +334,7 @@ class ClaudeRuntime:
 
     @classmethod
     def credential_loader(cls, ctx: "RunContext") -> Callable[[], Any]:
-        from ..core.projects import project_env
+        from ..setup.projects import project_env
         proxy = cls._project_proxy(ctx)
         if proxy is not None:
             # The loopback proxy authenticates with the project's own bearer; no OAuth file needed.
@@ -662,7 +662,7 @@ class CodexRuntime:
     @classmethod
     def login_paths(cls, ctx: "RunContext") -> List[Path]:
         """The host login files: never readable by the child, and checked against its grants."""
-        from ..core.projects import project_env
+        from ..setup.projects import project_env
         user = (project_env(Path(ctx.home).resolve(), ctx.project).get("CODEX_HOME")
                 or os.environ.get("CODEX_HOME") or Path.home().resolve() / ".codex")
         return [(Path(user).expanduser() / "auth.json").resolve()]

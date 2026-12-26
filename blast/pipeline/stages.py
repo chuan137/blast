@@ -28,7 +28,7 @@ from ..memory import (
     format_memory_bullets as _related_block,
 )
 from ..memory.freshness import memory_source
-from ..core.projects import list_projects
+from ..setup.projects import list_projects
 from ..extract.scan import COLLECTOR
 from ..extract.turns import clip
 from .engines import EngineError, LLMEngine, parse_json, timed

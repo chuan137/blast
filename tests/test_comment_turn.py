@@ -11,7 +11,7 @@ from blast.agents import EXPLORER, PLANNER
 from blast.agents.roles import COMMENT_ALLOWED, COMMENT_BUDGET_USD
 from blast.agents.runner import RunContext
 from blast.core.items import HUMAN_ROLE, Item, RoleTraits
-from blast.core.projects import add_root
+from blast.setup.projects import add_root
 from blast.harness.hooks import hook_stop, item_owed
 from blast.agents.runtimes import ISOLATION
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec, role_spec

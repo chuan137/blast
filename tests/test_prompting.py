@@ -453,7 +453,7 @@ def test_resumed_director_wake_keeps_mandatory_requirements_for_final_and_guides
 
 def test_role_prompts_drop_report_code_blocks_while_worker_md_and_stop_hook_keep_doc_example(e):
     from blast.agents.prompting import read_prompt
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     from blast.harness.hooks import item_owed
     for role in ("implementer", "reviewer", "explorer", "tester", "planner"):
         text = read_prompt(role, "ROLE.md")

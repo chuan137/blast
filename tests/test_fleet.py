@@ -20,8 +20,9 @@ from blast.agents.prompting import item_work
 from policy_helpers import run_policy
 from blast.agents.roles import specs_for_fleet
 from blast.agents.runner import RunContext
-from blast.core import BlastEngine, config
-from blast.core.fleet import (
+from blast.core import BlastEngine
+from blast.setup import config
+from blast.setup.fleet import (
     FleetError,
     _parse_form,
     all_known_roles,
@@ -37,8 +38,8 @@ from blast.core.fleet import (
 )
 from blast.core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS
 from blast.core.items import Item, ItemRejected, is_halted, ready
-from blast.core.projects import ProjectError, init_project, load_project, update_project_settings
-from blast.core.settings import check_role_models
+from blast.setup.projects import ProjectError, init_project, load_project, update_project_settings
+from blast.setup.settings import check_role_models
 from blast.dashboard import fold_blackboard
 from blast.harness.hooks import hook_stop
 from blast.harness.scheduler import Scheduler

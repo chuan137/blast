@@ -15,7 +15,7 @@ from blast.agents.traits import default_role_traits
 from blast.cli import main
 from blast.core.items import items_of
 from blast.core.items.view import item_work
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 
 from conftest import FakeEmbedder
 

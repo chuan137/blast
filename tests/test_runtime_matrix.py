@@ -5,7 +5,7 @@ import pytest
 
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import ClaudeRuntime, CodexRuntime, CopilotRuntime, scoped_note
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from blast.agents.runtimes import claude_tool_lists
 from policy_helpers import run_policy
 

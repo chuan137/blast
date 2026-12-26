@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional
 from ..core import (
     BlastEngine,
 )
-from ..core.projects import (
+from ..setup.projects import (
     ProjectError,
     project_for_path,
     resolve_project,

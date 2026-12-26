@@ -12,7 +12,7 @@ from blast.agents.prompting import expanded_lines, item_work, worker_prompt
 from blast.agents.runner import RoleSpec, RunAssignment, RunContext
 from blast.core import gittree, run_context
 from blast.core.items import Item, RoleTraits, items_of
-from blast.core.projects import add_root
+from blast.setup.projects import add_root
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")

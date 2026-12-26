@@ -19,7 +19,7 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple
 
-from ..core import config
+from ..setup import config
 from . import usage as ledger
 from .runtimes import codex_name, codex_rates
 

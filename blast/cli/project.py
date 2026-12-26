@@ -8,7 +8,7 @@ from typing import List, Optional
 from ..core import (
     BlastEngine,
 )
-from ..core.projects import (
+from ..setup.projects import (
     NoProjectError,
     Project,
     add_repo,

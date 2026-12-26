@@ -272,7 +272,7 @@ def test_upstream_keys_that_look_alike_keep_their_own_report_and_increment(e, re
 
 def test_preview_matches_fresh_review_across_two_changes_without_publishing_refs(e, repo, monkeypatch):
     from blast.agents.prompting import preview_context
-    from blast.core.projects import add_root
+    from blast.setup.projects import add_root
 
     monkeypatch.setattr(manifest, "INLINE_CHARS", 8000)
     add_root(Path(e.root), TEST_PROJECT, str(repo))
@@ -297,7 +297,7 @@ def test_preview_matches_fresh_review_across_two_changes_without_publishing_refs
 
 def test_explicit_preview_directory_is_final_even_for_worktree_task(e, repo, monkeypatch):
     from blast.agents.prompting import preview_context
-    from blast.core.projects import add_root
+    from blast.setup.projects import add_root
 
     add_root(Path(e.root), TEST_PROJECT, str(repo))
     v1 = gittree.tree(str(repo))

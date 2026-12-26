@@ -23,7 +23,7 @@ from blast.core.common import ACTIONS_BY_KIND
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state, items_of, ready
 from coding_roles import reconcile_idle, reconcile_stops, wake_reasons
 from blast.dashboard import replay_blackboard
-from blast.core.projects import load_project
+from blast.setup.projects import load_project
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
 

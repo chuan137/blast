@@ -170,7 +170,7 @@ def bound_engine(root, embedder=None, project=TEST_PROJECT):
     from pathlib import Path
 
     from blast import BlastEngine
-    from blast.core.projects import ProjectExistsError, UnknownProjectError, init_project, load_project
+    from blast.setup.projects import ProjectExistsError, UnknownProjectError, init_project, load_project
 
     try:
         load_project(Path(root), project)
@@ -190,7 +190,7 @@ def reopen_task(engine, task):
 def role_spec(role, **kw):
     """A built-in coding fleet role's RoleSpec, as the server builds it."""
     from blast.agents.roles import spec_from_role
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
 
     fleet = builtin_coding_fleet()
     return spec_from_role(fleet.roles[role], fleet=fleet, **kw)

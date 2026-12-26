@@ -11,7 +11,7 @@ from blast.agents.buddy_pipeline import (BuddyGate, BuddyPipeline, BuddyPipeline
                                          PipelineState, RulesBuddyGate)
 from blast.cli import main
 from blast.core.items import folded
-from blast.core.projects import init_project, load_project
+from blast.setup.projects import init_project, load_project
 from blast.core.worktree_lock import cwd_tree_lock
 from blast.dashboard import task_config
 from blast.pipeline.engines import FunctionEngine

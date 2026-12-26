@@ -48,8 +48,8 @@ from test_srt_reads import BASE_PROFILE, PROFILE_NAME, ROLE, project, write  # n
 from blast.agents import EXPLORER
 from blast.agents import runner as agent_runner
 from blast.agents.auth_gateway import VIRTUAL_HOST
-from blast.core.fleet import load_project_fleet
-from blast.core.projects import PROJECT_FILE, init_project, load_project
+from blast.setup.fleet import load_project_fleet
+from blast.setup.projects import PROJECT_FILE, init_project, load_project
 from policy_helpers import run_policy
 
 pytestmark = pytest.mark.unit

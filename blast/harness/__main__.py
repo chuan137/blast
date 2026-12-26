@@ -20,8 +20,8 @@ from pathlib import Path
 
 from ..agents.roles import spec_from_role
 from ..core import BlastEngine
-from ..core.fleet import builtin_coding_fleet, load_project_fleet
-from ..core.projects import resolve_project
+from ..setup.fleet import builtin_coding_fleet, load_project_fleet
+from ..setup.projects import resolve_project
 from .hooks import hook_stop
 from .scheduler import Scheduler, SchedulerAlreadyRunning
 

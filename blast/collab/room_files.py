@@ -6,7 +6,7 @@ import stat
 from pathlib import Path
 
 from . import rooms
-from ..core.projects import Project
+from ..setup.projects import Project
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
 

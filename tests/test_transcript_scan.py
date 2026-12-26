@@ -15,7 +15,7 @@ import pytest
 
 from blast.agents import runner
 from blast.bus import LocalBus
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from fakes import FakeEmbedder, bound_engine
 
 T = 1_800_000_000.0  # 2027-01-15 08:00:00 UTC

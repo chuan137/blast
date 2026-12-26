@@ -20,12 +20,12 @@ from blast.agents.proxycost import _rates
 from blast.agents.runtimes import (CLAUDE, CODEX, CODEX_RATES, ClaudeRuntime, CodexRuntime, codex_cost,
                                    codex_rates, codex_rules, is_codex, is_codex_srt, runtime_for)
 from blast.agents.traits import default_role_traits
-from blast.core import config
-from blast.core.fleet import builtin_coding_fleet, clear_cache, load_fleet
+from blast.setup import config
+from blast.setup.fleet import builtin_coding_fleet, clear_cache, load_fleet
 from blast.core.items import Item, ItemRejected, model_allowed, over_budget, run_cost
 from blast.core.items.validate import validate_add
-from blast.core.projects import add_root
-from blast.core.settings import check_role_models, model_roles
+from blast.setup.projects import add_root
+from blast.setup.settings import check_role_models, model_roles
 from policy_helpers import run_policy
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, reviewer_spec, role_spec
 

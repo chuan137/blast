@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
-from ..core.fleet import FleetDef, builtin_coding_fleet, load_project_fleet
+from ..setup.fleet import FleetDef, builtin_coding_fleet, load_project_fleet
 from ..core.items import PLAN_ROLES_ENV, RoleTraits
 
 # Set in a director run's environment: the worker roles the server actually runs, comma-separated.

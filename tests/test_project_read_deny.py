@@ -8,7 +8,7 @@ import pytest
 from blast.agents import REVIEWER
 from blast.agents.runner import RunContext
 from blast.agents.runtimes import CLAUDE
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from policy_helpers import run_policy
 
 

@@ -13,8 +13,8 @@ import pytest
 from blast.agents.auth_gateway import AuthGateway
 from blast.agents.runtimes import ClaudeRuntime
 from blast.agents.wire import ANTHROPIC_WIRE, Credential, CredentialError
-from blast.core.fleet import builtin_coding_fleet
-from blast.core.projects import add_root, update_project_settings
+from blast.setup.fleet import builtin_coding_fleet
+from blast.setup.projects import add_root, update_project_settings
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
 PROXY_BASE = "http://localhost:6655/anthropic/"

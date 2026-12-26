@@ -14,7 +14,7 @@ import yaml
 
 import blast
 from blast.agents.skills import SkillError, role_plugin, role_skills
-from blast.core.fleet import (
+from blast.setup.fleet import (
     FleetError,
     builtin_coding_fleet,
     clear_cache,

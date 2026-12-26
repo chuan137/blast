@@ -59,8 +59,8 @@ from ..core.items import (DEFAULT_HARNESS_AUTHOR, STAGED, Why, blocked_by_tasks,
                           item_state, items_of, ready, why_idle)
 from ..core.items import board as items_board
 from ..policy import resolve_isolation
-from ..core.fleet import FleetDef, FleetError, builtin_coding_fleet, load_project_fleet
-from ..core.projects import list_projects, load_project, project_form_defaults
+from ..setup.fleet import FleetDef, FleetError, builtin_coding_fleet, load_project_fleet
+from ..setup.projects import list_projects, load_project, project_form_defaults
 from ..core.runs import pair_runs
 from .admit import (
     DEFER,

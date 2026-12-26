@@ -3,7 +3,7 @@ its runtime. The runtime adapters only translate that. A run with a shell keeps 
 
 import pytest
 
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from policy_helpers import run_policy
 
 ROLES = builtin_coding_fleet().roles

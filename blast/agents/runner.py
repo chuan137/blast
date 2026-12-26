@@ -30,7 +30,8 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from . import isolation
-from ..core import BlastEngine, config, report_commit, telemetry
+from ..core import BlastEngine, report_commit, telemetry
+from ..setup import config
 from ..core.delegation import run_start
 from ..policy.home_policy import ISOLATED
 from ..core.items import COMMENT, ItemRejected, items_of, start_sources

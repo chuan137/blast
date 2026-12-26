@@ -7,7 +7,7 @@ import pytest
 from blast.agents import testrun
 from blast.cli import main
 from blast.core.items import items_of
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from fakes import FakeEmbedder, bound_engine
 
 PYTEST_OUT = """\

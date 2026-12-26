@@ -6,7 +6,7 @@ import pytest
 from blast import BlastEngine
 from blast.agents import buddy
 from blast.cli import main
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from test_buddy_runtime import FakeClaude
 
 pytestmark = pytest.mark.feature

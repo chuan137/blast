@@ -11,7 +11,7 @@ import pytest
 
 from blast import BlastEngine
 from blast.agents import buddy
-from blast.core.projects import init_project, load_project
+from blast.setup.projects import init_project, load_project
 
 
 @pytest.fixture

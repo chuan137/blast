@@ -10,7 +10,7 @@ from blast.agents import EXPLORER, IMPLEMENTER, PLANNER, REVIEWER
 from blast.agents.runner import RoleSpec
 from blast.core import BlastEngine
 from blast.core.items import Item, folded, item_state
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from blast.harness.handlers import Wake
 from coding_roles import reconcile_idle
 from blast.harness.scheduler import HANDLER_STEP, Scheduler

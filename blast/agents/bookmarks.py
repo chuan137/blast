@@ -9,7 +9,7 @@ import os
 import time
 from typing import Any, Dict, List, Tuple
 
-from ..core.projects import Project
+from ..setup.projects import Project
 from . import buddy
 
 BOOKMARKS_FILE = "bookmarks.json"

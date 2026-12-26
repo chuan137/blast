@@ -35,9 +35,9 @@ from ..core.common import ITEM_UPDATED, apply_task_changes, iter_board_records, 
 from ..core.delegation import run_start
 from ..core.items import (DIRECTOR_ROLES, HUMAN_ROLE, Item, drained_waiting, folded, is_runnable_task,
                           item_schema, items_of, ready, stored_state)
-from ..core.projects import Project, list_projects, load_project
+from ..setup.projects import Project, list_projects, load_project
 from ..core.runs import item_gits
-from ..core.settings import RUN_CLOSED, RUN_RUNNING, apply_settings, read_settings
+from ..setup.settings import RUN_CLOSED, RUN_RUNNING, apply_settings, read_settings
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock, write_holds
 from . import gitsnap
 from .roles import role_env

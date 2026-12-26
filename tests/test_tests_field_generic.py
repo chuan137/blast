@@ -13,10 +13,10 @@ import pytest
 from blast.agents import testrun
 from blast.agents.prompting import tests_line as _tests_line
 from blast.cli import main
-from blast.core.fleet import FleetError, clear_cache, load_fleet
+from blast.setup.fleet import FleetError, clear_cache, load_fleet
 from blast.core.forms import Field, preview_of
 from blast.core.items import items_of
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from fakes import FakeEmbedder, bound_engine
 
 REPO = Path(__file__).resolve().parents[1]

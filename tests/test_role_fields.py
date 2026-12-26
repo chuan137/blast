@@ -612,7 +612,7 @@ def test_pre_flow_board_replays_in_cli_and_dashboard(tmp_path, capsys):
     import json
     from pathlib import Path
     from blast.cli import main
-    from blast.core.projects import load_project
+    from blast.setup.projects import load_project
     from blast.dashboard import replay_blackboard
 
     engine = bound_engine(str(tmp_path), embedder=FakeEmbedder())

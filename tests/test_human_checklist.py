@@ -9,7 +9,7 @@ import pytest
 from blast import embeddings
 from blast.cli import main
 from blast.core import BlastEngine
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from fakes import FakeEmbedder, bound_engine
 from blast.core.forms import FormSpec, checklist_complete, checklist_summary, todo_fields
 from blast.core.items import ItemRejected, folded, items_of, ready

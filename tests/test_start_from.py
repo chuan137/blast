@@ -8,7 +8,7 @@ from blast.agents import runner as agent_runner
 from blast.agents.runner import RoleSpec, RunAssignment
 from blast.core.items import HUMAN_ROLE, Item, RoleTraits, folded, items_of, start_sources
 from blast.core.items.view import item_work
-from blast.core.projects import add_root
+from blast.setup.projects import add_root
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 from test_server import _api, _task_server
 

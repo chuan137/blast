@@ -22,7 +22,7 @@ from blast.agents import IMPLEMENTER
 from blast.agents.runner import RoleSpec
 from blast.core import gittree
 from blast.core.items import Item, item_state
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from blast.harness.scheduler import Scheduler
 from blast.harness.worktree import ensure_worktree
 from fakes import FakeEmbedder, bound_engine

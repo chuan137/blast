@@ -24,7 +24,7 @@ from blast.agents.runs import (
 from blast.core import run_context
 from blast.core.common import AGENT_FINISHED, AGENT_STARTED
 from blast.core.items import Item, ItemRejected, RoleTraits, item_state, run_cost
-from blast.core.projects import add_root
+from blast.setup.projects import add_root
 from blast.core.runs import pair_runs
 from blast.harness.scheduler import Scheduler
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine, legacy_board
@@ -1646,7 +1646,7 @@ def test_isolation_srt_with_a_claude_model_is_refused_before_command(tmp_path, e
 
 
 def test_a_project_override_cannot_drop_an_isolated_reviewer_on_resume(tmp_path, engine, project_root):
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     from policy_helpers import run_policy
 
     tid = "t44"
@@ -2198,7 +2198,7 @@ def test_the_runners_finish_records_the_last_call_context(tmp_path, engine, proj
 
 def test_a_role_that_declares_srt_on_a_claude_model_is_refused_before_command(tmp_path, engine, project_root):
     from dataclasses import replace
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     from policy_helpers import run_policy
 
     declared = replace(builtin_coding_fleet().roles[REVIEWER], isolation="srt")
@@ -2207,7 +2207,7 @@ def test_a_role_that_declares_srt_on_a_claude_model_is_refused_before_command(tm
 
 
 def test_resolve_accepts_srt_for_codex_and_for_a_read_only_claude_explorer():
-    from blast.core.fleet import builtin_coding_fleet
+    from blast.setup.fleet import builtin_coding_fleet
     from policy_helpers import run_policy
     from blast.policy import resolve, role_profile_name
 

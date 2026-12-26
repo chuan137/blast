@@ -95,7 +95,7 @@ def retry_lines(note: Any) -> List[str]:
 def read_prompt(*parts: str) -> str:
     p = PROMPTS.joinpath(*parts)
     if not p.is_file() and len(parts) == 2 and parts[1] == "ROLE.md":
-        from ..core.fleet import builtin_coding_fleet
+        from ..setup.fleet import builtin_coding_fleet
         rdef = builtin_coding_fleet().roles.get(parts[0])
         if rdef is not None:
             return rdef.prompt.rstrip("\n")
@@ -445,7 +445,7 @@ def _continuation_blocks(ctx: RunContext, work: Mapping[str, Any], *, handoff: O
 
 def _changes_lines(ctx, work, transfer):
     """The catch-up rows (lines, ids shown): newest complete entries first within a size bound."""
-    from ..core.projects import load_project
+    from ..setup.projects import load_project
     from .ref_index import format_diff, summarize_diff
 
     delta = transfer.get("changes")
@@ -666,7 +666,7 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
     guides = _untrusted(("guide_requests", _guide_lines(why)))
     if why.get("conversation_id") or why.get("anchor_item"):
         from .buddy import topic_history
-        from ..core.projects import load_project
+        from ..setup.projects import load_project
         history = topic_history(load_project(Path(ctx.home), ctx.project), ctx.task,
                                 why.get("conversation_id"), why.get("anchor_item"),
                                 records=(ctx.board_state or {}).get("entries", []), before=me)
@@ -759,7 +759,7 @@ def preview_context(home: Path, project: str, task: str, work: Mapping[str, Any]
                     cwd: Optional[str] = None) -> str:
     """Render a fresh launch with the same prompt builder, without publishing refs or consuming pins."""
     from ..core import gittree
-    from ..core.projects import load_project
+    from ..setup.projects import load_project
     from . import review, runs
 
     item, role = work["item"], work.get("role") or ""

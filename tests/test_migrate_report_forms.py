@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from blast.core.fleet import fleet_from_snapshot, load_fleet, make_fleet_snapshot, make_fleet_snapshot_data_digest
+from blast.setup.fleet import fleet_from_snapshot, load_fleet, make_fleet_snapshot, make_fleet_snapshot_data_digest
 from fakes import FakeEmbedder, TEST_PROJECT, bound_engine
 
 _spec = importlib.util.spec_from_file_location(

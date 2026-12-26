@@ -8,7 +8,7 @@ import pytest
 
 from blast import embeddings
 from blast.collab import room_files, rooms
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 
 
 @pytest.fixture

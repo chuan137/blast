@@ -15,7 +15,7 @@ from ..items import (
 from .. import gittree
 from ..runs import claim_digest, pair_runs
 from ..flow_run import gate_drop, gate_of
-from ..settings import RUN_CLOSED, RUN_DRAFT
+from ...setup.settings import RUN_CLOSED, RUN_DRAFT
 
 
 def run_state(t: Dict[str, Any]) -> str:

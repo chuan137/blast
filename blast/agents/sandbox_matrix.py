@@ -8,9 +8,9 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Mapping
 
-from ..core.fleet import FleetDef, load_project_fleet
+from ..setup.fleet import FleetDef, load_project_fleet
 from ..core.items import model_allowed
-from ..core.projects import Project
+from ..setup.projects import Project
 from ..policy.runtime_sandbox import runtime_name_for, srt_refusal
 from . import collect
 from .runtimes import runtime_for

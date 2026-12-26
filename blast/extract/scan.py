@@ -30,7 +30,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..bus import Bus
 from ..core.common import AGENT_FINISHED, AGENT_STARTED, TASK_ID_RE, iter_board_records
-from ..core.projects import Project, list_projects, project_for_path
+from ..setup.projects import Project, list_projects, project_for_path
 from ..core.runs import pair_runs
 from .extractor import CHANNEL
 from .interactive import _head, _lines, _load, _resume_at, _save, session_files, transcript_root

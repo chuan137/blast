@@ -30,14 +30,14 @@ from .core.common import (
     task_label,
 )
 from .core.blackboard import apply_tag_change, normalize_tags
-from .core.config import new_task_max_cost
+from .setup.config import new_task_max_cost
 from .core.errors import TaskClosedError
-from .core.settings import (RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
+from .setup.settings import (RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings,
                             model_roles, read_settings, settings_path, write_settings)
-from .core.fleet import FleetDef, load_project_fleet
+from .setup.fleet import FleetDef, load_project_fleet
 from .core.forms import core_values
 from .core.transfer import project as project_transfers
-from .core.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
+from .setup.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
 from .agents.prompting import task_total
 from .agents.runtimes import CodexRuntime, is_codex
 from .agents.runs import run_summary, running_keys, runs_summary
@@ -623,7 +623,8 @@ def settings_view(home: Path, pinned: Optional[Mapping[str, Any]] = None) -> Dic
     < pinned flag, computed now from the file) and where it came from, then the read-only server and
     environment rows. ``pinned``: the explicit flags of the in-process server; None reads them from
     server.json, where the running server wrote them at start (nothing editable is cached there)."""
-    from .core import config, liveness
+    from .core import liveness
+    from .setup import config
 
     server = liveness.status(home)
     info = server.pop("info")

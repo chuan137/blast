@@ -20,7 +20,7 @@ import yaml
 from blast import BlastEngine
 from blast.bus import Cursor, LocalBus
 from blast.cli import main
-from blast.core.projects import init_project
+from blast.setup.projects import init_project
 from blast.pipeline.skill import BUILTIN_DIR
 from blast.pipeline import (EngineError, FunctionEngine, Gate, Ledger, Memory, MemorySink, Pipeline, Writer,
                             build_pipeline)

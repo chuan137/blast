@@ -34,9 +34,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from ..policy import PermissionSnapshot
-from ..core.fleet import FleetDef, RoleDef, builtin_coding_fleet
+from ..setup.fleet import FleetDef, RoleDef, builtin_coding_fleet
 from ..core.forms import BUILTIN_TEMPLATES, SHARED_FIELDS, Field, apply_form_defaults
-from ..core.projects import project_env, project_form_defaults
+from ..setup.projects import project_env, project_form_defaults
 from ..core.items import TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.runs import RUN_ID_ENV, turn_of
@@ -347,7 +347,7 @@ def specs_for_fleet(
     claude_bin: str = "claude",
 ) -> List[RoleSpec]:
     """Build every active ``RoleSpec`` of ``fleet``, applying global settings overrides from ``cfg`` / ``pinned``."""
-    from ..core import config as cfg_mod
+    from ..setup import config as cfg_mod
 
     v = cfg_mod.values(cfg or {}, pinned or {}, home=home)
     budget = float(v.get("comment_budget_usd", COMMENT_BUDGET_USD))

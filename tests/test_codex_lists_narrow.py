@@ -5,7 +5,7 @@ from __future__ import annotations
 
 
 from blast.agents.runtimes import codex_launch
-from blast.core.fleet import builtin_coding_fleet
+from blast.setup.fleet import builtin_coding_fleet
 from blast.policy import resolve, role_profile_name
 
 

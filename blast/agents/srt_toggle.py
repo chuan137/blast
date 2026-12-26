@@ -6,10 +6,10 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from ..core import config
-from ..core.fleet import (LOCAL_OVERLAY_DIR, ROLES_DIR_NAME, ROLE_FILE_NAME, FleetError, load_fleet,
+from ..setup import config
+from ..setup.fleet import (LOCAL_OVERLAY_DIR, ROLES_DIR_NAME, ROLE_FILE_NAME, FleetError, load_fleet,
                           load_project_fleet, project_overlay_dirs)
-from ..core.projects import Project
+from ..setup.projects import Project
 from ..policy.runtime_sandbox import load_runtime_sandbox, model_refusal, runtime_name_for, srt_refusal
 
 _LINE = re.compile(r"^isolation[ \t]*:.*(?:\n|\Z)", re.M)

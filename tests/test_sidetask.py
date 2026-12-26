@@ -11,7 +11,7 @@ import pytest
 from blast import BlastEngine, embeddings
 from blast.agents import buddy
 from blast.agents.traits import default_role_traits
-from blast.core.projects import init_project, update_project_settings
+from blast.setup.projects import init_project, update_project_settings
 from fakes import FakeEmbedder
 
 _DIRECT = embeddings._DIRECT

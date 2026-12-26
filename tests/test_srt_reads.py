@@ -38,8 +38,8 @@ from blast.agents import runner as agent_runner
 from blast.agents.isolation import _git_dirs
 from blast.agents.runtimes import ClaudeRuntime
 from blast.cli import main
-from blast.core.fleet import load_project_fleet
-from blast.core.projects import PROJECT_FILE, init_project, load_project
+from blast.setup.fleet import load_project_fleet
+from blast.setup.projects import PROJECT_FILE, init_project, load_project
 from blast.policy.config import PolicyError, _read_profile
 from policy_helpers import run_policy
 
@@ -97,7 +97,7 @@ def test_the_snapshot_carries_the_declared_reads(tmp_path, profile_extra, reads)
 
 def test_an_inline_sandbox_cannot_widen_reads(tmp_path):
     # 1d (narrowing only): a role may not add a read class its profile does not declare.
-    from blast.core.fleet import FleetError
+    from blast.setup.fleet import FleetError
     role_text = ROLE.replace("isolation: srt", "isolation: srt\nsandbox:\n  reads: [upstream]\n")
     with pytest.raises(FleetError):
         project_with_profile(tmp_path, "", role_text=role_text)
