@@ -76,6 +76,113 @@ def test_query_empty_store(engine):
     assert engine.query_memories("anything") == []
 
 
+# -- queries with Chinese text: the default model cannot read hanzi -------------------------------
+
+DEFAULT_MODEL_ID = "all-MiniLM-L6-v2"
+
+
+def _has_hanzi(text):
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+class SpyEmbedder(FakeEmbedder):
+    """FakeEmbedder that remembers every text it was asked to encode, call by call."""
+
+    def __init__(self, model_id):
+        super().__init__(model_id)
+        self.seen = []
+
+    def encode(self, texts):
+        self.seen.append(list(texts))
+        return super().encode(texts)
+
+
+@pytest.fixture
+def default_model(monkeypatch):
+    """The default embedding model, as a user without BLAST_EMBED_MODEL sees it."""
+    monkeypatch.delenv("BLAST_EMBED_MODEL", raising=False)
+    return SpyEmbedder(DEFAULT_MODEL_ID)
+
+
+def _push_all(engine, *summaries):
+    for s in summaries:
+        engine.push_memory(s)
+
+
+@pytest.mark.parametrize("query", [
+    "汇报 tensor alignment padding 结果",
+    "tensor 对齐 alignment padding",
+    "tensor alignment padding 张量",
+])
+def test_mixed_chinese_query_is_matched_as_its_non_hanzi_part(default_model, tmp_path, query):
+    eng = bound_engine(str(tmp_path), embedder=default_model)
+    _push_all(eng, "tensor alignment must be 64 bytes", "grpc port is 8443")
+    plain = " ".join(w for w in query.split() if not _has_hanzi(w))
+    assert plain == "tensor alignment padding"  # the manual version of the same query
+    default_model.seen.clear()
+
+    mixed = eng.query_memories(query, top_k=3)
+    sent = [t for call in default_model.seen for t in call]
+    default_model.seen.clear()
+    manual = eng.query_memories(plain, top_k=3)
+
+    key = lambda rs: [(r["id"], r["similarity"], r["score"]) for r in rs]
+    assert key(mixed) == key(manual) and mixed, "the Chinese characters changed the result"
+    assert sent and not any(_has_hanzi(t) for t in sent), "a hanzi reached the default model"
+
+
+@pytest.mark.parametrize("query", [
+    "张量对齐要求是多少",
+    "汇报结果时先写结论再写依据",
+    "汇报结果？",
+    "结论，依据。",
+    "汇报结果！？",
+])
+def test_pure_chinese_query_returns_nothing_and_is_not_embedded(default_model, tmp_path, query):
+    eng = bound_engine(str(tmp_path), embedder=default_model)
+    _push_all(eng, "tensor alignment must be 64 bytes")
+    default_model.seen.clear()
+
+    assert eng.query_memories(query, top_k=5) == []
+    assert default_model.seen == [], "a query with no English was sent to the model"
+
+
+@pytest.mark.parametrize("query", [
+    "tensor alignment padding",
+    "café naïve résumé",
+    "sys_gettid rk3588 v2 1 ABC_def",
+])
+def test_non_chinese_query_reaches_the_model_unchanged(default_model, tmp_path, query):
+    eng = bound_engine(str(tmp_path), embedder=default_model)
+    _push_all(eng, "tensor alignment must be 64 bytes", "café naïve résumé sys_gettid rk3588")
+    default_model.seen.clear()
+
+    eng.query_memories(query, top_k=5)
+
+    assert default_model.seen == [[query]], "the query text the model sees was changed"
+
+
+def test_accented_and_identifier_query_still_finds_its_memory(default_model, tmp_path):
+    eng = bound_engine(str(tmp_path), embedder=default_model)
+    _push_all(eng, "grpc port is 8443", "café naïve résumé sys_gettid rk3588 ok")
+
+    results = eng.query_memories("sys_gettid rk3588 café", top_k=2)
+
+    assert results and results[0]["summary"] == "café naïve résumé sys_gettid rk3588 ok"
+
+
+def test_other_embedding_model_gets_the_chinese_query_as_it_is(monkeypatch, tmp_path):
+    monkeypatch.setenv("BLAST_EMBED_MODEL", "bge-m3")
+    eng = bound_engine(str(tmp_path), embedder=SpyEmbedder("bge-m3"))
+    _push_all(eng, "tensor alignment must be 64 bytes")
+    eng.embedder.seen.clear()
+
+    eng.query_memories("张量 tensor alignment", top_k=5)
+    eng.query_memories("汇报结果时先写结论", top_k=5)
+
+    assert eng.embedder.seen == [["张量 tensor alignment"], ["汇报结果时先写结论"]]
+
+
 def test_events_from_other_models_are_skipped(tmp_path):
     a = BlastEngine(str(tmp_path), embedder=FakeEmbedder("model-a"), project="")
     b = BlastEngine(str(tmp_path), embedder=FakeEmbedder("model-b"), project="")

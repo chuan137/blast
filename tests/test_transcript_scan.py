@@ -850,3 +850,204 @@ def test_a_subagent_result_is_kept_only_when_it_is_the_subagents_report(home, tr
     else:
         assert "RECEIPT-ECHO-XRAY" not in t["transcript"], "the launch receipt was taken for a report"
         assert "a5238ea113d3ed3fd" not in t["transcript"], "the launch receipt's agent id is in the transcript"
+
+
+# -- slash commands and /loop resends: the field that says what kind of record it is ---------------
+# Shapes from refs/t207/command-probe-1-findings.md (the minimal samples; values are synthetic).
+#   built-in: no origin, no turnOrigin, body starts with <command-name>; caveat before, stdout after.
+#   skill typed by a person: origin.kind=human, turnOrigin=human, body starts with <command-message>.
+#   /loop resend: turnOrigin=scheduled with scheduledFireId, preceded by a system scheduled_task_fire record.
+
+def _cmd_text(name, args, message_first):
+    message = f"<command-message>{name[1:]}</command-message>"
+    tag = f"<command-name>{name}</command-name>"
+    body = f"{message}\n{tag}" if message_first else f"{tag}\n{message}"
+    return body if args is None else f"{body}\n<command-args>{args}</command-args>"
+
+
+def builtin_command(sid, cwd, at, uid, name, args=None):
+    """A built-in command with the caveat before it and its stdout after it (the caveat opens nothing)."""
+    caveat = prompt(sid, cwd, at, uid + "-c", "<local-command-caveat>The command below was run directly in "
+                    "Claude Code, …</local-command-caveat>", entrypoint="cli")
+    caveat["isMeta"] = True
+    return [caveat,
+            prompt(sid, cwd, at, uid, _cmd_text(name, args, message_first=False), entrypoint="cli"),
+            prompt(sid, cwd, at, uid + "-o", "<local-command-stdout>Done.</local-command-stdout>", entrypoint="cli")]
+
+
+def typed_skill(sid, cwd, at, uid, name, args=None):
+    """A skill a person typed: the command record, then its isMeta body (not in the transcript)."""
+    rec = prompt(sid, cwd, at, uid, _cmd_text(name, args, message_first=True), entrypoint="cli")
+    rec["origin"] = {"kind": "human"}
+    rec["turnOrigin"] = "human"
+    body = prompt(sid, cwd, at, uid + "-b", "# /lead — the skill body", entrypoint="cli")
+    body["message"]["content"] = [{"type": "text", "text": "# /lead — the skill body"}]
+    body["isMeta"], body["turnCompanion"] = True, True
+    return [rec, body]
+
+
+def loop_resend(sid, cwd, at, uid, args="继续 X"):
+    """A /loop that the timer re-sent: the system fire record, the command record, then its isMeta body."""
+    fire = {"type": "system", "subtype": "scheduled_task_fire", "uuid": uid + "-fire", "sessionId": sid,
+            "cwd": cwd, "timestamp": iso(at), "taskId": "task-1", "taskKind": "loop", "cronKind": "loop",
+            "prompt": f"/loop {args}", "isMeta": False}
+    rec = prompt(sid, cwd, at, uid, _cmd_text("/loop", args, message_first=True), entrypoint="cli")
+    rec.update({"turnOrigin": "scheduled", "wakeupSource": "loop_wakeup", "scheduledTaskId": "task-1",
+                "scheduledFireId": uid + "-fire", "queuePriority": "later"})
+    body = prompt(sid, cwd, at, uid + "-b", "# /loop — schedule", entrypoint="cli")
+    body["message"]["content"] = [{"type": "text", "text": "# /loop — schedule …"}]
+    body["isMeta"], body["turnCompanion"] = True, True
+    return [fire, rec, body]
+
+
+def human_first(sid, cwd):
+    """One person's prompt, answered and ended at T+10: the turn every command case follows."""
+    return [prompt(sid, cwd, T, "h-1", "fix the port", entrypoint="cli"),
+            answer(sid, cwd, T + 10, "h-a1", "Done.", stop="end_turn")]
+
+
+def timer_label(text):
+    """The transcript says the words came from the timer (English or Chinese wording)."""
+    low = text.lower()
+    return any(word in low for word in ("timer", "schedul", "定时"))
+
+
+# 1. /loop resend
+
+def test_a_loop_resend_with_a_reply_has_no_user_and_its_command_text_is_labelled_as_a_timer_fire(
+        home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    records = human_first("s-loop", w1) + loop_resend("s-loop", w1, T + 100, "l-1") + [
+        answer("s-loop", w1, T + 110, "l-a1", "Looking."), answer("s-loop", w1, T + 120, "l-a2", "Sent.", stop="end_turn")]
+    write(transcripts, "s-loop", records, mtime=T + 120)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    human, loop = published(home)
+    assert human["user"] == "fix the port"
+    assert loop["user"] == "", "the timer's resend was taken for something the user said"
+    assert "<command-name>/loop</command-name>" in loop["transcript"], "the command text is not in the transcript"
+    assert "继续 X" in loop["transcript"], "the command arguments are not in the transcript"
+    assert timer_label(loop["transcript"]), "the transcript does not say a timer fired"
+    assert "Sent." in loop["transcript"], "the agent's reply after the resend is missing"
+
+
+def test_a_loop_resend_with_no_reply_is_not_sent_to_the_model(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    records = human_first("s-loop", w1) + loop_resend("s-loop", w1, T + 100, "l-1")
+    write(transcripts, "s-loop", records, mtime=T + 100)
+
+    scan(home, transcripts, now=T + 3 * 3600, lead=["p1"])
+    assert [t["user"] for t in published(home)][:1] == ["fix the port"], "the scan did not read the session"
+
+    pipe, gate = transcript_pipeline(home)
+    pipe.run(since=0, timeout=0.3)
+    assert not [c for c in gate.calls if "继续 X" in c["prompt"]], "the model was asked about a timer resend"
+
+
+# 2. the first /loop a person typed keeps its text
+
+def test_a_loop_a_person_typed_first_keeps_slash_name_and_args_as_the_user(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    records = typed_skill("s-first", w1, T, "f-1", "/loop", "继续 X") + [
+        answer("s-first", w1, T + 10, "f-a1", "Sent.", stop="end_turn")]
+    write(transcripts, "s-first", records, mtime=T + 10)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert the_turn(home)["user"] == "/loop 继续 X"
+
+
+# 3. built-in commands: no user; /compact keeps the words after it
+
+@pytest.mark.parametrize("name, args, kept", [
+    ("/model", "MODEL-ARG-KILO", ""),
+    ("/clear", None, ""),
+    ("/compact", "KEEP-ME 之后的话", "KEEP-ME 之后的话"),
+], ids=["model-args-dropped", "no-args", "compact-words-kept"])
+def test_a_builtin_command_has_no_user_except_the_words_compact_keeps(home, transcripts, tmp_path, name, args, kept):
+    w1 = str(tmp_path / "w1")
+    records = human_first("s-cmd", w1) + builtin_command("s-cmd", w1, T + 100, "c-1", name, args) + [
+        answer("s-cmd", w1, T + 110, "c-a1", "Sent.", stop="end_turn")]
+    write(transcripts, "s-cmd", records, mtime=T + 110)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    human, cmd = published(home)
+    assert human["user"] == "fix the port"
+    assert cmd["user"] == kept
+    if args and not kept:
+        assert args not in cmd["user"], "the command's argument was kept"
+    assert "Sent." in cmd["transcript"], "the reply after the command is missing"
+
+
+# 4. skills a person typed: no words, no user; with words, /name args stays
+
+@pytest.mark.parametrize("args, expected", [
+    ("做 X", "/lead 做 X"),
+    ("", ""),
+    (None, ""),
+], ids=["with-args", "empty-args", "no-args-tag"])
+def test_a_skill_a_person_typed_has_a_user_only_when_it_has_words(home, transcripts, tmp_path, args, expected):
+    w1 = str(tmp_path / "w1")
+    records = typed_skill("s-skill", w1, T, "k-1", "/lead", args) + [
+        answer("s-skill", w1, T + 10, "k-a1", "Sent.", stop="end_turn")]
+    write(transcripts, "s-skill", records, mtime=T + 10)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert the_turn(home)["user"] == expected
+
+
+# 5. anything that matches none of the shapes keeps today's text; a quoted tag is the user's words
+
+def test_a_person_who_quotes_a_command_tag_in_the_text_is_still_the_user(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    text = "为什么 <command-name>/model</command-name> 会失败？"
+    records = [prompt("s-quote", w1, T, "q-1", text, entrypoint="cli"),
+               answer("s-quote", w1, T + 10, "q-a1", "Looking.", stop="end_turn")]
+    write(transcripts, "s-quote", records, mtime=T + 10)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert [t["user"] for t in published(home)] == [text]
+
+
+def test_a_command_with_an_unknown_field_combination_keeps_today_s_user(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    # turnOrigin=scheduled but no scheduledFireId: none of the three shapes, so nothing changes.
+    rec = prompt("s-odd", w1, T, "o-1", _cmd_text("/loop", "继续 X", message_first=True), entrypoint="cli")
+    rec["turnOrigin"] = "scheduled"
+    records = [rec, answer("s-odd", w1, T + 10, "o-a1", "Sent.", stop="end_turn")]
+    write(transcripts, "s-odd", records, mtime=T + 10)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert the_turn(home)["user"] == "/loop 继续 X"
+
+
+# 6. turn boundaries and turn ids do not move: the command's reply is not part of the person's turn
+
+@pytest.mark.parametrize("shape", ["builtin", "loop-resend"])
+def test_a_command_starts_its_own_turn_and_the_persons_turn_id_is_unchanged(home, transcripts, tmp_path, shape):
+    w1 = str(tmp_path / "w1")
+    command = (builtin_command("s-b", w1, T + 100, "c-1", "/clear") if shape == "builtin"
+               else loop_resend("s-b", w1, T + 100, "c-1"))
+    records = human_first("s-b", w1) + command + [answer("s-b", w1, T + 110, "c-a1", "Sent.", stop="end_turn")]
+    write(transcripts, "s-b", records, mtime=T + 110)
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+    human, cmd = published(home)
+
+    home2 = tmp_path / "home2"
+    home2.mkdir()
+    init_project(home2, "p1", roots=[str(tmp_path / "w1")])
+    transcripts2 = tmp_path / "projects2"
+    transcripts2.mkdir()
+    write(transcripts2, "s-b", human_first("s-b", w1), mtime=T + 10)
+    scan(home2, transcripts2, now=T + 3600, lead=["p1"])
+    (baseline,) = published(home2)
+
+    assert human["turn_id"] == baseline["turn_id"], "the person's turn id moved when a command followed it"
+    assert human["user"] == "fix the port"
+    assert "Sent." not in human["transcript"], "the command's reply was merged into the person's turn"
+    assert "Sent." in cmd["transcript"], "the reply after the command is missing"

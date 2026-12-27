@@ -209,6 +209,33 @@ def test_jsonl_sink_related_reads_existing_home_memories(home, tmp_path):
     assert related and related[0]["summary"] == "Redis listens on port 6380."
 
 
+def test_a_chinese_turn_finds_the_memories_of_its_non_hanzi_part_and_none_when_all_chinese(home, monkeypatch):
+    monkeypatch.delenv("BLAST_EMBED_MODEL", raising=False)
+
+    class Model(FakeEmbedder):
+        def __init__(self):
+            super().__init__("all-MiniLM-L6-v2")
+            self.seen = []
+
+        def encode(self, texts):
+            self.seen.append(list(texts))
+            return super().encode(texts)
+
+    model = Model()
+    eng = bound_engine(home, model)
+    eng.push_memory("tensor alignment must be 64 bytes", repo="test", category="observation")
+    sink = MemorySink(home, embedder=model)
+    as_turn = lambda user: {**turn(), "user": user, "transcript": ""}  # the transcript is an English reply otherwise
+
+    mixed = sink.related(as_turn("汇报 tensor alignment 结论"), k=5)
+    plain = sink.related(as_turn("tensor alignment"), k=5)
+    assert plain and [r["id"] for r in mixed] == [r["id"] for r in plain]
+
+    model.seen.clear()
+    assert sink.related(as_turn("汇报结果时先写结论再写依据"), k=5) == []
+    assert model.seen == [], "an all-Chinese turn was sent to the model"
+
+
 def test_cursor_resumes_where_it_stopped(home):
     bus = LocalBus(home)
     gate = answer('{"keep": false}')
