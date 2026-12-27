@@ -196,7 +196,9 @@ def test_a_project_env_value_in_the_summary_refuses_the_candidate(tmp_path):
 
     assert sink.refused == 1
     assert store_for(tmp_path).records() == []
-    assert ENV_TOKEN.encode() not in all_bytes(tmp_path)
+    for p in Path(tmp_path).rglob("*"):  # project.json is where the value is configured
+        if p.is_file() and p.name != "project.json":
+            assert ENV_TOKEN.encode() not in p.read_bytes(), p
 
 
 def test_a_credential_in_the_user_text_is_removed_from_the_excerpt_before_it_is_cut(tmp_path):

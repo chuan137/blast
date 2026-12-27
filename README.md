@@ -223,7 +223,8 @@ run in a task's own worktree (`--worktree`) edit `.worktrees/<task>/`, outside t
 Memory can also be written from what agents do, without the agent remembering to. An
 **extractor** captures model traffic and publishes each finished agent turn on an
 **event bus**; a **pipeline** follows the bus, asks a light model "anything worth
-keeping here? yes/no", and only for a yes has a real model write memories into LTM.
+keeping here? yes/no", and only for a yes has a real model write candidate memories into the
+project's staging store (`blast mem staging`). Candidates are not in LTM; nothing promotes them yet.
 Design: `docs/design/extract-pipeline.md`.
 
 The two prompts, the output form, the default engines and the retry settings live in `blast/pipelines/ltm/`.
@@ -232,7 +233,7 @@ To customise them, copy that whole directory to `$BLAST_HOME/pipelines/ltm/` (al
 
 ```bash
 blast wrap -- claude                         # claude with traffic captured
-blast learn run                              # gate claude:haiku, writer claude:sonnet -> LTM
+blast learn run                              # gate claude:haiku, writer claude:sonnet -> staging
 uv run blast-server --learn                  # or: the server runs the pipeline in-process
 blast bus tail pipeline -f                   # watch decisions and writes
 ```
@@ -257,8 +258,8 @@ blast learn run --from-start --once --dry-run /tmp/memories.jsonl   # try the ba
 blast learn replay ~/.agent_transcripts/session_*.jsonl             # logs from proxy/logger_proxy.py
 ```
 
-Memories are written with `author="curator"`, the turn's project scope and session, and
-an id derived from the turn, so a turn handled twice writes nothing twice. The
+Candidates keep the turn's project, session and task, and an id derived from the turn, so a
+turn handled twice stages nothing twice. The
 pipeline's position is saved in `bus/cursors/pipeline.json`, and each turn's progress in
 `pipelines-state/ltm/<consumer>/`.
 

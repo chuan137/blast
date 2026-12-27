@@ -1,0 +1,148 @@
+"""blast CLI: ``blast mem staging``, the candidate memories waiting for the audit."""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+from ..extract.textstream import _redact, env_secrets
+from ..memory import Memory
+from ..memory.staging import STATUSES, StagingStore
+from ..pipeline.stages import staging_candidate
+from .common import CliError
+
+
+def _stores(args, eng) -> List[StagingStore]:
+    if getattr(args, "all", False):
+        return StagingStore.all(eng.root)
+    return [StagingStore(eng.root, eng.project_id)]
+
+
+def _find(store: StagingStore, ids: List[str]) -> List[Dict[str, Any]]:
+    out = []
+    for i in ids:
+        rec = store.get(i)
+        if rec is None:
+            raise CliError(f"no staged candidate {i} in {store.project or 'the unscoped store'} "
+                           "(--project picks another)", 2)
+        out.append(rec)
+    return out
+
+
+def cmd_mem_staging_list(args, eng) -> None:
+    rows = []
+    for store in _stores(args, eng):
+        rows += store.records(status=args.status, task=args.task)
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False))
+        return
+    for r in rows:
+        source = r.get("source") or {}
+        where = "/".join(x for x in (source.get("task"), source.get("item")) if x) or "-"
+        print(f"{r['id']}  {r['status']:<8}  {r.get('project') or '-'}  {where}  [{r.get('category')}] "
+              f"{r.get('summary')}")
+    if not rows:
+        print("No staged candidates.")
+
+
+def cmd_mem_staging_show(args, eng) -> None:
+    [rec] = _find(StagingStore(eng.root, eng.project_id), [args.id])
+    if args.json:
+        print(json.dumps(rec, ensure_ascii=False))
+        return
+    print(f"{rec['id']}  {rec['status']}" + (f" ({rec['reason']})" if rec.get("reason") else ""))
+    for key in ("project", "category", "tags", "summary", "proposed_supersedes", "gate_reason", "ended", "created"):
+        print(f"{key}: {rec.get(key)}")
+    for key, value in (rec.get("source") or {}).items():
+        print(f"source.{key}: {value}")
+    for key, value in (rec.get("excerpt") or {}).items():
+        print(f"--- {key}\n{value}")
+
+
+def cmd_mem_staging_drop(args, eng) -> None:
+    if not args.reason.strip():
+        raise CliError("--reason must say why", 2)
+    store = StagingStore(eng.root, eng.project_id)
+    records = _find(store, args.ids)  # all of them, before any is changed
+    done = [r["id"] for r in records if r["status"] in ("promoted", "merged")]
+    if done:
+        raise CliError(f"already in long-term memory: {', '.join(done)} (use blast mem retire)", 2)
+    with env_secrets(Path(eng.root)):
+        reason = _redact(args.reason)
+    for r in records:
+        store.decide(r["id"], "dropped", reason=reason)
+        print(f"dropped {r['id']}")
+
+
+def cmd_mem_staging_prune(args, eng) -> None:
+    m = re.fullmatch(r"(\d+)d?", args.older_than)
+    if not m:
+        raise CliError(f"--older-than takes days, such as 30d, not {args.older_than!r}", 2)
+    store = StagingStore(eng.root, eng.project_id)
+    removed = store.prune(apply=args.apply, older_than_days=int(m.group(1)))["expired"]
+    expired = store.expire_pending(apply=args.apply)
+    if args.json:
+        print(json.dumps({"applied": args.apply, "removed": removed, "expired": expired}))
+        return
+    for i in removed:
+        print(f"{'removed' if args.apply else 'would remove'} {i} (decided)")
+    for i in expired:
+        print(f"{'expired' if args.apply else 'would expire'} {i} (pending over 90 days)")
+    print(f"{len(removed)} to remove, {len(expired)} to expire"
+          + ("" if args.apply else "; preview only, --apply does it"))
+
+
+def _rows(path: str) -> List[Dict[str, Any]]:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise CliError(f"cannot read {path}: {e}", 2) from e
+    out = []
+    for n, line in enumerate(text.split("\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        if not isinstance(row, dict):
+            raise CliError(f"{path}:{n}: not a JSON object", 2)
+        out.append(row)
+    return out
+
+
+def cmd_mem_staging_import(args, eng) -> None:
+    """All or nothing: every row is checked before the first is written."""
+    turns = {t.get("turn_id"): t for t in _rows(args.turns)}
+    batches: Dict[str, Tuple[StagingStore, List[Dict[str, Any]]]] = {}
+    refused = []
+    with env_secrets(Path(eng.root)):
+        for row in _rows(args.file):
+            missing = [k for k in ("id", "turn_id", "summary") if not isinstance(row.get(k), str) or not row[k]]
+            if missing:
+                raise CliError(f"{args.file}: a row has no {', '.join(missing)}; nothing imported", 2)
+            turn = turns.get(row["turn_id"])
+            if turn is None:
+                raise CliError(f"{args.file}: turn {row['turn_id']} is not in {args.turns}; nothing imported", 2)
+            turn = {**turn, "ended": row.get("ended", turn.get("ended"))}
+            project = row.get("project") or None
+            try:
+                store = batches[project or ""][0] if (project or "") in batches else StagingStore(eng.root, project)
+            except ValueError as e:
+                raise CliError(f"{args.file}: {e}; nothing imported", 2) from e
+            memory = Memory(row["summary"], row.get("category") or "observation", list(row.get("tags") or []),
+                            list(row.get("supersedes") or []))
+            source = {k: turn.get(k) for k in ("turn_id", "session_id", "agent", "role", "task", "item")}
+            candidate = staging_candidate(row["id"], turn, memory, project=store.project, source=source,
+                                          gate_reason=turn.get("gate_reason"))
+            if candidate is None:
+                refused.append(row["id"])
+                continue
+            batches.setdefault(project or "", (store, []))[1].append(candidate)
+    total = sum(len(c) for _, c in batches.values())
+    added = sum(len(store.add_many(candidates)) for store, candidates in batches.values())
+    for i in refused:
+        print(f"refused {i}: its summary or tags hold a credential", file=sys.stderr)
+    print(f"imported {added}, already staged {total - added}, refused {len(refused)}")

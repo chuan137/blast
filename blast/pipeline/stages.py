@@ -3,6 +3,7 @@
     Gate      light model, yes/no: is anything in this turn worth remembering?
     Writer    real model, only for a yes: the memories themselves (JSON), checked against
               the existing memories closest to the turn
+    StagingSink   keeps memories as candidates in the project's staging store (the pipeline's default)
     MemorySink  commits memories to blast long-term memory (BlastEngine.push_event)
     JsonlSink   appends them to a file instead (dry runs, evaluation)
 
@@ -28,8 +29,10 @@ from ..memory import (
     format_memory_bullets as _related_block,
 )
 from ..memory.freshness import memory_source
-from ..setup.projects import list_projects
-from ..extract.scan import COLLECTOR
+from ..memory.staging import StagingStore
+from ..setup.projects import PROJECT_ID_RE, list_projects
+from ..extract.scan import COLLECTOR, LEAD
+from ..extract.textstream import _KNOWN, _redact, env_secrets, has_credential
 from ..extract.turns import clip
 from .engines import EngineError, LLMEngine, parse_json, timed
 from .form import PipelineForm
@@ -399,6 +402,98 @@ class MemorySink:
                     log.warning("pipeline: %s: cannot supersede %s (%s)", eid, old, e)
 
 
+USER_EXCERPT_CHARS, TRANSCRIPT_EXCERPT_CHARS = 2000, 4000
+
+
+def _excerpt(text: Any, limit: int) -> str:
+    """Redacted first, then cut: a cut credential would match no rule."""
+    text = _redact(str(text or "").strip())
+    return text if len(text) <= limit else clip(text, limit - 40)  # room for clip's marker
+
+
+def _secret_tag(tag: str) -> bool:
+    """Tags arrive lowercased, so a known env value is looked for in either case."""
+    return has_credential(tag) or any(v.lower() in tag.lower() for v in _KNOWN.get())
+
+
+def _holds_secret(summary: str, tags: Sequence[str]) -> bool:
+    return has_credential(summary) or any(map(_secret_tag, tags))
+
+
+def redact_memory(memory: Memory) -> Memory:
+    """The memory with its credentials blanked, so it can be saved before the sink sees it; the sink
+    still refuses it. The caller holds ``env_secrets``."""
+    return Memory(_redact(memory.summary), memory.category,
+                  ["[REDACTED]" if _secret_tag(t) else t for t in memory.tags], memory.supersedes)
+
+
+def staging_candidate(cid: str, turn: Dict[str, Any], memory: Memory, *, project: Optional[str],
+                      source: Dict[str, Any], gate_reason: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The candidate as stored; None if its summary or tags hold a credential. The caller holds
+    ``env_secrets``."""
+    if _holds_secret(memory.summary, memory.tags):
+        return None
+    safe = lambda v: _redact(v) if isinstance(v, str) else v  # noqa: E731
+    return {"id": cid, "project": project, "summary": memory.summary, "category": memory.category,
+            "tags": list(memory.tags), "proposed_supersedes": list(memory.supersedes),
+            "ended": turn.get("ended"), "created": time.time(), "gate_reason": safe(gate_reason),
+            "source": {k: safe(v) for k, v in source.items()},
+            "excerpt": {"user": _excerpt(turn.get("user"), USER_EXCERPT_CHARS),
+                        "transcript": _excerpt(turn.get("transcript"), TRANSCRIPT_EXCERPT_CHARS)}}
+
+
+class StagingSink(MemorySink):
+    """Candidates for the audit, not long-term memory. The existing memories are still read from the
+    official store, and a supersede is only proposed. Ids are those MemorySink would have used."""
+
+    name = "staging"
+
+    def __init__(self, home: Union[str, Path], embedder: Any = None, author: str = "curator"):
+        super().__init__(home, embedder=embedder, author=author)
+        self.refused = 0  # memories refused because summary or tags hold a credential
+
+    def store(self, turn: Dict[str, Any]) -> StagingStore:
+        if turn.get("collector") == COLLECTOR:
+            self.engine(turn)  # raises for an unregistered project: never staged unscoped
+        project = turn.get("project")
+        return StagingStore(self.home, project if project and PROJECT_ID_RE.match(project) else None)
+
+    def existing(self, turn: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The candidates staged for this turn, and the memories already written for it."""
+        out = [{"id": r["id"], "created": False, "summary": r.get("summary"), "category": r.get("category"),
+                "tags": r.get("tags") or [], "supersedes": []}
+               for r in self.store(turn).records()
+               if (r.get("source") or {}).get("turn_id") == turn["turn_id"]]
+        have = {r["id"] for r in out}
+        return out + [r for r in super().existing(turn) if r["id"] not in have]
+
+    def write(self, turn: Dict[str, Any], memories: Sequence[Memory], verdict: Optional[Verdict] = None,
+              ref: Optional[int] = None) -> List[Dict[str, Any]]:
+        from ..core import BlastEngine
+        store = self.store(turn)
+        anchor = memory_source(turn.get("cwd"), observed_at=turn.get("ended"))
+        kind = (turn.get("role") if turn.get("task") else LEAD) if turn.get("collector") == COLLECTOR else None
+        source = {"turn_id": turn["turn_id"], "bus_ref": ref, "session_id": turn.get("session_id"),
+                  "agent": turn.get("agent"), "input": kind, "role": turn.get("role"), "task": turn.get("task"),
+                  "item": turn.get("item"), "repo": anchor.get("repo"), "commit": anchor.get("commit")}
+        official = self._records(turn)
+        candidates, accepted = [], []
+        with env_secrets(self.home):
+            for i, m in enumerate(memories):
+                cid = BlastEngine.deterministic_learning_id(f"pipeline:{turn['turn_id']}", i)
+                candidate = staging_candidate(cid, turn, m, project=store.project, source=source,
+                                              gate_reason=verdict.reason if verdict else None)
+                if candidate is None:
+                    self.refused += 1
+                    log.warning("pipeline: %s: not staged, its summary or tags hold a credential", cid)
+                    continue
+                accepted.append((cid, m))
+                if cid not in official:
+                    candidates.append(candidate)
+        added = set(store.add_many(candidates))
+        return [{"id": cid, "created": cid in added, **m.to_dict()} for cid, m in accepted]
+
+
 class JsonlSink:
     """Appends what would have been written to a file; queries the real store for context."""
 
@@ -484,5 +579,5 @@ class JsonlSink:
         return out
 
 
-__all__ = ["CATEGORIES", "Gate", "JsonlSink", "Memory", "MemorySink", "Verdict", "Writer", "parse_memories",
+__all__ = ["CATEGORIES", "Gate", "JsonlSink", "Memory", "MemorySink", "StagingSink", "Verdict", "Writer", "parse_memories",
            "parse_verdict", "render_turn"]

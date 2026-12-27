@@ -44,12 +44,12 @@ from ..bus import Bus, Cursor, Event
 from ..memory import Memory
 from ..setup.projects import default_home, list_projects
 from ..extract.scan import COLLECTOR, LEAD, load_counts, scan_once
-from ..extract.textstream import env_secrets, has_credential
+from ..extract.textstream import _redact, env_secrets, has_credential
 from .engines import EngineError
 from .form import PipelineForm
 from .ledger import Ledger, Unit
 from .skill import INPUTS, Skill, SkillError, load_skill
-from .stages import Gate, Verdict, Writer
+from .stages import Gate, Verdict, Writer, redact_memory
 
 log = logging.getLogger("blast.pipeline")
 
@@ -364,6 +364,9 @@ class Pipeline:
             memories, secs = self._ask(attempt, "writer", self.writer.engine, lambda: self.writer(
                 turn, related, verdict, system=attempt.writer_system, form=attempt.form, warnings=warnings))
             self._checkpoint("writer_returned")
+            with env_secrets(self._projects_home()):  # the model's words are saved and logged from here on
+                memories = [redact_memory(m) for m in memories]
+                warnings = [_redact(w) for w in warnings]
             log.debug("pipeline %s: writer %s proposed %d memories in %.1fs%s", tid, engine, len(memories), secs,
                       "".join(f"\n    [{m.category}] {_snip(m.summary, 200)}" for m in memories))
             for note in warnings:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 
 from ..core.common import TASK_APPROVE_MODES
+from ..memory.staging import STATUSES
 
 
 from .buddy_cmd import cmd_buddy_chat, cmd_buddy_check, cmd_buddy_scan, cmd_buddy_status
@@ -16,6 +17,8 @@ from .misc import cmd_context, cmd_diff, cmd_guide, cmd_mem_query, cmd_mem_repla
 from .project import cmd_project_add_repo, cmd_project_add_root, cmd_project_init, cmd_project_ls, cmd_project_show
 from .report import cmd_ask, cmd_check, cmd_todo, cmd_declare, cmd_report, cmd_resolve, cmd_yield
 from .settings_cmd import _RUN_WORDS, cmd_set
+from .staging_cmd import (cmd_mem_staging_drop, cmd_mem_staging_import, cmd_mem_staging_list, cmd_mem_staging_prune,
+                          cmd_mem_staging_show)
 
 
 # --------------------------------------------------------------------------- parser
@@ -480,6 +483,39 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("summary", help="replacement memory text")
     sp.add_argument("--author", help="default $BLAST_AUTHOR or 'human'")
     sp.set_defaults(fn=cmd_mem_replace, project_mode="optional")
+
+    staging = mem.add_parser("staging", parents=[common], help="candidate memories waiting for the audit")
+
+    def staging_filters(sp, default=None):
+        sp.add_argument("--status", choices=STATUSES, default=default)
+        sp.add_argument("--task", default=default, help="only candidates from this task")
+        sp.add_argument("--all", action="store_true", default=False if default is None else default,
+                        help="every project and the unscoped store")
+
+    staging_filters(staging)
+    staging.set_defaults(fn=cmd_mem_staging_list, project_mode="optional")
+    actions = staging.add_subparsers(dest="staging_cmd")
+    # SUPPRESS: an option given before the action keeps its value
+    after = argparse.ArgumentParser(add_help=False)
+    after.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    after.add_argument("--project", dest="project_sub", metavar="ID", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    sp = actions.add_parser("list", parents=[after], help="list candidates (the default)")
+    staging_filters(sp, argparse.SUPPRESS)
+    sp = actions.add_parser("show", parents=[after], help="one candidate with its source and excerpt")
+    sp.add_argument("id")
+    sp.set_defaults(fn=cmd_mem_staging_show)
+    sp = actions.add_parser("drop", parents=[after], help="decide against candidates")
+    sp.add_argument("ids", nargs="+", metavar="ID")
+    sp.add_argument("--reason", required=True)
+    sp.set_defaults(fn=cmd_mem_staging_drop)
+    sp = actions.add_parser("prune", parents=[after], help="remove old decided candidates (preview by default)")
+    sp.add_argument("--older-than", default="30d", help="age of the decision (default 30d)")
+    sp.add_argument("--apply", action="store_true", help="change the file")
+    sp.set_defaults(fn=cmd_mem_staging_prune)
+    sp = actions.add_parser("import", parents=[after], help="stage memories from a pipeline output file")
+    sp.add_argument("file")
+    sp.add_argument("--turns", required=True, help="the turns the memories came from (JSONL)")
+    sp.set_defaults(fn=cmd_mem_staging_import)
 
     buddy = sub.add_parser("buddy", help="Buddy's background pipeline").add_subparsers(dest="cmd", required=True)
     sp = buddy.add_parser("status", parents=[common], help="per task: watermarks, open findings, deferred signals")

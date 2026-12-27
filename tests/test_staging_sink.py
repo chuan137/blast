@@ -251,7 +251,7 @@ def write_skill_with_explorer_on(home):
 def test_an_explorer_turn_is_staged_with_its_task_and_role_once_the_switch_is_on(home):
     write_skill_with_explorer_on(home)
     bus = LocalBus(home)
-    bus.publish("extract", "turn.extracted", explorer_turn("x_e", ended=time.time()))
+    bus.publish("extract", "turn.extracted", explorer_turn("x_e", ended=time.time() + 3600))  # after the input opens at the first run
 
     run_default(home, bus)
 

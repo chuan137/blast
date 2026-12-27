@@ -31,7 +31,7 @@ flowchart LR
   E --> G{Gate<br/>light model<br/>yes / no}
   G -- no --> R[(bus: pipeline)]
   G -- yes --> W[Writer<br/>real model]
-  W --> S[MemorySink<br/>push_event, author=curator]
+  W --> S[StagingSink<br/>candidates wait for the audit]
   W --> R
   G --> R
 ```
@@ -131,8 +131,20 @@ flowchart LR
   memories; `supersedes` is kept only for ids it was shown (no blind supersession). The answer is tidied
   (bare list or strings, case, whitespace, duplicates, tag and summary limits), then checked against the
   form. A list with memories of which none is valid is a bad answer and is retried.
-- `MemorySink`: `push_event(author="curator", payload.origin="curator", event_id=deterministic_learning_id("pipeline:<turn_id>", i), exist_ok=True)`,
-  scoped by the turn's project. `JsonlSink` for dry runs.
+- `StagingSink` (the default): candidates, not memories. One directory per project,
+  `$BLAST_HOME/projects/<id>/staging/` (`staging/_unscoped/` without a project), mode 0700, files 0600
+  ([blast/memory/staging.py](../../blast/memory/staging.py)). `candidates.jsonl` is append-only
+  (`CANDIDATE`, then `DECISION` lines; the last one wins) under `flock`; an unreadable line is skipped and kept.
+  The id is `deterministic_learning_id("pipeline:<turn_id>", i)`, so a turn handled twice adds nothing.
+  Existing memories are still read from the official store; `supersedes` is only proposed. A memory whose
+  summary or tags hold a credential is refused; excerpts (user 2000, transcript 4000 chars) are redacted,
+  then cut. The runner blanks credentials in the writer's answer before it saves it to the ledger.
+  Nothing promotes candidates yet: until the audit exists, the pipeline adds no long-term memory.
+- `blast mem staging` lists (`--status`, `--task`, `--all`), and has `show`, `drop --reason`, `import
+  FILE --turns FILE` (all or nothing) and `prune [--older-than 30d] [--apply]`: it removes candidates
+  decided that long ago, and records those pending over 90 days as dropped (`expired`).
+- `MemorySink`: `push_event(author="curator", payload.origin="curator", exist_ok=True)`, scoped by the
+  turn's project; not used by the default pipeline. `JsonlSink` for dry runs.
 - Freshness: the writer keeps durable facts only and records `payload.source` (actual repo, commit at turn time, task); `blast mem stale`
   lists memories whose files changed since, for `mem retire` / `mem replace`. See [ltm-freshness.md](./ltm-freshness.md).
 - Engines: `claude:<model>` (`claude -p`, no tools/MCP/hooks/settings, empty cwd, `BLAST_RUNNER=server`,
