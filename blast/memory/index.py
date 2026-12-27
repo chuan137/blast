@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from ..core.common import xml_section
 from ..pipeline.stages import _visible
@@ -46,13 +47,49 @@ def _listed(record: Mapping[str, Any]) -> bool:
     return record.get("author") == "human" and bool(payload.get("origin")) and not payload.get("typed_by")
 
 
-def _line(record: Mapping[str, Any]) -> str:
-    """The memory's one line, never cut; its id is added so that the body can be read."""
-    own = (record.get("payload") or {}).get("index_line")
-    line = " ".join(str(own or record.get("summary") or "").split())
+def render(text: str, memory_id: str) -> str:
+    """``text`` as the index shows it, never cut; the id is added so that the body can be read."""
+    line = " ".join(text.split())
     if not line.startswith("- "):
         line = "- " + line
-    return line if record["id"] in line else f"{line} ({record['id']})"
+    return line if memory_id in line else f"{line} ({memory_id})"
+
+
+def _line(record: Mapping[str, Any]) -> str:
+    own = (record.get("payload") or {}).get("index_line")
+    return render(str(own or record.get("summary") or ""), record["id"])
+
+
+# hyphenated words; those with both a letter and a digit name one thing, e.g. the cluster st1-eu-de-3
+_HYPHENATED = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+")
+
+
+def _identifiers(text: str) -> Dict[str, str]:
+    """{casefolded: as written}"""
+    return {w.casefold(): w for w in _HYPHENATED.findall(text)
+            if any(c.isalpha() for c in w) and any(c.isdigit() for c in w)}
+
+
+def check_line(index_line: Any, summary: str, scope: Any, memory_id: str) -> Optional[str]:
+    """Why a new memory may not have this index line, or None.
+
+    ``scope`` lists the conditions that limit where the memory holds ([] if none): each must be in
+    ``summary`` and in ``index_line``, so that neither reads as a general rule."""
+    if not isinstance(index_line, str) or not index_line.strip() or len(index_line.splitlines()) > 1:
+        return "index_line must be one line of text"
+    length = len(render(index_line, memory_id))
+    if length > MAX_LINE:
+        return f"index_line renders to {length} characters with its id, at most {MAX_LINE}"
+    if not isinstance(scope, list) or not all(isinstance(s, str) and s.strip() for s in scope):
+        return "scope must be a list of non-empty strings"
+    for name, text in (("summary", summary), ("index_line", index_line)):
+        flat = " ".join(text.split()).casefold()
+        for item in scope:
+            if " ".join(item.split()).casefold() not in flat:
+                return f"scope {item!r} is missing from {name}"
+    kept = _identifiers(index_line)
+    lost = [word for key, word in _identifiers(summary).items() if key not in kept]
+    return f"index_line leaves out {', '.join(lost)}" if lost else None
 
 
 def select(records: Sequence[Mapping[str, Any]], *, max_lines: int = MAX_LINES,

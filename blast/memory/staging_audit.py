@@ -41,7 +41,6 @@ REASON_CODES = {"documented": ("code", "doc"), "task_constraint": ("turn",), "sn
                 "not_reusable": ("turn",)}
 UNFINISHED = ("ABANDONED", "BUDGET_LIMITED")
 LEAD = "LEAD"  # the outcome of a batch that belongs to no task
-INDEX_LINE_CHARS = 150
 MIN_QUOTE_CHARS = 4
 CHANGES_CHARS = 300
 NEARBY = 5
@@ -135,8 +134,9 @@ def _check(d: Mapping[str, Any], by_id: Mapping[str, Any], offered: Mapping[str,
     summary, line = d.get("summary"), d.get("index_line")
     if not isinstance(summary, str) or not summary.strip() or len(summary) > MAX_SUMMARY_CHARS:
         return f"summary must be 1-{MAX_SUMMARY_CHARS} characters"
-    if not isinstance(line, str) or not line.strip() or "\n" in line or len(line) > INDEX_LINE_CHARS:
-        return f"index_line must be one line of at most {INDEX_LINE_CHARS} characters"
+    why = index.check_line(line, summary, d.get("scope"), ids[0])  # ids[0] becomes the memory's id
+    if why:
+        return why
     if d.get("category") not in CATEGORIES:
         return "unknown category"
     if outcome in UNFINISHED and "decision" in {d["category"], *(c.get("category") for c in mine)}:

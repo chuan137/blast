@@ -177,8 +177,15 @@ Code: [blast/memory/staging_audit.py](../../blast/memory/staging_audit.py) ·
   versions or setup. The candidate becomes `held` with that reason, writes no memory and is not sent again,
   `--retry-held` included. A person reads it with `blast mem staging --status held`.
 - `blast-server --learn` scans the boards and audits the candidates of a closed task.
-- A promoted memory has `payload.via="audit"` and an `index_line`: the model is asked for at most 130 characters, so that it still fits the index with
-  its id (the check allows 150).
+- A promoted memory has `payload.via="audit"` and an `index_line`. `index.check_line` decides whether a new
+  line is acceptable, for the audit and for any later way of promoting:
+  - The line as the index renders it (`- ` first, ` (id)` last) has at most `index.MAX_LINE` (150)
+    characters, the only limit. The prompt asks for what the batch's longest id leaves of it.
+  - `promote`, `merge` and `supersede` carry `scope`, the conditions that limit where the memory holds (`[]`
+    if none). Each is in both `summary` and `index_line`, ignoring case and runs of spaces.
+  - A hyphenated word with letters and digits in `summary` (`st1-eu-de-3`) is also in `index_line`.
+  - A refused decision leaves its candidate pending. `scope` stays in `audit.jsonl`, not in the memory.
+    Batches already logged as `planned` are written without these checks.
 - The index, `projects/<id>/MEMORY_INDEX.md`, lists the project's visible active memories that were audited
   or written by a person: at most 40 lines and 6000 characters, each a whole line of at most 150 with its id,
   ordered `constraint`, `postmortem`, `decision`, `observation`, then newest first. An over-long line is left

@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Seque
 from urllib.parse import urlsplit
 
 from ..extract.textstream import _redact
+from . import index
 
 TOOLS = "Read,Grep,Glob"
 BATCH_SIZE = 10
@@ -89,7 +90,14 @@ repository cannot check that, do not promote: hold it for a person, with reason_
 - Keep the strength of the original words: a suggestion does not become a rule, "usually" does not
   become "always", a permission for one case does not become a general one.
 - summary: self-contained, one fact, in English. index_line: a shorter line that still states the
-  conclusion, at most 130 characters.
+  conclusion, at most <index_room> characters (the index adds "- " and the id; the whole line may have
+  <max_line>).
+- A decision made for one deployment, one cluster or one environment holds there only: say where, and
+  never write it as a general rule.
+- scope: every condition that limits where the memory holds (deployment, cluster, environment,
+  repository, case), [] if there is none. Copy each item word for word into both summary and index_line.
+- index_line keeps every scope item and every identifier such as "st1-eu-de-3" that summary has. If it
+  does not fit, shorten the other words; never drop a condition of the scope.
 
 ## Actions
 - promote: one candidate. Evidence: a "turn" quote and a "search" (the pattern you searched for).
@@ -112,9 +120,10 @@ Quotes are checked by a program; a decision with a quote that is not there is di
 ## Answer
 {"decisions": [{"ids": ["e_..."], "action": "promote|merge|supersede|drop|hold",
   "category": "constraint|decision|postmortem|observation", "summary": "...", "index_line": "...",
+  "scope": ["..."],
   "supersedes": [], "reason_code": null, "reason": "one sentence", "changes": "one sentence",
   "evidence": [...]}]}
-"changes" is required for promote, merge and supersede, at most 300 characters.
+"changes" is required for promote, merge and supersede, at most 300 characters; so is "scope".
 Every candidate id appears in exactly one decision. Never put a key, token, password or other
 credential value anywhere in the answer."""
 
@@ -163,8 +172,11 @@ def build_prompt(candidates: Sequence[Mapping[str, Any]], offered: Mapping[str, 
     rules = ""
     if outcome in ("ABANDONED", "BUDGET_LIMITED"):
         rules = "\nThe task did not finish: do not promote anything of category \"decision\"."
+    # what the longest id of the batch leaves of the rendered line
+    overhead = max((len(index.render("x", c["id"])) - 1 for c in candidates), default=0)
+    instructions = INSTRUCTIONS.replace("<index_room>", str(index.MAX_LINE - overhead))
     return _redact("\n\n".join([
-        INSTRUCTIONS,
+        instructions.replace("<max_line>", str(index.MAX_LINE)),
         f"Task outcome: {outcome}{rules}\nRepository commit: {commit}",
         _block("candidates", json.dumps(shown, ensure_ascii=False, indent=1)),
         _block("existing_memories", json.dumps(memories, ensure_ascii=False, indent=1)),
