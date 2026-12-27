@@ -29,7 +29,8 @@ def world(audit_home, fake_claude, tmp_path):  # noqa: F811
 
 def promote(cid):
     return {"ids": [cid], "action": "promote", "category": "constraint", "summary": "Redis runs on port 6380 in this repo.",
-            "index_line": "- Redis listens on 6380", "supersedes": [], "reason_code": None,
+            "index_line": "- Redis listens on 6380 in this repo", "scope": ["in this repo"],
+            "supersedes": [], "reason_code": None,
             "changes": "Later tasks that touch the Redis port must read src/app.py before they change it.", 
             "evidence": [{"kind": "turn", "ref": f"x_{cid}", "quote": "redis runs on port 6380"},
                          {"kind": "search", "ref": "redis 6380", "quote": ""}]}
