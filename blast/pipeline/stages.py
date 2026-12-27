@@ -33,7 +33,7 @@ from ..extract.scan import COLLECTOR
 from ..extract.turns import clip
 from .engines import EngineError, LLMEngine, parse_json, timed
 from .form import PipelineForm
-from .skill import load_skill
+from .skill import GATE_FORM, load_skill
 
 log = logging.getLogger("blast.pipeline")
 
@@ -90,11 +90,6 @@ class Verdict:
 _YES_NO = re.compile(r"^\W*(yes|no|true|false)\b[\s:,.\-]*(.*)", re.I | re.S)
 
 
-_GATE_FORM = PipelineForm.from_dict({"schema_version": 2, "fields": {"output": [
-    {"name": "verdict", "type": "choice", "options": ["keep", "drop"], "required": True},
-    {"name": "reason", "type": "text"}]}})
-
-
 def _verdict(text: str) -> Tuple[Optional[bool], str]:
     """(keep, reason) as the gate worded it: the JSON it was asked for, or a bare yes/no."""
     try:
@@ -118,7 +113,7 @@ def parse_verdict(text: str) -> Tuple[bool, str]:
     keep, reason = _verdict(text)
     if keep is None:
         raise ValueError(f"gate answer is neither JSON nor yes/no: {(text or '')[:200]!r}")
-    values, _ = _GATE_FORM.check_output({"verdict": "keep" if keep else "drop", "reason": reason}, {})
+    values, _ = GATE_FORM.check_output({"verdict": "keep" if keep else "drop", "reason": reason}, {})
     return values["verdict"] == "keep", values.get("reason", "")
 
 

@@ -1,5 +1,9 @@
-"""A pipeline skill directory: ``pipeline.yaml``, ``gate.md`` and ``SKILL.md``, and for each input
-``inputs/<name>/gate.md`` and ``SKILL.md``.
+"""A pipeline skill directory, in one of two shapes. Both load into a ``Skill`` with ``stages``.
+
+- General: ``pipeline.yaml`` declares ``stages`` (hook, llm, agent), each naming its own prompt or
+  script in the directory.
+- ltm: no ``stages``; ``pipeline.yaml``, ``gate.md`` and ``SKILL.md``, and for each input
+  ``inputs/<name>/gate.md`` and ``SKILL.md``. It loads as the stages gate, related, writer.
 
 Built in under ``blast/pipelines/<name>/``; ``$BLAST_HOME/pipelines/<name>/`` replaces the whole
 directory. Nothing is read from a repository or the current directory: their content is not trusted.
@@ -7,8 +11,10 @@ directory. Nothing is read from a repository or the current directory: their con
 from __future__ import annotations
 
 import hashlib
+import json
+import keyword
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple, Union
 
@@ -16,6 +22,8 @@ import yaml
 
 from ..memory import CATEGORIES
 from ..setup.projects import default_home
+from .builtins import get_builtin
+from .conditions import CONSTANTS, parse_condition
 from .form import PipelineForm
 
 BUILTIN_DIR = Path(__file__).resolve().parent.parent / "pipelines"
@@ -24,22 +32,52 @@ _KEYS = ("name", "source", "ordered", "engine", "retry", "hooks", "form", "sink"
 INPUTS = ("lead", "explorer")
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smh])$")
 
+# The general shape. Source and sink kinds are names only here; their implementations are elsewhere.
+_GENERAL_KEYS = ("name", "source", "trigger", "ordered", "retry", "stages", "sink")
+SOURCE_KINDS = {"bus": ("kind", "channel"), "board": ("kind",)}  # kind -> the keys of ``source``
+SINK_KINDS = ("memory", "jsonl", "audit")
+_TRIGGER_DURATIONS = ("debounce", "cooldown", "sweep")
+_STAGE_KEYS = {"hook": ("run", "with"), "llm": ("engine", "prompt", "form"),
+               "agent": ("engine", "prompt", "form")}
+_ENGINES = {"llm": ("claude", "anthropic", "openai"), "agent": ("claude",)}
+_STAGE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+
+GATE_FORM = PipelineForm.from_dict({"schema_version": 2, "fields": {"output": [
+    {"name": "verdict", "type": "choice", "options": ["keep", "drop"], "required": True},
+    {"name": "reason", "type": "text"}]}})
+
 
 class SkillError(ValueError):
     """A skill directory that cannot be used as written."""
 
 
 @dataclass(frozen=True)
+class Stage:
+    name: str
+    kind: str  # hook, llm or agent
+    when: Optional[str] = None  # condition over earlier stages: false skips this one
+    stop_if: Optional[str] = None  # condition over this and earlier stages: true ends the unit
+    run: Optional[str] = None  # hook: "builtin:<name>" or "scripts/<name>"
+    args: Optional[Mapping[str, Any]] = None  # hook: ``with``
+    script: Optional[Path] = None  # hook: the file of a "scripts/" run
+    engine: Optional[str] = None  # llm, agent
+    prompt: Optional[str] = None  # llm, agent: the prompt's text
+    form: Optional[PipelineForm] = None  # llm, agent
+
+
+@dataclass(frozen=True)
 class Skill:
     path: Path
     config: Dict[str, Any]
-    form: PipelineForm
+    form: Optional[PipelineForm]  # ltm shape only, like the two prompts
     gate_prompt: str
     main_prompt: str
-    digest: str  # of the bytes of the three files
+    digest: str  # of the bytes of pipeline.yaml and the files it refers to
     max_attempts: int
     backoff: Tuple[float, float]  # seconds: first wait, longest wait
     inputs: Dict[str, "Prompts"]  # input name -> its own prompts
+    stages: Tuple[Stage, ...]
+    trigger: Mapping[str, Any]  # durations in seconds, and ``urgent``
 
     def prompts(self, name: Optional[str]) -> "Prompts":
         """The prompts and digest for a turn of input ``name``; the root pair for a turn of none."""
@@ -67,10 +105,10 @@ def _only(value: Any, what: str, supported: Any) -> None:
         raise SkillError(f"{what}: {value!r} is not supported, only {supported!r}")
 
 
-def _seconds(value: Any) -> float:
+def _seconds(value: Any, what: str = "retry.backoff") -> float:
     m = _DURATION.match(value) if isinstance(value, str) else None
     if not m:
-        raise SkillError(f"retry.backoff: {value!r} is not a duration like 30s, 5m or 1h")
+        raise SkillError(f"{what}: {value!r} is not a duration like 30s, 5m or 1h")
     return float(m.group(1)) * {"s": 1, "m": 60, "h": 3600}[m.group(2)]
 
 
@@ -114,13 +152,7 @@ def _parse(config: Any, name: str) -> Tuple[PipelineForm, int, Tuple[float, floa
         raise SkillError("engine needs gate and main, e.g. claude:haiku")
     _only(_mapping(cfg["hooks"], "hooks", ("prefilter",)).get("prefilter"), "hooks.prefilter", "builtin:turn_filter")
     _only(_mapping(cfg["sink"], "sink", ("kind",)).get("kind"), "sink.kind", "memory")
-    retry = _mapping(cfg.get("retry", {}), "retry", ("max_attempts", "backoff"))
-    attempts = retry.get("max_attempts", 3)
-    if type(attempts) is not int or attempts < 1:
-        raise SkillError("retry.max_attempts must be a positive integer")
-    backoff = retry.get("backoff", ["30s", "30m"])
-    if not isinstance(backoff, list) or len(backoff) != 2:
-        raise SkillError("retry.backoff is [first wait, longest wait]")
+    attempts, backoff = _parse_retry(cfg)
     for kind, switch in _mapping(cfg.get("inputs", {}), "inputs", INPUTS).items():
         switch = _mapping(switch, f"inputs.{kind}", ("enabled", "projects"))
         if type(switch.get("enabled", False)) is not bool:
@@ -130,7 +162,157 @@ def _parse(config: Any, name: str) -> Tuple[PipelineForm, int, Tuple[float, floa
             raise SkillError(f"inputs.{kind}.projects must be a list of project ids, or null for all")
     form = PipelineForm.from_dict(cfg["form"])
     _check_ltm_form(form)
-    return form, attempts, (_seconds(backoff[0]), _seconds(backoff[1]))
+    return form, attempts, backoff
+
+
+def _parse_retry(cfg: Mapping[str, Any]) -> Tuple[int, Tuple[float, float]]:
+    retry = _mapping(cfg.get("retry", {}), "retry", ("max_attempts", "backoff"))
+    attempts = retry.get("max_attempts", 3)
+    if type(attempts) is not int or attempts < 1:
+        raise SkillError("retry.max_attempts must be a positive integer")
+    backoff = retry.get("backoff", ["30s", "30m"])
+    if not isinstance(backoff, list) or len(backoff) != 2:
+        raise SkillError("retry.backoff is [first wait, longest wait]")
+    return attempts, (_seconds(backoff[0]), _seconds(backoff[1]))
+
+
+def _ltm_stages(config: Mapping[str, Any], form: PipelineForm, gate: str, main: str) -> Tuple[Stage, ...]:
+    """The ltm shape as stages, with the root prompts (``Skill.prompts`` has each input's own)."""
+    engine = config["engine"]
+    # related memories are the output of the stage before the writer
+    inputs = tuple(replace(f, source="related") if f.source == "builtin:related_memories" else f
+                   for f in form.inputs)
+    return (Stage("gate", "llm", stop_if="gate.verdict == 'drop'", engine=engine["gate"], prompt=gate,
+                  form=GATE_FORM),
+            Stage("related", "hook", run="builtin:related_memories", args={}),
+            Stage("writer", "llm", engine=engine["main"], prompt=main, form=replace(form, inputs=inputs)))
+
+
+def _read(path: Path, relative: Any, what: str) -> bytes:
+    """The bytes of a file the skill refers to, which must lie inside its directory."""
+    if not isinstance(relative, str) or not relative:
+        raise SkillError(f"{what} must name a file in the skill directory")
+    if Path(relative).is_absolute() or ".." in Path(relative).parts:
+        raise SkillError(f"{what}: {relative!r} must be a relative path without ..")
+    file = (path / relative).resolve()
+    if path.resolve() not in file.parents:
+        raise SkillError(f"{what}: {relative!r} leaves the skill directory")
+    if not file.is_file():
+        raise SkillError(f"{what}: {relative!r} is not a file")
+    return file.read_bytes()
+
+
+def _builtin(run: str, args: Mapping[str, Any], what: str) -> None:
+    try:
+        get_builtin(run[len("builtin:"):]).check_with(args)
+    except ValueError as e:
+        raise SkillError(f"{what}: {e}") from e
+
+
+def _parse_stage(path: Path, decl: Any, index: int, earlier: Tuple[str, ...],
+                 files: Dict[str, bytes]) -> Stage:
+    """One entry of ``stages``. The files it refers to are added to ``files``."""
+    if not isinstance(decl, Mapping):
+        raise SkillError(f"stages[{index}] must be a mapping")
+    name, kind = decl.get("name"), decl.get("kind")
+    if (not isinstance(name, str) or not _STAGE_NAME.match(name) or keyword.iskeyword(name)
+            or name == "source" or name in CONSTANTS):
+        raise SkillError(f"stages[{index}]: {name!r} cannot be a stage name")
+    what = f"stage {name!r}"
+    if name in earlier:
+        raise SkillError(f"{what} is declared twice")
+    if not isinstance(kind, str) or kind not in _STAGE_KEYS:
+        raise SkillError(f"{what}: unknown kind {kind!r} (allowed: {', '.join(_STAGE_KEYS)})")
+    _mapping(decl, what, ("name", "kind", "when", "stop_if", *_STAGE_KEYS[kind]))
+    for key, names in (("when", earlier), ("stop_if", (*earlier, name))):
+        if decl.get(key) is not None:
+            try:
+                parse_condition(decl[key], names)
+            except ValueError as e:
+                raise SkillError(f"{what}: {key}: {e}") from e
+    common = {"name": name, "kind": kind, "when": decl.get("when"), "stop_if": decl.get("stop_if")}
+
+    if kind == "hook":
+        run, args = decl.get("run"), decl.get("with", {})
+        if not isinstance(args, Mapping) or not all(isinstance(k, str) for k in args):
+            raise SkillError(f"{what}: with must be a mapping")
+        try:
+            json.dumps(args)
+        except (TypeError, ValueError) as e:
+            raise SkillError(f"{what}: with must be JSON data: {e}") from e
+        if isinstance(run, str) and run.startswith("builtin:"):
+            _builtin(run, args, what)
+            return Stage(**common, run=run, args=args)
+        if not isinstance(run, str) or not run.startswith("scripts/"):
+            raise SkillError(f"{what}: run is builtin:<name> or scripts/<name>, got {run!r}")
+        files[run] = _read(path, run, f"{what}: run")
+        return Stage(**common, run=run, args=args, script=path / run)
+
+    engine = decl.get("engine")
+    provider, _, model = engine.partition(":") if isinstance(engine, str) else ("", "", "")
+    if provider not in _ENGINES[kind] or not model.strip():
+        allowed = " or ".join(f"{p}:<model>" for p in _ENGINES[kind])
+        raise SkillError(f"{what}: engine {engine!r} is not supported, use {allowed}")
+    prompt = decl.get("prompt")
+    data = _read(path, prompt, f"{what}: prompt")
+    files[prompt] = data
+    try:
+        form = PipelineForm.from_dict(decl.get("form"))
+    except (ValueError, TypeError) as e:
+        raise SkillError(f"{what}: form: {e}") from e
+    for f in form.inputs:
+        parts = f.source.split(".") if isinstance(f.source, str) else []
+        if not (1 <= len(parts) <= 2 and parts[0] in ("source", *earlier) and all(parts)):
+            raise SkillError(f"{what}: input {f.name!r}: from {f.source!r} is not source, source.<key>, "
+                             "<earlier stage> or <earlier stage>.<key>")
+    return Stage(**common, engine=engine, prompt=_text(data), form=form)
+
+
+def _parse_trigger(decl: Any, source_kind: str) -> Dict[str, Any]:
+    if source_kind != "board":
+        raise SkillError("trigger is only for source.kind: board")
+    trigger = dict(_mapping(decl, "trigger", (*_TRIGGER_DURATIONS, "urgent")))
+    for key in _TRIGGER_DURATIONS:
+        if key in trigger:
+            trigger[key] = _seconds(trigger[key], f"trigger.{key}")
+    if "urgent" in trigger:
+        urgent = trigger["urgent"]
+        if not isinstance(urgent, str) or not urgent.startswith("builtin:"):
+            raise SkillError(f"trigger.urgent: {urgent!r} is not builtin:<name>")
+        _builtin(urgent, {}, "trigger.urgent")
+    return trigger
+
+
+def _load_general(path: Path, name: str, config: Mapping[str, Any], raw: bytes) -> Skill:
+    cfg = _mapping(config, "pipeline.yaml", _GENERAL_KEYS)
+    missing = sorted({"name", "source", "stages", "sink"} - set(cfg))
+    if missing:
+        raise SkillError(f"pipeline.yaml: missing keys: {', '.join(missing)}")
+    _only(cfg["name"], "name", name)
+    if name == "ltm":  # its pipeline still runs the gate and writer of the other shape
+        raise SkillError("pipeline.yaml: stages is not supported for ltm")
+    source = cfg["source"]
+    kind = source.get("kind") if isinstance(source, Mapping) else None
+    if not isinstance(kind, str) or kind not in SOURCE_KINDS:
+        raise SkillError(f"source.kind: {kind!r} is not one of {', '.join(SOURCE_KINDS)}")
+    _mapping(source, "source", SOURCE_KINDS[kind])
+    if kind == "bus" and not (isinstance(source.get("channel"), str) and source["channel"]):
+        raise SkillError("source.channel must name a bus channel")
+    sink = _mapping(cfg["sink"], "sink", ("kind",)).get("kind")
+    if sink not in SINK_KINDS:
+        raise SkillError(f"sink.kind: {sink!r} is not one of {', '.join(SINK_KINDS)}")
+    if type(cfg.get("ordered", False)) is not bool:
+        raise SkillError("ordered must be true or false")
+    trigger = _parse_trigger(cfg["trigger"], kind) if "trigger" in cfg else {}
+    attempts, backoff = _parse_retry(cfg)
+    if not isinstance(cfg["stages"], list) or not cfg["stages"]:
+        raise SkillError("stages must be a non-empty list")
+    files = {FILES[0]: raw}
+    stages: Tuple[Stage, ...] = ()
+    for index, decl in enumerate(cfg["stages"]):
+        stages += (_parse_stage(path, decl, index, tuple(s.name for s in stages), files),)
+    return Skill(path, config, None, "", "", _digest(tuple(files), files.values()), attempts, backoff, {},
+                 stages, trigger)
 
 
 def load_skill(name: str, home: Optional[Union[str, Path]] = None, *, builtin: bool = False) -> Skill:
@@ -142,9 +324,12 @@ def load_skill(name: str, home: Optional[Union[str, Path]] = None, *, builtin: b
         if custom.exists() or custom.is_symlink():  # a broken link is an error, not the built-in
             path = custom
     try:
-        raw = [(path / f).read_bytes() for f in FILES]
-        text, gate, main = map(_text, raw)
-        config = yaml.safe_load(text)
+        head = (path / FILES[0]).read_bytes()
+        config = yaml.safe_load(_text(head))
+        if isinstance(config, Mapping) and "stages" in config:
+            return _load_general(path, name, config, head)
+        raw = [head, *((path / f).read_bytes() for f in FILES[1:])]
+        gate, main = map(_text, raw[1:])
         form, attempts, backoff = _parse(config, name)
         inputs = {}
         for kind in INPUTS:
@@ -157,7 +342,8 @@ def load_skill(name: str, home: Optional[Union[str, Path]] = None, *, builtin: b
                 raise SkillError(f"input {kind!r} is listed in pipeline.yaml but has no {', '.join(missing)}")
     except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
         raise SkillError(f"pipeline skill {path}: {e}") from e
-    return Skill(path, config, form, gate, main, _digest(FILES, raw), attempts, backoff, inputs)
+    return Skill(path, config, form, gate, main, _digest(FILES, raw), attempts, backoff, inputs,
+                 _ltm_stages(config, form, gate, main), {})
 
 
 def _text(data: bytes) -> str:
@@ -171,4 +357,5 @@ def _digest(names: Tuple[str, ...], raw: Any) -> str:
     return digest.hexdigest()
 
 
-__all__ = ["INPUTS", "Prompts", "Skill", "SkillError", "load_skill"]
+__all__ = ["GATE_FORM", "INPUTS", "Prompts", "SINK_KINDS", "SOURCE_KINDS", "Skill", "SkillError", "Stage",
+           "load_skill"]

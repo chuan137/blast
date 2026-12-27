@@ -23,7 +23,7 @@ blast-embed-server = "blast.server:main"  # old name, kept for existing scripts
 dev = ["pytest>=8.0", "pytest-xdist>=3.6"]
 
 [tool.setuptools]
-packages = ["blast", "blast.core", "blast.core.blackboard", "blast.collab", "blast.memory", "blast.policy", "blast.cli", "blast.agents", "blast.harness", "blast.flows", "blast.extract", "blast.pipeline"]
+packages = ["blast", "blast.core", "blast.core.blackboard", "blast.collab", "blast.memory", "blast.policy", "blast.cli", "blast.agents", "blast.harness", "blast.flows", "blast.extract", "blast.pipeline", "blast.pipeline.builtins"]
 
 [tool.setuptools.package-data]
 blast = ["agents/srt_run.mjs", "static/*.html", "static/*.css", "static/app/*.js", "static/app/lib/*.js", "static/vendor/*.js", "skills/*/SKILL.md", "pipelines/*/*.yaml", "pipelines/*/*.md", "pipelines/*/inputs/*/*.md", "prompts/*.md", "prompts/*/*.md", "prompts/*.yaml", "prompts/*/*.yaml", "schemas/*.json", "profiles/*.yaml", "policy/runtimes.yaml", "fleets/*/fleet.yaml", "fleets/*/roles/*.md", "fleets/*/roles/*.yaml", "fleets/*/roles/*/role.yaml", "fleets/*/roles/*/prompt.md", "fleets/*/roles/*/skills/*/SKILL.md"]
