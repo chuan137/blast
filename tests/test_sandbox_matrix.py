@@ -13,15 +13,18 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import urllib.error
 import urllib.request
 
 import pytest
+import yaml
 
 from blast import embeddings
+from blast.pipeline.skill import BUILTIN_DIR
 from blast.setup.fleet import builtin_coding_fleet, clear_cache, load_project_fleet
 from blast.core.items import model_allowed
-from blast.setup.projects import PROJECT_FILE, init_project
+from blast.setup.projects import PROJECT_FILE, init_project, load_project
 from blast.policy.runtime_sandbox import runtime_name_for, srt_refusal
 from fakes import FakeEmbedder
 
@@ -32,6 +35,39 @@ CAPTURE_ENV = ("BLAST_CAPTURE", "BLAST_NO_CAPTURE", "BLAST_ITEM")
 def _matrix(fleet, env):
     from blast.agents.sandbox_matrix import sandbox_matrix
     return sandbox_matrix(fleet, env)
+
+
+def _project_matrix(home, project="demo"):
+    """The matrix of a registered project, as ``blast set --show-sandbox`` and the route read it."""
+    from blast.agents.sandbox_matrix import project_sandbox_matrix
+    return project_sandbox_matrix(home, load_project(home, project))
+
+
+def _ltm_inputs(home, *, lead=(), explorer=()):
+    """Switch the ltm skill's inputs on for the given project ids (an empty list is off), in the copy of the
+    skill under ``home``. Everything else of the skill is the built-in one."""
+    d = home / "pipelines" / "ltm"
+    if not d.exists():
+        shutil.copytree(BUILTIN_DIR / "ltm", d)
+    cfg = yaml.safe_load((d / "pipeline.yaml").read_text(encoding="utf-8"))
+    cfg["inputs"] = {name: {"enabled": bool(projects), "projects": list(projects)}
+                     for name, projects in (("lead", lead), ("explorer", explorer))}
+    (d / "pipeline.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+def _explorer_home(tmp_path, *, isolated):
+    """A home with the project ``demo`` (and ``other``); ``demo`` runs its explorer isolated when asked."""
+    if isolated:
+        repo = tmp_path / "repo"
+        (repo / ".blast" / "roles" / "explorer").mkdir(parents=True)
+        (repo / ".blast" / "roles" / "explorer" / "role.yaml").write_text(
+            "schema: role.blast/v1\nname: explorer\nisolation: srt\n")
+        init_project(tmp_path, "demo", roots=[str(repo)])
+        clear_cache()
+    else:
+        init_project(tmp_path, "demo", roots=[])
+    init_project(tmp_path, "other", roots=[])
+    return tmp_path
 
 
 def _cells(view):
@@ -167,15 +203,130 @@ def test_a_project_srt_override_turns_explorer_on_for_claude_and_codex(srt_explo
             assert cell["sandbox"] != "on", (role, model)  # the override reaches the explorer only
 
 
-@pytest.mark.unit
+@pytest.mark.feature
 @pytest.mark.parametrize("env", [pytest.param({}, id="default"),
                                  pytest.param({"BLAST_CAPTURE": "native"}, id="native"),
                                  pytest.param({"BLAST_CAPTURE": "off"}, id="off")])
-def test_an_isolated_cell_never_learns_whatever_the_capture(srt_explorer, env):
-    fleet = load_project_fleet(srt_explorer, "demo")
-    isolated = [cell for (role, _), cell in _cells(_matrix(fleet, env)).items() if cell["sandbox"] == "on"]
+def test_an_isolated_cell_never_learns_while_every_ltm_input_is_off_whatever_the_capture(
+        srt_explorer, clean_capture, monkeypatch, env):
+    """With every LTM input off (the shipped state, no skill copy under the home), an isolated run's cells
+    never learn, whatever the capture. An open input changes this (see the input tests below)."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    isolated = [cell for (role, _), cell in _cells(_project_matrix(srt_explorer)).items() if cell["sandbox"] == "on"]
     assert {cell["runtime"] for cell in isolated} == {"claude", "codex"}
     assert all(cell["learning"] is False for cell in isolated)
+
+
+# -- 1b. the LTM inputs: a project's explorer input makes its explorer cells produce ----------------------
+
+INPUT_ENV = [pytest.param({}, id="default"), pytest.param({"BLAST_CAPTURE": "proxy"}, id="proxy"),
+             pytest.param({"BLAST_CAPTURE": "native"}, id="native")]
+OFF_ENV = [pytest.param({"BLAST_CAPTURE": "off"}, id="capture-off"),
+           pytest.param({"BLAST_NO_CAPTURE": "1"}, id="no-capture")]
+
+
+def _set_env(monkeypatch, env):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+
+def _cells_of(view, role, runtimes):
+    return [cell for (r, _), cell in _cells(view).items() if r == role and cell["runtime"] in runtimes]
+
+
+@pytest.mark.feature
+@pytest.mark.parametrize("isolated", [False, True], ids=["plain", "srt"])
+@pytest.mark.parametrize("env", INPUT_ENV)
+def test_an_open_explorer_input_makes_its_claude_and_codex_cells_produce_isolated_or_not(
+        tmp_path, clean_capture, monkeypatch, isolated, env):
+    home = _explorer_home(tmp_path, isolated=isolated)
+    _ltm_inputs(home, explorer=["demo"])
+    _set_env(monkeypatch, env)
+
+    cells = _cells_of(_project_matrix(home), "explorer", ("claude", "codex"))
+    assert {cell["runtime"] for cell in cells} == {"claude", "codex"}
+    assert all(cell["learning"] is True for cell in cells), [cell["model"] for cell in cells]
+    assert all(cell["sandbox"] == ("on" if isolated else "off") for cell in cells)
+
+
+@pytest.mark.feature
+@pytest.mark.parametrize("isolated", [False, True], ids=["plain", "srt"])
+@pytest.mark.parametrize("env", OFF_ENV)
+def test_an_open_explorer_input_produces_nothing_when_the_capture_is_off(tmp_path, clean_capture, monkeypatch,
+                                                                         isolated, env):
+    home = _explorer_home(tmp_path, isolated=isolated)
+    _ltm_inputs(home, explorer=["demo"])
+    _set_env(monkeypatch, env)
+
+    cells = _cells_of(_project_matrix(home), "explorer", ("claude", "codex"))
+    assert cells and all(cell["learning"] is False for cell in cells)
+
+
+@pytest.mark.feature
+@pytest.mark.parametrize("env", INPUT_ENV + OFF_ENV[:1])
+def test_an_open_explorer_input_never_makes_a_copilot_cell_produce(tmp_path, clean_capture, monkeypatch, env):
+    home = _explorer_home(tmp_path, isolated=False)
+    _ltm_inputs(home, explorer=["demo"])
+    _set_env(monkeypatch, env)
+
+    cells = _cells_of(_project_matrix(home), "explorer", ("copilot",))
+    assert cells, "the explorer row has copilot cells"
+    assert all(cell["learning"] is False for cell in cells)
+
+
+@pytest.mark.feature
+@pytest.mark.parametrize("env", [pytest.param({}, id="default"), pytest.param({"BLAST_CAPTURE": "native"}, id="native")])
+def test_a_role_whose_input_is_off_produces_nothing_while_the_explorer_input_is_on(tmp_path, clean_capture,
+                                                                                  monkeypatch, env):
+    home = _explorer_home(tmp_path, isolated=False)
+    _ltm_inputs(home, explorer=["demo"])
+    _set_env(monkeypatch, env)
+
+    impl = [cell for (role, _), cell in _cells(_project_matrix(home)).items() if role == "implementer"]
+    assert impl and all(cell["learning"] is False for cell in impl)
+
+
+@pytest.mark.feature
+def test_an_explorer_input_open_only_for_another_project_gives_this_project_no_explorer_output(
+        tmp_path, clean_capture, monkeypatch):
+    home = _explorer_home(tmp_path, isolated=False)
+    _ltm_inputs(home, explorer=["other"])
+
+    cells = _cells_of(_project_matrix(home, "demo"), "explorer", ("claude", "codex"))
+    assert cells and all(cell["learning"] is False for cell in cells)
+
+
+@pytest.mark.feature
+@pytest.mark.parametrize("lead_on, explorer_on", [(False, False), (True, False), (False, True), (True, True)],
+                         ids=["both-off", "lead-on", "explorer-on", "both-on"])
+def test_show_sandbox_says_whether_the_lead_and_explorer_inputs_are_on(project_home, capsys, lead_on, explorer_on):
+    _ltm_inputs(project_home, lead=["demo"] if lead_on else [], explorer=["demo"] if explorer_on else [])
+
+    code, out, err = _cli(capsys, project_home, "--show-sandbox")
+
+    assert code == 0 and not err, err
+    assert re.search(rf"\blead\b[^\n]*{'开' if lead_on else '关'}", out), out
+    assert re.search(rf"\bexplorer\b[^\n]*{'开' if explorer_on else '关'}", out), out
+
+
+@pytest.mark.feature
+def test_a_broken_ltm_skill_still_gives_the_matrix_on_the_cli_and_the_route(project_home, capsys, monkeypatch):
+    d = project_home / "pipelines" / "ltm"
+    d.mkdir(parents=True)
+    (d / "pipeline.yaml").write_text("inputs: [unclosed\n", encoding="utf-8")
+
+    view = _project_matrix(project_home)
+    assert set(view) == {"fleet", "models", "roles"}
+    assert len(_cells(view)) == len(builtin_coding_fleet().roles) * len(view["models"])
+
+    code, out, err = _cli(capsys, project_home, "--show-sandbox")
+    assert code == 0 and not err, err
+    assert "sandbox matrix of fleet" in out
+
+    code, out, err = _cli(capsys, project_home, "--show-sandbox", "--json")
+    assert code == 0 and not err, err
+    assert set(json.loads(out)) >= {"fleet", "models", "roles"}
 
 
 # -- 2. blast set --show-sandbox -----------------------------------------------------------------------
@@ -270,3 +421,35 @@ def test_sandbox_route_serves_the_matrix_and_does_not_accept_post(server, tmp_pa
     status, body = _request(server.url, "POST", "/api/projects/sandbox?project=demo")
     assert status in (404, 405), (status, body)
     assert "roles" not in body
+
+
+@pytest.mark.feature
+def test_sandbox_route_shows_an_open_explorer_input_as_producing(server, tmp_path, monkeypatch):
+    init_project(tmp_path, "demo", roots=[])
+    _ltm_inputs(tmp_path, explorer=["demo"])
+    status, body = _request(server.url, "GET", "/api/projects/sandbox?project=demo")
+    assert status == 200, body
+    cells = [cell for row in body["roles"] if row["role"] == "explorer" for cell in row["cells"]
+             if cell["runtime"] in ("claude", "codex")]
+    assert cells and all(cell["learning"] is True for cell in cells)
+
+
+@pytest.mark.feature
+def test_sandbox_route_still_answers_with_a_broken_ltm_skill(server, tmp_path):
+    init_project(tmp_path, "demo", roots=[])
+    d = tmp_path / "pipelines" / "ltm"
+    d.mkdir(parents=True)
+    (d / "pipeline.yaml").write_text("inputs: [unclosed\n", encoding="utf-8")
+    status, body = _request(server.url, "GET", "/api/projects/sandbox?project=demo")
+    assert status == 200, body
+    assert {"fleet", "models", "roles"} <= set(body)
+
+
+@pytest.mark.feature
+@pytest.mark.parametrize("env", [pytest.param({}, id="default"), pytest.param({"BLAST_CAPTURE": "native"}, id="native"),
+                                 pytest.param({"BLAST_CAPTURE": "off"}, id="off")])
+def test_with_every_ltm_input_off_the_project_matrix_is_the_same_as_before(tmp_path, clean_capture, monkeypatch, env):
+    _explorer_home(tmp_path, isolated=False)
+    _ltm_inputs(tmp_path)  # every input listed and off, as shipped
+    _set_env(monkeypatch, env)
+    assert _project_matrix(tmp_path) == _matrix(load_project_fleet(tmp_path, "demo"), env)

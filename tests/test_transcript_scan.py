@@ -497,3 +497,207 @@ def test_a_turn_scanned_while_explorer_was_off_is_collected_only_after_it_opens(
     scan(home, transcripts, now=T + 3600, explorer=["p1"], floors={("explorer", "p1"): T + 100})
 
     assert [t["user"] for t in published(home)] == ["asked after opening"]
+
+
+# -- the report body: a successful `blast bb report` call is in the explorer's transcript -------------
+# Claude Code's shapes: an assistant record with a tool_use block (name, input, id), then a user record
+# with the tool_result (tool_use_id, is_error). The board tool is mcp__blast__board with args and stdin;
+# a shell call is Bash with the command. Nothing here is a real credential.
+
+from blast.extract.turns import TRANSCRIPT_CHARS  # the transcript's total limit
+
+REPORT_TITLE = "REPORT-TITLE-ALPHA: the parser drops a trailing comma"
+REPORT_POINT = "POINT-BRAVO: the loader reads the stale port"
+REPORT_FINDING = "FINDING-CHARLIE: settings.yaml line 12 sets the wrong port"
+
+
+def report_form(title, points, fields):
+    """A report document as an agent writes it for ``blast bb report --form -``: a summary (title, then one
+    point per line) and one section per field."""
+    summary = "\n".join([title, *(f"- {p}" for p in points)])
+    sections = "".join(f"<{name}>\n{text}\n</{name}>\n" for name, text in fields.items())
+    return f"<summary>\n{summary}\n</summary>\n{sections}"
+
+
+def report_call(variant, body):
+    """The name and input of a report call: the board tool (``mcp``) or a shell heredoc (``bash``)."""
+    if variant == "mcp":
+        return "mcp__blast__board", {"args": ["report", "--form", "-"], "stdin": body}
+    return "Bash", {"command": "blast bb report --form - <<'EOF'\n" + body + "EOF"}
+
+
+def tool_call(sid, cwd, at, uid, call_id, name, args):
+    rec = answer(sid, cwd, at, uid, "", stop="tool_use")
+    rec["message"]["content"] = [{"type": "tool_use", "id": call_id, "name": name, "input": args}]
+    return rec
+
+
+def tool_result(sid, cwd, at, uid, call_id, text, *, error=False):
+    return {"type": "user", "uuid": uid, "sessionId": sid, "cwd": cwd, "timestamp": iso(at),
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call_id,
+                                                      "content": text, "is_error": error}]}}
+
+
+def calls_turn(sid, cwd, start, calls, *, final="Done."):
+    """One turn: a prompt, then each (name, input, result text, is_error) as a call and its result, then the
+    final reply. The records are in the order Claude Code writes them."""
+    records = [prompt(sid, cwd, start, f"{sid}-u", "find the port bug")]
+    at = start
+    for i, (name, args, text, error) in enumerate(calls):
+        at += 5
+        records.append(tool_call(sid, cwd, at, f"{sid}-c{i}", f"toolu-{sid}-{i}", name, args))
+        at += 1
+        records.append(tool_result(sid, cwd, at, f"{sid}-r{i}", f"toolu-{sid}-{i}", text, error=error))
+    records.append(answer(sid, cwd, at + 5, f"{sid}-a", final, stop="end_turn"))
+    return records
+
+
+def the_turn(home):
+    (t,) = published(home)
+    return t
+
+
+@pytest.mark.parametrize("variant", ["mcp", "bash"])
+def test_a_successful_report_call_puts_its_body_in_the_explorer_transcript(home, transcripts, variant):
+    w1 = str(home.parent / "w1")
+    board_run(home, "p1", "s-rep", task="t1", item="a")
+    name, args = report_call(variant, report_form(REPORT_TITLE, [REPORT_POINT], {"findings": REPORT_FINDING}))
+    write(transcripts, "s-rep", calls_turn("s-rep", w1, T, [(name, args, "recorded t1.2 REPORT", False)]),
+          mtime=T + 20)
+
+    scan(home, transcripts, now=T + 3600, explorer=["p1"])
+
+    t = the_turn(home)
+    for marker in (REPORT_TITLE, REPORT_POINT, REPORT_FINDING):
+        assert marker in t["transcript"], f"{marker!r} is not in the transcript"
+
+
+REJECTED_ONLY = "REJECTED-ONLY-FOXTROT"  # past the first ~400 characters: outside any failed-call summary
+
+
+def rejected_form():
+    return report_form("REJECTED-TITLE-DELTA: a draft", ["REJECTED-POINT-ECHO"],
+                       {"findings": "draft " * 150 + REJECTED_ONLY})
+
+
+@pytest.mark.parametrize("variant", ["mcp", "bash"])
+def test_a_rejected_report_is_a_failed_call_and_only_the_accepted_resubmission_is_the_report(
+        home, transcripts, variant):
+    w1 = str(home.parent / "w1")
+    board_run(home, "p1", "s-rej", task="t1", item="a")
+    rejected = report_call(variant, rejected_form())
+    accepted = report_call(variant, report_form(REPORT_TITLE, [REPORT_POINT], {"findings": REPORT_FINDING}))
+    write(transcripts, "s-rej", calls_turn("s-rej", w1, T, [
+        (*rejected, "rejected: findings is empty", True),
+        (*accepted, "recorded t1.2 REPORT", False)]), mtime=T + 30)
+
+    scan(home, transcripts, now=T + 3600, explorer=["p1"])
+
+    t = the_turn(home)
+    assert "[CALL FAILED]" in t["transcript"], "the rejected call is still shown as a failed call"
+    assert REJECTED_ONLY not in t["transcript"], "the rejected body was taken for the report"
+    # The title can show in the failed call's "recovered by" line, cut; the point and finding cannot.
+    for marker in (REPORT_POINT, REPORT_FINDING):
+        assert marker in t["transcript"], f"{marker!r} is not in the transcript"
+
+
+@pytest.mark.parametrize("variant", ["mcp", "bash"])
+def test_a_report_that_was_only_rejected_gives_no_report_body(home, transcripts, variant):
+    w1 = str(home.parent / "w1")
+    board_run(home, "p1", "s-only", task="t1", item="a")
+    write(transcripts, "s-only", calls_turn("s-only", w1, T, [
+        (*report_call(variant, rejected_form()), "rejected: findings is empty", True)]), mtime=T + 20)
+
+    scan(home, transcripts, now=T + 3600, explorer=["p1"])
+
+    t = the_turn(home)
+    assert "[CALL FAILED]" in t["transcript"]
+    assert REJECTED_ONLY not in t["transcript"], "a rejected report is not a report"
+
+
+OTHER_ARG = "NONREPORT-ARG-GOLF"
+
+
+@pytest.mark.parametrize("name, args", [
+    ("mcp__blast__board", {"args": ["show", "t1"], "stdin": OTHER_ARG}),
+    ("mcp__blast__read", {"path": f"{OTHER_ARG}.py"}),
+    ("Bash", {"command": f"blast bb show t1 --notes {OTHER_ARG}"}),
+    ("Bash", {"command": f"cat {OTHER_ARG}.txt"}),
+], ids=["board-show", "read", "bb-show-shell", "cat"])
+def test_a_successful_call_that_is_not_a_report_keeps_its_arguments_out_of_the_transcript(home, transcripts, name, args):
+    w1 = str(home.parent / "w1")
+    board_run(home, "p1", "s-other", task="t1", item="a")
+    write(transcripts, "s-other", calls_turn("s-other", w1, T, [(name, args, "ok", False)]), mtime=T + 20)
+
+    scan(home, transcripts, now=T + 3600, explorer=["p1"])
+
+    t = the_turn(home)
+    assert OTHER_ARG not in t["transcript"], "a successful call's arguments were kept"
+
+
+def test_a_long_report_keeps_its_head_and_stays_within_the_transcript_limit(home, transcripts):
+    w1 = str(home.parent / "w1")
+    board_run(home, "p1", "s-long", task="t1", item="a")
+    long_body = report_form("LONG-TITLE-HOTEL: a long run", ["LONG-POINT-JULIET"],
+                            {"findings": "FINDING-HEAD-INDIA " + "filler line of evidence " * 15000})
+    write(transcripts, "s-long", calls_turn("s-long", w1, T, [(*report_call("mcp", long_body), "recorded", False)]),
+          mtime=T + 20)
+
+    scan(home, transcripts, now=T + 3600, explorer=["p1"])
+
+    t = the_turn(home)
+    assert len(t["transcript"]) <= TRANSCRIPT_CHARS, len(t["transcript"])
+    assert "LONG-TITLE-HOTEL" in t["transcript"], "the head of the report is cut"
+    assert "FINDING-HEAD-INDIA" in t["transcript"], "the head of the report is cut"
+
+
+SECRET_IN_BODY = "password=SYNTHETIC-PASS-123456"  # synthetic
+
+
+@pytest.mark.parametrize("variant", ["mcp", "bash"])
+def test_a_credential_in_the_cut_middle_of_a_long_report_flags_the_turn(home, transcripts, variant):
+    w1 = str(home.parent / "w1")
+    board_run(home, "p1", "s-sec", task="t1", item="a")
+    body = report_form(REPORT_TITLE, [REPORT_POINT], {"findings": "x" * 200_000 + " " + SECRET_IN_BODY + " "
+                                                      + "y" * 200_000})
+    write(transcripts, "s-sec", calls_turn("s-sec", w1, T, [(*report_call(variant, body), "recorded", False)]),
+          mtime=T + 20)
+
+    scan(home, transcripts, now=T + 3600, explorer=["p1"])
+
+    t = the_turn(home)
+    assert t.get("credential") is True, "the turn with a credential in the report body is not flagged"
+    assert "SYNTHETIC-PASS-123456" not in json.dumps(published(home)), "the credential text was published"
+
+
+def test_a_project_env_secret_in_a_report_body_flags_the_turn(home, transcripts, tmp_path):
+    set_env(home, "p1", "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
+    w1 = str(home.parent / "w1")
+    board_run(home, "p1", "s-env", task="t1", item="a")
+    body = report_form(REPORT_TITLE, [REPORT_POINT], {"findings": "z" * 150_000 + "\nAPI Key\n" + ENV_TOKEN + "\n"
+                                                      + "y" * 150_000})
+    write(transcripts, "s-env", calls_turn("s-env", w1, T, [(*report_call("mcp", body), "recorded", False)]),
+          mtime=T + 20)
+
+    scan(home, transcripts, now=T + 3600, explorer=["p1"])
+
+    t = the_turn(home)
+    assert t.get("credential") is True, "the env secret in the report body is not flagged"
+    assert ENV_TOKEN not in json.dumps(published(home)), "the env secret text was published"
+
+
+def test_a_lead_session_report_call_is_not_put_in_the_transcript(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    lead_marker = "LEAD-REPORT-MARKER-KILO"
+    body = report_form("LEAD-TITLE-LIMA: a lead report", [lead_marker], {"findings": lead_marker})
+    records = [prompt("s-lead", w1, T, "u-1", "fix the port", entrypoint="cli"),
+               tool_call("s-lead", w1, T + 5, "c-1", "toolu-lead", "Bash",
+                         {"command": "blast bb report --form - <<'EOF'\n" + body + "EOF"}),
+               tool_result("s-lead", w1, T + 6, "r-1", "toolu-lead", "recorded", error=False),
+               answer("s-lead", w1, T + 10, "a-1", "Sent.", stop="end_turn")]
+    write(transcripts, "s-lead", records, mtime=T + 10)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    t = the_turn(home)
+    assert lead_marker not in t["transcript"], "a lead session's report body is in the transcript"
