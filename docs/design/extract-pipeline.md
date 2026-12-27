@@ -222,7 +222,8 @@ embedder (promote only; checked before anything is logged), 500 logged but not w
   (no `via`), so the index lists it. `index.check_line` applies with an empty `scope`.
   `proposed_supersedes` is shown, never carried out.
 - A write is logged as `planned` with trigger `human`, carried out, then `applied`. A retry or the next audit
-  finishes one that died. A person's decision wins over a model decision on the same candidate that is not
+  finishes one that died, unless the candidate was decided again since (e.g. `mem staging drop`). A promote
+  embeds its text once, before `planned`. A person's decision wins over a model decision on the same candidate that is not
   written yet. The drop reason is redacted.
 
 ## Transcript inputs

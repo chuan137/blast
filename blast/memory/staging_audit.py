@@ -352,9 +352,11 @@ def _apply(eng: Any, store: StagingStore, record: Mapping[str, Any]) -> List[str
             continue
         # a person decided these in another run: that one stands
         newer = {i for i in d["ids"] if decided.get(i, record["run_id"]) != record["run_id"]}
-        # a person may also promote what was dropped
-        open_ids = [r["id"] for r in rows if r["id"] not in newer
-                    and (r["status"] not in FINAL or (human and d["action"] == "promote" and r["status"] == "dropped"))]
+        # a person may also promote what was dropped, unless it was decided again since (the CLI logs nothing)
+        reopens = human and d["action"] == "promote"
+        open_ids = [r["id"] for r in rows if r["id"] not in newer and (
+            r["status"] not in FINAL
+            or (reopens and r["status"] == "dropped" and r["decided"] == record.get("seen_decided")))]
         if d["action"] == "drop":
             for i in open_ids:
                 store.decide(i, "dropped", reason=d.get("reason" if human else "reason_code"))

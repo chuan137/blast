@@ -118,6 +118,7 @@ def _decide(eng: Any, cid: str, expected: str, allowed: tuple, decision: Dict[st
                 "run_id": "h_" + uuid.uuid4().hex[:12], "ts": time.time(), "trigger": HUMAN,
                 "project": eng.project_id, "task": (row.get("source") or {}).get("task"),
                 "candidate_ids": [cid], "decisions": [decision], "rejected": [], "error": None,
+                "seen_decided": row["decided"],  # a replay reopens a dropped candidate only if nothing followed
                 "candidates": [{k: row.get(k) for k in ("id", "category", "summary", "tags", "source", "excerpt")}],
             }
             _append(logfile, {**record, "state": "planned"})
@@ -151,6 +152,16 @@ def _check_unwritten(eng: Any, cid: str, decision: Mapping[str, Any]) -> None:
         raise Conflict(f"{cid} is already a memory with other text: run `blast mem audit` to finish it")
 
 
+class _Embedded:
+    """The embedder of one write: the text computed beforehand, and nothing else."""
+
+    def __init__(self, model_id: str, text: str, vector: Any):
+        self.model_id, self._vectors = model_id, {text: vector}
+
+    def encode(self, texts: List[str]) -> List[Any]:
+        return [self._vectors[t] for t in texts]
+
+
 def promote(eng: Any, cid: str, *, status: str, summary: str, category: str, index_line: str) -> Dict[str, Any]:
     """Write the candidate to long-term memory, under its id, in the person's words. The candidate's
     ``proposed_supersedes`` are not carried out."""
@@ -167,8 +178,9 @@ def promote(eng: Any, cid: str, *, status: str, summary: str, category: str, ind
     with env_secrets(Path(eng.root)):
         if _holds_secret(decision, []):
             raise Invalid("the memory would hold a credential")
-        # before anything is logged: a planned line that cannot be written now would be written later
-        eng.embedder.encode([summary])
+        # before anything is logged: a planned line that cannot be written now would be written later.
+        # The write reuses this vector, so it does not ask the embedder a second time.
+        eng._embedder = _Embedded(eng.embedder.model_id, summary, eng.embedder.encode([summary])[0])
         return {"id": cid, "status": _decide(eng, cid, status, PROMOTABLE, decision)}
 
 
