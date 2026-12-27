@@ -297,6 +297,21 @@ Codex 回合开始时没有运行在进行时，归给刚结束的运行（结�
 - **启动回执**：`toolUseResult.status=async_launched` 的结果不当作子 agent 的报告。
 - **范围**：只限扫描器收集的回合；runner 原生采集、hook 和代理等旧来源不变。
 
+**斜杠命令与定时重发**：CLI 把斜杠命令写成带命令标签的用户记录。只按记录字段判断是谁发的，不比对文字。
+
+| 记录 | 字段 | 正文开头 | `user` |
+| --- | --- | --- | --- |
+| 内置命令 | 无 `origin`、无 `turnOrigin` | `<command-name>` | 留空；`/compact` 保留后面写的话 |
+| 定时重发（`/loop`） | 无 `origin`；`turnOrigin=scheduled` 且有 `scheduledFireId` | `<command-message>` | 留空 |
+| 人敲的 skill 命令 | `origin.kind=human`、`turnOrigin=human` | `<command-message>` | 无参数时留空；有参数时为 `/name args` |
+
+- **回合**：命令记录照常开一个回合，`turn_id` 和回复的归属不变。
+- **定时重发**：指令原文带 `[SCHEDULED PROMPT: …]` 标记放进 `transcript`。没有回复时处理同后台任务通知：不发布，不送模型。
+- **没有回复**：`user` 和 `transcript` 都空的命令回合不发布。
+- **缺字段**：三种都不符合的记录保持原样（`user` 为 `/name args`）。
+- **未覆盖**：`queued_command` 里的命令、不带斜杠的定时重发。
+- **范围**：同后台任务通知，只限扫描器收集的回合。
+
 **记忆正文的空白**：`summary` 只把换行和首尾空白归一，行内空格保留；去重时忽略空白差异。
 
 **回合结束条件**：下一条提示出现即结束。会话最后一个回合要等文件静默：运行已结束的 explorer 30 秒；lead 会话回复完成后 30 分钟；看不出是否结束的 2 小时。每 30 秒扫描一次，`--once` 先扫一次。
