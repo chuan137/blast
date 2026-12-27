@@ -115,7 +115,8 @@ flowchart LR
 - The prompts, the output form, the default engines and the retry settings are the `ltm` skill,
   `blast/pipelines/ltm/` (`pipeline.yaml`, `gate.md`, `SKILL.md`; [pipeline-skills.md](pipeline-skills.md) §3).
   To customise, copy the whole directory to `$BLAST_HOME/pipelines/ltm/`: it replaces the built-in one, so all
-  three files must be there (a broken symlink there is an error, not a fall back). `blast-server --learn`
+  three files must be there, plus `gate.md` and `SKILL.md` under `inputs/<name>/` for each input `pipeline.yaml`
+  lists (a broken symlink there is an error, not a fall back). `blast-server --learn`
   loads the skill before the scheduler starts and exits if it cannot. Nothing is loaded from a repository or the current directory. `engine` and `retry`
   are read at startup (restart to apply a change); the prompts and the form before every attempt. Options
   given on the command line win. External scripts, `source: board`, `trigger` and unknown keys are refused. A

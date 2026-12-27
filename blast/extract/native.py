@@ -9,7 +9,8 @@ proxy (docs/design/agent-runtime.md, "Process and event contracts").
 An adapter is fed one line (or record) at a time and keeps only redacted, clipped text. ``turns()``
 returns the turns so far, ``usage()`` the usage records. Identity (run, project, cwd, task, item) is
 the host's (``Identity``); nothing the agent writes can change it. Feeding the same input to a new
-adapter gives the same ``turn_id``s. Nothing here publishes on its own. The runner uses it only with
+adapter gives the same ``turn_id``s. With ``reports``, the body of each ``bb report`` call that succeeded
+is part of its turn's transcript; the transcript scan sets it for board runs only. Nothing here publishes on its own. The runner uses it only with
 ``BLAST_CAPTURE=native`` (``blast.agents.collect``).
 """
 from __future__ import annotations
@@ -18,6 +19,7 @@ import hashlib
 import json
 import logging
 import re
+import shlex
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -33,6 +35,14 @@ log = logging.getLogger("blast.extract.native")
 
 EXTRACTOR = "native"
 MAIN = ""  # the conversation key of the main line; a subagent's is its agent / parent tool id
+REPORT_BODY_CLIP = 6000  # chars of one ``bb report`` body kept
+REPORT_LABEL = "[AGENT REPORT: the agent's own report to the board, not something the user said]"
+BOARD_TOOLS = ("mcp__blast__board", "mcp:blast.board")  # Claude Code's and Codex's name for the board tool
+SHELL_TOOLS = ("Bash", "shell")
+_REPORT_FLAGS = ("--summary", "--point", "--field", "--form-json", "--blocked")
+# The command itself, at the start (after a ``cd`` only): a mention of it inside another command is not a report.
+_SHELL_REPORT = re.compile(r"\s*(?:cd [^\n;&|]+(?:&&|;)\s*)?(?:uv run )?(?:[\w./-]*/)?blast bb report(?![\w-])")
+_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1")
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 _ID = re.compile(r"[\w.:-]{1,128}")
 
@@ -70,6 +80,58 @@ def _raw(content: Any) -> str:
                     for x in content or [])
 
 
+def _flag_values(args: List[str]) -> List[str]:
+    """The text a report passes as arguments rather than in its document."""
+    out = []
+    for i, arg in enumerate(args):
+        flag, eq, value = arg.partition("=")
+        if flag in _REPORT_FLAGS:
+            out.append(value if eq else args[i + 1] if i + 1 < len(args) else "")
+    return out
+
+
+def _shell_report(command: Any) -> str:
+    """What a shell command reports to the board; '' when it is not a ``blast bb report``."""
+    if isinstance(command, list):  # ["bash", "-lc", script]
+        command = command[-1] if len(command) > 2 and command[1] in ("-c", "-lc") else shlex.join(map(str, command))
+    command = str(command or "")
+    if re.match(r"\S*sh -l?c ", command):
+        try:
+            command = shlex.split(command)[-1]
+        except ValueError:
+            return ""
+    found = _SHELL_REPORT.match(command)
+    if not found:
+        return ""
+    rest, document = command[found.end():], ""
+    head, _, body = rest.partition("\n")
+    if here := _HEREDOC.search(head):
+        end = re.search(rf"(?m)^\t*{here.group(2)}[ \t]*$", body)
+        document, rest = body[:end.start()] if end else body, head[:here.start()]
+    try:
+        flags = _flag_values(shlex.split(rest))
+    except ValueError:
+        flags = []
+    return "\n".join(filter(None, (*flags, document.strip())))
+
+
+def _report_body(name: str, args: Any) -> str:
+    """The title, points and fields of a ``bb report`` call as the agent wrote them; '' for any other call."""
+    if not isinstance(args, dict):
+        return ""
+    if name in SHELL_TOOLS:
+        return _shell_report(args.get("command"))
+    argv = args.get("args")
+    if name not in BOARD_TOOLS or not isinstance(argv, list) or not argv or argv[0] != "report":
+        return ""
+    return "\n".join(filter(None, (*_flag_values(list(map(str, argv))), str(args.get("stdin") or "").strip())))
+
+
+def _report_part(body: str) -> str:
+    body = _redact(body.strip())  # before the cut: a cut secret would not match
+    return REPORT_LABEL + "\n" + (body if len(body) <= REPORT_BODY_CLIP else body[:REPORT_BODY_CLIP] + "…")
+
+
 @dataclass(frozen=True)
 class Identity:
     """What the host knows about a run. ``run_id`` must be the same on a replay of the same run."""
@@ -104,7 +166,8 @@ class _Turn:
 
 
 class _Adapter:
-    def __init__(self, identity: Identity, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, identity: Identity, *, clock: Callable[[], float] = time.time, reports: bool = False) -> None:
+        self.reports = reports
         self.identity = identity
         self.clock = clock
         self.session_id = ""
@@ -295,6 +358,9 @@ class _ClaudeMessages(_Adapter):
             call = self._byid.get(call_id or "")
             if call is not None:
                 call["err"] = kind == "error"
+                body = call.pop("report", "")
+                if body and kind == "ok":
+                    call["turn"].parts.append(body)
                 if call["name"] in SPAWN:  # the subagent is done; its report belongs to the parent's turn
                     child = self._current.get(call_id)  # the stream keys a subagent by this call
                     if child is not None and kind == "ok":
@@ -348,6 +414,8 @@ class _ClaudeMessages(_Adapter):
                 args = block.get("input")
                 turn.credential |= _secret(*(args.values() if isinstance(args, dict) else ()))
                 call = self._call(turn, call_id, block.get("name"), args)
+                if self.reports and (body := _report_body(call["name"], args)):
+                    call["report"] = _report_part(body)  # joins the turn once the call has succeeded
                 if call["name"] in SPAWN and isinstance(args, dict):
                     call["task"] = _text(args.get("prompt"), USER_CHARS)
                 if call["name"] == HANDBACK and (report := _handback_text(json.dumps(args))):
@@ -639,6 +707,8 @@ class CodexRollout(_Adapter):
             self._fail(turn, call, output)
         else:
             call["err"] = False
+            if self.reports and (body := _report_body(name, args)):
+                turn.parts.append(_report_part(body))
 
 
 __all__ = ["EXTRACTOR", "ClaudeStream", "ClaudeTranscript", "CodexRollout", "CodexStream", "Identity",

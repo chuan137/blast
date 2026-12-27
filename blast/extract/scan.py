@@ -253,7 +253,7 @@ class _Scan:
             mark = marks.get(str(f)) or {}
             offset = _resume_at(f, mark) if mark else 0
             adapter = ClaudeTranscript(Identity(run_id=sid, project=project, cwd=cwd,
-                                                task=runs[0]["task"] if runs else None))
+                                                task=runs[0]["task"] if runs else None), reports=kind == EXPLORER)
             end = offset
             for start, end, line in _lines(f, offset):
                 try:
@@ -351,12 +351,12 @@ class _Scan:
                 if not thread:
                     return
                 adapter: Any = CodexRollout(Identity(run_id=thread, agent="codex", project=project, cwd=cwd,
-                                                     task=task))
+                                                     task=task), reports=True)
                 if offset:
                     adapter._accept(record, 0)
             else:
                 sid = path.parent.parent.name if path.parent.name == "subagents" else path.stem
-                adapter = ClaudeTranscript(Identity(run_id=sid, project=project, cwd=cwd, task=task))
+                adapter = ClaudeTranscript(Identity(run_id=sid, project=project, cwd=cwd, task=task), reports=True)
             end = offset
             for start, end, line in _lines(path, offset):
                 adapter.feed_at(line.decode("utf-8", "replace"), start)
