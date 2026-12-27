@@ -39,6 +39,7 @@ def answer(world, cid):
     world.fake.answer(json.dumps({"decisions": [{
         "ids": [cid], "action": "promote", "category": "constraint", "summary": f"Redis fact {cid}.",
         "index_line": "- Redis on 6380", "supersedes": [], "reason_code": None,
+        "changes": "Later tasks that touch the Redis port must read src/app.py before they change it.", 
         "evidence": [{"kind": "turn", "ref": "x", "quote": "redis runs on port 6380"},
                      {"kind": "search", "ref": "6380", "quote": ""}]}]}))
 

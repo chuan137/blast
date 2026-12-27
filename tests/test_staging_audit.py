@@ -15,6 +15,8 @@ Interface (the implementer's; this file is the spec):
 
     A decision: {"ids": [...], "action": promote|merge|supersede|drop, "category": ..., "summary": ...,
                  "index_line": ..., "supersedes": [...], "reason_code": ..., "reason": free text (optional),
+                 "changes": one sentence naming the later tasks that will act differently (promote, merge,
+                 supersede only),
                  "evidence": [{"kind": code|doc|turn|memory|search, "ref": ..., "quote": ...}]}
     index_line is measured alone: at most 150 characters.
 
@@ -98,10 +100,16 @@ def memory_ev(mid):
     return {"kind": "memory", "ref": mid, "quote": ""}
 
 
+CHANGES = "Later tasks that touch the Redis port must read src/app.py before they change it."
+
+
 def decision(ids, action, *, category="constraint", summary="Redis runs on port 6380 in this repo.",
-             index_line="- Redis listens on 6380 in this repo", supersedes=(), reason_code=None, evidence=()):
+             index_line="- Redis listens on 6380 in this repo", supersedes=(), reason_code=None, evidence=(),
+             changes=CHANGES):
     d = {"ids": list(ids), "action": action, "category": category, "summary": summary,
          "index_line": index_line, "supersedes": list(supersedes), "evidence": list(evidence)}
+    if changes is not None:
+        d["changes"] = changes
     if reason_code is not None:
         d["reason_code"] = reason_code
     return d

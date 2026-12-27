@@ -52,6 +52,8 @@ def later():
 def promote(cid, summary="Redis runs on port 6380 in this repo.", user_quote="redis runs on port 6380"):
     return {"ids": [cid], "action": "promote", "category": "constraint", "summary": summary,
             "index_line": "- Redis listens on 6380 in this repo", "supersedes": [], "reason_code": None,
+            "changes": "Later tasks that touch the Redis port must read src/app.py before they change it.", 
+           
             "evidence": [{"kind": "turn", "ref": f"x_{cid}", "quote": user_quote},
                          {"kind": "search", "ref": "redis 6380", "quote": ""}]}
 
@@ -83,6 +85,7 @@ def test_formal_memory_candidates_superseded_memories_and_the_audit_log_agree(wo
     c3 = stage(world, "x_c3", "The README repeats the port.", category="observation", user="Remember: docs")
     c2_supersede = {"ids": [c2], "action": "supersede", "category": "constraint", "summary": "Redis port is 6380.",
                     "index_line": "- Redis port is 6380", "supersedes": [old], "reason_code": None,
+                    "changes": "Later tasks that touch the Redis port must read src/app.py before they change it.",
                     "evidence": [{"kind": "code", "ref": "src/app.py:1", "quote": "PORT = 6380"}]}
     answer(world.fake, promote(c1), c2_supersede, drop_documented(c3))
 
