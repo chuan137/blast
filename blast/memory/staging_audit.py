@@ -361,7 +361,7 @@ def _failed(store: StagingStore, ids: Sequence[str], dry_run: bool) -> None:
 
 def run_audit(eng: Any, *, task: Optional[str] = None, lead: bool = False, dry_run: bool = False,
               retry_held: bool = False, limit: Optional[int] = None, model: str = "sonnet",
-              engine: Optional[AuditEngine] = None) -> Dict[str, Any]:
+              engine: Optional[AuditEngine] = None, trigger: str = "manual") -> Dict[str, Any]:
     """Audit this project's candidates: of one task, of no task (``lead``), or all of them.
 
     A dry run still asks the model (and costs money), changes nothing, and logs to a temporary file.
@@ -386,7 +386,8 @@ def run_audit(eng: Any, *, task: Optional[str] = None, lead: bool = False, dry_r
             for record in _unapplied(formal):  # a run that died after planning: no model call
                 applied = _apply(eng, store, record)
                 _append(formal, {"state": "applied", "run_id": record["run_id"], "ts": time.time(),
-                                 "task": record.get("task"), "applied_ids": applied, "replayed": True})
+                                 "task": record.get("task"), "applied_ids": applied, "replayed": True,
+                                 "trigger": trigger, "repo_commit": record.get("repo_commit")})
                 for d in record.get("decisions") or []:
                     out["results"] += [{"id": i, "action": d["action"], "reason_code": d.get("reason_code")}
                                        for i in d["ids"] if i in applied]
@@ -416,23 +417,24 @@ def run_audit(eng: Any, *, task: Optional[str] = None, lead: bool = False, dry_r
             diff = _final_diff(eng, tid, state or {}) if tid else None
             for batch in engine.batches(members):
                 _batch(eng, store, engine, logfile, out, batch, task=tid, repo=repo, outcome=outcome,
-                       diff=diff, dry_run=dry_run)
+                       diff=diff, dry_run=dry_run, trigger=trigger)
     return out
 
 
 def _batch(eng: Any, store: StagingStore, engine: AuditEngine, logfile: Path, out: Dict[str, Any],
            batch: List[Dict[str, Any]], *, task: Optional[str], repo: str, outcome: str, diff: Optional[str],
-           dry_run: bool) -> None:
+           dry_run: bool, trigger: str) -> None:
     ids, started = [c["id"] for c in batch], time.time()
     offered = _nearby(eng, batch)
     record: Dict[str, Any] = {
-        "run_id": "a_" + uuid.uuid4().hex[:12], "ts": started, "trigger": "manual", "project": eng.project_id,
+        "run_id": "a_" + uuid.uuid4().hex[:12], "ts": started, "trigger": trigger, "project": eng.project_id,
         "task": task, "outcome": outcome, "model": engine.model, "candidate_ids": ids,
     }
     cost = 0.0
     try:
         head = record["repo_commit"] = resolve_commit(Path(repo))  # asked and checked at the same commit
-        answer = engine.review(Path(repo), build_prompt(batch, offered, outcome, head, diff), head)
+        engine.commit = head
+        answer = engine.review(Path(repo), build_prompt(batch, offered, outcome, head, diff))
         cost = answer["cost_usd"]
         with export(Path(repo), head) as (copy, _):
             checked = check_batch(answer["text"], batch, offered, copy, outcome=outcome)
@@ -467,7 +469,7 @@ def _batch(eng: Any, store: StagingStore, engine: AuditEngine, logfile: Path, ou
         for i in refused:
             store.decide(i, "held", reason="credential")
         _append(logfile, {"state": "applied", "run_id": record["run_id"], "ts": time.time(), "task": task,
-                          "applied_ids": applied})
+                          "applied_ids": applied, "trigger": trigger, "repo_commit": head})
     decided = {i: d for d in accepted for i in d["ids"]}
     for i in ids:
         d = decided.get(i)

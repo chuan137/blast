@@ -1529,7 +1529,7 @@ def main(argv=None) -> None:
         buddy_gate = None if args.no_buddy else buddy_pipeline.gate_from_spec(args.buddy_gate)
     except ValueError as error:
         parser.error(f"--buddy-gate: {error}")
-    watcher = None
+    watcher = audit_watcher = None
     if args.learn:  # a broken skill stops the server here, before the scheduler starts anything
         from .pipeline import SkillError
         from .pipeline.skill import load_skill
@@ -1582,6 +1582,10 @@ def main(argv=None) -> None:
             start_pipeline(server, gate=args.learn_gate, writer=args.learn_writer, dry_run=args.learn_dry_run)
         except SkillError as error:
             parser.error(f"--learn: {error}")
+        if not args.learn_dry_run:  # a dry run writes no long-term memory, so nothing is promoted either
+            from .memory.audit_watch import AuditWatcher
+            embedder = _SharedEmbedder(server) if server.embedder is not None else None
+            audit_watcher = AuditWatcher(home, embedder=embedder).start()
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
@@ -1589,6 +1593,8 @@ def main(argv=None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if audit_watcher is not None:
+            audit_watcher.stop()
         if watcher is not None:
             watcher.stop()
         if server.pipeline is not None:

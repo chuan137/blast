@@ -152,6 +152,7 @@ def _close_by_harness(world, task):
     def no_run(*args, **kwargs):  # the harness only closes the idle task here: nothing is run
         raise AssertionError("no run is expected")
 
+    world.engine.set_task_settings(task, {"run": "running"})  # the harness tends running tasks, not drafts
     handler = SimpleNamespace(reconcile_idle=lambda t, why: Close("RESOLVED", "Done."))
     d = Scheduler(world.home, runner=no_run, alive=lambda pid: False, reconcile_idle=handler.reconcile_idle)
     d.subscribe(role_spec(EXPLORER))
@@ -365,7 +366,7 @@ def test_an_audit_error_in_one_project_leaves_the_others_and_closing_tasks_alone
     bad = stage(world.home, "x_bad", created=world.clock(), task="t9", repo=world.repo)
     good = stage(world.home, "x_ok", created=world.clock(), project="other", repo=other_repo)
     answer(world.fake, good)
-    world.clock.advance(11 * MIN)
+    world.clock.advance(DAY + MIN)  # a single lead candidate is due only when a day old
 
     engine_cls = need("blast.memory.audit_engine", "AuditEngine")
     real = engine_cls.review

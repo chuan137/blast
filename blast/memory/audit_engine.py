@@ -202,6 +202,7 @@ class AuditEngine:
         self.claude_bin = claude_bin
         self.popen = popen
         self.project_env = dict(project_env or {})
+        self.commit = "HEAD"  # what ``review`` reads unless told otherwise
 
     def batches(self, items: Sequence[Any]) -> List[List[Any]]:
         return [list(items[i:i + BATCH_SIZE]) for i in range(0, len(items), BATCH_SIZE)]
@@ -231,9 +232,9 @@ class AuditEngine:
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_TELEMETRY="1", DISABLE_AUTOUPDATER="1")
         return env
 
-    def review(self, repo: Path, prompt: str, commit: str = "HEAD") -> Dict[str, Any]:
+    def review(self, repo: Path, prompt: str, commit: Optional[str] = None) -> Dict[str, Any]:
         """One call: {"text", "cost_usd", "commit"}. AuditError without a usable answer."""
-        with export(Path(repo), commit) as (copy, commit):
+        with export(Path(repo), commit or self.commit) as (copy, commit):
             try:
                 proc = self.popen(self.command(), cwd=str(copy), env=self.env(), stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
