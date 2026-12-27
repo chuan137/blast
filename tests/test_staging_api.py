@@ -113,7 +113,7 @@ def set_status(home, cid, status, project=PROJECT):
 
 def official_of(home, cid, query=SUMMARY):
     """The official memory rows under this id (a list: a duplicate shows twice)."""
-    return [r for r in official_rows(home, query) if r["id"] == cid]
+    return [{**r, "author": r["metadata"]["author"]} for r in official_rows(home, query) if r["id"] == cid]
 
 
 def drop_documented(cid, reason="the repo README already says it"):
@@ -175,7 +175,7 @@ def world(audit_home, fake_claude, tmp_path):
 # -- lists ----------------------------------------------------------------------------------------
 
 def test_list_defaults_to_all_statuses_newest_first_with_counts(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     old = stage(world)
     held = stage(world)
     dropped = stage(world)
@@ -193,7 +193,7 @@ def test_list_defaults_to_all_statuses_newest_first_with_counts(world, start_ser
 
 
 def test_list_filters_by_status_and_counts_ignore_the_status_filter(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     pending = stage(world)
     held = stage(world)
     dropped = stage(world)
@@ -210,7 +210,7 @@ def test_list_filters_by_status_and_counts_ignore_the_status_filter(world, start
 
 
 def test_list_filters_by_task_and_counts_follow_the_task(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     a = stage(world, task="t1")
     stage(world, task="t2")
     stage(world, task=None)
@@ -223,7 +223,7 @@ def test_list_filters_by_task_and_counts_follow_the_task(world, start_server):
 
 @pytest.mark.parametrize("query", ["status=bogus", "status=PENDING", "status=rejected"])
 def test_list_refuses_an_unknown_status(world, start_server, query):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     stage(world)
     code, res = _get(srv, f"/api/memories/staging?project={PROJECT}&{query}")
     assert code == 400 and "error" in res
@@ -232,7 +232,7 @@ def test_list_refuses_an_unknown_status(world, start_server, query):
 # -- detail ---------------------------------------------------------------------------------------
 
 def test_item_gives_the_candidate_with_its_excerpt_and_source(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
 
     code, res = _get(srv, f"/api/memories/staging/item?project={PROJECT}&id={cid}")
@@ -246,7 +246,7 @@ def test_item_gives_the_candidate_with_its_excerpt_and_source(world, start_serve
 
 
 def test_item_unknown_id_is_404(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     # a known id answers 200 here, so the 404 below is the route's answer, not a missing route
     assert _get(srv, f"/api/memories/staging/item?project={PROJECT}&id={cid}")[0] == 200
@@ -257,7 +257,7 @@ def test_item_unknown_id_is_404(world, start_server):
 
 
 def test_item_lists_the_audit_entries_that_name_the_id_in_time_order(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     review(world, drop_documented(cid))
     planned = [r for r in audit_log(world.home) if r["state"] == "planned" and cid in r["candidate_ids"]]
@@ -279,7 +279,7 @@ def test_item_lists_the_audit_entries_that_name_the_id_in_time_order(world, star
 
 
 def test_item_shows_the_reason_a_decision_was_refused(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     review(world, {**drop_documented(cid), "reason_code": "bogus"})
 
@@ -290,7 +290,7 @@ def test_item_shows_the_reason_a_decision_was_refused(world, start_server):
 
 
 def test_item_shows_the_error_of_a_batch_whose_answer_was_not_json(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     review(world, text="this is not json")
 
@@ -301,7 +301,7 @@ def test_item_shows_the_error_of_a_batch_whose_answer_was_not_json(world, start_
 
 
 def test_item_skips_unreadable_log_lines(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     review(world, drop_documented(cid))
     with (staging_dir(world.home) / "audit.jsonl").open("a", encoding="utf-8") as f:
@@ -319,7 +319,7 @@ def test_item_skips_unreadable_log_lines(world, start_server):
 
 @pytest.mark.parametrize("before", ["pending", "held", "dropped"])
 def test_promote_accepts_pending_held_and_dropped(world, start_server, before):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     set_status(world.home, cid, before)
 
@@ -331,7 +331,7 @@ def test_promote_accepts_pending_held_and_dropped(world, start_server, before):
 
 
 def test_promote_writes_a_human_memory_under_the_candidate_id(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     cand = StagingStore(world.home, PROJECT).get(cid)
 
@@ -350,7 +350,7 @@ def test_promote_writes_a_human_memory_under_the_candidate_id(world, start_serve
 
 
 def test_promote_rebuilds_the_index_file_with_the_new_line(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
 
     code, res = _api(srv, promote_path(), promote_body(cid))
@@ -362,7 +362,7 @@ def test_promote_rebuilds_the_index_file_with_the_new_line(world, start_server):
 
 @pytest.mark.parametrize("status", ["promoted", "merged"])
 def test_promote_refuses_promoted_and_merged(world, start_server, status):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     set_status(world.home, cid, status)
     before = data_files(world.home)
@@ -375,7 +375,7 @@ def test_promote_refuses_promoted_and_merged(world, start_server, status):
 
 
 def test_promote_with_a_body_status_that_is_not_the_current_one_is_409(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     before = data_files(world.home)
 
@@ -389,7 +389,7 @@ def test_promote_with_a_body_status_that_is_not_the_current_one_is_409(world, st
 
 @pytest.mark.parametrize("before", ["pending", "held"])
 def test_drop_accepts_pending_and_held(world, start_server, before):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     set_status(world.home, cid, before)
 
@@ -402,7 +402,7 @@ def test_drop_accepts_pending_and_held(world, start_server, before):
 
 @pytest.mark.parametrize("status", ["promoted", "merged", "dropped"])
 def test_drop_refuses_candidates_already_decided(world, start_server, status):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     set_status(world.home, cid, status)
     before = data_files(world.home)
@@ -415,7 +415,7 @@ def test_drop_refuses_candidates_already_decided(world, start_server, status):
 
 @pytest.mark.parametrize("status", ["promoted", "merged"])
 def test_promoted_and_merged_candidates_cannot_be_dropped_either(world, start_server, status):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     set_status(world.home, cid, status)
 
@@ -425,7 +425,7 @@ def test_promoted_and_merged_candidates_cannot_be_dropped_either(world, start_se
 
 
 def test_human_decisions_are_logged_with_trigger_human_and_shown_in_detail(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     promoted = stage(world)
     dropped = stage(world)
 
@@ -443,7 +443,7 @@ def test_human_decisions_are_logged_with_trigger_human_and_shown_in_detail(world
 
 @pytest.mark.parametrize("route, body_of", [("promote", promote_body), ("drop", drop_body)])
 def test_a_held_audit_lock_refuses_both_writes_and_changes_nothing(world, start_server, route, body_of):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     before = data_files(world.home)
 
@@ -457,7 +457,7 @@ def test_a_held_audit_lock_refuses_both_writes_and_changes_nothing(world, start_
 
 
 def test_two_concurrent_promotes_of_one_candidate_write_one_memory(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     barrier = threading.Barrier(2)
     results, errors = [], []
@@ -499,7 +499,7 @@ BAD_PROMOTES = {
 
 @pytest.mark.parametrize("over", list(BAD_PROMOTES.values()), ids=list(BAD_PROMOTES))
 def test_invalid_promote_is_400_and_writes_nothing(world, start_server, over):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     before = data_files(world.home)
 
@@ -513,7 +513,7 @@ def test_invalid_promote_is_400_and_writes_nothing(world, start_server, over):
 
 @pytest.mark.parametrize("reason", ["", "   ", None], ids=["empty", "blank", "null"])
 def test_drop_without_a_reason_is_400_and_writes_nothing(world, start_server, reason):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     before = data_files(world.home)
 
@@ -525,7 +525,7 @@ def test_drop_without_a_reason_is_400_and_writes_nothing(world, start_server, re
 
 
 def test_a_credential_in_the_drop_reason_is_redacted_before_it_is_written(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
 
     code, res = _api(srv, drop_path(), drop_body(cid, reason=f"copied from a log: {FAKE_KEY}"))
@@ -575,7 +575,7 @@ def test_an_audit_does_not_backfill_a_promote_refused_for_lack_of_an_embedder(wo
 # -- a crash in the middle of a promote --------------------------------------------------------------
 
 def test_a_promote_that_dies_after_the_memory_is_written_is_finished_by_a_retry(world, start_server, monkeypatch):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     real_decide = StagingStore.decide
 
@@ -605,7 +605,7 @@ def test_a_promote_that_dies_after_the_memory_is_written_is_finished_by_a_retry(
 
 @pytest.mark.parametrize("human", ["promote", "drop"])
 def test_a_human_decision_beats_an_unapplied_model_decision_on_replay(world, start_server, human):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     old = world.eng.push_memory("Old Redis rule: port 6379.", category=CATEGORY, project_id=PROJECT,
                                 payload={"ended": 500.0})
@@ -632,7 +632,7 @@ def test_a_human_decision_beats_an_unapplied_model_decision_on_replay(world, sta
 # -- projects are isolated ---------------------------------------------------------------------------
 
 def test_each_project_lists_and_changes_only_its_own_candidates(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     mine = stage(world)
     theirs = stage(world, project=OTHER)
 
@@ -649,7 +649,7 @@ def test_each_project_lists_and_changes_only_its_own_candidates(world, start_ser
 
 
 def test_reads_change_no_candidate_log_or_event(world, start_server):
-    srv = start_server(FakeEmbedder("served-model"))
+    srv = start_server(FakeEmbedder())
     cid = stage(world)
     dropped = stage(world)
     review(world, drop_documented(dropped))

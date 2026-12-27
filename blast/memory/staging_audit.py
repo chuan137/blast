@@ -7,6 +7,9 @@
 
 ``planned`` is written before anything changes, so a run that dies in between is finished from the
 log by the next one, without asking the model again.
+
+A person's promote or drop (staging_review) is logged the same way with trigger "human"; it wins over
+a model decision on the same candidate that is not written yet.
 """
 from __future__ import annotations
 
@@ -44,6 +47,8 @@ LEAD = "LEAD"  # the outcome of a batch that belongs to no task
 MIN_QUOTE_CHARS = 4
 CHANGES_CHARS = 300
 NEARBY = 5
+HUMAN = "human"  # the trigger of a person's decision, and the author of the memory it writes
+ORIGIN = "dashboard"  # payload.origin of that memory
 
 
 class Refused(Exception):
@@ -281,6 +286,29 @@ def _unapplied(path: Path) -> List[Dict[str, Any]]:
     return list(planned.values())
 
 
+def _human_runs(path: Path) -> Dict[str, str]:
+    """{candidate id: the run of the latest decision a person made on it}."""
+    out: Dict[str, str] = {}
+    if path.exists():
+        for raw in path.read_text(encoding="utf-8", errors="replace").split("\n"):
+            try:
+                rec = json.loads(raw)
+                if rec["state"] == "planned" and rec["trigger"] == HUMAN:
+                    out.update((i, rec["run_id"]) for i in rec["candidate_ids"])
+            except (ValueError, KeyError, TypeError):
+                continue
+    return out
+
+
+def written_record(eng: Any, memory_id: str) -> Optional[Dict[str, Any]]:
+    """The official memory under this id, in any status; needs no embedder."""
+    if not eng.events_file.exists():
+        return None
+    with open(eng.events_file, "r", encoding="utf-8", errors="replace") as f:
+        fcntl.flock(f, fcntl.LOCK_SH)
+        return eng._load_memories(f).get(memory_id)
+
+
 def unwritten_ids(store: StagingStore) -> set:
     """The candidates whose decision is logged but not written yet: they are written from the log, not
     reviewed again."""
@@ -316,14 +344,20 @@ def _holds_secret(d: Mapping[str, Any], mine: Sequence[Mapping[str, Any]]) -> bo
 def _apply(eng: Any, store: StagingStore, record: Mapping[str, Any]) -> List[str]:
     """Carry out a planned batch; safe to repeat. Returns the candidate ids it applied to."""
     applied: List[str] = []
+    human = record.get("trigger") == HUMAN
+    decided = _human_runs(store.dir / "audit.jsonl")
     for d in record.get("decisions") or []:
         rows = [store.get(i) for i in d["ids"]]
         if any(r is None for r in rows):
             continue
-        open_ids = [r["id"] for r in rows if r["status"] not in FINAL]
+        # a person decided these in another run: that one stands
+        newer = {i for i in d["ids"] if decided.get(i, record["run_id"]) != record["run_id"]}
+        # a person may also promote what was dropped
+        open_ids = [r["id"] for r in rows if r["id"] not in newer
+                    and (r["status"] not in FINAL or (human and d["action"] == "promote" and r["status"] == "dropped"))]
         if d["action"] == "drop":
             for i in open_ids:
-                store.decide(i, "dropped", reason=d.get("reason_code"))
+                store.decide(i, "dropped", reason=d.get("reason" if human else "reason_code"))
             applied += open_ids
             continue
         if d["action"] == "hold":
@@ -333,18 +367,20 @@ def _apply(eng: Any, store: StagingStore, record: Mapping[str, Any]) -> List[str
             continue
         first, mid = rows[0], d["ids"][0]
         written = mid in eng._get_fold_cache()["memories"]
-        if not written and len(open_ids) != len(rows):
+        if mid in newer or (not written and len(open_ids) != len(rows)):
             continue  # someone decided a source by hand since the plan was made
         source = first.get("source") or {}
         ended = [r["ended"] for r in rows if r.get("ended") is not None]
         old = list(d.get("supersedes") or [])
         repo = Path(source["repo"]).name if source.get("repo") else (eng.project.repo if eng.project else None)
         eng.push_memory(
-            d["summary"], category=d["category"], author="curator", repo=repo, project_id=eng.project_id,
+            d["summary"], category=d["category"], author=HUMAN if human else "curator", repo=repo,
+            project_id=eng.project_id,
             session_id=source.get("session_id"), task_id=source.get("task"), memory_id=mid, exist_ok=True,
             tags=list(dict.fromkeys(t for r in rows for t in r.get("tags") or [])),
             supersedes=old or None, on_supersede_conflict="ignore",
-            payload={"origin": "curator", "via": "audit", "audit_run": record["run_id"],
+            payload={**({"origin": ORIGIN} if human else {"origin": "curator", "via": "audit"}),
+                     "audit_run": record["run_id"],
                      "index_line": d["index_line"], "turn_id": source.get("turn_id"), "source": source,
                      "candidates": list(d["ids"]), **({"ended": max(ended)} if ended else {})})
         records = eng._get_fold_cache()["memories"]

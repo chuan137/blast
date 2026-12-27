@@ -198,6 +198,33 @@ Code: [blast/memory/staging_audit.py](../../blast/memory/staging_audit.py) ·
   SRT run is told not to fetch. If it cannot be read, the role starts without it. Buddy and the lead
   session do not get it.
 
+### A person's review (dashboard API)
+
+Code: [blast/memory/staging_review.py](../../blast/memory/staging_review.py). `project` is a query parameter.
+POST bodies are JSON (`Content-Type: application/json`); there is no login.
+
+| Route | Input | Result |
+|---|---|---|
+| `GET /api/memories/staging` | `status` (default `all`), `task` | `{project, counts, candidates}`, newest first, no excerpts; `counts` follow `task`, not `status` |
+| `GET /api/memories/staging/item` | `id` | `{candidate, audits}`; `audits` are the `audit.jsonl` lines of every run that names the id, oldest first |
+| `POST /api/memories/staging/promote` | `{id, status, summary, category, index_line}` | `{id, status}`; from `pending`, `held` or `dropped` |
+| `POST /api/memories/staging/drop` | `{id, status, reason}` | `{id, status}`; from `pending` or `held` |
+
+Errors: 400 bad input (nothing written), 404 no such candidate in this project, 409 (below), 503 no working
+embedder (promote only; checked before anything is logged), 500 logged but not written.
+
+- `status` in the body is the status the person saw. 409 if the candidate has another one, if the action is
+  not allowed from it, if an audit holds the lock, or if an unfinished write already left a memory that the
+  request would contradict.
+- Locks: `audit.lock` first (not waited for), then the staging `lock` for each read and write, the same
+  order as `run_audit`. The candidate's status is read and compared under `audit.lock`.
+- A promote writes the memory under the candidate id with author `human` and `payload.origin="dashboard"`
+  (no `via`), so the index lists it. `index.check_line` applies with an empty `scope`.
+  `proposed_supersedes` is shown, never carried out.
+- A write is logged as `planned` with trigger `human`, carried out, then `applied`. A retry or the next audit
+  finishes one that died. A person's decision wins over a model decision on the same candidate that is not
+  written yet. The drop reason is redacted.
+
 ## Transcript inputs
 
 **[DONE]** (off by default)
