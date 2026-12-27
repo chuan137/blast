@@ -266,14 +266,16 @@ A failed turn is retried with backoff; after 3 counted attempts it is `dead` (ou
 do not count). `blast learn status` shows states, skip reasons, dead turns with their last
 error, and engines that are being held back.
 
-The pipeline can also read session transcripts: of board runs (`agent`; Claude Code and Codex) and of
+The pipeline can also read session transcripts: of `explorer` board runs (Claude Code and Codex) and of
 your own Claude Code conversations (`lead`), each project's into its own memory. Both are **off** by default.
 
 1. Check a dry run first, and have a person approve the result:
-   `blast learn run --include agent,lead --once --from-start --dry-run /tmp/memories.jsonl`
+   `blast learn run --include lead,explorer --once --from-start --dry-run /tmp/memories.jsonl`
    (reads the transcript turns already on the bus; `--include` works only with `--dry-run`).
-2. In your copy of the skill, set `inputs.agent.enabled` or `inputs.lead.enabled` in `pipeline.yaml`;
+2. In your copy of the skill, set `inputs.explorer.enabled` or `inputs.lead.enabled` in `pipeline.yaml`;
    `projects: null` means every registered project.
+
+Each input has its own prompts in `inputs/<name>/`, so copy the whole skill directory.
 
 Only turns that end after an input is switched on are read. `blast learn status` shows, per project, what
 was collected and why turns were skipped (`input_off`, `project_not_allowed`, `before_enabled`,

@@ -5,7 +5,7 @@
 
 It reads ``turn.extracted`` from the bus (published by blast.extract) and reports on the
 ``pipeline`` channel. Engines are pluggable (``claude:``, ``anthropic:``, ``openai:``);
-see engines.py. Prompts, output form and defaults are the ltm skill (blast/pipelines/ltm/, or
+see engines.py. Prompts (one pair per input, plus the root pair), output form and defaults are the ltm skill (blast/pipelines/ltm/, or
 $BLAST_HOME/pipelines/ltm/; skill.py). Design: docs/design/extract-pipeline.md.
 
     from blast.pipeline import build_pipeline
@@ -34,7 +34,7 @@ def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Un
     ``dry_run`` file instead. Engines are given as specs or objects; the ones not given, and the retry
     settings, are the ltm skill's (SkillError if it cannot be loaded). A dry run keeps its own ledger
     and cursor (``<consumer>.dry-run``), starting from the real cursor, which it never moves.
-    ``include`` (dry runs only) names inputs to read whatever their switches say."""
+    ``include`` (dry runs only) names inputs (``lead``, ``explorer``) to read whatever their switches say."""
     from ..bus import LocalBus
     home = Path(home).expanduser()
     skill = load_skill("ltm", home=home)

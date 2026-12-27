@@ -147,12 +147,12 @@ The `inputs` key of `pipeline.yaml` opens two sources read from the agents' sess
 
 ```yaml
 inputs:
-  agent: {enabled: false, projects: null}   # board runs; null: every registered project
-  lead: {enabled: false, projects: [blast]} # your own conversations
+  explorer: {enabled: false, projects: null} # explorer runs; null: every registered project
+  lead: {enabled: false, projects: [blast]}  # your own conversations
 ```
 
 - **Before turning one on**, a person checks a dry-run result: kept rate, memory quality, cost and
-  that no credential got through. `blast learn run --include agent,lead --once --from-start
+  that no credential got through. `blast learn run --include lead,explorer --once --from-start
   --dry-run out.jsonl` reads the transcript turns already on the bus, whatever the switches say
   (`--include` needs `--dry-run`, else exit 2). It does not scan and has no start time; project and
   credential checks apply.
@@ -161,10 +161,12 @@ inputs:
 - While one is on, the pipeline scans every 30 s (first thing under `--once`) and reads only transcript
   turns. A scan error is logged; registered units go on. Only the `pipeline` consumer scans; a dry run
   or another consumer does not.
-- **What `agent` reads**: Claude Code transcripts of runs that are not isolated; Codex rollouts
-  under `runs/<project>/<task>/<role>/codex_home/sessions/`; and the copies of isolated runs (below).
-  `lead` reads Claude Code only; interactive sessions under `~/.codex` are never read. Only the
-  projects of an open input are looked at.
+- **What `explorer` reads** (only runs of the `explorer` role): Claude Code transcripts of runs that are not isolated; Codex rollouts
+  under `runs/<project>/<task>/explorer/codex_home/sessions/`; and the copies of isolated runs (below).
+  `lead` reads Claude Code only, the session's main file without sidechain records; interactive sessions
+  under `~/.codex` are never read. Only the projects of an open input are looked at.
+- **Prompts**: each input has `inputs/<name>/gate.md` and `SKILL.md`; the pair at the root serves turns
+  read while every input is off.
 - **Codex rollouts** (`CodexRollout`): a turn runs from `task_started` to `task_complete`; its id
   comes from the thread id and Codex's turn id. Request, reply and tool calls come from the
   `item_completed` events, so injected context and `AGENTS.md` messages are not requests.
@@ -177,7 +179,8 @@ inputs:
   days before it was read), `no_turn`.
 - **Start**: only turns that ended after the input was opened for the project, also under `--from-start`
   and `--since`. A project added later counts from when it was added.
-- **Skip reasons**: `input_off`, `project_not_allowed` (also an unregistered project), `before_enabled`,
+- **Skip reasons**: `input_off` (also a board role with no input), `role_unknown` (a task turn without a
+  role), `project_not_allowed` (also an unregistered project), `before_enabled`,
   `credential`, `empty_turn`, `no_reply`. `learn status` shows them per project, with `not readable` (what the scanner could not
   collect) counted apart.
 - **Credential check**: the text-stream redaction rules, plus an existing `[REDACTED]`, plus the

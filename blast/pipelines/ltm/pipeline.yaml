@@ -1,6 +1,6 @@
 # The ltm pipeline: one extracted agent turn -> long-term memories (docs/design/pipeline-skills.md).
 # Copy the whole directory to $BLAST_HOME/pipelines/ltm/ to replace it. gate.md and SKILL.md are the
-# two prompts. engine and retry are read at startup; the prompts and the form before every attempt.
+# prompts for turns of no input (all inputs off); inputs/<name>/ holds each input's own two. engine and retry are read at startup; the prompts and the form before every attempt.
 name: ltm
 source: {kind: bus, channel: extract}
 ordered: false
@@ -28,9 +28,10 @@ form:
       - {name: tags, type: [text]}
       - {name: supersedes, type: [ref], one_of: related.id, on_invalid: drop}
 sink: {kind: memory}
-# Session transcripts of board runs (agent) and of your own conversations (lead). All off: nothing changes.
+# Session transcripts of explorer runs (explorer) and of your own conversations (lead). Turns of other
+# board roles have no input and are never read. All off: nothing changes.
 # projects: the project ids to collect; null means every registered project. Check a
-# `blast learn run --include agent,lead --dry-run FILE` result before turning one on.
+# `blast learn run --include lead,explorer --dry-run FILE` result before turning one on.
 inputs:
-  agent: {enabled: false, projects: null}
   lead: {enabled: false, projects: null}
+  explorer: {enabled: false, projects: null}
