@@ -427,7 +427,6 @@ def test_the_audit_log_keeps_each_changes_and_each_hold_for_a_later_human_check(
     assert holds, decisions
     assert holds[0].get("action") == "hold" and holds[0].get("reason_code") == "local_environment", holds
     assert holds[0].get("evidence"), "the hold keeps its quote"
-    assert hold.get("evidence"), "the hold keeps its quote"
 
 
 @pytest.mark.feature

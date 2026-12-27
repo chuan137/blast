@@ -43,8 +43,9 @@ def cmd_mem_staging_list(args, eng) -> None:
     for r in rows:
         source = r.get("source") or {}
         where = "/".join(x for x in (source.get("task"), source.get("item")) if x) or "-"
+        why = f" ({r['reason']})" if r["status"] == "held" and r.get("reason") else ""
         print(f"{r['id']}  {r['status']:<8}  {r.get('project') or '-'}  {where}  [{r.get('category')}] "
-              f"{r.get('summary')}")
+              f"{r.get('summary')}{why}")
     if not rows:
         print("No staged candidates.")
 
@@ -174,7 +175,7 @@ def cmd_mem_audit(args, eng) -> None:
             print(f"skipped: {line}")
         count = Counter(r["action"] for r in res["results"])
         print(f"promoted {count['promote'] + count['supersede']}, merged {count['merge']}, dropped {count['drop']}, "
-              f"pending {count['pending']}, held {count['held']}; cost ${res['cost_usd']:.4f}"
+              f"pending {count['pending']}, held {count['held'] + count['hold']}; cost ${res['cost_usd']:.4f}"
               + (f"; dry run, nothing changed, log: {res['log']}" if args.dry_run and res["log"] else ""))
     if res["errors"]:
         raise CliError("audit failed: " + "; ".join(res["errors"]), 1)

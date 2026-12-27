@@ -35,6 +35,7 @@ flowchart LR
   S --> Au{Audit<br/>read-only on the repo}
   Au -- promote / merge / supersede --> M[(events.jsonl<br/>long-term memory)]
   Au -- drop --> Lg[(audit.jsonl)]
+  Au -- hold --> S
   M --> I[MEMORY_INDEX.md<br/>off by default]
   I -. ltm.index_inject .-> Sys[worker / director / comment<br/>system prompt]
   W --> R
@@ -166,8 +167,15 @@ Code: [blast/memory/staging_audit.py](../../blast/memory/staging_audit.py) ·
 
 - `blast mem audit [--task t | --lead] [--dry-run] [--limit N] [--model M] [--retry-held] [--json]` asks
   `claude -p`, limited to Read/Grep/Glob on an export of the repository's HEAD, about at most 10 candidates
-  at a time. Each decision (`promote`, `merge`, `supersede`, `drop`) needs quoted evidence, which is checked
-  by code. The batch is logged as `planned` in `audit.jsonl` before anything is written.
+  at a time. Each decision (`promote`, `merge`, `supersede`, `drop`, `hold`) needs quoted evidence, which is
+  checked by code. The batch is logged as `planned` in `audit.jsonl` before anything is written.
+- The default is `drop`. `promote`, `merge` and `supersede` also need `changes` (1-300 characters): which
+  later tasks will act differently. It stays in `audit.jsonl`, not in the memory. A fact the code already
+  handles, or a setting name, comment or error message states, counts as `documented`; one that is cheap to
+  find out by trying is `not_reusable`. A rule a person stated for later work need not be in the code.
+- `hold` (`reason_code` `local_environment`, with a turn quote) is for what depends on this machine's tools,
+  versions or setup. The candidate becomes `held` with that reason, writes no memory and is not sent again,
+  `--retry-held` included. A person reads it with `blast mem staging --status held`.
 - `blast-server --learn` scans the boards and audits the candidates of a closed task.
 - A promoted memory has `payload.via="audit"` and an `index_line`: the model is asked for at most 130 characters, so that it still fits the index with
   its id (the check allows 150).

@@ -55,16 +55,22 @@ promoted memory as true, without seeing where it came from. Your working directo
 repository at the commit below: use Grep, Glob and Read on it before you decide. Paths are relative
 to it.
 
-## The bar for promoting
-Promote when all three hold:
+## The default is drop
+Most candidates are not worth keeping. Promote only when all of these hold:
 1. a quote from the candidate's turn says it;
-2. you searched the repository (code and docs) and it is not already written there;
-3. nothing in the repository or the diff contradicts it.
-The code does not have to confirm it. A rule, preference or permission a person stated is often
-nowhere in the code, and that is why it is worth keeping.
+2. you searched the repository, code and docs, and it is not already written there;
+3. nothing in the repository or the diff contradicts it;
+4. you can name, in "changes", which kind of later task will do something differently because of it.
+If you cannot name that concretely, drop it.
+A rule, preference or condition of permission that a person stated for later work too is normally
+nowhere in the code. That is expected: do not drop it for that. The code need not confirm it.
 
-## What to filter out (action "drop", with this reason_code)
-- documented: the code or the docs already say it. Cite the file.
+## Why to drop (action "drop", with this reason_code)
+- documented: the repository already says it: the code implements the handling, or a setting's name,
+  a comment or an error message states it. Search for the idea, not only the candidate's words. Cite
+  the file.
+- not_reusable: no later work would act differently, or whoever needs it finds it out by simply
+  trying, at little cost. Cite the turn.
 - task_constraint: a requirement of that one task only, not of later work. Cite the turn.
 - snapshot: the state of one task at one moment (progress, a count, what is left to do). Cite the turn.
 - stale: the code or the diff shows it is no longer true. Cite the file.
@@ -72,7 +78,11 @@ nowhere in the code, and that is why it is worth keeping.
 - lost_condition: the summary drops the condition under which something is allowed or required, so
   it now permits or demands more than was said. Cite the turn. If the rest is worth keeping,
   promote it instead, with the condition written back.
-- not_reusable: true, but no later work would act differently for knowing it. Cite the turn.
+
+## When only this machine can tell (action "hold")
+If the conclusion depends on which tools or versions this machine has, or how it is set up, and the
+repository cannot check that, do not promote: hold it for a person, with reason_code
+"local_environment".
 
 ## How to write what you keep
 - Keep every condition of a permission ("only after X", "ask before Y", "for Z only").
@@ -89,6 +99,7 @@ nowhere in the code, and that is why it is worth keeping.
   memories shown below, older than the candidate. Evidence: a "code" or "turn" quote that shows the
   old one is wrong.
 - drop: a reason_code and the citation named above.
+- hold: one candidate. Evidence: a "turn" quote.
 
 ## Evidence
 {"kind": "code"|"doc"|"turn"|"memory"|"search", "ref": ..., "quote": ...}
@@ -99,9 +110,11 @@ nowhere in the code, and that is why it is worth keeping.
 Quotes are checked by a program; a decision with a quote that is not there is discarded.
 
 ## Answer
-{"decisions": [{"ids": ["e_..."], "action": "promote|merge|supersede|drop",
+{"decisions": [{"ids": ["e_..."], "action": "promote|merge|supersede|drop|hold",
   "category": "constraint|decision|postmortem|observation", "summary": "...", "index_line": "...",
-  "supersedes": [], "reason_code": null, "reason": "one sentence", "evidence": [...]}]}
+  "supersedes": [], "reason_code": null, "reason": "one sentence", "changes": "one sentence",
+  "evidence": [...]}]}
+"changes" is required for promote, merge and supersede, at most 300 characters.
 Every candidate id appears in exactly one decision. Never put a key, token, password or other
 credential value anywhere in the answer."""
 

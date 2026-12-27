@@ -34,7 +34,8 @@ from .staging import FINAL, MAX_ATTEMPTS, PENDING, StagingStore
 
 log = logging.getLogger("blast.audit")
 
-ACTIONS = ("promote", "merge", "supersede", "drop")
+ACTIONS = ("promote", "merge", "supersede", "drop", "hold")
+LOCAL = "local_environment"  # why a candidate is held for a person: only this machine can settle it
 REASON_CODES = {"documented": ("code", "doc"), "task_constraint": ("turn",), "snapshot": ("turn",),
                 "stale": ("code", "doc"), "duplicate": ("memory",), "lost_condition": ("turn",),
                 "not_reusable": ("turn",)}
@@ -42,6 +43,7 @@ UNFINISHED = ("ABANDONED", "BUDGET_LIMITED")
 LEAD = "LEAD"  # the outcome of a batch that belongs to no task
 INDEX_LINE_CHARS = 150
 MIN_QUOTE_CHARS = 4
+CHANGES_CHARS = 300
 NEARBY = 5
 
 
@@ -120,6 +122,16 @@ def _check(d: Mapping[str, Any], by_id: Mapping[str, Any], offered: Mapping[str,
             return "unknown reason_code"
         return None if kinds & set(need) else f"{d['reason_code']} needs a {' or '.join(need)} citation"
 
+    if action == "hold":
+        if len(ids) != 1:
+            return "hold takes one candidate"
+        if d.get("reason_code") != LOCAL:
+            return f"hold needs reason_code {LOCAL}"
+        return None if "turn" in kinds else "hold needs a turn quote"
+
+    changes = d.get("changes")
+    if not isinstance(changes, str) or not changes.strip() or len(changes) > CHANGES_CHARS:
+        return f"changes must be 1-{CHANGES_CHARS} characters"
     summary, line = d.get("summary"), d.get("index_line")
     if not isinstance(summary, str) or not summary.strip() or len(summary) > MAX_SUMMARY_CHARS:
         return f"summary must be 1-{MAX_SUMMARY_CHARS} characters"
@@ -314,6 +326,11 @@ def _apply(eng: Any, store: StagingStore, record: Mapping[str, Any]) -> List[str
                 store.decide(i, "dropped", reason=d.get("reason_code"))
             applied += open_ids
             continue
+        if d["action"] == "hold":
+            for i in open_ids:
+                store.decide(i, "held", reason=LOCAL)
+            applied += open_ids
+            continue
         first, mid = rows[0], d["ids"][0]
         written = mid in eng._get_fold_cache()["memories"]
         if not written and len(open_ids) != len(rows):
@@ -460,7 +477,8 @@ def run_audit(eng: Any, *, task: Optional[str] = None, lead: bool = False, dry_r
 
         wanted = (PENDING, "held") if retry_held else (PENDING,)
         unwritten = set() if dry_run else unwritten_ids(store)
-        rows = [r for r in store.records() if r["status"] in wanted and r["id"] not in unwritten]
+        rows = [r for r in store.records() if r["status"] in wanted and r["id"] not in unwritten
+                and not (r["status"] == "held" and r["reason"] == LOCAL)]  # a person's to settle
         task_of = lambda r: (r.get("source") or {}).get("task")  # noqa: E731
         if task is not None:
             rows = [r for r in rows if task_of(r) == task]
@@ -523,7 +541,7 @@ def _batch(eng: Any, store: StagingStore, engine: AuditEngine, logfile: Path, ou
     by_id = {c["id"]: c for c in batch}
     accepted, refused = [], []
     for d in checked["accepted"]:
-        if d["action"] != "drop" and _holds_secret(d, [by_id[i] for i in d["ids"]]):
+        if d["action"] not in ("drop", "hold") and _holds_secret(d, [by_id[i] for i in d["ids"]]):
             refused += d["ids"]
             checked["rejected"].append({"ids": d["ids"], "reason": "the memory would hold a credential"})
         else:
