@@ -79,7 +79,7 @@ nowhere in the code, and that is why it is worth keeping.
 - Keep the strength of the original words: a suggestion does not become a rule, "usually" does not
   become "always", a permission for one case does not become a general one.
 - summary: self-contained, one fact, in English. index_line: a shorter line that still states the
-  conclusion, at most 150 characters.
+  conclusion, at most 130 characters.
 
 ## Actions
 - promote: one candidate. Evidence: a "turn" quote and a "search" (the pattern you searched for).

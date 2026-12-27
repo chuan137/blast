@@ -28,6 +28,7 @@ from ..harness import gitstate
 from ..pipeline.engines import parse_json
 from ..pipeline.stages import _visible
 from .audit_engine import AuditEngine, AuditError, build_prompt, export, resolve_commit
+from . import index
 from .memory import CATEGORIES, MAX_SUMMARY_CHARS
 from .staging import FINAL, MAX_ATTEMPTS, PENDING, StagingStore
 
@@ -483,6 +484,11 @@ def run_audit(eng: Any, *, task: Optional[str] = None, lead: bool = False, dry_r
             for batch in engine.batches(members):
                 _batch(eng, store, engine, logfile, out, batch, task=tid, repo=repo, outcome=outcome,
                        diff=diff, dry_run=dry_run, trigger=trigger)
+        if not dry_run and eng.project_id:
+            try:
+                index.rebuild(Path(eng.root), eng.project_id)
+            except Exception:  # the next reader builds it
+                log.warning("audit: %s: memory index not rebuilt", eng.project_id, exc_info=True)
     return out
 
 

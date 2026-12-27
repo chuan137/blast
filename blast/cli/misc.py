@@ -22,7 +22,7 @@ from ..setup.projects import (
 )
 
 
-from .common import CliError, _author, _resolve_task, _text
+from .common import CliError, _author, _resolve_task, _text, _via
 from .views import _ltm_scope
 
 
@@ -253,8 +253,9 @@ def cmd_mem_replace(args, eng):
         raise CliError("blast mem replace needs non-empty replacement text")
     source = memory_source(os.getcwd(), task=os.environ.get("BLAST_TASK"),
                            item=os.environ.get("BLAST_ITEM"))
+    author = _author(args, "human")
     try:
-        eid = eng.replace_memory(args.id, summary, author=_author(args, "human"), source=source)
+        eid = eng.replace_memory(args.id, summary, author=author, source=source, typed_by=_via(args, author))
     except ValueError as e:
         raise CliError(str(e))
     print(f"replaced {args.id} with {eid}")

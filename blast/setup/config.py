@@ -40,7 +40,7 @@ SOURCE_DEFAULT, SOURCE_FILE, SOURCE_FLAG = "default", "file", "flag"
 class Key:
     key: str
     label: str
-    type: str                       # "model" | "effort" | "float" | "int"
+    type: str                       # "model" | "effort" | "float" | "int" | "bool" | "language"
     default: Any
     min: Optional[float] = None
     max: Optional[float] = None
@@ -76,6 +76,7 @@ def _role_keys() -> List[Key]:
 KEYS: Dict[str, Key] = {k.key: k for k in [
     *_role_keys(),
     Key("lang", "Default agent language", "language", DEFAULT_LANGUAGE),
+    Key("ltm.index_inject", "add the project memory index to agent system prompts", "bool", False),
     Key("max_attempts", "attempts per item (3 unless the item says otherwise; a task's own setting wins)", "int", 3, 1, 20),
     Key("comment_budget_usd", "comment-turn budget (USD)", "float", 1.0, 0, 1e6, open_range=True),
     Key("new_task.max_cost_usd", "cost cap of new tasks (USD)", "float", 5.0, 0, 1e6, open_range=True, effect=EFFECT_DECLARE),
@@ -158,6 +159,10 @@ def _normalise(k: Key, v: Any, *, strict: bool, home: Optional[Path] = None) -> 
     if k.type == "language":
         from .projects import check_lang
         return check_lang(v)
+    if k.type == "bool":
+        if not isinstance(v, bool):
+            raise ValueError(f"{k.key} must be true or false")
+        return v
     if k.type == "effort":
         if v not in EFFORTS:
             raise ValueError(f"{k.key} must be one of {', '.join(EFFORTS)}")
