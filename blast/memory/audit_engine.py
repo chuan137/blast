@@ -164,7 +164,8 @@ def _git(repo: Path, *args: str) -> bytes:
         done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True)
     except (OSError, subprocess.CalledProcessError) as e:
         detail = getattr(e, "stderr", b"") or str(e).encode()
-        raise AuditError(f"cannot read {repo}: {detail.decode('utf-8', 'replace').strip()[-300:]}") from None
+        detail = _redact(detail.decode("utf-8", "replace").strip())[-300:]  # before the cut
+        raise AuditError(f"cannot read {repo}: {detail}") from None
     return done.stdout
 
 

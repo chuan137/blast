@@ -96,8 +96,12 @@ def _check(d: Mapping[str, Any], by_id: Mapping[str, Any], offered: Mapping[str,
     """Why one decision is refused, or None. Its ids are already known to be this batch's, once each."""
     ids, action = d["ids"], d.get("action")
     mine = [by_id[i] for i in ids]
+    try:  # an escape such as \ud800 parses, but can be neither logged nor stored
+        json.dumps(d, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return "text that is not valid unicode"
     if action not in ACTIONS:
-        return f"unknown action {action!r}"
+        return "unknown action"
     evidence, old = d.get("evidence"), d.get("supersedes") or []
     if not isinstance(evidence, list) or not evidence:
         return "no evidence"
@@ -109,9 +113,10 @@ def _check(d: Mapping[str, Any], by_id: Mapping[str, Any], offered: Mapping[str,
     kinds = {e["kind"] for e in evidence}
 
     if action == "drop":
-        need = REASON_CODES.get(d.get("reason_code"))
+        code = d.get("reason_code")
+        need = REASON_CODES.get(code) if isinstance(code, str) else None
         if need is None:
-            return f"unknown reason_code {d.get('reason_code')!r}"
+            return "unknown reason_code"
         return None if kinds & set(need) else f"{d['reason_code']} needs a {' or '.join(need)} citation"
 
     summary, line = d.get("summary"), d.get("index_line")
@@ -120,7 +125,7 @@ def _check(d: Mapping[str, Any], by_id: Mapping[str, Any], offered: Mapping[str,
     if not isinstance(line, str) or not line.strip() or "\n" in line or len(line) > INDEX_LINE_CHARS:
         return f"index_line must be one line of at most {INDEX_LINE_CHARS} characters"
     if d.get("category") not in CATEGORIES:
-        return f"unknown category {d.get('category')!r}"
+        return "unknown category"
     if outcome in UNFINISHED and "decision" in {d["category"], *(c.get("category") for c in mine)}:
         return f"no decision is promoted from a task that ended {outcome}"
     if not isinstance(old, list) or not all(isinstance(o, str) for o in old) or len(set(old)) != len(old):
@@ -157,8 +162,8 @@ def check_batch(raw: str, candidates: Sequence[Mapping[str, Any]], offered: Mapp
     out: Dict[str, Any] = {"accepted": [], "rejected": [], "pending": list(by_id), "error": None}
     try:
         answer = parse_json(raw)
-    except ValueError as e:
-        out["error"] = str(e)
+    except ValueError:  # its message quotes the answer, cut: a cut secret would match no redaction rule
+        out["error"] = f"the answer is not JSON ({len(raw or '')} characters)"
         return out
     decisions = answer.get("decisions") if isinstance(answer, dict) else None
     if not isinstance(decisions, list):
@@ -193,8 +198,8 @@ def check_batch(raw: str, candidates: Sequence[Mapping[str, Any]], offered: Mapp
 
 def _clean(value: Any) -> Any:
     """Every string redacted, at any depth."""
-    if isinstance(value, str):
-        return _redact(value)
+    if isinstance(value, str):  # a lone surrogate would fail the write
+        return _redact(value).encode("utf-8", "replace").decode("utf-8")
     if isinstance(value, dict):
         return {_clean(k): _clean(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
