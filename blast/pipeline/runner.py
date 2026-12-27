@@ -100,6 +100,23 @@ def _no_input(turn: Dict[str, Any]) -> str:
     return "input_off" if turn.get("role") else "role_unknown"
 
 
+def input_switches(skill: Skill, home: Union[str, Path],
+                   include: Tuple[str, ...] = ()) -> Dict[str, Set[str]]:
+    """input -> the registered projects open to it, for the inputs that are on (or included)."""
+    configured = skill.config.get("inputs") or {}
+    registered = {p.id for p in list_projects(default_home(str(home)))}
+    out: Dict[str, Set[str]] = {}
+    for kind in INPUTS:
+        switch = configured.get(kind) or {}
+        if not (kind in include or (not include and switch.get("enabled"))):
+            continue
+        if kind not in skill.inputs:  # included but not listed: never read with the root prompts
+            raise SkillError(f"pipeline skill {skill.path}: no prompts in inputs/{kind}/")
+        listed = switch.get("projects")
+        out[kind] = set(registered) if listed is None else registered & set(listed)
+    return out
+
+
 class StageError(Exception):
     """A stage of a unit failed. ``kind``: "engine" (no answer), "output" (a bad one) or "sink"."""
 
@@ -407,22 +424,9 @@ class Pipeline:
         return data.get("collector") == COLLECTOR if self._open_inputs() else self.wants(data)
 
     def _read_switches(self) -> Dict[str, Set[str]]:
-        """input -> the registered projects open to it, for the inputs that are on (or included)."""
         if self.home is None:
             return {}
-        skill = self._skill()
-        configured = skill.config.get("inputs") or {}
-        registered = {p.id for p in list_projects(default_home(str(self.home)))}
-        out: Dict[str, Set[str]] = {}
-        for kind in INPUTS:
-            switch = configured.get(kind) or {}
-            if not (kind in self.include or (not self.include and switch.get("enabled"))):
-                continue
-            if kind not in skill.inputs:  # included but not listed: never read with the root prompts
-                raise SkillError(f"pipeline skill {skill.path}: no prompts in inputs/{kind}/")
-            listed = switch.get("projects")
-            out[kind] = set(registered) if listed is None else registered & set(listed)
-        return out
+        return input_switches(self._skill(), self.home, self.include)
 
     def _open_inputs(self) -> Dict[str, Set[str]]:
         if self._switches is None:

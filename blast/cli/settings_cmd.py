@@ -5,7 +5,7 @@ import os
 import textwrap
 from typing import Any, Dict, List
 
-from ..agents.sandbox_matrix import project_sandbox_matrix
+from ..agents.sandbox_matrix import project_inputs, project_sandbox_matrix
 from ..core import (
     BlastEngine,
 )
@@ -49,7 +49,7 @@ def _settings_lines(tid: str, v: Dict[str, Any]) -> List[str]:
 _SANDBOX_WORDS = {"on": "开", "off": "关", "unsupported": "不支持"}
 
 
-def _sandbox_lines(view: Dict[str, Any]) -> List[str]:
+def _sandbox_lines(view: Dict[str, Any], inputs: Dict[str, bool]) -> List[str]:
     """One block per role; the models with the same runtime and verdict share a line."""
     lines = [f"sandbox matrix of fleet {view['fleet']} (role x model):"]
     for row in view["roles"]:
@@ -64,6 +64,8 @@ def _sandbox_lines(view: Dict[str, Any]) -> List[str]:
                                        break_long_words=False, break_on_hyphens=False))
             if reason:
                 lines.extend(textwrap.wrap(f"原因: {reason}", 96, initial_indent="    ", subsequent_indent="      "))
+    lines += ["", "本项目的 LTM 输入："]
+    lines += [f"  {kind}: {'开' if on else '关'}" for kind, on in inputs.items()]
     return lines + ["", "* 该角色未启用此模型。不支持指 SRT 无法运行该组合，与是否声明 isolation 无关。",
                     "隔离启动还需要 macOS 和 SRT，别名模型（如 opus、codex）须写成完整模型 ID。"]
 
@@ -106,8 +108,9 @@ def cmd_set(args, eng):
     if args.show_sandbox:
         if project_write or args.show_env:
             raise CliError("--show-sandbox only reads: pass it without settings to change or --show-env")
-        view = project_sandbox_matrix(eng.root, load_project(eng.root, pid))
-        _emit(args, view, _sandbox_lines(view))
+        project = load_project(eng.root, pid)
+        view = project_sandbox_matrix(eng.root, project)
+        _emit(args, view, _sandbox_lines(view, project_inputs(eng.root, project)))
         return
     if project_write:
         _refuse_write_in_item_run()

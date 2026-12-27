@@ -112,7 +112,7 @@ The configuration layer checks the two against each other in two places:
 
 A default model that nobody selected explicitly can still be unsupported. The launch check covers it: the run is refused before spawn and never falls back to an unsandboxed run.
 
-The role x model result is visible, read-only, through `blast set --project --show-sandbox` (`--json` for data) and the **Sandbox** section of the Settings page. Both read the same source as `GET /api/projects/sandbox?project=ID`. "Unsupported" means SRT cannot run the combination, whether or not the role declares isolation. It is a capability view: launch requirements such as macOS or a full Claude model ID are not judged there. Change isolation in the CLI settings or YAML.
+The role x model result is visible, read-only, through `blast set --project --show-sandbox` (`--json` for data) and the **Sandbox** section of the Settings page. Both read the same source as `GET /api/projects/sandbox?project=ID`. "Unsupported" means SRT cannot run the combination, whether or not the role declares isolation. It is a capability view: launch requirements such as macOS or a full Claude model ID are not judged there. Change isolation in the CLI settings or YAML. Each cell also says whether the run produces memory input. While every LTM input is off, that is proxy or native capture of a run that is not isolated. Once any input is on, the LTM reads session transcripts only, so a cell produces only if the role's input is on for this project, capture is not off and the runtime is claude or codex, isolated or not. The CLI text also prints the project's lead and explorer switches.
 
 Removed keys fail at load with a `FleetError` that names the equivalent:
 
