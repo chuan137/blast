@@ -185,6 +185,10 @@ def test_the_settings_page_shows_sources_saves_on_change_and_resets(run):
     assert "SETTINGS OK" in run("settings_page.mjs")
 
 
+def test_the_memory_candidates_panel_lists_filters_and_reviews_each_candidate(run):
+    assert "STAGING OK" in run("staging_panel.mjs")
+
+
 def test_shared_field_helpers_preserve_values_and_classify_semantic_choices(run):
     assert "FIELDS OK" in run("fields.mjs")
 
