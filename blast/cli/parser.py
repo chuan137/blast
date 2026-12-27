@@ -17,7 +17,7 @@ from .misc import cmd_context, cmd_diff, cmd_guide, cmd_mem_query, cmd_mem_repla
 from .project import cmd_project_add_repo, cmd_project_add_root, cmd_project_init, cmd_project_ls, cmd_project_show
 from .report import cmd_ask, cmd_check, cmd_todo, cmd_declare, cmd_report, cmd_resolve, cmd_yield
 from .settings_cmd import _RUN_WORDS, cmd_set
-from .staging_cmd import (cmd_mem_staging_drop, cmd_mem_staging_import, cmd_mem_staging_list, cmd_mem_staging_prune,
+from .staging_cmd import (cmd_mem_audit, cmd_mem_staging_drop, cmd_mem_staging_import, cmd_mem_staging_list, cmd_mem_staging_prune,
                           cmd_mem_staging_show)
 
 
@@ -516,6 +516,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("file")
     sp.add_argument("--turns", required=True, help="the turns the memories came from (JSONL)")
     sp.set_defaults(fn=cmd_mem_staging_import)
+
+    sp = mem.add_parser("audit", parents=[common],
+                        help="review staged candidates against the code and promote them (spends on a model)")
+    which = sp.add_mutually_exclusive_group()
+    which.add_argument("--task", help="only this task's candidates (an open task needs --dry-run)")
+    which.add_argument("--lead", action="store_true", help="only candidates that belong to no task")
+    sp.add_argument("--dry-run", action="store_true", help="ask the model, change nothing")
+    sp.add_argument("--retry-held", action="store_true", help="also review held candidates")
+    sp.add_argument("--limit", type=int, help="at most this many candidates")
+    sp.add_argument("--model", default="sonnet", help="default sonnet; each batch of 10 costs at most $0.5")
+    sp.set_defaults(fn=cmd_mem_audit)
 
     buddy = sub.add_parser("buddy", help="Buddy's background pipeline").add_subparsers(dest="cmd", required=True)
     sp = buddy.add_parser("status", parents=[common], help="per task: watermarks, open findings, deferred signals")

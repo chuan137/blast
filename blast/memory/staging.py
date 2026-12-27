@@ -1,7 +1,8 @@
 """Staging: where a turn's candidate memories wait for the audit, one directory per project.
 
     $BLAST_HOME/projects/<id>/staging/    ($BLAST_HOME/staging/_unscoped/ without a project)
-        candidates.jsonl   CANDIDATE lines, then DECISION lines; folded on read, the last decision wins
+        candidates.jsonl   CANDIDATE lines, then DECISION and ATTEMPT lines; folded on read, the last
+                           decision wins
         lock               flock held for every read and write
 
 Lines are only appended; ``prune`` alone rewrites the file, to drop old decided candidates. A line
@@ -27,6 +28,7 @@ FINAL = ("promoted", "merged", "dropped")  # decided for good: prune may remove 
 STATUSES = (PENDING, *FINAL, "held")
 EXPIRED_REASON = "expired"
 DAY = 86400
+MAX_ATTEMPTS = 3  # reviews that decided nothing, before a candidate is held
 
 
 class StagingStore:
@@ -74,7 +76,7 @@ class StagingStore:
                 continue
             try:
                 rec = json.loads(raw.decode("utf-8"))
-                if rec["type"] not in ("CANDIDATE", "DECISION") or not isinstance(rec["id"], str):
+                if rec["type"] not in ("CANDIDATE", "DECISION", "ATTEMPT") or not isinstance(rec["id"], str):
                     rec = None
             except (ValueError, KeyError, TypeError):
                 rec = None
@@ -103,7 +105,10 @@ class StagingStore:
             if rec["type"] == "CANDIDATE":
                 if rec["id"] not in out:
                     fields = {k: v for k, v in rec.items() if k not in ("type", "v")}
-                    out[rec["id"]] = {**fields, "status": PENDING, "decided": None, "reason": None}
+                    out[rec["id"]] = {**fields, "status": PENDING, "decided": None, "reason": None,
+                                      "attempts": 0}
+            elif rec["id"] in out and rec["type"] == "ATTEMPT":
+                out[rec["id"]]["attempts"] += 1
             elif rec["id"] in out:
                 out[rec["id"]].update(status=rec.get("status"), decided=rec.get("at"), reason=rec.get("reason"))
         return out
@@ -151,6 +156,18 @@ class StagingStore:
                 raise KeyError(id)
             self._append([{"type": "DECISION", "id": id, "status": status, "reason": reason,
                            "at": time.time() if at is None else at}])
+
+    def record_attempt(self, id: str) -> None:
+        """A review that decided nothing about ``id``; the third one holds a pending candidate."""
+        with self._lock():
+            rec = self._fold(self._lines()).get(id)
+            if rec is None:
+                raise KeyError(id)
+            lines = [{"type": "ATTEMPT", "id": id, "at": time.time()}]
+            if rec["status"] == PENDING and rec["attempts"] + 1 >= MAX_ATTEMPTS:
+                lines.append({"type": "DECISION", "id": id, "status": "held", "reason": "review failed",
+                              "at": time.time()})
+            self._append(lines)
 
     # -- cleanup -------------------------------------------------------------------------------
 

@@ -1,15 +1,17 @@
-"""blast CLI: ``blast mem staging``, the candidate memories waiting for the audit."""
+"""blast CLI: ``blast mem staging``, the candidate memories waiting for the audit, and ``mem audit``."""
 from __future__ import annotations
 
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from ..extract.textstream import _redact, env_secrets
 from ..memory import Memory
 from ..memory.staging import STATUSES, StagingStore
+from ..memory.staging_audit import Busy, Refused, run_audit
 from ..pipeline.stages import staging_candidate
 from .common import CliError
 
@@ -146,3 +148,26 @@ def cmd_mem_staging_import(args, eng) -> None:
     for i in refused:
         print(f"refused {i}: its summary or tags hold a credential", file=sys.stderr)
     print(f"imported {added}, already staged {total - added}, refused {len(refused)}")
+
+
+def cmd_mem_audit(args, eng) -> None:
+    try:
+        res = run_audit(eng, task=args.task, lead=args.lead, dry_run=args.dry_run, retry_held=args.retry_held,
+                        limit=args.limit, model=args.model)
+    except Refused as e:
+        raise CliError(str(e), 2) from e
+    except Busy as e:
+        raise CliError(str(e), 3) from e
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False))
+    else:
+        for r in res["results"]:
+            print(f"{r['id']}  {r['action']:<9}  {r['reason_code'] or '-'}")
+        for line in res["skipped"]:
+            print(f"skipped: {line}")
+        count = Counter(r["action"] for r in res["results"])
+        print(f"promoted {count['promote'] + count['supersede']}, merged {count['merge']}, dropped {count['drop']}, "
+              f"pending {count['pending']}, held {count['held']}; cost ${res['cost_usd']:.4f}"
+              + (f"; dry run, nothing changed, log: {res['log']}" if args.dry_run and res["log"] else ""))
+    if res["errors"]:
+        raise CliError("audit failed: " + "; ".join(res["errors"]), 1)
