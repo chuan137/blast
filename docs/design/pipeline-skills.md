@@ -293,7 +293,7 @@ Codex 回合开始时没有运行在进行时，归给刚结束的运行（结�
 - **认哪些记录**：带 `origin.kind=task-notification` 的记录；或两种标记（`origin`、`promptSource`）都没有、整段文字就是 `<task-notification>` 的旧记录。
 - **怎么进回合**：另开一个回合，`user` 为空，正文带 `[BACKGROUND TASK NOTICE: …]` 标记放进 `transcript`。凭据检查针对原文，正文打码后裁到 6000 字符。
 - **例外**：CLI 没标成提示（无 `promptSource`）且 agent 还在干活时到达的通知，并入当前回合，免得把后续回复和用户的要求拆开。
-- **没有回复**：只有通知的回合 `transcript` 为空，记为 `empty turn`，不送模型。
+- **没有回复**：只有通知的回合，扫描器不发布，也不计数，因此不送模型，账本里也查不到。
 - **启动回执**：`toolUseResult.status=async_launched` 的结果不当作子 agent 的报告。
 - **范围**：只限扫描器收集的回合；runner 原生采集、hook 和代理等旧来源不变。
 
