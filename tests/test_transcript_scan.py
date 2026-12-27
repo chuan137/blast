@@ -101,10 +101,10 @@ def transcripts(tmp_path):
     return root
 
 
-def scan(home, transcripts, now, *, agent=(), lead=(), floors=None, bus=None):
-    inputs = {"agent": list(agent), "lead": list(lead)}
+def scan(home, transcripts, now, *, explorer=(), lead=(), floors=None, bus=None):
+    inputs = {"explorer": list(explorer), "lead": list(lead)}
     if floors is None:
-        floors = {**{("agent", p): T - 3600 for p in agent}, **{("lead", p): T - 3600 for p in lead}}
+        floors = {**{("explorer", p): T - 3600 for p in explorer}, **{("lead", p): T - 3600 for p in lead}}
     return scan_once(home, bus or LocalBus(home), inputs, floors, transcripts=transcripts, clock=lambda: now)
 
 
@@ -121,12 +121,12 @@ def skips(counts, project=None):
     return total
 
 
-def board_run(home, project, sid, *, task="t1", item=None, finish=True, **launch):
-    """A real board run of ``project`` whose session is ``sid``; ``launch`` adds fields to its start record."""
+def board_run(home, project, sid, *, task="t1", item=None, finish=True, role="explorer", **launch):
+    """A real board run of ``role`` in ``project`` whose session is ``sid``; ``launch`` adds fields to its start record."""
     eng = bound_engine(home, FakeEmbedder(), project=project)
     eng.declare_task(task, title="Runs")
-    started = eng.start_run(task, "explorer", lambda t, ts: {"pid": os.getpid(), "session_id": sid, **launch},
-                            timeout=600, author="claude-explorer", item=item)
+    started = eng.start_run(task, role, lambda t, ts: {"pid": os.getpid(), "session_id": sid, **launch},
+                            timeout=600, author=f"claude-{role}", item=item)
     if finish:
         eng.finish_run(task, started["id"], "ok", session_id=sid)
     return eng, task, started
@@ -148,34 +148,47 @@ def test_a_tag_only_continuation_prompt_opens_a_turn_only_when_promptsource_is_s
 
 # -- agent sessions: a board run, the run's end, and a quiet file ------------------------------------
 
-def test_an_agent_turn_is_published_with_its_project_task_and_item(home, transcripts):
+def test_an_explorer_turn_is_published_with_its_project_role_task_and_item(home, transcripts):
     w1 = str(home.parent / "w1")
-    board_run(home, "p1", "s-agent", task="t1", item="a")
-    write(transcripts, "s-agent", [prompt("s-agent", w1, T, "u-1", "fix it"),
-                                   answer("s-agent", w1, T + 5, "a-1", "done", stop="end_turn")], mtime=T + 5)
+    board_run(home, "p1", "s-explorer", task="t1", item="a")
+    write(transcripts, "s-explorer", [prompt("s-explorer", w1, T, "u-1", "fix it"),
+                                      answer("s-explorer", w1, T + 5, "a-1", "done", stop="end_turn")], mtime=T + 5)
 
-    scan(home, transcripts, now=T + 3600, agent=["p1"])
+    scan(home, transcripts, now=T + 3600, explorer=["p1"])
 
     (t,) = published(home)
-    assert (t["project"], t["task"], t["item"]) == ("p1", "t1", "a")
-    assert (t["extractor"], t["collector"], t["session_id"]) == ("native", "transcript", "s-agent")
+    assert (t["project"], t["role"], t["task"], t["item"]) == ("p1", "explorer", "t1", "a")
+    assert (t["extractor"], t["collector"], t["session_id"]) == ("native", "transcript", "s-explorer")
 
 
-def test_an_agent_turn_waits_for_its_run_to_end_and_for_a_quiet_file(home, transcripts):
+def test_only_the_explorer_role_is_published_when_only_explorer_is_on(home, transcripts):
     w1 = str(home.parent / "w1")
-    eng, task, started = board_run(home, "p1", "s-agent", finish=False)
-    mtime = T + 100
-    write(transcripts, "s-agent", [prompt("s-agent", w1, mtime - 10, "u-1", "fix it"),
-                                   answer("s-agent", w1, mtime, "a-1", "done", stop="end_turn")], mtime=mtime)
+    board_run(home, "p1", "s-explorer", task="t1", item="a")
+    board_run(home, "p1", "s-impl", task="t2", item="b", role="implementer")
+    for sid in ("s-explorer", "s-impl"):
+        write(transcripts, sid, [prompt(sid, w1, T, f"{sid}-u", f"ask from {sid}"),
+                                 answer(sid, w1, T + 5, f"{sid}-a", "done", stop="end_turn")], mtime=T + 5)
 
-    scan(home, transcripts, now=mtime + 3600, agent=["p1"])
+    scan(home, transcripts, now=T + 3600, explorer=["p1"])
+
+    assert [(t["session_id"], t["role"]) for t in published(home)] == [("s-explorer", "explorer")]
+
+
+def test_an_explorer_turn_waits_for_its_run_to_end_and_for_a_quiet_file(home, transcripts):
+    w1 = str(home.parent / "w1")
+    eng, task, started = board_run(home, "p1", "s-explorer", finish=False)
+    mtime = T + 100
+    write(transcripts, "s-explorer", [prompt("s-explorer", w1, mtime - 10, "u-1", "fix it"),
+                                      answer("s-explorer", w1, mtime, "a-1", "done", stop="end_turn")], mtime=mtime)
+
+    scan(home, transcripts, now=mtime + 3600, explorer=["p1"])
     assert published(home) == [], "the run has not ended"
 
-    eng.finish_run(task, started["id"], "ok", session_id="s-agent")
-    scan(home, transcripts, now=mtime + 5, agent=["p1"])
+    eng.finish_run(task, started["id"], "ok", session_id="s-explorer")
+    scan(home, transcripts, now=mtime + 5, explorer=["p1"])
     assert published(home) == [], "the file was written 5 s ago"
 
-    scan(home, transcripts, now=mtime + 31, agent=["p1"])
+    scan(home, transcripts, now=mtime + 31, explorer=["p1"])
     assert len(published(home)) == 1
 
 
@@ -187,7 +200,7 @@ def test_a_session_with_no_board_run_is_not_published_and_is_counted(home, trans
                answer("s-nobody", w1, T + 5, "a-1", "ok", stop="end_turn")]
     write(transcripts, "s-nobody", records, mtime=T + 5)
 
-    counts = scan(home, transcripts, now=T + 3600, agent=["p1"])
+    counts = scan(home, transcripts, now=T + 3600, explorer=["p1"])
 
     assert published(home) == []
     assert sum(skips(counts, "p1").values()) == 1
@@ -321,7 +334,7 @@ def test_codex_and_isolated_runs_are_counted_per_project_and_publish_nothing(hom
                                  answer("s-srt", w1, T + 5, "a-1", "ok", stop="end_turn")], mtime=T + 5)
 
     # the runs above end at the real time, so the input was opened before it
-    counts = scan(home, transcripts, now=T + 3600, agent=["p1"], floors={("agent", "p1"): 0})
+    counts = scan(home, transcripts, now=T + 3600, explorer=["p1"], floors={("explorer", "p1"): 0})
 
     assert published(home) == []
     assert sum(skips(counts, "p1").values()) == 2 and len(skips(counts, "p1")) == 2
@@ -345,7 +358,7 @@ def test_a_run_with_capture_off_is_not_published(home, transcripts, tmp_path, mo
                            env=lambda ctx: {**os.environ, "BLAST_CAPTURE": "off"}, timeout=60)
     runner.run(home, eng.project.id, runner.RunAssignment(task="t1", cwd=w1, work={"kind": "task"}), spec)
 
-    scan(home, transcripts, now=time.time() + 3600, agent=["p1"], floors={("agent", "p1"): 0})
+    scan(home, transcripts, now=time.time() + 3600, explorer=["p1"], floors={("explorer", "p1"): 0})
 
     assert published(home) == []
 
@@ -363,7 +376,7 @@ def transcript_pipeline(home, kind="lead", projects=("p1",)):
         shutil.copytree(BUILTIN_DIR / "ltm", d)
     cfg = yaml.safe_load((d / "pipeline.yaml").read_text(encoding="utf-8"))
     cfg["inputs"] = {name: {"enabled": name == kind, "projects": list(projects) if name == kind else []}
-                     for name in ("agent", "lead")}
+                     for name in ("explorer", "lead")}
     (d / "pipeline.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
     gate = FunctionEngine(lambda system, prompt: '{"keep": true, "reason": "user rule"}', name="gate")
     writer = FunctionEngine(lambda system, prompt: '{"memories": []}', name="writer")
@@ -417,3 +430,70 @@ def test_a_claude_turn_with_a_request_and_no_reply_asks_no_model(home, transcrip
 
     assert not [c for c in gate.calls if "check the build" in c["prompt"]], "no model is asked about it"
     assert pipe.summary()["skipped"] == {"no_reply": 1}
+
+
+# -- lead reads only a person's main session; a role named lead is not lead input ------------------
+
+def test_a_subagent_file_of_a_lead_session_publishes_no_turn_and_the_main_turn_does(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    records, _ = lead_conversation("s-main", w1, T)
+    write(transcripts, "s-main", records, mtime=T + 10)
+    sub = transcripts / "-synthetic" / "s-main" / "subagents"
+    sub.mkdir(parents=True)
+    rows = [prompt("s-main", w1, T + 20, "sub-u1", "subagent ask text", entrypoint="cli"),
+            answer("s-main", w1, T + 25, "sub-a1", "subagent reply", stop="end_turn")]
+    (sub / "agent-1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    os.utime(sub / "agent-1.jsonl", (T + 25, T + 25))
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert [t["user"] for t in published(home)] == ["fix the port"], "only the main session's own turn"
+
+
+def test_a_sidechain_record_in_a_lead_main_file_publishes_no_turn(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    records, _ = lead_conversation("s-main", w1, T)
+    side_u = prompt("s-main", w1, T + 50, "side-u1", "sidechain ask text", entrypoint="cli")
+    side_a = answer("s-main", w1, T + 55, "side-a1", "sidechain reply", stop="end_turn")
+    side_u["isSidechain"] = True
+    side_a["isSidechain"] = True
+    write(transcripts, "s-main", records + [side_u, side_a], mtime=T + 60)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert [t["user"] for t in published(home)] == ["fix the port"]
+    assert "sidechain ask text" not in json.dumps(published(home))
+
+
+def test_a_board_run_of_a_role_named_lead_is_not_lead_input(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    board_run(home, "p1", "s-role-lead", task="t1", role="lead")
+    write(transcripts, "s-role-lead", [prompt("s-role-lead", w1, T, "rl-u1", "lead role ask", entrypoint="cli"),
+                                       answer("s-role-lead", w1, T + 5, "rl-a1", "ok", stop="end_turn")], mtime=T + 5)
+    records, _ = lead_conversation("s-cli", w1, T)
+    write(transcripts, "s-cli", records, mtime=T + 10)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert [t["session_id"] for t in published(home)] == ["s-cli"], "the run of a role named lead is not lead input"
+
+
+# -- explorer switched off, then on: the floor decides what is collected --------------------------
+
+def test_a_turn_scanned_while_explorer_was_off_is_collected_only_after_it_opens(home, transcripts):
+    w1 = str(home.parent / "w1")
+    board_run(home, "p1", "s-explorer", task="t1", item="a")
+    before = [prompt("s-explorer", w1, T, "u-1", "asked before opening"),
+              answer("s-explorer", w1, T + 10, "a-1", "ok", stop="end_turn")]
+    write(transcripts, "s-explorer", before, mtime=T + 10)
+
+    # explorer is off: a lead scan reads the same board's sessions
+    scan(home, transcripts, now=T + 600, lead=["p1"])
+    assert published(home) == []
+
+    after = [*before, prompt("s-explorer", w1, T + 200, "u-2", "asked after opening"),
+             answer("s-explorer", w1, T + 210, "a-2", "ok", stop="end_turn")]
+    write(transcripts, "s-explorer", after, mtime=T + 210)
+    scan(home, transcripts, now=T + 3600, explorer=["p1"], floors={("explorer", "p1"): T + 100})
+
+    assert [t["user"] for t in published(home)] == ["asked after opening"]

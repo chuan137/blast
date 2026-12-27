@@ -149,12 +149,12 @@ def codex_run(home: Path, project: str, task: str, role: str, board_sid: str, *,
     return eng, task, started
 
 
-def scan_codex(home: Path, transcripts: Path, *, agent=("p1",), now=None, floors=None, lead=()):
+def scan_codex(home: Path, transcripts: Path, *, explorer=("p1",), now=None, floors=None, lead=()):
     """One scan at ``now`` (default: well after every turn here). Floors default to the beginning of time."""
     now = time.time() + 3600 if now is None else now
     if floors is None:
-        floors = {("agent", p): 0.0 for p in agent}
-    inputs = {"agent": list(agent), "lead": list(lead)}
+        floors = {("explorer", p): 0.0 for p in explorer}
+    inputs = {"explorer": list(explorer), "lead": list(lead)}
     return scan_once(home, LocalBus(home), inputs, floors, transcripts=transcripts, clock=lambda: now)
 
 
@@ -182,7 +182,7 @@ def test_a_non_isolated_codex_turn_is_published_to_its_run_with_its_counts(home,
     scan_codex(home, transcripts)
 
     t = one(home)
-    assert (t["project"], t["task"], t["item"], t["collector"]) == ("p1", "t1", "a", "transcript")
+    assert (t["project"], t["role"], t["task"], t["item"], t["collector"]) == ("p1", "explorer", "t1", "a", "transcript")
     assert t["user"] == "fix the parser"
     assert t["transcript"].startswith("[CALL FAILED] shell: synthetic-command"), "the failure context is kept"
     assert t["transcript"].endswith("\n\nParser fixed.") and t["transcript"].count("Parser fixed.") == 1
@@ -251,7 +251,7 @@ def test_an_isolated_codex_run_copy_is_published_to_that_run(home, transcripts):
     scan_codex(home, transcripts)
 
     t = one(home)
-    assert (t["project"], t["task"], t["item"]) == ("p1", "t1", "a")
+    assert (t["project"], t["role"], t["task"], t["item"]) == ("p1", "explorer", "t1", "a")
     assert t["user"] == "isolated ask" and t["transcript"] == "Isolated reply."
 
 
@@ -271,7 +271,7 @@ def test_an_isolated_claude_run_copy_is_published_to_that_run(home, transcripts)
     scan_codex(home, transcripts)
 
     t = one(home)
-    assert (t["project"], t["task"], t["item"]) == ("p1", "t1", "a")
+    assert (t["project"], t["role"], t["task"], t["item"]) == ("p1", "explorer", "t1", "a")
     assert t["user"] == "claude isolated ask"
 
 
@@ -329,7 +329,7 @@ def test_a_turn_that_ended_before_the_floor_is_not_published(home, transcripts):
                .turn("tu-new", "new ask", "New reply.", start=now + 1))
     write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-7"), rollout.lines(), mtime=now + 2)
 
-    scan_codex(home, transcripts, floors={("agent", "p1"): now})
+    scan_codex(home, transcripts, floors={("explorer", "p1"): now})
 
     assert texts(home) == ["new ask"]
 
@@ -345,7 +345,7 @@ def test_a_run_of_a_project_not_allowed_is_not_published(home, transcripts):
     write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-8a"), allowed.lines(), mtime=base)
     write_rollout(rollout_path(codex_home(home, "p2", "t1", "explorer"), "th-8b"), denied.lines(), mtime=base)
 
-    scan_codex(home, transcripts, agent=("p1",))
+    scan_codex(home, transcripts, explorer=("p1",))
 
     assert [t["project"] for t in published(home)] == ["p1"]
 
@@ -357,7 +357,7 @@ def test_with_both_switches_off_no_rollout_is_read(home, transcripts, monkeypatc
     rollout = Rollout("th-9", cwd, base).turn("tu-1", "switched off", "Reply.", start=base + 1)
     path = write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-9"), rollout.lines(), mtime=base)
 
-    # Control: with the agent switch on, the same rollout is read and published.
+    # Control: with the explorer switch on, the same rollout is read and published.
     scan_codex(home, transcripts)
     assert texts(home) == ["switched off"]
 
@@ -371,7 +371,7 @@ def test_with_both_switches_off_no_rollout_is_read(home, transcripts, monkeypatc
 
     monkeypatch.setattr("builtins.open", spy)
     try:
-        scan_codex(home, transcripts, agent=(), lead=())
+        scan_codex(home, transcripts, explorer=(), lead=())
     finally:
         monkeypatch.setattr("builtins.open", real_open)
     assert not any(str(path) in r for r in read), f"a rollout was read with both switches off: {read}"
@@ -410,7 +410,7 @@ def test_a_turn_before_the_only_run_is_not_published_and_is_counted(home, transc
                .turn("tu-after", "after the run", "New reply.", start=now + 1))
     write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-11"), rollout.lines(), mtime=now + 2)
 
-    counts = scan_codex(home, transcripts, floors={("agent", "p1"): 0.0})
+    counts = scan_codex(home, transcripts, floors={("explorer", "p1"): 0.0})
 
     assert texts(home) == ["after the run"], "a turn with no run was published"
     assert sum(skips(counts, "p1").values()) == 1, f"the unowned turn is not counted: {dict(skips(counts, 'p1'))}"
@@ -463,8 +463,61 @@ def test_a_codex_turn_with_a_request_and_no_reply_asks_no_model(home, transcript
     scan_codex(home, transcripts)
     assert texts(home) == ["check the build"], "the turn reaches the pipeline"
 
-    pipe, gate = transcript_pipeline(home, kind="agent")
+    pipe, gate = transcript_pipeline(home, kind="explorer")
     pipe.run(since=0, timeout=0.3)
 
     assert not [c for c in gate.calls if "check the build" in c["prompt"]], "no model is asked about it"
     assert pipe.summary()["skipped"] == {"no_reply": 1}
+
+
+# -- only the explorer role is collected: an implementer's rollout in the same project is not -------
+
+def test_a_non_isolated_codex_run_of_another_role_is_not_published_when_only_explorer_is_on(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-role-e", item="a")
+    codex_run(home, "p1", "t2", "implementer", "board-sid-role-i", item="b")
+    base = time.time()
+    for role, task, thread, text in (("explorer", "t1", "th-role-e", "explorer ask"),
+                                     ("implementer", "t2", "th-role-i", "implementer ask")):
+        rollout = Rollout(thread, cwd, base).turn(f"tu-{thread}", text, "Reply.", start=base + 1)
+        write_rollout(rollout_path(codex_home(home, "p1", task, role), thread), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    assert [(t["user"], t["role"]) for t in published(home)] == [("explorer ask", "explorer")]
+
+
+@pytest.mark.parametrize("model", [CODEX_MODEL, CLAUDE_MODEL], ids=["codex", "claude"])
+def test_an_isolated_copy_of_another_role_is_not_published_while_an_explorer_copy_is(home, transcripts, model):
+    """The isolated copies of an implementer run and of an explorer run are in one scan; only the explorer's turn
+    is published, so the scan did run."""
+    from test_transcript_scan import answer, prompt
+
+    cwd = str(home.parent / "w1")
+    base = time.time()
+    _, _, impl = codex_run(home, "p1", "t2", "implementer", f"board-srt-impl-{model[:6]}", item="b", model=model,
+                           sandbox_policy={"isolation": "srt"})
+    _, _, expl = codex_run(home, "p1", "t1", "explorer", f"board-srt-expl-{model[:6]}", item="a", model=model,
+                           sandbox_policy={"isolation": "srt"})
+    if model == CODEX_MODEL:
+        impl_copy = home / "transcripts" / "p1" / "t2" / impl["id"] / "sessions" / "2027" / "01" / "15"
+        expl_copy = home / "transcripts" / "p1" / "t1" / expl["id"] / "sessions" / "2027" / "01" / "15"
+        write_rollout(impl_copy / "rollout-2027-01-15T08-00-00-th-impl.jsonl",
+                      Rollout("th-impl", cwd, base).turn("tu-i", "implementer ask", "Reply.", start=base + 1).lines(),
+                      mtime=base)
+        write_rollout(expl_copy / "rollout-2027-01-15T08-00-00-th-expl.jsonl",
+                      Rollout("th-expl", cwd, base).turn("tu-e", "explorer ask", "Reply.", start=base + 1).lines(),
+                      mtime=base)
+    else:
+        def records(sid, text):
+            return [prompt(sid, cwd, base, f"{sid}-u", text, entrypoint="cli"),
+                    answer(sid, cwd, base + 5, f"{sid}-a", "Reply.", stop="end_turn")]
+
+        for task, run, sid, text in (("t2", impl, "s-impl", "implementer ask"), ("t1", expl, "s-expl", "explorer ask")):
+            copy = home / "transcripts" / "p1" / task / run["id"] / "projects" / "-synthetic"
+            write_rollout(copy / f"{sid}.jsonl", "".join(json.dumps(r) + "\n" for r in records(sid, text)),
+                          mtime=base + 5)
+
+    scan_codex(home, transcripts)
+
+    assert [(t["user"], t["role"]) for t in published(home)] == [("explorer ask", "explorer")]

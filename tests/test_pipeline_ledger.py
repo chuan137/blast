@@ -797,6 +797,8 @@ def test_learn_retry_requeues_a_dead_unit(home, capsys):
 # The switches are read from the ltm skill in the home (set_inputs writes it); a missing ``inputs`` is all off.
 # With any switch on, the pipeline reads only the transcript turns (collector=transcript), which the scanner
 # publishes; textstream, turns and runner-collected native turns are not read then.
+# Two inputs: ``explorer`` reads the turns of an explorer run (a task and its role), ``lead`` a person's
+# conversation (no task). A turn of any other role has no input and is never read.
 
 ON, OFF = True, False
 ALLOWED = [PROJECT]
@@ -816,8 +818,8 @@ def emit(bus, data):
     return bus.publish("extract", "turn.extracted", data)
 
 
-def agent_turn(tid, **kw):  # a transcript turn of a board run: it has a task
-    return turn(tid, extractor="native", collector="transcript", task="t9", **kw)
+def explorer_turn(tid, **kw):  # a transcript turn of an explorer run: it has a task and the run's role
+    return turn(tid, extractor="native", collector="transcript", task="t9", role="explorer", **kw)
 
 
 def lead_turn(tid, **kw):  # a transcript turn of a lead conversation: no task
@@ -852,9 +854,9 @@ def active(eng, text):
     return {h["id"] for h in eng.query_events(text, top_k=5)}
 
 
-def test_without_inputs_in_pipeline_yaml_agent_and_lead_turns_are_off(home):
+def test_without_inputs_in_pipeline_yaml_explorer_and_lead_turns_are_off(home):
     bus = LocalBus(home)
-    emit(bus, agent_turn("x_a", ended=2000.0))
+    emit(bus, explorer_turn("x_a", ended=2000.0))
     emit(bus, lead_turn("x_l", ended=2000.0))
 
     pipe, gate, _ = run_pipe(home, bus)
@@ -863,11 +865,11 @@ def test_without_inputs_in_pipeline_yaml_agent_and_lead_turns_are_off(home):
     assert pipe.summary()["skipped"] == {"input_off": 2}
 
 
-@pytest.mark.parametrize("on, read", [("agent", ["x_a"]), ("lead", ["x_l"])])
+@pytest.mark.parametrize("on, read", [("explorer", ["x_a"]), ("lead", ["x_l"])])
 def test_each_switch_opens_only_its_own_turns(home, on, read):
-    set_inputs(home, agent=(on == "agent", ALLOWED), lead=(on == "lead", ALLOWED))
+    set_inputs(home, explorer=(on == "explorer", ALLOWED), lead=(on == "lead", ALLOWED))
     bus = LocalBus(home)
-    emit(bus, agent_turn("x_a", ended=2000.0))
+    emit(bus, explorer_turn("x_a", ended=2000.0))
     emit(bus, lead_turn("x_l", ended=2000.0))
 
     pipe, gate, _ = run_pipe(home, bus)
@@ -877,9 +879,9 @@ def test_each_switch_opens_only_its_own_turns(home, on, read):
 
 
 def test_both_switches_on_read_both_kinds_of_turn(home):
-    set_inputs(home, agent=(ON, ALLOWED), lead=(ON, ALLOWED))
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(ON, ALLOWED))
     bus = LocalBus(home)
-    emit(bus, agent_turn("x_a", ended=2000.0))
+    emit(bus, explorer_turn("x_a", ended=2000.0))
     emit(bus, lead_turn("x_l", ended=2000.0))
 
     pipe, gate, _ = run_pipe(home, bus)
@@ -888,11 +890,11 @@ def test_both_switches_on_read_both_kinds_of_turn(home):
     assert "input_off" not in pipe.summary()["skipped"]
 
 
-@pytest.mark.parametrize("with_task, on", [(True, "agent"), (False, "lead")])
-def test_a_transcript_turn_is_agent_input_with_a_task_and_lead_input_without(home, with_task, on):
-    set_inputs(home, agent=(on == "agent", ALLOWED), lead=(on == "lead", ALLOWED))
+@pytest.mark.parametrize("with_task, on", [(True, "explorer"), (False, "lead")])
+def test_a_transcript_turn_is_explorer_input_with_a_task_and_lead_input_without(home, with_task, on):
+    set_inputs(home, explorer=(on == "explorer", ALLOWED), lead=(on == "lead", ALLOWED))
     bus = LocalBus(home)
-    extra = {"task": "t9"} if with_task else {}
+    extra = {"task": "t9", "role": "explorer"} if with_task else {}
     emit(bus, turn("x_r", extractor="native", collector="transcript", ended=2000.0, **extra))
 
     _, gate, _ = run_pipe(home, bus)
@@ -901,9 +903,9 @@ def test_a_transcript_turn_is_agent_input_with_a_task_and_lead_input_without(hom
 
 
 def test_a_transcript_turn_with_a_task_is_not_lead_input(home):
-    set_inputs(home, agent=(OFF, ALLOWED), lead=(ON, ALLOWED))
+    set_inputs(home, explorer=(OFF, ALLOWED), lead=(ON, ALLOWED))
     bus = LocalBus(home)
-    emit(bus, agent_turn("x_a", ended=2000.0))
+    emit(bus, explorer_turn("x_a", ended=2000.0))
 
     pipe, gate, _ = run_pipe(home, bus)
 
@@ -911,12 +913,12 @@ def test_a_transcript_turn_with_a_task_is_not_lead_input(home):
 
 
 def test_only_transcript_turns_are_read_while_a_switch_is_on(home):
-    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(OFF, ALLOWED))
     bus = LocalBus(home)
     emit(bus, turn("x_text", task="t9", ended=2000.0))  # textstream
     emit(bus, turn("x_turns", extractor="turns", agent="claude", task="t9", ended=2000.0))
     emit(bus, turn("x_run", extractor="native", collector="runner", task="t9", ended=2000.0))
-    emit(bus, agent_turn("x_tr", ended=2000.0))
+    emit(bus, explorer_turn("x_tr", ended=2000.0))
 
     _, gate, _ = run_pipe(home, bus)
 
@@ -924,9 +926,9 @@ def test_only_transcript_turns_are_read_while_a_switch_is_on(home):
 
 
 def test_a_project_outside_the_list_is_project_not_allowed(home):
-    set_inputs(home, agent=(ON, ALLOWED), lead=(ON, ALLOWED))
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(ON, ALLOWED))
     bus = LocalBus(home)
-    emit(bus, agent_turn("x_a", project="other", ended=2000.0))
+    emit(bus, explorer_turn("x_a", project="other", ended=2000.0))
     emit(bus, lead_turn("x_l", project="other", ended=2000.0))
 
     pipe, gate, _ = run_pipe(home, bus)
@@ -946,10 +948,10 @@ def test_textstream_and_codex_turns_without_a_task_are_read_as_before(home):
 
 
 def test_a_turn_that_ended_before_the_first_enabled_run_is_before_enabled(home):
-    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(OFF, ALLOWED))
     bus = LocalBus(home)
-    emit(bus, agent_turn("x_old", ended=500.0))
-    emit(bus, agent_turn("x_new", ended=2000.0))
+    emit(bus, explorer_turn("x_old", ended=500.0))
+    emit(bus, explorer_turn("x_new", ended=2000.0))
 
     pipe, gate, _ = run_pipe(home, bus, since=0)  # since=0 is no way around the floor
 
@@ -958,15 +960,15 @@ def test_a_turn_that_ended_before_the_first_enabled_run_is_before_enabled(home):
 
 
 def test_a_turn_without_an_end_is_judged_by_its_place_in_the_channel(home):
-    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(OFF, ALLOWED))
     bus = LocalBus(home)
     clock = Clock(start=1000.0)
-    emit(bus, agent_turn("x_before"))  # published before the first enabled run
+    emit(bus, explorer_turn("x_before"))  # published before the first enabled run
 
     pipe, gate, _ = run_pipe(home, bus, clock=clock, since=0)
     assert gate_turns(gate) == [] and pipe.summary()["skipped"] == {"before_enabled": 1}
 
-    emit(bus, agent_turn("x_after"))
+    emit(bus, explorer_turn("x_after"))
     _, gate, _ = run_pipe(home, bus, clock=clock, since=None)
     assert gate_turns(gate) == ["x_after"]
 
@@ -974,15 +976,15 @@ def test_a_turn_without_an_end_is_judged_by_its_place_in_the_channel(home):
 def test_a_reopened_input_counts_from_the_reopening(home):
     bus = LocalBus(home)
     clock = Clock(start=1000.0)
-    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(OFF, ALLOWED))
     run_pipe(home, bus, clock=clock)  # first open at 1000
-    set_inputs(home, agent=(OFF, ALLOWED), lead=(OFF, ALLOWED))
+    set_inputs(home, explorer=(OFF, ALLOWED), lead=(OFF, ALLOWED))
     clock.t = 1500.0
     run_pipe(home, bus, clock=clock)  # switched off at 1500
-    emit(bus, agent_turn("x_mid", ended=1200.0))  # ended after the first open, before the reopening
-    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    emit(bus, explorer_turn("x_mid", ended=1200.0))  # ended after the first open, before the reopening
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(OFF, ALLOWED))
     clock.t = 2000.0
-    emit(bus, agent_turn("x_late", ended=2100.0))
+    emit(bus, explorer_turn("x_late", ended=2100.0))
 
     pipe, gate, _ = run_pipe(home, bus, clock=clock)
 
@@ -990,17 +992,136 @@ def test_a_reopened_input_counts_from_the_reopening(home):
     assert pipe.summary()["skipped"]["before_enabled"] == 1
 
 
+# -- roles: each input reads its own role; a turn with no role is not read -----------------------
+
+def test_a_task_turn_with_no_role_is_role_unknown_and_asks_no_model(home):
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(ON, ALLOWED))
+    bus = LocalBus(home)
+    emit(bus, turn("x_r", extractor="native", collector="transcript", task="t9", ended=2000.0))
+
+    pipe, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == []
+    assert pipe.summary()["skipped"] == {"role_unknown": 1}
+
+
+@pytest.mark.parametrize("role", ["implementer", "lead"])
+def test_a_role_with_no_input_is_input_off_and_asks_no_model(home, role):
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(ON, ALLOWED))
+    bus = LocalBus(home)
+    emit(bus, turn("x_r", extractor="native", collector="transcript", task="t9", role=role, ended=2000.0))
+
+    pipe, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == []
+    assert pipe.summary()["skipped"] == {"input_off": 1}
+
+
+def test_only_the_explorer_role_is_read_while_explorer_is_on(home):
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    bus = LocalBus(home)
+    emit(bus, explorer_turn("x_e", ended=2000.0))
+    emit(bus, turn("x_i", extractor="native", collector="transcript", task="t9", role="implementer", ended=2000.0))
+
+    pipe, gate, _ = run_pipe(home, bus)
+
+    assert gate_turns(gate) == ["x_e"]
+    assert pipe.summary()["skipped"] == {"input_off": 1}
+
+
+# -- prompts: each input has its own gate.md and SKILL.md; the root pair serves when all are off -------
+
+ROOT_PROMPTS = ("root gate v1", "root writer v1")
+INPUT_PROMPTS = {"lead": ("lead gate v1", "lead writer v1"), "explorer": ("explorer gate v1", "explorer writer v1")}
+
+
+def prompts_in(home, *, on=(), prompts=INPUT_PROMPTS):
+    """The ltm skill in ``home``: the root gate.md and SKILL.md, and inputs/<name>/gate.md and SKILL.md for
+    each name in ``prompts``. The inputs named in ``on`` are switched on, the others off."""
+    d = home / "pipelines" / "ltm"
+    if not d.exists():
+        shutil.copytree(BUILTIN_DIR / "ltm", d)
+    (d / "gate.md").write_text(ROOT_PROMPTS[0], encoding="utf-8")
+    (d / "SKILL.md").write_text(ROOT_PROMPTS[1], encoding="utf-8")
+    for name, (gate_text, writer_text) in prompts.items():
+        folder = d / "inputs" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "gate.md").write_text(gate_text, encoding="utf-8")
+        (folder / "SKILL.md").write_text(writer_text, encoding="utf-8")
+    set_inputs(home, explorer=("explorer" in on, ALLOWED), lead=("lead" in on, ALLOWED))
+
+
+def systems(engine, tid):
+    return {c["system"] for c in calls(engine, tid)}
+
+
+def test_lead_and_explorer_turns_each_use_their_own_prompts(home):
+    prompts_in(home, on=("explorer", "lead"))
+    bus = LocalBus(home)
+    emit(bus, explorer_turn("x_e", ended=2000.0))
+    emit(bus, lead_turn("x_l", ended=2000.0))
+
+    _, gate, writer = run_pipe(home, bus)
+
+    assert systems(gate, "x_e") == {"explorer gate v1"} and systems(writer, "x_e") == {"explorer writer v1"}
+    assert systems(gate, "x_l") == {"lead gate v1"} and systems(writer, "x_l") == {"lead writer v1"}
+
+
+def test_with_every_input_off_the_root_prompts_are_used(home):
+    prompts_in(home, on=())
+    bus = LocalBus(home)
+    emit(bus, turn("x_t"))  # a textstream turn: read while no input is on
+
+    _, gate, writer = run_pipe(home, bus)
+
+    assert systems(gate, "x_t") == {ROOT_PROMPTS[0]} and systems(writer, "x_t") == {ROOT_PROMPTS[1]}
+
+
+def _waiting_lead_unit(home):
+    """A lead turn whose gate answer is saved while the writer is down: its unit waits. Returns the engines and clock."""
+    prompts_in(home, on=("explorer", "lead"))
+    bus = LocalBus(home)
+    emit(bus, lead_turn("x_l", ended=2000.0))
+    clock = Clock(start=1000.0)
+    gate = model("gate", gate_answer)
+    writer = model("writer", writer_answer, down=lambda tid: tid == "x_l")
+    make(home, bus, gate=gate, writer=writer, clock=clock).run(since=0, timeout=0.3)
+    assert len(calls(gate, "x_l")) == 1 and len(calls(writer, "x_l")) == 1
+    clock.advance(5000)
+    return bus, gate, writer, clock
+
+
+def test_changing_the_explorer_prompt_leaves_a_lead_unit_at_its_saved_gate_answer(home):
+    bus, gate, writer, clock = _waiting_lead_unit(home)
+
+    prompts_in(home, on=("explorer", "lead"),
+               prompts={**INPUT_PROMPTS, "explorer": ("explorer gate v2", "explorer writer v2")})
+    make(home, bus, gate=gate, writer=writer, clock=clock).run(timeout=0.3)
+
+    assert len(calls(gate, "x_l")) == 1, "the explorer prompt changed: the lead unit does not restart at the gate"
+
+
+def test_changing_the_lead_prompt_sends_a_waiting_lead_unit_back_to_the_gate(home):
+    bus, gate, writer, clock = _waiting_lead_unit(home)
+
+    prompts_in(home, on=("explorer", "lead"),
+               prompts={**INPUT_PROMPTS, "lead": ("lead gate v2", "lead writer v2")})
+    make(home, bus, gate=gate, writer=writer, clock=clock).run(timeout=0.3)
+
+    assert len(calls(gate, "x_l")) == 2, "the lead prompt changed: the lead unit goes back to the gate"
+
+
 def test_build_pipeline_include_reads_both_inputs_for_a_dry_run_and_still_checks_projects(home):
     from blast.pipeline import build_pipeline
 
-    set_inputs(home, agent=(OFF, ALLOWED), lead=(OFF, ALLOWED))
+    set_inputs(home, explorer=(OFF, ALLOWED), lead=(OFF, ALLOWED))
     bus = LocalBus(home)
-    emit(bus, agent_turn("x_a", ended=1.0))  # before any enable: include ignores the floor
+    emit(bus, explorer_turn("x_a", ended=1.0))  # before any enable: include ignores the floor
     emit(bus, lead_turn("x_l", project="other", ended=1.0))
     gate, writer, out = model("gate", gate_answer), model("writer", writer_answer), home / "dry.jsonl"
 
     pipe = build_pipeline(home, bus=bus, gate=gate, writer=writer, embedder=FakeEmbedder(), dry_run=out,
-                          include=("agent", "lead"))
+                          include=("explorer", "lead"))
     pipe.run(since=0, timeout=0.3)
 
     assert gate_turns(gate) == ["x_a"]
@@ -1018,11 +1139,24 @@ def _exit_code(argv):
 def test_learn_run_include_is_for_dry_runs_only_and_creates_no_state(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    base = ["--home", str(home), "learn", "run", "--include", "agent", "--once", "--idle", "0.1"]
+    base = ["--home", str(home), "learn", "run", "--include", "lead,explorer", "--once", "--idle", "0.1"]
 
     assert _exit_code(base) == 2
     assert not (home / "pipelines-state").exists()
     assert _exit_code([*base, "--dry-run", str(home / "dry.jsonl")]) == 0
+    assert not (home / "pipelines-state" / "ltm" / "pipeline" / "units.jsonl").exists(), "the real ledger is untouched"
+
+
+def test_learn_run_include_refuses_agent_and_names_the_inputs_it_accepts(tmp_path, capfd):
+    home = tmp_path / "home"
+    home.mkdir()
+    argv = ["--home", str(home), "learn", "run", "--include", "agent", "--once", "--idle", "0.1",
+            "--dry-run", str(home / "dry.jsonl")]
+
+    assert _exit_code(argv) == 2
+    captured = capfd.readouterr()
+    text = captured.out + captured.err
+    assert "explorer" in text and "lead" in text, f"the error must name the accepted inputs: {text!r}"
 
 
 # -- supersedes: only a memory whose source ended earlier, judged by the turn's end time ----------
@@ -1433,10 +1567,10 @@ def test_a_replayed_result_does_not_supersede_another_projects_memory(tmp_path):
 # -- summary: counted per project ---------------------------------------------------------------
 
 def test_summary_counts_collected_and_skipped_per_project(home):
-    set_inputs(home, agent=(ON, ALLOWED), lead=(OFF, ALLOWED))
+    set_inputs(home, explorer=(ON, ALLOWED), lead=(OFF, ALLOWED))
     bus = LocalBus(home)
-    emit(bus, agent_turn("x_a", ended=2000.0))
-    emit(bus, agent_turn("x_o", project="other", ended=2000.0))
+    emit(bus, explorer_turn("x_a", ended=2000.0))
+    emit(bus, explorer_turn("x_o", project="other", ended=2000.0))
 
     pipe, gate, _ = run_pipe(home, bus)
 
