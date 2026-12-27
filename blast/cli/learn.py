@@ -128,11 +128,12 @@ def cmd_audit(args) -> None:
 
 def cmd_pipeline_run(args) -> None:
     from ..pipeline import SkillError, build_pipeline
+    from ..pipeline.skill import INPUTS
     _logging(logging.DEBUG if args.verbose else logging.INFO)
     home = _home(args)
     include = tuple(x.strip() for x in (args.include or "").split(",") if x.strip())
-    if set(include) - {"agent", "lead"}:
-        raise CliError("--include takes agent, lead or both (comma separated)", 2)
+    if set(include) - set(INPUTS):
+        raise CliError(f"--include takes {', '.join(INPUTS)} (comma separated)", 2)
     if args.include is not None and not (include and args.dry_run):
         raise CliError("--include is for dry runs: name the inputs and pass --dry-run FILE", 2)
     try:
@@ -362,8 +363,9 @@ def add_parsers(sub: Any, common: argparse.ArgumentParser) -> None:
     sp.add_argument("--dry-run", metavar="FILE",
                     help="append memories to FILE instead of long-term memory; keeps its own ledger and cursor "
                          "(<consumer>.dry-run), so real progress is not affected")
-    sp.add_argument("--include", metavar="agent,lead",
-                    help="with --dry-run only: read these transcript inputs even if pipeline.yaml has them off; "
+    sp.add_argument("--include", metavar="lead,explorer",
+                    help="with --dry-run only: read these transcript inputs (lead: your own sessions; explorer: explorer "
+                         "runs) even if pipeline.yaml has them off; "
                          "no scan and no start time, projects and credentials still checked")
     sp.add_argument("--gate-extractor", choices=["turns", "textstream"], default=DEFAULT_EXTRACTORS[0],
                     help="which extractor's turns the gate reads for Claude Code (default textstream: reply text with "

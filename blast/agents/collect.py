@@ -7,7 +7,8 @@
     off      neither (``BLAST_NO_CAPTURE=1`` means this too)
 
 Exactly one of them produces a run's learning events. An isolated run has no proxy, and in ``native``
-it publishes usage only: learning from isolated runs stays off.
+it publishes usage only: native capture never learns from an isolated run. What an isolated run does
+contribute to the LTM is read from the copy of its transcripts (``blast.extract.scan``).
 """
 from __future__ import annotations
 

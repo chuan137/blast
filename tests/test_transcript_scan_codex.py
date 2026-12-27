@@ -22,8 +22,12 @@ from pathlib import Path
 import pytest
 
 from blast.bus import LocalBus
+from blast.setup.projects import set_env
 from fakes import FakeEmbedder, bound_engine
-from test_transcript_scan import home, published, skips, transcripts  # noqa: F401  (fixtures and helper)
+from blast.extract.turns import TRANSCRIPT_CHARS
+from test_transcript_scan import (ENV_TOKEN, OTHER_ARG, REJECTED_ONLY, REPORT_FINDING, REPORT_POINT,  # noqa: F401
+                                  REPORT_TITLE, SECRET_IN_BODY, home, published, rejected_form, report_form,
+                                  skips, transcript_pipeline, transcripts)
 
 CODEX_MODEL = "codex:gpt-6.2-sol"
 CLAUDE_MODEL = "claude-opus-5-5"
@@ -59,9 +63,10 @@ class Rollout:
                              "type": kind})
 
     def turn(self, tid: str, user: str, reply, *, start: float, tools=(), injected=(), length=0.02,
-             tool_output="synthetic"):
+             tool_output="synthetic", mcp=()):
         """A whole turn: ``tools`` is a list of exit codes, one per command; ``reply`` is the final text;
-        ``tool_output`` is what each command printed."""
+        ``tool_output`` is what each command printed. ``mcp`` is a list of ``{"tool", "arguments", "ok",
+        "text"}`` calls to the blast MCP server (``McpToolCall`` items), run after the commands."""
         t = self.thread
         self.add("event_msg", {"type": "task_started", "turn_id": tid, "root_turn_id": tid,
                                "started_at": start, "collaboration_mode_kind": "default",
@@ -90,6 +95,16 @@ class Rollout:
             self.add("response_item", {"type": "custom_tool_call_output", "call_id": f"c-{tid}-{i}",
                                        "id": f"co-{tid}-{i}", "output": [{"type": "text", "text": tool_output}]}, at)
             self.add("event_msg", {"type": "token_count", "info": None, "rate_limits": None}, at)
+            at += length
+        for i, call in enumerate(mcp):
+            ok = call.get("ok", True)
+            item = {"type": "McpToolCall", "id": f"m-call-{tid}-{i}", "server": "blast", "tool": call["tool"],
+                    "arguments": call["arguments"], "status": "completed" if ok else "failed",
+                    "result": {"content": [{"type": "text", "text": call["text"]}], "isError": not ok}}
+            if not ok:
+                item["error"] = {"message": call["text"]}
+            self.add("event_msg", {"type": "item_completed", "thread_id": t, "turn_id": tid, "started_at_ms": 0,
+                                   "completed_at_ms": 0, "item": item}, at)
             at += length
         self.add("response_item", {"type": "message", "role": "assistant", "id": f"a-{tid}", "phase": "final_answer",
                                    "status": "completed",
@@ -148,12 +163,12 @@ def codex_run(home: Path, project: str, task: str, role: str, board_sid: str, *,
     return eng, task, started
 
 
-def scan_codex(home: Path, transcripts: Path, *, agent=("p1",), now=None, floors=None, lead=()):
+def scan_codex(home: Path, transcripts: Path, *, explorer=("p1",), now=None, floors=None, lead=()):
     """One scan at ``now`` (default: well after every turn here). Floors default to the beginning of time."""
     now = time.time() + 3600 if now is None else now
     if floors is None:
-        floors = {("agent", p): 0.0 for p in agent}
-    inputs = {"agent": list(agent), "lead": list(lead)}
+        floors = {("explorer", p): 0.0 for p in explorer}
+    inputs = {"explorer": list(explorer), "lead": list(lead)}
     return scan_once(home, LocalBus(home), inputs, floors, transcripts=transcripts, clock=lambda: now)
 
 
@@ -181,7 +196,7 @@ def test_a_non_isolated_codex_turn_is_published_to_its_run_with_its_counts(home,
     scan_codex(home, transcripts)
 
     t = one(home)
-    assert (t["project"], t["task"], t["item"], t["collector"]) == ("p1", "t1", "a", "transcript")
+    assert (t["project"], t["role"], t["task"], t["item"], t["collector"]) == ("p1", "explorer", "t1", "a", "transcript")
     assert t["user"] == "fix the parser"
     assert t["transcript"].startswith("[CALL FAILED] shell: synthetic-command"), "the failure context is kept"
     assert t["transcript"].endswith("\n\nParser fixed.") and t["transcript"].count("Parser fixed.") == 1
@@ -250,7 +265,7 @@ def test_an_isolated_codex_run_copy_is_published_to_that_run(home, transcripts):
     scan_codex(home, transcripts)
 
     t = one(home)
-    assert (t["project"], t["task"], t["item"]) == ("p1", "t1", "a")
+    assert (t["project"], t["role"], t["task"], t["item"]) == ("p1", "explorer", "t1", "a")
     assert t["user"] == "isolated ask" and t["transcript"] == "Isolated reply."
 
 
@@ -270,7 +285,7 @@ def test_an_isolated_claude_run_copy_is_published_to_that_run(home, transcripts)
     scan_codex(home, transcripts)
 
     t = one(home)
-    assert (t["project"], t["task"], t["item"]) == ("p1", "t1", "a")
+    assert (t["project"], t["role"], t["task"], t["item"]) == ("p1", "explorer", "t1", "a")
     assert t["user"] == "claude isolated ask"
 
 
@@ -328,7 +343,7 @@ def test_a_turn_that_ended_before_the_floor_is_not_published(home, transcripts):
                .turn("tu-new", "new ask", "New reply.", start=now + 1))
     write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-7"), rollout.lines(), mtime=now + 2)
 
-    scan_codex(home, transcripts, floors={("agent", "p1"): now})
+    scan_codex(home, transcripts, floors={("explorer", "p1"): now})
 
     assert texts(home) == ["new ask"]
 
@@ -344,7 +359,7 @@ def test_a_run_of_a_project_not_allowed_is_not_published(home, transcripts):
     write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-8a"), allowed.lines(), mtime=base)
     write_rollout(rollout_path(codex_home(home, "p2", "t1", "explorer"), "th-8b"), denied.lines(), mtime=base)
 
-    scan_codex(home, transcripts, agent=("p1",))
+    scan_codex(home, transcripts, explorer=("p1",))
 
     assert [t["project"] for t in published(home)] == ["p1"]
 
@@ -356,7 +371,7 @@ def test_with_both_switches_off_no_rollout_is_read(home, transcripts, monkeypatc
     rollout = Rollout("th-9", cwd, base).turn("tu-1", "switched off", "Reply.", start=base + 1)
     path = write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-9"), rollout.lines(), mtime=base)
 
-    # Control: with the agent switch on, the same rollout is read and published.
+    # Control: with the explorer switch on, the same rollout is read and published.
     scan_codex(home, transcripts)
     assert texts(home) == ["switched off"]
 
@@ -370,7 +385,7 @@ def test_with_both_switches_off_no_rollout_is_read(home, transcripts, monkeypatc
 
     monkeypatch.setattr("builtins.open", spy)
     try:
-        scan_codex(home, transcripts, agent=(), lead=())
+        scan_codex(home, transcripts, explorer=(), lead=())
     finally:
         monkeypatch.setattr("builtins.open", real_open)
     assert not any(str(path) in r for r in read), f"a rollout was read with both switches off: {read}"
@@ -409,7 +424,7 @@ def test_a_turn_before_the_only_run_is_not_published_and_is_counted(home, transc
                .turn("tu-after", "after the run", "New reply.", start=now + 1))
     write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-11"), rollout.lines(), mtime=now + 2)
 
-    counts = scan_codex(home, transcripts, floors={("agent", "p1"): 0.0})
+    counts = scan_codex(home, transcripts, floors={("explorer", "p1"): 0.0})
 
     assert texts(home) == ["after the run"], "a turn with no run was published"
     assert sum(skips(counts, "p1").values()) == 1, f"the unowned turn is not counted: {dict(skips(counts, 'p1'))}"
@@ -432,3 +447,226 @@ def test_a_credential_in_a_failed_commands_output_flags_the_turn(home, transcrip
     t = one(home)
     assert t.get("credential") is True, "the failed command's output with a credential is not flagged"
     assert "SYNTHETIC-PASS-123456" not in json.dumps(published(home)), "the credential text was published"
+
+
+# -- credentials from a project's env, and a reply that is empty: the scanner's side (Codex) -------------
+
+def test_a_project_env_secret_in_a_failed_commands_output_flags_the_codex_turn(home, transcripts):
+    set_env(home, "p1", "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-env", item="a")
+    base = time.time()
+    output = "x" * 200_000 + "\nAPI Key\n" + ENV_TOKEN + "\n" + "y" * 200_000
+    rollout = Rollout("th-env", cwd, base).turn("tu-1", "run the login check", "Check failed.", start=base + 1,
+                                                tools=[1], tool_output=output)
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-env"), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    t = one(home)
+    assert t.get("credential") is True, "the failed command's output with the env secret is not flagged"
+    assert ENV_TOKEN not in json.dumps(published(home)), "the secret text was published"
+
+
+def test_a_codex_turn_with_a_request_and_no_reply_asks_no_model(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-quiet", item="a")
+    base = time.time()
+    rollout = Rollout("th-quiet", cwd, base).turn("tu-1", "check the build", "   ", start=base + 1)
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-quiet"), rollout.lines(), mtime=base)
+    scan_codex(home, transcripts)
+    assert texts(home) == ["check the build"], "the turn reaches the pipeline"
+
+    pipe, gate = transcript_pipeline(home, kind="explorer")
+    pipe.run(since=0, timeout=0.3)
+
+    assert not [c for c in gate.calls if "check the build" in c["prompt"]], "no model is asked about it"
+    assert pipe.summary()["skipped"] == {"no_reply": 1}
+
+
+# -- only the explorer role is collected: an implementer's rollout in the same project is not -------
+
+def test_a_non_isolated_codex_run_of_another_role_is_not_published_when_only_explorer_is_on(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-role-e", item="a")
+    codex_run(home, "p1", "t2", "implementer", "board-sid-role-i", item="b")
+    base = time.time()
+    for role, task, thread, text in (("explorer", "t1", "th-role-e", "explorer ask"),
+                                     ("implementer", "t2", "th-role-i", "implementer ask")):
+        rollout = Rollout(thread, cwd, base).turn(f"tu-{thread}", text, "Reply.", start=base + 1)
+        write_rollout(rollout_path(codex_home(home, "p1", task, role), thread), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    assert [(t["user"], t["role"]) for t in published(home)] == [("explorer ask", "explorer")]
+
+
+@pytest.mark.parametrize("model", [CODEX_MODEL, CLAUDE_MODEL], ids=["codex", "claude"])
+def test_an_isolated_copy_of_another_role_is_not_published_while_an_explorer_copy_is(home, transcripts, model):
+    """The isolated copies of an implementer run and of an explorer run are in one scan; only the explorer's turn
+    is published, so the scan did run."""
+    from test_transcript_scan import answer, prompt
+
+    cwd = str(home.parent / "w1")
+    base = time.time()
+    _, _, impl = codex_run(home, "p1", "t2", "implementer", f"board-srt-impl-{model[:6]}", item="b", model=model,
+                           sandbox_policy={"isolation": "srt"})
+    _, _, expl = codex_run(home, "p1", "t1", "explorer", f"board-srt-expl-{model[:6]}", item="a", model=model,
+                           sandbox_policy={"isolation": "srt"})
+    if model == CODEX_MODEL:
+        impl_copy = home / "transcripts" / "p1" / "t2" / impl["id"] / "sessions" / "2027" / "01" / "15"
+        expl_copy = home / "transcripts" / "p1" / "t1" / expl["id"] / "sessions" / "2027" / "01" / "15"
+        write_rollout(impl_copy / "rollout-2027-01-15T08-00-00-th-impl.jsonl",
+                      Rollout("th-impl", cwd, base).turn("tu-i", "implementer ask", "Reply.", start=base + 1).lines(),
+                      mtime=base)
+        write_rollout(expl_copy / "rollout-2027-01-15T08-00-00-th-expl.jsonl",
+                      Rollout("th-expl", cwd, base).turn("tu-e", "explorer ask", "Reply.", start=base + 1).lines(),
+                      mtime=base)
+    else:
+        def records(sid, text):
+            return [prompt(sid, cwd, base, f"{sid}-u", text, entrypoint="cli"),
+                    answer(sid, cwd, base + 5, f"{sid}-a", "Reply.", stop="end_turn")]
+
+        for task, run, sid, text in (("t2", impl, "s-impl", "implementer ask"), ("t1", expl, "s-expl", "explorer ask")):
+            copy = home / "transcripts" / "p1" / task / run["id"] / "projects" / "-synthetic"
+            write_rollout(copy / f"{sid}.jsonl", "".join(json.dumps(r) + "\n" for r in records(sid, text)),
+                          mtime=base + 5)
+
+    scan_codex(home, transcripts)
+
+    assert [(t["user"], t["role"]) for t in published(home)] == [("explorer ask", "explorer")]
+
+
+# -- a `blast bb report` made through the blast MCP server (McpToolCall): its body is in the transcript ----
+# Codex's shape, as in the sample rollouts: an item_completed event whose item is an McpToolCall with
+# server "blast", tool "board", the arguments {args, stdin}, and a result (isError) or an error.
+
+def board(args, stdin=None):
+    return {"args": args, "stdin": stdin} if stdin is not None else {"args": args}
+
+
+def report_mcp(body):
+    return {"tool": "board", "arguments": board(["report", "--form", "-"], body), "text": "recorded t1.2 REPORT"}
+
+
+def test_a_successful_board_report_in_a_rollout_puts_its_body_in_the_transcript(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-rep", item="a")
+    base = time.time()
+    body = report_form(REPORT_TITLE, [REPORT_POINT], {"findings": REPORT_FINDING})
+    rollout = Rollout("th-rep", cwd, base).turn("tu-1", "find the port bug", "Reported.", start=base + 1,
+                                                mcp=[report_mcp(body)])
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-rep"), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    t = one(home)
+    for marker in (REPORT_TITLE, REPORT_POINT, REPORT_FINDING):
+        assert marker in t["transcript"], f"{marker!r} is not in the transcript"
+
+
+def test_a_rejected_board_report_is_a_failed_call_and_only_the_accepted_resubmission_is_the_report(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-rej", item="a")
+    base = time.time()
+    rejected = {"tool": "board", "arguments": board(["report", "--form", "-"], rejected_form()),
+                "ok": False, "text": "rejected: findings is empty"}
+    accepted = report_mcp(report_form(REPORT_TITLE, [REPORT_POINT], {"findings": REPORT_FINDING}))
+    rollout = Rollout("th-rej", cwd, base).turn("tu-1", "find the port bug", "Reported.", start=base + 1,
+                                                mcp=[rejected, accepted])
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-rej"), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    t = one(home)
+    assert "[CALL FAILED]" in t["transcript"], "the rejected call is still shown as a failed call"
+    assert REJECTED_ONLY not in t["transcript"], "the rejected body was taken for the report"
+    # The title can show in the failed call's "recovered by" line, cut; the point and finding cannot.
+    for marker in (REPORT_POINT, REPORT_FINDING):
+        assert marker in t["transcript"], f"{marker!r} is not in the transcript"
+
+
+def test_a_board_report_that_was_only_rejected_gives_no_report_body(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-only", item="a")
+    base = time.time()
+    rejected = {"tool": "board", "arguments": board(["report", "--form", "-"], rejected_form()),
+                "ok": False, "text": "rejected: findings is empty"}
+    rollout = Rollout("th-only", cwd, base).turn("tu-1", "find the port bug", "Reported.", start=base + 1,
+                                                 mcp=[rejected])
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-only"), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    t = one(home)
+    assert "[CALL FAILED]" in t["transcript"]
+    assert REJECTED_ONLY not in t["transcript"], "a rejected report is not a report"
+
+
+def test_a_successful_board_read_keeps_its_arguments_out_of_the_transcript(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-read", item="a")
+    base = time.time()
+    read = {"tool": "read", "arguments": {"path": f"{OTHER_ARG}.py"}, "text": "1: synthetic"}
+    show = {"tool": "board", "arguments": board(["show", "t1", OTHER_ARG]), "text": "synthetic"}
+    rollout = Rollout("th-read", cwd, base).turn("tu-1", "find the port bug", "Read.", start=base + 1,
+                                                 mcp=[read, show])
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-read"), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    t = one(home)
+    assert OTHER_ARG not in t["transcript"], "a successful call's arguments were kept"
+
+
+def test_a_long_board_report_keeps_its_head_and_stays_within_the_transcript_limit(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-long", item="a")
+    base = time.time()
+    body = report_form("LONG-TITLE-HOTEL: a long run", ["LONG-POINT-JULIET"],
+                       {"findings": "FINDING-HEAD-INDIA " + "filler line of evidence " * 15000})
+    rollout = Rollout("th-long", cwd, base).turn("tu-1", "find the port bug", "Reported.", start=base + 1,
+                                                 mcp=[report_mcp(body)])
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-long"), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    t = one(home)
+    assert len(t["transcript"]) <= TRANSCRIPT_CHARS, len(t["transcript"])
+    assert "LONG-TITLE-HOTEL" in t["transcript"], "the head of the report is cut"
+    assert "FINDING-HEAD-INDIA" in t["transcript"], "the head of the report is cut"
+
+
+def test_a_credential_in_the_cut_middle_of_a_long_board_report_flags_the_turn(home, transcripts):
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-sec", item="a")
+    base = time.time()
+    body = report_form(REPORT_TITLE, [REPORT_POINT], {"findings": "x" * 200_000 + " " + SECRET_IN_BODY + " "
+                                                      + "y" * 200_000})
+    rollout = Rollout("th-sec", cwd, base).turn("tu-1", "find the port bug", "Reported.", start=base + 1,
+                                                mcp=[report_mcp(body)])
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-sec"), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    t = one(home)
+    assert t.get("credential") is True, "the turn with a credential in the report body is not flagged"
+    assert "SYNTHETIC-PASS-123456" not in json.dumps(published(home)), "the credential text was published"
+
+
+def test_a_project_env_secret_in_a_board_report_body_flags_the_codex_turn(home, transcripts):
+    set_env(home, "p1", "ANTHROPIC_AUTH_TOKEN", ENV_TOKEN)
+    cwd = str(home.parent / "w1")
+    codex_run(home, "p1", "t1", "explorer", "board-sid-env-rep", item="a")
+    base = time.time()
+    body = report_form(REPORT_TITLE, [REPORT_POINT], {"findings": "z" * 150_000 + "\nAPI Key\n" + ENV_TOKEN + "\n"
+                                                      + "y" * 150_000})
+    rollout = Rollout("th-env-rep", cwd, base).turn("tu-1", "find the port bug", "Reported.", start=base + 1,
+                                                    mcp=[report_mcp(body)])
+    write_rollout(rollout_path(codex_home(home, "p1", "t1", "explorer"), "th-env-rep"), rollout.lines(), mtime=base)
+
+    scan_codex(home, transcripts)
+
+    t = one(home)
+    assert t.get("credential") is True, "the env secret in the report body is not flagged"
+    assert ENV_TOKEN not in json.dumps(published(home)), "the env secret text was published"

@@ -115,7 +115,8 @@ flowchart LR
 - The prompts, the output form, the default engines and the retry settings are the `ltm` skill,
   `blast/pipelines/ltm/` (`pipeline.yaml`, `gate.md`, `SKILL.md`; [pipeline-skills.md](pipeline-skills.md) §3).
   To customise, copy the whole directory to `$BLAST_HOME/pipelines/ltm/`: it replaces the built-in one, so all
-  three files must be there (a broken symlink there is an error, not a fall back). `blast-server --learn`
+  three files must be there, plus `gate.md` and `SKILL.md` under `inputs/<name>/` for each input `pipeline.yaml`
+  lists (a broken symlink there is an error, not a fall back). `blast-server --learn`
   loads the skill before the scheduler starts and exits if it cannot. Nothing is loaded from a repository or the current directory. `engine` and `retry`
   are read at startup (restart to apply a change); the prompts and the form before every attempt. Options
   given on the command line win. External scripts, `source: board`, `trigger` and unknown keys are refused. A
@@ -147,12 +148,12 @@ The `inputs` key of `pipeline.yaml` opens two sources read from the agents' sess
 
 ```yaml
 inputs:
-  agent: {enabled: false, projects: null}   # board runs; null: every registered project
-  lead: {enabled: false, projects: [blast]} # your own conversations
+  explorer: {enabled: false, projects: null} # explorer runs; null: every registered project
+  lead: {enabled: false, projects: [blast]}  # your own conversations
 ```
 
 - **Before turning one on**, a person checks a dry-run result: kept rate, memory quality, cost and
-  that no credential got through. `blast learn run --include agent,lead --once --from-start
+  that no credential got through. `blast learn run --include lead,explorer --once --from-start
   --dry-run out.jsonl` reads the transcript turns already on the bus, whatever the switches say
   (`--include` needs `--dry-run`, else exit 2). It does not scan and has no start time; project and
   credential checks apply.
@@ -161,10 +162,12 @@ inputs:
 - While one is on, the pipeline scans every 30 s (first thing under `--once`) and reads only transcript
   turns. A scan error is logged; registered units go on. Only the `pipeline` consumer scans; a dry run
   or another consumer does not.
-- **What `agent` reads**: Claude Code transcripts of runs that are not isolated; Codex rollouts
-  under `runs/<project>/<task>/<role>/codex_home/sessions/`; and the copies of isolated runs (below).
-  `lead` reads Claude Code only; interactive sessions under `~/.codex` are never read. Only the
-  projects of an open input are looked at.
+- **What `explorer` reads** (only runs of the `explorer` role): Claude Code transcripts of runs that are not isolated; Codex rollouts
+  under `runs/<project>/<task>/explorer/codex_home/sessions/`; and the copies of isolated runs (below).
+  `lead` reads Claude Code only, the session's main file without sidechain records; interactive sessions
+  under `~/.codex` are never read. Only the projects of an open input are looked at.
+- **Prompts**: each input has `inputs/<name>/gate.md` and `SKILL.md`; the pair at the root serves turns
+  read while every input is off.
 - **Codex rollouts** (`CodexRollout`): a turn runs from `task_started` to `task_complete`; its id
   comes from the thread id and Codex's turn id. Request, reply and tool calls come from the
   `item_completed` events, so injected context and `AGENTS.md` messages are not requests.
@@ -177,13 +180,25 @@ inputs:
   days before it was read), `no_turn`.
 - **Start**: only turns that ended after the input was opened for the project, also under `--from-start`
   and `--since`. A project added later counts from when it was added.
-- **Skip reasons**: `input_off`, `project_not_allowed` (also an unregistered project), `before_enabled`,
-  `credential`. `learn status` shows them per project, with `not readable` (what the scanner could not
+- **Skip reasons**: `input_off` (also a board role with no input), `role_unknown` (a task turn without a
+  role), `project_not_allowed` (also an unregistered project), `before_enabled`,
+  `credential`, `empty_turn`, `no_reply`. `learn status` shows them per project, with `not readable` (what the scanner could not
   collect) counted apart.
 - **Credential check**: the text-stream redaction rules, plus an existing `[REDACTED]`, plus the
-  `credential` mark an adapter sets when clipping may have cut the secret out; it applies to
-  every source. It knows only those formats, so it cannot find every secret, and it may skip ordinary
-  text that looks like one.
+  secret env values of every registered project (not only the turn's), plus the `credential` mark an
+  adapter sets when clipping may have cut the secret out. The pipeline applies it to every source:
+  runs, dry runs, `process()` and units sealed earlier. The scanner applies it before it clips and
+  publishes.
+  - A value is secret when its variable name holds `token`, `key`, `secret`, `passw`, `credential`
+    or `_pwd`, does not end in `_url`, `_uri`, `_endpoint`, `_path`, `_file`, `_dir` or `_model`,
+    and the value is at least 8 characters. The rule is in
+    [textstream.py](../../blast/extract/textstream.py) (`env_secrets`).
+  - The env is read at each scan pass and each check, so a change needs no restart.
+  - **Limits**: only the values in the env now are known; a rotated-out value is not recognised.
+    Otherwise only known formats are found, so it cannot find every secret, and it may skip
+    ordinary text that looks like one. Hook and runner capture redact known formats only when they
+    publish; the pipeline still checks their turns before any model call.
+- **Turn date**: the stages see the local day a turn ended in `turn_metadata`, or `unknown`.
 - A call's cost, when the engine reports one, is kept in the unit's `result.json` (`costs`) and on the
   `pipeline` event (`cost_usd`), failed calls included.
 
@@ -221,7 +236,8 @@ Each `turn.extracted` event is a unit (`ev<event id>`) in the consumer's ledger,
 unit at its first unsaved step, so a saved answer is not asked again. The cursor moves only over
 finished units and never back. A unit ends as `done`, `dropped`, `skipped` (with a reason) or
 `dead`. Skip reasons: `no_turn_id`, `extractor_mismatch`, `duplicate_turn`, `already_written`,
-`empty_turn`, `input_off`, `project_not_allowed`, `before_enabled`, `credential`.
+`empty_turn` (no request and no reply), `no_reply` (a request with an empty or blank transcript),
+`input_off`, `project_not_allowed`, `before_enabled`, `credential`.
 
 - Waiting events are all registered before any is run. A consumer with no ledger starts from its
   cursor; with no cursor either, from `--since`, else from the current end of the channel.

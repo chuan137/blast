@@ -60,7 +60,7 @@ def tools(policy: dict) -> list:
                if "report" in ops else "")
     defs["board"] = _tool("board", f"Run blast bb {', '.join(ops)}.{example}",
                           {"args": strings, "stdin": {"type": "string"}}, "args")
-    defs["mem"] = _tool("mem", "Run blast mem query on long-term memory.", {"query": {"type": "string"}}, "query")
+    defs["mem"] = _tool("mem", "Run blast mem query on long-term memory. Memories are in English: query in English.", {"query": {"type": "string"}}, "query")
     defs["git"] = _tool("git", "Read-only git: log, show, blame, diff, grep. "
                         'Example: {"args":["log","--oneline","-n5"]}.', {"args": strings}, "args")
     return [defs[name] for name in scoped_tools(policy)]

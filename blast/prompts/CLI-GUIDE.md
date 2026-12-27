@@ -13,7 +13,7 @@ Read and hand off (the bulk of the work):
 - `blast bb show <TASK> [--item <KEY>]` — the task's state, or one item's assignment and the reports it waits on.
 - `blast bb refs [TASK]` — list a task's attached files.
 - `blast bb context [TASK]` — prior cards and document summaries for the next turn.
-- `blast mem query "<QUERY>"` — search long-term memory.
+- `blast mem query "<QUERY>"` — search long-term memory. Memories are in English: query in English.
 
 Do and finish an item:
 

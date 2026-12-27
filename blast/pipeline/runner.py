@@ -43,8 +43,8 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 from ..bus import Bus, Cursor, Event
 from ..memory import Memory
 from ..setup.projects import default_home, list_projects
-from ..extract.scan import AGENT, COLLECTOR, LEAD, load_counts, scan_once
-from ..extract.textstream import has_credential
+from ..extract.scan import COLLECTOR, LEAD, load_counts, scan_once
+from ..extract.textstream import env_secrets, has_credential
 from .engines import EngineError
 from .form import PipelineForm
 from .ledger import Ledger, Unit
@@ -73,9 +73,48 @@ def _carries_credential(value: Any) -> bool:
     return isinstance(value, list) and any(map(_carries_credential, value))
 
 
-def _secret_turn(turn: Dict[str, Any]) -> bool:
-    """``credential`` is the adapter's mark: it saw one that clipping may since have cut out."""
-    return bool(turn.get("credential")) or _carries_credential(turn)
+def _secret_turn(turn: Dict[str, Any], home: Optional[Path]) -> bool:
+    """``credential`` is the adapter's mark: it saw one that clipping may since have cut out.
+    The env values are read from ``home`` at each call, so a changed env counts at once."""
+    with env_secrets(home):
+        return bool(turn.get("credential")) or _carries_credential(turn)
+
+
+def _silent(turn: Dict[str, Any]) -> Optional[str]:
+    """Why a turn holds nothing to learn from: it has no reply, or not even a request; None if it has one."""
+    if (turn.get("transcript") or "").strip():
+        return None
+    return "no_reply" if (turn.get("user") or "").strip() else "empty_turn"
+
+
+def _input_of(turn: Dict[str, Any]) -> Optional[str]:
+    """The input a transcript turn belongs to; None if none. A turn with no task is a person's, and a
+    board run is never lead input, whatever its role is called."""
+    if not turn.get("task"):
+        return LEAD
+    role = turn.get("role")
+    return role if role in INPUTS and role != LEAD else None
+
+
+def _no_input(turn: Dict[str, Any]) -> str:
+    return "input_off" if turn.get("role") else "role_unknown"
+
+
+def input_switches(skill: Skill, home: Union[str, Path],
+                   include: Tuple[str, ...] = ()) -> Dict[str, Set[str]]:
+    """input -> the registered projects open to it, for the inputs that are on (or included)."""
+    configured = skill.config.get("inputs") or {}
+    registered = {p.id for p in list_projects(default_home(str(home)))}
+    out: Dict[str, Set[str]] = {}
+    for kind in INPUTS:
+        switch = configured.get(kind) or {}
+        if not (kind in include or (not include and switch.get("enabled"))):
+            continue
+        if kind not in skill.inputs:  # included but not listed: never read with the root prompts
+            raise SkillError(f"pipeline skill {skill.path}: no prompts in inputs/{kind}/")
+        listed = switch.get("projects")
+        out[kind] = set(registered) if listed is None else registered & set(listed)
+    return out
 
 
 class StageError(Exception):
@@ -179,8 +218,13 @@ class Pipeline:
         """The ltm skill as it is now; a pipeline without a home uses the built-in one."""
         return load_skill("ltm", home=self.home, builtin=self.home is None)
 
-    def _systems(self, skill: Skill) -> Tuple[str, str]:
-        return self.gate.system or skill.gate_prompt, self.writer.system or skill.main_prompt
+    def _systems(self, skill: Skill, turn: Dict[str, Any]) -> Tuple[str, str, str]:
+        """(gate prompt, writer prompt, digest) for this turn: its input's, else the root pair."""
+        own = skill.prompts(_input_of(turn) if turn.get("collector") == COLLECTOR else None)
+        explicit = (self.gate.system, self.writer.system)
+        digest = own.digest if explicit == (None, None) else hashlib.sha256(
+            f"{own.digest}\0{explicit[0]}\0{explicit[1]}".encode()).hexdigest()
+        return explicit[0] or own.gate_prompt, explicit[1] or own.main_prompt, digest[:16]
 
     def _configure(self) -> None:
         """Fail on a broken skill before anything is registered; fix the retry settings once."""
@@ -212,12 +256,17 @@ class Pipeline:
 
     def _refusal(self, turn: Dict[str, Any]) -> Optional[str]:
         """Why no model may be asked about this turn now; None if one may."""
-        if _secret_turn(turn):
+        if _secret_turn(turn, self._projects_home()):
             return "credential"
+        if turn.get("collector") == COLLECTOR and _input_of(turn) is None:
+            return _no_input(turn)
         if turn.get("collector") == COLLECTOR and self.home is not None:  # never written unscoped
             if turn.get("project") not in {p.id for p in list_projects(default_home(str(self.home)))}:
                 return "project_not_allowed"
-        return None
+        return _silent(turn)
+
+    def _projects_home(self) -> Optional[Path]:
+        return default_home(str(self.home)) if self.home is not None else None
 
     def process(self, event: Event) -> Dict[str, Any]:
         """Run both stages once on one ``turn.extracted`` event; what happened, as a dict.
@@ -232,7 +281,7 @@ class Pipeline:
         self.stats["turns"] += 1
         skill = self._skill()
         try:
-            return self._stages(turn, base, _Attempt(*self._systems(skill), skill.form))
+            return self._stages(turn, base, _Attempt(*self._systems(skill, turn)[:2], skill.form))
         except StageError as e:
             return self._failed(base, e.stage, e.error, e.cost)
 
@@ -375,19 +424,9 @@ class Pipeline:
         return data.get("collector") == COLLECTOR if self._open_inputs() else self.wants(data)
 
     def _read_switches(self) -> Dict[str, Set[str]]:
-        """input -> the registered projects open to it, for the inputs that are on (or included)."""
         if self.home is None:
             return {}
-        configured = self._skill().config.get("inputs") or {}
-        registered = {p.id for p in list_projects(default_home(str(self.home)))}
-        out: Dict[str, Set[str]] = {}
-        for kind in INPUTS:
-            switch = configured.get(kind) or {}
-            if not (kind in self.include or (not self.include and switch.get("enabled"))):
-                continue
-            listed = switch.get("projects")
-            out[kind] = set(registered) if listed is None else registered & set(listed)
-        return out
+        return input_switches(self._skill(), self.home, self.include)
 
     def _open_inputs(self) -> Dict[str, Set[str]]:
         if self._switches is None:
@@ -420,7 +459,9 @@ class Pipeline:
 
     def _input_skip(self, turn: Dict[str, Any], ref: int) -> Optional[str]:
         """Why a transcript turn is not read while an input is on; None if it is."""
-        kind = AGENT if turn.get("task") else LEAD
+        kind = _input_of(turn)
+        if kind is None:
+            return _no_input(turn)
         projects = self._open_inputs().get(kind)
         if projects is None:
             return "input_off"
@@ -446,7 +487,7 @@ class Pipeline:
             return "input_off", []
         if not self._reads(turn):
             return "extractor_mismatch", []
-        if _secret_turn(turn):
+        if _secret_turn(turn, self._projects_home()):
             return "credential", []
         if self._open_inputs():
             reason = self._input_skip(turn, ref)
@@ -458,9 +499,7 @@ class Pipeline:
         found = existing(turn) if existing is not None else []
         if found:
             return "already_written", found
-        if not (turn.get("user") or "").strip() and not (turn.get("transcript") or "").strip():
-            return "empty_turn", []
-        return None, []
+        return _silent(turn), []
 
     def _register(self, ev: Event, rerun: bool) -> Optional[str]:
         """Put an event in the ledger; an explicit ``since`` (``rerun``) queues a finished unit again
@@ -546,11 +585,7 @@ class Pipeline:
             self._finish(unit, "skipped", reason)
             return True
         skill = self._skill()  # before TRY: a broken skill counts against no unit
-        gate_system, writer_system = self._systems(skill)
-        explicit = (self.gate.system, self.writer.system)
-        digest = skill.digest if explicit == (None, None) else hashlib.sha256(
-            f"{skill.digest}\0{explicit[0]}\0{explicit[1]}".encode()).hexdigest()
-        digest = digest[:16]
+        gate_system, writer_system, digest = self._systems(skill, saved["source"] if saved is not None else {})
         if unit.digest not in (None, digest) and (ledger.load(unit.id, "result") or {}).get("outputs") is None:
             ledger.requeue(unit.id)  # a changed skill: from the gate again, attempts reset
         ledger.append("TRY", **key, digest=digest)

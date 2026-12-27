@@ -9,7 +9,11 @@ proxy (docs/design/agent-runtime.md, "Process and event contracts").
 An adapter is fed one line (or record) at a time and keeps only redacted, clipped text. ``turns()``
 returns the turns so far, ``usage()`` the usage records. Identity (run, project, cwd, task, item) is
 the host's (``Identity``); nothing the agent writes can change it. Feeding the same input to a new
-adapter gives the same ``turn_id``s. Nothing here publishes on its own. The runner uses it only with
+adapter gives the same ``turn_id``s. With ``reports``, the body of each ``bb report`` call that succeeded
+is part of its turn's transcript; the transcript scan sets it for board runs only. With ``scan`` (the transcript
+scan only), a background task notice is not taken for something the user said, and a background launch's receipt is
+not taken for the subagent's report, and a slash command the CLI records or a timer's /loop resend is not taken for
+something the user just said. Nothing here publishes on its own. The runner uses it only with
 ``BLAST_CAPTURE=native`` (``blast.agents.collect``).
 """
 from __future__ import annotations
@@ -18,13 +22,14 @@ import hashlib
 import json
 import logging
 import re
+import shlex
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .textstream import (ERROR_CLIP, HANDBACK, INTERRUPT, SPAWN, _blocks, _failed_call, _handback_text,
+from .textstream import (CMD, ERROR_CLIP, HANDBACK, INTERRUPT, REPORT_CLIP, SPAWN, _blocks, _failed_call, _handback_text,
                          _redact, _report,
                          _strip_reminders, assignment_text, has_credential)
 from .turns import ASSISTANT_CHARS, TRANSCRIPT_CHARS, USER_CHARS, clip
@@ -33,6 +38,16 @@ log = logging.getLogger("blast.extract.native")
 
 EXTRACTOR = "native"
 MAIN = ""  # the conversation key of the main line; a subagent's is its agent / parent tool id
+REPORT_BODY_CLIP = 6000  # chars of one ``bb report`` body kept
+NOTICE_LABEL = "[BACKGROUND TASK NOTICE: written by the CLI when a background task reported, not something the user said]"
+TIMER_LABEL = "[SCHEDULED PROMPT: a command re-sent by a timer, not something the user just said]"
+REPORT_LABEL = "[AGENT REPORT: the agent's own report to the board, not something the user said]"
+BOARD_TOOLS = ("mcp__blast__board", "mcp:blast.board")  # Claude Code's and Codex's name for the board tool
+SHELL_TOOLS = ("Bash", "shell")
+_REPORT_FLAGS = ("--summary", "--point", "--field", "--form-json", "--blocked")
+# The command itself, at the start (after a ``cd`` only): a mention of it inside another command is not a report.
+_SHELL_REPORT = re.compile(r"\s*(?:cd [^\n;&|]+(?:&&|;)\s*)?(?:uv run )?(?:[\w./-]*/)?blast bb report(?![\w-])")
+_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1")
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 _ID = re.compile(r"[\w.:-]{1,128}")
 
@@ -70,6 +85,91 @@ def _raw(content: Any) -> str:
                     for x in content or [])
 
 
+def _flag_values(args: List[str]) -> List[str]:
+    """The text a report passes as arguments rather than in its document."""
+    out = []
+    for i, arg in enumerate(args):
+        flag, eq, value = arg.partition("=")
+        if flag in _REPORT_FLAGS:
+            out.append(value if eq else args[i + 1] if i + 1 < len(args) else "")
+    return out
+
+
+def _shell_report(command: Any) -> str:
+    """What a shell command reports to the board; '' when it is not a ``blast bb report``."""
+    if isinstance(command, list):  # ["bash", "-lc", script]
+        command = command[-1] if len(command) > 2 and command[1] in ("-c", "-lc") else shlex.join(map(str, command))
+    command = str(command or "")
+    if re.match(r"\S*sh -l?c ", command):
+        try:
+            command = shlex.split(command)[-1]
+        except ValueError:
+            return ""
+    found = _SHELL_REPORT.match(command)
+    if not found:
+        return ""
+    rest, document = command[found.end():], ""
+    head, _, body = rest.partition("\n")
+    if here := _HEREDOC.search(head):
+        end = re.search(rf"(?m)^\t*{here.group(2)}[ \t]*$", body)
+        document, rest = body[:end.start()] if end else body, head[:here.start()]
+    try:
+        flags = _flag_values(shlex.split(rest))
+    except ValueError:
+        flags = []
+    return "\n".join(filter(None, (*flags, document.strip())))
+
+
+def _report_body(name: str, args: Any) -> str:
+    """The title, points and fields of a ``bb report`` call as the agent wrote them; '' for any other call."""
+    if not isinstance(args, dict):
+        return ""
+    if name in SHELL_TOOLS:
+        return _shell_report(args.get("command"))
+    argv = args.get("args")
+    if name not in BOARD_TOOLS or not isinstance(argv, list) or not argv or argv[0] != "report":
+        return ""
+    return "\n".join(filter(None, (*_flag_values(list(map(str, argv))), str(args.get("stdin") or "").strip())))
+
+
+def _notice_body(event: Dict[str, Any], content: Any) -> Optional[str]:
+    """The text of a user record the CLI wrote to say a background task reported; None for any other record.
+    Marked by ``origin``; a record with neither that mark nor ``promptSource`` is one when it is nothing else."""
+    if isinstance(content, list) and any(b.get("type") == "tool_result" for b in content):
+        return None
+    text = _raw(content).strip()
+    origin = event.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") == "task-notification":
+        return text
+    bare = "origin" not in event and "promptSource" not in event
+    return text if bare and text.startswith("<task-notification>") and text.endswith("</task-notification>") else None
+
+
+def _command(event: Dict[str, Any], content: Any) -> Optional[Tuple[str, str]]:
+    """For a slash command record whose ``user`` is not ``/name args``: (user, transcript part). None for every
+    other record, including one that lacks the fields that tell who sent the command."""
+    if not isinstance(content, str) or "promptSource" in event or "attachment" in event:  # a queued prompt
+        return None
+    text = _strip_reminders(content).strip()
+    found = CMD.fullmatch(text)
+    if not found:
+        return None
+    name, args = found.group(1).strip(), (found.group(2) or "").strip()
+    origin, turn_origin = event.get("origin"), event.get("turnOrigin")
+    message_first = text.startswith("<command-message>")
+    if origin is None and turn_origin is None and not message_first:  # built into the CLI: /model, /clear
+        return (_text(args, USER_CHARS) if name == "compact" else ""), ""  # only /compact takes the user's words
+    if origin is None and turn_origin == "scheduled" and event.get("scheduledFireId") and message_first:
+        return "", TIMER_LABEL + "\n" + _text(content, REPORT_CLIP)
+    typed = isinstance(origin, dict) and origin.get("kind") == "human" and turn_origin == "human"
+    return ("", "") if typed and message_first and not args else None
+
+
+def _report_part(body: str) -> str:
+    body = _redact(body.strip())  # before the cut: a cut secret would not match
+    return REPORT_LABEL + "\n" + (body if len(body) <= REPORT_BODY_CLIP else body[:REPORT_BODY_CLIP] + "…")
+
+
 @dataclass(frozen=True)
 class Identity:
     """What the host knows about a run. ``run_id`` must be the same on a replay of the same run."""
@@ -101,10 +201,14 @@ class _Turn:
     entrypoint: str = ""  # how the CLI was started (transcript records say; streams do not)
     prompted: bool = False  # a prompt the CLI marked as one (promptSource) is in it
     credential: bool = False  # something that went into it held a credential
+    notices: int = 0  # how many of its parts the CLI wrote unasked: task notices, timer resends
 
 
 class _Adapter:
-    def __init__(self, identity: Identity, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, identity: Identity, *, clock: Callable[[], float] = time.time, reports: bool = False,
+                 scan: bool = False) -> None:
+        self.reports = reports
+        self.scan = scan
         self.identity = identity
         self.clock = clock
         self.session_id = ""
@@ -186,6 +290,12 @@ class _Adapter:
         k = next(i for i, c in enumerate(calls) if c is part)
         return _failed_call(calls, k, part["output"])
 
+    def _transcript(self, turn: _Turn) -> str:
+        # Notices and timer resends nobody answered leave the turn empty, so that no model is asked about it.
+        if turn.notices and not turn.user and not turn.tools and len(turn.parts) == turn.notices:
+            return ""
+        return clip("\n\n".join(filter(None, map(self._part, turn.parts))), TRANSCRIPT_CHARS)
+
     def closed(self, turn_id: str) -> bool:
         """Whether a later turn of the same conversation began: nothing more can join this one."""
         return any(t.turn_id == turn_id and self._current.get(t.key) is not t for t in self._turns)
@@ -206,8 +316,7 @@ class _Adapter:
         extra = {k: v for k, v in (("task", ident.task), ("item", ident.item)) if v}
         return [{"turn_id": t.turn_id, "session_id": self.session_id, "run_id": ident.run_id, "agent": ident.agent,
                  "project": ident.project, "cwd": ident.cwd, **extra, "ended": t.ended, "model": t.model,
-                 "user": t.user, "transcript": clip("\n\n".join(filter(None, map(self._part, t.parts))),
-                                                    TRANSCRIPT_CHARS),
+                 "user": t.user, "transcript": self._transcript(t),
                  "tools": dict(t.tools), "tool_errors": t.tool_errors,
                  "incomplete": lossy or t.stop != "end_turn", "parent_task": t.parent_task,
                  "source": "subagent" if t.key != MAIN else "main", "context_chars": t.context_chars,
@@ -250,15 +359,49 @@ class _ClaudeMessages(_Adapter):
         if event["type"] == "user":
             # a prompt the CLI itself marks as one (promptSource), whatever its text looks like
             prompted = key == MAIN and "promptSource" in event and not event.get("isMeta")
-            self._user(message, key, uid, start, at, prompted=prompted)
+            body = _notice_body(event, message["content"]) if self.scan else None
+            result = event.get("toolUseResult")
+            command = _command(event, message["content"]) if self.scan and key == MAIN else None
+            if body is not None:
+                self._notice(body, key, uid, start, at, prompted=prompted)
+            elif command is not None:
+                self._commanded(message["content"], *command, key, uid, start, at)
+            else:
+                launched = self.scan and isinstance(result, dict) and result.get("status") == "async_launched"
+                self._user(message, key, uid, start, at, prompted=prompted, launched=launched)
         else:
             self._assistant(message, key, start, at)
         turn = self._current.get(key)
         if turn is not None:
             turn.entrypoint = _id(event.get("entrypoint")) or turn.entrypoint
 
+    def _notice(self, body: str, key: str, uid: str, start: int, at: Optional[float], *, prompted: bool) -> None:
+        """A background task notice: a turn with no user message. One the CLI did not mark as a prompt and
+        that arrives while the agent is still working joins that turn, which keeps the person's request."""
+        part = NOTICE_LABEL + "\n" + _text(body, REPORT_CLIP)
+        turn = self._current.get(key)
+        if turn is not None and part in turn.parts:  # a queued notice recorded twice
+            return
+        if prompted or turn is None or turn.stop not in (None, "tool_use"):
+            turn = self._open(key, "", anchor=uid, start=start)
+            turn.started = turn.ended = at
+        turn.parts.append(part)
+        turn.notices += 1
+        turn.credential |= _secret(body)
+
+    def _commanded(self, content: str, user: str, part: str, key: str, uid: str, start: int,
+                   at: Optional[float]) -> None:
+        """A turn for a command record. It opens even with no ``user``: its reply is not the previous turn's."""
+        turn = self._open(key, user, anchor=uid, start=start)
+        turn.started = turn.ended = at
+        turn.credential = _secret(content)
+        turn.context_chars += max(0, len(content) - len(user))
+        if part:
+            turn.parts.append(part)
+            turn.notices += 1
+
     def _user(self, message: Dict[str, Any], key: str, uid: str, start: int, at: Optional[float], *,
-              prompted: bool = False) -> None:
+              prompted: bool = False, launched: bool = False) -> None:
         content = message["content"]
         texts = [content] if isinstance(content, str) else [
             str(b.get("text") or "") for b in content if b.get("type") == "text"]
@@ -295,11 +438,14 @@ class _ClaudeMessages(_Adapter):
             call = self._byid.get(call_id or "")
             if call is not None:
                 call["err"] = kind == "error"
+                body = call.pop("report", "")
+                if body and kind == "ok":
+                    call["turn"].parts.append(body)
                 if call["name"] in SPAWN:  # the subagent is done; its report belongs to the parent's turn
                     child = self._current.get(call_id)  # the stream keys a subagent by this call
                     if child is not None and kind == "ok":
                         child.stop = "end_turn"
-                    if kind == "ok" and text:
+                    if kind == "ok" and text and not launched:  # a launch receipt is not the report
                         call["turn"].credential |= _secret(text)
                         call["turn"].parts.append(_report(text))
             if kind == "error":
@@ -348,6 +494,8 @@ class _ClaudeMessages(_Adapter):
                 args = block.get("input")
                 turn.credential |= _secret(*(args.values() if isinstance(args, dict) else ()))
                 call = self._call(turn, call_id, block.get("name"), args)
+                if self.reports and (body := _report_body(call["name"], args)):
+                    call["report"] = _report_part(body)  # joins the turn once the call has succeeded
                 if call["name"] in SPAWN and isinstance(args, dict):
                     call["task"] = _text(args.get("prompt"), USER_CHARS)
                 if call["name"] == HANDBACK and (report := _handback_text(json.dumps(args))):
@@ -423,7 +571,8 @@ class ClaudeTranscript(_ClaudeMessages):
         attachment = event.get("attachment")
         if kind == "attachment" and isinstance(attachment, dict) and attachment.get("type") == "queued_command":
             kind = "user"
-            event = {**event, "type": kind, "message": {"content": attachment.get("prompt") or ""}}
+            event = {**event, "type": kind, "message": {"content": attachment.get("prompt") or ""},
+                     **({"origin": attachment["origin"]} if "origin" in attachment else {})}
         if kind not in ("user", "assistant") or event.get("isMeta") or event.get("isCompactSummary"):
             return
         self.session_id = _id(event.get("sessionId")) or self.session_id
@@ -639,6 +788,8 @@ class CodexRollout(_Adapter):
             self._fail(turn, call, output)
         else:
             call["err"] = False
+            if self.reports and (body := _report_body(name, args)):
+                turn.parts.append(_report_part(body))
 
 
 __all__ = ["EXTRACTOR", "ClaudeStream", "ClaudeTranscript", "CodexRollout", "CodexStream", "Identity",

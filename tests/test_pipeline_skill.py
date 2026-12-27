@@ -25,9 +25,9 @@ from fakes import FakeEmbedder, bound_engine
 PROJECT = "test"
 CATEGORIES = ["constraint", "decision", "postmortem", "observation"]
 
-# sha256 of the current prompt files (blast/prompts/pipeline/gate.md and writer.md).
+# sha256 of the current prompt files (blast/pipelines/ltm/gate.md and SKILL.md).
 GATE_SHA = "726095d4662b60b04c53384eceeee59d56bf00654b992829190d2ef1baed0de7"
-WRITER_SHA = "3530f07626cc73826cc1a442b570235444ce39fd1731a42ac085467d522c1cd0"
+WRITER_SHA = "324196432e7ee96ef50703c03aab72fcc2d55818c267045d92de3d724c86143c"
 
 GATE_TEXT = "gate prompt for the test skill"
 MAIN_TEXT = "writer prompt for the test skill"
@@ -555,16 +555,106 @@ def test_build_pipeline_explicit_engine_wins_over_pipeline_yaml(home):
     assert pipe.writer.engine.name == "claude:tiny-main"
 
 
-# -- inputs key and a broken home skill -----------------------------------------------------------
+# -- inputs: lead and explorer, each with its own prompts -------------------------------------------
+
+INPUT_NAMES = ("lead", "explorer")
+
+
+def write_input(skill_dir, name, *, gate="input gate", main="input writer", files=("gate.md", "SKILL.md")):
+    """inputs/<name>/ of a skill directory, with the files named in ``files``."""
+    folder = Path(skill_dir) / "inputs" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    texts = {"gate.md": gate, "SKILL.md": main}
+    for f in files:
+        (folder / f).write_text(texts[f], encoding="utf-8")
+    return folder
+
+
+def test_builtin_ltm_lists_both_inputs_and_both_are_off(tmp_path):
+    from blast.pipeline.skill import load_skill
+
+    inputs = load_skill("ltm", home=tmp_path).config["inputs"]
+
+    assert set(inputs) == set(INPUT_NAMES)
+    for name in INPUT_NAMES:
+        assert inputs[name]["enabled"] is False, name
+        assert "projects" in inputs[name], name
+
+
+@pytest.mark.parametrize("name", INPUT_NAMES)
+def test_builtin_input_ships_its_own_gate_and_skill_prompts(name):
+    from blast.pipeline.skill import BUILTIN_DIR
+
+    folder = BUILTIN_DIR / "ltm" / "inputs" / name
+
+    assert (folder / "gate.md").is_file() and (folder / "SKILL.md").is_file()
+
 
 def test_inputs_in_pipeline_yaml_are_a_known_key(tmp_path):
     from blast.pipeline.skill import load_skill
 
     cfg = base_config()
-    cfg["inputs"] = {"agent": {"enabled": False, "projects": ["blast"]}, "lead": {"enabled": False, "projects": ["blast"]}}
+    cfg["inputs"] = {"explorer": {"enabled": False, "projects": ["blast"]}, "lead": {"enabled": False, "projects": ["blast"]}}
+    d = write_skill(tmp_path, config=cfg)
+    for name in INPUT_NAMES:
+        write_input(d, name)
+
+    assert load_skill("ltm", home=tmp_path).config["inputs"]["explorer"] == {"enabled": False, "projects": ["blast"]}
+
+
+def test_agent_is_no_longer_an_input_and_the_error_names_the_allowed_ones(tmp_path):
+    from blast.pipeline.skill import SkillError, load_skill
+
+    cfg = base_config()
+    cfg["inputs"] = {"agent": {"enabled": False, "projects": None}}
     write_skill(tmp_path, config=cfg)
 
-    assert load_skill("ltm", home=tmp_path).config["inputs"]["agent"] == {"enabled": False, "projects": ["blast"]}
+    with pytest.raises(SkillError) as err:
+        load_skill("ltm", home=tmp_path)
+
+    assert "agent" in str(err.value)
+    for name in INPUT_NAMES:
+        assert name in str(err.value), f"the error must list {name!r}: {err.value}"
+
+
+def test_an_unknown_input_name_is_refused_and_the_allowed_ones_are_listed(tmp_path):
+    from blast.pipeline.skill import SkillError, load_skill
+
+    cfg = base_config()
+    cfg["inputs"] = {"reviewer": {"enabled": True, "projects": None}}
+    write_skill(tmp_path, config=cfg)
+
+    with pytest.raises(SkillError) as err:
+        load_skill("ltm", home=tmp_path)
+
+    assert "reviewer" in str(err.value)
+    for name in INPUT_NAMES:
+        assert name in str(err.value), f"the error must list {name!r}: {err.value}"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("missing", ["gate.md", "SKILL.md"])
+def test_a_listed_input_without_one_of_its_prompt_files_is_refused(tmp_path, enabled, missing):
+    from blast.pipeline.skill import SkillError, load_skill
+
+    cfg = base_config()
+    cfg["inputs"] = {"lead": {"enabled": enabled, "projects": None}}
+    d = write_skill(tmp_path, config=cfg)
+    write_input(d, "lead", files=tuple(f for f in ("gate.md", "SKILL.md") if f != missing))
+
+    with pytest.raises(SkillError, match="lead"):
+        load_skill("ltm", home=tmp_path)
+
+
+def test_a_listed_input_with_both_prompt_files_loads(tmp_path):
+    from blast.pipeline.skill import load_skill
+
+    cfg = base_config()
+    cfg["inputs"] = {"lead": {"enabled": True, "projects": None}}
+    d = write_skill(tmp_path, config=cfg)
+    write_input(d, "lead")
+
+    assert load_skill("ltm", home=tmp_path).config["inputs"]["lead"]["enabled"] is True
 
 
 def test_a_broken_symlink_as_the_home_skill_is_an_error_not_the_builtin(tmp_path):

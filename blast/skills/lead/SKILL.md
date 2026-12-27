@@ -15,6 +15,7 @@ allowed-tools: Bash(blast bb:*), Bash(blast set:*), Bash(blast mem query:*), Bas
 * **Monitor the planner**: Watch the planner's activity and health rather than individual workers. Steer via `blast bb msg` or `blast bb reply` only on drift, stalls, loops, or planner questions; trust reviewer `Pass` verdicts during execution.
 * **Protect your context**: Delegate output-heavy work (test suites, log or transcript digging, broad code searches) to a subagent. Give it the exact directory, commit, and commands, forbid edits, and have it return only the verdict, counts, failing test names, and log path. Keep board decisions, merges, and `blast bb` writes in your own session.
 * **CLI reference**: Run `blast guide` for common CLI commands and `blast bb <SUBCOMMAND> --help` for exact flags.
+* **Memory**: Memories are in English: write `blast mem query` in English, whatever language the user writes.
 
 ## Decisions and Merge
 

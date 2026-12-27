@@ -238,6 +238,43 @@ def test_cli_mem_query_defaults_to_project_scope(cli, home, tmp_path):
     assert "for rb" in out
 
 
+# -- mem query with Chinese text: the default model cannot read hanzi, so the CLI says so ----------
+
+def _default_model_cli(monkeypatch, home):
+    """The CLI's engines use the default embedding model; the memory is written with the same model."""
+    import blast.core
+    monkeypatch.delenv("BLAST_EMBED_MODEL", raising=False)
+    monkeypatch.setattr(blast.core, "default_embedder", lambda: FakeEmbedder("all-MiniLM-L6-v2"))
+    e = BlastEngine(str(home), embedder=FakeEmbedder("all-MiniLM-L6-v2"), project="")
+    e.push_memory("report conclusion first then supporting evidence")
+    return e
+
+
+def test_cli_mem_query_chinese_only_exits_0_and_asks_for_english(cli, home, tmp_path, monkeypatch):
+    _default_model_cli(monkeypatch, home)
+    code, out, err = cli("mem", "query", "汇报结果时先写结论", cwd=tmp_path)
+    assert code == 0
+    assert "e_" not in out, "a memory was printed for a query with no English"
+    assert "英文" in err, "the hint to query in English is not on stderr"
+
+
+def test_cli_mem_query_chinese_only_json_is_an_empty_list_on_stdout_and_the_hint_on_stderr(
+        cli, home, tmp_path, monkeypatch):
+    _default_model_cli(monkeypatch, home)
+    code, out, err = cli("mem", "query", "汇报结果时先写结论", "--json", cwd=tmp_path)
+    assert code == 0
+    assert json.loads(out) == [], "stdout is not the empty JSON list"
+    assert "英文" in err and "英文" not in out
+
+
+def test_cli_mem_query_with_no_match_writes_only_no_matching_memories(cli, home, tmp_path, monkeypatch):
+    _default_model_cli(monkeypatch, home)
+    code, out, err = cli("mem", "query", "tensor alignment", cwd=tmp_path)
+    assert code == 0
+    assert out == "no matching memories\n"
+    assert "英文" not in err, "the English hint was shown for a query that has English"
+
+
 def test_cli_project_init_resolves_dot_root(cli, home, tmp_path):
     repo = tmp_path / "my-repo"
     repo.mkdir()

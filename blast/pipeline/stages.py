@@ -40,9 +40,17 @@ log = logging.getLogger("blast.pipeline")
 PARENT_LINE = "the request below was written by the parent agent, not typed by the user"  # only a subagent's first message is the parent's task (parent_task), not its later ones nor a mislabelled typed prompt
 
 
+def _day(ended: Any) -> str:
+    """The local calendar day of a turn's end time; "unknown" without a usable one, never today."""
+    try:
+        return "unknown" if ended is None else time.strftime("%Y-%m-%d", time.localtime(ended))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "unknown"
+
+
 def render_turn(turn: Dict[str, Any], max_chars: int) -> str:
     """A turn as the stages read it: metadata, the request, and the transcript in XML tags."""
-    facts = []
+    facts = [f"turn ended: {_day(turn.get('ended'))}"]
     if turn.get("agent"):
         facts.append(f"agent: {turn['agent']}")
     if turn.get("project"):
@@ -59,9 +67,7 @@ def render_turn(turn: Dict[str, Any], max_chars: int) -> str:
     if turn.get("parent_task"):
         facts.append(PARENT_LINE)
     user = (turn.get("user") or "").strip() or "(no new user message: the agent continued on its own)"
-    blocks = []
-    if facts:
-        blocks.append(xml_section("turn_metadata", facts, untrusted=True))
+    blocks = [xml_section("turn_metadata", facts, untrusted=True)]
     blocks.append(xml_section("user_request", clip(user, 4000), untrusted=True))
     blocks.append(xml_section("transcript", clip(turn.get("transcript") or "", max_chars), untrusted=True))
     return "\n\n".join(blocks)
@@ -172,7 +178,9 @@ def _tidy(item: Any) -> Any:
         return item
     strings = lambda key: item[key] if isinstance(item.get(key), list) else []  # noqa: E731
     out: Dict[str, Any] = {}
-    summary = " ".join(str(item.get("summary") or "").split())
+    # line breaks become one space, the ends are trimmed; spaces inside a line are the writer's
+    lines = str(item.get("summary") or "").splitlines()
+    summary = " ".join(line.strip() for line in lines if line.strip())
     if summary:
         out["summary"] = summary
     category = str(item.get("category") or "").strip().lower()
@@ -200,7 +208,7 @@ def parse_memories(text: str, allowed_supersedes: Sequence[str], limit: Optional
     for item in map(_tidy, items):
         if isinstance(item, dict):
             item = {k: v for k, v in item.items() if k in declared}
-            key = item.get("summary", "").lower()
+            key = " ".join(item.get("summary", "").split()).lower()  # whitespace does not make a new memory
             if key:
                 if key in seen:
                     continue

@@ -1,4 +1,5 @@
-"""A pipeline skill directory: ``pipeline.yaml``, ``gate.md`` and ``SKILL.md``.
+"""A pipeline skill directory: ``pipeline.yaml``, ``gate.md`` and ``SKILL.md``, and for each input
+``inputs/<name>/gate.md`` and ``SKILL.md``.
 
 Built in under ``blast/pipelines/<name>/``; ``$BLAST_HOME/pipelines/<name>/`` replaces the whole
 directory. Nothing is read from a repository or the current directory: their content is not trusted.
@@ -20,7 +21,7 @@ from .form import PipelineForm
 BUILTIN_DIR = Path(__file__).resolve().parent.parent / "pipelines"
 FILES = ("pipeline.yaml", "gate.md", "SKILL.md")
 _KEYS = ("name", "source", "ordered", "engine", "retry", "hooks", "form", "sink", "inputs")
-INPUTS = ("agent", "lead")
+INPUTS = ("lead", "explorer")
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smh])$")
 
 
@@ -35,9 +36,21 @@ class Skill:
     form: PipelineForm
     gate_prompt: str
     main_prompt: str
-    digest: str  # of the bytes of all three files
+    digest: str  # of the bytes of the three files
     max_attempts: int
     backoff: Tuple[float, float]  # seconds: first wait, longest wait
+    inputs: Dict[str, "Prompts"]  # input name -> its own prompts
+
+    def prompts(self, name: Optional[str]) -> "Prompts":
+        """The prompts and digest for a turn of input ``name``; the root pair for a turn of none."""
+        return self.inputs.get(name) or Prompts(self.gate_prompt, self.main_prompt, self.digest)
+
+
+@dataclass(frozen=True)
+class Prompts:
+    gate_prompt: str
+    main_prompt: str
+    digest: str  # of the bytes of pipeline.yaml and these two files
 
 
 def _mapping(value: Any, what: str, keys: Tuple[str, ...]) -> Mapping[str, Any]:
@@ -45,7 +58,7 @@ def _mapping(value: Any, what: str, keys: Tuple[str, ...]) -> Mapping[str, Any]:
         raise SkillError(f"{what} must be a mapping")
     unknown = sorted(str(k) for k in set(value) - set(keys))
     if unknown:
-        raise SkillError(f"{what}: unsupported keys: {', '.join(unknown)}")
+        raise SkillError(f"{what}: unsupported keys: {', '.join(unknown)} (allowed: {', '.join(keys)})")
     return value
 
 
@@ -130,15 +143,32 @@ def load_skill(name: str, home: Optional[Union[str, Path]] = None, *, builtin: b
             path = custom
     try:
         raw = [(path / f).read_bytes() for f in FILES]
-        text, gate, main = (b.decode("utf-8").replace("\r\n", "\n") for b in raw)
+        text, gate, main = map(_text, raw)
         config = yaml.safe_load(text)
         form, attempts, backoff = _parse(config, name)
+        inputs = {}
+        for kind in INPUTS:
+            files = [f"inputs/{kind}/{f}" for f in FILES[1:]]
+            missing = [f for f in files if not (path / f).is_file()]
+            if not missing:
+                own = [(path / f).read_bytes() for f in files]
+                inputs[kind] = Prompts(*map(_text, own), _digest((FILES[0], *files), (raw[0], *own)))
+            elif kind in (config.get("inputs") or {}):
+                raise SkillError(f"input {kind!r} is listed in pipeline.yaml but has no {', '.join(missing)}")
     except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
         raise SkillError(f"pipeline skill {path}: {e}") from e
+    return Skill(path, config, form, gate, main, _digest(FILES, raw), attempts, backoff, inputs)
+
+
+def _text(data: bytes) -> str:
+    return data.decode("utf-8").replace("\r\n", "\n")
+
+
+def _digest(names: Tuple[str, ...], raw: Any) -> str:
     digest = hashlib.sha256()
-    for filename, data in zip(FILES, raw):
+    for filename, data in zip(names, raw):
         digest.update(f"{filename}\0{len(data)}\0".encode() + data)
-    return Skill(path, config, form, gate, main, digest.hexdigest(), attempts, backoff)
+    return digest.hexdigest()
 
 
-__all__ = ["Skill", "SkillError", "load_skill"]
+__all__ = ["INPUTS", "Prompts", "Skill", "SkillError", "load_skill"]

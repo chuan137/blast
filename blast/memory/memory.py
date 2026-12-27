@@ -116,6 +116,30 @@ def split_clauses(query: str) -> List[str]:
     return clauses or [query.strip()]
 
 
+# The default model tokenizes hanzi to [UNK], which makes a Chinese query match unrelated Chinese text.
+_ENGLISH_ONLY_MODEL = "all-MiniLM-L6-v2"
+_CJK_STOPS_RE = re.compile("[\u3002\uff1b]+")  # full stop and semicolon: they still end a clause
+_CJK_RE = re.compile(
+    "[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"
+    "\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]+"
+)
+
+
+def readable_query(query: str, model_id: str) -> str:
+    """The part of ``query`` that the embedding model can read; "" when no word is left.
+
+    Only the default model is filtered. Cost: an all-Chinese question no longer finds the few old memories
+    that hold Chinese (it used to return them whatever the topic was).
+    """
+    if model_id != _ENGLISH_ONLY_MODEL:
+        return query
+    text = _CJK_RE.sub(" ", _CJK_STOPS_RE.sub("\n", query))
+    if text == query:
+        return query
+    # A line left with punctuation only is not a clause.
+    return "\n".join(line.strip() for line in text.split("\n") if any(c.isalnum() for c in line))
+
+
 def jaccard_sim(a: Set[str], b: Set[str]) -> float:
     """Compute Jaccard similarity between two token sets."""
     if not a or not b:
@@ -902,7 +926,13 @@ class MemoryMixin:
         3. Code-aware dual tokenization (intact symbols + sub-tokens) and BM25 IDF coverage.
         4. Provisional disjunctive gate (cos_max >= gate_cos_threshold or idf_cov_max >= gate_idf_cov_threshold).
         5. Score ranking: score = cos_max + hybrid_idf_weight * idf_cov_max.
+
+        With the default model, Chinese text is dropped from the query first (``readable_query``).
         """
+        query_text, asked = readable_query(query_text, self.embedder.model_id), query_text
+        if asked and not query_text:
+            return []
+
         # Multi-clause decomposition and embedder validation
         clauses = split_clauses(query_text)
         q_vecs = self.embedder.encode(clauses)

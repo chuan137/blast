@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +9,7 @@ import pytest
 from blast.bus import Cursor, LocalBus, RemoteBus
 from blast.pipeline import (ClaudeCLIEngine, EngineError, FunctionEngine, Gate, JsonlSink, Memory, MemorySink, OpenAIEngine,
                             Pipeline, PipelineThread, Writer, engine_from_spec, parse_memories, parse_verdict)
+from blast.pipeline.stages import render_turn
 from fakes import FakeEmbedder, bound_engine
 
 
@@ -58,12 +60,48 @@ def test_parse_memories_validates():
         {"summary": "Always run pytest with -x", "category": "weird"},
         {"summary": "fourth"}, "fifth as a string")
     mems = parse_memories(text, ["e_shown"], limit=3)
-    assert [m.summary for m in mems] == ["Redis runs on port 6380.", "Always run pytest with -x", "fourth"]
+    assert [m.summary for m in mems] == ["Redis runs on   port 6380.", "Always run pytest with -x", "fourth"]
     assert mems[0].supersedes == ["e_shown"] and mems[0].tags == ["redis"]
     assert mems[1].category == "observation"
     assert parse_memories("[]", [], 3) == []
     with pytest.raises(ValueError):
         parse_memories('{"nothing": 1}', [], 3)
+
+
+# -- the summary's whitespace: inner runs are kept, a newline is one space, the ends are trimmed -----
+
+def only_summary(summary):
+    [mem] = parse_memories(memories_json({"summary": summary}), [], 3)
+    return mem.summary
+
+
+def test_parse_memories_keeps_a_run_of_seven_spaces_in_the_summary():
+    assert only_summary("Redis" + " " * 7 + "runs on port 6380.") == "Redis" + " " * 7 + "runs on port 6380."
+
+
+def test_parse_memories_turns_a_newline_into_one_space_and_trims_the_ends():
+    assert only_summary("  Redis\nruns on port 6380.\t ") == "Redis runs on port 6380."
+
+
+def test_parse_memories_counts_memories_that_differ_only_in_whitespace_as_one():
+    same = ["Redis runs on port 6380.", "Redis" + " " * 7 + "runs on port 6380.", "Redis\nruns on port 6380.",
+            "redis runs on   port 6380. "]
+    other = "Always run pytest with -x"
+    mems = parse_memories(memories_json(*({"summary": s} for s in same), {"summary": other}), [], 10)
+    assert [m.summary for m in mems] == ["Redis runs on port 6380.", other]
+
+
+def test_a_memory_written_with_seven_spaces_is_stored_with_seven_spaces(home):
+    summary = "Redis" + " " * 7 + "runs on port 6380."
+    bus = LocalBus(home)
+    bus.publish("extract", "turn.extracted", turn("x_sp"))
+    gate = FunctionEngine(keep_if_remember, "gate")
+    writer = answer(memories_json({"summary": summary, "category": "observation"}))
+    pipe = Pipeline(bus, Gate(gate), Writer(writer), MemorySink(home, embedder=FakeEmbedder()), home=home)
+    assert pipe.run(since=0, timeout=0.3) == 1
+
+    [mem] = memory_lines(home)
+    assert summary in json.dumps(mem, ensure_ascii=False), "the stored summary lost its spaces"
 
 
 # -- stages ------------------------------------------------------------------------------------
@@ -169,6 +207,33 @@ def test_jsonl_sink_related_reads_existing_home_memories(home, tmp_path):
     related = sink.related({**turn(), "user": "Redis port"}, k=5)
 
     assert related and related[0]["summary"] == "Redis listens on port 6380."
+
+
+def test_a_chinese_turn_finds_the_memories_of_its_non_hanzi_part_and_none_when_all_chinese(home, monkeypatch):
+    monkeypatch.delenv("BLAST_EMBED_MODEL", raising=False)
+
+    class Model(FakeEmbedder):
+        def __init__(self):
+            super().__init__("all-MiniLM-L6-v2")
+            self.seen = []
+
+        def encode(self, texts):
+            self.seen.append(list(texts))
+            return super().encode(texts)
+
+    model = Model()
+    eng = bound_engine(home, model)
+    eng.push_memory("tensor alignment must be 64 bytes", repo="test", category="observation")
+    sink = MemorySink(home, embedder=model)
+    as_turn = lambda user: {**turn(), "user": user, "transcript": ""}  # the transcript is an English reply otherwise
+
+    mixed = sink.related(as_turn("汇报 tensor alignment 结论"), k=5)
+    plain = sink.related(as_turn("tensor alignment"), k=5)
+    assert plain and [r["id"] for r in mixed] == [r["id"] for r in plain]
+
+    model.seen.clear()
+    assert sink.related(as_turn("汇报结果时先写结论再写依据"), k=5) == []
+    assert model.seen == [], "an all-Chinese turn was sent to the model"
 
 
 def test_cursor_resumes_where_it_stopped(home):
@@ -432,3 +497,62 @@ def test_a_transcript_turn_is_never_written_unscoped(home):
     with pytest.raises(ValueError):
         sink.write(turn("x_new", project="p9", collector="transcript"), [Memory("redis runs on port 6380")])
     assert not sink._records(turn(project="test"))
+
+
+# -- the turn's end day: the stages read it in turn_metadata (unit) --------------------------------
+
+DAY = 24 * 60 * 60
+
+
+def day_of(at):
+    """The local calendar day of ``at`` as YYYY-MM-DD: the same reading the stages must use."""
+    return time.strftime("%Y-%m-%d", time.localtime(at))
+
+
+def metadata_block(text):
+    m = re.search(r"<turn_metadata>(.*?)</turn_metadata>", text, re.S)
+    assert m, f"no turn_metadata block in the rendered turn: {text[:300]!r}"
+    return m.group(1)
+
+
+def test_render_turn_states_the_day_a_turn_ended_days_ago_and_not_today():
+    ended = time.time() - 3 * DAY
+    text = render_turn(turn("x_old", ended=ended), 5000)
+
+    meta = metadata_block(text)
+    assert day_of(ended) in meta, "the end day of the old turn is in its metadata"
+    assert day_of(time.time()) not in text, "today's date is never filled in for an old turn"
+
+
+def test_render_turn_gives_the_local_day_not_the_utc_day(monkeypatch, request):
+    request.addfinalizer(time.tzset)
+    monkeypatch.setenv("TZ", "Asia/Shanghai")
+    time.tzset()
+    # 2026-12-21 02:00 in UTC+8 is 2026-12-20 18:00 UTC: the local day is the 21st.
+    ended = time.mktime((2026, 12, 21, 2, 0, 0, 0, 0, -1))
+    assert time.strftime("%Y-%m-%d", time.gmtime(ended)) == "2026-12-20"
+
+    meta = metadata_block(render_turn(turn("x_tz", ended=ended), 5000))
+
+    assert "2026-12-21" in meta and "2026-12-20" not in meta
+
+
+def test_render_turn_says_the_day_is_unknown_when_the_turn_has_no_end_time():
+    text = render_turn(turn("x_none", ended=None), 5000)
+
+    meta = metadata_block(text)
+    assert re.search(r"(?i)unknown|未知", meta), "a turn with no end time says its day is unknown"
+    assert day_of(time.time()) not in text, "today's date is never filled in for an unknown day"
+
+
+def test_gate_and_writer_prompts_both_carry_the_turn_end_day():
+    ended = time.time() - 4 * DAY
+    gate, writer = FunctionEngine(lambda s, p: '{"keep": true, "reason": "user rule"}', name="gate"), \
+        FunctionEngine(lambda s, p: memories_json({"summary": "Redis runs on port 6380 in this repo."}), name="writer")
+
+    Gate(gate)(turn("x_day", ended=ended))
+    Writer(writer)(turn("x_day", ended=ended), [])
+
+    assert day_of(ended) in gate.calls[0]["prompt"], "the gate sees the end day"
+    assert day_of(ended) in writer.calls[0]["prompt"], "the writer sees the end day"
+    assert day_of(time.time()) not in gate.calls[0]["prompt"] + writer.calls[0]["prompt"]

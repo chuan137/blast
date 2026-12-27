@@ -17,7 +17,7 @@ blast bb refs                           # list file summaries for this task
 blast bb refs <FILE>                    # read by name, e.g. design.md (relative path if ambiguous)
 blast bb ref <RECORD_ID>
 blast bb ls
-blast mem query "<QUERY>"
+blast mem query "<QUERY>"               # memories are in English: query in English
 ```
 
 ## Workflow

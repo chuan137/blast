@@ -245,23 +245,27 @@ gate 的引擎报错同样重试，不再当作 drop。不能只按异常类型�
 
 **[PARTIAL]**（transcript 来源已接入，默认关闭；dry-run 结果经人确认和打开开关尚未做。）
 
-现有 prompt 在 `pipelines/ltm/`，writer 对应 SKILL.md，gate 对应 gate.md，相关记忆查询是内置的输入来源，form 见 [§3.1](#31-输入与输出-form)。沿用现有 cursor。
+prompt 在 `pipelines/ltm/`，writer 对应 SKILL.md，gate 对应 gate.md。每个输入有自己的一对 `inputs/<lead|explorer>/gate.md` 和 `SKILL.md`；根目录的一对只用于全部关闭时读到的回合。`pipeline.yaml` 列出的输入缺任一文件时加载报错。单元的 digest 只算 `pipeline.yaml` 和它用到的一对 prompt，改另一个角色的 prompt 不会让它重跑。相关记忆查询是内置的输入来源，form 见 [§3.1](#31-输入与输出-form)。沿用现有 cursor。
 
 **来源**：任一输入打开时，只读会话 transcript（Claude Code 会话和 Codex rollout；[blast/extract/scan.py](../../blast/extract/scan.py) 扫描后发布，`collector=transcript`），停读 `textstream`、`turns` 和 runner 的 `native`。全部关闭时读取的来源与接入前相同。不需要 hook，也不需要代理。
 
 | 输入 | 会话 | 归属项目 |
 | --- | --- | --- |
-| `agent` | 本项目 board 上记录过运行的会话；turn 带 task 和 item | 运行所在项目 |
-| `lead` | 人开的会话（`entrypoint` 为 `cli`），工作目录全部在同一个已注册项目内 | 目录所属项目 |
+| `explorer` | 本项目 board 上 `explorer` 角色运行的会话；turn 带 task、role 和 item | 运行所在项目 |
+| `lead` | 人开的会话（`entrypoint` 为 `cli`），工作目录全部在同一个已注册项目内；只读主会话文件，排除 `isSidechain` 记录 | 目录所属项目 |
 
-**按项目收集**：`inputs.<agent|lead>.projects` 列出项目，`null` 表示全部已注册项目。记忆只写进该项目。未注册目录、跨项目会话、多 task 会话跳过并计数。新来源不写无项目的记忆。
+输入只有这两个，内置都是关闭的；写别的名字（包括旧的 `agent`）加载报错。其他角色的回合不收；总线上已有的记为 `input_off`，带 task 但没有 role 的记为 `role_unknown`。board 上有运行记录的会话不算 `lead`，即使角色名叫 `lead`。关闭的角色，它的会话文件不记为已读。
 
-**`agent` 能读的运行和归属**：
+**从旧的 `agent` 输入升级**：账本里 `agent` 的打开记录在下一次扫描时记一条关闭，不转给 `explorer`；`explorer` 从它自己打开时算起。已登记、还没跑完的旧回合没有 role，记为 `role_unknown`，不发给模型。`$BLAST_HOME` 里自己复制的 `pipeline.yaml` 如果还写着 `agent`，需要改名并补上 `inputs/` 目录。
+
+**按项目收集**：`inputs.<lead|explorer>.projects` 列出项目，`null` 表示全部已注册项目。记忆只写进该项目。未注册目录、跨项目会话、多 task 会话跳过并计数。新来源不写无项目的记忆。
+
+**`explorer` 能读的运行和归属**：
 
 | 运行 | 读取位置 | 归属 |
 | --- | --- | --- |
 | Claude，非隔离 | Claude Code 的 transcript 目录 | 按 board 的会话 id 定项目和任务；item 取回合开始前最后一次运行 |
-| Codex，非隔离 | `<home>/runs/<project>/<task>/<role>/codex_home/sessions/` | 目录定项目、任务、角色；回合开始时间落在哪次运行里定 item（board 的会话 id 常常不是线程 id） |
+| Codex，非隔离 | `<home>/runs/<project>/<task>/explorer/codex_home/sessions/` | 目录定项目、任务、角色；回合开始时间落在哪次运行里定 item（board 的会话 id 常常不是线程 id） |
 | SRT 隔离（Claude、Codex） | 运行结束时的副本 `<home>/transcripts/<project>/<task>/<run id>/` | 目录里的 run id 对上 board 运行 |
 
 Codex 回合开始时没有运行在进行时，归给刚结束的运行（结束后 60 秒内）。同时有多个 item 不同的运行，或对不上任何运行时，不猜，跳过并按回合计数（`codex_unattributed`）。`lead` 只读 Claude Code；`~/.codex` 下的交互会话不读。
@@ -276,7 +280,41 @@ Codex 回合开始时没有运行在进行时，归给刚结束的运行（结�
 | `transcript_missing` | Claude 运行找不到会话文件（含超过 30 天被清理的副本） |
 | `no_turn` | 文件在，但没有属于该运行的回合 |
 
-**回合结束条件**：下一条提示出现即结束。会话最后一个回合要等文件静默：运行已结束的 agent 30 秒；lead 会话回复完成后 30 分钟；看不出是否结束的 2 小时。每 30 秒扫描一次，`--once` 先扫一次。
+**报告正文**：agent 写进看板报告的发现不在回复文字里，所以扫描看板运行时（非隔离的 Claude、Codex rollout、隔离运行的副本），`blast bb report` 调用的内容会加进该回合的 `transcript`。只读会话 transcript，不读看板。
+
+- **认哪些调用**：board 工具（`report` 子命令），或以 `blast bb report` 开头（前面最多一个 `cd`）的 shell 命令。取 `--summary`、`--point`、`--field`、`--form-json`、`--blocked` 的值，以及表单文档（stdin 或 heredoc）。
+- **只收成功的**：被拒的调用仍只按失败调用记录。其他成功调用的参数不进入。
+- **处理顺序**：凭据检查针对原始参数；正文先打码，再裁剪，保留开头，每份上限 6000 字符。整个 `transcript` 仍受总上限约束，回合很长时中段会被省略。
+- **标记**：正文前有固定一行 `[AGENT REPORT: …]`，说明这是 agent 自己交的报告，不是用户说的话。
+- **不适用**：`lead` 会话、runner 的原生采集和旧来源。
+
+**后台任务通知**：后台任务结束时，CLI 会写一条用户记录或 `queued_command`。它不是用户说的话。
+
+- **认哪些记录**：带 `origin.kind=task-notification` 的记录；或两种标记（`origin`、`promptSource`）都没有、整段文字就是 `<task-notification>` 的旧记录。
+- **怎么进回合**：另开一个回合，`user` 为空，正文带 `[BACKGROUND TASK NOTICE: …]` 标记放进 `transcript`。凭据检查针对原文，正文打码后裁到 6000 字符。
+- **例外**：CLI 没标成提示（无 `promptSource`）且 agent 还在干活时到达的通知，并入当前回合，免得把后续回复和用户的要求拆开。
+- **没有回复**：只有通知的回合，扫描器不发布，也不计数，因此不送模型，账本里也查不到。
+- **启动回执**：`toolUseResult.status=async_launched` 的结果不当作子 agent 的报告。
+- **范围**：只限扫描器收集的回合；runner 原生采集、hook 和代理等旧来源不变。
+
+**斜杠命令与定时重发**：CLI 把斜杠命令写成带命令标签的用户记录。只按记录字段判断是谁发的，不比对文字。
+
+| 记录 | 字段 | 正文开头 | `user` |
+| --- | --- | --- | --- |
+| 内置命令 | 无 `origin`、无 `turnOrigin` | `<command-name>` | 留空；`/compact` 保留后面写的话 |
+| 定时重发（`/loop`） | 无 `origin`；`turnOrigin=scheduled` 且有 `scheduledFireId` | `<command-message>` | 留空 |
+| 人敲的 skill 命令 | `origin.kind=human`、`turnOrigin=human` | `<command-message>` | 无参数时留空；有参数时为 `/name args` |
+
+- **回合**：命令记录照常开一个回合，`turn_id` 和回复的归属不变。
+- **定时重发**：指令原文带 `[SCHEDULED PROMPT: …]` 标记放进 `transcript`。没有回复时处理同后台任务通知：不发布，不送模型。
+- **没有回复**：`user` 和 `transcript` 都空的命令回合不发布。
+- **缺字段**：三种都不符合的记录保持原样（`user` 为 `/name args`）。
+- **未覆盖**：`queued_command` 里的命令、不带斜杠的定时重发。
+- **范围**：同后台任务通知，只限扫描器收集的回合。
+
+**记忆正文的空白**：`summary` 只把换行和首尾空白归一，行内空格保留；去重时忽略空白差异。
+
+**回合结束条件**：下一条提示出现即结束。会话最后一个回合要等文件静默：运行已结束的 explorer 30 秒；lead 会话回复完成后 30 分钟；看不出是否结束的 2 小时。每 30 秒扫描一次，`--once` 先扫一次。
 
 **起点**：账本按“输入 + 项目”记录打开和关闭，只处理打开之后结束的回合（没有 `ended` 的按它在总线上的位置判断）。关闭后重开，从重开时算起。
 
@@ -286,7 +324,7 @@ Codex 回合开始时没有运行在进行时，归给刚结束的运行（结�
 
 **取代规则**：只能取代来源更早的记忆。比较 turn 的 `ended` 与记忆保存的 `ended`；旧记忆没有时用写入时间。没有 `ended` 的 turn 只新增。写入和重放时都检查。不能用 `bus_ref` 比较，因为总线顺序不等于发生顺序。
 
-agent 任务的 turn 数量远多于交互会话，打开前先做 dry-run，检查 gate 的保留率、记忆质量和费用。
+每个输入打开前先做 dry-run（`blast learn run --include lead,explorer --dry-run FILE`），检查 gate 的保留率、记忆质量和费用。
 
 ### 6.2 improver
 

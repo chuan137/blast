@@ -7,7 +7,7 @@
 | 文档 | 范围 | 整体状态 | 核心关联代码 |
 | --- | --- | --- | --- |
 | [Agent calls and flows](agent-calls-and-flows.md) | 异步调用的结果、准入与流程组合 | [PARTIAL] | [blast/harness/calls.py](../../blast/harness/calls.py) · [blast/flows/driver.py](../../blast/flows/driver.py) |
-| [Agent Runtime refactoring](agent-runtime.md) | Runner 与运行时解耦、原生采集（可选开启）、受限 Reviewer 与认证代理；当前范围仅 Claude 与 Codex（Copilot 验证与适配、模型网关 /v1/messages 扩展、Hook/MCP 扩展均已移出，Claude 在 SRT 内仍被拒绝）；SRT 可配置放宽（skill、额外只读路径、k8s 只读）见 [srt-grants-plan](srt-grants-plan.md)；原生与代理采集的真实会话差异、真实订阅端点、真实 SRT 并发尚未验证 | [PARTIAL] | [blast/agents/collect.py](../../blast/agents/collect.py) · [blast/agents/isolation.py](../../blast/agents/isolation.py) · [blast/agents/auth_gateway.py](../../blast/agents/auth_gateway.py) |
+| [Agent Runtime refactoring](agent-runtime.md) | Runner 与运行时解耦、原生采集（可选开启）、受限 Reviewer 与认证代理；当前范围仅 Claude 与 Codex（Copilot 验证与适配、Hook/MCP 扩展已移出；Claude 在 SRT 内只支持只读 Explorer）；SRT 运行没有记忆查询权限；SRT 可配置放宽（skill、额外只读路径、k8s 只读）见 [srt-grants-plan](srt-grants-plan.md)；原生与代理采集的真实会话差异、真实订阅端点、真实 SRT 并发尚未验证 | [PARTIAL] | [blast/agents/collect.py](../../blast/agents/collect.py) · [blast/agents/isolation.py](../../blast/agents/isolation.py) · [blast/agents/auth_gateway.py](../../blast/agents/auth_gateway.py) |
 | [Blocked item report, blocked task state, and the UI (t59)](blocked-item-report.md) | 重试耗尽后的错误摘要、人工恢复与 API 投影 | [DONE] | [blast/harness/admit.py](../../blast/harness/admit.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/dashboard.py](../../blast/dashboard.py) |
 | [Board: messages and events in one log](board-messages-events.md) | 看板消息、事件、编号与任务设置的持久化边界 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/settings.py](../../blast/core/settings.py) |
 | [Single-Axis `run` Lifecycle & Unified Subthread Routing — Plan](branch-routing-and-waterfall-plan.md) | 分支生命周期、唤醒与线程展示的实施记录 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
@@ -36,7 +36,7 @@
 | [Interactive Planner & Task Drive Mode](interactive-planner.md) | 人的任务消息、自动唤醒与 planner 回合 | [DONE] | [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
 | [Item state on the board: write it, don't reconstruct it](item-state.md) | 工作项状态补丁、折叠、转换与一致性检查 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
 | [Item threads: reply to any item, a thread view, a session later](item-threads.md) | 工作项回复、讨论、续跑与会话交接 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/static/app/item-view.js](../../blast/static/app/item-view.js) |
-| [Long-term memory freshness](ltm-freshness.md) | 从仓库来源判定记忆是否过时并修订 | [DONE] | [blast/core/freshness.py](../../blast/core/freshness.py) · [blast/core/memory.py](../../blast/core/memory.py) |
+| [Long-term memory freshness](ltm-freshness.md) | 从仓库来源判定记忆是否过时并修订（已实现）；会话只在被要求时取用记忆，SRT 运行不能查 | [PARTIAL] | [blast/core/freshness.py](../../blast/core/freshness.py) · [blast/core/memory.py](../../blast/core/memory.py) |
 | [Nested work items: tasks and steps as one concept](nested-work-items.md) | 单步任务、嵌套视图与跨任务就绪队列提案 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/cli/parser.py](../../blast/cli/parser.py) |
 | [Pipeline Skills：用 skill 定义后台 pipeline，由统一 module 执行](pipeline-skills.md) | skill 与执行 module 的分工、处理单元与水位、重试与重放，以及 ltm、improver、audit、docs 四条 pipeline；Buddy 巡检逐步退役。第 7 节第 1 步中的账本、重试、skill 目录和 LTM 的 transcript 来源已实现（来源默认关闭，待 dry-run 确认） | [PARTIAL] | [blast/pipeline/runner.py](../../blast/pipeline/runner.py) · [blast/pipeline/ledger.py](../../blast/pipeline/ledger.py) · [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) |
 | [Planner 唤醒轮次：三次修复后的效果与后续方向](planner-wake-metrics.md) | 解释历史唤醒测量及尚待验证的优化 | [PARTIAL] | [scripts/planner_wakes.py](../../scripts/planner_wakes.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
@@ -95,6 +95,7 @@
 | 建立基础能力 | [PARTIAL] | worker 地图、checkpoint 后决策轨迹、按作用域自动检索记忆；补齐 CLI、worker 和 planner 的一致性及空场景验收。 | [上下文模型](context-loader.md) · [实施计划](context-loader-plan.md) |
 | 建立基础能力 | [PARTIAL] | 可写 Codex implementer、结构化结果桥、pipeline engine，领域配置与 StateSnap、Iceberg 演进和挖掘、销售与 Gmail 工作流。 | [领域插件与 Iceberg](domain-plugins-and-iceberg.md) |
 | 建立基础能力 | [PARTIAL] | 流程的崩溃回放；修复中断写入的 bb doctor；项目重命名、别名与删除，及两套项目读取投影的收敛。 | [Agent flows](agent-calls-and-flows.md) · [Item state](item-state.md#open-questions) · [Projects](projects.md) |
+| 建立基础能力 | [PARTIAL] | 会话主动取用长期记忆：实测不提示不会查；SRT 运行没有查询权限，是否给只读、限本项目的查询待定（放宽读权限）。 | [记忆取用](ltm-freshness.md#recall) |
 | 后续增强 | [PARTIAL] | 选择提取 gate 的预筛选时机、bus 保留原则以及空 writer 结果如何进入训练数据。 | [提取流水线](extract-pipeline.md#open-questions) |
 | 后续增强 | [PARTIAL] | explore 后的 router、运行成本指标、混合 guidance 唤醒计数、常态化统计与无唤醒备注。 | [唤醒测量](planner-wake-metrics.md) |
 | 后续增强 | [PARTIAL] | 分栏与行内高亮、大 diff 虚拟列表、逐项 worktree；表单的模板学习、动态协商、自动轮询与字段映射。 | [Diff](step-outputs-and-diff.md) · [Diff 计划](step-outputs-and-diff-plan.md) · [工作项表单](work-item-forms.md) |

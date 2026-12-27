@@ -21,7 +21,7 @@ blast bb ref <RECORD_ID>                # board record in full (e.g. earlier REP
 blast bb ref refs/<TASK_ID>/<KEY>.diff  # step recorded diff
 blast bb ref refs/<TASK_ID>/<KEY>.tests.json  # step test run (blast bb test run)
 blast bb ref refs/<TASK_ID>/<FILE>      # stored field or log
-blast mem query "<QUERY>"               # long-term memory
+blast mem query "<QUERY>"               # long-term memory; memories are in English, query in English
 ```
 
 ## Leave context for the next agent

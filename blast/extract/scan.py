@@ -2,11 +2,12 @@
 (docs/design/pipeline-skills.md §6.1). ``scan_once`` is one incremental pass; only the inputs and
 projects its caller names are collected.
 
-    agent   a session a board run of the project started: its task from the session, its item from
-            the last run that began no later than the turn
-    lead    a person's session (entrypoint ``cli``) whose working directories all belong to the project
+    explorer  a session an explorer run of the project's board started: its task from the session, its
+              role and item from the last run that began no later than the turn
+    lead      a person's session (entrypoint ``cli``) whose working directories all belong to the project;
+              only its main file, without sidechain records. A board run is never lead input.
 
-Claude Code's transcripts give both. Two further sources give ``agent`` turns:
+Claude Code's transcripts give both. Two further sources give ``explorer`` turns:
 
     <home>/runs/<project>/<task>/<role>/codex_home/sessions/   Codex rollouts of runs not isolated:
             project, task and role from the path, the run (and item) from when the turn began
@@ -35,11 +36,11 @@ from ..core.runs import pair_runs
 from .extractor import CHANNEL
 from .interactive import _head, _lines, _load, _resume_at, _save, session_files, transcript_root
 from .native import EXTRACTOR, ClaudeTranscript, CodexRollout, Identity, _id
-from .textstream import _redact
+from .textstream import _redact, env_secrets
 
 log = logging.getLogger("blast.extract.scan")
 
-AGENT, LEAD = "agent", "lead"
+EXPLORER, LEAD = "explorer", "lead"  # a board role is its input's name; "lead" is no board role here
 COLLECTOR = "transcript"  # marks the turns this scanner published
 STATE_DIR = "transcript-scan"  # in the blast home
 RUN_QUIET = 30            # an ended run's last turn: its file must be this old
@@ -68,16 +69,18 @@ def load_counts(home: Path) -> Counts:
 
 def scan_once(home: Path, bus: Bus, inputs: Mapping[str, Sequence[str]], floors: Mapping[Tuple[str, str], float],
               *, transcripts: Optional[Path] = None, clock: Callable[[], float] = time.time) -> Counts:
-    """One pass: publish the finished turns of ``inputs`` ({"agent": [project], "lead": [project]}) that
+    """One pass: publish the finished turns of ``inputs`` ({"explorer": [project], "lead": [project]}) that
     ended after ``floors[(input, project)]``. Returns ``load_counts``. With no inputs, reads nothing."""
-    agent, lead = set(inputs.get(AGENT) or ()), set(inputs.get(LEAD) or ())
-    if not agent and not lead:
+    explorer, lead = set(inputs.get(EXPLORER) or ()), set(inputs.get(LEAD) or ())
+    if not explorer and not lead:
         return {}
     state_dir = Path(home) / STATE_DIR
     state_dir.mkdir(parents=True, exist_ok=True)
     with open(state_dir / "lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        _Scan(Path(home), bus, agent, lead, floors, Path(transcripts or transcript_root(os.environ)), clock()).run()
+        with env_secrets(Path(home)):  # the adapters mark and redact these before they clip
+            _Scan(Path(home), bus, explorer, lead, floors, Path(transcripts or transcript_root(os.environ)),
+                  clock()).run()
         return load_counts(home)
 
 
@@ -124,15 +127,15 @@ def _codex_run(runs: Sequence[Dict[str, Any]], began: float) -> Any:
 
 
 class _Scan:
-    def __init__(self, home: Path, bus: Bus, agent: set, lead: set, floors: Mapping[Tuple[str, str], float],
+    def __init__(self, home: Path, bus: Bus, explorer: set, lead: set, floors: Mapping[Tuple[str, str], float],
                  root: Path, now: float):
-        self.home, self.bus, self.agent, self.lead = home, bus, agent, lead
+        self.home, self.bus, self.explorer, self.lead = home, bus, explorer, lead
         self.floors, self.root, self.now = floors, root, now
         self.dir = home / STATE_DIR
         counts = _load(self.dir / "counts.json")
         self.collected: Dict[str, int] = counts.get("collected") or {}
         self.skips: Dict[str, List[str]] = counts.get("skipped") or {}  # session, run or turn -> [project, reason]
-        opened = [floors.get((kind, p), float("inf")) for kind, ps in ((AGENT, agent), (LEAD, lead)) for p in ps]
+        opened = [floors.get((kind, p), float("inf")) for kind, ps in ((EXPLORER, explorer), (LEAD, lead)) for p in ps]
         self.first_floor = min(opened, default=float("inf"))  # nothing written before this is read
         self.read: set = set(_load(self.dir / "read.json").get("runs") or ())  # runs a turn was found for
         self.projects: List[Project] = list_projects(home)
@@ -145,6 +148,7 @@ class _Scan:
                 mains.setdefault(path.stem, []).append(path)
         rollouts = self._rollouts()
         all_runs = self._board_runs()  # after the listings: a listed file's run is already on its board
+        explorer_runs = [r for r in all_runs if self._collects(r)]
         runs: Dict[str, List[Dict[str, Any]]] = {}
         for run in all_runs:
             sid = (run["finished"] or {}).get("session_id") or run.get("session_id")
@@ -155,9 +159,9 @@ class _Scan:
                 self._session(sid, paths, runs.get(sid))
             except Exception as e:  # noqa: BLE001 - one bad session must not stop the others; no text in the log
                 log.warning("transcript scan: session %s skipped (%s)", sid, type(e).__name__)
-        self._codex_sessions(rollouts, all_runs)
-        copies = self._copies(all_runs)
-        self._unreadable(all_runs, mains, rollouts, copies)
+        self._codex_sessions(rollouts, explorer_runs)
+        copies = self._copies(explorer_runs)
+        self._unreadable(explorer_runs, mains, rollouts, copies)
         self._save_counts()
 
     def _save_counts(self) -> None:
@@ -165,11 +169,15 @@ class _Scan:
 
     # -- the boards ----------------------------------------------------------------------------
 
+    def _collects(self, run: Mapping[str, Any]) -> bool:
+        return run.get("role") == EXPLORER and run["project"] in self.explorer
+
     def _board_runs(self) -> List[Dict[str, Any]]:
-        """The runs of the agent projects, oldest first."""
+        """The runs of the open projects, oldest first. All roles and lead's projects too: a session
+        with a run is a board session, never a person's."""
         out: List[Dict[str, Any]] = []
         for project in self.projects:
-            if project.id not in self.agent or not project.tasks_dir.is_dir():
+            if project.id not in self.explorer | self.lead or not project.tasks_dir.is_dir():
                 continue
             for task_dir in project.tasks_dir.iterdir():
                 if not TASK_ID_RE.match(task_dir.name):
@@ -209,6 +217,8 @@ class _Scan:
         self.skips[key] = [project, reason]
 
     def _session(self, sid: str, paths: List[Path], runs: Optional[List[Dict[str, Any]]]) -> None:
+        if runs and not any(map(self._collects, runs)):
+            return  # no state: nothing of a role that is off counts as read
         files = [f for main in sorted(paths) for f in session_files(str(main), sid, self.root)]
         if not files or max(f.stat().st_mtime for f in files) < self.first_floor:
             return
@@ -225,7 +235,7 @@ class _Scan:
                 return self._skip(key, runs[0]["project"], "cross_project")
             if len({r["task"] for r in runs}) > 1:
                 return self._skip(key, runs[0]["project"], "ambiguous_task")
-            kind, project, cwd = AGENT, runs[0]["project"], str(runs[0].get("cwd") or "")
+            kind, project, cwd = EXPLORER, runs[0]["project"], str(runs[0].get("cwd") or "")
         else:
             found = self._unmatched(key, files[0], state, state_path)
             if found is None:
@@ -239,10 +249,12 @@ class _Scan:
         read = []
         cwds = set(state.get("cwds") or ())
         for f in files:
+            side = kind == LEAD and f.parent.name == "subagents"  # read for its directories only
             mark = marks.get(str(f)) or {}
             offset = _resume_at(f, mark) if mark else 0
             adapter = ClaudeTranscript(Identity(run_id=sid, project=project, cwd=cwd,
-                                                task=runs[0]["task"] if runs else None))
+                                                task=runs[0]["task"] if runs else None), reports=kind == EXPLORER,
+                                       scan=True)
             end = offset
             for start, end, line in _lines(f, offset):
                 try:
@@ -250,8 +262,11 @@ class _Scan:
                 except (ValueError, RecursionError):
                     continue
                 if isinstance(record, dict):
-                    if kind == LEAD and isinstance(record.get("cwd"), str):
-                        cwds.add(record["cwd"])
+                    if kind == LEAD:
+                        if isinstance(record.get("cwd"), str):
+                            cwds.add(record["cwd"])
+                        if side or record.get("isSidechain"):
+                            continue
                     adapter._accept(record, start)
             read.append((f, adapter, end))
         if kind == LEAD:
@@ -262,7 +277,9 @@ class _Scan:
 
         def run_of(began: float) -> Any:
             run = next((r for r in reversed(runs) if (r.get("timestamp") or 0) <= began), runs[0])
-            return "" if run.get("capture") == "off" or _isolated(run) else run  # never collected from here
+            if not self._collects(run) or run.get("capture") == "off" or _isolated(run):
+                return ""  # never collected from here
+            return run
 
         for f, adapter, end in read:
             self._publish(f, stats[str(f)], adapter, end, kind, project, run_of if runs else None, state,
@@ -272,11 +289,11 @@ class _Scan:
     # -- Codex rollouts and the copies of isolated runs -----------------------------------------
 
     def _rollouts(self) -> Dict[Tuple[str, str, str], List[Path]]:
-        """(project, task, role) -> the rollouts in that CODEX_HOME, for the agent projects."""
+        """(project, task, role) -> the rollouts in that CODEX_HOME, for the explorer projects."""
         out: Dict[Tuple[str, str, str], List[Path]] = {}
         home = self.home.resolve()
-        for project in sorted(self.agent):
-            for sessions in (home / "runs" / project).glob("*/*/codex_home/sessions"):
+        for project in sorted(self.explorer):
+            for sessions in (home / "runs" / project).glob(f"*/{EXPLORER}/codex_home/sessions"):
                 role_dir = sessions.parent.parent
                 if files := _within(sessions.rglob("rollout-*.jsonl"), role_dir / "codex_home" / "sessions"):
                     out[(project, role_dir.parent.name, role_dir.name)] = files
@@ -335,12 +352,13 @@ class _Scan:
                 if not thread:
                     return
                 adapter: Any = CodexRollout(Identity(run_id=thread, agent="codex", project=project, cwd=cwd,
-                                                     task=task))
+                                                     task=task), reports=True)
                 if offset:
                     adapter._accept(record, 0)
             else:
                 sid = path.parent.parent.name if path.parent.name == "subagents" else path.stem
-                adapter = ClaudeTranscript(Identity(run_id=sid, project=project, cwd=cwd, task=task))
+                adapter = ClaudeTranscript(Identity(run_id=sid, project=project, cwd=cwd, task=task), reports=True,
+                                           scan=True)
             end = offset
             for start, end, line in _lines(path, offset):
                 adapter.feed_at(line.decode("utf-8", "replace"), start)
@@ -348,7 +366,7 @@ class _Scan:
             # have started after the boards were read. Asked after reading; the next scan decides.
             if resumable and path.stat().st_mtime > self.now - 1:
                 return
-            self._publish(path, stat, adapter, end, AGENT, project, run_of, state, state_path)
+            self._publish(path, stat, adapter, end, EXPLORER, project, run_of, state, state_path)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the others; no text in the log
             log.warning("transcript scan: a file of %s/%s skipped (%s)", project, task, type(e).__name__)
 
@@ -392,7 +410,7 @@ class _Scan:
             _save(state_path, state)
         cwd, entrypoint = head["cwd"], head["entrypoint"]
         project = self._project_of(cwd)
-        if entrypoint != "cli" and project in self.agent:
+        if entrypoint != "cli" and project in self.explorer:
             return self._skip(key, project, "unmatched_session")
         if not self.lead or (entrypoint and entrypoint != "cli"):
             return None
@@ -457,8 +475,10 @@ class _Scan:
                 continue
             turn = {**turn, "user": _redact(turn["user"]), "transcript": _redact(turn["transcript"]),
                     "tools": {_redact(k): v for k, v in turn["tools"].items()}, "collector": COLLECTOR}
-            if run is not None and run.get("item"):
-                turn["item"] = run["item"]
+            if run is not None:
+                turn["role"] = run["role"]
+                if run.get("item"):
+                    turn["item"] = run["item"]
             head = getattr(self.bus, "head", None)
             if head is not None:
                 pending[tid] = head(CHANNEL)
@@ -499,11 +519,11 @@ class _Scan:
 
     def _unreadable(self, runs: Sequence[Dict[str, Any]], mains: Mapping[str, List[Path]],
                     rollouts: Mapping[Tuple[str, str, str], List[Path]], copies: Mapping[str, List[Path]]) -> None:
-        """Count, once each, the agent runs that ended since the input opened and yielded nothing."""
+        """Count, once each, the explorer runs that ended since the input opened and yielded nothing."""
         for run in runs:
             project, finished, key = run["project"], run["finished"], _run_key(run)
             if (not finished or run.get("capture") == "off" or run.get("pid") is None
-                    or (finished.get("timestamp") or 0) <= self.floors.get((AGENT, project), float("inf"))):
+                    or (finished.get("timestamp") or 0) <= self.floors.get((EXPLORER, project), float("inf"))):
                 continue
             if key in self.read:
                 self.skips.pop(key, None)
@@ -531,4 +551,4 @@ class _Scan:
                 self._skip(key, project, "no_turn")
 
 
-__all__ = ["AGENT", "COLLECTOR", "LEAD", "STATE_DIR", "load_counts", "scan_once"]
+__all__ = ["COLLECTOR", "EXPLORER", "LEAD", "STATE_DIR", "load_counts", "scan_once"]
