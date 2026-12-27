@@ -1,6 +1,6 @@
 # Long-term memory freshness
 
-**[DONE]**
+**[PARTIAL]**（过时判定与修订已实现；会话主动取用记忆尚不成立，见 [Recall](#recall)。）
 
 代码依据：[blast/core/freshness.py](../../blast/core/freshness.py) · [blast/core/memory.py](../../blast/core/memory.py)。
 
@@ -97,6 +97,37 @@ write (durable facts only, + source) ──► ACTIVE ──► mem stale / dash
   and the old task, so it is anchored to the code the person just checked.
 - **Dry runs see the real store.** `JsonlSink.related` queries the home's memories read-only, so a
   dry run deduplicates and supersedes the same way a real run would.
+
+## Recall
+
+**[PARTIAL]**
+
+A stored memory reaches a session only when the session asks for it: `blast mem query`, the `mem`
+tool, or `bb show --ltm`. Nothing is injected at session start. (The LTM pipeline's own
+related-memory lookup only serves the writer.)
+
+Observed in t207 with real sessions, one run per case:
+
+| Session | Result |
+|---|---|
+| Interactive session, no `/lead` or `/blast`, task question only | Did not query blast memory |
+| Same, asked to check long-term memory | Read Claude Code's own memory directory, not blast's |
+| Same, asked to check blast's long-term memory | Queried in English and used the memory |
+| SRT Explorer, task only | Did not query |
+| SRT Explorer, asked to check long-term memory | Tried the shell and the board tool; both failed |
+
+Not tested: a session after `/lead`, and an Explorer without SRT. One run per case shows the
+behaviour exists, not how often it happens.
+
+An SRT run has no memory access by policy: `blast.policy` sets `memory_ops=()` under `srt`
+([blast/policy/engine.py](../../blast/policy/engine.py), lines 184-187) because the board gateway
+serves no memory. The pipeline can still learn from such a run through its transcript copy.
+Whether to add a read-only, project-scoped query to the gateway is undecided; it widens what the
+sandbox can read.
+
+Memories are written in English. With the default embedding model, a query drops Han characters
+before matching; a query with no other words returns nothing, and `blast mem query` says to use
+English.
 
 ## Scenarios
 

@@ -79,6 +79,11 @@ fields behaves exactly as before. The grants take effect in `srt_settings`, so
 they apply to every SRT runtime alike. Only `--plugin-dir` is Claude-specific.
 No grant changes while a run is in progress.
 
+None of these grants gives memory access. Every SRT run has `memory_ops=()`
+([engine.py](../../blast/policy/engine.py), lines 184-187): the board gateway
+serves no memory, so the `mem` tool is not offered, an Explorer included. See
+[memory recall](ltm-freshness.md#recall) for the effect.
+
 - **Skill plugin, read-only.** `role_plugin` builds the role's skills as
   before. Under SRT the launcher copies the result to `<root>/plugin` in the run
   root, outside scratch. The path is in `allowRead` and not in `allowWrite`.
