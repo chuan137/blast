@@ -92,15 +92,15 @@ const TABS = [['project', 'Project settings'], ['memory', 'Long-term memory']];
 // Project settings stay mounted while hidden so unsaved edits survive a tab switch.
 function SettingsTabs(props) {
   const [tab, setTab] = useState(() => expand.peek('settings-tab') === 'memory' ? 'memory' : 'project');
-  const [promoted, setPromoted] = useState(0);
+  const [decided, setDecided] = useState(0);
   const pick = (key) => { expand.set('settings-tab', key); setTab(key); };
   return html`<div class="st-tabs" role="tablist">${TABS.map(([key, label]) => html`<button type="button" role="tab"
       key=${key} data-tab=${key} aria-selected=${String(tab === key)} class=${'rt-tab' + (tab === key ? ' is-active' : '')}
       onClick=${() => pick(key)}>${label}</button>`)}</div>
     <div role="tabpanel" hidden=${tab !== 'project'}><${ProjectSettings} ...${props} /></div>
     ${tab === 'memory' ? html`<div role="tabpanel">
-      <${StagingPanel} project=${props.project} fetcher=${props.fetcher} onPromoted=${() => setPromoted(n => n + 1)} />
-      <${MemoryPanel} project=${props.project} fetcher=${props.fetcher} version=${promoted} />
+      <${StagingPanel} project=${props.project} fetcher=${props.fetcher} onDecided=${() => setDecided(n => n + 1)} />
+      <${MemoryPanel} project=${props.project} fetcher=${props.fetcher} version=${decided} />
     </div>` : null}`;
 }
 

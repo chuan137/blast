@@ -21,7 +21,7 @@ export function MemoryPanel({ project, fetcher = request, version = 0 }) {
     const live = new Set(body.memories.map(m => m.id));
     setSelected(prev => new Set([...prev].filter(id => live.has(id))));
   }).catch(e => setError(e.message)), [fetcher, q]);
-  useEffect(() => { load(); }, [load, version]); // a promoted candidate bumps version
+  useEffect(() => { load(); }, [load, version]); // a decided candidate bumps version
 
   const run = (work) => {
     setBusy(true);

@@ -61,7 +61,7 @@ function Detail({ detail }) {
   </div>`;
 }
 
-export function StagingPanel({ project, fetcher = request, onPromoted }) {
+export function StagingPanel({ project, fetcher = request, onDecided }) {
   const base = '/api/memories/staging';
   const q = '?project=' + encodeURIComponent(project);
   const [status, setStatus] = useState('pending');
@@ -129,7 +129,7 @@ export function StagingPanel({ project, fetcher = request, onPromoted }) {
     try {
       await call(fetcher, base + '/' + form.action + q, { id: row.id, status: row.status, ...fields });
       store.forms.delete(row.id);
-      if (form.action === 'promote') onPromoted?.();
+      onDecided?.();
       await latest.current();
       if (store.open.has(row.id)) loadDetail(row.id);
     } catch (e) {
