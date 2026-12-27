@@ -864,3 +864,18 @@ def test_legacy_guidance_and_reply_history_stops_at_worker_completion():
          "why": {"kind": "stuck", "blocked": [{"key": "wire"}]}},
     ]
     assert buddy._topic_items(rows) == {"planner@1": "p1", "planner@2": "p1", "planner@3": "p1", "planner@4": "p4"}
+
+
+# -- Buddy never gets the memory index, whatever the switch says (feature) ---------------------------
+
+@pytest.mark.feature
+@pytest.mark.parametrize("on", [False, True])
+def test_buddys_command_is_the_same_with_the_index_switch_either_way(setup, on):
+    from index_fakes import INDEX_LINE, add_index_memory, set_index_inject
+    eng, home, repo, project, fake, runner = setup
+    add_index_memory(eng, "p")
+    set_index_inject(home, on)
+    runner.chat(project, "t1", "Why?")
+    cmd = fake.calls[0][0]
+    assert INDEX_LINE not in " ".join(cmd)
+    assert INDEX_LINE not in fake.prompt()

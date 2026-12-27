@@ -167,3 +167,23 @@ def test_hook_sees_a_yield_on_a_legacy_board_without_stored_yielding(tmp_path, e
     legacy_board(tmp_path)
     t = e.get_blackboard_state()["tasks"]["t1"]
     assert "no REPORT" in item_owed(t, "t1", "a")
+
+
+# -- the memory index in a comment turn's command (feature) -----------------------------------------
+
+@pytest.mark.feature
+def test_a_comment_turn_command_carries_the_index_only_when_switched_on(tmp_path):
+    from dataclasses import replace
+
+    from index_fakes import INDEX_LINE, add_index_memory, set_index_inject
+    from fakes import TEST_PROJECT, FakeEmbedder
+    from fakes import bound_engine as _bound
+
+    for on in (False, True):
+        home = tmp_path / ("on" if on else "off")
+        home.mkdir()
+        add_index_memory(_bound(str(home), FakeEmbedder()), TEST_PROJECT)
+        set_index_inject(home, on)
+        cmd = planner_spec().command(replace(comment_ctx(), home=home, project=TEST_PROJECT))
+        system = flag(cmd, "--append-system-prompt")
+        assert (INDEX_LINE in system) is on

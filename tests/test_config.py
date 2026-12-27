@@ -125,3 +125,12 @@ def test_default_agent_language_uses_global_file(tmp_path, monkeypatch):
     path.write_text('{"lang":false}')
     with pytest.raises(ValueError, match="language"):
         config.checked_config(tmp_path)
+
+
+# -- the memory index switch (feature) ------------------------------------------------------------
+
+def test_ltm_index_inject_is_a_boolean_that_defaults_off_and_the_file_turns_it_on(tmp_path):
+    assert "ltm.index_inject" in config.KEYS, "the setting ltm.index_inject does not exist yet"
+    assert config.resolve(config.read_config(tmp_path))["ltm.index_inject"] == (False, "default")
+    (tmp_path / "settings.json").write_text(json.dumps({"ltm": {"index_inject": True}}))
+    assert config.resolve(config.read_config(tmp_path))["ltm.index_inject"] == (True, "file")

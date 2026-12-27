@@ -467,3 +467,86 @@ def test_role_prompts_drop_report_code_blocks_while_worker_md_and_stop_hook_keep
     t = e.get_blackboard_state()["tasks"]["t1"]
     owed = item_owed(t, "t1", "ex", roles=ROLES, templates=builtin_coding_fleet().templates())
     assert owed is not None and "blast bb report --form - <<'EOF'" in owed and "<findings>" in owed
+
+
+# -- the memory index in the system prompts (feature): off is byte-identical, on adds the index -----
+
+from dataclasses import replace as _replace  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+from index_fakes import INDEX_LINE, add_index_memory, set_index_inject  # noqa: E402
+from blast.agents.prompting import comment_system, worker_system  # noqa: E402
+from blast.agents.roles import director_system  # noqa: E402
+from blast.setup import config  # noqa: E402
+from blast.setup.fleet import builtin_coding_fleet  # noqa: E402
+from fakes import TEST_PROJECT  # noqa: E402
+
+
+def _ctx(home, *, comment=False):
+    from blast.agents.runner import RunContext
+    work = ({"kind": "comment", "item": "ask1", "question": "Q?", "by": "planner@t1.1",
+             "reply": {"reply": "t1.9", "text": "A?", "author": "human", "fresh": True, "refs": [], "earlier": []}}
+            if comment else {"kind": "item", "item": "x", "title": "X"})
+    return RunContext(home=_Path(home), project=TEST_PROJECT, task="t1", role="explorer", author="claude-explorer",
+                      cwd="/c", work=work, session_id="s", resume=False, item="ask1" if comment else "x")
+
+
+def _system_of(builder, home, *, comment=False):
+    if builder == "worker":
+        return worker_system(_ctx(home), "explorer")
+    if builder == "comment":
+        return comment_system(_ctx(home, comment=True))
+    fleet = builtin_coding_fleet()
+    roles = {"explorer": RoleTraits(), "planner": RoleTraits(directs="planned")}
+    return director_system(_replace(_ctx(home), role="planner"), fleet.roles["planner"], roles, fleet=fleet)
+
+
+def _indexed_home(tmp_path, *, memory=True, switch=None):
+    from fakes import FakeEmbedder, bound_engine
+    eng = bound_engine(str(tmp_path), FakeEmbedder())  # registers project "test"
+    if memory:
+        add_index_memory(eng, TEST_PROJECT)
+    if switch is not None:
+        set_index_inject(tmp_path, switch)
+    return tmp_path
+
+
+@pytest.mark.feature
+def test_the_index_switch_defaults_to_off(tmp_path):
+    resolved = config.resolve(config.read_config(tmp_path))
+    assert "ltm.index_inject" in resolved, "the setting ltm.index_inject does not exist yet"
+    assert resolved["ltm.index_inject"] == (False, "default")
+
+
+@pytest.mark.feature
+@pytest.mark.parametrize("builder", ["worker", "director", "comment"])
+def test_with_the_switch_off_a_system_prompt_is_the_same_bytes_as_without_any_memory(tmp_path, builder):
+    with_memory = tmp_path / "with-memory"
+    without = tmp_path / "without-memory"
+    with_memory.mkdir()
+    without.mkdir()
+    _indexed_home(with_memory, memory=True, switch=False)
+    _indexed_home(without, memory=False, switch=None)
+    off = _system_of(builder, with_memory)
+    assert off == _system_of(builder, without)
+    assert INDEX_LINE not in off
+
+
+@pytest.mark.feature
+@pytest.mark.parametrize("builder", ["worker", "director", "comment"])
+def test_with_the_switch_on_each_system_prompt_carries_the_index(tmp_path, builder):
+    _indexed_home(tmp_path, memory=True, switch=True)
+    assert INDEX_LINE in _system_of(builder, tmp_path)
+
+
+@pytest.mark.feature
+@pytest.mark.parametrize("builder", ["worker", "director", "comment"])
+def test_an_empty_index_adds_no_prompt_content_even_when_switched_on(tmp_path, builder):
+    on_empty = tmp_path / "on-empty"
+    off_empty = tmp_path / "off-empty"
+    on_empty.mkdir()
+    off_empty.mkdir()
+    _indexed_home(on_empty, memory=False, switch=True)
+    _indexed_home(off_empty, memory=False, switch=False)
+    assert _system_of(builder, on_empty) == _system_of(builder, off_empty)
+    assert "e_index_redis" not in _system_of(builder, on_empty)

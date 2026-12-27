@@ -861,3 +861,41 @@ def test_learn_with_a_broken_skill_exits_before_the_scheduler_and_leaves_no_serv
     assert refused.value.code == 2
     assert started == [], "the scheduler must not start for a pipeline that cannot"
     assert not (tmp_path / "server.json").exists()
+
+
+# -- the audit watcher runs only under --learn, and the server stops it on exit (feature) -------------
+
+@pytest.mark.feature
+@pytest.mark.parametrize("learn", [True, False])
+def test_only_learn_starts_the_audit_watcher_and_the_server_stops_it_on_exit(tmp_path, monkeypatch, learn):
+    import importlib
+
+    from blast import server as blast_server
+    from blast.harness.scheduler import Scheduler
+
+    try:
+        watcher_cls = importlib.import_module("blast.memory.audit_watch").AuditWatcher
+    except (ImportError, AttributeError) as e:
+        if learn:
+            raise AssertionError(f"blast.memory.audit_watch.AuditWatcher does not exist yet ({e})") from None
+        watcher_cls = None  # without --learn there is nothing to start, so the missing class is no failure
+
+    events = []
+    monkeypatch.setattr(Scheduler, "start", lambda self, *a, **k: self)
+    monkeypatch.setattr(blast_server, "start_pipeline", lambda *a, **k: events.append("pipeline"))
+    monkeypatch.setattr(blast_server.BlastServer, "serve_forever", lambda self, *a, **k: None)
+    if watcher_cls is not None:
+        monkeypatch.setattr(watcher_cls, "start", lambda self: events.append("watch-start") or self)
+        monkeypatch.setattr(watcher_cls, "stop", lambda self, *a, **k: events.append("watch-stop"))
+    argv = ["--home", str(tmp_path), "--host", "127.0.0.1", "--port", "0", "--no-embed", "--no-buddy",
+            "--no-next-guess"]
+    if learn:
+        argv.append("--learn")
+
+    blast_server.main(argv)
+
+    if learn:
+        assert events.count("watch-start") == 1, events
+        assert events[-1] == "watch-stop", "the server stops the watcher when it exits"
+    else:
+        assert "watch-start" not in events, "without --learn no audit watcher starts"
