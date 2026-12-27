@@ -53,7 +53,7 @@ External agents join a task channel (`blast bb join`/`members`/`send`/`poll`/`le
 
 ## CLI Reference
 
-Discover exact flags and forms from `--help` (the installed version is the source of truth), not from memory. Groups: `blast bb` (board: `ls`, `show`, `watch`, `context`, `refs`/`ref`, `declare`, `add`, `msg`, `report`, `ask`, `reply`, `drop`, `retry`, `yield`, `todo`, `check`, `link`, `test`, `checkpoint`, `commit`, `merge`, `merged`), `blast set` (project/task settings), `blast project`, `blast mem query`, `blast room`. Non-obvious shapes below; everything else, run `blast bb <sub> --help`.
+Discover exact flags and forms from `--help` (the installed version is the source of truth), not from memory. Groups: `blast bb` (board: `ls`, `show`, `watch`, `context`, `refs`/`ref`, `declare`, `add`, `msg`, `report`, `ask`, `reply`, `drop`, `retry`, `yield`, `todo`, `check`, `link`, `test`, `checkpoint`, `commit`, `merge`, `merged`), `blast set` (project/task settings), `blast project`, `blast mem query`, `blast room`. Memories are in English: query them in English. Non-obvious shapes below; everything else, run `blast bb <sub> --help`.
 
 * **`report`**: `--form -` (one `<NAME>…</NAME>` section per field, incl. `<summary>`) for long structured output; `--summary`/`--point`/`--field` for short values; `--blocked "<REASON>"` on unmet criteria; `--decline` to decline a `human` card.
 * **`ask`**: `--questions '[{"id","text","background":"<why + file:line>","options":[{"value","note"}],"recommended"}]'` — 2–4 options with 1-line notes; plain `ask` for open-ended.

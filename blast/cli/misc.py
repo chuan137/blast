@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Optional
 
 from ..core import run_context
+from ..memory.memory import readable_query
 from ..policy import profile_capabilities
 from ..core.items import (
     items_of,
@@ -198,6 +200,9 @@ def cmd_mem_query(args, eng):
     repo = _ltm_scope(eng, args.scope, args.repo)
     res = eng.query_memories(args.text, top_k=args.k,
                            filter_repo=repo, filter_category=args.category)
+    if args.text and not readable_query(args.text, eng.embedder.model_id):
+        print("mem query: 记忆是英文的，查询里没有英文词；请改用英文或英文关键词 "
+              "(memories are in English: query in English)", file=sys.stderr)
     if args.json:
         print(json.dumps([{k: v for k, v in r.items() if k != "embedding"} for r in res], indent=2, default=str))
         return
