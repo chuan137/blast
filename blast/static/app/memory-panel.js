@@ -1,23 +1,11 @@
 import { useState, useEffect, useCallback } from 'preact/hooks';
 import { html } from './html.js';
+import { call, request, day } from './lib/request.js';
 
 // The project's active long-term memories (GET /api/memories): edit one (replace) or retire one or many.
 // A memory is "possibly stale" when a file it names changed since the commit it was written at.
 
-async function call(fetcher, url, payload) {
-  const options = payload === undefined ? undefined : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-  };
-  const response = await fetcher(url, options);
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error || 'Request failed (' + response.status + ')');
-  return body;
-}
-
-const request = (...args) => fetch(...args);
-const day = (ts) => ts ? new Date(ts * 1000).toISOString().slice(0, 10) : '';
-
-export function MemoryPanel({ project, fetcher = request }) {
+export function MemoryPanel({ project, fetcher = request, version = 0 }) {
   const q = '?project=' + encodeURIComponent(project);
   const [memories, setMemories] = useState(null);
   const [error, setError] = useState('');
@@ -33,7 +21,7 @@ export function MemoryPanel({ project, fetcher = request }) {
     const live = new Set(body.memories.map(m => m.id));
     setSelected(prev => new Set([...prev].filter(id => live.has(id))));
   }).catch(e => setError(e.message)), [fetcher, q]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, version]); // a promoted candidate bumps version
 
   const run = (work) => {
     setBusy(true);

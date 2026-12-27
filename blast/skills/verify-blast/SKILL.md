@@ -50,7 +50,7 @@ blast/skills/verify-blast/bin/sandbox stop
 | [work-item-flow.md](features/work-item-flow.md) | `feature.item.flow` | `bb add`, `bb yield`, `bb report` (`--form-json`/`--field`/`--attach`), `bb show` | `#<task>` (Story) <-> `#<task>/<item>` (Subthread) | `GET /api/state`, `GET /api/ref`, `POST /api/items/report` |
 | [human-gates-and-threads.md](features/human-gates-and-threads.md) | `feature.item.human_gates` | `bb ask`, `bb reply`, `bb approve`, `bb settle`, `bb reject`, `bb retry`, `bb drop` | `#<task>` (Action bar / Question card) & `#<task>/<item>` (Composer) | `POST /api/items/{reply,approve,resolve,reject,retry,drop}` |
 | [step-outputs-and-diff.md](features/step-outputs-and-diff.md) | `feature.diff.outputs` | `bb declare --worktree`, `bb merged`, `bb show --item` | `#<task>?tab=changes`, `#<task>?tab=changes&diff=<item>&file=<path>` | `GET /api/git`, `GET /api/diff` |
-| [settings-and-ltm.md](features/settings-and-ltm.md) | `feature.settings.ltm` | `set`, `bb resolve --learning`, `mem query`, `bb show --ltm` | `#<task>?view=settings`, `#<task>?view=audit` | `GET/POST /api/settings`, `POST /api/tasks/config`, `GET /api/memories`, `POST /api/memories/{retire,replace}`, `GET /health`, `POST /embed` |
+| [settings-and-ltm.md](features/settings-and-ltm.md) | `feature.settings.ltm` | `set`, `bb resolve --learning`, `mem query`, `bb show --ltm` | `#<task>?view=settings`, `#<task>?view=audit` | `GET/POST /api/settings`, `POST /api/tasks/config`, `GET /api/memories`, `POST /api/memories/{retire,replace}`, `GET /api/memories/staging[/item]`, `POST /api/memories/staging/{promote,drop}`, `GET /health`, `POST /embed` |
 
 ### Web UI Route Grammar (`blast/static/app/lib/thread.js`)
 - **Project**: `?project=<id>` (query string)

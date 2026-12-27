@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { html } from './html.js';
 import { MemoryPanel } from './memory-panel.js';
+import { StagingPanel } from './staging-panel.js';
 import { expand } from './store.js';
 
 import { LEGACY_ROLES } from './lib/legacy-fields.js';
@@ -91,12 +92,16 @@ const TABS = [['project', 'Project settings'], ['memory', 'Long-term memory']];
 // Project settings stay mounted while hidden so unsaved edits survive a tab switch.
 function SettingsTabs(props) {
   const [tab, setTab] = useState(() => expand.peek('settings-tab') === 'memory' ? 'memory' : 'project');
+  const [promoted, setPromoted] = useState(0);
   const pick = (key) => { expand.set('settings-tab', key); setTab(key); };
   return html`<div class="st-tabs" role="tablist">${TABS.map(([key, label]) => html`<button type="button" role="tab"
       key=${key} data-tab=${key} aria-selected=${String(tab === key)} class=${'rt-tab' + (tab === key ? ' is-active' : '')}
       onClick=${() => pick(key)}>${label}</button>`)}</div>
     <div role="tabpanel" hidden=${tab !== 'project'}><${ProjectSettings} ...${props} /></div>
-    ${tab === 'memory' ? html`<div role="tabpanel"><${MemoryPanel} project=${props.project} fetcher=${props.fetcher} /></div>` : null}`;
+    ${tab === 'memory' ? html`<div role="tabpanel">
+      <${StagingPanel} project=${props.project} fetcher=${props.fetcher} onPromoted=${() => setPromoted(n => n + 1)} />
+      <${MemoryPanel} project=${props.project} fetcher=${props.fetcher} version=${promoted} />
+    </div>` : null}`;
 }
 
 function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
