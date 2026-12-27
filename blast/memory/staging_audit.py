@@ -29,7 +29,7 @@ from ..pipeline.engines import parse_json
 from ..pipeline.stages import _visible
 from .audit_engine import AuditEngine, AuditError, build_prompt, export, resolve_commit
 from .memory import CATEGORIES, MAX_SUMMARY_CHARS
-from .staging import FINAL, PENDING, StagingStore
+from .staging import FINAL, MAX_ATTEMPTS, PENDING, StagingStore
 
 log = logging.getLogger("blast.audit")
 
@@ -154,6 +154,30 @@ def _check(d: Mapping[str, Any], by_id: Mapping[str, Any], offered: Mapping[str,
     return None if kinds & {"code", "turn"} else "supersede needs a code or turn quote"
 
 
+def _cycled(decisions: Sequence[Mapping[str, Any]], by_id: Mapping[str, Any]) -> set:
+    """The candidates that are dropped as duplicates of each other, directly or round a ring: dropping
+    them all would lose what they say."""
+    edges: Dict[str, set] = {}
+    for d in decisions:
+        if d.get("action") == "drop" and d.get("reason_code") == "duplicate":
+            refs = {e["ref"].strip() for e in d["evidence"] if e.get("kind") == "memory"}
+            for i in d["ids"]:
+                edges.setdefault(i, set()).update(r for r in refs if r in by_id)
+
+    def reaches_itself(start: str) -> bool:
+        todo, seen = list(edges.get(start, ())), set()
+        while todo:
+            node = todo.pop()
+            if node == start:
+                return True
+            if node not in seen:
+                seen.add(node)
+                todo += edges.get(node, ())
+        return False
+
+    return {i for i in edges if reaches_itself(i)}
+
+
 def check_batch(raw: str, candidates: Sequence[Mapping[str, Any]], offered: Mapping[str, Mapping[str, Any]],
                 code_root: Path, outcome: str = "RESOLVED") -> Dict[str, Any]:
     """The decisions that hold. Nothing is decided by default: an id without an accepted decision
@@ -189,6 +213,10 @@ def check_batch(raw: str, candidates: Sequence[Mapping[str, Any]], offered: Mapp
             out["rejected"].append({"ids": ids, "reason": why})
         else:
             out["accepted"].append(d)
+    ring = _cycled(out["accepted"], by_id)
+    for d in [d for d in out["accepted"] if ring.intersection(d["ids"])]:
+        out["accepted"].remove(d)
+        out["rejected"].append({"ids": d["ids"], "reason": "candidates dropped as duplicates of each other"})
     done = {i for d in out["accepted"] for i in d["ids"]}
     out["pending"] = [i for i in by_id if i not in done]
     return out
@@ -223,19 +251,28 @@ def _append(path: Path, record: Mapping[str, Any]) -> None:
 
 
 def _unapplied(path: Path) -> List[Dict[str, Any]]:
-    """The planned batches the log does not show as applied."""
+    """The planned batches the log does not show as applied; ``failures`` counts the tries to write one."""
     planned: Dict[str, Dict[str, Any]] = {}
     if path.exists():
         for raw in path.read_text(encoding="utf-8", errors="replace").split("\n"):
             try:
                 rec = json.loads(raw)
                 if rec["state"] == "planned":
-                    planned[rec["run_id"]] = rec
+                    planned[rec["run_id"]] = {**rec, "failures": 0}
+                elif rec["state"] == "error" and rec.get("stage") == "apply":
+                    planned[rec["run_id"]]["failures"] += 1
                 elif rec["state"] == "applied":
                     planned.pop(rec["run_id"], None)
             except (ValueError, KeyError, TypeError):
                 continue
     return list(planned.values())
+
+
+def unwritten_ids(store: StagingStore) -> set:
+    """The candidates whose decision is logged but not written yet: they are written from the log, not
+    reviewed again."""
+    return {i for r in _unapplied(store.dir / "audit.jsonl") for d in r.get("decisions") or []
+            for i in d.get("ids") or []}
 
 
 @contextlib.contextmanager
@@ -303,6 +340,30 @@ def _apply(eng: Any, store: StagingStore, record: Mapping[str, Any]) -> List[str
         for i in open_ids:
             store.decide(i, status, reason=record["run_id"])
         applied += open_ids
+    return applied
+
+
+def _write(eng: Any, store: StagingStore, logfile: Path, record: Mapping[str, Any], failures: int,
+           out: Dict[str, Any], **extra: Any) -> Optional[List[str]]:
+    """Apply a planned batch and log it; the ids applied to. None if the write failed: that is logged,
+    the rest of the run goes on, and the third failure holds the batch's candidates."""
+    run_id, task = record["run_id"], record.get("task")
+    line = {"run_id": run_id, "task": task, "repo_commit": record.get("repo_commit"), **extra}
+    try:
+        applied = _apply(eng, store, record)
+    except Exception as e:  # whatever it is, it must not stop the other batches
+        why = _redact(f"{type(e).__name__}: {e}")[:300]  # redacted before the cut
+        log.warning("audit: %s: cannot write %s (%s)", eng.project_id, run_id, why)
+        _append(logfile, {**line, "state": "error", "stage": "apply", "ts": time.time(), "error": why})
+        out["errors"].append(f"{task or 'lead'}: cannot write {run_id}: {why}")
+        if failures + 1 >= MAX_ATTEMPTS:
+            for d in record.get("decisions") or []:
+                for i in d["ids"]:
+                    row = store.get(i)
+                    if row is not None and row["status"] == PENDING:
+                        store.decide(i, "held", reason="write failed")
+        return None
+    _append(logfile, {**line, "state": "applied", "ts": time.time(), "applied_ids": applied})
     return applied
 
 
@@ -383,18 +444,22 @@ def run_audit(eng: Any, *, task: Optional[str] = None, lead: bool = False, dry_r
             logfile = Path(name)
         else:
             logfile = formal
-            for record in _unapplied(formal):  # a run that died after planning: no model call
-                applied = _apply(eng, store, record)
-                _append(formal, {"state": "applied", "run_id": record["run_id"], "ts": time.time(),
-                                 "task": record.get("task"), "applied_ids": applied, "replayed": True,
-                                 "trigger": trigger, "repo_commit": record.get("repo_commit")})
+            for record in _unapplied(formal):  # planned, not written: no model call
+                other = (task is not None and record.get("task") != task) or (lead and record.get("task"))
+                if other or (record["failures"] >= MAX_ATTEMPTS and not retry_held):
+                    continue
+                applied = _write(eng, store, formal, record, record["failures"], out,
+                                 replayed=True, trigger=trigger)
+                if applied is None:
+                    continue
                 for d in record.get("decisions") or []:
                     out["results"] += [{"id": i, "action": d["action"], "reason_code": d.get("reason_code")}
                                        for i in d["ids"] if i in applied]
         out["log"] = str(logfile)
 
         wanted = (PENDING, "held") if retry_held else (PENDING,)
-        rows = [r for r in store.records() if r["status"] in wanted]
+        unwritten = set() if dry_run else unwritten_ids(store)
+        rows = [r for r in store.records() if r["status"] in wanted and r["id"] not in unwritten]
         task_of = lambda r: (r.get("source") or {}).get("task")  # noqa: E731
         if task is not None:
             rows = [r for r in rows if task_of(r) == task]
@@ -464,15 +529,14 @@ def _batch(eng: Any, store: StagingStore, engine: AuditEngine, logfile: Path, ou
                     for c in batch],
         offered=offered)
     _append(logfile, {**record, "state": "planned"})
+    written = True
     if not dry_run:
-        applied = _apply(eng, store, record)
         for i in refused:
             store.decide(i, "held", reason="credential")
-        _append(logfile, {"state": "applied", "run_id": record["run_id"], "ts": time.time(), "task": task,
-                          "applied_ids": applied, "trigger": trigger, "repo_commit": head})
+        written = _write(eng, store, logfile, record, 0, out, trigger=trigger) is not None
     decided = {i: d for d in accepted for i in d["ids"]}
     for i in ids:
-        d = decided.get(i)
+        d = decided.get(i) if written else None
         out["results"].append({"id": i, "action": d["action"] if d else "held" if i in refused else "pending",
                                "reason_code": d.get("reason_code") if d else None})
     _failed(store, [i for i in ids if i not in decided and i not in refused], dry_run)

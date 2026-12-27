@@ -28,7 +28,7 @@ from ..extract.textstream import _redact, env_secrets
 from ..setup.projects import Project, list_projects
 from .audit_engine import AuditEngine
 from .staging import PENDING, StagingStore
-from .staging_audit import LEAD, Busy, run_audit
+from .staging_audit import LEAD, Busy, run_audit, unwritten_ids
 
 log = logging.getLogger("blast.audit")
 
@@ -198,8 +198,9 @@ class AuditWatcher:
             self._child = None
 
         left = [r for r in store.records(status=PENDING) if r["id"] in attempts]
-        for r in left:  # run_audit counts the reviews it finished; count the ones that broke off
-            if r["attempts"] == attempts[r["id"]]:
+        unwritten = unwritten_ids(store)  # run_audit counts failed writes itself
+        for r in left:  # it counts the reviews it finished too; count the ones that broke off
+            if failed is not None and r["attempts"] == attempts[r["id"]] and r["id"] not in unwritten:
                 store.record_attempt(r["id"])
         self._record(store, key, bool(left), int(retry.get("failures", 0)))
 

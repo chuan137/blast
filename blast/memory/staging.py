@@ -95,6 +95,8 @@ class StagingStore:
             if size and os.pread(fd, 1, size - 1) != b"\n":
                 data = b"\n" + data
             f.write(data)
+            f.flush()
+            os.fsync(f.fileno())  # success means it survives a power cut
 
     @staticmethod
     def _fold(lines: Sequence[Tuple[bytes, Optional[Dict[str, Any]]]]) -> Dict[str, Dict[str, Any]]:

@@ -429,9 +429,10 @@ def redact_memory(memory: Memory) -> Memory:
 
 def staging_candidate(cid: str, turn: Dict[str, Any], memory: Memory, *, project: Optional[str],
                       source: Dict[str, Any], gate_reason: Optional[str]) -> Optional[Dict[str, Any]]:
-    """The candidate as stored; None if its summary or tags hold a credential. The caller holds
-    ``env_secrets``."""
-    if _holds_secret(memory.summary, memory.tags):
+    """The candidate as stored; None if its id, category, summary, tags or supersedes hold a credential.
+    The caller holds ``env_secrets``."""
+    if _holds_secret(memory.summary, memory.tags) or any(
+            _secret_tag(str(v)) for v in (cid, memory.category, *memory.supersedes)):
         return None
     safe = lambda v: _redact(v) if isinstance(v, str) else v  # noqa: E731
     return {"id": cid, "project": project, "summary": memory.summary, "category": memory.category,
@@ -485,7 +486,7 @@ class StagingSink(MemorySink):
                                               gate_reason=verdict.reason if verdict else None)
                 if candidate is None:
                     self.refused += 1
-                    log.warning("pipeline: %s: not staged, its summary or tags hold a credential", cid)
+                    log.warning("pipeline: %s: not staged, it holds a credential", cid)
                     continue
                 accepted.append((cid, m))
                 if cid not in official:
