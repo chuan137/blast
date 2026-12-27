@@ -60,12 +60,48 @@ def test_parse_memories_validates():
         {"summary": "Always run pytest with -x", "category": "weird"},
         {"summary": "fourth"}, "fifth as a string")
     mems = parse_memories(text, ["e_shown"], limit=3)
-    assert [m.summary for m in mems] == ["Redis runs on port 6380.", "Always run pytest with -x", "fourth"]
+    assert [m.summary for m in mems] == ["Redis runs on   port 6380.", "Always run pytest with -x", "fourth"]
     assert mems[0].supersedes == ["e_shown"] and mems[0].tags == ["redis"]
     assert mems[1].category == "observation"
     assert parse_memories("[]", [], 3) == []
     with pytest.raises(ValueError):
         parse_memories('{"nothing": 1}', [], 3)
+
+
+# -- the summary's whitespace: inner runs are kept, a newline is one space, the ends are trimmed -----
+
+def only_summary(summary):
+    [mem] = parse_memories(memories_json({"summary": summary}), [], 3)
+    return mem.summary
+
+
+def test_parse_memories_keeps_a_run_of_seven_spaces_in_the_summary():
+    assert only_summary("Redis" + " " * 7 + "runs on port 6380.") == "Redis" + " " * 7 + "runs on port 6380."
+
+
+def test_parse_memories_turns_a_newline_into_one_space_and_trims_the_ends():
+    assert only_summary("  Redis\nruns on port 6380.\t ") == "Redis runs on port 6380."
+
+
+def test_parse_memories_counts_memories_that_differ_only_in_whitespace_as_one():
+    same = ["Redis runs on port 6380.", "Redis" + " " * 7 + "runs on port 6380.", "Redis\nruns on port 6380.",
+            "redis runs on   port 6380. "]
+    other = "Always run pytest with -x"
+    mems = parse_memories(memories_json(*({"summary": s} for s in same), {"summary": other}), [], 10)
+    assert [m.summary for m in mems] == ["Redis runs on port 6380.", other]
+
+
+def test_a_memory_written_with_seven_spaces_is_stored_with_seven_spaces(home):
+    summary = "Redis" + " " * 7 + "runs on port 6380."
+    bus = LocalBus(home)
+    bus.publish("extract", "turn.extracted", turn("x_sp"))
+    gate = FunctionEngine(keep_if_remember, "gate")
+    writer = answer(memories_json({"summary": summary, "category": "observation"}))
+    pipe = Pipeline(bus, Gate(gate), Writer(writer), MemorySink(home, embedder=FakeEmbedder()), home=home)
+    assert pipe.run(since=0, timeout=0.3) == 1
+
+    [mem] = memory_lines(home)
+    assert summary in json.dumps(mem, ensure_ascii=False), "the stored summary lost its spaces"
 
 
 # -- stages ------------------------------------------------------------------------------------

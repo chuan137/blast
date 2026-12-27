@@ -701,3 +701,152 @@ def test_a_lead_session_report_call_is_not_put_in_the_transcript(home, transcrip
 
     t = the_turn(home)
     assert lead_marker not in t["transcript"], "a lead session's report body is in the transcript"
+
+
+# -- background task notices: the CLI writes a user record when a background subagent finishes -----
+# Shapes from the real lead transcripts: a user record marked origin.kind=task-notification with
+# promptSource=system ("origin"); a queued_command attachment carrying the same text ("queued"); and
+# an old record with neither mark, whose whole text is the notice ("bare"). Nothing here is a credential
+# except the synthetic one named below.
+
+NOTICE_MARKER = "NOTICE-ECHO-ZULU: the helper agent finished"
+NOTICE_RESULT = "NOTICE-RESULT-YANKEE: 12 python files"
+NOTICE_BODY = (f"<task-notification>\n<task-id>a5238ea113d3ed3fd</task-id>\n<status>completed</status>\n"
+               f"<summary>{NOTICE_MARKER}</summary>\n<result>{NOTICE_RESULT}</result>\n</task-notification>")
+
+
+def background_label(text):
+    """The transcript says the words came from a background task (English or Chinese wording)."""
+    return "background" in text.lower() or "后台" in text
+
+
+def notice(shape, sid, cwd, at, body):
+    uid = "n-1"  # the same uuid in every shape: the turn id comes from it
+    if shape == "origin":
+        rec = prompt(sid, cwd, at, uid, body, "system")
+        rec["origin"] = {"kind": "task-notification"}
+        return rec
+    if shape == "queued":
+        return {"type": "attachment", "uuid": uid, "sessionId": sid, "cwd": cwd, "timestamp": iso(at),
+                "attachment": {"type": "queued_command", "prompt": body, "origin": {"kind": "task-notification"}}}
+    if shape == "ordinary":  # an ordinary prompt with the same text after a line of the person's own
+        return prompt(sid, cwd, at, uid, "A note from the operator:\n" + body)
+    return prompt(sid, cwd, at, uid, body)  # bare: no origin, no promptSource
+
+
+def notice_conversation(sid, cwd, shape, body, *, reply=True):
+    """A person's prompt answered and ended, then a background notice (at T+100), then the agent's reply."""
+    records = [prompt(sid, cwd, T, "h-1", "fix the port", entrypoint="cli"),
+               answer(sid, cwd, T + 10, "h-a1", "Done.", stop="end_turn"),
+               notice(shape, sid, cwd, T + 100, body)]
+    if reply:
+        records += [answer(sid, cwd, T + 110, "n-a1", "Looking."),
+                    answer(sid, cwd, T + 120, "n-a2", "Sent.", stop="end_turn")]
+    return records
+
+
+@pytest.mark.parametrize("shape", ["origin", "queued", "bare"])
+def test_a_background_notice_turn_has_no_user_and_its_body_is_labelled_in_the_transcript(
+        home, transcripts, tmp_path, shape):
+    w1 = str(tmp_path / "w1")
+    write(transcripts, "s-n", notice_conversation("s-n", w1, shape, NOTICE_BODY), mtime=T + 120)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    human, turn = published(home)
+    assert human["user"] == "fix the port"
+    assert turn["user"] == "", "the notice was taken for something the user said"
+    assert NOTICE_MARKER in turn["transcript"], "the notice body is not in the transcript"
+    assert NOTICE_RESULT in turn["transcript"], "the notice body is not in the transcript"
+    assert background_label(turn["transcript"]), "the transcript does not say the words came from a background task"
+    assert "Sent." in turn["transcript"], "the agent's reply after the notice is missing"
+
+
+def test_a_background_notice_keeps_the_human_turn_and_the_turn_id_it_has_today(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    # Same uuid. The "ordinary" copy is an ordinary prompt, so its turn id is what a notice gets today:
+    # the marked copy must keep it.
+    write(transcripts, "s-marked", notice_conversation("s-marked", w1, "origin", NOTICE_BODY), mtime=T + 120)
+    write(transcripts, "s-plain", notice_conversation("s-plain", w1, "ordinary", NOTICE_BODY), mtime=T + 120)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    by_session = {}
+    for t in published(home):
+        by_session.setdefault(t["session_id"], []).append(t)
+    marked, plain = by_session["s-marked"], by_session["s-plain"]
+    assert [t["turn_id"] for t in marked] == [t["turn_id"] for t in plain], "the notice turn id changed"
+    for turns in (marked, plain):
+        assert turns[0]["user"] == "fix the port"
+        assert turns[0]["ended"] == pytest.approx(T + 10), "the human turn's end moved"
+
+
+@pytest.mark.parametrize("shape", ["origin", "queued", "bare"])
+def test_a_background_notice_with_no_reply_is_not_sent_to_the_model(home, transcripts, tmp_path, shape):
+    w1 = str(tmp_path / "w1")
+    write(transcripts, "s-n", notice_conversation("s-n", w1, shape, NOTICE_BODY, reply=False), mtime=T + 100)
+
+    scan(home, transcripts, now=T + 3 * 3600, lead=["p1"])
+    assert [t["user"] for t in published(home)][:1] == ["fix the port"], "the scan did not read the session"
+
+    pipe, gate = transcript_pipeline(home)
+    pipe.run(since=0, timeout=0.3)
+    assert not [c for c in gate.calls if NOTICE_MARKER in c["prompt"]], "the model was asked about a notice"
+
+
+def test_a_person_who_mentions_the_notice_tag_is_still_the_user(home, transcripts, tmp_path):
+    w1 = str(tmp_path / "w1")
+    text = "why does the parser choke on the <task-notification> tag? fix it"
+    records = [prompt("s-q", w1, T, "q-1", text, entrypoint="cli"),
+               answer("s-q", w1, T + 10, "q-a", "Looking.", stop="end_turn")]
+    write(transcripts, "s-q", records, mtime=T + 10)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    assert [t["user"] for t in published(home)] == [text]
+
+
+@pytest.mark.parametrize("shape", ["origin", "queued", "bare"])
+def test_a_credential_in_a_background_notice_flags_its_turn(home, transcripts, tmp_path, shape):
+    w1 = str(tmp_path / "w1")
+    body = NOTICE_BODY.replace(NOTICE_RESULT, f"{NOTICE_RESULT} {SECRET_IN_BODY}")
+    write(transcripts, "s-cred", notice_conversation("s-cred", w1, shape, body), mtime=T + 120)
+
+    scan(home, transcripts, now=T + 3600, lead=["p1"])
+
+    human, turn = published(home)
+    assert human["user"] == "fix the port" and turn["user"] == "", "the notice is not a turn of its own"
+    assert turn.get("credential") is True, "the notice turn with a credential is not flagged"
+    assert "SYNTHETIC-PASS-123456" not in json.dumps(published(home)), "the credential text was published"
+
+
+# -- a background launch's receipt is not the subagent's report -------------------------------------
+
+ASYNC_RECEIPT = ("Async agent launched successfully. RECEIPT-ECHO-XRAY (internal metadata, do not quote)\n"
+                 "agentId: a5238ea113d3ed3fd (internal ID)\nThe agent is working in the background.")
+
+
+@pytest.mark.parametrize("status, text, kept", [
+    ("async_launched", ASYNC_RECEIPT, False),
+    ("completed", "FOREGROUND-REPORT-ECHO: the count is 12", True),
+], ids=["background-launch", "foreground-report"])
+def test_a_subagent_result_is_kept_only_when_it_is_the_subagents_report(home, transcripts, status, text, kept):
+    w1 = str(home.parent / "w1")
+    board_run(home, "p1", "s-agent", task="t1", item="a")
+    result = tool_result("s-agent", w1, T + 6, "r-1", "toolu-agent", text)
+    result["toolUseResult"] = {"status": status, "agentId": "a5238ea113d3ed3fd"}
+    records = [prompt("s-agent", w1, T, "u-1", "count the files"),
+               tool_call("s-agent", w1, T + 5, "c-1", "toolu-agent", "Agent",
+                         {"description": "count", "prompt": "count the .py files"}),
+               result,
+               answer("s-agent", w1, T + 10, "a-1", "Launched.", stop="end_turn")]
+    write(transcripts, "s-agent", records, mtime=T + 10)
+
+    scan(home, transcripts, now=T + 3600, explorer=["p1"])
+
+    t = the_turn(home)
+    if kept:
+        assert "FOREGROUND-REPORT-ECHO" in t["transcript"], "the foreground subagent's report is missing"
+    else:
+        assert "RECEIPT-ECHO-XRAY" not in t["transcript"], "the launch receipt was taken for a report"
+        assert "a5238ea113d3ed3fd" not in t["transcript"], "the launch receipt's agent id is in the transcript"
