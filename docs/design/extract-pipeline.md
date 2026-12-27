@@ -174,8 +174,9 @@ Code: [blast/memory/staging_audit.py](../../blast/memory/staging_audit.py) ·
 - The index, `projects/<id>/MEMORY_INDEX.md`, lists the project's visible active memories that were audited
   or written by a person: at most 40 lines and 6000 characters, each a whole line of at most 150 with its id,
   ordered `constraint`, `postmortem`, `decision`, `observation`, then newest first. An over-long line is left
-  out (and logged). A person's record counts only if `payload.origin` says how it was written and `payload.typed_by` does
-  not say Claude typed it; `bb resolve --learning` records have neither and are not listed.
+  out (and logged). A person's record counts only if `payload.origin` says how it was written and there is no
+  `payload.typed_by`. `blast mem replace` sets it unless it was typed at a terminal with no sign of an agent
+  (`BLAST_AUTHOR`, `BLAST_TASK`, `CLAUDECODE`, `CODEX_THREAD_ID`) and the author is `human`; `bb resolve --learning` records have neither and are not listed.
 - It is rebuilt after an audit, and on read when `events.jsonl` has changed (so retire and replace apply).
 - The setting `ltm.index_inject` (default `false`) adds it to the system prompt of worker, director and
   comment runs. It says that the code wins over a memory and how to read one (`blast bb ref e_...`); an

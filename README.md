@@ -23,31 +23,6 @@ make install                        # the server as a launchd service: dashboard
 
 ## Testing and TDD
 
-### Audit and memory index
-
-The audit asks a model, which can only read a copy of the repository, whether each candidate is true,
-new and reusable; it promotes, merges, supersedes or drops it, and logs why in
-`projects/<id>/staging/audit.jsonl`. It costs money.
-
-```bash
-blast mem audit [--task t12 | --lead] [--model sonnet]   # audit pending candidates now
-blast mem audit --dry-run                                # asks the model, changes no memory
-uv run blast-server --learn                              # also audits each task once it is closed
-```
-
-Agents can be told what is in LTM by a short project index, `projects/<id>/MEMORY_INDEX.md`: at most
-40 lines and 6000 characters, one line (150 characters) per audited or person-written memory. It goes
-into the system prompt of workers, directors and comment turns (not Buddy, and not your own Claude Code
-session). It is **off** by default; turn it on in `$BLAST_HOME/settings.json`:
-
-```json
-{"ltm": {"index_inject": true}}
-```
-
-Agents read a full memory with `blast bb ref e_...`; isolated (SRT) runs see only the lines. Older
-pipeline memories, and records that do not show whether a person or an agent wrote them (such as
-`bb resolve --learning`), are not listed.
-
 See the [test guide](tests/README.md) for test selection, TDD handoffs, and serial and parallel commands.
 
 ## Concepts
@@ -314,3 +289,29 @@ blast learn status                  # add --json for scripts
 blast learn retry ev1234            # a dead unit, as status lists it
 blast learn retry --all-dead        # --consumer NAME for another consumer
 ```
+
+### Audit and memory index
+
+The audit asks a model, which can only read a copy of the repository, whether each candidate is true,
+new and reusable; it promotes, merges, supersedes or drops it, and logs why in
+`projects/<id>/staging/audit.jsonl`. It costs money.
+
+```bash
+blast mem audit [--task t12 | --lead] [--model sonnet]   # audit pending candidates now
+blast mem audit --dry-run                                # asks the model, changes no memory
+uv run blast-server --learn                              # also audits each task once it is closed
+```
+
+Agents can be told what is in LTM by a short project index, `projects/<id>/MEMORY_INDEX.md`: at most
+40 lines and 6000 characters, one line (150 characters) per audited or person-written memory. It goes
+into the system prompt of workers, directors and comment turns (not Buddy, and not your own Claude Code
+session). It is **off** by default; turn it on in `$BLAST_HOME/settings.json`:
+
+```json
+{"ltm": {"index_inject": true}}
+```
+
+Agents read a full memory with `blast bb ref e_...`; isolated (SRT) runs see only the lines. Older
+pipeline memories, and records that do not show whether a person or an agent wrote them (such as
+`bb resolve --learning`, or a `mem replace` not typed at your own terminal), are not listed.
+

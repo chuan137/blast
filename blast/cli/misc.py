@@ -22,7 +22,7 @@ from ..setup.projects import (
 )
 
 
-from .common import CliError, _author, _resolve_task, _text, _via
+from .common import CliError, _author, _resolve_task, _text
 from .views import _ltm_scope
 
 
@@ -245,6 +245,19 @@ def cmd_mem_retire(args, eng):
     print(f"retired {args.id} ({eid})")
 
 
+def _typed_by(author: str) -> Optional[str]:
+    """Who typed a ``mem replace`` when it cannot be taken as a person's own, else None. A person's: no sign
+    of an agent, and typed at a terminal (an agent this does not know of has no terminal either)."""
+    env = os.environ
+    if env.get("BLAST_AUTHOR") or env.get("BLAST_TASK"):
+        return env.get("BLAST_AUTHOR") or "agent"
+    if env.get("CLAUDECODE"):
+        return "claude"
+    if env.get("CODEX_THREAD_ID"):
+        return "codex"
+    return None if author == "human" and sys.stdin.isatty() else "unknown"
+
+
 def cmd_mem_replace(args, eng):
     from ..memory.freshness import memory_source
 
@@ -255,7 +268,7 @@ def cmd_mem_replace(args, eng):
                            item=os.environ.get("BLAST_ITEM"))
     author = _author(args, "human")
     try:
-        eid = eng.replace_memory(args.id, summary, author=author, source=source, typed_by=_via(args, author))
+        eid = eng.replace_memory(args.id, summary, author=author, source=source, typed_by=_typed_by(author))
     except ValueError as e:
         raise CliError(str(e))
     print(f"replaced {args.id} with {eid}")

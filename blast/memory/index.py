@@ -1,7 +1,8 @@
 """The project memory index: one line per memory an agent is told about, in ``projects/<id>/MEMORY_INDEX.md``.
 
 Listed: the project's visible active memories that the audit promoted, or that a person wrote. A person's
-record must say how it was written (``payload.origin``) and not that Claude typed it (``payload.typed_by``):
+record must say how it was written (``payload.origin``) and not that an agent may have typed it
+(``payload.typed_by``):
 without that, e.g. a ``bb resolve --learning`` (author "human" by default), it cannot be told from an
 agent's and is left out. The file is a cache of events.jsonl, rebuilt when that append-only log changed.
 """
