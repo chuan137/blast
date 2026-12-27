@@ -178,7 +178,9 @@ def _tidy(item: Any) -> Any:
         return item
     strings = lambda key: item[key] if isinstance(item.get(key), list) else []  # noqa: E731
     out: Dict[str, Any] = {}
-    summary = " ".join(str(item.get("summary") or "").split())
+    # line breaks become one space, the ends are trimmed; spaces inside a line are the writer's
+    lines = str(item.get("summary") or "").splitlines()
+    summary = " ".join(line.strip() for line in lines if line.strip())
     if summary:
         out["summary"] = summary
     category = str(item.get("category") or "").strip().lower()
@@ -206,7 +208,7 @@ def parse_memories(text: str, allowed_supersedes: Sequence[str], limit: Optional
     for item in map(_tidy, items):
         if isinstance(item, dict):
             item = {k: v for k, v in item.items() if k in declared}
-            key = item.get("summary", "").lower()
+            key = " ".join(item.get("summary", "").split()).lower()  # whitespace does not make a new memory
             if key:
                 if key in seen:
                     continue
