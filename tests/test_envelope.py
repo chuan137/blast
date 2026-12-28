@@ -12,7 +12,7 @@ from blast.core.items import (
 )
 from blast.core.items.validate import validate_add
 from fakes import FakeEmbedder, bound_engine
-from handoff_checks import note_path, parts, record_id
+from handoff_checks import note_path, parts, priorities, record_id
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
 
@@ -625,7 +625,7 @@ def test_the_live_next_steps_still_run_when_one_is_stale(engine):
 
 # -- the handoff note: the engine writes refs/<task>/handoff-<stem>.md after each item write ----------
 
-def test_a_yield_writes_the_note_with_its_record_summary_points_and_child_keys(engine):
+def test_a_yield_note_lists_its_record_as_p1_and_the_child_keys_without_points(engine):
     task(engine, it("p", role="reviewer"))
     engine.yield_items("t1", "p", [it("fix-lock", "explorer"), {"key": "ask-ttl", "title": "ask", "role": "human"}],
                        roles=ROLES, summary={"title": "Split the review.",
@@ -633,18 +633,61 @@ def test_a_yield_writes_the_note_with_its_record_summary_points_and_child_keys(e
     path = note_path(engine, "p")
     assert path.is_file()
     text = path.read_text()
-    assert record_id(t(engine), "YIELD") in text
-    assert "Split the review." in text and "Lock order needs a fix." in text and "TTL is a policy call." in text
-    assert "fix-lock" in text and "ask-ttl" in text
+    yielded = record_id(t(engine), "YIELD")
+    assert yielded in parts(text)[0] and priorities(text)[yielded] == "P1"
+    assert "Split the review." in text
+    assert "Lock order needs a fix." not in text and "TTL is a policy call." not in text
+    assert "fix-lock" in parts(text)[1] and "ask-ttl" in parts(text)[1]
+    # the points the note leaves out are one read away, under the listed id
+    record = engine.resolve_ref(yielded)["record"]
+    assert list(record["summary"]["points"]) == ["Lock order needs a fix.", "TTL is a policy call."]
 
 
-def test_a_report_writes_the_note_with_its_record_and_summary(engine):
+def test_a_report_note_lists_its_record_as_p2_without_points(engine):
     task(engine, it("a", "explorer"))
     engine.report_item("t1", "a", {"title": "Mapped the cache.", "points": ["Two callers."]},
                        roles=ROLES, form={"findings": "ok"})
     text = note_path(engine, "a").read_text()
-    assert record_id(t(engine), "REPORT", "a") in text
-    assert "Mapped the cache." in parts(text)[0] and "Two callers." in text
+    reported = record_id(t(engine), "REPORT", "a")
+    assert reported in parts(text)[0] and priorities(text)[reported] == "P2"
+    assert "Mapped the cache." in parts(text)[0] and "Two callers." not in text
+
+
+HEADER = "---\ntitle: Evidence\ndescription: The finding in full.\n---\n"
+
+
+def test_long_points_and_findings_do_not_lengthen_the_note(engine):
+    task(engine, it("a", "reviewer"), it("b", "reviewer"))
+    for key, points, findings in (("a", ["x"], "y" * 400), ("b", ["x" * 90] * 3, "y" * 8000)):
+        engine.report_item("t1", key, {"title": "Same title.", "points": points},
+                           roles=ROLES, form={"verdict": "fail", "findings": HEADER + findings})
+    short, long = note_path(engine, "a").read_text(), note_path(engine, "b").read_text()
+    assert len(short) == len(long), (short, long)
+    assert "xxxx" not in long and "yyyy" not in long
+
+
+@pytest.mark.parametrize("verdict", ["fail", "redesign"])
+def test_the_findings_file_of_a_failed_review_is_p1_and_every_listed_ref_reads(engine, verdict):
+    task(engine, it("check", "reviewer"))
+    engine.report_item("t1", "check", {"title": "Race found.", "points": []}, roles=ROLES,
+                       form={"verdict": verdict, "findings": HEADER + "The lock is dropped early.\n" * 40},
+                       refs=[{"type": "pr", "value": "#12"}, {"type": "file", "value": "docs/x.md"}])
+    text = note_path(engine, "check").read_text()
+    rows = priorities(text)
+    findings = [v for v, p in rows.items() if p == "P1"]
+    assert len(findings) == 1 and findings[0].startswith("refs/t1/")
+    assert findings[0] in parts(text)[1] and rows[record_id(t(engine), "REPORT", "check")] == "P2"
+    assert list(rows.values()) == sorted(rows.values())
+    assert all(engine.resolve_ref(v) for v in rows), rows  # a pr or repo path is left to the record
+
+
+def test_a_failed_review_without_a_findings_file_makes_its_report_p1(engine):
+    task(engine, it("check", "reviewer"))
+    engine.report_item("t1", "check", {"title": "Race found.", "points": []}, roles=ROLES,
+                       form={"verdict": "fail", "findings": "Lock dropped early."})
+    text = note_path(engine, "check").read_text()
+    assert priorities(text)[record_id(t(engine), "REPORT", "check")] == "P1"
+    assert "Lock dropped early." not in text
 
 
 def test_a_block_writes_the_note_and_its_reason_sits_under_the_unresolved_part(engine):

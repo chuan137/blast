@@ -24,6 +24,13 @@ def parts(text: str) -> List[str]:
     return bodies[-4:]
 
 
+def priorities(text: str) -> Dict[str, str]:
+    """{ref value: priority} of the note's ref lines, in file order; a ref listed twice fails the caller."""
+    rows = re.findall(r"^- (P[1-3]) `([^`]+)`", text, re.MULTILINE)
+    assert len({v for _, v in rows}) == len(rows), f"a ref is listed twice:\n{text}"
+    return {v: p for p, v in rows}
+
+
 def record_id(state: Dict[str, Any], action: str, item: str = None) -> str:
     """The id of the latest record of ``action`` (for ``item`` when given) on the task's board."""
     rows = [e for e in state["entries"] if e.get("action") == action and (item is None or e.get("item") == item)]

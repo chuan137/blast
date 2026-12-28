@@ -109,7 +109,26 @@ implementer 创建 guide 子项，harness 将问题送给已有 planner。planne
 
 **[DONE]**
 
-代码：[blast/core/handoff_note.py](../../blast/core/handoff_note.py)。note 只从 board 记录派生，不新增表单字段，也没有 CLI flag。内容是来源记录 id 加四部分：已完成、未解决与阻塞、优先读的 refs、建议的下一步。
+代码：[blast/core/handoff_note.py](../../blast/core/handoff_note.py)。note 只从 board 记录派生，不新增表单字段，也没有 CLI flag。
+
+**note 是索引，不带正文**：它只说结论在哪里、文件在哪里、先读哪个。points、findings 和其他表单正文都不内联，接收方按需用 `blast bb ref <值>` 读取，不读的 ref 不花 token。第一行是来源记录 id 和读取方法，后面四部分只放短行：
+
+| 部分 | 内容 |
+| --- | --- |
+| 已完成 | 结论标题和来源记录 id |
+| 未解决与阻塞 | 阻塞标题或 verdict，指向含详情的记录或文件；YIELD 只列子项 key |
+| 优先读的 refs | 每个 ref 一行：优先级、值、一句用途 |
+| 建议的下一步 | 一行 |
+
+优先级由规则确定，agent 不填：
+
+| 优先级 | ref |
+| --- | --- |
+| P1 必读 | BLOCKED 或 YIELD 记录；fail/redesign 评审的 findings 文件，没有文件时是该 REPORT |
+| P2 按需 | 普通 REPORT 记录、表单里的文件、diff |
+| P3 备查 | 测试结果、记录引用的其他 ref |
+
+同一个 ref 只列一次，取最高优先级，按 P1 到 P3 排序。只列 `blast bb ref` 能读全文的值（记录、task、memory、`refs/` 文件）；url、PR、commit 和仓库路径留在记录里。
 
 **生成时机**：REPORT、BLOCKED 或 YIELD 记录写上 board 后，引擎在同一把 board 锁内写 `refs/<task>/handoff-<stem>.md`（含人工 reject 和外部认领过期）。同一项多次写入时覆盖同一个文件，历史版本在 board 记录里。
 

@@ -12,16 +12,16 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from .common import summary_points, summary_title
-from .items import BLOCKED, REPORT, YIELD, items_of, step_gits
-from .items.view import attached_files, diff_line, tests_line, thaw
+from .common import summary_title
+from .forms import ARTIFACT_REF_RE
+from .items import BLOCKED, REPORT, YIELD, step_gits
+from .items.view import attached_files, tests_line, thaw
 
 log = logging.getLogger("blast.core")
 
 NOTE_ACTIONS = (REPORT, BLOCKED, YIELD)
-_FINDINGS_CHARS = 600
 
 
 def file_stem(key: str) -> str:
@@ -38,56 +38,68 @@ def is_note_file(name: str) -> bool:
     return name.startswith("handoff-") and name.endswith(".md") and "/" not in name
 
 
-def _summary(record: Mapping[str, Any]) -> List[str]:
-    summary = thaw(record.get("summary"))
-    title = summary_title(summary)
-    return ([title] if title else []) + [f"- {p}" for p in summary_points(summary)]
+def _readable(kind: Any, value: str) -> bool:
+    """Whether ``blast bb ref <value>`` shows a ref in full: a board record, task, memory or refs file.
+    A url, pr, commit or repo path stays in its record."""
+    if kind == "file":
+        return value == "MEMORY.md" or re.match(r"(?:[^/:]+:)?refs/", value) is not None
+    return kind in ("record", "task", "memory")
+
+
+def _one_line(text: Any) -> str:
+    return " ".join(str(text or "").split())
 
 
 def render(task_state: Mapping[str, Any], record: Mapping[str, Any]) -> str:
-    """The note of ``record`` (a REPORT, BLOCKED or YIELD of ``task_state``): done, unresolved and blocked,
-    refs to read first, next step."""
+    """The note of ``record`` (a REPORT, BLOCKED or YIELD of ``task_state``): an index of done, unresolved
+    and blocked, refs by priority, next step. It quotes titles only; every body stays behind its ref."""
     entries = task_state.get("entries") or ()
     action, key, rid = record["action"], str(record.get("item")), str(record.get("id"))
     form = thaw(record.get("form")) or {}
-    done: List[str] = []
+    title = _one_line(summary_title(thaw(record.get("summary")))) or "(no summary)"
+    rows: List[Tuple[int, str, str]] = [
+        (1 if action in (BLOCKED, YIELD) else 2, rid, f"the {action} of `{key}` in full")]
+    done = [f"- {title} ({rid})"]
     unresolved: List[str] = []
     if action == BLOCKED:
-        unresolved = ["Blocked:", *_summary(record)]
+        done, unresolved = [], [f"- Blocked: {title} ({rid})"]
         step = f"Resolve the blocker, then retry `{key}`."
     elif action == YIELD:
-        done = _summary(record)
-        items = items_of(entries)
-        unresolved = ["Delegated to sub-items:"] + [
-            f"- `{k}`" + (f": {items[k].title}" if k in items else "") for k in record.get("children") or ()]
+        children = ", ".join(f"`{k}`" for k in record.get("children") or ())
+        unresolved = [f"- Delegated to: {children}"]
         step = f"Continue `{key}` with the results of the sub-items."
     else:
-        done = _summary(record)
-        verdict = record.get("verdict") or form.get("verdict")
-        if verdict:
-            unresolved.append(f"Verdict: {verdict}")
-        findings = form.get("findings")
-        if str(verdict).lower() in ("fail", "redesign") and findings:
-            text = findings.get("preview") if isinstance(findings, Mapping) else findings
-            if text:
-                unresolved.append(str(text)[:_FINDINGS_CHARS])
+        verdict = _one_line(record.get("verdict") or form.get("verdict"))
+        if verdict.lower() in ("fail", "redesign"):
+            found = attached_files({"form": {"findings": form.get("findings")}})
+            where = next((v for v in found if _readable("file", v)), rid)
+            rows.append((1, where, "review findings"))
+            unresolved = [f"- Verdict: {verdict}; details in `{where}`"]
+        elif verdict:
+            unresolved = [f"- Verdict: {verdict} ({rid})"]
         nxt = record.get("next")
         nxt = ", ".join(map(str, nxt)) if isinstance(nxt, (list, tuple)) else nxt
         step = f"Next on the board: {nxt}." if nxt else "No next step is recorded."
 
-    values = [rid, *attached_files(record)]
-    values += [r["value"] for r in thaw(record.get("refs")) or () if r.get("type") == "record"]
-    # Bare values: ``<materials>`` already gives the command of each row.
-    refs = ["Read one with `blast bb ref <value>`:"] + [f"- `{v}`" for v in dict.fromkeys(values)]
-    tests = tests_line(form)
-    if tests:
-        refs.append(f"- {tests}")
-    diff = diff_line(step_gits(entries).get(key))
+    for name, value in form.items():
+        rows += [(2, v, f"form field `{name}`")
+                 for v in attached_files({"form": {name: value}}) if _readable("file", v)]
+    diff = (step_gits(entries).get(key) or {}).get("diff_ref")
     if diff:
-        refs.append(f"- {diff}")
+        rows.append((2, diff, f"diff of `{key}`"))
+    tests = ARTIFACT_REF_RE.search(tests_line(form) or "")
+    if tests:
+        rows.append((3, tests.group(2), "test results"))
+    rows += [(3, str(r.get("value")), "cited by the record") for r in thaw(record.get("refs")) or ()
+             if _readable(r.get("type"), str(r.get("value")))]
 
-    out = [f"Handoff from `{key}`: {action} {rid}"]
-    for head, body in (("Done", done), ("Unresolved and blocked", unresolved), ("Read first", refs),
+    refs: Dict[str, str] = {}
+    for rank, value, use in sorted(rows, key=lambda row: row[0]):  # stable: the first of a value ranks highest
+        refs.setdefault(value, f"- P{rank} `{value}` — {use}")
+
+    out = [f"Handoff from `{key}`: {action} {rid}. Read the P1 refs first and the others only as needed, "
+           "with `blast bb ref <value>`."]
+    for head, body in (("Done", done), ("Unresolved and blocked", unresolved), ("Read first", list(refs.values())),
                        ("Next step", [step])):
         out += ["", f"## {head}", *(body or ["(nothing recorded)"])]
     return "\n".join(out) + "\n"

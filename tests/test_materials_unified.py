@@ -15,7 +15,7 @@ from blast.agents.runner import RunAssignment, RunContext
 from blast.core.common import summary_of
 from blast.core.items import Item, RoleTraits, items_of
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
-from handoff_checks import note_path, record_id
+from handoff_checks import note_path, priorities, record_id
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
 
@@ -224,7 +224,7 @@ def test_a_fresh_downstream_prompt_opens_with_one_note_per_upstream_before_task_
     assert record_id(state, "REPORT", "other") in note and "Other upstream done." in note
 
 
-def test_a_fresh_child_and_a_fresh_yielded_parent_see_the_yield_points_in_their_note(e):
+def test_a_fresh_child_and_a_fresh_yielded_parent_get_the_yield_record_as_p1(e):
     e.add_items("t1", [Item("split", "Split", "implementer")], roles=ROLES)
     e.yield_items("t1", "split", [Item("split-fix", "Fix", EXPLORER)], roles=ROLES,
                   summary={"title": "Split the work.", "points": ["Lock order is the risk."]})
@@ -232,8 +232,8 @@ def test_a_fresh_child_and_a_fresh_yielded_parent_see_the_yield_points_in_their_
     yield_id = record_id(state, "YIELD")
     parent = _note(_worker(e, item="split"))
     child = _note(_worker(e, item="split-fix"))
-    assert yield_id in parent and "Lock order is the risk." in parent
-    assert yield_id in child and "Lock order is the risk." in child
+    for note in (parent, child):
+        assert priorities(note)[yield_id] == "P1" and "Lock order is the risk." not in note
 
 
 def test_a_resumed_prompt_carries_no_handoff_note(e):
