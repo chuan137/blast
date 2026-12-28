@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from blast.bus import Cursor, LocalBus
-from blast.pipeline import FunctionEngine, Gate, Ledger, MemorySink, Pipeline, SkillError, StagedPipeline, Writer
+from blast.pipeline import FunctionEngine, Gate, Ledger, MemorySink, Pipeline, StagedPipeline, Writer
 from blast.pipeline.hooks import HookError, run_script
 from fakes import FakeEmbedder, bound_engine
 
@@ -255,10 +255,8 @@ def test_a_failed_sink_replays_the_saved_results_after_the_skill_changed(home):
     assert sink.seen[0]["output"] == {"memo": "noted"}
 
 
-def test_an_agent_stage_without_an_injected_engine_is_refused(tmp_path):
+def test_an_agent_stage_runs_an_injected_engine(tmp_path):
     write_demo(tmp_path, edit=lambda stages: stages[2].update(kind="agent"))
-    with pytest.raises(SkillError, match="main"):
-        StagedPipeline("demo", home=tmp_path, engines={"gate": gate_says()})
     pipe = make(tmp_path, gate_says(), main_says(), Clock())
     pipe.submit("a", {}, window=(1, 1))
     pipe.run()

@@ -14,6 +14,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
@@ -23,7 +25,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from ..core.common import xml_section
 from .builtins import HookEnv, get_builtin
 from .conditions import parse_condition
-from .engines import EngineError, LLMEngine, engine_from_spec, parse_json
+from .engines import EngineError, LLMEngine, ReadOnlyAgentEngine, engine_from_spec, parse_json
 from .form import PipelineField, PipelineForm
 from .hooks import MAX_OUTPUT, TIMEOUT, run_script
 from .ledger import Ledger, Unit
@@ -365,14 +367,17 @@ def _section(name: str, value: Any) -> str:
 
 class StagedPipeline(Executor):
     """A general skill's stages over submitted units. A unit's ``source`` is a JSON object; engines are
-    built from the stages' specs unless given in ``engines`` (stage name -> engine), which an agent
-    stage needs."""
+    built from the stages' specs unless given in ``engines`` (stage name -> engine). An agent stage
+    gets a ``ReadOnlyAgentEngine`` for each unit, whose source names the absolute ``checkout`` to
+    read and the ``project`` and ``task`` of its board."""
 
     def __init__(self, name: str, *, home: Union[str, Path], engines: Optional[Mapping[str, LLMEngine]] = None,
                  sink: Any = None, embedder: Any = None, consumer: str = "pipeline",
                  clock: Callable[[], float] = time.time, max_tokens: int = 1500,
-                 script_timeout: float = TIMEOUT, max_output: int = MAX_OUTPUT):
+                 script_timeout: float = TIMEOUT, max_output: int = MAX_OUTPUT,
+                 popen: Callable[..., subprocess.Popen] = subprocess.Popen):
         self.name, self.home, self.clock = name, Path(home), clock
+        self.popen = popen  # starts the runs of agent stages
         self._given = dict(engines or {})
         self._built: Dict[str, LLMEngine] = {}  # engine spec -> engine
         self.max_tokens, self.script_timeout, self.max_output = max_tokens, script_timeout, max_output
@@ -394,9 +399,6 @@ class StagedPipeline(Executor):
         skill = load_skill(self.name, home=self.home)
         if skill.form is not None:
             raise SkillError(f"pipeline skill {skill.path}: declares no stages")
-        for stage in skill.stages:
-            if stage.kind == "agent" and stage.name not in self._given:
-                raise SkillError(f"stage {stage.name!r}: no engine for an agent stage was given")
         self.ordered = bool(skill.config.get("ordered"))
         return skill
 
@@ -407,9 +409,24 @@ class StagedPipeline(Executor):
             self._built[stage.engine] = engine_from_spec(stage.engine)
         return self._built[stage.engine]
 
+    def _agent(self, stage: Stage) -> LLMEngine:
+        """The read-only agent of this unit; a source that does not say what to read is a bad unit."""
+        context = {k: self._source.get(k) for k in ("checkout", "project", "task")}
+        bad = [k for k, v in context.items() if not isinstance(v, str) or not v]
+        if not bad and not (os.path.isabs(context["checkout"]) and os.path.isdir(context["checkout"])):
+            bad = ["checkout"]
+        if bad:
+            raise StageError(stage.name, stage.engine, "output",
+                             ValueError(f"an agent stage needs source.{', source.'.join(bad)}"))
+        return ReadOnlyAgentEngine(stage.engine.partition(":")[2], home=str(self.home), popen=self.popen, **context)
+
     def _engine_name(self, stage: str) -> str:
         found = next((s for s in self.skill.stages if s.name == stage), None)
-        return stage if found is None or found.kind == "hook" else self._engine(found).name
+        if found is None or found.kind == "hook":
+            return stage
+        if found.kind == "agent" and stage not in self._given:
+            return found.engine  # its engine is built per unit and has this name
+        return self._engine(found).name
 
     # -- units ---------------------------------------------------------------------------------
 
@@ -499,7 +516,8 @@ class StagedPipeline(Executor):
             value = self._hook(stage, values)
             self._checkpoint(f"{stage.name}_returned")
             return Ran(value, stage.name)
-        engine = self._engine(stage)
+        engine = self._agent(stage) if stage.kind == "agent" and stage.name not in self._given \
+            else self._engine(stage)
         inputs: Dict[str, Any] = {}
         sections = []
         for f in stage.form.inputs:

@@ -19,9 +19,7 @@ import json
 import logging
 import os
 import re
-import shlex
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -30,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from .buddy_guard import BOARD_READS
+from .readonly import ALLOWED, GUARD, TOOLS, git_env, guard_settings
 from ..core import BlastEngine
 from ..core.common import ITEM_UPDATED, apply_task_changes, iter_board_records, summary_points, summary_title, xml_section
 from ..core.delegation import run_start
@@ -60,16 +59,8 @@ DEFAULT_MODEL = "sonnet"
 TURN_TIMEOUT = 300.0
 PROMPT_MAX_CHARS = 60_000
 HISTORY_MAX_CHARS = 6_000
-GUARD = Path(__file__).with_name("buddy_guard.py")
-
-TOOLS = "Read,Grep,Glob,Bash"
-ALLOWED = ["Read", "Grep", "Glob", *(f"Bash(blast bb {op}:*)" for op in BOARD_READS),
-           "Bash(blast mem query:*)", "Bash(blast mem stale:*)", "Bash(blast code:*)",
-           *(f"Bash(git {pre}{sub}:*)" for pre in ("", "-C * ")
-             for sub in ("status", "log", "show", "diff", "worktree", "branch"))]
 WRITE_TOOLS = TOOLS + ",Edit,Write"
 WRITE_ALLOWED = [*ALLOWED, "Edit", "Write"]
-HOOK_MATCHER = "Bash|Write|Edit|MultiEdit|NotebookEdit"
 
 _SYSTEM_READS = f"""You can read files and run only: blast bb {'|'.join(BOARD_READS)}, blast mem query|stale, blast code, and git \
 [-C dir] status|log|show|diff|worktree list|branch. One command at a time, no pipes."""
@@ -104,11 +95,6 @@ WRITE_SYSTEM = ("You are Buddy, the adviser of one task on a blast board. You an
                 "create and edit the project documents docs/**/*.md of your working directory, with Edit and Write; "
                 "leave the changes uncommitted. Never touch prompt files (CLAUDE.md, AGENTS.md, SKILL.md and the "
                 "like), code or tests, and never write the board. " + _SYSTEM_BOARD)
-
-# over the repository's config, for every git a turn runs
-GIT_CONFIG = (("core.fsmonitor", "false"), ("core.hooksPath", os.devnull), ("log.showSignature", "false"),
-              ("diff.ignoreSubmodules", "all"),
-              ("diff.autoRefreshIndex", "false"))  # git diff writes the index despite GIT_OPTIONAL_LOCKS
 
 DIGEST_REQUEST = ("The board reached a milestone. Sum it up in 2-4 plain sentences: what was just finished, the "
                   "conclusion or blocker, and what happens next or which to-do waits for the person.")
@@ -774,17 +760,6 @@ def buddy_cwd(project: Project, task: str, worktree: bool) -> str:
     return str(roots[0])
 
 
-def git_env(env: Mapping[str, str]) -> Dict[str, str]:
-    """``env`` with Git kept from writing: no index refresh, no fsmonitor, no hooks, no external diff."""
-    out = {k: v for k, v in env.items() if k != "GIT_EXTERNAL_DIFF"}
-    out["GIT_OPTIONAL_LOCKS"] = "0"
-    first = int(out.get("GIT_CONFIG_COUNT") or 0)
-    for n, (key, value) in enumerate(GIT_CONFIG, first):
-        out[f"GIT_CONFIG_KEY_{n}"], out[f"GIT_CONFIG_VALUE_{n}"] = key, value
-    out["GIT_CONFIG_COUNT"] = str(first + len(GIT_CONFIG))
-    return out
-
-
 def run_process(cmd: List[str], cwd: str, env: Mapping[str, str], timeout: float,
                 cancel: threading.Event) -> Optional[Tuple[str, str, int]]:
     """(stdout, stderr, returncode) of ``cmd``; None when ``cancel`` was set and the process killed."""
@@ -934,8 +909,7 @@ class BuddyRunner:
         ctx = RunContext(home=self.home, project=project.id, task=task, role="buddy", author="claude-buddy",
                          cwd=cwd, work={"kind": "comment"}, session_id=session_id, resume=resume,
                          model=self.model(project))
-        guard = f"{shlex.quote(sys.executable)} {shlex.quote(str(GUARD))}"
-        hook = {"hooks": {"PreToolUse": [{"matcher": HOOK_MATCHER, "hooks": [{"type": "command", "command": guard}]}]}}
+        hook = guard_settings()
         system = WRITE_SYSTEM if allow_doc_writes else SYSTEM
         system += f"\nAnswer in the language {project.lang!r}." if project.lang else ""
         tools, allowed = claude_skill_lists((WRITE_TOOLS if allow_doc_writes else TOOLS).split(","),

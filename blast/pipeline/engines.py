@@ -8,13 +8,15 @@
                                    Ollama's (http://localhost:11434/v1), $OPENAI_API_KEY if set
 
 ``engine_from_spec("claude:haiku")`` builds one. The stage defaults are ``claude:haiku``
-(gate) and ``claude:sonnet`` (writer).
+(gate) and ``claude:sonnet`` (writer). ``ReadOnlyAgentEngine`` is the ``claude:`` of an agent stage:
+it may read one checkout and the board, and write nothing.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import time
@@ -65,10 +67,16 @@ class ClaudeCLIEngine:
 
     def command(self, system: str) -> List[str]:
         cmd = [self.claude_bin, "-p", "--output-format", "json", *ISOLATION,
-               "--tools", "", "--system-prompt", system]
+               *self._tool_args(), "--system-prompt", system]
         if self.model:
             cmd += ["--model", self.model]
         return cmd
+
+    def _tool_args(self) -> List[str]:
+        return ["--tools", ""]
+
+    def _kill(self, proc: subprocess.Popen) -> None:
+        proc.kill()
 
     def env(self) -> Dict[str, str]:
         env = {k: v for k, v in os.environ.items() if k not in PARENT_ENV}
@@ -88,7 +96,7 @@ class ClaudeCLIEngine:
             try:
                 out, err = proc.communicate(prompt, timeout=self.timeout)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                self._kill(proc)
                 proc.communicate()
                 raise EngineError(f"{self.name}: no answer within {self.timeout:.0f}s")
         try:
@@ -99,6 +107,61 @@ class ClaudeCLIEngine:
         if res.get("is_error"):
             raise EngineError(f"{self.name}: {res.get('subtype')}: {str(res.get('result'))[-500:]}")
         return str(res.get("result") or "")
+
+
+class ReadOnlyAgentEngine(ClaudeCLIEngine):
+    """``claude -p`` with Read, Grep, Glob and the read-only Bash of a Buddy turn (agents/readonly.py).
+
+    The run starts in an empty temporary directory, like the plain completion, and reaches
+    ``checkout`` through ``--add-dir``: inside it, ``--setting-sources project`` would load the
+    repository's own hooks. It takes no worktree lock. ``project`` and ``task`` are what
+    ``blast bb`` reads; the run is marked as a comment turn, so the CLI refuses board writes.
+    The imports of blast.agents are made on use: this module is below it.
+    """
+
+    def __init__(self, model: Optional[str], *, checkout: str, home: str, project: str, task: str,
+                 claude_bin: str = "claude", timeout: float = 300.0,
+                 popen: Callable[..., subprocess.Popen] = subprocess.Popen):
+        super().__init__(model, claude_bin=claude_bin, timeout=timeout, popen=popen)
+        self.checkout = os.path.abspath(checkout)
+        self.home = os.path.abspath(home)
+        self.project, self.task = project, task
+
+    def command(self, system: str) -> List[str]:
+        note = (f"The checkout to examine is {self.checkout}. Your working directory is an empty scratch "
+                f"directory, not the checkout: give Read, Grep and Glob absolute paths under it, and run Git as "
+                f"`git -C {shlex.quote(self.checkout)} status|log|show|diff|worktree list|branch`. The board is "
+                "read with `blast bb`. You change nothing. Bash runs one read-only command at a time, without "
+                "pipes or redirects.")
+        return super().command(f"{system}\n\n{note}")
+
+    def _tool_args(self) -> List[str]:
+        from ..agents.readonly import ALLOWED, TOOLS, guard_settings
+
+        # --add-dir and --allowed-tools take several values: a flag must follow them
+        return ["--add-dir", self.checkout, "--tools", TOOLS, "--allowed-tools", *ALLOWED,
+                "--permission-mode", "dontAsk", "--settings", json.dumps(guard_settings())]
+
+    def env(self) -> Dict[str, str]:
+        from ..agents.readonly import git_env
+        from ..agents.roles import RUN_ENV, _blast_bin_dir
+        from ..core.runs import COMMENT, TURN_ENV
+
+        # what would let the run write as the caller's run, write documents, or load the checkout's CLAUDE.md
+        drop = {*RUN_ENV, "BLAST_AUTHOR", "BLAST_CLAIM_TOKEN", "BLAST_GATEWAY_SOCKET", "BLAST_GATEWAY_TOKEN",
+                "BLAST_BUDDY_CWD", "BLAST_BUDDY_DOC_ROOT", "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"}
+        env = git_env({k: v for k, v in super().env().items() if k not in drop})
+        env.update({"BLAST_HOME": self.home, "BLAST_PROJECT": self.project, "BLAST_TASK": self.task,
+                    TURN_ENV: COMMENT})
+        bindir = _blast_bin_dir()
+        if bindir:
+            env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
+        return env
+
+    def _kill(self, proc: subprocess.Popen) -> None:
+        from ..agents.runner import kill_group
+
+        kill_group(proc)  # its Bash commands too
 
 
 def _post_json(url: str, body: Dict[str, Any], headers: Dict[str, str], timeout: float) -> Dict[str, Any]:
@@ -219,4 +282,4 @@ def timed(engine: LLMEngine, system: str, prompt: str, max_tokens: int) -> "tupl
 
 
 __all__ = ["AnthropicEngine", "ClaudeCLIEngine", "EngineError", "FunctionEngine", "LLMEngine", "OpenAIEngine",
-           "engine_from_spec", "parse_json"]
+           "ReadOnlyAgentEngine", "engine_from_spec", "parse_json"]

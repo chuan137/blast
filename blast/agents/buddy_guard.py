@@ -5,7 +5,7 @@ Allow rules such as ``Bash(git log:*)`` are text matches: they also pass ``git l
 ``git branch -D x``. This script reads the whole command and exits 2 (deny) unless it is on the list.
 A read must not run a program of the repository either: Git is refused in a repository whose own config
 names one (a filter, an external diff, a textconv ...). The rest (index refresh, fsmonitor, hooks) the
-turn's environment switches off (``buddy.git_env``).
+turn's environment switches off (``readonly.git_env``).
 Run by file path, so it imports only the standard library.
 """
 from __future__ import annotations
