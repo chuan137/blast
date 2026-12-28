@@ -14,6 +14,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from .core import attachments
 from .core import compact_record, entry_text, iter_board_records, summary_of, validate_summary, write_locked
 from .core.common import (
     AGENT_STARTED,
@@ -515,7 +516,9 @@ def _ref_sources(
     if project is None:
         return files
     for tid in task_ids(project):
-        for p in sorted(project.refs_dir(tid).glob("*.md")):
+        for p in sorted(project.refs_dir(tid).glob("*")):
+            if p.name.startswith(".") or p.name.endswith(attachments.META_SUFFIX) or p.is_symlink() or not p.is_file():
+                continue
             files[f"refs/{tid}/{p.name}"] = (p, f"{tid}/{p.name}")
 
     pdir_root = memory_md.parent / "projects" if memory_md is not None else project.dir.parent
@@ -554,10 +557,24 @@ def _load_ref_files(
 ) -> Dict[str, Any]:
     files: Dict[str, Any] = {}
     for key, (path, name) in _ref_sources(project, memory_md, referenced_files).items():
-        content = _read_text(path)
-        if content is not None:
-            files[key] = _entry(key, name, content)
+        if path.suffix != ".md":
+            entry = _file_entry(key, name, path)
+        else:
+            content = _read_text(path)
+            entry = None if content is None else _entry(key, name, content)
+        if entry is not None:
+            files[key] = entry
     return files
+
+
+def _file_entry(key: str, name: str, path: Path) -> Optional[Dict[str, Any]]:
+    """The entry of a file that is not markdown: its type and meta, never its content."""
+    try:
+        info = attachments.describe(path)
+    except OSError:
+        return None
+    lang = _LANGS.get(path.suffix.lower(), "diff" if path.suffix in (".diff", ".patch") else "plaintext")
+    return {"path": key, "filename": name, "lang": lang, **info}
 
 
 _line_counts: Dict[Tuple[str, int, int], int] = {}
@@ -594,6 +611,11 @@ def ref_listing(
     ``lazy`` set; its text comes from ``read_ref`` when it is opened."""
     files: Dict[str, Any] = {}
     for key, (path, name) in _ref_sources(project, memory_md, referenced_files).items():
+        if path.suffix != ".md":
+            entry = _file_entry(key, name, path)
+            if entry is not None:
+                files[key] = {**entry, "lazy": True}
+            continue
         n = _line_count(path)
         if n is not None:
             files[key] = {"path": key, "filename": name, "lines": n, "lang": "markdown", "lazy": True}
@@ -606,10 +628,21 @@ def read_ref(
     referenced_files: Optional[set[str]],
     key: str,
 ) -> Optional[Dict[str, Any]]:
-    """One listed file with its text, or None when ``key`` is not in the listing."""
+    """One listed file with its text, or None when ``key`` is not in the listing. An image or binary
+    has no text: its entry has an empty content, and /api/file serves its bytes."""
     source = _ref_sources(project, memory_md, referenced_files).get(key)
-    content = _read_text(source[0]) if source else None
-    return _entry(key, source[1], content) if source and content is not None else None
+    if not source:
+        return None
+    path, name = source
+    entry = None if path.suffix == ".md" else _file_entry(key, name, path)
+    if entry is not None and entry["kind"] != "text":
+        return {**entry, "content": ""}
+    content = _read_text(path)
+    if content is None:
+        return None
+    if entry is None:
+        return _entry(key, name, content)
+    return {**entry, "content": content, "lines": len(content.splitlines())}
 
 
 def model_defaults(specs: Any) -> Dict[str, str]:
@@ -712,15 +745,30 @@ def _within(path: Path, root: Path) -> Optional[Path]:
         return None
 
 
-def read_ref_diff(project: Project, path: str) -> Dict[str, Any]:
-    """A ``refs/<task>/…`` attachment (a run's ``<item>.diff``, a ``.log``, a ``.md``), read-only, inside
-    the task's refs directory."""
+def ref_file(project: Project, path: str) -> Path:
+    """The file ``refs/<task>/…`` names, inside the task's refs directory."""
     try:
         target = resolve_task_ref(project, path)
     except ValueError:
         raise ProjectFileError(404, f"{path} not found") from None
     if not target.is_file():
         raise ProjectFileError(404, f"{path} not found")
+    return target
+
+
+def read_bytes_capped(target: Path, path: str) -> bytes:
+    """The bytes of an image or binary file, up to the attachment size limit."""
+    with target.open("rb") as stream:
+        data = stream.read(attachments.MAX_FILE_BYTES + 1)
+    if len(data) > attachments.MAX_FILE_BYTES:
+        raise ProjectFileError(413, f"{path} is too large to show")
+    return data
+
+
+def read_ref_diff(project: Project, path: str) -> Dict[str, Any]:
+    """A ``refs/<task>/…`` text file (a run's ``<item>.diff``, a ``.log``, a ``.md``), read-only, inside
+    the task's refs directory."""
+    target = ref_file(project, path)
     if target.stat().st_size > MAX_PROJECT_FILE_BYTES * 8:
         raise ProjectFileError(413, f"{path} is too large to show")
     lang = {".diff": "diff", ".md": "markdown", ".json": "json", ".jsonl": "json"}.get(target.suffix, "plaintext")
@@ -735,7 +783,8 @@ def read_project_file(roots: List[str], path: str) -> Dict[str, Any]:
     that has it wins) or absolute inside one, optionally with a line suffix
     (``core.py:120``, ``core.py#L120``). Read-only and scoped: the resolved file
     (symlinks followed) must sit inside a root, and hidden paths (.git, .env, .venv, …),
-    binaries and files over MAX_PROJECT_FILE_BYTES are refused.
+    binaries and files over MAX_PROJECT_FILE_BYTES are refused. An image (up to the attachment size
+    limit) is answered as {"filename", "mime_type", "data": bytes} instead.
     Raises ProjectFileError with an HTTP status code."""
     if not isinstance(path, str) or not path.strip() or len(path) > 1024 or "\0" in path:
         raise ProjectFileError(400, "path must be a non-empty string")
@@ -767,6 +816,9 @@ def read_project_file(roots: List[str], path: str) -> Dict[str, Any]:
                 raise ProjectFileError(403, f"{path} is a hidden path; not shown")
             if not real.is_file():
                 raise ProjectFileError(400, f"{path} is not a file")
+            kind, mime = attachments.classify(real)
+            if kind == "image":
+                return {"filename": real.name, "mime_type": mime, "data": read_bytes_capped(real, path)}
             size = real.stat().st_size
             if size > MAX_PROJECT_FILE_BYTES:
                 raise ProjectFileError(413, f"{path} is {size // 1024} KB; the panel shows files up to "

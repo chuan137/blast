@@ -36,6 +36,7 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast room join r1 --name NAME              join by session, then send and poll
     blast room attend r1 [--name NAME] [--once]  follow a meeting until close or one update
     blast bb ref      t12 | t12.3 | t12#2 | r1.2 | e_... | refs/<task>/<file> | <project>:<ref>
+    blast bb ref      --attach FILE [--description TEXT] [--task t12]   copy a file (<= 10 MiB) into refs/
     blast mem query TEXT [--scope project|all] [--repo R] [--k 5]
     blast mem stale | retire ID | replace ID TEXT
     blast code log|show|blame|diff|grep ...      read-only git (every argument checked)
@@ -114,6 +115,9 @@ PEOPLE_COMMANDS = ("add", "reply", "drop", "retry",
 
 def _refuse_in_item_run(args) -> None:
     fn = getattr(args, "fn", None)
+    if in_comment_turn() and getattr(fn, "__name__", "") == "cmd_ref" and getattr(args, "attach", None) is not None:
+        raise CliError("blast bb ref --attach writes a file: a comment turn ($BLAST_TURN=comment) changes "
+                       "nothing on the board", code=3)
     if in_comment_turn() and getattr(fn, "__name__", "") in {f"cmd_{c}" for c in PEOPLE_COMMANDS}:
         raise CliError(f"blast bb {args.cmd} is for people: a comment turn ($BLAST_TURN=comment) answers in its "
                        f"final message and changes nothing on the board", code=3)
@@ -138,7 +142,8 @@ def _check_run_policy(args, eng: BlastEngine) -> None:
         op = op.removeprefix("mem_")
     elif op == "test_run":
         op = "test run"
-    if op in (MEMORY_READ if args.group == "mem" else BOARD_READ):
+    writes = op == "ref" and args.attach is not None  # bb ref reads, except --attach
+    if op in (MEMORY_READ if args.group == "mem" else BOARD_READ) and not writes:
         _check_read(args.group, op, run_id, eng)
         return
 

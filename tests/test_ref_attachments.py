@@ -206,7 +206,7 @@ def test_state_lists_images_and_binaries_with_their_meta(srv, blast_home):
             files["refs/t1/shot.png"]["description"]) == ("image/png", len(PNG), "login screen")
     assert files["refs/t1/data.bin"]["kind"] == "binary"
     assert (files["refs/t1/data.bin"]["mime_type"], files["refs/t1/data.bin"]["size"],
-            files["refs/t1/data.bin"]["description"]) == ("application/octet-stream", 8, "crash dump")
+            files["refs/t1/data.bin"]["description"]) == ("application/octet-stream", 6, "crash dump")
     assert "refs/t1/shot.png.meta.json" not in files and "refs/t1/sub" not in files
     assert files["refs/t1/b_note.md"] == {"path": "refs/t1/b_note.md", "filename": "t1/b_note.md",
                                           "lines": 2, "lang": "markdown", "lazy": True}

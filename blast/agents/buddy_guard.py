@@ -104,7 +104,9 @@ def bash_allowed(command: str) -> bool:
     if argv[:2] == ["blast", "code"]:
         return not repo_runs_programs([])  # its own allow list checks every argument (blast/cli/code.py)
     if len(argv) >= 3 and argv[:2] == ["blast", "bb"] and argv[2] in BOARD_READS:
-        return True
+        # bb ref --attach writes a file; argparse also takes it abbreviated (--att) or as --attach=F
+        return argv[2] != "ref" or not any(len(n) > 2 and "--attach".startswith(n)
+                                           for n in (a.split("=", 1)[0] for a in argv[3:]))
     if argv[:3] in (["blast", "mem", "query"], ["blast", "mem", "stale"]):
         return True
     if argv[:1] != ["git"] or not _git_allowed(argv[1:]):

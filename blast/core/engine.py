@@ -18,6 +18,7 @@ from ..setup.projects import (
     load_project,
     no_project_hint,
 )
+from . import attachments
 from .blackboard import BlackboardMixin
 from .common import (
     REF_TYPES,
@@ -244,6 +245,14 @@ class BlastEngine(BaseEngine, MemoryMixin, BlackboardMixin):
                     return None
             target_path = self.resolve_ref_path(value)  # ValueError for a path that climbs out
             if target_path.is_file():
+                kind, mime = attachments.classify(target_path)
+                if kind != "text":  # never hand out bytes as text: say what it is and where
+                    info = attachments.describe(target_path)
+                    content = (f"{kind} file {value}\ntype: {mime}\nsize: {info['size']} bytes\n"
+                               f"original name: {info['original_name']}\n"
+                               f"description: {info['description'] or '(none)'}\nfile: {target_path}")
+                    return {"type": "file", "path": value, "content": content, "project": self.project_id,
+                            **info, "disk_path": str(target_path)}
                 try:
                     content = target_path.read_text(encoding="utf-8", errors="replace")
                     return {"type": "file", "path": value, "content": content, "project": self.project_id}

@@ -27,6 +27,9 @@ def forward(args):
             else:
                 req.update(name=args.target)
             req.update(op="refs")
+        elif args.cmd == "ref" and args.attach is not None:
+            raise ValueError("bb ref --attach is not available in a sandboxed run: it would write to the board's "
+                             "files, which this run cannot do")
         elif args.cmd == "ref" and args.ref.startswith(f"refs/{req['task']}/"):
             req.update(op="refs", name=args.ref)
         elif args.cmd == "ref" and args.ref.startswith("refs/"):
