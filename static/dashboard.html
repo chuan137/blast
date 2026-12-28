@@ -1472,6 +1472,13 @@
     .qc-rec { font-size: 10.5px; font-weight: 600; line-height: 16px; padding: 0 6px; border-radius: 999px;
       color: var(--hue, var(--accent-blue)); background: color-mix(in srgb, var(--hue, var(--accent-blue)) 12%, transparent); }
     .qc-err { font-size: 12px; color: var(--diff-del-fg); margin-top: 4px; }
+    .qc-file-row { display: flex; align-items: center; gap: 6px; }
+    .qc-file-row > .qc-in { flex: 1; min-width: 0; }
+    .qc-attach { flex-shrink: 0; min-width: 34px; height: 32px; border-radius: 7px; border: 1px solid var(--border-subtle); background: var(--bg-surface); cursor: pointer; }
+    .qc-attach:disabled { opacity: .5; cursor: default; }
+    .file-image { display: block; max-width: 100%; height: auto; }
+    .file-binary { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; }
+    .file-binary a { color: var(--accent-blue); text-decoration: underline; }
     .qc-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
     .qc-submit { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 15px; border-radius: 7px;
       border: 1px solid var(--hue, var(--accent-blue)); background: var(--hue, var(--accent-blue)); color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: opacity .15s; }
@@ -3154,6 +3161,20 @@
       }).catch(function(err) { return 'Server error: ' + err.message; });
     }
 
+    // A file ref field's 📎: store the file under the task's refs/. Resolves {path} or {error}.
+    function uploadRef(taskId, file) {
+      var body = new FormData();
+      body.append('file', file);
+      return fetch('/api/refs/' + encodeURIComponent(taskId) + '/upload' + projectQuery(), { method: 'POST', body: body })
+        .then(function(res) {
+          return res.json().catch(function() { return {}; }).then(function(b) {
+            if (!res.ok || !b.path) return { error: b.error || 'HTTP ' + res.status };
+            loadLiveState();   // an upload pushes no live event: list the new file
+            return { path: b.path };
+          });
+        }).catch(function(err) { return { error: 'Server error: ' + err.message }; });
+    }
+
     // A form card's Drop ("not now"): the item is dropped with the person's reason; the planner that yielded it stops and waits
     function dropItem(key, reason) { return itemComposerAction(currentTaskId, key, 'drop', reason); }
 
@@ -3163,6 +3184,7 @@
     var STREAM_CTX = {
       declareTask: declareTask,
       submitForm: submitForm,
+      uploadRef: uploadRef,
       decidePolicy: decidePolicy, checkItem: checkItem,
       addTodos: addTodos,
       canDispatch: true,
@@ -3987,6 +4009,7 @@
       selectCard: selectCard,
       focusComposer: focusDockComposer,
       submitForm: submitForm,
+      uploadRef: uploadRef,
       dropItem: dropItem,
     };
 
@@ -4929,6 +4952,51 @@
     // thing leaves the DOM alone, so the viewer does not flicker every few seconds while agents write.
     var shownSig = null;
 
+    // Images and binaries have no text: they are drawn from their name and meta, and /api/file serves the bytes.
+    var IMAGE_PATH = /\.(png|jpe?g|webp|gif|svg)$/i;
+
+    // The image or binary `key` names, or null for a text file. A workspace image is not listed: its suffix says.
+    function mediaOf(key, file) {
+      if (file) return file.kind === 'image' || file.kind === 'binary' ? file : null;
+      var path = String(key || '').replace(/(:\d+.*|#L\d+.*)$/, '');
+      return IMAGE_PATH.test(path) ? { kind: 'image', path: key, filename: path.split('/').pop() } : null;
+    }
+
+    function fileUrl(path) {
+      return '/api/file' + (projectQuery() || '?') + (currentProjectId ? '&' : '') + 'path=' + encodeURIComponent(path);
+    }
+
+    function fileSize(n) {
+      return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+    }
+
+    function drawMedia(key, file, prevSig, opened) {
+      const path = file.path || key;
+      const sig = JSON.stringify([key, currentProjectId, file.kind, file.size, file.description, file.original_name]);
+      shownSig = sig;
+      if (!opened && sig === prevSig) return;
+      const viewer = document.getElementById('inspector-file-content');
+      const meta = document.getElementById('inspector-file-meta');
+      const name = file.original_name || file.filename || path;
+      const url = escapeAttr(fileUrl(path));
+      window.blastUI.renderHtml(viewer, file.kind === 'image'
+        ? '<img class="file-image" data-file-img="' + escapeAttr(key) + '" src="' + url + '" alt="' + escapeAttr(file.description || name) + '">'
+        : '<div class="file-binary"><div class="mono">' + escapeHtml(name) + '</div>' +
+          (file.size === undefined ? '' : '<div>' + fileSize(file.size) + '</div>') +
+          '<a href="' + url + '" download="' + escapeAttr(name) + '">下载</a></div>');
+      document.getElementById('inspector-meta-row').classList.remove('is-merged');
+      window.blastUI.renderHtml(meta, '<span class="mono">' + escapeHtml(path) + '</span>');
+      meta.classList.remove('is-open', 'is-clipped');
+      if (opened) viewer.parentElement.scrollTop = 0;
+    }
+
+    // An image that does not load says so (`error` does not bubble: listen on the way down).
+    document.getElementById('inspector-file-content').addEventListener('error', function(e) {
+      const key = e.target.getAttribute && e.target.getAttribute('data-file-img');
+      if (key === null || key !== currentFileKey) return;
+      window.blastUI.renderHtml(e.currentTarget, '<div class="p-4 text-center text-xs text-[var(--text-faint)]" role="alert">图片加载失败：' + escapeHtml(key) + '</div>');
+    }, true);
+
     // fromFetch: re-render after /api/file answered; opened: the user just opened it
     // (scroll to the cited line). Live refreshes call it with neither.
     function displayFileContent(key, fromFetch, opened) {
@@ -4939,6 +5007,12 @@
       const meta = document.getElementById('inspector-file-meta');
       const lazy = !!(file && file.lazy);  // listed without its text
       const metaRow = document.getElementById('inspector-meta-row');
+      const media = isServerMode && key ? mediaOf(key, file) : null;
+      if (media) {
+        renderFilesList();
+        drawMedia(key, media, prevSig, opened);
+        return;
+      }
       if ((!file || lazy) && key && isServerMode) {
         const pf = PROJECT_FILES[key];
         // Workspace files change while agents work: refetch when reopened or on a live refresh (refs/ never change).
@@ -4954,7 +5028,7 @@
         file = lazy ? Object.assign({}, file, pf) : pf;
         if (fromFetch) opened = true;  // first content for this open: go to the cited line
       }
-      if (!file) {
+      if (!file || file.content === undefined) {  // e.g. a static export, which lists non-markdown files without text
         metaRow.classList.remove('is-merged');
         window.blastUI.renderHtml(viewer, '<div class="p-4 text-center text-xs text-[var(--text-faint)]">File content not inlined.</div>');
         window.blastUI.renderHtml(meta, '<span>' + escapeHtml(key || '') + '</span><span>·</span><span>Not inlined</span>');

@@ -6,12 +6,14 @@
 // ctx.dropItem(itemKey, reason) => Promise<boolean> (the card's Drop: "not now", the agent stops and waits);
 // ctx.checkItem(itemKey, patch, taskId) => Promise<{ok, settled, error, refreshed}> (a checklist tick)
 //
+// ctx.uploadRef(taskId, file) => Promise<{path} | {error}> (the 📎 button of a file ref field)
+//
 // A card with boolean fields is a checklist (each tick is stored at once); a card whose only input is one
 // single-pick choice submits on the click.
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { html } from './html.js';
 import { Icon } from './icons.js';
-import { forms, expand, ticks } from './store.js';
+import { forms, expand, ticks, uploads } from './store.js';
 import { cardModel, submitBody, isChecklist, checklistModel, checklistSubmitBody, quickChoice, formValues } from './lib/cards.js';
 import { renderRich, renderInline } from './lib/index.js';
 
@@ -58,7 +60,51 @@ function Choice({ f, set, disabled, onPick }) {
     </label>` : null}</div>`;
 }
 
-function Input({ f, set, disabled, onPick }) {
+// The fields of card `id` with a file on its way: the card sends nothing until it has arrived.
+const uploading = (id) => (uploads.get(id) || []).length > 0;
+const markUpload = (id, name, on) => {
+  const rest = (uploads.peek(id) || []).filter((x) => x !== name);
+  uploads.set(id, on ? rest.concat([name]) : rest);
+};
+
+// A ref field that names a file: the text input, and 📎 to upload one and fill in its path. What is in the box
+// when the upload ends wins over what was there when it began (a multi field appends to it).
+// onUploaded(name): the upload is over, whether it filled the field or not.
+function FileRef({ f, set, disabled, upload, onUploaded, children }) {
+  const picker = useRef(null);
+  const value = useRef(f.value);
+  value.current = f.value;
+  const [error, setError] = useState('');
+  const busy = (uploads.get(upload.id) || []).indexOf(f.name) >= 0;
+  const locked = disabled || !f.editable;
+  const pickFile = async (e) => {
+    e.stopPropagation();   // a checklist field commits on `change`: picking a file is not leaving the box
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';   // the same file can be picked again
+    if (!file || busy) return;
+    setError(''); markUpload(upload.id, f.name, true);
+    let r;
+    try { r = await upload.send(file); }
+    catch (err) { r = { error: String((err && err.message) || err) }; }
+    if (r && r.path) {
+      const edits = forms.peek(upload.id) || {};
+      const now = Object.prototype.hasOwnProperty.call(edits, f.name) ? edits[f.name] : value.current;
+      const kept = Array.isArray(now) ? now : String(now || '').split(/[\s,]+/).filter(Boolean);
+      set(f.multi ? kept.concat([r.path]) : r.path);
+    } else setError((r && r.error) || 'Upload failed');
+    markUpload(upload.id, f.name, false);
+    if (onUploaded) onUploaded(f.name);
+  };
+  return html`<div class="qc-file">
+    <div class="qc-file-row">${children}
+      <button type="button" class="qc-attach" data-act="attach" aria-label=${'上传文件：' + (f.label || f.name)} title="上传文件"
+        disabled=${locked || busy} onMouseDown=${(e) => e.preventDefault()} onClick=${() => picker.current.click()}>
+        ${busy ? html`<${Icon} name="dots" />` : '📎'}</button>
+      <input ref=${picker} type="file" hidden disabled=${locked || busy} onChange=${pickFile} /></div>
+    ${error ? html`<div class="qc-err" role="alert">${error}</div>` : null}</div>`;
+}
+
+function Input({ f, set, disabled, onPick, upload, onUploaded }) {
   const locked = disabled || !f.editable;
   if (f.type === 'choice') return html`<${Choice} f=${f} set=${set} disabled=${disabled} onPick=${onPick} />`;
   if (f.type === 'number') {
@@ -66,12 +112,16 @@ function Input({ f, set, disabled, onPick }) {
       onInput=${(e) => set(e.target.value)} />`;
   }
   if (f.type === 'ref') {
-    return html`<input class="qc-in" type="text" name=${f.name} value=${show(f.value)} disabled=${locked}
+    const box = html`<input class="qc-in" type="text" name=${f.name} value=${show(f.value)} disabled=${locked}
       placeholder=${f.kind ? f.kind + (f.multi ? 's, separated by commas' : '') : 'a reference'} onInput=${(e) => set(e.target.value)} />`;
+    if (!upload || (f.kind && f.kind !== 'file')) return box;
+    return html`<${FileRef} f=${f} set=${set} disabled=${disabled} upload=${upload} onUploaded=${onUploaded}>${box}<//>`;
   }
   return html`<textarea class="qc-in qc-text" name=${f.name} rows="3" value=${show(f.value)} disabled=${locked}
     onInput=${(e) => set(e.target.value)}></textarea>`;
 }
+
+const uploadFor = (ctx, task, id) => (ctx.uploadRef ? { id: id, send: (file) => ctx.uploadRef(task.id, file) } : null);
 
 // Send a tick: shown at once, taken back when the server refuses it. The sends of one item go one at a time, in
 // click order (card and inbox alike), so the last click is the value stored. Resolves {ok, settled, error}.
@@ -152,6 +202,7 @@ function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false, in
   const [settled, setSettled] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const d = useDrop(id, item, ctx, setRefused);
+  const sendingFile = uploading(id);
   const busy = submitting || d.busy;
   const edits = forms.get(id) || {};
   const model = checklistModel(item, edits, ticks.get(id));
@@ -165,6 +216,7 @@ function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false, in
   const set = (name) => (v) => forms.set(id, Object.assign({}, forms.peek(id) || {}, { [name]: v }));
   // a typed value is sent when the box is left (a native change event); an invalid one stays in the box
   const commit = async (name) => {
+    if ((uploads.peek(id) || []).indexOf(name) >= 0) return;   // committed when the upload is over
     const cur = forms.peek(id) || {};
     if (!Object.prototype.hasOwnProperty.call(cur, name)) return;
     const f = checklistModel(item, cur, ticks.peek(id)).extras.find((x) => x.name === name);
@@ -176,7 +228,7 @@ function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false, in
   };
   const body = model.manual ? checklistSubmitBody(model) : null;
   const submit = async () => {
-    if (!body || busy) return;
+    if (!body || busy || (uploads.peek(id) || []).length) return;
     setSubmitting(true); setRefused('');
     try {
       const r = await ctx.submitForm(item.key, body);
@@ -189,7 +241,7 @@ function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false, in
     ${inputs}
     <div class="qc-progress" data-progress>${model.done}/${model.total}</div>
     ${model.rows.map((r) => html`<div key=${r.name} class=${cx('qc-check', r.checked && 'is-on')} data-field=${r.name} data-type="boolean">
-      <label class="qc-check-l"><input type="checkbox" name=${r.name} checked=${r.checked} disabled=${busy || settled}
+      <label class="qc-check-l"><input type="checkbox" name=${r.name} checked=${r.checked} disabled=${busy || settled || sendingFile}
         onChange=${(e) => check({ [r.name]: e.target.checked })} />
         <span class="qc-check-t">${r.label}</span>${r.required ? null : html`<span class="qc-pre">选填</span>`}</label>
       ${r.notes ? html`<div class="qc-bg rich" dangerouslySetInnerHTML=${raw(renderRich(r.notes))}></div>` : null}
@@ -199,11 +251,12 @@ function ChecklistCard({ task, item, ctx, inThread = false, hideGoal = false, in
         onChange=${() => commit(f.name)}>
       <label class="qc-l"><span>${f.label || f.name}</span>${f.required ? html`<span class="qc-req" title="Required">*</span>` : null}</label>
       ${f.background ? html`<div class="qc-bg rich" dangerouslySetInnerHTML=${raw(renderRich(f.background))}></div>` : null}
-      <${Input} f=${f} set=${set(f.name)} disabled=${busy || settled} />
+      <${Input} f=${f} set=${set(f.name)} disabled=${busy || settled}
+        upload=${uploadFor(ctx, task, id)} onUploaded=${commit} />
       ${f.error && edits[f.name] !== undefined ? html`<div class="qc-err">${f.error}</div>` : null}
     </div>`)}
     <div class="qc-foot">
-      ${model.manual ? html`<button type="button" class="qc-submit" disabled=${!body || busy} onClick=${submit}>提交</button>` : null}
+      ${model.manual ? html`<button type="button" class="qc-submit" disabled=${!body || busy || sendingFile} onClick=${submit}>提交</button>` : null}
       <${DropButton} d=${d} disabled=${busy} multi=${model.total > 1} />
       ${inThread ? null : html`<button type="button" class="qc-discuss" disabled=${busy} onClick=${d.discuss}>讨论</button>`}
       ${settled ? html`<span class="qc-status">全部完成</span>` : null}
@@ -218,6 +271,7 @@ function QuestionCard({ task, item, thread, ctx, inThread = false, hideGoal = fa
   const [noteOpen, setNoteOpen] = useState(false);
   const [refused, setRefused] = useState('');
   const d = useDrop(id, item, ctx, setRefused);
+  const sendingFile = uploading(id);
   const busy = submitting || d.busy;
   const edits = forms.get(id) || {};
   const model = cardModel(item, thread && thread.proposal, edits);
@@ -229,7 +283,7 @@ function QuestionCard({ task, item, thread, ctx, inThread = false, hideGoal = fa
   const showNote = !quick || noteOpen || !!model.summary.value;
   const noteRows = model.summary.required || model.summary.prefilled || String(model.summary.value || '').indexOf('\n') >= 0 ? 3 : 1;
   const send = async (payload) => {
-    if (!payload || busy) return;
+    if (!payload || busy || (uploads.peek(id) || []).length) return;
     setSubmitting(true); setRefused('');
     try {
       const r = await ctx.submitForm(item.key, payload);
@@ -250,7 +304,7 @@ function QuestionCard({ task, item, thread, ctx, inThread = false, hideGoal = fa
       <label class="qc-l">${multiQ ? html`<span class="qc-step">${idx + 1}</span>` : null}<span>${f.label || f.name}</span>${f.required ? html`<span class="qc-req" title="Required">*</span>` : null}
         ${f.prefilled ? html`<span class="qc-pre" title="可修改助手建议后提交">助手建议</span>` : null}</label>
       ${f.background ? html`<div class="qc-bg rich" data-bg=${f.name} dangerouslySetInnerHTML=${raw(renderRich(f.background))}></div>` : null}
-      <${Input} f=${f} set=${set(f.name)} disabled=${busy} onPick=${quick ? pick : null} />
+      <${Input} f=${f} set=${set(f.name)} disabled=${busy} onPick=${quick ? pick : null} upload=${uploadFor(ctx, task, id)} />
       ${f.error && model.open && edits[f.name] !== undefined ? html`<div class="qc-err">${f.error}</div>` : null}
     </div>`)}
     ${showNote ? html`<div class=${cx('qc-f', 'qc-summary', !model.summary.required && 'is-optional', !model.summary.value && model.summary.required && 'has-error')} data-field="summary" data-type="text">
@@ -263,7 +317,7 @@ function QuestionCard({ task, item, thread, ctx, inThread = false, hideGoal = fa
       </div>`
       : html`<button type="button" class="qc-addnote" data-act="add-note" onClick=${() => setNoteOpen(true)}>添加备注</button>`}
     <div class="qc-foot">
-      <button type="button" class=${cx('qc-submit', submitting && 'is-busy')} disabled=${!body || busy} onClick=${submit}>
+      <button type="button" class=${cx('qc-submit', submitting && 'is-busy')} disabled=${!body || busy || sendingFile} onClick=${submit}>
         ${submitting ? html`<${Icon} name="dots" /><span>正在提交…</span>` : '提交'}</button>
       <${DropButton} d=${d} disabled=${busy} multi=${multiQ} />
       ${inThread ? null : html`<button type="button" class="qc-discuss" disabled=${busy} onClick=${d.discuss}>讨论</button>`}

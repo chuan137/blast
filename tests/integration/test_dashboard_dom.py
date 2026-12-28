@@ -415,3 +415,11 @@ def test_the_buddy_workspace_ticks_checklists_and_asks_buddy(node, script, ok):
                          capture_output=True, text=True, timeout=120)
     assert res.returncode == 0, res.stdout + res.stderr
     assert ok in res.stdout
+
+
+def test_the_file_panel_shows_images_and_offers_binaries_for_download(run):
+    assert "ATTACHMENT PANEL OK" in run("attachment_panel.mjs")
+
+
+def test_a_file_ref_field_uploads_and_fills_in_the_path(run):
+    assert "ATTACHMENT CARD OK" in run("attachment_card.mjs")
