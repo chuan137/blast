@@ -42,7 +42,7 @@
 | `docs` | board、git 与现有文档 | 给人看的文档 |
 
 不做：
-- 模型什么都不能写，也不能调用 pipeline 的脚本。hook 和 llm 阶段的模型没有工具；需要边看边判断时用 agent 阶段，它只能读一个 checkout 和看板（见 [§3.3](#33-agent-阶段)）。
+- 模型什么都不能写，也不能调用 pipeline 的脚本。hook 和 llm 阶段的模型没有工具；需要边看边判断时用 agent 阶段，它只读，用来看一个 checkout 和看板，但读取没有按路径限制（见 [§3.3](#33-agent-阶段)）。
 - 不改动现有 Buddy 的行为，它随 `audit` 上线逐步退役。
 - 不攒批处理多个 turn。
 - 不把每次执行建成 work item：数量太多会淹没 board，水位和重试规则也不同。只借用 form 的写法。
@@ -156,8 +156,8 @@ gate 的输出也是 form：`verdict` 选 `keep` 或 `drop`，另附 `reason`。
 | `sink.kind` | 写到哪 |
 | --- | --- |
 | `memory` | 长期记忆 |
-| `staging` | 待审的候选记忆（`blast mem audit` 审阅后才进长期记忆） |
-| `jsonl` | 文件，一个单元一行 |
+| `staging` | 待审的候选记忆（经 `blast mem audit` 或人在 dashboard 审阅后才进长期记忆） |
+| `jsonl` | 文件。通用形状一个单元一行；ltm 的 dry-run 一条记忆一行，没有产出的单元不写行 |
 | `audit` | 看板巡检的结果文件（[§6.3](#63-audit)） |
 
 t210 之后 ltm 实际写 **staging**：`blast learn run` 和 `blast-server --learn` 用 `StagingSink`，dry-run 用 `JsonlSink`。ltm 配置里的 `sink: {kind: memory}` 只是为兼容保留的固定写法，不决定写到哪。
@@ -340,7 +340,7 @@ gate 的引擎报错同样重试，不再当作 drop。不能只按异常类型�
 **[PARTIAL]**（记忆、staging、jsonl 和 audit 已实现；improver 清单和文档未做。）
 
 - **记忆与 staging**：沿用 `pipeline:<turn_id>` 加序号的 id，迁移后不会重复写入历史 turn。
-- **jsonl 与 audit**：一个单元一行，单元 id 已在文件里就不再写。
+- **jsonl 与 audit**：通用形状一个单元一行，单元 id 已在文件里就不再写。ltm 的 dry-run 一条记忆一行，按记忆 id 去重；没有产出的单元不写行，所以不能用行数当单元数。
 - **合并型清单**：audit 读结果时按 `issue_key` 合并，引用的记录 id 取并集。`improver` 计划用证据 id 集合的大小得出次数。
 - **文档**（未做）：记录写入前后的内容 hash，重放时内容已一致则不再提交。
 
@@ -462,7 +462,7 @@ Codex 回合开始时没有运行在进行时，归给刚结束的运行（结�
 | 命令 | 作用 |
 | --- | --- |
 | `blast pipeline run audit` | 跟随看板持续运行 |
-| `... run audit --once` | 不等触发时间，处理现有的记录后退出 |
+| `... run audit --once` | 不等触发时间，处理现有的记录后退出；新账本不加 `--from-start` 时，启动前的记录不作为窗口处理 |
 | `... run audit --project P --task T` | 只看指定的项目或 task |
 | `... run audit --from-start` | 没审过的看板从第一条读起 |
 | `... run audit --dry-run FILE` | 结果写到 FILE，单独建账本；仍然花模型费用 |
