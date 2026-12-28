@@ -104,3 +104,24 @@ role yaml 的 `warm_start`（原名 `resume`，旧名仍作为别名接受）只
 **[DONE]**
 
 implementer 创建 guide 子项，harness 将问题送给已有 planner。planner 在自己的报告中用 `--answer KEY` 作答，implementer 收到返回值并续跑。需要停工时，implementer 自己提交 blocked 报告。见 [tester 与 TDD 的指导流程](tester-tdd.md#guide-request)。
+
+## 7. handoff note
+
+**[DONE]**
+
+代码：[blast/core/handoff_note.py](../../blast/core/handoff_note.py)。note 只从 board 记录派生，不新增表单字段，也没有 CLI flag。内容是来源记录 id 加四部分：已完成、未解决与阻塞、优先读的 refs、建议的下一步。
+
+**生成时机**：REPORT、BLOCKED 或 YIELD 记录写上 board 后，引擎在同一把 board 锁内写 `refs/<task>/handoff-<stem>.md`（含人工 reject 和外部认领过期）。同一项多次写入时覆盖同一个文件，历史版本在 board 记录里。
+
+**文件只是副本**：prompt 不读它，而是从记录重新渲染。写失败只记日志，不影响 board 写入，也不影响接收方；失败后不会补写。它不出现在 `blast bb refs` 和 Task index 里。记录之后才结算的 diff 可能不在文件里，prompt 里的版本有。
+
+**接收方**：只有 fresh 启动的 worker，`<handoff_note>` 是 prompt 的第一个块。resume 的 session 和 director 不注入。
+
+| 接收方 | note 来源 |
+| --- | --- |
+| 下游项 | 每个所等项的最新 REPORT |
+| yield 的子项 | 父项的 YIELD |
+| yield 返回的父项 | 自己的 YIELD |
+| 返工项 | 自己上一条 REPORT |
+
+`<yield_return>` 和 `<handoff_return>` 已内联的项不再生成 note。catch-up 行（`Changes since you last looked`）已经报过的上游项也不生成。note 带过的 REPORT，`<materials>` 里那一行只保留路径和命令，摘要列写 `see handoff_note`。内容出自 agent，按 untrusted 处理。

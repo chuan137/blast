@@ -32,6 +32,15 @@ def _inline_text(value: Any) -> str:
     value = value.get("preview") if _is_file(value) else value
     return value if isinstance(value, str) else ""
 
+def attached_files(entry: Mapping[str, Any]) -> List[str]:
+    """The files a REPORT stored as field values or cited, in order."""
+    values: List[Any] = []
+    for value in (entry.get("form") or {}).values():
+        values += value if isinstance(value, (list, tuple)) else [value]
+    values += entry.get("refs") or []
+    return list(dict.fromkeys(v["value"] for v in values
+                              if isinstance(v, Mapping) and v.get("type") == "file" and isinstance(v.get("value"), str)))
+
 def summary_lines(summary: Any) -> List[str]:
     title = summary_title(thaw(summary))
     return [title] + [f"- {p}" for p in summary_points(thaw(summary))] if title else []
@@ -141,6 +150,26 @@ def retry_note(entries: Iterable[Mapping[str, Any]], key: str) -> Optional[Dict[
                 if isinstance(text, str) and text.strip() else None
     return None
 
+def _handoff_notes(task: Mapping[str, Any], item: Item, upstream: Iterable[str],
+                   reports: Mapping[str, Mapping[str, Any]], *, rework: bool,
+                   inlined: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The handoff notes a fresh run of ``item`` opens with: the latest REPORT of each item it waits for, its
+    parent's YIELD that made it, and its own YIELD or, on rework, REPORT. ``inlined``: the items whose
+    results the prompt already carries whole."""
+    from ..handoff_note import render
+    entries = task.get("entries") or ()
+    records = [reports[k] for k in upstream if k in reports and k not in inlined and k != item.key]
+    if item.parent:
+        made = next((r for r in reversed(entries) if r.get("action") == YIELD and r.get("item") == item.parent
+                     and item.key in (r.get("children") or ())), None)
+        records += [made] if made else []
+    own = next((r for r in reversed(entries)
+                if r.get("item") == item.key and r.get("action") in (REPORT, YIELD, BLOCKED)), None)
+    if own and (own.get("action") == YIELD or (rework and own.get("action") == REPORT)):
+        records.append(own)
+    return [{"id": r.get("id"), "item": r.get("item"), "action": r.get("action"),
+             "title": summary_title(thaw(r.get("summary"))), "text": render(task, r)} for r in records]
+
 def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
               form_defaults: Optional[Mapping[str, Any]] = None,
               templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
@@ -232,6 +261,7 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
     for row in (transfer.get("changes") or {}).get("messages", ()) if replaced else ():
         row["refs"] = [{**r, "path": replaced.get(r["path"], r["path"])}
                        for r in row["refs"] if replaced.get(r["path"], r["path"])]
+    handoff = handoff_return(task, item.key)
     return {
         "transfer": transfer,
         **({"reviewed_briefs": briefs} if briefs else {}),
@@ -241,7 +271,9 @@ def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
         **({"why": dict(wake)} if wake else {}),
         "after": [report(k) for k in upstream], "before": before,
         **({"previous": report(item.key)} if item.key in reports else {}),
-        "handoff": handoff_return(task, item.key), "delegated": served,
+        "handoff": handoff, "delegated": served,
+        "handoff_note": _handoff_notes(task, item, upstream, reports, rework=handoff is not None and not served,
+                                       inlined={**(yielded or {}), **(handoff or {})}),
         "task": {
             "title": task.get("title"), "goal": task.get("goal"),
             "constraints": list(task.get("constraints") or ()),

@@ -518,7 +518,8 @@ def _context_lines(ctx: RunContext, work: Mapping[str, Any], indexed: Iterable[s
     return ["Decisions and human input:" if work.get("worker_view") else "Task index:", *lines]
 
 
-def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
+def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = (),
+                    noted: Optional[Mapping[str, str]] = None) -> List[str]:
     """The ``<materials>`` block of ``work``: ``note``, decisions or task index, catch-up changes and the
     list of what there is to read, under one row budget. Woken over budget, a director only closes the
     task: titles and the list, no bodies."""
@@ -548,7 +549,7 @@ def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str
                             lambda entry: step_output_lines(entry, ""),
                             own=not ctx.resume or ctx.compacted, increment=ctx.increment, seen=ctx.seen if ctx.resume else None,
                             disclosed=ctx.disclosed, budget=not ctx.rebuild, inline=0 if over else None,
-                            preview=ctx.preview, ruling_lines=guidance, reserved=reserved, indexed=indexed)
+                            preview=ctx.preview, ruling_lines=guidance, reserved=reserved, indexed=indexed, noted=noted)
     blocks = []
     if guidance and not over:
         source = ruling or work.get("retry_note") or {}
@@ -586,7 +587,12 @@ def worker_prompt(ctx: RunContext) -> str:
     if not work.get("delegated"):
         _returned(ctx, work.get("handoff"))
     _returned(ctx, yielded)
-    blocks = inputs + frozen
+    # Only a new session opens with the notes: a resumed one already holds what they say.
+    notes = [] if ctx.resume else thaw(work.get("handoff_note")) or []
+    # An item the catch-up rows report is told there and in materials: no note repeats it.
+    caught = {m.get("item") for m in ((thaw(work.get("transfer")) or {}).get("changes") or {}).get("messages") or ()}
+    notes = [n for n in notes if n["action"] != "REPORT" or n["item"] == work.get("item") or n["item"] not in caught]
+    blocks = _untrusted(("handoff_note", ["\n".join(n["text"] for n in notes)] if notes else [])) + inputs + frozen
     task = work.get("task") or ctx.board_state or {}
     if not ctx.resume or ctx.compacted:
         title = task.get("title")
@@ -598,7 +604,7 @@ def worker_prompt(ctx: RunContext) -> str:
         for brief in work["reviewed_briefs"]:
             lines.extend([f"{brief['key']} ({brief['role']})", brief["input_prompt"]])
         blocks.append(xml_section("reviewed_briefs", lines, untrusted=True))
-    blocks += material_blocks(ctx, work)
+    blocks += material_blocks(ctx, work, noted={n["id"]: n["title"] for n in notes if n["action"] == "REPORT"})
     blocks += outputs + _untrusted(
         # A delegate's fresh run reads what it judges in materials.
         ("handoff_return", handoff if handoff and not work.get("delegated") else []),

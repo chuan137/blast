@@ -161,7 +161,8 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e, 
     assert p.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer.')
     assert "Pick a cache" in p and "land one" not in p and p.count("16MB") == 1
     assert "<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim\n\n- a verdict per claim\n</input_prompt>" in p
-    assert f"- `lru` REPORT {rep} | new | LRU fits: 11.8 MB RSS. | " in p
+    assert f"- `lru` REPORT {rep} | new | see handoff_note | " in p
+    assert p.count("LRU fits: 11.8 MB RSS.") == 1  # in the handoff note, not again in its row
     assert "`blast bb ref refs/t1/lru.report.md`" in p and "`blast bb ref refs/t1/lru.md`" in p
     assert "handoff: refs/t1/lru.md" in (e.refs_dir("t1") / "lru.report.md").read_text()
     assert "blast bb show" not in p

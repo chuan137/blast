@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from ..core.handoff_note import is_note_file
 from ..core.ref_header import HEADER_CHARS, SUMMARY_CHARS, ref_header
 
 
@@ -16,9 +17,10 @@ def task_files(root: Path) -> list[str]:
 
 
 def published_files(root: Path, tid: str, entries):
-    """Launch prompts recursively contain earlier context. Keep them out of discovery."""
+    """Launch prompts recursively contain earlier context, and handoff notes repeat board records. Keep both
+    out of discovery."""
     snapshots = {e["prompt_ref"] for e in entries if e.get("prompt_ref")}
-    return [name for name in task_files(root) if f"refs/{tid}/{name}" not in snapshots]
+    return [name for name in task_files(root) if f"refs/{tid}/{name}" not in snapshots and not is_note_file(name)]
 
 
 def _diff_summary(sample: str, partial: bool) -> str:

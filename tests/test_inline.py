@@ -165,7 +165,9 @@ def test_handoff_scope_and_direct_evidence_precede_changes_and_history(e, monkey
         if not resume:
             assert preview == out
         assert out.index("Limit this pass") < out.index("Open finding t1.6") < out.index("Check restored")
-        assert out.index("Check restored") < out.index("Upstream done.") < out.index("Past result")
+        # the upstream row; a fresh run's summary of it is in the handoff note at the top
+        assert out.index("Check restored") < out.index("`up` REPORT ") < out.index("Past result")
+        assert out.count("Upstream done.") == 1
         assert "t1.4 deferred" in out and "not for this turn" not in out
         assert "missing" in out and len([row for row in ctx.disclosed if row.get("ref") == "refs/t1/old.txt"]) == 1
         assert not _full(ctx) and "full text below" not in out and FINDINGS.strip() not in out

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import (IO, Any, Callable, ContextManager, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple,
                     TypedDict, Union)
 
-from .. import delegation, flow_ir, gittree, report_commit, run_context, telemetry, transfer
+from .. import delegation, flow_ir, gittree, handoff_note, report_commit, run_context, telemetry, transfer
 from ...setup.projects import Project, project_form_defaults
 from ..runs import OUTCOMES, claim_digest, item_base_tree, pair_runs
 from ..common import (
@@ -1037,6 +1037,7 @@ class BlackboardMixin:
                         state, task, writes, settle if claim and terminal and terminal[1] else None)
                     with checkpoint() if checkpoint else nullcontext():
                         self._commit_many(f, state, effects, _batch_of(t, effects))
+                    self._write_handoff_notes(state, task, effects)
                     if claim:
                         run_context.discard(Path(f.name), claim["id"])
                     if committed is not None:
@@ -1049,6 +1050,13 @@ class BlackboardMixin:
                 return writes
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
+
+    def _write_handoff_notes(self, state: Dict[str, Any], task: str, records: List[Dict[str, Any]]) -> None:
+        """The note files of the records just appended (``handoff_note.write``). Never raises."""
+        try:
+            handoff_note.write(self.refs_dir(task), state["tasks"][task], records)
+        except Exception:
+            logging.getLogger("blast.core").warning("task %s: cannot write handoff notes", task, exc_info=True)
 
     def _item_effects(self, state: Dict[str, Any], task: str, writes: List[Dict[str, Any]],
                       settle: Optional[Callable[[], List[Dict[str, Any]]]] = None) -> List[Dict[str, Any]]:
@@ -2469,6 +2477,7 @@ class BlackboardMixin:
                 msg = self._put(state, task, BLOCKED, author=DEFAULT_HARNESS_AUTHOR, item=key, summary=reason)
                 effects += self._item_effects(state, task, [msg])
             self._commit_many(f, state, effects, _batch_of(t, effects))
+            self._write_handoff_notes(state, task, effects)
             run_context.discard(Path(f.name), started)
             return True
 

@@ -9,7 +9,6 @@ findings first); the run records it as ``full``, which counts as read.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -21,7 +20,8 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Opt
 
 from ..core import ref_header, run_context
 from ..core.common import summary_text, summary_title
-from ..core.items.view import diff_line, tests_line, thaw
+from ..core.handoff_note import file_stem
+from ..core.items.view import attached_files, diff_line, tests_line, thaw
 from ..setup.projects import load_project, resolve_task_ref
 from . import ref_index, testrun
 
@@ -49,15 +49,6 @@ class _Row(NamedTuple):
 def _one_line(text: Any, limit: int = _SUMMARY_CHARS) -> str:
     line = " ".join(str(text or "").split())
     return line[:limit - 1] + "…" if len(line) > limit else line
-
-
-def file_stem(key: str) -> str:
-    """The file name stem of item ``key``, one per key, also where the file system ignores case.
-    A lower-case key stays readable (``/`` becomes ``+``); any other carries a hash after ``=``."""
-    if len(key) <= 80 and re.fullmatch(r"[a-z0-9._@/-]+", key):
-        return key.replace("/", "+")
-    slug = re.sub(r"[^a-z0-9._-]", "_", key.lower())[:80]
-    return f"{slug}={hashlib.sha256(key.encode()).hexdigest()[:12]}"
 
 
 def _size(chars: int) -> str:
@@ -191,23 +182,13 @@ def _diff_summary(git: Mapping[str, Any]) -> str:
     return f"{len(git.get('files') or ())} files, +{git.get('added') or 0}/-{git.get('deleted') or 0}"
 
 
-def _attached(entry: Mapping[str, Any]) -> List[str]:
-    """The files a REPORT stored as field values or cited, in order."""
-    values: List[Any] = []
-    for value in (entry.get("form") or {}).values():
-        values += value if isinstance(value, list) else [value]
-    values += entry.get("refs") or []
-    return list(dict.fromkeys(v["value"] for v in values
-                              if isinstance(v, Mapping) and v.get("type") == "file" and isinstance(v.get("value"), str)))
-
-
 def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
                    render: Callable[[Mapping[str, Any]], List[str]], *, own: bool = True,
                    increment: Optional[Mapping[str, Any]] = None, seen: Optional[Set[Tuple[str, str]]] = None,
                    disclosed: Optional[List[Dict[str, Any]]] = None, budget: bool = True,
                    inline: Optional[int] = None, preview: bool = False,
                    ruling_lines: Optional[List[str]] = None, reserved: int = 0,
-                   indexed: Iterable[str] = ()) -> List[str]:
+                   indexed: Iterable[str] = (), noted: Optional[Mapping[str, str]] = None) -> List[str]:
     """The ``<materials>`` lines of ``work`` (``core.item_view.item_work``); [] when there is nothing to read.
 
     ``render`` gives a REPORT's full text (``prompting.step_output_lines``). ``own``: include what
@@ -216,6 +197,7 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
     ``disclosed`` receives one record per row sent. ``budget`` False: no row is cut. ``inline``: the
     characters of bodies to put in the list (None: ``INLINE_CHARS``); 0 lists titles and commands only.
     ``indexed``: ids of the catch-up rows shown, which the shelf does not repeat.
+    ``noted``: {REPORT id: summary title} of the reports ``<handoff_note>`` carries; their rows point there.
     ``reserved``: rows of the same ``<materials>`` block that others fill (catch-up, decisions); they share
     the ``MANIFEST_ROWS`` budget, so the shelf is cut first and required rows never."""
     work = thaw(work)
@@ -252,7 +234,9 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
         label = f"REPORT {rid}" if rid else "Item " + _one_line(key, 60)
         ref = refs.write(f"{file_stem(key)}.report.md", ref_header.document(label, title, body))
         if ref:
-            add(rank, True, head, change, title, ref, failing=failed(entry), item=key,
+            # the same summary once: the row keeps its ref and command
+            carried = rid in (noted or {}) and _one_line((noted or {})[rid]) == title
+            add(rank, True, head, change, "see handoff_note" if carried else title, ref, failing=failed(entry), item=key,
                 **({"report": rid} if rid else {}))
         else:  # no file to point at: keep the content in the prompt
             rows.append(_Row(rank, True, "\n".join([f"- {head} | {change} | {title}"] + ["    " + l for l in body.splitlines()[1:]]),
@@ -275,7 +259,7 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
 
     def attach(entry: Mapping[str, Any], rank: int, change: str, source: str) -> None:
         bad = failed(entry)
-        for ref in _attached(entry):
+        for ref in attached_files(entry):
             if refs.path(ref):  # an agent-written file is always listed
                 add(rank, True, source, change, refs.head(ref), ref, failing=bad)
 
@@ -378,7 +362,7 @@ def manifest_lines(home: Any, project: str, task: str, work: Mapping[str, Any],
             tests = refs.tests(key)
             if tests and tests not in listed:
                 add(_SHELF, False, source, "branch tests", _tests_summary(refs, tests), tests, whole=False)
-        for ref in _attached(entry):
+        for ref in attached_files(entry):
             if ref not in listed and refs.path(ref):
                 add(_SHELF, False, source, "branch file", refs.head(ref), ref, whole=False)
 

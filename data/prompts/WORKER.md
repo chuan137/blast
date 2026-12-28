@@ -31,6 +31,7 @@ EOF
 ## Failure Handling
 
 * **Delegate or ask first**: Use `blast bb yield` for missing sub-work of an allowed role (your own by default; fleet `yields_to` may differ) and `blast bb ask` when human input is needed; prefer `ask` over `--blocked`.
+  * On a `yield` (not an `ask`), pass `--summary` and `--point` lines that say what is done, what is open and the next step. Whoever goes on reads them in its handoff note.
   * **NEVER** cross-role `yield` code-writing items when your role only reads, measures, or reviews; report findings/verdict and let the harness route fixes.
   * Writing roles with `planner` in `yields_to` may `yield` `"role": "planner"` for design guidance; the planner wakes and resumes this session.
 * **Report blocked (`report --blocked`)**: Use `--blocked` only when missing prerequisites, broken environments, or evidence prove the goal cannot be met and `yield` / `ask` cannot resolve it.
