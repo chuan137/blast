@@ -101,7 +101,8 @@ def doc_ev(ref, quote):
 
 def base(ids, action, **extra):
     return {"ids": list(ids), "action": action, "category": "constraint", "summary": "Redis runs on port 6380 in this repo.",
-            "index_line": "- Redis listens on 6380 in this repo", "supersedes": [], "evidence": [], **extra}
+            "index_line": "- Redis listens on 6380 in this repo", "scope": ["in this repo"],
+            "supersedes": [], "evidence": [], **extra}
 
 
 def legal_promotion(action):
@@ -263,7 +264,8 @@ def answer(fake, *decisions):
 
 def promotion(cid, *, changes=CHANGES, summary="Redis runs on port 6380 in this repo."):
     d = {"ids": [cid], "action": "promote", "category": "constraint", "summary": summary,
-         "index_line": "- Redis listens on 6380", "supersedes": [], "reason_code": None,
+         "index_line": "- Redis listens on 6380 in this repo", "scope": ["in this repo"],
+         "supersedes": [], "reason_code": None,
          "evidence": [{"kind": "turn", "ref": f"x_{cid}", "quote": "redis runs on port 6380"},
                       {"kind": "search", "ref": "redis 6380", "quote": ""}]}
     if changes is not ABSENT:

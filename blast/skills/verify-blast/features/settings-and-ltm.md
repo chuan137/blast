@@ -3,7 +3,7 @@
 > **Capability ID**: `feature.settings.ltm`
 > **CLI Commands**: `blast set`, `blast bb resolve --learning`, `blast mem query|stale|retire|replace`, `blast bb show --ltm`
 > **Web Routes**: `/?project=<id>#<task>?view=settings` (Server Settings) & `/?project=<id>#<task>?view=audit` (Task Settings)
-> **HTTP APIs**: `GET /api/settings`, `POST /api/settings`, `POST /api/tasks/config`, `GET /api/memories`, `POST /api/memories/{retire,replace}`, `GET /health`, `POST /embed`
+> **HTTP APIs**: `GET /api/settings`, `POST /api/settings`, `POST /api/tasks/config`, `GET /api/memories`, `POST /api/memories/{retire,replace}`, `GET /api/memories/staging[/item]`, `POST /api/memories/staging/{promote,drop}`, `GET /health`, `POST /embed`
 
 ## 1. What it is
 - Manages two configuration layers and shared Long-Term Memory:
@@ -61,10 +61,18 @@ blast/skills/verify-blast/bin/run-cli mem query "worker pool lock contention"
    - Filter all / possibly stale; select rows, all shown, or `Select stale`.
    - `Edit` -> change text -> `Save` (replace); `Retire` -> `Confirm retire`; `Retire selected (N)` -> `Confirm retire N`.
 
+4. **Memory candidates (`staging-panel.js`, same `Long-term memory` tab, above the memory list)**:
+   - Candidates live in `$BLAST_HOME/projects/<id>/staging/`; seed them with `run-cli mem staging import` or a pipeline run. Never copy in the real staging.
+   - Filter by status (`pending` by default; each button shows its count) and by `Task filter`; clicking the pressed filter reloads.
+   - `Show details`: excerpt, source, proposed supersedes and audit records.
+   - `Promote` -> form prefilled from the latest model decision (else the candidate) -> `Confirm promote`. `Drop` -> `Reason` -> `Confirm drop`. `Cancel` sends nothing.
+   - Actions by status: `pending`/`held` both, `dropped` Promote only, `promoted`/`merged` none.
+
 ### Observable Verification (Web UI)
 - **Network**:
   - `GET /api/settings` returns `200 OK`; `POST /api/settings` returns `200 OK` with updated `source: "file"`.
   - `POST /api/tasks/config` returns `200 OK` and updates `#task-cost-badge` / `#task-status-text`.
+  - Candidates panel: one `GET /api/memories/staging` per filter change; `GET .../staging/item` only on `Show details` or `Promote`. A promote or drop posts once, then reloads both lists. `409` (stale status or audit running), `400` and `503` (`--no-embed`, promote only) show the server text and keep the typed values. If a `409` finds the status changed since the form opened, or the current status cannot be read, `Confirm` is disabled until `Cancel` and reopen; a `409` with the same status (audit running) can be retried. Each row shows its task (`source.task`).
   - Memory panel: exactly one `GET /api/memories` per page load (no refetch loop); each action posts once, then reloads the list. Edit returns `503` under `--no-embed` and shows it in `.mem-err`.
 - **Error Handling**: Invalid values surface cleanly inside `.ts-err` without breaking the page.
 - **Screenshot Evidence**: Capture `[data-settings]` page showing changed vs. default/locked indicators, and the Audit page showing Task Settings.

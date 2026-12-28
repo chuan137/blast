@@ -32,6 +32,8 @@
   <link rel="modulepreload" href="/static/app/task-settings.js">
   <link rel="modulepreload" href="/static/app/settings-page.js">
   <link rel="modulepreload" href="/static/app/memory-panel.js">
+  <link rel="modulepreload" href="/static/app/staging-panel.js">
+  <link rel="modulepreload" href="/static/app/lib/request.js">
   <link rel="modulepreload" href="/static/app/bookmarks.js">
   <link rel="modulepreload" href="/static/app/buddy-workspace.js">
   <link rel="modulepreload" href="/static/app/blocks.js">
@@ -1243,7 +1245,32 @@
     .mem-stale { margin-top: 4px; font-size: 11.5px; color: var(--accent-amber, #b45309); overflow-wrap: anywhere; }
     .mem-stale-count { color: var(--accent-amber, #b45309); }
     .mem-acts { display: flex; flex: 0 0 auto; gap: 4px; }
-    .mem-danger { border-color: #dc2626 !important; color: #dc2626; }
+    .mem-danger { border-color: var(--accent-pink) !important; color: var(--accent-pink); }
+    .mem .ts-err { color: var(--accent-pink); background: color-mix(in srgb, var(--accent-pink) 10%, var(--bg-surface));
+      border-color: color-mix(in srgb, var(--accent-pink) 30%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; }
+    /* Memory candidates (app/staging-panel.js): long ids, paths and excerpts wrap instead of widening the page */
+    .stg { overflow-wrap: anywhere; }
+    .stg .mem-filter { flex-wrap: wrap; }
+    .stg .mem-filter .is-on { font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+    .stg .mem-row { flex-wrap: wrap; }
+    .stg .mem-body { flex-basis: 220px; }
+    .stg .mem-meta > * { min-width: 0; }
+    .stg-status { font-weight: 600; color: var(--text-sub); }
+    .stg-reason { margin-top: 3px; font-size: 12px; color: var(--text-sub); }
+    .stg-toggle { margin-top: 4px; font-size: 12px; color: var(--text-sub); }
+    .stg-form, .stg-detail { flex: 1 0 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text-body); }
+    .stg-form label { display: flex; flex-direction: column; gap: 3px; color: var(--text-sub); }
+    .stg-form .ts-input { width: 100%; }
+    .stg-form textarea.ts-input { height: auto; padding-block: 6px; line-height: 1.5; resize: vertical; }
+    .stg-form .mem-acts .ts-input { width: auto; }
+    .stg-form .ts-input:disabled, .stg .mem-acts button:disabled { opacity: .5; cursor: not-allowed; }
+    .stg-excerpt { max-height: 200px; overflow: auto; margin-top: 2px; padding: 8px; border-radius: 8px; white-space: pre-wrap;
+      overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 11.5px; background: var(--code-bg); color: var(--code-fg); user-select: text; }
+    .stg code { font-family: ui-monospace, monospace; }
+    .stg-audit { padding-top: 6px; border-top: 1px solid var(--border-subtle); user-select: text; }
+    .stg-note { color: var(--text-sub); font-weight: 600; }
+    .stg-fail { color: var(--accent-pink); font-weight: 600; }
+    .stg :is(button, pre):focus-visible { outline: 2px solid var(--person); outline-offset: 2px; }
     .brief-text { margin-top: 1px; font-size: 14px; line-height: 1.65; color: var(--text-body); }
     .brief-text.is-folded { max-height: 6.6em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
     .brief-goal-toggle { display: inline-flex; align-items: center; margin-top: 3px; padding: 0; border: 0; background: none;

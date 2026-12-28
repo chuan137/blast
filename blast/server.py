@@ -54,6 +54,12 @@ Dashboard (one server serves every project of the home):
                                    "target"? ({"kind": "task"|"item"|"diff", "item"?, "path"?}), "turn_id"? (dismiss),
                                    "mode"? (check: digest|inspect|maintain_docs)}: Buddy's thread of the task
                                    (buddy.jsonl; /api/tasks/sidetask is an alias)
+    GET  /api/memories/staging?project=ID[&status=S][&task=T]  staging candidates, newest first, with
+                                    counts per status: {"project", "counts", "candidates"}
+    GET  /api/memories/staging/item?project=ID&id=C  {"candidate" (with excerpt), "audits"}
+    POST /api/memories/staging/promote?project=ID  {"id", "status", "summary", "category", "index_line"}
+    POST /api/memories/staging/drop?project=ID     {"id", "status", "reason"}  -> {"id", "status"};
+                                    409 if status is stale or an audit runs, 503 without an embedder
     POST /api/tasks/declare        {"project", "title", "goal"?, "constraints"?, "refs"?}: a draft task with its
                                    own worktree: {"status", "project", "task"}
     POST /api/tasks/todos          {"project", "task", "title"?, "todos": [{id?, text, cmd?, required?, type?}]}
@@ -311,6 +317,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/tasks/buddy": self._buddy_get,
             "/api/tasks/bookmarks": self._bookmarks_get,
             "/api/memories": self._memories,
+            "/api/memories/staging": self._staging_list,
+            "/api/memories/staging/item": self._staging_item,
             "/api/bus": self._bus_channels,
             "/api/bus/*": self._bus_stream,
             "/static/*": self._static,
@@ -345,6 +353,8 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/items/drop": lambda: self._item_action("drop"),
             "/api/memories/retire": self._memories_retire,
             "/api/memories/replace": self._memories_replace,
+            "/api/memories/staging/promote": lambda: self._staging_decide("promote"),
+            "/api/memories/staging/drop": lambda: self._staging_decide("drop"),
             "/api/bus/*": self._bus_publish,
         })
 
@@ -637,6 +647,50 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             raise HTTPError(409, str(e))
         self._json(200, {"id": new_id, "replaced": mid})
+
+    # -- staging audit by a person (docs/design/extract-pipeline.md) ----------
+
+    def _staging(self, call: Callable[[], Dict[str, Any]]) -> None:
+        from .memory import staging_review
+        try:
+            result = call()
+        except staging_review.Invalid as e:
+            raise HTTPError(400, str(e))
+        except staging_review.Missing as e:
+            raise HTTPError(404, str(e))
+        except staging_review.Conflict as e:
+            raise HTTPError(409, str(e))
+        except EmbeddingUnavailable as e:
+            raise HTTPError(503, str(e))
+        self._json(200, result)
+
+    def _staging_list(self) -> None:
+        from .memory import staging_review
+        p = self.server.project(self._query("project"))
+        self._staging(lambda: staging_review.list_candidates(
+            self.server.home, p.id, self._query("status") or "all", self._query("task")))
+
+    def _staging_item(self) -> None:
+        from .memory import staging_review
+        p = self.server.project(self._query("project"))
+        cid = self._query("id")
+        if not cid:
+            raise HTTPError(400, "missing id")
+        self._staging(lambda: staging_review.candidate_detail(self.server.home, p.id, cid))
+
+    def _staging_decide(self, action: str) -> None:
+        from .core import BlastEngine
+        from .memory import staging_review
+        p, body = self._memory_body()
+        fields = ("id", "status") + (("summary", "category", "index_line") if action == "promote" else ("reason",))
+        if not all(isinstance(body.get(f), str) for f in fields):
+            raise HTTPError(400, f"expected strings: {', '.join(fields)}")
+        if action == "promote" and self.server.embedder is None:
+            raise HTTPError(503, "promoting needs the embedding model: server runs with --no-embed")
+        embedder = _SharedEmbedder(self.server) if self.server.embedder is not None else None
+        eng = BlastEngine(str(self.server.home), embedder=embedder, project=p.id)
+        self._staging(lambda: getattr(staging_review, action)(
+            eng, body["id"], **{f: body[f] for f in fields[1:]}))
 
     def _state(self) -> None:
         srv = self.server

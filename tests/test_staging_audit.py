@@ -18,7 +18,9 @@ Interface (the implementer's; this file is the spec):
                  "changes": one sentence naming the later tasks that will act differently (promote, merge,
                  supersede only),
                  "evidence": [{"kind": code|doc|turn|memory|search, "ref": ..., "quote": ...}]}
-    index_line is measured alone: at most 150 characters.
+    index_line is measured as index.py renders it: "- " first, " (id)" last, at most index.MAX_LINE
+    characters. promote, merge and supersede also carry "scope" (a list of conditions; [] if none), and
+    each scope item appears in both summary and index_line.
 
 Judgement made here: a supersede promotes its candidate, so the candidate's status is "promoted".
 """
@@ -28,6 +30,8 @@ import os
 from pathlib import Path
 
 import pytest
+
+from blast.memory import index
 
 pytestmark = pytest.mark.unit
 
@@ -105,9 +109,11 @@ CHANGES = "Later tasks that touch the Redis port must read src/app.py before the
 
 def decision(ids, action, *, category="constraint", summary="Redis runs on port 6380 in this repo.",
              index_line="- Redis listens on 6380 in this repo", supersedes=(), reason_code=None, evidence=(),
-             changes=CHANGES):
+             changes=CHANGES, scope=("in this repo",)):
     d = {"ids": list(ids), "action": action, "category": category, "summary": summary,
          "index_line": index_line, "supersedes": list(supersedes), "evidence": list(evidence)}
+    if scope is not None:
+        d["scope"] = list(scope)
     if changes is not None:
         d["changes"] = changes
     if reason_code is not None:
@@ -270,15 +276,21 @@ def test_an_id_repeated_inside_one_decision_is_refused(root, cands):
     assert_refused(res, "e_c1")
 
 
-def test_an_index_line_of_151_characters_is_refused(root, cands):
-    res = run([decision(["e_c1"], "promote", index_line="x" * 151,
+def line_rendering_to(length, cid="e_c1"):
+    """An index_line that index.py renders as exactly ``length`` characters ("- " and " (id)" included)."""
+    head = "Redis listens on 6380 in this repo "
+    return head + "x" * (length - len("- ") - len(head) - len(f" ({cid})"))
+
+
+def test_an_index_line_rendering_one_over_the_limit_is_refused(root, cands):
+    res = run([decision(["e_c1"], "promote", index_line=line_rendering_to(index.MAX_LINE + 1),
                         evidence=[turn_ev("x_c1", "redis runs on port 6380"), search_ev("redis 6380")])],
               cands, root)
     assert_refused(res, "e_c1")
 
 
-def test_an_index_line_of_150_characters_is_accepted(root, cands):
-    res = run([decision(["e_c1"], "promote", index_line="x" * 150,
+def test_an_index_line_rendering_exactly_the_limit_is_accepted(root, cands):
+    res = run([decision(["e_c1"], "promote", index_line=line_rendering_to(index.MAX_LINE),
                         evidence=[turn_ev("x_c1", "redis runs on port 6380"), search_ev("redis 6380")])],
               cands, root)
     assert res["error"] is None, res["error"]
