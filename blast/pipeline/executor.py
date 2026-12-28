@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import subprocess
 import threading
 import time
@@ -23,13 +22,16 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from ..core.common import xml_section
+from ..core.gittree import WORKTREES_DIR
+from ..extract.textstream import _redact, env_secrets
+from ..setup.projects import TASK_DIR_RE, load_project
 from .builtins import HookEnv, get_builtin
 from .conditions import parse_condition
-from .engines import EngineError, LLMEngine, ReadOnlyAgentEngine, engine_from_spec, parse_json
+from .engines import EngineError, LimitError, LLMEngine, ReadOnlyAgentEngine, engine_from_spec, parse_json
 from .form import PipelineField, PipelineForm
 from .hooks import MAX_OUTPUT, TIMEOUT, run_script
 from .ledger import Ledger, Unit
-from .sinks import build_sink
+from .sinks import build_sink, redact_value
 from .skill import Skill, SkillError, Stage, load_skill
 
 log = logging.getLogger("blast.pipeline")
@@ -170,8 +172,10 @@ class Executor:
         except Exception as e:  # noqa: BLE001 - values the condition cannot compare: a bad answer
             raise StageError(stage.name, self._engine_name(stage.name), "output", e) from e
 
-    def _walk(self, stages: Sequence[Stage], attempt: Attempt) -> Tuple[Optional[Stage], Dict[str, Any]]:
-        """(the stage whose ``stop_if`` ended the unit, or None; the outputs by stage)."""
+    def _walk(self, stages: Sequence[Stage], attempt: Attempt,
+              source: Any = None) -> Tuple[Optional[Stage], Dict[str, Any]]:
+        """(the stage whose ``stop_if`` ended the unit, or None; the outputs by stage). Conditions read
+        the outputs and ``source``."""
         values: Dict[str, Any] = {}
         earlier: Tuple[str, ...] = ()
         for stage in stages:
@@ -184,7 +188,8 @@ class Executor:
                     ran = self._backfill(stage, stored)
                     if ran is not None:
                         attempt.ok(name, ran.engine, healthy=False, **ran.extra)
-            elif stage.when is not None and not self._test(stage, stage.when, earlier, values):
+            elif stage.when is not None and not self._test(
+                    stage, stage.when, ("source", *earlier), {**values, "source": source}):
                 stored, passed = None, True
                 attempt.put(name, None)
                 attempt.save()
@@ -200,7 +205,8 @@ class Executor:
                 attempt.ok(name, ran.engine, healthy=ran.healthy, **ran.extra)
             values[name] = None if passed else self._view(stage, stored)
             earlier += (name,)
-            if not passed and stage.stop_if is not None and self._test(stage, stage.stop_if, earlier, values):
+            if not passed and stage.stop_if is not None and self._test(
+                    stage, stage.stop_if, ("source", *earlier), {**values, "source": source}):
                 return stage, values
         return None, values
 
@@ -218,6 +224,8 @@ class Executor:
         error: Optional[Tuple[str, Exception]] = None
         try:
             out = call()
+        except LimitError as e:
+            error = ("output", e)  # counted
         except EngineError as e:
             error = ("engine", e)
         except Exception as e:  # noqa: BLE001 - an unreadable answer, or anything unexpected
@@ -368,8 +376,9 @@ def _section(name: str, value: Any) -> str:
 class StagedPipeline(Executor):
     """A general skill's stages over submitted units. A unit's ``source`` is a JSON object; engines are
     built from the stages' specs unless given in ``engines`` (stage name -> engine). An agent stage
-    gets a ``ReadOnlyAgentEngine`` for each unit, whose source names the absolute ``checkout`` to
-    read and the ``project`` and ``task`` of its board."""
+    gets a ``ReadOnlyAgentEngine`` for each unit: its ``cwd`` names the checkout to read, a root of
+    the registered project or a task worktree below one, and the source names the ``project`` and
+    ``task`` of its board. Credentials are blanked in every output and error before it is saved."""
 
     def __init__(self, name: str, *, home: Union[str, Path], engines: Optional[Mapping[str, LLMEngine]] = None,
                  sink: Any = None, embedder: Any = None, consumer: str = "pipeline",
@@ -409,16 +418,29 @@ class StagedPipeline(Executor):
             self._built[stage.engine] = engine_from_spec(stage.engine)
         return self._built[stage.engine]
 
-    def _agent(self, stage: Stage) -> LLMEngine:
+    def _agent(self, stage: Stage, values: Mapping[str, Any]) -> LLMEngine:
         """The read-only agent of this unit; a source that does not say what to read is a bad unit."""
-        context = {k: self._source.get(k) for k in ("checkout", "project", "task")}
-        bad = [k for k, v in context.items() if not isinstance(v, str) or not v]
-        if not bad and not (os.path.isabs(context["checkout"]) and os.path.isdir(context["checkout"])):
-            bad = ["checkout"]
-        if bad:
-            raise StageError(stage.name, stage.engine, "output",
-                             ValueError(f"an agent stage needs source.{', source.'.join(bad)}"))
-        return ReadOnlyAgentEngine(stage.engine.partition(":")[2], home=str(self.home), popen=self.popen, **context)
+        context = {k: self._source.get(k) for k in ("project", "task")}
+        try:
+            bad = [k for k, v in context.items() if not isinstance(v, str) or not v]
+            if bad:
+                raise ValueError(f"an agent stage needs source.{', source.'.join(bad)}")
+            checkout = self._checkout(stage.cwd, context["project"], values)
+        except (ValueError, OSError, RuntimeError) as e:  # RuntimeError: a loop of links
+            raise StageError(stage.name, stage.engine, "output", e) from e
+        return ReadOnlyAgentEngine(stage.engine.partition(":")[2], home=str(self.home), popen=self.popen,
+                                   checkout=checkout, max_turns=stage.max_turns, timeout=stage.timeout, **context)
+
+    def _checkout(self, ref: str, project: str, values: Mapping[str, Any]) -> str:
+        """The directory ``ref`` names, links resolved: a root of ``project`` or ``<root>/.worktrees/t<n>``."""
+        given = _lookup(ref, self._source, values)
+        if not (isinstance(given, str) and Path(given).is_absolute() and Path(given).is_dir()):
+            raise ValueError(f"an agent stage needs {ref}: an absolute path of a directory, got {given!r}")
+        path = Path(given).resolve()
+        for root in (Path(r).expanduser().resolve() for r in load_project(self.home, project).roots):
+            if path == root or (path.parent == root / WORKTREES_DIR and TASK_DIR_RE.match(path.name)):
+                return str(path)
+        raise ValueError(f"{ref}: {str(path)!r} is not a root of project {project!r} or a task worktree below one")
 
     def _engine_name(self, stage: str) -> str:
         found = next((s for s in self.skill.stages if s.name == stage), None)
@@ -488,7 +510,7 @@ class StagedPipeline(Executor):
             attempt = Tracked(self.ledger, unit, skill.digest[:16])
             if not attempt.result.get("complete"):
                 self._source, self._unit = source, unit
-                stage, values = self._walk(skill.stages, attempt)
+                stage, values = self._walk(skill.stages, attempt, source)
                 if stage is not None:
                     return self._stopped(stage, values[stage.name])
                 attempt.result["complete"] = True
@@ -513,10 +535,10 @@ class StagedPipeline(Executor):
 
     def _run_stage(self, stage: Stage, values: Mapping[str, Any], attempt: Attempt) -> Ran:
         if stage.kind == "hook":
-            value = self._hook(stage, values)
+            value = self._redacted(self._hook(stage, values))
             self._checkpoint(f"{stage.name}_returned")
             return Ran(value, stage.name)
-        engine = self._agent(stage) if stage.kind == "agent" and stage.name not in self._given \
+        engine = self._agent(stage, values) if stage.kind == "agent" and stage.name not in self._given \
             else self._engine(stage)
         inputs: Dict[str, Any] = {}
         sections = []
@@ -537,10 +559,20 @@ class StagedPipeline(Executor):
             text = engine.complete(system, prompt, max_tokens=self.max_tokens)
             return stage.form.check_output(parse_json(text), inputs)
 
-        value, warnings = self._ask(attempt, stage.name, engine, call)
+        value, warnings = self._redacted(list(self._ask(attempt, stage.name, engine, call)))
         self._checkpoint(f"{stage.name}_returned")
         attempt.result["warnings"].extend(warnings)
         return Ran(value, engine.name)
+
+    def _redacted(self, value: Any) -> Any:
+        with env_secrets(self.home):
+            return redact_value(value)
+
+    def _retry_later(self, unit: Unit, base: Dict[str, Any], err: StageError) -> None:
+        """An error may quote a model or a script: redacted before it is saved or logged."""
+        with env_secrets(self.home):
+            clean = RuntimeError(_redact(str(err.error)))
+        super()._retry_later(unit, base, StageError(err.stage, err.engine, err.kind, clean, err.cost))
 
     def _hook(self, stage: Stage, values: Mapping[str, Any]) -> Dict[str, Any]:
         args = dict(stage.args or {})

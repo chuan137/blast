@@ -31,13 +31,16 @@ class Condition:
         return bool(_value(self.tree, values, strict))
 
 
-def parse_condition(text: Any, names: Collection[str]) -> Condition:
-    """The condition ``text`` over the stages ``names``; ValueError if it is outside the grammar."""
+def parse_condition(text: Any, names: Collection[str], *, flat: bool = False) -> Condition:
+    """The condition ``text`` over the stages ``names``; ValueError if it is outside the grammar.
+    ``flat``: a name takes at most one key, the reference syntax of pipeline.yaml."""
     if not isinstance(text, str):
         raise ValueError(f"a condition is a string, got {text!r}")
     try:
         tree = ast.parse(text, mode="eval").body
         _check(tree, names)
+        if flat and any(isinstance(n, ast.Attribute) and isinstance(n.value, ast.Attribute) for n in ast.walk(tree)):
+            raise ValueError("a reference is <name> or <name>.<key>")
     except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
         raise ValueError(f"condition {text!r}: {e}") from e
     return Condition(text, tree)

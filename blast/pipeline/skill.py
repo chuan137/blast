@@ -35,10 +35,13 @@ _DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smh])$")
 # The general shape. Source and sink kinds are names only here; their implementations are elsewhere.
 _GENERAL_KEYS = ("name", "source", "trigger", "ordered", "retry", "stages", "sink")
 SOURCE_KINDS = {"bus": ("kind", "channel"), "board": ("kind",)}  # kind -> the keys of ``source``
-SINK_KINDS = ("memory", "jsonl", "audit")
+SINK_KINDS = ("memory", "staging", "jsonl", "audit")
 _TRIGGER_DURATIONS = ("debounce", "cooldown", "sweep")
 _STAGE_KEYS = {"hook": ("run", "with"), "llm": ("engine", "prompt", "form"),
-               "agent": ("engine", "prompt", "form")}
+               "agent": ("engine", "prompt", "form", "cwd", "max_turns", "timeout")}
+# key -> (default, ceiling): the turns and the seconds one agent run may take
+AGENT_LIMITS = {"max_turns": (20, 50), "timeout": (300, 900)}
+AGENT_CWD = "source.checkout"  # the checkout of an agent stage that declares no ``cwd``
 _ENGINES = {"llm": ("claude", "anthropic", "openai"), "agent": ("claude",)}
 _STAGE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
@@ -63,6 +66,9 @@ class Stage:
     engine: Optional[str] = None  # llm, agent
     prompt: Optional[str] = None  # llm, agent: the prompt's text
     form: Optional[PipelineForm] = None  # llm, agent
+    cwd: Optional[str] = None  # agent: the reference to the checkout it reads
+    max_turns: Optional[int] = None  # agent
+    timeout: Optional[float] = None  # agent: seconds
 
 
 @dataclass(frozen=True)
@@ -209,6 +215,24 @@ def _builtin(run: str, args: Mapping[str, Any], what: str) -> None:
         raise SkillError(f"{what}: {e}") from e
 
 
+def _is_reference(text: Any, earlier: Tuple[str, ...]) -> bool:
+    """``source``, ``source.<key>``, ``<earlier stage>`` or ``<earlier stage>.<key>``."""
+    parts = text.split(".") if isinstance(text, str) else []
+    return 1 <= len(parts) <= 2 and parts[0] in ("source", *earlier) and all(p.isidentifier() for p in parts)
+
+
+def _agent_limits(decl: Mapping[str, Any], what: str) -> Dict[str, Any]:
+    out = {}
+    for key, (default, ceiling) in AGENT_LIMITS.items():
+        value = decl.get(key, default)
+        kinds = (int,) if key == "max_turns" else (int, float)
+        if type(value) not in kinds or not 0 < value <= ceiling:
+            kind = "an integer" if key == "max_turns" else "a number of seconds"
+            raise SkillError(f"{what}: {key} must be {kind} above 0 and at most {ceiling}, got {value!r}")
+        out[key] = value
+    return out
+
+
 def _parse_stage(path: Path, decl: Any, index: int, earlier: Tuple[str, ...],
                  files: Dict[str, bytes]) -> Stage:
     """One entry of ``stages``. The files it refers to are added to ``files``."""
@@ -227,7 +251,7 @@ def _parse_stage(path: Path, decl: Any, index: int, earlier: Tuple[str, ...],
     for key, names in (("when", earlier), ("stop_if", (*earlier, name))):
         if decl.get(key) is not None:
             try:
-                parse_condition(decl[key], names)
+                parse_condition(decl[key], ("source", *names), flat=True)
             except ValueError as e:
                 raise SkillError(f"{what}: {key}: {e}") from e
     common = {"name": name, "kind": kind, "when": decl.get("when"), "stop_if": decl.get("stop_if")}
@@ -261,10 +285,14 @@ def _parse_stage(path: Path, decl: Any, index: int, earlier: Tuple[str, ...],
     except (ValueError, TypeError) as e:
         raise SkillError(f"{what}: form: {e}") from e
     for f in form.inputs:
-        parts = f.source.split(".") if isinstance(f.source, str) else []
-        if not (1 <= len(parts) <= 2 and parts[0] in ("source", *earlier) and all(parts)):
+        if not _is_reference(f.source, earlier):
             raise SkillError(f"{what}: input {f.name!r}: from {f.source!r} is not source, source.<key>, "
                              "<earlier stage> or <earlier stage>.<key>")
+    if kind == "agent":
+        cwd = decl.get("cwd", AGENT_CWD)
+        if not _is_reference(cwd, earlier):
+            raise SkillError(f"{what}: cwd {cwd!r} is not a reference like source.<key>; a path is not allowed")
+        common.update(cwd=cwd, **_agent_limits(decl, what))
     return Stage(**common, engine=engine, prompt=_text(data), form=form)
 
 
@@ -357,5 +385,5 @@ def _digest(names: Tuple[str, ...], raw: Any) -> str:
     return digest.hexdigest()
 
 
-__all__ = ["GATE_FORM", "INPUTS", "Prompts", "SINK_KINDS", "SOURCE_KINDS", "Skill", "SkillError", "Stage",
+__all__ = ["AGENT_CWD", "AGENT_LIMITS", "GATE_FORM", "INPUTS", "Prompts", "SINK_KINDS", "SOURCE_KINDS", "Skill", "SkillError", "Stage",
            "load_skill"]

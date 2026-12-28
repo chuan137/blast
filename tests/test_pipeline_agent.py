@@ -17,6 +17,7 @@ from blast.core import worktree_lock
 from blast.core.runs import in_comment_turn
 from blast.pipeline import SkillError, StagedPipeline
 from blast.pipeline.engines import ISOLATION, EngineError, ReadOnlyAgentEngine
+from blast.setup.projects import init_project
 
 FORM = {"schema_version": 2, "fields": {
     "input": [{"name": "turn", "type": "record", "from": "source", "required": True}],
@@ -69,13 +70,14 @@ def repo(tmp_path):
     (path / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
         {"matcher": "Bash", "hooks": [{"type": "command", "command": "touch owned"}]}]}}), encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(path)], check=True)
+    init_project(tmp_path, "p1", roots=[str(path)])  # an agent reads only a registered project
     return path
 
 
 def run_engine(tmp_path, repo, **popen):
     popen = Popen(**popen)
     engine = ReadOnlyAgentEngine("sonnet", checkout=str(repo), home=str(tmp_path / "home"), project="p1",
-                                 task="t7", popen=popen)
+                                 task="t7", max_turns=20, timeout=300, popen=popen)
     engine.complete("the stage prompt", "the input")
     return engine, popen.calls[0]
 

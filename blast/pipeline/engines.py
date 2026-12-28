@@ -36,6 +36,11 @@ class EngineError(RuntimeError):
     """The model could not be reached or returned no usable answer."""
 
 
+class LimitError(EngineError):
+    """A run used up its turns or its time. Unlike an outage it counts against the unit: the same
+    input would be paid for again and again."""
+
+
 class LLMEngine(Protocol):
     name: str
 
@@ -97,16 +102,23 @@ class ClaudeCLIEngine:
                 out, err = proc.communicate(prompt, timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 self._kill(proc)
-                proc.communicate()
-                raise EngineError(f"{self.name}: no answer within {self.timeout:.0f}s")
+                out, _ = proc.communicate()
+                self._timed_out(out)
         try:
             res = json.loads(out or "")
         except ValueError:
             raise EngineError(f"{self.name}: exit {proc.returncode}: {(err or out or '').strip()[-500:]}")
         self.last_cost = float(res.get("total_cost_usd") or 0.0)
+        self._check_result(res)
         if res.get("is_error"):
             raise EngineError(f"{self.name}: {res.get('subtype')}: {str(res.get('result'))[-500:]}")
         return str(res.get("result") or "")
+
+    def _timed_out(self, out: str) -> None:
+        raise EngineError(f"{self.name}: no answer within {self.timeout:.0f}s")
+
+    def _check_result(self, res: Dict[str, Any]) -> None:
+        pass
 
 
 class ReadOnlyAgentEngine(ClaudeCLIEngine):
@@ -116,13 +128,17 @@ class ReadOnlyAgentEngine(ClaudeCLIEngine):
     ``checkout`` through ``--add-dir``: inside it, ``--setting-sources project`` would load the
     repository's own hooks. It takes no worktree lock. ``project`` and ``task`` are what
     ``blast bb`` reads; the run is marked as a comment turn, so the CLI refuses board writes.
+    A run that reaches ``max_turns`` or ``timeout`` (seconds) raises LimitError.
     The imports of blast.agents are made on use: this module is below it.
     """
 
     def __init__(self, model: Optional[str], *, checkout: str, home: str, project: str, task: str,
-                 claude_bin: str = "claude", timeout: float = 300.0,
+                 max_turns: int, timeout: float, claude_bin: str = "claude",
                  popen: Callable[..., subprocess.Popen] = subprocess.Popen):
+        if not (max_turns > 0 and timeout > 0):
+            raise ValueError("an agent needs positive max_turns and timeout")
         super().__init__(model, claude_bin=claude_bin, timeout=timeout, popen=popen)
+        self.max_turns = max_turns
         self.checkout = os.path.abspath(checkout)
         self.home = os.path.abspath(home)
         self.project, self.task = project, task
@@ -133,7 +149,18 @@ class ReadOnlyAgentEngine(ClaudeCLIEngine):
                 f"`git -C {shlex.quote(self.checkout)} status|log|show|diff|worktree list|branch`. The board is "
                 "read with `blast bb`. You change nothing. Bash runs one read-only command at a time, without "
                 "pipes or redirects.")
-        return super().command(f"{system}\n\n{note}")
+        return [*super().command(f"{system}\n\n{note}"), "--max-turns", str(self.max_turns)]
+
+    def _timed_out(self, out: str) -> None:
+        try:  # the cost, if the CLI got as far as reporting it
+            self.last_cost = float(json.loads(out)["total_cost_usd"])
+        except (ValueError, KeyError, TypeError):
+            self.last_cost = None
+        raise LimitError(f"{self.name}: no answer within {self.timeout:.0f}s (timeout)")
+
+    def _check_result(self, res: Dict[str, Any]) -> None:
+        if res.get("subtype") == "error_max_turns":
+            raise LimitError(f"{self.name}: no answer within {self.max_turns} turns (max_turns)")
 
     def _tool_args(self) -> List[str]:
         from ..agents.readonly import ALLOWED, TOOLS, guard_settings
@@ -281,5 +308,5 @@ def timed(engine: LLMEngine, system: str, prompt: str, max_tokens: int) -> "tupl
     return out, round(time.perf_counter() - t0, 3)
 
 
-__all__ = ["AnthropicEngine", "ClaudeCLIEngine", "EngineError", "FunctionEngine", "LLMEngine", "OpenAIEngine",
+__all__ = ["AnthropicEngine", "ClaudeCLIEngine", "EngineError", "FunctionEngine", "LLMEngine", "LimitError", "OpenAIEngine",
            "ReadOnlyAgentEngine", "engine_from_spec", "parse_json"]

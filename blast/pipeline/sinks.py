@@ -210,6 +210,16 @@ def redact_memory(memory: Memory) -> Memory:
                   ["[REDACTED]" if _secret_tag(t) else t for t in memory.tags], memory.supersedes)
 
 
+def redact_value(value: Any) -> Any:
+    """A stage's output with its credentials blanked, keys included. The caller holds ``env_secrets``."""
+    if isinstance(value, str):
+        return _redact(value)
+    if isinstance(value, Mapping):
+        return {redact_value(k): ["[REDACTED]" if _secret_tag(str(t)) else t for t in v]
+                if k == "tags" and isinstance(v, list) else redact_value(v) for k, v in value.items()}
+    return [redact_value(v) for v in value] if isinstance(value, list) else value
+
+
 def staging_candidate(cid: str, turn: Dict[str, Any], memory: Memory, *, project: Optional[str],
                       source: Dict[str, Any], gate_reason: Optional[str]) -> Optional[Dict[str, Any]]:
     """The candidate as stored; None if its id, category, summary, tags or supersedes hold a credential.
@@ -403,5 +413,5 @@ register_sink("staging", lambda *, home, path, embedder: StagingSink(home, embed
 register_sink("jsonl", lambda *, home, path, embedder: JsonlSink(path, home=home, embedder=embedder))
 
 
-__all__ = ["JsonlSink", "MemorySink", "SINKS", "StagingSink", "build_sink", "redact_memory",
+__all__ = ["JsonlSink", "MemorySink", "SINKS", "StagingSink", "build_sink", "redact_memory", "redact_value",
            "register_sink", "staging_candidate"]
