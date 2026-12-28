@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -17,7 +18,7 @@ class PolicyError(ValueError):
 
 
 PROFILES_DIR_NAME = "profiles"
-BUILTIN_PROFILES_DIR = Path(__file__).resolve().parent.parent / PROFILES_DIR_NAME
+BUILTIN_PROFILES_DIR = Path(str(files("blast_data"))) / PROFILES_DIR_NAME
 PROFILE_FIELDS = ("workspace", "scratch", "shell", "network", "board_ops")
 OPTIONAL_PROFILE_FIELDS = ("reads",)  # read-only path classes of an SRT run; the paths live in the project
 

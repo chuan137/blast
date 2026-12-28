@@ -2,7 +2,7 @@
 
 A worker is told its item, the task, and what the items it waits for left (``step_output_lines``); a
 director why it was started, every item of the task, the spend and what its REPORT must contain.
-``blast bb show`` renders the same view. Static copy: blast/prompts (step_task.md, planner/plan_task.md,
+``blast bb show`` renders the same view. Static copy: data/prompts (step_task.md, planner/plan_task.md,
 planner/wake.yaml, yield_notes.yaml).
 """
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from functools import lru_cache
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -30,7 +31,7 @@ from .manifest import failed, manifest_lines
 from .runner import RunContext
 
 log = logging.getLogger(__name__)
-PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
+PROMPTS = Path(str(files("blast_data"))) / "prompts"
 ITEM_KIND = "item"  # ``work["kind"]`` of an item run (``harness.scheduler.item_work``)
 
 
@@ -108,7 +109,7 @@ def read_prompt(*parts: str) -> str:
 
 @lru_cache(maxsize=None)
 def _data(*parts: str) -> Dict[str, Any]:
-    """A static-copy file of blast/prompts (yaml), parsed once."""
+    """A static-copy file of data/prompts (yaml), parsed once."""
     return yaml.safe_load(read_prompt(*parts))
 
 

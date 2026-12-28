@@ -2,7 +2,7 @@
 
 **[PARTIAL]**（问题卡讨论已实现，阻塞根的显式 Resolve、终端占用与轮数提示仍待实现。）
 
-代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/static/app/question-card.js](../../blast/static/app/question-card.js) · [blast/cli/parser.py](../../blast/cli/parser.py)。
+代码依据：[blast/core/items.py](../../blast/core/items.py) · [static/app/question-card.js](../../static/app/question-card.js) · [blast/cli/parser.py](../../blast/cli/parser.py)。
 
 状态：问题根（等待人的 item）已实现；阻塞或失败的 item 尚未做。
 相关文档：`item-threads.md`（其中的 "Reply semantics" 表已按本方案改写）。线程视图还有「Open session」复制命令按钮；`bb attach`、软轮数上限未实现。

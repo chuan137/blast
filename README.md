@@ -13,13 +13,46 @@ File-backed shared memory and blackboard for multi-agent workflows.
 
 ```bash
 ./setup.sh                          # uv sync + download all-MiniLM-L6-v2 into the HF cache
-uv tool install --editable .        # puts `blast` on PATH (inside this repo: uv run blast)
+make install                        # macOS: puts `blast` on PATH and starts the dashboard, http://127.0.0.1:8765
 blast project init blast            # register the repo (once)
 blast setup claude                  # install /blast, /blast-create-fleet, and /lead for Claude
 blast autocompletion zsh --install  # enable Tab completion for new zsh sessions
-make install                        # the server as a launchd service: dashboard at http://127.0.0.1:8765
-                                    # (or in a terminal: uv run blast-server)
 ```
+
+This is the production setup: `make install` installs a copy of the repo (not editable). Run it
+again after each update. Without launchd (not macOS):
+`uv tool install --force --reinstall-package blast .`, then start `blast-server`.
+To work on blast itself, see [Development](#development).
+
+## Development
+
+```bash
+uv sync           # or, in your own virtualenv: pip install -e .
+make dev          # server in the foreground on 0.0.0.0:8765, restarts on .py changes
+uv run pytest
+```
+
+Both installs are editable: `blast`, `blast_data` (`data/`) and `blast_data.static` (`static/`)
+are read from the working tree, so `make install` is not needed. `make dev` always runs in the
+repo's `.venv` (through `uv run`). Use `uv run blast ...` for the matching CLI; a plain `blast`
+may be the installed production copy.
+
+`make dev` uses the same port and blast home as the production server, so stop that one first
+(`make uninstall`; `make install` brings it back).
+
+| What you edit | When it takes effect |
+|---|---|
+| `static/` | next request (reload the page); new Tailwind classes need `scripts/tailwind/build.sh` |
+| `.py` under `blast/` | `make dev` restarts the server; the CLI picks it up on its next call |
+| `data/prompts/**/*.md` | next prompt that is built |
+| `data/prompts/**/*.yaml` | restart (parsed once, then cached) |
+| `data/fleets/` | next time the fleet is loaded (changed files are detected) |
+| `data/pipelines/` | prompts on the next run; engines and retries need a restart |
+| `data/schemas/`, `blast/policy/runtimes.yaml` | restart (cached) |
+| `data/skills/blast/` | run `blast setup claude` again (it copies the file) |
+| `pyproject.toml` (dependencies, packages) | `uv sync` or `pip install -e .` again, then restart |
+
+To restart by hand, press Ctrl-C and run `make dev` again.
 
 ## Testing and TDD
 
@@ -157,7 +190,7 @@ With `--embed-url`, the load is retried every 5 s until that server answers.
 
 Open http://127.0.0.1:8765/ for the board inspector: every project of the home, picked
 from the header (`?project=ID` links to one); tasks replayed from each `tasks/*/board.jsonl`,
-live-refreshed, with buttons to extend a budget or resolve. Page: `blast/static/dashboard.html`.
+live-refreshed, with buttons to extend a budget or resolve. Page: `static/dashboard.html`.
 
 `BlastEngine()` picks its embedding backend from `BLAST_EMBED_URL`:
 
@@ -197,26 +230,26 @@ POST /api/bus/CHANNEL           {"type": "turn.extracted", "data": {...}, "sourc
 
 ## Run it as a service (macOS)
 
-`make install` runs the whole server on the host as a launchd agent: dashboard and API on
-`127.0.0.1:8765`, the embedding model on the Apple GPU, and the agents (planner, explorer,
-implementer, reviewer), which need the host's `claude` CLI and repos. It starts at login,
-launchd restarts it if it dies, and `watchfiles` restarts it whenever a `.py` file under
-`blast/` changes. Static files (`dashboard.html`, `app/*.js`) are read per request: edit
-and reload, no restart.
+`make install` installs this repo with `uv tool install` and runs the whole server on the host
+as a launchd agent: dashboard and API on `127.0.0.1:8765`, the embedding model on the Apple
+GPU, and the agents (planner, explorer, implementer, reviewer), which need the host's `claude`
+CLI and repos. It starts at login and launchd restarts it if it dies.
+
+This is the production service and runs the installed copy: the source tree does not affect it.
+To deploy an update, run `make install` again, which rebuilds, reinstalls and restarts it.
+For development use [`make dev`](#development) instead.
 
 ```bash
-make install      # copy scripts/com.blast.server.plist to ~/Library/LaunchAgents and start it; safe to re-run
-make uninstall    # stop and remove it
+make install      # install, copy scripts/com.blast.server.plist to ~/Library/LaunchAgents, restart; safe to re-run
+make uninstall    # stop and remove the service (the `blast` commands stay installed)
 tail -f /tmp/blast-server.log
 ```
 
-The plist runs `/opt/homebrew/bin/uv run` from `/Users/D067954/Claude/blast`; edit those
-paths if `uv` or the repo lives elsewhere. It binds `127.0.0.1` only and there is no auth.
+The plist runs `/Users/D067954/.local/bin/blast-server` with `/Users/D067954/Claude/blast` as
+working directory; edit those paths if yours differ. It binds `0.0.0.0` and there is no auth.
 
-A restart kills the agent runs in flight (they end `abandoned` and the harness retries them),
-so avoid saving `blast/*.py` or running `make install` while an agent is working. Items that
-run in a task's own worktree (`--worktree`) edit `.worktrees/<task>/`, outside the watched
-`blast/` directory, so they do not trigger restarts.
+A restart gives agent runs in flight 90 s to finish. The rest are killed (they end `abandoned`
+and the harness retries them), so avoid running `make install` while an agent is working.
 
 ## Capture -> gate -> write (extractor, pipeline, event bus)
 
@@ -228,7 +261,7 @@ project's staging store (`blast mem staging`). Candidates are not in LTM until t
 [audit](#audit-and-memory-index) promotes them.
 Design: `docs/design/extract-pipeline.md`.
 
-The two prompts, the output form, the default engines and the retry settings live in `blast/pipelines/ltm/`.
+The two prompts, the output form, the default engines and the retry settings live in `data/pipelines/ltm/`.
 To customise them, copy that whole directory to `$BLAST_HOME/pipelines/ltm/` (all of `pipeline.yaml`,
 `gate.md`, `SKILL.md`) and edit the copy. Restart to apply a change to engines or retries.
 

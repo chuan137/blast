@@ -2,7 +2,7 @@
 
 **[DONE]**
 
-代码依据：[blast/static/app/item-view.js](../../blast/static/app/item-view.js) · [blast/static/app/lib/thread.js](../../blast/static/app/lib/thread.js)。
+代码依据：[static/app/item-view.js](../../static/app/item-view.js) · [static/app/lib/thread.js](../../static/app/lib/thread.js)。
 
 Nov 21, 2026
 配套设计：[work-item-forms.md](work-item-forms.md) · 原设计基线为（`8261ce2`，`HumanCard` 与表单引擎已落主干）

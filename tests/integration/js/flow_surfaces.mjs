@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {storyItems} from '../../../blast/static/app/lib/board.js';
-import {renderStoryBlock} from '../../../blast/static/app/lib/models.js';
-import {branchThread, compactTimeline, composerModel, outputContext} from '../../../blast/static/app/lib/thread.js';
+import {storyItems} from '../../../static/app/lib/board.js';
+import {renderStoryBlock} from '../../../static/app/lib/models.js';
+import {branchThread, compactTimeline, composerModel, outputContext} from '../../../static/app/lib/thread.js';
 
 const task = JSON.parse(fs.readFileSync(0, 'utf8'));
 const [scenario, root] = process.argv.slice(2);

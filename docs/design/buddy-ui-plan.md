@@ -70,19 +70,19 @@
 
 ### 改动范围
 - **置顶实时状态与待办清单区**：
-  - 更新 [blast/static/app/lib/cards.js](../../blast/static/app/lib/cards.js) · [blast/static/app/question-card.js](../../blast/static/app/question-card.js)：
+  - 更新 [static/app/lib/cards.js](../../static/app/lib/cards.js) · [static/app/question-card.js](../../static/app/question-card.js)：
     - `FIELD_TYPES` 纳入 `'boolean'`；新增 `ChecklistCard` / 复选行渲染（复选框 + Markdown 说明 + 代码块一键 `[Copy]` 按钮 + 可选附加输入槽）；
     - 单击复选框立即调用 `POST /api/items/check`（乐观更新 + 错误回滚；返回 `settled: true` 时平滑收起入流）；
     - 纯单选 `choice` 卡支持一键点选确认（无需必填备注框），顶部提供 `[+ 新增待办]` 快捷输入行（调用 `POST /api/tasks/todos`）。
-  - 新建 [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js)（收口原 `blast/static/app/side-view.js`，该文件已删除）：
+  - 新建 [static/app/buddy-workspace.js](../../static/app/buddy-workspace.js)（收口原 `blast/static/app/side-view.js`，该文件已删除）：
     - `BuddyLiveStrip`：顶部展示运行中 agent 实时进展条（0-token）；
     - `PinnedTodos`：置顶渲染当前任务所有未结 `role: human` 待办清单与快速决策卡（空时完全隐藏）；
     - 统一对话流融合：将 `buddy.jsonl` 的 `digest` 总结卡、`chat` 问答气泡（带 `[▶ 派工执行]` / `[+ 加入待办清单]` 一键动作按钮）与看板里程碑步骤卡按时间戳交织渲染于主视图（支持轻量过滤切换 `All | Buddy`）；
     - `BuddyDock`：取代底部旧 `TaskDock` + `SideDock` 双轨输入框——默认回车发给 Buddy（任何运行状态下均可输入），附 `▶ 直接派工` 按钮与任务 `Start/Pause/Resume` 控制；点任意步骤卡或 Diff 文件的 `?` 直接将 `@item` / `diff:path` 标签插入 `BuddyDock`。
 - **全局 `Waiting for you`（Inbox）原地勾选**：
-  - 更新 [blast/static/app/lib/inbox.js](../../blast/static/app/lib/inbox.js) · [blast/static/app/inbox.js](../../blast/static/app/inbox.js)：识别清单型 `human` 项，在全局列表中直接展示未勾复选框与一键复制命令按钮，支持不进任务页直接打勾完成。
+  - 更新 [static/app/lib/inbox.js](../../static/app/lib/inbox.js) · [static/app/inbox.js](../../static/app/inbox.js)：识别清单型 `human` 项，在全局列表中直接展示未勾复选框与一键复制命令按钮，支持不进任务页直接打勾完成。
 - **页面装配与清理**：
-  - 更新 [blast/static/app/index.js](../../blast/static/app/index.js) · [blast/static/dashboard.html](../../blast/static/dashboard.html)：移除顶栏孤立 `#side-btn`、`sideOpen` 顶替 `#view-item` 的跳转分支与底部 `#side-link` 折叠链接。
+  - 更新 [static/app/index.js](../../static/app/index.js) · [static/dashboard.html](../../static/dashboard.html)：移除顶栏孤立 `#side-btn`、`sideOpen` 顶替 `#view-item` 的跳转分支与底部 `#side-link` 折叠链接。
 
 ### 验收测试
 - 前端单测（Node / 现有 JS 测试套件）与 Python API 联调测试：

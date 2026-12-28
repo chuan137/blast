@@ -1,7 +1,7 @@
 """Dashboard logic: replay each task's board.jsonl into tasks for the inspector UI,
 and append the human actions it offers (resolve a task).
 
-HTTP lives in ``blast.server``; the UI page is ``blast/static/dashboard.html``.
+HTTP lives in ``blast.server``; the UI page is ``static/dashboard.html``.
 """
 from __future__ import annotations
 
@@ -69,14 +69,14 @@ RESOLVE_STATUSES = ("RESOLVED", "ABANDONED", "BUDGET_LIMITED")
 
 def ui_html() -> bytes:
     """The dashboard page, shipped inside the package."""
-    return resources.files("blast").joinpath("static/dashboard.html").read_bytes()
+    return resources.files("blast_data.static").joinpath("dashboard.html").read_bytes()
 
 
 _ASSET_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 
 
 def static_asset(rel: str) -> Optional[Tuple[bytes, str]]:
-    """A script or stylesheet under ``blast/static``, as (bytes, content type); None if there is none.
+    """A script or stylesheet under ``static``, as (bytes, content type); None if there is none.
 
     Only plain ``.js``/``.css`` files are served and the path may not climb out of the
     static folder, so this is not a general file server."""
@@ -86,7 +86,7 @@ def static_asset(rel: str) -> Optional[Tuple[bytes, str]]:
     ctype = _ASSET_TYPES.get(Path(parts[-1]).suffix)
     if ctype is None:
         return None
-    node = resources.files("blast").joinpath("static", *parts)
+    node = resources.files("blast_data.static").joinpath(*parts)
     try:
         return node.read_bytes(), ctype
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):

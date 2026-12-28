@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import dataclass
 from functools import lru_cache
+from importlib.resources import files
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
@@ -17,7 +18,7 @@ from .config import PolicyError
 from .engine import resolve, role_profile_name
 
 SHIPPED_PATH = Path(__file__).resolve().with_name("runtimes.yaml")
-SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schemas" / "runtime-sandbox.blast-v1.schema.json"
+SCHEMA_PATH = Path(str(files("blast_data"))) / "schemas" / "runtime-sandbox.blast-v1.schema.json"
 
 
 @dataclass(frozen=True)

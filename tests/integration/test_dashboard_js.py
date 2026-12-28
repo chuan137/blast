@@ -16,7 +16,7 @@ pytestmark = pytest.mark.integration
 
 # The page's pure helpers live in app/lib; the scripts under test import them like the page does.
 # What is still defined in dashboard.html is cut out of it by name.
-LIB = resources.files("blast").joinpath("static", "app", "lib", "index.js")
+LIB = resources.files("blast_data.static").joinpath("app", "lib", "index.js")
 PRELUDE = f"import * as L from {json.dumps(LIB.as_uri() if hasattr(LIB, 'as_uri') else 'file://' + str(LIB))};\nObject.assign(globalThis, L);\n"
 
 
@@ -338,7 +338,7 @@ console.log(JSON.stringify({
 def test_diff_wrap_is_the_default_and_its_css_keeps_every_hunk_inside_the_panel():
     """Wrap is on unless the reader turned it off, and in wrap mode nothing in a file is wider than the panel:
     the line grid has one shrinkable track, a no-wrap hunk header cannot widen it, gutters do not stick."""
-    js = resources.files("blast").joinpath("static", "app", "changes.js").read_text()
+    js = resources.files("blast_data.static").joinpath("app", "changes.js").read_text()
     assert "expand.get('diff-wrap') !== false" in js
     css = re.sub(r"\s+", " ", ui_html().decode())
     rules = {
@@ -361,7 +361,7 @@ def test_the_inspector_has_two_quiet_tiers_and_no_legacy_diff_toolbar():
     """docs/design/inspector-toolbar.md: Tier 1 (#inspector-bar) is the same in every tab; Tier 2 (#inspector-sub)
     is one 40px no-wrap row whose content and visibility follow exactly one body.rt-on-* class; the boxed
     three-row diff toolbar, its jump strip and the opacity hack are gone."""
-    static = resources.files("blast").joinpath("static")
+    static = resources.files("blast_data.static")
     html = ui_html().decode()
     js = static.joinpath("app", "changes.js").read_text()
     legacy = re.compile(r"dv-(bar|btn|pill|pick|jump|nav|all|sum|shared)")

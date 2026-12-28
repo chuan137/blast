@@ -937,11 +937,15 @@ def test_claude_explorer_launch_is_read_only_under_srt(tmp_path, monkeypatch):
 
     def popen(command, **kw):
         seen.update(kw, command=command, config=json.loads(Path(command[3]).read_text()))
+        link = Path(kw["env"]["BLAST_PYLIB"]) / "blast_data"  # gone once the run is over
+        seen["data"] = (link.is_symlink() and (link / "prompts" / "WORKER.md").is_file(), str(link.resolve()))
         raise OSError("stop before launch")
 
     monkeypatch.setattr(agent_runner, "run", functools.partial(agent_runner.run, popen=popen))
     result = claude_run(review)
     assert seen, f"the launch never reached popen: {result}"
+    linked, data = seen["data"]
+    assert linked, "pylib/blast_data is missing or unreadable"
     env, config, command = seen["env"], seen["config"], seen["command"]
     scratch = review.scratch[0]
     pylib = str(scratch.parent / "pylib")
@@ -954,6 +958,8 @@ def test_claude_explorer_launch_is_read_only_under_srt(tmp_path, monkeypatch):
     assert required <= allowed, sorted(required - allowed)
     python = {str(Path(p).resolve()) for p in (sys.prefix, sys.base_prefix)}
     python.add(str(Path(isolation.__file__).resolve().parents[1]))
+    assert data in allowed
+    python.add(data)
     python |= {str(Path(p).resolve()) for p in sys.path if Path(p).name in ("site-packages", "dist-packages")}
     extra = allowed - required - set(SYSTEM_READS) - python
     assert not extra, f"reads beyond the Python runtime: {sorted(extra)}"

@@ -18,19 +18,19 @@
 ### How to drive it
 ```bash
 # 1. Per-task settings via CLI
-blast/skills/verify-blast/bin/run-cli bb declare "Tune worker pool" --target "Safe limits"
-blast/skills/verify-blast/bin/run-cli set t1 --max-cost 4.5 --max-attempts 2 \
+data/skills/verify-blast/bin/run-cli bb declare "Tune worker pool" --target "Safe limits"
+data/skills/verify-blast/bin/run-cli set t1 --max-cost 4.5 --max-attempts 2 \
   --model explorer=haiku --tag ops --json
-blast/skills/verify-blast/bin/run-cli set t1 --json
+data/skills/verify-blast/bin/run-cli set t1 --json
 
 # 2. Resolve with reusable LTM learnings (requires local/cached embedding model or --embed server)
-blast/skills/verify-blast/bin/run-cli bb resolve t1 \
+data/skills/verify-blast/bin/run-cli bb resolve t1 \
   --summary "Documented safe concurrency limits" \
   --learning "Sandbox worker pool must cap at 4 threads to avoid SQLite lock contention" \
   --category constraint --tag concurrency --json
 
 # 3. Query LTM (uses local cached model or BLAST_EMBED_URL)
-blast/skills/verify-blast/bin/run-cli mem query "worker pool lock contention"
+data/skills/verify-blast/bin/run-cli mem query "worker pool lock contention"
 ```
 
 ### Observable Verification (CLI)

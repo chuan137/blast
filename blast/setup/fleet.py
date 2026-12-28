@@ -11,7 +11,7 @@ automatically, so authors never duplicate board protocol rules.
 
 A **Fleet** is one directory bundling ``fleet.yaml`` and ``roles/<role>/role.yaml`` (or ``roles/*.yaml`` / ``roles/*.md``):
 
-    blast/fleets/coding/                 built-in default fleet
+    data/fleets/coding/                  built-in default fleet
     $BLAST_HOME/fleets/<name>/           user-installed global fleets
     <project_root>/.blast/               repo-local fleet.yaml and/or role overrides
 
@@ -34,6 +34,7 @@ import re
 import threading
 from dataclasses import dataclass, replace
 from functools import lru_cache
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -48,7 +49,7 @@ from ..policy.runtime_sandbox import runtime_name_for, srt_refusal
 from ..core.items import HUMAN_ROLE, RoleTraits, model_allowed
 
 DEFAULT_FLEET = "coding"
-BUILTIN_FLEETS_DIR = Path(__file__).resolve().parent.parent / "fleets"
+BUILTIN_FLEETS_DIR = Path(str(files("blast_data"))) / "fleets"
 FLEETS_DIR_NAME = "fleets"
 LOCAL_OVERLAY_DIR = ".blast"
 FLEET_MANIFEST = "fleet.yaml"
@@ -441,6 +442,17 @@ def _snapshot_profile(value: Mapping[str, Any]) -> Optional[Profile]:
     return _profile_from_mapping(str(raw.get("name")), raw, f"snapshot role {value.get('name')!r}")
 
 
+def _relocated_skill_dir(path: str) -> str:
+    """A skill directory pinned while the built-in fleets sat in ``blast/fleets/``, at its place under
+    ``BUILTIN_FLEETS_DIR``. Matched by segment: that install may not be where this one is."""
+    _, found, tail = path.rpartition("/blast/fleets/")
+    if found and not Path(path).exists():
+        moved = BUILTIN_FLEETS_DIR / tail
+        if moved.exists():
+            return str(moved)
+    return path
+
+
 def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
     """Validate and restore a resolved fleet snapshot, returning its fleet and digest."""
     if not isinstance(snapshot, Mapping):
@@ -472,7 +484,8 @@ def fleet_from_snapshot(snapshot: Mapping[str, Any]) -> Tuple[FleetDef, str]:
         if not isinstance(form_fields, list):
             raise FleetError(f"task fleet snapshot role {name!r} has invalid form fields")
         if "skill_dirs" in value:
-            skill_dirs = tuple(value["skill_dirs"]) if isinstance(value["skill_dirs"], list) else ()
+            listed = value["skill_dirs"]
+            skill_dirs = tuple(map(_relocated_skill_dir, listed)) if isinstance(listed, list) else ()
         else:
             if loaded is None:
                 try:
@@ -677,7 +690,7 @@ def _schema_validator(schema_id: str) -> Draft202012Validator:
     filename = _SCHEMA_FILES.get(schema_id)
     if filename is None:
         raise FleetError(f"unsupported schema {schema_id!r}")
-    path = Path(__file__).resolve().parent.parent / "schemas" / filename
+    path = Path(str(files("blast_data"))) / "schemas" / filename
     try:
         schema = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -1289,7 +1302,7 @@ def load_fleet(name: str = DEFAULT_FLEET, home: Optional[Path] = None, *,
 
 
 def builtin_coding_fleet() -> FleetDef:
-    """The built-in ``coding`` fleet loaded directly from ``blast/fleets/coding/``."""
+    """The built-in ``coding`` fleet loaded directly from ``data/fleets/coding/``."""
     return load_fleet(DEFAULT_FLEET, None)
 
 

@@ -14,7 +14,7 @@ pytestmark = pytest.mark.integration
 JS = Path(__file__).parent / "js"
 sys.path.insert(0, str(Path(__file__).parent))
 
-LIB = resources.files("blast").joinpath("static", "app", "lib", "index.js")
+LIB = resources.files("blast_data.static").joinpath("app", "lib", "index.js")
 
 
 def js(task, expr):
@@ -184,7 +184,7 @@ def test_director_messages_share_the_task_stream():
     node = shutil.which("node")
     if not node or not (here / "node_modules" / "jsdom").exists():
         pytest.skip("needs node and `npm install` in tests/integration/js")
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "conversation.mjs"], cwd=here, env=env,
                          capture_output=True, text=True, timeout=120)
@@ -246,7 +246,7 @@ def test_the_bookmark_flow_works_from_the_page(node, tmp_path):
     state = tmp_path / "state.json"
     state.write_text(json.dumps(bookmark_state()))
     env = {"PATH": os.environ["PATH"], "STATE": str(state),
-           "STATIC": str(resources.files("blast").joinpath("static")),
+           "STATIC": str(resources.files("blast_data.static")),
            "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "bookmarks_page.mjs"], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=120)

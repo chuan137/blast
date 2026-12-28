@@ -177,11 +177,9 @@ def test_server_passes_stop_grace_from_the_environment(tmp_path, monkeypatch, en
     assert _grace_of(call) == pytest.approx(expected)
 
 
-# --- launchd plist: the server gets a grace window and watchfiles waits longer than it ------------------
+# --- launchd plist: the server gets a grace window and launchd waits longer than it ---------------------
 
-def test_plist_sets_stop_grace_to_90_and_watchfiles_waits_longer_than_the_grace():
+def test_plist_sets_stop_grace_to_90_and_launchd_waits_longer_than_the_grace():
     plist = plistlib.loads(PLIST.read_bytes())
     assert plist["EnvironmentVariables"]["BLAST_STOP_GRACE"] == "90"
-    argv = plist["ProgramArguments"]
-    assert "--sigint-timeout" in argv, "watchfiles must wait for the server's graceful stop before SIGKILL"
-    assert int(argv[argv.index("--sigint-timeout") + 1]) > 90
+    assert plist["ExitTimeOut"] > 90, "launchd must wait for the server's graceful stop before SIGKILL"

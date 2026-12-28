@@ -2,7 +2,7 @@
 
 **[PARTIAL]**（累计 diff 已实现，分栏、行内高亮、逐项 worktree 与虚拟列表仍为规划。）
 
-代码依据：[blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/harness/gitstate.py](../../blast/harness/gitstate.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js)。
+代码依据：[blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/harness/gitstate.py](../../blast/harness/gitstate.py) · [static/app/changes.js](../../static/app/changes.js)。
 
 Tree-pair capture and the shared Changes view are implemented. The [implementation plan](step-outputs-and-diff-plan.md) records the phases.
 

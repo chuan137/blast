@@ -201,7 +201,7 @@ assert.equal(c.querySelector('.topic-history'), null);
 assert.match(c.textContent, /earlier/);
 
 // ---- Task bookmarks (red) --------------------------------------------------
-// Contract under test (blast/static/app): the stream takes `bookmarks` (turn ids
+// Contract under test (static/app): the stream takes `bookmarks` (turn ids
 // `buddy:b<N>` / `planner:<item key>`) and `bookmarkedOnly` (the title-bar filter).
 // Each Topic root carries data-turn=<turn id> and one <button data-act="bookmark"
 // aria-pressed>; the button toggles by POST /api/tasks/bookmarks {turn_id, on}.

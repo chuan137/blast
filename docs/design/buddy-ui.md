@@ -4,7 +4,7 @@
 
 **[DONE]**
 
-代码依据：[blast/core/forms.py](../../blast/core/forms.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/dashboard.py](../../blast/dashboard.py) · [blast/server.py](../../blast/server.py) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) · [blast/static/app/question-card.js](../../blast/static/app/question-card.js) · [blast/static/app/inbox.js](../../blast/static/app/inbox.js)。
+代码依据：[blast/core/forms.py](../../blast/core/forms.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/dashboard.py](../../blast/dashboard.py) · [blast/server.py](../../blast/server.py) · [static/app/buddy-workspace.js](../../static/app/buddy-workspace.js) · [static/app/question-card.js](../../static/app/question-card.js) · [static/app/inbox.js](../../static/app/inbox.js)。
 
 相关：[buddy-pipeline.md](buddy-pipeline.md)（后台三阶段主动巡检流水线、受控 `docs/` 文档维护与原子化执行边界）、[work-item-forms.md](work-item-forms.md)、[item-state.md](item-state.md)、[interactive-planner.md](interactive-planner.md)；收口并取代 [sidetask.md](sidetask.md) 的孤立侧边问答模型。
 

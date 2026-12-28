@@ -91,7 +91,7 @@ def prefix_board():
 
 
 def _run(node, script, board, tmp_path):
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     if board is not None:
         state = tmp_path / "state.json"

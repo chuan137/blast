@@ -4,7 +4,7 @@
 
 实施顺序见 [brain-and-cerebellum-plan.md](brain-and-cerebellum-plan.md)。现行后台流水线见 [buddy-pipeline.md](buddy-pipeline.md)，任务工作台与可勾选待办见 [buddy-ui.md](buddy-ui.md)，主线指令与回复见 [conversation-containers.md](conversation-containers.md)。本文定义目标架构；其中 Phase A（§3.1）与 Phase B0（§3.2 下一步提示）已实现，Phase B1（§3.3 Dream 纯只读与会话隔离）与 Phase B2（§3.4 Web `Task Chat` 参谋提级）待实现。
 
-代码依据：[blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/server.py](../../blast/server.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/items.py](../../blast/core/items.py) · [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) · [.claude/skills/lead/SKILL.md](../../.claude/skills/lead/SKILL.md)。
+代码依据：[blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/agents/buddy.py](../../blast/agents/buddy.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/server.py](../../blast/server.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/items.py](../../blast/core/items.py) · [static/app/buddy-workspace.js](../../static/app/buddy-workspace.js) · [.claude/skills/lead/SKILL.md](../../.claude/skills/lead/SKILL.md)。
 
 ---
 

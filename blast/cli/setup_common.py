@@ -6,12 +6,13 @@ import os
 import shlex
 import shutil
 import sys
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 SKILL_NAME = "blast"
 LEGACY_SKILL_NAME = "blast-blackboard"
-SKILL_SRC = Path(__file__).parent.parent / "skills" / SKILL_NAME / "SKILL.md"
+SKILL_SRC = Path(str(files("blast_data"))) / "skills" / SKILL_NAME / "SKILL.md"
 
 
 def project_root(start: Optional[Path] = None) -> Path:

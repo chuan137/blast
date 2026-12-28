@@ -1,4 +1,4 @@
-"""The board audit (blast/pipelines/audit/) replayed over fixture boards with scripted engines: no model
+"""The board audit (data/pipelines/audit/) replayed over fixture boards with scripted engines: no model
 runs. Its results go to one file per task, and nothing else in the home changes."""
 import json
 import re
@@ -104,7 +104,7 @@ def test_the_skill_is_packaged_and_declared_as_agreed():
     import tomllib
 
     root = Path(__file__).resolve().parents[1]
-    patterns = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"]["blast"]
+    patterns = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"]["blast_data"]
     for name in ("pipeline.yaml", "gate.md", "SKILL.md"):
         assert any(fnmatch.fnmatch(f"pipelines/audit/{name}", p) for p in patterns), name
     skill = load_skill("audit", builtin=True)

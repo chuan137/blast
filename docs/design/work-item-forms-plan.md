@@ -132,7 +132,7 @@
     - 评论回合结束后，由 runner 正式写一条 agent 的 `REPLY (mode: comment)` 到看板（不再靠 UI 读 `AGENT_FINISHED.data.result`）；提取 `<resolution>` 作为建议字段附在消息上供前端预填，绝不代人提交 `human` 表。
   - [blast/agents/prompting.py](../../blast/agents/prompting.py)、[blast/agents/roles.py](../../blast/agents/roles.py) & `blast/prompts/*.md`：
     - Prompt 渲染器按端口契约输出：上游 `after` 项的结果 + 自身待填表单 schema + `yield` 返回的子分支终点结果；明示哪些元数据会自动显示。
-    - 更新 [blast/prompts/comment_turn.md](../../blast/prompts/comment_turn.md)：不再承诺“resolve 后 planner 会补项”，只说明提交后交给 harness。
+    - 更新 [data/prompts/comment_turn.md](../../data/prompts/comment_turn.md)：不再承诺“resolve 后 planner 会补项”，只说明提交后交给 harness。
     - 注册内置 `chair` 和 `discussant` 角色配置。
 - **验证**：更新 `tests/test_cli.py`、`tests/test_comment_turn.py`、`tests/test_runs.py`；新增 4 个典型场景的 fake-agent 端到端测试（流水线返工、PR 人工合并、卡住 `yield` 提问、多 Agent 开会）。
 

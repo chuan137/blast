@@ -16,14 +16,14 @@
 ### How to drive it
 ```bash
 # 1. Declare task and add chained work items (note: `--next` targets must already exist at add time, or be passed at `report` time)
-blast/skills/verify-blast/bin/run-cli bb declare "Refactor calc module" --target "Clean helpers"
-blast/skills/verify-blast/bin/run-cli bb add t1 "Audit calc.py" \
+data/skills/verify-blast/bin/run-cli bb declare "Refactor calc module" --target "Clean helpers"
+data/skills/verify-blast/bin/run-cli bb add t1 "Audit calc.py" \
   --role explorer --key audit
-blast/skills/verify-blast/bin/run-cli bb add t1 "Implement clean helpers" \
+data/skills/verify-blast/bin/run-cli bb add t1 "Implement clean helpers" \
   --role implementer --key fix --after audit --staged
 
 # 2. Submit a structured REPORT with required explorer@1 `findings` field + inline deliverable attachment
-blast/skills/verify-blast/bin/run-cli bb report t1 --item audit \
+data/skills/verify-blast/bin/run-cli bb report t1 --item audit \
   --summary "calc.py has two pure functions ready for refactor" \
   --field findings="calc.py:4 add() and multiply() are pure and have unit tests in test_calc.py" \
   --field recommendation=proceed \
@@ -31,16 +31,16 @@ blast/skills/verify-blast/bin/run-cli bb report t1 --item audit \
   --next fix --json
 
 # 3. Test yield (nested child item) and blocked state
-blast/skills/verify-blast/bin/run-cli bb yield t1 --item fix \
+data/skills/verify-blast/bin/run-cli bb yield t1 --item fix \
   --summary "Need quick check before editing" \
   --items '[{"key":"check-types","goal":"Verify type annotations","role":"explorer"}]' --json
 
-blast/skills/verify-blast/bin/run-cli bb report t1 --item check-types \
+data/skills/verify-blast/bin/run-cli bb report t1 --item check-types \
   --blocked --reason "mypy not installed in sandbox" --json
 
 # 4. Inspect task and single item
-blast/skills/verify-blast/bin/run-cli bb show t1
-blast/skills/verify-blast/bin/run-cli bb show t1 --item audit --full
+data/skills/verify-blast/bin/run-cli bb show t1
+data/skills/verify-blast/bin/run-cli bb show t1 --item audit --full
 ```
 
 ### Observable Verification (CLI)

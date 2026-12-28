@@ -2,7 +2,7 @@
 
 **[DONE]**
 
-代码依据：[blast/core/forms.py](../../blast/core/forms.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/fleets/coding/fleet.yaml](../../blast/fleets/coding/fleet.yaml)。
+代码依据：[blast/core/forms.py](../../blast/core/forms.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [data/fleets/coding/fleet.yaml](../../data/fleets/coding/fleet.yaml)。
 
 状态：表单标签、默认值注入和通用校验已实现。语言默认值由项目配置提供，coding fleet 声明 `lang` 与 `output_lang`。
 相关：[work-item-forms.md](work-item-forms.md)（§2、§4）、[form-role-fields.md](form-role-fields.md)（§2、§3.1）、[fleet-config.md](fleet-config.md)。

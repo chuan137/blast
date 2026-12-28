@@ -83,10 +83,10 @@
   - [blast/dashboard.py](../../blast/dashboard.py) · [blast/server.py](../../blast/server.py)：
     - 在 `cached_fold(project)` **缓存层之外**（构造 `/api/state` 响应任务列表时）为每个任务浅拷贝注入最新 `buddy_findings: buddy.open_findings(project, t["id"])`，确保 `buddy.jsonl` 追加 `finding` 或 `dismiss` 后无需改动 `board.jsonl` 即可在 `/api/state` 立即刷新。
 - **前端全局 Inbox 与 Task Buddy Workspace**：
-  - [blast/static/app/lib/inbox.js](../../blast/static/app/lib/inbox.js) · [blast/static/app/inbox.js](../../blast/static/app/inbox.js)：
+  - [static/app/lib/inbox.js](../../static/app/lib/inbox.js) · [static/app/inbox.js](../../static/app/inbox.js)：
     - `INBOX_KINDS` 新增 `buddy: { label: 'Buddy' }`；
     - `inboxRows(task)` 现对已关闭任务直接 `return []`，改为先投影 `task.buddy_findings` 为 `kind: 'buddy'` 行、已关闭任务只返回这些行，支持原地 `[✓ 已知晓]` 或点击直达任务对应 Buddy 卡片。
-  - [blast/static/app/buddy-workspace.js](../../blast/static/app/buddy-workspace.js) · [blast/static/dashboard.html](../../blast/static/dashboard.html)：
+  - [static/app/buddy-workspace.js](../../static/app/buddy-workspace.js) · [static/dashboard.html](../../static/dashboard.html)：
     - `BuddyTurn` 展示 `总结` / `巡检` / `文档维护` 徽标、`finding` 告警栏 + `[✓ 已知晓]` 按钮及 `doc_edits` 文档变更标签；
     - `Proposal` 支持 `type === 'task'`（`+ 新建任务` $\to$ `ctx.declareTask(p)`），且执行任何提案成功后自动消解所属回合未结 `finding`；`BuddyDock` 增加轻量 `[巡检]` 触发按钮；Buddy 标题与输入框占位符去掉固定的“只读”文案。
 

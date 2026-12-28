@@ -37,7 +37,7 @@ def _node_or_skip():
 
 
 def _page(node, srv, step):
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "URL": srv.url, "STEP": step, "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "surfaces.mjs"], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=120)

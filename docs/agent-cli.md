@@ -11,14 +11,28 @@ terminal and Claude Code with `/blast` in another.
 
 ## 1. Install
 
+For production use (a copy of the repo is installed; run `make install` again after each update):
+
 ```bash
 ./setup.sh                          # uv sync + download the embedding model
-uv tool install --editable .        # puts `blast` and `blast-server` on PATH
+make install                        # macOS: puts `blast` and `blast-server` on PATH, runs the server
 blast project init myproj           # once per repo; the root is the git root
 blast project show                  # check which project this directory resolves to
 ```
 
-Inside this repo you can use `uv run blast ...` instead of installing.
+Without launchd (not macOS), use `uv tool install --force --reinstall-package blast .` and
+start `blast-server`.
+
+For development on blast itself (editable, everything is read from the working tree):
+
+```bash
+uv sync                             # or: pip install -e .
+make dev                            # foreground server, restarts on .py changes; stop production first
+uv run pytest
+```
+
+Use `uv run blast ...` for the matching CLI. [README: Development](../README.md#development)
+lists which edits apply at once and which need a restart.
 
 ## 2. Native agent CLI: the `/blast` skill
 
@@ -33,7 +47,7 @@ blast setup claude --off            # removes the skill, perms and BLAST_* env a
 
 `setup claude` does three things:
 
-- It copies `blast/skills/blast/SKILL.md` to `.claude/skills/blast/SKILL.md`.
+- It copies `data/skills/blast/SKILL.md` to `.claude/skills/blast/SKILL.md`.
 - It allows `blast bb`, `blast mem query`, `blast project ls|show` (and the
   `uv run` forms) in `settings.json`, so board commands don't ask for permission.
 - It optionally pins the environment in `settings.local.json` (`~/.claude/settings.json` with `--user`):

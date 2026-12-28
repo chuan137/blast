@@ -16,11 +16,11 @@ from .setup_common import LEGACY_SKILL_NAME, SKILL_NAME, SKILL_SRC, load_setting
 from .setup_common import project_root as find_project_root
 
 # Skills installed into `.claude/skills/` by `blast setup claude`. Each must have a
-# tracked source at `blast/skills/<name>/SKILL.md`.
+# tracked source at `data/skills/<name>/SKILL.md`.
 SKILLS = (SKILL_NAME, "blast-create-fleet", "lead", "align")
 
 # The blast command groups the installed skills declare in their `allowed-tools`
-# frontmatter (`blast/skills/{blast,lead,blast-create-fleet}/SKILL.md`): keep this in
+# frontmatter (`data/skills/{blast,lead,blast-create-fleet}/SKILL.md`): keep this in
 # sync so an agent never hits a permission prompt for a command a skill advertises.
 # Both forms — the `blast` entry point and `uv run blast` in-repo — are granted.
 # Keep each entry scoped to a command group; no bare `blast:*` catch-all.

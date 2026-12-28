@@ -161,7 +161,7 @@ def test_static_serves_the_dashboard_scripts(server):
 @pytest.mark.parametrize("path", [
     "/static/../server.py", "/static/%2e%2e/server.py", "/static/app/../../server.py",
     "/static/dashboard.html", "/static/vendor/README.md", "/static/app/nope.js", "/static/app", "/static/",
-    "/static/.hidden.js", "/static/app//index.js",
+    "/static/.hidden.js", "/static/__init__.py", "/static/app//index.js",
 ])
 def test_static_serves_only_plain_scripts_inside_the_static_folder(server, path):
     code, _ = call(server, "GET", path)
@@ -905,7 +905,7 @@ def test_every_module_is_preloaded_so_the_import_chain_is_not_fetched_one_level_
     from importlib import resources
     html = ui_html().decode()
     preloaded = set(re.findall(r'<link rel="modulepreload" href="([^"]+)"', html))
-    static = resources.files("blast").joinpath("static")
+    static = resources.files("blast_data.static")
     shipped = {f"/static/{d}/{f.name}" for d in ("app", "app/lib", "vendor") for f in static.joinpath(*d.split("/")).iterdir() if f.name.endswith(".js") and f.name != "highlight.min.js"}  # a classic script, not a module
     assert preloaded == shipped
 

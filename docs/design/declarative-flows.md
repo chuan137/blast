@@ -12,7 +12,7 @@
 
 引入声明式流程前，Blast 的任务编排分裂在三套互不统一、且边界脆弱的机制里：手工在 `--items` 中拼接 `after` / `next` / `staged` / `parent` 的底层图、附着在表单输出字段上的 1 对 1 后置 `role` 委派（[blast/core/delegation.py](../../blast/core/delegation.py)），以及仅支持 Python 启动期注册、无崩溃重放的 [blast/harness/flowspec.py](../../blast/harness/flowspec.py)。`t176` 的完整执行暴露出四类具体回归：
 
-1. **1 对 1 委派无法对多个 `impl` 做统一评审反应**：`DELEGATE` 将 `delegated_for` 绑定为单个 `{"item": served, "field": name}`，打回返工只能恢复单一 `served` 项的会话并扣减其额度。当 [implementer/role.yaml](../../blast/fleets/coding/roles/implementer/role.yaml) 将 `review` 设为映射型 `on_halt` 时，[delegation.py:95-96](../../blast/core/delegation.py#L95-L96) 对容器内工作项强制写入 `pending["individual"] = True`，使 [planner/prompt.md:10](../../blast/fleets/coding/roles/planner/prompt.md#L10) 约定的“串行步骤放进 `role: null` 容器以做一次尾审”静默退化为逐项自审（`runtime/review` 与 `select/review` 各自独立触发）。
+1. **1 对 1 委派无法对多个 `impl` 做统一评审反应**：`DELEGATE` 将 `delegated_for` 绑定为单个 `{"item": served, "field": name}`，打回返工只能恢复单一 `served` 项的会话并扣减其额度。当 [implementer/role.yaml](../../data/fleets/coding/roles/implementer/role.yaml) 将 `review` 设为映射型 `on_halt` 时，[delegation.py:95-96](../../blast/core/delegation.py#L95-L96) 对容器内工作项强制写入 `pending["individual"] = True`，使 [planner/prompt.md:10](../../data/fleets/coding/roles/planner/prompt.md#L10) 约定的“串行步骤放进 `role: null` 容器以做一次尾审”静默退化为逐项自审（`runtime/review` 与 `select/review` 各自独立触发）。
 2. **手工布线极易漏写 `next: "done"` 导致容器僵尸与空 `stuck` 唤醒**：`t176` 的末尾步骤 `select` 遗漏 `next: "done"`，使 [items.py:1056-1063](../../blast/core/items.py#L1056-L1063) 的 `ready_containers()` 拒绝关闭容器 `srt`。任务随后的空闲判定落入 [items.py:1081-1086](../../blast/core/items.py#L1081-L1086) `why_idle()` 的兜底分支，以 `kind="stuck"`、`blocked=[]`（标题 `Unblock the task`）错误唤醒 `planner@3`，把 `srt` 分支从 `<changes>` 中漏掉，并在人工结项后仍把 `srt` 留在 `ready 1/9`。
 3. **隐式委派向 `reviewer` 隐藏了被审项的验收条件与任务约束**：自动委派项的 `input_prompt` 仅为固定模板句，且 [prompting.py:506-537](../../blast/agents/prompting.py#L506-L537) 的 `worker_prompt()` 不注入任务级约束。`t176` 中 `codex-reviewer` 不得不主动执行 `blast bb show` 与读取 `select-1-prompt.md` 才能拼出验收标准——在仅开放 `refs/ref/report/diff` 的 `codex-srt` 隔离网关下该兜底路径完全不可用。
 4. **编排意图与底层状态耦合，Planner 承受重复样板负担**：Planner 需要同时记住 `staged: true`、条件 `next` 对象、容器 `parent`、`next: "done"` 与 `review: null` 免审开关，任何一处疏漏都会在运行末期才暴露。
@@ -93,7 +93,7 @@ Planner ──(blast bb report --flow JSON|FILE|-)──▶ board.jsonl: FLOW �
 
 #### 多 `impl` 门控的 `fail` 目标解析规则
 
-当 `targets` 包含多个 `step` 时，[reviewer/role.yaml](../../blast/fleets/coding/roles/reviewer/role.yaml) 增加可选输出字段 `fix_targets`（工作项键列表，校验必须属于该 `review` 门控的 `targets` 子集）：
+当 `targets` 包含多个 `step` 时，[reviewer/role.yaml](../../data/fleets/coding/roles/reviewer/role.yaml) 增加可选输出字段 `fix_targets`（工作项键列表，校验必须属于该 `review` 门控的 `targets` 子集）：
 
 1. **1 对 1 门控（`|targets| == 1`）**：省略时重开唯一目标；显式列表一律校验非空、无重复且属于有效目标。
 2. **N 对 1 门控且 `fix_targets` 非空**：仅重开 `fix_targets` 中的项（保持它们的既有 `session` 与各自后续顺序；在 `seq` 中若同时重开 `K1` 与 `K2`，先重开上游 `K1`，`K2` 在 `K1` 报告后再继续或按既定拓扑推进；未入选的兄弟项维持 `done`，其在分支上的增量提交由 `git` 保留，下轮评审仅检查增量改动）。
@@ -126,7 +126,7 @@ Planner ──(blast bb report --flow JSON|FILE|-)──▶ board.jsonl: FLOW �
 | **多步 `review(srt: seq(runtime, select))`**（R1 fail 指定 `select` → R2 pass） | 1 张 `srt` 根卡，展示汇总结论、累计 diff 与 `[I][R] N messages` | `#<task>/srt` 内按时间序展平：`runtime` → `select` (Turn 1) → `srt/review` (Fail, `fix_targets: [select]`) → `select` (Turn 2) → `srt/review` (Pass) | `srt` 下缩进 `runtime`、`select`、`srt/review` | `srt` 下缩进全部子项与轮次计数 | 顶层 `srt` 聚合总 diff；各子项展示自身增量 diff |
 | **多方向 `par(dirA, dirB)`**（`dirA` pass，`dirB` 耗尽额度进入 `review_state: "human"`） | `dirA` 显示 `done`；`dirB` 独立标红 `Needs your decision` 提示条，不阻塞其他方向 | `#<task>/dirB` 时间线末尾显示「待你决定」卡片（重试要求 `--note`）；`#<task>/dirA` 已安静收尾 | 两棵树各自独立展开与标色 | `dirA` 与 `dirB` 分列；`dirB` 下提示 `blast bb retry ... --note` | 各自展示对应分支范围 diff |
 
-UI 与 API 接触点：[dashboard.py:420](../../blast/dashboard.py#L420) 继续沿用 `review_state` 与 `transfer` 投影；[models.js:56](../../blast/static/app/lib/models.js#L56) 维持 `review_state === 'human'` 状态栏文案；[thread.js:283,438,729](../../blast/static/app/lib/thread.js#L283) 在计算子项最近打开轮次时同步识别 `FLOW_LOOP`与历史 `DELEGATE`，不引入任何新卡片类型或重复聊天消息。
+UI 与 API 接触点：[dashboard.py:420](../../blast/dashboard.py#L420) 继续沿用 `review_state` 与 `transfer` 投影；[models.js:56](../../static/app/lib/models.js#L56) 维持 `review_state === 'human'` 状态栏文案；[thread.js:283,438,729](../../static/app/lib/thread.js#L283) 在计算子项最近打开轮次时同步识别 `FLOW_LOOP`与历史 `DELEGATE`，不引入任何新卡片类型或重复聊天消息。
 
 ---
 
@@ -155,9 +155,9 @@ UI 与 API 接触点：[dashboard.py:420](../../blast/dashboard.py#L420) 继续�
 
 | 目标位置 | 清理内容 | 时机 | 历史兼容性 |
 |---|---|---|---|
-| [implementer/role.yaml](../../blast/fleets/coding/roles/implementer/role.yaml) | 移除 `review` 后置字段和 `tdd` 前置字段 | Phase 4 同步切换 | 已启动旧任务快照仍按当时 `fleet.json` 跑完 |
+| [implementer/role.yaml](../../data/fleets/coding/roles/implementer/role.yaml) | 移除 `review` 后置字段和 `tdd` 前置字段 | Phase 4 同步切换 | 已启动旧任务快照仍按当时 `fleet.json` 跑完 |
 | [blast/core/delegation.py](../../blast/core/delegation.py) & [blackboard.py](../../blast/core/blackboard.py) | 仅删除已无调用者的过渡代码。旧快照和自定义 fleet 仍可首次创建及结算后置委派 | Phase 5 按兼容测试决定 | `items.py` / `thread.js` 保留历史 `DELEGATE` 记录的只读折叠与渲染 |
-| [planner/prompt.md](../../blast/fleets/coding/roles/planner/prompt.md) & [plan-dag/SKILL.md](../../blast/fleets/coding/roles/planner/skills/plan-dag/SKILL.md) | 删去“为做一次尾审而套 `role: null` 容器”及手工 `staged`/`next` 样板说明，改以 `--flow` 为默认规划接口 | Phase 4 | 人工 `blast bb add` 与 `--items` 低层接口继续可用 |
+| [planner/prompt.md](../../data/fleets/coding/roles/planner/prompt.md) & [plan-dag/SKILL.md](../../data/fleets/coding/roles/planner/skills/plan-dag/SKILL.md) | 删去“为做一次尾审而套 `role: null` 容器”及手工 `staged`/`next` 样板说明，改以 `--flow` 为默认规划接口 | Phase 4 | 人工 `blast bb add` 与 `--items` 低层接口继续可用 |
 
 ### 测试先行
 
