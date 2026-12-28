@@ -7,7 +7,7 @@
 | 文档 | 范围 | 整体状态 | 核心关联代码 |
 | --- | --- | --- | --- |
 | [Agent calls and flows](agent-calls-and-flows.md) | 异步调用的结果、准入与流程组合 | [PARTIAL] | [blast/harness/calls.py](../../blast/harness/calls.py) · [blast/flows/driver.py](../../blast/flows/driver.py) |
-| [Agent Runtime refactoring](agent-runtime.md) | Runner 与运行时解耦、原生采集（可选开启）、受限 Reviewer 与认证代理；当前范围仅 Claude 与 Codex（Copilot 验证与适配、Hook/MCP 扩展已移出；Claude 在 SRT 内只支持只读 Explorer）；SRT 运行没有记忆查询权限；SRT 可配置放宽（skill、额外只读路径、k8s 只读）见 [srt-grants-plan](srt-grants-plan.md)；原生与代理采集的真实会话差异、真实订阅端点、真实 SRT 并发尚未验证 | [PARTIAL] | [blast/agents/collect.py](../../blast/agents/collect.py) · [blast/agents/isolation.py](../../blast/agents/isolation.py) · [blast/agents/auth_gateway.py](../../blast/agents/auth_gateway.py) |
+| [Agent Runtime refactoring](agent-runtime.md) | Runner 与运行时解耦、原生采集（可选开启）、受限 Reviewer 与认证代理；上下文达 100k 时在续跑前自动压缩 Claude session（`/compact`），失败时照常续跑；当前范围仅 Claude 与 Codex（Copilot 验证与适配、Hook/MCP 扩展已移出；Claude 在 SRT 内只支持只读 Explorer）；SRT 运行没有记忆查询权限；SRT 可配置放宽（skill、额外只读路径、k8s 只读）见 [srt-grants-plan](srt-grants-plan.md)；原生与代理采集的真实会话差异、真实订阅端点、真实 SRT 并发尚未验证 | [PARTIAL] | [blast/agents/collect.py](../../blast/agents/collect.py) · [blast/agents/isolation.py](../../blast/agents/isolation.py) · [blast/agents/auth_gateway.py](../../blast/agents/auth_gateway.py) · [blast/agents/compaction.py](../../blast/agents/compaction.py) |
 | [Blocked item report, blocked task state, and the UI (t59)](blocked-item-report.md) | 重试耗尽后的错误摘要、人工恢复与 API 投影 | [DONE] | [blast/harness/admit.py](../../blast/harness/admit.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) · [blast/dashboard.py](../../blast/dashboard.py) |
 | [Board: messages and events in one log](board-messages-events.md) | 看板消息、事件、编号与任务设置的持久化边界 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/settings.py](../../blast/core/settings.py) |
 | [Single-Axis `run` Lifecycle & Unified Subthread Routing — Plan](branch-routing-and-waterfall-plan.md) | 分支生命周期、唤醒与线程展示的实施记录 | [DONE] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/handlers.py](../../blast/harness/handlers.py) |
@@ -51,7 +51,7 @@
 | [Turn Continuations & Multi-Turn Item Outputs](turn-continuations.md) | 挂起、恢复、回复及多回合输入的组合 | [DONE] | [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/agents/runner.py](../../blast/agents/runner.py) |
 | [Blast 工作项表单与 harness 驱动：实施计划](work-item-forms-plan.md) | 工作项表单、控制流和记录字段拆分的实施记录 | [DONE] | [blast/core/forms.py](../../blast/core/forms.py) · [blast/core/blackboard.py](../../blast/core/blackboard.py) |
 | [Blast 行为模型：工作项表单与 harness 驱动](work-item-forms.md) | 表单、记录与工作项流转的基础契约 | [PARTIAL] | [blast/core/forms.py](../../blast/core/forms.py) · [blast/core/items.py](../../blast/core/items.py) |
-| [把工作交出去：yield、ask 与 role 字段委派](work-item-handoff.md) | 选择 yield、ask、role 字段与 planner 指导 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/delegation.py](../../blast/core/delegation.py) |
+| [把工作交出去：yield、ask 与 role 字段委派](work-item-handoff.md) | 选择 yield、ask、role 字段与 planner 指导；YIELD/REPORT/BLOCKED 时自动生成 handoff note（带优先级的 ref 索引），fresh worker 在 prompt 顶部读到 | [DONE] | [blast/core/blackboard.py](../../blast/core/blackboard.py) · [blast/core/delegation.py](../../blast/core/delegation.py) · [blast/core/handoff_note.py](../../blast/core/handoff_note.py) |
 | [Dashboard UI 统一规范：工作项卡片、互动问题卡与 Thread View](work-item-ui-unification.md) | 主时间线、问题卡、子线程与检查器的展示规则 | [DONE] | [static/app/item-view.js](../../static/app/item-view.js) · [static/app/lib/thread.js](../../static/app/lib/thread.js) |
 | [Work items](work-items.md) | 工作项调度模型及 swarm 扩展边界 | [PARTIAL] | [blast/core/items.py](../../blast/core/items.py) · [blast/harness/scheduler.py](../../blast/harness/scheduler.py) |
 
@@ -77,6 +77,8 @@
 | 记忆来源、过期判断与修订 | [Freshness mechanics](ltm-freshness.md#mechanics) |
 | Buddy 三阶段后台巡检、文档写边界与原子化行动提案 | [Buddy Pipeline](buddy-pipeline.md#3-mechanics) · [Buddy UI](buddy-ui.md#3-mechanics) |
 | 大脑、小脑与梦境三元分工、双驾驶舱看板交接、巡检克制与纯只读边界（Phase A/B0 [DONE]，Phase B1/B2 [TODO]） | [Brain, Cerebellum & Dream](brain-and-cerebellum.md#2-core-model) |
+| handoff note 的生成时机、内容格式与接收方注入规则 | [§7 handoff note](work-item-handoff.md#7-handoff-note) |
+| Claude session 自动压缩的触发条件、配置与失败回退 | [Session compaction](agent-runtime.md#session-compaction-before-resume) |
 
 ## 待办与未决事项
 
