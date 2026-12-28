@@ -191,7 +191,8 @@ class Ledger:
                 self._streak.setdefault(engine, []).append((uid, rec["ts"], self._n))
             elif kind == "output":
                 u.attempts += 1
-                self._streak.pop(engine, None)  # it answered
+                if rec.get("answered", True):
+                    self._streak.pop(engine, None)  # it answered
         elif op == "STATE":
             u.state, u.reason = rec["state"], rec.get("reason")
             u.memory_ids = list(rec.get("memory_ids") or [])

@@ -40,12 +40,14 @@ _STOPPED = ("skipped", "dropped")
 
 
 class StageError(Exception):
-    """A stage of a unit failed. ``kind``: "engine" (no answer), "output" (a bad one) or "sink"."""
+    """A stage of a unit failed. ``kind``: "engine" (no answer), "output" (counted) or "sink".
+    ``answered`` False: an "output" failure that says nothing about the engine, which gave no answer."""
 
     def __init__(self, stage: str, engine: Optional[str], kind: str, error: BaseException,
-                 cost: Optional[float] = None):
+                 cost: Optional[float] = None, *, answered: bool = True):
         super().__init__(str(error))
         self.stage, self.engine, self.kind, self.error, self.cost = stage, engine, kind, error, cost
+        self.answered = answered
 
 
 class _Blocked(Exception):
@@ -170,7 +172,7 @@ class Executor:
         try:
             return parse_condition(text, names).evaluate(values, strict=True)
         except Exception as e:  # noqa: BLE001 - values the condition cannot compare: a bad answer
-            raise StageError(stage.name, self._engine_name(stage.name), "output", e) from e
+            raise StageError(stage.name, self._engine_name(stage.name), "output", e, answered=False) from e
 
     def _walk(self, stages: Sequence[Stage], attempt: Attempt,
               source: Any = None) -> Tuple[Optional[Stage], Dict[str, Any]]:
@@ -222,10 +224,11 @@ class Executor:
         if priced:
             engine.last_cost = None  # not the previous call's
         error: Optional[Tuple[str, Exception]] = None
+        answered = True
         try:
             out = call()
         except LimitError as e:
-            error = ("output", e)  # counted
+            error, answered = ("output", e), e.answered  # counted
         except EngineError as e:
             error = ("engine", e)
         except Exception as e:  # noqa: BLE001 - an unreadable answer, or anything unexpected
@@ -235,7 +238,7 @@ class Executor:
             attempt.result.setdefault("costs", []).append({"stage": stage, "engine": engine.name, "cost_usd": cost})
             attempt.save()
         if error:
-            raise StageError(stage, engine.name, error[0], error[1], cost) from error[1]
+            raise StageError(stage, engine.name, error[0], error[1], cost, answered=answered) from error[1]
         return out
 
     # -- scheduling ----------------------------------------------------------------------------
@@ -321,7 +324,8 @@ class Executor:
     def _retry_later(self, unit: Unit, base: Dict[str, Any], err: StageError) -> None:
         self._failed(base, err.stage, err.error, err.cost)
         self.ledger.append("FAIL", unit=unit.id, ref=unit.ref, stage=err.stage, engine=err.engine, kind=err.kind,
-                           error=str(err)[:1000], next_at=self.clock() + self.ledger.delay(unit.fails + 1))
+                           error=str(err)[:1000], next_at=self.clock() + self.ledger.delay(unit.fails + 1),
+                           **({} if err.answered else {"answered": False}))
         if unit.attempts >= self.max_attempts:
             self._finish(unit, "dead", "attempts")
 
@@ -427,7 +431,7 @@ class StagedPipeline(Executor):
                 raise ValueError(f"an agent stage needs source.{', source.'.join(bad)}")
             checkout = self._checkout(stage.cwd, context["project"], values)
         except (ValueError, OSError, RuntimeError) as e:  # RuntimeError: a loop of links
-            raise StageError(stage.name, stage.engine, "output", e) from e
+            raise StageError(stage.name, stage.engine, "output", e, answered=False) from e
         return ReadOnlyAgentEngine(stage.engine.partition(":")[2], home=str(self.home), popen=self.popen,
                                    checkout=checkout, max_turns=stage.max_turns, timeout=stage.timeout, **context)
 
@@ -546,7 +550,8 @@ class StagedPipeline(Executor):
             value = _lookup(f.source or "source", self._source, values)
             if value is None:
                 if f.required:
-                    raise StageError(stage.name, engine.name, "output", ValueError(f"input {f.name!r} is missing"))
+                    raise StageError(stage.name, engine.name, "output", ValueError(f"input {f.name!r} is missing"),
+                                     answered=False)
                 continue
             inputs[f.name] = value
             sections.append(_section(f.name, value))
@@ -572,7 +577,8 @@ class StagedPipeline(Executor):
         """An error may quote a model or a script: redacted before it is saved or logged."""
         with env_secrets(self.home):
             clean = RuntimeError(_redact(str(err.error)))
-        super()._retry_later(unit, base, StageError(err.stage, err.engine, err.kind, clean, err.cost))
+        super()._retry_later(unit, base, StageError(err.stage, err.engine, err.kind, clean, err.cost,
+                                                    answered=err.answered))
 
     def _hook(self, stage: Stage, values: Mapping[str, Any]) -> Dict[str, Any]:
         args = dict(stage.args or {})

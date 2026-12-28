@@ -38,7 +38,11 @@ class EngineError(RuntimeError):
 
 class LimitError(EngineError):
     """A run used up its turns or its time. Unlike an outage it counts against the unit: the same
-    input would be paid for again and again."""
+    input would be paid for again and again. ``answered``: the model was heard from."""
+
+    def __init__(self, message: str, *, answered: bool):
+        super().__init__(message)
+        self.answered = answered
 
 
 class LLMEngine(Protocol):
@@ -156,11 +160,11 @@ class ReadOnlyAgentEngine(ClaudeCLIEngine):
             self.last_cost = float(json.loads(out)["total_cost_usd"])
         except (ValueError, KeyError, TypeError):
             self.last_cost = None
-        raise LimitError(f"{self.name}: no answer within {self.timeout:.0f}s (timeout)")
+        raise LimitError(f"{self.name}: no answer within {self.timeout:.0f}s (timeout)", answered=False)
 
     def _check_result(self, res: Dict[str, Any]) -> None:
         if res.get("subtype") == "error_max_turns":
-            raise LimitError(f"{self.name}: no answer within {self.max_turns} turns (max_turns)")
+            raise LimitError(f"{self.name}: no answer within {self.max_turns} turns (max_turns)", answered=True)
 
     def _tool_args(self) -> List[str]:
         from ..agents.readonly import ALLOWED, TOOLS, guard_settings

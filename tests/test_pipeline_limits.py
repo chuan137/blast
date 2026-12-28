@@ -285,3 +285,42 @@ def test_the_ltm_pipeline_writes_to_staging_though_its_yaml_says_memory(tmp_path
     engine = FunctionEngine(lambda s, p: "", name="m")
 
     assert build_pipeline(tmp_path, gate=engine, writer=engine).sink.name == "staging"
+
+
+# -- the circuit ---------------------------------------------------------------------------------
+
+def outage(tmp_path, repo):
+    """A pipeline whose circuit three units have opened, its popen and its clock."""
+    write(tmp_path, {**AGENT, "cwd": "source.cwd"})
+    popen, clock = Popen({"is_error": True, "subtype": "error", "result": "down"}), [1000.0]
+    pipe = StagedPipeline("demo", home=tmp_path, popen=popen, clock=lambda: clock[0])
+    for n in range(3):
+        pipe.submit(f"s{n}", {"cwd": str(repo), "project": "p1", "task": "t7"}, window=(1, 1))
+    pipe.run()
+    assert pipe.ledger.open_engines() == ["claude:sonnet"]
+    return pipe, popen, clock
+
+
+def test_a_refused_cwd_does_not_close_the_circuit(tmp_path, repo):
+    pipe, _, clock = outage(tmp_path, repo)
+    uid = pipe.submit("bad", {"cwd": str(tmp_path), "project": "p1", "task": "t7"}, window=(1, 1))
+    for _ in range(10):
+        if pipe.ledger.units[uid].fails:
+            break
+        clock[0] += 5000
+        pipe.run(limit=1)
+
+    assert pipe.ledger.units[uid].fails == 1 and pipe.ledger.units[uid].attempts <= 1
+    assert pipe.ledger.open_engines() == ["claude:sonnet"]
+
+
+def test_a_timeout_does_not_close_the_circuit(tmp_path, repo, monkeypatch):
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: None)
+    pipe, popen, clock = outage(tmp_path, repo)
+    popen.hang, before = True, len(popen.calls)
+    clock[0] += 5000
+    pipe.run(limit=1)
+
+    assert len(popen.calls) == before + 1 and "timeout" in max(pipe.ledger.units.values(),
+                                                              key=lambda u: u.last_try).error
+    assert pipe.ledger.open_engines() == ["claude:sonnet"]
