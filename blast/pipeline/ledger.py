@@ -52,6 +52,7 @@ class Unit:
     error: Optional[str] = None          # of the last failure since the last reset
     unjudged: Optional[Tuple[str, int]] = None  # (engine, record number) of an engine error not yet counted
     last_try: int = 0                    # record number of the latest attempt; 0: never tried
+    unheard: bool = False                # the last failure got no answer and was counted
     digest: Optional[str] = None
     stages: Set[str] = field(default_factory=set)
     keep: bool = True                    # False: a stage ended the unit, no later one runs
@@ -64,7 +65,7 @@ class Unit:
     def reset(self) -> None:
         self.state, self.reason, self.memory_ids = None, None, []
         self.attempts, self.fails, self.next_at, self.unjudged = 0, 0, 0.0, None
-        self.error = None
+        self.error, self.unheard = None, False
         self.stages, self.keep = set(), True
 
 
@@ -87,6 +88,7 @@ class Ledger:
         # (input, project) -> (when it opened, where the source channel ended then); only the open ones
         self.opened: Dict[Tuple[str, str], Tuple[float, int]] = {}
         self._streak: Dict[str, List[Tuple[str, float, int]]] = {}  # engine -> (unit, ts, record) errors since it answered
+        self._timed_out: Dict[str, float] = {}                 # engine -> time of its latest unanswered timeout
         self._answered: Dict[str, Dict[str, int]] = {}         # engine -> unit -> record number of a success
         self._n = 0
         self._pos = 0
@@ -183,6 +185,9 @@ class Ledger:
                 self._streak.pop(engine, None)
         elif op == "FAIL":
             u.fails += 1
+            u.unheard = not rec.get("answered", True)
+            if rec.get("timed_out"):
+                self._timed_out[engine] = rec["ts"]
             u.next_at = rec.get("next_at", 0.0)
             u.error = rec.get("error")
             kind = rec.get("kind")
@@ -234,7 +239,8 @@ class Ledger:
         streak = self._streak.get(engine or "")
         if not streak or len({u for u, _, _ in streak}) < CIRCUIT_UNITS:
             return None
-        return streak[-1][1] + self.delay(len(streak) - CIRCUIT_UNITS + 1)
+        last = max(streak[-1][1], self._timed_out.get(engine, 0.0))  # a probe that hung spaces the next too
+        return last + self.delay(len(streak) - CIRCUIT_UNITS + 1)
 
     def opened_at(self, engine: str) -> Optional[int]:
         """The number of the record that opened the engine's circuit; None while it is closed."""

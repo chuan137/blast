@@ -324,3 +324,32 @@ def test_a_timeout_does_not_close_the_circuit(tmp_path, repo, monkeypatch):
     assert len(popen.calls) == before + 1 and "timeout" in max(pipe.ledger.units.values(),
                                                               key=lambda u: u.last_try).error
     assert pipe.ledger.open_engines() == ["claude:sonnet"]
+
+
+def test_a_timed_out_probe_spaces_the_next_one(tmp_path, repo, monkeypatch):
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: None)
+    pipe, popen, clock = outage(tmp_path, repo)
+    new = pipe.submit("new", {"cwd": str(repo), "project": "p1", "task": "t7"}, window=(1, 1))
+    popen.hang, before = True, len(popen.calls)
+    clock[0] += 5000
+    pipe.run()
+
+    assert len(popen.calls) == before + 1
+    assert not pipe.ledger.units[new].last_try and all(u.state is None for u in pipe.ledger.units.values())
+    assert pipe.ledger.probe_at("claude:sonnet") > clock[0]
+    clock[0] += 5000
+    pipe.run()
+    assert len(popen.calls) == before + 2
+
+
+def test_a_unit_refused_before_the_call_waits_out_its_backoff(tmp_path, repo):
+    tree = repo / ".worktrees" / "t7"
+    tree.mkdir(parents=True)
+    pipe, popen, clock = outage(tmp_path, tree)
+    tree.rmdir()
+    before = len(popen.calls)
+    clock[0] += 5000
+    pipe.run()
+
+    assert len(popen.calls) == before
+    assert [(u.fails, u.state) for u in pipe.ledger.units.values()] == [(2, None)] * 3

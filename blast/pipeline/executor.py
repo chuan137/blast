@@ -41,13 +41,14 @@ _STOPPED = ("skipped", "dropped")
 
 class StageError(Exception):
     """A stage of a unit failed. ``kind``: "engine" (no answer), "output" (counted) or "sink".
-    ``answered`` False: an "output" failure that says nothing about the engine, which gave no answer."""
+    ``answered`` False: an "output" failure that says nothing about the engine, which gave no answer.
+    ``timed_out``: it was called and did not answer in time, so its next probe waits."""
 
     def __init__(self, stage: str, engine: Optional[str], kind: str, error: BaseException,
-                 cost: Optional[float] = None, *, answered: bool = True):
+                 cost: Optional[float] = None, *, answered: bool = True, timed_out: bool = False):
         super().__init__(str(error))
         self.stage, self.engine, self.kind, self.error, self.cost = stage, engine, kind, error, cost
-        self.answered = answered
+        self.answered, self.timed_out = answered, timed_out
 
 
 class _Blocked(Exception):
@@ -238,7 +239,8 @@ class Executor:
             attempt.result.setdefault("costs", []).append({"stage": stage, "engine": engine.name, "cost_usd": cost})
             attempt.save()
         if error:
-            raise StageError(stage, engine.name, error[0], error[1], cost, answered=answered) from error[1]
+            raise StageError(stage, engine.name, error[0], error[1], cost, answered=answered,
+                             timed_out=not answered) from error[1]
         return out
 
     # -- scheduling ----------------------------------------------------------------------------
@@ -272,7 +274,9 @@ class Executor:
         for engine in sorted(broken):
             if now < self.ledger.probe_at(engine):
                 continue
-            waiting = [u for u in open_units if self._engine_of(u) == engine]
+            # a unit that failed without an answer also waits out its own backoff: no engine delay covers it
+            waiting = [u for u in open_units if self._engine_of(u) == engine
+                       and not (u.unheard and u.next_at > now)]
             new = next((u for u in open_units if not u.last_try and u.next_at <= now
                         and self._engine_of(u) not in broken - {engine}), None)
             # Once every tried unit has probed and the circuit is still open, the fault may be theirs:
@@ -325,7 +329,8 @@ class Executor:
         self._failed(base, err.stage, err.error, err.cost)
         self.ledger.append("FAIL", unit=unit.id, ref=unit.ref, stage=err.stage, engine=err.engine, kind=err.kind,
                            error=str(err)[:1000], next_at=self.clock() + self.ledger.delay(unit.fails + 1),
-                           **({} if err.answered else {"answered": False}))
+                           **({} if err.answered else {"answered": False}),
+                           **({"timed_out": True} if err.timed_out else {}))
         if unit.attempts >= self.max_attempts:
             self._finish(unit, "dead", "attempts")
 
@@ -578,7 +583,7 @@ class StagedPipeline(Executor):
         with env_secrets(self.home):
             clean = RuntimeError(_redact(str(err.error)))
         super()._retry_later(unit, base, StageError(err.stage, err.engine, err.kind, clean, err.cost,
-                                                    answered=err.answered))
+                                                    answered=err.answered, timed_out=err.timed_out))
 
     def _hook(self, stage: Stage, values: Mapping[str, Any]) -> Dict[str, Any]:
         args = dict(stage.args or {})
