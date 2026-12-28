@@ -24,6 +24,7 @@ from .ledger import Ledger
 from .runner import DEFAULT_EXTRACTORS, OUT_CHANNEL, SOURCE_CHANNEL, TURN_TYPE, Pipeline, PipelineThread
 from .sinks import build_sink
 from .skill import Skill, SkillError, load_skill
+from .sources import BusSource, build_source, register_source
 from .stages import Gate, JsonlSink, Memory, MemorySink, StagingSink, Verdict, Writer, parse_memories, parse_verdict
 
 
@@ -53,4 +54,4 @@ def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Un
 __all__ = ["AnthropicEngine", "ClaudeCLIEngine", "DEFAULT_EXTRACTORS", "EngineError",
            "FormError", "FunctionEngine", "Gate", "JsonlSink", "LLMEngine", "Ledger", "Memory", "MemorySink", "OUT_CHANNEL",
            "OpenAIEngine", "Pipeline", "PipelineForm", "PipelineThread", "SOURCE_CHANNEL", "Skill", "SkillError", "StagedPipeline", "StagingSink", "TURN_TYPE", "Verdict", "Writer",
-           "build_pipeline", "engine_from_spec", "load_skill", "parse_json", "parse_memories", "parse_verdict"]
+           "BusSource", "build_pipeline", "build_source", "register_source", "engine_from_spec", "load_skill", "parse_json", "parse_memories", "parse_verdict"]

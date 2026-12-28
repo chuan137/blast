@@ -10,7 +10,8 @@
 A unit belongs to one stream and covers either a window ``[from, to]`` of it or a ``trigger_key``. A
 trigger_key unit never moves the stream's watermark. An ltm unit is one ``turn.extracted`` event
 (``ev<event id>``) of its single stream, "": its records name no stream. Records: INIT, SEAL, TRY, OK, FAIL, RESET,
-STATE, and INPUT (an input opened or closed for a project; ``ref`` is where the channel ended then). A state other than None is terminal: ``done``, ``dropped``, ``skipped``, ``dead``.
+STATE, INPUT (an input opened or closed for a project; ``ref`` is where the channel ended then) and START
+(when a pipeline over boards first started). A state other than None is terminal: ``done``, ``dropped``, ``skipped``, ``dead``.
 With no directory the ledger lives in memory (a pipeline without a home).
 """
 from __future__ import annotations
@@ -61,11 +62,12 @@ class Unit:
     trigger_key: Optional[str] = None
     number: int = 0                      # record number of the unit's first record
     project: Optional[str] = None        # "": the turn names none; None: registered before it was recorded
+    ended_at: Optional[float] = None     # when it reached its terminal state
 
     def reset(self) -> None:
         self.state, self.reason, self.memory_ids = None, None, []
         self.attempts, self.fails, self.next_at, self.unjudged = 0, 0, 0.0, None
-        self.error, self.unheard = None, False
+        self.error, self.unheard, self.ended_at = None, False, None
         self.stages, self.keep = set(), True
 
 
@@ -84,6 +86,7 @@ class Ledger:
         self.units: Dict[str, Unit] = {}
         self.base: Optional[int] = None
         self.last_ref = 0
+        self.started: Optional[float] = None  # the first START record
         self.stage_engine: Dict[str, str] = {}
         # (input, project) -> (when it opened, where the source channel ended then); only the open ones
         self.opened: Dict[Tuple[str, str], Tuple[float, int]] = {}
@@ -141,6 +144,9 @@ class Ledger:
         self._n += 1
         if op == "INIT":
             self.base = rec["base"]
+            return
+        if op == "START":
+            self.started = rec["ts"] if self.started is None else self.started
             return
         if op == "INPUT":
             key = (rec["input"], rec["project"])
@@ -200,6 +206,7 @@ class Ledger:
                     self._streak.pop(engine, None)  # it answered
         elif op == "STATE":
             u.state, u.reason = rec["state"], rec.get("reason")
+            u.ended_at = rec["ts"]
             u.memory_ids = list(rec.get("memory_ids") or [])
 
     def delay(self, n: int) -> float:

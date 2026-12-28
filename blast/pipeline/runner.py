@@ -52,6 +52,7 @@ from .executor import Attempt, Executor, Prepared, Ran, StageError, Tracked
 from .form import PipelineForm
 from .ledger import Ledger, Unit
 from .skill import INPUTS, Skill, SkillError, Stage, load_skill
+from .sources import build_source
 from .stages import Gate, Verdict, Writer, redact_memory
 
 log = logging.getLogger("blast.pipeline")
@@ -185,6 +186,7 @@ class Pipeline(Executor):
         self.writer = writer
         self.sink = sink
         self.source = source
+        self.input = build_source("bus", bus=bus, channel=source)
         self.out = out
         self.related_k = related_k
         # Which extractor's turn.extracted events are gated; the others are published for offline scoring only.
@@ -578,15 +580,14 @@ class Pipeline(Executor):
             self.cursor.save(mark)
 
     def _head(self) -> int:
-        head = getattr(self.bus, "head", None)
-        return head(self.source) if head is not None else self.bus.read(self.source, 0)[1]
+        return self.input.head()
 
     def _open(self, since: Optional[int]) -> int:
         """Where to read the source from (the caller holds the lock). The first time, a consumer
         with no cursor starts at ``since``, else at the current end, which it saves at once."""
         cursor = self.cursor.load() if self.cursor else None
         if since is not None:
-            self.bus.read(self.source, since, limit=1)  # a bad id raises before it reaches the ledger
+            self.input.read(since, limit=1)  # a bad id raises before it reaches the ledger
         if self.ledger.base is None:
             base = cursor
             if base is None and self._start_cursor is not None:
@@ -635,7 +636,7 @@ class Pipeline(Executor):
                 self._refresh_inputs(stop)  # before reading: a bounded run takes in what its own scan published
             if not closed:
                 try:
-                    events, nxt = self.bus.read(self.source, pos, [TURN_TYPE])
+                    events, nxt = self.input.read(pos, [TURN_TYPE])
                 except OSError as e:  # a blast-server that is away for a while
                     log.warning("pipeline: cannot read %s: %s", self.source, e)
                     events, nxt = [], pos
@@ -713,7 +714,7 @@ class Pipeline(Executor):
     def backlog(self) -> Dict[str, Any]:
         """Where the cursor stands on the source channel: gated turns done and still pending."""
         cur = self.cursor.load() if self.cursor else None
-        events, head = self.bus.read(self.source, 0, [TURN_TYPE])
+        events, head = self.input.read(0, [TURN_TYPE])
         wanted = [ev for ev in events if self._reads(ev.data or {})]
         done = sum(1 for ev in wanted if cur is not None and ev.id <= cur)
         pending = [ev for ev in wanted if cur is None or ev.id > cur]

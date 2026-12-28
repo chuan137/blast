@@ -159,6 +159,16 @@ gate 的输出也是 form：`verdict` 选 `keep` 或 `drop`，另附 `reason`。
 
 `sweep` 定时检查所有流，产生巡检单元。
 
+**board 来源（已实现，[blast/pipeline/board_source.py](../../blast/pipeline/board_source.py)；来源按 kind 登记在 [sources.py](../../blast/pipeline/sources.py)；尚未接 CLI 或 server）**
+
+- 流名 `<project>/<task>`，位置是 board 的记录序号。只读 board，不写 board、`buddy.jsonl`、`buddy_state.json`。
+- `due = min(最后一条新记录 + debounce, 第一条未读记录 + cooldown)`，且不早于该流上一个单元结束 + `cooldown`。上一个单元未结束时不封新窗，记录继续累积；紧急记录不受这两条限制。
+- 默认值：`debounce` 5s，`cooldown` 3m，`sweep` 10m。紧急判定是 `builtin:board_urgent`：新记录里有 `BLOCKED`，或新出现等人处理的 item；不声明 `trigger.urgent` 就没有紧急。
+- 停滞：运行中的 task 超过 1800 秒没有记录，且不在等人、未 drained。停滞单元带最后 20 条记录。
+- 起点：账本的 `START` 记录保存首次启动时间；没有单元的流从第一条晚于它的记录读起。`from_start` 从头读没有单元的流，已封过窗的流不重跑。
+- 输入字段：`project`、`task`、`title`、`goal`、`constraints`、`records`、`cut`（裁掉了什么）、`trigger`（`records`、`urgent`、`stalled`）、`cwd`。agent stage 读 board 来源时要写 `cwd: source.cwd`。
+- 大小上限：单个字符串 4000 字符，单条记录 8000，全部记录 60000（保留最新的）。先打码再裁剪。
+
 ### 4.3 一次执行
 
 **[TODO]**

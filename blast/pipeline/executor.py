@@ -462,16 +462,17 @@ class StagedPipeline(Executor):
     # -- units ---------------------------------------------------------------------------------
 
     def submit(self, stream: str, source: Mapping[str, Any], *, window: Optional[Tuple[int, int]] = None,
-               trigger_key: Optional[str] = None) -> Optional[str]:
+               trigger_key: Optional[str] = None, disjoint: bool = False) -> Optional[str]:
         """Seal a unit of ``stream``: the window ``[from, to]``, or a ``trigger_key``. Its id; None if
-        the stream already has that window or key."""
+        the stream already has that window or key, or, ``disjoint``, a window reaching ``from``."""
         if (window is None) == (trigger_key is None):
             raise ValueError("a unit has a window or a trigger_key")
         what = trigger_key if window is None else f"{window[0]}-{window[1]}"
         kind = "k" if window is None else "w"
         uid = kind + hashlib.sha256(json.dumps([stream, what]).encode()).hexdigest()[:20]
         with self.ledger.lock():
-            if uid in self.ledger.units:
+            if uid in self.ledger.units or (disjoint and window is not None and any(
+                    u.window is not None and u.window[1] >= window[0] for u in self.ledger.stream_units(stream))):
                 return None
             if window is None:  # ordered after the windows sealed so far
                 ref = max((u.ref for u in self.ledger.stream_units(stream)), default=0)

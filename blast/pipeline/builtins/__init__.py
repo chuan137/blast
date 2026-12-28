@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Tuple
 
-_MODULES: Tuple[str, ...] = ()  # modules of this package that register builtins
+_MODULES: Tuple[str, ...] = ("board",)  # modules of this package that register builtins
 
 _TYPES = {"str": (str,), "int": (int,), "float": (int, float), "bool": (bool,), "list": (list,)}
 
