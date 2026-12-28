@@ -16,7 +16,7 @@
 ### How to drive it
 ```bash
 # 1. Declare a worktree-backed task
-blast/skills/verify-blast/bin/run-cli bb declare "Add subtract helper" \
+data/skills/verify-blast/bin/run-cli bb declare "Add subtract helper" \
   --target "Add sub(a, b) to calc.py with test" --worktree
 
 # 2. Construct the task's git worktree & commit directly (fast lane, no LLM agent needed)
@@ -33,13 +33,13 @@ git -C "$REPO/.worktrees/t1" -c user.name=verify -c user.email=verify@example.co
   commit -q -m "Add sub() helper"
 
 # 3. Inspect task changes via CLI
-blast/skills/verify-blast/bin/run-cli bb show t1
+data/skills/verify-blast/bin/run-cli bb show t1
 
 # 4. Merge branch into main, remove worktree, and record merge commit
 git -C "$REPO" merge -q --no-ff blast/t1 -m "Merge blast/t1"
 git -C "$REPO" worktree remove .worktrees/t1
-blast/skills/verify-blast/bin/run-cli bb merged t1 --json
-blast/skills/verify-blast/bin/run-cli bb show t1
+data/skills/verify-blast/bin/run-cli bb merged t1 --json
+data/skills/verify-blast/bin/run-cli bb show t1
 ```
 
 ### Observable Verification (CLI)

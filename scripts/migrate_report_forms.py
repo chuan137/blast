@@ -34,7 +34,7 @@ from blast.setup.settings import RUN_CLOSED  # noqa: E402
 
 ROLES = ("explorer", "implementer", "reviewer", "planner")
 
-# SHA-256 of the role prompts shipped before this change (``git log`` of blast/fleets/coding/roles/).
+# SHA-256 of the role prompts shipped before this change (``git log`` of data/fleets/coding/roles/).
 # SAME_GENERATION: the version at 11659a6, which differs from the current one only in how to submit.
 SAME_GENERATION = {
     "explorer": "504a2a8d32849eb403b932e6db82f388b4c12a4f16655a0adeef310a0c631805",

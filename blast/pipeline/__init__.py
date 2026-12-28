@@ -5,7 +5,7 @@
 
 It reads ``turn.extracted`` from the bus (published by blast.extract) and reports on the
 ``pipeline`` channel. Engines are pluggable (``claude:``, ``anthropic:``, ``openai:``);
-see engines.py. Prompts (one pair per input, plus the root pair), output form and defaults are the ltm skill (blast/pipelines/ltm/, or
+see engines.py. Prompts (one pair per input, plus the root pair), output form and defaults are the ltm skill (data/pipelines/ltm/, or
 $BLAST_HOME/pipelines/ltm/; skill.py). Design: docs/design/extract-pipeline.md.
 
     from blast.pipeline import build_pipeline

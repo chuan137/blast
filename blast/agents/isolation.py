@@ -19,6 +19,7 @@ import tempfile
 import time
 from fnmatch import fnmatchcase
 from dataclasses import dataclass, field
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -582,12 +583,14 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="blast-review-", dir="/tmp"))).resolve()
     scratch = root / "scratch"
     package = Path(__file__).resolve().parents[1]
+    data = Path(str(files("blast_data"))).resolve()
     for directory in (scratch, scratch / "home", root / "pylib"):
         directory.mkdir(mode=0o700)
-    # Only the blast package is importable, not whatever else sits beside a source checkout.
+    # Only blast and its data are importable, not whatever else sits beside a source checkout.
     (root / "pylib" / "blast").symlink_to(package)
+    (root / "pylib" / "blast_data").symlink_to(data)
 
-    reads = [Path(p).resolve() for p in (sys.prefix, sys.base_prefix, package, *runtime.runtime_reads(binary))]
+    reads = [Path(p).resolve() for p in (sys.prefix, sys.base_prefix, package, data, *runtime.runtime_reads(binary))]
     reads += [Path(p).resolve() for p in sys.path if Path(p).name in ("site-packages", "dist-packages")]
     reads += [root / "pylib"]
     plugin = None

@@ -579,7 +579,7 @@ def merge_shared_fields(fields: Sequence[Field], shared: Sequence[Field]) -> Tup
     return flds + tuple(f for f in shared if f.name not in names)
 
 
-# ``BUILTIN_TEMPLATES`` and ``SHARED_FIELDS`` are the built-in ``coding`` fleet's (blast/fleets/coding/),
+# ``BUILTIN_TEMPLATES`` and ``SHARED_FIELDS`` are the built-in ``coding`` fleet's (data/fleets/coding/),
 # for use without a fleet. They are loaded on first access: ``fleet`` imports this module.
 BUILTIN_TEMPLATES: Dict[str, Template]
 SHARED_FIELDS: Tuple[Field, ...]

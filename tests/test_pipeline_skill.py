@@ -25,7 +25,7 @@ from fakes import FakeEmbedder, bound_engine
 PROJECT = "test"
 CATEGORIES = ["constraint", "decision", "postmortem", "observation"]
 
-# sha256 of the current prompt files (blast/pipelines/ltm/gate.md and SKILL.md).
+# sha256 of the current prompt files (data/pipelines/ltm/gate.md and SKILL.md).
 GATE_SHA = "726095d4662b60b04c53384eceeee59d56bf00654b992829190d2ef1baed0de7"
 WRITER_SHA = "324196432e7ee96ef50703c03aab72fcc2d55818c267045d92de3d724c86143c"
 

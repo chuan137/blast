@@ -5,7 +5,7 @@
 - ltm: no ``stages``; ``pipeline.yaml``, ``gate.md`` and ``SKILL.md``, and for each input
   ``inputs/<name>/gate.md`` and ``SKILL.md``. It loads as the stages gate, related, writer.
 
-Built in under ``blast/pipelines/<name>/``; ``$BLAST_HOME/pipelines/<name>/`` replaces the whole
+Built in under ``data/pipelines/<name>/``; ``$BLAST_HOME/pipelines/<name>/`` replaces the whole
 directory. Nothing is read from a repository or the current directory: their content is not trusted.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ import json
 import keyword
 import re
 from dataclasses import dataclass, replace
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Tuple, Union
 
@@ -26,7 +27,7 @@ from .builtins import get_builtin
 from .conditions import CONSTANTS, parse_condition
 from .form import PipelineForm
 
-BUILTIN_DIR = Path(__file__).resolve().parent.parent / "pipelines"
+BUILTIN_DIR = Path(str(files("blast_data"))) / "pipelines"
 FILES = ("pipeline.yaml", "gate.md", "SKILL.md")
 _KEYS = ("name", "source", "ordered", "engine", "retry", "hooks", "form", "sink", "inputs")
 INPUTS = ("lead", "explorer")

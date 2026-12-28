@@ -21,7 +21,7 @@ if it owes the board a write.
 
 An item run's first prompt is built from the item (``blast.agents.prompting``).
 All roles are built from their fleet ``RoleDef`` by ``spec_from_role``.
-Built-in role settings and instructions: blast/fleets/coding/roles/.
+Built-in role settings and instructions: data/fleets/coding/roles/.
 """
 from __future__ import annotations
 

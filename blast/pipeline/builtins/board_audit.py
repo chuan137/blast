@@ -1,4 +1,4 @@
-"""Builtins of the board audit pipeline (blast/pipelines/audit/)."""
+"""Builtins of the board audit pipeline (data/pipelines/audit/)."""
 from __future__ import annotations
 
 from typing import Any, Dict, Mapping

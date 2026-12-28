@@ -15,21 +15,21 @@
 ### How to drive it
 ```bash
 # 1. Verify project registration
-blast/skills/verify-blast/bin/run-cli project ls
+data/skills/verify-blast/bin/run-cli project ls
 
 # 2. Declare a task with target, constraint, tags, and cost cap
-blast/skills/verify-blast/bin/run-cli bb declare "Optimize calc.add" \
+data/skills/verify-blast/bin/run-cli bb declare "Optimize calc.add" \
   --target "Zero-overhead addition with unit tests" \
   --constraint "Pure Python only" \
   --tag perf,core \
   --max-cost 3 --json
 
 # 3. Inspect list and adjust task settings
-blast/skills/verify-blast/bin/run-cli bb ls --tag perf --json
-blast/skills/verify-blast/bin/run-cli set t1 --tag urgent --max-cost 5 --json
+data/skills/verify-blast/bin/run-cli bb ls --tag perf --json
+data/skills/verify-blast/bin/run-cli set t1 --tag urgent --max-cost 5 --json
 
 # 4. Close the task
-blast/skills/verify-blast/bin/run-cli bb resolve t1 \
+data/skills/verify-blast/bin/run-cli bb resolve t1 \
   --status RESOLVED \
   --summary "Verified calc.add performance and tests" --json
 ```

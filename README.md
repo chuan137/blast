@@ -228,7 +228,7 @@ project's staging store (`blast mem staging`). Candidates are not in LTM until t
 [audit](#audit-and-memory-index) promotes them.
 Design: `docs/design/extract-pipeline.md`.
 
-The two prompts, the output form, the default engines and the retry settings live in `blast/pipelines/ltm/`.
+The two prompts, the output form, the default engines and the retry settings live in `data/pipelines/ltm/`.
 To customise them, copy that whole directory to `$BLAST_HOME/pipelines/ltm/` (all of `pipeline.yaml`,
 `gate.md`, `SKILL.md`) and edit the copy. Restart to apply a change to engines or retries.
 

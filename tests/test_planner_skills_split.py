@@ -1,7 +1,7 @@
 """The planner prompt stays small; split-out sections live in on-demand skills the prompt points to."""
 from pathlib import Path
 
-ROLE = Path(__file__).resolve().parent.parent / "blast/fleets/coding/roles/planner"
+ROLE = Path(__file__).resolve().parent.parent / "data/fleets/coding/roles/planner"
 SPLIT = ["guide-answer", "plan-dag", "recovery"]
 
 

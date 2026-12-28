@@ -22,20 +22,20 @@ Never test against `~/.blast` or the production `:8765` launchd service. Always 
 
 ```bash
 # 1. Create a fresh sandbox home + git repo (with calc.py & test_calc.py) + project "demo"
-blast/skills/verify-blast/bin/sandbox reset
+data/skills/verify-blast/bin/sandbox reset
 
 # 2. Start isolated dashboard server (--no-embed --no-agents --no-next-guess: starts in <1s, $0 LLM cost)
-blast/skills/verify-blast/bin/sandbox start
+data/skills/verify-blast/bin/sandbox start
 
 # 3. Drive state via CLI fast lane
-blast/skills/verify-blast/bin/run-cli bb declare "Speed up calc" --target "Make add() fast"
-blast/skills/verify-blast/bin/run-cli bb ls --items
+data/skills/verify-blast/bin/run-cli bb declare "Speed up calc" --target "Make add() fast"
+data/skills/verify-blast/bin/run-cli bb ls --items
 
 # 4. Get the exact Web UI URL for browser inspection
-blast/skills/verify-blast/bin/sandbox url t1
+data/skills/verify-blast/bin/sandbox url t1
 
 # 5. Teardown when done
-blast/skills/verify-blast/bin/sandbox stop
+data/skills/verify-blast/bin/sandbox stop
 ```
 
 > Override defaults with `BLAST_VERIFY_DIR`, `BLAST_VERIFY_PORT`, or `BLAST_VERIFY_PROJECT` when running parallel sandboxes. Pass `--embed` to `bin/sandbox start` only when testing LTM semantic search (`features/settings-and-ltm.md`).

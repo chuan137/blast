@@ -15,6 +15,7 @@ import yaml
 import blast
 from blast.agents.skills import SkillError, role_plugin, role_skills
 from blast.setup.fleet import (
+    BUILTIN_FLEETS_DIR,
     FleetError,
     builtin_coding_fleet,
     clear_cache,
@@ -26,7 +27,7 @@ from blast.setup.fleet import (
 
 PKG = Path(blast.__file__).resolve().parent
 ROOT = PKG.parent
-CODING = PKG / "fleets" / "coding"
+CODING = BUILTIN_FLEETS_DIR / "coding"
 ROLES = ("planner", "explorer", "implementer", "tester", "reviewer")
 # Skills every coding role gets from roles/_shared/skills (on top of its own skills/).
 SHARED_SKILLS = ["bro", "unslop"]
@@ -112,7 +113,7 @@ def test_coding_roles_are_self_contained_directories():
         assert spec["name"] == role
         assert spec["prompt"] == {"path": "prompt.md"}
     assert not (CODING / "roles" / "prompts").exists(), "roles/prompts must be gone"
-    assert not (PKG / "skills" / "roles").exists(), "blast/skills/roles must be moved into the fleet"
+    assert not (BUILTIN_FLEETS_DIR.parent / "skills" / "roles").exists(), "data/skills/roles must be moved into the fleet"
 
 
 def test_coding_skills_live_under_their_role_directory():
@@ -400,7 +401,7 @@ def test_old_snapshot_without_skill_dirs_falls_back_to_the_loaded_role(tmp_path)
 
 def test_package_data_ships_role_directories():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    patterns = data["tool"]["setuptools"]["package-data"]["blast"]
+    patterns = data["tool"]["setuptools"]["package-data"]["blast_data"]
     for wanted in ("fleets/*/roles/*/role.yaml", "fleets/*/roles/*/prompt.md", "skills/*/SKILL.md",
                    "fleets/*/roles/*/skills/*/SKILL.md", "pipelines/*/*.yaml", "pipelines/*/*.md"):
         assert any(p == wanted for p in patterns), f"{wanted} missing from package-data"

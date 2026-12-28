@@ -18,24 +18,24 @@
 ### How to drive it
 ```bash
 # 1. Setup a task with a working item that asks a human question
-blast/skills/verify-blast/bin/run-cli bb declare "Choose cache eviction" --target "Pick policy"
-blast/skills/verify-blast/bin/run-cli bb add t1 "Design cache" --role explorer --key design
+data/skills/verify-blast/bin/run-cli bb declare "Choose cache eviction" --target "Pick policy"
+data/skills/verify-blast/bin/run-cli bb add t1 "Design cache" --role explorer --key design
 
 # Agent asks a question (creates a human question card waiting on the user)
-blast/skills/verify-blast/bin/run-cli bb ask --task t1 --item design \
+data/skills/verify-blast/bin/run-cli bb ask --task t1 --item design \
   "Should we use LRU or LFU for the bounded cache?" --json
 
 # 2. Discuss without closing (reply on waiting item stays open)
-blast/skills/verify-blast/bin/run-cli bb reply t1 --summary "What is the memory overhead of LFU?" --json
+data/skills/verify-blast/bin/run-cli bb reply t1 --summary "What is the memory overhead of LFU?" --json
 
 # 3. Settle the question with a final decision
-blast/skills/verify-blast/bin/run-cli bb settle t1 --note "Use LRU with maxsize=256" --json
+data/skills/verify-blast/bin/run-cli bb settle t1 --note "Use LRU with maxsize=256" --json
 
 # 4. Block, retry with guidance, then drop a separate item
-blast/skills/verify-blast/bin/run-cli bb add t1 "Extra benchmark" --role explorer --key bench
-blast/skills/verify-blast/bin/run-cli bb report t1 --item bench --blocked --reason "Missing dataset"
-blast/skills/verify-blast/bin/run-cli bb retry t1 bench --prompt "Use synthetic 10k keys" --json
-blast/skills/verify-blast/bin/run-cli bb drop t1 bench --reason "Out of scope" --json
+data/skills/verify-blast/bin/run-cli bb add t1 "Extra benchmark" --role explorer --key bench
+data/skills/verify-blast/bin/run-cli bb report t1 --item bench --blocked --reason "Missing dataset"
+data/skills/verify-blast/bin/run-cli bb retry t1 bench --prompt "Use synthetic 10k keys" --json
+data/skills/verify-blast/bin/run-cli bb drop t1 bench --reason "Out of scope" --json
 ```
 
 ### Observable Verification (CLI)

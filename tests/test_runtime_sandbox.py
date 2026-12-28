@@ -31,7 +31,7 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = ROOT / "blast" / "policy" / "runtimes.yaml"
-SCHEMA = ROOT / "blast" / "schemas" / "runtime-sandbox.blast-v1.schema.json"
+SCHEMA = ROOT / "data" / "schemas" / "runtime-sandbox.blast-v1.schema.json"
 RUNTIMES = ("claude", "codex", "copilot")
 ROLES = tuple(builtin_coding_fleet().roles)
 

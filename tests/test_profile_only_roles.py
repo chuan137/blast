@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,7 @@ from blast.policy.config import legacy_profile
 
 REPO = Path(__file__).resolve().parent.parent
 BASELINE = Path(__file__).resolve().parent / "fixtures" / "role_policy_baseline.json"
-SCHEMA = Path(blast.__file__).resolve().parent / "schemas" / "role.blast-v1.schema.json"
+SCHEMA = Path(str(files("blast_data"))) / "schemas" / "role.blast-v1.schema.json"
 
 
 def _reviewer_override(home: Path, body: str):

@@ -9,6 +9,7 @@ import json
 import os
 import textwrap
 import time
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -874,7 +875,7 @@ def test_an_unknown_profile_name_fails_the_load_and_names_it(tmp_path):
 
 # -- P2 red: profiles as YAML files (B1) and legacy capabilities/writes migration (B2) -----------
 
-PROFILE_DIR = Path(blast.__file__).resolve().parent / "profiles"
+PROFILE_DIR = Path(str(files("blast_data"))) / "profiles"
 PROFILE_FIELDS = {"workspace", "scratch", "shell", "network", "board_ops"}
 # Each built-in role's profile, as the YAML file names it, with the values the role has today.
 BUILTIN_PROFILE_VALUES = {
@@ -946,3 +947,27 @@ def test_a_profile_yaml_with_a_missing_or_unknown_field_is_refused_by_file_name(
         run_policy(_project_with_profile(tmp_path, "thin-reader", text))
 
 
+def test_snapshot_skill_dirs_of_the_old_builtin_location_are_mapped_to_the_current_one(tmp_path):
+    fleet = builtin_coding_fleet()
+    data = make_fleet_snapshot(fleet)["fleet"]
+    old_root = "/gone/lib/python3.12/site-packages/blast/fleets"
+    current = str(Path(fleet.roles["planner"].skill_dirs[-1]).parents[3])  # <fleets>/coding/roles/planner/skills
+    for role in data["roles"].values():
+        role["skill_dirs"] = [old_root + d[len(current):] for d in role["skill_dirs"]]
+    kept = tmp_path / "blast" / "fleets" / "coding" / "roles" / "planner" / "skills"
+    kept.mkdir(parents=True)
+    unknown = old_root + "/nope/roles/planner/skills"
+    data["roles"]["planner"]["skill_dirs"] += [str(kept), unknown]
+    digest = make_fleet_snapshot_data_digest(data)
+    snapshot = {**make_fleet_snapshot(fleet), "fleet": data, "digest": digest}
+    before = json.dumps(snapshot, sort_keys=True)
+
+    restored, got = fleet_from_snapshot(snapshot)
+
+    for name, role in restored.roles.items():
+        expected = fleet.roles[name].skill_dirs
+        if name == "planner":
+            expected = (*expected, str(kept), unknown)  # an existing or unmappable path is left alone
+        assert role.skill_dirs == expected, name
+    assert all(Path(d).is_dir() for d in restored.roles["implementer"].skill_dirs)
+    assert got == digest and json.dumps(snapshot, sort_keys=True) == before
