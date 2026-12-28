@@ -18,9 +18,11 @@ from typing import Any, Optional, Union
 
 from .engines import (AnthropicEngine, ClaudeCLIEngine, EngineError, FunctionEngine, LLMEngine, OpenAIEngine,
                       engine_from_spec, parse_json)
+from .executor import StagedPipeline
 from .form import FormError, PipelineForm
 from .ledger import Ledger
 from .runner import DEFAULT_EXTRACTORS, OUT_CHANNEL, SOURCE_CHANNEL, TURN_TYPE, Pipeline, PipelineThread
+from .sinks import build_sink
 from .skill import Skill, SkillError, load_skill
 from .stages import Gate, JsonlSink, Memory, MemorySink, Verdict, Writer, parse_memories, parse_verdict
 
@@ -42,7 +44,7 @@ def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Un
     writer = writer or skill.config["engine"]["main"]
     g = engine_from_spec(gate) if isinstance(gate, str) else gate
     w = engine_from_spec(writer) if isinstance(writer, str) else writer
-    sink = JsonlSink(dry_run, home=home, embedder=embedder) if dry_run else MemorySink(home, embedder=embedder)
+    sink = build_sink("jsonl" if dry_run else skill.config["sink"]["kind"], home=home, path=dry_run, embedder=embedder)
     return Pipeline(bus or LocalBus(home), Gate(g, on_error=gate_on_error), Writer(w), sink, home=home,
                     consumer=consumer, extractors=extractors, dry_run=bool(dry_run),
                     max_attempts=skill.max_attempts, backoff=skill.backoff, include=include)
@@ -50,5 +52,5 @@ def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Un
 
 __all__ = ["AnthropicEngine", "ClaudeCLIEngine", "DEFAULT_EXTRACTORS", "EngineError",
            "FormError", "FunctionEngine", "Gate", "JsonlSink", "LLMEngine", "Ledger", "Memory", "MemorySink", "OUT_CHANNEL",
-           "OpenAIEngine", "Pipeline", "PipelineForm", "PipelineThread", "SOURCE_CHANNEL", "Skill", "SkillError", "TURN_TYPE", "Verdict", "Writer",
+           "OpenAIEngine", "Pipeline", "PipelineForm", "PipelineThread", "SOURCE_CHANNEL", "Skill", "SkillError", "StagedPipeline", "TURN_TYPE", "Verdict", "Writer",
            "build_pipeline", "engine_from_spec", "load_skill", "parse_json", "parse_memories", "parse_verdict"]

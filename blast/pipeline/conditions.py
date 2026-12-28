@@ -7,7 +7,8 @@ is interpreted here and never compiled, ``eval``'d or ``exec``'d.
 
 A dotted name reads a stage's output; a skipped stage or a missing key reads as ``null``. Literals are
 strings, numbers, ``true``, ``false``, ``null`` and, after ``in``, a list of them. An ordering or
-``in`` test whose values cannot be compared is false.
+``in`` test whose values cannot be compared is false; evaluated with ``strict``, such a test between
+two values that are not null raises TypeError instead.
 """
 from __future__ import annotations
 
@@ -25,9 +26,9 @@ class Condition:
     text: str
     tree: ast.expr  # already checked against the grammar
 
-    def evaluate(self, values: Mapping[str, Any]) -> bool:
+    def evaluate(self, values: Mapping[str, Any], *, strict: bool = False) -> bool:
         """``values`` is {stage name: output}."""
-        return bool(_value(self.tree, values))
+        return bool(_value(self.tree, values, strict))
 
 
 def parse_condition(text: Any, names: Collection[str]) -> Condition:
@@ -86,23 +87,24 @@ def _check_path(node: ast.expr, names: Collection[str]) -> None:
         raise ValueError(f"{node.id!r} is not a stage this condition can read")
 
 
-def _value(node: ast.expr, values: Mapping[str, Any]) -> Any:
+def _value(node: ast.expr, values: Mapping[str, Any], strict: bool) -> Any:
     if isinstance(node, ast.BoolOp):
-        results = (bool(_value(v, values)) for v in node.values)
+        results = (bool(_value(v, values, strict)) for v in node.values)
         return all(results) if isinstance(node.op, ast.And) else any(results)
     if isinstance(node, ast.UnaryOp):
-        operand = _value(node.operand, values)
+        operand = _value(node.operand, values, strict)
         return not operand if isinstance(node.op, ast.Not) else -operand
     if isinstance(node, ast.Compare):
-        return _compare(node.ops[0], _value(node.left, values), _value(node.comparators[0], values))
+        return _compare(node.ops[0], _value(node.left, values, strict),
+                        _value(node.comparators[0], values, strict), strict)
     if isinstance(node, ast.Constant):
         return node.value
     if isinstance(node, ast.List):
-        return [_value(v, values) for v in node.elts]
+        return [_value(v, values, strict) for v in node.elts]
     if isinstance(node, ast.Name):
         return CONSTANTS[node.id] if node.id in CONSTANTS else values.get(node.id)
     if isinstance(node, ast.Attribute):
-        owner = _value(node.value, values)
+        owner = _value(node.value, values, strict)
         return owner.get(node.attr) if isinstance(owner, Mapping) else None
     raise ValueError(f"{type(node).__name__} is not supported")  # unreachable after _check
 
@@ -111,7 +113,7 @@ def _same(a: Any, b: Any) -> bool:
     return isinstance(a, bool) == isinstance(b, bool) and a == b  # true is not 1
 
 
-def _compare(op: ast.cmpop, left: Any, right: Any) -> bool:
+def _compare(op: ast.cmpop, left: Any, right: Any, strict: bool) -> bool:
     if isinstance(op, (ast.Eq, ast.NotEq)):
         return _same(left, right) is isinstance(op, ast.Eq)
     try:
@@ -121,6 +123,8 @@ def _compare(op: ast.cmpop, left: Any, right: Any) -> bool:
             return left not in right if isinstance(right, str) else not any(_same(left, r) for r in right)
         return bool(_ORDER[type(op)](left, right))
     except TypeError:  # null, or types that do not compare
+        if strict and left is not None and right is not None:
+            raise
         return False
 
 

@@ -1,12 +1,15 @@
 """The ledger of one pipeline consumer: which units exist, how far each got, and why.
 
-    $BLAST_HOME/pipelines-state/ltm/<consumer>/
+    $BLAST_HOME/pipelines-state/<pipeline>/<consumer>/
         units.jsonl               append-only, fsynced; the state is the fold of these records
         units/<unit>.input.json   {v, source}: the sealed input, never changed afterwards
-        units/<unit>.result.json  {v, skill_digest, gate, context, outputs, warnings}, filled step by step
+        units/<unit>.result.json  filled stage by stage: {v, skill_digest, stages: {<name>: output}, warnings},
+                                  for ltm {v, skill_digest, gate, context, outputs, warnings}
         lock                      flock held while one unit runs
 
-A unit is one ``turn.extracted`` event (``ev<event id>``). Records: INIT, SEAL, TRY, OK, FAIL, RESET,
+A unit belongs to one stream and covers either a window ``[from, to]`` of it or a ``trigger_key``. A
+trigger_key unit never moves the stream's watermark. An ltm unit is one ``turn.extracted`` event
+(``ev<event id>``) of its single stream, "": its records name no stream. Records: INIT, SEAL, TRY, OK, FAIL, RESET,
 STATE, and INPUT (an input opened or closed for a project; ``ref`` is where the channel ended then). A state other than None is terminal: ``done``, ``dropped``, ``skipped``, ``dead``.
 With no directory the ledger lives in memory (a pipeline without a home).
 """
@@ -22,7 +25,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from ..core.common import write_locked
 
@@ -51,7 +54,11 @@ class Unit:
     last_try: int = 0                    # record number of the latest attempt; 0: never tried
     digest: Optional[str] = None
     stages: Set[str] = field(default_factory=set)
-    keep: bool = True
+    keep: bool = True                    # False: a stage ended the unit, no later one runs
+    stream: str = ""
+    window: Optional[Tuple[int, int]] = None  # [from, to] of the stream, unless trigger_key
+    trigger_key: Optional[str] = None
+    number: int = 0                      # record number of the unit's first record
     project: Optional[str] = None        # "": the turn names none; None: registered before it was recorded
 
     def reset(self) -> None:
@@ -60,22 +67,15 @@ class Unit:
         self.error = None
         self.stages, self.keep = set(), True
 
-    @property
-    def next_stage(self) -> Optional[str]:
-        """The stage that asks an engine next; None when only the write is left."""
-        if "gate" not in self.stages:
-            return "gate"
-        if not self.keep:
-            return None
-        return next((s for s in ("related", "writer") if s not in self.stages), None)
-
 
 class Ledger:
     def __init__(self, root: Optional[Path] = None, *, clock: Callable[[], float] = time.time,
-                 backoff: Tuple[float, float] = (30.0, 1800.0)):
+                 backoff: Tuple[float, float] = (30.0, 1800.0),
+                 stages: Optional[Callable[[], Sequence[str]]] = None):
         self.root = Path(root) if root is not None else None
         self.clock = clock
         self.backoff = backoff
+        self.stages = stages  # the skill's stage names, in order; None: those the records name
         self._files: Dict[str, str] = {}  # in-memory inputs and results
         self._clear()
 
@@ -150,8 +150,12 @@ class Ledger:
         uid = rec["unit"]
         u = self.units.get(uid)
         if u is None:
-            u = self.units[uid] = Unit(uid, rec["ref"], rec.get("turn_id"))
-            self.last_ref = max(self.last_ref, u.ref)
+            window, key = rec.get("window"), rec.get("trigger_key")
+            u = self.units[uid] = Unit(uid, rec["ref"], rec.get("turn_id"), stream=rec.get("stream") or "",
+                                       trigger_key=key, number=self._n,
+                                       window=None if key is not None else tuple(window or (rec["ref"], rec["ref"])))
+            if key is None:
+                self.last_ref = max(self.last_ref, u.ref)
         if rec.get("project") is not None:
             u.project = rec["project"]
         stage, engine = rec.get("stage"), rec.get("engine")
@@ -172,8 +176,8 @@ class Ledger:
             u.digest = rec.get("digest")
         elif op == "OK":
             u.stages.add(stage)
-            if stage == "gate":
-                u.keep = bool(rec.get("keep", True))
+            if "keep" in rec:
+                u.keep = bool(rec["keep"])
             if rec.get("healthy"):
                 self._answered.setdefault(engine, {})[uid] = self._n
                 self._streak.pop(engine, None)
@@ -196,6 +200,31 @@ class Ledger:
         """Backoff after the n-th failure in a row (n >= 1)."""
         first, cap = self.backoff
         return min(first * 2 ** min(n - 1, 30), cap)
+
+    # -- stages and streams -------------------------------------------------------------------
+
+    def stage_names(self) -> Sequence[str]:
+        return self.stages() if self.stages is not None else list(self.stage_engine)
+
+    def next_stage(self, unit: Unit) -> Optional[str]:
+        """The stage that runs next; None when only the write is left."""
+        if not unit.keep:
+            return None
+        return next((s for s in self.stage_names() if s not in unit.stages), None)
+
+    def stream_units(self, stream: str) -> List[Unit]:
+        """A stream's units in the order they are due."""
+        return sorted((u for u in self.units.values() if u.stream == stream), key=lambda u: (u.ref, u.number))
+
+    def missing(self, unit: Unit) -> List[Tuple[int, int]]:
+        """The windows given up on (dead) right before ``unit``, oldest first."""
+        out: List[Tuple[int, int]] = []
+        for u in self.stream_units(unit.stream):
+            if u.id == unit.id:
+                break
+            if u.window is not None:
+                out = [*out, u.window] if u.state == "dead" else []
+        return out
 
     # -- circuit ------------------------------------------------------------------------------
 
@@ -292,12 +321,12 @@ class Ledger:
 
     # -- what it says -------------------------------------------------------------------------
 
-    def watermark(self, current: Optional[int]) -> Optional[int]:
-        """How far the cursor may move: over finished units without a gap. Never back."""
+    def watermark(self, current: Optional[int], stream: str = "") -> Optional[int]:
+        """How far a stream's cursor may move: over finished window units without a gap. Never back."""
         floor = -1 if current is None else current
-        blocked = min((u.ref for u in self.units.values() if u.state is None and u.ref > floor), default=None)
-        refs = [u.ref for u in self.units.values() if u.ref > floor and (blocked is None or u.ref < blocked)]
-        return max(refs, default=current)
+        units = [u for u in self.units.values() if u.stream == stream and u.trigger_key is None and u.ref > floor]
+        blocked = min((u.ref for u in units if u.state is None), default=None)
+        return max((u.ref for u in units if blocked is None or u.ref < blocked), default=current)
 
     def summary(self) -> Dict[str, Any]:
         self.refresh()
@@ -307,7 +336,7 @@ class Ledger:
             states[u.state or ("waiting" if u.fails else "pending")] += 1
             if u.state == "skipped":
                 skipped[u.reason] += 1
-        circuit = {s: self.probe_at(self.stage_engine.get(s)) is not None for s in ("gate", "related", "writer")}
+        circuit = {s: self.probe_at(self.stage_engine.get(s)) is not None for s in self.stage_names()}
         return {"states": states, "skipped": dict(skipped), "circuit": circuit,
                 "dead": sorted((u.id for u in self.units.values() if u.state == "dead"),
                                key=lambda i: self.units[i].ref)}
