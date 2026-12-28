@@ -2285,6 +2285,11 @@
       </div>
 
       <div id="task-conclusion"></div>
+      <div id="center-tabs" class="center-tabs" role="tablist" aria-label="视图切换">
+        <button id="center-tab-thread" type="button" class="center-tab is-active" role="tab" aria-selected="true" onclick="switchCenterTab('thread')">Lead 对齐</button>
+        <button id="center-tab-backlog" type="button" class="center-tab" role="tab" aria-selected="false" onclick="switchCenterTab('backlog')">执行看板</button>
+        <button id="center-tab-audit" type="button" class="center-tab" role="tab" aria-selected="false" onclick="switchCenterTab('audit')">审计</button>
+      </div>
       <div id="center-scroll" class="flex-1 overflow-y-auto">
         <div class="max-w-4xl mx-auto px-6 pt-5 pb-10">
           <!-- the task's goal: the thread's first message, from whoever opened the task; constraints fold under it -->
@@ -2922,8 +2927,31 @@
         if (btn) btn.classList.toggle('is-active', on);
         document.getElementById('view-' + m).classList.toggle('hidden', !on);
       });
+      // Sync center tab active states for the three center-tabs modes
+      var centerTabModes = { THREAD: 'thread', BACKLOG: 'backlog', AUDIT: 'audit' };
+      var activeCenterTab = centerTabModes[mode] || null;
+      ['thread', 'backlog', 'audit'].forEach(function(m) {
+        var btn = document.getElementById('center-tab-' + m);
+        if (btn) {
+          btn.classList.toggle('is-active', m === activeCenterTab);
+          btn.setAttribute('aria-selected', String(m === activeCenterTab));
+        }
+      });
       renderActiveView();
       renderInspectorLayout();
+    }
+
+    // Switch the center tab strip (Lead 对齐 / 执行看板 / 审计) without changing the full view mode
+    function switchCenterTab(tab) {
+      ['thread', 'backlog', 'audit'].forEach(function(m) {
+        var viewEl = document.getElementById('view-' + m);
+        if (viewEl) viewEl.classList.toggle('hidden', m !== tab);
+        var btn = document.getElementById('center-tab-' + m);
+        if (btn) {
+          btn.classList.toggle('is-active', m === tab);
+          btn.setAttribute('aria-selected', String(m === tab));
+        }
+      });
     }
 
     function syncShowLogic(on, explicitOff) {
@@ -4243,10 +4271,12 @@
         setDockView(''); window.blastUI.clear(dock); return;
       }
       var draftKey = buddyDraftKey(task.id);
+      var dockModel = isPlanTask(task) || task.run === 'draft' ? taskDockModel(task) : null;
       setDockView(currentProjectId + '/' + task.id);
       window.blastUI.renderBuddyDock(dock, {
         task: task,
-        model: isPlanTask(task) || task.run === 'draft' ? taskDockModel(task) : null, draftKey: draftKey, ctx: STREAM_CTX, filter: buddyFilter(),
+        unified: !itemsOf(task).length,
+        model: dockModel, draftKey: draftKey, ctx: STREAM_CTX, filter: buddyFilter(),
         onFilter: function(v) { window.blastUI.buddy.buddy.filter = v; renderActiveView(); },
         onPickQuote: mentionItem,
         candidates: function(trigger, query) {
@@ -5781,7 +5811,7 @@
       window.addEventListener('resize', applyResponsiveLayout);
       if (window.visualViewport) window.visualViewport.addEventListener('resize', fitVisibleHeight);
       document.getElementById('center-scroll').addEventListener('scroll', syncJumpLatest, { passive: true });
-      setInterval(refreshRelativeTimes, 30000);
+      if (typeof Worker !== 'undefined') setInterval(refreshRelativeTimes, 30000);  // skip in jsdom: Worker is undefined there
       // Clicking the thread dismisses the overlaid file panel
       document.querySelector('main').addEventListener('mousedown', function(e) {
         if (!e.target.closest('.file-link, a.ref-chip[data-ref], [onclick*="openWorkspaceFile"], #inspector-open-btn')) dismissInspectorOverlay();

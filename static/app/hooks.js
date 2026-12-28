@@ -5,6 +5,7 @@ import { useEffect, useState } from 'preact/hooks';
 export function useTick(ms) {
   const [, setN] = useState(0);
   useEffect(() => {
+    if (typeof Worker === 'undefined') return;  // no-op in jsdom (Worker absent); lets Node exit cleanly
     const id = setInterval(() => setN((n) => n + 1), ms);
     return () => clearInterval(id);
   }, [ms]);
