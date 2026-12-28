@@ -134,3 +134,21 @@ def test_ltm_index_inject_is_a_boolean_that_defaults_off_and_the_file_turns_it_o
     assert config.resolve(config.read_config(tmp_path))["ltm.index_inject"] == (False, "default")
     (tmp_path / "settings.json").write_text(json.dumps({"ltm": {"index_inject": True}}))
     assert config.resolve(config.read_config(tmp_path))["ltm.index_inject"] == (True, "file")
+
+
+@pytest.mark.parametrize(("key", "default"), [
+    ("session.compact", True), ("session.compact_ctx_tokens", 100000), ("session.compact_timeout", 300),
+], ids=["compact", "compact_ctx_tokens", "compact_timeout"])
+def test_the_session_compaction_defaults(key, default):
+    assert key in config.defaults(), f"the setting {key} does not exist yet"
+    assert config.defaults()[key] == default
+
+
+@pytest.mark.parametrize(("key", "bad"), [
+    ("session.compact", "yes"), ("session.compact", 1), ("session.compact_ctx_tokens", 1.5),
+    ("session.compact_ctx_tokens", "100000"), ("session.compact_timeout", "soon"),
+], ids=["compact-str", "compact-int", "tokens-float", "tokens-str", "timeout-str"])
+def test_the_session_compaction_settings_refuse_the_wrong_type(key, bad):
+    assert key in config.defaults(), f"the setting {key} does not exist yet"
+    with pytest.raises(ValueError):
+        config.check_config_changes({key: bad})

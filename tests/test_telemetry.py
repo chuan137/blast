@@ -152,3 +152,20 @@ def test_a_partly_captured_first_call_leaves_the_missing_count_out(tmp_path, usa
     rec = proxycost.recover(tmp_path, "s", 0)
     for fields in (rec, proxycost.recovered_fields(rec)):
         assert {k: v for k, v in fields.items() if k.startswith("first_call_")} == expected
+
+
+@pytest.mark.parametrize(("tokens", "tagged"), [(100000, True), (99999, False)], ids=["at-100k", "below-100k"])
+def test_session_snowball_fires_at_100k_context(tokens, tagged):
+    started = _run(1, resumed=True)[0]
+    assert telemetry.run_warnings({"last_ctx_tokens": tokens}, started) == (["session_snowball"] if tagged else [])
+
+
+@pytest.mark.parametrize(("threshold", "tagged"), [(50000, True), (49999, False)], ids=["at", "below"])
+def test_session_snowball_follows_the_configured_threshold(tmp_path, engine, project_root, monkeypatch,
+                                                           threshold, tagged):
+    (tmp_path / "settings.json").write_text(json.dumps({"session": {"compact_ctx_tokens": threshold}}))
+    monkeypatch.setattr(agent_runner.proxycost, "recover", lambda *a, **k: {
+        "usage": {"in": 1}, "models": {}, "calls": 1, "cost_usd": None, "last_ctx_tokens": 50000})
+    tid = _item_task(engine)
+    entries = _execute(tmp_path, engine, project_root, tid)
+    assert entries[-1]["data"].get("warnings", []) == (["session_snowball"] if tagged else [])

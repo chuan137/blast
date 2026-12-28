@@ -1,4 +1,5 @@
 """Agent runs on the board: AGENT_STARTED / AGENT_FINISHED and assignment execution."""
+import json
 import os
 import re
 import subprocess
@@ -2220,3 +2221,268 @@ def test_resolve_accepts_srt_for_codex_and_for_a_read_only_claude_explorer():
     # A combination that cannot run stays refused: the Claude implementer is out of this round.
     with pytest.raises(ValueError):
         run_policy(fleet.roles[IMPLEMENTER], runtime="claude", isolated=True)
+
+
+# -- compacting a session before it resumes (refs/t217/probe-compact-1-findings.md) ----------------
+# A Claude session whose last call's context reached ``session.compact_ctx_tokens`` is compacted by
+# ``claude -p "/compact ..." --resume <sid>`` through the same ``popen`` as the run, and then resumed.
+
+OMITTED = "read in full earlier in this session"  # the ledger's shortened row (test_ledger.py)
+
+COMPACT_EVENT = {"type": "system", "subtype": "compact_boundary", "compact_result": "success",
+                 "compact_metadata": {"pre_tokens": 150000, "post_tokens": 5000}}
+COMPACT_SCRIPTS = {
+    "success": f"print({json.dumps(COMPACT_EVENT, separators=(',', ':'))!r})",
+    "exit": "import sys; sys.exit(3)",
+    "silent": "print('{\"type\": \"result\"}')",
+    "hang": "import time; time.sleep(120)",
+}
+READ_UP = """import json, subprocess, sys
+subprocess.run([sys.executable, "-m", "blast.cli", "bb", "ref", "refs/t44/up.report.md"], check=True,
+               stdout=subprocess.DEVNULL)
+print(json.dumps({"session_id": sys.argv[1], "total_cost_usd": 0.01}))
+"""
+
+
+def _is_compaction(command):
+    return any(str(arg).startswith("/compact") for arg in command)
+
+
+def _compacting(calls, outcome):
+    """A ``popen`` for ``run``: the compaction (the command naming ``/compact``) ends as ``outcome``;
+    every other process runs its own command. ``calls`` records each command in launch order."""
+    def spawn(command, **kwargs):
+        calls.append(list(command))
+        if _is_compaction(command):
+            return subprocess.Popen([sys.executable, "-c", COMPACT_SCRIPTS[outcome]], **kwargs)
+        return subprocess.Popen(command, **kwargs)
+    return spawn
+
+
+def _ctx_tokens(monkeypatch, tokens):
+    """The context the proxy reports for each finished run's last call (``None``: nothing recorded)."""
+    def recover(*args, **kwargs):
+        out = {"usage": {"in": 1}, "models": {}, "calls": 1, "cost_usd": None}
+        if tokens is not None:
+            out["last_ctx_tokens"] = tokens
+        return out
+    monkeypatch.setattr(agent_runner.proxycost, "recover", recover)
+
+
+def _settings(home, **session):
+    (home / "settings.json").write_text(json.dumps({"session": session}))
+
+
+CODEX_RUN = """import json, sys
+for ev in ({"type": "thread.started", "thread_id": sys.argv[1]},
+           {"type": "item.completed", "item": {"type": "agent_message", "text": "Done."}},
+           {"type": "turn.completed", "usage": {"input_tokens": 5, "output_tokens": 3}}):
+    print(json.dumps(ev))
+"""
+
+
+def _two_runs(tmp_path, engine, project_root, monkeypatch, outcome, *, before, model=None, script=NO_PROGRESS_AGENT):
+    """A task whose session ran once with ``before`` as its last context, then resumed. Returns the task,
+    both results and the commands of the resumed run's launches."""
+    tid = _task(engine)
+    assignment = RunAssignment(task=tid, cwd=str(project_root), work={"kind": "assigned"}, model=model)
+    _ctx_tokens(monkeypatch, before)
+    calls = []
+    spawn = _compacting(calls, outcome)
+    first = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec(script, warm_start=True), popen=spawn)
+    calls.clear()
+    second = agent_runner.run(tmp_path, TEST_PROJECT, assignment, _spec(script, warm_start=True), popen=spawn)
+    return tid, first, second, calls
+
+
+def _numbers_before_and_after(node):
+    if isinstance(node, dict):
+        numeric = all(isinstance(node.get(k), (int, float)) and not isinstance(node.get(k), bool)
+                      for k in ("before", "after"))
+        return numeric or any(_numbers_before_and_after(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_numbers_before_and_after(v) for v in node)
+    return False
+
+
+@pytest.mark.parametrize(("before", "compacts"), [
+    (100000, True), (150000, True), (99999, False), (None, False),
+], ids=["at-threshold", "above", "below", "missing"])
+def test_a_session_at_the_threshold_is_compacted_once_before_it_resumes(tmp_path, engine, project_root,
+                                                                         monkeypatch, before, compacts):
+    _, first, second, calls = _two_runs(tmp_path, engine, project_root, monkeypatch, "success", before=before)
+    assert second["resumed"] is True and second["session_id"] == first["session_id"]
+    if compacts:
+        assert len(calls) == 2 and _is_compaction(calls[0]) and not _is_compaction(calls[1])
+        compact = calls[0]
+        assert compact[compact.index("--resume") + 1] == first["session_id"]
+        assert any("stream-json" in str(arg) for arg in compact)
+    else:
+        assert len(calls) == 1 and not _is_compaction(calls[0])
+
+
+@pytest.mark.parametrize(("settings", "before", "compacts"), [
+    ({"compact": False}, 150000, False),
+    ({"compact_ctx_tokens": 50000}, 60000, True),
+    ({"compact_ctx_tokens": 70000}, 60000, False),
+    ({"compact_ctx_tokens": 150001}, 150000, False),
+], ids=["switched-off", "lower-threshold", "higher-threshold", "raised-threshold"])
+def test_the_compact_settings_decide_each_resume(tmp_path, engine, project_root, monkeypatch,
+                                                 settings, before, compacts):
+    _settings(tmp_path, **settings)
+    _, _, second, calls = _two_runs(tmp_path, engine, project_root, monkeypatch, "success", before=before)
+    assert second["resumed"] is True
+    assert len(calls) == (2 if compacts else 1)
+    assert any(_is_compaction(c) for c in calls) == compacts
+
+
+def test_a_new_session_is_never_compacted(tmp_path, engine, project_root, monkeypatch):
+    tid = _task(engine)
+    _ctx_tokens(monkeypatch, 150000)
+    calls = []
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=str(project_root), work={"kind": "x"}),
+                           _spec(NO_PROGRESS_AGENT, warm_start=True), popen=_compacting(calls, "success"))
+    assert out["outcome"] == "ok" and out["resumed"] is False
+    assert len(calls) == 1 and not _is_compaction(calls[0])
+
+
+def test_a_codex_session_resumes_without_compaction(tmp_path, engine, project_root, monkeypatch):
+    _, first, second, calls = _two_runs(tmp_path, engine, project_root, monkeypatch, "success",
+                                        before=150000, model="codex:m", script=CODEX_RUN)
+    assert second["resumed"] is True and second["session_id"] == first["session_id"]
+    assert len(calls) == 1 and not _is_compaction(calls[0])
+
+
+def test_a_comment_turn_on_a_session_over_the_threshold_is_never_compacted(tmp_path, engine, project_root,
+                                                                          monkeypatch):
+    from blast.core.items import comment_work
+    cwd = str(project_root.resolve())
+    tid = "t39"
+    engine.declare_task(tid, title="Questions", auto=True)
+    engine.add_items(tid, [Item("p", "Plan", "planner")], roles=PLAN_ROLES, from_handler=True)
+    s = _start(engine, tid, role="planner", cwd=cwd, item="p", launch=_launch(session_id="s-p"))
+    engine.finish_run(tid, s["id"], "ok", session_id="s-p", data={"last_ctx_tokens": 150000})
+    engine.report_item(tid, "p", "Ask.", roles=PLAN_ROLES, items=[{"key": "q", "title": "Which port?", "role": "human"}])
+    engine.reply_task(tid, "9443.", item="q")
+    work = comment_work(_state(engine, tid), "q")
+    script = ('import json; print(json.dumps({"subtype": "success", "is_error": False, '
+              '"session_id": "s-p", "result": "Use 9443."}))')
+    spec = RoleSpec(name="planner", author="claude-planner", timeout=30.0, warm_start=False,
+                    command=lambda ctx: [sys.executable, "-c", script])
+    calls = []
+    out = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work, item="q"), spec,
+                           popen=_compacting(calls, "success"))
+    assert out["resumed"] is True and out["session_id"] == "s-p"
+    assert len(calls) == 1 and not _is_compaction(calls[0])
+
+
+@pytest.mark.parametrize(("outcome", "settings"), [
+    ("exit", {}), ("silent", {}), ("hang", {"compact_timeout": 30}),
+], ids=["nonzero-exit", "no-success-event", "timeout"])
+def test_a_failed_compaction_still_resumes_the_session_and_records_the_run(
+        tmp_path, engine, project_root, monkeypatch, outcome, settings):
+    if settings:
+        _settings(tmp_path, **settings)
+    tid, first, second, calls = _two_runs(tmp_path, engine, project_root, monkeypatch, outcome, before=150000)
+    assert len(calls) == 2 and _is_compaction(calls[0]) and not _is_compaction(calls[1])
+    assert second["resumed"] is True and second["session_id"] == first["session_id"]
+    assert second["outcome"] == "ok", second
+    entries = _state(engine, tid)["entries"]
+    assert [e["action"] for e in entries].count(AGENT_STARTED) == 2
+    assert entries[-1]["action"] == AGENT_FINISHED and entries[-1]["outcome"] == "ok"
+
+
+def test_a_successful_compaction_adds_no_run_and_records_the_tokens(tmp_path, engine, project_root, monkeypatch):
+    tid, first, second, calls = _two_runs(tmp_path, engine, project_root, monkeypatch, "success", before=150000)
+    assert len(calls) == 2 and _is_compaction(calls[0])
+    entries = _state(engine, tid)["entries"]
+    started = [e for e in entries if e["action"] == AGENT_STARTED]
+    assert len(started) == 2 and started[-1]["resumed"] is True
+    assert len([e for e in entries if e["action"] == AGENT_FINISHED]) == 2
+    assert _numbers_before_and_after(started[-1]), started[-1]
+
+
+def test_a_compacted_yield_resume_delivers_the_return_and_costs_no_attempt(tmp_path, engine, project_root,
+                                                                           monkeypatch):
+    from blast.agents.prompting import item_work, worker_prompt
+    from blast.core.items import items_of, yield_return
+    from blast.harness.runs import attempts_for_item
+    tid = _item_task(engine)
+    cwd = str(project_root.resolve())
+    _ctx_tokens(monkeypatch, 150000)
+    roles = {EXPLORER: RoleTraits()}
+    seen = []
+    spec = _spec(NO_PROGRESS_AGENT, warm_start=False)
+    command = spec.command
+
+    def capture(ctx):
+        seen.append((ctx.resume, ctx.session_id, worker_prompt(ctx)))
+        return command(ctx)
+    spec.command = capture
+
+    def work():
+        t = _state(engine, tid)
+        return item_work(items_of(t["entries"])["work"], t)
+
+    calls = []
+    spawn = _compacting(calls, "success")
+    first = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=work(), item="work"),
+                             spec, popen=spawn)
+    assert first["outcome"] == "ok" and seen[0][0] is False
+
+    form = {"fields": [{"name": "answer", "type": "text", "fill": "agent", "required": True}]}
+    engine.yield_items(tid, "work", [Item("try-a", "Try A", EXPLORER, form=form)], roles=roles,
+                       author="claude-explorer")
+    engine.report_item(tid, "try-a", "A works.", roles=roles, author="claude-explorer", form={"answer": "A is fine"})
+    t = _state(engine, tid)
+    returned = {**work(), "yielded": yield_return(t, "work")}
+    calls.clear()
+    second = agent_runner.run(tmp_path, TEST_PROJECT, RunAssignment(task=tid, cwd=cwd, work=returned, item="work"),
+                              spec, popen=spawn)
+    assert second["outcome"] == "ok", second
+    assert len(calls) == 2 and _is_compaction(calls[0]) and not _is_compaction(calls[1])
+    resume, sid, prompt = seen[-1]
+    assert resume is True and sid == first["session_id"]
+    assert '"try-a"' in prompt and "A is fine" in prompt
+    entries = _state(engine, tid)["entries"]
+    runs = [e for e in entries if e["action"] == AGENT_STARTED and e.get("item") == "work"]
+    assert len(runs) == 2 and _numbers_before_and_after(runs[-1]), runs[-1]
+    assert attempts_for_item(entries, "work") == 1
+
+
+@pytest.mark.parametrize(("outcome", "omitted"), [
+    ("success", False), ("exit", True), ("silent", True),
+], ids=["compacted", "exit-keeps-ledger", "silent-keeps-ledger"])
+def test_only_a_compacted_session_reads_its_upstream_in_full_again(tmp_path, engine, project_root, monkeypatch,
+                                                                   outcome, omitted):
+    from blast.agents import manifest
+    from blast.agents.prompting import item_work, worker_prompt
+    from blast.core.items import items_of
+    monkeypatch.setattr(manifest, "INLINE_CHARS", 0)  # list rows only, as in test_ledger.py
+    cwd = str(project_root.resolve())
+    tid = "t44"
+    engine.declare_task(tid, title="Compact", auto=True)
+    roles = {EXPLORER: RoleTraits()}
+    engine.add_items(tid, [Item("up", "Up", EXPLORER), Item("work", "Work", EXPLORER, after=("up",))],
+                     roles=roles, author="human")
+    engine.report_item(tid, "up", "Upstream done.", roles=roles, form={"findings": "the finding"})
+
+    def assignment():
+        t = _state(engine, tid)
+        return RunAssignment(task=tid, cwd=cwd, work=item_work(items_of(t["entries"])["work"], t), item="work")
+
+    spec = _spec(READ_UP, warm_start=True)
+    command = spec.command
+    prompts = []
+
+    def capture(ctx):
+        prompts.append(worker_prompt(ctx))
+        return command(ctx)
+    spec.command = capture
+    _ctx_tokens(monkeypatch, 150000)
+    spawn = _compacting([], outcome)
+    first = agent_runner.run(tmp_path, TEST_PROJECT, assignment(), spec, popen=spawn)
+    assert first["outcome"] == "ok" and OMITTED not in prompts[0]
+    second = agent_runner.run(tmp_path, TEST_PROJECT, assignment(), spec, popen=spawn)
+    assert second["outcome"] == "ok" and second["resumed"] is True, second
+    assert (OMITTED in prompts[-1]) is omitted
