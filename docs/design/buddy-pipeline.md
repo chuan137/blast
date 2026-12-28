@@ -6,6 +6,8 @@
 
 相关：[buddy-ui.md](buddy-ui.md)（Task Buddy Workspace 界面与原生可勾选待办）、[extract-pipeline.md](extract-pipeline.md)（总线游标与两阶段 Gate/Writer 流水线）、[work-item-forms.md](work-item-forms.md)（Planner 与 Worker 的原子表单契约）、[form-role-fields.md](form-role-fields.md)（工作树写锁）、[dossiers-plan.md](dossiers-plan.md)（跨任务演进与 as-built 文档对齐）。
 
+另有一条默认关闭的静默看板巡检（`blast pipeline run audit`），计划用来逐步替代本文的后台巡检，目前不影响本文所述行为，见 [pipeline-skills.md §6.3](pipeline-skills.md#63-audit)。
+
 本文描述当前代码。巡检触发、合批与冷却、沉默、finding 合并已按 [brain-and-cerebellum.md](brain-and-cerebellum.md) Phase A 落地（[实施计划](brain-and-cerebellum-plan.md)），下一步提示条（Phase B0/B0.1）亦已落地；后续目标架构（[brain-and-cerebellum.md §3.3–3.4](brain-and-cerebellum.md#33-phase-b1dream-纯只读边界与-chat--patrol-会话隔离)）将后台巡检进一步收口为纯只读 Dream（移除活跃 worktree 文档直写锁竞争、隔离 Chat 与 Patrol 会话）并将 Web `Task Chat` 提级为任务参谋。
 
 ---
