@@ -13,6 +13,12 @@ install:
 	launchctl bootstrap gui/$(UID_) $(AGENTS)/$(PLIST).plist
 	@echo "blast server: http://127.0.0.1:8765  (logs: /tmp/blast-server.log)"
 
+restart:
+	@launchctl bootout gui/$(UID_)/$(PLIST) 2>/dev/null || true
+	@sleep 2
+	launchctl bootstrap gui/$(UID_) $(AGENTS)/$(PLIST).plist
+	@echo "blast server restarted: http://127.0.0.1:8765"
+
 uninstall:
 	-launchctl bootout gui/$(UID_)/$(PLIST)
 	rm -f $(AGENTS)/$(PLIST).plist
