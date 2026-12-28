@@ -232,7 +232,7 @@ def test_new_session_reads_from_zero(engine, tmp_path):
 def test_runner_fixes_the_offset_before_spawn():
     import inspect
     src = inspect.getsource(runner)
-    assert src.index("progress.start_offset") < src.index("proc = _spawn(ctx, spec, popen")
+    assert src.index("progress.start_offset") < src.index("proc = _spawn(ctx, spec, popen, cmd=cmd")
 
 
 def test_progress_run_gives_up_when_the_board_is_locked(engine):
