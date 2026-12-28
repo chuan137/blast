@@ -91,6 +91,18 @@ def test_state_names_each_roles_default_model(server):
     assert task(server)["model_defaults"] == {"explorer": "sonnet"}
 
 
+def test_an_oversized_listed_text_ref_is_refused_by_both_reads(server, home):
+    limit = 8 * 512 * 1024
+    for name, size in (("fits.log", limit), ("big.log", limit + 1), ("big.diff", limit + 1)):
+        (home / "tasks" / "t1" / "refs" / name).write_bytes(b"x" * size)
+    code, res = call(server, "GET", "/api/ref?key=refs/t1/fits.log")
+    assert code == 200 and len(res["content"]) == limit
+    for name in ("big.log", "big.diff"):
+        for url in (f"/api/ref?key=refs/t1/{name}", f"/api/file?path=refs/t1/{name}"):
+            code, res = call(server, "GET", url)
+            assert code == 413 and "too large" in res["error"], url
+
+
 def test_replay_initial_state(home):
     state = replay_blackboard(P(home))
     [t] = state["tasks"]

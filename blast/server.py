@@ -770,7 +770,10 @@ class _Handler(BaseHTTPRequestHandler):
         srv = self.server
         p = srv.project(self._query("project"))
         _, referenced = dashboard.cached_fold(p)
-        entry = dashboard.read_ref(p, srv.home / "MEMORY.md", referenced, self._query("key") or "")
+        try:
+            entry = dashboard.read_ref(p, srv.home / "MEMORY.md", referenced, self._query("key") or "")
+        except dashboard.ProjectFileError as e:
+            raise HTTPError(e.code, str(e))
         if entry is None:
             raise HTTPError(404, "not a listed file")
         self._json(200, entry)

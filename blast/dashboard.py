@@ -629,7 +629,8 @@ def read_ref(
     key: str,
 ) -> Optional[Dict[str, Any]]:
     """One listed file with its text, or None when ``key`` is not in the listing. An image or binary
-    has no text: its entry has an empty content, and /api/file serves its bytes."""
+    has no text: its entry has an empty content, and /api/file serves its bytes. A text file that is
+    not markdown has the size limit of /api/file (ProjectFileError 413)."""
     source = _ref_sources(project, memory_md, referenced_files).get(key)
     if not source:
         return None
@@ -637,6 +638,8 @@ def read_ref(
     entry = None if path.suffix == ".md" else _file_entry(key, name, path)
     if entry is not None and entry["kind"] != "text":
         return {**entry, "content": ""}
+    if entry is not None:
+        _check_ref_size(entry["size"], key)
     content = _read_text(path)
     if content is None:
         return None
@@ -765,12 +768,16 @@ def read_bytes_capped(target: Path, path: str) -> bytes:
     return data
 
 
+def _check_ref_size(size: int, path: str) -> None:
+    if size > MAX_PROJECT_FILE_BYTES * 8:
+        raise ProjectFileError(413, f"{path} is too large to show")
+
+
 def read_ref_diff(project: Project, path: str) -> Dict[str, Any]:
     """A ``refs/<task>/…`` text file (a run's ``<item>.diff``, a ``.log``, a ``.md``), read-only, inside
     the task's refs directory."""
     target = ref_file(project, path)
-    if target.stat().st_size > MAX_PROJECT_FILE_BYTES * 8:
-        raise ProjectFileError(413, f"{path} is too large to show")
+    _check_ref_size(target.stat().st_size, path)
     lang = {".diff": "diff", ".md": "markdown", ".json": "json", ".jsonl": "json"}.get(target.suffix, "plaintext")
     return {"path": path, "filename": target.name, "lang": lang,
             "content": target.read_text(encoding="utf-8", errors="replace")}
