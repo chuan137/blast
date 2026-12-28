@@ -1,0 +1,72 @@
+# The board audit: new records of one task's board -> decisions for a person, and possible problems
+# (docs/design/pipeline-skills.md section 6.3). Silent: results go to pipelines-state/audit/results/ only.
+# Not `blast mem audit`, which reviews staged memories. Run it with `blast pipeline run audit` or
+# `blast-server --board-audit`. Copy the whole directory to $BLAST_HOME/pipelines/audit/ to replace it.
+name: audit
+source: {kind: board}
+ordered: true
+trigger: {debounce: 5s, cooldown: 3m, sweep: 10m, urgent: builtin:board_urgent}
+retry: {max_attempts: 3, backoff: [30s, 30m]}
+stages:
+- name: prefilter
+  kind: hook
+  run: builtin:board_audit_prefilter
+  stop_if: "prefilter.skip"
+- name: gate
+  kind: llm
+  engine: claude:haiku
+  prompt: gate.md
+  when: "source.trigger == 'records'"   # urgent windows and stalled units go past the gate
+  stop_if: "gate.verdict == 'drop'"
+  form:
+    schema_version: 2
+    fields:
+      input:
+      - {name: title, type: text, from: source.title}
+      - {name: goal, type: text, from: source.goal}
+      - {name: records, type: [record], from: source.records, required: true}
+      output:
+      - {name: verdict, type: choice, options: [keep, drop], required: true}
+      - {name: reason, type: text}
+- name: known
+  kind: hook
+  run: builtin:board_audit_open_issues
+- name: review
+  kind: agent
+  engine: claude:sonnet
+  prompt: SKILL.md
+  cwd: source.cwd
+  max_turns: 15
+  timeout: 300
+  form:
+    schema_version: 2
+    fields:
+      input:
+      - {name: project, type: text, from: source.project, required: true}
+      - {name: task, type: text, from: source.task, required: true}
+      - {name: title, type: text, from: source.title}
+      - {name: goal, type: text, from: source.goal}
+      - {name: constraints, type: [text], from: source.constraints}
+      - {name: trigger, type: text, from: source.trigger}
+      - {name: records, type: [record], from: source.records, required: true}
+      - {name: cut, type: [text], from: source.cut}
+      - {name: open_issues, type: [record], from: known.issues}
+      output:
+      - name: decisions
+        type: [record]
+        max_items: 5
+        fields:
+        - {name: title, type: text, required: true}
+        - {name: detail, type: text, required: true}
+        - {name: records, type: [ref], one_of: records.id, required: true}
+      - name: issues
+        type: [record]
+        max_items: 10
+        fields:
+        - {name: issue_key, type: text, required: true}
+        - {name: severity, type: choice, options: [high, medium, low], required: true}
+        - {name: title, type: text, required: true}
+        - {name: detail, type: text, required: true}
+        - {name: status, type: choice, options: [open, resolved], required: true}
+        - {name: records, type: [ref], one_of: records.id, required: true}
+sink: {kind: audit}

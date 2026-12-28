@@ -25,7 +25,7 @@ from ..core.common import xml_section
 from ..core.gittree import WORKTREES_DIR
 from ..extract.textstream import _redact, env_secrets
 from ..setup.projects import TASK_DIR_RE, load_project
-from .builtins import HookEnv, get_builtin
+from .builtins import SinkHookEnv, get_builtin
 from .conditions import parse_condition
 from .engines import EngineError, LimitError, LLMEngine, ReadOnlyAgentEngine, engine_from_spec, parse_json
 from .form import PipelineField, PipelineForm
@@ -424,7 +424,8 @@ class StagedPipeline(Executor):
         if stage.name in self._given:
             return self._given[stage.name]
         if stage.engine not in self._built:
-            self._built[stage.engine] = engine_from_spec(stage.engine)
+            more = {"popen": self.popen} if stage.engine.startswith("claude:") else {}
+            self._built[stage.engine] = engine_from_spec(stage.engine, **more)
         return self._built[stage.engine]
 
     def _agent(self, stage: Stage, values: Mapping[str, Any]) -> LLMEngine:
@@ -486,16 +487,17 @@ class StagedPipeline(Executor):
             self._checkpoint("sealed")
         return uid
 
-    def run(self, stop: Optional[threading.Event] = None, limit: Optional[int] = None) -> int:
-        """Attempt the units that are ready now, one at a time; how many attempts were made. Units
-        waiting out a backoff do not keep it running."""
+    def run(self, stop: Optional[threading.Event] = None, limit: Optional[int] = None,
+            only: Optional[Callable[[Unit], bool]] = None) -> int:
+        """Attempt the units that are ready now (``only``: those it accepts), one at a time; how many
+        attempts were made. Units waiting out a backoff do not keep it running."""
         done = 0
         while (stop is None or not stop.is_set()) and (limit is None or done < limit):
             self.skill = self._load()
             with self.ledger.lock(stop) as locked:
                 if not locked:
                     break
-                unit = self._pick(lambda u: True)
+                unit = self._pick(only or (lambda u: True))
                 if unit is None or not self._execute(unit):
                     break
             done += 1
@@ -596,7 +598,7 @@ class StagedPipeline(Executor):
             if stage.script is not None:
                 return run_script(stage.script, self.skill.path, data, timeout=self.script_timeout,
                                   max_output=self.max_output)
-            env = HookEnv(self.home, self.name, self._unit.stream, self._unit.id, self.clock)
+            env = SinkHookEnv(self.home, self.name, self._unit.stream, self._unit.id, self.clock, self.sink)
             answer = builtin(json.loads(json.dumps(data, default=str)), env)  # as a script would read it
             if not isinstance(answer, dict):
                 raise ValueError(f"{stage.run} did not answer with an object")

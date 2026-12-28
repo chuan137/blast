@@ -159,7 +159,7 @@ gate 的输出也是 form：`verdict` 选 `keep` 或 `drop`，另附 `reason`。
 
 `sweep` 定时检查所有流，产生巡检单元。
 
-**board 来源（已实现，[blast/pipeline/board_source.py](../../blast/pipeline/board_source.py)；来源按 kind 登记在 [sources.py](../../blast/pipeline/sources.py)；尚未接 CLI 或 server）**
+**board 来源（已实现，[blast/pipeline/board_source.py](../../blast/pipeline/board_source.py)；来源按 kind 登记在 [sources.py](../../blast/pipeline/sources.py)；由 `blast pipeline run audit` 和 `blast-server --board-audit` 驱动）**
 
 - 流名 `<project>/<task>`，位置是 board 的记录序号。只读 board，不写 board、`buddy.jsonl`、`buddy_state.json`。
 - `due = min(最后一条新记录 + debounce, 第一条未读记录 + cooldown)`，且不早于该流上一个单元结束 + `cooldown`。上一个单元未结束时不封新窗，记录继续累积；紧急记录不受这两条限制。
@@ -348,7 +348,17 @@ Codex 回合开始时没有运行在进行时，归给刚结束的运行（结�
 
 ### 6.3 audit
 
-**[TODO]**
+**[PARTIAL]**（静默运行已实现；与 Buddy 的对比和接管提醒尚未做。）
+
+看板巡检（board audit），代码在 [pipelines/audit/](../../blast/pipelines/audit/) 和 [pipeline/board_audit.py](../../blast/pipeline/board_audit.py)。它与审阅暂存记忆的 `blast mem audit` 无关。
+
+- **阶段**：`prefilter`（内置）→ `gate`（`claude:haiku`）→ `known`（内置，取该 task 未关闭的问题）→ `review`（`claude:sonnet` 只读 agent，`cwd: source.cwd`，15 轮、300 秒）。
+- **跳过原因**：`routine_only`（普通窗口里只有 `TASK_CREATED`、`ITEM_UPDATED`、`AGENT_STARTED`、`PROGRESS`、`WAKE`、`FLOW` 和成功的 `AGENT_FINISHED`）、`no_checkout`（项目没有 root）。紧急窗口和停滞单元不按 `routine_only` 跳过，并越过 gate。
+- **输出**：`decisions` 与 `issues`，每条用 `one_of` 引用输入里的记录 id。
+- **结果**：只追加到 `$BLAST_HOME/pipelines-state/audit/results/<project>/<task>.jsonl`，按单元 id 幂等；读取时按 `issue_key` 合并，`resolved` 关闭。不写收件箱、dashboard、board 或 Buddy 记录。
+- **运行**：`blast pipeline run audit [--once] [--project P] [--task T] [--from-start] [--dry-run FILE]`、`status audit [--json]`、`retry audit UNIT...|--all-dead`；`blast-server --board-audit`（默认关闭）。`--once` 不等触发时间。dry-run 按文件单独建账本。
+- **未验证**：没有用真实模型跑过，质量与 Buddy 的差距未知。
+- **Buddy 有而 audit 不覆盖的信号**：`worktree_overlap`、`doc_drift`（含文档维护）、`budget_high`、`drained_waiting`（没有单独触发）。`retry_loop` 只靠模型从记录里判断。
 
 按 task 顺序执行，产出两类内容：
 - **需要人注意的决定**：每条必须引用消息 id，由 `one_of` 检查该 id 存在于输入中。

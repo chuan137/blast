@@ -1464,6 +1464,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--learn", action="store_true",
                         help="follow the bus's extract channel: gate each agent turn with a light model, "
                              "write long-term memories for the kept ones (blast/pipeline)")
+    parser.add_argument("--board-audit", action="store_true",
+                        help="review new task board records with models, silently (the audit pipeline; results "
+                             "in pipelines-state/audit/results/). Spends on models. Not `blast mem audit`")
     parser.add_argument("--next-guess", default="claude:haiku",
                         help="engine that guesses a card's next from a person's free text (default claude:haiku)")
     parser.add_argument("--no-buddy", action="store_true",
@@ -1537,6 +1540,13 @@ def main(argv=None) -> None:
             load_skill("ltm", home=home)
         except SkillError as error:
             parser.error(f"--learn: {error}")
+    board_audit = None
+    if args.board_audit:  # likewise; nothing runs or is written before start()
+        from .pipeline import BoardAudit, SkillError
+        try:
+            board_audit = BoardAudit(home)
+        except SkillError as error:
+            parser.error(f"--board-audit: {error}")
     if specs:
         from .harness.flowspec import load_flow_modules
         from .harness.scheduler import Scheduler
@@ -1587,6 +1597,9 @@ def main(argv=None) -> None:
             embedder = _SharedEmbedder(server) if server.embedder is not None else None
             audit_watcher = AuditWatcher(home, embedder=embedder).start()
 
+    if board_audit is not None:
+        board_audit.start()
+
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         server.serve_forever()
@@ -1597,6 +1610,8 @@ def main(argv=None) -> None:
             audit_watcher.stop()
         if watcher is not None:
             watcher.stop()
+        if board_audit is not None:
+            board_audit.stop()
         if server.pipeline is not None:
             server.pipeline.stop()
         if server.scheduler is not None:

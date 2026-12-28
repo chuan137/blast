@@ -11,7 +11,8 @@ window. Records the ``trigger.urgent`` builtin calls urgent are due at once. ``s
 ``stalled:<last record id>`` for a running task that fell silent; it moves no position.
 
 Nothing is kept besides the ledger: when the pipeline first started is its START record, and a board
-is read from its first record newer than that (``from_start``: from the beginning). Boards, Buddy's
+is read from its first record newer than that (``from_start``: from the beginning). ``flush`` seals what
+is there without waiting to be due. Boards, Buddy's
 files and Buddy's state are only read.
 """
 from __future__ import annotations
@@ -89,8 +90,10 @@ def _bounded(records: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[
 class BoardSource:
     """The boards of every registered project, sealed into ``pipeline`` (a StagedPipeline)."""
 
-    def __init__(self, pipeline: Any, *, from_start: bool = False, stall_secs: float = STALL_SECS):
+    def __init__(self, pipeline: Any, *, from_start: bool = False, stall_secs: float = STALL_SECS,
+                 flush: bool = False, project: Optional[str] = None, task: Optional[str] = None):
         self.pipeline = pipeline
+        self.flush, self.only_project, self.only_task = flush, project, task
         self.home, self.ledger, self.clock = pipeline.home, pipeline.ledger, pipeline.clock
         self.from_start, self.stall_secs = from_start, stall_secs
         self._clean: Dict[str, Tuple[Any, int]] = {}  # stream -> (board stat, sealed end) with nothing unread
@@ -106,7 +109,8 @@ class BoardSource:
                 self.ledger.append("START")
 
     def _tasks(self) -> List[Tuple[Project, str, str]]:
-        return [(p, t, f"{p.id}/{t}") for p in list_projects(self.home) for t in _task_ids(p)]
+        return [(p, t, f"{p.id}/{t}") for p in list_projects(self.home) if self.only_project in (None, p.id)
+                for t in _task_ids(p) if self.only_task in (None, t)]
 
     def tick(self) -> List[str]:
         """``poll``, and ``sweep`` when its interval has passed. The ids of the units sealed."""
@@ -156,7 +160,7 @@ class BoardSource:
             cooldown = self.trigger.get("cooldown", COOLDOWN_SECS)
             due = min(max(map(_at, new)) + self.trigger.get("debounce", DEBOUNCE_SECS), _at(new[0]) + cooldown)
             ended = max((u.ended_at for u in units if u.ended_at is not None), default=None)
-            if now < (due if ended is None else max(due, ended + cooldown)):
+            if not self.flush and now < (due if ended is None else max(due, ended + cooldown)):
                 return None
         source = self._input(project, task, read, new, "urgent" if urgent else "records")
         return self.pipeline.submit(stream, source, window=(pos + 1, len(records)), disjoint=True)

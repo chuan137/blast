@@ -49,6 +49,8 @@ BlastEngine, so the item state machine and the cost cap still apply.
     blast hook capture                           opt-in transcript capture (Stop, SessionEnd hooks)
     blast setup claude [--user] [--blast-home H] [--project ID]  configure Claude's BLAST environment
     blast wrap [--bus URL] -- claude ...          run an agent with skill + hooks injected, traffic captured
+    blast pipeline run audit [--once] [--task T] [--from-start] [--dry-run FILE]   review boards, silently
+    blast pipeline status audit [--json] | retry audit UNIT...|--all-dead        (not `blast mem audit`)
     blast learn proxy | replay FILE...            standalone capture proxy / ingest capture logs
     blast learn run [--gate claude:haiku] [--writer claude:sonnet]  gate + write turns to LTM
     blast bus ls | tail CHANNEL [-f] | publish CHANNEL TYPE [JSON]     the event bus (see blast/bus.py)

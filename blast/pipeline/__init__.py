@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional, Union
 
+from .board_audit import AuditSink, BoardAudit
 from .engines import (AnthropicEngine, ClaudeCLIEngine, EngineError, FunctionEngine, LLMEngine, OpenAIEngine,
                       engine_from_spec, parse_json)
 from .executor import StagedPipeline
@@ -51,7 +52,7 @@ def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Un
                     max_attempts=skill.max_attempts, backoff=skill.backoff, include=include)
 
 
-__all__ = ["AnthropicEngine", "ClaudeCLIEngine", "DEFAULT_EXTRACTORS", "EngineError",
+__all__ = ["AnthropicEngine", "AuditSink", "BoardAudit", "ClaudeCLIEngine", "DEFAULT_EXTRACTORS", "EngineError",
            "FormError", "FunctionEngine", "Gate", "JsonlSink", "LLMEngine", "Ledger", "Memory", "MemorySink", "OUT_CHANNEL",
            "OpenAIEngine", "Pipeline", "PipelineForm", "PipelineThread", "SOURCE_CHANNEL", "Skill", "SkillError", "StagedPipeline", "StagingSink", "TURN_TYPE", "Verdict", "Writer",
            "BusSource", "build_pipeline", "build_source", "register_source", "engine_from_spec", "load_skill", "parse_json", "parse_memories", "parse_verdict"]

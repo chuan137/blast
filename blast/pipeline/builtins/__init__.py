@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Tuple
 
-_MODULES: Tuple[str, ...] = ("board",)  # modules of this package that register builtins
+_MODULES: Tuple[str, ...] = ("board", "board_audit")  # modules of this package that register builtins
 
 _TYPES = {"str": (str,), "int": (int,), "float": (int, float), "bool": (bool,), "list": (list,)}
 
@@ -27,6 +27,13 @@ class HookEnv:
     stream: str
     unit_id: str
     clock: Callable[[], float]
+
+
+@dataclass(frozen=True)
+class SinkHookEnv(HookEnv):
+    """What the executor passes: also the pipeline's sink, for a builtin that reads earlier results."""
+
+    sink: Any = None
 
 
 @dataclass(frozen=True)
@@ -82,4 +89,4 @@ for _module in _MODULES:
     importlib.import_module(f"{__name__}.{_module}")
 
 
-__all__ = ["Builtin", "HookEnv", "builtin", "get_builtin"]
+__all__ = ["Builtin", "HookEnv", "SinkHookEnv", "builtin", "get_builtin"]

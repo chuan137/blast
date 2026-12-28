@@ -605,6 +605,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("code", help="read-only git: log|show|blame|diff|grep (arguments checked one by one)")
 
+    from .pipeline_cmd import add_parsers as add_pipeline_parsers
+    add_pipeline_parsers(sub, common)
     from .learn import add_parsers as add_learn_parsers
     add_learn_parsers(sub, common)
     from .wrap import add_parsers as add_wrap_parsers

@@ -899,3 +899,43 @@ def test_only_learn_starts_the_audit_watcher_and_the_server_stops_it_on_exit(tmp
         assert events[-1] == "watch-stop", "the server stops the watcher when it exits"
     else:
         assert "watch-start" not in events, "without --learn no audit watcher starts"
+
+
+# -- the board audit runs only under --board-audit (feature) -----------------------------------------
+
+@pytest.mark.feature
+@pytest.mark.parametrize("flag", [True, False])
+def test_board_audit_is_off_by_default_and_the_server_stops_it_on_exit(tmp_path, monkeypatch, flag):
+    from blast import server as blast_server
+    from blast.harness.scheduler import Scheduler
+    from blast.pipeline import BoardAudit
+
+    events = []
+    monkeypatch.setattr(Scheduler, "start", lambda self, *a, **k: self)
+    monkeypatch.setattr(blast_server.BlastServer, "serve_forever", lambda self, *a, **k: None)
+    monkeypatch.setattr(BoardAudit, "start", lambda self: events.append("start") or self)
+    monkeypatch.setattr(BoardAudit, "stop", lambda self, *a, **k: events.append("stop"))
+    assert blast_server.build_parser().parse_args([]).board_audit is False
+
+    blast_server.main(["--home", str(tmp_path), "--host", "127.0.0.1", "--port", "0", "--no-embed", "--no-buddy",
+                       "--no-next-guess", *(["--board-audit"] if flag else [])])
+
+    assert events == (["start", "stop"] if flag else [])
+
+
+def test_board_audit_with_a_broken_skill_stops_the_server_at_startup(tmp_path, monkeypatch):
+    from blast import server as blast_server
+    from blast.harness.scheduler import Scheduler
+
+    skill = tmp_path / "pipelines" / "audit"
+    skill.mkdir(parents=True)
+    (skill / "pipeline.yaml").write_text("name: [unclosed\n", encoding="utf-8")
+    started = []
+    monkeypatch.setattr(Scheduler, "start", lambda self, *a, **k: started.append(self))
+
+    with pytest.raises(SystemExit) as refused:
+        blast_server.main(["--home", str(tmp_path), "--board-audit", "--host", "127.0.0.1", "--port", "0",
+                           "--no-embed", "--no-buddy", "--no-next-guess"])
+
+    assert refused.value.code == 2 and started == []
+    assert not (tmp_path / "server.json").exists()
