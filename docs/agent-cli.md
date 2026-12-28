@@ -13,12 +13,17 @@ terminal and Claude Code with `/blast` in another.
 
 ```bash
 ./setup.sh                          # uv sync + download the embedding model
-uv tool install --editable .        # puts `blast` and `blast-server` on PATH
+make install                        # macOS: puts `blast` and `blast-server` on PATH, runs the server
 blast project init myproj           # once per repo; the root is the git root
 blast project show                  # check which project this directory resolves to
 ```
 
-Inside this repo you can use `uv run blast ...` instead of installing.
+`make install` installs a copy of the repo (not editable). Run it again after changing code,
+data or front-end files; the running server does not change until then. Without launchd (not
+macOS), use `uv tool install --force --reinstall-package blast .` and start `blast-server`.
+
+Inside this repo you can use `uv run blast ...` instead of installing. It reads the working
+tree, as do the tests (`uv run pytest`).
 
 ## 2. Native agent CLI: the `/blast` skill
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Create .venv with uv, install blast (editable) + dev deps, and pre-download the embedding model.
+# Create the development .venv with uv (blast editable + dev deps) and pre-download the embedding model.
+# This is for tests (`uv run pytest` reads the working tree). To install blast itself, run `make install`.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -15,4 +16,4 @@ v = m.encode("hello", normalize_embeddings=True)
 print(f"model ok: dim={len(v)} norm={float((v**2).sum())**0.5:.3f}")
 PY
 
-echo "Done. Run things with: uv run pytest"
+echo "Done. Test with: uv run pytest. Install with: make install (again after changing code, data or front-end files)."

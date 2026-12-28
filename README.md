@@ -13,13 +13,16 @@ File-backed shared memory and blackboard for multi-agent workflows.
 
 ```bash
 ./setup.sh                          # uv sync + download all-MiniLM-L6-v2 into the HF cache
-uv tool install --editable .        # puts `blast` on PATH (inside this repo: uv run blast)
+make install                        # macOS: puts `blast` on PATH and starts the dashboard, http://127.0.0.1:8765
 blast project init blast            # register the repo (once)
 blast setup claude                  # install /blast, /blast-create-fleet, and /lead for Claude
 blast autocompletion zsh --install  # enable Tab completion for new zsh sessions
-make install                        # the server as a launchd service: dashboard at http://127.0.0.1:8765
-                                    # (or in a terminal: uv run blast-server)
 ```
+
+`make install` installs a copy of the repo (not editable). Run it again after changing code,
+data (`data/`) or front-end files (`static/`); the running server does not change until then.
+Tests still run from the working tree with `uv run pytest`. Without launchd (not macOS):
+`uv tool install --force --reinstall-package blast .`, then start `blast-server`.
 
 ## Testing and TDD
 
@@ -197,26 +200,25 @@ POST /api/bus/CHANNEL           {"type": "turn.extracted", "data": {...}, "sourc
 
 ## Run it as a service (macOS)
 
-`make install` runs the whole server on the host as a launchd agent: dashboard and API on
-`127.0.0.1:8765`, the embedding model on the Apple GPU, and the agents (planner, explorer,
-implementer, reviewer), which need the host's `claude` CLI and repos. It starts at login,
-launchd restarts it if it dies, and `watchfiles` restarts it whenever a `.py` file under
-`blast/` changes. Static files (`dashboard.html`, `app/*.js`) are read per request: edit
-and reload, no restart.
+`make install` installs this repo with `uv tool install` and runs the whole server on the host
+as a launchd agent: dashboard and API on `127.0.0.1:8765`, the embedding model on the Apple
+GPU, and the agents (planner, explorer, implementer, reviewer), which need the host's `claude`
+CLI and repos. It starts at login and launchd restarts it if it dies.
+
+The service runs the installed copy. Editing Python, data or front-end files changes nothing
+until you run `make install` again, which rebuilds, reinstalls and restarts it.
 
 ```bash
-make install      # copy scripts/com.blast.server.plist to ~/Library/LaunchAgents and start it; safe to re-run
-make uninstall    # stop and remove it
+make install      # install, copy scripts/com.blast.server.plist to ~/Library/LaunchAgents, restart; safe to re-run
+make uninstall    # stop and remove the service (the `blast` commands stay installed)
 tail -f /tmp/blast-server.log
 ```
 
-The plist runs `/opt/homebrew/bin/uv run` from `/Users/D067954/Claude/blast`; edit those
-paths if `uv` or the repo lives elsewhere. It binds `127.0.0.1` only and there is no auth.
+The plist runs `/Users/D067954/.local/bin/blast-server` with `/Users/D067954/Claude/blast` as
+working directory; edit those paths if yours differ. It binds `0.0.0.0` and there is no auth.
 
-A restart kills the agent runs in flight (they end `abandoned` and the harness retries them),
-so avoid saving `blast/*.py` or running `make install` while an agent is working. Items that
-run in a task's own worktree (`--worktree`) edit `.worktrees/<task>/`, outside the watched
-`blast/` directory, so they do not trigger restarts.
+A restart gives agent runs in flight 90 s to finish. The rest are killed (they end `abandoned`
+and the harness retries them), so avoid running `make install` while an agent is working.
 
 ## Capture -> gate -> write (extractor, pipeline, event bus)
 

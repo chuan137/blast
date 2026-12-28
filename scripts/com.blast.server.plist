@@ -2,8 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- launchd agent: the whole blast server on the Mac: dashboard, the embedding model (Apple GPU / MPS)
      and the agents (planner, explorer, implementer, reviewer need the host's `claude` CLI and repos).
-     watchfiles restarts it when a .py file under blast/ changes; launchd restarts it if it dies.
-     Static files (dashboard.html, app/*.js) are read per request, so editing them needs no restart.
+     It runs the `blast-server` that `uv tool install` put in ~/.local/bin, not the source tree: after a change
+     to code, data or front-end files run `make install` again. Nothing reloads by itself; launchd restarts
+     the server if it dies.
      Install / stop / logs: make install | make uninstall (logs: /tmp/blast-server.log).
      Binds 0.0.0.0 (LAN / WireGuard); there is no auth. -->
 <plist version="1.0">
@@ -11,14 +12,10 @@
   <key>Label</key><string>com.blast.server</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/opt/homebrew/bin/uv</string>
-    <string>run</string>
-    <string>--with</string><string>watchfiles</string>
-    <string>watchfiles</string>
-    <string>--filter</string><string>python</string>
-    <string>--sigint-timeout</string><string>120</string>
-    <string>blast-server --host 0.0.0.0 --port 8765 --learn</string>
-    <string>blast</string>
+    <string>/Users/D067954/.local/bin/blast-server</string>
+    <string>--host</string><string>0.0.0.0</string>
+    <string>--port</string><string>8765</string>
+    <string>--learn</string>
   </array>
   <key>WorkingDirectory</key><string>/Users/D067954/Claude/blast</string>
   <key>EnvironmentVariables</key>
@@ -29,6 +26,8 @@
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <!-- seconds from SIGTERM to SIGKILL; must exceed BLAST_STOP_GRACE (live runs get that long to finish) -->
+  <key>ExitTimeOut</key><integer>120</integer>
   <key>StandardOutPath</key><string>/tmp/blast-server.log</string>
   <key>StandardErrorPath</key><string>/tmp/blast-server.log</string>
 </dict>
