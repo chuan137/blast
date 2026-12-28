@@ -423,3 +423,16 @@ def test_the_file_panel_shows_images_and_offers_binaries_for_download(run):
 
 def test_a_file_ref_field_uploads_and_fills_in_the_path(run):
     assert "ATTACHMENT CARD OK" in run("attachment_card.mjs")
+
+
+def test_center_tabs_switch_views_and_default_to_lead_aligned(node):
+    """The three top tabs (Lead 对齐, 执行看板, 审计) show/hide their corresponding views,
+    with Lead 对齐 selected by default. Bottom dock has no recipient buttons, only a single
+    'Message Lead agent...' entry point."""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "center_tabs.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "CENTER TABS OK" in res.stdout
+

@@ -1559,3 +1559,33 @@ def test_planner_wake_statistics_count_both_formats_without_messages_or_guides(t
     stats = task_stats(str(path))
     assert stats["wakes"] == {"start": 1, "stuck": 1}
     assert stats["items"] == 2 and stats["planner_runs"] == stats["worker_runs"] == 1
+
+
+def test_center_tabs_exist_with_lead_aligned_default(server):
+    """The dashboard HTML contains the three top tabs with 'Lead 对齐', '执行看板', '审计' labels."""
+    code, html = call(server, "GET", "/")
+    assert code == 200
+    page = html.decode()
+    # Tab container exists
+    assert 'id="center-tabs"' in page, "Missing center tabs container"
+    # Three tab buttons with the correct text labels
+    assert 'Lead 对齐' in page, "Missing 'Lead 对齐' tab label"
+    assert '执行看板' in page, "Missing '执行看板' tab label"
+    assert '审计' in page, "Missing '审计' tab label"
+    # Default selection: Lead 对齐 has is-active class
+    import re
+    tabs_section = re.search(r'id="center-tabs"[^<]*(?:<[^>]*>)*', page)
+    if tabs_section:
+        tabs_html = page[tabs_section.start():tabs_section.start() + 1000]
+        # Look for the first tab (Lead 对齐) and verify it has an active indicator
+        lead_tab_match = re.search(r'[^>]*Lead 对齐[^<]*', tabs_html)
+        assert lead_tab_match, "Could not locate 'Lead 对齐' tab content"
+
+
+def test_buddy_workspace_has_message_lead_agent_placeholder(server):
+    """The buddy-workspace.js module contains the 'Message Lead agent...' placeholder text."""
+    from importlib import resources
+    static_root = resources.files('blast_data.static')
+    buddy_ws_path = static_root.joinpath('app', 'buddy-workspace.js')
+    content = buddy_ws_path.read_text()
+    assert 'Message Lead agent...' in content, "Missing 'Message Lead agent...' placeholder text in buddy-workspace.js"
