@@ -1,6 +1,8 @@
 """The control-flow envelope (docs/design/work-item-forms.md section 3, plan Phase 2): parent / next /
 form on an item, the staged state, ready() with children, schema validation of add, yield and
 report writes with write-time activation, the done right, limits, and REPLY modes."""
+import os
+
 import pytest
 
 from blast.core.forms import diff_template, get_template
@@ -10,6 +12,7 @@ from blast.core.items import (
 )
 from blast.core.items.validate import validate_add
 from fakes import FakeEmbedder, bound_engine
+from handoff_checks import note_path, parts, record_id
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet")
 
@@ -619,3 +622,73 @@ def test_the_live_next_steps_still_run_when_one_is_stale(engine):
     assert stored_state(a) == "done" and a.get("next_chosen") == ["c"]
     assert state(engine, "c") == "ready"
 
+
+# -- the handoff note: the engine writes refs/<task>/handoff-<stem>.md after each item write ----------
+
+def test_a_yield_writes_the_note_with_its_record_summary_points_and_child_keys(engine):
+    task(engine, it("p", role="reviewer"))
+    engine.yield_items("t1", "p", [it("fix-lock", "explorer"), {"key": "ask-ttl", "title": "ask", "role": "human"}],
+                       roles=ROLES, summary={"title": "Split the review.",
+                                             "points": ["Lock order needs a fix.", "TTL is a policy call."]})
+    path = note_path(engine, "p")
+    assert path.is_file()
+    text = path.read_text()
+    assert record_id(t(engine), "YIELD") in text
+    assert "Split the review." in text and "Lock order needs a fix." in text and "TTL is a policy call." in text
+    assert "fix-lock" in text and "ask-ttl" in text
+
+
+def test_a_report_writes_the_note_with_its_record_and_summary(engine):
+    task(engine, it("a", "explorer"))
+    engine.report_item("t1", "a", {"title": "Mapped the cache.", "points": ["Two callers."]},
+                       roles=ROLES, form={"findings": "ok"})
+    text = note_path(engine, "a").read_text()
+    assert record_id(t(engine), "REPORT", "a") in text
+    assert "Mapped the cache." in parts(text)[0] and "Two callers." in text
+
+
+def test_a_block_writes_the_note_and_its_reason_sits_under_the_unresolved_part(engine):
+    task(engine, it("a", "explorer"))
+    blocked = engine.block_item("t1", "a", {"title": "Needs the staging key.", "points": []})
+    text = note_path(engine, "a").read_text()
+    assert blocked and blocked in text
+    assert "Needs the staging key." in parts(text)[1]
+
+
+def test_keys_that_differ_only_by_slash_and_underscore_write_different_notes(engine):
+    task(engine, it("impl/review", "explorer"), it("impl_review", "explorer"))
+    engine.report_item("t1", "impl/review", {"title": "Slash key finding.", "points": []},
+                       roles=ROLES, form={"findings": "x"})
+    engine.report_item("t1", "impl_review", {"title": "Underscore key finding.", "points": []},
+                       roles=ROLES, form={"findings": "y"})
+    slash, under = note_path(engine, "impl+review"), note_path(engine, "impl_review")
+    assert slash != under and slash.is_file() and under.is_file()
+    assert "Slash key finding." in slash.read_text() and "Underscore key finding." not in slash.read_text()
+    assert "Underscore key finding." in under.read_text() and "Slash key finding." not in under.read_text()
+
+
+def test_a_second_report_rewrites_the_note_with_the_latest_record(engine):
+    task(engine, it("a", "explorer"))
+    engine.report_item("t1", "a", {"title": "First pass.", "points": []}, roles=ROLES, form={"findings": "one"})
+    engine.reply_task("t1", "Redo it.", item="a")
+    engine.report_item("t1", "a", {"title": "Second pass.", "points": []}, roles=ROLES, form={"findings": "two"})
+    text = note_path(engine, "a").read_text()
+    assert record_id(t(engine), "REPORT", "a") in text
+    assert "Second pass." in text and "First pass." not in text
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes into read-only directories")
+def test_a_failed_note_write_keeps_the_record_and_the_call_returns(engine):
+    task(engine, it("a", "explorer"), it("b", "explorer"))
+    refs = engine.refs_dir("t1")
+    refs.mkdir(parents=True, exist_ok=True)
+    refs.chmod(0o500)  # every write into the task's refs now fails with an OSError
+    try:
+        engine.report_item("t1", "a", {"title": "Done despite the disk.", "points": []},
+                           roles=ROLES, form={"findings": "ok"})
+        engine.block_item("t1", "b", {"title": "Blocked despite the disk.", "points": []})
+    finally:
+        refs.chmod(0o700)
+    s = t(engine)
+    assert state(engine, "a") == "done" and state(engine, "b") == "blocked"
+    assert record_id(s, "REPORT", "a") and record_id(s, "BLOCKED", "b")
