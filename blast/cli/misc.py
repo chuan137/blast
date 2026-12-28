@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from ..core import attachments
 from ..core import run_context
 from ..memory.memory import readable_query
 from ..policy import profile_capabilities
@@ -109,6 +110,11 @@ def task_refs(eng, tid, name, *, entries=None):
 def cmd_ref(args, eng):
     if getattr(args, "reason", None) is not None:
         raise CliError("--reason requires a run gateway; no permission request was sent", code=3)
+    attach = getattr(args, "attach", None)
+    if attach is not None:
+        return _attach_ref(args, eng)
+    if getattr(args, "description", None) is not None or getattr(args, "task", None) is not None:
+        raise CliError("--description and --task go with --attach")
     if re.fullmatch(r"t[1-9][0-9]*/[^/]+", args.ref):
         raise CliError(f"ref does not take <task>/<item>: use blast bb show {args.ref}")
     try:
@@ -128,6 +134,25 @@ def cmd_ref(args, eng):
         if res.get("project") != eng.project_id:
             path = f"{res['project']}:{path}"
         run_context.record(eng, path, res["content"])
+
+
+def _attach_ref(args, eng):
+    """blast bb ref --attach: copy a local file into a task's refs/, no server needed."""
+    if eng.project is None:
+        raise CliError("--attach needs a project: pass --project")
+    tid = _resolve_task(eng, args.task)
+    source = Path(args.attach).expanduser()
+    try:
+        with source.open("rb") as stream:
+            data = stream.read(attachments.MAX_FILE_BYTES + 1)
+        saved = attachments.save(eng.refs_dir(tid), source.name, data, args.description or "")
+    except (OSError, ValueError) as exc:
+        raise CliError(f"cannot attach {args.attach}: {exc}") from exc
+    res = {"path": f"refs/{tid}/{saved['filename']}", **saved}
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False))
+    else:
+        print(f"attached {res['path']} ({res['mime_type']}, {res['size']} bytes)")
 
 
 def _check_may_run_tests(eng, tid: str, key: Optional[str]) -> None:

@@ -4,16 +4,17 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from ..core import attachments
 from ..core.handoff_note import is_note_file
 from ..core.ref_header import HEADER_CHARS, SUMMARY_CHARS, ref_header
 
 
 def task_files(root: Path) -> list[str]:
-    """List regular task files without following links into other tasks."""
+    """List regular task files without following links into other tasks; attachment meta is left out."""
     if root.is_symlink():
         raise ValueError(f"refusing linked refs directory for {root.parent.name}")
     return sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
-                  if not p.is_symlink() and p.is_file())
+                  if not p.is_symlink() and p.is_file() and not p.name.endswith(attachments.META_SUFFIX))
 
 
 def published_files(root: Path, tid: str, entries):
@@ -43,7 +44,17 @@ def _diff_summary(sample: str, partial: bool) -> str:
 
 
 def preview(path: Path) -> str:
-    """Bound the work per file even for large diffs and logs."""
+    """Bound the work per file even for large diffs and logs. An attachment or a non-text file is
+    summarized by its meta, without reading it."""
+    if attachments.classify(path)[0] != "text" or attachments.read_meta(path):
+        try:
+            info = attachments.describe(path)
+        except OSError:
+            return "(unreadable)"
+        title = " ".join((info["description"] or info["original_name"]).split())
+        title = "".join(c for c in title if c.isprintable())
+        title = title[:99] + "…" if len(title) > 100 else title
+        return f"{title} ({info['mime_type']}, {info['size']} bytes)"
     diff = path.suffix in (".diff", ".patch")
     limit = 64 * 1024 if diff else HEADER_CHARS
     try:

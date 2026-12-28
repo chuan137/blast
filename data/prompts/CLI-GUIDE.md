@@ -9,7 +9,8 @@ list every flag.
 
 Read and hand off (the bulk of the work):
 
-- `blast bb ref <ID|refs/...>` — read a record, memory, or an attached `refs/` file (diffs, logs, docs).
+- `blast bb ref <ID|refs/...>` — read a record, memory, or an attached `refs/` file (diffs, logs, docs). An image or binary prints its meta and disk path.
+- `blast bb ref --attach <FILE> [--description TEXT] [--task T]` — copy a local file (at most 10 MiB) into the task's `refs/`. Not available in a sandboxed run.
 - `blast bb show <TASK> [--item <KEY>]` — the task's state, or one item's assignment and the reports it waits on.
 - `blast bb refs [TASK]` — list a task's attached files.
 - `blast bb context [TASK]` — prior cards and document summaries for the next turn.

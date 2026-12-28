@@ -2784,6 +2784,21 @@ def test_scheduled_sandbox_policy(run, engine, monkeypatch, comment):
         code, _, err = run(*cmd, item="a")
         assert code == 3 and "sandbox policy" in err, err
     assert engine.board_file("t1").read_bytes() == before
+    # bb ref is a read, but --attach writes: it stays in the run's task and is no comment turn's
+    source = engine.board_file("t1").parent / "shot.png"
+    source.write_bytes(b"png")
+    code, _, err = run("bb", "ref", "--attach", str(source), "--task", "t2", item="a")
+    assert code == 3 and "run's task" in err, err
+    monkeypatch.setenv("BLAST_TURN", "comment")
+    code, _, err = run("bb", "ref", "--attach", str(source), "--task", "t1", item="a")
+    assert code == 3 and "comment turn" in err, err
+    monkeypatch.delenv("BLAST_TURN")
+    assert not (engine.refs_dir("t2") / "shot.png").exists() and not (engine.refs_dir("t1") / "shot.png").exists()
+    with monkeypatch.context() as sandboxed:
+        sandboxed.setenv("BLAST_GATEWAY_SOCKET", "/nonexistent")
+        sandboxed.setenv("BLAST_ITEM", "a")
+        code, _, err = run("bb", "ref", "--attach", str(source), item="a")
+        assert code == 3 and "sandboxed run" in err, err
     code, _, err = run("bb", "report", "--summary", "Done.", "--field", "findings=done", item="a")
     if comment:
         assert code == 3 and "sandbox policy" in err
@@ -2792,6 +2807,21 @@ def test_scheduled_sandbox_policy(run, engine, monkeypatch, comment):
         assert code == 0, err
     engine.finish_run("t1", sid, "ok")
     assert run("bb", "commit", item="a")[0] == 3
+
+
+def test_bb_ref_takes_a_ref_or_attach_not_both(run, engine, tmp_path, capsys):
+    _items_task(engine, Item("a", "Read", "explorer"))
+    engine.refs_dir("t1").mkdir(exist_ok=True)
+    (engine.refs_dir("t1") / "note.md").write_text("note")
+    source = tmp_path / "shot.png"
+    source.write_bytes(b"png")
+    before = sorted(engine.refs_dir("t1").iterdir())
+    for argv in (["refs/t1/note.md", "--attach", str(source)], ["--attach", str(source), "refs/t1/note.md"]):
+        with pytest.raises(SystemExit) as exc:
+            run("bb", "ref", *argv, "--task", "t1")
+        assert exc.value.code != 0, argv
+        assert "not allowed with" in capsys.readouterr().err, argv
+        assert sorted(engine.refs_dir("t1").iterdir()) == before, argv
 
 
 def test_bb_diff_boundaries_scoped_reports_and_recorded_file_previews(run, engine):

@@ -89,6 +89,18 @@ Event bus (blast/bus.py; the extractor and the pipeline talk through it):
                                     resumes from the Last-Event-ID header when since is absent
     POST /api/bus/<channel>         {"type", "data"?, "source"?} -> {"event": {...}}
 
+Ref files and attachments:
+    POST /api/refs/<TASK>/upload?project=ID
+                  multipart/form-data: "file" (with a filename) and optional "description", at most
+                  10 MiB -> {"path": "refs/<TASK>/<name>", "filename", "kind", "mime_type",
+                  "original_name", "description", "size"}; a taken name becomes name-2.ext.
+                  403 when Origin is present and names another host or port than Host.
+    GET  /api/file?project=ID&path=refs/<TASK>/<file> | <workspace path>
+                  text -> JSON {"path", "filename", "lang", "content", ...}
+                  image (png, jpg, webp, gif, svg; 10 MiB) -> the raw bytes with their Content-Type
+                  and nosniff; svg also with a sandboxing Content-Security-Policy
+                  any other binary under refs/ -> the raw bytes as a download
+
     uv run blast-server --learn  # + follow the "extract" channel: light-model gate, then writer (blast/pipeline)
 
 Binds to localhost by default and has no auth: anything that can reach the
@@ -97,11 +109,14 @@ port can embed and write to the blackboard.
 from __future__ import annotations
 
 import argparse
+import email.parser
+import email.policy
 import hashlib
 import inspect
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import sys
@@ -118,7 +133,7 @@ from .agents.isolation import prune_transcripts
 from .harness import gitstate
 from .bus import BusError, LocalBus, check_channel
 from .collab import rooms
-from .core import liveness
+from .core import attachments, liveness
 from .setup import config
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 from .setup.projects import PROJECT_FILE, Project, ProjectError, UnknownProjectError, list_projects, load_project, update_project_settings
@@ -135,6 +150,9 @@ MAX_TEXTS = 512
 LIVE_POLL_SECS = 0.5
 LIVE_KEEPALIVE_SECS = 15.0
 MODEL_WAIT_SECS = 120.0  # how long /embed waits for a model still loading
+MAX_UPLOAD_BYTES = attachments.MAX_FILE_BYTES + 64 * 1024  # one file plus the multipart framing
+_UPLOAD_PATH = re.compile(r"/api/refs/([^/]+)/upload")
+_SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 
 
 def blast_home(override: Optional[str] = None) -> Path:
@@ -147,6 +165,29 @@ class HTTPError(Exception):
     def __init__(self, code: int, message: str):
         super().__init__(message)
         self.code = code
+
+
+def _multipart(content_type: str, body: bytes) -> Dict[str, Tuple[Optional[str], bytes]]:
+    """multipart/form-data as {field: (filename or None, bytes)}. ``email`` parses each part's headers
+    (from text, so a non-ASCII filename survives); the payload bytes are sliced out untouched."""
+    parser = email.parser.Parser(policy=email.policy.HTTP)
+    boundary = parser.parsestr(f"Content-Type: {content_type}\r\n\r\n").get_boundary()
+    if not boundary:
+        raise HTTPError(400, "multipart body without a boundary")
+    delimiter = b"\r\n--" + boundary.encode("utf-8", errors="replace")
+    chunks = (b"\r\n" + body).split(delimiter)
+    fields: Dict[str, Tuple[Optional[str], bytes]] = {}
+    for chunk in chunks[1:]:
+        if chunk.startswith(b"--"):
+            return fields
+        head, sep, data = chunk.partition(b"\r\n\r\n")
+        if not sep:
+            break
+        headers = parser.parsestr(head.decode("utf-8", errors="replace").lstrip() + "\r\n\r\n")
+        name = headers.get_param("name", header="content-disposition")
+        if name:
+            fields[str(name)] = (headers.get_filename(), data)
+    raise HTTPError(400, "malformed multipart body")
 
 
 class BlastServer(ThreadingHTTPServer):
@@ -284,6 +325,8 @@ class _Handler(BaseHTTPRequestHandler):
             route = routes.get("/api/bus/*")
         if route is None and path.startswith("/static/"):
             route = routes.get("/static/*")
+        if route is None and _UPLOAD_PATH.fullmatch(path):
+            route = routes.get("/api/refs/*/upload")
         try:
             if route is None:
                 raise HTTPError(404, "not found")
@@ -356,6 +399,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/api/memories/staging/promote": lambda: self._staging_decide("promote"),
             "/api/memories/staging/drop": lambda: self._staging_decide("drop"),
             "/api/bus/*": self._bus_publish,
+            "/api/refs/*/upload": self._ref_upload,
         })
 
     # the dashboard polls these every second; a successful one is not worth a log line
@@ -726,27 +770,105 @@ class _Handler(BaseHTTPRequestHandler):
         srv = self.server
         p = srv.project(self._query("project"))
         _, referenced = dashboard.cached_fold(p)
-        entry = dashboard.read_ref(p, srv.home / "MEMORY.md", referenced, self._query("key") or "")
+        try:
+            entry = dashboard.read_ref(p, srv.home / "MEMORY.md", referenced, self._query("key") or "")
+        except dashboard.ProjectFileError as e:
+            raise HTTPError(e.code, str(e))
         if entry is None:
             raise HTTPError(404, "not a listed file")
         self._json(200, entry)
 
     def _file(self) -> None:
-        """One workspace file a task cites, read-only, from inside the project's roots."""
+        """One workspace file a task cites, read-only, from inside the project's roots; or a file of
+        a task's refs/. Text is answered as JSON, images and binaries as their bytes."""
         p = self.server.project(self._query("project"))
         path = self._query("path") or ""
-        if path.startswith("refs/"):  # a run's diff or an attached log/doc, written by the harness
+        if path.startswith("refs/"):  # a run's diff, an attached log/doc or an uploaded attachment
             try:
-                self._json(200, dashboard.read_ref_diff(p, path))
+                target = dashboard.ref_file(p, path)
+                kind, mime = attachments.classify(target)
+                if kind == "text":
+                    self._json(200, dashboard.read_ref_diff(p, path))
+                else:
+                    self._raw_file(target.name, kind, mime, dashboard.read_bytes_capped(target, path))
                 return
             except dashboard.ProjectFileError as e:
                 if e.code != 404 or path.endswith(".diff"):
                     raise HTTPError(e.code, str(e))
                 # not in the task's refs: fall through to a workspace file literally named refs/…
         try:
-            self._json(200, dashboard.read_project_file(p.roots, path))
+            res = dashboard.read_project_file(p.roots, path)
         except dashboard.ProjectFileError as e:
             raise HTTPError(e.code, str(e))
+        if "data" in res:
+            self._raw_file(res["filename"], "image", res["mime_type"], res["data"])
+        else:
+            self._json(200, res)
+
+    def _raw_file(self, name: str, kind: str, mime: str, data: bytes) -> None:
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if kind != "image":  # never rendered in this origin
+            mime = "application/octet-stream"
+            headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + quote(name, safe="")
+        elif mime == "image/svg+xml":
+            headers["Content-Security-Policy"] = _SVG_CSP
+        self._send(200, data, mime, headers)
+
+    # -- attachments ----------------------------------------------------------
+
+    def _ref_upload(self) -> None:
+        length = self.headers.get("Content-Length") or ""
+        length = int(length) if length.isdigit() else None
+        unread = length
+        try:
+            # multipart needs no CORS preflight (unlike the JSON type _body requires), so check Origin
+            origin = self.headers.get("Origin")
+            if origin is not None and urlsplit(origin).netloc.lower() != (self.headers.get("Host") or "").lower():
+                raise HTTPError(403, "cross-origin upload refused")
+            ctype = self.headers.get("Content-Type") or ""
+            if ctype.split(";")[0].strip().lower() != "multipart/form-data":
+                raise HTTPError(415, "Content-Type must be multipart/form-data")
+            if length is None:
+                raise HTTPError(411, "Content-Length is required")
+            if length > MAX_UPLOAD_BYTES:
+                raise HTTPError(413, f"attachments must be at most {attachments.MAX_FILE_BYTES} bytes")
+            project = self.server.project(self._query("project"))
+            task = _UPLOAD_PATH.fullmatch(urlsplit(self.path).path).group(1)
+            try:
+                known = project.board_file(task).is_file()
+            except ValueError:
+                known = False
+            if not known:
+                raise HTTPError(404, f"unknown task {task!r}")
+            body = self.rfile.read(length)
+            unread = 0
+            fields = _multipart(ctype, body)
+            name, data = fields.get("file", (None, b""))
+            if name is None:
+                raise HTTPError(400, 'expected a "file" field with a filename')
+            if len(data) > attachments.MAX_FILE_BYTES:
+                raise HTTPError(413, f"attachments must be at most {attachments.MAX_FILE_BYTES} bytes")
+            description = fields.get("description", (None, b""))[1].decode("utf-8", errors="replace")
+            try:
+                saved = attachments.save(project.refs_dir(task), name, data, description)
+            except ValueError as exc:
+                raise HTTPError(400, str(exc)) from exc
+        except HTTPError:
+            if unread != 0:
+                self._discard_body(unread)
+            raise
+        self._json(200, {"path": f"refs/{task}/{saved['filename']}", **saved})
+
+    def _discard_body(self, length: Optional[int]) -> None:
+        """After an early refusal: never let unread body bytes be parsed as the next request. The
+        connection closes; a modest body is read first so the client can still get the answer."""
+        self.close_connection = True
+        left = min(length or 0, 2 * MAX_UPLOAD_BYTES)
+        while left > 0:
+            chunk = self.rfile.read(min(left, 64 * 1024))
+            if not chunk:
+                return
+            left -= len(chunk)
 
     def _git(self) -> None:
         """A task's live git state (worktree or checkout), read-only, from inside the project's roots."""

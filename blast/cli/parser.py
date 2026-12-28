@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from ..core.common import TASK_APPROVE_MODES
 from ..memory import CATEGORIES
@@ -28,6 +29,12 @@ def _non_negative_seconds(text: str) -> float:
     value = float(text)
     if not value >= 0:
         raise argparse.ArgumentTypeError(f"must be 0 or more, not {text}")
+    return value
+
+
+def _existing_file(value: str) -> str:
+    if not Path(value).expanduser().is_file():
+        raise argparse.ArgumentTypeError(f"{value} is not a file")
     return value
 
 
@@ -455,8 +462,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_refs)
 
     sp = bb.add_parser("ref", parents=[common], help="resolve task ids (t12), board ids (t12.3, t12#2), room events (r1.2), e_ ids, refs/ files, or <project>:<ref>")
-    sp.add_argument("ref")
+    what = sp.add_mutually_exclusive_group(required=True)  # refused here, before any engine touches the home
+    what.add_argument("ref", nargs="?", help="what to read (or use --attach)")
     sp.add_argument("--reason", help="gateway: ask to read a specific file in another task of this project")
+    what.add_argument("--attach", metavar="FILE", type=_existing_file,
+                    help="copy a local file (at most 10 MiB) into the task's refs/ instead of reading a ref")
+    sp.add_argument("--description", help="with --attach: what the file shows")
+    sp.add_argument("--task", help="with --attach: the task (default $BLAST_TASK or the only open task)")
     sp.set_defaults(fn=cmd_ref, project_mode="optional")
 
     from .room import register_room

@@ -879,3 +879,9 @@ def test_buddys_command_is_the_same_with_the_index_switch_either_way(setup, on):
     cmd = fake.calls[0][0]
     assert INDEX_LINE not in " ".join(cmd)
     assert INDEX_LINE not in fake.prompt()
+
+
+def test_bash_guard_refuses_bb_ref_attach_in_every_spelling():
+    for flag in ("--attach x.png", "--attach=x.png", "--att x.png", "--a=x.png", "'--atta' x.png"):
+        assert not bash_allowed(f"blast bb ref {flag}"), flag
+    assert bash_allowed("blast bb ref refs/t1/a.md --json")
