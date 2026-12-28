@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Create the development .venv with uv (blast editable + dev deps) and pre-download the embedding model.
-# This is for tests (`uv run pytest` reads the working tree). To install blast itself, run `make install`.
+# This is the development setup: then `make dev` and `uv run pytest` use the working tree.
+# For a production deployment run `make install` instead.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -16,4 +17,4 @@ v = m.encode("hello", normalize_embeddings=True)
 print(f"model ok: dim={len(v)} norm={float((v**2).sum())**0.5:.3f}")
 PY
 
-echo "Done. Test with: uv run pytest. Install with: make install (again after changing code, data or front-end files)."
+echo "Done. Develop with: make dev and uv run pytest. Deploy to production with: make install (again after each update)."

@@ -19,10 +19,40 @@ blast setup claude                  # install /blast, /blast-create-fleet, and /
 blast autocompletion zsh --install  # enable Tab completion for new zsh sessions
 ```
 
-`make install` installs a copy of the repo (not editable). Run it again after changing code,
-data (`data/`) or front-end files (`static/`); the running server does not change until then.
-Tests still run from the working tree with `uv run pytest`. Without launchd (not macOS):
+This is the production setup: `make install` installs a copy of the repo (not editable). Run it
+again after each update. Without launchd (not macOS):
 `uv tool install --force --reinstall-package blast .`, then start `blast-server`.
+To work on blast itself, see [Development](#development).
+
+## Development
+
+```bash
+uv sync           # or, in your own virtualenv: pip install -e .
+make dev          # server in the foreground on 0.0.0.0:8765, restarts on .py changes
+uv run pytest
+```
+
+Both installs are editable: `blast`, `blast_data` (`data/`) and `blast_data.static` (`static/`)
+are read from the working tree, so `make install` is not needed. `make dev` always runs in the
+repo's `.venv` (through `uv run`). Use `uv run blast ...` for the matching CLI; a plain `blast`
+may be the installed production copy.
+
+`make dev` uses the same port and blast home as the production server, so stop that one first
+(`make uninstall`; `make install` brings it back).
+
+| What you edit | When it takes effect |
+|---|---|
+| `static/` | next request (reload the page); new Tailwind classes need `scripts/tailwind/build.sh` |
+| `.py` under `blast/` | `make dev` restarts the server; the CLI picks it up on its next call |
+| `data/prompts/**/*.md` | next prompt that is built |
+| `data/prompts/**/*.yaml` | restart (parsed once, then cached) |
+| `data/fleets/` | next time the fleet is loaded (changed files are detected) |
+| `data/pipelines/` | prompts on the next run; engines and retries need a restart |
+| `data/schemas/`, `blast/policy/runtimes.yaml` | restart (cached) |
+| `data/skills/blast/` | run `blast setup claude` again (it copies the file) |
+| `pyproject.toml` (dependencies, packages) | `uv sync` or `pip install -e .` again, then restart |
+
+To restart by hand, press Ctrl-C and run `make dev` again.
 
 ## Testing and TDD
 
@@ -205,8 +235,9 @@ as a launchd agent: dashboard and API on `127.0.0.1:8765`, the embedding model o
 GPU, and the agents (planner, explorer, implementer, reviewer), which need the host's `claude`
 CLI and repos. It starts at login and launchd restarts it if it dies.
 
-The service runs the installed copy. Editing Python, data or front-end files changes nothing
-until you run `make install` again, which rebuilds, reinstalls and restarts it.
+This is the production service and runs the installed copy: the source tree does not affect it.
+To deploy an update, run `make install` again, which rebuilds, reinstalls and restarts it.
+For development use [`make dev`](#development) instead.
 
 ```bash
 make install      # install, copy scripts/com.blast.server.plist to ~/Library/LaunchAgents, restart; safe to re-run

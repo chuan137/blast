@@ -2,13 +2,25 @@ PLIST  := com.blast.server
 AGENTS := $(HOME)/Library/LaunchAgents
 UID_   := $(shell id -u)
 
-.PHONY: install uninstall
+.PHONY: dev install uninstall
 
 SERVICE   := gui/$(UID_)/$(PLIST)
 STOP_WAIT := 150
 
-# 1) The whole server on the Mac host (dashboard + embedding on the GPU + agents), as a launchd agent that
-#    runs the installed copy of this repo. Run it again after any change to code, data/ or static/. Safe to
+# Development: the server in the foreground from the editable .venv, restarted when a .py file under blast/
+# changes. It shares port 8765 and the blast home with the production server, so only one of them can run.
+# Override for a second, throwaway server: BLAST_HOME=/tmp/h make dev PORT=18765 ARGS="--no-agents --no-embed"
+PORT := 8765
+ARGS :=
+
+dev:
+	@python3 -c 'import socket, sys; sys.exit(socket.socket().connect_ex(("127.0.0.1", $(PORT))) == 0)' || \
+		{ echo "port $(PORT) is in use: stop the production server first (make uninstall), then run make dev" >&2; exit 1; }
+	BLAST_STOP_GRACE=90 BLAST_PROGRESS_INTERVAL=180 uv run --with watchfiles watchfiles --filter python \
+		--sigint-timeout 120 'blast-server --host 0.0.0.0 --port $(PORT) --learn $(ARGS)' blast
+
+# Production. 1) The whole server on the Mac host (dashboard + embedding on the GPU + agents), as a launchd agent that
+#    runs the installed copy of this repo. Run it again to deploy an update. Safe to
 #    re-run. A failed install stops here and leaves the running server alone.
 #    bootout can return before the old instance is gone (bootstrap then fails with error 5), so wait for both
 #    the service and its process to disappear.

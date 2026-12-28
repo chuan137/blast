@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- launchd agent: the whole blast server on the Mac: dashboard, the embedding model (Apple GPU / MPS)
+<!-- launchd agent for production (development uses `make dev` instead): the whole blast server on the Mac: dashboard, the embedding model (Apple GPU / MPS)
      and the agents (planner, explorer, implementer, reviewer need the host's `claude` CLI and repos).
-     It runs the `blast-server` that `uv tool install` put in ~/.local/bin, not the source tree: after a change
-     to code, data or front-end files run `make install` again. Nothing reloads by itself; launchd restarts
+     It runs the `blast-server` that `uv tool install` put in ~/.local/bin, not the source tree: run
+     `make install` again to deploy an update. It does not watch the source tree; launchd restarts
      the server if it dies.
      Install / stop / logs: make install | make uninstall (logs: /tmp/blast-server.log).
      Binds 0.0.0.0 (LAN / WireGuard); there is no auth. -->
