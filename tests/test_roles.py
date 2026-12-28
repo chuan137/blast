@@ -790,3 +790,43 @@ def test_canonical_prompt_sections_are_separate_and_literal_tags_are_escaped():
     assert "`title` (text, required)\n    Short title.\n    Avoid " in text
     assert "<field_descriptions>" not in text
     assert "<goal>" not in text and "<title>" not in text
+
+
+# -- the memory index in a Claude command (feature): switch off = unchanged, on = present, SRT keeps it ----
+
+def _index_ctx(tmp_path, role=EXPLORER):
+    work = {"kind": "item", "item": "x", "title": "X"}
+    return replace(ctx(role, "t1", work, item="x"), home=tmp_path, project=TEST_PROJECT)
+
+
+def _indexed(tmp_path, on):
+    from index_fakes import add_index_memory, set_index_inject
+    eng = bound_engine(str(tmp_path), FakeEmbedder())
+    add_index_memory(eng, TEST_PROJECT)
+    set_index_inject(tmp_path, on)
+
+
+@pytest.mark.feature
+def test_claude_worker_and_director_commands_carry_the_index_only_when_switched_on(tmp_path):
+    from index_fakes import INDEX_LINE
+    from blast.setup.fleet import builtin_coding_fleet
+    off, on = tmp_path / "off", tmp_path / "on"
+    off.mkdir()
+    on.mkdir()
+    _indexed(off, on=False)
+    _indexed(on, on=True)
+    for spec, role in ((explorer_spec(), EXPLORER), (planner_spec(), PLANNER)):
+        off_sys = flag(spec.command(_index_ctx(off, role)), "--append-system-prompt")
+        on_sys = flag(spec.command(_index_ctx(on, role)), "--append-system-prompt")
+        assert INDEX_LINE not in off_sys, role
+        assert INDEX_LINE in on_sys, role
+
+
+@pytest.mark.feature
+def test_claude_command_under_srt_wrapping_still_carries_the_index(tmp_path):
+    from index_fakes import INDEX_LINE
+    from blast.agents.runtimes import ClaudeRuntime
+    _indexed(tmp_path, on=True)
+    cmd = explorer_spec().command(_index_ctx(tmp_path, EXPLORER))
+    wrapped = ClaudeRuntime.wrap_command(cmd, "/opt/srt/claude", "http://127.0.0.1:9", "TOKEN")
+    assert INDEX_LINE in flag(wrapped, "--append-system-prompt")

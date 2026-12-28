@@ -31,7 +31,13 @@ flowchart LR
   E --> G{Gate<br/>light model<br/>yes / no}
   G -- no --> R[(bus: pipeline)]
   G -- yes --> W[Writer<br/>real model]
-  W --> S[MemorySink<br/>push_event, author=curator]
+  W --> S[StagingSink<br/>candidates wait for the audit]
+  S --> Au{Audit<br/>read-only on the repo}
+  Au -- promote / merge / supersede --> M[(events.jsonl<br/>long-term memory)]
+  Au -- drop --> Lg[(audit.jsonl)]
+  Au -- hold --> S
+  M --> I[MEMORY_INDEX.md<br/>off by default]
+  I -. ltm.index_inject .-> Sys[worker / director / comment<br/>system prompt]
   W --> R
   G --> R
 ```
@@ -131,13 +137,59 @@ flowchart LR
   memories; `supersedes` is kept only for ids it was shown (no blind supersession). The answer is tidied
   (bare list or strings, case, whitespace, duplicates, tag and summary limits), then checked against the
   form. A list with memories of which none is valid is a bad answer and is retried.
-- `MemorySink`: `push_event(author="curator", payload.origin="curator", event_id=deterministic_learning_id("pipeline:<turn_id>", i), exist_ok=True)`,
-  scoped by the turn's project. `JsonlSink` for dry runs.
+- `StagingSink` (the default): candidates, not memories. One directory per project,
+  `$BLAST_HOME/projects/<id>/staging/` (`staging/_unscoped/` without a project), mode 0700, files 0600
+  ([blast/memory/staging.py](../../blast/memory/staging.py)). `candidates.jsonl` is append-only
+  (`CANDIDATE`, then `DECISION` lines; the last one wins) under `flock`; an unreadable line is skipped and kept.
+  The id is `deterministic_learning_id("pipeline:<turn_id>", i)`, so a turn handled twice adds nothing.
+  Existing memories are still read from the official store; `supersedes` is only proposed. A memory whose
+  summary or tags hold a credential is refused; excerpts (user 2000, transcript 4000 chars) are redacted,
+  then cut. The runner blanks credentials in the writer's answer before it saves it to the ledger.
+  Only the [audit](#audit-and-memory-index) turns candidates into long-term memory.
+- `blast mem staging` lists (`--status`, `--task`, `--all`), and has `show`, `drop --reason`, `import
+  FILE --turns FILE` (all or nothing) and `prune [--older-than 30d] [--apply]`: it removes candidates
+  decided that long ago, and records those pending over 90 days as dropped (`expired`).
+- `MemorySink`: `push_event(author="curator", payload.origin="curator", exist_ok=True)`, scoped by the
+  turn's project; not used by the default pipeline. `JsonlSink` for dry runs.
 - Freshness: the writer keeps durable facts only and records `payload.source` (actual repo, commit at turn time, task); `blast mem stale`
   lists memories whose files changed since, for `mem retire` / `mem replace`. See [ltm-freshness.md](./ltm-freshness.md).
 - Engines: `claude:<model>` (`claude -p`, no tools/MCP/hooks/settings, empty cwd, `BLAST_RUNNER=server`,
   loopback `ANTHROPIC_BASE_URL` dropped so the pipeline never captures itself), `anthropic:<model>`,
   `openai:<model>[@base_url]` (Ollama by default, for a local gate).
+
+## Audit and memory index
+
+**[DONE]** (acceptance run on real candidates still pending)
+
+Code: [blast/memory/staging_audit.py](../../blast/memory/staging_audit.py) ·
+[audit_engine.py](../../blast/memory/audit_engine.py) · [audit_watch.py](../../blast/memory/audit_watch.py) ·
+[index.py](../../blast/memory/index.py).
+
+- `blast mem audit [--task t | --lead] [--dry-run] [--limit N] [--model M] [--retry-held] [--json]` asks
+  `claude -p`, limited to Read/Grep/Glob on an export of the repository's HEAD, about at most 10 candidates
+  at a time. Each decision (`promote`, `merge`, `supersede`, `drop`, `hold`) needs quoted evidence, which is
+  checked by code. The batch is logged as `planned` in `audit.jsonl` before anything is written.
+- The default is `drop`. `promote`, `merge` and `supersede` also need `changes` (1-300 characters): which
+  later tasks will act differently. It stays in `audit.jsonl`, not in the memory. A fact the code already
+  handles, or a setting name, comment or error message states, counts as `documented`; one that is cheap to
+  find out by trying is `not_reusable`. A rule a person stated for later work need not be in the code.
+- `hold` (`reason_code` `local_environment`, with a turn quote) is for what depends on this machine's tools,
+  versions or setup. The candidate becomes `held` with that reason, writes no memory and is not sent again,
+  `--retry-held` included. A person reads it with `blast mem staging --status held`.
+- `blast-server --learn` scans the boards and audits the candidates of a closed task.
+- A promoted memory has `payload.via="audit"` and an `index_line`: the model is asked for at most 130 characters, so that it still fits the index with
+  its id (the check allows 150).
+- The index, `projects/<id>/MEMORY_INDEX.md`, lists the project's visible active memories that were audited
+  or written by a person: at most 40 lines and 6000 characters, each a whole line of at most 150 with its id,
+  ordered `constraint`, `postmortem`, `decision`, `observation`, then newest first. An over-long line is left
+  out (and logged). A person's record counts only if `payload.origin` says how it was written and there is no
+  `payload.typed_by`. `blast mem replace` sets it unless it was typed at a terminal with no sign of an agent
+  (`BLAST_AUTHOR`, `BLAST_TASK`, `CLAUDECODE`, `CODEX_THREAD_ID`) and the author is `human`; `bb resolve --learning` records have neither and are not listed.
+- It is rebuilt after an audit, and on read when `events.jsonl` has changed (so retire and replace apply).
+- The setting `ltm.index_inject` (default `false`) adds it to the system prompt of worker, director and
+  comment runs. It says that the code wins over a memory and how to read one (`blast bb ref e_...`); an
+  SRT run is told not to fetch. If it cannot be read, the role starts without it. Buddy and the lead
+  session do not get it.
 
 ## Transcript inputs
 

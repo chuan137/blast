@@ -8,6 +8,7 @@ planner/wake.yaml, yield_notes.yaml).
 from __future__ import annotations
 
 import json
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
@@ -18,7 +19,9 @@ from ..core.common import summary_points, summary_title, xml_section
 from ..core.forms import ROLE, type_label
 from ..core.items import view as _item_view
 from ..core.runs import COMMENT, turn_of
+from ..memory import index as memory_index
 from ..policy import profile_capabilities
+from ..setup import config
 from ..core.items import Item, step_gits
 from ..core.items.view import (
     _inline_text, _is_file, _plural, _yield_info, diff_line, retry_note, summary_lines, task_total, tests_line, thaw,
@@ -26,6 +29,7 @@ from ..core.items.view import (
 from .manifest import failed, manifest_lines
 from .runner import RunContext
 
+log = logging.getLogger(__name__)
 PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
 ITEM_KIND = "item"  # ``work["kind"]`` of an item run (``harness.scheduler.item_work``)
 
@@ -108,6 +112,20 @@ def _data(*parts: str) -> Dict[str, Any]:
     return yaml.safe_load(read_prompt(*parts))
 
 
+def ltm_index_sections(ctx: RunContext) -> List[str]:
+    """The project memory index as system prompt sections: none unless ``ltm.index_inject`` is on and it
+    holds a line. An isolated run is not asked to fetch bodies, which it cannot read."""
+    try:
+        if not ctx.project or not config.values(config.read_config(Path(ctx.home)))["ltm.index_inject"]:
+            return []
+        text = memory_index.block(Path(ctx.home), ctx.project, write=not ctx.preview,
+                                  bodies=ctx.policy is None or ctx.policy.isolation != "srt")
+    except Exception:  # the index never stops a role from starting
+        log.warning("memory index left out of the prompt", exc_info=True)
+        return []
+    return [text] if text else []
+
+
 def worker_system(ctx: RunContext, role: str, role_instructions: Optional[str] = None) -> str:
     """The system prompt of any worker role: identity, role instructions, worker protocol, board protocol."""
     ident = (f"You are {ctx.author}, the {role} for blast task {ctx.task}. You run headless: nobody answers "
@@ -119,6 +137,7 @@ def worker_system(ctx: RunContext, role: str, role_instructions: Optional[str] =
         xml_section("worker_protocol", read_prompt("WORKER.md")),
         xml_section("board_protocol", read_prompt("PROTOCOL.md")),
         xml_section("cli_guide", read_prompt("CLI-GUIDE.md")),
+        *ltm_index_sections(ctx),
     ])
 
 
@@ -136,7 +155,8 @@ def comment_system(ctx: RunContext) -> str:
     """The system prompt of a comment turn, for any role. It never asks for a REPORT: the final message is the comment."""
     ident = (f"You are {ctx.author}, answering a person's comment in the thread of item {ctx.item} of blast "
              f"task {ctx.task}.")
-    return "\n\n".join([xml_section("identity", ident), xml_section("comment_protocol", read_prompt("comment_turn.md"))])
+    return "\n\n".join([xml_section("identity", ident), xml_section("comment_protocol", read_prompt("comment_turn.md")),
+                        *ltm_index_sections(ctx)])
 
 
 def comment_prompt(ctx: RunContext) -> str:

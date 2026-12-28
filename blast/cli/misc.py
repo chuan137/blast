@@ -245,6 +245,19 @@ def cmd_mem_retire(args, eng):
     print(f"retired {args.id} ({eid})")
 
 
+def _typed_by(author: str) -> Optional[str]:
+    """Who typed a ``mem replace`` when it cannot be taken as a person's own, else None. A person's: no sign
+    of an agent, and typed at a terminal (an agent this does not know of has no terminal either)."""
+    env = os.environ
+    if env.get("BLAST_AUTHOR") or env.get("BLAST_TASK"):
+        return env.get("BLAST_AUTHOR") or "agent"
+    if env.get("CLAUDECODE"):
+        return "claude"
+    if env.get("CODEX_THREAD_ID"):
+        return "codex"
+    return None if author == "human" and sys.stdin.isatty() else "unknown"
+
+
 def cmd_mem_replace(args, eng):
     from ..memory.freshness import memory_source
 
@@ -253,8 +266,9 @@ def cmd_mem_replace(args, eng):
         raise CliError("blast mem replace needs non-empty replacement text")
     source = memory_source(os.getcwd(), task=os.environ.get("BLAST_TASK"),
                            item=os.environ.get("BLAST_ITEM"))
+    author = _author(args, "human")
     try:
-        eid = eng.replace_memory(args.id, summary, author=_author(args, "human"), source=source)
+        eid = eng.replace_memory(args.id, summary, author=author, source=source, typed_by=_typed_by(author))
     except ValueError as e:
         raise CliError(str(e))
     print(f"replaced {args.id} with {eid}")

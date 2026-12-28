@@ -548,3 +548,37 @@ def test_bare_codex_srt_stays_fail_closed_under_the_new_field(tmp_path):
     assert role.isolation == "srt"
     with pytest.raises(ValueError, match="codex-srt"):
         check_role_models({"reviewer": "codex-srt"}, load_fleet("mine", tmp_path))
+
+
+# -- the memory index in a Codex command (feature): developer_instructions, and under SRT ------------
+
+@pytest.mark.feature
+def test_codex_developer_instructions_carry_the_index_only_when_switched_on(tmp_path):
+    from index_fakes import INDEX_LINE, add_index_memory, set_index_inject
+    from fakes import TEST_PROJECT, FakeEmbedder, bound_engine as _bound
+    from dataclasses import replace
+
+    for on in (False, True):
+        home = tmp_path / ("on" if on else "off")
+        home.mkdir()
+        add_index_memory(_bound(str(home), FakeEmbedder()), TEST_PROJECT)
+        set_index_inject(home, on)
+        ctx = replace(_ctx(home, model="codex:gpt-5", role=EXPLORER), project=TEST_PROJECT)
+        cmd = partial(role_spec, EXPLORER)().command(ctx)
+        dev = next(a for a in cmd if a.startswith("developer_instructions="))
+        assert (INDEX_LINE in dev) is on
+
+
+@pytest.mark.feature
+def test_codex_command_under_srt_wrapping_still_carries_the_index(tmp_path):
+    from index_fakes import INDEX_LINE, add_index_memory, set_index_inject
+    from fakes import TEST_PROJECT, FakeEmbedder, bound_engine as _bound
+    from dataclasses import replace
+
+    add_index_memory(_bound(str(tmp_path), FakeEmbedder()), TEST_PROJECT)
+    set_index_inject(tmp_path, True)
+    ctx = replace(_ctx(tmp_path, model="codex:gpt-5", role="implementer"), project=TEST_PROJECT)
+    cmd = role_spec("implementer").command(ctx)
+    wrapped = CodexRuntime.wrap_command(cmd, "/opt/srt/codex", "http://127.0.0.1:9", "TOKEN")
+    dev = next(a for a in wrapped if a.startswith("developer_instructions="))
+    assert INDEX_LINE in dev

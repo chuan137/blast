@@ -146,7 +146,7 @@ def cmd_pipeline_run(args) -> None:
     stop = threading.Event()
     bounded = args.once or args.limit is not None or args.until is not None
     print(f"[blast] pipeline: {pipe.bus} channel {pipe.source} -> gate {pipe.gate.engine.name}, writer "
-          f"{pipe.writer.engine.name} -> {args.dry_run or 'long-term memory'}", file=sys.stderr)
+          f"{pipe.writer.engine.name} -> {args.dry_run or 'staging'}", file=sys.stderr)
     try:
         pipe.run(stop=stop, since=since, timeout=args.idle if bounded else None, limit=args.limit,
                  until=args.until)

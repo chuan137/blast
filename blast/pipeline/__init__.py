@@ -24,7 +24,7 @@ from .ledger import Ledger
 from .runner import DEFAULT_EXTRACTORS, OUT_CHANNEL, SOURCE_CHANNEL, TURN_TYPE, Pipeline, PipelineThread
 from .sinks import build_sink
 from .skill import Skill, SkillError, load_skill
-from .stages import Gate, JsonlSink, Memory, MemorySink, Verdict, Writer, parse_memories, parse_verdict
+from .stages import Gate, JsonlSink, Memory, MemorySink, StagingSink, Verdict, Writer, parse_memories, parse_verdict
 
 
 def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Union[str, LLMEngine]] = None,
@@ -32,8 +32,8 @@ def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Un
                    dry_run: Optional[Union[str, Path]] = None, gate_on_error: str = "retry",
                    consumer: str = "pipeline", extractors: tuple = DEFAULT_EXTRACTORS,
                    include: tuple = ()) -> Pipeline:
-    """A pipeline on a home's bus (or ``bus``) writing to its long-term memory, or to the
-    ``dry_run`` file instead. Engines are given as specs or objects; the ones not given, and the retry
+    """A pipeline on a home's bus (or ``bus``) writing candidates to staging (memory/staging.py), or to
+    the ``dry_run`` file instead. Engines are given as specs or objects; the ones not given, and the retry
     settings, are the ltm skill's (SkillError if it cannot be loaded). A dry run keeps its own ledger
     and cursor (``<consumer>.dry-run``), starting from the real cursor, which it never moves.
     ``include`` (dry runs only) names inputs (``lead``, ``explorer``) to read whatever their switches say."""
@@ -44,7 +44,7 @@ def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Un
     writer = writer or skill.config["engine"]["main"]
     g = engine_from_spec(gate) if isinstance(gate, str) else gate
     w = engine_from_spec(writer) if isinstance(writer, str) else writer
-    sink = build_sink("jsonl" if dry_run else skill.config["sink"]["kind"], home=home, path=dry_run, embedder=embedder)
+    sink = build_sink("jsonl" if dry_run else "staging", home=home, path=dry_run, embedder=embedder)
     return Pipeline(bus or LocalBus(home), Gate(g, on_error=gate_on_error), Writer(w), sink, home=home,
                     consumer=consumer, extractors=extractors, dry_run=bool(dry_run),
                     max_attempts=skill.max_attempts, backoff=skill.backoff, include=include)
@@ -52,5 +52,5 @@ def build_pipeline(home: Union[str, Path], *, bus: Any = None, gate: Optional[Un
 
 __all__ = ["AnthropicEngine", "ClaudeCLIEngine", "DEFAULT_EXTRACTORS", "EngineError",
            "FormError", "FunctionEngine", "Gate", "JsonlSink", "LLMEngine", "Ledger", "Memory", "MemorySink", "OUT_CHANNEL",
-           "OpenAIEngine", "Pipeline", "PipelineForm", "PipelineThread", "SOURCE_CHANNEL", "Skill", "SkillError", "StagedPipeline", "TURN_TYPE", "Verdict", "Writer",
+           "OpenAIEngine", "Pipeline", "PipelineForm", "PipelineThread", "SOURCE_CHANNEL", "Skill", "SkillError", "StagedPipeline", "StagingSink", "TURN_TYPE", "Verdict", "Writer",
            "build_pipeline", "engine_from_spec", "load_skill", "parse_json", "parse_memories", "parse_verdict"]

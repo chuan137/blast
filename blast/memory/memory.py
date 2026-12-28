@@ -813,7 +813,7 @@ class MemoryMixin:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
     def replace_memory(self, old_id: str, summary: str, *, author: str = "human",
-                       source: Optional[Dict[str, Any]] = None) -> str:
+                       source: Optional[Dict[str, Any]] = None, typed_by: Optional[str] = None) -> str:
         """Write ``summary`` as a new memory superseding ``old_id``; it keeps the old category, scope and tags."""
         if not summary.strip():
             raise ValueError("replacement text is empty")
@@ -823,6 +823,8 @@ class MemoryMixin:
         payload: Dict[str, Any] = {"origin": "manual-replace", "replaces": old_id}
         if source:
             payload["source"] = source
+        if typed_by:  # who typed it for ``author``
+            payload["typed_by"] = typed_by
         return self.push_memory(
             summary,
             category=old.get("category", "observation"),

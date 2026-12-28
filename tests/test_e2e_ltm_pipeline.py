@@ -2,13 +2,15 @@
 
     fake agent ──► capture proxy ──► fake model API          (bytes pass through untouched)
                        │
-                   Extractor ──► bus "extract" ──► Pipeline: Gate ──► Writer ──► MemorySink ──► LTM
+                   Extractor ──► bus "extract" ──► Pipeline: Gate ──► Writer ──► StagingSink ──► staging
                                                      └──────── bus "pipeline" ◄──┘
 
 Everything real except the models: the agent (tests/fake_agent.py) speaks the Anthropic
 Messages API like Claude Code, and one fake upstream answers both the agent (streamed
 Messages) and the pipeline's gate and writer (OpenAI-compatible chat, as for a local
-Ollama). Memories go through the real BlastEngine with the bag-of-words FakeEmbedder.
+Ollama). The pipeline's default sink is staging: candidates wait in the project's staging
+store, and the official memory file is not written until the audit promotes them. The
+existing memories are read through the real BlastEngine with the bag-of-words FakeEmbedder.
 
 The session: a title request (no tools), then a turn that fixes a port conflict through a
 two-call tool loop (worth remembering), then a routine rename (not); after each turn a
@@ -258,15 +260,21 @@ def assert_session_turns(turns):
     return fix, rename
 
 
+def staged(home):
+    """The candidates in the project's staging store (folded), as the store reads them."""
+    from blast.memory.staging import StagingStore
+    return StagingStore(home, PROJECT).records()
+
+
 def assert_pipeline_outcome(bus, turns, models):
-    """gate yes -> one memory for the fix; gate no for the rename; nothing failed."""
+    """gate yes -> one candidate for the fix; gate no for the rename; nothing failed."""
     out = events(bus, "pipeline")
     assert [e.type for e in out] == ["gate.decided", "memory.written", "gate.decided"]
     g1, written, g2 = (e.data for e in out)
     assert g1["keep"] is True and g1["reason"] == GATE_REASON and g1["engine"] == models.spec("gate")
     assert g1["ref"] == turns[0].id and g1["turn_id"] == turns[0].data["turn_id"]
     assert g2["keep"] is False and g2["ref"] == turns[1].id
-    assert written["ref"] == turns[0].id and written["sink"] == "ltm"
+    assert written["ref"] == turns[0].id and written["sink"] == "staging"
     [mem] = written["memories"]
     assert mem["created"] and mem["summary"] == MEMORY and mem["category"] == "postmortem"
     assert len(models.llm("gate")) == 2 and len(models.llm("writer")) == 1
@@ -274,16 +282,18 @@ def assert_pipeline_outcome(bus, turns, models):
     return mem
 
 
-def assert_in_ltm(home, mem, turn_event, session_id):
-    [rec] = [m for m in memory_lines(home) if m["id"] == mem["id"]]
-    assert rec["author"] == "curator" and rec["project_id"] == PROJECT and rec["session_id"] == session_id
-    assert rec["category"] == "postmortem" and rec["tags"] == ["gateway", "ports"]
-    assert rec["payload"]["origin"] == "curator" and rec["payload"]["via"] == "pipeline"
-    assert rec["payload"]["turn_id"] == turn_event.data["turn_id"] and rec["payload"]["bus_ref"] == turn_event.id
-    assert rec["payload"]["gate"] == GATE_REASON
+def assert_staged(home, mem, turn_event, session_id):
+    """The candidate is in staging with its source; the official memory file and query know nothing of it."""
+    [rec] = [c for c in staged(home) if c["id"] == mem["id"]]
+    assert rec["status"] == "pending" and rec["project"] == PROJECT
+    assert rec["summary"] == MEMORY and rec["category"] == "postmortem" and rec["tags"] == ["gateway", "ports"]
+    assert rec["source"]["turn_id"] == turn_event.data["turn_id"] and rec["source"]["bus_ref"] == turn_event.id
+    assert rec["source"]["session_id"] == session_id
+    assert rec["gate_reason"] == GATE_REASON
+    assert mem["id"] not in {r["id"] for r in memory_lines(home)}, "the default pipeline writes no official memory"
     hits = bound_engine(home, FakeEmbedder()).query_events(QUERY, top_k=3)
-    assert hits and hits[0]["id"] == mem["id"]
-    return hits
+    assert mem["id"] not in {h["id"] for h in hits}, "a candidate is not in long-term memory until promoted"
+    return rec
 
 
 # -- 1. live, in-process -----------------------------------------------------------------------
@@ -324,14 +334,16 @@ def test_live_session_is_captured_gated_and_remembered(home, models):
     assert fix["session_id"] == SESSION  # from Claude Code's session header, not the extractor's default
     assert fix["agent"] == "claude" and fix["cwd"] == str(home)
 
-    # Pipeline: the writer saw the closest existing memory and the gate's reason, and retired the old one.
+    # Pipeline: the writer saw the closest existing memory and the gate's reason, and proposed retiring the old one.
     mem = assert_pipeline_outcome(bus, turns, models)
     prompt = models.llm("writer")[0]["messages"][1]["content"]
     assert old in prompt and GATE_REASON in prompt and "Address already in use" in prompt
     assert mem["supersedes"] == [old]
 
-    hits = assert_in_ltm(home, mem, turns[0], SESSION)
-    assert old not in {h["id"] for h in hits}  # superseded: no longer active
+    rec = assert_staged(home, mem, turns[0], SESSION)
+    assert rec["proposed_supersedes"] == [old]
+    hits = {h["id"] for h in bound_engine(home, FakeEmbedder()).query_events(QUERY, top_k=3)}
+    assert old in hits, "the proposal is not applied: the old memory stays active until the audit"
     assert Cursor(home, "pipeline", "extract").load() == turns[1].id  # caught up
 
 
@@ -357,18 +369,19 @@ def test_replayed_capture_log_reaches_memory_once(tmp_path, home, models):
     assert_session_turns(turns)
     assert make_pipeline(home, models).run(since=0, timeout=0.5) == 2
     mem = assert_pipeline_outcome(bus, turns, models)
-    assert_in_ltm(home, mem, turns[0], SESSION)
+    assert_staged(home, mem, turns[0], SESSION)
 
     # Replaying the same log again puts duplicate turns on the bus. The pipeline resumes from
-    # its cursor and handles only those. Their memory is already in the store, so the writer
-    # is not asked again and no second memory is written.
+    # its cursor and handles only those. Their candidate is already staged, so the writer
+    # is not asked again and no second candidate is written.
     assert Extractor(bus, project=PROJECT).replay(log) == 2
     assert make_pipeline(home, models).run(timeout=0.5) == 2
     assert len(models.llm("writer")) == 1
-    assert len(memory_lines(home)) == 1
+    assert [c["id"] for c in staged(home)] == [mem["id"]]
     written = events(bus, "pipeline", "memory.written")
     assert [w.data["memories"][0]["id"] for w in written] == [mem["id"]]
-    assert [m["summary"] for m in memory_lines(home)] == [MEMORY]
+    assert [c["summary"] for c in staged(home)] == [MEMORY]
+    assert memory_lines(home) == []
     assert not events(bus, "pipeline", "stage.failed")
 
 
@@ -396,9 +409,8 @@ def test_server_pipeline_handles_turns_published_over_http(home, models, start_s
     assert [t.id for t in turns] == [t.id for t in textstream_turns(remote)]
     assert_session_turns(turns)
     mem = assert_pipeline_outcome(remote, turns, models)
-    assert_in_ltm(home, mem, turns[0], SESSION)
-    [rec] = memory_lines(home)
-    assert rec["embed_model"] == "fake-bow"  # embedded by the server's own model
+    assert_staged(home, mem, turns[0], SESSION)
+    assert memory_lines(home) == []
 
 
 # -- 4. the CLI, with the agent as a real subprocess -------------------------------------------
@@ -444,7 +456,7 @@ def test_cli_wrap_then_pipeline_run_then_mem_query(tmp_path, home, models, start
                  "--idle", "1", "--gate", models.spec("gate"), "--writer", models.spec("writer")]) == 0
     assert "turns 2, kept 1, memories written 1, failed 0" in capsys.readouterr().err
     mem = assert_pipeline_outcome(bus, turns, models)
-    assert_in_ltm(home, mem, turns[0], session_id)
+    assert_staged(home, mem, turns[0], session_id)
 
     # Running it again: the cursor is past both turns, so nothing is handled.
     assert main(["--home", str(home), "--project", PROJECT, "learn", "run", "--once", "--idle", "0.5",
@@ -454,4 +466,8 @@ def test_cli_wrap_then_pipeline_run_then_mem_query(tmp_path, home, models, start
 
     assert main(["--home", str(home), "--project", PROJECT, "mem", "query", QUERY, "--json"]) == 0
     hits = json.loads(capsys.readouterr().out)
-    assert hits[0]["id"] == mem["id"] and hits[0]["summary"] == MEMORY
+    assert mem["id"] not in {h["id"] for h in hits}, "staged, not yet long-term memory"
+
+    assert main(["--home", str(home), "--project", PROJECT, "mem", "staging", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert [c["id"] for c in listed] == [mem["id"]] and listed[0]["summary"] == MEMORY

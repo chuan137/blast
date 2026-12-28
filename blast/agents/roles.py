@@ -42,7 +42,8 @@ from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.runs import RUN_ID_ENV, turn_of
 from ..policy import resolve, role_profile_name
 from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
-                        read_prompt, worker_prompt, worker_system, xml_section)
+                        ltm_index_sections, read_prompt, worker_prompt, worker_system,
+                        xml_section)
 from .runner import RoleSpec, RunContext
 from .runtimes import CLAUDE, ClaudeRuntime, claude_tool_lists, runtime_for
 from .skills import role_skills
@@ -225,6 +226,7 @@ def director_system(ctx: RunContext, role_def: RoleDef, roles: Mapping[str, Any]
         xml_section("board_protocol", read_prompt("PROTOCOL.md")),
         xml_section("board_rules", plan_rules(roles, fleet=fleet,
                                               form_defaults=project_form_defaults(Path(ctx.home), ctx.project))),
+        *ltm_index_sections(ctx),
     ])
 
 

@@ -3,7 +3,7 @@
     Gate      light model, yes/no: is anything in this turn worth remembering?
     Writer    real model, only for a yes: the memories themselves (JSON), checked against
               the existing memories closest to the turn
-    sinks.py  where the memories go: MemorySink and JsonlSink, importable from here
+    sinks.py  where the memories go: StagingSink (default), MemorySink and JsonlSink, importable from here
 
 The prompts and the output form come from the ltm skill (skill.py) unless given per call or instance.
 A model's answer is first tidied here (bare forms, case, whitespace, duplicates, lengths), then
@@ -27,7 +27,7 @@ from ..memory import (
 from ..extract.turns import clip
 from .engines import EngineError, LLMEngine, parse_json, timed
 from .form import PipelineForm
-from .sinks import JsonlSink, MemorySink
+from .sinks import JsonlSink, MemorySink, StagingSink, _visible, redact_memory, staging_candidate
 from .skill import GATE_FORM, load_skill
 
 log = logging.getLogger("blast.pipeline")
@@ -241,5 +241,5 @@ class Writer(_Prompted):
         return memories, secs
 
 
-__all__ = ["CATEGORIES", "Gate", "JsonlSink", "Memory", "MemorySink", "Verdict", "Writer", "parse_memories",
-           "parse_verdict", "render_turn"]
+__all__ = ["CATEGORIES", "Gate", "JsonlSink", "Memory", "MemorySink", "StagingSink", "Verdict", "Writer", "parse_memories",
+           "parse_verdict", "redact_memory", "render_turn", "staging_candidate"]

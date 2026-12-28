@@ -149,6 +149,15 @@ def memory_ids(home):
     return [r["id"] for r in rows(home) if r.get("type") == "MEMORY"]
 
 
+def staged_ids(home):
+    """Ids of the candidates in the project's staging store (folded); a missing store fails as an assertion."""
+    try:
+        from blast.memory.staging import StagingStore
+    except ImportError as e:
+        raise AssertionError(f"blast.memory.staging does not exist yet ({e})") from None
+    return [r["id"] for r in StagingStore(home, PROJECT).records()]
+
+
 def expected_ids(tids):
     return sorted(BlastEngine.deterministic_learning_id(f"pipeline:{t}", 0) for t in tids)
 
@@ -700,7 +709,8 @@ def test_dry_run_leaves_the_official_cursor_and_ledger_alone(home):
     formal.run(since=0, timeout=0.3)
 
     assert sorted(tid_of(c["prompt"]) for c in gate.calls) == ["x_1", "x_2"]
-    assert sorted(memory_ids(home)) == expected_ids(["x_1", "x_2"])
+    assert memory_ids(home) == [], "the default sink stages: the official memory file gets nothing"
+    assert sorted(staged_ids(home)) == expected_ids(["x_1", "x_2"])
 
 
 CHILD = r"""

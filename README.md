@@ -223,7 +223,9 @@ run in a task's own worktree (`--worktree`) edit `.worktrees/<task>/`, outside t
 Memory can also be written from what agents do, without the agent remembering to. An
 **extractor** captures model traffic and publishes each finished agent turn on an
 **event bus**; a **pipeline** follows the bus, asks a light model "anything worth
-keeping here? yes/no", and only for a yes has a real model write memories into LTM.
+keeping here? yes/no", and only for a yes has a real model write candidate memories into the
+project's staging store (`blast mem staging`). Candidates are not in LTM until the
+[audit](#audit-and-memory-index) promotes them.
 Design: `docs/design/extract-pipeline.md`.
 
 The two prompts, the output form, the default engines and the retry settings live in `blast/pipelines/ltm/`.
@@ -232,7 +234,7 @@ To customise them, copy that whole directory to `$BLAST_HOME/pipelines/ltm/` (al
 
 ```bash
 blast wrap -- claude                         # claude with traffic captured
-blast learn run                              # gate claude:haiku, writer claude:sonnet -> LTM
+blast learn run                              # gate claude:haiku, writer claude:sonnet -> staging
 uv run blast-server --learn                  # or: the server runs the pipeline in-process
 blast bus tail pipeline -f                   # watch decisions and writes
 ```
@@ -257,8 +259,8 @@ blast learn run --from-start --once --dry-run /tmp/memories.jsonl   # try the ba
 blast learn replay ~/.agent_transcripts/session_*.jsonl             # logs from proxy/logger_proxy.py
 ```
 
-Memories are written with `author="curator"`, the turn's project scope and session, and
-an id derived from the turn, so a turn handled twice writes nothing twice. The
+Candidates keep the turn's project, session and task, and an id derived from the turn, so a
+turn handled twice stages nothing twice. The
 pipeline's position is saved in `bus/cursors/pipeline.json`, and each turn's progress in
 `pipelines-state/ltm/<consumer>/`.
 
@@ -287,3 +289,29 @@ blast learn status                  # add --json for scripts
 blast learn retry ev1234            # a dead unit, as status lists it
 blast learn retry --all-dead        # --consumer NAME for another consumer
 ```
+
+### Audit and memory index
+
+The audit asks a model, which can only read a copy of the repository, whether each candidate is true,
+new and reusable; it promotes, merges, supersedes or drops it, and logs why in
+`projects/<id>/staging/audit.jsonl`. It costs money.
+
+```bash
+blast mem audit [--task t12 | --lead] [--model sonnet]   # audit pending candidates now
+blast mem audit --dry-run                                # asks the model, changes no memory
+uv run blast-server --learn                              # also audits each task once it is closed
+```
+
+Agents can be told what is in LTM by a short project index, `projects/<id>/MEMORY_INDEX.md`: at most
+40 lines and 6000 characters, one line (150 characters) per audited or person-written memory. It goes
+into the system prompt of workers, directors and comment turns (not Buddy, and not your own Claude Code
+session). It is **off** by default; turn it on in `$BLAST_HOME/settings.json`:
+
+```json
+{"ltm": {"index_inject": true}}
+```
+
+Agents read a full memory with `blast bb ref e_...`; isolated (SRT) runs see only the lines. Older
+pipeline memories, and records that do not show whether a person or an agent wrote them (such as
+`bb resolve --learning`, or a `mem replace` not typed at your own terminal), are not listed.
+
