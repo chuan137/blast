@@ -421,6 +421,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--effort", action="append", metavar="ROLE=LEVEL",
                     help="project role effort: low, medium or high (ROLE= inherits global)")
     sp.add_argument("--model", action="append", metavar="ROLE=MODEL", help="project role model (ROLE= inherits global)")
+    sp.add_argument("--server", action="append", metavar="KEY=VALUE",
+                    help="server-wide setting in $BLAST_HOME/settings.json, e.g. session.compact=false "
+                         "(KEY= restores the default; repeatable)")
     sp.add_argument("--tag", action="append", help="tag to add (repeatable or comma-separated)")
     sp.add_argument("--untag", action="append", help="tag to remove (repeatable or comma-separated)")
     sp.add_argument("--reason", help="why (text, -, or @file); the thread shows it")

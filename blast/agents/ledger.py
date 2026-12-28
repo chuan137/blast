@@ -17,11 +17,14 @@ from ..core.items import REPORT
 from ..core.runs import pair_runs
 
 
-def seen(entries: Sequence[Mapping[str, Any]], session_id: str) -> Set[Tuple[str, str]]:
-    """``{(ref, sha)}``: the file contents session ``session_id`` read in full."""
+def seen(entries: Sequence[Mapping[str, Any]], session_id: str, since: float = 0.0) -> Set[Tuple[str, str]]:
+    """``{(ref, sha)}``: the file contents session ``session_id`` read in full, in runs started at or
+    after ``since`` (its last compaction)."""
     materials: Set[Tuple[str, str]] = set()
     for run in pair_runs(list(entries)):
         started, finished = run["started"], run["finished"] or {}
+        if since and (started.get("timestamp") or 0.0) < since:
+            continue
         if finished.get("outcome") != "ok" or (finished.get("session_id") or started.get("session_id")) != session_id:
             continue
         context = (finished.get("data") or {}).get("context") or {}

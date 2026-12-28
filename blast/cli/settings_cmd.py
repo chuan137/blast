@@ -1,6 +1,7 @@
 """blast CLI: settings_cmd commands (split out of blast/cli/__init__.py)."""
 from __future__ import annotations
 
+import json
 import os
 import textwrap
 from typing import Any, Dict, List
@@ -9,6 +10,8 @@ from ..agents.sandbox_matrix import project_inputs, project_sandbox_matrix
 from ..core import (
     BlastEngine,
 )
+from ..core import liveness
+from ..setup import config
 from ..setup.config import default_language
 from ..setup.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING
 from ..core.items import (
@@ -76,7 +79,43 @@ def _refuse_write_in_item_run() -> None:
         raise CliError(f"blast set changes settings for people only: an item run ($BLAST_ITEM={item}) can read them")
 
 
+# Every task and project option of ``blast set``: none of them goes with --server.
+_OTHER_SET_OPTIONS = (
+    "task", "task_scope", "project_sub", "run", "director", "max_cost", "max_attempts", "tag", "untag", "reason",
+    "author", "add_goal", "add_constraint", "model", "effort", "lang", "unset_lang", "env", "unset_env", "show_env",
+    "show_sandbox", "max_running", "unset_max_running", "fleet", "unset_fleet", "test_cmd", "unset_test_cmd",
+    "sandbox_read", "unset_sandbox_read", "sandbox_kube", "unset_sandbox_kube", "sandbox_kubectl",
+    "unset_sandbox_kubectl")
+
+
+def _set_server(args, eng):
+    """blast set --server: the settings the dashboard's settings page edits, with the same checks."""
+    if any(getattr(args, name, None) not in (None, False) for name in _OTHER_SET_OPTIONS):
+        raise CliError("pass --server settings on their own")
+    _refuse_write_in_item_run()
+    changes: Dict[str, Any] = {}
+    for spec in args.server:
+        key, sep, text = spec.partition("=")
+        if not sep:
+            raise CliError("--server takes KEY=VALUE")
+        try:
+            changes[key] = json.loads(text) if text else None
+        except ValueError:
+            changes[key] = text  # a bare word, e.g. a model name
+    info = liveness.status(eng.root)["info"]
+    try:
+        checked = config.check_config_changes(changes, info.get("pinned") or {}, home=eng.root)
+    except ValueError as e:
+        raise CliError(str(e))
+    config.write_config(eng.root, config.merge_config(config.read_config(eng.root), checked, home=eng.root))
+    values = config.values(config.read_config(eng.root), home=eng.root)
+    shown = {key: values[key] for key in checked}
+    _emit(args, {"settings": shown}, [f"{key} = {json.dumps(value)}" for key, value in shown.items()])
+
+
 def cmd_set(args, eng):
+    if args.server:
+        return _set_server(args, eng)
     task = args.task
     if args.task_scope is not None:
         if task and args.task_scope:

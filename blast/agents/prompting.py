@@ -546,7 +546,7 @@ def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str
     reserved = sum(l.startswith(("- ", "### ")) for l in [*changes, *_context_lines(ctx, full, indexed)])
     listed = manifest_lines(ctx.home, ctx.project, ctx.task, full,
                             lambda entry: step_output_lines(entry, ""),
-                            own=not ctx.resume, increment=ctx.increment, seen=ctx.seen if ctx.resume else None,
+                            own=not ctx.resume or ctx.compacted, increment=ctx.increment, seen=ctx.seen if ctx.resume else None,
                             disclosed=ctx.disclosed, budget=not ctx.rebuild, inline=0 if over else None,
                             preview=ctx.preview, ruling_lines=guidance, reserved=reserved, indexed=indexed)
     blocks = []
@@ -570,7 +570,7 @@ def worker_prompt(ctx: RunContext) -> str:
     handoff = (handoff_lines(work.get("handoff"), work.get("delegated"))
                if work.get("handoff") is not None else None)
     frozen = _untrusted(("frozen_files", frozen_lines(work["before"]) if work.get("before") else []))
-    if ctx.resume:
+    if ctx.resume and not ctx.compacted:  # a compacted session gets the whole item again, below
         cont = _continuation_blocks(ctx, work, handoff=handoff)
         if cont:  # what it waits for stays listed, with or without an increment: the full diffs are the fallback
             cont += frozen
@@ -588,9 +588,10 @@ def worker_prompt(ctx: RunContext) -> str:
     _returned(ctx, yielded)
     blocks = inputs + frozen
     task = work.get("task") or ctx.board_state or {}
-    if not ctx.resume:
+    if not ctx.resume or ctx.compacted:
         title = task.get("title")
-        blocks += _untrusted(("task", [title] if title else []),
+        goal = str((ctx.board_state or {}).get("goal") or "").strip() if ctx.compacted else ""
+        blocks += _untrusted(("task", ([title] if title else []) + ([f"Goal: {goal}"] if goal else [])),
                              ("constraints", list(task.get("constraints") or ())))
     if work.get("reviewed_briefs"):
         lines = ["Reviewed work:"]
@@ -602,7 +603,8 @@ def worker_prompt(ctx: RunContext) -> str:
         # A delegate's fresh run reads what it judges in materials.
         ("handoff_return", handoff if handoff and not work.get("delegated") else []),
         ("person_reply", reply_lines(work.get("reply"), False, ctx)),
-        ("yield_return", yield_lines(yielded, False, work.get("yield_info")) if yielded is not None else []))
+        # A compacted session is the one that yielded: it is not told it does not have it.
+        ("yield_return", yield_lines(yielded, ctx.compacted, work.get("yield_info")) if yielded is not None else []))
     return read_prompt("step_task.md").format(task=ctx.task, role=ctx.role, item=ctx.item or work.get("item"),
                                               details="\n\n".join(blocks))
 
@@ -694,7 +696,7 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
         if history:
             guides += _untrusted(("topic_history", ["Discussion only. Follow the current message in input_prompt.", history]))
     close = " A person requested that you close this task." if why.get("side") == "close" else ""
-    if ctx.resume and (reply.get("ran") or why.get("kind") == "message"):
+    if ctx.resume and not ctx.compacted and (reply.get("ran") or why.get("kind") == "message"):
         blocks = _continuation_blocks(ctx, work)
         if why.get("kind") == "message":
             # A shared session must still be told which item owns this turn.
@@ -745,7 +747,7 @@ def director_prompt(ctx: RunContext) -> str:
         if rows:
             wake += [head] + [fmt(r) for r in rows]
     wake += _guide_lines(why)
-    if ctx.resume:
+    if ctx.resume and not ctx.compacted:
         me = ctx.item or work.get("item")
         role = ctx.role or me
         spend = work.get("spend") or {}

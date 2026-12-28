@@ -160,7 +160,7 @@ def test_session_snowball_fires_at_100k_context(tokens, tagged):
     assert telemetry.run_warnings({"last_ctx_tokens": tokens}, started) == (["session_snowball"] if tagged else [])
 
 
-@pytest.mark.parametrize(("threshold", "tagged"), [(50000, True), (49999, False)], ids=["at", "below"])
+@pytest.mark.parametrize(("threshold", "tagged"), [(50000, True), (50001, False)], ids=["at", "below"])
 def test_session_snowball_follows_the_configured_threshold(tmp_path, engine, project_root, monkeypatch,
                                                            threshold, tagged):
     (tmp_path / "settings.json").write_text(json.dumps({"session": {"compact_ctx_tokens": threshold}}))

@@ -27,7 +27,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 from . import isolation
 from ..core import BlastEngine, report_commit, telemetry
@@ -38,7 +38,7 @@ from ..core.items import COMMENT, ItemRejected, items_of, start_sources
 from ..policy import PermissionSnapshot, resolve, profile_capabilities, resolve_isolation, role_profile_name
 from ..core.runs import AGENT_STARTED, RUN_ID_ENV, item_gits, pair_runs, turn_of
 from ..core.worktree_lock import CwdLocked, cwd_tree_lock
-from . import collect, gitsnap, ledger, procio, progress, proxycost, review
+from . import collect, compaction, gitsnap, ledger, procio, progress, proxycost, review
 from . import usage as usage_ledger
 from ..extract import interactive
 from ..extract.native import Identity
@@ -97,6 +97,8 @@ class RunContext:
     increment: Optional[Mapping[str, Any]] = None  # a review's diff since its last one (``review.increment``)
     seen: Optional[Set[Tuple[str, str]]] = None  # what the resumed session read in full (``ledger.seen``)
     rebuild: bool = False  # a fresh run in place of a session that could not be resumed: send everything
+    compacted: bool = False  # the resumed session was compacted: send this item's task and materials again
+    compacted_at: float = 0.0  # what the session was sent before this time no longer counts as read
     disclosed: List[Dict[str, Any]] = field(default_factory=list)  # filled by the prompt builder
     preview: bool = False  # generate launch artifacts in memory
     # Prompt assembly runs inside the board lock. Reuse its snapshot without reopening the board.
@@ -419,6 +421,134 @@ def _mark_quieted(home: Path, ctx: RunContext, sids: Set[str], collector: Option
             log.exception("run %s: session %s not marked as collected", ctx.run_id, sid)
 
 
+class _Choice(NamedTuple):
+    """The session a run would resume, and the kind of turn that decided it."""
+    sess: Optional[Tuple[str, int]]
+    resume: bool
+    cannot_resume: Optional[str]
+    reply: Any
+    comment: bool
+    turn: bool
+    yielded: bool
+    handoff: bool
+
+
+def _select_session(t: Mapping[str, Any], assignment: RunAssignment, spec: RoleSpec, rt: Any, cwd: str,
+                    role_def: Any, now: Optional[float] = None) -> _Choice:
+    """``now``: the time the session ages are measured at (None: the present)."""
+    work = assignment.work
+    reply = work.get("reply") if assignment.item else None
+    comment = is_comment(work) and reply is not None
+    message = (work.get("why") or {}).get("kind") == "message"
+    turn = comment or bool(not message and reply and reply.get("pending") and reply.get("ran"))
+    yielded = work.get("yielded") is not None and not comment
+    handoff = work.get("handoff") is not None and not comment
+    cannot_resume = None
+    by = work.get("by")
+    fresh = bool(turn and reply.get("fresh"))
+    if comment:  # a comment turn resumes the latest session of the asking item (by), else of its own item
+        target = by or assignment.item
+        sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=target, failed=True,
+                                                now=now, runtime=rt.name)
+        if sess is None and by and not fresh:
+            cannot_resume = (f"question {assignment.item}: the item that asked it ({by}) has no "
+                             f"session of {spec.name} in {cwd} to resume; reply with fresh to start a new session")
+        resume = sess is not None
+    elif spec.directs and assignment.item and (turn or not (yielded or handoff)):
+        # Continuations stay with their item. A new director turn may inherit an earlier session.
+        sess = (None if fresh or not spec.warm_start
+                else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
+                                  director=not turn, max_age=spec.resume_within, now=now, runtime=rt.name,
+                                  skip_lost=not turn,
+                                  model=(assignment.model or spec.model) if spec.resume_within is not None else None))
+        resume = sess is not None
+    elif turn or yielded or handoff:  # a continuation (a reply turn, a resume after a yield or a delegation): the item's
+        # latest session whatever its outcome, unless the reply asks for a fresh one. A person's reply resumes
+        # it at any age; an automatic continuation only within the TTL, else it starts fresh.
+        ttl = None if turn else CONTINUATION_TTL if spec.resume_within is None else spec.resume_within
+        sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
+                                                max_age=ttl, now=now, runtime=rt.name, skip_lost=not turn)
+        if sess is None and turn and not fresh:  # a person expects the session; a lost one after a yield
+            # alone starts fresh, handed the return
+            cannot_resume = (f"item {assignment.item} has no session of {spec.name} in {cwd} to resume; "
+                             f"reply with fresh to start a new session")
+        resume = sess is not None
+    else:  # a reviewer only picks up its own item's session: another review's context is not its material
+        own = assignment.item if profile_capabilities(role_def.profile_spec) == "reviewer" else None
+        sess = (last_session(t["entries"], spec.name, cwd, item=own, max_age=spec.resume_within, now=now, runtime=rt.name,
+                             model=(assignment.model or spec.model) if spec.resume_within is not None else None)
+                if spec.warm_start else None)
+        resume = sess is not None and sess[1] < spec.max_rounds_per_session
+    return _Choice(sess, resume, cannot_resume, reply, comment, turn, yielded, handoff)
+
+
+def _wants_isolation(t: Mapping[str, Any], assignment: RunAssignment, role_def: Any, model: Optional[str]) -> bool:
+    on_board = items_of(t.get("entries") or []).get(assignment.item) if assignment.item else None
+    # A stored old ``codex-srt`` model still counts as a recorded srt (fail closed); no new one is accepted.
+    return resolve_isolation(
+        model, history=is_codex_srt(model) or bool(
+            assignment.item and _was_isolated(t.get("entries") or [], assignment.item)),
+        item=on_board.isolation if on_board else None, role=role_def.isolation,
+        assignment=assignment.isolation) == "srt"
+
+
+def _compact_before_resume(eng: BlastEngine, home: Path, project: str, assignment: RunAssignment, spec: RoleSpec,
+                           rt: Any, author: str, cwd: str, popen: Callable[..., subprocess.Popen],
+                           live: Optional[LiveRuns]) -> Optional[Dict[str, Any]]:
+    """Compact the session this run would resume when its context has reached the threshold. Runs before
+    the claim, so never under the board lock. Returns ``{sid, selected_at, record}`` after a success; None
+    when nothing was compacted. A failure of any kind leaves the run as it would have been."""
+    task, work = assignment.task, assignment.work
+    if rt.name != "claude" or is_comment(work):
+        return None
+    try:
+        values = config.values(config.read_config(home))
+        threshold = values["session.compact_ctx_tokens"]
+        if not values["session.compact"] or not threshold or (
+                live is not None and (live.draining.is_set() or live.abandoning.is_set())):
+            return None
+        t = eng.get_blackboard_state(task)
+        snapshot = eng.task_fleet_snapshot(task)
+        role_def = snapshot[0].roles.get(spec.name) if snapshot else None
+        if role_def is None:  # a task that never ran has no session
+            return None
+        selected_at = time.time()
+        choice = _select_session(t, assignment, spec, rt, cwd, role_def, now=selected_at)
+        model = assignment.model or spec.model
+        if not choice.resume or _wants_isolation(t, assignment, role_def, model):
+            return None
+        sid = choice.sess[0]
+        entries = t.get("entries") or []
+        before = compaction.last_ctx_tokens(entries, sid, compaction.compacted_at(home, sid))
+        if before < threshold:
+            return None
+        ctx = RunContext(home=home, project=project, task=task, role=spec.name, author=author, cwd=cwd,
+                         work=work, session_id=sid, resume=True, model=assignment.model, item=assignment.item,
+                         effort=assignment.effort or spec.effort, skill_dirs=spec.skill_dirs, board_state=t)
+        t0 = time.monotonic()
+        proc = _spawn(ctx, spec, popen, cmd=rt.compact_command(sid, model))
+        key = ("compact", project, task, sid)
+        try:
+            if live is not None:
+                live.add(key, proc)
+            res, timed_out = _wait(proc, values["session.compact_timeout"], rt.parse_compaction)
+        finally:
+            if live is not None:
+                live.discard(key)
+            _mark_quieted(eng.root, ctx, {sid}, None)
+        if timed_out or not res.get("ok"):
+            log.warning("task %s: session %s not compacted (%s); resuming it as it is", task, sid,
+                        "timeout" if timed_out else f"exit {res.get('returncode')}: {res.get('error')}")
+            return None
+        compaction.mark(home, sid, time.time())
+        record = {"before": res.get("before", before), "seconds": round(time.monotonic() - t0, 1),
+                  **({"after": res["after"]} if "after" in res else {})}
+        return {"sid": sid, "selected_at": selected_at, "record": record}
+    except Exception:  # compaction never stops a run
+        log.exception("task %s item %s: session not compacted", task, assignment.item)
+        return None
+
+
 def run(home: Path, project: str, assignment: RunAssignment, spec: RoleSpec, **kw: Any) -> Dict[str, Any]:
     """Execute scheduler-approved work (see ``_run``), tracking it as live on its cwd so overlapping
     runs in one worktree are recorded as ``shared``. The tree is held shared from before its first
@@ -474,6 +604,9 @@ def _run(
     rt = runtime_for(assignment.model or spec.model)  # the run's runtime: its sessions alone may be resumed
     author = rt.author(spec.author)
 
+    compacted = _compact_before_resume(eng, home, project, assignment, spec, rt, author, cwd, popen, live)
+    # Select as of the compaction's own choice: the time it took must not age the session out.
+    selected_at = compacted["selected_at"] if compacted else None
     base = gitsnap.tree(cwd)
 
     def launch(t: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -491,48 +624,10 @@ def _run(
         if assignment.form_version is not None and assignment.form_version != role_def.form_version:
             raise SpawnFailed("task role form changed before the agent run could start")
 
-        reply = work.get("reply") if assignment.item else None
-        comment = is_comment(work) and reply is not None
-        message = (work.get("why") or {}).get("kind") == "message"
-        turn = comment or bool(not message and reply and reply.get("pending") and reply.get("ran"))
-        yielded = work.get("yielded") is not None and not comment
-        handoff = work.get("handoff") is not None and not comment
-        cannot_resume = None
-        by = work.get("by")
-        fresh = bool(turn and reply.get("fresh"))
-        if comment:  # a comment turn resumes the latest session of the asking item (by), else of its own item
-            target = by or assignment.item
-            sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=target, failed=True,
-                                                    runtime=rt.name)
-            if sess is None and by and not fresh:
-                cannot_resume = (f"question {assignment.item}: the item that asked it ({by}) has no "
-                                 f"session of {spec.name} in {cwd} to resume; reply with fresh to start a new session")
-            resume = sess is not None
-        elif spec.directs and assignment.item and (turn or not (yielded or handoff)):
-            # Continuations stay with their item. A new director turn may inherit an earlier session.
-            sess = (None if fresh or not spec.warm_start
-                    else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
-                                      director=not turn, max_age=spec.resume_within, runtime=rt.name,
-                                      skip_lost=not turn,
-                                      model=(assignment.model or spec.model) if spec.resume_within is not None else None))
-            resume = sess is not None
-        elif turn or yielded or handoff:  # a continuation (a reply turn, a resume after a yield or a delegation): the item's
-            # latest session whatever its outcome, unless the reply asks for a fresh one. A person's reply resumes
-            # it at any age; an automatic continuation only within the TTL, else it starts fresh.
-            ttl = None if turn else CONTINUATION_TTL if spec.resume_within is None else spec.resume_within
-            sess = None if fresh else last_session(t["entries"], spec.name, cwd, item=assignment.item, failed=True,
-                                                    max_age=ttl, runtime=rt.name, skip_lost=not turn)
-            if sess is None and turn and not fresh:  # a person expects the session; a lost one after a yield
-                # alone starts fresh, handed the return
-                cannot_resume = (f"item {assignment.item} has no session of {spec.name} in {cwd} to resume; "
-                                 f"reply with fresh to start a new session")
-            resume = sess is not None
-        else:  # a reviewer only picks up its own item's session: another review's context is not its material
-            own = assignment.item if profile_capabilities(role_def.profile_spec) == "reviewer" else None
-            sess = (last_session(t["entries"], spec.name, cwd, item=own, max_age=spec.resume_within, runtime=rt.name,
-                                 model=(assignment.model or spec.model) if spec.resume_within is not None else None)
-                    if spec.warm_start else None)
-            resume = sess is not None and sess[1] < spec.max_rounds_per_session
+        choice = _select_session(t, assignment, spec, rt, cwd, role_def, now=selected_at)
+        sess, resume, cannot_resume = choice.sess, choice.resume, choice.cannot_resume
+        reply, comment, turn = choice.reply, choice.comment, choice.turn
+        yielded, handoff = choice.yielded, choice.handoff
         sid = sess[0] if resume else str(uuid.uuid4())
         if assignment.item and not comment:  # the item's git so far: this turn's diff accumulates onto it
             box["prev_git"] = item_gits(t["entries"]).get(assignment.item)
@@ -554,13 +649,7 @@ def _run(
             fields["model"] = model
         isolate = False
         try:
-            on_board = items_of(t.get("entries") or []).get(assignment.item) if assignment.item else None
-            # A stored old ``codex-srt`` model still counts as a recorded srt (fail closed); no new one is accepted.
-            isolate = resolve_isolation(
-                model, history=is_codex_srt(model) or bool(
-                    assignment.item and _was_isolated(t.get("entries") or [], assignment.item)),
-                item=on_board.isolation if on_board else None, role=role_def.isolation,
-                assignment=assignment.isolation) == "srt"
+            isolate = _wants_isolation(t, assignment, role_def, model)
             if isolate and not getattr(rt, "supports_srt", False):
                 raise ValueError(f"isolation srt is unavailable for {rt.name} ({model!r})")
             decided = resolve(role_def, role_profile_name(role_def), "comment" if is_comment(work) else "normal",
@@ -600,8 +689,14 @@ def _run(
             fields["sandbox_policy"].update(enforcement=isolation.enforcement(policy, rt.name),
                                             resources={"cwd": cwd})
         if ctx.resume:  # decided last: an isolated run never resumes, so it is sent everything
+            ctx.compacted_at = compaction.compacted_at(home, sid)
+            if ctx.compacted_at:
+                ctx.compacted = compaction.must_resend(t.get("entries") or [], sid, assignment.item,
+                                                       ctx.compacted_at)
+            if compacted and compacted["sid"] == sid:
+                fields["compact"] = compacted["record"]
             try:
-                ctx.seen = ledger.seen(t.get("entries") or [], sid)
+                ctx.seen = ledger.seen(t.get("entries") or [], sid, since=ctx.compacted_at)
             except Exception:  # without the ledger nothing is shortened
                 log.exception("task %s item %s: disclosure ledger not read", task, assignment.item)
         elif assignment.item and not comment:
@@ -795,7 +890,7 @@ def _execute(
     proxy_usage = None
     last_ctx = recovered.get("last_ctx_tokens") if recovered else None
     first_call: Dict[str, int] = {}  # a recovered run's come with recovered_fields
-    if rt.recovers_usage and recovered is None and usage:  # the result may undercount what the session spent
+    if rt.recovers_usage and recovered is None:  # the result may undercount what the session spent
         seen = proxycost.recover(eng.root, sid, started.get("timestamp") or time.time() - seconds, time.time(),
                                  project=project, run_id=started["id"])
         last_ctx = seen.get("last_ctx_tokens") if seen else None

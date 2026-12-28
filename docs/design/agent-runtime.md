@@ -299,6 +299,21 @@ equivalent input, not that Claude Code writes equivalent input. Model calls it
 does not report on its stream (side calls, for example) and whether the text
 stream reader keeps turns of real `claude -p` requests are not measured.
 
+## Session compaction before resume
+
+A run that is about to resume a Claude session first runs `claude -p "/compact …" --resume <sid>` when the
+session's latest measured context is at least `session.compact_ctx_tokens` (default 100000; 0 turns it off).
+Comment turns, isolated runs, Codex and Copilot are never compacted. The compaction uses the run's cwd,
+environment and model, happens before the board claim, and adds no run; its tokens are recorded as `compact`
+on the run's AGENT_STARTED, and its cost falls into that run's cumulative-cost difference. After a success the
+session's earlier reads no longer count, and the next run of the item sends its task and materials in full.
+
+Settings: `session.compact` (default on), `session.compact_ctx_tokens`, `session.compact_timeout` (seconds,
+default 300), set on the dashboard or with `blast set --server KEY=VALUE`.
+
+Fallback: on a timeout (the process group is killed), a nonzero exit or no `compact_result: success` event, the
+failure is logged and the session is resumed unchanged.
+
 ## Role permissions across runtimes
 
 An isolated Explorer can use the shell while sending board requests through

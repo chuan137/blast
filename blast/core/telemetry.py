@@ -14,7 +14,8 @@ from .runs import COMMENT, pair_runs, turn_of
 
 # Fixed thresholds of the run warnings.
 COLD_RELOAD_TOKENS = 50_000      # cold_reload: a resumed run's first call reads this much uncached input
-SNOWBALL_CTX_TOKENS = 120_000    # session_snowball: the context of the run's last call
+SNOWBALL_CTX_TOKENS = 100_000    # session_snowball: the context of the run's last call (default of
+#                                  ``session.compact_ctx_tokens``; a run records another value as ``snowball_at``)
 REF_STORM_READS = 12             # ref_storm: `blast bb ref` reads in one run
 LARGE_REF_CHARS = 20_000         # dup_large_ref: a file this large ...
 DUP_REF_READS = 2                # ... read this often in one run
@@ -120,7 +121,7 @@ def run_warnings(data: Mapping[str, Any], started: Mapping[str, Any], rounds: in
     found = set()
     if started.get("resumed") and (_number(data.get("first_call_in")) or 0) >= COLD_RELOAD_TOKENS:
         found.add("cold_reload")
-    if (_number(data.get("last_ctx_tokens")) or 0) >= SNOWBALL_CTX_TOKENS:
+    if (_number(data.get("last_ctx_tokens")) or 0) >= (_number(data.get("snowball_at")) or SNOWBALL_CTX_TOKENS):
         found.add("session_snowball")
     reads = _sampled(data, started)
     if sum(_number(r.get("reads")) or 0 for r in reads) >= REF_STORM_READS:

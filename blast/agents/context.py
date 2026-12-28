@@ -95,10 +95,12 @@ def format_context(data, *, include_goal=True):
     return "\n".join(lines)
 
 
-def _baseline(entries, session):
+def _baseline(entries, session, after=0.0):
     # Messages arriving during a previous turn were absent from its starting prompt.
     for run in reversed(pair_runs(entries)):
         finished = run["finished"] or {}
+        if after and (run["started"].get("timestamp") or 0.0) < after:
+            continue
         if finished.get("outcome") == "ok" and (finished.get("session_id") or run["started"].get("session_id")) == session:
             return run["start_idx"] + 1
     return None
@@ -146,7 +148,8 @@ def context_lines(ctx, work, indexed=()):
     if state is None:
         return []
     covered = covered_ids(ctx, work, indexed)
-    since = _baseline(state["entries"], ctx.session_id) if ctx.resume and not ctx.rebuild else None
+    since = (_baseline(state["entries"], ctx.session_id, ctx.compacted_at)
+             if ctx.resume and not ctx.rebuild and not ctx.compacted else None)
     if work.get("worker_view"):
         return _worker_decisions(state, since or 0, covered)
     try:
@@ -157,4 +160,4 @@ def context_lines(ctx, work, indexed=()):
                         since_seq=since,
                         exclude_ids=covered, exclude_refs=(r.get("ref") for r in ctx.disclosed))
     # Directors already have a dedicated task declaration.
-    return format_context(data, include_goal=not work.get("why") and not ctx.resume).splitlines()
+    return format_context(data, include_goal=not work.get("why") and (not ctx.resume or ctx.compacted)).splitlines()

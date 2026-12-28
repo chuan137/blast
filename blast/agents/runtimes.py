@@ -55,6 +55,8 @@ if TYPE_CHECKING:  # runner imports this module
 # harness's role skills (``blast.agents.skills``): ``build_command`` switches every other one off.
 ISOLATION = ["--strict-mcp-config", "--setting-sources", "project"]
 CLAUDE_MODELS = ("haiku", "sonnet", "opus")
+COMPACT_INSTRUCTIONS = ("Keep every fact, decision, number and file path verbatim, every action already taken "
+                        "with its result, and all unfinished work. Drop log and tool output filler.")
 
 
 def _declared_srt(name: str) -> bool:
@@ -467,6 +469,34 @@ class ClaudeRuntime:
         if max_budget_usd:
             cmd += ["--max-budget-usd", f"{max_budget_usd:g}"]
         return cmd
+
+    def compact_command(self, sid: str, model: Optional[str]) -> List[str]:
+        """``/compact`` on session ``sid``; only the event stream says whether it worked."""
+        return [self.default_bin, "-p", f"/compact {COMPACT_INSTRUCTIONS}", "--resume", sid,
+                "--output-format", "stream-json", "--verbose", *ISOLATION,
+                "--tools", "", "--permission-mode", "dontAsk", *(["--model", model] if model else [])]
+
+    @staticmethod
+    def parse_compaction(stdout: Optional[str], stderr: Optional[str],
+                         returncode: Optional[int]) -> Dict[str, Any]:
+        """``ok`` when the process exited 0 and reported ``compact_result: success``; ``before`` and
+        ``after`` are its token counts, when reported."""
+        out: Dict[str, Any] = {"ok": False, "returncode": returncode, "error": (stderr or "")[-500:]}
+        success = False
+        for line in (stdout or "").splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            success = success or event.get("compact_result") == "success"
+            meta = event.get("compact_metadata")
+            if isinstance(meta, dict):
+                out.update({key: meta[name] for key, name in (("before", "pre_tokens"), ("after", "post_tokens"))
+                            if isinstance(meta.get(name), int)})
+        out["ok"] = success and returncode == 0
+        return out
 
     @staticmethod
     def streaming(cmd: List[str]) -> Optional[List[str]]:

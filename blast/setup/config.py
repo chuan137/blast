@@ -78,6 +78,9 @@ KEYS: Dict[str, Key] = {k.key: k for k in [
     Key("lang", "Default agent language", "language", DEFAULT_LANGUAGE),
     Key("ltm.index_inject", "add the project memory index to agent system prompts", "bool", False),
     Key("max_attempts", "attempts per item (3 unless the item says otherwise; a task's own setting wins)", "int", 3, 1, 20),
+    Key("session.compact", "compact a large Claude session before resuming it", "bool", True),
+    Key("session.compact_ctx_tokens", "compact from this context size (tokens; 0: never)", "int", 100_000, 0, 2_000_000),
+    Key("session.compact_timeout", "compaction timeout (s)", "float", 300.0, 30, 1800),
     Key("comment_budget_usd", "comment-turn budget (USD)", "float", 1.0, 0, 1e6, open_range=True),
     Key("new_task.max_cost_usd", "cost cap of new tasks (USD)", "float", 5.0, 0, 1e6, open_range=True, effect=EFFECT_DECLARE),
     # Codex reports tokens only; its runs' cost is estimated at these USD per 1M tokens. The defaults are the
@@ -346,6 +349,11 @@ def attempts_default(cfg: Mapping[str, Any], pinned: Optional[Mapping[str, Any]]
 def values(cfg: Mapping[str, Any], pinned: Optional[Mapping[str, Any]] = None,
            home: Optional[Path] = None) -> Dict[str, Any]:
     return {k: v for k, (v, _) in resolve(cfg, pinned, home=home).items()}
+
+
+def snowball_threshold(home: Path) -> int:
+    """The context size that warns of a session snowball; 0 (compaction off) keeps the built-in one."""
+    return int(values(read_config(home))["session.compact_ctx_tokens"])
 
 
 def default_language(home: Path) -> str:

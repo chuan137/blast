@@ -67,7 +67,7 @@ from ..errors import (
     TaskClosedError,
     TaskExistsError,
 )
-from ...setup.config import new_task_max_cost
+from ...setup.config import new_task_max_cost, snowball_threshold
 from ...setup.settings import RUN_CLOSED, RUN_DRAFT, RUN_PAUSED, RUN_RUNNING, apply_settings, check_changes, merge_settings, read_settings, write_settings
 from ..items import (
     AUTO_TAG, BLOCKED, CLOSED, DELEGATE, bind_form, halts, is_guide_item, is_planned_item, open_reply,
@@ -2648,6 +2648,9 @@ class BlackboardMixin:
                 gap = telemetry.gap_seconds(t["entries"], s, fields["session_id"])
                 if gap is not None:
                     data = {**(data or {}), "gap_s": gap}
+                threshold = snowball_threshold(self.root)
+                if threshold and threshold != telemetry.SNOWBALL_CTX_TOKENS and (data or {}).get("last_ctx_tokens"):
+                    data = {**data, "snowball_at": threshold}  # later reports judge the run by the same value
                 warnings = telemetry.run_warnings(data or {}, s, telemetry.handoff_rounds(t["entries"], s))
                 if warnings:
                     data = {**data, "warnings": warnings} if data else {"warnings": warnings}
