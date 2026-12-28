@@ -25,7 +25,7 @@ const STATUSES = ['pending', 'held', 'promoted', 'merged', 'dropped'];
 // ---- fake server -------------------------------------------------------------------------------
 let db;
 let calls = [];
-const force = { list: null, promote: null, drop: null }; // list: every time; promote/drop: once
+const force = { list: null, promote: null, drop: null, item: null }; // list: every time; the rest: once
 const gates = {};
 function gate(key) {
   let open;
@@ -45,13 +45,17 @@ const fail = (status, error) => ({ ok: false, status, json: async () => ({ error
 function reset() {
   calls = [];
   for (const k of Object.keys(gates)) delete gates[k];
-  force.list = null; force.promote = null; force.drop = null;
-  const cand = (id, o) => ({
-    id, project: 'demo', task: 't5', status: 'pending', category: 'observation', summary: id, reason: '',
-    created: 1000, ended: 1000, proposed_supersedes: [], tags: [],
-    excerpt: { user: '', transcript: '' }, source: { turn_id: 'turn-' + id, repo: 'demo', commit: 'abc1234' },
-    ...o,
-  });
+  force.list = null; force.promote = null; force.drop = null; force.item = null;
+  // The task lives in source.task, as staging_candidate (blast/pipeline/stages.py) stores it; there is no top-level task.
+  const cand = (id, o) => {
+    const { task = 't5', ...rest } = o;
+    return {
+      id, project: 'demo', status: 'pending', category: 'observation', summary: id, reason: '',
+      created: 1000, ended: 1000, proposed_supersedes: [], tags: [],
+      excerpt: { user: '', transcript: '' }, source: { turn_id: 'turn-' + id, repo: 'demo', commit: 'abc1234', task },
+      ...rest,
+    };
+  };
   db = {
     candidates: [
       cand('c_alpha1', {
@@ -93,7 +97,7 @@ function reset() {
 }
 
 const listBody = (project, status, task) => {
-  const inTask = db.candidates.filter(x => x.project === project && (!task || x.task === task));
+  const inTask = db.candidates.filter(x => x.project === project && (!task || x.source?.task === task));
   const counts = { all: inTask.length };
   for (const s of STATUSES) counts[s] = inTask.filter(x => x.status === s).length;
   const rows = inTask.filter(x => status === 'all' || x.status === status);
@@ -118,6 +122,7 @@ async function fetcher(url, opts) {
   }
   if (u.pathname === '/api/memories/staging/item' && method === 'GET') {
     await hold(`item|${id}`);
+    if (force.item) { const f = force.item; force.item = null; return fail(f.status, f.error); }
     const cand = db.candidates.find(x => x.id === id && x.project === project);
     if (!cand) return fail(404, 'No such candidate');
     return ok({ candidate: cand, audits: db.audits[id] || [] });
@@ -457,6 +462,164 @@ it('draws candidate text as text, never as HTML', async () => {
   assert.equal(P().querySelector('script'), null, 'no script element from the excerpt');
   assert.ok(text(rowOf(summary)).includes('<script>window.__xss2 = 1</script>'), 'the excerpt is shown as text');
   assert.equal(window.__xss2, undefined);
+});
+
+// ---- a 409 that means someone else changed the candidate ---------------------------------------
+const REDIS = 'Redis must run on port 6380';
+const setCandidate = (id, status) => { db.candidates.find(x => x.id === id).status = status; };
+const confirmOf = summary => buttonIn(rowOf(summary), /^confirm/i);
+const cancelOf = summary => buttonIn(rowOf(summary), /^cancel$/i);
+const openAllFilter = async () => { need(filterBtn('all'), 'filter button all').click(); await settle(); };
+const openForm = async (summary, action) => {
+  buttonIn(rowOf(summary), new RegExp('^' + action + '$', 'i')).click();
+  await settle();
+};
+const promotePosts = () => reqs('POST', '/api/memories/staging/promote');
+const dropPosts = () => reqs('POST', '/api/memories/staging/drop');
+
+it('409 that changed the status: Confirm is disabled, a second click sends nothing, the new status and typed text stay, and the row says to reopen', async () => {
+  reset();
+  await mount('demo');
+  await openAllFilter();
+  await openForm(REDIS, 'promote');
+  setValue(fieldIn(rowOf(REDIS), /summary/i), 'Typed before the change');
+  setCandidate('c_alpha1', 'dropped'); // someone else drops it while the form is open
+  confirmOf(REDIS).click();
+  await settle();
+  assert.equal(promotePosts().length, 1, 'the first Confirm sends one POST');
+  assert.ok(alertIn(P()), 'the 409 is shown');
+  assert.equal(confirmOf(REDIS).disabled, true, 'Confirm is disabled after a 409 that changed the status');
+  confirmOf(REDIS).click();
+  await settle();
+  assert.equal(promotePosts().length, 1, 'a second Confirm sends no POST');
+  assert.match(text(rowOf(REDIS)), /dropped/i, 'the row shows the new status');
+  assert.equal(fieldIn(rowOf(REDIS), /summary/i)?.value, 'Typed before the change', 'the typed text is kept');
+  assert.match(text(rowOf(REDIS)), /re-?open|open again|重新打开/i, 'the row says to cancel and reopen');
+});
+
+it('after a 409 that changed the status, Cancel and reopen: Confirm then posts status "dropped"', async () => {
+  reset();
+  await mount('demo');
+  await openAllFilter();
+  await openForm(REDIS, 'promote');
+  setValue(fieldIn(rowOf(REDIS), /summary/i), 'Typed before the change');
+  setCandidate('c_alpha1', 'dropped');
+  confirmOf(REDIS).click();
+  await settle();
+  cancelOf(REDIS).click();
+  await settle();
+  assert.equal(fieldIn(rowOf(REDIS), /summary/i), undefined, 'Cancel closes the form');
+  assert.equal(promotePosts().length, 1, 'Cancel sends nothing');
+  await openForm(REDIS, 'promote');
+  assert.equal(confirmOf(REDIS).disabled, false, 'the reopened form can be confirmed');
+  confirmOf(REDIS).click();
+  await settle();
+  const posts = promotePosts();
+  assert.equal(posts.length, 2, 'one more POST after the reopen');
+  assert.equal(posts[1].body.status, 'dropped', 'the body carries the status the person now sees');
+});
+
+it('Drop: 409 after the candidate became held disables Confirm, a second click sends nothing', async () => {
+  reset();
+  await mount('demo');
+  await openAllFilter();
+  await openForm(REDIS, 'drop');
+  setValue(fieldIn(rowOf(REDIS), /reason/i), 'Duplicate of an older note');
+  setCandidate('c_alpha1', 'held');
+  confirmOf(REDIS).click();
+  await settle();
+  assert.equal(dropPosts().length, 1, 'the first Confirm sends one POST');
+  assert.equal(confirmOf(REDIS).disabled, true, 'Confirm is disabled after a 409 that changed the status');
+  confirmOf(REDIS).click();
+  await settle();
+  assert.equal(dropPosts().length, 1, 'a second Confirm sends no POST');
+  assert.match(text(rowOf(REDIS)), /held/i, 'the row shows the new status');
+  assert.equal(fieldIn(rowOf(REDIS), /reason/i)?.value, 'Duplicate of an older note', 'the typed reason is kept');
+});
+
+it('409 with the status unchanged (an audit is running): Confirm stays enabled and a retry posts again', async () => {
+  reset();
+  await mount('demo');
+  await openAllFilter();
+  await openForm(REDIS, 'promote');
+  setValue(fieldIn(rowOf(REDIS), /summary/i), 'Typed by me');
+  force.promote = { status: 409, error: 'An audit is running for this candidate' };
+  confirmOf(REDIS).click();
+  await settle();
+  assert.ok(alertIn(P()).textContent.includes('An audit is running'), 'the server text is shown');
+  assert.equal(confirmOf(REDIS).disabled, false, 'Confirm stays enabled when the status did not change');
+  confirmOf(REDIS).click();
+  await settle();
+  assert.equal(promotePosts().length, 2, 'the retry sends a second POST');
+  assert.equal(promotePosts()[1].body.summary, 'Typed by me', 'the retry carries the typed text');
+});
+
+it('400 and 503 leave Confirm enabled, and a retry posts again', async () => {
+  for (const [status, error] of [[400, 'Summary is required'], [503, 'No working embedder']]) {
+    reset();
+    await mount('demo');
+    await openAllFilter();
+    await openForm(REDIS, 'promote');
+    setValue(fieldIn(rowOf(REDIS), /summary/i), 'Typed by me');
+    force.promote = { status, error };
+    confirmOf(REDIS).click();
+    await settle();
+    assert.ok(alertIn(P()).textContent.includes(error), status + ': the server text is shown');
+    assert.equal(confirmOf(REDIS).disabled, false, status + ': Confirm stays enabled');
+    confirmOf(REDIS).click();
+    await settle();
+    assert.equal(promotePosts().length, 2, status + ': the retry sends a second POST');
+    assert.equal(promotePosts()[1].body.status, 'pending', status + ': the retry carries the status the person saw');
+  }
+});
+
+it('409 and the detail request fails: Confirm is disabled until Cancel and reopen', async () => {
+  reset();
+  await mount('demo');
+  await openAllFilter();
+  await openForm(REDIS, 'promote');
+  setValue(fieldIn(rowOf(REDIS), /summary/i), 'Typed before the change');
+  setCandidate('c_alpha1', 'dropped');
+  force.item = { status: 500, error: 'Detail failed' }; // the read of the current status after the 409
+  confirmOf(REDIS).click();
+  await settle();
+  assert.ok(alertIn(P()), 'the 409 is shown');
+  assert.equal(confirmOf(REDIS).disabled, true, 'Confirm is disabled when the current status cannot be read');
+  confirmOf(REDIS).click();
+  await settle();
+  assert.equal(promotePosts().length, 1, 'a second Confirm sends no POST');
+  cancelOf(REDIS).click();
+  await settle();
+  await openForm(REDIS, 'promote');
+  assert.equal(confirmOf(REDIS).disabled, false, 'the reopened form can be confirmed');
+  confirmOf(REDIS).click();
+  await settle();
+  const posts = promotePosts();
+  assert.equal(posts.length, 2, 'one POST after the reopen');
+  assert.equal(posts[1].body.status, 'dropped', 'the body carries the status the person now sees');
+});
+
+// ---- the task on each row, from source.task -------------------------------------------------
+it('shows each candidate task on its row, read from source.task, without expanding the row', async () => {
+  reset();
+  await mount('demo');
+  await openAllFilter();
+  assert.match(text(rowOf('Plain pending fact')), /\bt7\b/, 'a pending row shows its task t7');
+  assert.match(text(rowOf('Local ffmpeg is version 6.1')), /\bt6\b/, 'a held row shows its task t6');
+  assert.equal(itemReqs().length, 0, 'the task is on the row: no detail was loaded');
+});
+
+// ---- a successful drop refreshes the memory list -------------------------------------------
+it('a successful drop reads /api/memories again', async () => {
+  reset();
+  await mount('demo');
+  await openForm(REDIS, 'drop');
+  setValue(fieldIn(rowOf(REDIS), /reason/i), 'Duplicate of an older note');
+  const memoryBefore = reqs('GET', '/api/memories').length;
+  confirmOf(REDIS).click();
+  await settle();
+  assert.equal(dropPosts().length, 1, 'one drop POST');
+  assert.ok(reqs('GET', '/api/memories').length > memoryBefore, 'MemoryPanel is read again after the drop');
 });
 
 // ---- run every case, report each failure, print the verdict --------------------------------
