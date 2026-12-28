@@ -140,13 +140,14 @@ flowchart LR
 - `StagingSink` (the default): candidates, not memories. One directory per project,
   `$BLAST_HOME/projects/<id>/staging/` (`staging/_unscoped/` without a project), mode 0700, files 0600
   ([blast/memory/staging.py](../../blast/memory/staging.py)). `candidates.jsonl` is append-only
-  (`CANDIDATE`, then `DECISION` lines; the last one wins) under `flock`; an unreadable line is skipped and kept.
+  (`CANDIDATE`, then `DECISION`, `ATTEMPT` and `EDIT` lines; the last decision and edit win) under `flock`; an unreadable line is skipped and kept.
   The id is `deterministic_learning_id("pipeline:<turn_id>", i)`, so a turn handled twice adds nothing.
   Existing memories are still read from the official store; `supersedes` is only proposed. A memory whose
   summary or tags hold a credential is refused; excerpts (user 2000, transcript 4000 chars) are redacted,
   then cut. The runner blanks credentials in the writer's answer before it saves it to the ledger.
   Only the [audit](#audit-and-memory-index) turns candidates into long-term memory.
-- `blast mem staging` lists (`--status`, `--task`, `--all`), and has `show`, `drop --reason`, `import
+- `blast mem staging` lists (`--status`, `--task`, `--all`), and has `show`, `drop --reason`, `edit ID` (`--summary`, `--category`,
+  `--tags`; pending or held only, exit 3 while an audit runs), `import
   FILE --turns FILE` (all or nothing) and `prune [--older-than 30d] [--apply]`: it removes candidates
   decided that long ago, and records those pending over 90 days as dropped (`expired`).
 - `MemorySink`: `push_event(author="curator", payload.origin="curator", exist_ok=True)`, scoped by the

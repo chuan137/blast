@@ -1,8 +1,8 @@
 """Staging: where a turn's candidate memories wait for the audit, one directory per project.
 
     $BLAST_HOME/projects/<id>/staging/    ($BLAST_HOME/staging/_unscoped/ without a project)
-        candidates.jsonl   CANDIDATE lines, then DECISION and ATTEMPT lines; folded on read, the last
-                           decision wins
+        candidates.jsonl   CANDIDATE lines, then DECISION, ATTEMPT and EDIT lines; folded on read, the
+                           last decision and the last edit of a field win
         lock               flock held for every read and write
 
 Lines are only appended; ``prune`` alone rewrites the file, to drop old decided candidates. A line
@@ -29,6 +29,7 @@ STATUSES = (PENDING, *FINAL, "held")
 EXPIRED_REASON = "expired"
 DAY = 86400
 MAX_ATTEMPTS = 3  # reviews that decided nothing, before a candidate is held
+EDITABLE_FIELDS = ("summary", "category", "tags")
 
 
 class StagingStore:
@@ -76,7 +77,7 @@ class StagingStore:
                 continue
             try:
                 rec = json.loads(raw.decode("utf-8"))
-                if rec["type"] not in ("CANDIDATE", "DECISION", "ATTEMPT") or not isinstance(rec["id"], str):
+                if rec["type"] not in ("CANDIDATE", "DECISION", "ATTEMPT", "EDIT") or not isinstance(rec["id"], str):
                     rec = None
             except (ValueError, KeyError, TypeError):
                 rec = None
@@ -111,6 +112,8 @@ class StagingStore:
                                       "attempts": 0}
             elif rec["id"] in out and rec["type"] == "ATTEMPT":
                 out[rec["id"]]["attempts"] += 1
+            elif rec["id"] in out and rec["type"] == "EDIT":
+                out[rec["id"]].update({k: rec[k] for k in EDITABLE_FIELDS if k in rec})
             elif rec["id"] in out:
                 out[rec["id"]].update(status=rec.get("status"), decided=rec.get("at"), reason=rec.get("reason"))
         return out
@@ -158,6 +161,16 @@ class StagingStore:
                 raise KeyError(id)
             self._append([{"type": "DECISION", "id": id, "status": status, "reason": reason,
                            "at": time.time() if at is None else at}])
+
+    def edit(self, id: str, changes: Dict[str, Any]) -> None:
+        """Replace some of ``EDITABLE_FIELDS``; status and attempts stay. The caller checks the values."""
+        unknown = set(changes) - set(EDITABLE_FIELDS)
+        if unknown or not changes:
+            raise ValueError(f"an edit changes {', '.join(EDITABLE_FIELDS)}, not {sorted(unknown)}")
+        with self._lock():
+            if id not in self._fold(self._lines()):
+                raise KeyError(id)
+            self._append([{"type": "EDIT", "id": id, "at": time.time(), **changes}])
 
     def record_attempt(self, id: str) -> None:
         """A review that decided nothing about ``id``; the third one holds a pending candidate."""

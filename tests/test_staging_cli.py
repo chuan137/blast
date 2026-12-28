@@ -1,4 +1,4 @@
-"""`blast mem staging`: list, filter, show, drop, prune and import of staged candidates (feature).
+"""`blast mem staging`: list, filter, show, drop, edit, prune and import of staged candidates (feature).
 
 Interface: see the header of tests/test_staging.py. The commands run through blast.cli.main with a
 temporary --home. Exit codes: 0 on success; argparse errors (SystemExit) count as their code.
@@ -7,6 +7,7 @@ temporary --home. Exit codes: 0 on success; argparse errors (SystemExit) count a
     mem staging list ...                                same, explicit
     mem staging show ID [--json]
     mem staging drop ID... --reason R
+    mem staging edit ID [--summary TEXT] [--category C] [--tags a,b]
     mem staging prune [--older-than 30d] [--apply]
     mem staging import FILE.jsonl --turns FILE.jsonl
 """
@@ -152,6 +153,100 @@ def test_drop_with_a_reason_changes_the_status_and_keeps_the_reason(home, capsys
     assert rc == 0, err
     got = store(home).get(cid)
     assert got["status"] == "dropped" and got["reason"] == "duplicate of a promoted memory"
+
+
+# -- edit --------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("status", ["pending", "held"])
+def test_edit_replaces_only_the_given_fields_and_appends_to_the_file(home, capsys, status):
+    cid = seed(home, "x_e", "The cache is warm for one hour.")
+    s = store(home)
+    s.record_attempt(cid)
+    if status == "held":
+        s.decide(cid, "held", reason="review failed")
+    old = s.get(cid)
+    before = staging_file(home).read_bytes()
+
+    rc, out, err = cli(home, capsys, "edit", cid, "--summary", " The cache is warm\nfor two hours. ",
+                       "--tags", "Cache, ttl,cache", "--json")
+
+    assert rc == 0, err
+    got = store(home).get(cid)
+    assert json.loads(out) == got
+    assert got == {**old, "summary": "The cache is warm for two hours.", "tags": ["cache", "ttl"]}
+    assert staging_file(home).read_bytes().startswith(before)
+    seed(home, "x_e", "The cache is warm for one hour.")  # the same turn again keeps the edit
+    assert store(home).get(cid)["summary"] == "The cache is warm for two hours."
+
+
+def test_edit_changes_the_category_and_an_empty_tags_clears_them(home, capsys):
+    cid = seed(home, "x_e", "Keep the retry bound at three.")
+
+    rc, out, err = cli(home, capsys, "edit", cid, "--category", "decision", "--tags", "")
+
+    assert rc == 0, err
+    assert out.strip() == f"edited {cid}"
+    got = store(home).get(cid)
+    assert got["category"] == "decision" and got["tags"] == []
+    assert got["summary"] == "Keep the retry bound at three."
+
+
+@pytest.mark.parametrize("args", [
+    (), ("--summary", "  "), ("--summary", "x" * 1001), ("--category", "rumor"), ("--tags", "a,,b"),
+    ("--tags", ",".join(f"t{i}" for i in range(9))), ("--summary", "the key is AKIAABCDEFGHIJKLMNOP"),
+    ("--tags", "akiaabcdefghijklmnop"),
+])
+def test_a_bad_edit_is_refused_and_changes_nothing(home, capsys, args):
+    cid = seed(home, "x_e", "Keep the retry bound at three.")
+    before = staging_file(home).read_bytes()
+
+    rc, _, _ = cli(home, capsys, "edit", cid, *args)
+
+    assert rc == 2
+    assert staging_file(home).read_bytes() == before
+
+
+@pytest.mark.parametrize("status", ["promoted", "merged", "dropped"])
+def test_a_decided_candidate_cannot_be_edited(home, capsys, status):
+    cid = seed(home, "x_e", "Keep the retry bound at three.")
+    store(home).decide(cid, status, reason="done")
+    before = staging_file(home).read_bytes()
+
+    rc, _, err = cli(home, capsys, "edit", cid, "--summary", "Keep it at four.")
+
+    assert rc == 2 and status in err
+    assert staging_file(home).read_bytes() == before
+
+
+def test_a_logged_but_unwritten_decision_blocks_the_edit(home, capsys):
+    cid = seed(home, "x_e", "Keep the retry bound at three.")
+    log = staging_file(home).parent / "audit.jsonl"
+    log.write_text(json.dumps({"run_id": "r1", "state": "planned", "candidate_ids": [cid],
+                               "decisions": [{"ids": [cid], "action": "promote"}]}) + "\n", encoding="utf-8")
+    before = staging_file(home).read_bytes()
+
+    rc, _, err = cli(home, capsys, "edit", cid, "--summary", "Keep it at four.")
+
+    assert rc == 2 and "blast mem audit" in err
+    assert staging_file(home).read_bytes() == before
+
+
+def test_edit_while_an_audit_runs_exits_3(home, capsys):
+    from blast.memory.staging_audit import _project_lock
+    cid = seed(home, "x_e", "Keep the retry bound at three.")
+    before = staging_file(home).read_bytes()
+
+    with _project_lock(store(home)):
+        rc, _, err = cli(home, capsys, "edit", cid, "--summary", "Keep it at four.")
+
+    assert rc == 3 and "audit" in err
+    assert staging_file(home).read_bytes() == before
+
+
+def test_editing_an_unknown_id_exits_2(home, capsys):
+    rc, _, err = cli(home, capsys, "edit", "e_nope", "--summary", "Anything.")
+
+    assert rc == 2 and "e_nope" in err
 
 
 # -- prune -------------------------------------------------------------------------------------

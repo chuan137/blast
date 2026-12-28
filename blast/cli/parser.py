@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 
 from ..core.common import TASK_APPROVE_MODES
+from ..memory import CATEGORIES
 from ..memory.staging import STATUSES
 
 
@@ -17,8 +18,8 @@ from .misc import cmd_context, cmd_diff, cmd_guide, cmd_mem_query, cmd_mem_repla
 from .project import cmd_project_add_repo, cmd_project_add_root, cmd_project_init, cmd_project_ls, cmd_project_show
 from .report import cmd_ask, cmd_check, cmd_todo, cmd_declare, cmd_report, cmd_resolve, cmd_yield
 from .settings_cmd import _RUN_WORDS, cmd_set
-from .staging_cmd import (cmd_mem_audit, cmd_mem_staging_drop, cmd_mem_staging_import, cmd_mem_staging_list, cmd_mem_staging_prune,
-                          cmd_mem_staging_show)
+from .staging_cmd import (cmd_mem_audit, cmd_mem_staging_drop, cmd_mem_staging_edit, cmd_mem_staging_import,
+                          cmd_mem_staging_list, cmd_mem_staging_prune, cmd_mem_staging_show)
 
 
 # --------------------------------------------------------------------------- parser
@@ -508,6 +509,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("ids", nargs="+", metavar="ID")
     sp.add_argument("--reason", required=True)
     sp.set_defaults(fn=cmd_mem_staging_drop)
+    sp = actions.add_parser("edit", parents=[after], help="correct a pending or held candidate")
+    sp.add_argument("id")
+    sp.add_argument("--summary", help="replacement text")
+    sp.add_argument("--category", choices=CATEGORIES)
+    sp.add_argument("--tags", help='comma-separated, replaces all tags; "" clears them')
+    sp.set_defaults(fn=cmd_mem_staging_edit)
     sp = actions.add_parser("prune", parents=[after], help="remove old decided candidates (preview by default)")
     sp.add_argument("--older-than", default="30d", help="age of the decision (default 30d)")
     sp.add_argument("--apply", action="store_true", help="change the file")
