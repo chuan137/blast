@@ -2809,6 +2809,21 @@ def test_scheduled_sandbox_policy(run, engine, monkeypatch, comment):
     assert run("bb", "commit", item="a")[0] == 3
 
 
+def test_bb_ref_takes_a_ref_or_attach_not_both(run, engine, tmp_path, capsys):
+    _items_task(engine, Item("a", "Read", "explorer"))
+    engine.refs_dir("t1").mkdir(exist_ok=True)
+    (engine.refs_dir("t1") / "note.md").write_text("note")
+    source = tmp_path / "shot.png"
+    source.write_bytes(b"png")
+    before = sorted(engine.refs_dir("t1").iterdir())
+    for argv in (["refs/t1/note.md", "--attach", str(source)], ["--attach", str(source), "refs/t1/note.md"]):
+        with pytest.raises(SystemExit) as exc:
+            run("bb", "ref", *argv, "--task", "t1")
+        assert exc.value.code != 0, argv
+        assert "not allowed with" in capsys.readouterr().err, argv
+        assert sorted(engine.refs_dir("t1").iterdir()) == before, argv
+
+
 def test_bb_diff_boundaries_scoped_reports_and_recorded_file_previews(run, engine):
     _items_task(engine, Item("build", "Build", "explorer"), Item("other", "Other", "explorer"))
     start = _entries(engine)[-1]["id"]
