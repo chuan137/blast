@@ -2,7 +2,7 @@
 
 **[PARTIAL]**（树对和共用视图已实现，行内差异高亮属于后续工作。）
 
-代码依据：[blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [blast/static/app/changes.js](../../blast/static/app/changes.js)。
+代码依据：[blast/agents/gitsnap.py](../../blast/agents/gitsnap.py) · [static/app/changes.js](../../static/app/changes.js)。
 
 Spec: [step-outputs-and-diff.md](step-outputs-and-diff.md). Three phases; each ends green (`pytest`, JS integration tests) and leaves no old path beside the new one. Line numbers below are from the audit and may drift; search by name.
 

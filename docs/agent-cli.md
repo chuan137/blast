@@ -33,7 +33,7 @@ blast setup claude --off            # removes the skill, perms and BLAST_* env a
 
 `setup claude` does three things:
 
-- It copies `blast/skills/blast/SKILL.md` to `.claude/skills/blast/SKILL.md`.
+- It copies `data/skills/blast/SKILL.md` to `.claude/skills/blast/SKILL.md`.
 - It allows `blast bb`, `blast mem query`, `blast project ls|show` (and the
   `uv run` forms) in `settings.json`, so board commands don't ask for permission.
 - It optionally pins the environment in `settings.local.json` (`~/.claude/settings.json` with `--user`):

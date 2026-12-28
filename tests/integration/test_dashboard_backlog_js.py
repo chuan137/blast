@@ -12,7 +12,7 @@ import pytest
 pytestmark = pytest.mark.integration
 
 JS = Path(__file__).parent / "js"
-STATIC = Path(str(resources.files("blast").joinpath("static")))
+STATIC = Path(str(resources.files("blast_data.static")))
 ROLES = "planner|explorer|implementer|reviewer|tester|chair|discussant|engineer"
 
 

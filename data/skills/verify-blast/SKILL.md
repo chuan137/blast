@@ -10,7 +10,7 @@ description: >-
 `blast` has two tightly coupled surfaces backed by the same append-only JSONL blackboard (`$BLAST_HOME/projects/<id>/blackboard.jsonl`):
 
 - **CLI Surface (`bin/run-cli`)**: Fast lane for state construction, rule/exit-code assertions, and text inspection (`blast bb show`). Millisecond latency, zero DOM overhead.
-- **Web UI Surface (`http://127.0.0.1:18765`)**: End-to-end visual & interaction workbench (`dashboard.html` + Preact modules in `blast/static/app/`), live-refreshed via SSE (`/api/live`).
+- **Web UI Surface (`http://127.0.0.1:18765`)**: End-to-end visual & interaction workbench (`dashboard.html` + Preact modules in `static/app/`), live-refreshed via SSE (`/api/live`).
 
 Every feature in `features/` defines **both surfaces under one contract**, plus **Cross-Surface Consistency** checks that enforce the repo's [design skill](../design/SKILL.md) invariants (*1 Entity = 1 Mental Model*, *N = 0 clean*, *Paired Snapshot Comparison*).
 
@@ -52,7 +52,7 @@ data/skills/verify-blast/bin/sandbox stop
 | [step-outputs-and-diff.md](features/step-outputs-and-diff.md) | `feature.diff.outputs` | `bb declare --worktree`, `bb merged`, `bb show --item` | `#<task>?tab=changes`, `#<task>?tab=changes&diff=<item>&file=<path>` | `GET /api/git`, `GET /api/diff` |
 | [settings-and-ltm.md](features/settings-and-ltm.md) | `feature.settings.ltm` | `set`, `bb resolve --learning`, `mem query`, `bb show --ltm` | `#<task>?view=settings`, `#<task>?view=audit` | `GET/POST /api/settings`, `POST /api/tasks/config`, `GET /api/memories`, `POST /api/memories/{retire,replace}`, `GET /api/memories/staging[/item]`, `POST /api/memories/staging/{promote,drop}`, `GET /health`, `POST /embed` |
 
-### Web UI Route Grammar (`blast/static/app/lib/thread.js`)
+### Web UI Route Grammar (`static/app/lib/thread.js`)
 - **Project**: `?project=<id>` (query string)
 - **Task Main View (Deliberation / Story)**: `#<task>`
 - **Alternate Center Views**: `#<task>?view=timeline`, `#<task>?view=audit`, `#<task>?view=settings`
@@ -81,6 +81,6 @@ Choose the cheapest surface that provides **deterministic evidence** for the cha
 
 - **`/health` returns `503` under `--no-embed`**: This is expected (no embedding model loaded). Readiness for dashboard-only verification is `GET /api/projects` returning `200`.
 - **Always pass `--no-agents --no-next-guess`**: Without `--no-agents`, setting a task `--run running` spawns real `claude -p` agents. Without `--no-next-guess`, free-text human replies in the Web UI invoke `claude:haiku` to guess the `next` step. `bin/sandbox start` sets both flags automatically.
-- **Static assets reload without restart**: Edits to `blast/static/dashboard.html` or `blast/static/app/*.js` are served fresh on page reload; Python changes under `blast/` require `bin/sandbox stop && bin/sandbox start`.
+- **Static assets reload without restart**: Edits to `static/dashboard.html` or `static/app/*.js` are served fresh on page reload; Python changes under `blast/` require `bin/sandbox stop && bin/sandbox start`.
 - **Exit Code `3` = Board Rule Refusal**: Intentional business-rule rejection (e.g., invalid state transition, closed task write, dropped item reply), distinct from CLI usage error (`2`) or crash (`1`).
 - **Two-step Confirm in Composer**: Destructive or finalizing composer actions (`confirm: true`, e.g., reject/drop) arm an inline confirmation bar (`.cmp-btn[data-act="confirm"]` / `.cmp-btn[data-act="cancel"]`) on the first click and execute on the second.

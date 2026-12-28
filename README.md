@@ -157,7 +157,7 @@ With `--embed-url`, the load is retried every 5 s until that server answers.
 
 Open http://127.0.0.1:8765/ for the board inspector: every project of the home, picked
 from the header (`?project=ID` links to one); tasks replayed from each `tasks/*/board.jsonl`,
-live-refreshed, with buttons to extend a budget or resolve. Page: `blast/static/dashboard.html`.
+live-refreshed, with buttons to extend a budget or resolve. Page: `static/dashboard.html`.
 
 `BlastEngine()` picks its embedding backend from `BLAST_EMBED_URL`:
 

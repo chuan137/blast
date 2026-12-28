@@ -7,7 +7,7 @@
 
 ## 1. What it is
 - Tracks per-task and per-step code changes from git worktrees (`.worktrees/<task>` on branch `blast/<task>`), recorded merge commits (`blast bb merged`), and per-run diff snapshots (`refs/`).
-- Renders one unified, syntax-highlighted Diff viewer (`blast/static/app/changes.js`) in the right panel's `Changes` tab alongside deliverable-first step outputs in the Story and CLI `bb show`.
+- Renders one unified, syntax-highlighted Diff viewer (`static/app/changes.js`) in the right panel's `Changes` tab alongside deliverable-first step outputs in the Story and CLI `bb show`.
 
 ---
 

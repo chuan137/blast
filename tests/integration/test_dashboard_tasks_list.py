@@ -130,7 +130,7 @@ def test_a_blocked_task_waits_for_you_and_reads_blocked():
     assert (rows[1]["mode"], rows[1]["waits"]) == ("closed · ABANDONED", 0)  # a closed task waits for nobody
 
 def _meta(row, age):
-    src = (Path(__file__).parents[2] / "blast/static/app/tasks-list.js").read_text()
+    src = (Path(__file__).parents[2] / "static/app/tasks-list.js").read_text()
     fn = re.search(r"export function taskMeta\(.*?\n\}\n", src, re.S).group(0).replace("export ", "")
     script = f"{fn}\nconsole.log(JSON.stringify(taskMeta({json.dumps(row)}, {json.dumps(age)})));"
     return json.loads(subprocess.run([_node(), "-e", script], capture_output=True, text=True, check=True).stdout)
@@ -303,7 +303,7 @@ def test_the_changes_tab_replaces_the_worktree_line():
 
 def _sorted_ids(tasks):
     node = _node()
-    lib = Path(__file__).parents[2] / "blast/static/app/lib/index.js"
+    lib = Path(__file__).parents[2] / "static/app/lib/index.js"
     script = (f"import * as L from {json.dumps(lib.as_uri())};\n"
               f"const ts = {json.dumps(tasks)};\nconsole.log(JSON.stringify(L.sortTasksByActivity(ts).map(t => t.id)));")
     out = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, check=True).stdout

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
-import { branchThread, compactTimeline, itemThread } from '../../../blast/static/app/lib/thread.js';
+import { branchThread, compactTimeline, itemThread } from '../../../static/app/lib/thread.js';
 
 const task = JSON.parse(fs.readFileSync(0, 'utf8'));
 const expected = ['red', 'core', 'wire', 'verify', 'g/review'];
@@ -13,7 +13,7 @@ assert.deepEqual(compactTimeline(task, 'g').filter(row => row.parent === 'g').ma
 const dom = new JSDOM('<div id="detail"></div>', { url: 'http://localhost' });
 globalThis.window = dom.window;
 globalThis.document = window.document;
-await import('../../../blast/static/app/index.js');
+await import('../../../static/app/index.js');
 const detail = document.querySelector('#detail');
 window.blastUI.renderItemView(detail, {task, item: task.items.find(it => it.key === 'g'),
   thread: itemThread(task, 'g'), ctx: {}});

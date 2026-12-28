@@ -14,7 +14,7 @@ import pytest
 
 pytestmark = pytest.mark.integration
 
-STATIC = resources.files("blast").joinpath("static")
+STATIC = resources.files("blast_data.static")
 LIB = STATIC.joinpath("app", "lib", "index.js")
 PRELUDE = (f"import * as L from {json.dumps(LIB.as_uri() if hasattr(LIB, 'as_uri') else 'file://' + str(LIB))};\n"
            "Object.assign(globalThis, L);\n")

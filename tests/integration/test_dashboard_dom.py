@@ -163,7 +163,7 @@ def run(node, tmp_path_factory):
     state = tmp_path_factory.mktemp("dom") / "state.json"
     state.write_text(json.dumps(board_state()))
     env = {"PATH": os.environ["PATH"], "STATE": str(state),
-           "STATIC": str(resources.files("blast").joinpath("static")),
+           "STATIC": str(resources.files("blast_data.static")),
            "GOLDEN": str(JS / "golden"),
            "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}  # dates in the markup depend on both
     if os.environ.get("UPDATE_GOLDEN"):   # rewrite golden/*.json from the drawn thread; review the diff
@@ -219,7 +219,7 @@ def test_folds_survive_a_reload_and_a_bad_store_gives_the_defaults():
     exe = shutil.which("node")
     if not exe:
         pytest.skip("node is not installed")
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static"))}
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static"))}
     res = subprocess.run([exe, "--import", "./register.mjs", "panel_store.mjs"], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=60)
     assert res.returncode == 0, res.stdout + res.stderr
@@ -228,7 +228,7 @@ def test_folds_survive_a_reload_and_a_bad_store_gives_the_defaults():
 
 def test_a_questions_thread_draws_comments_the_working_line_and_retry(node):
     from test_dashboard_js import _question_task
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "TASK": json.dumps(_question_task()), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "question_thread.mjs"], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=120)
@@ -238,7 +238,7 @@ def test_a_questions_thread_draws_comments_the_working_line_and_retry(node):
 
 def test_an_open_human_item_is_one_form_card_with_four_field_types(node):
     from test_dashboard_js import _card_task
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "TASK": json.dumps(_card_task()), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "question_card.mjs"], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=120)
@@ -282,7 +282,7 @@ def _item_card_task():
 
 
 def test_the_item_thread_opens_with_one_item_card_whose_output_covers_every_state(node):
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "TASK": json.dumps(_item_card_task()), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "item_card.mjs"], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=120)
@@ -292,7 +292,7 @@ def test_the_item_thread_opens_with_one_item_card_whose_output_covers_every_stat
 
 def test_the_main_timeline_draws_a_human_item_inline_and_every_title_opens_its_thread(node):
     from test_dashboard_js import _card_task
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "TASK": json.dumps(_card_task()), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "story_block.mjs"], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=120)
@@ -378,7 +378,7 @@ def result_state():
 def test_every_resolved_task_ends_with_the_same_commit_style_result_card(node, tmp_path):
     state = tmp_path / "result.json"
     state.write_text(json.dumps(result_state()))
-    env = {"PATH": os.environ["PATH"], "STATE": str(state), "STATIC": str(resources.files("blast").joinpath("static")),
+    env = {"PATH": os.environ["PATH"], "STATE": str(state), "STATIC": str(resources.files("blast_data.static")),
            "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "result_card.mjs"], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=120)
@@ -398,7 +398,7 @@ def test_a_question_card_shows_background_clickable_options_and_other(node):
                        "background": "runner inherits os.environ (runner.py:12)", "options": ["fill_gaps", "override"],
                        "option_notes": {"fill_gaps": "keep the shell's values"}, "recommended": "fill_gaps",
                        "allow_other": True, "required": True, "fill": "input"}]}}]}
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "TASK": json.dumps(task), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "question_options.mjs"], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=120)
@@ -409,7 +409,7 @@ def test_a_question_card_shows_background_clickable_options_and_other(node):
 @pytest.mark.parametrize("script,ok", [("checklist_card.mjs", "CHECKLIST OK"), ("buddy_workspace.mjs", "BUDDY OK"),
                                        ("workspace_page.mjs", "WORKSPACE OK")])
 def test_the_buddy_workspace_ticks_checklists_and_asks_buddy(node, script, ok):
-    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast").joinpath("static")),
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", script], cwd=JS, env=env,
                          capture_output=True, text=True, timeout=120)

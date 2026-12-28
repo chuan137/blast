@@ -2,7 +2,7 @@
 
 **[PARTIAL]**（回复与子线程已实现，交互终端和会话租约尚未实现。）
 
-代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [blast/static/app/item-view.js](../../blast/static/app/item-view.js)。
+代码依据：[blast/core/items.py](../../blast/core/items.py) · [blast/agents/prompting.py](../../blast/agents/prompting.py) · [static/app/item-view.js](../../static/app/item-view.js)。
 
 Item replies, comment turns, planner messages and nested item views are implemented. Session leases and the interactive terminal remain planned. [Item state](item-state.md) defines persisted transitions. [The dashboard contract](work-item-ui-unification.md) defines current card placement.
 

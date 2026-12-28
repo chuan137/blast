@@ -2,7 +2,7 @@
 
 **[DONE]**
 
-代码依据：[blast/static/app/changes.js](../../blast/static/app/changes.js) · [blast/static/dashboard.html](../../blast/static/dashboard.html)。
+代码依据：[static/app/changes.js](../../static/app/changes.js) · [static/dashboard.html](../../static/dashboard.html)。
 
 Status: implemented (t39; designed in t38). Supersedes the toolbar/jump-strip details in [step-outputs-and-diff.md](step-outputs-and-diff.md).
 

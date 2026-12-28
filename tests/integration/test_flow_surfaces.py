@@ -87,7 +87,7 @@ def test_flow_surfaces(engine, tmp_path, case, capsys, start_server):
     script = Path(__file__).parent / "js" / "flow_surfaces.mjs"
     if not (script.parent / "node_modules/jsdom").exists():
         pytest.skip("install jsdom in tests/integration/js")
-    env = dict(os.environ, STATIC=str(Path(__file__).resolve().parents[2] / "blast/static"))
+    env = dict(os.environ, STATIC=str(Path(__file__).resolve().parents[2] / "static"))
     result = subprocess.run(["node", "--import", "./register.mjs", script.name, case, root], cwd=script.parent,
                             input=json.dumps(task), env=env, text=True, stdout=subprocess.PIPE, check=True)
     opened = json.loads(result.stdout)
@@ -110,6 +110,6 @@ def test_tdd_group_shows_running_tester_first_and_counts_all_steps(engine, tmp_p
     engine.report_item(tid, PLANNER, "Plan", roles=roles, flow=_gate(work, title="Test first"))
     engine.start_run(tid, "tester", lambda *_: {"pid": os.getpid()}, timeout=60, item="red")
     task = next(t for t in replay_blackboard(load_project(tmp_path, TEST_PROJECT))["tasks"] if t["id"] == tid)
-    env = dict(os.environ, STATIC=str(Path(__file__).resolve().parents[2] / "blast/static"))
+    env = dict(os.environ, STATIC=str(Path(__file__).resolve().parents[2] / "static"))
     subprocess.run(["node", "--import", "./register.mjs", script.name], cwd=script.parent, env=env,
                    input=json.dumps(task), text=True, check=True)

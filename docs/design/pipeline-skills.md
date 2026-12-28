@@ -2,7 +2,7 @@
 
 **[PARTIAL]**
 
-代码依据：[blast/pipeline/skill.py](../../blast/pipeline/skill.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py) · [blast/pipeline/executor.py](../../blast/pipeline/executor.py) · [blast/pipeline/conditions.py](../../blast/pipeline/conditions.py) · [blast/pipeline/form.py](../../blast/pipeline/form.py) · [blast/pipeline/hooks.py](../../blast/pipeline/hooks.py) · [blast/pipeline/builtins/__init__.py](../../blast/pipeline/builtins/__init__.py) · [blast/pipeline/engines.py](../../blast/pipeline/engines.py) · [blast/pipeline/ledger.py](../../blast/pipeline/ledger.py) · [blast/pipeline/runner.py](../../blast/pipeline/runner.py) · [blast/pipeline/sinks.py](../../blast/pipeline/sinks.py) · [blast/pipeline/sources.py](../../blast/pipeline/sources.py) · [blast/pipeline/board_source.py](../../blast/pipeline/board_source.py) · [blast/pipeline/board_audit.py](../../blast/pipeline/board_audit.py) · [blast/pipelines/ltm/pipeline.yaml](../../blast/pipelines/ltm/pipeline.yaml) · [blast/pipelines/audit/pipeline.yaml](../../blast/pipelines/audit/pipeline.yaml) · [blast/cli/pipeline_cmd.py](../../blast/cli/pipeline_cmd.py) · [blast/agents/readonly.py](../../blast/agents/readonly.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/core/forms.py](../../blast/core/forms.py) · [blast/bus.py](../../blast/bus.py) · [blast/extract/textstream.py](../../blast/extract/textstream.py) · [blast/extract/interactive.py](../../blast/extract/interactive.py)。
+代码依据：[blast/pipeline/skill.py](../../blast/pipeline/skill.py) · [blast/pipeline/stages.py](../../blast/pipeline/stages.py) · [blast/pipeline/executor.py](../../blast/pipeline/executor.py) · [blast/pipeline/conditions.py](../../blast/pipeline/conditions.py) · [blast/pipeline/form.py](../../blast/pipeline/form.py) · [blast/pipeline/hooks.py](../../blast/pipeline/hooks.py) · [blast/pipeline/builtins/__init__.py](../../blast/pipeline/builtins/__init__.py) · [blast/pipeline/engines.py](../../blast/pipeline/engines.py) · [blast/pipeline/ledger.py](../../blast/pipeline/ledger.py) · [blast/pipeline/runner.py](../../blast/pipeline/runner.py) · [blast/pipeline/sinks.py](../../blast/pipeline/sinks.py) · [blast/pipeline/sources.py](../../blast/pipeline/sources.py) · [blast/pipeline/board_source.py](../../blast/pipeline/board_source.py) · [blast/pipeline/board_audit.py](../../blast/pipeline/board_audit.py) · [data/pipelines/ltm/pipeline.yaml](../../data/pipelines/ltm/pipeline.yaml) · [data/pipelines/audit/pipeline.yaml](../../data/pipelines/audit/pipeline.yaml) · [blast/cli/pipeline_cmd.py](../../blast/cli/pipeline_cmd.py) · [blast/agents/readonly.py](../../blast/agents/readonly.py) · [blast/agents/buddy_guard.py](../../blast/agents/buddy_guard.py) · [blast/agents/buddy_pipeline.py](../../blast/agents/buddy_pipeline.py) · [blast/core/forms.py](../../blast/core/forms.py) · [blast/bus.py](../../blast/bus.py) · [blast/extract/textstream.py](../../blast/extract/textstream.py) · [blast/extract/interactive.py](../../blast/extract/interactive.py)。
 
 相关：[extract-pipeline.md](extract-pipeline.md)（采集、总线与现有 LTM pipeline）、[buddy-pipeline.md](buddy-pipeline.md)（现有 Buddy 巡检）、[brain-and-cerebellum.md](brain-and-cerebellum.md)（Buddy 的原目标架构）、[ltm-freshness.md](ltm-freshness.md)（记忆来源与过时判定）。
 
@@ -71,7 +71,7 @@ blast/pipelines/<name>/
 
 **ltm 的配置**保持原样：`name`、`source: {kind: bus, channel: extract}`、`ordered: false`、`engine: {gate, main}`、`retry`、`hooks: {prefilter: builtin:turn_filter}`、`form`（[§3.1](#31-输入与输出-form)）、`sink: {kind: memory}`、`inputs`。这几项里 `source`、`ordered`、`hooks.prefilter`、`sink.kind` 只接受这里写的值。`builtin:turn_filter` 只是固定写法，对应的跳过规则在 `runner.py` 里。
 
-**通用形状**示例（节选自 [audit](../../blast/pipelines/audit/pipeline.yaml)）：
+**通用形状**示例（节选自 [audit](../../data/pipelines/audit/pipeline.yaml)）：
 
 ```yaml
 name: audit
@@ -447,7 +447,7 @@ Codex 回合开始时没有运行在进行时，归给刚结束的运行（结�
 
 **[PARTIAL]**（静默运行已实现；与 Buddy 的对比和接管提醒尚未做。）
 
-看板巡检（board audit），代码在 [pipelines/audit/](../../blast/pipelines/audit/) 和 [pipeline/board_audit.py](../../blast/pipeline/board_audit.py)。**静默**，且**默认关闭**：只有手动运行 CLI，或给 server 加 `--board-audit`，才会运行和花模型费用。
+看板巡检（board audit），代码在 [pipelines/audit/](../../data/pipelines/audit/) 和 [pipeline/board_audit.py](../../blast/pipeline/board_audit.py)。**静默**，且**默认关闭**：只有手动运行 CLI，或给 server 加 `--board-audit`，才会运行和花模型费用。
 
 **阶段**
 1. `prefilter`（内置 hook）：跳过原因有 `routine_only`（普通窗口里只有 `TASK_CREATED`、`ITEM_UPDATED`、`AGENT_STARTED`、`PROGRESS`、`WAKE`、`FLOW`、`BATCH_COMMIT` 和成功的 `AGENT_FINISHED`）和 `no_checkout`（项目没有 root）。紧急窗口和停滞单元不按 `routine_only` 跳过。
