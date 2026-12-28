@@ -72,7 +72,7 @@ blast/skills/verify-blast/bin/run-cli mem query "worker pool lock contention"
 - **Network**:
   - `GET /api/settings` returns `200 OK`; `POST /api/settings` returns `200 OK` with updated `source: "file"`.
   - `POST /api/tasks/config` returns `200 OK` and updates `#task-cost-badge` / `#task-status-text`.
-  - Candidates panel: one `GET /api/memories/staging` per filter change; `GET .../staging/item` only on `Show details` or `Promote`. A promote or drop posts once, then reloads both lists. `409` (stale status or audit running), `400` and `503` (`--no-embed`, promote only) show the server text and keep the typed values.
+  - Candidates panel: one `GET /api/memories/staging` per filter change; `GET .../staging/item` only on `Show details` or `Promote`. A promote or drop posts once, then reloads both lists. `409` (stale status or audit running), `400` and `503` (`--no-embed`, promote only) show the server text and keep the typed values. If a `409` finds the status changed since the form opened, or the current status cannot be read, `Confirm` is disabled until `Cancel` and reopen; a `409` with the same status (audit running) can be retried. Each row shows its task (`source.task`).
   - Memory panel: exactly one `GET /api/memories` per page load (no refetch loop); each action posts once, then reloads the list. Edit returns `503` under `--no-embed` and shows it in `.mem-err`.
 - **Error Handling**: Invalid values surface cleanly inside `.ts-err` without breaking the page.
 - **Screenshot Evidence**: Capture `[data-settings]` page showing changed vs. default/locked indicators, and the Audit page showing Task Settings.

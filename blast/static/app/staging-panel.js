@@ -103,7 +103,9 @@ export function StagingPanel({ project, fetcher = request, onDecided }) {
   };
 
   const openForm = (action, row) => {
-    const form = { action, row, error: '', focus: true, loading: action === 'promote', reason: '' };
+    // `status` is what the person saw when the form opened; a form whose candidate left it must be reopened.
+    const form = { action, row, status: row.status, stale: false, error: '', focus: true,
+      loading: action === 'promote', reason: '' };
     store.forms.set(row.id, form);
     redraw();
     if (action !== 'promote') return;
@@ -114,9 +116,11 @@ export function StagingPanel({ project, fetcher = request, onDecided }) {
   };
   const closeForm = (id) => { store.forms.delete(id); redraw(); };
 
+  const isStale = (form, row) => form.stale || row.status !== form.status;
+
   const submit = async (row) => {
     const form = store.forms.get(row.id);
-    if (!form || form.loading || store.busy.has(row.id)) return;
+    if (!form || form.loading || store.busy.has(row.id) || isStale(form, row)) return;
     if (form.action === 'drop' && !form.reason.trim()) {
       form.error = 'Enter a reason to drop this candidate.';
       return redraw();
@@ -127,7 +131,7 @@ export function StagingPanel({ project, fetcher = request, onDecided }) {
     form.error = '';
     redraw();
     try {
-      await call(fetcher, base + '/' + form.action + q, { id: row.id, status: row.status, ...fields });
+      await call(fetcher, base + '/' + form.action + q, { id: row.id, status: form.status, ...fields });
       store.forms.delete(row.id);
       onDecided?.();
       await latest.current();
@@ -137,7 +141,9 @@ export function StagingPanel({ project, fetcher = request, onDecided }) {
       if (e.status === 409) {
         // Keep the form in view with the status the candidate has now, even if the filter no longer lists it.
         const current = await fetchItem(row.id).then(body => body.candidate).catch(() => null);
-        if (current) { form.row = current; form.pinned = true; }
+        form.stale = current?.status !== form.status;
+        if (current) form.row = current;
+        form.pinned = true;
         await latest.current();
         if (store.open.has(row.id)) loadDetail(row.id);
       }
@@ -155,6 +161,7 @@ export function StagingPanel({ project, fetcher = request, onDecided }) {
     const first = el => { if (el && form.focus) { form.focus = false; el.focus(); } };
     const drop = form.action === 'drop';
     const allowed = ALLOWED[form.action].includes(row.status);
+    const stale = !busy && isStale(form, row);
     return html`<div class="stg-form">
       ${form.loading ? html`<p class="ts-hint">Loading…</p>`
       : drop ? html`<label>Reason
@@ -166,9 +173,10 @@ export function StagingPanel({ project, fetcher = request, onDecided }) {
         </select></label>
         <label>Index line <input type="text" aria-label="Index line" ...${field('index_line')} /></label>`}
       ${form.error ? html`<p class="ts-err" role="alert">${form.error}</p>` : null}
+      ${stale ? html`<p class="stg-note">This candidate changed, or its status cannot be read. Cancel and reopen the form to continue.</p>` : null}
       ${allowed ? null : html`<p class="stg-note">A ${row.status} candidate cannot be ${drop ? 'dropped' : 'promoted'}.</p>`}
       <div class="mem-acts">
-        <button type="button" class=${'ts-input' + (drop ? ' mem-danger' : '')} disabled=${busy || form.loading || !allowed}
+        <button type="button" class=${'ts-input' + (drop ? ' mem-danger' : '')} disabled=${busy || form.loading || stale || !allowed}
           onClick=${() => submit(row)}>${drop ? 'Confirm drop' : 'Confirm promote'}</button>
         <button type="button" class="ts-input" disabled=${busy} onClick=${() => closeForm(row.id)}>Cancel</button>
       </div>
@@ -187,7 +195,7 @@ export function StagingPanel({ project, fetcher = request, onDecided }) {
           <code>${row.id}</code>
           ${row.category ? html`<span class="mem-cat">${row.category}</span>` : null}
           <span>${day(row.created)}</span>
-          ${row.task ? html`<span>${row.task}</span>` : null}
+          ${row.source?.task ? html`<span>${' ' + row.source.task + ' '}</span>` : null}
           ${row.source?.role ? html`<span>${row.source.role}</span>` : null}
           ${(row.tags || []).map(t => html`<span key=${t} class="mem-tag">#${t}</span>`)}
         </p>
