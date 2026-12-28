@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from ..extract.textstream import _redact, env_secrets, has_credential
-from ..memory import Memory
+from ..core.blackboard._text import normalize_tags
+from ..memory import MAX_SUMMARY_CHARS, Memory
 from ..memory.staging import STATUSES, StagingStore
-from ..memory.staging_audit import Busy, Refused, run_audit
+from ..memory.staging_audit import Busy, Refused, _project_lock, run_audit, unwritten_ids, written_record
+from ..pipeline.sinks import _holds_secret
 from ..pipeline.stages import staging_candidate
 from .common import CliError
 
@@ -77,6 +79,52 @@ def cmd_mem_staging_drop(args, eng) -> None:
     for r in records:
         store.decide(r["id"], "dropped", reason=reason)
         print(f"dropped {r['id']}")
+
+
+def _changes(args) -> Dict[str, Any]:
+    """The fields ``edit`` was given, tidied as the writer's are; refused before anything is read."""
+    changes: Dict[str, Any] = {}
+    if args.summary is not None:
+        summary = " ".join(line.strip() for line in args.summary.splitlines() if line.strip())
+        if not summary or len(summary) > MAX_SUMMARY_CHARS:
+            raise CliError(f"--summary must be 1-{MAX_SUMMARY_CHARS} characters", 2)
+        changes["summary"] = summary
+    if args.category is not None:
+        changes["category"] = args.category
+    if args.tags is not None:
+        try:
+            tags = normalize_tags(args.tags.split(",")) if args.tags else []
+        except ValueError as e:
+            raise CliError(f"--tags: {e}", 2) from None
+        if len(tags) > 8:
+            raise CliError("--tags takes at most 8 tags", 2)
+        changes["tags"] = tags
+    if not changes:
+        raise CliError("nothing to edit: give --summary, --category or --tags", 2)
+    return changes
+
+
+def cmd_mem_staging_edit(args, eng) -> None:
+    changes = _changes(args)
+    with env_secrets(Path(eng.root)):
+        # the summary as typed too: joining its lines must not hide a credential from the check
+        if any(_holds_secret(s, changes.get("tags") or []) for s in (args.summary or "", changes.get("summary", ""))):
+            raise CliError("the candidate would hold a credential", 2)
+    store = StagingStore(eng.root, eng.project_id)
+    _find(store, [args.id])  # before the lock, which would create the directory
+    try:
+        # the audit writes the text it showed the model: no edit while one runs
+        with _project_lock(store):
+            [rec] = _find(store, [args.id])
+            if rec["status"] not in ("pending", "held"):
+                raise CliError(f"cannot edit a {rec['status']} candidate: only pending or held", 2)
+            if args.id in unwritten_ids(store) or written_record(eng, args.id) is not None:
+                raise CliError(f"{args.id} is already decided: run `blast mem audit` to finish it", 2)
+            store.edit(args.id, changes)
+            rec = store.get(args.id)
+    except Busy as e:
+        raise CliError(str(e), 3) from e
+    print(json.dumps(rec, ensure_ascii=False) if args.json else f"edited {args.id}")
 
 
 def cmd_mem_staging_prune(args, eng) -> None:
