@@ -2233,7 +2233,7 @@
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
         <div id="task-bar-context" class="flex items-center gap-2 min-w-0 flex-1 text-[14px]">
-          <span id="task-title-text" class="bar-title truncate" onclick="if (document.body.classList.contains('item-open')) closeItem();"></span>
+          <span id="task-title-text" class="bar-title truncate task-name" onclick="if (document.body.classList.contains('item-open')) closeItem();"></span>
           <!-- Task status lives inline with the title: no extra row -->
           <!-- status, plus one short fact: progress, or the agent at work (the rest is in the tooltip) -->
           <span id="task-status-pill" class="status-quiet"><span class="dot"></span><span id="task-status-text"></span><span class="sep hidden">·</span><span id="task-turns-badge" class="fact"></span><span class="sep hidden" id="task-cost-sep">·</span><span id="task-cost-badge" class="fact"></span></span>
@@ -2374,6 +2374,8 @@
       <div id="right-timeline" class="flex-1 overflow-y-auto hidden"></div>
       <!-- the Changes tab: the task's diff (app/changes.js) -->
       <div id="right-changes" class="flex-1 overflow-y-auto hidden"></div>
+      <!-- the drill-down drawer: a clicked work-item card's detail view (selectStreamItem → renderRightPanel) -->
+      <div id="right-drawer" class="flex-1 overflow-y-auto hidden"></div>
       <!-- a clicked ref chip's record or task, over whichever tab was showing (app/ref-peek.js) -->
       <div id="right-peek" class="flex-1 overflow-y-auto"></div>
     </aside>
@@ -3554,6 +3556,7 @@
     let currentItemKey = null;
     let inspectedItemKey = null;
     let inspectedEntryId = null;
+    let rightDrawerKey = null;  // non-null when the drill-down drawer is open: the clicked item's key
 
     function setInspectedItem(key, entryId = null) {
       inspectedItemKey = key;
@@ -3725,9 +3728,23 @@
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key) || currentItemKey) return;
       if (isPhoneNow() && !entryId) { openItem(key); return; }
+      // Toggle drawer: same key a second time collapses it back
+      rightDrawerKey = (rightDrawerKey === key) ? null : key;
       setInspectedItem(key, entryId);
       renderRightPanel(task, key, null);
       highlightInspectedItem(false);
+    }
+    // Close the drill-down drawer and restore the right panel to its previous tab.
+    function closeDrawer() {
+      rightDrawerKey = null;
+      var drawerEl = document.getElementById('right-drawer');
+      if (drawerEl) {
+        var rdBody = drawerEl.querySelector('.rd-body');
+        if (rdBody) window.blastUI.clear(rdBody);
+        drawerEl.innerHTML = '';
+        drawerEl.classList.add('hidden');
+      }
+      renderActiveView();
     }
     // j / k: move between visible cards in the active thread.
     function stepStreamSelection(dir) {
@@ -4114,6 +4131,49 @@
         active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
         changesCount: ch ? (ch.total && ch.total.files ? ch.total.files.length : 0) : null,
         onPick: function(tab) { closePeek(); rightTab = tab; syncRoute(); renderActiveView(); } });
+      // ---- Drill-down drawer: a clicked work-item card's detail view ----
+      var drawerEl = document.getElementById('right-drawer');
+      if (rightDrawerKey) {
+        document.getElementById('right-timeline').classList.add('hidden');
+        document.getElementById('right-changes').classList.add('hidden');
+        if (drawerEl) {
+          drawerEl.classList.remove('hidden');
+          // Build close button + content wrapper on first open (or after innerHTML was cleared)
+          if (!drawerEl.querySelector('.rd-body')) {
+            var closeBtnEl = document.createElement('button');
+            closeBtnEl.type = 'button';
+            closeBtnEl.setAttribute('data-action', 'close');
+            closeBtnEl.className = 'rd-close icon-btn';
+            closeBtnEl.title = 'Close drawer';
+            closeBtnEl.setAttribute('aria-label', 'Close drawer');
+            closeBtnEl.textContent = '×';
+            closeBtnEl.onclick = closeDrawer;
+            drawerEl.appendChild(closeBtnEl);
+            var rdBodyEl = document.createElement('div');
+            rdBodyEl.className = 'rd-body';
+            drawerEl.appendChild(rdBodyEl);
+          }
+          var rdBody = drawerEl.querySelector('.rd-body');
+          rdBody.setAttribute('data-item', rightDrawerKey);  // marks which item the drawer shows
+          var rdItem = itemByKey(task, rightDrawerKey);
+          if (rdItem) {
+            var rdArts = taskArtifacts(task, rightDrawerKey);
+            window.blastUI.renderRightTimeline(rdBody, {
+              needs: needsYouModel(task), rows: compactTimeline(task, rightDrawerKey), taskId: task.id,
+              artifacts: rdArts, context: inputContext(task, rightDrawerKey, null),
+              outputs: outputContext(task, rightDrawerKey, rdArts, null), openKey: rightDrawerKey,
+              onOpen: inspectTimelineItem, onOpenFile: openWorkspaceFile, onOpenDiff: openDiff });
+          }
+        }
+        return;
+      }
+      // Hide drawer when rightDrawerKey is null (restores normal panel)
+      if (drawerEl && !drawerEl.classList.contains('hidden')) {
+        drawerEl.classList.add('hidden');
+        var rdBodyClear = drawerEl.querySelector('.rd-body');
+        if (rdBodyClear) window.blastUI.clear(rdBodyClear);
+      }
+      // ---- End drawer ----
       if (rightTab === 'timeline') {
         var shown = sel ? sel.itemKey : openKey;   // a picked card: its step and that round
         var arts = shown ? taskArtifacts(task, shown) : [];

@@ -77,7 +77,7 @@ export function Stream({ blocks, taskId, task, emptyHtml, ctx, buddyOnly, bookma
     const row = C ? h(C, { key: b.key, model: b.model, ctx, ...(b.kind === 'topic' ? { marks, context: !!bookmarkedOnly } : null) }) : h(Block, { key: b.key, html: b.html });
     return quiet.has(b) || own(b) ? h('div', { key: b.key, class: 'stream-quiet' }, row) : row;
   };
-  return h('div', { class: 'stream', key: taskId }, buddyOnly || bookmarkedOnly ? blocks.map(draw)
+  return h('div', { class: 'stream story', key: taskId }, buddyOnly || bookmarkedOnly ? blocks.map(draw)
     // Old Planner conversations are not folded on the main line but hidden, like the rest of its activity.
     : withHistory(blocks, b => b.kind === 'topic' && b.model, advances, draw, count,
       main ? b => b.model.block.kind === 'story' && !isMarked(b.model) : null));
