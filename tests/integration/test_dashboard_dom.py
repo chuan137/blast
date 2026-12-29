@@ -490,3 +490,14 @@ def test_execution_board_renders_task_items_sorted_by_status_and_opens_thread_pa
     assert res.returncode == 0, res.stdout + res.stderr
     assert "BOARD OK" in res.stdout
 
+
+def test_audit_findings_render_on_tab_with_unread_badge_and_clear_on_open(node):
+    """审计：切到『审计』tab → #view-audit 渲染当前任务的 buddy_findings，
+    新的在上。Tab 显示未读角标 [data-unread]，打开后角标清零，已读记录存 localStorage。"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "audit_findings.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "AUDIT FINDINGS TESTS COMPLETE" in res.stdout
+
