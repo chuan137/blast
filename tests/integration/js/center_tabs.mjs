@@ -161,4 +161,30 @@ if (activeTab) {
   assert.ok(activeTab.classList.contains('is-active'), 'Active tab should have .is-active class');
 }
 
+// TEST 11: Switching to 执行看板 tab should add body.view-backlog class
+const backlogTabBtn = [...tabButtons].find(b => b.textContent.includes('执行看板'));
+if (backlogTabBtn) {
+  await click(backlogTabBtn);
+  const hasViewBacklogClass = w.document.body.classList.contains('view-backlog');
+  assert.ok(hasViewBacklogClass, 'body should have .view-backlog class after clicking 执行看板 tab (missing feature)');
+}
+
+// TEST 12: Switching to 审计 tab should add body.view-audit class
+const auditTabBtn = [...tabButtons].find(b => b.textContent.includes('审计'));
+if (auditTabBtn) {
+  await click(auditTabBtn);
+  const hasViewAuditClass = w.document.body.classList.contains('view-audit');
+  assert.ok(hasViewAuditClass, 'body should have .view-audit class after clicking 审计 tab (missing feature)');
+}
+
+// TEST 13: Switching back to Lead 对齐 should remove both classes
+const leadTabBtn = [...tabButtons].find(b => b.textContent.includes('Lead 对齐'));
+if (leadTabBtn) {
+  await click(leadTabBtn);
+  const hasViewBacklogClass = w.document.body.classList.contains('view-backlog');
+  const hasViewAuditClass = w.document.body.classList.contains('view-audit');
+  assert.ok(!hasViewBacklogClass && !hasViewAuditClass,
+    'body should not have .view-backlog or .view-audit classes after returning to Lead 对齐');
+}
+
 console.log('CENTER TABS OK');

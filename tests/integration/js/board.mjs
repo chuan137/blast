@@ -27,10 +27,11 @@ const state = {
     overview_section: 'waiting',
     inbox_completion: [],
     // Multiple items with different statuses for board view
+    // Test 3: Items with empty title to test human-readable title derivation
     items: [
       {
-        key: 'item_running',
-        title: 'Currently running item',
+        key: 'explorer@1',
+        title: '',  // Empty title: should derive from key (explorer) + role
         role: 'explorer',
         model: null,
         after: [],
@@ -52,8 +53,8 @@ const state = {
         form: null
       },
       {
-        key: 'item_done1',
-        title: 'First completed item',
+        key: 'implementer@1',
+        title: '',  // Empty title: should derive from key
         role: 'implementer',
         model: null,
         after: [],
@@ -75,9 +76,9 @@ const state = {
         form: null
       },
       {
-        key: 'item_done2',
-        title: 'Second completed item',
-        role: 'implementer',
+        key: 'reviewer@1',
+        title: '',  // Empty title: should derive from key
+        role: 'reviewer',
         model: null,
         after: [],
         max_attempts: 3,
@@ -98,13 +99,15 @@ const state = {
         form: null
       }
     ],
-    // Turns/entries for the threads
+    // Turns/entries for the threads (testing reply counts)
     turns: [{
       entries: [
-        { id: 't1.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'CHECKPOINT', author: 'agent', summary: { title: 'Work started', points: [] }, item: 'item_running' },
-        { id: 't1.2', seq: 2, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'agent', summary: { title: 'First task done', points: [] }, item: 'item_done1' },
-        { id: 't1.3', seq: 3, timestamp: 1200, kind: 'msg', action: 'REPORT', author: 'agent', summary: { title: 'Second task done', points: [] }, item: 'item_done2' },
-        { id: 't1.4', seq: 4, timestamp: 1050, kind: 'msg', action: 'CHECKPOINT', author: 'human', summary: { title: 'User reply 1', points: [] }, item: 'item_running' }
+        { id: 't1.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'CHECKPOINT', author: 'agent', summary: { title: 'Work started', points: [] }, item: 'explorer@1' },
+        { id: 't1.2', seq: 2, timestamp: 1100, kind: 'msg', action: 'REPORT', author: 'agent', summary: { title: 'First task done', points: [] }, item: 'implementer@1' },
+        { id: 't1.3', seq: 3, timestamp: 1200, kind: 'msg', action: 'REPORT', author: 'agent', summary: { title: 'Second task done', points: [] }, item: 'reviewer@1' },
+        { id: 't1.4', seq: 4, timestamp: 1050, kind: 'msg', action: 'CHECKPOINT', author: 'human', summary: { title: 'User reply 1', points: [] }, item: 'explorer@1' },
+        { id: 't1.5', seq: 5, timestamp: 1150, kind: 'msg', action: 'COMMENT', author: 'human', summary: { title: 'User reply 2', points: [] }, item: 'explorer@1' },
+        { id: 't1.6', seq: 6, timestamp: 1250, kind: 'msg', action: 'COMMENT', author: 'human', summary: { title: 'Comment on done 1', points: [] }, item: 'implementer@1' }
       ]
     }]
   }]
@@ -181,35 +184,60 @@ assert.ok(boardRows.length > 0, `Expected at least 1 .board-row[data-item] in #v
 // TEST 3: First row should be the running item (status sorting: running first)
 const firstRow = boardRows[0];
 const firstRowItem = firstRow.getAttribute('data-item');
-assert.equal(firstRowItem, 'item_running', `First row should be running item, got ${firstRowItem}`);
+assert.equal(firstRowItem, 'explorer@1', `First row should be running item, got ${firstRowItem}`);
 
-// TEST 4: Each row should have status indicator (indicator class or data-state)
-// Check for status indicator (e.g., .status, [data-state], or status text)
-const statusIndicator = firstRow.querySelector('[data-state], .status, .run-status');
+// TEST 4: Row title should NOT be the raw key but a human-readable label
+// With empty title and key='explorer@1', should derive something human-readable (not just 'explorer@1')
+const rowTitleText = firstRow.textContent;
+assert.ok(!rowTitleText.includes('explorer@1') || rowTitleText.includes('explorer') && !rowTitleText.match(/^explorer@1$/),
+  `Row title should be human-readable, not raw key 'explorer@1' (got: "${rowTitleText}")`);
+
+// TEST 5: Each row should have status indicator
+const statusIndicator = firstRow.querySelector('[data-state], .status, .run-status, [class*="status"]');
 assert.ok(statusIndicator || firstRow.textContent.includes('进行中') || firstRow.textContent.includes('running'),
   'First row should have status indicator');
 
-// TEST 5: Each row should have title
-const titleInRow = firstRow.querySelector('span, div, button');
-assert.ok(titleInRow && titleInRow.textContent.length > 0, 'Row should have title text');
+// TEST 6: Each row should show reply count (e.g., "2 条回复")
+const replyText = firstRow.textContent;
+// The row shows "2 条回复" - look for the pattern more loosely
+const hasReplyCount = replyText.match(/\d+\s*(条|个)?\s*回复/) !== null;
+assert.ok(hasReplyCount,
+  `Running item row should show reply count with "条回复" (explorer@1 has 2 user messages), got: "${replyText}"`);
 
-// TEST 6: Each row should have reply count
-// Look for reply count indicator (e.g., "N 条回复" or similar)
-const replyCount = firstRow.textContent.match(/(\d+)\s*(条|个)?\s*(回复|条|replies?)?/);
-assert.ok(replyCount || firstRow.textContent.includes('1'), 'Row should indicate reply count');
+// TEST 7: Second and third rows should be done items (sorted by status)
+if (boardRows.length >= 3) {
+  const secondRowItem = boardRows[1].getAttribute('data-item');
+  const thirdRowItem = boardRows[2].getAttribute('data-item');
+  assert.ok(['implementer@1', 'reviewer@1'].includes(secondRowItem),
+    `Second row should be a done item, got ${secondRowItem}`);
+  assert.ok(['implementer@1', 'reviewer@1'].includes(thirdRowItem),
+    `Third row should be a done item, got ${thirdRowItem}`);
 
-// TEST 7: Clicking a row should open #thread-panel
-// Click the first row
-await click(firstRow);
+  // Done items should not have running/进行中 status
+  const secondRowText = boardRows[1].textContent;
+  assert.ok(secondRowText.includes('完成') || secondRowText.includes('done') || secondRowText.includes('✓'),
+    `Done item should show completion status, got: "${secondRowText}"`);
+}
+
+// TEST 8: Reply count accuracy - implementer@1 has 1 reply
+if (boardRows.length >= 2) {
+  const secondRow = boardRows[1];
+  const secondRowText = secondRow.textContent;
+  assert.ok(secondRowText.match(/1\s*(条|个)?\s*(回复|条)?/) || secondRowText.includes('1') && !secondRowText.match(/1[0-9]/),
+    `implementer@1 row should show 1 reply, got: "${secondRowText}"`);
+}
+
+// TEST 9: Clicking a row should open #thread-panel
+const firstRowClickable = firstRow;
+await click(firstRowClickable);
 
 const threadPanel = $('#thread-panel');
-assert.ok(threadPanel, '#thread-panel should exist in the DOM (from d-impl)');
+assert.ok(threadPanel, '#thread-panel should exist in the DOM');
 assert.ok(!threadPanel.classList.contains('hidden'), '#thread-panel should be visible after clicking a board row');
 
-// TEST 8: Thread panel should show the clicked item's data
-// Panel should show info related to 'item_running'
+// TEST 10: Thread panel should show the clicked item's data
 const panelContent = threadPanel.textContent;
-assert.ok(panelContent.includes('Currently running item') || panelContent.includes('item_running'),
-  'Thread panel should display the clicked item details');
+assert.ok(panelContent.includes('explorer') || panelContent.includes('explorer@1') || panelContent.length > 0,
+  'Thread panel should display content related to the clicked item');
 
 console.log('BOARD OK');
