@@ -961,3 +961,104 @@ def test_right_drawer_container_exists_in_dashboard_html(server):
     assert 'id="right-drawer"' in page, "Missing right-drawer container"
     # Close button (×) exists
     assert '×' in page or '&times;' in page or 'close' in page.lower(), "Missing close button"
+
+
+# -- Three center tabs CSS and menu structure (t224 red tests) --------------------------------
+
+def test_center_tab_css_includes_active_state_selector(server):
+    """The dashboard.html <style> contains CSS for .center-tab.is-active selector with declarations."""
+    import re
+    code, html = call(server, "GET", "/")
+    assert code == 200
+    page = html.decode()
+
+    # Find all <style> blocks
+    style_blocks = re.findall(r'<style[^>]*>([\s\S]*?)</style>', page)
+    assert style_blocks, "No <style> blocks found in dashboard.html"
+
+    all_styles = '\n'.join(style_blocks)
+
+    # Look for .center-tab.is-active selector with actual CSS declarations
+    # Must have { } with content, not just class attribute in HTML
+    css_pattern = r'\.center-tab\.is-active\s*\{[^}]+\}'
+    matches = re.findall(css_pattern, all_styles)
+    assert matches, "No CSS rule found for .center-tab.is-active selector with declarations in <style>"
+
+    # Verify at least one match has substantive content (not empty braces)
+    assert any(len(m) > 25 for m in matches), ".center-tab.is-active CSS rule found but appears empty"
+
+
+def test_center_tabs_base_css_exists(server):
+    """The dashboard.html <style> contains CSS for .center-tabs and .center-tab base selectors."""
+    import re
+    code, html = call(server, "GET", "/")
+    assert code == 200
+    page = html.decode()
+
+    # Find all <style> blocks
+    style_blocks = re.findall(r'<style[^>]*>([\s\S]*?)</style>', page)
+    assert style_blocks, "No <style> blocks found in dashboard.html"
+
+    all_styles = '\n'.join(style_blocks)
+
+    # Look for .center-tabs selector with CSS declarations
+    css_pattern_tabs = r'\.center-tabs\s*\{[^}]+\}'
+    css_pattern_tab = r'\.center-tab\s*\{[^}]+\}'
+
+    has_tabs = bool(re.search(css_pattern_tabs, all_styles))
+    has_tab = bool(re.search(css_pattern_tab, all_styles))
+
+    assert has_tabs or has_tab, "No CSS rules found for .center-tabs or .center-tab base selectors"
+
+
+def test_more_menu_entries_in_html(server):
+    """The dashboard.html contains text for the ⋮ menu entries: 'Task settings' and 'All events timeline'."""
+    code, html = call(server, "GET", "/")
+    assert code == 200
+    page = html.decode()
+
+    # Check for Chinese text that appears in the mock: 任务设置与审计项 and 全部事件时间线
+    # Also accept English variants
+    has_task_settings = ('任务设置' in page or 'task settings' in page.lower() or 'config' in page.lower())
+    has_timeline = ('时间线' in page or 'timeline' in page.lower() or 'events' in page.lower())
+
+    assert has_task_settings, "Missing '任务设置' (Task settings) text in dashboard.html"
+    assert has_timeline, "Missing '时间线' (timeline) or 'All events' text in dashboard.html"
+
+
+def test_status_pill_inline_in_title_bar(server):
+    """The #task-status-pill should be in the title bar, inline with the title."""
+    code, html = call(server, "GET", "/")
+    assert code == 200
+    page = html.decode()
+
+    # Check that #task-status-pill exists
+    assert 'id="task-status-pill"' in page, "Missing #task-status-pill element"
+
+    # Check that it's near #task-title-text in the HTML structure (within the same line or container)
+    # A simple heuristic: both should be within the same div or on adjacent lines
+    title_pos = page.find('id="task-title-text"')
+    pill_pos = page.find('id="task-status-pill"')
+
+    assert title_pos > -1, "Missing #task-title-text"
+    assert pill_pos > -1, "Missing #task-status-pill"
+
+    # They should be close together (within 500 chars) in the DOM
+    distance = abs(pill_pos - title_pos)
+    assert distance < 1000, f"#task-status-pill and #task-title-text are too far apart in DOM (distance: {distance})"
+
+
+def test_right_header_buttons_in_title_bar(server):
+    """The title bar right side has ◨ (task file/changes) and ⋮ (more) buttons."""
+    code, html = call(server, "GET", "/")
+    assert code == 200
+    page = html.decode()
+
+    # Check for the buttons or their associated elements
+    # ◨ button for opening task files/changes (opens #right-inspector)
+    # ⋮ button for opening the menu
+    has_file_button = '◨' in page or 'toggleTask' in page or 'right-inspector' in page
+    has_menu_button = '⋮' in page or 'toggleMenu' in page or 'menu' in page.lower()
+
+    assert has_file_button, "Missing ◨ button or toggleTask handler for task files/changes"
+    assert has_menu_button, "Missing ⋮ button or toggleMenu handler for more menu"

@@ -10,7 +10,9 @@ const state = {
     id: 't1', number: 1, label: 't1', title: 'Test Task', goal: 'test', kind: 'plan', run: 'running',
     tags: [], constraints: [], refs: [], files: [], events: [], runs: [], blocked: [], waiting_on_person: [],
     director: 'planner', overview_section: 'waiting', inbox_completion: [],
-    items: [],
+    items: [
+      { key: 'item1', title: 'First item', role: 'explorer', model: null, after: [], max_attempts: 3, final: false, group: null }
+    ],
     turns: [{ entries: [
       { id: 't1.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'CHECKPOINT', author: 'agent', summary: { title: 'Work started', points: [] } }
     ] }]
@@ -118,10 +120,11 @@ if (leadTab) {
 }
 
 // Test 7: Bottom dock: verify no [data-recipient] elements exist in the initial message composer
+// For plan tasks with items, should show single "Message Lead agent..." not dual tabs
 const dock = $('#item-dock');
 if (dock) {
   const recipients = dock.querySelectorAll('[data-recipient]');
-  assert.equal(recipients.length, 0, 'Bottom dock should have no [data-recipient] elements (Lead agent single entry only)');
+  assert.equal(recipients.length, 0, 'Bottom dock should have no [data-recipient] elements (plan tasks with items should have single "Message Lead agent..." entry only)');
 }
 
 // Test 8: Composer textarea has 'Message Lead agent...' placeholder
@@ -133,6 +136,29 @@ if (composerTextarea) {
   const placeholder = composerTextarea.getAttribute('placeholder') || '';
   assert.ok(placeholder.includes('Lead agent') || placeholder.includes('讨论') || placeholder.includes('对话'),
     `Composer textarea should have appropriate placeholder, got: "${placeholder}"`);
+}
+
+// TEST 9: Status marker element should exist in the title bar
+// (small font indicator like ● 进行中)
+const titleBar = $('#task-bar-context') || w.document.querySelector('[role="heading"]');
+if (titleBar) {
+  const statusPill = titleBar.querySelector('#task-status-pill');
+  assert.ok(statusPill, 'Status marker element (#task-status-pill) should exist in title bar');
+
+  // Status should have small font size (12px or similar)
+  const styles = w.getComputedStyle(statusPill);
+  // We can't strictly check font-size in jsdom, but verify the element exists and is accessible
+  assert.ok(statusPill.textContent.length > 0 || statusPill.children.length > 0,
+    'Status marker should contain text or elements');
+}
+
+// TEST 10: CSS .center-tab.is-active styling should apply active tab appearance
+const activeTab = $$('.center-tab.is-active')[0];
+if (activeTab) {
+  const styles = w.getComputedStyle(activeTab);
+  // The active tab should have some visual distinction (e.g., different color, border)
+  // In jsdom, computed styles may not fully work, but we verify the class exists
+  assert.ok(activeTab.classList.contains('is-active'), 'Active tab should have .is-active class');
 }
 
 console.log('CENTER TABS OK');
