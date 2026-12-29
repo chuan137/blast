@@ -2147,6 +2147,18 @@
     .center-tab:hover { color: var(--text-main); }
     .center-tab.is-active { color: var(--accent-blue); border-bottom-color: var(--accent-blue); background: transparent; }
 
+    /* Audit findings list in #view-audit */
+    .audit-view { }
+    .audit-findings-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; }
+    .audit-finding { padding: 12px 16px; border-radius: 8px; background: var(--bg-surface); box-shadow: var(--shadow-card); border-left: 3px solid var(--border-medium); }
+    .audit-finding[data-severity="problem"] { border-left-color: var(--accent-pink); }
+    .audit-finding[data-severity="warn"] { border-left-color: var(--accent-amber); }
+    .audit-finding-title { font-size: 13px; font-weight: 600; color: var(--text-main); }
+    .audit-finding-body { margin-top: 6px; font-size: 12.5px; color: var(--text-body); line-height: 1.6; }
+    /* Unread badge on the audit center tab; hidden when empty or zero */
+    .center-tab-unread { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; border-radius: 999px; padding: 0 4px; font-size: 10.5px; font-weight: 700; line-height: 1; background: var(--accent-pink); color: #fff; margin-left: 4px; }
+    .center-tab-unread:empty { display: none; }
+
     /* ---- Thread panel (Slack-style right panel) ---- */
     .thread-panel { display: flex; flex-direction: column; overflow-y: auto; }
     .thread-panel-inner { display: flex; flex-direction: column; min-height: 0; flex: 1; }
@@ -2343,7 +2355,7 @@
       <div id="center-tabs" class="center-tabs" role="tablist" aria-label="视图切换">
         <button id="center-tab-thread" type="button" class="center-tab is-active" role="tab" aria-selected="true" onclick="switchCenterTab('thread')">Lead 对齐</button>
         <button id="center-tab-backlog" type="button" class="center-tab" role="tab" aria-selected="false" onclick="switchCenterTab('backlog')">执行看板</button>
-        <button id="center-tab-audit" type="button" class="center-tab" role="tab" aria-selected="false" onclick="switchCenterTab('audit')">审计</button>
+        <button id="center-tab-audit" type="button" class="center-tab" role="tab" aria-selected="false" onclick="switchCenterTab('audit')">审计<span class="center-tab-unread"></span></button>
       </div>
       <div id="center-scroll" class="flex-1 overflow-y-auto">
         <div class="max-w-4xl mx-auto px-6 pt-5 pb-10">
@@ -2858,6 +2870,15 @@
       timeEl.title = openedAt ? fmtFull(openedAt) : '';
 
       window.blastUI.renderConstraints(document.getElementById('task-constraints-list'), { list: constraints });
+      // Update audit tab unread badge from buddy_findings
+      var _atb = document.getElementById('center-tab-audit');
+      if (_atb) {
+        var _abadge = _atb.querySelector('.center-tab-unread');
+        if (!_abadge) { _abadge = document.createElement('span'); _abadge.className = 'center-tab-unread'; _atb.appendChild(_abadge); }
+        var _unread = (task.buddy_findings || []).filter(function(f) { return !f.read; }).length;
+        if (_unread > 0) { _abadge.setAttribute('data-unread', String(_unread)); _abadge.textContent = String(_unread); }
+        else { _abadge.removeAttribute('data-unread'); _abadge.textContent = ''; }
+      }
     }
 
     // The one fact the title bar shows beside the status: who is working now, else a plan's
@@ -3010,6 +3031,18 @@
         }
       });
       if (tab === 'backlog') renderBoard();
+      if (tab === 'audit') {
+        renderAudit();
+        // Write browser-side read receipt so the unread badge can be recomputed after reload
+        if (currentTaskId) {
+          var _auditTask = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+          var _readVal = _auditTask ? JSON.stringify((_auditTask.buddy_findings || []).map(function(f) { return f.id; })) : '[]';
+          try { localStorage.setItem('blast-audit-read:' + currentTaskId, _readVal); } catch(e) {}
+          // Clear the unread badge on the tab
+          var _auditBadge = document.querySelector('#center-tab-audit .center-tab-unread');
+          if (_auditBadge) { _auditBadge.setAttribute('data-unread', '0'); _auditBadge.textContent = ''; }
+        }
+      }
     }
 
     function syncShowLogic(on, explicitOff) {
