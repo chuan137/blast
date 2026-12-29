@@ -187,4 +187,42 @@ if (leadTabBtn) {
     'body should not have .view-backlog or .view-audit classes after returning to Lead 对齐');
 }
 
+// ACCEPTANCE 6: 去掉单独的状态条 - 状态缩成标题旁小标记
+// 验收：标题栏下方直接是 .center-tabs，独立状态条元素不存在
+// TEST 14: STRICT - 不存在单独的状态条容器元素
+// 检查常见的状态条元素名称
+const statusBarElements = w.document.querySelectorAll(
+  '.status-bar, #status-bar, [class*="status-bar"], [class*="StatusBar"]'
+);
+assert.equal(statusBarElements.length, 0,
+  `Dashboard should NOT have a separate status bar element (should be integrated into title). Found ${statusBarElements.length}`);
+
+// TEST 15: 标题栏（#task-bar-context）下方应直接连接 #center-tabs
+// 不能有独立的全宽状态条分隔
+const taskBar = $('#task-bar-context');
+const centerTabsContainer = $('#center-tabs');
+if (taskBar && centerTabsContainer) {
+  // 检查它们之间是否只有微小间距（不应有占据整行的状态条）
+  const nextSibling = taskBar.nextElementSibling;
+  let isCenterTabsDirectlyAfter = false;
+  let currentEl = taskBar.nextElementSibling;
+
+  // 允许少数只有容器的中间元素，但不应有完整的"状态条"元素
+  for (let i = 0; i < 3 && currentEl; i++) {
+    if (currentEl === centerTabsContainer) {
+      isCenterTabsDirectlyAfter = true;
+      break;
+    }
+    // 检查中间的元素是否是状态条类
+    if (currentEl.className && (
+      currentEl.className.includes('status-bar') ||
+      currentEl.className.includes('StatusBar') ||
+      currentEl.id === 'status-bar'
+    )) {
+      assert.fail('Found status bar element between task-bar and center-tabs (spec requires status integrated into title)');
+    }
+    currentEl = currentEl.nextElementSibling;
+  }
+}
+
 console.log('CENTER TABS OK');

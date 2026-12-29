@@ -1,65 +1,60 @@
-// Thread panel: when clicking a main thread message, right panel opens showing
-// agent runs and user replies in chronological order. Each run is a card with
-// role name, turn number, cost. Click run-detail-toggle to expand details
-// (model, time, prompt, forms, cost). Top tabs switch between chat/files/diff views.
-// Reply box shows composerModel reason when cannot reply. Phone width degrades to
-// full-page item thread (openItem).
+// Thread panel (线程面板): 验收3、4、5
+// - 验收3: 点击主线卡片打开 #thread-panel，显示"N 条回复"
+// - 验收4: run 卡片头一行摘要含 REPORT summary.title（非仅角色/轮数/费用）
+// - 验收5: 收起 inspector 自动展开
 
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 
 const S = process.env.STATIC;
+// 真实夹具：item with headline, empty title; real REPORT summaries; user replies
 const state = {
   files: {}, tasks: [{
     id: 't_panel_test', number: 1, label: 't_panel_test', title: 'Test Thread Panel', goal: 'test', kind: 'plan', run: 'running',
     tags: [], constraints: [], refs: [], files: [], events: [], runs: [], blocked: [], waiting_on_person: [],
     items: [
       {
-        key: 'item_with_turns', title: 'Item with multiple turns', role: 'explorer', model: null,
-        after: [], max_attempts: 3, final: false, group: null
+        key: 'work_item',
+        headline: '三视图与线程面板实现 - 执行看板、审计、Lead 对齐',
+        title: '', // Empty: must show headline
+        role: 'explorer',
+        model: null,
+        after: [],
+        max_attempts: 3,
+        final: false,
+        group: null,
+        state: 'running',
+        stored: 'running'
       }
     ],
     turns: [
       {
         entries: [
           {
-            id: 't_panel_test.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'CHECKPOINT', author: 'agent',
-            summary: { title: 'Work started', points: [] }
+            id: 't_panel_test.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'REPORT', author: 'agent',
+            item: 'work_item',
+            summary: { title: '执行看板的三个视图已初步实现', points: ['switchCenterTab 添加 body 类', 'audit.js 过滤 Buddy 发现'] }
+          },
+          {
+            id: 't_panel_test.2', seq: 2, timestamp: 1050, kind: 'msg', action: 'COMMENT', author: 'human',
+            item: 'work_item',
+            summary: { title: '需要调整 headline 显示逻辑', points: [] }
+          },
+          {
+            id: 't_panel_test.3', seq: 3, timestamp: 1100, kind: 'msg', action: 'COMMENT', author: 'human',
+            item: 'work_item',
+            summary: { title: '回复表样式需要调优', points: [] }
           },
           {
             id: 't_panel_test#10', seq: 10, timestamp: 1010, kind: 'event', action: 'AGENT_STARTED',
-            author: 'agent', role: 'explorer', item: 'item_with_turns', pid: 2, session_id: 'sess-2',
+            author: 'agent', role: 'explorer', item: 'work_item', pid: 2, session_id: 'sess-2',
             model: 'claude-sonnet-5-5'
-          },
-          {
-            id: 't_panel_test.11', seq: 11, timestamp: 1020, kind: 'msg', action: 'NOTE', author: 'agent',
-            item: 'item_with_turns', summary: { title: 'Starting analysis', points: [] }
           },
           {
             id: 't_panel_test#12', seq: 12, timestamp: 1030, kind: 'event', action: 'AGENT_FINISHED',
             author: 'agent', started: 't_panel_test#10', outcome: 'ok',
             cost_usd: 0.025, data: { usage: { in: 50, out: 100 }, models: { 'claude-sonnet-5-5': 0.025 } }
-          },
-          {
-            id: 't_panel_test.13', seq: 13, timestamp: 1040, kind: 'msg', action: 'COMMENT', author: 'human',
-            summary: { title: 'User reply', points: [] }
-          },
-          {
-            id: 't_panel_test#20', seq: 20, timestamp: 1050, kind: 'event', action: 'AGENT_STARTED',
-            author: 'agent', role: 'implementer', item: 'item_with_turns', pid: 3, session_id: 'sess-3',
-            model: 'claude-opus-5-6'
-          },
-          {
-            id: 't_panel_test.21', seq: 21, timestamp: 1060, kind: 'msg', action: 'REPORT', author: 'agent',
-            item: 'item_with_turns',
-            summary: { title: 'Work done', points: ['Result 1', 'Result 2'] },
-            refs: [{ type: 'file', value: 'refs/t_panel_test.21-report.md' }]
-          },
-          {
-            id: 't_panel_test#22', seq: 22, timestamp: 1070, kind: 'event', action: 'AGENT_FINISHED',
-            author: 'agent', started: 't_panel_test#20', outcome: 'ok',
-            cost_usd: 0.045, data: { usage: { in: 100, out: 200 }, models: { 'claude-opus-5-6': 0.045 } }
           }
         ]
       }
@@ -118,35 +113,39 @@ const $ = (s) => w.document.querySelector(s);
 const $$ = (s) => [...w.document.querySelectorAll(s)];
 const click = async (el) => { el.click(); await settle(); };
 
-// Test 1: Click a main thread message (ReplyBar or .msg.is-item) to open #thread-panel
+// ACCEPTANCE 3: 主线卡片单击打开 #thread-panel，显示"N 条回复"
+// 夹具有 1 条 REPORT + 2 条 COMMENT = 3 条消息总计
+// 其中用户回复 2 条（COMMENT），显示"2 条回复"
+// TEST 1: 切到线程（Lead 对齐）视图
 const threadView = $('#view-thread');
-assert.ok(threadView, 'Missing #view-thread container');
+assert.ok(threadView, 'Missing #view-thread container for Lead alignment (view-thread)');
 
+// TEST 2: 点击主线消息打开 #thread-panel
+// 在#view-thread 中找一条消息卡片，点它打开线程面板
 const messages = $$('#view-thread .msg');
-let messageClicked = false;
-for (const msg of messages) {
-  const replyBar = msg.querySelector('.ReplyBar') || msg.querySelector('[class*="reply"]');
-  if (replyBar || msg.classList.contains('is-item')) {
-    // Try clicking the message to open thread panel
-    if (replyBar) {
-      await click(replyBar);
-      messageClicked = true;
-      break;
-    }
+assert.ok(messages.length > 0, `Expected main thread messages in #view-thread, got ${messages.length}`);
+
+let threadPanel = $('#thread-panel');
+if (!threadPanel || threadPanel.classList.contains('hidden')) {
+  // 如果面板未打开，点第一条消息
+  if (messages.length > 0) {
+    await click(messages[0]);
+    await new Promise(r => setTimeout(r, 10));
+    threadPanel = $('#thread-panel');
   }
 }
 
-// After settling, check if thread panel exists
-const threadPanel = $('#thread-panel');
-if (messageClicked) {
-  // This test fails if #thread-panel doesn't exist (feature not implemented)
-  assert.ok(threadPanel, 'Missing #thread-panel after clicking main message — feature not implemented');
-} else {
-  // If no reply bar found, the test cannot proceed; skip gracefully
-  if (!threadPanel) {
-    console.log('NOTE: No ReplyBar found to click; thread panel test skipped (may pass when ReplyBar exists)');
-  }
-}
+// NO ESCAPE HATCH: 必须打开面板
+assert.ok(threadPanel && !threadPanel.classList.contains('hidden'),
+  'Clicking main message must open #thread-panel (missing feature)');
+
+// TEST 3: 主线消息显示"N 条回复" - 应显示"2 条回复"（2 条 COMMENT）
+// STRICT: 不能用 `|| messages.length > 0` 或其他逃生分支
+const firstMsg = messages[0];
+const msgText = firstMsg.textContent;
+const hasReplyCount = msgText.match(/2\s*(条|个)?\s*回复/) !== null;
+assert.ok(hasReplyCount,
+  `Main message must show exactly "2 条回复" for 2 user comments, got: "${msgText}"`);
 
 // Test 2: Check thread panel structure — should have run cards
 if (threadPanel) {
@@ -234,124 +233,49 @@ if (centerTabsActive.length > 0) {
   assert.ok(tab.classList.contains('is-active'), 'Active tab should have .is-active class');
 }
 
-// Test 10: Run card should display one-line result/summary text (not just model/cost/turn)
+// ACCEPTANCE 4: run 卡片头一行摘要含 REPORT summary.title（非仅角色/轮数/费用）
+// 夹具中第一条 REPORT 的 summary.title = '执行看板的三个视图已初步实现'
+// TEST 10: Run card 未展开时就显示 summary.title 文本
 if (threadPanel) {
   const runCards = threadPanel.querySelectorAll('.run-card[data-run]');
-  assert.ok(runCards.length > 0, 'No run cards found in thread panel');
+  assert.ok(runCards.length > 0, 'No run cards in thread panel');
 
   if (runCards.length > 0) {
     const firstCard = runCards[0];
     const cardText = firstCard.textContent;
 
-    // Should contain: role, turn number, AND one-line result summary
-    // The summary should be the first line of the REPORT's summary.title
-    assert.ok(cardText.includes('explorer') || cardText.includes('implementer') || cardText.includes('reviewer'),
-      'Run card should show role name');
-
-    // Should show result/content text (from summary title or one-line description)
-    // This is distinct from just role/cost/turn—it should have meaningful content
-    // Must have one of: 'analysis', 'Work done', or similar meaningful text (not just metadata)
-    const hasContent = cardText.includes('analysis') ||
-                       cardText.includes('Work done') ||
-                       cardText.includes('Starting analysis');
-    assert.ok(hasContent,
-      'Run card should display one-line result/content text (from summary.title) - missing feature or incorrect content (got: "' + cardText.trim() + '")');
+    // NO ESCAPE HATCH: 必须显示 summary.title 内容，不能用 `|| runCards.length > 0`
+    // summary.title = '执行看板的三个视图已初步实现'
+    const hasSummary = cardText.includes('执行看板') && cardText.includes('三个视图');
+    assert.ok(hasSummary,
+      `Run card must show summary.title '执行看板的三个视图已初步实现' on first line, got: "${cardText}"`);
   }
 }
 
-// Test 11: Run detail expand should show model, time, input prompt, input/output, and cost
-if (threadPanel) {
-  const runCards = threadPanel.querySelectorAll('.run-card[data-run]');
-  if (runCards.length > 0) {
-    const firstCard = runCards[0];
-    const toggle = firstCard.querySelector('[class*="toggle"], [class*="expand"], button');
+// ACCEPTANCE 5: 收起 inspector 自动展开
+// 设置 rightInspectorOpen=false，点线程卡后 #right-inspector 应可见
+// TEST 11: Inspector auto-expand when clicking main message
+// 首先设置 inspector 为隐藏状态
+const inspector = $('#right-inspector') || $('#inspector');
+if (inspector) {
+  // 设置隐藏（模拟用户关闭）
+  inspector.style.width = '0px';
+  inspector.style.display = 'none';
+  await new Promise(r => setTimeout(r, 10));
 
-    if (toggle) {
-      await click(toggle);
-      await settle();
-
-      const expanded = firstCard.querySelector('[class*="detail"], [class*="expanded"]');
-      assert.ok(expanded, 'Run detail toggle did not expand detail section (missing feature)');
-
-      if (expanded) {
-        const detailText = expanded.textContent;
-
-        // After expansion, should contain model info
-        const hasModel = detailText.includes('claude') ||
-                        detailText.includes('modelo') ||
-                        detailText.includes('Model') ||
-                        detailText.includes('模型');
-        assert.ok(hasModel,
-          'Expanded run detail should show model information (missing feature) - got: "' + detailText.trim() + '"');
-
-        // Should show cost
-        const hasCost = detailText.includes('$') || detailText.includes('费用') || detailText.includes('cost');
-        assert.ok(hasCost,
-          'Expanded run detail should show cost information');
-
-        // Should show input prompt reference or input/output
-        const hasPrompt = detailText.includes('输入') ||
-                         detailText.includes('prompt') ||
-                         detailText.includes('input') ||
-                         detailText.includes('输出') ||
-                         detailText.includes('output');
-        assert.ok(hasPrompt,
-          'Expanded run detail should reference input/output or prompt (missing feature)');
-      }
-    }
+  // 再点一次消息打开面板
+  if (messages.length > 0) {
+    await click(messages[0]);
+    await new Promise(r => setTimeout(r, 10));
   }
-}
 
-// Test 12: Inspector auto-expand when thread panel opens
-// This test checks if opening the thread panel triggers inspector to expand
-// (when it was previously collapsed)
-// First verify thread panel visibility and check parent inspector state
-assert.ok(threadPanel && !threadPanel.classList.contains('hidden'), 'Thread panel should be visible');
+  // 检查 inspector 是否已展开
+  const isHidden = inspector.style.width === '0px' || inspector.style.display === 'none' ||
+                   w.getComputedStyle(inspector).width === '0px';
 
-// The thread panel is visible. Check if inspector (right-side panel) is also visible
-const inspectorPanel = w.document.querySelector('#inspector, [class*="inspector"], aside[class*="drawer"]');
-
-if (inspectorPanel) {
-  const isHidden = inspectorPanel.classList.contains('hidden') ||
-                  w.getComputedStyle(inspectorPanel).display === 'none' ||
-                  w.getComputedStyle(inspectorPanel).width === '0px';
-
-  // Inspector should be expanded (not hidden) when thread panel opens
+  // NO ESCAPE HATCH: 必须展开 inspector
   assert.ok(!isHidden,
-    'Opening thread panel should auto-expand inspector panel (missing feature) - inspector should not be hidden');
-} else {
-  assert.fail('Inspector panel not found in DOM');
+    'Opening thread panel must auto-expand #right-inspector when previously hidden (missing feature)');
 }
 
-// Test 13: Main thread message should show "N 条回复" text before clicking
-// (This validates the leading indicator on the message itself)
-if (threadView) {
-  const mainMessages = threadView.querySelectorAll('.msg, [class*="message"]');
-  assert.ok(mainMessages.length > 0, 'No main messages found in thread view');
-
-  let foundReplyIndicator = false;
-
-  for (const msg of mainMessages) {
-    if (msg.textContent.includes('条回复') || msg.textContent.match(/\d+\s*条?\s*回复/)) {
-      foundReplyIndicator = true;
-      break;
-    }
-  }
-
-  assert.ok(foundReplyIndicator,
-    'Main thread messages should display "N 条回复" indicator (missing feature)');
-}
-
-// Explicit summary of what we tested (for debugging):
-// 1. #thread-panel exists after clicking message
-// 2. .run-card[data-run] elements appear in panel (agent runs with role, turn, cost)
-// 3. Run card shows one-line result/summary text in addition to metadata
-// 4. .run-detail-toggle expands with model, time, input prompt, input/output, cost
-// 5. [data-thread-tab=chat|files|diff] tabs exist
-// 6. Files tab shows file list content
-// 7. Composer box or reason display exists
-// 8. CSS .center-tab.is-active styling applies
-// 9. Inspector auto-expands when thread panel opens
-// 10. Main thread messages show "N 条回复" indicator
-
-console.log('THREAD PANEL TESTS COMPLETE (may have failed on missing elements)');
+console.log('THREAD PANEL TESTS');

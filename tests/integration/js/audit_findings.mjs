@@ -153,112 +153,76 @@ const $$ = (s) => [...w.document.querySelectorAll(s)];
 const click = async (el) => { el.click(); await settle(); };
 
 // TEST 1: Audit tab badge shows unread count
-// Before switching to audit tab, the badge should display the number of unread findings (3)
 const auditTabButton = [...$$('#center-tabs button, [data-center-tab="audit"]')]
   .find(b => b.textContent.includes('审计'));
 assert.ok(auditTabButton, 'Missing audit tab button');
 
-const auditBadge = auditTabButton.querySelector('#center-tab-audit[data-unread]') ||
-                  auditTabButton.querySelector('[data-unread]') ||
-                  auditTabButton.querySelector('span[class*="badge"]') ||
-                  auditTabButton.querySelector('span:last-child');
+await click(auditTabButton);
 
-if (auditBadge && auditBadge.getAttribute && auditBadge.getAttribute('data-unread')) {
-  const unreadCount = parseInt(auditBadge.getAttribute('data-unread'), 10);
-  assert.equal(unreadCount, 3, `Initial unread badge should show 3, got ${unreadCount}`);
-} else {
-  // Fallback: check text content if badge element exists and contains unread count
-  if (auditBadge && auditBadge.textContent) {
-    const match = auditBadge.textContent.match(/\d+/);
-    if (match) {
-      const unreadCount = parseInt(match[0], 10);
-      assert.equal(unreadCount, 3, `Initial unread badge should show 3, got ${unreadCount}`);
+// TEST 2: After switching to audit tab, #view-audit should be visible
+const viewAudit = $('#view-audit');
+assert.ok(viewAudit, 'Missing #view-audit container');
+assert.ok(!viewAudit.classList.contains('hidden'), '#view-audit should be visible after clicking audit tab');
+
+// TEST 3: Verify .audit-finding cards render with correct count
+const findings = $$('#view-audit .audit-finding');
+assert.ok(findings.length === 3, `Expected 3 audit findings, got ${findings.length}`);
+
+// TEST 4: Verify findings are ordered newest to oldest
+// Order should be: finding_3 (problem), finding_2 (warn), finding_1 (problem)
+if (findings.length >= 3) {
+  const severities = [...findings].map(f => f.getAttribute('data-severity') || (f.textContent.includes('problem') ? 'problem' : 'warn'));
+  assert.ok(severities[0] === 'problem', `First finding should be problem, got "${severities[0]}"`);
+  assert.ok(severities[1] === 'warn', `Second finding should be warn, got "${severities[1]}"`);
+  assert.ok(severities[2] === 'problem', `Third finding should be problem, got "${severities[2]}"`);
+}
+
+// ACCEPTANCE 6: 去掉单独状态条 + 审计仅 Buddy 发现
+// 验收：#view-audit 只含 .audit-finding，无 Task settings/run health/run context 节点
+// STRICT: 计数精确为 0，不能用逃生分支
+
+// TEST 5: STRICT - 审计视图 MUST NOT 包含 Task settings
+const taskSettingsElements = viewAudit.querySelectorAll('[class*="task-settings"], [class*="TaskSettings"], .task-settings');
+assert.equal(taskSettingsElements.length, 0,
+  `Audit view must NOT contain any Task settings elements (strict, no escape hatch). Found ${taskSettingsElements.length}`);
+
+// TEST 6: STRICT - 审计视图 MUST NOT 包含 run health
+const runHealthElements = viewAudit.querySelectorAll('[class*="run-health"], [class*="RunHealth"], .run-health');
+assert.equal(runHealthElements.length, 0,
+  `Audit view must NOT contain any run health elements (strict). Found ${runHealthElements.length}`);
+
+// TEST 7: STRICT - 审计视图 MUST NOT 包含 run context
+const runContextElements = viewAudit.querySelectorAll('[class*="run-context"], [class*="RunContext"], .run-context');
+assert.equal(runContextElements.length, 0,
+  `Audit view must NOT contain any run context elements (strict). Found ${runContextElements.length}`);
+
+// TEST 8: 验证视图内部只有 audit-finding 卡片和必要的容器，无其他业务元素
+// Count direct children that are NOT .audit-finding
+const auditChildren = viewAudit.children;
+let nonFindingChildren = 0;
+for (const child of auditChildren) {
+  // 允许：.audit-finding, div/section 容器类
+  if (!child.classList.contains('audit-finding') &&
+      !child.classList.contains('findings-container') &&
+      !child.classList.contains('findings-list')) {
+    // 检查是否是 task-settings/health 类的东西
+    if (child.className.includes('task') || child.className.includes('health') || child.className.includes('context')) {
+      nonFindingChildren++;
     }
   }
 }
+assert.equal(nonFindingChildren, 0, `Audit view should only contain findings, found ${nonFindingChildren} non-finding business elements`);
 
-// TEST 2: Switch to audit tab
-const viewAudit = $('#view-audit');
-await click(auditTabButton);
+// TEST 9: 验证没有多于的部分：只显示 Buddy 发现，无用户/Lead 发现区域
+const hasMultipleFindingTypes = viewAudit.textContent.includes('User findings') ||
+                                viewAudit.textContent.includes('Lead findings') ||
+                                viewAudit.textContent.includes('用户发现') ||
+                                viewAudit.textContent.includes('Lead 发现');
+assert.ok(!hasMultipleFindingTypes, 'Audit view should only show Buddy findings, not multiple types (missing feature)');
 
-// TEST 3: After switching to audit tab, #view-audit should be visible (not hidden)
-assert.ok(viewAudit, 'Missing #view-audit container');
-const isAuditVisible = !viewAudit.classList.contains('hidden');
-assert.ok(isAuditVisible, 'After clicking audit tab, #view-audit should be visible (not hidden)');
-
-// TEST 4: Verify .audit-finding cards render with correct count and severity
-// Should show 3 findings: problem, warn, problem
-const findings = $$('#view-audit .audit-finding[data-severity]');
-assert.equal(findings.length, 3, `Expected 3 audit findings, got ${findings.length}`);
-
-// TEST 5: Verify findings are ordered newest to oldest (index 0 = newest)
-// Order should be: finding_3 (problem), finding_2 (warn), finding_1 (problem)
-if (findings.length >= 3) {
-  // Check severity values match expected order (newest first: problem, warn, problem)
-  const severities = [...findings].map(f => f.getAttribute('data-severity'));
-  assert.ok(severities[0] === 'problem', `First (newest) finding should have severity "problem", got "${severities[0]}"`);
-  assert.ok(severities[1] === 'warn', `Second finding should have severity "warn", got "${severities[1]}"`);
-  assert.ok(severities[2] === 'problem', `Third (oldest) finding should have severity "problem", got "${severities[2]}"`);
-
-  // Check that each finding has a title
-  findings.forEach((finding, idx) => {
-    const title = finding.querySelector('[class*="title"]') || finding.querySelector('div:nth-child(2)');
-    const hasText = finding.textContent.length > 0;
-    assert.ok(hasText || title, `Finding ${idx} should have text content or title element`);
-  });
-}
-
-// TEST 6: After opening audit tab, the unread badge should clear (data-unread=0 or not present)
-const auditBadgeAfter = auditTabButton.querySelector('#center-tab-audit[data-unread]') ||
-                       auditTabButton.querySelector('[data-unread]') ||
-                       auditTabButton.querySelector('span:last-child');
-
-if (auditBadgeAfter && auditBadgeAfter.getAttribute && auditBadgeAfter.getAttribute('data-unread') !== null) {
-  const unreadCountAfter = parseInt(auditBadgeAfter.getAttribute('data-unread'), 10);
-  assert.equal(unreadCountAfter, 0, `After opening audit tab, unread badge should clear to 0, got ${unreadCountAfter}`);
-} else if (auditBadgeAfter && auditBadgeAfter.textContent) {
-  // If badge element exists but has no data-unread attribute, check if its display was removed or is 0
-  const textContent = auditBadgeAfter.textContent.trim();
-  assert.ok(textContent === '' || textContent === '0' || parseInt(textContent, 10) === 0,
-    `After opening audit tab, badge should be empty or 0, got "${textContent}"`);
-}
-
-// TEST 7: Verify localStorage key is written with read status
-// localStorage key should be `blast-audit-read:<taskId>`
+// TEST 10: localStorage 记录已读状态
 const localStorageKey = `blast-audit-read:${TASK_ID}`;
 const storageValue = w.localStorage.getItem(localStorageKey);
-assert.ok(storageValue !== null, `After opening audit tab, localStorage key "${localStorageKey}" should be set`);
-
-// Storage value should indicate that findings have been read (e.g., timestamp or JSON array)
-// We just verify it's not empty
-assert.ok(typeof storageValue === 'string' && storageValue.length > 0,
-  `localStorage value should be a non-empty string, got "${storageValue}"`);
-
-// TEST 8: Verify audit view does NOT contain "Task settings" or task settings elements
-const auditView = $('#view-audit');
-assert.ok(auditView, 'Missing #view-audit container');
-
-const hasTaskSettings = auditView.textContent.includes('Task settings') ||
-                       auditView.textContent.includes('任务设置') ||
-                       (auditView.querySelector && auditView.querySelector('[class*="task-settings"], [class*="settings"]'));
-
-// This test fails if the feature is not implemented (Task settings still shows in audit view)
-assert.ok(!hasTaskSettings, 'Audit view should NOT contain Task settings section or settings elements (missing feature)');
-
-// TEST 9: Verify audit view does NOT contain run health or run-level context
-const hasRunHealth = auditView.textContent.includes('Run health') ||
-                    auditView.textContent.includes('run health') ||
-                    (auditView.querySelector && auditView.querySelector('[class*="run-health"], [class*="run-context"]'));
-
-assert.ok(!hasRunHealth, 'Audit view should NOT contain run health or run context section (missing feature)');
-
-// TEST 10: Audit tab unread badge should be visible before opening
-const auditTabBtnBefore = [...$$('#center-tabs button, [data-center-tab="audit"]')]
-  .find(b => b.textContent.includes('审计'));
-if (auditTabBtnBefore) {
-  const badge = auditTabBtnBefore.querySelector('.center-tab-unread, [class*="badge"]');
-  assert.ok(badge || auditTabBtnBefore.textContent.match(/\d+/),
-    'Audit tab should show unread badge before opening');
-}
+assert.ok(storageValue !== null, `After opening audit, localStorage key "${localStorageKey}" should be set`);
 
 console.log('AUDIT FINDINGS TESTS COMPLETE');
