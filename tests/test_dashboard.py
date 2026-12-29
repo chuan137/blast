@@ -1589,3 +1589,14 @@ def test_buddy_workspace_has_message_lead_agent_placeholder(server):
     buddy_ws_path = static_root.joinpath('app', 'buddy-workspace.js')
     content = buddy_ws_path.read_text()
     assert 'Message Lead agent...' in content, "Missing 'Message Lead agent...' placeholder text in buddy-workspace.js"
+
+
+def test_right_drawer_container_exists_in_dashboard_html(server):
+    """The dashboard HTML contains a right-drawer container with a close button (×)."""
+    code, html = call(server, "GET", "/")
+    assert code == 200
+    page = html.decode()
+    # Right-drawer container exists
+    assert 'id="right-drawer"' in page, "Missing right-drawer container"
+    # Close button (×) exists
+    assert '×' in page or '&times;' in page or 'close' in page.lower(), "Missing close button"
