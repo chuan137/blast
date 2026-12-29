@@ -37,10 +37,21 @@ def _skill_args(ctx: RunContext, hook: Dict[str, object], tools: str):
 
 # -- the pre-adapter code ---------------------------------------------------------------
 
+_READ_GUARD_ROLES = frozenset({"explorer", "implementer", "tester"})
+
+
 def _legacy_hook_settings(role: str) -> Dict[str, object]:
     import shlex
     cmd = f"{shlex.quote(sys.executable)} -m blast.agents hook-stop {role}"
-    return {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 30}]}]}}
+    hook: Dict[str, object] = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 30}]}]}}
+    if role in _READ_GUARD_ROLES:
+        from blast.agents import read_guard
+        guard_path = Path(read_guard.__file__)
+        guard = f"{shlex.quote(sys.executable)} {shlex.quote(str(guard_path))}"
+        hook["hooks"]["PreToolUse"] = [  # type: ignore[index]
+            {"matcher": "Read|Grep", "hooks": [{"type": "command", "command": guard}]}
+        ]
+    return hook
 
 
 def _legacy_claude_command(ctx: RunContext, *, role: str, prompt: str, system: str, tools: str,
@@ -143,7 +154,8 @@ def test_spec_default_models_are_unchanged(monkeypatch):
 
 def test_hook_settings_and_isolation_are_unchanged():
     assert ISOLATION == LEGACY_ISOLATION
-    for role in (PLANNER, EXPLORER, IMPLEMENTER, REVIEWER):
+    from blast.agents import TESTER
+    for role in (PLANNER, EXPLORER, IMPLEMENTER, TESTER, REVIEWER):
         assert roles.hook_settings(role) == _legacy_hook_settings(role)
     assert ClaudeRuntime.hook_args({"a": 1}) == ["--settings", json.dumps({"a": 1})]
 
