@@ -189,8 +189,9 @@ assert.equal(firstRowItem, 'explorer@1', `First row should be running item, got 
 // TEST 4: Row title should NOT be the raw key but a human-readable label
 // With empty title and key='explorer@1', should derive something human-readable (not just 'explorer@1')
 const rowTitleText = firstRow.textContent;
-assert.ok(!rowTitleText.includes('explorer@1') || rowTitleText.includes('explorer') && !rowTitleText.match(/^explorer@1$/),
-  `Row title should be human-readable, not raw key 'explorer@1' (got: "${rowTitleText}")`);
+// Must NOT display the raw key 'explorer@1' as the title/label
+assert.ok(!rowTitleText.includes('explorer@1'),
+  `Row title should be human-readable, not raw key. Should show derived title (e.g., "explorer" role or headline), not 'explorer@1' (got: "${rowTitleText}")`);
 
 // TEST 5: Each row should have status indicator
 const statusIndicator = firstRow.querySelector('[data-state], .status, .run-status, [class*="status"]');

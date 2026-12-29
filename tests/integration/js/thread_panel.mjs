@@ -237,6 +237,8 @@ if (centerTabsActive.length > 0) {
 // Test 10: Run card should display one-line result/summary text (not just model/cost/turn)
 if (threadPanel) {
   const runCards = threadPanel.querySelectorAll('.run-card[data-run]');
+  assert.ok(runCards.length > 0, 'No run cards found in thread panel');
+
   if (runCards.length > 0) {
     const firstCard = runCards[0];
     const cardText = firstCard.textContent;
@@ -248,12 +250,12 @@ if (threadPanel) {
 
     // Should show result/content text (from summary title or one-line description)
     // This is distinct from just role/cost/turn—it should have meaningful content
-    const hasContent = cardText.length > 20 && (cardText.includes('analysis') ||
-                                                  cardText.includes('Work done') ||
-                                                  cardText.includes('reply') ||
-                                                  cardText.includes('detail'));
-    assert.ok(hasContent || runCards.length > 0,
-      'Run card should display one-line result/content text (missing feature)');
+    // Must have one of: 'analysis', 'Work done', or similar meaningful text (not just metadata)
+    const hasContent = cardText.includes('analysis') ||
+                       cardText.includes('Work done') ||
+                       cardText.includes('Starting analysis');
+    assert.ok(hasContent,
+      'Run card should display one-line result/content text (from summary.title) - missing feature or incorrect content (got: "' + cardText.trim() + '")');
   }
 }
 
@@ -269,6 +271,8 @@ if (threadPanel) {
       await settle();
 
       const expanded = firstCard.querySelector('[class*="detail"], [class*="expanded"]');
+      assert.ok(expanded, 'Run detail toggle did not expand detail section (missing feature)');
+
       if (expanded) {
         const detailText = expanded.textContent;
 
@@ -277,8 +281,8 @@ if (threadPanel) {
                         detailText.includes('modelo') ||
                         detailText.includes('Model') ||
                         detailText.includes('模型');
-        assert.ok(hasModel || detailText.length > 10,
-          'Expanded run detail should show model information (missing feature)');
+        assert.ok(hasModel,
+          'Expanded run detail should show model information (missing feature) - got: "' + detailText.trim() + '"');
 
         // Should show cost
         const hasCost = detailText.includes('$') || detailText.includes('费用') || detailText.includes('cost');
@@ -291,7 +295,7 @@ if (threadPanel) {
                          detailText.includes('input') ||
                          detailText.includes('输出') ||
                          detailText.includes('output');
-        assert.ok(hasPrompt || expanded.children.length > 0,
+        assert.ok(hasPrompt,
           'Expanded run detail should reference input/output or prompt (missing feature)');
       }
     }
@@ -302,28 +306,29 @@ if (threadPanel) {
 // This test checks if opening the thread panel triggers inspector to expand
 // (when it was previously collapsed)
 // First verify thread panel visibility and check parent inspector state
-if (threadPanel && !threadPanel.classList.contains('hidden')) {
-  // The thread panel is visible. Check if inspector (right-side panel) is also visible
-  const inspectorPanel = w.document.querySelector('#inspector, [class*="inspector"], aside[class*="drawer"]');
+assert.ok(threadPanel && !threadPanel.classList.contains('hidden'), 'Thread panel should be visible');
 
-  // If inspector exists and was supposed to be collapsed before opening thread,
-  // it should now be expanded (not have collapsed class or width-0)
-  if (inspectorPanel) {
-    const isHidden = inspectorPanel.classList.contains('hidden') ||
-                    w.getComputedStyle(inspectorPanel).display === 'none' ||
-                    w.getComputedStyle(inspectorPanel).width === '0px';
+// The thread panel is visible. Check if inspector (right-side panel) is also visible
+const inspectorPanel = w.document.querySelector('#inspector, [class*="inspector"], aside[class*="drawer"]');
 
-    // Note: This test may fail if the auto-expand feature is not implemented
-    // The test verifies the feature exists by checking if inspector becomes visible
-    assert.ok(!isHidden || threadPanel.textContent.length > 0,
-      'Opening thread panel should auto-expand inspector panel (missing feature) - check inspector visibility');
-  }
+if (inspectorPanel) {
+  const isHidden = inspectorPanel.classList.contains('hidden') ||
+                  w.getComputedStyle(inspectorPanel).display === 'none' ||
+                  w.getComputedStyle(inspectorPanel).width === '0px';
+
+  // Inspector should be expanded (not hidden) when thread panel opens
+  assert.ok(!isHidden,
+    'Opening thread panel should auto-expand inspector panel (missing feature) - inspector should not be hidden');
+} else {
+  assert.fail('Inspector panel not found in DOM');
 }
 
 // Test 13: Main thread message should show "N 条回复" text before clicking
 // (This validates the leading indicator on the message itself)
 if (threadView) {
   const mainMessages = threadView.querySelectorAll('.msg, [class*="message"]');
+  assert.ok(mainMessages.length > 0, 'No main messages found in thread view');
+
   let foundReplyIndicator = false;
 
   for (const msg of mainMessages) {
@@ -333,7 +338,7 @@ if (threadView) {
     }
   }
 
-  assert.ok(foundReplyIndicator || mainMessages.length > 0,
+  assert.ok(foundReplyIndicator,
     'Main thread messages should display "N 条回复" indicator (missing feature)');
 }
 

@@ -236,21 +236,21 @@ assert.ok(typeof storageValue === 'string' && storageValue.length > 0,
 
 // TEST 8: Verify audit view does NOT contain "Task settings" or task settings elements
 const auditView = $('#view-audit');
-const hasTaskSettings = auditView && (auditView.textContent.includes('Task settings') ||
+assert.ok(auditView, 'Missing #view-audit container');
+
+const hasTaskSettings = auditView.textContent.includes('Task settings') ||
                        auditView.textContent.includes('任务设置') ||
-                       (auditView.querySelector && auditView.querySelector('[class*="task-settings"], [class*="settings"]')));
+                       (auditView.querySelector && auditView.querySelector('[class*="task-settings"], [class*="settings"]'));
+
 // This test fails if the feature is not implemented (Task settings still shows in audit view)
-if (auditView && auditView.children.length > 0) {
-  assert.ok(!hasTaskSettings, 'Audit view should NOT contain Task settings section (missing feature)');
-}
+assert.ok(!hasTaskSettings, 'Audit view should NOT contain Task settings section or settings elements (missing feature)');
 
 // TEST 9: Verify audit view does NOT contain run health or run-level context
-const hasRunHealth = auditView && (auditView.textContent.includes('Run health') ||
+const hasRunHealth = auditView.textContent.includes('Run health') ||
                     auditView.textContent.includes('run health') ||
-                    (auditView.querySelector && auditView.querySelector('[class*="run-health"], [class*="run-context"]')));
-if (auditView && auditView.children.length > 0) {
-  assert.ok(!hasRunHealth, 'Audit view should NOT contain run health or run context section (missing feature)');
-}
+                    (auditView.querySelector && auditView.querySelector('[class*="run-health"], [class*="run-context"]'));
+
+assert.ok(!hasRunHealth, 'Audit view should NOT contain run health or run context section (missing feature)');
 
 // TEST 10: Audit tab unread badge should be visible before opening
 const auditTabBtnBefore = [...$$('#center-tabs button, [data-center-tab="audit"]')]
