@@ -434,8 +434,10 @@ class _Choice(NamedTuple):
 
 
 def _select_session(t: Mapping[str, Any], assignment: RunAssignment, spec: RoleSpec, rt: Any, cwd: str,
-                    role_def: Any, now: Optional[float] = None) -> _Choice:
-    """``now``: the time the session ages are measured at (None: the present)."""
+                    role_def: Any, now: Optional[float] = None,
+                    home: Optional[Path] = None) -> _Choice:
+    """``now``: the time the session ages are measured at (None: the present).
+    ``home``: when given, enables the planner-over-threshold fresh-session mechanism."""
     work = assignment.work
     reply = work.get("reply") if assignment.item else None
     comment = is_comment(work) and reply is not None
@@ -462,6 +464,19 @@ def _select_session(t: Mapping[str, Any], assignment: RunAssignment, spec: RoleS
                                   skip_lost=not turn,
                                   model=(assignment.model or spec.model) if spec.resume_within is not None else None))
         resume = sess is not None
+        # Planner-only: when the previous session's context exceeds the threshold, open a fresh session
+        # instead of resuming (which would trigger /compact). config=off or threshold=0 disables this.
+        if resume and sess is not None and spec.name == "planner" and home is not None:
+            try:
+                _values = config.values(config.read_config(home))
+                _threshold = _values["session.compact_ctx_tokens"]
+                if _values["session.compact"] and _threshold:
+                    _entries = t.get("entries") or []
+                    _ctx = compaction.last_ctx_tokens(_entries, sess[0], compaction.compacted_at(home, sess[0]))
+                    if _ctx >= _threshold:
+                        resume = False
+            except Exception:
+                pass  # config failures never block a run
     elif turn or yielded or handoff:  # a continuation (a reply turn, a resume after a yield or a delegation): the item's
         # latest session whatever its outcome, unless the reply asks for a fresh one. A person's reply resumes
         # it at any age; an automatic continuation only within the TTL, else it starts fresh.
@@ -513,7 +528,7 @@ def _compact_before_resume(eng: BlastEngine, home: Path, project: str, assignmen
         if role_def is None:  # a task that never ran has no session
             return None
         selected_at = time.time()
-        choice = _select_session(t, assignment, spec, rt, cwd, role_def, now=selected_at)
+        choice = _select_session(t, assignment, spec, rt, cwd, role_def, now=selected_at, home=home)
         model = assignment.model or spec.model
         if not choice.resume or _wants_isolation(t, assignment, role_def, model):
             return None
@@ -624,7 +639,7 @@ def _run(
         if assignment.form_version is not None and assignment.form_version != role_def.form_version:
             raise SpawnFailed("task role form changed before the agent run could start")
 
-        choice = _select_session(t, assignment, spec, rt, cwd, role_def, now=selected_at)
+        choice = _select_session(t, assignment, spec, rt, cwd, role_def, now=selected_at, home=home)
         sess, resume, cannot_resume = choice.sess, choice.resume, choice.cannot_resume
         reply, comment, turn = choice.reply, choice.comment, choice.turn
         yielded, handoff = choice.yielded, choice.handoff
