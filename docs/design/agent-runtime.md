@@ -308,6 +308,10 @@ environment and model, happens before the board claim, and adds no run; its toke
 on the run's AGENT_STARTED, and its cost falls into that run's cumulative-cost difference. After a success the
 session's earlier reads no longer count, and the next run of the item sends its task and materials in full.
 
+Exception: when the planner role's last session context reaches the threshold it opens a fresh session
+instead of running `/compact`, so the new session rebuilds task state from the board rather than from a
+compacted summary.
+
 Settings: `session.compact` (default on), `session.compact_ctx_tokens`, `session.compact_timeout` (seconds,
 default 300), set on the dashboard or with `blast set --server KEY=VALUE`.
 
