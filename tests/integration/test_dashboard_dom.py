@@ -479,3 +479,14 @@ def test_thread_panel_opens_on_message_click_and_shows_runs_tabs_and_composer(no
     # Test will fail (red) until #thread-panel is implemented
     assert "THREAD PANEL TESTS" in res.stdout or res.returncode != 0
 
+
+def test_execution_board_renders_task_items_sorted_by_status_and_opens_thread_panel(node):
+    """执行看板：切到『执行看板』tab → #view-backlog 渲染当前任务的线程行 .board-row[data-item]，
+    按状态排列（进行中在最上）。每行含状态标记+标题+回复数。点一行 → 打开右侧 #thread-panel。"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "board.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "BOARD OK" in res.stdout
+
