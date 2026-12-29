@@ -3047,6 +3047,9 @@
           btn.setAttribute('aria-selected', String(m === tab));
         }
       });
+      // Keep body classes in sync so CSS rules (e.g. hiding #task-brief) apply correctly
+      document.body.classList.toggle('view-backlog', tab === 'backlog');
+      document.body.classList.toggle('view-audit', tab === 'audit');
       if (tab === 'backlog') renderBoard();
       if (tab === 'audit') {
         renderAudit();

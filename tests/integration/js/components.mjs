@@ -134,40 +134,32 @@ ui.renderTimeline(tc, { groups: [], onJump() {} });
 await tick();
 assert.equal(tc.innerHTML, '');
 
-// --- audit (the task-settings panel: Audit({ task, onConfig }) -> TaskSettings)
+// --- audit (buddy_findings only: TaskSettings and TaskHealth moved to settings page)
 const ac = document.createElement('div');
 ui.renderAudit(ac, { task: null, onConfig() {} });
 await tick();
 assert.match(ac.textContent, /No task selected\./);
-assert.equal(ac.querySelector('.ts-row'), null);
-ui.renderAudit(ac, { task: { id: 't_1', tags: [], runs: [], items: [] }, onConfig() {} });
-await tick();
-assert.ok(ac.querySelector('.ts-row'), 'a selected task draws its settings rows');
-
-assert.equal(ac.querySelector(".ts-models"), null, "models are configured on the settings page");
-
-assert.equal(ac.querySelector('.rh'), null, 'no finished run, no health section');
-const health = (category, warnings, extra = {}) => ({ category, warnings, ...extra });
-ui.renderAudit(ac, { task: { id: 't_1', tags: [], items: [], runs: [
-  { started: 't1#1', item: 'a', cost_usd: 3, health: health('first', [], { cache_hit: 0.9 }) },
-  { started: 't1#2', item: 'a', cost_usd: 1, health: health('rework', ['ref_storm'], {
-    prompt_sections: { materials: 1200, other: 3 }, refs_read: [{ path: 'refs/t1/a.diff', reads: 2, chars: 5000 }] }) },
+assert.equal(ac.querySelector('.audit-finding'), null, 'no findings for null task');
+// A task with buddy_findings renders .audit-finding cards
+ui.renderAudit(ac, { task: { id: 't_1', tags: [], runs: [], items: [], buddy_findings: [
+  { id: 'f1', severity: 'problem', title: 'Something broke', timestamp: 2000 },
+  { id: 'f2', severity: 'warn', title: 'A warning', timestamp: 1000 },
 ] }, onConfig() {} });
 await tick();
-assert.deepEqual([...ac.querySelectorAll('.rh-seg')].map(s => [s.dataset.seg, s.style.width]),
-  [['first', '75%'], ['rework', '25%'], ['cold_reload', '0%']]);
-assert.deepEqual([...ac.querySelectorAll('[data-warning]')].map(b => b.dataset.warning), ['ref_storm']);
-assert.match(ac.querySelector('[data-detail="sections"]').textContent, /materials1,200/);
-assert.match(ac.querySelector('[data-detail="refs"]').textContent, /refs\/t1\/a\.diff25,000/);
-assert.match(ac.textContent, /cache 90%/);
-assert.ok(![...ac.querySelectorAll('.ts-label')].some(l => l.textContent === 'Run'), 'the Run row moved to the thread bottom');
+assert.equal(ac.querySelectorAll('.audit-finding[data-severity]').length, 2, 'two finding cards');
+// Sorted newest-first
+const auditSeverities = [...ac.querySelectorAll('.audit-finding')].map(el => el.getAttribute('data-severity'));
+assert.deepEqual(auditSeverities, ['problem', 'warn'], 'findings sorted newest first');
+// No Task settings text (moved to settings page)
+assert.ok(!ac.textContent.includes('Task settings'), 'no "Task settings" text in audit view');
+assert.ok(!ac.textContent.includes('Run health'), 'no "Run health" text in audit view');
 
 // --- clear
 ui.clear(ac);
 assert.equal(ac.innerHTML, '');
-ui.renderAudit(ac, { task: { id: 't_1', tags: [], runs: [], items: [] }, onConfig() {} });
+ui.renderAudit(ac, { task: { id: 't_1', tags: [], runs: [], items: [], buddy_findings: [] }, onConfig() {} });
 await tick();
-assert.ok(ac.querySelector('.ts-row'), 'renders again after clear');
+assert.ok(!ac.querySelector('.audit-finding'), 'empty findings list renders no finding cards');
 
 // ---- thread blocks drawn from models ----
 const ctx = { copyText: t => calls.push(['copy', t]), openFile: k => calls.push(['open', k]),

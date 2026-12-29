@@ -1,10 +1,8 @@
-// Audit view: buddy findings list (newest first) + task settings and run health.
+// Audit view: Buddy findings list only (newest first).
+// Task settings and run health have been moved to the ⋮ menu / settings page.
 //
-// task: the selected task (see task-settings.js); onConfig(change) saves one setting
-// buddy_findings: array of {id, severity, title, body, timestamp, read} from /api/state
+// task: the selected task; buddy_findings: array of {id, severity, title, body, timestamp, read}
 import { html } from './html.js';
-import { TaskSettings } from './task-settings.js';
-import { TaskHealth } from './run-health.js';
 
 // One buddy finding card. severity drives the left-border color (CSS: problem=pink, warn=amber).
 function AuditFinding({ finding }) {
@@ -14,15 +12,13 @@ function AuditFinding({ finding }) {
   </div>`;
 }
 
-export function Audit({ task, onConfig }) {
+export function Audit({ task }) {
   if (!task) return html`<div class="px-2 meta">No task selected.</div>`;
   // Sort buddy_findings newest-first (descending timestamp); original array unmodified
   const findings = (task.buddy_findings || []).slice().sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
   return html`<div class="audit-view">
     ${findings.length > 0 ? html`<div class="audit-findings-list">
       ${findings.map((f) => html`<${AuditFinding} key=${f.id || f.title} finding=${f} />`)}
-    </div>` : null}
-    <${TaskSettings} task=${task} onConfig=${onConfig} />
-    <${TaskHealth} task=${task} />
+    </div>` : html`<div class="px-2 meta">暂无审计发现。</div>`}
   </div>`;
 }
