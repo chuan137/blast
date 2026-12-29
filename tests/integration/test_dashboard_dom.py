@@ -237,7 +237,7 @@ def test_a_questions_thread_draws_comments_the_working_line_and_retry(node):
 
 
 def test_an_open_human_item_is_one_form_card_with_four_field_types(node):
-    from test_dashboard_js import _card_task
+    from test_dashboard_js_cards import _card_task
     env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "TASK": json.dumps(_card_task()), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "question_card.mjs"], cwd=JS, env=env,
@@ -291,7 +291,7 @@ def test_the_item_thread_opens_with_one_item_card_whose_output_covers_every_stat
 
 
 def test_the_main_timeline_draws_a_human_item_inline_and_every_title_opens_its_thread(node):
-    from test_dashboard_js import _card_task
+    from test_dashboard_js_cards import _card_task
     env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
            "TASK": json.dumps(_card_task()), "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     res = subprocess.run([node, "--import", "./register.mjs", "story_block.mjs"], cwd=JS, env=env,
