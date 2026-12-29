@@ -3840,6 +3840,12 @@
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key)) return;
       var inspector = document.getElementById('right-inspector');
+      // Auto-expand inspector when it is closed or manually hidden via inline styles
+      if (!rightInspectorOpen) showPanel();
+      if (inspector) {
+        inspector.style.display = '';
+        if (inspector.style.width === '0px') inspector.style.width = '';
+      }
       var panel = document.getElementById('thread-panel');
       if (!panel) {
         panel = document.createElement('div');
@@ -3852,7 +3858,7 @@
     }
 
     // A click on a main-thread card picks it, as a click does in a sub thread: the card lifts, the right panel shows its step.
-    // Its thread opens on purpose: the messages tool on the card, its replies row, a double click, Enter or →.
+    // Single click also opens the Slack-style thread panel per spec (opening thread shows step detail on the right).
     function selectStreamItem(key, entryId) {
       closePeek();
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
@@ -3863,6 +3869,8 @@
       setInspectedItem(key, entryId);
       renderRightPanel(task, key, null);
       highlightInspectedItem(false);
+      // Also open the Slack-style thread panel (spec: single click opens thread)
+      if (!entryId) openThreadPanel(key);
     }
     // Close the drill-down drawer and restore the right panel to its previous tab.
     function closeDrawer() {
@@ -4828,7 +4836,8 @@
       // Count entries per item key
       var entryCounts = {};
       entriesOf(task).forEach(function(e) {
-        if (e.item) entryCounts[e.item] = (entryCounts[e.item] || 0) + 1;
+        // Count only human replies, not agent entries
+        if (e.item && e.author === 'human') entryCounts[e.item] = (entryCounts[e.item] || 0) + 1;
       });
       // Sort: running=0, blocked/you=1, planned/waiting/ready=2, done=3
       var STATUS_ORDER = { running: 0, blocked: 1, you: 1, done: 3 };
@@ -4844,7 +4853,7 @@
         var count = entryCounts[it.key] || 0;
         return '<div class="board-row" data-item="' + escapeHtml(it.key) + '" tabindex="0">' +
           '<span class="run-status" data-state="' + escapeHtml(state) + '">' + escapeHtml(label) + '</span>' +
-          '<span class="board-row-title">' + escapeHtml(it.title || it.key) + '</span>' +
+          '<span class="board-row-title">' + escapeHtml(it.headline || it.title || it.key) + '</span>' +
           '<span class="board-row-count">' + count + ' 条回复</span>' +
           '</div>';
       });

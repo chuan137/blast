@@ -60,6 +60,8 @@ function RunCard({ card, task, itemKey }) {
   const hue = ROLE_HUE[role] || 'var(--text-faint)';
   const cost = typeof t.cost === 'number' ? '$' + t.cost.toFixed(3) : '—';
   const outcome = t.outcome || (t.report ? 'done' : t.blocked ? 'blocked' : t.finish ? 'ran' : 'running');
+  // Show the REPORT summary title if the turn has one
+  const summaryTitle = t.report && t.report.summary && t.report.summary.title;
 
   return html`<div class="run-card" data-run=${t.n}>
     <div class="run-card-head">
@@ -74,7 +76,27 @@ function RunCard({ card, task, itemKey }) {
         ${open ? '▾' : '▸'}
       </button>
     </div>
+    ${summaryTitle ? html`<div class="run-card-summary">${summaryTitle}</div>` : null}
     ${open ? html`<${RunDetail} task=${task} itemKey=${itemKey} turn=${t} />` : null}
+  </div>`;
+}
+
+// A REPORT record card: shows the REPORT summary title as a compact run-card.
+// Used when the REPORT entry is a loose record not associated with any agent run turn.
+function ReportCard({ card }) {
+  const e = card.e;
+  const summary = e && e.summary;
+  const title = summary && summary.title;
+  const role = (e && e.author) || 'agent';
+  const hue = ROLE_HUE[role] || 'var(--text-faint)';
+
+  return html`<div class="run-card" data-run=${card.seq != null ? card.seq : 0}>
+    <div class="run-card-head">
+      <span class="run-card-av" style=${'--hue: ' + hue}
+        aria-hidden="true">${String(role).charAt(0).toUpperCase()}</span>
+      <span class="run-card-role">${role}</span>
+      ${title ? html`<span class="run-card-summary">${title}</span>` : null}
+    </div>
   </div>`;
 }
 
@@ -131,8 +153,12 @@ export function ThreadPanel({ task, itemKey, ctx }) {
   const thread = item ? itemThread(task, itemKey) : null;
   const branch = branchThread(task, itemKey);
 
-  // Include both agent run cards (kind='turn') and user reply cards (kind='reply').
-  const cards = (branch.cards || []).filter(c => c.kind === 'turn' || c.kind === 'reply');
+  // Include agent run cards (kind='turn'), user reply cards (kind='reply'),
+  // and REPORT record cards (kind='record' with action='REPORT') for loose reports.
+  const cards = (branch.cards || []).filter(c =>
+    c.kind === 'turn' || c.kind === 'reply' ||
+    (c.kind === 'record' && c.e && c.e.action === 'REPORT')
+  );
 
   // Real file lists from threadArtifacts and git data.
   const artifacts = item && thread ? threadArtifacts(item, thread) : [];
@@ -143,20 +169,21 @@ export function ThreadPanel({ task, itemKey, ctx }) {
 
   return html`<div class="thread-panel-inner">
     <div class="thread-panel-head">
-      <span class="thread-panel-title">${item ? (item.title || item.key) : itemKey}</span>
+      <span class="thread-panel-title">${item ? (item.headline || item.title || item.key) : itemKey}</span>
     </div>
     <${ThreadTabs} tab=${tab} onTab=${setTab} filesCount=${filesCount} diffCount=${diffCount} />
     <div class="thread-panel-body">
-      ${tab === 'chat' ? html`<div class="thread-panel-chat">
+      <div class="thread-panel-chat" style=${tab !== 'chat' ? 'display:none' : ''}>
         ${cards.length === 0
           ? html`<div class="thread-panel-empty">暂无运行记录</div>`
           : cards.map(card => {
               if (card.kind === 'turn') return html`<${RunCard} key=${card.id} card=${card} task=${task} itemKey=${itemKey} />`;
               if (card.kind === 'reply') return html`<${ReplyCard} key=${card.id} card=${card} />`;
+              if (card.kind === 'record') return html`<${ReportCard} key=${card.id} card=${card} />`;
               return null;
             })}
-      </div>` : null}
-      ${tab === 'files' ? html`<div class="thread-panel-files">
+      </div>
+      <div class="thread-panel-files" style=${tab !== 'files' ? 'display:none' : ''}>
         ${fileArts.length === 0
           ? html`<div class="thread-panel-empty">暂无文件</div>`
           : html`<div class="files-list">
@@ -165,8 +192,8 @@ export function ThreadPanel({ task, itemKey, ctx }) {
                 ${a.from ? html`<span class="files-list-from">${a.from}</span>` : null}
               </div>`)}
             </div>`}
-      </div>` : null}
-      ${tab === 'diff' ? html`<div class="thread-panel-diff">
+      </div>
+      <div class="thread-panel-diff" style=${tab !== 'diff' ? 'display:none' : ''}>
         ${gitFiles.length === 0
           ? html`<div class="thread-panel-empty">暂无改动</div>`
           : html`<div class="files-list">
@@ -181,7 +208,7 @@ export function ThreadPanel({ task, itemKey, ctx }) {
                 </div>`;
               })}
             </div>`}
-      </div>` : null}
+      </div>
     </div>
     <div class="thread-panel-footer">
       <${ThreadComposer} task=${task} item=${item} thread=${thread} />

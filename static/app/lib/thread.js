@@ -592,6 +592,8 @@ export function threadCounts(task) {
     c.discussionCount = th.discussionCount;
     c.children = th.discussionBlocks.filter(function(b) { return b.kind === 'child'; }).map(function(b) { return b.item; });
     th.discussionBlocks.forEach(function(b) { if (b.kind === 'child' && b.ts) c.lastTs = Math.max(c.lastTs, b.ts); });
+    // Human entries for this item (used to show "N 条回复" in the UI, independent of message count)
+    c.humanEntries = entriesOf(task).filter(function(e) { return e.item === k && e.author === 'human'; }).length;
     if (branchRoot(task, k) !== k) return;
     // a top-level thread is the whole branch: one message per counted card
     const br = branchThread(task, k, threads);

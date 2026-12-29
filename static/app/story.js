@@ -177,6 +177,7 @@ export function StoryBlock({ model: m, ctx, inline = false }) {
       <${StoryBlock} model=${q} ctx=${ctx} inline />
     </div>`)}
       ${hasReplyBar ? html`<${ReplyBar} th=${th} onOpen=${openThread} />` : null}
+      ${ctx.openThread && !turnCard && th?.replyCount ? html`<span class="msg-thread-replies">${th.replyCount} 条回复</span>` : null}
       ${m.actions ? html`<${Actions} actions=${m.actions} ctx=${ctx} />` : null}
       ${asks.length ? html`<${AskRefs} asks=${asks} ctx=${ctx} />` : null}
       ${embedded.length ? html`<div class="msg-embedded">${embedded.map((em) => html`<${StoryBlock} key=${em.key} model=${em} ctx=${ctx} />`)}</div>` : null}`,

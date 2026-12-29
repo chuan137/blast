@@ -202,7 +202,7 @@ const titleText = rowTitle.textContent;
 assert.ok(titleText.includes('对照'),
   `Row title MUST show headline '对照...' not raw key 'impl'. Got: "${titleText}"`);
 // 再严格一点：确保不显示原始 key
-assert.ok(!titleText.trim() === 'impl',
+assert.ok(titleText.trim() !== 'impl',
   `Row title MUST NOT be just the raw key 'impl'. Got: "${titleText}"`);
 
 // ACCEPTANCE 2: 看板按状态排序（running → blocked/you → waiting/ready → done）

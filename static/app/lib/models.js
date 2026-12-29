@@ -750,7 +750,9 @@ export function threadLink(task, it, steps = B.reviewSteps(task, it)) {
   var q = it.role === 'human';
   var busy = c.childRunning || (it.state === 'running' && it.role) || '';
   if (busy) addPerson(busy, ROLE_HUE[busy] || 'var(--text-sub)', false);
-  return { busy: busy, key: it.key, label: c.count || !note ? messages(c.count) : '', people: people, lastTs: c.lastTs, note: note,
+  return { busy: busy, key: it.key, label: c.count || !note ? messages(c.count) : '',
+    replyCount: c.humanEntries > 0 ? c.humanEntries : c.count,
+    people: people, lastTs: c.lastTs, note: note,
     last: (q || c.thread) && c.count && c.last && c.last.text ? { who: c.last.person ? (/^human$/i.test(c.last.author) ? 'you' : c.last.author) : c.last.author, text: c.last.text } : null };
 }
 
