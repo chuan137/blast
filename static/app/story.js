@@ -129,7 +129,11 @@ export function StoryBlock({ model: m, ctx, inline = false }) {
     </div>`
     : html`${m.answer ? html`<div class="msg-answer"><${SpeakerName} speaker=${m.answer.speaker} /><div class="msg-text is-full" dangerouslySetInnerHTML=${raw(m.answer.bodyHtml)}></div></div>` : null}`;
   const threadKey = th?.key || m.key;
-  const openThread = threadKey ? () => ctx.openItem(threadKey, th?.replyTo ? { turn: th.turn, replyTo: th.replyTo } : th?.reply ? { focus: !th.label } : undefined) : null;
+  const openThread = threadKey ? () => {
+    const opts = th?.replyTo ? { turn: th.turn, replyTo: th.replyTo } : th?.reply ? { focus: !th.label } : undefined;
+    if (!opts && ctx.openThread) return ctx.openThread(threadKey);
+    return ctx.openItem(threadKey, opts);
+  } : null;
   if (inline) {
     const content = html`
       <button type="button" class="msg-sys-btn" onClick=${openThread}>${m.title}</button>

@@ -24,6 +24,7 @@ import { Backlog } from './backlog.js';
 import { SettingsPage } from './settings-page.js';
 import * as workspace from './buddy-workspace.js';
 import { SpeakerMark, SpeakerName } from './blocks.js';
+import { ThreadPanel } from './thread-panel.js';
 
 // The page's script still calls these by bare name: put them where it looks
 Object.assign(window, lib);
@@ -75,6 +76,8 @@ window.blastUI = {
   renderItemCrumb(container, props) { render(html`<${ItemCrumb} ...${props} />`, container); },
   renderRefPeek(container, props) { render(html`<${RefPeek} ...${props} />`, container); },
   renderRightTimeline(container, props) { render(html`<${RightTimeline} ...${props} />`, container); },
+  // Thread panel: Slack-style side panel opened when clicking a main-thread item's ReplyBar.
+  renderThreadPanel(container, props) { render(html`<${ThreadPanel} ...${props} />`, container); },
   // The Changes tab: the one diff view (app/changes.js)
   renderChanges(container, props) { render(html`<${Diff} ...${props} />`, container); },
   // The Changes tab's keys (j k files, , . steps, Escape closes its popovers): true when handled
