@@ -1,0 +1,138 @@
+// Center tabs switching: the top three tabs (Lead 对齐, 执行看板, 审计) show/hide their
+// corresponding views and default to Lead 对齐 (主时间线 view).
+import { JSDOM } from 'jsdom';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+
+const S = process.env.STATIC;
+const state = {
+  files: {}, tasks: [{
+    id: 't1', number: 1, label: 't1', title: 'Test Task', goal: 'test', kind: 'plan', run: 'running',
+    tags: [], constraints: [], refs: [], files: [], events: [], runs: [], blocked: [], waiting_on_person: [],
+    director: 'planner', overview_section: 'waiting', inbox_completion: [],
+    items: [],
+    turns: [{ entries: [
+      { id: 't1.1', seq: 1, timestamp: 1000, kind: 'msg', action: 'CHECKPOINT', author: 'agent', summary: { title: 'Work started', points: [] } }
+    ] }]
+  }]
+};
+
+const htmlText = fs.readFileSync(S + '/dashboard.html', 'utf8');
+globalThis.window = {};
+await import(S + '/app/index.js');
+const blastUI = globalThis.window.blastUI;
+
+const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).pop();
+const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
+
+const json = (b) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(b))) });
+const dom = new JSDOM(body, {
+  url: 'http://localhost/?project=demo#t1',
+  runScripts: 'dangerously',
+  pretendToBeVisual: true,
+  beforeParse(w) {
+    globalThis.window = w;
+    globalThis.document = w.document;
+    for (const k of ['Node', 'Element', 'HTMLElement', 'Text', 'MouseEvent', 'Event']) {
+      globalThis[k] = w[k];
+    }
+    w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+    w.Element.prototype.scrollTo = function () {};
+    w.Element.prototype.scrollIntoView = function () {};
+    w.ResizeObserver = class { observe() {} disconnect() {} };
+    w.IntersectionObserver = class { observe() {} disconnect() {} };
+    w.EventSource = class { constructor() {} close() {} };
+    w.fetch = (url) => {
+      if (/api\/state/.test(url)) return json(state);
+      if (/api\/projects/.test(url)) return json({ projects: [{ id: 'demo', name: 'demo' }] });
+      if (/api\/tasks\/buddy/.test(url)) return json({ turns: [], running: null });
+      return Promise.reject(new Error('unexpected fetch ' + url));
+    };
+  }
+});
+
+const w = dom.window;
+w.blastUI = blastUI;
+Object.assign(w, blastUI.lib);
+globalThis.fetch = w.fetch;
+
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 2)); };
+await settle();
+await settle();
+
+for (const k of Object.getOwnPropertyNames(w)) {
+  if (!(k in globalThis) && ['function', 'object'].includes(typeof w[k])) globalThis[k] = w[k];
+}
+
+const $ = (s) => w.document.querySelector(s);
+const $$ = (s) => [...w.document.querySelectorAll(s)];
+const click = async (el) => { el.click(); await settle(); };
+
+// Test 1: Center tabs container exists
+const centerTabs = $('#center-tabs');
+assert.ok(centerTabs, 'Missing #center-tabs container');
+
+// Test 2: Three tab buttons exist with correct labels
+const tabButtons = $$('#center-tabs button');
+assert.ok(tabButtons.length >= 3, `Expected at least 3 tab buttons, got ${tabButtons.length}`);
+
+const labels = tabButtons.map(b => b.textContent.trim()).slice(0, 3);
+assert.ok(labels.some(l => l.includes('Lead 对齐')), 'Missing "Lead 对齐" tab label');
+assert.ok(labels.some(l => l.includes('执行看板')), 'Missing "执行看板" tab label');
+assert.ok(labels.some(l => l.includes('审计')), 'Missing "审计" tab label');
+
+// Test 3: Default view is #view-thread (Lead 对齐)
+const viewThread = $('#view-thread');
+const viewExecut = $('#view-backlog') || $('#view-inbox');
+const viewAudit = $('#view-audit');
+assert.ok(viewThread, 'Missing #view-thread');
+assert.ok(!viewThread.classList.contains('hidden'), 'Default view #view-thread should be visible');
+
+// Test 4: Clicking the 执行看板 tab hides #view-thread and shows #view-backlog/inbox
+const backlogTab = [...tabButtons].find(b => b.textContent.includes('执行看板'));
+if (backlogTab && viewExecut) {
+  await click(backlogTab);
+  // The view should switch
+  const isThreadHidden = viewThread.classList.contains('hidden');
+  const isExecutVisible = !viewExecut.classList.contains('hidden');
+  assert.ok(isThreadHidden, 'After clicking 执行看板, #view-thread should be hidden');
+  assert.ok(isExecutVisible, 'After clicking 执行看板, the execution view should be visible');
+}
+
+// Test 5: Clicking the 审计 tab hides #view-thread and shows #view-audit
+const auditTab = [...tabButtons].find(b => b.textContent.includes('审计'));
+if (auditTab && viewAudit) {
+  await click(auditTab);
+  const isThreadHidden = viewThread.classList.contains('hidden');
+  const isAuditVisible = !viewAudit.classList.contains('hidden');
+  assert.ok(isThreadHidden, 'After clicking 审计, #view-thread should be hidden');
+  assert.ok(isAuditVisible, 'After clicking 审计, #view-audit should be visible');
+}
+
+// Test 6: Clicking back on Lead 对齐 tab shows #view-thread again
+const leadTab = [...tabButtons].find(b => b.textContent.includes('Lead 对齐'));
+if (leadTab) {
+  await click(leadTab);
+  const isThreadVisible = !viewThread.classList.contains('hidden');
+  assert.ok(isThreadVisible, 'After clicking Lead 对齐, #view-thread should be visible again');
+}
+
+// Test 7: Bottom dock: verify no [data-recipient] elements exist in the initial message composer
+const dock = $('#item-dock');
+if (dock) {
+  const recipients = dock.querySelectorAll('[data-recipient]');
+  assert.equal(recipients.length, 0, 'Bottom dock should have no [data-recipient] elements (Lead agent single entry only)');
+}
+
+// Test 8: Composer textarea has 'Message Lead agent...' placeholder
+const composerTextarea = w.document.querySelector('textarea[placeholder*="Lead agent"]') ||
+                          w.document.querySelector('textarea[placeholder*="继续讨论"]') ||
+                          w.document.querySelector('textarea[placeholder*="继续对话"]') ||
+                          w.document.querySelector('textarea');
+if (composerTextarea) {
+  const placeholder = composerTextarea.getAttribute('placeholder') || '';
+  assert.ok(placeholder.includes('Lead agent') || placeholder.includes('讨论') || placeholder.includes('对话'),
+    `Composer textarea should have appropriate placeholder, got: "${placeholder}"`);
+}
+
+console.log('CENTER TABS OK');

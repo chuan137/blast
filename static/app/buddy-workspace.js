@@ -244,12 +244,12 @@ function Recipients({ options, active, busy, canDispatch, select, more, onMore, 
   </div>`;
 }
 
-function ConversationInput({ recipient, select, canDispatch, onSend, inline, lead, ...composer }) {
+function ConversationInput({ recipient, select, canDispatch, onSend, inline, lead, unified, ...composer }) {
   const [more, setMore] = useState(false);
   const [fresh, setFresh] = useState(false);
   const [decision, setDecision] = useState(false);
   const planner = canDispatch && recipient === 'dispatch';
-  const header = inline ? null : busy => html`<${Recipients} busy=${busy} active=${planner ? 'dispatch' : 'buddy'}
+  const header = (inline || unified) ? null : busy => html`<${Recipients} busy=${busy} active=${planner ? 'dispatch' : 'buddy'}
     options=${['buddy', 'dispatch']} canDispatch=${canDispatch} select=${select} more=${more} onMore=${setMore}>
     ${more || fresh ? html`<button type="button" disabled=${busy} data-act="fresh" aria-pressed=${String(fresh)} title="仅重置模型会话，保留话题"
       onClick=${() => { setFresh(!fresh); setMore(false); }}>${fresh ? '✓ ' : ''}新会话</button>` : null}
@@ -263,7 +263,7 @@ function ConversationInput({ recipient, select, canDispatch, onSend, inline, lea
     return ok;
   };
   return html`<${Composer} ...${composer} header=${header} lead=${lead} compact=${inline}
-    placeholder=${inline ? '继续讨论…' : '继续对话，@ 引用工作项…'}
+    placeholder=${unified ? 'Message Lead agent...' : (inline ? '继续讨论…' : '继续对话，@ 引用工作项…')}
     buttons=${[{ act: planner ? 'send' : 'ask', label: '发送', title: planner ? '发送给 Planner' : '发送给 Buddy', kind: 'primary' }]}
     onAction=${send} />`;
 }
@@ -311,7 +311,7 @@ export function BranchDock({ ctx, anchorItem, consulting, select, canReply, ...c
     buttons=${[{ act: 'ask', label: '发送', title: '发送给 Buddy', kind: 'primary' }]} onAction=${send} />`;
 }
 
-export function BuddyDock({ task, model, onAsk, onDispatch, onDrive, recovery = [], onRecover, ctx, filter, onFilter, ...composer }) {
+export function BuddyDock({ task, model, onAsk, onDispatch, onDrive, recovery = [], onRecover, ctx, filter, onFilter, unified, ...composer }) {
   const [adding, setAdding] = useState(false);
   const [recipient, select] = useState('buddy');
   const trail = html`${recovery.map(({ key, role, buttons }) => buttons.map(b => html`
@@ -328,6 +328,6 @@ export function BuddyDock({ task, model, onAsk, onDispatch, onDrive, recovery = 
       <button type="button" key=${v} data-filter=${v} class=${cx(filter === v && 'is-active')} aria-pressed=${String(filter === v)} onClick=${() => onFilter(v)}>${label}</button>`)}</div>` : null}
     ${adding ? html`<${QuickTodo} ctx=${ctx} />` : null}
     ${!task?.timeline_status ? html`<${BuddyHint} task=${task} draftKey=${composer.draftKey} ctx=${ctx} onConsult=${() => select('buddy')} />` : null}
-    <${ConversationInput} ...${composer} lead=${lead} trail=${trail}
+    <${ConversationInput} ...${composer} lead=${lead} trail=${trail} unified=${unified}
       canDispatch=${!!model?.input} recipient=${recipient} select=${select} onSend=${send} />`;
 }

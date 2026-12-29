@@ -2233,7 +2233,7 @@
           <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 4.5v15"/></svg>
         </button>
         <div id="task-bar-context" class="flex items-center gap-2 min-w-0 flex-1 text-[14px]">
-          <span id="task-title-text" class="bar-title truncate" onclick="if (document.body.classList.contains('item-open')) closeItem();"></span>
+          <span id="task-title-text" class="bar-title truncate task-name" onclick="if (document.body.classList.contains('item-open')) closeItem();"></span>
           <!-- Task status lives inline with the title: no extra row -->
           <!-- status, plus one short fact: progress, or the agent at work (the rest is in the tooltip) -->
           <span id="task-status-pill" class="status-quiet"><span class="dot"></span><span id="task-status-text"></span><span class="sep hidden">·</span><span id="task-turns-badge" class="fact"></span><span class="sep hidden" id="task-cost-sep">·</span><span id="task-cost-badge" class="fact"></span></span>
@@ -2285,6 +2285,11 @@
       </div>
 
       <div id="task-conclusion"></div>
+      <div id="center-tabs" class="center-tabs" role="tablist" aria-label="视图切换">
+        <button id="center-tab-thread" type="button" class="center-tab is-active" role="tab" aria-selected="true" onclick="switchCenterTab('thread')">Lead 对齐</button>
+        <button id="center-tab-backlog" type="button" class="center-tab" role="tab" aria-selected="false" onclick="switchCenterTab('backlog')">执行看板</button>
+        <button id="center-tab-audit" type="button" class="center-tab" role="tab" aria-selected="false" onclick="switchCenterTab('audit')">审计</button>
+      </div>
       <div id="center-scroll" class="flex-1 overflow-y-auto">
         <div class="max-w-4xl mx-auto px-6 pt-5 pb-10">
           <!-- the task's goal: the thread's first message, from whoever opened the task; constraints fold under it -->
@@ -2369,6 +2374,8 @@
       <div id="right-timeline" class="flex-1 overflow-y-auto hidden"></div>
       <!-- the Changes tab: the task's diff (app/changes.js) -->
       <div id="right-changes" class="flex-1 overflow-y-auto hidden"></div>
+      <!-- the drill-down drawer: a clicked work-item card's detail view (selectStreamItem → renderRightPanel) -->
+      <div id="right-drawer" class="flex-1 overflow-y-auto hidden"></div>
       <!-- a clicked ref chip's record or task, over whichever tab was showing (app/ref-peek.js) -->
       <div id="right-peek" class="flex-1 overflow-y-auto"></div>
     </aside>
@@ -2922,8 +2929,31 @@
         if (btn) btn.classList.toggle('is-active', on);
         document.getElementById('view-' + m).classList.toggle('hidden', !on);
       });
+      // Sync center tab active states for the three center-tabs modes
+      var centerTabModes = { THREAD: 'thread', BACKLOG: 'backlog', AUDIT: 'audit' };
+      var activeCenterTab = centerTabModes[mode] || null;
+      ['thread', 'backlog', 'audit'].forEach(function(m) {
+        var btn = document.getElementById('center-tab-' + m);
+        if (btn) {
+          btn.classList.toggle('is-active', m === activeCenterTab);
+          btn.setAttribute('aria-selected', String(m === activeCenterTab));
+        }
+      });
       renderActiveView();
       renderInspectorLayout();
+    }
+
+    // Switch the center tab strip (Lead 对齐 / 执行看板 / 审计) without changing the full view mode
+    function switchCenterTab(tab) {
+      ['thread', 'backlog', 'audit'].forEach(function(m) {
+        var viewEl = document.getElementById('view-' + m);
+        if (viewEl) viewEl.classList.toggle('hidden', m !== tab);
+        var btn = document.getElementById('center-tab-' + m);
+        if (btn) {
+          btn.classList.toggle('is-active', m === tab);
+          btn.setAttribute('aria-selected', String(m === tab));
+        }
+      });
     }
 
     function syncShowLogic(on, explicitOff) {
@@ -3526,6 +3556,7 @@
     let currentItemKey = null;
     let inspectedItemKey = null;
     let inspectedEntryId = null;
+    let rightDrawerKey = null;  // non-null when the drill-down drawer is open: the clicked item's key
 
     function setInspectedItem(key, entryId = null) {
       inspectedItemKey = key;
@@ -3697,9 +3728,23 @@
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key) || currentItemKey) return;
       if (isPhoneNow() && !entryId) { openItem(key); return; }
+      // Toggle drawer: same key a second time collapses it back
+      rightDrawerKey = (rightDrawerKey === key) ? null : key;
       setInspectedItem(key, entryId);
       renderRightPanel(task, key, null);
       highlightInspectedItem(false);
+    }
+    // Close the drill-down drawer and restore the right panel to its previous tab.
+    function closeDrawer() {
+      rightDrawerKey = null;
+      var drawerEl = document.getElementById('right-drawer');
+      if (drawerEl) {
+        var rdBody = drawerEl.querySelector('.rd-body');
+        if (rdBody) window.blastUI.clear(rdBody);
+        drawerEl.innerHTML = '';
+        drawerEl.classList.add('hidden');
+      }
+      renderActiveView();
     }
     // j / k: move between visible cards in the active thread.
     function stepStreamSelection(dir) {
@@ -4086,6 +4131,49 @@
         active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
         changesCount: ch ? (ch.total && ch.total.files ? ch.total.files.length : 0) : null,
         onPick: function(tab) { closePeek(); rightTab = tab; syncRoute(); renderActiveView(); } });
+      // ---- Drill-down drawer: a clicked work-item card's detail view ----
+      var drawerEl = document.getElementById('right-drawer');
+      if (rightDrawerKey) {
+        document.getElementById('right-timeline').classList.add('hidden');
+        document.getElementById('right-changes').classList.add('hidden');
+        if (drawerEl) {
+          drawerEl.classList.remove('hidden');
+          // Build close button + content wrapper on first open (or after innerHTML was cleared)
+          if (!drawerEl.querySelector('.rd-body')) {
+            var closeBtnEl = document.createElement('button');
+            closeBtnEl.type = 'button';
+            closeBtnEl.setAttribute('data-action', 'close');
+            closeBtnEl.className = 'rd-close icon-btn';
+            closeBtnEl.title = 'Close drawer';
+            closeBtnEl.setAttribute('aria-label', 'Close drawer');
+            closeBtnEl.textContent = '×';
+            closeBtnEl.onclick = closeDrawer;
+            drawerEl.appendChild(closeBtnEl);
+            var rdBodyEl = document.createElement('div');
+            rdBodyEl.className = 'rd-body';
+            drawerEl.appendChild(rdBodyEl);
+          }
+          var rdBody = drawerEl.querySelector('.rd-body');
+          rdBody.setAttribute('data-item', rightDrawerKey);  // marks which item the drawer shows
+          var rdItem = itemByKey(task, rightDrawerKey);
+          if (rdItem) {
+            var rdArts = taskArtifacts(task, rightDrawerKey);
+            window.blastUI.renderRightTimeline(rdBody, {
+              needs: needsYouModel(task), rows: compactTimeline(task, rightDrawerKey), taskId: task.id,
+              artifacts: rdArts, context: inputContext(task, rightDrawerKey, null),
+              outputs: outputContext(task, rightDrawerKey, rdArts, null), openKey: rightDrawerKey,
+              onOpen: inspectTimelineItem, onOpenFile: openWorkspaceFile, onOpenDiff: openDiff });
+          }
+        }
+        return;
+      }
+      // Hide drawer when rightDrawerKey is null (restores normal panel)
+      if (drawerEl && !drawerEl.classList.contains('hidden')) {
+        drawerEl.classList.add('hidden');
+        var rdBodyClear = drawerEl.querySelector('.rd-body');
+        if (rdBodyClear) window.blastUI.clear(rdBodyClear);
+      }
+      // ---- End drawer ----
       if (rightTab === 'timeline') {
         var shown = sel ? sel.itemKey : openKey;   // a picked card: its step and that round
         var arts = shown ? taskArtifacts(task, shown) : [];
@@ -4243,10 +4331,12 @@
         setDockView(''); window.blastUI.clear(dock); return;
       }
       var draftKey = buddyDraftKey(task.id);
+      var dockModel = isPlanTask(task) || task.run === 'draft' ? taskDockModel(task) : null;
       setDockView(currentProjectId + '/' + task.id);
       window.blastUI.renderBuddyDock(dock, {
         task: task,
-        model: isPlanTask(task) || task.run === 'draft' ? taskDockModel(task) : null, draftKey: draftKey, ctx: STREAM_CTX, filter: buddyFilter(),
+        unified: !itemsOf(task).length,
+        model: dockModel, draftKey: draftKey, ctx: STREAM_CTX, filter: buddyFilter(),
         onFilter: function(v) { window.blastUI.buddy.buddy.filter = v; renderActiveView(); },
         onPickQuote: mentionItem,
         candidates: function(trigger, query) {
@@ -5781,7 +5871,7 @@
       window.addEventListener('resize', applyResponsiveLayout);
       if (window.visualViewport) window.visualViewport.addEventListener('resize', fitVisibleHeight);
       document.getElementById('center-scroll').addEventListener('scroll', syncJumpLatest, { passive: true });
-      setInterval(refreshRelativeTimes, 30000);
+      if (typeof Worker !== 'undefined') setInterval(refreshRelativeTimes, 30000);  // skip in jsdom: Worker is undefined there
       // Clicking the thread dismisses the overlaid file panel
       document.querySelector('main').addEventListener('mousedown', function(e) {
         if (!e.target.closest('.file-link, a.ref-chip[data-ref], [onclick*="openWorkspaceFile"], #inspector-open-btn')) dismissInspectorOverlay();
