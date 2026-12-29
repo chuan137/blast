@@ -2183,6 +2183,17 @@
     .run-detail-label { color: var(--text-faint); min-width: 36px; }
     .run-detail-cost { color: var(--text-sub); }
     .files-list { padding: 8px 12px; font-size: 12.5px; color: var(--text-faint); }
+    /* Execution board (执行看板): per-item thread rows in #view-backlog */
+    .board-row { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border-subtle); cursor: pointer; transition: background .12s; }
+    .board-row:hover { background: var(--bg-canvas); }
+    .board-row:focus { outline: 2px solid var(--accent-blue); outline-offset: -2px; }
+    .run-status { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px; font-size: 11.5px; white-space: nowrap; background: var(--bg-canvas); color: var(--text-faint); }
+    .run-status[data-state="running"] { background: color-mix(in srgb, var(--accent-blue) 15%, transparent); color: var(--accent-blue); }
+    .run-status[data-state="done"] { background: color-mix(in srgb, var(--accent-green, #22c55e) 15%, transparent); color: var(--accent-green, #22c55e); }
+    .run-status[data-state="blocked"] { background: color-mix(in srgb, #ef4444 15%, transparent); color: #ef4444; }
+    .run-status[data-state="you"] { background: color-mix(in srgb, #f59e0b 15%, transparent); color: #f59e0b; }
+    .board-row-title { flex: 1; font-size: 13px; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .board-row-count { font-size: 11.5px; color: var(--text-faint); white-space: nowrap; }
   </style>
   <!-- after the page rules, as the Play CDN placed it: utilities such as .hidden must beat component rules like .icon-btn -->
   <link rel="stylesheet" href="/static/tailwind.css">
@@ -2998,6 +3009,7 @@
           btn.setAttribute('aria-selected', String(m === tab));
         }
       });
+      if (tab === 'backlog') renderBoard();
     }
 
     function syncShowLogic(on, explicitOff) {
@@ -4744,6 +4756,54 @@
         phone: isPhoneNow(),
         onConfig: saveTaskConfig,
         onOpen: function(task) { selectTask(task.id); },
+      });
+    }
+
+    // Execution board (执行看板): render the current task's items as thread rows in #view-backlog,
+    // sorted by status (running → blocked/you → planned/waiting → done).
+    function renderBoard() {
+      var container = document.getElementById('view-backlog');
+      if (!container) return;
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      // Clear any Preact-managed content first to avoid virtual-DOM confusion
+      window.blastUI.clear(container);
+      if (!task) {
+        container.innerHTML = '<div style="padding:16px;color:var(--text-faint);font-size:12.5px">无任务数据</div>';
+        return;
+      }
+      var items = (task.items || []).filter(function(it) { return it.state !== 'dropped'; });
+      // Count entries per item key
+      var entryCounts = {};
+      entriesOf(task).forEach(function(e) {
+        if (e.item) entryCounts[e.item] = (entryCounts[e.item] || 0) + 1;
+      });
+      // Sort: running=0, blocked/you=1, planned/waiting/ready=2, done=3
+      var STATUS_ORDER = { running: 0, blocked: 1, you: 1, done: 3 };
+      items = items.slice().sort(function(a, b) {
+        var ap = STATUS_ORDER[a.state] !== undefined ? STATUS_ORDER[a.state] : 2;
+        var bp = STATUS_ORDER[b.state] !== undefined ? STATUS_ORDER[b.state] : 2;
+        return ap - bp;
+      });
+      var STATE_LABELS = { running: '进行中', done: '已完成', blocked: '已阻塞', you: '等你', planned: '计划中', waiting: '等待中', ready: '就绪' };
+      var rows = items.map(function(it) {
+        var state = it.state || 'planned';
+        var label = STATE_LABELS[state] || state;
+        var count = entryCounts[it.key] || 0;
+        return '<div class="board-row" data-item="' + escapeHtml(it.key) + '" tabindex="0">' +
+          '<span class="run-status" data-state="' + escapeHtml(state) + '">' + escapeHtml(label) + '</span>' +
+          '<span class="board-row-title">' + escapeHtml(it.title || it.key) + '</span>' +
+          '<span class="board-row-count">' + count + ' 条回复</span>' +
+          '</div>';
+      });
+      container.innerHTML = rows.join('');
+      // Attach click handlers to open the thread panel for each item
+      Array.prototype.forEach.call(container.querySelectorAll('.board-row[data-item]'), function(row) {
+        row.addEventListener('click', function() {
+          openThreadPanel(row.getAttribute('data-item'));
+        });
+        row.addEventListener('keydown', function(e) {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openThreadPanel(row.getAttribute('data-item')); }
+        });
       });
     }
 
