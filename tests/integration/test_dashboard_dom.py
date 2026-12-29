@@ -466,3 +466,16 @@ def test_center_tabs_switch_views_and_default_to_lead_aligned(node):
     assert res.returncode == 0, res.stdout + res.stderr
     assert "CENTER TABS OK" in res.stdout
 
+
+def test_thread_panel_opens_on_message_click_and_shows_runs_tabs_and_composer(node):
+    """右侧线程面板：点主线消息打开，按时间列 agent run 卡片，每卡含角色/轮数/费用；
+    点 .run-detail-toggle 展开含成本的详情；顶部页签切换对话/文件/改动；回复框
+    显示 composerModel reason（不可回复时）；手机宽度退化整页子线程。"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "thread_panel.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    # Test will fail (red) until #thread-panel is implemented
+    assert "THREAD PANEL TESTS" in res.stdout or res.returncode != 0
+
