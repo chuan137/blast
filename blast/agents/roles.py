@@ -118,8 +118,19 @@ def role_env(ctx: RunContext) -> Dict[str, str]:
     return env
 
 
+# Roles that use native Read/Grep tools (shell=True) and need the read-size guard.
+_READ_GUARD_ROLES = frozenset({"explorer", "implementer", "tester"})
+
+
 def hook_settings(role: str) -> Dict[str, object]:
-    return ClaudeRuntime.stop_hook(f"{shlex.quote(sys.executable)} -m blast.agents hook-stop {role}")
+    hook = ClaudeRuntime.stop_hook(f"{shlex.quote(sys.executable)} -m blast.agents hook-stop {role}")
+    if role in _READ_GUARD_ROLES:
+        guard_path = Path(__file__).with_name("read_guard.py")
+        guard = f"{shlex.quote(sys.executable)} {shlex.quote(str(guard_path))}"
+        hook["hooks"]["PreToolUse"] = [
+            {"matcher": "Read|Grep", "hooks": [{"type": "command", "command": guard}]}
+        ]
+    return hook
 
 
 def claude_command(ctx: RunContext, *, role: str, prompt: str, system: str, tools: str,
