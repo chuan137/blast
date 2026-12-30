@@ -587,9 +587,12 @@ export function storyItems(task) {
     var parent = subthreadOf(task, b.it);
     if (parent) { (nested[parent] = nested[parent] || []).push(b); return; }
     if (isDirectorItem(b.it, task)) {
-      if (decisionBranch(task, b.it, lastOf(b.entries, 'REPORT'))) b.covered = true;
+      var report = lastOf(b.entries, 'REPORT');
+      if (decisionBranch(task, b.it, report)) b.covered = true;
       // A message has its own place on the timeline even before the scheduler admits it.
-      b.ts = b.it.added_at || b.ts || 0;
+      // A covered block has no rows of its own to re-date it (activityRows), so it takes the time it ran, else
+      // the time of the report that covered it (an earlier BLOCKED must not date it).
+      b.ts = b.covered ? (b.firstStart || report.timestamp || b.it.added_at || 0) : (b.it.added_at || b.ts || 0);
       past.push(b);
       return;
     }

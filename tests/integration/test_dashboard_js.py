@@ -1023,3 +1023,90 @@ console.log(JSON.stringify(compactTimeline(t, null).map(r => [r.kind, r.key, r.n
         ["item", "u", "Plain line", 0],
     ]
 
+
+def _planner_timeline_task(why_kind):
+    """Probe-1 fixture (refs/t231/probe-1-findings.md): planner is asked at 12:25, impl runs 12:30-12:32,
+    planner runs again at 12:33 and its REPORT (retry: impl) is stamped 12:33."""
+    day = 1798588800  # 2026-12-30 00:00 UTC
+    at = lambda hh, mm: day + hh * 3600 + mm * 60
+    added, impl_start, planner_start = at(12, 25), at(12, 30), at(12, 33)
+    return {
+        "id": "t231",
+        "run": "running",
+        "events": [],
+        "items": [
+            {"key": "planner", "title": "重新规划", "role": "planner", "state": "done", "after": [],
+             "added_at": added, "final": False, "why": {"kind": why_kind}, "transfer": {"scopes": ["impl"]},
+             "model": None, "waits_for": None, "parent": None, "group": None, "cost_usd": 0.0},
+            {"key": "impl", "title": "执行修复", "role": "implementer", "state": "done", "after": [],
+             "added_at": at(12, 27), "final": False, "model": None, "waits_for": None, "parent": None,
+             "group": None, "cost_usd": 0.0},
+        ],
+        "runs": [
+            {"item": "impl", "role": "implementer", "author": "claude-implementer",
+             "started_at": impl_start, "finished_at": at(12, 32), "cost_usd": 0.0},
+            {"item": "planner", "role": "planner", "author": "claude-planner",
+             "started_at": planner_start, "finished_at": planner_start + 40, "cost_usd": 0.0},
+        ],
+        "turns": [{"entries": [
+            {"id": "t231.1", "seq": 1, "timestamp": added, "kind": "msg", "action": "ITEM", "author": "blast",
+             "key": "planner", "title": "重新规划"},
+            {"id": "t231.2", "seq": 2, "timestamp": at(12, 27), "kind": "msg", "action": "ITEM", "author": "blast",
+             "key": "impl", "title": "执行修复"},
+            {"id": "t231.3", "seq": 3, "timestamp": impl_start + 1, "kind": "msg", "action": "PROGRESS",
+             "author": "claude-implementer", "item": "impl", "summary": {"title": "修复中", "points": []}},
+            {"id": "t231.4", "seq": 4, "timestamp": at(12, 32), "kind": "msg", "action": "REPORT",
+             "author": "claude-implementer", "item": "impl", "summary": {"title": "修复完成", "points": []}},
+            {"id": "t231.5", "seq": 5, "timestamp": planner_start, "kind": "msg", "action": "REPORT",
+             "author": "claude-planner", "item": "planner", "summary": {"title": "改由 impl 执行", "points": []},
+             "retry": ["impl"]},
+        ]}],
+    }
+
+
+def _timeline_rows(why_kind):
+    """Run storyItems + activityRows on the probe fixture; return the decision and the main timeline rows."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    task = _planner_timeline_task(why_kind)
+    script = PRELUDE + f"""
+const task = {json.dumps(task)};
+const planner = task.items[0];
+const report = task.turns[0].entries.find(e => e.action === 'REPORT' && e.item === 'planner');
+const decision = decisionBranch(task, planner, report);
+const story = storyItems(task);
+const rows = activityRows(task, story.past, story.closing?.block);
+console.log(JSON.stringify({{
+  decision: decision ?? null,
+  rows: rows.map(r => ({{key: r.it.key, ts: r.ts, activity: r.activity ? r.activity.kind : 'block'}})),
+}}));
+"""
+    out = subprocess.run([node, "--input-type=module", "-e", script], env={**os.environ, "TZ": "UTC"},
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def test_planner_reply_after_a_covered_routing_decision_sorts_by_execution_time():
+    """Covered decision (why.kind='stuck' routed to impl): the planner's block sits where it actually
+    ran (its REPORT, 12:33), after the impl run (12:30). It must not sort at added_at (12:25)."""
+    res = _timeline_rows("stuck")
+    assert res["decision"] == "impl", "fixture must be covered: decisionBranch should return 'impl'"
+    keys = [r["key"] for r in res["rows"]]
+    assert "planner" in keys and "impl" in keys, res["rows"]
+    assert keys.index("impl") < keys.index("planner"), \
+        f"planner reply (ran 12:33) sorts before impl work (ran 12:30): {res['rows']}"
+
+
+def test_planner_message_request_stays_at_added_at_and_reply_follows_the_work():
+    """Guard (not covered, why.kind='message'): the human request stays at its added_at (12:25),
+    before impl; the planner's reply follows impl."""
+    res = _timeline_rows("message")
+    assert res["decision"] is None, "message why.kind must not be covered"
+    rows = res["rows"]
+    request = [i for i, r in enumerate(rows) if r["key"] == "planner" and r["activity"] == "request"]
+    reply = [i for i, r in enumerate(rows) if r["key"] == "planner" and r["activity"] == "block"]
+    impl = [i for i, r in enumerate(rows) if r["key"] == "impl"]
+    assert request and reply and impl, rows
+    assert request[0] < impl[0], f"request must come before impl: {rows}"
+    assert reply[-1] > impl[0], f"planner reply must come after impl: {rows}"
