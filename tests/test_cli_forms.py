@@ -1442,3 +1442,58 @@ def test_report_flow_end_to_end_matches_the_internal_entry(run, engine, tmp_path
                          form={"verdict": "pass", "findings": "None."}, agent_run={"item": "B/review"})
     _finish_run(internal, "t1", "B/review", run_r, diff=False)
     assert via_cli == _flow_view(internal.get_blackboard_state("t1"))
+
+
+# -- a BUDGET_LIMITED task raised from the CLI: the cap, the resume and the planner's wake ------------
+
+def _budget_closed(engine, *, outcome="BUDGET_LIMITED", director=None):
+    """t1 closed by its cap: one finished run cost $6 of a $5 cap."""
+    engine.declare_task("t1", title="Budget task", max_cost_usd=5.0)
+    if director:
+        engine.set_task_settings("t1", {"director": director})
+    started = engine.start_run("t1", "planner", lambda t, ts: {"pid": os.getpid(), "session_id": "s1"}, timeout=60)
+    engine.finish_run("t1", started["id"], "ok", cost_usd=6.0)
+    engine.resolve_task("t1", "Over budget.", outcome=outcome, author="agent")
+
+
+def _planner_wakes(engine):
+    return [e for e in engine.get_blackboard_state("t1")["entries"]
+            if e.get("action") == "ITEM" and (e.get("why") or {}).get("kind") == "message"]
+
+
+@pytest.mark.parametrize("extra", [(), ("--run", "running")])
+def test_set_a_raised_cap_resumes_a_budget_limited_task_and_wakes_its_planner_once(run, engine, extra):
+    _budget_closed(engine)
+    code, _, err = run("set", "t1", "--max-cost", "20", *extra)
+    assert code == 0, err
+    t = engine.get_blackboard_state("t1")
+    assert (t["run"], t.get("outcome"), t["max_cost_usd"]) == ("running", None, 20.0)
+    [turn] = _planner_wakes(engine)
+    assert turn["role"] == "planner" and "$20" in turn["input_prompt"]
+    assert item_state(t, turn["key"]) == "ready"
+
+
+def test_set_a_cap_still_under_spend_keeps_the_budget_limited_task_closed(run, engine):
+    _budget_closed(engine)
+    code, _, err = run("set", "t1", "--max-cost", "5.5")
+    assert code == 0, err
+    t = engine.get_blackboard_state("t1")
+    assert (t["run"], t.get("outcome")) == ("closed", "BUDGET_LIMITED")
+    assert _planner_wakes(engine) == []
+
+
+def test_set_a_raised_cap_with_no_director_resumes_the_task_without_a_wake(run, engine):
+    _budget_closed(engine, director="none")
+    code, _, err = run("set", "t1", "--max-cost", "20")
+    assert code == 0, err
+    assert engine.get_blackboard_state("t1")["run"] == "running"
+    assert _planner_wakes(engine) == []
+
+
+def test_set_a_raised_cap_on_a_resolved_task_keeps_it_closed_and_wakes_nobody(run, engine):
+    _budget_closed(engine, outcome="RESOLVED")
+    code, _, err = run("set", "t1", "--max-cost", "20")
+    assert code == 0, err
+    t = engine.get_blackboard_state("t1")
+    assert (t["run"], t.get("outcome")) == ("closed", "RESOLVED")
+    assert _planner_wakes(engine) == []

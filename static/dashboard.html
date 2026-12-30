@@ -2456,6 +2456,10 @@
     .audit-sev-pill.is-info { background: var(--accent-blue-bg, rgba(96, 165, 250, .14)); color: var(--accent-blue); }
     .audit-finding-title { font-size: 14px; font-weight: 600; color: var(--text-main); flex: 1; min-width: 0; }
     .audit-finding-time { font-size: 11.5px; color: var(--text-faint); }
+    .audit-finding-source { font-size: 11.5px; color: var(--text-sub); }
+    .audit-budget-custom { display: inline-flex; gap: 6px; }
+    .bar-budget { display: inline-flex; align-items: center; gap: 6px; }
+    .audit-budget-input { width: 80px; padding: 2px 6px; border: 1px solid var(--border-color, #ccc); border-radius: 6px; background: var(--bg-surface); color: var(--text-main); }
     .audit-finding-meta { margin-top: 6px; font-size: 12px; color: var(--text-sub); }
     .audit-finding-body { margin-top: 8px; font-size: 13px; color: var(--text-body); line-height: 1.6; white-space: pre-wrap; }
     .audit-finding-diff {
@@ -3156,10 +3160,12 @@
           });
         }
       }
-      // Task-bar action buttons: Resume (paused/closed) and Merge (canMerge) beside the title.
+      // Task-bar action buttons: Resume (paused/closed), the cap raise and Merge (canMerge) beside the title.
       var barActionsEl = document.getElementById('task-bar-actions');
       if (barActionsEl) {
-        barActionsEl.innerHTML = '';
+        // The raise controls stay in the document across renders: a typed cap keeps its value and focus.
+        var raiseEl = barBudgetControls(barActionsEl, task);
+        Array.from(barActionsEl.children).forEach(function(el) { if (el !== raiseEl) el.remove(); });
         if (isServerMode) {
           (taskDockModel(task).drive || []).forEach(function(d) {
             if (d.act === 'resume') {
@@ -3169,7 +3175,7 @@
               btn.className = 'cmp-btn';
               btn.textContent = '恢复';
               btn.onclick = function() { driveTask(d.change); };
-              barActionsEl.appendChild(btn);
+              barActionsEl.insertBefore(btn, raiseEl);
             }
           });
           if (changesCardModel(task, CHANGES[task.id] && CHANGES[task.id].total || null).canMerge) {
@@ -3273,15 +3279,27 @@
         var _high = _unreadFindings.filter(function(f) { return f.severity === 'problem' || f.severity === 'warn'; });
         if (_high.length > 0 && !document.body.classList.contains('view-backlog') && !document.body.classList.contains('view-audit')) {
           var _first = _high[0];
+          var _isBudget = _first.kind === 'budget_high';
           _leadBanner.innerHTML =
-            '<span class="lead-audit-banner-text">⚠ Buddy Auditor：' + escapeHtml(_first.title || ('发现 ' + _high.length + ' 项待处理风险')) + '</span>' +
+            '<span class="lead-audit-banner-text">⚠ ' + (_isBudget ? '预算告警：' : 'Buddy Auditor：') +
+            escapeHtml(_first.title || ('发现 ' + _high.length + ' 项待处理风险')) + '</span>' +
             '<span class="lead-audit-banner-acts">' +
-              '<button type="button" class="lead-audit-btn is-primary" data-act="banner-lead">交给 Lead 处理</button>' +
+              (_isBudget
+                ? '<button type="button" class="lead-audit-btn is-primary" data-act="banner-budget">+$5</button>'
+                : '<button type="button" class="lead-audit-btn is-primary" data-act="banner-lead">交给 Lead 处理</button>') +
               '<button type="button" class="lead-audit-btn" data-act="banner-detail">查看详情</button>' +
             '</span>';
           _leadBanner.classList.remove('hidden');
-          var _bLead = _leadBanner.querySelector('[data-act="banner-lead"]');
-          if (_bLead) _bLead.onclick = function() { sendFindingToLead(_first); };
+          if (_isBudget) {
+            var _bBudget = _leadBanner.querySelector('[data-act="banner-budget"]');
+            if (_bBudget) _bBudget.onclick = function() {
+              _bBudget.disabled = true;
+              raiseBudget((_first.max_cost_usd || 0) + 5).then(function() { _bBudget.disabled = false; });
+            };
+          } else {
+            var _bLead = _leadBanner.querySelector('[data-act="banner-lead"]');
+            if (_bLead) _bLead.onclick = function() { sendFindingToLead(_first); };
+          }
           var _bDetail = _leadBanner.querySelector('[data-act="banner-detail"]');
           if (_bDetail) _bDetail.onclick = function() { switchCenterTab('audit'); };
         } else {
@@ -5475,6 +5493,7 @@
         task: task,
         onConfig: configTask,
         onSendToLead: sendFindingToLead,
+        onBudget: raiseBudget,
         onDismiss: function(f) {
           if (!task || !f) return;
           try {
@@ -5500,6 +5519,49 @@
           loadLiveState();
         });
       });
+    }
+
+    function raiseBudget(cap) {
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      return configTask({ max_cost_usd: cap }).then(function() {
+        if (task && task.run === 'closed' && task.outcome === 'BUDGET_LIMITED' && cap <= planCost(task)) {
+          showToast('上限 $' + cap + ' 仍不高于已花费，任务保持关闭');
+        }
+      }, function(err) { showToast(err.message); });
+    }
+
+    // +$5 and a custom cap for a task closed BUDGET_LIMITED. One node per task, kept while it applies.
+    function barBudgetControls(host, task) {
+      var box = host.querySelector('.bar-budget');
+      var wanted = isServerMode && task.run === 'closed' && task.outcome === 'BUDGET_LIMITED';
+      if (box && (!wanted || box.dataset.task !== task.id)) { box.remove(); box = null; }
+      if (!wanted) return null;
+      if (!box) {
+        box = document.createElement('span');
+        box.className = 'bar-budget';
+        box.dataset.task = task.id;
+        box.innerHTML = '<button type="button" class="cmp-btn" data-act="raise-budget-5">+$5</button>' +
+          '<input type="number" class="audit-budget-input" data-act="raise-budget-input" placeholder="新上限" aria-label="新的预算上限（美元）" min="0.01" step="any">' +
+          '<button type="button" class="cmp-btn" data-act="raise-budget-set">设上限</button>';
+        var input = box.querySelector('input');
+        var controls = box.querySelectorAll('button, input');
+        var busy = false;
+        var raise = function(cap) {
+          if (busy || !(cap > 0)) return;
+          busy = true;
+          controls.forEach(function(el) { el.disabled = true; });
+          raiseBudget(cap).finally(function() {
+            busy = false;
+            controls.forEach(function(el) { el.disabled = false; });
+          });
+        };
+        box.querySelector('[data-act="raise-budget-5"]').onclick = function() { raise(Number(box.dataset.cap) + 5); };
+        box.querySelector('[data-act="raise-budget-set"]').onclick = function() { raise(parseFloat(input.value)); };
+        input.onkeydown = function(e) { if (e.key === 'Enter') raise(parseFloat(input.value)); };
+        host.appendChild(box);
+      }
+      box.dataset.cap = task.max_cost_usd || 0;
+      return box;
     }
 
     // ---- What content opens in the right panel is a history step; the main column stays as it is ----

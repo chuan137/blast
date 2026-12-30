@@ -137,7 +137,7 @@ from .core import attachments, liveness
 from .setup import config
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 from .setup.projects import PROJECT_FILE, Project, ProjectError, UnknownProjectError, list_projects, load_project, update_project_settings
-from .setup.settings import DIRECTORS
+from .setup.settings import DIRECTORS, RUN_PAUSED, RUN_RUNNING
 from .core.common import parse_ref
 
 log = logging.getLogger("blast.server")
@@ -284,6 +284,40 @@ class BlastServer(ThreadingHTTPServer):
         self.stopping.set()
         self.buddy.shutdown()
         super().server_close()
+
+
+def _spent_usd(t: Dict[str, Any]) -> float:
+    """What the task's finished runs cost, from a dashboard task dict."""
+    return sum(r["cost_usd"] for r in (t.get("runs") or []) if isinstance(r.get("cost_usd"), (int, float)))
+
+
+def _budget_finding(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Deterministic budget_high finding injected before Buddy LLM findings on each /api/state response.
+
+    Trigger: task is not closed, has a cap, spent >= 80% of cap, and at least one item is unfinished.
+    No ``timestamp``: avoids incrementing the unread badge on every poll."""
+    cap = t.get("max_cost_usd")
+    if not cap or t.get("run") == "closed":
+        return None
+    spent = _spent_usd(t)
+    if spent < buddy_pipeline.BUDGET_SHARE * cap:
+        return None
+    n_open = sum(1 for item in (t.get("items") or []) if item.get("state") not in ("done", "dropped"))
+    if not n_open:
+        return None
+    tid = t["id"]
+    pct = round(100 * spent / cap, 1)
+    return {
+        "id": f"budget_high:{tid}:{cap:g}",
+        "turn_id": f"budget_high:{tid}:{cap:g}",
+        "kind": "budget_high",
+        "source": "harness",
+        "severity": "warn" if spent < cap else "problem",
+        "title": f"预算已用 {pct}%：${spent:.2f} / ${cap:.2f}",
+        "body": f"已花费 ${spent:.2f}，上限 ${cap:.2f}，尚有 {n_open} 个步骤未完成。",
+        "spent_usd": round(spent, 4),
+        "max_cost_usd": cap,
+    }
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -752,7 +786,7 @@ class _Handler(BaseHTTPRequestHandler):
         # scheduler: whether this server runs agents (Close asks the planner only then)
         tasks = [{**t, "model_defaults": defaults, "scheduler": sched is not None} for t in tasks]
         # read outside the fold cache: the Buddy thread changes without the board
-        tasks = [{**t, "buddy_findings": buddy.open_findings(p, t["id"]),
+        tasks = [{**t, "buddy_findings": [f for f in [_budget_finding(t)] if f] + buddy.open_findings(p, t["id"]),
                   "buddy_hint": buddy.next_hint(p, t["id"], t)} for t in tasks]
         meetings = rooms.task_cards(p)
         for t in tasks:  # a run in flight: what the proxy has seen it spend so far
@@ -1075,7 +1109,17 @@ class _Handler(BaseHTTPRequestHandler):
         kw: Dict[str, Any] = {k: b[k] for k in ("state", "max_cost_usd", "models", "director", "add_tags", "remove_tags") if k in b}
         if "max_attempts" in b:
             kw["max_attempts"] = b["max_attempts"]
-        self._task_action(p, dashboard.task_config, task=b["task"], author=str(b.get("author", "human")), **kw)
+        self._task_action(p, self._config_with_budget_resume, task=b["task"], author=str(b.get("author", "human")), **kw)
+
+    def _config_with_budget_resume(self, p: Project, *, task: str, author: str, **kw: Any) -> Dict[str, Any]:
+        """``task_config`` under the engine's BUDGET_LIMITED resume rule."""
+        from .core import BlastEngine
+        state = kw.get("state")
+        return BlastEngine(str(self.server.home), project=p.id).change_with_budget_resume(
+            task, lambda resume: dashboard.task_config(p, task=task, author=author,
+                                                       **({**kw, "state": "resume"} if resume else kw)),
+            run=None if state is None else RUN_PAUSED if state == "pause" else RUN_RUNNING,
+            max_cost_usd=kw.get("max_cost_usd"), author=author)
 
     def _task_message(self) -> None:
         """A person's message to the task's planner: the same engine call and refusals as blast bb msg."""

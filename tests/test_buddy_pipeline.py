@@ -329,8 +329,7 @@ def test_anomalies_are_found_once_and_not_replayed_after_clear(setup):
     scanner.baseline(project, "t1", startup=True)
     found = scanner.emit(project, scanner.scan(project))
     anomalies = {(s["task"], s["facts"]["subkind"]) for s in found if s["kind"] == "anomaly"}
-    assert anomalies == {("t2", "stalled"), ("t2", "retry_loop"), ("t2", "budget_high"), ("t3", "budget_high"),
-                         ("t3", "worktree_overlap")}
+    assert anomalies == {("t2", "stalled"), ("t2", "retry_loop"), ("t3", "worktree_overlap")}
     assert next(s for s in found if s["facts"].get("subkind") == "worktree_overlap")["facts"]["files"] == ["a.py"]
     runner.clear(project, "t2")
     assert _keys(scanner.scan(project), "anomaly") == []

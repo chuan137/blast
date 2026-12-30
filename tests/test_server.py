@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -498,6 +499,140 @@ def test_post_tasks_config_sets_the_director_and_ignores_auto(start_server, tmp_
     assert _api(srv, "/api/tasks/config", {"task": "t1", "director": "boss"})[0] == 400
     assert _api(srv, "/api/tasks/config", {"task": "t1", "auto": True})[0] == 400  # gone: nothing to change
     assert "auto" not in eng.get_blackboard_state()["tasks"]["t1"]
+
+
+# -- _budget_finding unit tests ----------------------------------------------------------------
+
+from blast.core.items import item_state
+from blast.server import _budget_finding
+
+
+def test_budget_finding_at_80pct_with_open_items():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": 4.0, "active": False}],
+         "items": [{"key": "impl", "state": "open"}]}
+    f = _budget_finding(t)
+    assert f is not None
+    assert (f["kind"], f["source"]) == ("budget_high", "harness")
+    assert f["severity"] == "warn"
+    assert f["id"] == "budget_high:t1:5"
+    assert f["turn_id"] == "budget_high:t1:5"
+    assert f["spent_usd"] == 4.0
+    assert f["max_cost_usd"] == 5.0
+
+
+def test_budget_finding_becomes_problem_when_over_cap():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": 5.1}],
+         "items": [{"key": "impl", "state": "open"}]}
+    assert _budget_finding(t)["severity"] == "problem"
+
+
+def test_no_budget_finding_when_all_items_done_or_dropped():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": 4.5}],
+         "items": [{"key": "impl", "state": "done"}, {"key": "review", "state": "dropped"}]}
+    assert _budget_finding(t) is None
+
+
+def test_no_budget_finding_below_80pct_threshold():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": 2.0}],
+         "items": [{"key": "impl", "state": "open"}]}
+    assert _budget_finding(t) is None
+
+
+def test_no_budget_finding_when_task_closed():
+    t = {"id": "t1", "run": "closed", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": 4.5}],
+         "items": [{"key": "impl", "state": "open"}]}
+    assert _budget_finding(t) is None
+
+
+def test_budget_finding_id_includes_cap():
+    t = {"id": "t42", "run": "running", "max_cost_usd": 10.0,
+         "runs": [{"cost_usd": 9.0}],
+         "items": [{"key": "impl", "state": "open"}]}
+    f = _budget_finding(t)
+    assert f is not None
+    assert "10" in f["id"]
+
+
+def test_budget_finding_cost_usd_as_int():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5,  # int cap
+         "runs": [{"cost_usd": 4}],                         # int cost
+         "items": [{"key": "impl", "state": "open"}]}
+    f = _budget_finding(t)
+    assert f is not None
+    assert f["spent_usd"] == 4.0
+
+
+def test_budget_finding_skips_none_cost_runs():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": None}, {"cost_usd": 4.5}],
+         "items": [{"key": "impl", "state": "open"}]}
+    f = _budget_finding(t)
+    assert f is not None and f["spent_usd"] == 4.5
+
+
+# -- BUDGET_LIMITED auto-resume ---------------------------------------------------------------
+
+def _budget_limited(start_server, tmp_path, cap=5.0, **declare):
+    """A server over one task closed BUDGET_LIMITED, its finished run costing $6 of a `cap` (default $5)."""
+    from blast.setup.projects import init_project
+    from fakes import bound_engine
+
+    init_project(tmp_path, "demo")
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder(), project="demo")
+    eng.declare_task(None, title="Budget task", max_cost_usd=cap, **declare)
+    run = eng.start_run("t1", "planner", lambda t, ts: {"pid": os.getpid(), "session_id": "s1"}, timeout=60)
+    eng.finish_run("t1", run["id"], "ok", cost_usd=6.0)
+    eng.resolve_task("t1", "Over budget.", outcome="BUDGET_LIMITED", author="agent")
+    return start_server(FakeEmbedder("served-model"), home=tmp_path), eng
+
+
+def _wake_turns(eng):
+    return [e for e in eng.get_blackboard_state("t1")["entries"]
+            if e.get("action") == "ITEM" and (e.get("why") or {}).get("kind") == "message"]
+
+
+def test_raised_cap_resumes_budget_limited_task_and_wakes_planner(start_server, tmp_path):
+    srv, eng = _budget_limited(start_server, tmp_path)
+    code, res = _api(srv, "/api/tasks/config", {"task": "t1", "max_cost_usd": 20.0})
+    assert code == 200, res
+    t = eng.get_blackboard_state("t1")
+    assert (t["run"], t.get("outcome"), t["max_cost_usd"]) == ("running", None, 20.0)
+    [turn] = _wake_turns(eng)
+    assert turn["role"] == "planner" and "$20" in turn["input_prompt"]
+    assert item_state(t, turn["key"]) == "ready"  # the scheduler starts it on its next scan
+
+
+def test_a_raised_cap_sent_with_a_resume_wakes_the_planner_once(start_server, tmp_path):
+    srv, eng = _budget_limited(start_server, tmp_path)
+    code, res = _api(srv, "/api/tasks/config", {"task": "t1", "max_cost_usd": 20.0, "state": "resume"})
+    assert code == 200, res
+    t = eng.get_blackboard_state("t1")
+    assert (t["run"], t.get("outcome"), t["max_cost_usd"]) == ("running", None, 20.0)
+    [turn] = _wake_turns(eng)
+    assert turn["role"] == "planner" and item_state(t, turn["key"]) == "ready"
+
+
+def test_a_resume_alone_wakes_a_budget_limited_task_whose_cap_already_clears_its_spend(start_server, tmp_path):
+    srv, eng = _budget_limited(start_server, tmp_path, cap=20.0)
+    code, res = _api(srv, "/api/tasks/config", {"task": "t1", "state": "resume"})
+    assert code == 200, res
+    t = eng.get_blackboard_state("t1")
+    assert (t["run"], t.get("outcome")) == ("running", None)
+    [turn] = _wake_turns(eng)
+    assert turn["role"] == "planner" and item_state(t, turn["key"]) == "ready"
+
+
+def test_cap_still_under_spend_leaves_the_task_closed(start_server, tmp_path):
+    srv, eng = _budget_limited(start_server, tmp_path)
+    code, res = _api(srv, "/api/tasks/config", {"task": "t1", "max_cost_usd": 5.5})
+    assert code == 200, res
+    assert eng.get_blackboard_state("t1")["run"] == "closed"
+    assert _wake_turns(eng) == []
 
 
 @pytest.mark.parametrize("fail", [None, "no answer within 30s"])

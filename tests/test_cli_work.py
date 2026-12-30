@@ -16,6 +16,7 @@ from test_cli import (  # noqa: F401 - fixtures and helpers
     PLANNER_KEY, ROLES, _HEAD,
     _declare, _entries, _gated, _items_task, _last, _plan, _state,
 )
+from test_cli_forms import _budget_closed, _planner_wakes
 
 pytestmark = pytest.mark.usefixtures("reuse_coding_fleet", "healthy_server")
 
@@ -1068,3 +1069,11 @@ def test_add_under_hangs_a_question_under_a_message(run, engine):
     assert code != 0 and "no message of the task" in err
 
 
+@pytest.mark.parametrize("extra", [(), ("--run", "running")])
+def test_set_director_none_with_a_raised_cap_resumes_without_waking_the_planner(run, engine, extra):
+    _budget_closed(engine)
+    code, _, err = run("set", "t1", "--max-cost", "20", "--director", "none", *extra)
+    assert code == 0, err
+    t = engine.get_blackboard_state("t1")
+    assert (t["run"], t.get("outcome"), t["director"]) == ("running", None, "none")
+    assert _planner_wakes(engine) == []
