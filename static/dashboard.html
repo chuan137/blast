@@ -1730,7 +1730,7 @@
     .rt-tab.is-active { color: var(--text-main); font-weight: 600; }
     .rt-tab.is-active::after { background: var(--text-main); }
     /* ---- Inspector Tier 2 (docs/design/inspector-toolbar.md): one quiet 40px row under the identical tab bar.
-       Files and Changes fill it, Timeline hides it; show/hide is driven by body.rt-on-{timeline,files,changes}
+       Files and Changes fill it, Timeline hides it; show/hide is driven by body.rt-on-{timeline,files,changes,thread}
        only. Every control is a borderless .icon-btn / .project-pick / .menu; the popovers anchor to the row. ---- */
     #right-inspector { container: panel / inline-size; }
     #inspector-wide-btn { margin-left: auto; }
@@ -1740,11 +1740,13 @@
     #inspector-sub + #inspector-meta-row { padding-top: 9px; }
     #inspector-sub-changes { display: none; }
     body.rt-on-timeline #inspector-sub { display: none; }
+    body.rt-on-thread #inspector-sub { display: none; }
     body.rt-on-changes #inspector-sub-files { display: none; }
     body.rt-on-changes #inspector-sub-changes { display: contents; }
     body.rt-on-changes #inspector-sub:has(> #inspector-sub-changes:empty) { display: none; }
     body.rt-on-timeline #inspector-meta-row, body.rt-on-changes #inspector-meta-row,
     body.rt-on-timeline #inspector-scroll, body.rt-on-changes #inspector-scroll { display: none; }
+    body.rt-on-thread #inspector-meta-row, body.rt-on-thread #inspector-scroll { display: none; }
     #inspector-sub .icon-btn { width: 28px; height: 28px; border-radius: 6px; }
     #inspector-sub .icon-btn svg { width: 16px; height: 16px; }
     #inspector-sub .icon-btn:disabled { opacity: .35; cursor: default; background: none; color: var(--text-sub); }
@@ -1790,7 +1792,7 @@
     #right-peek { display: none; padding: 12px 20px 24px; }
     body.rt-peek #right-peek { display: block; }
     body.rt-peek #inspector-sub, body.rt-peek #inspector-meta-row, body.rt-peek #inspector-scroll,
-    body.rt-peek #right-timeline, body.rt-peek #right-changes { display: none !important; }
+    body.rt-peek #right-timeline, body.rt-peek #right-changes, body.rt-peek #thread-panel { display: none !important; }
     .rp-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: var(--fs-meta); }
     .rp-back, .rp-open { color: var(--text-faint); }
     .rp-back:hover, .rp-open:hover { color: var(--text-body); }
@@ -2166,7 +2168,7 @@
     .center-tab-unread:empty { display: none; }
 
     /* ---- Thread panel (Slack-style right panel) ---- */
-    .thread-panel { display: flex; flex-direction: column; overflow-y: auto; }
+    .thread-panel:not(.hidden) { display: flex; flex-direction: column; overflow-y: auto; }
     .thread-panel-inner { display: flex; flex-direction: column; min-height: 0; flex: 1; }
     .thread-panel-head { padding: 12px 16px 8px; border-bottom: 1px solid var(--border-subtle); }
     .thread-panel-title { font-size: 13px; font-weight: 600; color: var(--text-main); }
@@ -2486,8 +2488,7 @@
     .audit-empty-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent-green); margin-bottom: 4px; }
 
     /* 7. Full-Height Right Slack Thread Drawer */
-    body.thread-open #right-inspector > :not(#thread-panel) { display: none !important; }
-    #thread-panel.thread-panel {
+    #thread-panel.thread-panel:not(.hidden) {
       display: flex; flex-direction: column; flex: 1 1 auto; height: 100%; min-height: 0; overflow: hidden;
       background: var(--bg-canvas);
     }
@@ -2802,6 +2803,8 @@
       <div id="right-timeline" class="flex-1 overflow-y-auto hidden"></div>
       <!-- the Changes tab: the task's diff (app/changes.js) -->
       <div id="right-changes" class="flex-1 overflow-y-auto hidden"></div>
+      <!-- the thread (conversation) tab: a clicked item's Slack-style conversation (sibling tab, not fullscreen overlay) -->
+      <div id="thread-panel" class="thread-panel flex-1 hidden"></div>
       <!-- the drill-down drawer: a clicked work-item card's detail view (selectStreamItem → renderRightPanel) -->
       <div id="right-drawer" class="flex-1 overflow-y-auto hidden"></div>
       <!-- a clicked ref chip's record or task, over whichever tab was showing (app/ref-peek.js) -->
@@ -3077,10 +3080,20 @@
       });
     }
 
+    // Every change of the viewed task goes through here: a conversation belongs to its task, and another
+    // task may have an item with the same key.
+    function setCurrentTask(tid) {
+      if (tid !== currentTaskId) {
+        activeThreadKey = null;
+        if (rightTab === 'thread') rightTab = 'timeline';
+      }
+      currentTaskId = tid;
+    }
+
     // Select Active Task. keepItem: the route chose the task and the item to open in it.
     function selectTask(tid, keepItem) {
       if (tid !== currentTaskId || !keepItem) setInspectedItem(null);
-      currentTaskId = tid;
+      setCurrentTask(tid);
       if (!keepItem) {
         currentItemKey = null;
         if (['INBOX', 'BOOKMARKS', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) {
@@ -3701,11 +3714,7 @@
       else if (currentViewMode === 'BACKLOG') renderBacklog();
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (inspectedItemKey && (!task || !itemByKey(task, inspectedItemKey))) setInspectedItem(null);
-      if (activeThreadKey && task && itemByKey(task, activeThreadKey)) {
-        openThreadPanel(activeThreadKey);
-      } else if (activeThreadKey) {
-        closeThreadPanel();
-      }
+      if (activeThreadKey && rightTab === 'thread') openThreadPanel(activeThreadKey);
       renderRightPanel(task, inspectedItemKey, null);
       highlightInspectedItem(false);
       syncJumpLatest();
@@ -3955,9 +3964,10 @@
     // focus: { path, seq } the file the view scrolls to (seq bumps so the same file can be re-focused).
     var CHANGES = {};
     function changesOf(tid) { return CHANGES[tid] || (CHANGES[tid] = { total: null, runs: {}, source: '', focus: { path: '', seq: 0 } }); }
-    // A task has a Changes tab when it has a worktree, a merge, or any step recorded a non-empty diff.
+    // A task has a Changes tab when it has a worktree, a merge, file-level changes map, or any step recorded a non-empty diff.
     function hasChanges(task) {
       return !!(task && isServerMode && (task.worktree || task.merge ||
+        (task.changes && typeof task.changes === 'object' && Object.keys(task.changes).length > 0) ||
         (task.items || []).some(function(it) {
           var g = it.git;
           if (isDirector(it.role, task)) return false;
@@ -4135,7 +4145,7 @@
       inspectedItemKey = key;
       inspectedEntryId = entryId;
     }
-    let rightTab = 'timeline';   // 'timeline' | 'files' | 'changes': the right panel's tab, on the main thread and on an item's
+    let rightTab = 'timeline';   // 'timeline' | 'files' | 'changes' | 'thread': the right panel's tab, on the main thread and on an item's
     var itemViewState = { key: null, blocks: 0 };
 
     function routeTab(t) { return t === 'files' || t === 'changes' ? t : 'timeline'; }
@@ -4294,14 +4304,15 @@
       highlightInspectedItem(true);
     }
 
-    // Open the full-height Slack-style thread drawer for a main-thread item.
-    // On phone, falls through to openItem (full-page sub-thread). On desktop, takes over 100%
-    // of #right-inspector via body.thread-open so chat is never squished by timeline/IO panels.
+    // Open the Conversation tab for a main-thread item (sibling tab alongside Timeline/Files/Changes).
+    // On phone, falls through to openItem (full-page sub-thread). On desktop, switches rightTab to 'thread'
+    // so chat is a peer panel, not a fullscreen overlay — #inspector-bar stays visible at all times.
     function openThreadPanel(key) {
       if (isPhoneNow()) { openItem(key); return; }
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (!task || !itemByKey(task, key)) return;
       activeThreadKey = key;
+      rightDrawerKey = null;  // thread tab supersedes the drill-down drawer
       var inspector = document.getElementById('right-inspector');
       // Auto-expand inspector when it is closed or manually hidden via inline styles
       if (!rightInspectorOpen) showPanel();
@@ -4309,40 +4320,15 @@
         inspector.style.display = '';
         if (inspector.style.width === '0px') inspector.style.width = '';
       }
-      document.body.classList.add('thread-open');
-      var panel = document.getElementById('thread-panel');
-      if (!panel) {
-        panel = document.createElement('div');
-        panel.id = 'thread-panel';
-        panel.className = 'thread-panel flex-1';
-        if (inspector) inspector.appendChild(panel);
-        else document.body.appendChild(panel);
-      }
-      panel.classList.remove('hidden');
-      window.blastUI.renderThreadPanel(panel, {
-        task: task,
-        itemKey: key,
-        ctx: STREAM_CTX,
-        onClose: closeThreadPanel,
-        onReply: function(act, text) {
-          return itemComposerAction(task.id, key, act, text);
-        },
-      });
-      // Highlight active board card if Execution Board is visible
-      Array.prototype.forEach.call(document.querySelectorAll('#view-backlog .board-row[data-item]'), function(el) {
-        el.classList.toggle('is-active-thread', el.getAttribute('data-item') === key);
-      });
+      // Switch to conversation tab (new model: no body.thread-open fullscreen overlay)
+      rightTab = 'thread';
+      renderRightPanel(task, inspectedItemKey, null);
     }
 
     function closeThreadPanel() {
       activeThreadKey = null;
       rightDrawerKey = null;
-      document.body.classList.remove('thread-open');
-      var panel = document.getElementById('thread-panel');
-      if (panel) panel.classList.add('hidden');
-      Array.prototype.forEach.call(document.querySelectorAll('#view-backlog .board-row.is-active-thread'), function(el) {
-        el.classList.remove('is-active-thread');
-      });
+      rightTab = 'timeline';  // return to timeline after closing thread
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       renderRightPanel(task, inspectedItemKey, null);
     }
@@ -4431,7 +4417,7 @@
     // The URL for a task/item, with the page and right-panel tab that are showing (`?view=audit&tab=files`).
     function routeFor(tid, key) {
       var c = CHANGES[tid];
-      return itemRoute(tid, key) + routeQuery(key ? 'THREAD' : currentViewMode, rightTab, c ? { source: c.source, path: c.focus.path } : null);
+      return itemRoute(tid, key) + routeQuery(key ? 'THREAD' : currentViewMode, routeTab(rightTab), c ? { source: c.source, path: c.focus.path } : null);
     }
     // The right-panel tab the URL names; on Changes also its source and file (applied when the task's panel draws).
     var routeDiff = null;
@@ -4618,6 +4604,11 @@
         inspectorOverlay || !!(window.blastUI && window.blastUI.changesMenuOpen());
     }
 
+    // exactly one tab class while the tabs show (none for a turn-based task: Files chrome only); CSS does the rest
+    function syncTabClass(rtOn) {
+      ['timeline', 'files', 'changes', 'thread'].forEach(function(t) { document.body.classList.toggle('rt-on-' + t, rtOn && rightTab === t); });
+    }
+
     // Show the item view or the task's view: which regions are shown, the crumb, the right panel's tabs.
     function syncItemMode(on) {
       // The right panel looks the same on the main thread and on an item's thread: Timeline | Files for a
@@ -4627,8 +4618,7 @@
       if (rtOn && rightTab === 'changes' && !hasChanges(rtTask)) rightTab = 'timeline';
       document.body.classList.toggle('item-open', on);
       document.body.classList.toggle('rt-on', rtOn);
-      // exactly one tab class while the tabs show (none for a turn-based task: Files chrome only); CSS does the rest
-      ['timeline', 'files', 'changes'].forEach(function(t) { document.body.classList.toggle('rt-on-' + t, rtOn && rightTab === t); });
+      syncTabClass(rtOn);
       ['thread', 'timeline', 'audit', 'settings'].forEach(function(m) {
         document.getElementById('view-' + m).classList.toggle('hidden', on || m.toUpperCase() !== currentViewMode);
       });
@@ -4640,12 +4630,14 @@
       var changes = rtOn && rightTab === 'changes';  // before its use below: toggle(name, undefined) flips instead of setting
       document.getElementById('right-timeline').classList.toggle('hidden', !timeline);
       document.getElementById('right-changes').classList.toggle('hidden', !changes);
+      var threadPanelEl = document.getElementById('thread-panel');
+      if (threadPanelEl) threadPanelEl.classList.toggle('hidden', !(rtOn && rightTab === 'thread'));
       if (!on) {
         itemViewState.key = null;
         itemReplyOrigin = null;
         // the main timeline keeps the Buddy dock: renderBuddyDock draws or clears it
         var keepDock = currentViewMode === 'THREAD';
-        ['view-item', 'item-dock', 'item-crumb'].concat(rtOn ? [] : ['right-tabs', 'right-timeline', 'right-changes']).forEach(function(id) {
+        ['view-item', 'item-dock', 'item-crumb'].concat(rtOn ? [] : ['right-tabs', 'right-timeline', 'right-changes', 'thread-panel']).forEach(function(id) {
           if (id === 'item-dock' && keepDock) return;
           window.blastUI.clear(document.getElementById(id));
         });
@@ -4746,6 +4738,13 @@
       if (!task || !isPlanTask(task)) return;
       var ch = hasChanges(task) ? changesOf(task.id) : null;
       if (!ch && rightTab === 'changes') rightTab = 'timeline';
+      if (activeThreadKey && !itemByKey(task, activeThreadKey)) activeThreadKey = null;  // its item is gone
+      if (rightTab === 'thread' && !activeThreadKey) rightTab = 'timeline';  // guard: no key → fall back
+      syncTabClass(true);   // callers and the guards above change rightTab after syncItemMode ran
+      // the board marks the conversation on screen, not one kept behind another tab
+      Array.prototype.forEach.call(document.querySelectorAll('#view-backlog .board-row[data-item]'), function(el) {
+        el.classList.toggle('is-active-thread', isShownThread(el.getAttribute('data-item')));
+      });
       if (ch && routeDiff) {   // a reloaded or pasted URL: its source and file
         ch.source = routeDiff.source || '';
         if (routeDiff.path) ch.focus = { path: routeDiff.path, seq: ch.focus.seq + 1 };
@@ -4756,14 +4755,20 @@
       else if (rightTab !== 'changes' && diffWidth.tab === 'changes') restoreDiffWidth();
       diffWidth.tab = rightTab;
       window.blastUI.renderRightTabs(tabs, {
-        active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
+        active: rightTab === 'thread' ? 'conversation' : rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
         changesCount: ch ? (ch.total && ch.total.files ? ch.total.files.length : 0) : null,
-        onPick: function(tab) { closePeek(); rightTab = tab; syncRoute(); renderActiveView(); } });
+        hasThread: workItemsOf(task).length > 0,
+        onPick: function(tab) {
+          if (tab === 'conversation') tab = 'thread';  // the tab's key; rightTab calls it 'thread'
+          closePeek(); rightTab = tab; syncRoute(); renderActiveView();
+        } });
       // ---- Drill-down drawer: a clicked work-item card's detail view ----
       var drawerEl = document.getElementById('right-drawer');
       if (rightDrawerKey) {
         document.getElementById('right-timeline').classList.add('hidden');
         document.getElementById('right-changes').classList.add('hidden');
+        var tpDrawer = document.getElementById('thread-panel');
+        if (tpDrawer) tpDrawer.classList.add('hidden');
         if (drawerEl) {
           drawerEl.classList.remove('hidden');
           // Build close button + content wrapper on first open (or after innerHTML was cleared)
@@ -4802,6 +4807,28 @@
         if (rdBodyClear) window.blastUI.clear(rdBodyClear);
       }
       // ---- End drawer ----
+      // Sync all panel visibility based on rightTab (fixes .hidden residue from drawer branch)
+      document.getElementById('right-timeline').classList.toggle('hidden', rightTab !== 'timeline');
+      document.getElementById('right-changes').classList.toggle('hidden', rightTab !== 'changes');
+      var threadPanelEl = document.getElementById('thread-panel');
+      if (threadPanelEl) threadPanelEl.classList.toggle('hidden', rightTab !== 'thread');
+      // ---- Thread (Conversation) tab ----
+      if (rightTab === 'thread' && activeThreadKey) {
+        if (threadPanelEl) {
+          var threadKey = activeThreadKey;
+          window.blastUI.renderThreadPanel(threadPanelEl, {
+            task: task, itemKey: threadKey, ctx: STREAM_CTX,
+            onClose: closeThreadPanel,
+            onReply: function(act, text) { return itemComposerAction(task.id, threadKey, act, text); },
+          });
+        }
+        window.blastUI.clear(document.getElementById('right-timeline'));
+        window.blastUI.clear(document.getElementById('right-changes'));
+        return;
+      } else if (threadPanelEl) {
+        window.blastUI.clear(threadPanelEl);
+      }
+      // ---- Timeline tab ----
       if (rightTab === 'timeline') {
         var shown = sel ? sel.itemKey : openKey;   // a picked card: its step and that round
         var arts = shown ? taskArtifacts(task, shown) : [];
@@ -5315,7 +5342,8 @@
     // Stability guardrail: cards are sorted on initial render for a task, then patched in-place by
     // data-item on subsequent refreshes so anchor cards never jump or reorder under the user.
     var boardTaskId = null;
-    var activeThreadKey = null;
+    var activeThreadKey = null;   // which conversation; rightTab says whether it is on screen
+    function isShownThread(key) { return rightTab === 'thread' && activeThreadKey === key; }
 
     function buildBoardCardInner(it, count, summary, people, costText, gitText) {
       var STATE_LABELS = { running: '进行中', done: '已完成', blocked: '已阻塞', you: '需决定', planned: '待执行', waiting: '等待中', ready: '就绪' };
@@ -5446,7 +5474,7 @@
           });
           listEl.appendChild(row);
         }
-        row.classList.toggle('is-active-thread', activeThreadKey === it.key);
+        row.classList.toggle('is-active-thread', isShownThread(it.key));
         row.innerHTML = buildBoardCardInner(it, count, summary, people, costText, gitText);
       });
       Object.keys(existing).forEach(function(k) {
@@ -6517,7 +6545,7 @@
       TASKS_DATA = [];
       FILES_DATA = {};
       PROJECT_FILES = {};
-      currentTaskId = null;
+      setCurrentTask(null);
       initialTaskPicked = false;
       currentFileKey = null;
       openTabs = [];
@@ -6548,9 +6576,9 @@
             // first load (page load or refresh): the top task of the list as filtered
             initialTaskPicked = true;
             restoreTaskFilter();
-            currentTaskId = isPhoneNow() ? null : topTaskId() || defaultTaskId();  // a phone starts on the list
+            setCurrentTask(isPhoneNow() ? null : topTaskId() || defaultTaskId());  // a phone starts on the list
             var route = parseItemRoute(window.location.hash); bootViewMode = readRouteView(); var rtask = route && findTaskByRef(route.task);
-            if (rtask) { currentTaskId = rtask.id; currentItemKey = route.item && itemByKey(rtask, route.item) ? toBranchRoot(rtask, route.item) : null; }
+            if (rtask) { setCurrentTask(rtask.id); currentItemKey = route.item && itemByKey(rtask, route.item) ? toBranchRoot(rtask, route.item) : null; }
             if (isPhoneNow() && !onPhoneList()) {
               if (parseItemRoute(window.location.hash) && !rtask) writeRoute('', true);  // an unknown task: the list
               else seedPhoneHistory();
@@ -6558,7 +6586,7 @@
             // a step's URL was already replaced by its root's, query and all
             if (currentTaskId && !['INBOX', 'BOOKMARKS', 'BACKLOG'].includes(bootViewMode) && !(route && currentItemKey && route.item !== currentItemKey)) writeRoute(routeFor(currentTaskId, currentItemKey), true);  // an unknown or missing task: the URL names the one shown
           } else if (!onPhoneList() && !TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
-            currentTaskId = topTaskId() || defaultTaskId();
+            setCurrentTask(topTaskId() || defaultTaskId());
           }
           FILES_DATA = data.files || {};
           renderTasksList();

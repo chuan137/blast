@@ -404,7 +404,7 @@ def test_the_inspector_has_two_quiet_tiers_and_no_legacy_diff_toolbar():
                'id="inspector-copy-btn"', 'id="inspector-sub-changes" class="sub-slot"></div>'):
         assert el in sub, el
     # one state class per tab, set together; no per-element JS visibility for the Files chrome
-    assert "['timeline', 'files', 'changes'].forEach(function(t) { document.body.classList.toggle('rt-on-' + t, rtOn && rightTab === t); });" in html
+    assert "['timeline', 'files', 'changes', 'thread'].forEach(function(t) { document.body.classList.toggle('rt-on-' + t, rtOn && rightTab === t); });" in html
     assert "'inspector-picker', 'inspector-copy-btn'" not in html
     assert "sub: document.getElementById('inspector-sub-changes')" in html
     # keys: j k , . for the diff only through changesKeyTarget; [ ] stay the sidebar / panel toggles

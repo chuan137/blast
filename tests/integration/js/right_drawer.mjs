@@ -1,5 +1,5 @@
-// Right-drawer drill-down: clicking a work item (StoryBlock) on THREAD view opens the drawer
-// with the item's details (ItemView), hiding the timeline/changes overview. Close button returns.
+// Clicking a work item (StoryBlock) on THREAD view opens the right panel's 「对话」 tab, a sibling of
+// Timeline/Files/Changes; the drill-down drawer stays hidden. Close button returns to the timeline.
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
@@ -54,64 +54,45 @@ assert.ok(drawer !== null, 'Right-drawer container must exist in dashboard HTML'
 assert.ok(drawer.classList.contains('hidden') || drawer.style.display === 'none' || !drawer.offsetParent,
   'Right-drawer must be hidden initially');
 
-// 3. Test: Clicking a StoryBlock (work item) on THREAD view opens the drawer
+// 3. Test: Clicking a StoryBlock (work item) on THREAD view opens the Conversation tab
 // First, navigate to the task thread (not an item thread)
 const w2 = await open(`#${task.id}`);
 await click(w2, w2.document.querySelector('a[href*="' + task.id + '"]') || w2.document.querySelector('.task-name'));
 await wait();
 
+const $ = s => w2.document.querySelector(s);
+const hidden = s => $(s).classList.contains('hidden');
+
 // Find a clickable story block for a work item
-const storyBlock = w2.document.querySelector('.story .msg.is-item');
-if (storyBlock) {
-  const beforeDrawerOpen = w2.document.getElementById('right-drawer');
-  const beforeTimeline = w2.document.getElementById('right-timeline');
-  const beforeChanges = w2.document.getElementById('right-changes');
+const storyBlock = $('.story .msg.is-item');
+assert.ok(storyBlock, 'Task thread must render a work item card');
+await click(w2, storyBlock);
 
-  // Record initial states
-  const wasDrawerHidden = !beforeDrawerOpen || beforeDrawerOpen.classList.contains('hidden');
-  const wasTimelineVisible = beforeTimeline && !beforeTimeline.classList.contains('hidden');
-  const wasChangesVisible = beforeChanges && !beforeChanges.classList.contains('hidden');
+assert.ok($('#right-tabs [data-tab="conversation"]').classList.contains('is-active'),
+  '「对话」 tab should be active after clicking work item');
+assert.ok(!hidden('#thread-panel'), '#thread-panel should be visible after clicking work item');
+assert.ok(hidden('#right-drawer'), '#right-drawer should stay hidden behind the Conversation tab');
+assert.ok(hidden('#right-timeline'), '#right-timeline should be hidden on the Conversation tab');
+assert.ok(hidden('#right-changes'), '#right-changes should be hidden on the Conversation tab');
 
-  await click(w2, storyBlock);
+// 4. Test: Close button (×) returns to the timeline
+const closeButton = $('#thread-panel .thread-panel-close');
+assert.ok(closeButton, 'Conversation tab must have a close button');
+await click(w2, closeButton);
 
-  const afterDrawer = w2.document.getElementById('right-drawer');
-  const afterTimeline = w2.document.getElementById('right-timeline');
-  const afterChanges = w2.document.getElementById('right-changes');
+assert.ok(hidden('#thread-panel'), '#thread-panel should be hidden after close');
+assert.ok(hidden('#right-drawer'), '#right-drawer should stay hidden after close');
+assert.ok(!hidden('#right-timeline'), '#right-timeline should be visible after close');
 
-  // After click: drawer should be visible, timeline/changes hidden
-  assert.ok(afterDrawer && !afterDrawer.classList.contains('hidden'),
-    'Right-drawer should become visible after clicking work item');
-
-  // Check that drawer contains ItemView content
-  const itemViewContent = afterDrawer.querySelector('[data-item]') || afterDrawer.textContent.includes('Do ');
-  assert.ok(itemViewContent, 'Drawer should contain ItemView content after opening');
-
-  // Check that timeline and changes are hidden
-  assert.ok(!afterTimeline || afterTimeline.classList.contains('hidden'),
-    '#right-timeline should be hidden when drawer is open');
-  assert.ok(!afterChanges || afterChanges.classList.contains('hidden'),
-    '#right-changes should be hidden when drawer is open');
-
-  // 4. Test: Close button (×) returns to initial state
-  const closeButton = afterDrawer.querySelector('[data-action="close"]') ||
-                      [...afterDrawer.querySelectorAll('button')].find(b => b.textContent.includes('×'));
-  if (closeButton) {
-    await click(w2, closeButton);
-
-    const finalDrawer = w2.document.getElementById('right-drawer');
-    const finalTimeline = w2.document.getElementById('right-timeline');
-    const finalChanges = w2.document.getElementById('right-changes');
-
-    // After close: drawer should be hidden again, timeline/changes restored
-    assert.ok(!finalDrawer || finalDrawer.classList.contains('hidden'),
-      'Right-drawer should be hidden after clicking close button');
-
-    // Timeline and changes visibility should be restored
-    assert.ok(!finalTimeline || finalTimeline.classList.contains('hidden') === !wasTimelineVisible,
-      'Timeline visibility should be restored after close');
-    assert.ok(!finalChanges || finalChanges.classList.contains('hidden') === !wasChangesVisible,
-      'Changes visibility should be restored after close');
-  }
-}
+// 5. Test: opening the sub-thread from the Conversation tab leaves no ?tab=thread in the URL
+// only a card that needs a person opens its sub-thread on double click
+const card = $('.story .msg.st-you .msg-main');
+assert.ok(card, 'Task thread must render a card that needs a person');
+const key = card.closest('.msg').dataset.eid.replace('item:', '');
+await click(w2, card);
+assert.ok($('#right-tabs [data-tab="conversation"]').classList.contains('is-active'), 'the card opens the Conversation tab again');
+card.dispatchEvent(new w2.MouseEvent('dblclick', { bubbles: true }));
+await wait();
+assert.equal(w2.location.hash, `#${task.id}/${key}`, 'the sub-thread opens with no tab=thread in the URL');
 
 console.log('RIGHT DRAWER OK');

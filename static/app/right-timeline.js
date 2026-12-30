@@ -226,9 +226,11 @@ export function RightTimeline({ needs, rows, artifacts, context, outputs, taskId
 }
 
 // The right panel's tab row while an item is open: Timeline beside the file panel.
-export function RightTabs({ active, timelineCount, filesCount, changesCount, onPick }) {
-  const tab = (key, label, n) => html`<button type="button" role="tab" aria-selected=${String(active === key)}
+// hasThread: show the Conversation tab (sibling to Timeline/Files/Changes) when there are items to discuss.
+export function RightTabs({ active, timelineCount, filesCount, changesCount, hasThread, onPick }) {
+  const tab = (key, label, n) => html`<button type="button" role="tab" data-tab=${key} aria-selected=${String(active === key)}
     class=${cx('rt-tab', active === key && 'is-active')} onClick=${() => onPick(key)}>${label}${n ? html` <span class="c">${n}</span>` : null}</button>`;
   return [tab('timeline', '时间线', timelineCount), tab('files', '文件', filesCount),
-    ...(changesCount == null ? [] : [tab('changes', '改动', changesCount)])];
+    ...(changesCount == null ? [] : [tab('changes', '改动', changesCount)]),
+    ...(hasThread ? [tab('conversation', '对话')] : [])];
 }
