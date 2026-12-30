@@ -577,14 +577,14 @@ def test_budget_finding_skips_none_cost_runs():
 
 # -- BUDGET_LIMITED auto-resume ---------------------------------------------------------------
 
-def _budget_limited(start_server, tmp_path, **declare):
-    """A server over one task closed BUDGET_LIMITED, its finished run costing $6 of a $5 cap."""
+def _budget_limited(start_server, tmp_path, cap=5.0, **declare):
+    """A server over one task closed BUDGET_LIMITED, its finished run costing $6 of a `cap` (default $5)."""
     from blast.setup.projects import init_project
     from fakes import bound_engine
 
     init_project(tmp_path, "demo")
     eng = bound_engine(str(tmp_path), embedder=FakeEmbedder(), project="demo")
-    eng.declare_task(None, title="Budget task", max_cost_usd=5.0, **declare)
+    eng.declare_task(None, title="Budget task", max_cost_usd=cap, **declare)
     run = eng.start_run("t1", "planner", lambda t, ts: {"pid": os.getpid(), "session_id": "s1"}, timeout=60)
     eng.finish_run("t1", run["id"], "ok", cost_usd=6.0)
     eng.resolve_task("t1", "Over budget.", outcome="BUDGET_LIMITED", author="agent")
@@ -605,6 +605,26 @@ def test_raised_cap_resumes_budget_limited_task_and_wakes_planner(start_server, 
     [turn] = _wake_turns(eng)
     assert turn["role"] == "planner" and "$20" in turn["input_prompt"]
     assert item_state(t, turn["key"]) == "ready"  # the scheduler starts it on its next scan
+
+
+def test_a_raised_cap_sent_with_a_resume_wakes_the_planner_once(start_server, tmp_path):
+    srv, eng = _budget_limited(start_server, tmp_path)
+    code, res = _api(srv, "/api/tasks/config", {"task": "t1", "max_cost_usd": 20.0, "state": "resume"})
+    assert code == 200, res
+    t = eng.get_blackboard_state("t1")
+    assert (t["run"], t.get("outcome"), t["max_cost_usd"]) == ("running", None, 20.0)
+    [turn] = _wake_turns(eng)
+    assert turn["role"] == "planner" and item_state(t, turn["key"]) == "ready"
+
+
+def test_a_resume_alone_wakes_a_budget_limited_task_whose_cap_already_clears_its_spend(start_server, tmp_path):
+    srv, eng = _budget_limited(start_server, tmp_path, cap=20.0)
+    code, res = _api(srv, "/api/tasks/config", {"task": "t1", "state": "resume"})
+    assert code == 200, res
+    t = eng.get_blackboard_state("t1")
+    assert (t["run"], t.get("outcome")) == ("running", None)
+    [turn] = _wake_turns(eng)
+    assert turn["role"] == "planner" and item_state(t, turn["key"]) == "ready"
 
 
 def test_cap_still_under_spend_leaves_the_task_closed(start_server, tmp_path):
