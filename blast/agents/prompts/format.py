@@ -157,8 +157,7 @@ def _append_description(lines: List[str], field: Mapping[str, Any], descriptions
         lines.append(_indent(description, "    "))
 
 
-def form_output_lines(form: Any, nxt: Any, document: bool = True,
-                      descriptions: Optional[Mapping[str, str]] = None) -> List[str]:
+def form_output_lines(form: Any, nxt: Any, descriptions: Optional[Mapping[str, str]] = None) -> List[str]:
     """The fields this run fills and how its ``next`` is set (docs/design/work-item-forms.md §3.1, §4)."""
     form, out = thaw(form) or [], []
     if form:
@@ -213,14 +212,6 @@ def frozen_lines(before: Any) -> List[str]:
     for b in thaw(before) or []:
         files_list = b.get("files") or []
         out.append(f"- `{b.get('item')}` files: {', '.join(files_list) if files_list else '(none)'}")
-    return out
-
-
-def _discussion(items: Iterable[Mapping[str, Any]], default: str) -> List[str]:
-    out = []
-    for c in items:
-        out += [f"- {c.get('author') or default}:" if default else f"- {c.get('reply')}{' (' + c['author'] + ')' if c.get('author') else ''}:",
-                _indent(c.get("text") or "", "    ")]
     return out
 
 
@@ -337,3 +328,27 @@ def _guide_lines(why: Mapping[str, Any]) -> List[str]:
     return ["Requests for guidance (answer with `blast bb report --answer KEY`):"] + [
         f"- `{g.get('key')}` from `{g.get('parent')}`: {g.get('title') or '(no title)'}" for g in guides
     ]
+
+
+def _wake_lines(why: Mapping[str, Any], kind: str, data: Mapping[str, Any]) -> List[str]:
+    wake: List[str] = []
+    if kind != "yield_return":
+        wake.append(f"Why you were started ({kind}): {data['why'].get(kind, '')}".rstrip())
+    if why.get("scope") and kind == "thread_reply":
+        wake.append(f"Thread: `{why['scope']}` (add its steps with parent `{why['scope']}`)")
+    elif why.get("scope") or why.get("scopes"):
+        scopes = why.get("scopes") or [why["scope"]]
+        wake.append("Affected branches: " + ", ".join(f"`{key}`" for key in scopes))
+    if why.get("reply"):
+        wake.append(f"{why.get('by') or 'A person'} wrote: {why['reply']}")
+    for head, rows, fmt in (
+            ("Stopped steps: ", why.get("stops"), lambda s: f"`{s.get('key')}` ({s.get('kind')})"),
+            ("Stopped routes (no next step): ", why.get("dead_ends"), lambda k: f"`{k}`")):
+        if rows:
+            wake.append(head + ", ".join(fmt(r) for r in rows))
+    for head, rows, fmt in (
+            ("Blocked items:", why.get("blocked"), lambda b: f"- `{b.get('key')}` ({b.get('role')}): {b.get('reason') or 'no reason given'}"),
+            ("Failed reviews:", why.get("challenged"), lambda c: f"- `{c.get('item')}`: {c.get('summary') or '(no summary)'}")):
+        if rows:
+            wake += [head] + [fmt(r) for r in rows]
+    return wake + _guide_lines(why)

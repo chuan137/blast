@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, List, Mapping, Optional, Tuple
+from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
 from ...core.common import xml_section
 from ...core.runs import COMMENT, turn_of
@@ -11,10 +11,10 @@ from ..manifest import failed
 from ..runner import RunContext
 from .assemble import (
     _changed_items_lines, _context_blocks, _continuation_blocks, _form_blocks, _returned,
-    assemble_turn, expanded_lines, ltm_index_sections, material_blocks, reply_lines, split_ruling,
+    assemble_turn, expanded_lines, ltm_index_sections, material_blocks, reply_lines,
 )
 from .format import (
-    ITEM_KIND, _data, _guide_lines, _indent, _spend_line, _untrusted, form_input_lines, frozen_lines,
+    ITEM_KIND, _data, _guide_lines, _indent, _spend_line, _untrusted, _wake_lines, form_input_lines, frozen_lines,
     handoff_lines, item_line, read_prompt, task_lines, thaw, total_line, yield_lines,
 )
 
@@ -130,15 +130,14 @@ def worker_prompt(ctx: RunContext) -> str:
 
 
 def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[str, List[str]], reply: Any = None,
-                     kind: Optional[str] = None) -> List[str]:
-    """The blocks of a fresh director prompt: task context (with spend), the ``middle`` pairs, rulings,
-    the person's reply / yield return, inputs, every other item of the task, the materials list, and the form."""
+                     kind: Optional[str] = None, extra_focus: Iterable[str] = ()) -> str:
+    """Assemble a fresh director prompt in Focus-First order."""
     spend = work.get("spend") or {}
     task_ctx = task_lines(ctx.task, work.get("task") or {}) + [_spend_line(spend)]
     me = ctx.item or work.get("item")
     items = [it for it in thaw(work.get("items") or []) if it.get("key") != me]
     item_lines = ["Items on the task:"] + ([item_line(it) for it in items] or ["(none yet)"]) + [total_line(work.get("total")) or ""]
-    inputs, outputs = _form_blocks(work, document=False)
+    inputs, outputs = _form_blocks(work)
     task_and_middle = _untrusted(("task_context", task_ctx))
     for tag, lines in middle:
         task_and_middle += [xml_section(tag, lines, untrusted=True, **({"kind": kind} if tag == "wake_reason" else {}))]
@@ -153,8 +152,13 @@ def _director_blocks(ctx: RunContext, work: Mapping[str, Any], *middle: Tuple[st
         _returned(ctx, work["yielded"])
         person_and_yield += _untrusted(("yield_return", yield_lines(work["yielded"], False, work.get("yield_info"))))
     task_items = _untrusted(("task_items", [l for l in item_lines if l]))
-    rulings, materials = split_ruling(material_blocks(ctx, work))
-    return [*task_and_middle, *rulings, *person_and_yield, *inputs, *task_items, *materials, *outputs]
+    return assemble_turn(
+        header=task_and_middle,
+        listed=material_blocks(ctx, work),
+        focus=[*person_and_yield, *extra_focus, *inputs],
+        brief=task_items,
+        tail=outputs,
+    )
 
 
 def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapping[str, Any]) -> str:
@@ -191,10 +195,10 @@ def _director_reply_prompt(ctx: RunContext, work: Mapping[str, Any], reply: Mapp
             focus=focus,
             brief=_untrusted(("changed_items", _changed_items_lines(work, me, exclude=yield_keys))),
         )
-    blocks = _director_blocks(ctx, work, reply=reply) + guides
+    details = _director_blocks(ctx, work, reply=reply, extra_focus=guides)
     required = _data("planner", "wake.yaml")["answer"] + close
     return read_prompt("planner", "plan_task.md").format(task=ctx.task, item=me, role=ctx.role or me, kind="message",
-                                                         details="\n\n".join(blocks), required=required)
+                                                         details=details, required=required)
 
 
 def director_prompt(ctx: RunContext) -> str:
@@ -210,27 +214,7 @@ def director_prompt(ctx: RunContext) -> str:
     final = bool(work.get("final")) or kind == "over_budget"
     data = _data("planner", "wake.yaml")
     guides = why.get("guides") or []
-    wake: List[str] = []
-    if kind != "yield_return":
-        wake.append(f"Why you were started ({kind}): {data['why'].get(kind, '')}".rstrip())
-    if why.get("scope") and kind == "thread_reply":
-        wake.append(f"Thread: `{why['scope']}` (add its steps with parent `{why['scope']}`)")
-    elif why.get("scope") or why.get("scopes"):
-        scopes = why.get("scopes") or [why["scope"]]
-        wake.append("Affected branches: " + ", ".join(f"`{key}`" for key in scopes))
-    if why.get("reply"):
-        wake.append(f"{why.get('by') or 'A person'} wrote: {why['reply']}")
-    for head, rows, fmt in (
-            ("Stopped steps: ", why.get("stops"), lambda s: f"`{s.get('key')}` ({s.get('kind')})"),
-            ("Stopped routes (no next step): ", why.get("dead_ends"), lambda k: f"`{k}`")):
-        if rows:
-            wake.append(head + ", ".join(fmt(r) for r in rows))
-    for head, rows, fmt in (
-            ("Blocked items:", why.get("blocked"), lambda b: f"- `{b.get('key')}` ({b.get('role')}): {b.get('reason') or 'no reason given'}"),
-            ("Failed reviews:", why.get("challenged"), lambda c: f"- `{c.get('item')}`: {c.get('summary') or '(no summary)'}")):
-        if rows:
-            wake += [head] + [fmt(r) for r in rows]
-    wake += _guide_lines(why)
+    wake = _wake_lines(why, kind, data)
     if ctx.resume and not ctx.compacted:
         me = ctx.item or work.get("item")
         role = ctx.role or me
@@ -265,7 +249,7 @@ def director_prompt(ctx: RunContext) -> str:
         required += " " + data["guides"]
     return read_prompt("planner", "plan_task.md").format(
         task=ctx.task, item=ctx.item or work.get("item"), role=ctx.role or ctx.item or work.get("item"), kind=kind,
-        details="\n\n".join(_director_blocks(ctx, work, ("wake_reason", wake), kind=kind)), required=required)
+        details=_director_blocks(ctx, work, ("wake_reason", wake), kind=kind), required=required)
 
 
 def preview_context(home: Path, project: str, task: str, work: Mapping[str, Any], *,

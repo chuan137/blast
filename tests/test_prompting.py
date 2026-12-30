@@ -797,11 +797,11 @@ def test_focus_first_ordering_and_yield_dedup_in_comment_and_director_turns(e):
                                        work=d_work, session_id="s", resume=True, item="planner@2", board_state=state))
     assert d_out.index("<ruling") < d_out.index("<yield_return") < d_out.index("<changed_items") < d_out.index("<materials")
 
-    # 4) Fresh _director_blocks puts <input_prompt> before <materials>.
+    # 4) Fresh _director_blocks puts <guide_requests> and <input_prompt> before <materials>.
     f_work = {
         "item": "planner@1",
         "role": "planner",
-        "why": {"kind": "message"},
+        "why": {"kind": "message", "guides": [{"key": "g1", "parent": "kid", "title": "Need guidance"}]},
         "input_prompt": "Fresh planner ask.",
         "reply": {"author": "human", "text": "Fresh planner ask.", "pending": True},
         "items": [],
@@ -809,4 +809,5 @@ def test_focus_first_ordering_and_yield_dedup_in_comment_and_director_turns(e):
     }
     f_out = director_prompt(RunContext(home=Path("/h"), project="p", task="t1", role="planner", author="a", cwd="/c",
                                        work=f_work, session_id="s", resume=False, item="planner@1", board_state=state))
+    assert f_out.index("<guide_requests>") < f_out.index("<materials")
     assert f_out.index("<input_prompt>") < f_out.index("<materials")

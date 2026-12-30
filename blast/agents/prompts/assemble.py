@@ -11,29 +11,19 @@ from ...setup import config
 from ..manifest import manifest_lines
 from ..runner import RunContext
 from .format import (
-    _discussion, _indent, _untrusted, attached_files, form_input_lines, form_output_lines, item_line, ref_lines,
+    _indent, _untrusted, attached_files, form_input_lines, form_output_lines, item_line, ref_lines,
     ref_text, retry_lines, step_output_lines, thaw, total_line, yield_lines,
 )
 
 log = logging.getLogger(__name__)
 
 
-def split_ruling(blocks: Iterable[str]) -> Tuple[List[str], List[str]]:
-    """Split ``material_blocks`` output into ``(rulings, materials)``."""
-    rulings: List[str] = []
-    materials: List[str] = []
-    for block in blocks:
-        if block.startswith("<ruling"):
-            rulings.append(block)
-        else:
-            materials.append(block)
-    return rulings, materials
-
-
-def assemble_turn(header: Iterable[str] = (), *, listed: Iterable[str] = (), focus: Iterable[str] = (),
-                  brief: Iterable[str] = (), tail: Iterable[str] = ()) -> str:
+def assemble_turn(header: Iterable[str] = (), *,
+                  listed: Tuple[Iterable[str], Iterable[str]] = ((), ()),
+                  focus: Iterable[str] = (), brief: Iterable[str] = (),
+                  tail: Iterable[str] = ()) -> str:
     """Join prompt sections in Focus-First order: header, ruling, focus, brief, materials, tail."""
-    rulings, materials = split_ruling(listed)
+    rulings, materials = listed
     return "\n\n".join(b for b in (*header, *rulings, *focus, *brief, *materials, *tail) if b)
 
 
@@ -79,9 +69,19 @@ def reply_lines(reply: Any, resumed: bool, ctx: Optional[RunContext] = None) -> 
     out: List[str] = []
     if reply.get("side") == "close":
         out.append("A person requested that you close this task.")
+    def _thread_lines(items: Iterable[Mapping[str, Any]], *, by_reply: bool = False) -> List[str]:
+        lines: List[str] = []
+        for c in items:
+            if by_reply:
+                head = f"{c.get('reply')}{' (' + c['author'] + ')' if c.get('author') else ''}"
+            else:
+                head = c.get("author") or ("the agent" if c.get("agent") else "a person")
+            lines += [f"- {head}:", _indent(c.get("text") or "", "    ")]
+        return lines
+
     if reply.get("earlier"):
         out.append("Earlier replies on this item" + (" since its last run:" if reply.get("ran") else ":"))
-        out += _discussion(reply["earlier"], "") + [""]
+        out += _thread_lines(reply["earlier"], by_reply=True) + [""]
     comments = [] if resumed else reply.get("comments") or []  # a resumed session took part in them
     if resumed:
         out.append(f"A person resolved your question{who}; the resolution is the answer:" if reply.get("resolve")
@@ -91,8 +91,7 @@ def reply_lines(reply: Any, resumed: bool, ctx: Optional[RunContext] = None) -> 
         out.append(f"You asked a person: {reply.get('question') or '(question not recorded)'}")
         if comments:
             out += ["", "The discussion that followed, oldest first:"]
-            out += [x for c in comments for x in (f"- {c.get('author') or ('the agent' if c.get('agent') else 'a person')}:",
-                                                   _indent(c.get("text") or "", "    "))] + [""]
+            out += _thread_lines(comments) + [""]
         out.append(f"The resolution{who}:" if reply.get("resolve") else f"The answer{who}:")
     elif reply.get("ran"):
         out.append(f"A person replied on this item after its earlier runs{who} (this is a new session):")
@@ -120,8 +119,7 @@ def _input_ref_label(ref: Mapping[str, Any], ctx: Optional[RunContext]) -> str:
     return label
 
 
-def _form_blocks(work: Mapping[str, Any], document: bool = True,
-                 ctx: Optional[RunContext] = None) -> Tuple[List[str], List[str]]:
+def _form_blocks(work: Mapping[str, Any], ctx: Optional[RunContext] = None) -> Tuple[List[str], List[str]]:
     """Keep instructions, supplied values and the executable report contract distinct."""
     prompt = work.get("input_prompt") or work.get("title")
     inputs = thaw(work.get("input_form")) or {}
@@ -141,7 +139,7 @@ def _form_blocks(work: Mapping[str, Any], document: bool = True,
     # The run-specific output selection excludes disabled delegates.
     fields = [f for f in (work.get("output_form") or {}).get("fields", ())
               if f.get("type") != "role" or values.get(f["name"])]
-    outputs = form_output_lines(fields, work.get("next"), document, descriptions)
+    outputs = form_output_lines(fields, work.get("next"), descriptions)
     assignment = _untrusted(("input_prompt", [prompt] if prompt else []), ("input_form", locked))
     if work.get("worker_view"):
         labels = dict.fromkeys(_input_ref_label(r, ctx) for r in refs if r.get("value"))
@@ -220,10 +218,10 @@ def _changes_lines(ctx: RunContext, work: Mapping[str, Any], transfer: Mapping[s
     return [f"Changes since you last looked (board {delta['from']}..{delta['to']}):", *text.splitlines()], indexed
 
 
-def _context_blocks(ctx: RunContext, work: Mapping[str, Any]) -> List[str]:
-    """A turn with no materials block: the context lines alone, in a block of their own."""
+def _context_blocks(ctx: RunContext, work: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+    """A turn with no materials block: the context lines alone, as ``([], materials)``."""
     lines = _context_lines(ctx, work)
-    return _untrusted(("materials", lines)) if lines else []
+    return [], (_untrusted(("materials", lines)) if lines else [])
 
 
 def _context_lines(ctx: RunContext, work: Mapping[str, Any], indexed: Iterable[str] = ()) -> List[str]:
@@ -237,8 +235,8 @@ def _context_lines(ctx: RunContext, work: Mapping[str, Any], indexed: Iterable[s
     return ["Decisions and human input:" if work.get("worker_view") else "Task index:", *lines]
 
 
-def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str] = ()) -> List[str]:
-    """The ``<materials>`` block of ``work``: ``note``, decisions or task index, catch-up changes and the
+def material_blocks(ctx: RunContext, work: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+    """Return ``(rulings, materials)`` for ``work``: decisions or task index, catch-up changes and the
     list of what there is to read, under one row budget. Woken over budget, a director only closes the
     task: titles and the list, no bodies."""
     over = (thaw(work.get("why")) or {}).get("kind") == "over_budget"
@@ -269,15 +267,14 @@ def material_blocks(ctx: RunContext, work: Mapping[str, Any], note: Iterable[str
                             seen=ctx.seen if ctx.resume and not ctx.compacted else None,
                             disclosed=ctx.disclosed, budget=not ctx.rebuild, inline=0 if over else None,
                             preview=ctx.preview, ruling_lines=guidance, reserved=reserved)
-    blocks = []
+    rulings: List[str] = []
     if guidance and not over:
         source = ruling or work.get("retry_note") or {}
-        blocks.append(xml_section("ruling", guidance, untrusted=True, source=source.get("id") or source.get("retry"),
-                                  author=source.get("author") or source.get("item")))
-    lines = [*focus, *note, *_context_lines(ctx, full, indexed), *changes, *listed]
-    if lines:
-        blocks.append(xml_section("materials", lines, untrusted=True, scope=transfer.get("scope")))
-    return blocks
+        rulings.append(xml_section("ruling", guidance, untrusted=True, source=source.get("id") or source.get("retry"),
+                                   author=source.get("author") or source.get("item")))
+    lines = [*focus, *_context_lines(ctx, full, indexed), *changes, *listed]
+    materials = [xml_section("materials", lines, untrusted=True, scope=transfer.get("scope"))] if lines else []
+    return rulings, materials
 
 
 def _changed_items_lines(work: Mapping[str, Any], me: Optional[str], exclude: Iterable[str] = ()) -> List[str]:
