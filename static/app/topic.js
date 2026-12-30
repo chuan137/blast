@@ -68,8 +68,8 @@ function Activity({ model: m, ctx, tools }) {
   return html`<${Message} model=${record} ctx=${ctx} />`;
 }
 
-// What the main line leaves out: an answered question (its answer row stays), and a finished Planner step
-// that states no decision. A reply to your own message stays.
+// What the main line leaves out: a director planning round without substance (no decisions, question,
+// bodyFields, blocked note, or reply to a user message), regardless of state (planned/running/done).
 export function quietRows(blocks, task) {
   const asked = new Set(blocks.filter(({ model }) => {
     const m = model.block.model;
@@ -78,9 +78,8 @@ export function quietRows(blocks, task) {
   return new Set(blocks.filter(({ model: { block } }) => {
     const m = block.model;
     if (block.kind !== 'story') return false;
-    if (m.activity === 'ask') return true;
-    return m.role === directorOf(task) && !m.question && !m.progress && !m.running && !m.decisions && !m.bodyFields?.length &&
-      !asked.has(m.key) && (m.activity === 'note' ? m.eventLabel !== '受阻' : m.activity === 'decision' && m.st === 'done');
+    return m.role === directorOf(task) && !m.question && !m.decisions && !m.bodyFields?.length &&
+      !asked.has(m.key) && !(m.activity === 'note' && m.eventLabel === '受阻');
   }));
 }
 
