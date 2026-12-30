@@ -19,7 +19,7 @@ if it owes the board a write.
               the turn loop. Bash is allowed so it can run things; it is told, not
               prevented, not to change tracked files (the implementer writes code).
 
-An item run's first prompt is built from the item (``blast.agents.prompting``).
+An item run's first prompt is built from the item (``blast.agents.prompts``).
 All roles are built from their fleet ``RoleDef`` by ``spec_from_role``.
 Built-in role settings and instructions: data/fleets/coding/roles/.
 """
@@ -257,7 +257,7 @@ def planner_system(ctx: RunContext, roles: Optional[Mapping[str, Any]] = None,
 
 def planner_prompt(ctx: RunContext) -> str:
     """The planner item's first prompt: why it was started, the task's items, the spend, and
-    what its REPORT must contain (``blast.agents.prompting.director_prompt``)."""
+    what its REPORT must contain (``blast.agents.prompts.director_prompt``)."""
     return director_prompt(ctx)
 
 

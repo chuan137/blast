@@ -225,7 +225,7 @@ def reconcile_idle(task: Mapping[str, Any], why: Optional[Why] = None, *, role: 
     return Wake(role=role, why=reason, final=kind == "over_budget", summary=title)
 
 
-_observed_cursor = observed_cursor  # shared with agents.prompting (core.items)
+_observed_cursor = observed_cursor  # shared with agents.prompts (core.items)
 
 
 def has_unobserved_input(task: Mapping[str, Any], role: str, *,

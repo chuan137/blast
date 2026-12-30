@@ -10,7 +10,7 @@ from tests.test_flow_review import ROLES, _flow_task, _submit, _work, _gate, _RO
 
 
 @pytest.mark.parametrize("flow", [True, False])
-def test_review_prompt_has_acceptance_text_and_constraints_without_board_lookup(engine, flow, monkeypatch):
+def test_review_prompt_has_acceptance_text_without_board_lookup(engine, flow, monkeypatch):
     tid = _flow_task(engine)
     if flow:
         _submit(engine, tid, _gate(seq({**step("A"), "output_form": _ROUTE},
@@ -32,7 +32,7 @@ def test_review_prompt_has_acceptance_text_and_constraints_without_board_lookup(
                                       cwd="/c", work=work, session_id="sid", resume=False, item=key))
     assert "Unused brief" not in prompt
     section = prompt.split("<reviewed_briefs>")[1].split("</reviewed_briefs>")[0]
-    assert "Preserve ordering." in prompt.split("<constraints>")[1].split("</constraints>")[0]
-    assert prompt.count("Preserve ordering.") == 1
+    assert "<constraints>" not in prompt
+    assert "Preserve ordering." not in prompt
     for expected in ["A brief", "B brief", "explorer"]:
         assert expected in section
