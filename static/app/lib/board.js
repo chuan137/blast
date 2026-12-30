@@ -589,7 +589,8 @@ export function storyItems(task) {
     if (isDirectorItem(b.it, task)) {
       if (decisionBranch(task, b.it, lastOf(b.entries, 'REPORT'))) b.covered = true;
       // A message has its own place on the timeline even before the scheduler admits it.
-      b.ts = b.it.added_at || b.ts || 0;
+      // A covered block has no rows of its own to re-date it (activityRows), so it keeps the time it ran.
+      b.ts = b.covered ? (b.ts || b.it.added_at || 0) : (b.it.added_at || b.ts || 0);
       past.push(b);
       return;
     }
