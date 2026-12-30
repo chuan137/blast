@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from blast.agents import EXPLORER, PLANNER
-from blast.agents.prompting import (comment_prompt, director_prompt, form_input_lines, form_output_lines,
+from blast.agents.prompts import (comment_prompt, director_prompt, form_input_lines, form_output_lines,
                                     item_work, worker_prompt)
 from blast.agents.runner import RunContext
 from blast import BlastEngine
@@ -214,7 +214,7 @@ def test_planner_board_rules_summarise_the_shared_fields(tmp_path):
 
 
 def test_protocols_hold_one_generic_form_rule():
-    from blast.agents.prompting import read_prompt
+    from blast.agents.prompts import read_prompt
     protocol, worker = read_prompt("PROTOCOL.md"), read_prompt("WORKER.md")
     assert "<input_form>" in protocol and "<output_form>" in protocol
     for text in (protocol, worker):

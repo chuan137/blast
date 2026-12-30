@@ -13,7 +13,7 @@ from ..core import (
     headline,
 )
 from . import style
-from ..agents.prompting import (
+from ..agents.prompts import (
     ref_text, summary_lines, value_text,
 )
 from ..agents.runs import running_keys

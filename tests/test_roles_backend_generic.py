@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from blast.agents import PLANNER
-from blast.agents.prompting import director_prompt
+from blast.agents.prompts import director_prompt
 from blast.agents.runner import RunContext
 from blast.agents.roles import planner_system
 from blast.agents.traits import fleet_role_traits

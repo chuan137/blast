@@ -5,7 +5,7 @@ from pathlib import Path
 
 from blast.agents import EXPLORER, PLANNER
 from blast.agents import manifest
-from blast.agents.prompting import director_prompt, item_work
+from blast.agents.prompts import director_prompt, item_work
 from blast.agents.runner import RunAssignment, RunContext
 from blast.core.items import Item, RoleTraits, items_of
 from fakes import TEST_PROJECT, FakeEmbedder, bound_engine

@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 import blast
-from blast.agents.prompting import item_work
+from blast.agents.prompts import item_work
 from policy_helpers import run_policy
 from blast.agents.roles import specs_for_fleet
 from blast.agents.runner import RunContext

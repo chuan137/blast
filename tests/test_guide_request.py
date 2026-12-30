@@ -290,7 +290,7 @@ def test_a_request_and_a_stopped_step_wake_the_planner_together(engine):
 
 def test_a_queued_instruction_shows_a_guide_that_arrived_before_start(engine):
     from pathlib import Path
-    from blast.agents.prompting import director_prompt, item_work
+    from blast.agents.prompts import director_prompt, item_work
     from blast.agents.runner import RunContext
 
     seeded(engine)

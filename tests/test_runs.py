@@ -978,7 +978,7 @@ def test_a_successful_compaction_adds_no_run_and_records_the_tokens(tmp_path, en
 
 def test_a_compacted_yield_resume_delivers_the_return_and_costs_no_attempt(tmp_path, engine, project_root,
                                                                            monkeypatch):
-    from blast.agents.prompting import item_work, worker_prompt
+    from blast.agents.prompts import item_work, worker_prompt
     from blast.core.items import items_of, yield_return
     from blast.harness.runs import attempts_for_item
     tid = _item_task(engine)
@@ -1030,7 +1030,7 @@ def test_a_compacted_yield_resume_delivers_the_return_and_costs_no_attempt(tmp_p
 def test_only_a_compacted_session_reads_its_upstream_in_full_again(tmp_path, engine, project_root, monkeypatch,
                                                                    outcome, omitted):
     from blast.agents import manifest
-    from blast.agents.prompting import item_work, worker_prompt
+    from blast.agents.prompts import item_work, worker_prompt
     from blast.core.items import items_of
     monkeypatch.setattr(manifest, "INLINE_CHARS", 0)  # list rows only, as in test_ledger.py
     cwd = str(project_root.resolve())

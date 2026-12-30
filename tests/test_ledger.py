@@ -8,7 +8,7 @@ import pytest
 
 from blast.agents import EXPLORER, ledger, manifest, review
 from blast.agents import runner as agent_runner
-from blast.agents.prompting import expanded_lines, item_work, worker_prompt
+from blast.agents.prompts import expanded_lines, item_work, worker_prompt
 from blast.agents.runner import RoleSpec, RunAssignment, RunContext
 from blast.core import gittree, run_context
 from blast.core.items import Item, RoleTraits, items_of

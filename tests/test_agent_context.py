@@ -99,7 +99,7 @@ def _materials(out):
 
 @pytest.mark.parametrize("role", ["explorer", "implementer", "tester", "reviewer", "planner", "comment"])
 def test_only_planner_and_comment_receive_the_task_index(engine, history, role):
-    from blast.agents.prompting import comment_prompt, director_prompt, worker_prompt
+    from blast.agents.prompts import comment_prompt, director_prompt, worker_prompt
 
     history.role = role
     history.item = "next"
@@ -121,7 +121,7 @@ def test_only_planner_and_comment_receive_the_task_index(engine, history, role):
 
 
 def test_attached_header_is_shown_once_even_when_the_report_is_in_materials(engine):
-    from blast.agents.prompting import item_work, preview_context
+    from blast.agents.prompts import item_work, preview_context
 
     engine.declare_task("t1", title="Task", goal="Review design", auto=True)
     roles = {"explorer": RoleTraits()}
@@ -138,7 +138,7 @@ def test_attached_header_is_shown_once_even_when_the_report_is_in_materials(engi
 
 
 def test_worker_keeps_human_input_and_explicit_refs_once(engine, history):
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
 
     history.item = "map"
     history.board_state["entries"].extend([
@@ -166,7 +166,7 @@ def test_worker_keeps_human_input_and_explicit_refs_once(engine, history):
 
 
 def test_worker_resume_only_adds_uncovered_human_input(history):
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
 
     history.resume = True
     entries = history.board_state["entries"]
@@ -183,7 +183,7 @@ def test_worker_resume_only_adds_uncovered_human_input(history):
 
 
 def test_worker_inputs_are_independent_of_directory_contents(history, monkeypatch):
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
 
     monkeypatch.setattr("blast.agents.context.published_files", lambda *args: pytest.fail("scanned refs"))
     commit = {"type": "commit", "value": "250cc16", "relation": "context"}
@@ -204,7 +204,7 @@ def test_refs_listing_omits_launch_prompts_but_explicit_reads_still_work(engine,
 
 
 def test_worker_hides_scheduling_and_report_copies_but_keeps_decision(engine, history):
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.core.ref_header import document
 
     history.item = "core"

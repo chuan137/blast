@@ -17,7 +17,7 @@ from blast.agents.roles import (
     planner_prompt,
 )
 from blast.agents.runner import RunContext
-from blast.agents.prompting import item_work, worker_prompt
+from blast.agents.prompts import item_work, worker_prompt
 from blast.cli import main
 from blast.core.items import DROP, Item, RoleTraits, items_of
 from blast.core.items.view import retry_note
@@ -259,7 +259,7 @@ def test_item_runs_carry_blast_item_and_not_blast_step(monkeypatch):
 def test_no_agent_prompt_points_at_the_plan_protocol():
     import re
     from blast.agents import EXPLORER, IMPLEMENTER, REVIEWER
-    from blast.agents.prompting import read_prompt
+    from blast.agents.prompts import read_prompt
     for name in ("step_task.md", "PROTOCOL.md", "WORKER.md", "comment_turn.md",
                  "explorer/ROLE.md", "implementer/ROLE.md", "reviewer/ROLE.md",
                  "planner/plan_task.md", "planner/ROLE.md",
@@ -706,7 +706,7 @@ def test_project_env_is_merged_between_os_environ_and_blast_vars(monkeypatch, tm
 def test_all_prompts_and_injected_envelopes_have_balanced_flat_xml():
     import re
     from blast.agents import EXPLORER, IMPLEMENTER, REVIEWER
-    from blast.agents.prompting import PROMPTS, comment_prompt, comment_system, director_prompt
+    from blast.agents.prompts import PROMPTS, comment_prompt, comment_system, director_prompt
     from blast.setup.fleet import builtin_coding_fleet
     from blast.pipeline.stages import render_turn
     def assert_xml(label, text, max_depth, min_depth=1):

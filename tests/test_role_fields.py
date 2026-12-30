@@ -4,7 +4,7 @@ import subprocess
 import pytest
 
 from blast.agents import runner as agent_runner
-from blast.agents.prompting import _yield_info, form_output_lines, item_work, worker_prompt
+from blast.agents.prompts import _yield_info, form_output_lines, item_work, worker_prompt
 from blast.agents.runner import RoleSpec, RunAssignment
 from blast.core import gittree
 from blast.core.errors import TaskClosedError

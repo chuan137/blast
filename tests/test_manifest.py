@@ -8,7 +8,7 @@ import pytest
 
 from blast.agents import EXPLORER, manifest, review, testrun
 from blast.agents.gateway import run_gateway
-from blast.agents.prompting import item_work, worker_prompt
+from blast.agents.prompts import item_work, worker_prompt
 from blast.agents.runner import RunAssignment, RunContext
 from blast.cli import main
 from blast.cli.misc import task_refs
@@ -271,7 +271,7 @@ def test_upstream_keys_that_look_alike_keep_their_own_report_and_increment(e, re
 
 
 def test_preview_matches_fresh_review_across_two_changes_without_publishing_refs(e, repo, monkeypatch):
-    from blast.agents.prompting import preview_context
+    from blast.agents.prompts import preview_context
     from blast.setup.projects import add_root
 
     monkeypatch.setattr(manifest, "INLINE_CHARS", 8000)
@@ -296,7 +296,7 @@ def test_preview_matches_fresh_review_across_two_changes_without_publishing_refs
 
 
 def test_explicit_preview_directory_is_final_even_for_worktree_task(e, repo, monkeypatch):
-    from blast.agents.prompting import preview_context
+    from blast.agents.prompts import preview_context
     from blast.setup.projects import add_root
 
     add_root(Path(e.root), TEST_PROJECT, str(repo))

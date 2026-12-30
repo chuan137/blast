@@ -12,21 +12,13 @@ import yaml
 from ...core.common import summary_points, summary_title, xml_section
 from ...core.forms import ROLE, type_label
 from ...core.items import Item, step_gits
-from ...core.items import view as _item_view
 from ...core.items.view import (
-    _inline_text, _is_file, _plural, _yield_info, attached_files, diff_line, retry_note, summary_lines, task_total,
+    _is_file, _plural, _yield_info, attached_files, diff_line, item_work, retry_note, summary_lines, task_total,
     tests_line, thaw,
 )
 
 PROMPTS = Path(str(files("blast_data"))) / "prompts"
 ITEM_KIND = "item"  # ``work["kind"]`` of an item run (``harness.scheduler.item_work``)
-
-
-def item_work(item: Item, task: Mapping[str, Any], running: Iterable[str] = (),
-              form_defaults: Optional[Mapping[str, Any]] = None,
-              templates: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
-    """``core.item_view.item_work``."""
-    return _item_view.item_work(item, task, running, form_defaults, templates)
 
 
 def _money(value: Any) -> str:

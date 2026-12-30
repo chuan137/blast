@@ -4,9 +4,9 @@ an item's first prompt, a reply's expansions, the director's item list and `blas
 import pytest
 
 from blast.agents import EXPLORER, PLANNER
-from blast.agents.prompting import (after_lines, diff_line, expanded_lines, item_line, item_work, step_gits,
+from blast.agents.prompts import (after_lines, diff_line, expanded_lines, item_line, item_work, step_gits,
                                     step_output_lines, task_total, total_line)
-from blast.agents.prompting import tests_line as _tests_line
+from blast.agents.prompts import tests_line as _tests_line
 from blast.core.items import Item, RoleTraits, items_of
 from fakes import FakeEmbedder, bound_engine
 
@@ -110,7 +110,7 @@ def test_reply_expansions_use_the_same_formatter(e):
 
 
 def test_form_output_lines_render_fields_and_prefilled_next_without_report_skeleton():
-    from blast.agents.prompting import form_output_lines
+    from blast.agents.prompts import form_output_lines
     form = [{"name": "verdict", "type": "choice", "required": True, "options": ["pass", "fail"], "label": "Does it pass?"},
             {"name": "findings", "type": "text", "label": "What you found."}]
     text = "\n".join(form_output_lines(form, "done"))
@@ -122,12 +122,12 @@ def test_form_output_lines_render_fields_and_prefilled_next_without_report_skele
 
 
 def test_a_zero_field_form_with_no_next_renders_no_form_lines():
-    from blast.agents.prompting import form_output_lines
+    from blast.agents.prompts import form_output_lines
     assert form_output_lines([], None) == []
 
 
 def test_upstream_results_and_yield_returns_share_one_shape():
-    from blast.agents.prompting import yield_lines
+    from blast.agents.prompts import yield_lines
     from blast.core.items import branch_returns, item_result
     from fakes import patches_for
     entries = [
@@ -166,7 +166,7 @@ def _planner_ctx(e, resume, text, side=None):
 
 
 def test_resumed_planner_reply_turn_sends_the_message_and_what_changed_since(e):
-    from blast.agents.prompting import director_prompt
+    from blast.agents.prompts import director_prompt
     ctx = _planner_ctx(e, True, "Is the cache change ready? See @impl.")
     out = director_prompt(ctx)
     assert "Is the cache change ready? See @impl." in out
@@ -179,7 +179,7 @@ def test_resumed_planner_reply_turn_sends_the_message_and_what_changed_since(e):
 
 
 def test_fresh_planner_reply_turn_sends_the_whole_task_and_allows_a_discussion_only_report(e):
-    from blast.agents.prompting import director_prompt
+    from blast.agents.prompts import director_prompt
     ctx = _planner_ctx(e, False, "Is the cache change ready?")
     out = director_prompt(ctx)
     assert "Pick a cache" in out and "`impl`" in out and "`audit`" in out
@@ -189,7 +189,7 @@ def test_fresh_planner_reply_turn_sends_the_whole_task_and_allows_a_discussion_o
 
 @pytest.mark.parametrize("resume", [False, True])
 def test_message_turn_owns_its_prompt_references_and_close_request(e, resume):
-    from blast.agents.prompting import director_prompt
+    from blast.agents.prompts import director_prompt
     text = "Wrap up @impl."
     out = director_prompt(_planner_ctx(e, resume, text, side="close"))
     assert 'item="planner@2"' in out and 'kind="message"' in out
@@ -200,7 +200,7 @@ def test_message_turn_owns_its_prompt_references_and_close_request(e, resume):
 def test_worker_system_prompt_says_a_new_report_supersedes_the_earlier_one():
     import re
 
-    from blast.agents.prompting import read_prompt
+    from blast.agents.prompts import read_prompt
     text = read_prompt("WORKER.md")
     assert re.search(r"(?i)new REPORT[^.\n]*supersede", text), "WORKER.md must state that a new REPORT supersedes"
 
@@ -208,7 +208,7 @@ def test_worker_system_prompt_says_a_new_report_supersedes_the_earlier_one():
 def test_planner_system_prompt_states_discussion_only_report_and_no_close_unless_asked():
     import re
 
-    from blast.agents.prompting import read_prompt
+    from blast.agents.prompts import read_prompt
     text = read_prompt("planner", "ROLE.md")
     assert re.search(r"(?i)discussion-only REPORT[^.\n]*valid", text), "planner prompt must say a discussion-only REPORT is valid"
     assert re.search(r"(?i)(not|never)[^\n]{0,12}`--close`[^\n]*(unless|until)|unless[^\n]{0,80}asked[^\n]{0,80}--close",
@@ -216,7 +216,7 @@ def test_planner_system_prompt_states_discussion_only_report_and_no_close_unless
 
 
 def test_planner_step_prompt_teaches_incremental_planning_and_human_confirmed_closing():
-    from blast.agents.prompting import read_prompt
+    from blast.agents.prompts import read_prompt
     text = read_prompt("planner", "ROLE.md")
     assert "Multi-step planning" in text and "One phase at a time" not in text
     assert "NEVER** pre-file" not in text
@@ -269,7 +269,7 @@ def _continuing(e, resume, reported, handoff):
     it is also handed a delegate's verdict."""
     from pathlib import Path
 
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.agents.runner import RunContext
     e.declare_task(None, title="Pick a cache")
     e.add_items("t1", [Item("impl", "Swap the cache", "implementer")], roles=ROLES)
@@ -305,7 +305,7 @@ def test_continuation_prompts(e, resume, reported, handoff):
 def test_a_resumed_handoff_alone_has_no_closing_tail():
     from pathlib import Path
 
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.agents.runner import RunContext
     for reported in (True, False):
         work = {"task": {}, "reported": reported, "handoff": {"impl/review": {"form": {"findings": "bug"}}}}
@@ -317,14 +317,14 @@ def test_a_resumed_handoff_alone_has_no_closing_tail():
 
 
 def test_yield_lines_keeps_the_declined_blocked_and_dropped_paragraphs():
-    from blast.agents.prompting import yield_lines
+    from blast.agents.prompts import yield_lines
     text = "\n".join(yield_lines({"a": {"declined": True}, "b": {"blocked": True}, "c": {"dropped": True}}, True,
                                  {"omitted": True}))
     assert all(s in text for s in ("marked declined", "marked blocked", "marked dropped", "Not listed:"))
 
 
 def test_yield_info_names_the_returned_children_and_does_not_count_a_delegate_as_omitted():
-    from blast.agents.prompting import _yield_info
+    from blast.agents.prompts import _yield_info
     from fakes import patches_for
     entries = [{"id": "t1.1", "action": "ITEM", "key": "c", "title": "c", "role": None},
                {"id": "t1.2", "action": "ITEM", "key": "a", "title": "Try it", "role": "explorer", "parent": "c",
@@ -338,7 +338,7 @@ def test_yield_info_names_the_returned_children_and_does_not_count_a_delegate_as
 def test_a_merged_wake_tells_the_planner_to_answer_with_answer_not_item_or_drop():
     from blast.agents.runner import RunContext
     from pathlib import Path
-    from blast.agents.prompting import director_prompt
+    from blast.agents.prompts import director_prompt
     why = {"kind": "route_stop", "stops": [{"key": "ex", "kind": "dead_end"}],
            "guides": [{"key": "impl/design", "parent": "impl", "title": "how?"}]}
     ctx = RunContext(home=Path("/h"), project="p", task="t1", role="planner", author="a", cwd="/c",
@@ -362,7 +362,7 @@ def test_report_refs_keep_deliveries_without_repeating_git_or_stored_fields():
 def test_only_a_fresh_run_is_told_what_the_item_reported_before(resume):
     from pathlib import Path
 
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.agents.runner import RunContext
     work = {"task": {}, "item": "impl", "handoff": {"impl/review": {"form": {"findings": "bug"}}},
             "previous": {"item": "impl", "report": "t1.4", "summary": {"title": "Swapped the cache.", "points": []}}}
@@ -375,7 +375,7 @@ def test_only_a_fresh_run_is_told_what_the_item_reported_before(resume):
 def test_resumed_director_wake_uses_delta_and_omits_repeated_context(e, kind):
     from pathlib import Path
 
-    from blast.agents.prompting import director_prompt
+    from blast.agents.prompts import director_prompt
     from blast.agents.runner import RunContext
     e.declare_task(None, title="Pick a cache", goal="land one", auto=True, max_cost_usd=5.0)
     e.add_items("t1", [Item("a", "Measure A", EXPLORER), Item("b", "Measure B", EXPLORER)], roles=ROLES)
@@ -411,7 +411,7 @@ def test_resumed_director_wake_uses_delta_and_omits_repeated_context(e, kind):
 def test_resumed_director_wake_keeps_mandatory_requirements_for_final_and_guides(kind, final, guides, expected):
     from pathlib import Path
 
-    from blast.agents.prompting import director_prompt
+    from blast.agents.prompts import director_prompt
     from blast.agents.runner import RunContext
     work = {
         "kind": "item", "item": "planner@3", "task": {"title": "T"}, "final": final,
@@ -427,7 +427,7 @@ def test_resumed_director_wake_keeps_mandatory_requirements_for_final_and_guides
 
 
 def test_role_prompts_drop_report_code_blocks_while_worker_md_and_stop_hook_keep_doc_example(e):
-    from blast.agents.prompting import read_prompt
+    from blast.agents.prompts import read_prompt
     from blast.setup.fleet import builtin_coding_fleet
     from blast.harness.hooks import item_owed
     for role in ("implementer", "reviewer", "explorer", "tester", "planner"):
@@ -450,7 +450,7 @@ from dataclasses import replace as _replace  # noqa: E402
 from pathlib import Path as _Path  # noqa: E402
 
 from index_fakes import INDEX_LINE, add_index_memory, set_index_inject  # noqa: E402
-from blast.agents.prompting import comment_system, worker_system  # noqa: E402
+from blast.agents.prompts import comment_system, worker_system  # noqa: E402
 from blast.agents.roles import director_system  # noqa: E402
 from blast.setup import config  # noqa: E402
 from blast.setup.fleet import builtin_coding_fleet  # noqa: E402
@@ -531,7 +531,7 @@ def test_t229_seat5_resumed_implementer_focus_first_no_duplicates(tmp_path):
     """Regression (t229 seat-5): ruling + handoff_return precede materials, no raw JSON, no 3x finding
     duplication, no self-report / wake-shell / unchanged upstream / branch history / double omitted."""
     from pathlib import Path
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.agents.runner import RunAssignment, RunContext
     from blast.core.ref_header import document
     from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
@@ -613,7 +613,7 @@ def test_t228_cleanup_resumed_planner_yield_return_no_bogus_start(tmp_path):
     """Regression (t228 cleanup): resumed flow planner returning from yield gets no bogus kind='start',
     compact yield_return before materials, and no duplicate returned child in changed_items/materials."""
     from pathlib import Path
-    from blast.agents.prompting import director_prompt
+    from blast.agents.prompts import director_prompt
     from blast.agents.runner import RunAssignment, RunContext
     from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
@@ -654,7 +654,7 @@ def test_worker_prompt_omits_task_and_constraints_and_adds_input_ref_headers(tmp
     """Regression: workers do not receive task-level <task>/<constraints> (prevents scope snowball),
     and refs/<task>/... entries in <input_refs> show their ref_header summary while repo paths stay as-is."""
     from pathlib import Path
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.agents.runner import RunAssignment, RunContext
     from blast.core.ref_header import document
     from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
@@ -692,7 +692,7 @@ def test_worker_prompt_omits_task_and_constraints_and_adds_input_ref_headers(tmp
 def test_resumed_same_item_omits_assignment_and_frozen_and_handles_retry_delta(tmp_path):
     """Resumed same-item turns (continuation or retry) send only delta blocks, no <assignment> or <frozen_files>."""
     from pathlib import Path
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.agents.runner import RunAssignment, RunContext
     from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
 
@@ -747,7 +747,7 @@ def test_resumed_same_item_omits_assignment_and_frozen_and_handles_retry_delta(t
 def test_focus_first_ordering_and_yield_dedup_in_comment_and_director_turns(e):
     from pathlib import Path
 
-    from blast.agents.prompting import comment_prompt, director_prompt
+    from blast.agents.prompts import comment_prompt, director_prompt
     from blast.agents.runner import RunContext
 
     e.declare_task(None, title="Focus ordering", auto=True)

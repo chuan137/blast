@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from blast.agents import EXPLORER, PLANNER, ledger, manifest
-from blast.agents.prompting import director_prompt, item_work, worker_prompt
+from blast.agents.prompts import director_prompt, item_work, worker_prompt
 from blast.agents.runner import RunAssignment, RunContext
 from blast.core import run_context, telemetry
 from blast.core.items import Item, RoleTraits, items_of
@@ -134,7 +134,7 @@ def test_read_statistics_skip_what_was_inlined():
 
 
 def test_handoff_scope_and_direct_evidence_precede_changes_and_history(e, monkeypatch):
-    from blast.agents.prompting import preview_context
+    from blast.agents.prompts import preview_context
 
     refs = e.refs_dir("t1")
     (refs / "decision.txt").write_text("Limit this pass to refresh.")

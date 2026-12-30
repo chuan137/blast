@@ -39,7 +39,7 @@ from .setup.fleet import FleetDef, load_project_fleet
 from .core.forms import core_values
 from .core.transfer import project as project_transfers
 from .setup.projects import PROJECT_ID_RE, TASK_DIR_RE, Project, resolve_task_ref
-from .agents.prompting import task_total
+from .agents.prompts import task_total
 from .agents.runtimes import CodexRuntime, is_codex
 from .agents.runs import run_summary, running_keys, runs_summary
 from .core.items import (

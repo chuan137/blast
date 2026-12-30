@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from blast.agents.prompting import frozen_lines, item_work
+from blast.agents.prompts import frozen_lines, item_work
 from blast.core import gittree
 from blast.core.items import (
     Item, ItemRejected, RoleTraits, fold, idle, item_state, items_of, ready,
@@ -94,7 +94,7 @@ def test_implementer_waits_for_its_tester_and_starts_after_it_passes(engine, rep
 
 def test_the_first_prompt_of_the_implementer_carries_the_testers_report(engine, repo, tmp_path):
     from blast.agents import runner as agent_runner
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.agents.runner import RoleSpec, RunAssignment
     from fakes import TEST_PROJECT
     plan(engine)

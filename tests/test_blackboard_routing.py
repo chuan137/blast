@@ -277,7 +277,7 @@ def test_a_message_to_a_planner_waiting_on_its_card_runs_it_now_and_only_once(en
 
 
 def test_a_person_dropping_a_card_wakes_the_planner_with_the_drop_and_its_reason(engine):
-    from blast.agents.prompting import yield_lines
+    from blast.agents.prompts import yield_lines
     from blast.core.items import yield_return
     tid = _items_task(engine)
     engine.set_task_settings(tid, {"run": "running"})
@@ -306,7 +306,7 @@ def test_a_director_dropping_its_own_stale_card_is_no_decision_of_the_person(eng
 
 
 def test_declining_a_human_question_card_skips_required_fields_resumes_parent_and_does_not_confirm_close(engine):
-    from blast.agents.prompting import yield_lines
+    from blast.agents.prompts import yield_lines
     from blast.core.items import yield_return
 
     tid = _items_task(engine)

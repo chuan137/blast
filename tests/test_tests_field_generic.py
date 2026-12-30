@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from blast.agents import testrun
-from blast.agents.prompting import tests_line as _tests_line
+from blast.agents.prompts import tests_line as _tests_line
 from blast.cli import main
 from blast.setup.fleet import FleetError, clear_cache, load_fleet
 from blast.core.forms import Field, preview_of
@@ -196,7 +196,13 @@ def test_the_preview_keeps_a_cut_citation_from_any_field():
 _LITERAL = re.compile(r"""["'](tests|test_stats)["']""")
 
 
-@pytest.mark.parametrize("module", ["blast/cli/__init__.py", "blast/agents/prompting.py", "blast/core/forms.py"])
+@pytest.mark.parametrize("module", [
+    "blast/cli/__init__.py",
+    "blast/agents/prompts/format.py",
+    "blast/agents/prompts/assemble.py",
+    "blast/agents/prompts/turns.py",
+    "blast/core/forms.py",
+])
 def test_no_field_name_checks_for_tests_outside_legacy(module):
     offenders = []
     for n, line in enumerate((REPO / module).read_text(encoding="utf-8").splitlines(), 1):

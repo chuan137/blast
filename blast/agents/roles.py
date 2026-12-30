@@ -41,7 +41,7 @@ from ..core.items import TURN_ENV
 from ..core.items import DEFAULT_LIMITS as ITEM_LIMITS
 from ..core.runs import RUN_ID_ENV, turn_of
 from ..policy import resolve, role_profile_name
-from .prompting import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
+from .prompts import (comment_prompt, comment_system, director_prompt, is_comment_turn, is_item_run,
                         ltm_index_sections, read_prompt, worker_prompt, worker_system,
                         xml_section)
 from .runner import RoleSpec, RunContext

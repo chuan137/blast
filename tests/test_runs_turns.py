@@ -91,7 +91,7 @@ print(json.dumps({"session_id": sid, "total_cost_usd": 0.01}))
 def turns(tmp_path, engine, project_root):
     """(run, seen): ``run(*steps)`` queues the agent's steps and runs the next ready item once;
     ``seen`` holds (resume, session_id, first prompt) per spawned run."""
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     plan, known = tmp_path / "plan", tmp_path / "sessions"
     plan.write_text("")
     seen = []
@@ -440,7 +440,7 @@ def test_a_resolution_on_an_item_that_is_not_asked_changes_nothing(tmp_path, eng
 
 
 def test_a_parent_that_yielded_resumes_its_session_with_the_children_forms_and_no_attempt(tmp_path, engine, project_root):
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     tid = _item_task(engine)
     seen = []
     spec = _spec("""import json, sys
@@ -479,7 +479,7 @@ def _yield_and_reply(tmp_path, engine, project_root, *, queued, fresh=False):
     """``work`` runs once and yields ``try-a``; a person replies on ``work`` (while its run is open,
     before the YIELD, when ``queued``; else while it waits on the child); the child reports. Returns
     the task, the first run's session and what each spawned run was given."""
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.core.items import folded, yield_return
     tid = _item_task(engine)
     seen = []
@@ -545,7 +545,7 @@ def test_a_fresh_reply_with_a_yield_return_starts_a_new_session_with_both(tmp_pa
 
 
 def test_a_legacy_board_yield_resumes_with_its_return(tmp_path, engine, project_root):
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.core.items import folded, yield_return
     tid = _item_task(engine)
     seen = []
@@ -749,7 +749,7 @@ def test_reconcile_skips_an_owned_run_until_released(engine):
 
 
 def test_runner_records_verbatim_prompt_snapshot(tmp_path, engine, project_root):
-    from blast.agents.prompting import item_work
+    from blast.agents.prompts import item_work
     from blast.core.items import items_of
     tid = _item_task(engine)
     cwd = str(project_root.resolve())
@@ -795,7 +795,7 @@ def _turn(engine, tmp_path, tid, root, item, *files):
 
 def _views(engine, tid, key):
     """What the diff ref, step_gits (prompts and `bb show`) and /api/state (dashboard) say of ``key``."""
-    from blast.agents.prompting import step_gits
+    from blast.agents.prompts import step_gits
     from blast.dashboard import replay_blackboard
     entries = _state(engine, tid)["entries"]
     view = next(t for t in replay_blackboard(engine.project)["tasks"] if t["id"] == tid)
@@ -819,7 +819,7 @@ def test_contiguous_turns_record_the_items_whole_diff(tmp_path, engine, project_
     step, api = _views(engine, tid, "work")
     assert set(step["files"]) == want and step["diff_ref"] == f"refs/{tid}/work.diff"
     assert {f["path"] for f in api["files"]} == want and api["diff_ref"] == step["diff_ref"]
-    from blast.agents.prompting import diff_line
+    from blast.agents.prompts import diff_line
     assert f"({len(want)} files" in diff_line(step)  # the line `bb show` prints
 
 

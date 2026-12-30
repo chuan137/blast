@@ -46,7 +46,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from ..agents import runner as agent_runner
 from ..agents.runner import LiveRuns, RoleSpec, RunAssignment, log_run
 from ..agents.runtimes import CODEX_SRT_MODEL, is_codex_srt
-from ..agents.prompting import item_work
+from ..agents.prompts import item_work
 from ..agents.runs import HOST, Alive, pid_alive, reconcile_runs, run_is_active, running_keys
 from ..agents.traits import default_role_traits
 from ..core import BlastEngine

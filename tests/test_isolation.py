@@ -26,7 +26,7 @@ from blast.agents import EXPLORER, REVIEWER, isolation
 from blast.agents import runner as agent_runner
 from blast.agents.auth_gateway import run_auth_gateway
 from blast.agents.isolation import SYSTEM_READS
-from blast.agents.prompting import ITEM_KIND
+from blast.agents.prompts import ITEM_KIND
 from blast.agents.roles import hook_settings, role_env
 from blast.agents.runner import RoleSpec, RunAssignment
 from blast.agents.runs import last_session
@@ -561,7 +561,7 @@ def test_srt_codex_code_mode_is_confined(tmp_path, monkeypatch, provider):  # no
 @pytest.mark.parametrize("flow", [True, False])
 def test_reviewed_briefs_in_isolated_first_prompt(tmp_path, monkeypatch, provider, flow):
     """The actual isolated reviewer must receive the briefs without reading the board."""
-    from blast.agents.prompting import worker_prompt
+    from blast.agents.prompts import worker_prompt
     from blast.core.items import items_of
     from blast.core.items.view import item_work
     from tests.test_flow_review import _gate, _submit, _work, _ROUTE, step, seq, ROLES, PLANNER

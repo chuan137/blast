@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from blast.agents.prompting import worker_prompt
+from blast.agents.prompts import worker_prompt
 from blast.agents.runner import RunContext
 from blast.core.items import Item, items_of
 from blast.core.items.view import item_work

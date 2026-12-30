@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from blast.agents import runner as agent_runner
-from blast.agents.prompting import item_work
+from blast.agents.prompts import item_work
 from blast.core import gittree
 from blast.core.blackboard import ItemRejected
 from blast.core.items import Item, RoleTraits, fold, item_state, items_of, why_idle

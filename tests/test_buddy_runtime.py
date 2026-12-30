@@ -821,7 +821,7 @@ def test_patrols_at_a_turning_point_are_asked_for_the_next_step(setup):
 
 
 def test_inline_consultation_handoff_and_session_reset(setup):
-    from blast.agents.prompting import director_prompt
+    from blast.agents.prompts import director_prompt
     from blast.agents.runner import RunContext
     from blast.core.items import items_of
     from blast.core.items.view import item_work

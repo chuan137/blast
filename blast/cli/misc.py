@@ -29,7 +29,7 @@ from .views import _ltm_scope
 
 def cmd_guide(args, eng=None) -> None:
     """Print the Blast CLI guide (the single source read by agents and the lead skill)."""
-    from ..agents.prompting import read_prompt
+    from ..agents.prompts import read_prompt
     print(read_prompt("CLI-GUIDE.md"))
 
 

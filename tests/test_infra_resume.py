@@ -10,7 +10,7 @@ import uuid
 
 import pytest
 
-from blast.agents.prompting import item_work
+from blast.agents.prompts import item_work
 from blast.agents.runs import last_session
 from blast.core import gittree
 from blast.core.common import AGENT_STARTED

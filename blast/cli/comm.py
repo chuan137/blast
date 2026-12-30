@@ -13,7 +13,7 @@ from ..core import (
     telemetry,
 )
 from . import style
-from ..agents.prompting import (
+from ..agents.prompts import (
     after_lines, item_line, item_work, ref_lines, ref_text, retry_lines,
     diff_line, step_gits, summary_lines, task_total, total_line, value_text,
 )
@@ -412,7 +412,7 @@ def _recorded_prompt(eng: BlastEngine, entries: List[Dict[str, Any]], key: str) 
 def item_preview(eng: BlastEngine, tid: str, key: str, *, cwd: Optional[str] = None,
                  registered_only: bool = False) -> Dict[str, Any]:
     """CLI and dashboard use the scheduler's task fleet and fresh-session context."""
-    from ..agents.prompting import preview_context
+    from ..agents.prompts import preview_context
     from ..core.gittree import run_directory
 
     task = eng.get_blackboard_state(tid)

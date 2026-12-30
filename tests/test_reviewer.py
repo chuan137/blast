@@ -9,7 +9,7 @@ import pytest
 from blast.agents import manifest
 
 from blast.agents import REVIEWER, REVIEWER_AUTHOR
-from blast.agents.prompting import item_work
+from blast.agents.prompts import item_work
 from blast.agents.runner import RunAssignment, RunContext
 from blast.core.items import Item, ItemRejected, RoleTraits, items_of
 from blast.agents.roles import role_env
@@ -123,7 +123,7 @@ def test_reviewer_verdict_is_a_required_form_field_and_out_of_scope_notes_do_not
 
 
 def test_reviewer_prompts_judge_only_against_the_target():
-    from blast.agents.prompting import read_prompt
+    from blast.agents.prompts import read_prompt
     text = read_prompt("reviewer", "ROLE.md")
     assert "strictly against" in text and "**NEVER** let out-of-scope notes change `verdict`" in text
     assert "verdict=pass" in text and "verdict=fail" in text and ("out-of-scope" in text or "out of scope" in text)

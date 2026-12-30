@@ -22,7 +22,7 @@ def _yielded(t: Dict[str, Any], key: str) -> bool:
 def _report_command(item: Any, templates: Optional[Mapping[str, Any]] = None) -> str:
     """The ``blast bb report --form -`` document the item owes, with its required agent fields (from its
     resolved schema)."""
-    from .prompting import doc_example
+    from .prompts import doc_example
     try:
         fields = report_schema(item, templates) or ()
     except ValueError:

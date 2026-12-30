@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from blast import BlastEngine
-from blast.agents.prompting import item_work
+from blast.agents.prompts import item_work
 from blast.cli import _on_person, build_parser, main
 from blast.core.items import items_of
 from blast.core.run_context import fingerprint

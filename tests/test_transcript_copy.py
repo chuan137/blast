@@ -24,7 +24,7 @@ from test_isolation import (CLAUDE_MODEL, OAUTH, Review, claude_explorer, codex_
 
 from blast.agents import EXPLORER, REVIEWER
 from blast.agents import runner as agent_runner
-from blast.agents.prompting import ITEM_KIND
+from blast.agents.prompts import ITEM_KIND
 from blast.agents.roles import role_env
 from blast.agents.runner import RoleSpec, RunAssignment
 

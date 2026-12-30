@@ -10,7 +10,7 @@ import pytest
 
 from blast.agents import EXPLORER, PLANNER, manifest
 from blast.agents.context import format_context, task_context
-from blast.agents.prompting import director_prompt, item_work, worker_prompt
+from blast.agents.prompts import director_prompt, item_work, worker_prompt
 from blast.agents.runner import RunAssignment, RunContext
 from blast.core.common import summary_of
 from blast.core.items import Item, RoleTraits, items_of
