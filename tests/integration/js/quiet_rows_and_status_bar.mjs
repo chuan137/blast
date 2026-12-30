@@ -3,6 +3,7 @@
 // A: quietRows() logic - must hide director blocks without substance
 // B: renderStickyStatusBar() - must show elapsed time and queue count
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 const S = process.env.STATIC;
 
@@ -122,46 +123,41 @@ try {
   statusBarFailures.push(`- 8. fmtSpan format: ${e.message.split('\n')[0]}`);
 }
 
-// --- Test 9: Status bar must show queue count (MUST BE RED - currently missing)
+// The real renderStickyStatusBar(), cut out of the page's inline script
+const page = readFileSync(S + '/dashboard.html', 'utf8');
+const source = page.slice(page.indexOf('function renderStickyStatusBar'), page.indexOf('function tickElapsed'));
+const bar = document.createElement('div');
+bar.id = 'live-activity-strip';
+document.body.appendChild(bar);
+const render = new Function('task', 'fmtSpan', 'directorOf', 'costFact', 'escapeHtml', 'currentItemKey', 'currentViewMode',
+  source + '\nrenderStickyStatusBar(task);');
+const draw = task => render(task, L.fmtSpan, L.directorOf, () => null, s => String(s), null, 'THREAD');
+
+// --- Test 9: running shows role, elapsed time and the queued planner rounds
 try {
-  // Check that the status bar rendering includes queue count
-  const task = {
-    id: 't1',
+  draw({
     items: [
+      { key: 'p0', role: 'planner', state: 'running', headline: 'Plan it' },
       { key: 'p1', role: 'planner', state: 'planned', queued: true },
-      { key: 'p2', role: 'planner', state: 'planned', queued: true }
+      { key: 'p2', role: 'planner', state: 'planned', queued: true },
+      { key: 'w1', role: 'worker', state: 'planned', queued: true },
     ],
-    active_run: { item: 'p1', role: 'planner', started_at: Math.floor(Date.now() / 1000) - 60 }
-  };
-
-  // The queue count should be computed
-  const queuedCount = task.items.filter(i => i.role === 'planner' && i.queued).length;
-  assert.equal(queuedCount, 2, 'task has 2 queued planner items');
-
-  // Status bar must format this as "· 2 项排队中"
-  // Currently renderStickyStatusBar doesn't include this - MUST FAIL
-  const hasQueueDisplay = false; // Not implemented yet
-  assert.ok(hasQueueDisplay, 'status bar MUST include queue count "· 2 项排队中"');
+    active_run: { item: 'p0', role: 'planner', started_at: Date.now() / 1000 - 121 },
+  });
+  assert.equal(bar.textContent, 'planner 正在执行 Plan it · 2m 1s · 2 项排队中');
+  assert.ok(!bar.classList.contains('hidden'));
 } catch (e) {
-  statusBarFailures.push(`- 9. queue count in bar: ${e.message.split('\n')[0]}`);
+  statusBarFailures.push(`- 9. queue count in bar: ${e.message}`);
 }
 
-// --- Test 10: Empty queue should not show queue text
+// --- Test 10: no queue text when nothing is queued; an idle task hides the bar
 try {
-  const task = {
-    items: [
-      { key: 'p1', role: 'planner', state: 'done', queued: false }
-    ]
-  };
-
-  const queuedCount = task.items.filter(i => i.role === 'planner' && i.queued).length;
-  assert.equal(queuedCount, 0, 'task has 0 queued items');
-
-  // Should not append queue text when count is 0
-  const shouldShowQueue = queuedCount > 0;
-  assert.equal(shouldShowQueue, false, 'should not show queue text when empty');
+  draw({ items: [], active_run: { item: 'p0', role: 'planner', started_at: Date.now() / 1000 - 5 } });
+  assert.doesNotMatch(bar.textContent, /排队/);
+  draw({ items: [], timeline_status: { state: 'done' } });
+  assert.ok(bar.classList.contains('hidden'));
 } catch (e) {
-  statusBarFailures.push(`- 10. empty queue: ${e.message.split('\n')[0]}`);
+  statusBarFailures.push(`- 10. empty queue: ${e.message}`);
 }
 
 // ============ Output results ====================

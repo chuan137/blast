@@ -1,4 +1,4 @@
-"""红灯测试：隐藏瞬态规划轮次 (quietRows) + 底部状态条 (#live-activity-strip)."""
+"""隐藏瞬态规划轮次 (quietRows) + 底部状态条 (#live-activity-strip)."""
 import json
 import os
 import sys
@@ -42,10 +42,5 @@ def test_quiet_rows_and_status_bar(node):
         text=True,
         timeout=120
     )
-    # Collect all check failures but report the full output
-    output = res.stdout + res.stderr
-
-    # At least checks 2 and 9 must fail (they test currently missing behavior)
-    # Check for the red indicators
-    assert "QUIET ROWS RED" in output or "STATUS BAR RED" in output, f"Expected red tests, got:\n{output}"
-    assert res.returncode != 0, f"Test should fail (missing behavior), but succeeded:\n{output}"
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "QUIET ROWS AND STATUS BAR OK" in res.stdout

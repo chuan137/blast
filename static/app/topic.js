@@ -68,18 +68,24 @@ function Activity({ model: m, ctx, tools }) {
   return html`<${Message} model=${record} ctx=${ctx} />`;
 }
 
-// What the main line leaves out: a director planning round without substance (no decisions, question,
-// bodyFields, blocked note, or reply to a user message), regardless of state (planned/running/done).
+// What the main line leaves out: an answered question (its answer row stays), and a director planning round
+// without substance (no decisions, question or bodyFields), planned, running or done. It stays when it is
+// blocked or needs you, carries a message to the Planner, or replies to your own message with some text.
 export function quietRows(blocks, task) {
   const asked = new Set(blocks.filter(({ model }) => {
     const m = model.block.model;
     return m.activity === 'request' && !m.isDecision && m.source?.author === 'You';
   }).map(({ model }) => model.block.model.key));
+  const director = directorOf(task);
   return new Set(blocks.filter(({ model: { block } }) => {
     const m = block.model;
     if (block.kind !== 'story') return false;
-    return m.role === directorOf(task) && !m.question && !m.decisions && !m.bodyFields?.length &&
-      !asked.has(m.key) && !(m.activity === 'note' && m.eventLabel === '受阻');
+    if (m.activity === 'ask') return !m.question;
+    if (m.role !== director || m.question || m.decisions || m.bodyFields?.length) return false;
+    if (m.st === 'blocked' || m.st === 'you' || (m.activity === 'note' && m.eventLabel === '受阻')) return false;
+    if (m.activity === 'request' && m.prompt) return false;
+    // a reply to you that is still queued or running has nothing to read yet: the status bar covers it
+    return !asked.has(m.key) || ((m.st === 'planned' || m.st === 'running') && !m.bodyHtml);
   }));
 }
 
