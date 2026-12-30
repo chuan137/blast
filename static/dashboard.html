@@ -4399,7 +4399,7 @@
     // The URL for a task/item, with the page and right-panel tab that are showing (`?view=audit&tab=files`).
     function routeFor(tid, key) {
       var c = CHANGES[tid];
-      return itemRoute(tid, key) + routeQuery(key ? 'THREAD' : currentViewMode, rightTab, c ? { source: c.source, path: c.focus.path } : null);
+      return itemRoute(tid, key) + routeQuery(key ? 'THREAD' : currentViewMode, routeTab(rightTab), c ? { source: c.source, path: c.focus.path } : null);
     }
     // The right-panel tab the URL names; on Changes also its source and file (applied when the task's panel draws).
     var routeDiff = null;

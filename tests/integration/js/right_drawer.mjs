@@ -84,4 +84,15 @@ assert.ok(hidden('#thread-panel'), '#thread-panel should be hidden after close')
 assert.ok(hidden('#right-drawer'), '#right-drawer should stay hidden after close');
 assert.ok(!hidden('#right-timeline'), '#right-timeline should be visible after close');
 
+// 5. Test: opening the sub-thread from the Conversation tab leaves no ?tab=thread in the URL
+// only a card that needs a person opens its sub-thread on double click
+const card = $('.story .msg.st-you .msg-main');
+assert.ok(card, 'Task thread must render a card that needs a person');
+const key = card.closest('.msg').dataset.eid.replace('item:', '');
+await click(w2, card);
+assert.ok($('#right-tabs [data-tab="conversation"]').classList.contains('is-active'), 'the card opens the Conversation tab again');
+card.dispatchEvent(new w2.MouseEvent('dblclick', { bubbles: true }));
+await wait();
+assert.equal(w2.location.hash, `#${task.id}/${key}`, 'the sub-thread opens with no tab=thread in the URL');
+
 console.log('RIGHT DRAWER OK');
