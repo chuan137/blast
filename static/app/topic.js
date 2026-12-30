@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import { html } from './html.js';
 import { RunProgress, Message, runTools } from './blocks.js';
-import { speakerModel, renderLead, fmtClock, directorOf } from './lib/index.js';
+import { speakerModel, renderLead, fmtClock, itemsOf, isDirector, isDirectorItem } from './lib/index.js';
 import { OutputForm } from './item-io.js';
 import { StoryBlock } from './story.js';
 import { BuddyTurn } from './buddy-workspace.js';
@@ -76,12 +76,15 @@ export function quietRows(blocks, task) {
     const m = model.block.model;
     return m.activity === 'request' && !m.isDecision && m.source?.author === 'You';
   }).map(({ model }) => model.block.model.key));
-  const director = directorOf(task);
+  const items = new Map(itemsOf(task || {}).map(it => [it.key, it]));
   return new Set(blocks.filter(({ model: { block } }) => {
     const m = block.model;
     if (block.kind !== 'story') return false;
     if (m.activity === 'ask') return !m.question;
-    if (m.role !== director || m.question || m.decisions || m.bodyFields?.length) return false;
+    const it = items.get(m.key);
+    // a planning round is what the board model says it is; a row whose item is not on the board goes by its role
+    const planning = it ? isDirectorItem(it, task) : isDirector(m.role, task);
+    if (!planning || m.question || m.decisions || m.bodyFields?.length) return false;
     if (m.st === 'blocked' || m.st === 'you' || (m.activity === 'note' && m.eventLabel === '受阻')) return false;
     if (m.activity === 'request' && m.prompt) return false;
     // a reply to you that is still queued or running has nothing to read yet: the status bar covers it

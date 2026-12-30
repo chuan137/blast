@@ -3307,8 +3307,7 @@
         ? ((active.role || 'Planner') + ' 正在执行 ' + (runningItem ? (runningItem.headline || runningItem.key) : (active.item || '')))
         : (c && c.reason) || (state === 'decision' ? '等待你的确认或决策' : '运行中');
       var elapsed = active && active.started_at ? fmtSpan(Math.max(1, Date.now() / 1000 - active.started_at)) : '';
-      var director = directorOf(task);
-      var queuedCount = (task.items || []).filter(function(i) { return i.queued && i.role === director; }).length;
+      var queuedCount = (task.items || []).filter(function(i) { return i.queued && window.isDirectorItem(i, task); }).length;
       var queueText = queuedCount > 0 ? ' · ' + queuedCount + ' 项排队中' : '';
       var cost = costFact(task);
       bar.setAttribute('data-state', state);
