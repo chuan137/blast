@@ -1,5 +1,5 @@
 // Right panel: Full-height Slack-style thread drawer for a main-thread item.
-// Shows a compact sticky header (← 返回时间线, branch title, status/cost summary,
+// Shows a compact sticky header (× close, branch title, status/cost summary,
 // default-collapsed "输入·输出表单 ▸" toggle), sub-tabs (对话 / 文件 / 改动),
 // flat Slack message rows for agent runs & user replies, inline amber Auditor alerts,
 // and a docked bottom reply composer.

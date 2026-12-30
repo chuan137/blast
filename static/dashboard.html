@@ -3074,10 +3074,20 @@
       });
     }
 
+    // Every change of the viewed task goes through here: a conversation belongs to its task, and another
+    // task may have an item with the same key.
+    function setCurrentTask(tid) {
+      if (tid !== currentTaskId) {
+        activeThreadKey = null;
+        if (rightTab === 'thread') rightTab = 'timeline';
+      }
+      currentTaskId = tid;
+    }
+
     // Select Active Task. keepItem: the route chose the task and the item to open in it.
     function selectTask(tid, keepItem) {
       if (tid !== currentTaskId || !keepItem) setInspectedItem(null);
-      currentTaskId = tid;
+      setCurrentTask(tid);
       if (!keepItem) {
         currentItemKey = null;
         if (['INBOX', 'BOOKMARKS', 'BACKLOG', 'SETTINGS'].includes(currentViewMode)) {
@@ -3684,11 +3694,7 @@
       else if (currentViewMode === 'BACKLOG') renderBacklog();
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       if (inspectedItemKey && (!task || !itemByKey(task, inspectedItemKey))) setInspectedItem(null);
-      if (activeThreadKey && task && itemByKey(task, activeThreadKey)) {
-        openThreadPanel(activeThreadKey);
-      } else if (activeThreadKey) {
-        closeThreadPanel();
-      }
+      if (activeThreadKey && rightTab === 'thread') openThreadPanel(activeThreadKey);
       renderRightPanel(task, inspectedItemKey, null);
       highlightInspectedItem(false);
       syncJumpLatest();
@@ -4297,19 +4303,12 @@
       // Switch to conversation tab (new model: no body.thread-open fullscreen overlay)
       rightTab = 'thread';
       renderRightPanel(task, inspectedItemKey, null);
-      // Highlight active board card if Execution Board is visible
-      Array.prototype.forEach.call(document.querySelectorAll('#view-backlog .board-row[data-item]'), function(el) {
-        el.classList.toggle('is-active-thread', el.getAttribute('data-item') === key);
-      });
     }
 
     function closeThreadPanel() {
       activeThreadKey = null;
       rightDrawerKey = null;
       rightTab = 'timeline';  // return to timeline after closing thread
-      Array.prototype.forEach.call(document.querySelectorAll('#view-backlog .board-row.is-active-thread'), function(el) {
-        el.classList.remove('is-active-thread');
-      });
       var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
       renderRightPanel(task, inspectedItemKey, null);
     }
@@ -4715,7 +4714,12 @@
       if (!task || !isPlanTask(task)) return;
       var ch = hasChanges(task) ? changesOf(task.id) : null;
       if (!ch && rightTab === 'changes') rightTab = 'timeline';
+      if (activeThreadKey && !itemByKey(task, activeThreadKey)) activeThreadKey = null;  // its item is gone
       if (rightTab === 'thread' && !activeThreadKey) rightTab = 'timeline';  // guard: no key → fall back
+      // the board marks the conversation on screen, not one kept behind another tab
+      Array.prototype.forEach.call(document.querySelectorAll('#view-backlog .board-row[data-item]'), function(el) {
+        el.classList.toggle('is-active-thread', isShownThread(el.getAttribute('data-item')));
+      });
       if (ch && routeDiff) {   // a reloaded or pasted URL: its source and file
         ch.source = routeDiff.source || '';
         if (routeDiff.path) ch.focus = { path: routeDiff.path, seq: ch.focus.seq + 1 };
@@ -4731,7 +4735,6 @@
         hasThread: workItemsOf(task).length > 0,
         onPick: function(tab) {
           if (tab === 'conversation') tab = 'thread';  // the tab's key; rightTab calls it 'thread'
-          if (tab !== 'thread') activeThreadKey = null;  // switching away from thread closes it
           closePeek(); rightTab = tab; syncRoute(); renderActiveView();
         } });
       // ---- Drill-down drawer: a clicked work-item card's detail view ----
@@ -5314,7 +5317,8 @@
     // Stability guardrail: cards are sorted on initial render for a task, then patched in-place by
     // data-item on subsequent refreshes so anchor cards never jump or reorder under the user.
     var boardTaskId = null;
-    var activeThreadKey = null;
+    var activeThreadKey = null;   // which conversation; rightTab says whether it is on screen
+    function isShownThread(key) { return rightTab === 'thread' && activeThreadKey === key; }
 
     function buildBoardCardInner(it, count, summary, people, costText, gitText) {
       var STATE_LABELS = { running: '进行中', done: '已完成', blocked: '已阻塞', you: '需决定', planned: '待执行', waiting: '等待中', ready: '就绪' };
@@ -5445,7 +5449,7 @@
           });
           listEl.appendChild(row);
         }
-        row.classList.toggle('is-active-thread', activeThreadKey === it.key);
+        row.classList.toggle('is-active-thread', isShownThread(it.key));
         row.innerHTML = buildBoardCardInner(it, count, summary, people, costText, gitText);
       });
       Object.keys(existing).forEach(function(k) {
@@ -6472,7 +6476,7 @@
       TASKS_DATA = [];
       FILES_DATA = {};
       PROJECT_FILES = {};
-      currentTaskId = null;
+      setCurrentTask(null);
       initialTaskPicked = false;
       currentFileKey = null;
       openTabs = [];
@@ -6503,9 +6507,9 @@
             // first load (page load or refresh): the top task of the list as filtered
             initialTaskPicked = true;
             restoreTaskFilter();
-            currentTaskId = isPhoneNow() ? null : topTaskId() || defaultTaskId();  // a phone starts on the list
+            setCurrentTask(isPhoneNow() ? null : topTaskId() || defaultTaskId());  // a phone starts on the list
             var route = parseItemRoute(window.location.hash); bootViewMode = readRouteView(); var rtask = route && findTaskByRef(route.task);
-            if (rtask) { currentTaskId = rtask.id; currentItemKey = route.item && itemByKey(rtask, route.item) ? toBranchRoot(rtask, route.item) : null; }
+            if (rtask) { setCurrentTask(rtask.id); currentItemKey = route.item && itemByKey(rtask, route.item) ? toBranchRoot(rtask, route.item) : null; }
             if (isPhoneNow() && !onPhoneList()) {
               if (parseItemRoute(window.location.hash) && !rtask) writeRoute('', true);  // an unknown task: the list
               else seedPhoneHistory();
@@ -6513,7 +6517,7 @@
             // a step's URL was already replaced by its root's, query and all
             if (currentTaskId && !['INBOX', 'BOOKMARKS', 'BACKLOG'].includes(bootViewMode) && !(route && currentItemKey && route.item !== currentItemKey)) writeRoute(routeFor(currentTaskId, currentItemKey), true);  // an unknown or missing task: the URL names the one shown
           } else if (!onPhoneList() && !TASKS_DATA.some(function(t) { return t.id === currentTaskId; })) {
-            currentTaskId = topTaskId() || defaultTaskId();
+            setCurrentTask(topTaskId() || defaultTaskId());
           }
           FILES_DATA = data.files || {};
           renderTasksList();
