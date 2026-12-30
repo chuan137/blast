@@ -5,36 +5,53 @@ import { StagingPanel } from './staging-panel.js';
 import { expand } from './store.js';
 
 import { LEGACY_ROLES } from './lib/legacy-fields.js';
-const CODEX_MODELS = ['codex:gpt-6.2-sol', 'codex:gpt-6.2-astra'];
-const COPILOT_MODELS = ['copilot:auto', 'copilot:gpt-6.1-sol', 'copilot:gpt-5.6-sol', 'copilot:claude-opus-5.5', 'copilot:claude-sonnet-5.5'];
-const MODEL_GROUPS = [['Codex', 'codex'], ['Copilot', 'copilot']];
+const CUSTOM_VALUE = '__custom__';
+const CLAUDE_ALIASES = ['haiku', 'sonnet', 'opus'];
+const CLAUDE_FULL_RE = /^claude-[a-z0-9][a-z0-9._-]*(?:\[[a-z0-9]+\])?$/;
+const CUSTOM_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(?:\[[a-z0-9]+\])?$/;
+const BARE_ALIASES = new Set(['haiku', 'sonnet', 'opus', 'codex', 'copilot', 'codex-srt']);
 const modelLabel = (model) => model.replace(/^(codex|copilot):/, '');
-// Bare `codex` / `copilot` stand for their runtime's whole family: the select lists the named models instead.
+const isProxyModel = (model) => !BARE_ALIASES.has(model)
+  && !model.startsWith('codex:') && !model.startsWith('copilot:') && !model.startsWith('codex-srt:')
+  && CUSTOM_MODEL_RE.test(model);
+const resolveAlias = (model, catalog) => catalog?.aliases?.[model] || null;
+const optionLabel = (value, catalog) => {
+  if (value === 'copilot:auto') return 'copilot';
+  if (value === 'codex') {
+    const resolved = resolveAlias('codex', catalog);
+    return resolved ? 'codex (' + modelLabel(resolved) + ')' : 'codex';
+  }
+  if (CLAUDE_ALIASES.includes(value)) {
+    const resolved = resolveAlias(value, catalog);
+    return resolved ? value + ' (' + resolved + ')' : value;
+  }
+  return modelLabel(value);
+};
+// Keep only compact tier/runtime choices; backend picks the best concrete model at launch.
 const expandModels = (choices) => {
-  if (choices.delete('codex')) CODEX_MODELS.forEach(model => choices.add(model));
-  if (choices.delete('copilot')) COPILOT_MODELS.forEach(model => choices.add(model));
+  if (choices.delete('copilot')) choices.add('copilot:auto');
   return choices;
 };
-const modelOptions = (choices, refuse = () => null) => {
-  const option = (value) => html`<option key=${value} value=${value} disabled=${Boolean(refuse(value))}
-      title=${refuse(value) || undefined}>${modelLabel(value)}</option>`;
-  const all = Array.from(choices);
-  const family = (prefix) => all.filter(m => m === prefix || m.startsWith(prefix + ':'));
-  const grouped = new Set(MODEL_GROUPS.flatMap(([, prefix]) => family(prefix)));
-  return [
-    ...all.filter(m => !grouped.has(m)).map(option),
-    ...MODEL_GROUPS.map(([label, prefix]) => family(prefix).length
-      ? html`<optgroup key=${prefix} label=${label}>${family(prefix).map(option)}</optgroup>` : null),
-  ];
-};
+const modelOptions = (choices, refuse = () => null, catalog = null) => [
+  ...Array.from(choices, (value) => html`<option key=${value} value=${value}
+      disabled=${Boolean(refuse(value))} title=${refuse(value) || undefined}>${optionLabel(value, catalog)}</option>`),
+  html`<option key=${CUSTOM_VALUE} value=${CUSTOM_VALUE}>Custom model…</option>`,
+];
 
 const request = (...args) => fetch(...args);
 
-const CLAUDE_FULL = { opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5' };
 const runtimeOf = (model) => ['codex', 'copilot'].includes(model.split(':')[0]) ? model.split(':')[0] : 'claude';
-// Why `model` cannot run this role under SRT (server verdict per runtime, plus: the model must be named outright).
-const srtRefusal = (info, model) => info.runtimes[runtimeOf(model)]
-  || (/^(claude-.+|codex:.+)$/.test(model) ? null : 'SRT needs a full model name, not the alias ' + model);
+// Why `model` cannot run this role under SRT (server verdict per runtime, plus alias/full/proxy check).
+const srtRefusal = (info, model, catalog) => {
+  const effective = resolveAlias(model, catalog) || model;
+  const rtRefusal = info.runtimes[runtimeOf(effective)];
+  if (rtRefusal) return rtRefusal;
+  const named = CLAUDE_ALIASES.includes(effective)
+    || CLAUDE_FULL_RE.test(effective)
+    || (effective.startsWith('codex:') && effective.length > 6 && CUSTOM_MODEL_RE.test(effective.slice(6)))
+    || (Boolean(catalog?.has_claude_proxy) && isProxyModel(effective));
+  return named ? null : 'SRT needs a full model name, not the alias ' + model;
+};
 
 async function readSettings(fetcher, url, payload) {
   const options = payload === undefined ? undefined : {
@@ -74,16 +91,18 @@ function SandboxMatrix({ project, fetcher, version }) {
       ${c.allowed ? null : html`<div>Not allowed for role</div>`}
     </td>`;
   return html`<section class="st-section" aria-labelledby="st-sandbox">
-    <h4 id="st-sandbox" class="st-title">Sandbox</h4>
-    ${error ? html`<p class="ts-err" role="alert">${error}</p>`
-      : !view ? html`<p class="ts-hint">Loading…</p>`
-      : html`<p class="ts-hint">Read-only. Hover an unsupported cell to see why.</p>
-        <div class="st-table-wrap" role="region" aria-labelledby="st-sandbox" tabindex="0">
-          <table class="st-roles st-matrix" aria-labelledby="st-sandbox">
-            <thead><tr><th scope="col">Role</th>${view.models.map(model => html`<th scope="col" key=${model}>${model}</th>`)}</tr></thead>
-            <tbody>${view.roles.map(row => html`<tr key=${row.role}><th scope="row">${row.role}</th>${row.cells.map(cell)}</tr>`)}</tbody>
-          </table>
-        </div>`}
+    <details class="st-details">
+      <summary id="st-sandbox" class="st-title">Sandbox matrix</summary>
+      ${error ? html`<p class="ts-err" role="alert">${error}</p>`
+        : !view ? html`<p class="ts-hint">Loading…</p>`
+        : html`<p class="ts-hint">Read-only. Hover an unsupported cell to see why.</p>
+          <div class="st-table-wrap" role="region" aria-labelledby="st-sandbox" tabindex="0">
+            <table class="st-roles st-matrix" aria-labelledby="st-sandbox">
+              <thead><tr><th scope="col">Role</th>${view.models.map(model => html`<th scope="col" key=${model}>${model}</th>`)}</tr></thead>
+              <tbody>${view.roles.map(row => html`<tr key=${row.role}><th scope="row">${row.role}</th>${row.cells.map(cell)}</tr>`)}</tbody>
+            </table>
+          </div>`}
+    </details>
   </section>`;
 }
 
@@ -111,6 +130,7 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
   const [fleetSaves, setFleetSaves] = useState(0);
   const [srt, setSrt] = useState(null);
   const [patch, setPatch] = useState({});
+  const [customDrafts, setCustomDrafts] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const pending = useRef(null);
@@ -143,6 +163,7 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
     pending.current = readSettings(fetcher, url, patch).then(async current => {
       setSaved(current);
       setPatch({});
+      setCustomDrafts({});
       if (Object.hasOwn(patch, 'fleet')) {
         setFleetSaves(count => count + 1);
         const fl = await readSettings(fetcher, fleetUrl).catch(() => null);
@@ -173,27 +194,57 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
     if (!Object.keys(updates).length) delete next[field];
     return next;
   });
+  const catalog = srt?.catalog || null;
   const srtInfo = role => srt?.roles?.[role];
   const srtChecked = role => patch.srt?.[role] ?? Boolean(srtInfo(role)?.enabled);
   const picked = (role) => (patch.models && Object.hasOwn(patch.models, role)
     ? patch.models[role] : saved.models?.[role]) || srtInfo(role)?.default_model || 'sonnet';
-  const stageSrt = (role, value) => setPatch(previous => {
-    const updates = { ...previous.srt, [role]: value };
-    if (value === Boolean(srtInfo(role)?.enabled)) delete updates[role];
-    const next = { ...previous, srt: updates };
-    if (!Object.keys(updates).length) delete next.srt;
+  const closeCustom = role => setCustomDrafts(previous => {
+    if (!Object.hasOwn(previous, role)) return previous;
+    const next = { ...previous };
+    delete next[role];
     return next;
   });
+  const roleModelList = (role) => fleetInfo?.fleet?.roles?.[role]?.models ?? rows['roles.' + role + '.model']?.choices ?? [];
+  const stageSrt = (role, value) => {
+    const info = srtInfo(role);
+    setPatch(previous => {
+      const updates = { ...previous.srt, [role]: value };
+      if (value === Boolean(info?.enabled)) delete updates[role];
+      const next = { ...previous, srt: updates };
+      if (!Object.keys(updates).length) delete next.srt;
+      return next;
+    });
+    if (value && info && !info.reason) {
+      const current = picked(role);
+      if (srtRefusal(info, current, catalog)) {
+        const canCodex = Array.isArray(info.srt_runtimes) && info.srt_runtimes.includes('codex');
+        if (canCodex && roleModelList(role).includes('codex') && !srtRefusal(info, 'codex', catalog)) {
+          stageRole('models', role, 'codex');
+        }
+      }
+    }
+  };
   const srtBox = role => {
     const info = srtInfo(role);
     if (!info) return null;
     const checked = srtChecked(role);
-    const refusal = info.reason || srtRefusal(info, picked(role));
-    // A checked box stays clickable, so a model that stopped qualifying can always be undone.
+    if (info.reason && !checked) {
+      return html`<span class="st-srt-na" title=${info.reason}>—</span>`;
+    }
+    const explicit = patch.models && Object.hasOwn(patch.models, role)
+      ? patch.models[role] || '' : saved.models?.[role] || '';
+    const current = explicit || info.default_model || 'sonnet';
+    const resolved = resolveAlias(current, catalog);
+    const refusal = info.reason || srtRefusal(info, current, catalog);
+    const codexOnly = !checked && Boolean(refusal)
+      && Array.isArray(info.srt_runtimes) && info.srt_runtimes.length === 1 && info.srt_runtimes[0] === 'codex';
     return html`<input type="checkbox" aria-label=${'Project ' + role + ' SRT'} checked=${checked}
-        disabled=${busy || (!checked && Boolean(refusal))} title=${refusal || undefined}
+        disabled=${busy} title=${refusal || undefined}
         onChange=${e => stageSrt(role, e.currentTarget.checked)} />
-      ${refusal ? html`<div class=${checked ? 'ts-err' : 'ts-hint'}>${refusal}</div>` : null}`;
+      ${codexOnly ? html`<span class="ts-hint st-srt-tag" title=${refusal}>Codex only</span>` : null}
+      ${checked && refusal ? html`<div class="ts-err">${refusal}</div>`
+        : checked && !explicit && resolved ? html`<div class="ts-hint">→ ${modelLabel(resolved)}</div>` : null}`;
   };
   const roleSelect = (role, field, row) => {
     if (!row) return null;
@@ -205,16 +256,37 @@ function ProjectSettings({ project, registerSettingsSave, fetcher = request }) {
       : new Set(row.choices);
     const info = models && srtInfo(role);
     const isolated = Boolean(info) && srtChecked(role);
-    if (isolated) Object.entries(CLAUDE_FULL).forEach(([alias, full]) => { if (choices.has(alias)) choices.add(full); });
     if (value) choices.add(value);
-    const refuse = isolated ? option => srtRefusal(info, option) : () => null;
+    const refuse = isolated ? option => srtRefusal(info, option, catalog) : () => null;
     const label = field === 'models' ? 'model' : 'effort';
     const inherited = row.value ? 'Global default (' + modelLabel(row.value) + ')' : 'Runtime default';
-    return html`<select class="ts-input" aria-label=${'Project ' + role + ' ' + label}
-      disabled=${busy} value=${value} onChange=${e => stageRole(field, role, e.currentTarget.value)}>
-      <option value="" disabled=${Boolean(isolated && srtRefusal(info, info.default_model || 'sonnet'))}>${inherited}</option>
-      ${models ? modelOptions(choices, refuse) : Array.from(choices, option => html`<option key=${option} value=${option}>${option}</option>`)}
+    const customOpen = models && Object.hasOwn(customDrafts, role);
+    const onSelect = e => {
+      const next = e.currentTarget.value;
+      if (models && next === CUSTOM_VALUE) {
+        setCustomDrafts(previous => ({ ...previous, [role]: value || '' }));
+        return;
+      }
+      if (models) closeCustom(role);
+      stageRole(field, role, next);
+    };
+    const selectEl = html`<select class="ts-input" aria-label=${'Project ' + role + ' ' + label}
+      disabled=${busy} value=${customOpen && !value ? CUSTOM_VALUE : value} onChange=${onSelect}>
+      <option value="" disabled=${Boolean(isolated && srtRefusal(info, info.default_model || 'sonnet', catalog))}>${inherited}</option>
+      ${models ? modelOptions(choices, refuse, catalog) : Array.from(choices, option => html`<option key=${option} value=${option}>${option}</option>`)}
     </select>`;
+    if (!customOpen) return selectEl;
+    return html`${selectEl}<div class="st-custom-wrap">
+      <input type="text" class="ts-input st-custom-model" aria-label=${'Project ' + role + ' custom model'}
+        placeholder="claude-sonnet-latest[1m] / codex:gpt-6.3-astra" value=${customDrafts[role]} disabled=${busy}
+        onInput=${e => {
+          const text = e.currentTarget.value;
+          setCustomDrafts(previous => ({ ...previous, [role]: text }));
+          stageRole('models', role, text.trim());
+        }} />
+      <button type="button" class="ts-input st-custom-close" aria-label=${'Close custom ' + role + ' model'}
+        disabled=${busy} onClick=${() => closeCustom(role)}>×</button>
+    </div>`;
   };
   const languageNames = new Map([['zh', '中文'], ['en', 'English']]);
   const globalLanguage = rows.lang.value;

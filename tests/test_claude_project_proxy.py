@@ -150,3 +150,143 @@ def test_the_gateway_guard_still_refuses_a_non_loopback_upstream():
     with pytest.raises(ValueError, match="upstream is fixed"):
         AuthGateway("run-1", lambda: Credential(PROXY_TOKEN), ["claude-opus-5-5"],
                     wire=ANTHROPIC_WIRE, upstream="https://evil.example.com/v1/messages")
+
+
+def _fake_srt(tmp_path, monkeypatch):
+    import shutil
+    from blast.agents import isolation
+    srt = tmp_path / "srt"
+    srt.write_text("#!/bin/sh\n")
+    srt.chmod(0o755)
+    (tmp_path / "index.js").write_text("")
+    claude_bin = tmp_path / "claude"
+    claude_bin.write_text("#!/bin/sh\n")
+    claude_bin.chmod(0o755)
+    monkeypatch.setenv("BLAST_SRT", str(srt))
+    real_which = shutil.which
+    monkeypatch.setattr(isolation.shutil, "which",
+                        lambda name: str(srt) if name == str(srt) else (str(claude_bin) if name == "claude" else real_which(name)))
+
+
+def _post_gateway(url, token, model):
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(
+        url + "/v1/messages",
+        data=__import__("json").dumps({"model": model, "stream": True, "messages": []}).encode(),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+
+
+def _non_overlapping_project(tmp_path, env=None):
+    home = tmp_path / "home"
+    home.mkdir()
+    bound_engine(str(home), embedder=FakeEmbedder())
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    add_root(home, TEST_PROJECT, str(repo))
+    if env:
+        update_project_settings(home, TEST_PROJECT, env=env)
+    return home, repo
+
+
+def test_isolation_prepare_strips_1m_for_gateway_allowlist(tmp_path, monkeypatch):
+    """When launched with claude-sonnet-latest[1m], the gateway allows claude-sonnet-latest (not 403)."""
+    import sys
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+    from blast.agents import isolation
+    from blast.policy import resolve
+    if sys.platform != "darwin":
+        pytest.skip("macOS SRT prepare")
+    _fake_srt(tmp_path, monkeypatch)
+    home, repo = _non_overlapping_project(tmp_path, {"ANTHROPIC_BASE_URL": PROXY_BASE, "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN})
+    ctx = _ctx(home, repo)
+    ctx.model = "claude-sonnet-latest[1m]"
+    role = builtin_coding_fleet().roles["explorer"]
+    ctx.policy = resolve(role, "explorer", "normal", "srt")
+    ctx.run_id = "t1#1"
+    monkeypatch.setattr(isolation, "run_gateway",
+                        lambda *a, **k: __import__("contextlib").nullcontext(
+                            {"BLAST_GATEWAY_SOCKET": str(tmp_path / "gw.sock"), "BLAST_GATEWAY_TOKEN": "gw"}))
+    engine = SimpleNamespace(project_id=TEST_PROJECT)
+    with ExitStack() as stack:
+        launch = isolation.prepare(stack, engine, ctx, model="claude-sonnet-latest[1m]",
+                                   timeout=60, runtime=ClaudeRuntime)
+        port = launch.probe["port"]
+        token = launch.env["BLAST_MODEL_TOKEN"]
+        url = f"http://127.0.0.1:{port}"
+        assert _post_gateway(url, token, "claude-opus-latest") == 403
+        # Upstream localhost:6655 isn't running here, so an allowed model fails with 502 (not 403).
+        assert _post_gateway(url, token, "claude-sonnet-latest") != 403
+        assert ctx.model == "claude-sonnet-latest[1m]"
+
+
+def test_isolation_prepare_resolves_claude_alias_from_project_env(tmp_path, monkeypatch):
+    """Bare 'sonnet' resolves via ANTHROPIC_DEFAULT_SONNET_MODEL for both ctx.model and gateway."""
+    import sys
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+    from blast.agents import isolation
+    from blast.policy import resolve
+    if sys.platform != "darwin":
+        pytest.skip("macOS SRT prepare")
+    _fake_srt(tmp_path, monkeypatch)
+    home, repo = _non_overlapping_project(tmp_path, {
+        "ANTHROPIC_BASE_URL": PROXY_BASE,
+        "ANTHROPIC_AUTH_TOKEN": PROXY_TOKEN,
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-latest[1m]",
+    })
+    ctx = _ctx(home, repo)
+    ctx.model = "sonnet"
+    role = builtin_coding_fleet().roles["explorer"]
+    ctx.policy = resolve(role, "explorer", "normal", "srt")
+    ctx.run_id = "t1#2"
+    monkeypatch.setattr(isolation, "run_gateway",
+                        lambda *a, **k: __import__("contextlib").nullcontext(
+                            {"BLAST_GATEWAY_SOCKET": str(tmp_path / "gw.sock"), "BLAST_GATEWAY_TOKEN": "gw"}))
+    engine = SimpleNamespace(project_id=TEST_PROJECT)
+    with ExitStack() as stack:
+        launch = isolation.prepare(stack, engine, ctx, model="sonnet",
+                                   timeout=60, runtime=ClaudeRuntime)
+        assert ctx.model == "claude-sonnet-latest[1m]"
+        assert launch.probe["port"] > 0
+        url = f"http://127.0.0.1:{launch.probe['port']}"
+        token = launch.env["BLAST_MODEL_TOKEN"]
+        assert _post_gateway(url, token, "claude-sonnet-latest") != 403
+        assert _post_gateway(url, token, "claude-haiku-latest") == 403
+
+
+def test_codex_resolve_isolated_model_uses_config_toml_only_for_bare_codex(tmp_path, monkeypatch):
+    from blast.agents.runtimes import CodexRuntime
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text('model = "gpt-6.3-astra"\n', encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    repo = _project(tmp_path)
+    ctx = _ctx(tmp_path, repo)
+    assert CodexRuntime.resolve_isolated_model(ctx, "codex") == ("codex:gpt-6.3-astra", ("gpt-6.3-astra",))
+    assert CodexRuntime.resolve_isolated_model(ctx, "codex-srt") is None
+    assert CodexRuntime.resolve_isolated_model(ctx, "codex:gpt-6.2-sol") == ("codex:gpt-6.2-sol", ("gpt-6.2-sol",))
+
+
+def test_auth_gateway_claude_family_allowlist_and_unsafe_wildcards():
+    gw = AuthGateway("run-fam", lambda: Credential(PROXY_TOKEN), ["claude-sonnet-*"],
+                     wire=ANTHROPIC_WIRE)
+    try:
+        assert gw.allows_model("claude-sonnet-5-5") is True
+        assert gw.allows_model("claude-sonnet-6-0") is True
+        assert gw.allows_model("claude-opus-5-5") is False
+        assert gw.allows_model("claude-haiku-5-5") is False
+        assert gw.allows_model("claude-sonnet-5-5;bad") is False
+    finally:
+        gw.server_close()
+    for bad in ("*", "claude-*", "claude-fable-*", "claude-sonnet-*extra"):
+        with pytest.raises(ValueError, match="invalid model pattern"):
+            AuthGateway("run-bad", lambda: Credential(PROXY_TOKEN), [bad], wire=ANTHROPIC_WIRE)

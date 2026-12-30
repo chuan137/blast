@@ -11,6 +11,7 @@ from ..setup.fleet import (LOCAL_OVERLAY_DIR, ROLES_DIR_NAME, ROLE_FILE_NAME, Fl
                           load_project_fleet, project_overlay_dirs)
 from ..setup.projects import Project
 from ..policy.runtime_sandbox import load_runtime_sandbox, model_refusal, runtime_name_for, srt_refusal
+from .model_catalog import project_claude_proxy, project_model_catalog, resolve_srt_model
 
 _LINE = re.compile(r"^isolation[ \t]*:.*(?:\n|\Z)", re.M)
 
@@ -39,16 +40,20 @@ def srt_view(home: Path, project: Project) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for name, role in fleet.roles.items():
         runtimes = {rt: srt_refusal(role, rt) for rt in load_runtime_sandbox() if rt != "external"}
+        allowed_rts = {runtime_name_for(m) for m in role.models}
+        usable_rts = {rt: runtimes[rt] for rt in allowed_rts if rt in runtimes}
         reason = None
         if not project.roots:
             reason = "the project has no repository root"
         elif name not in declarable:
             reason = "only the reviewer or an override of a fleet role may declare SRT"
-        elif all(runtimes.values()):
-            reason = runtimes.get("codex") or runtimes["claude"]
+        elif not usable_rts or all(usable_rts.values()):
+            reason = next(iter(usable_rts.values()), None) or runtimes.get("codex") or runtimes["claude"]
+        srt_runtimes = [] if reason else sorted(rt for rt, err in usable_rts.items() if err is None)
         out[name] = {"enabled": role.isolation == "srt", "reason": reason,
-                     "default_model": defaults[name], "runtimes": runtimes}
-    return {"roles": out}
+                     "default_model": defaults[name], "runtimes": runtimes,
+                     "srt_runtimes": srt_runtimes}
+    return {"roles": out, "catalog": project_model_catalog(home, project)}
 
 
 def _role_file(project: Project, role: str) -> Path:
@@ -92,6 +97,7 @@ def apply_srt(home: Path, project: Project, changes: Mapping[str, Any],
         raise ValueError("srt must map roles to true or false")
     view = srt_view(home, project)["roles"]
     overrides = {**project.models, **models}
+    has_proxy = project_claude_proxy(project.env) is not None
     for role, enable in changes.items():
         if role not in view:
             raise ValueError(f"unknown role {role!r}")
@@ -99,8 +105,10 @@ def apply_srt(home: Path, project: Project, changes: Mapping[str, Any],
             raise ValueError("the project has no repository root to hold .blast")
         if enable:
             model = overrides.get(role) or view[role]["default_model"]
-            refusal = (view[role]["reason"] or view[role]["runtimes"].get(runtime_name_for(model))
-                       or model_refusal(model))
+            resolved = resolve_srt_model(model, project.env)
+            refusal = (view[role]["reason"]
+                       or view[role]["runtimes"].get(runtime_name_for(resolved or model))
+                       or model_refusal(model, resolved=resolved, has_proxy=has_proxy))
             if refusal:
                 raise ValueError(f"role {role!r} cannot use SRT with model {model!r}: {refusal}")
     undo: List[Tuple[Path, Optional[str]]] = []

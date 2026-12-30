@@ -43,7 +43,9 @@ from ..policy.engine import _narrowed, _role_profile
 from ..policy import (GIT_BOARD_OPS, MEMORY_READ, PermissionSnapshot, load_profile, profile_capabilities, role_profile_name, SCOPED_READS, claude_command_lists, claude_mcp_rules, scoped_grant, scoped_tools,
                       split_claude_rules)
 from ..policy.lists import _ANY_SKILL
-from ..policy.runtime_sandbox import load_runtime_sandbox, runtime_name_for
+from ..policy.runtime_sandbox import (is_claude_full_model, is_proxy_model, load_runtime_sandbox,
+                                       runtime_name_for)
+from .model_catalog import discover_claude_aliases, discover_codex_best, wire_models_for
 from .skills import role_plugin, skill_settings
 from .wire import ANTHROPIC_WIRE, CODEX_WIRE, claude_credentials, codex_credentials
 
@@ -320,9 +322,27 @@ class ClaudeRuntime:
 
     @staticmethod
     def model_arg(model: Optional[str]) -> Optional[str]:
-        """The explicit full model id (``claude-opus-5-5``), or None for an alias such as ``opus``: the
-        gateway allows the id the client sends, and an alias is resolved by the client."""
-        return model if model and re.fullmatch(r"claude-[a-z0-9][a-z0-9._-]*", model) else None
+        """The explicit full model id (``claude-opus-5-5`` or ``claude-sonnet-latest[1m]``), or None for
+        an alias such as ``opus``: the gateway allows the id the client sends, and an alias is resolved
+        by the client."""
+        return model if is_claude_full_model(model) else None
+
+    @classmethod
+    def resolve_isolated_model(cls, ctx: "RunContext",
+                               model: Optional[str]) -> Optional[Tuple[str, Tuple[str, ...]]]:
+        """Resolve ``model`` (including Claude family aliases, project-env/proxy best matches, and
+        loopback proxy custom ids) for SRT. Returns ``(cli_model, wire_models)`` or None."""
+        from ..setup.projects import project_env
+        env = project_env(Path(ctx.home).resolve(), ctx.project)
+        has_proxy = cls._project_proxy(ctx) is not None
+        if model in ("haiku", "sonnet", "opus"):
+            resolved = discover_claude_aliases(env, query_proxy=True).get(model)
+            if resolved:
+                return resolved, wire_models_for("claude", resolved)
+            return model, (f"claude-{model}-*",)
+        if not (is_claude_full_model(model) or (has_proxy and is_proxy_model(model))):
+            return None
+        return model, wire_models_for("claude", model)
 
     @classmethod
     def locate(cls) -> Optional[Path]:
@@ -678,6 +698,20 @@ class CodexRuntime:
         """The ``-m`` of ``model``: none for the bare ``codex`` alias, ``M`` for ``codex:M``."""
         _, _, m = (model or "").partition(":")
         return m or None
+
+    @classmethod
+    def resolve_isolated_model(cls, ctx: "RunContext",
+                               model: Optional[str]) -> Optional[Tuple[str, Tuple[str, ...]]]:
+        """Resolve ``model`` for SRT; bare ``codex`` (not ``codex-srt``) reads ``config.toml`` or cache."""
+        m = cls.model_arg(model)
+        if not m and model == CODEX_MODEL:
+            from ..setup.projects import project_env
+            env = project_env(Path(ctx.home).resolve(), ctx.project)
+            resolved = discover_codex_best(env)
+            m = cls.model_arg(resolved) if resolved else None
+        if not m:
+            return None
+        return f"codex:{m}", (m,)
 
     # -- what an isolated run (agents/isolation.py) needs of a runtime ---------------------------
     label = "Codex"

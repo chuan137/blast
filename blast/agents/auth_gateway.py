@@ -48,6 +48,8 @@ _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _HEADER_VALUE = re.compile(r"[\x21-\x7e]+")
 MAX_EVENT = 16 * 2 ** 20
 _EVENT_NAME = re.compile(r"[A-Za-z0-9_.]{1,100}")
+_FAMILY_PATTERN = re.compile(r"claude-(?:haiku|sonnet|opus)-\*")
+_CLAUDE_WIRE_MODEL = re.compile(r"claude-[a-z0-9][a-z0-9._-]*")
 
 
 def __getattr__(name: str):
@@ -192,7 +194,19 @@ class AuthGateway(ThreadingHTTPServer):
         self.wire = wire
         self.run_id = run_id
         self.credentials = credentials
-        self.models = frozenset(models)
+        exact = []
+        prefixes = []
+        for entry in models:
+            if not isinstance(entry, str) or not entry:
+                raise ValueError("invalid model pattern in auth gateway allowlist")
+            if "*" in entry:
+                if not _FAMILY_PATTERN.fullmatch(entry):
+                    raise ValueError("invalid model pattern in auth gateway allowlist")
+                prefixes.append(entry[:-1])
+            else:
+                exact.append(entry)
+        self.models = frozenset(exact)
+        self._model_prefixes = tuple(prefixes)
         self.upstream = target
         self.idle_timeout = idle_timeout
         self.max_body = max_body
@@ -204,6 +218,13 @@ class AuthGateway(ThreadingHTTPServer):
         self._clients: set = set()
         self._tls = ssl.create_default_context() if target.scheme == "https" else None
         super().__init__(("127.0.0.1", 0), _Handler)
+
+    def allows_model(self, model: str) -> bool:
+        """Whether ``model`` is permitted by exact match or an approved Claude family prefix."""
+        return model in self.models or (
+            bool(_CLAUDE_WIRE_MODEL.fullmatch(model))
+            and any(model.startswith(prefix) for prefix in self._model_prefixes)
+        )
 
     @property
     def url(self) -> str:
@@ -323,7 +344,7 @@ class _Handler(BaseHTTPRequestHandler):
             stream = data["stream"]
         except (ValueError, KeyError, TypeError, RecursionError):
             raise _Refused(400, "expected a JSON object with model and stream") from None
-        if not isinstance(model, str) or model not in self.server.models:
+        if not isinstance(model, str) or not self.server.allows_model(model):
             raise _Refused(403, "model not allowed for this run")
         if stream is not True:
             raise _Refused(400, "only streaming requests are accepted")

@@ -61,10 +61,47 @@ def runtime_name_for(model: Optional[str]) -> str:
     return "copilot" if head == "copilot" else "claude"
 
 
-def model_refusal(model: Optional[str]) -> Optional[str]:
-    """Why ``model`` cannot be launched under SRT, or None: the gateway needs the model named outright."""
-    named = isinstance(model, str) and (re.fullmatch(r"claude-[a-z0-9][a-z0-9._-]*", model)
-                                        or (model.startswith("codex:") and len(model) > len("codex:")))
+CLAUDE_FAMILY_ALIASES = frozenset(("haiku", "sonnet", "opus"))
+CLAUDE_FULL_RE = re.compile(r"claude-[a-z0-9][a-z0-9._-]*(?:\[[a-z0-9]+\])?")
+CUSTOM_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(?:\[[a-z0-9]+\])?")
+_CONTEXT_SUFFIX_RE = re.compile(r"\[[a-z0-9]+\]$")
+_BARE_ALIASES = frozenset(("haiku", "sonnet", "opus", "codex", "copilot", "codex-srt"))
+
+
+def strip_context_suffix(model: str) -> str:
+    """Strip a client-side context modifier such as ``[1m]`` to obtain the wire model id."""
+    return _CONTEXT_SUFFIX_RE.sub("", model)
+
+
+def is_claude_full_model(model: Optional[str]) -> bool:
+    """Whether ``model`` is an explicit Claude model id (optionally with a ``[1m]`` suffix)."""
+    return isinstance(model, str) and bool(CLAUDE_FULL_RE.fullmatch(model))
+
+
+def is_proxy_model(model: Optional[str]) -> bool:
+    """Whether ``model`` is a non-alias custom model id suitable for a loopback Claude proxy."""
+    return (isinstance(model, str) and model not in _BARE_ALIASES
+            and not model.startswith(("codex:", "copilot:", "codex-srt:"))
+            and bool(CUSTOM_MODEL_RE.fullmatch(model)))
+
+
+def model_refusal(model: Optional[str], *, resolved: Optional[str] = None,
+                  has_proxy: bool = False) -> Optional[str]:
+    """Why ``model`` cannot be launched under SRT, or None: the gateway needs the model named outright
+    or scoped to a Claude family alias (``haiku``/``sonnet``/``opus``).
+
+    When ``resolved`` is supplied (for an alias resolved from project env or local Codex config),
+    it is checked instead of the bare alias. When ``has_proxy`` is True, custom non-alias proxy model
+    ids (e.g. ``Fable``) are also accepted."""
+    target = resolved if resolved is not None else model
+    named = (
+        target in CLAUDE_FAMILY_ALIASES
+        or is_claude_full_model(target)
+        or (isinstance(target, str) and target.startswith("codex:")
+            and len(target) > len("codex:")
+            and bool(CUSTOM_MODEL_RE.fullmatch(target[len("codex:"):])))
+        or (has_proxy and is_proxy_model(target))
+    )
     return None if named else "SRT needs a full model name (claude-<...> or codex:<model>), not an alias"
 
 

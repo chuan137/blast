@@ -102,7 +102,8 @@ def model_roles(fleet: Any = None) -> Dict[str, tuple]:
     return builtin_coding_fleet().model_roles()
 
 
-def check_role_models(models: Mapping[str, Any], fleet: Any = None) -> Dict[str, str]:
+def check_role_models(models: Mapping[str, Any], fleet: Any = None,
+                      *, project_env: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     if not isinstance(models, dict):
         raise ValueError("models must be an object of role -> model")
     from ..core.items import model_allowed  # late, as model_roles: this module stands alone otherwise
@@ -111,6 +112,12 @@ def check_role_models(models: Mapping[str, Any], fleet: Any = None) -> Dict[str,
     if fleet is None:
         from .fleet import builtin_coding_fleet
         fleet = builtin_coding_fleet()
+    has_proxy = False
+    resolve_alias = None
+    if project_env is not None:
+        from ..agents.model_catalog import project_claude_proxy, resolve_srt_model
+        has_proxy = project_claude_proxy(project_env) is not None
+        resolve_alias = resolve_srt_model
     roles, clean = {**model_roles(fleet), "buddy": ("haiku", "sonnet", "opus")}, {}  # buddy: no board role, claude only
     for role, model in models.items():
         if role not in roles:
@@ -120,11 +127,13 @@ def check_role_models(models: Mapping[str, Any], fleet: Any = None) -> Dict[str,
         refusal = codex_srt_refusal(model)
         if refusal:
             raise ValueError(f"role {role!r}: {refusal}")
-        if not model_allowed(model, roles[role]):
+        if not model_allowed(model, roles[role], allow_claude_proxy=has_proxy):
             raise ValueError(f"role {role!r} runs on {', '.join(roles[role])}, not {model!r}")
         declared = fleet.roles.get(role)  # buddy has no role definition
         if declared is not None and declared.isolation == "srt":
-            refusal = srt_refusal(declared, runtime_name_for(model)) or model_refusal(model)
+            resolved = resolve_alias(model, project_env) if resolve_alias is not None and project_env is not None else None
+            refusal = (srt_refusal(declared, runtime_name_for(resolved or model))
+                       or model_refusal(model, resolved=resolved, has_proxy=has_proxy))
             if refusal:
                 raise ValueError(f"role {role!r}: model {model!r} cannot run under isolation: srt: {refusal}")
         clean[role] = model

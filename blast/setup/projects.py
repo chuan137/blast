@@ -450,12 +450,13 @@ def update_project_settings(
             del p.env[name]
         if max_running is not None or unset_max_running:
             p.max_running = check_max_running(max_running)
+        effective_env = {**p.env, **env_updates}
         if models is not None:
             from .settings import check_role_models
             if not isinstance(models, dict):
                 raise ProjectError("models must map roles to model names")
             combined = {**p.models, **models}
-            p.models = check_role_models(combined, fleet=active_fleet)
+            p.models = check_role_models(combined, fleet=active_fleet, project_env=effective_env)
         if efforts is not None:
             from .config import EFFORTS
             if not isinstance(efforts, dict):

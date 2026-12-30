@@ -1062,7 +1062,7 @@ def test_claude_srt_refuses_to_launch_with_less(tmp_path, monkeypatch, case, mes
     unsandboxed_srt(tmp_path, monkeypatch)
     model = CLAUDE_MODEL
     if case == "alias":
-        model = "opus"
+        model = "not-a-model"
     elif case == "not macos":
         monkeypatch.setattr(isolation, "sys", SimpleNamespace(platform="linux"))
     elif case == "no srt":

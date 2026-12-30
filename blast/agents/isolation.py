@@ -551,10 +551,14 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     executable = shutil.which(os.environ.get("BLAST_SRT") or "srt")
     if sys.platform != "darwin" or not executable:
         raise ValueError(f"isolated {label} run requires macOS and SRT (set BLAST_SRT)")
-    name = runtime.model_arg(model)
-    if not name:
+    resolved_pair = (runtime.resolve_isolated_model(ctx, model)
+                     if hasattr(runtime, "resolve_isolated_model")
+                     else ((model, (n,)) if (n := runtime.model_arg(model)) else None))
+    if not resolved_pair:
         raise ValueError(f"isolated {label} run requires an explicit model "
                          f"({getattr(runtime, 'model_hint', None) or runtime.name + ':<model> with isolation: srt'})")
+    cli_model, wire_models = resolved_pair
+    name = wire_models[0]
     library = Path(executable).resolve().with_name("index.js")  # beside the CLI in SRT's package
     node = shutil.which("node")
     if not node or not library.is_file():
@@ -640,7 +644,7 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
     # A runtime may route this run through a project's own loopback proxy; None keeps the first-party
     # upstream. The gateway's fixed-upstream guard still refuses anything but a loopback http replacement.
     upstream = getattr(runtime, "upstream", lambda ctx: None)(ctx)
-    auth = stack.enter_context(run_auth_gateway(ctx.run_id, credentials, models=[name], wire=wire,
+    auth = stack.enter_context(run_auth_gateway(ctx.run_id, credentials, models=list(wire_models), wire=wire,
                                                 upstream=upstream, ttl=timeout + 60,
                                                 kube_hosts=access.hosts if access else ()))
     canary = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
@@ -696,6 +700,8 @@ def prepare(stack, engine, ctx, *, model, timeout: float, runtime) -> Launch:
              "read_only": _unique([home, *([cwd / ".git"] if policy.workspace_write else [cwd]), *repo[1:],
                                    *ctx.extra_reads]), "canary": canary.getsockname()[1], "port": port,
              "host": VIRTUAL_HOST, "kube": access.hosts[0] if access else None}
+    if cli_model and cli_model != model:
+        ctx.model = cli_model
     return Launch(node, library, config, env, str(binary), probe, scratch,
                   tuple(settings["blastExecutables"]), res.record(), runtime,
                   kube_hosts=access.hosts if access else ())

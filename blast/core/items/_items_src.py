@@ -6,6 +6,7 @@ Design: docs/design/work-items.md and docs/design/item-state.md. Pure functions 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
@@ -188,17 +189,34 @@ class Why:
     basis_id: Optional[str] = None
 
 
-def model_allowed(model: str, allowed: Iterable[str]) -> bool:
+_CLAUDE_ALIASES = ("haiku", "sonnet", "opus")
+_CLAUDE_FULL_RE = re.compile(r"claude-[a-z0-9][a-z0-9._-]*(?:\[[a-z0-9]+\])?")
+_CUSTOM_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}(?:\[[a-z0-9]+\])?")
+
+
+def model_allowed(model: str, allowed: Iterable[str], *, allow_claude_proxy: bool = False) -> bool:
     """Whether ``model`` is allowed, admitting ``codex:<m>`` / ``copilot:<m>`` when its base is,
-    and ``claude-<alias>-*`` when the alias is."""
+    ``claude-<alias>-*`` (optionally with ``[1m]``) when the alias is, non-family ``claude-<other>-*``
+    when any Claude alias is allowed, and safe custom model ids when ``allow_claude_proxy`` is True."""
     if model in allowed:
         return True
-    if isinstance(model, str) and any(model.startswith(f"claude-{alias}-") for alias in ("haiku", "sonnet", "opus")
-                                      if alias in allowed):
-        return True  # a full Claude id of an allowed family: SRT needs it spelled out
-    return isinstance(model, str) and any(
-        b in allowed and model.startswith(b + ":") and len(model) > len(b) + 1 for b in (CODEX_MODEL, COPILOT_MODEL)
-    )
+    if not isinstance(model, str):
+        return False
+    allowed_set = set(allowed)
+    has_claude = any(alias in allowed_set for alias in _CLAUDE_ALIASES)
+    if any(model.startswith(f"claude-{alias}-") for alias in _CLAUDE_ALIASES if alias in allowed_set):
+        return bool(_CLAUDE_FULL_RE.fullmatch(model))
+    if (has_claude and _CLAUDE_FULL_RE.fullmatch(model)
+            and not model.startswith(tuple(f"claude-{alias}-" for alias in _CLAUDE_ALIASES))):
+        return True  # non-family full Claude id (e.g. claude-fable-5-2)
+    if any(b in allowed_set and model.startswith(b + ":") and len(model) > len(b) + 1
+           for b in (CODEX_MODEL, COPILOT_MODEL)):
+        return True
+    if (allow_claude_proxy and has_claude
+            and not model.startswith((CODEX_MODEL, COPILOT_MODEL, "codex-srt"))
+            and bool(_CUSTOM_MODEL_RE.fullmatch(model))):
+        return True
+    return False
 
 
 # -- shared primitives and task/item predicates ---------------------------------------------
