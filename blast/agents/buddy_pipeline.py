@@ -333,14 +333,6 @@ class BuddySignalScanner:
                 failures[reviewed] = failures.get(reviewed, 0) + 1
         out += [self._anomaly(project, t, "retry_loop", f"{key}:{n}", {"item": key, "failures": n})
                 for key, n in failures.items() if n >= REPEATS]
-        cap = t.t.get("max_cost_usd")
-        if cap:
-            spent = run_cost(t.entries)
-            fit = folded(t.t)
-            if spent >= BUDGET_SHARE * cap and any(stored_state(fit.get(k, {})) not in (DONE, DROPPED)
-                                                   for k in t.items):
-                out.append(self._anomaly(project, t, "budget_high", f"{cap:g}",
-                                         {"spent_usd": round(spent, 4), "max_cost_usd": cap}))
         return out
 
     @staticmethod

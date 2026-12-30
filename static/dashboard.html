@@ -3273,15 +3273,24 @@
         var _high = _unreadFindings.filter(function(f) { return f.severity === 'problem' || f.severity === 'warn'; });
         if (_high.length > 0 && !document.body.classList.contains('view-backlog') && !document.body.classList.contains('view-audit')) {
           var _first = _high[0];
+          var _isBudget = _first.kind === 'budget_high';
           _leadBanner.innerHTML =
-            '<span class="lead-audit-banner-text">⚠ Buddy Auditor：' + escapeHtml(_first.title || ('发现 ' + _high.length + ' 项待处理风险')) + '</span>' +
+            '<span class="lead-audit-banner-text">⚠ ' + (_isBudget ? '预算告警：' : 'Buddy Auditor：') +
+            escapeHtml(_first.title || ('发现 ' + _high.length + ' 项待处理风险')) + '</span>' +
             '<span class="lead-audit-banner-acts">' +
-              '<button type="button" class="lead-audit-btn is-primary" data-act="banner-lead">交给 Lead 处理</button>' +
+              (_isBudget
+                ? '<button type="button" class="lead-audit-btn is-primary" data-act="banner-budget">+$5</button>'
+                : '<button type="button" class="lead-audit-btn is-primary" data-act="banner-lead">交给 Lead 处理</button>') +
               '<button type="button" class="lead-audit-btn" data-act="banner-detail">查看详情</button>' +
             '</span>';
           _leadBanner.classList.remove('hidden');
-          var _bLead = _leadBanner.querySelector('[data-act="banner-lead"]');
-          if (_bLead) _bLead.onclick = function() { sendFindingToLead(_first); };
+          if (_isBudget) {
+            var _bBudget = _leadBanner.querySelector('[data-act="banner-budget"]');
+            if (_bBudget) _bBudget.onclick = function() { configTask({ max_cost_usd: (_first.max_cost_usd || 0) + 5 }); };
+          } else {
+            var _bLead = _leadBanner.querySelector('[data-act="banner-lead"]');
+            if (_bLead) _bLead.onclick = function() { sendFindingToLead(_first); };
+          }
           var _bDetail = _leadBanner.querySelector('[data-act="banner-detail"]');
           if (_bDetail) _bDetail.onclick = function() { switchCenterTab('audit'); };
         } else {
@@ -5475,6 +5484,7 @@
         task: task,
         onConfig: configTask,
         onSendToLead: sendFindingToLead,
+        onBudget: function(cap) { return configTask({ max_cost_usd: cap }); },
         onDismiss: function(f) {
           if (!task || !f) return;
           try {

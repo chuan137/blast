@@ -538,7 +538,18 @@ def test_audit_findings_render_on_tab_with_unread_badge_and_clear_on_open(node):
     assert "AUDIT FINDINGS TESTS COMPLETE" in res.stdout
 
 
-def test_four_conclusions_and_title_bar_actions(node):
+def test_budget_high_finding_renders_add_budget_buttons(node):
+    """budget_high finding: +$5/+$10 按钮渲染，「交给 Lead 处理」不出现，
+    点击 +$5 → onBudget(cap+5)，自定义输入 + 回车触发 onBudget，banner 显示「预算告警」。"""
+    env = {"PATH": os.environ["PATH"], "STATIC": str(resources.files("blast_data.static")),
+           "TZ": "UTC", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+    res = subprocess.run([node, "--import", "./register.mjs", "budget_finding.mjs"], cwd=JS, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "BUDGET FINDING TESTS COMPLETE" in res.stdout
+
+
+
     """四条新的验收红灯测试 (A/B/C/D)：
     A - 状态文字可见：task 有 conclusion 时，title 旁 #task-status-text 应显示、非被隐藏
     B - paused 任务标题栏有恢复按钮：#center-bar 内应有 [data-act="resume"] 按钮

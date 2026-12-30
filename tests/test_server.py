@@ -500,6 +500,105 @@ def test_post_tasks_config_sets_the_director_and_ignores_auto(start_server, tmp_
     assert "auto" not in eng.get_blackboard_state()["tasks"]["t1"]
 
 
+# -- _budget_finding unit tests ----------------------------------------------------------------
+
+from blast.server import _budget_finding
+
+
+def test_budget_finding_at_80pct_with_open_items():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": 4.0, "active": False}],
+         "items": [{"key": "impl", "state": "open"}]}
+    f = _budget_finding(t)
+    assert f is not None
+    assert f["kind"] == "budget_high"
+    assert f["severity"] == "warn"
+    assert f["id"] == "budget_high:t1:5"
+    assert f["turn_id"] == "budget_high:t1:5"
+    assert f["spent_usd"] == 4.0
+    assert f["max_cost_usd"] == 5.0
+
+
+def test_budget_finding_becomes_problem_when_over_cap():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": 5.1}],
+         "items": [{"key": "impl", "state": "open"}]}
+    assert _budget_finding(t)["severity"] == "problem"
+
+
+def test_no_budget_finding_when_all_items_done_or_dropped():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": 4.5}],
+         "items": [{"key": "impl", "state": "done"}, {"key": "review", "state": "dropped"}]}
+    assert _budget_finding(t) is None
+
+
+def test_no_budget_finding_below_80pct_threshold():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": 2.0}],
+         "items": [{"key": "impl", "state": "open"}]}
+    assert _budget_finding(t) is None
+
+
+def test_no_budget_finding_when_task_closed():
+    t = {"id": "t1", "run": "closed", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": 4.5}],
+         "items": [{"key": "impl", "state": "open"}]}
+    assert _budget_finding(t) is None
+
+
+def test_budget_finding_id_includes_cap():
+    t = {"id": "t42", "run": "running", "max_cost_usd": 10.0,
+         "runs": [{"cost_usd": 9.0}],
+         "items": [{"key": "impl", "state": "open"}]}
+    f = _budget_finding(t)
+    assert f is not None
+    assert "10" in f["id"]
+
+
+def test_budget_finding_cost_usd_as_int():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5,  # int cap
+         "runs": [{"cost_usd": 4}],                         # int cost
+         "items": [{"key": "impl", "state": "open"}]}
+    f = _budget_finding(t)
+    assert f is not None
+    assert f["spent_usd"] == 4.0
+
+
+def test_budget_finding_skips_none_cost_runs():
+    t = {"id": "t1", "run": "running", "max_cost_usd": 5.0,
+         "runs": [{"cost_usd": None}, {"cost_usd": 4.5}],
+         "items": [{"key": "impl", "state": "open"}]}
+    f = _budget_finding(t)
+    assert f is not None and f["spent_usd"] == 4.5
+
+
+# -- BUDGET_LIMITED auto-resume ---------------------------------------------------------------
+
+def test_config_max_cost_auto_resumes_budget_limited_task(start_server, tmp_path):
+    from blast.dashboard import task_config
+    from blast.setup.projects import init_project
+    from blast.setup.settings import write_settings, RUN_CLOSED
+    from fakes import bound_engine
+
+    init_project(tmp_path, "demo")
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder(), project="demo")
+    eng.declare_task(None, title="Budget task", max_cost_usd=5.0)
+    # close the task as BUDGET_LIMITED
+    eng.resolve_task("t1", "BUDGET_LIMITED closed.", outcome="BUDGET_LIMITED", author="agent")
+    srv = start_server(FakeEmbedder("served-model"), home=tmp_path)
+
+    code, res = _api(srv, "/api/tasks/config", {"task": "t1", "max_cost_usd": 20.0})
+    assert code == 200, res
+    # task should be resumed (run=running, outcome cleared)
+    with embeddings._DIRECT.open(srv.url + "/api/state?project=demo", timeout=5) as r:
+        [t] = json.loads(r.read())["tasks"]
+    assert t["run"] == "running", f"expected running, got {t['run']}"
+    assert t.get("outcome") in (None, ""), f"unexpected outcome: {t.get('outcome')}"
+    assert t["max_cost_usd"] == 20.0
+
+
+
 @pytest.mark.parametrize("fail", [None, "no answer within 30s"])
 def test_post_tasks_commit_draft(start_server, tmp_path, fail):
     from blast.pipeline.engines import EngineError, FunctionEngine
