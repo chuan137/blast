@@ -4945,7 +4945,7 @@
       setDockView(currentProjectId + '/' + task.id);
       window.blastUI.renderBuddyDock(dock, {
         task: task,
-        unified: isPlanTask(task) ? true : !itemsOf(task).length,
+        unified: true,
         model: dockModel, draftKey: draftKey, ctx: STREAM_CTX, filter: buddyFilter(),
         onFilter: function(v) { window.blastUI.buddy.buddy.filter = v; renderActiveView(); },
         onPickQuote: mentionItem,

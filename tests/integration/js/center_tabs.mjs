@@ -119,12 +119,14 @@ if (leadTab) {
   assert.ok(isThreadVisible, 'After clicking Lead 对齐, #view-thread should be visible again');
 }
 
-// Test 7: Bottom dock: verify no [data-recipient] elements exist in the initial message composer
-// For plan tasks with items, should show single "Message Lead agent..." not dual tabs
+// Test 7: Bottom dock: verify no [data-recipient] elements exist in the initial message composer,
+// and the unified composer sends directly to Planner (data-act="send"), not Buddy (data-act="ask").
 const dock = $('#item-dock');
 if (dock) {
   const recipients = dock.querySelectorAll('[data-recipient]');
   assert.equal(recipients.length, 0, 'Bottom dock should have no [data-recipient] elements (plan tasks with items should have single "Message Lead agent..." entry only)');
+  assert.ok(dock.querySelector('[data-act="send"]'), 'Main view unified composer must target Planner (data-act="send")');
+  assert.equal(dock.querySelector('[data-act="ask"]'), null, 'Main view unified composer must NOT target Buddy (data-act="ask")');
 }
 
 // Test 8: Composer textarea has 'Message Lead agent...' placeholder
