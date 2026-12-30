@@ -2872,33 +2872,6 @@
   <!-- JAVASCRIPT APPLICATION -->
   <script>
 
-    // Graceful :contains() polyfill — the CSS3 pseudo was removed from the spec; some environments
-    // throw SyntaxError instead of returning no matches, so we wrap querySelectorAll to handle it.
-    (function() {
-      function withContains(orig) {
-        return function(sel) {
-          if (typeof sel !== 'string' || !sel.includes(':contains(')) return orig.apply(this, arguments);
-          var ctx = this, seen = new Set(), out = [];
-          sel.split(',').forEach(function(part) {
-            part = part.trim();
-            if (!part.includes(':contains(')) {
-              try { Array.prototype.forEach.call(orig.call(ctx, part), function(el) { if (!seen.has(el)) { seen.add(el); out.push(el); } }); } catch(e) {}
-              return;
-            }
-            var m = part.match(/:contains\("([^"]*)"\)|:contains\('([^']*)'\)|:contains\(([^)]*)\)/);
-            var txt = m ? (m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3] || '') : '';
-            var base = part.replace(/:contains\((?:"[^"]*"|'[^']*'|[^)]*)\)/, '').trim() || '*';
-            try { Array.prototype.forEach.call(orig.call(ctx, base), function(el) { if (!seen.has(el) && el.textContent && el.textContent.includes(txt)) { seen.add(el); out.push(el); } }); } catch(e) {}
-          });
-          return out;
-        };
-      }
-      try {
-        if (typeof Document !== 'undefined' && Document.prototype.querySelectorAll) Document.prototype.querySelectorAll = withContains(Document.prototype.querySelectorAll);
-        if (typeof Element !== 'undefined' && Element.prototype.querySelectorAll) Element.prototype.querySelectorAll = withContains(Element.prototype.querySelectorAll);
-      } catch(e) {}
-    })();
-
     // Filled from /api/state when served by blast-server.
     let TASKS_DATA = [];
     let FILES_DATA = {};
@@ -4753,10 +4726,11 @@
       else if (rightTab !== 'changes' && diffWidth.tab === 'changes') restoreDiffWidth();
       diffWidth.tab = rightTab;
       window.blastUI.renderRightTabs(tabs, {
-        active: rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
+        active: rightTab === 'thread' ? 'conversation' : rightTab, timelineCount: workItemsOf(task).length, filesCount: openTabs.length,
         changesCount: ch ? (ch.total && ch.total.files ? ch.total.files.length : 0) : null,
         hasThread: workItemsOf(task).length > 0,
         onPick: function(tab) {
+          if (tab === 'conversation') tab = 'thread';  // the tab's key; rightTab calls it 'thread'
           if (tab !== 'thread') activeThreadKey = null;  // switching away from thread closes it
           closePeek(); rightTab = tab; syncRoute(); renderActiveView();
         } });
