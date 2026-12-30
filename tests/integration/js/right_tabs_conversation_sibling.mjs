@@ -8,6 +8,9 @@
 // 4. thread-panel.js 内不再有「← 返回时间线」返回按钮
 // 5. 对话内点击文件行→切到「文件」Tab；点击改动行→切到「改动」Tab
 // 6. 点击主线卡片 → 右面板打开并切到「对话」Tab 渲染线程
+// 7. 不改写原生 querySelectorAll（移除 static/dashboard.html 中的 :contains() 全局补丁）
+//
+// 检查失败会先收集，最后统一抛出，因此每条验收都会被执行。
 
 import { JSDOM } from 'jsdom';
 import fs from 'node:fs';
@@ -76,11 +79,18 @@ const appScript = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m
 const body = htmlText.replace(/<script[\s\S]*?<\/script>/g, '').replace('</body>', () => '<script>' + appScript.replace(/<\/script>/g, '<\\/script>') + '</script></body>');
 
 const json = (b) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(b))) });
+
+// 验收7：页面脚本执行前保存原生 querySelectorAll，执行后应仍是同一个函数
+let nativeDocQSA = null;
+let nativeElQSA = null;
+
 const dom = new JSDOM(body, {
   url: 'http://localhost/?project=demo#t_conversation_tab',
   runScripts: 'dangerously',
   pretendToBeVisual: true,
   beforeParse(w) {
+    nativeDocQSA = w.Document.prototype.querySelectorAll;
+    nativeElQSA = w.Element.prototype.querySelectorAll;
     globalThis.window = w;
     globalThis.document = w.document;
     for (const k of ['Node', 'Element', 'HTMLElement', 'Text', 'MouseEvent', 'Event']) {
@@ -114,20 +124,48 @@ for (const k of Object.getOwnPropertyNames(w)) {
   if (!(k in globalThis) && ['function', 'object'].includes(typeof w[k])) globalThis[k] = w[k];
 }
 
+// 每次查询都重新取 DOM：Tab 按钮和消息可能重渲染
 const $ = (s) => w.document.querySelector(s);
 const $$ = (s) => [...w.document.querySelectorAll(s)];
+const rtButtons = () => $$('.rt-tab');
+const tabBtn = (key) => $(`#right-tabs [data-tab="${key}"]`);
 const click = async (el) => { el.click(); await settle(); };
 
+const failures = [];
+const step = async (name, fn) => {
+  try { await fn(); } catch (e) { failures.push(`[${name}] ${e.message}`); }
+};
+
+const assertConversationOpen = (where) => {
+  const tp = $('#thread-panel');
+  assert.ok(tp, `${where}: missing #thread-panel`);
+  assert.ok(!tp.classList.contains('hidden'), `${where}: #thread-panel must not have .hidden (conversation must be open)`);
+  assert.ok(tp.textContent.trim().length > 0, `${where}: #thread-panel must render conversation content`);
+};
+
+const assertTimelineShown = (where) => {
+  const rt = $('#right-timeline');
+  assert.ok(rt, `${where}: missing #right-timeline`);
+  assert.ok(!rt.classList.contains('hidden'), `${where}: #right-timeline must not have .hidden residue`);
+  assert.ok(rt.textContent.trim().length > 0, `${where}: #right-timeline must render content, not blank`);
+};
+
+// 点击主线卡片打开对话，并断言对话已打开
+const openConversation = async (where) => {
+  const cards = $$('#view-thread .msg');
+  assert.ok(cards.length > 0, `${where}: no main-thread card rendered (#view-thread .msg); fixture must produce one`);
+  await click(cards[0]);
+  assertConversationOpen(where);
+};
+
 // TEST 1: 验收1 - #right-tabs 内含「对话」平级 Tab，与「时间线/文件/改动」并列
-// 检查 #right-tabs 存在且包含多个 .rt-tab 按钮，包括 'conversation' 或 '对话'
 const rightTabs = $('#right-tabs');
 assert.ok(rightTabs, 'Missing #right-tabs element (expected right panel tabs bar)');
 
-const rtTabButtons = $$('.rt-tab');
+const rtTabButtons = rtButtons();
 assert.ok(rtTabButtons.length >= 3,
   `Expected at least 3 sibling tabs (Timeline/Files/Changes + Conversation), got ${rtTabButtons.length}`);
 
-// Look for conversation/chat tab label containing '对话'
 const hasConversationTab = rtTabButtons.some(tab => {
   const text = tab.textContent || '';
   return text.includes('对话') || text.includes('chat') || tab.dataset.tab === 'conversation' || tab.dataset.tab === 'chat';
@@ -135,17 +173,19 @@ const hasConversationTab = rtTabButtons.some(tab => {
 assert.ok(hasConversationTab,
   'No .rt-tab button found for Conversation (对话) - must be sibling tab, not nested in Timeline');
 
-// TEST 2: 验收2 - 切到「对话」Tab 时 #inspector-bar 与 #right-tabs 仍可见，无 display:none 全屏遮盖
-// 找到对话 tab 并点击它
-const conversationTab = [...rtTabButtons].find(tab => {
-  const text = tab.textContent || '';
-  return text.includes('对话') || text.includes('chat') || tab.dataset.tab === 'conversation' || tab.dataset.tab === 'chat';
-});
-
-if (conversationTab) {
+// TEST 2: 验收2 - 切到「对话」Tab 时 #right-tabs 与 #inspector-bar 仍可见，无全屏遮盖
+await step('TEST 2 对话 Tab 不遮盖面板', async () => {
+  const conversationTab = rtButtons().find(tab => {
+    const text = tab.textContent || '';
+    return text.includes('对话') || text.includes('chat') || tab.dataset.tab === 'conversation' || tab.dataset.tab === 'chat';
+  });
+  assert.ok(conversationTab, 'No .rt-tab button found for Conversation (对话)');
   await click(conversationTab);
 
-  // 检查 inspector-bar 是否仍可见（不被 display:none 隐藏）
+  const tabsEl = $('#right-tabs');
+  assert.ok(tabsEl && !tabsEl.classList.contains('hidden'),
+    '#right-tabs must stay visible when conversation tab is active');
+
   const inspectorBar = $('#inspector-bar');
   assert.ok(inspectorBar, 'Missing #inspector-bar element');
 
@@ -153,103 +193,84 @@ if (conversationTab) {
   assert.notEqual(inspectorStyle.display, 'none',
     '#inspector-bar must remain visible when conversation tab is active (no fullscreen overlay with body.thread-open)');
 
-  // 检查 body 是否没有 thread-open 类
   const hasThreadOpenClass = w.document.body.classList.contains('thread-open');
   assert.ok(!hasThreadOpenClass,
     'Opening Conversation tab must NOT add body.thread-open (old fullscreen overlay model is removed)');
-}
+});
 
-// TEST 3: 验收3 - 复现并锁定空白 bug：打开对话后点「×」关闭或切到「时间线」，#right-timeline 无 .hidden 残留且渲染出内容
-// 先找到主线消息并点击打开对话
-const threadView = $('#view-thread');
-const messages = threadView ? $$('#view-thread .msg') : [];
+// TEST 3: 验收3 - 复现并锁定空白 bug：关闭「×」或切到「时间线」后，#right-timeline 无 .hidden 残留且渲染出内容
+await step('TEST 3 关闭与切换后时间线不空白', async () => {
+  await openConversation('TEST 3 open');
 
-if (messages.length > 0) {
-  await click(messages[0]);
-  await new Promise(r => setTimeout(r, 10));
+  const closeBtn = $('#thread-panel .thread-panel-close');
+  assert.ok(closeBtn, 'Missing #thread-panel .thread-panel-close (×) button');
+  await click(closeBtn);
+  assertTimelineShown('after × closes the conversation');
+  assert.ok($('#thread-panel').classList.contains('hidden'),
+    '#thread-panel must have .hidden after × closes the conversation');
 
-  // 现在对话应该打开，查找关闭按钮（× 或 close 按钮）
-  const closeButton = $$('button[aria-label*="Close"], button[aria-label*="关闭"], [data-act="close"]').find(btn => {
-    const rect = btn.getBoundingClientRect();
-    // 检查是否在右侧面板内（大概在右半边）
-    return rect.right > w.innerWidth / 2;
+  await openConversation('TEST 3 reopen');
+
+  const timelineTab = tabBtn('timeline');
+  assert.ok(timelineTab, 'Missing 时间线 .rt-tab button (data-tab="timeline")');
+  await click(timelineTab);
+  assertTimelineShown('after switching to 时间线 tab from conversation');
+  assert.ok($('#thread-panel').classList.contains('hidden'),
+    '#thread-panel must have .hidden after switching to 时间线 tab');
+});
+
+// TEST 4: 验收4 - 对话打开时，#thread-panel 内不再有「← 返回时间线」按钮
+await step('TEST 4 对话内无返回时间线按钮', async () => {
+  await openConversation('TEST 4');
+
+  const backButtons = $$('#thread-panel button').filter(b => {
+    const text = b.textContent || '';
+    const label = b.getAttribute('aria-label') || '';
+    return text.includes('←') || text.includes('返回') || label.includes('返回') || b.classList.contains('thread-panel-back');
   });
+  assert.equal(backButtons.length, 0,
+    `#thread-panel must NOT have a "← 返回时间线" button - found ${backButtons.length}`);
+});
 
-  if (closeButton) {
-    await click(closeButton);
-    await new Promise(r => setTimeout(r, 10));
-  }
-
-  // 现在切回时间线 tab
-  const timelineTab = [...rtTabButtons].find(tab => {
+// TEST 5: 验收5a - 对话内点击文件行→切到「文件」Tab（此处只检查 Tab 存在，夹具无文件引用）
+await step('TEST 5a 文件 Tab 存在', () => {
+  const filesTab = rtButtons().find(tab => {
     const text = tab.textContent || '';
-    return text.includes('时间线') || text.includes('timeline') || tab.dataset.tab === 'timeline';
+    return text.includes('文件') || text.includes('files') || tab.dataset.tab === 'files';
   });
-
-  if (timelineTab) {
-    await click(timelineTab);
-    await new Promise(r => setTimeout(r, 10));
-
-    // 检查 #right-timeline 是否有 .hidden 残留
-    const rightTimeline = $('#right-timeline');
-    assert.ok(rightTimeline, 'Missing #right-timeline element');
-
-    const hasHiddenClass = rightTimeline.classList.contains('hidden');
-    assert.ok(!hasHiddenClass,
-      '#right-timeline must not have .hidden leftover after closing conversation or switching tabs');
-
-    // 检查是否有内容渲染（.rt 列表非空）
-    const rtList = rightTimeline.querySelector('.rt') || rightTimeline.querySelector('[class*="rt-"]');
-    const hasContent = rightTimeline.textContent.trim().length > 0 || rtList;
-    assert.ok(hasContent,
-      '#right-timeline must render content when visible (not blank after switching from conversation)');
-  }
-}
-
-// TEST 4: 验收4 - thread-panel.js 内不再有「← 返回时间线」返回按钮
-// 查找任何返回按钮或 .thread-panel-back
-const backButtons = $$('.thread-panel-back, [class*="thread-panel-back"], [aria-label*="返回"], button:contains("←")');
-const closeOrBackToTimelineButtons = $$('button[aria-label*="返回时间线"], [class*="thread-panel-back"]');
-assert.equal(closeOrBackToTimelineButtons.length, 0,
-  'thread-panel.js must NOT have "← 返回时间线" (back to timeline) button - it should be removed');
-
-// TEST 5: 验收5a - 对话内点击文件行→切到「文件」Tab
-// (This requires message with file references, which may not be in simple fixture)
-// Check that files tab exists and can be clicked
-const filesTab = [...rtTabButtons].find(tab => {
-  const text = tab.textContent || '';
-  return text.includes('文件') || text.includes('files') || tab.dataset.tab === 'files';
+  assert.ok(filesTab, 'No .rt-tab button found for Files tab (must exist for file click switching)');
 });
-assert.ok(filesTab,
-  'No .rt-tab button found for Files tab (must exist for file click switching)');
 
-// TEST 5b: 验收5b - 点击改动行→切到「改动」Tab
-const changesTab = [...rtTabButtons].find(tab => {
-  const text = tab.textContent || '';
-  return text.includes('改动') || text.includes('changes') || text.includes('diff') || tab.dataset.tab === 'changes' || tab.dataset.tab === 'diff';
+// TEST 5b: 验收5b - 点击改动行→切到「改动」Tab（此处只检查 Tab 存在）
+await step('TEST 5b 改动 Tab 存在', () => {
+  const changesTab = rtButtons().find(tab => {
+    const text = tab.textContent || '';
+    return text.includes('改动') || text.includes('changes') || text.includes('diff') || tab.dataset.tab === 'changes' || tab.dataset.tab === 'diff';
+  });
+  assert.ok(changesTab, 'No .rt-tab button found for Changes tab (must exist for diff switching)');
 });
-assert.ok(changesTab,
-  'No .rt-tab button found for Changes tab (must exist for diff switching)');
 
 // TEST 6: 验收6 - 点击主线卡片 → 右面板打开并切到「对话」Tab 渲染线程
-if (messages.length > 0) {
-  await click(messages[0]);
-  await new Promise(r => setTimeout(r, 10));
+await step('TEST 6 点击主线卡片切到对话 Tab', async () => {
+  await openConversation('TEST 6');
 
-  // 检查对话 tab 是否被激活
-  const conversationTabActive = [...rtTabButtons].find(tab => {
-    const text = tab.textContent || '';
-    const isConversationTab = text.includes('对话') || text.includes('chat') || tab.dataset.tab === 'conversation' || tab.dataset.tab === 'chat';
-    if (!isConversationTab) return false;
+  const convTab = tabBtn('conversation');
+  assert.ok(convTab, 'Missing 对话 .rt-tab button (data-tab="conversation")');
+  assert.ok(convTab.classList.contains('is-active'),
+    '「对话」Tab must carry is-active after clicking a main-thread card');
+});
 
-    const rect = tab.getBoundingClientRect();
-    return rect.width > 0 && tab.classList.contains('is-active') || tab.getAttribute('aria-selected') === 'true';
-  });
+// 验收1（放在末尾，让 2-4 先执行）：不改写原生 querySelectorAll
+// static/dashboard.html:2875-2900 的 :contains() 补丁包装了两者，应移除
+await step('标准1 原生 querySelectorAll 未被改写', () => {
+  assert.equal(w.Document.prototype.querySelectorAll, nativeDocQSA,
+    'Document.prototype.querySelectorAll was replaced by the page script (:contains() wrapper at static/dashboard.html:2875-2900); it must stay native');
+  assert.equal(w.Element.prototype.querySelectorAll, nativeElQSA,
+    'Element.prototype.querySelectorAll was replaced by the page script (:contains() wrapper at static/dashboard.html:2875-2900); it must stay native');
+});
 
-  // 或者至少对话面板应该可见（有内容）
-  const threadPanelContent = $('#thread-panel-chat') || $('#thread-panel');
-  assert.ok(threadPanelContent && threadPanelContent.textContent.trim().length > 0,
-    'Clicking main thread message should open and display Conversation tab content');
+if (failures.length) {
+  throw new Error(`${failures.length} check(s) failed:\n- ` + failures.join('\n- '));
 }
 
 console.log('RIGHT TABS CONVERSATION SIBLING TESTS');
