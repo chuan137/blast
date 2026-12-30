@@ -87,7 +87,7 @@ const dom = new JSDOM(body, {
       if (/api\/tasks\/config/.test(url)) {
         const body = opts && opts.body ? JSON.parse(opts.body) : {};
         budgetCalls.push(body);
-        return json({ status: 'ok' });
+        return new Promise((r) => setTimeout(r, 5)).then(() => json({ status: 'ok' }));
       }
       return Promise.reject(new Error('unexpected fetch ' + url));
     };
@@ -110,6 +110,18 @@ for (const k of Object.getOwnPropertyNames(w)) {
 const $ = (s) => w.document.querySelector(s);
 const $$ = (s) => [...w.document.querySelectorAll(s)];
 const click = async (el) => { el.click(); await settle(); };
+
+// Banner (checked first: opening the audit tab marks the finding read)
+const banner = $('#lead-audit-banner');
+assert.ok(banner && !banner.classList.contains('hidden'), 'Banner should show for an unread budget_high finding');
+assert.ok(banner.textContent.includes('预算告警'), `Banner should say 预算告警, got "${banner.textContent}"`);
+assert.ok(!banner.textContent.includes('Buddy Auditor'), 'Banner must NOT say Buddy Auditor');
+assert.ok(!banner.querySelector('[data-act="banner-lead"]'), 'Banner must NOT offer 交给 Lead 处理');
+const bannerBtn = banner.querySelector('[data-act="banner-budget"]');
+assert.ok(bannerBtn, 'Banner should have a +$5 button');
+await click(bannerBtn);
+assert.equal(budgetCalls.length, 1);
+assert.equal(budgetCalls[0].max_cost_usd, budgetFinding.max_cost_usd + 5);
 
 // Switch to audit tab
 const auditTab = [...$$('#center-tabs button, [data-center-tab="audit"]')]
@@ -156,23 +168,27 @@ assert.ok(budgetCalls.length > 0, 'Enter key on custom input should trigger onBu
 assert.equal(budgetCalls[0].max_cost_usd, 15,
   `Expected max_cost_usd=15, got ${budgetCalls[0].max_cost_usd}`);
 
-// TEST 6: banner shows 预算告警 label (not Buddy Auditor) for budget_high
-// Switch away from audit tab to trigger banner rendering
-const threadTab = [...$$('#center-tabs button, [data-center-tab]')]
-  .find(b => b.textContent.includes('Thread') || b.textContent.includes('thread') || b.dataset.centerTab === 'thread');
-if (threadTab) {
-  await click(threadTab);
-}
-const leadBanner = $('#lead-audit-banner');
-if (leadBanner && !leadBanner.classList.contains('hidden')) {
-  assert.ok(leadBanner.textContent.includes('预算告警'),
-    `Banner should say 预算告警 for budget_high, got: "${leadBanner.textContent.substring(0, 100)}"`);
-  assert.ok(!leadBanner.textContent.includes('Buddy Auditor'),
-    `Banner must NOT say Buddy Auditor for budget_high`);
-  const bannerBudgetBtn = leadBanner.querySelector('[data-act="banner-budget"]');
-  assert.ok(bannerBudgetBtn, 'Banner should have a +$5 button for budget_high');
-  const bannerLeadBtn = leadBanner.querySelector('[data-act="banner-lead"]');
-  assert.ok(!bannerLeadBtn, 'Banner must NOT have 交给 Lead 处理 for budget_high');
-}
+// TEST 6: the card names itself a harness budget alert; 忽略 / 放行 stays
+assert.ok(viewAudit.textContent.includes('预算告警 · harness'), 'Card should be labelled as a harness budget alert');
+assert.ok(viewAudit.querySelector('[data-act="dismiss-finding"]'), '忽略 / 放行 must stay');
+
+// TEST 7: a non-positive custom value sends nothing
+budgetCalls.length = 0;
+customInput.value = '0';
+customInput.dispatchEvent(new w.Event('input', { bubbles: true }));
+await settle();
+assert.ok(viewAudit.querySelector('[data-act="budget-set"]').disabled, '确定 is disabled for 0');
+customInput.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+await settle();
+assert.equal(budgetCalls.length, 0);
+
+// TEST 8: a second click while the request is in flight sends nothing
+const addFive = viewAudit.querySelector('[data-act="budget-add5"]');
+addFive.click();
+await new Promise((r) => queueMicrotask(r));
+await new Promise((r) => queueMicrotask(r));
+addFive.click();
+await settle();
+assert.equal(budgetCalls.length, 1, `double click sent ${budgetCalls.length} requests`);
 
 console.log('BUDGET FINDING TESTS COMPLETE');

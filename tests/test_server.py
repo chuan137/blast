@@ -1,4 +1,5 @@
 import json
+import os
 import threading
 import urllib.error
 import urllib.request
@@ -502,6 +503,7 @@ def test_post_tasks_config_sets_the_director_and_ignores_auto(start_server, tmp_
 
 # -- _budget_finding unit tests ----------------------------------------------------------------
 
+from blast.core.items import item_state
 from blast.server import _budget_finding
 
 
@@ -511,7 +513,7 @@ def test_budget_finding_at_80pct_with_open_items():
          "items": [{"key": "impl", "state": "open"}]}
     f = _budget_finding(t)
     assert f is not None
-    assert f["kind"] == "budget_high"
+    assert (f["kind"], f["source"]) == ("budget_high", "harness")
     assert f["severity"] == "warn"
     assert f["id"] == "budget_high:t1:5"
     assert f["turn_id"] == "budget_high:t1:5"
@@ -575,28 +577,42 @@ def test_budget_finding_skips_none_cost_runs():
 
 # -- BUDGET_LIMITED auto-resume ---------------------------------------------------------------
 
-def test_config_max_cost_auto_resumes_budget_limited_task(start_server, tmp_path):
-    from blast.dashboard import task_config
+def _budget_limited(start_server, tmp_path, **declare):
+    """A server over one task closed BUDGET_LIMITED, its finished run costing $6 of a $5 cap."""
     from blast.setup.projects import init_project
-    from blast.setup.settings import write_settings, RUN_CLOSED
     from fakes import bound_engine
 
     init_project(tmp_path, "demo")
     eng = bound_engine(str(tmp_path), embedder=FakeEmbedder(), project="demo")
-    eng.declare_task(None, title="Budget task", max_cost_usd=5.0)
-    # close the task as BUDGET_LIMITED
-    eng.resolve_task("t1", "BUDGET_LIMITED closed.", outcome="BUDGET_LIMITED", author="agent")
-    srv = start_server(FakeEmbedder("served-model"), home=tmp_path)
+    eng.declare_task(None, title="Budget task", max_cost_usd=5.0, **declare)
+    run = eng.start_run("t1", "planner", lambda t, ts: {"pid": os.getpid(), "session_id": "s1"}, timeout=60)
+    eng.finish_run("t1", run["id"], "ok", cost_usd=6.0)
+    eng.resolve_task("t1", "Over budget.", outcome="BUDGET_LIMITED", author="agent")
+    return start_server(FakeEmbedder("served-model"), home=tmp_path), eng
 
+
+def _wake_turns(eng):
+    return [e for e in eng.get_blackboard_state("t1")["entries"]
+            if e.get("action") == "ITEM" and (e.get("why") or {}).get("kind") == "message"]
+
+
+def test_raised_cap_resumes_budget_limited_task_and_wakes_planner(start_server, tmp_path):
+    srv, eng = _budget_limited(start_server, tmp_path)
     code, res = _api(srv, "/api/tasks/config", {"task": "t1", "max_cost_usd": 20.0})
     assert code == 200, res
-    # task should be resumed (run=running, outcome cleared)
-    with embeddings._DIRECT.open(srv.url + "/api/state?project=demo", timeout=5) as r:
-        [t] = json.loads(r.read())["tasks"]
-    assert t["run"] == "running", f"expected running, got {t['run']}"
-    assert t.get("outcome") in (None, ""), f"unexpected outcome: {t.get('outcome')}"
-    assert t["max_cost_usd"] == 20.0
+    t = eng.get_blackboard_state("t1")
+    assert (t["run"], t.get("outcome"), t["max_cost_usd"]) == ("running", None, 20.0)
+    [turn] = _wake_turns(eng)
+    assert turn["role"] == "planner" and "$20" in turn["input_prompt"]
+    assert item_state(t, turn["key"]) == "ready"  # the scheduler starts it on its next scan
 
+
+def test_cap_still_under_spend_leaves_the_task_closed(start_server, tmp_path):
+    srv, eng = _budget_limited(start_server, tmp_path)
+    code, res = _api(srv, "/api/tasks/config", {"task": "t1", "max_cost_usd": 5.5})
+    assert code == 200, res
+    assert eng.get_blackboard_state("t1")["run"] == "closed"
+    assert _wake_turns(eng) == []
 
 
 @pytest.mark.parametrize("fail", [None, "no answer within 30s"])

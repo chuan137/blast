@@ -549,7 +549,7 @@ def test_budget_high_finding_renders_add_budget_buttons(node):
     assert "BUDGET FINDING TESTS COMPLETE" in res.stdout
 
 
-
+def test_four_conclusions_and_title_bar_actions(node):
     """四条新的验收红灯测试 (A/B/C/D)：
     A - 状态文字可见：task 有 conclusion 时，title 旁 #task-status-text 应显示、非被隐藏
     B - paused 任务标题栏有恢复按钮：#center-bar 内应有 [data-act="resume"] 按钮

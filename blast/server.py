@@ -286,6 +286,11 @@ class BlastServer(ThreadingHTTPServer):
         super().server_close()
 
 
+def _spent_usd(t: Dict[str, Any]) -> float:
+    """What the task's finished runs cost, from a dashboard task dict."""
+    return sum(r["cost_usd"] for r in (t.get("runs") or []) if isinstance(r.get("cost_usd"), (int, float)))
+
+
 def _budget_finding(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Deterministic budget_high finding injected before Buddy LLM findings on each /api/state response.
 
@@ -294,20 +299,19 @@ def _budget_finding(t: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     cap = t.get("max_cost_usd")
     if not cap or t.get("run") == "closed":
         return None
-    spent = sum(r["cost_usd"] for r in (t.get("runs") or [])
-                if isinstance(r.get("cost_usd"), (int, float)))
+    spent = _spent_usd(t)
     if spent < buddy_pipeline.BUDGET_SHARE * cap:
         return None
-    items = t.get("items") or []
-    if not any(item.get("state") not in ("done", "dropped") for item in items):
+    n_open = sum(1 for item in (t.get("items") or []) if item.get("state") not in ("done", "dropped"))
+    if not n_open:
         return None
     tid = t["id"]
     pct = round(100 * spent / cap, 1)
-    n_open = sum(1 for item in items if item.get("state") not in ("done", "dropped"))
     return {
         "id": f"budget_high:{tid}:{cap:g}",
         "turn_id": f"budget_high:{tid}:{cap:g}",
         "kind": "budget_high",
+        "source": "harness",
         "severity": "warn" if spent < cap else "problem",
         "title": f"预算已用 {pct}%：${spent:.2f} / ${cap:.2f}",
         "body": f"已花费 ${spent:.2f}，上限 ${cap:.2f}，尚有 {n_open} 个步骤未完成。",
@@ -782,7 +786,7 @@ class _Handler(BaseHTTPRequestHandler):
         # scheduler: whether this server runs agents (Close asks the planner only then)
         tasks = [{**t, "model_defaults": defaults, "scheduler": sched is not None} for t in tasks]
         # read outside the fold cache: the Buddy thread changes without the board
-        tasks = [{**t, "buddy_findings": ([_bf] if (_bf := _budget_finding(t)) else []) + buddy.open_findings(p, t["id"]),
+        tasks = [{**t, "buddy_findings": [f for f in [_budget_finding(t)] if f] + buddy.open_findings(p, t["id"]),
                   "buddy_hint": buddy.next_hint(p, t["id"], t)} for t in tasks]
         meetings = rooms.task_cards(p)
         for t in tasks:  # a run in flight: what the proxy has seen it spend so far
@@ -1105,13 +1109,30 @@ class _Handler(BaseHTTPRequestHandler):
         kw: Dict[str, Any] = {k: b[k] for k in ("state", "max_cost_usd", "models", "director", "add_tags", "remove_tags") if k in b}
         if "max_attempts" in b:
             kw["max_attempts"] = b["max_attempts"]
-        # auto-resume a BUDGET_LIMITED task when the budget is raised without an explicit state
+        # a raised cap that leaves room resumes a BUDGET_LIMITED task and wakes its planner
+        fn = dashboard.task_config
         if "max_cost_usd" in kw and "state" not in kw:
             tasks, _ = dashboard.cached_fold(p)
             t = next((t for t in tasks if t["id"] == b["task"]), None)
-            if t and t.get("run") == "closed" and t.get("outcome") == "BUDGET_LIMITED":
+            cap = kw["max_cost_usd"]
+            if (t and t.get("run") == "closed" and t.get("outcome") == "BUDGET_LIMITED"
+                    and isinstance(cap, (int, float)) and cap > _spent_usd(t)):
                 kw["state"] = "resume"
-        self._task_action(p, dashboard.task_config, task=b["task"], author=str(b.get("author", "human")), **kw)
+                if t.get("director") != "none" and not t.get("flow"):
+                    fn = self._resume_and_wake
+        self._task_action(p, fn, task=b["task"], author=str(b.get("author", "human")), **kw)
+
+    def _resume_and_wake(self, p: Project, *, task: str, author: str, **kw: Any) -> Dict[str, Any]:
+        """``task_config``, then a message turn. A resume alone leaves the planner asleep: the board holds
+        nothing it has not seen, or it already reached its wake cap. A message turn passes both."""
+        from .core import BlastEngine
+        entry = dashboard.task_config(p, task=task, author=author, **kw)
+        try:
+            BlastEngine(str(self.server.home), project=p.id).message_planner(
+                task, f"预算上限已提高到 ${kw['max_cost_usd']:g}，任务已恢复，请继续执行未完成的工作。", author=author)
+        except ValueError as e:  # the resume is already written
+            log.warning("resumed %s:%s but could not wake its planner: %s", p.id, task, e)
+        return entry
 
     def _task_message(self) -> None:
         """A person's message to the task's planner: the same engine call and refusals as blast bb msg."""

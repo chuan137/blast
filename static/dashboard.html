@@ -2456,6 +2456,9 @@
     .audit-sev-pill.is-info { background: var(--accent-blue-bg, rgba(96, 165, 250, .14)); color: var(--accent-blue); }
     .audit-finding-title { font-size: 14px; font-weight: 600; color: var(--text-main); flex: 1; min-width: 0; }
     .audit-finding-time { font-size: 11.5px; color: var(--text-faint); }
+    .audit-finding-source { font-size: 11.5px; color: var(--text-sub); }
+    .audit-budget-custom { display: inline-flex; gap: 6px; }
+    .audit-budget-input { width: 80px; padding: 2px 6px; border: 1px solid var(--border-color, #ccc); border-radius: 6px; background: var(--bg-surface); color: var(--text-main); }
     .audit-finding-meta { margin-top: 6px; font-size: 12px; color: var(--text-sub); }
     .audit-finding-body { margin-top: 8px; font-size: 13px; color: var(--text-body); line-height: 1.6; white-space: pre-wrap; }
     .audit-finding-diff {
@@ -3286,7 +3289,10 @@
           _leadBanner.classList.remove('hidden');
           if (_isBudget) {
             var _bBudget = _leadBanner.querySelector('[data-act="banner-budget"]');
-            if (_bBudget) _bBudget.onclick = function() { configTask({ max_cost_usd: (_first.max_cost_usd || 0) + 5 }); };
+            if (_bBudget) _bBudget.onclick = function() {
+              _bBudget.disabled = true;
+              raiseBudget((_first.max_cost_usd || 0) + 5).then(function() { _bBudget.disabled = false; });
+            };
           } else {
             var _bLead = _leadBanner.querySelector('[data-act="banner-lead"]');
             if (_bLead) _bLead.onclick = function() { sendFindingToLead(_first); };
@@ -5484,7 +5490,7 @@
         task: task,
         onConfig: configTask,
         onSendToLead: sendFindingToLead,
-        onBudget: function(cap) { return configTask({ max_cost_usd: cap }); },
+        onBudget: raiseBudget,
         onDismiss: function(f) {
           if (!task || !f) return;
           try {
@@ -5510,6 +5516,10 @@
           loadLiveState();
         });
       });
+    }
+
+    function raiseBudget(cap) {
+      return configTask({ max_cost_usd: cap }).catch(function(err) { showToast(err.message); });
     }
 
     // ---- What content opens in the right panel is a history step; the main column stays as it is ----

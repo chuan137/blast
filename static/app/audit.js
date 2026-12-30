@@ -23,27 +23,31 @@ function DiffBlock({ text }) {
   })}</pre>`;
 }
 
-// Quick budget input: number field + confirm button, with enter-key support and submit guard.
-function BudgetCustomInput({ cap, onBudget }) {
+// Budget actions: quick raises and a custom cap; all are disabled while a request is in flight.
+function BudgetActions({ cap, onBudget }) {
   const [val, setVal] = useState('');
   const [busy, setBusy] = useState(false);
+  const valid = parseFloat(val) > 0;
 
-  const submit = () => {
-    const n = parseFloat(val);
-    if (!n || n <= 0) return;
+  const raise = (newCap) => {
+    if (busy || !(newCap > 0)) return;
     setBusy(true);
-    Promise.resolve(onBudget && onBudget(n)).finally(() => setBusy(false));
+    Promise.resolve(onBudget && onBudget(newCap)).finally(() => setBusy(false));
   };
 
-  const valid = parseFloat(val) > 0;
-  return html`<span class="audit-budget-custom">
-    <input type="number" class="audit-budget-input" placeholder="新上限" min="0.01" step="1"
-      value=${val} disabled=${busy}
-      onInput=${(e) => setVal(e.target.value)}
-      onKeyDown=${(e) => { if (e.key === 'Enter') submit(); }} />
-    <button type="button" class="audit-act-btn" disabled=${busy || !valid}
-      onClick=${submit}>确定</button>
-  </span>`;
+  return html`
+    <button type="button" class="audit-act-btn is-primary" data-act="budget-add5" disabled=${busy}
+      onClick=${() => raise(cap + 5)}>+$5</button>
+    <button type="button" class="audit-act-btn" data-act="budget-add10" disabled=${busy}
+      onClick=${() => raise(cap + 10)}>+$10</button>
+    <span class="audit-budget-custom">
+      <input type="number" class="audit-budget-input" placeholder="新上限" min="0.01" step="any"
+        value=${val} disabled=${busy}
+        onInput=${(e) => setVal(e.target.value)}
+        onKeyDown=${(e) => { if (e.key === 'Enter') raise(parseFloat(val)); }} />
+      <button type="button" class="audit-act-btn" data-act="budget-set" disabled=${busy || !valid}
+        onClick=${() => raise(parseFloat(val))}>确定</button>
+    </span>`;
 }
 
 // One Buddy Auditor alert card. severity drives semantic tint & left border (problem=coral red, warn=amber).
@@ -56,6 +60,7 @@ function AuditFinding({ finding, onSendToLead, onDismiss, onOpenRef, onBudget })
   return html`<article class="audit-finding" data-severity=${sev} data-finding-id=${finding.id || ''}>
     <div class="audit-finding-head">
       <span class=${'audit-sev-pill is-' + sev}>${SEV_LABEL[sev] || sev}</span>
+      ${isBudget ? html`<span class="audit-finding-source">预算告警 · harness</span>` : null}
       <div class="audit-finding-title">${finding.title || ''}</div>
       ${ts ? html`<span class="audit-finding-time">${ts}</span>` : null}
     </div>
@@ -64,11 +69,7 @@ function AuditFinding({ finding, onSendToLead, onDismiss, onOpenRef, onBudget })
     ${finding.diff ? html`<${DiffBlock} text=${finding.diff} />` : null}
     <div class="audit-finding-actions">
       ${isBudget ? html`
-        <button type="button" class="audit-act-btn is-primary" data-act="budget-add5"
-          onClick=${() => onBudget && onBudget((finding.max_cost_usd || 0) + 5)}>+$5</button>
-        <button type="button" class="audit-act-btn" data-act="budget-add10"
-          onClick=${() => onBudget && onBudget((finding.max_cost_usd || 0) + 10)}>+$10</button>
-        <${BudgetCustomInput} cap=${finding.max_cost_usd || 0} onBudget=${onBudget} />
+        <${BudgetActions} cap=${finding.max_cost_usd || 0} onBudget=${onBudget} />
       ` : html`
         <button type="button" class="audit-act-btn is-primary" data-act="send-to-lead"
           onClick=${() => onSendToLead && onSendToLead(finding)}>交给 Lead 处理</button>
