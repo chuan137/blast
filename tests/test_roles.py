@@ -159,7 +159,7 @@ def test_worker_prompt_has_the_item_declaration_and_the_reports_it_waits_for(e, 
     p = cmd[2]
     system = flag(cmd, "--append-system-prompt")
     assert p.startswith('<assignment task="t1" item="check" role="reviewer">\nDo item `check` on blast task t1 as the reviewer.')
-    assert "Pick a cache" in p and "land one" not in p and p.count("16MB") == 1
+    assert "<task>" not in p and "<constraints>" not in p and "Pick a cache" not in p and "land one" not in p and "16MB" not in p
     assert "<input_prompt>\nCheck the LRU numbers\n\nverify the RSS claim\n\n- a verdict per claim\n</input_prompt>" in p
     assert f"- `lru` REPORT {rep} | new | LRU fits: 11.8 MB RSS. | " in p
     assert p.count("LRU fits: 11.8 MB RSS.") == 1

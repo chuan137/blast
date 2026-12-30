@@ -439,7 +439,26 @@ def form_input_lines(inputs: Any, descriptions: Optional[Mapping[str, str]] = No
     return out
 
 
-def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[str], List[str]]:
+def _input_ref_label(ref: Mapping[str, Any], ctx: Optional[RunContext]) -> str:
+    label = ref_text(ref)
+    value = str(ref.get("value") or "")
+    if ctx is not None and value.startswith(f"refs/{ctx.task}/") and ".." not in value.split("/"):
+        try:
+            from ..setup.projects import load_project, resolve_task_ref
+            from . import ref_index
+            project = load_project(Path(ctx.home), ctx.project)
+            path = resolve_task_ref(project, value)
+            if path and path.is_file():
+                summary = ref_index.preview(path)
+                if summary and summary not in ("(unreadable)", "(empty)"):
+                    return f"{label} — {summary}"
+        except Exception:
+            pass
+    return label
+
+
+def _form_blocks(work: Mapping[str, Any], document: bool = True,
+                 ctx: Optional[RunContext] = None) -> Tuple[List[str], List[str]]:
     """Keep instructions, supplied values and the executable report contract distinct."""
     prompt = work.get("input_prompt") or work.get("title")
     inputs = thaw(work.get("input_form")) or {}
@@ -462,7 +481,7 @@ def _form_blocks(work: Mapping[str, Any], document: bool = True) -> Tuple[List[s
     outputs = form_output_lines(fields, work.get("next"), document, descriptions)
     assignment = _untrusted(("input_prompt", [prompt] if prompt else []), ("input_form", locked))
     if work.get("worker_view"):
-        labels = dict.fromkeys(ref_text(r) for r in refs if r.get("value"))
+        labels = dict.fromkeys(_input_ref_label(r, ctx) for r in refs if r.get("value"))
         assignment += _untrusted(("input_refs", [f"- {label}" for label in labels]))
     return assignment, _untrusted(("output_form", outputs))
 
@@ -648,17 +667,11 @@ def worker_prompt(ctx: RunContext) -> str:
                                          item=ctx.item, role=ctx.role)
                 return "\n\n".join([assignment] + rulings + cont + frozen + materials)
             return "\n\n".join(rulings + cont + frozen + materials)
-    inputs, outputs = _form_blocks(work)
+    inputs, outputs = _form_blocks(work, ctx=ctx)
     if not work.get("delegated"):
         _returned(ctx, work.get("handoff"))
     _returned(ctx, yielded)
     blocks = inputs + frozen
-    task = work.get("task") or ctx.board_state or {}
-    if not ctx.resume or ctx.compacted:
-        title = task.get("title")
-        goal = str((ctx.board_state or {}).get("goal") or "").strip() if ctx.compacted else ""
-        blocks += _untrusted(("task", ([title] if title else []) + ([f"Goal: {goal}"] if goal else [])),
-                             ("constraints", list(task.get("constraints") or ())))
     if work.get("reviewed_briefs"):
         lines = ["Reviewed work:"]
         for brief in work["reviewed_briefs"]:

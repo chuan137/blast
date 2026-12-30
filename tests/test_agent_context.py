@@ -155,14 +155,14 @@ def test_worker_keeps_human_input_and_explicit_refs_once(engine, history):
         "transfer": {"owner": "explorer"},
     }
     out = worker_prompt(history)
-    assert "Sandbox" in out and out.count("Offline") == 1
+    assert "<task>" not in out and "<constraints>" not in out and "Sandbox" not in out and "Offline" not in out
     assert "Later implementation" not in out and "What to read for this run" not in out
     assert "During run" not in out and "Plan the task" not in out
     assert "Latest finding" not in out and "t1.4" not in out
     assert "Keep isolation" in out and "Never downgrade" in out
-    assert "<input_refs>\n- refs/t1/current.md (baseline)\n</input_refs>" in out
+    assert "<input_refs>\n- refs/t1/current.md (baseline) — Design — Current material\n</input_refs>" in out
     assert "baseline" in out and "Private body" not in out
-    assert "Current material" not in out and "old.txt" not in out
+    assert "References (read on demand)" not in out and "old.txt" not in out
 
 
 def test_worker_resume_only_adds_uncovered_human_input(history):

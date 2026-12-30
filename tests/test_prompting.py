@@ -299,7 +299,7 @@ def test_continuation_prompts(e, resume, reported, handoff):
     assert ("<handoff_return>" in out) == handoff
     assert ("Measure it." in out) == (not resume) and ("choices: verdict=[pass/fail]" in out) == (not resume)
     assert ("Yield (t1.9) done:" in out) == resume
-    assert ("Pick a cache" in out) == (not resume)
+    assert ("Pick a cache" not in out)
     assert ("<input_prompt>" in out) == (not resume)
     if resume:
         assert "Finish with" not in out and "supersedes" not in out
@@ -388,10 +388,9 @@ def test_worker_prompt_keeps_task_title_and_constraints_only_on_fresh_runs(e, re
     ctx = RunContext(home=Path("/h"), project="p", task="t1", role=EXPLORER, author="a", cwd="/c",
                      work=work, session_id="sid", resume=resume, item="scan")
     out = worker_prompt(ctx)
-    assert "<task_context" not in out
+    assert "<task_context" not in out and "<task>" not in out and "<constraints>" not in out
     assert "Task level goal" not in out and "Inspect blast/" in out
-    assert ("Secret Task Title" in out) == (not resume)
-    assert out.count("Global cap") == int(not resume)
+    assert "Secret Task Title" not in out and "Global cap" not in out
     assert "<input_prompt>" in out and "<output_form>" in out
     assert "blast bb report" not in out and "```bash" not in out
 
@@ -673,3 +672,42 @@ def test_t228_cleanup_resumed_planner_yield_return_no_bogus_start(tmp_path):
     assert "<changed_items>" not in out
     if "<materials" in out:
         assert out.index("<yield_return>") < out.index("<materials")
+
+
+def test_worker_prompt_omits_task_and_constraints_and_adds_input_ref_headers(tmp_path):
+    """Regression: workers do not receive task-level <task>/<constraints> (prevents scope snowball),
+    and refs/<task>/... entries in <input_refs> show their ref_header summary while repo paths stay as-is."""
+    from pathlib import Path
+    from blast.agents.prompting import worker_prompt
+    from blast.agents.runner import RunAssignment, RunContext
+    from blast.core.ref_header import document
+    from fakes import TEST_PROJECT, FakeEmbedder, bound_engine
+
+    eng = bound_engine(str(tmp_path), embedder=FakeEmbedder())
+    roles = {EXPLORER: RoleTraits()}
+    eng.declare_task("t229", title="Whole Task Title", goal="Whole task goal",
+                     constraints=["Build CLI join/attend/leave", "Keep all existing tests green"], auto=True)
+    eng.add_items("t229", [Item(
+        "presence-red", "Write failing DOM tests for online/offline badge", EXPLORER,
+        refs=(
+            {"type": "file", "value": "tests/README.md", "relation": "spec"},
+            {"type": "file", "value": "tests/integration/js/center_tabs.mjs"},
+            {"type": "file", "value": "refs/t229/mutex-1-notes.md"},
+        ),
+    )], roles=roles)
+    refs = eng.refs_dir("t229")
+    refs.mkdir(parents=True, exist_ok=True)
+    (refs / "mutex-1-notes.md").write_text(
+        document("Mutex notes", "Scheduler skips built-in planner when external Lead joins", "PRIVATE BODY"))
+    state = eng.get_blackboard_state("t229")
+    work = RunAssignment(task="t229", cwd="/c", item="presence-red",
+                         work=item_work(items_of(state["entries"])["presence-red"], state)).work
+    ctx = RunContext(home=Path(eng.root), project=TEST_PROJECT, task="t229", role=EXPLORER, author="a", cwd="/c",
+                     work=work, session_id="s", resume=False, item="presence-red", board_state=state)
+    out = worker_prompt(ctx)
+    assert "<task>" not in out and "<constraints>" not in out
+    assert "Whole Task Title" not in out and "Keep all existing tests green" not in out
+    assert "- tests/README.md (spec)\n" in out
+    assert "- tests/integration/js/center_tabs.mjs\n" in out
+    assert "- refs/t229/mutex-1-notes.md — Mutex notes — Scheduler skips built-in planner when external Lead joins" in out
+    assert "PRIVATE BODY" not in out
