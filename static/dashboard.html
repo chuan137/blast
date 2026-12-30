@@ -3343,13 +3343,23 @@
       var label = active
         ? ((active.role || 'Planner') + ' 正在执行 ' + (runningItem ? (runningItem.headline || runningItem.key) : (active.item || '')))
         : (c && c.reason) || (state === 'decision' ? '等待你的确认或决策' : '运行中');
+      var elapsed = active && active.started_at ? fmtSpan(Math.max(1, Date.now() / 1000 - active.started_at)) : '';
+      var queuedCount = (task.items || []).filter(function(i) { return i.queued && window.isDirectorItem(i, task); }).length;
+      var queueText = queuedCount > 0 ? ' · ' + queuedCount + ' 项排队中' : '';
       var cost = costFact(task);
       bar.setAttribute('data-state', state);
       bar.innerHTML =
         '<span class="live-activity-dot" aria-hidden="true"></span>' +
-        '<span class="live-activity-text">' + escapeHtml(label) + '</span>' +
+        '<span class="live-activity-text">' + escapeHtml(label) +
+          (elapsed ? ' · <span data-elapsed="' + Number(active.started_at) + '">' + elapsed + '</span>' : '') + queueText + '</span>' +
         (cost && cost.text ? '<span class="live-activity-cost">' + escapeHtml(cost.text) + '</span>' : '');
       bar.classList.remove('hidden');
+    }
+
+    function tickElapsed() {
+      document.querySelectorAll('[data-elapsed]').forEach(function(el) {
+        el.textContent = fmtSpan(Math.max(1, Date.now() / 1000 - el.dataset.elapsed));
+      });
     }
 
     function sendFindingToLead(finding) {
@@ -6733,7 +6743,10 @@
       window.addEventListener('resize', applyResponsiveLayout);
       if (window.visualViewport) window.visualViewport.addEventListener('resize', fitVisibleHeight);
       document.getElementById('center-scroll').addEventListener('scroll', syncJumpLatest, { passive: true });
-      if (typeof Worker !== 'undefined') setInterval(refreshRelativeTimes, 30000);  // skip in jsdom: Worker is undefined there
+      if (typeof Worker !== 'undefined') {  // skip in jsdom: Worker is undefined there
+        setInterval(refreshRelativeTimes, 30000);
+        setInterval(tickElapsed, 1000);
+      }
       // Clicking the thread dismisses the overlaid file panel
       document.querySelector('main').addEventListener('mousedown', function(e) {
         if (!e.target.closest('.file-link, a.ref-chip[data-ref], [onclick*="openWorkspaceFile"], #inspector-open-btn')) dismissInspectorOverlay();
