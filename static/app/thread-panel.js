@@ -238,7 +238,6 @@ export function ThreadPanel({ task, itemKey, ctx, onClose, onReply }) {
   return html`<div class="thread-panel-inner">
     <div class="thread-panel-head">
       <div class="thread-panel-head-top">
-        <button type="button" class="thread-panel-back" data-act="close-thread" onClick=${() => onClose && onClose()}>← 返回时间线</button>
         <button type="button" class="thread-panel-close" aria-label="关闭线程" title="关闭线程" onClick=${() => onClose && onClose()}>×</button>
       </div>
       <div class="thread-panel-title">${item ? (item.headline || item.title || item.key) : itemKey}</div>
