@@ -137,7 +137,7 @@ from .core import attachments, liveness
 from .setup import config
 from .embeddings import DEFAULT_MODEL, Embedder, EmbeddingUnavailable, LocalEmbedder, RemoteEmbedder
 from .setup.projects import PROJECT_FILE, Project, ProjectError, UnknownProjectError, list_projects, load_project, update_project_settings
-from .setup.settings import DIRECTORS
+from .setup.settings import DIRECTORS, RUN_PAUSED, RUN_RUNNING
 from .core.common import parse_ref
 
 log = logging.getLogger("blast.server")
@@ -1109,30 +1109,17 @@ class _Handler(BaseHTTPRequestHandler):
         kw: Dict[str, Any] = {k: b[k] for k in ("state", "max_cost_usd", "models", "director", "add_tags", "remove_tags") if k in b}
         if "max_attempts" in b:
             kw["max_attempts"] = b["max_attempts"]
-        # a raised cap that leaves room resumes a BUDGET_LIMITED task and wakes its planner
-        fn = dashboard.task_config
-        if "max_cost_usd" in kw and "state" not in kw:
-            tasks, _ = dashboard.cached_fold(p)
-            t = next((t for t in tasks if t["id"] == b["task"]), None)
-            cap = kw["max_cost_usd"]
-            if (t and t.get("run") == "closed" and t.get("outcome") == "BUDGET_LIMITED"
-                    and isinstance(cap, (int, float)) and cap > _spent_usd(t)):
-                kw["state"] = "resume"
-                if t.get("director") != "none" and not t.get("flow"):
-                    fn = self._resume_and_wake
-        self._task_action(p, fn, task=b["task"], author=str(b.get("author", "human")), **kw)
+        self._task_action(p, self._config_with_budget_resume, task=b["task"], author=str(b.get("author", "human")), **kw)
 
-    def _resume_and_wake(self, p: Project, *, task: str, author: str, **kw: Any) -> Dict[str, Any]:
-        """``task_config``, then a message turn. A resume alone leaves the planner asleep: the board holds
-        nothing it has not seen, or it already reached its wake cap. A message turn passes both."""
+    def _config_with_budget_resume(self, p: Project, *, task: str, author: str, **kw: Any) -> Dict[str, Any]:
+        """``task_config`` under the engine's BUDGET_LIMITED resume rule."""
         from .core import BlastEngine
-        entry = dashboard.task_config(p, task=task, author=author, **kw)
-        try:
-            BlastEngine(str(self.server.home), project=p.id).message_planner(
-                task, f"预算上限已提高到 ${kw['max_cost_usd']:g}，任务已恢复，请继续执行未完成的工作。", author=author)
-        except ValueError as e:  # the resume is already written
-            log.warning("resumed %s:%s but could not wake its planner: %s", p.id, task, e)
-        return entry
+        state = kw.get("state")
+        return BlastEngine(str(self.server.home), project=p.id).change_with_budget_resume(
+            task, lambda resume: dashboard.task_config(p, task=task, author=author,
+                                                       **({**kw, "state": "resume"} if resume else kw)),
+            run=None if state is None else RUN_PAUSED if state == "pause" else RUN_RUNNING,
+            max_cost_usd=kw.get("max_cost_usd"), author=author)
 
     def _task_message(self) -> None:
         """A person's message to the task's planner: the same engine call and refusals as blast bb msg."""

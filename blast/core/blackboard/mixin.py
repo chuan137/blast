@@ -75,7 +75,7 @@ from ..items import (
     RoleTraits, comment_due, is_comment_run, waits_how, dependants, unreachable_staged, fold, folded, DIRECTOR_ROLES,
     directors_of, director_trigger, consecutive_auto_wakes, WAKE, item_schema, report_schema, next_targets,
     item_changes, item_state, items_of, is_director_item, is_container, report_origin, is_directed_task, stored_state,
-    unpatched, GATE_ENDED, flow_bindings, flow_controlled, flow_gates, diff_versions, step_gits,
+    unpatched, GATE_ENDED, flow_bindings, flow_controlled, flow_gates, diff_versions, step_gits, run_cost,
 )
 from ..items.validate import depth_of, validate_add
 from ..flow_run import retry_set, diff_patches, patch_path, turns_after, withdrawn_paths, flow_next, gate_drop, gate_of
@@ -968,6 +968,36 @@ class BlackboardMixin:
         writes.append(self._director_turn(state, task, t, who, author, prompt, why,
                                           refs=merge_refs(validate_refs(refs), found)))
         return writes
+
+    def change_with_budget_resume(self, task: str, write: Callable[[bool], Any], *, run: Optional[str],
+                                  max_cost_usd: Any, author: str = "human") -> Any:
+        """Run one settings change, resuming and waking a task closed BUDGET_LIMITED. The dashboard
+        and ``blast set`` share this rule.
+
+        ``run`` is the run state the change asks for (None: none) and ``max_cost_usd`` its new cap.
+        ``write(resume)`` writes the change and returns what this returns; ``resume`` asks it to set
+        ``run: running`` too: a cap alone that clears the spend resumes the task. The planner gets
+        one message turn when a resumed task's cap clears its spend; a resume alone leaves it asleep,
+        as the board holds nothing it has not seen or it reached its wake cap. A ``director: none``
+        or flow task is only resumed."""
+        lock = self.board_file(task).with_name("budget.lock")
+        if not lock.parent.is_dir():
+            return write(False)  # an unknown task: the write refuses it
+        with open(lock, "a") as f:  # two raises at once must wake the planner once
+            fcntl.flock(f, fcntl.LOCK_EX)
+            t = self.get_blackboard_state(task)
+            cap = t.get("max_cost_usd") if max_cost_usd is None else max_cost_usd
+            clears = (self.run_state(t) == RUN_CLOSED and t.get("outcome") == "BUDGET_LIMITED"
+                      and isinstance(cap, (int, float)) and cap > run_cost(t["entries"]))
+            resume = clears and run is None and max_cost_usd is not None
+            result = write(resume)
+            if clears and (resume or run == RUN_RUNNING) and t.get("director") != "none" and not t.get("flow"):
+                try:
+                    self.message_planner(task, f"任务已恢复，预算上限为 ${cap:g}，请继续执行未完成的工作。",
+                                         author=author)
+                except ValueError as e:  # the resume is already written
+                    logging.getLogger(__name__).warning("resumed %s but could not wake its planner: %s", task, e)
+            return result
 
     def wake_director(self, task: str, role: str, why: Mapping[str, Any], *, final: bool = False,
                       summary: Optional[Summary] = None, author: str = DEFAULT_HARNESS_AUTHOR,

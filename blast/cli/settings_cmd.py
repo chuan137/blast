@@ -283,7 +283,11 @@ def cmd_task_set(args, eng):
                                         author=author, reason=_text(args.reason) or "")
             ids += [eid] if eid else []
         if changes:
-            eid = eng.set_task_settings(tid, changes, author=author, note=(_text(args.reason) or "").strip())
+            eid = eng.change_with_budget_resume(
+                tid, lambda resume: eng.set_task_settings(
+                    tid, {**changes, "run": RUN_RUNNING} if resume else changes,
+                    author=author, note=(_text(args.reason) or "").strip()),
+                run=changes.get("run"), max_cost_usd=changes.get("max_cost_usd"), author=author)
             ids += [eid] if eid else []
         if add or remove:
             eid = eng.tag_task(tid, add=add, remove=remove, summary=_text(args.reason) or "", author=author)

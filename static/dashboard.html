@@ -2458,6 +2458,7 @@
     .audit-finding-time { font-size: 11.5px; color: var(--text-faint); }
     .audit-finding-source { font-size: 11.5px; color: var(--text-sub); }
     .audit-budget-custom { display: inline-flex; gap: 6px; }
+    .bar-budget { display: inline-flex; align-items: center; gap: 6px; }
     .audit-budget-input { width: 80px; padding: 2px 6px; border: 1px solid var(--border-color, #ccc); border-radius: 6px; background: var(--bg-surface); color: var(--text-main); }
     .audit-finding-meta { margin-top: 6px; font-size: 12px; color: var(--text-sub); }
     .audit-finding-body { margin-top: 8px; font-size: 13px; color: var(--text-body); line-height: 1.6; white-space: pre-wrap; }
@@ -3159,10 +3160,12 @@
           });
         }
       }
-      // Task-bar action buttons: Resume (paused/closed) and Merge (canMerge) beside the title.
+      // Task-bar action buttons: Resume (paused/closed), the cap raise and Merge (canMerge) beside the title.
       var barActionsEl = document.getElementById('task-bar-actions');
       if (barActionsEl) {
-        barActionsEl.innerHTML = '';
+        // The raise controls stay in the document across renders: a typed cap keeps its value and focus.
+        var raiseEl = barBudgetControls(barActionsEl, task);
+        Array.from(barActionsEl.children).forEach(function(el) { if (el !== raiseEl) el.remove(); });
         if (isServerMode) {
           (taskDockModel(task).drive || []).forEach(function(d) {
             if (d.act === 'resume') {
@@ -3172,7 +3175,7 @@
               btn.className = 'cmp-btn';
               btn.textContent = '恢复';
               btn.onclick = function() { driveTask(d.change); };
-              barActionsEl.appendChild(btn);
+              barActionsEl.insertBefore(btn, raiseEl);
             }
           });
           if (changesCardModel(task, CHANGES[task.id] && CHANGES[task.id].total || null).canMerge) {
@@ -5519,7 +5522,46 @@
     }
 
     function raiseBudget(cap) {
-      return configTask({ max_cost_usd: cap }).catch(function(err) { showToast(err.message); });
+      var task = TASKS_DATA.find(function(t) { return t.id === currentTaskId; });
+      return configTask({ max_cost_usd: cap }).then(function() {
+        if (task && task.run === 'closed' && task.outcome === 'BUDGET_LIMITED' && cap <= planCost(task)) {
+          showToast('上限 $' + cap + ' 仍不高于已花费，任务保持关闭');
+        }
+      }, function(err) { showToast(err.message); });
+    }
+
+    // +$5 and a custom cap for a task closed BUDGET_LIMITED. One node per task, kept while it applies.
+    function barBudgetControls(host, task) {
+      var box = host.querySelector('.bar-budget');
+      var wanted = isServerMode && task.run === 'closed' && task.outcome === 'BUDGET_LIMITED';
+      if (box && (!wanted || box.dataset.task !== task.id)) { box.remove(); box = null; }
+      if (!wanted) return null;
+      if (!box) {
+        box = document.createElement('span');
+        box.className = 'bar-budget';
+        box.dataset.task = task.id;
+        box.innerHTML = '<button type="button" class="cmp-btn" data-act="raise-budget-5">+$5</button>' +
+          '<input type="number" class="audit-budget-input" data-act="raise-budget-input" placeholder="新上限" aria-label="新的预算上限（美元）" min="0.01" step="any">' +
+          '<button type="button" class="cmp-btn" data-act="raise-budget-set">设上限</button>';
+        var input = box.querySelector('input');
+        var controls = box.querySelectorAll('button, input');
+        var busy = false;
+        var raise = function(cap) {
+          if (busy || !(cap > 0)) return;
+          busy = true;
+          controls.forEach(function(el) { el.disabled = true; });
+          raiseBudget(cap).finally(function() {
+            busy = false;
+            controls.forEach(function(el) { el.disabled = false; });
+          });
+        };
+        box.querySelector('[data-act="raise-budget-5"]').onclick = function() { raise(Number(box.dataset.cap) + 5); };
+        box.querySelector('[data-act="raise-budget-set"]').onclick = function() { raise(parseFloat(input.value)); };
+        input.onkeydown = function(e) { if (e.key === 'Enter') raise(parseFloat(input.value)); };
+        host.appendChild(box);
+      }
+      box.dataset.cap = task.max_cost_usd || 0;
+      return box;
     }
 
     // ---- What content opens in the right panel is a history step; the main column stays as it is ----
